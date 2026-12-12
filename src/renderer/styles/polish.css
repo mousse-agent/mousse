@@ -136,19 +136,30 @@ html[data-theme='light'] {
   --ui-specular-accent: inset 0 1px 0 rgba(255, 255, 255, 0.45), inset 0 -1px 0 rgba(0, 0, 0, 0.16);
   --ui-glint: transparent;
   --ui-sheen: none;
-  --ui-raised-shadow: 0 1px 2px rgba(20, 16, 30, 0.06), 0 8px 24px rgba(20, 16, 30, 0.08);
+  --ui-raised-shadow: 0 0 0 1px rgb(28 34 52 / 0.09), 0 2px 4px rgb(28 34 52 / 0.04), 0 8px 20px rgb(28 34 52 / 0.07);
   --ui-aura-strength: 0.1;
-  --success: #1f9d57;
-  --warning: #b9770b;
-  --danger: #d6455d;
-  --status-running: #2f6fe0;
+  --success: #11653b;
+  --warning: #814900;
+  --danger: #aa243f;
+  --error: var(--danger);
+  --diff-add: var(--success);
+  --diff-del: var(--danger);
+  --bot-state-working: var(--accent);
+  --secondary-opacity: 1;
+  --ui-field-focus: var(--accent);
+  --ui-menu-drop: var(--ui-dialog-drop);
+  --ui-line: rgb(35 41 62 / 0.11);
+  --ui-line-strong: rgb(35 41 62 / 0.19);
+  --ui-focus-fill: color-mix(in srgb, var(--accent) 19%, transparent);
+  --status-running: #2554b5;
+  --status-completed-icon: var(--success);
   --status-input: #4f46e5;
   --hue-1: #8a55d8;
-  --hue-2: #17958c;
-  --hue-3: #3f9a52;
-  --hue-4: #c07d14;
+  --hue-2: #10746d;
+  --hue-3: #307842;
+  --hue-4: #915600;
   --hue-5: #3f6edb;
-  --hue-6: #d34f6c;
+  --hue-6: #b33352;
   --ui-on-accent: #ffffff;
   /* Light neutral buttons are see-through, so the primary sits on the same
      surface as its neighbours rather than on white. */
@@ -156,7 +167,7 @@ html[data-theme='light'] {
   --btn-primary-surface: transparent;
   --btn-primary-bg: color-mix(in srgb, var(--accent) 5%, var(--btn-primary-surface));
   /* Lighter than --text-secondary, still 4.5:1 on every light surface. */
-  --ui-faint: color-mix(in srgb, var(--text-primary) 66%, transparent);
+  --ui-faint: color-mix(in srgb, var(--text-primary) 71%, transparent);
 }
 
 @media (prefers-color-scheme: light) {
@@ -166,24 +177,35 @@ html[data-theme='light'] {
     --ui-specular-accent: inset 0 1px 0 rgba(255, 255, 255, 0.45), inset 0 -1px 0 rgba(0, 0, 0, 0.16);
     --ui-glint: transparent;
     --ui-sheen: none;
-    --ui-raised-shadow: 0 1px 2px rgba(20, 16, 30, 0.06), 0 8px 24px rgba(20, 16, 30, 0.08);
+    --ui-raised-shadow: 0 0 0 1px rgb(28 34 52 / 0.09), 0 2px 4px rgb(28 34 52 / 0.04), 0 8px 20px rgb(28 34 52 / 0.07);
     --ui-aura-strength: 0.1;
-    --success: #1f9d57;
-    --warning: #b9770b;
-    --danger: #d6455d;
-    --status-running: #2f6fe0;
+    --success: #11653b;
+    --warning: #814900;
+    --danger: #aa243f;
+    --error: var(--danger);
+    --diff-add: var(--success);
+    --diff-del: var(--danger);
+    --bot-state-working: var(--accent);
+    --secondary-opacity: 1;
+    --ui-field-focus: var(--accent);
+    --ui-menu-drop: var(--ui-dialog-drop);
+    --ui-line: rgb(35 41 62 / 0.11);
+    --ui-line-strong: rgb(35 41 62 / 0.19);
+    --ui-focus-fill: color-mix(in srgb, var(--accent) 19%, transparent);
+    --status-running: #2554b5;
+    --status-completed-icon: var(--success);
     --status-input: #4f46e5;
     --hue-1: #8a55d8;
-    --hue-2: #17958c;
-    --hue-3: #3f9a52;
-    --hue-4: #c07d14;
+    --hue-2: #10746d;
+    --hue-3: #307842;
+    --hue-4: #915600;
     --hue-5: #3f6edb;
-    --hue-6: #d34f6c;
+    --hue-6: #b33352;
     --ui-on-accent: #ffffff;
     --btn-primary-fg: oklch(from var(--accent) min(l, 0.45) c h);
     --btn-primary-surface: transparent;
     --btn-primary-bg: color-mix(in srgb, var(--accent) 5%, var(--btn-primary-surface));
-    --ui-faint: color-mix(in srgb, var(--text-primary) 66%, transparent);
+    --ui-faint: color-mix(in srgb, var(--text-primary) 71%, transparent);
   }
 }
 
@@ -279,9 +301,9 @@ html[data-theme='high-contrast'] {
   transition: background 0.15s, color 0.15s, opacity 0.15s;
 }
 
-/* The tabs not chosen recede: half strength, most of it back on hover. */
+/* Light already uses a quieter ink for inactive tabs. */
 .app .threads-sidebar-tab:not(.active) {
-  opacity: 0.5;
+  opacity: var(--secondary-opacity, 0.5);
 }
 
 .app .threads-sidebar-tab:hover:not(.active) {

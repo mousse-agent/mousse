@@ -60,7 +60,7 @@ import {
   engineSideRow,
   engineSides,
   engineWay,
-  engineWhere,
+  engineWhereWithLink,
   otherWayItem,
   type EngineSide,
   relayLimitDetail,
@@ -646,7 +646,7 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
       ...(device.phoneBotsPending ? [{ word: 'Bot access', line: 'Choose whether this phone can use your bots' }] : []),
       ...behindNeed(device.name, node)
     ]
-    const how = connected ? engineWhere(device) : undefined
+    const how = connected ? engineWhereWithLink(device) : undefined
     const inView = views.find(({ side }) => side === 'in')?.view
     const showsAccess = !quietNow && !!inView?.actions.includes('access')
     // Its update when cut off: which computer to update, with Check again where this computer dials it. No SSH

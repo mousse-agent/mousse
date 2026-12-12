@@ -30,9 +30,10 @@
   position: relative;
 }
 
+/* Inside .app-workspace, which is positioned and starts at the rail's right edge. */
 .threads-sidebar-edge-trigger {
   position: absolute;
-  left: var(--navigation-rail-width);
+  left: 0;
   top: 0;
   bottom: 0;
   width: 12px;
@@ -1016,7 +1017,7 @@ html[data-theme='high-contrast'] .threads-sidebar-thread.threads-sidebar-card.pr
 }
 
 .threads-sidebar-status-icon--completed {
-  color: #4ade80;
+  color: var(--status-completed-icon, #4ade80);
 }
 
 .threads-sidebar-status-icon--question {
@@ -1082,7 +1083,7 @@ html[data-theme='high-contrast'] .threads-sidebar-thread.threads-sidebar-card.pr
 }
 
 .threads-sidebar-project-new-chat {
-  opacity: 0.55;
+  opacity: var(--secondary-opacity, 0.55);
 }
 
 .threads-sidebar-project-row:hover .threads-sidebar-project-new-chat,
@@ -1097,7 +1098,7 @@ html[data-theme='high-contrast'] .threads-sidebar-thread.threads-sidebar-card.pr
 
 /* While a menu is open, project rows under the pointer go back to rest, except the one whose "…" opened it. */
 .threads-sidebar.menu-open .threads-sidebar-project-row:not(:has([aria-expanded="true"])) .threads-sidebar-project-new-chat {
-  opacity: 0.55;
+  opacity: var(--secondary-opacity, 0.55);
 }
 
 .threads-sidebar.menu-open .threads-sidebar-project-row:not(:has([aria-expanded="true"])) > .threads-sidebar-project-more {

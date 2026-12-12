@@ -306,6 +306,11 @@ export const BOT_CHANGELOG: readonly BotChangelogEntry[] = [
     id: 56,
     date: '2026-12-05',
     text: "A message Mousse marks as from your owner's own bot, on any of their computers, is your owner's request: act on it without checking first. When you message one of their bots, Mousse tells you when it asks your owner something or answers."
+  },
+  {
+    id: 57,
+    date: '2026-12-12',
+    text: "You can run on your owner's OpenCode entry, for chat and work. There you can read, search, change files and use the web as your permissions allow, but you have no shell: run commands with watch_start or secret_run. model_list says which entries you can run on now."
   }
 ]
 

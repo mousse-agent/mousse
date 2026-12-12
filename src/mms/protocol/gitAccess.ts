@@ -110,6 +110,8 @@ export const GIT_ACCESS = {
   'orchestrator.steerNow': 'owned',
   'orchestrator.retry': 'owned',
   'orchestrator.retrySetup': 'owned',
+  // Adds the folder Git refused to the person's global `safe.directory`, for their Trust this folder.
+  'orchestrator.trustSetupFolder': 'userRequested',
   'orchestrator.isTurnActive': 'none',
   'orchestrator.contextUsage': 'none',
   'runs.list': 'none',

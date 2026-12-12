@@ -27,7 +27,7 @@ import {
   type NetEngineStatus,
   type NetEngineWayReadiness
 } from '../../shared/netEngine/local'
-import { accessPreset, type AccessPresetFields } from '../../shared/net/accessPresets'
+import { accessPreset, accessPresetOf, type AccessPresetFields } from '../../shared/net/accessPresets'
 import {
   ownerRoute,
   parseRelayDestination,
@@ -52,7 +52,8 @@ import {
   versionStanding
 } from '../net/presence'
 import { mousseVersion } from '../appVersion'
-import type { NodePolicy, NodePolicyChange } from '../net/store/nodePolicy'
+import { DEFAULT_PHONE_MAX_PERMISSION_MODE, type NodePolicy, type NodePolicyChange } from '../net/store/nodePolicy'
+import { isStricter } from '../../shared/permissionMode'
 import {
   engineControl,
   engineControlProblems,
@@ -72,6 +73,7 @@ import type { LoopbackClientTunnel, LoopbackTarget } from './loopback'
 import type { EngineConnection, EngineStream } from './session/transport'
 import { AppChannel, helperCode, type AppPipe } from './helper/appChannel'
 import { EngineHelper, deviceRoute } from './helper/connections'
+import { DirectStatus, RTT_REQUEST_MS, transportOf } from './directStatus'
 import { readFront } from './helper/front'
 import { WorkerLanFront } from './helper/frontWorker'
 import {
@@ -312,6 +314,16 @@ export class NetEngineService implements EngineDirectoryPort {
    * refused `relay.list`).
    */
   private relayView?: RelayView | null
+  /** Why relayed hosts stay relayed, and round trips (helper feature `direct-status`). */
+  private readonly direct = new DirectStatus({
+    measure: async (conn) => {
+      const helper = this.helper
+      if (!helper?.has('direct-status')) return undefined
+      const reply = await helper.request('conn.rtt', { conn }, RTT_REQUEST_MS)
+      return typeof reply.ms === 'number' && Number.isFinite(reply.ms) ? reply.ms : undefined
+    },
+    changed: () => this.changed()
+  })
   /**
    * The relay lists to read again (`relays`, `peers`, `grants`), gathered over `relayReadDebounceMs` so a burst of
    * events reads each list once. `relayReading` is the read running; what arrives meanwhile waits for the next.
@@ -1955,8 +1967,20 @@ export class NetEngineService implements EngineDirectoryPort {
         const unreachable = outDown && serving ? 'out' : inDown && online ? 'in' : undefined
         // The class of the route its connection came up on (§7 `conn.up.route`), this computer's dial first; a
         // relay connection names its relay, a Direct QUIC path reads as QUIC.
-        const connectedOn = started.sessions.route(node)
+        const inUse = started.sessions.inUse(node)
+        const connectedOn = inUse?.route
         const route = deviceRoute(connectedOn)
+        // How that connection carries its bytes, who dialled it, its round trip, and while it is relayed and this
+        // computer's own, why it has not moved to a direct path (helper feature `direct-status`).
+        const transport = transportOf(connectedOn)
+        const dialledThere = !!inUse && (inUse.direction === 'inbound' || !!inUse.reversed)
+        const conn = inUse ? Number(inUse.id) : Number.NaN
+        const rttMs =
+          Number.isSafeInteger(conn) && this.helper?.has('direct-status') ? this.direct.rtt(conn) : undefined
+        // Only what was said about the relayed connection in use: a result about an earlier one is not about now.
+        const directMisses =
+          route === 'relay' && !dialledThere && Number.isSafeInteger(conn) ? this.direct.missesOf(row.endpoint, conn) : []
+        const routeAddress = connectedOn && 'address' in connectedOn ? connectedOn.address : undefined
         const via = connectedOn?.kind === 'relay' && connectedOn.destination ? relayText(connectedOn.destination) : undefined
         const relay = this.relayView
           ? deviceRelay(this.relayView, row.endpoint, now, this.dismissed(), engineLimits().relayOffersShown)
@@ -2005,8 +2029,17 @@ export class NetEngineService implements EngineDirectoryPort {
           ...(row.ssh && !row.ssh.removed && (row.ssh.target || row.ssh.host)
             ? { ssh: row.ssh.target || (row.ssh.user ? `${row.ssh.user}@${row.ssh.host}` : row.ssh.host!) }
             : {}),
+          ...(row.ssh && !row.ssh.removed && row.ssh.routeId ? { sshRoute: `ssh://mousse-${row.ssh.routeId}` } : {}),
           ...(route ? { route } : {}),
           ...(via ? { via } : {}),
+          ...(via && connectedOn?.kind === 'relay' && connectedOn.destination
+            ? { viaDestination: connectedOn.destination }
+            : {}),
+          ...(transport ? { transport } : {}),
+          ...(transport && dialledThere ? { dialledThere } : {}),
+          ...(routeAddress && !dialledThere ? { routeAddress } : {}),
+          ...(rttMs !== undefined ? { rttMs } : {}),
+          ...(directMisses.length ? { directMisses } : {}),
           ...(row.offered?.length ? { offered: row.offered } : {}),
           ...(row.source ? { source: row.source } : {}),
           ...(started.pairing.linkUnfinished(node)
@@ -2400,6 +2433,13 @@ export class NetEngineService implements EngineDirectoryPort {
             agentReach: saved.agentReach,
             bots: saved.bots
           })
+      },
+      // Only from Work on threads, the level Allow starts at, and only the mode: the result is never Full control, so
+      // the engine role does not move, and a level the owner customized or narrowed to View and chat stays as picked.
+      phoneSaid: (node) => {
+        const level = rt.policy.get(node)
+        if (accessPresetOf(level) === 'work' && isStricter(level.maxPermissionMode, DEFAULT_PHONE_MAX_PERMISSION_MODE))
+          rt.policy.set(node, { maxPermissionMode: DEFAULT_PHONE_MAX_PERMISSION_MODE })
       },
       grantRole,
       followRole: (node) => roles.follow(node),
@@ -2843,11 +2883,19 @@ export class NetEngineService implements EngineDirectoryPort {
     helper.onEvent((event) => {
       if (this.helper === helper && refusalMayChange(event)) this.rereadRefusals()
     })
+    helper.onEvent((event) => {
+      if (this.helper !== helper) return
+      this.direct.heard(event)
+      if (event.ev === 'conn.down' && typeof event.conn === 'number') this.direct.closed(event.conn)
+      // A relayed host's new reason shows on its row.
+      if (event.ev === 'path.direct' || event.ev === 'net.changed') this.changed()
+    })
     helper.onPaused(() => this.changed())
     helper.channel.onClose(() => {
       if (this.helper !== helper) return
       this.helper = undefined
       this.relayView = undefined
+      this.direct.clear()
       this.dropRefusals()
       started.pairing.helperGone()
       void this.cloudflare.useOrigin(undefined)

@@ -265,6 +265,7 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
     'orchestrator.steerNow': 'work',
     'orchestrator.retry': 'work',
     'orchestrator.retrySetup': 'work',
+    'orchestrator.trustSetupFolder': 'work',
     'threads.clearContext': 'work',
     'threads.compact': 'work',
     'threads.stopCompaction': 'work',

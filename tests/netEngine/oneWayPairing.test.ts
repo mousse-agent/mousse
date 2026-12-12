@@ -5,6 +5,7 @@
  */
 import { afterAll, describe, expect, it, vi } from 'vitest'
 import { fingerprintOf } from '../../src/mms/netEngine/pairing'
+import { roleForLevel } from '../../src/mms/netEngine/roles'
 import { EngineClient } from '../../src/mms/netEngine/session/client'
 import { newId, type NodeId } from '../../src/shared/net'
 import { accessPreset } from '../../src/shared/net/accessPresets'
@@ -131,6 +132,9 @@ describe('pairing one way', () => {
       const call = (method: string, params: unknown) => client.rpc(method, params, { id: newId('rpc'), deadlineMs: 10_000 })
       expect(device(owner, node)).toMatchObject({ direction: 'in', deviceKind: 'phone', phoneBotsPending: true })
       expect(device(owner, node)?.other).toBeUndefined()
+      // Its first hello as a phone raised it to Full access here, and nothing else.
+      const limit = () => owner.mms.net.runtime().policy.get(node)
+      expect(limit()).toMatchObject({ maxPermissionMode: 'full', terminal: false, editor: false, agentReach: 'launched' })
       expect(owner.mms.peers.computers()?.map((computer) => computer.node)).not.toContain(node)
       expect((await owner.mms.peers.nodes()).nodes.find((row) => row.node === node)?.kind).toBe('phone')
       await expect(client.pairback({ routes: [] }, 5_000)).rejects.toMatchObject({ code: 'bad_request' })
@@ -149,12 +153,81 @@ describe('pairing one way', () => {
         details: { reason: 'bot_unavailable' }
       })
       await expect(owner.dispatch('netEngine.phoneBots.set', { node, yes: true }, true)).rejects.toThrow()
+      // A limit the owner lowers stays lowered: the raise is once per pairing, not at every hello.
+      await owner.dispatch('bridge.policy', { node, maxPermissionMode: 'accept_edits' }, true)
       await fabric.restartEngine(owner)
+      await fabric.connect(caller, host)
+      expect(limit().maxPermissionMode).toBe('accept_edits')
       expect(device(owner, node)).toMatchObject({ direction: 'in', deviceKind: 'phone' })
       expect(device(owner, node)?.phoneBotsPending).toBeUndefined()
       expect(owner.mms.botDeviceAccess.get(ids[0]!).access).toEqual({ mode: 'this_computer' })
       expect(sent(owner, 'peer.add')).toEqual([])
     } finally {
+      hello.mockRestore()
+    }
+  }, 60_000)
+
+  /** The caller's app says it is a phone in its hello. */
+  const phoneHello = () =>
+    vi.spyOn(EngineClient.prototype, 'hello').mockImplementation(async function (this: EngineClient, name) {
+      const reply = await (this as unknown as { exchange: (...args: unknown[]) => Promise<{ header: Record<string, unknown> }> }).exchange(
+        'mousse.hello',
+        { t: 'hello', proto: 1, name, deviceKind: 'phone', features: ['one-way', 'access-ask'] },
+        [],
+        { deadlineMs: 10_000, until: 'hello', keepOpen: true }
+      )
+      return { name: String(reply.header.name ?? ''), features: [] }
+    })
+
+  // Allow levels that are not Work on threads, as picked: a phone claim never widens them, and never makes Full control.
+  it.each([
+    ['View and chat', { ...accessPreset('view').fields }],
+    ['every right but the mode', { ...accessPreset('full').fields, maxPermissionMode: 'accept_edits' as const }]
+  ])('keeps a phone let in at %s at the level its Allow picked', async (label, access) => {
+    const owner = await computer(fabric, `phone-level-owner-${label.length}`)
+    const caller = await computer(fabric, `phone-level-caller-${label.length}`)
+    const hello = phoneHello()
+    try {
+      const { node: host } = await joinOneWay(owner, caller, (request) =>
+        owner.dispatch('netEngine.approve', { request, yes: true, access }, true).then(() => undefined)
+      )
+      await fabric.connect(caller, host)
+      const node = rowFor(owner, caller)!.localId
+      await eventually(() => expect(device(owner, node)).toMatchObject({ deviceKind: 'phone', phoneBotsPending: true }))
+      expect(owner.mms.net.runtime().policy.get(node)).toMatchObject(access)
+      // Its engine role follows its level: never the owner role.
+      expect(roleForLevel(owner.mms.net.runtime().policy.get(node))).not.toBe('owner')
+    } finally {
+      hello.mockRestore()
+    }
+  }, 60_000)
+
+  it('tries the raise again at the next hello when it could not be saved', async () => {
+    const owner = await computer(fabric, 'phone-retry-owner')
+    const caller = await computer(fabric, 'phone-retry-caller')
+    const hello = phoneHello()
+    const policy = owner.mms.net.runtime().policy
+    const set = policy.set.bind(policy)
+    let failed = false
+    const spy = vi.spyOn(policy, 'set').mockImplementation((node, change) => {
+      if (change.maxPermissionMode === 'full' && !failed) {
+        failed = true
+        throw new Error('disk full')
+      }
+      return set(node, change)
+    })
+    try {
+      const { node: host } = await joinOneWay(owner, caller)
+      await fabric.connect(caller, host)
+      const node = rowFor(owner, caller)!.localId
+      await eventually(() => expect(failed).toBe(true))
+      // A failed save leaves it unmarked, so a later hello (one while pairing, or this reconnect) raises it.
+      await fabric.restartEngine(owner)
+      await fabric.connect(caller, host)
+      await eventually(() => expect(device(owner, node)).toMatchObject({ deviceKind: 'phone', phoneBotsPending: true }))
+      expect(policy.get(node).maxPermissionMode).toBe('full')
+    } finally {
+      spy.mockRestore()
       hello.mockRestore()
     }
   }, 60_000)
@@ -467,6 +540,8 @@ describe('pairing one way', () => {
       expect(sent(owner, 'dial').filter((message) => message.identity === caller.endpoint)).toEqual([])
       expect(device(owner, onOwner.localId)).toMatchObject({ direction: 'in', olderApp: true })
       expect(device(owner, onOwner.localId)?.deviceKind).toBeUndefined()
+      // A device that does not say it is a phone stays at the default for computers.
+      expect(owner.mms.net.runtime().policy.get(onOwner.localId).maxPermissionMode).toBe('accept_edits')
     } finally {
       hello.mockRestore()
     }

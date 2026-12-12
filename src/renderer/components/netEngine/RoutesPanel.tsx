@@ -4,15 +4,16 @@ import type { PlatformRequestMethod } from '../../../shared/platform'
 import { parseRoute, routeText } from '../../../shared/netEngine/routes'
 import { RowMenu } from '../integrations/RowMenu'
 import { SettingsRow } from '../settings/SettingsRow'
-import { classOf, deviceRoutes, ROUTE_KIND } from './engineRows'
+import { classOf, deviceDirectNote, deviceRoutes, ROUTE_KIND } from './engineRows'
 import { SshAddSteps } from './SshAddSteps'
 
 type Adding = 'tailnet' | 'ssh' | 'address'
 
-const STATE_WORDS = { 'in use': 'In use', available: 'Available', failed: 'Failed' } as const
+const STATE_WORDS = { 'in use': 'In use', available: 'Available', 'not confirmed': 'Not confirmed', failed: 'Failed' } as const
 
 /**
- * A device's routes in its open row: each with its kind, address and state, the one in use first. Add route gives
+ * A device's routes in its open row: each with its kind, address and state, the one in use first with how it carries
+ * its bytes and its round trip, and a route that did not take over from a relay with why, in plain words. Add route gives
  * it a fallback (Tailscale, SSH, or a port forward or tunnel); adding one allows it, and it is tried when the
  * route in use drops. A route the owner added can be removed from its menu.
  */
@@ -31,6 +32,8 @@ export function RoutesPanel({
   const [adding, setAdding] = useState<Adding>()
   const [text, setText] = useState('')
   const routes = deviceRoutes(device)
+  // A direct search where nothing came up: about none of the rows, said once.
+  const directNote = deviceDirectNote(device)
   // Tailscale addresses it offered (they wait for Use), to pick from.
   const tailnetOffered = (device.offered ?? []).filter((route) => classOf(route) === 'tailnet')
 
@@ -45,11 +48,24 @@ export function RoutesPanel({
 
   return (
     <div className="engine-routes" role="group" aria-label={`Routes to ${device.name}`}>
+      {directNote && (
+        <SettingsRow
+          indent
+          data-route-note="direct"
+          title="Direct"
+          description={
+            <span className="engine-row-line" title={directNote.reason}>
+              {directNote.why}
+            </span>
+          }
+        />
+      )}
       {routes.map((route) => (
         <SettingsRow
           key={route.key}
           indent
           data-route-state={route.state}
+          data-route-key={route.key}
           title={ROUTE_KIND[route.cls]}
           description={
             <span className="engine-row-line">
@@ -63,8 +79,10 @@ export function RoutesPanel({
                 className={route.state === 'failed' ? 'settings-status-warn' : route.state === 'in use' ? 'engine-route-live' : undefined}
                 title={route.reason}
               >
-                {STATE_WORDS[route.state]}
+                {route.state === 'failed' && route.why ? route.why : STATE_WORDS[route.state]}
               </span>
+              {route.state !== 'failed' && route.why && <span title={route.reason}>{` · ${route.why}`}</span>}
+              {route.link && <span>{` · ${route.link}`}</span>}
             </span>
           }
           control={

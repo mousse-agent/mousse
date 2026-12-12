@@ -89,6 +89,8 @@ export type EngineRoute =
       class: 'lan' | 'tailnet' | 'public' | 'tunnel' | 'ssh' | 'relay' | 'relay_bulk'
       /** A relay connection's destination, `relay://host:port`. */
       destination?: string
+      /** The exact route this computer dialled (`tcp://…`), when the helper names it. */
+      address?: string
     }
   | { kind: 'quic'; class?: 'lan' | 'public' }
 

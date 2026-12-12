@@ -360,12 +360,12 @@ html[data-theme='light'] {
   --surface-soft-rgb: 39, 42, 49;
   --surface-muted-rgb: 17, 19, 24;
   --surface-elevated-rgb: 52, 56, 64;
-  --surface-light-base: #f4eef8;
-  --surface-light-strong: #ebe3f2;
-  --surface-light-soft: #e2d8ec;
-  --surface-light-base-rgb: 244, 238, 248;
-  --surface-light-strong-rgb: 235, 227, 242;
-  --surface-light-soft-rgb: 226, 216, 236;
+  --surface-light-base: #f1f1f5;
+  --surface-light-strong: #e8e8f0;
+  --surface-light-soft: #e1e1eb;
+  --surface-light-base-rgb: 241, 241, 245;
+  --surface-light-strong-rgb: 232, 232, 240;
+  --surface-light-soft-rgb: 225, 225, 235;
   --glass-bg: rgba(var(--surface-base-rgb), 0.58);
   --glass-bg-strong: rgba(var(--surface-strong-rgb), 0.68);
   --glass-bg-soft: rgba(var(--surface-soft-rgb), 0.52);

@@ -143,6 +143,9 @@ describe('which devices work on threads', () => {
     const row = await device(phone.node)
     expect(row.kind).toBe('phone')
     expect(row.caps).not.toContain('settings')
+    // A phone added this way works here in Full access from the start, with nothing else widened.
+    expect(row.policy).toMatchObject({ maxPermissionMode: 'full', terminal: false, editor: false, agentReach: 'launched' })
+    expect(a.runtime().policy.get(phone.node).maxPermissionMode).toBe('full')
     await expect(
       a.request('bridge.setCaps', { node: phone.node, caps: ['read', 'chat', 'write', 'settings'] })
     ).rejects.toMatchObject({ code: 'forbidden' })
@@ -157,6 +160,8 @@ describe('which devices work on threads', () => {
       .db.database.prepare('DELETE FROM net_enrollment_kinds WHERE node=?')
       .run(legacy.node)
     expect((await device(legacy.node)).kind).toBe('unknown')
+    // Only the authority's record makes a device a phone: one with no record stays at the computer default.
+    expect((await device(legacy.node)).policy?.maxPermissionMode).toBe('accept_edits')
     const grant = { node: legacy.node, caps: ['read', 'chat', 'write', 'settings'] }
     await expect(a.request('bridge.setCaps', grant)).rejects.toMatchObject({ code: 'forbidden' })
     expect((await device(legacy.node)).caps).not.toContain('settings')
@@ -167,12 +172,15 @@ describe('which devices work on threads', () => {
     ).rejects.toMatchObject({ code: 'forbidden' })
     await a.request('bridge.setKind', { node: legacy.node, kind: 'computer' })
     expect((await device(legacy.node)).kind).toBe('computer')
+    expect((await device(legacy.node)).policy?.maxPermissionMode).toBe('accept_edits')
     await a.request('bridge.setCaps', grant)
     expect((await device(legacy.node)).caps).toContain('settings')
 
     // Saying it is a phone takes the grant back, and keeps it from coming back.
     await a.request('bridge.setKind', { node: legacy.node, kind: 'phone' })
     expect(await device(legacy.node)).toMatchObject({ kind: 'phone' })
+    // With no saved limit, a device recorded as a phone reads at the phone default.
+    expect((await device(legacy.node)).policy?.maxPermissionMode).toBe('full')
     expect((await device(legacy.node)).caps).not.toContain('settings')
     await expect(a.request('bridge.setCaps', grant)).rejects.toMatchObject({ code: 'forbidden' })
     // This computer's own kind is not the owner's to change, and unknown ids are refused.

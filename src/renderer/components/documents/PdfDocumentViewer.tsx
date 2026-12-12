@@ -1,25 +1,35 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type UIEvent } from 'react'
 import { GlobalWorkerOptions, PasswordResponses, TextLayer, getDocument, type PDFDocumentProxy, type PDFPageProxy } from 'pdfjs-dist'
-import { ArrowShrink, ChevronDown, ChevronUp, Minus, Plus, Search, X } from '../../lib/icons'
+import { ChevronDown, ChevronUp, FitPage, FitWidth, Minus, Plus, Search, X } from '../../lib/icons'
+import { useViewerZoom } from '../fileViewer/FileViewRegion'
+import { isMacPlatform, withShortcut } from '../fileViewer/viewerKeys'
 import { routeLink } from '../../utils/chatLinks'
 import { DelayedLoader } from '../ui/DelayedLoader'
 import {
-  DOC_MAX_ZOOM,
-  DOC_MIN_ZOOM,
   DOC_PAGE_GAP,
   DOC_PAGE_PADDING_TOP,
+  PDF_CSS_UNITS,
+  PDF_MAX_ZOOM,
+  PDF_MIN_ZOOM,
+  anchorAt,
   currentPageNumber,
   findMatchRanges,
   layoutPages,
-  pageDisplayWidth,
-  stepZoom,
-  visiblePageIndices
+  pageLeft,
+  pdfPageWidth,
+  pointOf,
+  stepPdfZoom,
+  visiblePageIndices,
+  type PageAnchor,
+  type PdfZoom
 } from './pdfLayout'
 
 GlobalWorkerOptions.workerSrc = new URL('pdfjs-dist/build/pdf.worker.min.mjs', import.meta.url).toString()
 
 const MAX_PAGES = 2000
-const MAX_CANVAS_SIDE = 4096
+/** A page's bitmap is at most this many pixels across or down, and this many in all (64 MB): past that it is drawn coarser. */
+const MAX_CANVAS_SIDE = 8192
+const MAX_CANVAS_PIXELS = 16 * 1024 * 1024
 const MAX_FIND_TEXT = 4 * 1024 * 1024
 const MAX_SAVED_POSITIONS = 30
 const HTTP_URL = /^https?:\/\//i
@@ -27,7 +37,9 @@ const HTTP_URL = /^https?:\/\//i
 interface SavedPosition {
   page: number
   scrollTop: number
-  zoom: number | null
+  zoom: PdfZoom
+  /** Where the reader was (and where in the view), kept whatever the view's size when the PDF shows again. */
+  anchor?: { anchor: PageAnchor; y: number; x: number } | null
 }
 
 const savedPositions = new Map<string, SavedPosition>()
@@ -136,6 +148,7 @@ interface PdfPageProps {
   width: number
   height: number
   top: number
+  left: number
   findQuery: string
   activeMatchOnPage: number | null
   activeMatchSeq: number
@@ -149,13 +162,14 @@ function PdfPageView({
   width,
   height,
   top,
+  left,
   findQuery,
   activeMatchOnPage,
   activeMatchSeq,
   onAspectRatio,
   onNavigatePage
 }: PdfPageProps) {
-  const canvasRef = useRef<HTMLCanvasElement>(null)
+  const canvasHostRef = useRef<HTMLDivElement>(null)
   const textLayerRef = useRef<HTMLDivElement>(null)
   const [links, setLinks] = useState<PdfLinkBox[]>([])
   const [pageError, setPageError] = useState<string | null>(null)
@@ -185,21 +199,29 @@ function PdfPageView({
         const cssScale = baseViewport.width > 0 ? width / baseViewport.width : 1
         const viewport = page.getViewport({ scale: cssScale })
 
-        const canvas = canvasRef.current
-        if (canvas && !cancelled) {
-          const dpr = Math.min(window.devicePixelRatio || 1, 2)
-          const pixelScale = Math.min(dpr, MAX_CANVAS_SIDE / Math.max(1, viewport.width, viewport.height))
-          const pixelWidth = Math.max(1, Math.floor(viewport.width * pixelScale))
-          const pixelHeight = Math.max(1, Math.floor(viewport.height * pixelScale))
+        const host = canvasHostRef.current
+        if (host && !cancelled) {
+          // One bitmap pixel per device pixel of the page's box, so text is as sharp as the screen draws it, unless
+          // the page is so large at this zoom that its bitmap would be too.
+          const dpr = Math.min(window.devicePixelRatio || 1, 3)
+          const boxWidth = Math.max(1, width)
+          const boxHeight = Math.max(1, height)
+          const pixelScale = Math.min(dpr, MAX_CANVAS_SIDE / Math.max(boxWidth, boxHeight), Math.sqrt(MAX_CANVAS_PIXELS / (boxWidth * boxHeight)))
+          const pixelWidth = Math.max(1, Math.round(boxWidth * pixelScale))
+          const pixelHeight = Math.max(1, Math.round(boxHeight * pixelScale))
+          // Drawn apart and swapped in when done: the page keeps its last drawing, stretched, while a new zoom draws.
+          const canvas = document.createElement('canvas')
           canvas.width = pixelWidth
           canvas.height = pixelHeight
           const ctx = canvas.getContext('2d', { alpha: false })
           if (ctx) {
             ctx.fillStyle = '#ffffff'
             ctx.fillRect(0, 0, pixelWidth, pixelHeight)
-            const transform = pixelScale !== 1 ? [pixelScale, 0, 0, pixelScale, 0, 0] : undefined
+            const transform = [pixelWidth / viewport.width, 0, 0, pixelHeight / viewport.height, 0, 0]
             renderTask = page.render({ canvas, canvasContext: ctx, viewport, transform })
             await renderTask.promise
+            if (cancelled) return
+            host.replaceChildren(canvas)
           }
         }
 
@@ -257,6 +279,8 @@ function PdfPageView({
       try { textLayer?.cancel() } catch { /* ignore */ }
       try { pageRef?.cleanup() } catch { /* ignore */ }
     }
+    // `height` follows `width` (the page's own shape) but for rounding.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pdf, index, width, onAspectRatio])
 
   useEffect(() => {
@@ -271,9 +295,9 @@ function PdfPageView({
     <div
       className="doc-viewer-page"
       data-page-number={index + 1}
-      style={{ top, width, height }}
+      style={{ top, left, width, height }}
     >
-      <canvas ref={canvasRef} />
+      <div ref={canvasHostRef} className="doc-viewer-canvas" />
       <div ref={textLayerRef} className="doc-viewer-text-layer" />
       {pageError && <div className="doc-viewer-page-error" role="alert">{pageError}</div>}
       {links.length > 0 && (
@@ -316,8 +340,9 @@ export default function PdfDocumentViewer({ path, data, compact = false }: { pat
   const [passwordInput, setPasswordInput] = useState('')
   const [passwordAttempt, setPasswordAttempt] = useState<string | undefined>(undefined)
 
-  const [zoom, setZoom] = useState<number | null>(initial?.zoom ?? null)
-  const [viewportSize, setViewportSize] = useState({ width: 640, height: 600 })
+  const [zoom, setZoom] = useState<PdfZoom>(initial?.zoom ?? 'width')
+  // The view's size without its scroll bars, and where it starts in the window (pages start on whole device pixels).
+  const [viewportSize, setViewportSize] = useState({ width: 640, height: 600, left: 0, top: 0, pixelRatio: 1 })
   const [scrollTop, setScrollTop] = useState(initial?.scrollTop ?? 0)
   const [pageInput, setPageInput] = useState(String(initial?.page ?? 1))
 
@@ -327,12 +352,14 @@ export default function PdfDocumentViewer({ path, data, compact = false }: { pat
   const [activeMatch, setActiveMatch] = useState(0)
   const [activeMatchSeq, setActiveMatchSeq] = useState(0)
 
+  const rootRef = useRef<HTMLDivElement>(null)
   const viewportRef = useRef<HTMLDivElement>(null)
   const findInputRef = useRef<HTMLInputElement>(null)
   const pageTextsRef = useRef<string[] | null>(null)
   const pendingRestoreRef = useRef<SavedPosition | null>(initial ?? null)
-  const zoomAnchorRef = useRef<number | null>(null)
-  const scrollStateRef = useRef({ scrollTop: initial?.scrollTop ?? 0, zoom: initial?.zoom ?? null, page: initial?.page ?? 1 })
+  /** Where the reader is: kept in place when the pages are laid out again (a zoom, a new view size, full screen). */
+  const anchorRef = useRef<{ anchor: PageAnchor; y: number; x: number } | null>(null)
+  const scrollStateRef = useRef<SavedPosition>({ scrollTop: initial?.scrollTop ?? 0, zoom: initial?.zoom ?? 'width', page: initial?.page ?? 1, anchor: initial?.anchor ?? null })
 
   // Load or reload the PDF document inside PDF.js's worker with local offline CMap assets.
   useEffect(() => {
@@ -416,11 +443,14 @@ export default function PdfDocumentViewer({ path, data, compact = false }: { pat
     if (!node) return
     const measure = () => {
       const rect = node.getBoundingClientRect()
-      if (rect.width > 0 && rect.height > 0) {
+      const width = node.clientWidth
+      const height = node.clientHeight
+      if (width > 0 && height > 0) {
+        const next = { width, height, left: rect.left + node.clientLeft, top: rect.top + node.clientTop, pixelRatio: window.devicePixelRatio || 1 }
         setViewportSize((prev) =>
-          Math.abs(prev.width - rect.width) < 1 && Math.abs(prev.height - rect.height) < 1
+          Math.abs(prev.width - next.width) < 1 && Math.abs(prev.height - next.height) < 1 && Math.abs(prev.left - next.left) < 0.01 && Math.abs(prev.top - next.top) < 0.01 && prev.pixelRatio === next.pixelRatio
             ? prev
-            : { width: rect.width, height: rect.height }
+            : next
         )
       }
     }
@@ -428,20 +458,29 @@ export default function PdfDocumentViewer({ path, data, compact = false }: { pat
     if (typeof ResizeObserver === 'undefined') return
     const observer = new ResizeObserver(measure)
     observer.observe(node)
+    // Full screen moves the view without always resizing it.
+    const root = rootRef.current
+    if (root) observer.observe(root)
     return () => observer.disconnect()
   }, [pdf])
 
   const horizontalMargin = compact ? 20 : 28
+  const viewSize = useMemo(() => ({ width: viewportSize.width, height: viewportSize.height }), [viewportSize.width, viewportSize.height])
   const layout = useMemo(
     () =>
       layoutPages(
         aspectRatios,
-        (index) => pageDisplayWidth(viewportSize.width, zoom, naturalWidths[index] ?? 612, horizontalMargin),
+        (index) => pdfPageWidth(zoom, viewSize, naturalWidths[index] ?? 612, aspectRatios[index] ?? 1.294, horizontalMargin),
         DOC_PAGE_GAP,
         DOC_PAGE_PADDING_TOP
       ),
-    [aspectRatios, viewportSize.width, zoom, naturalWidths, horizontalMargin]
+    [aspectRatios, viewSize, zoom, naturalWidths, horizontalMargin]
   )
+  const contentWidth = Math.max(viewportSize.width, layout.maxWidth + horizontalMargin)
+  const layoutRef = useRef(layout)
+  layoutRef.current = layout
+  const contentWidthRef = useRef(contentWidth)
+  contentWidthRef.current = contentWidth
 
   const visibleIndices = useMemo(
     () => visiblePageIndices(layout.boxes, scrollTop, viewportSize.height, 1),
@@ -453,9 +492,17 @@ export default function PdfDocumentViewer({ path, data, compact = false }: { pat
     [layout.boxes, scrollTop, viewportSize.height]
   )
 
+  /** The anchor at a point of the view (`y` down from its top, `x` across from its left). */
+  const anchorAtView = useCallback((y: number, x: number) => {
+    const node = viewportRef.current
+    if (!node) return null
+    const anchor = anchorAt(layoutRef.current.boxes, node.scrollTop + y, node.scrollLeft + x, contentWidthRef.current)
+    return anchor ? { anchor, y, x } : null
+  }, [])
+
   useEffect(() => {
     setPageInput(String(currentPage))
-    scrollStateRef.current = { scrollTop, zoom, page: currentPage }
+    scrollStateRef.current = { scrollTop, zoom, page: currentPage, anchor: anchorRef.current }
   }, [currentPage, scrollTop, zoom])
 
   // Persist scroll/page/zoom across reloads and tab switches.
@@ -463,30 +510,51 @@ export default function PdfDocumentViewer({ path, data, compact = false }: { pat
     rememberPosition(path, scrollStateRef.current)
   }, [path])
 
+  // Laid out again (a zoom, a new size, full screen, a page's real shape): the reader stays where they were.
   useLayoutEffect(() => {
+    const node = viewportRef.current
+    if (!node || layout.boxes.length === 0) return
     const pending = pendingRestoreRef.current
-    const node = viewportRef.current
-    if (!pending || !node || layout.boxes.length === 0) return
-    pendingRestoreRef.current = null
-    const targetScroll = Math.min(pending.scrollTop, Math.max(0, layout.totalHeight - viewportSize.height))
-    node.scrollTop = targetScroll
+    if (pending) {
+      pendingRestoreRef.current = null
+      if (pending.anchor) anchorRef.current = pending.anchor
+      else {
+        node.scrollTop = Math.min(pending.scrollTop, Math.max(0, layout.totalHeight - viewportSize.height))
+        anchorRef.current = anchorAtView(0, node.clientWidth / 2)
+        setScrollTop(node.scrollTop)
+        return
+      }
+    }
+    const kept = anchorRef.current
+    if (!kept) return
+    const point = pointOf(layout.boxes, kept.anchor, contentWidth)
+    if (!point) return
+    node.scrollTop = Math.max(0, Math.round(point.y - kept.y))
+    node.scrollLeft = Math.max(0, Math.round(point.x - kept.x))
     setScrollTop(node.scrollTop)
-  }, [layout.boxes.length, layout.totalHeight, viewportSize.height])
+  }, [layout, contentWidth, viewportSize.height, anchorAtView])
 
-  const changeZoom = useCallback((next: number | null) => {
+  const onViewportScroll = (event: UIEvent<HTMLDivElement>) => {
+    const node = event.currentTarget
+    setScrollTop(node.scrollTop)
+    anchorRef.current = anchorAtView(0, node.clientWidth / 2)
+  }
+
+  /** A new zoom, keeping the point at `at` (in the window) where it is; the view's middle by default. */
+  const changeZoom = useCallback((next: PdfZoom, at?: { clientX: number; clientY: number }) => {
     const node = viewportRef.current
-    zoomAnchorRef.current = node && layout.totalHeight > 0 ? node.scrollTop / layout.totalHeight : null
+    if (node) {
+      const rect = node.getBoundingClientRect()
+      const y = at ? at.clientY - rect.top : next === 'page' ? 0 : node.clientHeight / 2
+      const x = at ? at.clientX - rect.left : node.clientWidth / 2
+      const kept = anchorAtView(Math.max(0, Math.min(node.clientHeight, y)), Math.max(0, Math.min(node.clientWidth, x)))
+      // Fitting a page brings the page being read to the top of the view, whole.
+      anchorRef.current = next === 'page' && kept
+        ? { anchor: { index: kept.anchor.index, down: 0, across: 0.5 }, y: DOC_PAGE_GAP - 2, x: node.clientWidth / 2 }
+        : kept
+    }
     setZoom(next)
-  }, [layout.totalHeight])
-
-  useLayoutEffect(() => {
-    const anchor = zoomAnchorRef.current
-    const node = viewportRef.current
-    if (anchor === null || !node || layout.totalHeight <= 0) return
-    zoomAnchorRef.current = null
-    node.scrollTop = Math.round(anchor * layout.totalHeight)
-    setScrollTop(node.scrollTop)
-  }, [layout.totalHeight])
+  }, [anchorAtView])
 
   const handleAspectRatio = useCallback((index: number, ratio: number, naturalWidth: number) => {
     setAspectRatios((prev) => {
@@ -511,7 +579,8 @@ export default function PdfDocumentViewer({ path, data, compact = false }: { pat
     const nextTop = Math.max(0, box.top - DOC_PAGE_PADDING_TOP)
     node.scrollTop = nextTop
     setScrollTop(node.scrollTop)
-  }, [layout.boxes])
+    anchorRef.current = anchorAtView(0, node.clientWidth / 2)
+  }, [layout.boxes, anchorAtView])
 
   const scrollToPageRef = useRef(scrollToPage)
   scrollToPageRef.current = scrollToPage
@@ -577,12 +646,23 @@ export default function PdfDocumentViewer({ path, data, compact = false }: { pat
     }
   }
 
+  // The zoom shown: the page being read's width over its actual size.
   const effectiveZoom = useMemo(() => {
-    if (zoom !== null) return zoom
-    const firstNatural = naturalWidths[0] ?? 612
-    const rendered = pageDisplayWidth(viewportSize.width, null, firstNatural, horizontalMargin)
-    return firstNatural > 0 ? rendered / firstNatural : 1
-  }, [zoom, naturalWidths, viewportSize.width, horizontalMargin])
+    if (typeof zoom === 'number') return zoom
+    const index = Math.max(0, Math.min(layout.boxes.length - 1, currentPage - 1))
+    const natural = (naturalWidths[index] ?? 612) * PDF_CSS_UNITS
+    const shown = layout.boxes[index]?.width ?? natural
+    return natural > 0 ? shown / natural : 1
+  }, [zoom, naturalWidths, layout.boxes, currentPage])
+
+  const canZoomOut = effectiveZoom > PDF_MIN_ZOOM + 0.005
+  const canZoomIn = effectiveZoom < PDF_MAX_ZOOM - 0.005
+  const zoomBy = useCallback((how: 'in' | 'out' | 'reset', at?: { clientX: number; clientY: number }) => {
+    if (how === 'reset') changeZoom(1, at)
+    // Past the ladder's end (a huge page fitted below the smallest zoom) a step changes nothing, as the bar's buttons.
+    else if (how === 'in' ? canZoomIn : canZoomOut) changeZoom(stepPdfZoom(effectiveZoom, how === 'in' ? 1 : -1), at)
+  }, [changeZoom, effectiveZoom, canZoomIn, canZoomOut])
+  useViewerZoom(rootRef, pdf ? { zoom: (how) => zoomBy(how), wheel: (direction, at) => zoomBy(direction > 0 ? 'in' : 'out', at) } : null)
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     const command = event.ctrlKey || event.metaKey
@@ -614,9 +694,10 @@ export default function PdfDocumentViewer({ path, data, compact = false }: { pat
 
   const activeMatchEntry = matches[activeMatch]
   const truncated = totalPages > MAX_PAGES
+  const percent = `${Math.round(effectiveZoom * 100)}%`
 
   return (
-    <div className={`doc-viewer${compact ? ' is-compact' : ''}`} data-doc-kind="pdf" tabIndex={-1} onKeyDown={handleKeyDown}>
+    <div ref={rootRef} className={`doc-viewer${compact ? ' is-compact' : ''}`} data-doc-kind="pdf" tabIndex={-1} onKeyDown={handleKeyDown}>
       <div className="doc-viewer-bar" role="toolbar" aria-label="PDF controls">
         <form className="doc-viewer-group" onSubmit={submitPageJump}>
           <input
@@ -635,48 +716,40 @@ export default function PdfDocumentViewer({ path, data, compact = false }: { pat
           )}
         </form>
 
-        <div className="doc-viewer-group">
+        <div className="doc-viewer-group" role="group" aria-label="Zoom">
           <button
             type="button"
             className="doc-viewer-btn"
             aria-label="Zoom out"
-            title="Zoom out"
-            disabled={effectiveZoom <= DOC_MIN_ZOOM + 0.01}
-            onClick={() => changeZoom(stepZoom(effectiveZoom, -1))}
+            title={withShortcut('Zoom out', 'out')}
+            disabled={!pdf || !canZoomOut}
+            onClick={() => zoomBy('out')}
           >
             <Minus size={14} strokeWidth={2} />
           </button>
-          <button
-            type="button"
-            className="doc-viewer-btn"
-            aria-label={zoom === null ? 'Fit width active' : 'Fit width'}
-            title="Fit width"
-            aria-pressed={zoom === null}
-            onClick={() => changeZoom(null)}
-          >
-            {zoom === null ? 'Fit' : `${Math.round(zoom * 100)}%`}
-          </button>
+          <span className="doc-viewer-meta file-zoom-value" aria-label={`Zoom ${percent}`} title="Zoom">{pdf ? percent : '–'}</span>
           <button
             type="button"
             className="doc-viewer-btn"
             aria-label="Zoom in"
-            title="Zoom in"
-            disabled={effectiveZoom >= DOC_MAX_ZOOM - 0.01}
-            onClick={() => changeZoom(stepZoom(effectiveZoom, 1))}
+            title={withShortcut('Zoom in', 'in')}
+            disabled={!pdf || !canZoomIn}
+            onClick={() => zoomBy('in')}
           >
             <Plus size={14} strokeWidth={2} />
           </button>
-          {zoom !== null && (
-            <button
-              type="button"
-              className="doc-viewer-btn"
-              aria-label="Reset zoom to fit width"
-              title="Fit width"
-              onClick={() => changeZoom(null)}
-            >
-              <ArrowShrink size={14} strokeWidth={2} />
-            </button>
-          )}
+        </div>
+
+        <div className="doc-viewer-group" role="group" aria-label="Fit">
+          <button type="button" className="doc-viewer-btn" aria-label="Fit width" title="Fit width" aria-pressed={zoom === 'width'} disabled={!pdf} onClick={() => changeZoom('width')}>
+            <FitWidth size={14} strokeWidth={2} />
+          </button>
+          <button type="button" className="doc-viewer-btn" aria-label="Fit page" title="Fit page" aria-pressed={zoom === 'page'} disabled={!pdf} onClick={() => changeZoom('page')}>
+            <FitPage size={14} strokeWidth={2} />
+          </button>
+          <button type="button" className="doc-viewer-btn doc-viewer-btn-text" aria-label="Actual size" title={withShortcut('Actual size', 'reset')} aria-pressed={zoom === 1} disabled={!pdf} onClick={() => zoomBy('reset')}>
+            1:1
+          </button>
         </div>
 
         <div className="doc-viewer-spacer" />
@@ -717,7 +790,7 @@ export default function PdfDocumentViewer({ path, data, compact = false }: { pat
             type="button"
             className="doc-viewer-btn"
             aria-label="Find in PDF"
-            title="Find in PDF (Ctrl+F)"
+            title={`Find in PDF (${isMacPlatform() ? '⌘F' : 'Ctrl+F'})`}
             disabled={!pdf}
             onClick={() => {
               setFindOpen(true)
@@ -756,9 +829,9 @@ export default function PdfDocumentViewer({ path, data, compact = false }: { pat
         <div
           ref={viewportRef}
           className="doc-viewer-viewport"
-          onScroll={(event) => setScrollTop(event.currentTarget.scrollTop)}
+          onScroll={onViewportScroll}
         >
-          <div className="doc-viewer-pages" style={{ height: layout.totalHeight, minWidth: layout.maxWidth + horizontalMargin }}>
+          <div className="doc-viewer-pages" style={{ height: layout.totalHeight, width: contentWidth }}>
             {visibleIndices.map((pageIndex) => {
               const box = layout.boxes[pageIndex]!
               return (
@@ -769,6 +842,7 @@ export default function PdfDocumentViewer({ path, data, compact = false }: { pat
                   width={box.width}
                   height={box.height}
                   top={box.top}
+                  left={pageLeft(contentWidth, box.width, viewportSize.left, viewportSize.pixelRatio)}
                   findQuery={findOpen ? findQuery : ''}
                   activeMatchOnPage={activeMatchEntry?.pageIndex === pageIndex ? activeMatchEntry.offsetInPage : null}
                   activeMatchSeq={activeMatchSeq}

@@ -316,20 +316,24 @@ describe('work a usage limit stopped', () => {
     expect(f.store.dispatches(workId)).toHaveLength(3)
   })
 
-  it('under the owner\'s own pause it waits for the reset time itself, and Resume tries at once', async () => {
+  it('under the owner\'s own pause it waits past the reset time for Resume, which tries at once', async () => {
     await f.bots.reconcileOnStartup()
-    f.bots.pauseBot(botId)
     const until = new Date(f.clock.now + HOUR).toISOString()
     const { workId } = await work()
     await limitedOut(workId, until)
+    f.bots.pauseBot(botId)
     expect(f.store.activation(workId)).toMatchObject({ status: 'blocked', endReason: 'usage_limit' })
     expect(f.store.registry(botId)!.pausedReason).toBe('owner')
     await f.tickSchedules(new Date(f.clock.now + 10 * 60_000))
     expect(f.store.dispatch(workId, 3)!.runId).toBeNull()
     f.limited.clear()
+    // The limit reset, but the owner's pause still holds it.
     await f.tickSchedules(new Date(Date.parse(until) + 60_000))
-    expect(f.store.dispatch(workId, 3)!.runId).not.toBeNull()
+    expect(f.store.dispatch(workId, 3)!.runId).toBeNull()
     expect(f.store.registry(botId)!.pausedReason).toBe('owner')
+    await f.bots.resumeBot(botId)
+    await flush()
+    expect(f.store.dispatch(workId, 3)!.runId).not.toBeNull()
   })
 
   it('the owner\'s Continue is refused with a plain message; Resume is the way to try now', async () => {

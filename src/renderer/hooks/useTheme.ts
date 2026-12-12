@@ -109,11 +109,17 @@ function applyGrayTint(theme: ThemeId, accent: string, userTheme: boolean): void
   }
 }
 
-function applyLightSurfaces(theme: ThemeId): void {
+function applyLightSurfaces(theme: ThemeId, userTheme: UserTheme | undefined): void {
   if (!themeUsesLightSurfaces(theme)) return
   const root = document.documentElement
   for (const [name, value] of Object.entries(LIGHT_SURFACE_VARS)) {
     root.style.setProperty(name, value)
+  }
+  // Keep the chosen RGB tint for fills. Light supplies darker ink in the same hue.
+  if (!userTheme) {
+    root.style.removeProperty('--accent')
+    root.style.removeProperty('--accent-hover')
+    root.style.removeProperty('--gradient-accent')
   }
   for (const name of LIGHT_THEME_CSS_OWNED_VARS) {
     root.style.removeProperty(name)
@@ -239,7 +245,7 @@ function applyAppearance(appearance: AppearanceSettings): void {
   const accent = userTheme?.accent || normalized.accentColor
   applyAccent(accent)
   applyFixedSurfaces(normalized.theme)
-  applyLightSurfaces(normalized.theme)
+  applyLightSurfaces(normalized.theme, userTheme)
   applyVsCodeTheme(normalized.theme)
   applyGrayTint(normalized.theme, accent, Boolean(userTheme))
   applyLayoutTokens(normalized.theme)

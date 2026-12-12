@@ -12,3 +12,7 @@ export function botState(input: { paused: boolean; error?: BotError; openAsks: n
   if (input.liveActivations > 0) return 'working'
   return 'idle'
 }
+
+/** The quiet line a paused bot's chat shows once per pause when the owner writes: their message waits for Resume. */
+export const PAUSED_HINT_PREFIX = 'bm_paused_'
+export const PAUSED_HINT_TEXT = 'Paused. Your message will be answered when you resume.'

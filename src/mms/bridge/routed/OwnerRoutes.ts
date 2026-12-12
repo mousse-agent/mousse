@@ -847,6 +847,9 @@ export class OwnerRoutes {
       // whenever it uses Git there: as much as a terminal, so the same switch.
       if (method === 'projects.trustGitSettings' && !this.options.policy.get(node).terminal)
         throw new DomainRpcError('forbidden', "Trusting a repository's Git settings on that computer needs terminal access to it.")
+      // Trusting a folder Git refuses changes the person's global Git config there: the same switch.
+      if (method === 'orchestrator.trustSetupFolder' && !this.options.policy.get(node).terminal)
+        throw new DomainRpcError('forbidden', "Trusting a project's folder for Git on that computer needs terminal access to it.")
       // Terminals: a device whose terminal switch is on (the row's own check) works in every terminal of the thread, as
       // a window here does (the `owned` check above holds it to the thread's); it takes a slot before it starts one,
       // and each numbered input is applied once.

@@ -910,11 +910,11 @@ html.platform-darwin .titlebar-left {
 }
 
 .turn-edits-add {
-  color: #3dd68c;
+  color: var(--diff-add, #3dd68c);
 }
 
 .turn-edits-del {
-  color: #f07178;
+  color: var(--diff-del, #f07178);
 }
 
 .turn-edits-files {
@@ -4822,7 +4822,7 @@ html[data-theme='high-contrast'] {
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-  background: var(--terminal-bg);
+  background: var(--editor-bg, var(--terminal-bg));
 }
 
 .files-monaco-editor > section {
@@ -4836,7 +4836,7 @@ html[data-theme='high-contrast'] {
 .files-asset-preview { flex: 1; min-width: 0; min-height: 0; width: 100%; border: 0; background: var(--terminal-bg); }
 div.files-asset-preview { display: grid; place-items: center; overflow: auto; padding: 24px; }
 .files-asset-preview img, .files-asset-preview video { display: block; max-width: 100%; max-height: 100%; object-fit: contain; }
-.files-text-preview { flex: 1; min-height: 0; overflow: auto; padding: 28px clamp(24px, 6vw, 72px); color: var(--text-primary); background: var(--terminal-bg); }
+.files-text-preview { flex: 1; min-height: 0; overflow: auto; padding: 28px clamp(24px, 6vw, 72px); color: var(--text-primary); background: var(--editor-bg, var(--terminal-bg)); }
 .files-text-preview > :first-child { margin-top: 0; }
 .files-text-preview > :last-child { margin-bottom: 0; }
 /* A Markdown preview with reading choices: side margins, a text size that scales each block (code, tables and
@@ -4914,7 +4914,7 @@ div.files-asset-preview { display: grid; place-items: center; overflow: auto; pa
 
 .file-tree-icon {
   flex-shrink: 0;
-  opacity: 0.75;
+  opacity: var(--secondary-opacity, 0.75);
 }
 
 .file-tree-name {
@@ -5547,7 +5547,7 @@ div.files-asset-preview { display: grid; place-items: center; overflow: auto; pa
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-  background: var(--terminal-bg);
+  background: var(--editor-bg, var(--terminal-bg));
 }
 
 .git-diff-content > section {
@@ -5756,7 +5756,7 @@ div.files-asset-preview { display: grid; place-items: center; overflow: auto; pa
   font: inherit;
   font-size: 12px;
   color: var(--text-primary);
-  background: var(--terminal-bg);
+  background: var(--editor-bg, var(--terminal-bg));
   border: 1px solid rgba(var(--accent-rgb), 0.18);
   border-radius: 6px;
 }
@@ -5808,7 +5808,7 @@ div.files-asset-preview { display: grid; place-items: center; overflow: auto; pa
   padding: 24px;
   color: var(--text-secondary);
   font-size: 13px;
-  background: var(--terminal-bg);
+  background: var(--editor-bg, var(--terminal-bg));
 }
 
 .review-placeholder-sides {
@@ -7027,7 +7027,14 @@ html[data-theme='high-contrast'] .composer-input::placeholder {
 /* A file a reply of another computer's thread hands over, opened read-only from its chip. */
 .handed-file-viewer-state { margin: 0 0 12px; color: var(--text-secondary); font-size: 12.5px; }
 .modal-footer > .handed-file-save { gap: 6px; padding: 0 12px 0 10px; }
-.handed-file-viewer-image { display: block; max-width: 100%; max-height: 70vh; margin: 0 auto; object-fit: contain; }
+.handed-file-viewer-frame { display: flex; flex-direction: column; height: min(70vh, 640px); min-height: 0; }
+/* Full screen: the file fills the window under a bar with its name and the way back. */
+.handed-file-region.is-file-full-screen .handed-file-viewer-frame,
+.handed-file-region.is-file-full-screen .handed-file-viewer-text { flex: 1 1 0; height: auto; }
+.handed-file-region.is-file-full-screen > :not(.handed-file-full-bar) { flex: 1 1 0; min-height: 0; }
+.handed-file-region.is-file-full-screen .doc-viewer { flex: 1 1 0; min-height: 0; }
+.handed-file-full-bar { display: flex; flex: none; align-items: center; gap: 8px; padding: 8px 12px 8px 18px; border-bottom: 1px solid rgba(var(--accent-pale-rgb), .1); }
+.handed-file-full-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 600; }
 /* Its text as the Files panel shows it (code, or rendered Markdown), in a box the editor fills. */
 .handed-file-viewer-text { display: flex; flex-direction: column; height: min(70vh, 640px); min-height: 0; }
 

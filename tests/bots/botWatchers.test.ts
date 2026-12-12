@@ -281,7 +281,8 @@ describe('a watcher ends and wakes the bot once', () => {
     await finish(f, followUp.payload, 'completed', { text: 'Both stages passed.' })
     const reply = chatOf(f, botId).find((message) => message.text.startsWith('Both stages passed.'))!
     expect(reply.cards).toHaveLength(2)
-    f.bots.service.pause(botId)
+    // At a usage limit the wake is said as a line (the owner's Pause holds it instead).
+    f.store.setPaused(botId, 'usage_limit', new Date(f.clock.now + 60 * 60_000).toISOString())
     await f.bots.deliverDueReminders()
     const reportId = `bm_${second.watcherId}`
     expect(chatOf(f, botId).find((message) => message.id === reportId)?.text).toContain('Recap the private second stage.')

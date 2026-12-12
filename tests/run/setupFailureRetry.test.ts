@@ -147,6 +147,65 @@ describe('a thread whose project folder is gone (#2847)', () => {
   }, 90_000)
 })
 
+describe('Trust this folder, on a thread whose project folder Git refuses (another account owns it)', () => {
+  let home: string | undefined
+  let previousHome: string | undefined
+  let previousConfig: string | undefined
+  let daemon: Phase6Daemon | undefined
+
+  afterEach(async () => {
+    await daemon?.stop().catch(() => undefined)
+    daemon = undefined
+    if (previousHome === undefined) delete process.env.MOUSSE_HOME
+    else process.env.MOUSSE_HOME = previousHome
+    if (previousConfig === undefined) delete process.env.GIT_CONFIG_GLOBAL
+    else process.env.GIT_CONFIG_GLOBAL = previousConfig
+    if (home) rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
+    home = undefined
+  })
+
+  it("trusts only the folder Git named, and only when it is the thread's project folder", async () => {
+    home = mkdtempSync(join(tmpdir(), 'mousse-trust-folder-'))
+    previousHome = process.env.MOUSSE_HOME
+    process.env.MOUSSE_HOME = home
+    previousConfig = process.env.GIT_CONFIG_GLOBAL
+    const config = join(home, 'global.gitconfig')
+    writeFileSync(config, '')
+    process.env.GIT_CONFIG_GLOBAL = config
+    const projectDir = join(home, 'project'); mkdirSync(projectDir)
+    git(projectDir, 'init', '-q')
+    const d = (daemon = phase6Daemon(home, [piAdapter(() => 'ok')]))
+    const project = d.projects.openProject(projectDir)
+    const thread = d.store.createThread('New Chat', project.id)
+    await d.orch.ensureSessionLoaded(thread.id)
+    const action = { via: 'button' as const, label: 'Trust this folder' }
+    const trusted = (): string => { try { return git(home!, 'config', '--file', config, '--get-all', 'safe.directory') } catch { return '' } }
+    const failWith = (detail: string): void => d.store.setThreadSetupFailure(thread.id, { reason: "Couldn't create the worktree: Git doesn't trust the project's folder.", detail, at: new Date().toISOString(), retryable: false })
+
+    // No failure, or one Git's ownership check did not cause: nothing to trust.
+    await expect(d.orch.trustSetupFolder(thread.id, action)).rejects.toMatchObject({ code: 'nothing_to_trust' })
+    failWith("fatal: '/x' already exists")
+    await expect(d.orch.trustSetupFolder(thread.id, action)).rejects.toMatchObject({ code: 'nothing_to_trust' })
+
+    // A folder that is not this project's is never trusted.
+    const elsewhere = join(home, 'elsewhere').replace(/\\/g, '/')
+    failWith(`fatal: detected dubious ownership in repository at '${elsewhere}'`)
+    await expect(d.orch.trustSetupFolder(thread.id, action)).rejects.toMatchObject({ code: 'nothing_to_trust' })
+    expect(trusted()).toBe('')
+
+    // The project's folder, as Git writes it, is added once.
+    const named = projectDir.replace(/\\/g, '/')
+    failWith(`fatal: detected dubious ownership in repository at '${named}'\nTo add an exception for this directory, call:\n\n\tgit config --global --add safe.directory ${named}`)
+    // Only for the failure the person saw.
+    await expect(d.orch.trustSetupFolder(thread.id, action, '2000-01-01T00:00:00.000Z')).rejects.toMatchObject({ code: 'nothing_to_trust' })
+    expect(trusted()).toBe('')
+    const seen = d.store.getThread(thread.id)!.setupFailure!.at
+    await expect(d.orch.trustSetupFolder(thread.id, action, seen)).resolves.toEqual({ path: named, added: true })
+    await expect(d.orch.trustSetupFolder(thread.id, action)).resolves.toEqual({ path: named, added: false })
+    expect(trusted()).toBe(named)
+  }, 60_000)
+})
+
 describe('setupFailureReason', () => {
   it('says a too-long path in plain words', () => {
     expect(setupFailureReason("fatal: could not create leading directories of 'C:/x': Filename too long")).toMatch(/path is too long/)

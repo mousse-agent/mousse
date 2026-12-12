@@ -37,9 +37,10 @@
 }
 .app .sliding-threads-pane.is-expanded > .resizer-threads { opacity: 1; }
 
+/* Placed against .app-workspace (position: relative, app.css), which already starts at the rail's right edge. */
 .app .sliding-threads-pane--overlay {
   position: absolute;
-  left: var(--navigation-rail-width);
+  left: 0;
   top: 0;
   bottom: 0;
   width: var(--threads-pane-width);

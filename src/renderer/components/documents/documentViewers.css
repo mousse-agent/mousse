@@ -10,7 +10,7 @@
   min-height: 0;
   width: 100%;
   height: 100%;
-  background: var(--terminal-bg, var(--bg-primary));
+  background: var(--editor-bg, var(--terminal-bg, var(--bg-primary)));
   color: var(--text-primary);
 }
 
@@ -79,6 +79,13 @@
 .doc-viewer-btn[aria-pressed='true'] {
   color: var(--text-primary);
   background: color-mix(in srgb, var(--text-primary) 10%, transparent);
+}
+
+.doc-viewer-btn-text {
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  font-variant-numeric: tabular-nums;
 }
 
 .doc-viewer-btn:disabled {
@@ -160,6 +167,11 @@
   overflow: auto;
 }
 
+/* The width a PDF page fits never changes as the scroll bar comes and goes (it is measured without the bar). */
+.doc-viewer[data-doc-kind='pdf'] .doc-viewer-viewport {
+  scrollbar-gutter: stable;
+}
+
 .doc-viewer-pages {
   position: relative;
   margin: 0 auto;
@@ -181,7 +193,14 @@
   overflow: hidden;
 }
 
-.doc-viewer-page canvas {
+/* A PDF's pages are placed on whole device pixels by the viewer (`pageLeft`): a page half a pixel off is drawn blurred. */
+.doc-viewer[data-doc-kind='pdf'] .doc-viewer-page {
+  transform: none;
+}
+
+.doc-viewer-page > canvas,
+.doc-viewer-canvas,
+.doc-viewer-canvas canvas {
   display: block;
   width: 100%;
   height: 100%;

@@ -3835,15 +3835,18 @@ it("a chat card's call that finishes while the bot is paused starts its result t
   await flush()
   expect(f.bots.actions.get(action.id)!.status).toBe('done')
   expect(resultTurns(t.botId).map(row => row.status)).toEqual(['queued'])
-  // The owner's own message still gets its turn while paused; the result turn still waits behind nothing.
+  // The owner's own message waits for Resume too.
   await f.bots.service.chatSend({ botId: t.botId, text: 'Still there?', clientRequestId: 'while-paused' })
-  const owner = f.store.laneActivations(t.botId, 'chat', ['running'])[0]!
-  expect(owner.idempotencyKey.startsWith('action:')).toBe(false)
-  await finish(f, (await start(f, owner.id)).payload)
   await flush()
+  expect(f.store.laneActivations(t.botId, 'chat', ['running'])).toEqual([])
   expect(resultTurns(t.botId).map(row => row.status)).toEqual(['queued'])
   await f.bots.resumeBot(t.botId)
   await flush()
+  const owner = f.store.laneActivations(t.botId, 'chat', ['running', 'queued']).find(row => !row.idempotencyKey.startsWith('action:'))!
+  if (owner.status === 'running') {
+    await finish(f, (await start(f, owner.id)).payload)
+    await flush()
+  }
   expect(resultTurns(t.botId).map(row => row.status)).toEqual(['running'])
 })
 

@@ -414,6 +414,7 @@ export const PROTOCOL_METHODS = [
   'orchestrator.steerNow',
   'orchestrator.retry',
   'orchestrator.retrySetup',
+  'orchestrator.trustSetupFolder',
   'orchestrator.isTurnActive',
   'orchestrator.contextUsage',
   'runs.list',

@@ -12,8 +12,8 @@ export { accountOf, candidateTier, credentialOf, instanceReady }
 /**
  * The models a bot may run on (Bot Phase 1 §5.6), built in the daemon from the provider snapshots:
  * the owner's own provider entries, the same ones their chats use, that are enabled, signed in and
- * run, and whose runtime can hold the bot's policy (`canHoldBot`: Pi, Claude Code and Codex; not a
- * runtime that approves tools itself), each with its visible models.
+ * run, and whose runtime can hold the bot's policy (`canHoldBot`: any driver that says so, such as Pi, Claude Code,
+ * Codex, Antigravity and OpenCode; not a runtime that approves tools itself), each with its visible models.
  */
 
 export interface BotCandidateInput {

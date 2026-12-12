@@ -9,6 +9,7 @@ import type { ClassifiedOption, PermissionPrompter } from '../acp/permissions'
 import { bearerHeader } from '../../run/mcp/attachment'
 import { isNotFound, OpencodeApiError, type OpencodeClient } from './client'
 import { actionKind, mousseServerName, permissionKind, sessionRules } from './rules'
+import { answerOpencodeBotAsk, botSessionRules } from './botApprovals'
 
 /**
  * Turns on an OpenCode server (`server.ts`), one OpenCode session per thread.
@@ -358,7 +359,8 @@ export class OpencodeSessions {
     const release = this.options.server.hold()
     try {
       const client = await this.options.server.client(input.signal)
-      const mode: PermissionMode = input.permissionMode ?? 'ask'
+      // A bot's turn always asks (`checkPolicy` admits it only in Ask): its plugins and saved grants are checked too.
+      const mode: PermissionMode = input.botAuthority ? 'ask' : input.permissionMode ?? 'ask'
       // Both wait for a server that just started to finish loading, so they run side by side.
       const [blocked, model] = await Promise.all([
         mode !== 'full' ? this.pluginsBlocking(client, input.cwd, input.signal) : undefined,
@@ -366,7 +368,8 @@ export class OpencodeSessions {
       ])
       if (blocked) throw harnessAppError({ code: 'permission_mode_unenforceable', message: blocked })
       const threadServer = await this.attachMcp(client, input)
-      const rules = sessionRules(mode, threadServer, Boolean(input.mcp?.relay))
+      // A bot's turn offers only the tools its authority can check, each asking (`botApprovals.ts`).
+      const rules = input.botAuthority ? botSessionRules(threadServer, Boolean(input.mcp?.relay)) : sessionRules(mode, threadServer, Boolean(input.mcp?.relay))
       const historyKey = this.historyKey(input.history ?? '')
       const instanceId = input.instanceId ?? this.options.defaultInstanceId
       const instructionsHash = input.orchestrationInstructions ? hash(input.orchestrationInstructions, 32) : undefined
@@ -464,9 +467,10 @@ export class OpencodeSessions {
       const action = str(request.action) ?? 'other'
       const source = isRecord(request.source) ? request.source : {}
       const callId = str(source.id)
+      let declined = 'Declined in Mousse.'
       const send = (decision: 'once' | 'reject') =>
         client.request('POST', `/api/session/${encodeURIComponent(sessionId)}/permission/${encodeURIComponent(requestId)}/reply`, {
-          body: decision === 'reject' ? { decision, message: 'Declined in Mousse.' } : { decision }
+          body: decision === 'reject' ? { decision, message: declined } : { decision }
         })
       /**
        * Tells OpenCode the decision. An allow it did not take is sent again as a reject; when OpenCode cannot be told
@@ -493,6 +497,20 @@ export class OpencodeSessions {
       }
       try {
         if (input.signal?.aborted) return await reply('reject')
+        // A bot's turn: its authority answers every ask, whatever the mode, and nobody is asked.
+        if (input.botAuthority) {
+          const tool = callId ? openTools.get(callId) : undefined
+          const resources = Array.isArray(request.resources) ? request.resources.filter((item): item is string => typeof item === 'string') : []
+          const answer = answerOpencodeBotAsk(input.botAuthority, {
+            action,
+            resources,
+            ...(isRecord(request.metadata) ? { metadata: request.metadata } : {}),
+            ...(tool ? { tool } : {}),
+            cwd: input.cwd
+          })
+          if (answer.decision === 'reject') declined = answer.reason
+          return await reply(answer.decision)
+        }
         if (prompter?.approvals === 'never') return await reply('reject')
         if (permissionModeAllows(mode, actionKind(action))) return await reply('once')
         if (!prompter) return await reply('reject')

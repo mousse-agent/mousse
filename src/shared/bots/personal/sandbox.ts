@@ -142,7 +142,7 @@ export function isNewBotSandbox(value: unknown): value is NewBotSandbox {
 export type BotSandboxLaunch = 'work' | 'chat' | 'watcher' | 'secret' | 'subagent'
 
 /** The runtimes whose commands a bot's sandbox covers, for the upgrade default and the wording. */
-export type BotSandboxRuntime = 'claude' | 'codex' | 'pi' | 'antigravity' | 'mousse'
+export type BotSandboxRuntime = 'claude' | 'codex' | 'pi' | 'antigravity' | 'opencode' | 'mousse'
 
 /** Why the sandbox can't start, as a code; `botSandboxReasonText` gives the words. */
 export type BotSandboxReason =
@@ -565,6 +565,7 @@ export const BOT_SANDBOX_RUNTIME_NAMES: Readonly<Record<BotSandboxRuntime, strin
   codex: 'Codex',
   pi: 'Pi',
   antigravity: 'Antigravity',
+  opencode: 'OpenCode',
   mousse: 'Mousse'
 })
 
