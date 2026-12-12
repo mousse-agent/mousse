@@ -37,7 +37,9 @@ import { keepToolImages } from '../chat/toolImages'
  *   the browser without a window. The desktop app here shows the in-app tabs themselves, in its Browser panel.
  *   A view elsewhere sees the bot's open tabs whether or not a run of the bot is using one: with no run's session open,
  *   a session of the owner's own goes on the bot's tab for its views to follow (`followTab`), and a run of the bot that
- *   picks that tab later takes it over, unless a person holds it then.
+ *   picks that tab later takes it over, unless a person holds it then (one starting while that session opens waits for
+ *   it). It goes on the tab the bot used last, opens on no other tab while a run has one, and closes when the last view
+ *   elsewhere stops watching, a while after views stop asking, or when the bot goes.
  */
 
 /** What a run, and its owner's view, are told of the browser without a window. */
@@ -73,6 +75,8 @@ export interface BotTabsOptions {
   homeThread(botId: string): string | undefined
   /** The bot's home thread even once it is deleted, for erasing its browser data (default `homeThread`). */
   formerHomeThread?(botId: string): string | undefined
+  /** How long the owner's session on a bot tab stays with no view elsewhere asking and none watching (default a minute). */
+  viewerIdleMs?: number
 }
 
 /** The managed browser's setup (`BrowserSetupService`), for the browser without a window. */
@@ -112,9 +116,19 @@ interface BotState {
    * phone to follow while no run of the bot has one open: a run's session closes with its turn, its tab stays open.
    */
   viewer?: { sessionId: string; uiTabId: string }
-  /** The owner's session being opened now: views asking at once share it. */
+  /** The owner's session being opened now: views asking at once share it, and a run picking its tab waits for it. */
   following?: Promise<void>
+  /** Views elsewhere watching the bot's browser now (`connection|watchId`): the owner's session stays while there are any. */
+  remoteWatches: Set<string>
+  /** Lets the owner's session go once views elsewhere stop asking (a window that only reads, or one gone without a word). */
+  idle?: ReturnType<typeof setTimeout>
+  /** The tab a run of the bot used last: the one the owner's views follow once that run ends. */
+  lastTab?: string
 }
+
+/** Why the bot's browser could not open for its owner (`BrowserAutomationError` details `reason`), for words elsewhere. */
+export type BotBrowserRefusalReason = 'no_window' | 'tab_not_ready' | 'tab_in_use' | 'tab_held'
+const VIEWER_IDLE_MS = 60_000
 
 const MAX_USED = 50
 /** The managed browser profile bots had before they used the in-app browser (`botbrowser_<botId>`). */
@@ -136,6 +150,18 @@ function elsewhere(connectionId: string | undefined): boolean {
 }
 
 /** Sessions a view can follow (`ThreadBrowsers`). */
+/**
+ * The owner's Open it refused by the window's browser, with why (`BotBrowserRefusalReason`) for a view elsewhere to say:
+ * main names a tab another run drives and one a person took control of by the same code, so its words tell them apart.
+ */
+function refusalWithReason(error: unknown): unknown {
+  if (!(error instanceof BrowserAutomationError) || error.details?.reason) return error
+  const reason: BotBrowserRefusalReason | undefined = error.code === 'setup_required' ? 'tab_not_ready'
+    : error.code === 'human_controlled' ? (/another agent execution/.test(error.message) ? 'tab_in_use' : 'tab_held')
+      : undefined
+  return reason ? new BrowserAutomationError({ code: error.code, message: error.message, details: { ...error.details, reason } }) : error
+}
+
 const LIVE_SESSION = new Set(['ready', 'agent-controlled', 'human-controlled', 'waiting-approval'])
 
 /** A connection of the desktop app on this computer, as the thread views name it: it follows the in-app tab too. */
@@ -232,7 +258,7 @@ export class BotTabs implements BotBrowserHost {
     if (input.waitingForOwner) return
     run.ended = true
     state.runs.delete(input.activationId)
-    void this.closeRun(state, run).catch(() => undefined)
+    void this.closeRun(state, run).then(() => this.afterRun(state, run.uiTabId)).catch(() => undefined)
   }
 
   /**
@@ -259,6 +285,11 @@ export class BotTabs implements BotBrowserHost {
         run.ended = true
         await this.closeRun(state, run).catch(() => undefined)
       }
+      if (state.idle) clearTimeout(state.idle)
+      state.remoteWatches.clear()
+      const viewer = state.viewer
+      state.viewer = undefined
+      if (viewer) await this.closeViewer(state, viewer)
       this.bots.delete(botId)
     }
     // Its sign-ins and site data go: the window's main process erases its partition now, or when it next opens.
@@ -415,14 +446,20 @@ export class BotTabs implements BotBrowserHost {
 
   async view(botId: string, options: { frame?: boolean; last?: boolean; viewId?: string; connectionId?: string } = {}): Promise<BotBrowserView> {
     const state = this.stateFor(botId)
-    if (elsewhere(options.connectionId)) await this.followTab(state)
+    if (elsewhere(options.connectionId)) await this.followTab(state, { touch: true })
     const connectionId = viewConnection(options.connectionId)
     return this.botView(state, await this.service().views.view(state.homeThreadId, { ...(options.viewId ? { viewId: options.viewId } : {}), ...(connectionId ? { connectionId } : {}) }))
   }
 
   async watch(botId: string, watchId: string, input: { width: number; fps: number; connectionId: string; viewId?: string; page?: WatchedBrowserPageSize } & BotBrowserViewer): Promise<BotBrowserView> {
     const state = this.stateFor(botId)
-    if (elsewhere(input.connectionId)) await this.followTab(state)
+    if (elsewhere(input.connectionId)) {
+      // Kept while it watches: its end (or its connection's) lets the owner's session go once no other view watches.
+      const key = `${input.connectionId}|${watchId}`
+      state.remoteWatches.add(key)
+      input.lifetime?.addEventListener('abort', () => this.watchEnded(state, key), { once: true })
+      await this.followTab(state, { touch: true })
+    }
     const emit = input.emit
     const view = await this.service().views.watch(state.homeThreadId, watchId, {
       width: input.width,
@@ -438,12 +475,19 @@ export class BotTabs implements BotBrowserHost {
 
   unwatch(botId: string, watchId: string, connectionId: string): void {
     const state = this.bots.get(botId) ?? this.maybeState(botId)
-    if (state) this.options.browser()?.views.unwatch(state.homeThreadId, watchId, viewConnection(connectionId)!)
+    if (!state) return
+    this.options.browser()?.views.unwatch(state.homeThreadId, watchId, viewConnection(connectionId)!)
+    if (elsewhere(connectionId)) this.watchEnded(state, `${connectionId}|${watchId}`)
+  }
+
+  private watchEnded(state: BotState, key: string): void {
+    if (!state.remoteWatches.delete(key) || state.remoteWatches.size) return
+    void this.releaseViewer(state)
   }
 
   async hold(botId: string, viewId: string, request: WatchedBrowserHoldRequest, connectionId = 'local'): Promise<{ browser: BotBrowserView; hold?: BotBrowserHold }> {
     const state = this.stateFor(botId)
-    if (request.op === 'take' && elsewhere(connectionId)) await this.followTab(state)
+    if (request.op === 'take' && elsewhere(connectionId)) await this.followTab(state, { touch: true })
     const { browser, hold } = await this.service().views.hold(state.homeThreadId, viewId, request, viewConnection(connectionId)!)
     return { browser: this.botView(state, browser), ...(hold ? { hold } : {}) }
   }
@@ -479,12 +523,16 @@ export class BotTabs implements BotBrowserHost {
   async open(botId: string, url?: string, view: { viewId?: string; platform?: 'mac' | 'other'; connectionId?: string } = {}): Promise<{ browser: BotBrowserView; hold?: BotBrowserHold }> {
     const state = this.stateFor(botId)
     const browser = this.service()
-    if (!browser.windowPresent()) throw new BrowserAutomationError({ code: 'setup_required', message: BOT_SIGN_IN_NEEDS_APP })
+    if (!browser.windowPresent()) throw new BrowserAutomationError({ code: 'setup_required', message: BOT_SIGN_IN_NEEDS_APP, details: { reason: 'no_window' satisfies BotBrowserRefusalReason } })
     // The sign-in page loads once the owner has the tab: a view elsewhere navigates from its hold.
     void url
     // The tab a run of the bot or the owner's views already follow, else one free tab of the bot's, else a new one the
     // window opens: never a tab another run drives, which would refuse the owner's session.
-    await this.followTab(state, { create: true })
+    try {
+      await this.followTab(state, { create: true })
+    } catch (error) {
+      throw refusalWithReason(error)
+    }
     if (!view.viewId) return { browser: await this.view(botId, { ...(view.connectionId ? { connectionId: view.connectionId } : {}) }) }
     // Always the bot's in-app tab, never a background browser still open: a sign-in there would not be kept.
     const { browser: held, hold } = await browser.views.hold(state.homeThreadId, view.viewId, { op: 'take', ...(view.platform ? { platform: view.platform } : {}) }, viewConnection(view.connectionId ?? 'local')!, { inApp: true })
@@ -497,7 +545,8 @@ export class BotTabs implements BotBrowserHost {
    * (the one in front, else a page, else a blank one; never one its owner took back, which refuses it). Nothing opens
    * while no window is alive, or with no bot tab unless `create` (the owner's Open it: the window opens one).
    */
-  private async followTab(state: BotState, options: { create?: boolean } = {}): Promise<void> {
+  private async followTab(state: BotState, options: { create?: boolean; touch?: boolean } = {}): Promise<void> {
+    if (options.touch || options.create) this.touch(state)
     const pending = state.following
     if (pending) {
       await pending.catch(() => undefined)
@@ -520,8 +569,14 @@ export class BotTabs implements BotBrowserHost {
     if (state.viewer && !live.some((record) => record.id === state.viewer!.sessionId)) state.viewer = undefined
     // A run's session, or the owner's, is open on a tab of the bot's: the views follow it already.
     if (live.length) return
-    const driven = new Set([...state.runs.values()].filter((run) => !run.ended && run.uiTabId).map((run) => run.uiTabId!))
-    const pick = () => pickBotTab(browser.botTabStates(state.homeThreadId).filter((tab) => !tab.kept && !driven.has(tab.uiTabId)))
+    // A run of the bot has a tab (its session opening now): the views follow that one, and no other tab gets a session.
+    if ([...state.runs.values()].some((run) => !run.ended && run.uiTabId)) return
+    const free = () => browser.botTabStates(state.homeThreadId).filter((tab) => !tab.kept)
+    // The tab the bot used last, while it is open and free; else the one in front, a page, a blank one.
+    const pick = () => {
+      const tabs = free()
+      return tabs.find((tab) => tab.uiTabId === state.lastTab)?.uiTabId ?? pickBotTab(tabs)
+    }
     let uiTabId = pick()
     if (!uiTabId) {
       if (!create) return
@@ -531,14 +586,56 @@ export class BotTabs implements BotBrowserHost {
     if (opened.session) state.viewer = { sessionId: opened.session.id, uiTabId }
   }
 
-  /** The owner's session on `uiTabId` closes for a run of the bot to take the tab, unless a person holds it now. */
+  /**
+   * The owner's session on `uiTabId` closes for a run of the bot to take the tab, unless a person holds it now. One being
+   * opened now is waited for first: the run never finds the tab taken by it.
+   */
   private async yieldViewer(state: BotState, uiTabId: string): Promise<void> {
+    if (state.following) await state.following.catch(() => undefined)
     const viewer = state.viewer
     if (!viewer || viewer.uiTabId !== uiTabId) return
     const browser = this.service()
     if (browser.views.inAppHeld(state.homeThreadId)) return
     state.viewer = undefined
-    await browser.sessions.close({ ...this.ownerContext(state), signal: AbortSignal.timeout(10_000) }, viewer.sessionId).catch(() => undefined)
+    await this.closeViewer(state, viewer)
+  }
+
+  /** Views elsewhere asked: the owner's session stays a while longer. */
+  private touch(state: BotState): void {
+    if (state.idle) clearTimeout(state.idle)
+    state.idle = setTimeout(() => {
+      state.idle = undefined
+      if (!state.remoteWatches.size) void this.releaseViewer(state)
+    }, this.options.viewerIdleMs ?? VIEWER_IDLE_MS)
+    state.idle.unref?.()
+  }
+
+  /** No view elsewhere needs the owner's session now: it closes, unless a person holds the tab. */
+  private async releaseViewer(state: BotState): Promise<void> {
+    if (state.following) await state.following.catch(() => undefined)
+    const viewer = state.viewer
+    if (!viewer || state.remoteWatches.size) return
+    if (this.options.browser()?.views.inAppHeld(state.homeThreadId)) return
+    state.viewer = undefined
+    await this.closeViewer(state, viewer)
+  }
+
+  private async closeViewer(state: BotState, viewer: { sessionId: string }): Promise<void> {
+    await this.options.browser()?.sessions.close({ ...this.ownerContext(state), signal: AbortSignal.timeout(10_000) }, viewer.sessionId).catch(() => undefined)
+  }
+
+  /**
+   * A run ended on its tab: views elsewhere follow that tab, as the bot left it. The owner's session on another tab
+   * moves there, unless a person holds it.
+   */
+  private async afterRun(state: BotState, uiTabId: string | undefined): Promise<void> {
+    if (uiTabId) state.lastTab = uiTabId
+    const viewer = state.viewer
+    if (viewer && uiTabId && viewer.uiTabId !== uiTabId && !this.service().views.inAppHeld(state.homeThreadId)) {
+      state.viewer = undefined
+      await this.closeViewer(state, viewer)
+    }
+    if (state.remoteWatches.size) await this.followTab(state)
   }
 
   /** The owner's own scope on the bot's browser: its sessions are theirs, never a run's. */
@@ -554,7 +651,7 @@ export class BotTabs implements BotBrowserHost {
   /** The owner's tabs in a view elsewhere: show one, or close one (a new tab opens from the desktop app). */
   async tab(botId: string, viewId: string, request: WatchedBrowserTabRequest, connectionId = 'local'): Promise<{ browser: BotBrowserView; hold?: BotBrowserHold }> {
     const state = this.stateFor(botId)
-    if (elsewhere(connectionId)) await this.followTab(state)
+    if (elsewhere(connectionId)) await this.followTab(state, { touch: true })
     const answer = await this.service().views.tab(state.homeThreadId, viewId, request, viewConnection(connectionId)!)
     return { browser: this.botView(state, answer.browser), ...(answer.hold ? { hold: answer.hold } : {}) }
   }
@@ -565,11 +662,12 @@ export class BotTabs implements BotBrowserHost {
     for (const run of state.runs.values()) await this.closeRun(state, run, true).catch(() => undefined)
     const viewer = state.viewer
     state.viewer = undefined
-    if (viewer) await this.options.browser()?.sessions.close({ ...this.ownerContext(state), signal: AbortSignal.timeout(10_000) }, viewer.sessionId).catch(() => undefined)
+    if (viewer) await this.closeViewer(state, viewer)
     return this.view(botId)
   }
 
   async dispose(): Promise<void> {
+    for (const state of this.bots.values()) if (state.idle) clearTimeout(state.idle)
     this.bots.clear()
   }
 
@@ -624,7 +722,7 @@ export class BotTabs implements BotBrowserHost {
   private state(botId: string, homeThreadId: string): BotState {
     const known = this.bots.get(botId)
     if (known && known.homeThreadId === homeThreadId) return known
-    const state: BotState = { botId, homeThreadId, runs: new Map(), used: [], opened: new Set() }
+    const state: BotState = { botId, homeThreadId, runs: new Map(), used: [], opened: new Set(), remoteWatches: new Set() }
     this.bots.set(botId, state)
     return state
   }
