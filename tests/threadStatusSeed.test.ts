@@ -68,7 +68,19 @@ const invoke = (channel: string, ...args: unknown[]): Promise<unknown> => {
 }
 
 let received: Array<{ channel: string; data: unknown }> = []
-const lastActivitySent = (): unknown => received.filter((message) => message.channel === 'threads:activity').at(-1)?.data
+const lastActivitySent = (): Record<string, string> | undefined => {
+  let state: Record<string, string> | undefined
+  for (const message of received) {
+    if (message.channel === 'threads:activity') state = { ...(message.data as Record<string, string>) }
+    else if (message.channel === 'threads:activity-delta') {
+      const delta = message.data as { threadId: string; state: string }
+      state = { ...(state ?? {}) }
+      if (delta.state === 'idle') delete state[delta.threadId]
+      else state[delta.threadId] = delta.state
+    }
+  }
+  return state
+}
 
 const windowEvent = (type: string, data: unknown, threadId?: string): void => {
   const event: ProtocolEvent = { kind: 'event', sequence: 1, type, data, profileId: 'default', ts: new Date().toISOString(), ...(threadId ? { threadId } : {}) }
