@@ -53,6 +53,14 @@ describe('Linux client-side window controls', () => {
     expect(restoreWaylandDisplay(env)).toBe(true)
     expect(env).toEqual({ WAYLAND_DISPLAY: 'wayland-2' })
   })
+  it('reads switches only before --, and adds the X11 switch there', () => {
+    const app = { relaunch: vi.fn(), exit: vi.fn() }
+    const env = { DISPLAY: ':0', WAYLAND_DISPLAY: 'wayland-0' }
+    expect(configureLinuxWindowing(app, 'linux', { ...env }, ['electron', '--ozone-platform=wayland', '--', '--ozone-platform=x11'])).toBe(false)
+    expect(configureLinuxWindowing(app, 'linux', { DISPLAY: ':0' }, ['electron', '.', '--', 'file.txt'])).toBe(true)
+    expect(app.relaunch).toHaveBeenCalledWith({ args: ['.', '--ozone-platform=x11', '--', 'file.txt'] })
+    expect(configureLinuxGpuEnvironment({ commandLine: { getSwitchValue: () => '', appendSwitch: vi.fn() } }, 'linux', env, ['--', '--ozone-platform=x11'], () => true)).toBe(false)
+  })
   it('retains explicit backend selection and does not configure display-less or other-platform processes', () => {
     const app = { relaunch: vi.fn(), exit: vi.fn() }
     const env = { DISPLAY: ':0', WAYLAND_DISPLAY: 'wayland-0' }

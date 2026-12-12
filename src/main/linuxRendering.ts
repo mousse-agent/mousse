@@ -3,9 +3,15 @@ import { addToSwitchList, type SwitchCommandLine } from '../shared/chromiumSwitc
 
 interface LinuxAppLauncher { relaunch(options: { args: string[] }): void; exit(code: number): void }
 
+/** Chromium reads switches only before a `--` argument. */
+function switchArgs(argv: readonly string[]): readonly string[] {
+  const end = argv.indexOf('--')
+  return end === -1 ? argv : argv.slice(0, end)
+}
+
 /** The `--ozone-platform=<name>` Chromium uses: it reads only this form, and the last one wins. */
 function ozonePlatform(argv: readonly string[]): string | undefined {
-  return argv.filter(arg => arg.startsWith('--ozone-platform=')).at(-1)?.slice('--ozone-platform='.length)
+  return switchArgs(argv).filter(arg => arg.startsWith('--ozone-platform=')).at(-1)?.slice('--ozone-platform='.length)
 }
 
 /** Client-side resizing needs global cursor/bounds support, which Wayland denies.
@@ -25,7 +31,9 @@ export function configureLinuxWindowing(app: LinuxAppLauncher, platform: NodeJS.
   }
   // GTK chooses its backend before main JS runs. Relaunch with a real argument;
   // changing commandLine here would mix Wayland GTK with X11 Chromium surfaces.
-  app.relaunch({ args: ozone === 'x11' ? argv.slice(1) : [...argv.slice(1), '--ozone-platform=x11'] })
+  const args = argv.slice(1)
+  if (ozone !== 'x11') args.splice(switchArgs(args).length, 0, '--ozone-platform=x11')
+  app.relaunch({ args })
   app.exit(0)
   return true
 }
