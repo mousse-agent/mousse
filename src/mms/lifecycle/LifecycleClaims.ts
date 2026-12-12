@@ -5,7 +5,7 @@ import type { LifecycleResource, ResourceInventorySnapshot, TaskLifecycleRecord 
 import { ProfileManager } from '../profiles/ProfileManager'
 import { createInstallationPaths } from '../profiles/paths'
 import { collectingReads, createInventoryStorePass, finalReads, inventorySteps, OWNER_SCAN_LIMIT, OwnershipFacts, readOwnershipFacts, type InventoryStorePass, type OwnershipNeed, type OwnershipReads } from './ResourceInventory'
-import { assertLifecyclePath, LifecyclePassScope, noteLifecycleRead, ResourceLifecycleStore, withLifecyclePassScope } from './ResourceLifecycleStore'
+import { assertLifecyclePath, LifecyclePassScope, LifecycleReadLog, noteLifecycleRead, ResourceLifecycleStore, withLifecyclePassScope } from './ResourceLifecycleStore'
 import { canonicalPathAsync, comparablePath, pathsOverlap, registeredWorktreesAsync } from './canonicalPath'
 import { repositoryKeyOf } from '../git/RepositoryIdentity'
 
@@ -236,13 +236,14 @@ function runSteps<T>(steps: Steps<T>, scope = new LifecyclePassScope()): T {
   }
 }
 
-async function runYielding<T>(steps: Steps<T>, scope = new LifecyclePassScope()): Promise<T> {
+async function runYielding<T>(steps: Steps<T>, scope = new LifecyclePassScope(), signal?: AbortSignal): Promise<T> {
   let since = performance.now()
   for (;;) {
     const step = withLifecyclePassScope(scope, () => steps.next())
     if (step.done) return step.value
     if (performance.now() - since < OWNERSHIP_PASS_SLICE_MS) continue
     await new Promise<void>((resume) => setImmediate(resume))
+    signal?.throwIfAborted()
     since = performance.now()
   }
 }
@@ -257,6 +258,66 @@ export function getExternalResourceClaimsFromFacts(current: ResourceLifecycleSto
 
 function claimsFrom(current: ResourceLifecycleStore, ownedIds: Set<string>, reads: OwnershipReads): ExternalClaims {
   return runSteps(claimsSteps(current, ownedIds, reads))
+}
+
+/**
+ * What a change to a thread's resources decides on, from facts already read: the thread's own inventory (its tree) and
+ * what every other thread and profile claims, with what each pass threw instead and the facts each missed. Nothing in
+ * it is decided yet; a refusal the passes threw is the caller's to raise.
+ */
+export interface OwnershipVerdict {
+  inventory?: ResourceInventorySnapshot
+  /** What the pass over the thread's own records threw; the other owners are then not read. */
+  ownError?: unknown
+  external?: ExternalClaims
+  /** What the pass over every other owner threw (`getExternalResourceClaimsFromFacts`). */
+  externalError?: unknown
+  /** The facts the passes needed and were not given (`finalReads`), the thread's own first: `ownMissed` of them. */
+  missed: string[]
+  ownMissed: number
+}
+
+function* verdictSteps(current: ResourceLifecycleStore, task: TaskLifecycleRecord, facts: OwnershipFacts): Steps<OwnershipVerdict> {
+  const verdict: OwnershipVerdict = { missed: [], ownMissed: 0 }
+  const missed = (what: string): void => { verdict.missed.push(what) }
+  try { verdict.inventory = yield* inventorySteps(current, task, {}, finalReads(facts, missed)) }
+  catch (error) { verdict.ownError = error }
+  verdict.ownMissed = verdict.missed.length
+  if (verdict.ownError !== undefined) return verdict
+  try { verdict.external = yield* claimsSteps(current, new Set([task.taskId]), finalReads(facts, missed)) }
+  catch (error) { verdict.externalError = error }
+  return verdict
+}
+
+/**
+ * The {@link OwnershipVerdict} on `task` from `facts`, read now, synchronously: for a caller that acts on it before
+ * anything else runs, as `buildResourceInventoryFromFacts` and `getExternalResourceClaimsFromFacts` together.
+ */
+export function ownershipVerdictFromFacts(current: ResourceLifecycleStore, task: TaskLifecycleRecord, facts: OwnershipFacts): OwnershipVerdict {
+  return runSteps(verdictSteps(current, task, facts))
+}
+
+/** An {@link OwnershipVerdict} read without blocking, with the log of what it read (`LifecycleReadLog`). */
+export interface CapturedOwnershipVerdict {
+  verdict: OwnershipVerdict
+  /**
+   * `check()` says whether the records would read the same now, so the verdict still holds: one `lstat` per record and
+   * folder read, instead of reading, parsing and hashing every thread's records again.
+   */
+  reads: LifecycleReadLog
+}
+
+/**
+ * {@link ownershipVerdictFromFacts}, letting the event loop run between steps, with every file and folder it reads
+ * noted before it is read (`LifecycleReadLog`). A change about to be made checks `reads` right before it starts, with
+ * nothing awaited in between, and decides from `verdict` only while nothing changed since: the same answer the
+ * synchronous pass would give then, without holding the main thread for the seconds that pass takes with a thousand
+ * threads. `signal` stops the pass between steps.
+ */
+export async function captureOwnershipVerdict(current: ResourceLifecycleStore, task: TaskLifecycleRecord, facts: OwnershipFacts, signal?: AbortSignal): Promise<CapturedOwnershipVerdict> {
+  const reads = new LifecycleReadLog()
+  const verdict = await runYielding(verdictSteps(current, task, facts), new LifecyclePassScope(reads), signal)
+  return { verdict, reads }
 }
 
 function* claimsSteps(current: ResourceLifecycleStore, ownedIds: Set<string>, reads: OwnershipReads): Steps<ExternalClaims> {
