@@ -190,10 +190,11 @@ const CAUSE_CHARS = 400
 const COMMAND_FAILED = 'Command failed: '
 
 /**
- * Two or more `-c name=value` options in a row on a command line. Mousse's own hooks path (`NO_HOOKS_PATH`, which ends
- * in `no-hooks` and may hold spaces, as under `C:/Program Files`) is one value.
+ * Two or more `-c name=value` options in a row on a command line. Mousse's own hooks path on Windows
+ * (`NO_HOOKS_PATH`: `<Mousse>.exe/no-hooks`, which may hold spaces, as under `C:/Program Files`) is one value; it never
+ * reaches past the next `-c`, so another hooks path (`/dev/null`) never takes the subcommand or its arguments with it.
  */
-const CONFIG_OPTION_RUN = /(?:\s+-c\s+(?:core\.hooksPath=[^\n]*?no-hooks(?=\s|$)|[^\s=]+=\S*)){2,}/g
+const CONFIG_OPTION_RUN = /(?:\s+-c\s+(?:core\.hooksPath=(?:(?!\s+-c\s)[^\n])*?\.exe\/no-hooks(?=\s|$)|[^\s=]+=\S*)){2,}/g
 
 /** The most of a failed command's line a cause keeps, so what the command printed still fits in `CAUSE_CHARS`. */
 const COMMAND_LINE_CHARS = 240
@@ -237,8 +238,10 @@ export function errorCauseText(error: unknown): string | undefined {
     } catch {
       message = ''
     }
-    const text = compactCommandFailure(redactSecrets(message))
+    // Redacted whole first: shortening a command line must never cut a token the redaction would have caught.
+    const redacted = redactSecrets(message)
       .replace(/(?<![A-Za-z0-9_-])(?=[A-Za-z0-9_-]*[A-Za-z])(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]{24,}(?![A-Za-z0-9_-])/g, '[redacted]')
+    const text = compactCommandFailure(redacted)
       .replace(/\s+/g, ' ')
       .trim()
       .slice(0, CAUSE_CHARS)
