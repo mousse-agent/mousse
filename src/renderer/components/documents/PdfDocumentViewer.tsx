@@ -5,6 +5,7 @@ import { useViewerZoom } from '../fileViewer/FileViewRegion'
 import { isMacPlatform, withShortcut } from '../fileViewer/viewerKeys'
 import { routeLink } from '../../utils/chatLinks'
 import { DelayedLoader } from '../ui/DelayedLoader'
+import { selectAgain, selectionIn } from './textSelection'
 import {
   DOC_PAGE_GAP,
   DOC_PAGE_PADDING_TOP,
@@ -53,6 +54,7 @@ function rememberPosition(path: string, value: SavedPosition): void {
   }
 }
 
+/** A link's box as shares of its page's width and height: it stays on what it covers while the page is drawn anew. */
 interface PdfLinkBox {
   left: number
   top: number
@@ -229,6 +231,8 @@ function PdfPageView({
 
         const textHost = textLayerRef.current
         if (textHost) {
+          // Text the reader selected on this page is selected again in the new text layer.
+          const selected = selectionIn(textHost)
           textHost.replaceChildren()
           textHost.style.setProperty('--total-scale-factor', String(viewport.scale))
           const textContent = await page.getTextContent()
@@ -236,6 +240,7 @@ function PdfPageView({
           textLayer = new TextLayer({ textContentSource: textContent, container: textHost, viewport })
           await textLayer.render()
           if (cancelled) return
+          if (selected) selectAgain(textHost, selected)
           setTextReadyVersion((version) => version + 1)
         }
 
@@ -252,13 +257,14 @@ function PdfPageView({
           const rectWidth = Math.abs(p2[0] - p1[0])
           const rectHeight = Math.abs(p2[1] - p1[1])
           if (rectWidth < 1 || rectHeight < 1) continue
+          const box = { left: left / viewport.width, top: rectTop / viewport.height, width: rectWidth / viewport.width, height: rectHeight / viewport.height }
           if (typeof annotation.url === 'string' && HTTP_URL.test(annotation.url.trim())) {
-            nextLinks.push({ left, top: rectTop, width: rectWidth, height: rectHeight, url: annotation.url.trim() })
+            nextLinks.push({ ...box, url: annotation.url.trim() })
           } else if (annotation.dest) {
             const targetPage = await resolveLinkDestination(pdf, annotation.dest)
             if (cancelled) return
             if (targetPage !== null) {
-              nextLinks.push({ left, top: rectTop, width: rectWidth, height: rectHeight, page: targetPage })
+              nextLinks.push({ ...box, page: targetPage })
             }
           }
         }
@@ -306,7 +312,7 @@ function PdfPageView({
             <a
               key={linkIndex}
               className="doc-viewer-link"
-              style={{ left: link.left, top: link.top, width: link.width, height: link.height }}
+              style={{ left: `${link.left * 100}%`, top: `${link.top * 100}%`, width: `${link.width * 100}%`, height: `${link.height * 100}%` }}
               href={link.url ?? `#page-${(link.page ?? 0) + 1}`}
               title={link.url ?? `Go to page ${(link.page ?? 0) + 1}`}
               onClick={(event) => {
@@ -664,6 +670,13 @@ export default function PdfDocumentViewer({ path, data, compact = false }: { pat
   }, [changeZoom, effectiveZoom, canZoomIn, canZoomOut])
   useViewerZoom(rootRef, pdf ? { zoom: (how) => zoomBy(how), wheel: (direction, at) => zoomBy(direction > 0 ? 'in' : 'out', at) } : null)
 
+  // The find field goes with Find: the keyboard comes back to the PDF, never to nowhere.
+  const closeFind = () => {
+    setFindOpen(false)
+    setFindQuery('')
+    rootRef.current?.focus({ preventScroll: true })
+  }
+
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     const command = event.ctrlKey || event.metaKey
     if (command && event.key.toLowerCase() === 'f') {
@@ -676,8 +689,7 @@ export default function PdfDocumentViewer({ path, data, compact = false }: { pat
     if (event.key === 'Escape' && findOpen) {
       event.preventDefault()
       event.stopPropagation()
-      setFindOpen(false)
-      setFindQuery('')
+      closeFind()
     }
   }
 
@@ -781,7 +793,7 @@ export default function PdfDocumentViewer({ path, data, compact = false }: { pat
             <button type="button" className="doc-viewer-btn" aria-label="Next match" title="Next match" disabled={matches.length === 0} onClick={() => stepMatch(1)}>
               <ChevronDown size={13} strokeWidth={2} />
             </button>
-            <button type="button" className="doc-viewer-btn" aria-label="Close find" title="Close find" onClick={() => { setFindOpen(false); setFindQuery('') }}>
+            <button type="button" className="doc-viewer-btn" aria-label="Close find" title="Close find" onClick={closeFind}>
               <X size={13} strokeWidth={2} />
             </button>
           </div>

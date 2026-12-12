@@ -2175,6 +2175,14 @@ const api = {
     isMaximized: (): Promise<boolean> => invoke('window:isMaximized'),
     syncBackground: (): Promise<boolean> => invoke('window:syncBackground'),
     focusMain: (): Promise<void> => invoke('window:focusMain'),
+    /** A file shows full screen (`on`) or no longer: the window fills the display meanwhile, then is as it was. */
+    fileFullScreen: (on: boolean): Promise<void> => invoke('window:fileFullScreen', on === true),
+    /** Full screen ended outside the page (the system's control, Escape in a sandboxed frame): the file stops showing so. */
+    onFileFullScreenExit: (cb: () => void): (() => void) => {
+      const handler = () => cb()
+      ipcRenderer.on('window:file-full-screen-exit', handler)
+      return () => ipcRenderer.removeListener('window:file-full-screen-exit', handler)
+    },
     onMaximizedChange: (cb: (maximized: boolean) => void): (() => void) => {
       const handler = (_: Electron.IpcRendererEvent, maximized: boolean) => cb(maximized)
       ipcRenderer.on('window:maximized-changed', handler)

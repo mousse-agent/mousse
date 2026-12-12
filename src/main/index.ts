@@ -1,5 +1,5 @@
 import { attachLinuxWindowShape } from './linuxWindowShape'
-import { app, BrowserWindow, dialog, globalShortcut, ipcMain, nativeTheme, protocol, session, shell, webContents, type WebContents } from 'electron'
+import { app, BrowserWindow, dialog, globalShortcut, ipcMain, nativeTheme, protocol, screen, session, shell, webContents, type WebContents } from 'electron'
 import { homedir } from 'os'
 import { dirname, join } from 'path'
 import { WarmStartCache } from './warmStartCache'
@@ -74,6 +74,7 @@ import { prepareUpdateInstall, recoverUpdateInstall } from './updates/installHan
 import type { DesktopUpdater } from './updates/DesktopUpdater'
 import { setupApplicationMenu } from './applicationMenu'
 import { attachZoomShortcuts } from './zoomShortcuts'
+import { attachFileFullScreen } from './fileFullScreen'
 import { attachMenuShortcutGate } from './menu/menuShortcutGate'
 import { attachGuestShortcuts, clearGuestShortcuts } from './menu/guestShortcutForward'
 import { openExternalSafely } from './safeExternalUrl'
@@ -564,6 +565,7 @@ function startGuiApp(): void {
 
     attachContextMenu(mainWindow.webContents, () => mainWindow)
     attachZoomShortcuts(mainWindow.webContents)
+    attachFileFullScreen(mainWindow, { displayBounds: (bounds) => screen.getDisplayMatching(bounds).bounds })
     attachMenuShortcutGate(mainWindow.webContents, () => getWindowShortcuts(browserOwnerId))
     // Dev-only: buffer the renderer console so Mousse tools can read it.
     if (isDevGuiMainEnabled()) attachDevGuiConsoleCapture(mainWindow.webContents)

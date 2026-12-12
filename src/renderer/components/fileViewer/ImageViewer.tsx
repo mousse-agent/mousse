@@ -78,6 +78,8 @@ export function ImageViewer({ src, alt, onSize, compact = false }: {
 
   /** The point of the picture in the middle of the view, as last scrolled: kept there when the view changes size. */
   const middle = useRef<{ across: number; down: number } | null>(null)
+  /** Where the viewer last scrolled the picture itself: that scroll is not the reader moving it. */
+  const placed = useRef<{ left: number; top: number } | null>(null)
   const placeAt = (kept: { across: number; down: number; x: number; y: number }) => {
     const node = viewRef.current
     const picture = node?.querySelector('img')
@@ -86,11 +88,20 @@ export function ImageViewer({ src, alt, onSize, compact = false }: {
     const frame = node.getBoundingClientRect()
     node.scrollLeft += box.left + kept.across * box.width - (frame.left + kept.x)
     node.scrollTop += box.top + kept.down * box.height - (frame.top + kept.y)
+    placed.current = { left: node.scrollLeft, top: node.scrollTop }
   }
-  const noteMiddle = () => {
+  const measured = useRef(view)
+  measured.current = view
+  const noteMiddle = (afterZoom = false) => {
     const node = viewRef.current
     const picture = node?.querySelector('img')
     if (!node || !picture) return
+    // A scroll the browser made as the view changed size (clamped to the new room) is not the reader's: the middle
+    // they had is put back once the new size is known.
+    if (node.clientWidth !== measured.current.width || node.clientHeight !== measured.current.height) return
+    // The viewer's own placing, held short by the picture's edge in a larger view: the reader's middle stays the one
+    // they chose, for when the view is smaller again.
+    if (!afterZoom && placed.current && node.scrollLeft === placed.current.left && node.scrollTop === placed.current.top) return
     const box = picture.getBoundingClientRect()
     const frame = node.getBoundingClientRect()
     if (box.width <= 0 || box.height <= 0) return
@@ -106,7 +117,7 @@ export function ImageViewer({ src, alt, onSize, compact = false }: {
     if (!kept) return
     keep.current = null
     placeAt(kept)
-    noteMiddle()
+    noteMiddle(true)
   }, [width, height])
 
   // A new view size (full screen and back, a panel resized): the picture's middle stays in the middle.
@@ -172,7 +183,7 @@ export function ImageViewer({ src, alt, onSize, compact = false }: {
       {natural && <span className="doc-viewer-meta image-viewer-size">{natural.width} × {natural.height}</span>}
     </div>
     <div ref={viewRef} className={`image-viewer-view${larger ? ' is-pannable' : ''}${dragging ? ' is-dragging' : ''}`}
-      onScroll={noteMiddle} onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={endDrag} onPointerCancel={endDrag}>
+      onScroll={() => noteMiddle()} onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={endDrag} onPointerCancel={endDrag}>
       <div className="image-viewer-stage" style={width && height ? { width: width + PAD * 2, height: height + PAD * 2 } : undefined}>
         <img src={src} alt={alt} draggable={false} style={width && height ? { width, height } : undefined}
           className={shown >= 2 ? 'is-magnified' : undefined}
