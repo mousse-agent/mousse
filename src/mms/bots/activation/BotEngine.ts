@@ -5125,7 +5125,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // The work's own commands on a provider's sandbox (Claude Code, Codex) keep a network of their own.
     const instanceId = this.sandboxWorkInstance(botId)
     const support = instanceId ? this.host.harness.botSandbox?.(instanceId) : undefined
-    const apart = hold === 'inside' && support && support.runtime !== 'mousse' && support.runtime !== 'pi' ? BOT_SANDBOX_RUNTIME_NAMES[support.runtime] : undefined
+    const apart = hold === 'inside' && support && !support.noCommands && support.runtime !== 'mousse' && support.runtime !== 'pi' ? BOT_SANDBOX_RUNTIME_NAMES[support.runtime] : undefined
     return { hold, ...(note ? { note } : {}), forwards, ...(apart ? { apart } : {}) }
   }
 

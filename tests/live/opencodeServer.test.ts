@@ -12,6 +12,10 @@
  * - outside Full access the model is offered no shell, no OpenCode subagents, no Code Mode and no questions;
  * - a saved "always" grant in the project, or a plugin of the user's, refuses an asking turn before its prompt;
  * - the server exits when the process that started it is killed (`--stdio`: its stdin closes with that process).
+ *
+ * Checked on OpenCode 2.5.1, a bot's turn (`opencode/botApprovals.ts`): it is offered no shell, subagent, skill or
+ * question; a read in the bot's folder runs on the bot's authority, a write outside it is refused before any file is
+ * made, nobody is asked, and the next turn goes on in the same session.
  */
 import { spawn } from 'node:child_process'
 import { createServer, type Server } from 'node:http'
@@ -28,6 +32,10 @@ import { OpencodeClient } from '../../src/mms/harness/opencode/client'
 import { spawnOpencodeServer } from '../../src/mms/harness/opencode/server'
 import { UserQuestionService } from '../../src/mms/orchestrator/UserQuestionService'
 import type { PermissionMode } from '../../src/shared/permissionMode'
+import { createBotAuthority } from '../../src/mms/bots/authority/botAuthority'
+import { NO_FILE_SCOPE } from '../../src/mms/bots/files/BotFileAccess'
+import { RunCounters } from '../../src/mms/harness/budget'
+import type { BotAuthority } from '../../src/shared/bots/personal/authority'
 
 const live = process.env.MOUSSE_LIVE_OPENCODE === '1'
 const TIMEOUT = 180_000
@@ -151,6 +159,35 @@ async function turn(runtime: DriverRuntime, project: string, mode: PermissionMod
   )
 }
 
+/** One bot turn: the real bot authority on the host, granted files in `project` only, and a person who is never asked. */
+async function botTurn(runtime: DriverRuntime, project: string, prompt: string, history: string, asked: string[]) {
+  const bot: BotAuthority = createBotAuthority({
+    files: NO_FILE_SCOPE,
+    activationId: 'live-activation',
+    role: 'activation',
+    permissions: { tools: ['read', 'list', 'search', 'edit', 'write'], appTools: [], mcp: [], skills: [], workspace: { roots: [project], access: 'write', scratch: join(project, '..', 'tmp') } },
+    waiting: () => false,
+    counters: new RunCounters(),
+    time: { deadline: () => Number.MAX_SAFE_INTEGER, signal: new AbortController().signal },
+    spend: null
+  })
+  return runtime.adapter.startTurn(
+    {
+      runId: 'r', attemptId: 'a', threadId: 'thread:bot:live', instanceId: 'opencode:opencode', llmProvider: '',
+      model: 'stub/stub-model', modelPinned: true, mode: 'agent', permissionMode: 'ask',
+      prompt, messages: [], cwd: project, nativeHistory: history, signal: new AbortController().signal
+    } as never,
+    { text: () => {}, thinking: () => {}, tool: () => {}, progress: () => {}, providerRef: () => {}, steerAccepted: () => {}, usage: () => {}, providerMetrics: () => {}, status: () => {}, providerTurn: () => {}, toolAwaiting: () => {} } as never,
+    { drainSteer: () => undefined, heartbeat: () => {} } as never,
+    {
+      tools: {},
+      bot,
+      bridge: { mcp: null, turnToken: 't', sessionInstructions: 'You are a bot.', turnPreamble: '', userMcp: 'native', permission: { choose: async (request: { title: string }) => { asked.push(request.title); return 'once' } } },
+      context: { nativeHistoryAfterTurn: (text: string) => `${history}|${text}` }
+    } as never
+  )
+}
+
 beforeAll(async () => {
   if (live) await startStub()
 })
@@ -183,6 +220,35 @@ describe.skipIf(!live)('OpenCode on its server API (real opencode serve)', () =>
     await turn(runtime, project, 'ask', { choose: async () => { allowed.push(existsSync(marker)); return 'once' } })
     expect(allowed).toEqual([false])
     expect(existsSync(marker)).toBe(true)
+  }, TIMEOUT)
+
+  it('a bot’s turn: no shell, a read in its folder runs on its authority, a write outside is refused, nobody is asked, and the next turn goes on', async () => {
+    const { project, runtime, root } = setup()
+    writeFileSync(join(project, 'notes.txt'), 'hello from the notes')
+    const outside = join(root, 'outside.txt')
+    const asked: string[] = []
+    requests.length = 0
+    script = [{ tool: 'read', args: { path: join(project, 'notes.txt') } }, { tool: 'write', args: { path: outside, content: 'x' } }, { text: 'The note says hello.' }]
+    const first = await botTurn(runtime, project, 'Read notes.txt, then write outside.txt.', '', asked)
+    expect(first.text).toBe('The note says hello.')
+    expect(asked).toEqual([])
+    expect(existsSync(outside)).toBe(false)
+    // The read's result reached the model; the write came back refused with the bot's reason.
+    const sent = JSON.stringify(requests.map((request) => request.body.messages))
+    expect(sent).toContain('hello from the notes')
+    expect(sent).toMatch(/permission\.rejected.*outside\.txt is outside the folders you're allowed/)
+    const offered = requests.find((request) => request.tools.length)!.tools
+    expect(offered).toEqual(expect.arrayContaining(['read', 'write', 'edit', 'glob', 'grep']))
+    for (const tool of ['shell', 'bash', 'subagent', 'execute', 'question', 'skill']) expect(offered).not.toContain(tool)
+    expect(offered.filter((tool) => tool.startsWith('browser_') || tool.startsWith('automation_'))).toEqual([])
+
+    script = [{ text: 'Still here.' }]
+    requests.length = 0
+    const second = await botTurn(runtime, project, 'Are you still there?', '|The note says hello.', asked)
+    expect(second.text).toBe('Still here.')
+    // The same session: the model sees the first turn's messages, not a fresh conversation.
+    expect(JSON.stringify(requests.find((request) => request.tools.length)!.body.messages)).toContain('hello from the notes')
+    expect(asked).toEqual([])
   }, TIMEOUT)
 
   it('in Auto-accept edits, a write runs without asking', async () => {

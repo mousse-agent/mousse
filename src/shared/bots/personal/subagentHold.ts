@@ -6,8 +6,8 @@
  * pure functions only, browser-safe.
  */
 
-/** A runtime that can hold a bot: Claude Code, Codex, Pi, Antigravity. */
-export type BotRuntimeKind = 'claude' | 'codex' | 'pi' | 'antigravity'
+/** A runtime that can hold a bot: Claude Code, Codex, Pi, Antigravity, OpenCode. */
+export type BotRuntimeKind = 'claude' | 'codex' | 'pi' | 'antigravity' | 'opencode'
 
 /**
  * How a provider entry holds a bot's turn here now: its runtime, how far its commands reach under the bot's command

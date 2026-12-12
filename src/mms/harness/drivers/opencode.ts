@@ -15,6 +15,8 @@ import { cliNames, resolveCommand } from '../env'
 import { LATEST_TTL_MS } from '../latest'
 import { OpencodeServer, type OpencodeLaunch, type StartedServer } from '../opencode/server'
 import { OpencodeSessions, type SavedOpencodeSession } from '../opencode/sessions'
+import { OPENCODE_BOT_WITHHELD, OPENCODE_NATIVE_TOOLS } from '../opencode/botApprovals'
+import { noCommandsBotSandbox } from '../../bots/sandbox/BotSandboxResolver'
 import { AcpAdapter, type AcpTurnClient } from './acp/adapter'
 import { opencodeDatabasePath, opencodeOneShotRoute, opencodeSignIns, sealedOpencodeTransport, type OpencodeOneShotCache, type OpencodeSignIn } from '../opencode/oneShot'
 
@@ -254,6 +256,13 @@ export function opencodeDriver(options: OpencodeDriverOptions = {}): HarnessDriv
     },
     versionArgs: () => ['--version'],
     caps: () => ({ ...OPENCODE_CAPS }),
+    // A bot's turn asks about every tool it is offered, and the bot's authority answers each ask (`opencode/botApprovals.ts`).
+    botAuthority: () => true,
+    botApprovals: () => true,
+    nativeToolNames: (neutral) => OPENCODE_NATIVE_TOOLS[neutral] ?? [],
+    // The shell is never offered to a bot: its commands run through Mousse's own runner.
+    botWithheldTools: () => OPENCODE_BOT_WITHHELD,
+    botSandbox: () => noCommandsBotSandbox('opencode'),
     updateCommand: opencodeUpdateCommand,
     // The package it came from, at that version; `opencode upgrade` and Homebrew are not offered an older one here.
     installVersionCommand: (owner: InstallOwner, version: string, pkg?: string) => packageVersionCommand(owner, pkg, version),

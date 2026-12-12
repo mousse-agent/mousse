@@ -1,0 +1,261 @@
+/**
+ * Bots on OpenCode, and on any provider whose driver says it holds a bot: the gateway admits a bot's policy on the
+ * OpenCode entry and keeps a pick on it as picked; a bot's turn on OpenCode's server API (against the hand-authored
+ * server, `fakeOpencodeServer.ts`) offers only the tools the bot's authority can check, answers every ask with that
+ * authority and never a person, and resumes the thread's session on the next turn. What the real OpenCode does with a
+ * bot's session is checked in `tests/live/opencodeServer.test.ts`.
+ */
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it } from 'vitest'
+import { createBotAuthority } from '../../src/mms/bots/authority/botAuthority'
+import { NO_FILE_SCOPE } from '../../src/mms/bots/files/BotFileAccess'
+import { createBotModelResolver } from '../../src/mms/bots/model/BotModelResolver'
+import { RunCounters } from '../../src/mms/harness/budget'
+import type { DriverRuntime, HarnessDriver } from '../../src/mms/harness/driver'
+import { opencodeDriver } from '../../src/mms/harness/drivers/opencode'
+import { instanceEnv } from '../../src/mms/harness/env'
+import { ProviderInstanceService } from '../../src/mms/harness/instanceMap'
+import { answerOpencodeBotAsk, botSessionRules, OPENCODE_BOT_WITHHELD } from '../../src/mms/harness/opencode/botApprovals'
+import { mousseServerName } from '../../src/mms/harness/opencode/rules'
+import { adapterDriver, testHarness } from '../../src/mms/run/testkit/harness'
+import { UserQuestionService } from '../../src/mms/orchestrator/UserQuestionService'
+import type { BotAuthority, NormalisedCall } from '../../src/shared/bots/personal/authority'
+import { NEUTRAL_TOOLS, type NeutralTool } from '../../src/shared/harness/tools'
+import type { RunPolicy } from '../../src/shared/harness/types'
+import { fakeOpencodeServer, type FakeOpencode } from './fakeOpencodeServer'
+
+const dirs: string[] = []
+const cleanups: Array<() => Promise<void> | void> = []
+afterEach(async () => {
+  for (const cleanup of cleanups.splice(0)) await cleanup()
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
+})
+
+function tempDir(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix))
+  dirs.push(dir)
+  return dir
+}
+
+const botPolicy: RunPolicy = { origin: 'bot', tools: { allow: ['read'] }, approvals: 'grants', approve: 'host', permissionMode: 'ask', authority: { kind: 'bot', digest: 'd' } }
+
+/** The real bot authority, granted `tools` in `folder` only, recording each call it checks. */
+function botFor(folder: string, tools: NeutralTool[] = ['read', 'list', 'search', 'edit', 'write']): { bot: BotAuthority; checked: NormalisedCall[] } {
+  const checked: NormalisedCall[] = []
+  const base = createBotAuthority({
+    files: NO_FILE_SCOPE,
+    activationId: 'activation',
+    role: 'activation',
+    permissions: { tools, appTools: [], mcp: [], skills: [], workspace: { roots: [folder], access: 'write', scratch: tempDir('mousse-opencode-bot-scratch-') } },
+    waiting: () => false,
+    counters: new RunCounters(),
+    time: { deadline: () => Number.MAX_SAFE_INTEGER, signal: new AbortController().signal },
+    spend: null
+  })
+  return { bot: { ...base, check: (call) => { checked.push(call); return base.check(call) } }, checked }
+}
+
+/** An `opencode` that prints its version, for the gateway's probe. */
+function fakeBinary(): string {
+  const bin = join(tempDir('mousse-opencode-bin-'), process.platform === 'win32' ? 'opencode.cmd' : 'opencode')
+  writeFileSync(bin, process.platform === 'win32' ? '@echo 2.5.1\r\n' : '#!/bin/sh\necho 2.5.1\n', { mode: 0o755 })
+  return bin
+}
+
+describe('the bot authority answers OpenCode’s asks', () => {
+  const folder = () => {
+    const dir = tempDir('mousse-opencode-bot-files-')
+    writeFileSync(join(dir, 'notes.txt'), 'hello')
+    return dir
+  }
+
+  it('a granted read or search in the bot’s folder runs once; a path outside it is refused with the reason', () => {
+    const cwd = folder()
+    const { bot } = botFor(cwd)
+    expect(answerOpencodeBotAsk(bot, { action: 'read', resources: ['notes.txt'], tool: { name: 'read', input: { path: join(cwd, 'notes.txt') } }, cwd })).toEqual({ decision: 'once' })
+    expect(answerOpencodeBotAsk(bot, { action: 'glob', resources: ['*.txt'], metadata: { path: cwd }, tool: { name: 'glob', input: { pattern: '*.txt' } }, cwd })).toEqual({ decision: 'once' })
+    const outside = answerOpencodeBotAsk(bot, { action: 'external_directory', resources: ['/etc/*'], tool: { name: 'read', input: { path: '/etc/hostname' } }, cwd })
+    expect(outside).toMatchObject({ decision: 'reject', reason: expect.stringContaining('/etc') })
+    // OpenCode's resource alone, relative to the session's folder, is checked too.
+    expect(answerOpencodeBotAsk(bot, { action: 'edit', resources: ['../elsewhere.txt'], tool: { name: 'write', input: {} }, cwd })).toMatchObject({ decision: 'reject' })
+  })
+
+  it('a tool the grant does not hold is refused, and so is any tool Mousse cannot match', () => {
+    const cwd = folder()
+    const { bot } = botFor(cwd, ['read'])
+    expect(answerOpencodeBotAsk(bot, { action: 'edit', resources: ['notes.txt'], tool: { name: 'edit', input: { path: join(cwd, 'notes.txt') } }, cwd })).toMatchObject({ decision: 'reject' })
+    expect(answerOpencodeBotAsk(bot, { action: 'webfetch', resources: ['https://example.com'], tool: { name: 'webfetch', input: { url: 'https://example.com' } }, cwd })).toMatchObject({ decision: 'reject' })
+    // OpenCode's worktree tool asks as `edit` on the session's folder: only the file tools themselves are allowed.
+    const full = botFor(cwd).bot
+    expect(answerOpencodeBotAsk(full, { action: 'edit', resources: ['.'], tool: { name: 'opencode_worktree_remove', input: {} }, cwd })).toMatchObject({ decision: 'reject', reason: expect.stringMatching(/could not match/) })
+    // A file tool asking under another tool's action, or an ask with no tool call, is refused.
+    expect(answerOpencodeBotAsk(full, { action: 'webfetch', resources: ['x'], tool: { name: 'read', input: { path: join(cwd, 'notes.txt') } }, cwd })).toMatchObject({ decision: 'reject' })
+    expect(answerOpencodeBotAsk(full, { action: 'read', resources: ['notes.txt'], cwd })).toMatchObject({ decision: 'reject' })
+  })
+
+  it('a bot’s session denies everything but the tools Mousse checks: no shell, no subagents, no questions', () => {
+    const rules = botSessionRules('mousse_abc', true)
+    expect(rules[0]).toEqual({ action: '*', resource: '*', effect: 'deny' })
+    const effect = (action: string) => [...rules].reverse().find((rule) => rule.action === action || (rule.action.endsWith('*') && action.startsWith(rule.action.slice(0, -1))))?.effect
+    for (const action of ['read', 'edit', 'glob', 'grep', 'list', 'webfetch', 'websearch', 'external_directory']) expect(effect(action), action).toBe('ask')
+    for (const action of ['shell', 'bash', 'subagent', 'execute', 'question', 'skill', 'browser_click', 'mousse_other_tool']) expect(effect(action), action).toBe('deny')
+    expect(effect('mousse_abc_thread_list')).toBe('allow')
+    expect(effect('mousse_abc_relay_tool')).toBe('allow')
+  })
+})
+
+describe('a bot’s turn on OpenCode', () => {
+  async function setup() {
+    const fake = await fakeOpencodeServer()
+    const root = tempDir('mousse-opencode-bot-')
+    const stateDir = join(root, 'state')
+    const files = join(root, 'files')
+    mkdirSync(stateDir, { recursive: true })
+    mkdirSync(files, { recursive: true })
+    writeFileSync(join(files, 'notes.txt'), 'hello')
+    const driver = opencodeDriver({ startServer: (launch, signal) => fake.start(launch, signal), interruptWaitMs: 2_000 })
+    const runtime = driver.create({
+      instanceId: 'opencode:opencode',
+      builtIn: false,
+      config: driver.decodeConfig({ binaryPath: fakeBinary() }),
+      env: instanceEnv({ instanceId: 'opencode:opencode', driver: 'opencode', configRevision: 0, searchPath: [], base: { PATH: '' } }),
+      profileHome: stateDir,
+      installationHome: stateDir,
+      stateDir,
+      questions: new UserQuestionService(),
+      findBinary: () => undefined,
+      changed: () => {},
+      signedOut: () => false,
+      saveLaunch: async () => {}
+    })
+    cleanups.push(async () => { await runtime.stop(); await fake.close() })
+    return { fake, runtime, files }
+  }
+
+  /** One turn through the adapter as the gateway runs a bot's: the bot's authority on the host, and a person who must never be asked. */
+  async function botTurn(runtime: DriverRuntime, cwd: string, bot: BotAuthority, prompt: string, history = '') {
+    const asked: string[] = []
+    const tools: Array<{ phase: string; activity?: { output?: string } }> = []
+    const result = await runtime.adapter.startTurn(
+      {
+        runId: 'r', attemptId: 'a', threadId: 'thread:bot:b1', instanceId: 'opencode:opencode', llmProvider: '',
+        model: 'anthropic/claude-haiku-5-5', modelPinned: true, mode: 'agent', permissionMode: 'ask',
+        prompt, messages: [], cwd, nativeHistory: history, signal: new AbortController().signal
+      } as never,
+      { text: () => {}, thinking: () => {}, tool: (event: { phase: string; activity?: { output?: string } }) => tools.push(event), progress: () => {}, providerRef: () => {}, steerAccepted: () => {}, usage: () => {}, providerMetrics: () => {}, status: () => {}, providerTurn: () => {}, toolAwaiting: () => {} } as never,
+      { drainSteer: () => undefined, heartbeat: () => {} } as never,
+      {
+        tools: {},
+        bot,
+        bridge: { mcp: null, turnToken: 't', sessionInstructions: 'You are Penny.', turnPreamble: '', userMcp: 'native', permission: { choose: async (request: { title: string }) => { asked.push(request.title); return 'once' } } },
+        context: { nativeHistoryAfterTurn: (text: string) => `${history}|${text}` }
+      } as never
+    )
+    return { result, asked, tools }
+  }
+
+  /** A run that calls `name` with `input`, asking as `action` about `resources`, then replies `reply` once answered. */
+  function callsTool(fake: FakeOpencode, step: { name: string; input: Record<string, unknown>; action: string; resources: string[] }, reply: string) {
+    const replies: Array<Record<string, unknown>> = []
+    fake.onPrompt = (session) => {
+      fake.emit('session.execution.started', { sessionID: session.id })
+      fake.emit('session.tool.input.started', { sessionID: session.id, assistantMessageID: 'm', id: 'call_1', name: step.name })
+      fake.emit('session.tool.called', { sessionID: session.id, assistantMessageID: 'm', id: 'call_1', input: step.input, executed: false })
+      fake.emit('permission.asked', { id: 'per_1', sessionID: session.id, action: step.action, resources: step.resources, source: { type: 'tool', messageID: 'm', id: 'call_1' } })
+    }
+    fake.onReply = (session, _requestId, body) => {
+      replies.push(body)
+      if (body.decision === 'once') fake.emit('session.tool.success', { sessionID: session.id, assistantMessageID: 'm', id: 'call_1', content: [{ type: 'text', text: 'hello' }], executed: true })
+      else fake.emit('session.tool.failed', { sessionID: session.id, assistantMessageID: 'm', id: 'call_1', error: { type: 'permission.rejected', message: String(body.message) }, executed: false })
+      fake.reply(session.id, reply)
+    }
+    return replies
+  }
+
+  it('replies, reads a file in its folder on its own authority, is refused one outside it, and goes on in the same session', async () => {
+    const { fake, runtime, files } = await setup()
+    const { bot, checked } = botFor(files)
+
+    // A harmless, granted tool: reading a file in the bot's folder. The bot's authority allows it; nobody is asked.
+    const read = callsTool(fake, { name: 'read', input: { path: join(files, 'notes.txt') }, action: 'read', resources: ['notes.txt'] }, 'The note says hello.')
+    const first = await botTurn(runtime, files, bot, 'What does notes.txt say?')
+    expect(first.result.text).toBe('The note says hello.')
+    expect(first.asked).toEqual([])
+    expect(read).toEqual([{ decision: 'once' }])
+    expect(checked).toEqual([expect.objectContaining({ kind: 'builtin', tool: 'read', nativeName: 'read', args: expect.objectContaining({ path: join(files, 'notes.txt') }) })])
+    // The read ran, and its result came back to the model.
+    expect(first.tools.filter((tool) => tool.phase === 'complete').map((tool) => tool.activity?.output)).toEqual(['hello'])
+    // The session was made with the bot's rules, not the person's Ask rules.
+    const [session] = [...fake.sessions.values()]
+    expect(session!.permissions).toEqual(botSessionRules())
+
+    // The next turn continues the conversation: the same OpenCode session, given the bot's rules again.
+    const refused = callsTool(fake, { name: 'read', input: { path: '/etc/hostname' }, action: 'external_directory', resources: ['/etc/*'] }, 'I am not allowed to read that.')
+    const second = await botTurn(runtime, files, bot, 'Now read /etc/hostname.', '|The note says hello.')
+    expect(second.result.text).toBe('I am not allowed to read that.')
+    expect(second.asked).toEqual([])
+    expect(refused).toEqual([{ decision: 'reject', message: expect.stringContaining('/etc') }])
+    expect(fake.sessions.size).toBe(1)
+    expect(fake.calls.filter((call) => call.method === 'PATCH' && call.path === `/api/session/${session!.id}`)).toEqual([expect.objectContaining({ body: { permissions: botSessionRules() } })])
+  })
+
+  it('attaches the thread’s Mousse server and allows only its tools', async () => {
+    const { fake, runtime, files } = await setup()
+    const { bot } = botFor(files)
+    fake.onPrompt = (session) => fake.reply(session.id, 'ok')
+    const asked: string[] = []
+    await runtime.adapter.startTurn(
+      { runId: 'r', attemptId: 'a', threadId: 'thread:bot:b2', instanceId: 'opencode:opencode', llmProvider: '', model: 'anthropic/claude-haiku-5-5', modelPinned: true, mode: 'agent', permissionMode: 'ask', prompt: 'hi', messages: [], cwd: files, nativeHistory: '', signal: new AbortController().signal } as never,
+      { text: () => {}, thinking: () => {}, tool: () => {}, progress: () => {}, providerRef: () => {}, steerAccepted: () => {}, usage: () => {}, providerMetrics: () => {}, status: () => {}, providerTurn: () => {}, toolAwaiting: () => {} } as never,
+      { drainSteer: () => undefined, heartbeat: () => {} } as never,
+      { tools: {}, bot, bridge: { mcp: { url: 'http://127.0.0.1:1/mcp', token: 'tok' }, turnToken: 't', sessionInstructions: '', turnPreamble: '', userMcp: 'native', permission: { choose: async (request: { title: string }) => { asked.push(request.title); return 'once' } } }, context: { nativeHistoryAfterTurn: (text: string) => text } } as never
+    )
+    const [session] = [...fake.sessions.values()]
+    expect(session!.permissions).toEqual(botSessionRules(mousseServerName('thread:bot:b2')))
+    expect(asked).toEqual([])
+  })
+})
+
+describe('the gateway holds a bot on any runtime that says it can', () => {
+  it('OpenCode holds a bot through its approvals, withholds only its shell, and keeps a pick on it as picked', async () => {
+    const driver = opencodeDriver()
+    expect(driver.botAuthority?.({})).toBe(true)
+    expect(driver.botApprovals?.({})).toBe(true)
+    for (const tool of NEUTRAL_TOOLS.filter((name) => name !== 'shell_full')) expect(driver.nativeToolNames?.(tool, {}).length, tool).toBeGreaterThan(0)
+    expect(driver.botWithheldTools?.({})).toEqual(OPENCODE_BOT_WITHHELD)
+    // No command of OpenCode's own runs for a bot, so with the sandbox on its work is never held back for one.
+    const sandbox = driver.botSandbox?.({}, { env: {} } as never)
+    expect(sandbox).toMatchObject({ runtime: 'opencode', noCommands: true })
+    expect(await sandbox!.probe({ kind: 'blocked' })).toBeUndefined()
+
+    const fake = await fakeOpencodeServer()
+    cleanups.push(() => fake.close())
+    let stored: unknown = { 'opencode:opencode': { driver: 'opencode', enabled: true, config: { binaryPath: fakeBinary() } } }
+    const instances = new ProviderInstanceService({ store: { read: () => ({ instances: stored, seedVersion: 1 }), write: (next) => { stored = next.instances } } })
+    const harness = testHarness({ drivers: [opencodeDriver({ startServer: (launch, signal) => fake.start(launch, signal) })], instances, profileHome: tempDir('mousse-opencode-gateway-') })
+    cleanups.push(() => harness.stop?.())
+    expect(harness.canHoldBot('opencode:opencode', botPolicy)).toEqual({ ok: true })
+    // Any other mode is refused: a bot turn runs only where every call it is not granted is asked about.
+    expect(harness.canHoldBot('opencode:opencode', { ...botPolicy, permissionMode: 'full' })).toMatchObject({ ok: false })
+    const snapshots = await harness.instances.snapshots({ kind: 'device' })
+    const ready = snapshots.map((snapshot) => ({ ...snapshot, enabled: { ...snapshot.enabled, effective: true }, auth: { state: 'signed_in' as const, credential: 'subscription' as const }, runs: { state: 'yes' as const } }))
+    const resolver = createBotModelResolver({
+      snapshots: async () => ready as never,
+      models: () => [{ id: 'opencode/big-pickle', label: 'Big Pickle', source: 'runtime', capabilities: { efforts: [], images: false }, hidden: false, favorite: false } as never],
+      hold: { canHoldBot: (instanceId, policy, model) => harness.canHoldBot(instanceId, policy, model) }
+    })
+    expect(await resolver.resolve({ botId: 'b', pick: { instanceId: 'opencode:opencode', model: 'opencode/big-pickle' }, depth: 'normal', policy: botPolicy })).toMatchObject({ selection: { instanceId: 'opencode:opencode', model: 'opencode/big-pickle' } })
+  })
+
+  it('a runtime registered with bot approvals holds a bot whatever it is called; one that approves tools itself does not', () => {
+    const adapter = { driver: 'acp', capabilities: { steer: 'none', steerBoundary: 'none', steerSettleMs: null, interrupt: true, rollback: 'none', fork: 'none', events: 'rich', containment: 'weak', historyInjection: 'prompt', mcp: true, childPolicy: 'isolated_only' }, configured: () => true, startTurn: async () => { throw new Error('unused') } } as never
+    const holds: HarnessDriver = { ...adapterDriver(adapter, { toolControl: 'approval_only' }), botAuthority: () => true, botApprovals: () => true }
+    let stored: unknown = { 'acp:example': { driver: 'acp', enabled: true } }
+    const instances = new ProviderInstanceService({ store: { read: () => ({ instances: stored, seedVersion: 1 }), write: (next) => { stored = next.instances } } })
+    expect(testHarness({ drivers: [holds], instances }).canHoldBot('acp:example', botPolicy)).toEqual({ ok: true })
+    const approvesItself: HarnessDriver = adapterDriver(adapter, { toolControl: 'uncontrolled' })
+    expect(testHarness({ drivers: [approvesItself], instances }).canHoldBot('acp:example', botPolicy)).toMatchObject({ ok: false, error: { code: 'policy_unenforceable', reason: expect.stringMatching(/cannot hold a bot to its permissions/) } })
+  })
+})
