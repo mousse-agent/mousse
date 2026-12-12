@@ -59,13 +59,6 @@ describe(`listing a bot's folder on ${process.platform}`, () => {
     const root = realpathSync(folder)
     const bound = await openBoundFolder(root, 'reports')
     try {
-      if (windows) {
-        // Held: neither it nor a folder above it moves while it is read.
-        expect(() => renameSync(join(folder, 'reports'), join(folder, 'reports-moved'))).toThrow()
-        expect(() => renameSync(folder, `${folder}-moved`)).toThrow()
-        expect((await bound.read()).map((entry) => entry.name).sort()).toEqual(['old', 'week.md'])
-        return
-      }
       renameSync(join(folder, 'reports'), join(folder, 'reports-moved'))
       mkdirSync(join(folder, 'reports'))
       writeFileSync(join(folder, 'reports', 'replacement.txt'), 'new')
@@ -94,7 +87,7 @@ describe(`listing a bot's folder on ${process.platform}`, () => {
     }
   })
 
-  it.skipIf(windows)('sees a folder moved away and back as changed (its ctime), as the macOS read relies on', async () => {
+  it('sees a folder moved away and back as changed (its ctime), as the macOS and Windows reads rely on', async () => {
     const at = (path: string) => lstatSync(path, { bigint: true })
     const place = join(folder, 'reports')
     const before = at(place)

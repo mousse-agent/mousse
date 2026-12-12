@@ -389,9 +389,8 @@ export interface BoundEntry { name: string; kind: 'file' | 'directory' | 'other'
  * name leads to by the time it is read. The folder is walked without following links, then opened, and the handle must be
  * that folder. Linux reads it through the handle (`/proc/self/fd`): names, kinds, sizes and other names. macOS reads its
  * names, kinds and sizes by name between two walks of its place, told only when every folder on it is the same one with
- * the same ctime after as before (`/dev/fd` refuses a folder there). Windows holds the folder open with no sharing while it is read, so neither it nor a folder above it
- * can be moved or replaced meanwhile, and reads it by name. Any other system, or a folder another program holds open on
- * Windows, is refused (`folderUnsafe`) rather than read by name.
+ * the same ctime after as before (a folder moved away and back has a new one), and so does Windows; a folder that keeps
+ * changing meanwhile is refused as in use. Any other system is refused (`folderUnsafe`) rather than read by name.
  */
 export async function readBoundFolder(root: string, ref: string, platform: NodeJS.Platform = process.platform): Promise<BoundEntry[]> {
   const bound = await openBoundFolder(root, ref, platform)
@@ -409,19 +408,9 @@ export async function openBoundFolder(root: string, ref: string, platform: NodeJ
   if (!walked) return folderGone()
   let handle: FileHandle | undefined
   try {
-    if (platform === 'win32') {
-      for (let attempt = 0; ; attempt += 1) {
-        try {
-          handle = await open(walked.dir, constants.O_RDONLY | ((constants as { UV_FS_O_EXLOCK?: number }).UV_FS_O_EXLOCK ?? 0))
-          break
-        } catch (error) {
-          const code = (error as NodeJS.ErrnoException).code
-          if (code !== 'EBUSY' && code !== 'EPERM' && code !== 'EACCES') return folderGone()
-          if (attempt >= 4) return folderUnsafe(true)
-          await new Promise((resolve) => setTimeout(resolve, 50))
-        }
-      }
-    } else handle = await open(walked.dir, constants.O_RDONLY | (constants.O_DIRECTORY ?? 0) | (constants.O_NOFOLLOW ?? 0))
+    // Windows opens a folder with no flag for it (and has no O_NOFOLLOW): the identity check below binds it.
+    if (platform === 'win32') handle = await open(walked.dir, constants.O_RDONLY)
+    else handle = await open(walked.dir, constants.O_RDONLY | (constants.O_DIRECTORY ?? 0) | (constants.O_NOFOLLOW ?? 0))
   } catch {
     return folderGone()
   }
@@ -430,7 +419,7 @@ export async function openBoundFolder(root: string, ref: string, platform: NodeJ
   try {
     const opened = await held.stat({ bigint: true })
     // The folder opened is the one the walk found there: nothing swapped in between.
-      if (!opened.isDirectory() || !sameId(opened, walked.ids.at(-1)!)) return folderGone()
+    if (!opened.isDirectory() || !sameId(opened, walked.ids.at(-1)!)) return folderGone()
   } catch (error) {
     await close()
     throw error
@@ -464,38 +453,26 @@ async function readHeld(handle: FileHandle, root: string, ref: string, walked: {
     }
     return entries
   }
-  if (platform === 'darwin') {
-    // macOS names no folder by its handle (`/dev/fd` refuses a folder), so the folder is read by name between two walks of
-    // its place: every folder on it the same one, with the same ctime, after as before. Moving one away and back (to put
-    // another at its place meanwhile) gives it a new ctime, so a read that saw anything else is not told; one that keeps
-    // seeing changes is refused as in use.
-    for (let attempt = 0; attempt < 3; attempt += 1) {
-      const before = await walkFolder(root, ref)
-      if (!before || before.dir !== walked.dir || !sameId(before.ids.at(-1)!, walked.ids.at(-1)!)) return folderGone()
-      const entries: BoundEntry[] = []
-      try {
-        for (const name of await readdir(walked.dir)) {
-          const entry = await described(walked.dir, name)
-          if (entry) entries.push(entry)
-        }
-      } catch {
-        return folderGone()
+  // macOS and Windows name no folder by its handle (`/dev/fd` refuses a folder; Windows has no such path), so the folder
+  // is read by name between two walks of its place: every folder on it the same one, with the same ctime, after as
+  // before. Moving one away and back (to put another at its place meanwhile) gives it a new ctime, so a read that saw
+  // anything else is not told; one that keeps seeing changes is refused as in use.
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const before = await walkFolder(root, ref)
+    if (!before || before.dir !== walked.dir || !sameId(before.ids.at(-1)!, walked.ids.at(-1)!)) return folderGone()
+    const entries: BoundEntry[] = []
+    try {
+      for (const name of await readdir(walked.dir)) {
+        const entry = await described(walked.dir, name)
+        if (entry) entries.push(entry)
       }
-      const after = await walkFolder(root, ref)
-      if (after && unchanged(before.ids, after.ids)) return entries
+    } catch {
+      return folderGone()
     }
-    return folderUnsafe(true)
+    const after = await walkFolder(root, ref)
+    if (after && unchanged(before.ids, after.ids)) return entries
   }
-  // Windows: held with no sharing, the folder and every folder above it stay where they are while it is read; checked
-  // again now that they can't move, so the place walked is the place held.
-  const again = await walkFolder(root, ref)
-  if (!again || again.dir !== walked.dir || again.ids.length !== walked.ids.length || again.ids.some((id, index) => !sameId(id, walked.ids[index]!))) return folderGone()
-  const entries: BoundEntry[] = []
-  for (const name of await readdir(walked.dir)) {
-    const entry = await described(walked.dir, name)
-    if (entry) entries.push(entry)
-  }
-  return entries
+  return folderUnsafe(true)
 }
 
 /**
