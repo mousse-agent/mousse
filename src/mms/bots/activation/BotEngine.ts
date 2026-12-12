@@ -753,7 +753,7 @@ const REMINDER_RETRY_MS = 60_000
 const PAUSED_REMINDER_RETRY_MS = 60 * 60_000
 /** `bot_memory_state` key: the current pause's id, so the paused hint shows once per pause (`pausedHintInTx`). */
 const PAUSED_HINT_KEY = 'paused-hint'
-/** The end of a turn the owner's Pause stopped while it ran (`pauseBot`): its start is taken again on Resume. */
+/** Why a turn the owner's Pause cut off while it ran waits (`pauseBot`): it goes on where it was on Resume. */
 const OWNER_PAUSED = 'owner_paused'
 /** How long a work question's default waits, at a time, for a chat turn the owner's own message started to end. */
 const DEFAULT_OWNER_TURN_WAIT_MS = 60_000
@@ -2862,12 +2862,12 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   }
 
   /** Stops an activation: a waiting one ends now, a running one once its run has stopped. */
-  async stop(activationId: string, endReason: 'stopped' | typeof OWNER_PAUSED = 'stopped'): Promise<BotActivationSummary> {
+  async stop(activationId: string): Promise<BotActivationSummary> {
     const row = this.store.activation(activationId)
     if (!row) throw new BotEngineError('activation_not_found', 'No activation with that id.')
     if (ENDED_ACTIVATION_STATUSES.has(row.status)) return this.activationSummary(row)
     this.store.db.transaction(() => {
-      this.store.moveActivation(activationId, [row.status], 'cancelled', { endReason })
+      this.store.moveActivation(activationId, [row.status], 'cancelled', { endReason: 'stopped' })
       this.store.closeEscalations(activationId, 'cancelled')
     })
     this.clearInternetCheck(activationId)
@@ -7993,6 +7993,14 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (text === undefined && held?.text !== undefined) text = held.text
     if (text === undefined && held?.expectText) options = { ...options, expectText: true }
     this.collectUnknownCalls(row)
+    // A turn the owner's Pause cut off: its run has ended now, and posts nothing. It goes on at Resume, or now when the
+    // bot was resumed while its run was still ending (`continuePausedTurns`).
+    if (row.status === 'paused' && row.endReason === OWNER_PAUSED) {
+      this.cleanup(row)
+      this.changed({ botId: row.botId, activationId: row.id })
+      if (!this.pauseHolds(row.botId)) await this.continueWith(row.id, ['paused'], { resumed: true })
+      return
+    }
     const main = this.store.lastMainDispatch(row.id)
     if (text === undefined && main) {
       const late = this.lateTexts.get(`${row.id}:${main.n}`)
@@ -8665,7 +8673,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * Continue) and the remaining time (under 15 s is a budget wall), then writes the dispatch; the
    * run follows through `sendWithStart`, continuing the previous main run.
    */
-  private async continueWith(activationId: string, from: readonly BotActivationRow['status'][], input: { answers?: BotEscalationRow[]; restart?: boolean; acknowledgeUncertain?: boolean; reload?: boolean; usageRetry?: boolean; ownerText?: string; network?: boolean; afterReport?: boolean; allowed?: string[]; turnCap?: boolean; windowEnd?: true; moreRoom?: boolean; usageReset?: boolean; switchCut?: true; questionAnswered?: boolean; unanswered?: boolean }): Promise<'sent' | 'paused' | 'wall' | 'none'> {
+  private async continueWith(activationId: string, from: readonly BotActivationRow['status'][], input: { answers?: BotEscalationRow[]; restart?: boolean; acknowledgeUncertain?: boolean; reload?: boolean; usageRetry?: boolean; ownerText?: string; network?: boolean; afterReport?: boolean; allowed?: string[]; turnCap?: boolean; windowEnd?: true; moreRoom?: boolean; usageReset?: boolean; switchCut?: true; questionAnswered?: boolean; unanswered?: boolean; resumed?: true }): Promise<'sent' | 'paused' | 'wall' | 'none'> {
     const row = this.store.activation(activationId)
     if (!row || !from.includes(row.status)) return 'none'
     // A paused bot's chat turn answered at its wall goes on at Resume (`continueAnsweredWalls`), not now.
@@ -8826,7 +8834,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     return 'sent'
   }
 
-  private continuationPrompt(row: BotActivationRow, input: { answers: BotEscalationRow[]; workEvents?: WorkContinuationEvent[]; actionCaused?: string; restart?: boolean; reload?: boolean; ownerText?: string; waited?: boolean; answerCaused?: boolean; network?: boolean; notes?: string; botNotesOnly?: true; afterReport?: boolean; allowed?: string[]; turnCap?: boolean; windowEnd?: true; moreRoom?: boolean; usageReset?: boolean; switchCut?: true; askAgain?: string[]; questionAnswered?: boolean; answered?: string; answeredLines?: string[]; unanswered?: boolean }, neverRan?: string): string {
+  private continuationPrompt(row: BotActivationRow, input: { answers: BotEscalationRow[]; workEvents?: WorkContinuationEvent[]; actionCaused?: string; restart?: boolean; reload?: boolean; ownerText?: string; waited?: boolean; answerCaused?: boolean; network?: boolean; notes?: string; botNotesOnly?: true; afterReport?: boolean; allowed?: string[]; turnCap?: boolean; windowEnd?: true; moreRoom?: boolean; usageReset?: boolean; switchCut?: true; askAgain?: string[]; questionAnswered?: boolean; answered?: string; answeredLines?: string[]; unanswered?: boolean; resumed?: true }, neverRan?: string): string {
     // A chat turn whose reply was the runtime's placeholder: nothing reached the owner, so it answers them now.
     if (input.unanswered && row.lane === 'chat') {
       const draft = this.chatDraft(row)
@@ -8875,6 +8883,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       : input.switchCut ? 'Your owner switched off a permission while you worked. Your turn stopped; carry on without it and do not ask for it.'
       : input.reload ? (depth === 'deep' ? 'You now have more time to think.' : depth === 'quick' ? 'You now answer more quickly.' : 'Your settings changed.')
         : input.restart ? 'Mousse restarted while you were working.'
+          : input.resumed ? 'Your owner paused you while you were working and has resumed you now. What you did so far is kept: do not do any of it again.'
           : input.windowEnd ? 'Your turn ran as long as one turn may; what you did so far is kept.'
           : input.turnCap ? 'You reached the most steps one turn may take; what you did so far is kept.'
           : input.moreRoom ? 'You have more room now; what you had so far was already sent to the owner.'
@@ -8925,7 +8934,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (input.ownerText !== undefined) return `[Mousse] ${lead}${interrupted}\n\n${input.ownerText}`
     // The walled dispatch never ran (a wall before it started): its own prompt is sent now.
     if (neverRan !== undefined) return `[Mousse] ${lead}${interrupted}\n\n${neverRan}`
-    return `[Mousse] ${lead} ${carryOn ? 'Carry on where you left off.' : input.switchCut ? 'Continue where you left off, without it.' : input.reload || input.usageReset ? 'Continue where you left off.' : 'Continue.'}${interrupted}`
+    return `[Mousse] ${lead} ${carryOn ? 'Carry on where you left off.' : input.switchCut ? 'Continue where you left off, without it.' : input.reload || input.usageReset || input.resumed ? 'Continue where you left off.' : 'Continue.'}${interrupted}`
   }
 
   /**
@@ -8983,6 +8992,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const row = this.store.activation(activationId)
     if (!row) throw new BotEngineError('activation_not_found', 'No activation with that id.')
     if (row.status !== 'paused' && row.status !== 'blocked') throw new BotEngineError('bot_not_paused', 'Only a paused or blocked activation can be continued.')
+    if (row.endReason === OWNER_PAUSED && this.pauseHolds(row.botId)) throw new BotEngineError('bot_paused', 'The bot is paused. Resume it, and this goes on where it was.')
     // Work that waits to go on goes on by its own way: its ask's answer, or the usage limit's reset (or Resume).
     if (workWaits(row)) {
       throw new BotEngineError('bot_work_waiting', workWaitRule(row)!.continueRefusal(row))
@@ -11158,14 +11168,11 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       this.changed({ botId: row.botId, activationId: row.id })
       return
     }
-    // A paused bot's turn cut off or never started is not started again by itself: it ends as Pause ends one, and a chat
-    // turn's start is taken again on Resume (`pausedTurnsToRetry`).
+    // A paused bot's turn cut off or never started is not started again by itself: it waits as one the Pause cut off,
+    // and goes on where it was on Resume (`continuePausedTurns`).
     if (this.pauseHolds(row.botId) && (!run || run.status === 'queued' || run.status === 'interrupted')) {
-      if (run?.status === 'queued') try { runs.markTerminal(run.runId, 'cancelled', { error: 'bot_activation_ended' }) } catch { /* it started meanwhile */ }
-      if (this.store.moveActivation(row.id, ['running'], 'cancelled', { endReason: OWNER_PAUSED })) {
-        this.store.closeEscalations(row.id, 'cancelled')
-        this.afterEnd(this.store.activation(row.id) ?? row)
-      }
+      if (run?.status === 'queued') try { runs.markTerminal(run.runId, 'cancelled', { error: 'bot_paused' }) } catch { /* it started meanwhile */ }
+      if (this.store.moveActivation(row.id, ['running'], 'paused', { endReason: OWNER_PAUSED })) this.changed({ botId: row.botId, activationId: row.id })
       return
     }
     // Row 6: the dispatch intent was written, its run never was: send it again with the same request id.
@@ -13171,12 +13178,20 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     })
     // A paused bot runs nothing in the background either.
     this.stopWatchersOf(botId, 'held_paused')
-    // What runs now stops as the owner's Stop stops it: its row ends at once, so its calls from here on are refused
-    // (`bot_activation_not_running`) and its reply is not posted; what it had written stays as its draft. A chat
-    // turn's start (the owner's message, a wake) is taken again on Resume (`pausedTurnsToRetry`). Work stops for good.
-    // One waiting at a wall or for its owner holds no run and does nothing until answered, so it stays.
+    // What runs now is cut off and kept, never ended: its row waits (`paused`, `OWNER_PAUSED`), so its calls from here on
+    // are refused and nothing it says is posted, and its run ends as a wall ends one. Its thread keeps what it did; on
+    // Resume it goes on there (`continuePausedTurns`), told of any call cut off whose effect is unknown. Jobs it handed
+    // off go on; their news waits. The owner's Stop is unchanged: it ends a turn for good.
     for (const row of this.store.activationsIn(botId, ['running'])) {
-      void this.stop(row.id, OWNER_PAUSED).catch((error: unknown) => console.warn('a paused bot\'s turn could not be stopped', { activationId: row.id, error: error instanceof Error ? error.message : String(error) }))
+      if (!this.store.moveActivation(row.id, ['running'], 'paused', { endReason: OWNER_PAUSED })) continue
+      this.live.get(row.id)?.controller.abort(new BotWallAbort('bot_paused'))
+      const runs = this.host.runs()
+      for (const dispatch of this.store.dispatches(row.id)) {
+        const run = dispatch.runId ? runs?.getRun(dispatch.runId) : undefined
+        if (run?.status !== 'queued') continue
+        try { runs!.markTerminal(run.runId, 'cancelled', { error: 'bot_paused' }) } catch { /* it started meanwhile */ }
+      }
+      this.changed({ botId, activationId: row.id })
     }
     this.changed({ botId })
   }
@@ -13189,20 +13204,18 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // The owner's last message a usage limit left unanswered is answered now: a new chat turn takes it, and either
     // replies or meets the limit again and says so. A chat turn ends at a limit, so without this Resume did nothing.
     const retry = this.chatToRetry(botId)
-    const paused = this.pausedTurnsToRetry(botId)
     this.store.db.transaction(() => {
       this.store.setPaused(botId, null)
       this.store.setError(botId, null)
       this.store.run('DELETE FROM bot_memory_state WHERE bot_id = ? AND key = ?', botId, PAUSED_HINT_KEY)
       if (limited.length) this.updateModelStateInTx(botId, (state) => ({ ...state, limits: {} }))
-      for (const each of [...(retry ? [retry] : []), ...paused]) {
-        if (this.store.activationByKey(each.key)) continue
+      if (retry && !this.store.activationByKey(retry.key)) {
         const id = newActivationId()
         // The retry keeps what started the original, whatever its key reads as. A message from the owner's own bot keeps
         // its stored start (`botmsg`): its trust is read again on every read (`ownerBotTrusted`), never written down.
-        const stored = each.row.trigger.kind === 'manual' && each.row.trigger.ownerBot && each.row.provenance === 'owner_message' ? 'botmsg' : each.row.provenance
-        this.insertQueued(botId, id, each.key, each.row.trigger, 'chat', each.admitted, stored)
-        this.store.moveOwnerRows(botId, each.row.id, id)
+        const stored = retry.row.trigger.kind === 'manual' && retry.row.trigger.ownerBot && retry.row.provenance === 'owner_message' ? 'botmsg' : retry.row.provenance
+        this.insertQueued(botId, id, retry.key, retry.row.trigger, 'chat', retry.admitted, stored)
+        this.store.moveOwnerRows(botId, retry.row.id, id)
       }
     })
     for (const instanceId of new Set(limited)) {
@@ -13214,6 +13227,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     try { this.host.schedulesChanged?.() } catch { /* the next tick reads it */ }
     // A row that can't run is not paused: it clears when its pick can run again, which is checked now too.
     await this.recheckStuck(botId).catch(() => {})
+    // What the Pause cut off goes on first, in its own slot, before anything that waited behind it.
+    await this.continuePausedTurns(botId)
     await this.pump(botId)
     await this.continueAnsweredWalls(botId)
     // Reminders the bot set for itself that fell due while it was paused are said now, once each.
@@ -13236,6 +13251,27 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     return this.chatRetryOf(botId, row)
   }
 
+  /**
+   * The turns the owner's Pause cut off (`OWNER_PAUSED`) go on where they were, in their own thread, with what they did so
+   * far. One whose cut-off run is still ending goes on when it has (`advance`). One with a call cut off whose effect is
+   * unknown waits for the owner to check it instead, and its chat says so (`continueWith`'s gate): nothing is done twice.
+   */
+  private async continuePausedTurns(botId: string): Promise<void> {
+    for (const row of this.store.activationsIn(botId, ['paused'])) {
+      if (row.endReason !== OWNER_PAUSED || !this.pausedTurnSettled(row)) continue
+      await this.continueWith(row.id, ['paused'], { resumed: true }).catch((error: unknown) =>
+        console.warn('a paused bot\'s turn could not go on after Resume', { activationId: row.id, error: error instanceof Error ? error.message : String(error) }))
+    }
+  }
+
+  /** Whether the run a Pause cut off has ended (or never started), so its turn may go on. */
+  private pausedTurnSettled(row: BotActivationRow): boolean {
+    if (!this.allRunsEnded(row)) return false
+    const main = this.store.lastMainDispatch(row.id)
+    const run = main?.runId ? this.host.runs()?.getRun(main.runId) : undefined
+    return !main || main.endedAt !== null || !run || TERMINAL_RUN_STATUSES.has(run.status)
+  }
+
   /** Chat turns whose wall the owner answered while the bot was paused go on now, with those answers. */
   private async continueAnsweredWalls(botId: string): Promise<void> {
     for (const row of this.store.laneActivations(botId, 'chat', ['waiting_grant'])) {
@@ -13247,16 +13283,6 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       await this.continueWith(row.id, ['waiting_grant'], { answers, ...(ownerText !== undefined ? { ownerText } : {}) }).catch((error: unknown) =>
         console.warn('a paused bot\'s answered turn could not go on after Resume', { activationId: row.id, error: error instanceof Error ? error.message : String(error) }))
     }
-  }
-
-  /**
-   * The chat turns the owner's Pause stopped while they ran (`OWNER_PAUSED`) and that were not taken again yet: each is
-   * started again on Resume, after the one a usage limit ended, as that one is (`chatRetryOf`).
-   */
-  private pausedTurnsToRetry(botId: string): { row: BotActivationRow; key: string; admitted: ReturnType<BotEngine['admissible']> }[] {
-    return this.store.activationsIn(botId, ['cancelled'])
-      .filter((row) => row.lane === 'chat' && row.endReason === OWNER_PAUSED && row.trigger.kind === 'manual')
-      .flatMap((row) => this.chatRetryOf(botId, row) ?? [])
   }
 
   private chatRetryOf(botId: string, row: BotActivationRow): { row: BotActivationRow; key: string; admitted: ReturnType<BotEngine['admissible']> } | undefined {

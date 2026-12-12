@@ -2,8 +2,9 @@
  * The owner's Pause holds everything a bot would start, in one place (the engine's pump): their messages, wakes,
  * reminders' work, schedules, webhook deliveries and question defaults wait as queued activations and start once each on
  * Resume. A reminder the owner asked for is still said, word for word with no turn; one the bot set for itself waits.
- * A reminder set twice for the same ask is said once; two asks are two reminders. Pause during a reply stops it as Stop
- * does, and the owner's message is answered on Resume.
+ * A reminder set twice for the same ask is said once; two asks are two reminders. Pause during a reply or work cuts it
+ * off as a wall does and keeps it: it goes on where it was on Resume, and an action cut off is checked by the owner, never
+ * done twice. The owner's Stop still ends a turn for good.
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { PAUSED_HINT_TEXT } from '../../src/shared/bots/personal/state'
@@ -45,35 +46,79 @@ describe('owner messages while paused', () => {
   })
 })
 
-describe('Pause during a reply', () => {
-  it('stops the reply at once: nothing more is said or done while paused, and the message is answered on Resume', async () => {
+describe('Pause during a reply or work', () => {
+  it('cuts the reply off and keeps it: nothing is said or done while paused, and it goes on where it was on Resume', async () => {
     await f.bots.service.chatSend({ botId, text: 'what is on today?', clientRequestId: 'm1' })
     const turn = f.store.laneActivations(botId, 'chat', ['running'])[0]!
     const { payload } = await start(f, turn.id)
     f.bots.service.pause(botId)
-    expect(f.store.activation(turn.id)).toMatchObject({ status: 'cancelled', endReason: 'owner_paused' })
-    // The reply's run ends after the Pause: it binds to nothing more, and its text is not posted.
+    expect(f.store.activation(turn.id)).toMatchObject({ status: 'paused', endReason: 'owner_paused' })
+    // The cut-off run binds to nothing more, and what it says as it ends is not posted.
     expect(f.bots.prepare(payload)).toMatchObject({ code: 'bot_activation_not_running' })
-    await finish(f, payload, 'completed', { text: 'You have three meetings.' })
+    await finish(f, payload, 'interrupted', { text: 'You have three meetings.', outcome: { interruptedBy: 'bot_wall' } })
     await flush()
-    expect(chatOf(f, botId).some((message) => message.text === 'You have three meetings.')).toBe(false)
+    expect(chatOf(f, botId).some((message) => message.text.includes('three meetings'))).toBe(false)
     expect(running()).toEqual([])
     expect(f.bots.service.get(botId).summary.chat).toBeUndefined()
+    // Continue is refused while the bot is paused; Resume carries the same turn on, in its own thread.
+    await expect(f.bots.continueActivation(turn.id)).rejects.toMatchObject({ code: 'bot_paused' })
     await f.bots.service.resume(botId)
     await flush()
-    const again = f.store.laneActivations(botId, 'chat', ['running'])
-    expect(again).toHaveLength(1)
-    expect(again[0]!.id).not.toBe(turn.id)
-    expect(f.bots.ownerMessageOf(again[0]!.id)).toBeDefined()
-    // Resuming again takes nothing twice.
+    expect(f.store.activation(turn.id)?.status).toBe('running')
+    expect(f.store.dispatch(turn.id, 2)).toMatchObject({ kind: 'continue', threadId: turn.threadId })
+    expect(f.store.dispatch(turn.id, 2)?.prompt.text).toMatch(/paused you while you were working.*do not do any of it again.*Continue where you left off/s)
+    expect(f.store.laneActivations(botId, 'chat', ['running', 'queued']).map((row) => row.id)).toEqual([turn.id])
+  })
+
+  it('keeps work in the background and carries it on at Resume, with what it did so far', async () => {
+    const { turn, done } = await ownerTurn('check prices now', 'm1')
+    f.bots.addReminder(botId, turn.id, { dueAt: new Date(f.clock.now + 60_000).toISOString(), text: 'Prices', work: { title: 'Prices', brief: 'Check the prices.' } })
+    await done()
+    f.clock.now += 2 * 60_000
+    await f.bots.deliverDueReminders()
+    await flush()
+    const work = f.store.laneActivations(botId, 'run', ['running'])[0]!
+    const { payload } = await start(f, work.id)
+    f.bots.service.pause(botId)
+    await finish(f, payload, 'interrupted', { outcome: { interruptedBy: 'bot_wall' } })
+    expect(f.store.activation(work.id)).toMatchObject({ status: 'paused', endReason: 'owner_paused' })
+    expect(f.store.laneActivations(botId, 'run', ['running'])).toEqual([])
     await f.bots.service.resume(botId)
     await flush()
-    expect(f.store.laneActivations(botId, 'chat', ['running', 'queued'])).toHaveLength(1)
+    expect(f.store.activation(work.id)?.status).toBe('running')
+    expect(f.store.dispatch(work.id, 2)).toMatchObject({ kind: 'continue', threadId: work.threadId })
+  })
+
+  it('an action cut off by the Pause is never done again by itself: on Resume the owner is asked to check it', async () => {
+    await f.bots.service.chatSend({ botId, text: 'send the report', clientRequestId: 'm1' })
+    const turn = f.store.laneActivations(botId, 'chat', ['running'])[0]!
+    const { payload } = await start(f, turn.id)
+    const attemptId = f.runs.getRun(payload.runId)!.activeAttemptId!
+    f.runs.tools.start({ invocationId: 'inv-send', runId: payload.runId, attemptId, tool: 'edit', argsDigest: 'd', now: new Date(f.clock.now).toISOString() })
+    f.bots.service.pause(botId)
+    await finish(f, payload, 'interrupted', { outcome: { interruptedBy: 'bot_wall' } })
+    await f.bots.service.resume(botId)
+    await flush()
+    expect(f.store.dispatch(turn.id, 2)).toBeUndefined()
+    expect(f.bots.getActivation(turn.id)).toMatchObject({ status: 'paused', endReason: 'unknown_calls', unknownCalls: [{ invocationId: 'inv-send', acknowledged: false }] })
+    expect(chatOf(f, botId).some((message) => message.id === `bm_${turn.id}_stop_unknown_calls`)).toBe(true)
+  })
+
+  it("the owner's Stop still ends a reply for good", async () => {
+    await f.bots.service.chatSend({ botId, text: 'hi', clientRequestId: 'm1' })
+    const turn = f.store.laneActivations(botId, 'chat', ['running'])[0]!
+    await f.bots.stopChat(botId)
+    expect(f.store.activation(turn.id)).toMatchObject({ status: 'cancelled', endReason: 'stopped' })
+    f.bots.service.pause(botId)
+    await f.bots.service.resume(botId)
+    await flush()
+    expect(f.store.activation(turn.id)?.status).toBe('cancelled')
+    expect(running()).toEqual([])
   })
 })
 
 describe('a paused bot after Mousse restarts', () => {
-  it('does not start again a turn cut off while it was paused; the message is answered on Resume', async () => {
+  it('does not start again a turn cut off while it was paused; it goes on at Resume', async () => {
     await f.bots.service.chatSend({ botId, text: 'what is on today?', clientRequestId: 'm1' })
     const turn = f.store.laneActivations(botId, 'chat', ['running'])[0]!
     const { payload } = await start(f, turn.id)
@@ -84,11 +129,12 @@ describe('a paused bot after Mousse restarts', () => {
     f.bots = new BotEngine(f.host)
     await f.bots.reconcileOnStartup()
     await flush()
-    expect(f.store.activation(turn.id)).toMatchObject({ status: 'cancelled', endReason: 'owner_paused' })
+    expect(f.store.activation(turn.id)).toMatchObject({ status: 'paused', endReason: 'owner_paused' })
     expect(running()).toEqual([])
     await f.bots.service.resume(botId)
     await flush()
-    expect(f.store.laneActivations(botId, 'chat', ['running'])).toHaveLength(1)
+    expect(f.store.activation(turn.id)?.status).toBe('running')
+    expect(f.store.dispatch(turn.id, 2)).toMatchObject({ kind: 'continue' })
   })
 })
 
