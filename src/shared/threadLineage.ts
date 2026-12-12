@@ -3,18 +3,42 @@ import type { Thread, ThreadActivitySnapshot, ThreadActivityState } from './type
 
 type LineageThread = Pick<Thread, 'id' | 'lineage'>
 
+/** Threads by id, for checks that look up a thread's root many times (`buildThreadLineageIndex`). */
+export type ThreadLineageIndex = ReadonlyMap<string, Pick<Thread, 'id' | 'localOnly'>>
+
+/**
+ * Indexes `threads` by id once, so checking every thread of a list against it costs one lookup each. When an id
+ * appears twice, a private record wins, as the array scan finds any private record with the root's id.
+ */
+export function buildThreadLineageIndex<T extends Pick<Thread, 'id' | 'localOnly'>>(threads: readonly T[]): ReadonlyMap<string, T> {
+  const index = new Map<string, T>()
+  for (const thread of threads) {
+    if (index.get(thread.id)?.localOnly !== true) index.set(thread.id, thread)
+  }
+  return index
+}
+
+function isLineageIndex(
+  inventory: readonly Pick<Thread, 'id' | 'localOnly'>[] | ThreadLineageIndex
+): inventory is ThreadLineageIndex {
+  return inventory instanceof Map
+}
+
 /**
  * True for a private thread (`Thread.localOnly`) and for any subagent below one. The flag is written on
  * every thread a private thread starts; the lineage root in `inventory` is a second check for a child
- * written before it had the flag.
+ * written before it had the flag. Pass a `ThreadLineageIndex` when checking a whole list: the array form
+ * scans it for each thread.
  */
 export function isLocalOnlyThread(
   thread: Pick<Thread, 'localOnly' | 'lineage'>,
-  inventory?: readonly Pick<Thread, 'id' | 'localOnly'>[]
+  inventory?: readonly Pick<Thread, 'id' | 'localOnly'>[] | ThreadLineageIndex
 ): boolean {
   if (thread.localOnly === true) return true
   const rootId = thread.lineage?.rootThreadId
-  return Boolean(rootId && inventory?.some((candidate) => candidate.id === rootId && candidate.localOnly === true))
+  if (!rootId || !inventory) return false
+  if (isLineageIndex(inventory)) return inventory.get(rootId)?.localOnly === true
+  return inventory.some((candidate) => candidate.id === rootId && candidate.localOnly === true)
 }
 
 /**
