@@ -135,4 +135,20 @@ describe('a window shows the status of every thread', () => {
     guiMms.emit('window-resnapshot', { senderId: WINDOW })
     await vi.waitFor(() => expect(lastActivitySent()).toEqual({}))
   })
+
+  it('sends one thread\'s change alone, keyed by its id, and every thread\'s with a snapshot', () => {
+    windowEvent('activity.snapshot', { activity: { other: 'completed' } })
+    received = []
+    windowEvent('activity', { state: 'processing' }, 'working')
+    windowEvent('activity', { state: 'idle' }, 'other')
+    // Neither change ships, or makes the window compare, every thread's status.
+    expect(received.filter((message) => message.channel === 'threads:activity')).toEqual([])
+    expect(received.filter((message) => message.channel === 'threads:activity-delta').map((message) => message.data)).toEqual([
+      { threadId: 'working', state: 'processing' },
+      { threadId: 'other', state: 'idle' }
+    ])
+    // A snapshot still carries the whole map, as main now holds it.
+    windowEvent('activity.snapshot', { activity: { working: 'processing' } })
+    expect(lastActivitySent()).toEqual({ working: 'processing' })
+  })
 })
