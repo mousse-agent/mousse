@@ -2556,3 +2556,29 @@ describe('a replay trimmed after some of it was applied', () => {
     expect(connection.b.state()).toBe('open')
   })
 })
+
+describe('identity checks of a replay', () => {
+  it('read the rosters a few times per replay, not again for every record', async () => {
+    const p = await profiles(),
+      rows = Array.from({ length: 40 }, (_, i) => p.record(i + 1))
+    for (const record of rows)
+      p.aStore.appendAsAuthority(p.stream.id, {
+        id: JSON.parse(Buffer.from(record.envelope).toString()).id,
+        envelope: record.envelope,
+        sig: record.sig,
+        recvTs: record.recvTs
+      })
+    const connection = await sessions(p)
+    await Promise.all([connection.a.opened, connection.b.opened])
+    const reads = vi.spyOn(p.bIdentity, 'roster')
+    const h = handlers()
+    connection.b.subscribe(p.stream.id, h)
+    await vi.waitFor(() => expect(h.onCaughtUp).toHaveBeenCalledOnce())
+    expect(p.bStore.cursor(p.stream.id).seq).toBe(rows.length)
+    // Each record used to re-read both rosters about three times.
+    expect(reads.mock.calls.length).toBeLessThan(rows.length / 4)
+    // A revocation is still seen at once: the reader's session closes.
+    p.aIdentity.revoke(p.bIdentity.self()!.node)
+    await vi.waitFor(() => expect(connection.a.state()).toBe('closed'))
+  })
+})
