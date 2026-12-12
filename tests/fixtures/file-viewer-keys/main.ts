@@ -37,7 +37,7 @@ async function main() {
   })
   await new Promise<void>(done => server.listen(0, '127.0.0.1', done))
   const window = new BrowserWindow({
-    ...(DISPLAYLESS ? { show: true, frame: false, ...SMALL, fullscreenable: false } : { show: false, width: SMALL.width, height: SMALL.height, useContentSize: true }),
+    ...(DISPLAYLESS ? { show: false, frame: false, ...SMALL, fullscreenable: false } : { show: false, width: SMALL.width, height: SMALL.height, useContentSize: true }),
     webPreferences: { offscreen: !DISPLAYLESS, backgroundThrottling: false, contextIsolation: true, nodeIntegration: false, sandbox: false, preload: join(directory, 'preload.cjs') }
   })
   const contents = window.webContents
