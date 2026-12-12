@@ -1,11 +1,11 @@
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { RefreshCw } from '../../lib/icons'
 import type { BotSummary } from '../../../shared/bots/personal/chat'
 import type { BotFolderListing } from '../../../shared/bots/personal/remoteFiles'
 import type { FileEntry } from '../../../shared/types'
 import { FileTree } from '../FileTree'
 import { FileTreeMemory } from '../fileTreeState'
-import { botsClient, readRemoteFile } from '../../stores/botsStore'
+import { botsClient, readRemoteFile, useBotsStore } from '../../stores/botsStore'
 import { remoteFileToOpen } from '../../stores/remoteBotFiles'
 import { BotFilePane } from './BotFiles'
 import { reason, useBotFiles } from './botFilesHost'
@@ -44,11 +44,42 @@ export function forgetRemoteFolders(): void {
 }
 
 /**
- * Lists a folder of `botId`'s files folder through `read`. While the bot's computer is away, a folder read before shows
- * as it was (`away` is told so), so a link that drops and comes back does not empty the tree; any other refusal (the
- * folder is gone, this computer no longer reaches the bot) is the folder's error, and what was read of it is let go.
+ * Forgets every folder read of `botId` and its tree; whether any folder had been read (a tree that read nothing yet has
+ * nothing to forget, so a tree started again is not started again for it).
  */
-export function remoteFolderLister(botId: string, read: ReadBotFolder, away: (stale: boolean) => void, cut: (path: string, more: boolean) => void) {
+function forgetBot(botId: string): boolean {
+  let had = false
+  for (const key of [...lastRead.keys()]) if (key.startsWith(`${botId}\n`)) had = lastRead.delete(key) || had
+  if (had) trees.delete(botId)
+  return had
+}
+
+/**
+ * A bot that leaves this window's list (this computer taken off it there, or the bot gone) leaves nothing of its folders
+ * behind: they are forgotten as it goes, whether or not its panel is open.
+ */
+let watchingList = false
+function forgetBotsThatLeave(): void {
+  if (watchingList) return
+  watchingList = true
+  useBotsStore.subscribe((state, before) => {
+    if (state.bots === before.bots) return
+    const listed = new Set(state.bots.map((bot) => bot.id))
+    const known = new Set([...trees.keys(), ...[...lastRead.keys()].map((key) => key.slice(0, key.indexOf('\n')))])
+    for (const botId of known) if (!listed.has(botId)) forgetBot(botId)
+  })
+}
+
+/** The bot's computer refused the bot's files folder itself (not a folder in it): this computer no longer reaches it. */
+const REVOKED = new Set(['stream_unknown', 'bot_not_found', 'forbidden', 'not_found'])
+
+/**
+ * Lists a folder of `botId`'s files folder through `read`. While the bot's computer is away, a folder read before shows
+ * as it was (`away` is told so), so a link that drops and comes back does not empty the tree; any other refusal is the
+ * folder's error, and what was read of it is let go. A refusal of the files folder itself (this computer taken off the
+ * bot there, or the bot gone) lets go of every folder read of the bot, and `revoked` is told so its tree starts again.
+ */
+export function remoteFolderLister(botId: string, read: ReadBotFolder, away: (stale: boolean) => void, cut: (path: string, more: boolean) => void, revoked: () => void = () => {}) {
   return async (path: string): Promise<FileEntry[]> => {
     const key = keyOf(botId, path)
     try {
@@ -65,6 +96,10 @@ export function remoteFolderLister(botId: string, read: ReadBotFolder, away: (st
         return before
       }
       lastRead.delete(key)
+      if (path === '' && REVOKED.has(codeOf(error))) {
+        away(false)
+        if (forgetBot(botId)) revoked()
+      }
       throw error
     }
   }
@@ -85,11 +120,15 @@ export function BotRemoteFiles({ bot, file, opened, onFile, read = readThroughCl
   const [refresh, setRefresh] = useState(0)
   const [stale, setStale] = useState(false)
   const [cutFolders, setCutFolders] = useState<ReadonlySet<string>>(() => new Set())
+  // Moves when the bot's folders were forgotten (`revoked`): the tree starts again with nothing read.
+  const [generation, setGeneration] = useState(0)
+  useEffect(forgetBotsThatLeave, [])
   const memory = useMemo(() => {
+    void generation
     let tree = trees.get(bot.id)
     if (!tree) trees.set(bot.id, (tree = new FileTreeMemory()))
     return tree
-  }, [bot.id])
+  }, [bot.id, generation])
   const cut = useCallback((path: string, more: boolean) => setCutFolders((before) => {
     if (before.has(path) === more) return before
     const next = new Set(before)
@@ -97,7 +136,8 @@ export function BotRemoteFiles({ bot, file, opened, onFile, read = readThroughCl
     else next.delete(path)
     return next
   }), [])
-  const list = useMemo(() => remoteFolderLister(bot.id, read, setStale, cut), [bot.id, read, cut])
+  const revoked = useCallback(() => setGeneration((count) => count + 1), [])
+  const list = useMemo(() => remoteFolderLister(bot.id, read, setStale, cut, revoked), [bot.id, read, cut, revoked])
   const openFile = useCallback((ref: string) => {
     // Read again each time it is opened: the bot may have changed it since.
     void remoteFileToOpen(bot.id, ref, readRemoteFile, undefined, (path) => window.mousse.localFiles.open(path))

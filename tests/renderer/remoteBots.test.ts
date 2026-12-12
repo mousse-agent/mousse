@@ -1023,6 +1023,64 @@ describe('what it keeps on its own computer, done from here', () => {
       expect(host.querySelector('aside.bot-side .file-tree-error span')?.getAttribute('title')).toContain('Update Mousse on Laptop')
     })
 
+    it('lets go of every folder it read once that computer refuses the bot’s files folder (taken off the bot there): a folder read before is read again, never shown from before', async () => {
+      await open(remote())
+      await click(button('Show side panel'))
+      await pick('Files')
+      await settle()
+      await click(treeRow('reports'))
+      await settle()
+      expect(names()).toEqual(['reports', 'week.md', 'brief.pdf'])
+      // Closed again: what it read of the folder would show at once when it opens again.
+      await click(treeRow('reports'))
+      await settle()
+      const listed = fake.remoteFolders['n_laptop:b_inbox\n']!
+      fake.remoteFolders['n_laptop:b_inbox\n'] = Object.assign(new Error('Unknown stream.'), { code: 'stream_unknown' })
+      await click(button('Refresh files'))
+      await settle()
+      expect(names()).toEqual([])
+      expect(host.querySelector('aside.bot-side .file-tree-error')?.textContent).toContain('Couldn’t read this folder')
+      expect(host.querySelector('aside.bot-side .bot-side-files-note')).toBeNull()
+      // Let back in there, and then away: nothing read before shows, though it is away.
+      fake.remoteFolders['n_laptop:b_inbox\n'] = Object.assign(new Error('Laptop is offline.'), { code: 'computer_offline' })
+      await click(button('Retry'))
+      await settle()
+      expect(names()).toEqual([])
+      // Back: the folders are read from there again, the one opened before included.
+      fake.remoteFolders['n_laptop:b_inbox\n'] = listed
+      fake.remoteFolders['n_laptop:b_inbox\nreports'] = { entries: [{ name: 'week-51.md', kind: 'file', size: 9 }] }
+      await click(button('Retry'))
+      await settle()
+      expect(names()).toEqual(['reports', 'brief.pdf'])
+      const before = fake.calls.filter((call) => call[0] === 'remoteFolder' && call[2] === 'reports').length
+      await click(treeRow('reports'))
+      await settle()
+      expect(fake.calls.filter((call) => call[0] === 'remoteFolder' && call[2] === 'reports').length).toBe(before + 1)
+      expect(names()).toEqual(['reports', 'week-51.md', 'brief.pdf'])
+    })
+
+    it('lets go of the folders it read of a bot that leaves the list, so none shows if it comes back while its computer is away', async () => {
+      await open(remote())
+      await click(button('Show side panel'))
+      await pick('Files')
+      await settle()
+      expect(names()).toEqual(['reports', 'brief.pdf'])
+      await act(async () => { fake.bots = [local]; await useBotsStore.getState().refresh() })
+      await settle()
+      fake.remoteFolders['n_laptop:b_inbox\n'] = Object.assign(new Error('Laptop is offline.'), { code: 'computer_offline' })
+      // Listed again, its chat opened again.
+      await act(async () => { fake.bots = [local, remote()]; await useBotsStore.getState().refresh() })
+      await act(async () => useChatsStore.getState().openBot('n_laptop:b_inbox'))
+      await settle()
+      // The chat may open its panel as it was left, on Files.
+      if (button('Show side panel')) await click(button('Show side panel'))
+      if (host.querySelector('aside.bot-side .surface-menu-row')) await pick('Files')
+      await settle()
+      expect(host.querySelector('aside.bot-side .bot-side-files')).not.toBeNull()
+      expect(names()).toEqual([])
+      expect(host.querySelector('aside.bot-side .file-tree-error')).not.toBeNull()
+    })
+
     it('keeps the folders it read while that computer is away, says so, and reads them again when it is back', async () => {
       await open(remote())
       await click(button('Show side panel'))
