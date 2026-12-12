@@ -133,6 +133,7 @@ import type {
   ThreadListVersion,
   ThreadRowPayload,
   ThreadActivitySnapshot,
+  ThreadActivityState,
   TurnState,
   TurnStateSnapshot,
   QuestionAnswerOutcome,
@@ -1553,6 +1554,12 @@ const api = {
         cb(activity)
       ipcRenderer.on('threads:activity', handler)
       return () => ipcRenderer.removeListener('threads:activity', handler)
+    },
+    /** One thread's activity changed (`idle`: none to show); `onActivity` brings every thread's. */
+    onActivityDelta: (cb: (delta: { threadId: string; state: ThreadActivityState }) => void): (() => void) => {
+      const handler = (_: Electron.IpcRendererEvent, delta: { threadId: string; state: ThreadActivityState }) => cb(delta)
+      ipcRenderer.on('threads:activity-delta', handler)
+      return () => ipcRenderer.removeListener('threads:activity-delta', handler)
     }
   },
   scheduled: {
