@@ -1,0 +1,162 @@
+/**
+ * The owner's Pause holds everything a bot would start, in one place (the engine's pump): their messages, wakes,
+ * reminders' work, schedules, webhook deliveries and question defaults wait as queued activations and start once each on
+ * Resume. A reminder the owner asked for is still said, word for word with no turn; one the bot set for itself waits.
+ * A reminder set twice is said once.
+ */
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { PAUSED_HINT_TEXT } from '../../src/shared/bots/personal/state'
+import { sameReminder } from '../../src/mms/bots/reminderMatch'
+import { botFixture, chatOf, createBot, finish, flush, start, type BotFixture } from './botFixture'
+
+let f: BotFixture
+let botId: string
+
+beforeEach(async () => {
+  f = botFixture()
+  await f.bots.reconcileOnStartup()
+  botId = (await createBot(f, { name: 'Kenji', reply: 'Hello.' })).botId
+})
+
+afterEach(() => f.close())
+
+const running = () => f.store.listActivations(botId).filter((row) => row.status === 'running')
+
+/** A chat turn the owner started, still running, to set things from; ended before the test pauses. */
+async function ownerTurn(text: string, id: string) {
+  await f.bots.service.chatSend({ botId, text, clientRequestId: id })
+  const turn = f.store.laneActivations(botId, 'chat', ['running'])[0]!
+  return { turn, done: async () => finish(f, (await start(f, turn.id)).payload, 'completed', { text: 'OK.' }) }
+}
+
+describe('owner messages while paused', () => {
+  it('wait with no turn or typing, show one hint, and are answered on Resume', async () => {
+    f.bots.service.pause(botId)
+    await f.bots.service.chatSend({ botId, text: 'yo', clientRequestId: 'yo' })
+    await flush()
+    expect(running()).toEqual([])
+    expect(f.bots.service.get(botId).summary.chat).toBeUndefined()
+    expect(chatOf(f, botId).filter((message) => message.text === PAUSED_HINT_TEXT)).toHaveLength(1)
+    await f.bots.service.resume(botId)
+    await flush()
+    expect(f.store.laneActivations(botId, 'chat', ['running'])).toHaveLength(1)
+  })
+})
+
+describe('reminders while paused', () => {
+  it('one the owner asked for is still said, with no turn', async () => {
+    const { turn, done } = await ownerTurn('remind me tomorrow around 3pm to call the bank', 'm1')
+    const { reminderId } = f.bots.addReminder(botId, turn.id, { dueAt: new Date(f.clock.now + 60 * 60_000).toISOString(), text: 'Call the bank' })
+    await done()
+    f.bots.service.pause(botId)
+    const before = f.store.listActivations(botId).length
+    f.clock.now += 61 * 60_000
+    await f.bots.deliverDueReminders()
+    expect(f.store.reminder(reminderId)?.status).toBe('delivered')
+    expect(chatOf(f, botId).filter((message) => message.id === `bm_${reminderId}`)).toHaveLength(1)
+    expect(f.store.listActivations(botId)).toHaveLength(before)
+  })
+
+  it('one the bot set for itself waits, and is said once on Resume', async () => {
+    const { turn, done } = await ownerTurn('hi', 'm1')
+    const { reminderId } = f.bots.addReminder(botId, turn.id, { dueAt: new Date(f.clock.now + 60_000).toISOString(), text: 'Tidy my notes' })
+    await done()
+    f.store.run('UPDATE bot_reminders SET owner_set = 0 WHERE id = ?', reminderId)
+    f.bots.service.pause(botId)
+    f.clock.now += 5 * 60_000
+    await f.bots.deliverDueReminders()
+    expect(f.store.reminder(reminderId)?.status).toBe('waiting')
+    expect(chatOf(f, botId).filter((message) => message.id === `bm_${reminderId}`)).toEqual([])
+    await f.bots.service.resume(botId)
+    await f.bots.deliverDueReminders()
+    expect(f.store.reminder(reminderId)?.status).toBe('delivered')
+    expect(chatOf(f, botId).filter((message) => message.id === `bm_${reminderId}`)).toHaveLength(1)
+  })
+
+  it('a reminder\'s work is queued and held, and runs on Resume', async () => {
+    const { turn, done } = await ownerTurn('check prices at 3', 'm1')
+    const { reminderId } = f.bots.addReminder(botId, turn.id, { dueAt: new Date(f.clock.now + 60_000).toISOString(), text: 'Prices', work: { title: 'Prices', brief: 'Check the prices.' } })
+    await done()
+    f.bots.service.pause(botId)
+    f.clock.now += 5 * 60_000
+    await f.bots.deliverDueReminders()
+    await flush()
+    const work = f.store.activationByKey(`reminder:${reminderId}`)!
+    expect(work.status).toBe('queued')
+    await f.bots.service.resume(botId)
+    await flush()
+    expect(f.store.activation(work.id)!.status).toBe('running')
+  })
+})
+
+describe('wakes while paused', () => {
+  it('are queued and held, with no "I\'m paused" line, and wake the bot once on Resume', async () => {
+    const { turn, done } = await ownerTurn('check back later', 'm1')
+    const { wakeId } = await f.bots.addWake(botId, turn.id, { dueAt: new Date(f.clock.now + 60_000).toISOString(), brief: 'See if the build passed.' })
+    await done()
+    f.bots.service.pause(botId)
+    f.clock.now += 5 * 60_000
+    await f.bots.deliverDueReminders()
+    await f.bots.deliverDueReminders()
+    await flush()
+    const wake = () => f.store.listActivations(botId).filter((row) => row.idempotencyKey === `wake:${wakeId}`)
+    expect(wake().map((row) => row.status)).toEqual(['queued'])
+    expect(chatOf(f, botId).some((message) => message.text.includes("I'm paused"))).toBe(false)
+    await f.bots.service.resume(botId)
+    await flush()
+    expect(wake().map((row) => row.status)).toEqual(['running'])
+  })
+})
+
+describe('schedules while paused', () => {
+  it('a line the owner asked for is still said; one the bot set up for itself is not', async () => {
+    const owner = f.bots.addSchedule(botId, { when: { kind: 'interval', minutes: 5 }, say: 'Take a break' }, 'owner')
+    const own = f.bots.addSchedule(botId, { when: { kind: 'interval', minutes: 5 }, say: 'Stretch' }, 'bot')
+    f.bots.service.pause(botId)
+    await f.tickSchedules(new Date(f.clock.now + 5 * 60_000 + 1_000))
+    const said = chatOf(f, botId).map((message) => message.text)
+    expect(said.some((text) => text.endsWith('Take a break'))).toBe(true)
+    expect(said.some((text) => text.endsWith('Stretch'))).toBe(false)
+    expect(f.book.list(botId).find((entry) => entry.scheduleId === own.scheduleId)?.skip?.reason).toBe('paused')
+    expect(owner.scheduleId).toBeDefined()
+    expect(running()).toEqual([])
+  })
+
+  it('each webhook delivery is kept while paused and runs on Resume', async () => {
+    const { scheduleId } = f.bots.addSchedule(botId, { when: { kind: 'interval', minutes: 60 }, prompt: 'Handle the request.' }, 'owner')
+    f.bots.service.pause(botId)
+    const deliver = (n: number) => f.bots.runScheduledOccurrence({ botId, scheduleId, prompt: `Handle request ${n}.`, occurrenceAt: new Date(f.clock.now).toISOString(), occurrenceKey: `webhook:delivery-${n}` })
+    const first = deliver(1)
+    const second = deliver(2)
+    expect([first.kind, second.kind]).toEqual(['started', 'started'])
+    await flush()
+    expect(running()).toEqual([])
+    await f.bots.service.resume(botId)
+    await flush()
+    expect(f.store.laneActivations(botId, 'run', ['running'])).toHaveLength(2)
+  })
+})
+
+describe('a reminder set twice', () => {
+  it('is kept and said once, however it is worded the second time', async () => {
+    const { turn } = await ownerTurn('remind me tomorrow around 3pm to call the bank', 'm1')
+    const due = f.clock.now + 60 * 60_000
+    const first = f.bots.addReminder(botId, turn.id, { dueAt: new Date(due).toISOString(), text: 'Call the bank' })
+    const again = f.bots.addReminder(botId, turn.id, { dueAt: new Date(due + 2 * 60_000).toISOString(), text: 'Reminder: call the bank!' })
+    expect(again).toMatchObject({ reminderId: first.reminderId, already: true })
+    // A different thing at the same time is its own reminder.
+    const other = f.bots.addReminder(botId, turn.id, { dueAt: new Date(due).toISOString(), text: 'Call mom' })
+    expect(other.reminderId).not.toBe(first.reminderId)
+    f.clock.now = due + 5 * 60_000
+    await f.bots.deliverDueReminders()
+    const cards = chatOf(f, botId).filter((message) => message.id.startsWith('bm_rem_'))
+    expect(cards.map((message) => message.id).sort()).toEqual([`bm_${first.reminderId}`, `bm_${other.reminderId}`].sort())
+  })
+
+  it('matches the same reminder, not a different one or a different time', () => {
+    const at = '2026-12-12T15:00:00.000Z'
+    expect(sameReminder({ dueAt: at, text: 'Call the bank' }, { dueAt: '2026-12-12T15:10:00.000Z', text: 'Reminder from you: call the bank about the card' })).toBe(true)
+    expect(sameReminder({ dueAt: at, text: 'Call mom' }, { dueAt: at, text: 'Call dad' })).toBe(false)
+    expect(sameReminder({ dueAt: at, text: 'Call the bank' }, { dueAt: '2026-12-12T16:00:00.000Z', text: 'Call the bank' })).toBe(false)
+  })
+})
