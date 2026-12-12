@@ -269,7 +269,7 @@ export interface OwnershipVerdict {
   inventory?: ResourceInventorySnapshot
   /** What the pass over the thread's own records threw; the other owners are then not read. */
   ownError?: unknown
-  external?: ExternalClaims
+  external?: ExternalClaim[]
   /** What the pass over every other owner threw (`getExternalResourceClaimsFromFacts`). */
   externalError?: unknown
   /** The facts the passes needed and were not given (`finalReads`), the thread's own first: `ownMissed` of them. */
