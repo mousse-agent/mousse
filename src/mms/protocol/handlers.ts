@@ -256,6 +256,45 @@ export interface HandlerContext {
   emitEvent?: (type: string, data: unknown, threadId?: string) => void
 }
 
+/** Folds `text` into a 32-bit FNV-1a hash. */
+function hashText(hash: number, text: string): number {
+  for (let index = 0; index < text.length; index += 1) {
+    hash ^= text.charCodeAt(index)
+    hash = Math.imul(hash, 0x01000193)
+  }
+  // A separator, so "ab" + "c" and "a" + "bc" differ.
+  hash ^= 0x1f
+  return Math.imul(hash, 0x01000193)
+}
+
+/** A short, cheap stand-in for one field of a message: what changes when the field changes in practice. */
+function fieldMark(value: unknown): string {
+  if (typeof value === 'string') return `s${value.length}:${value.slice(-8)}`
+  if (typeof value !== 'object' || value === null) return String(value)
+  if (Array.isArray(value)) return `a${value.length}`
+  const record = value as Record<string, unknown>
+  const content = typeof record.content === 'string' ? record.content.length : ''
+  const output = typeof record.output === 'string' ? record.output.length : ''
+  return `o${Object.keys(record).length}:${String(record.status ?? '')}:${content}:${output}`
+}
+
+/**
+ * A mark of a loaded thread's transcript that changes when a message is added, removed or changes what it shows, read
+ * without copying or serializing the messages (`thread.snapshot` `messagesMark`). A window that holds the transcript an
+ * answer carried need not read it again while the mark stays the same.
+ */
+export function transcriptMark(messages: readonly ChatMessage[]): string {
+  let hash = 0x811c9dc5
+  for (const message of messages) {
+    for (const key of Object.keys(message)) {
+      hash = hashText(hash, key)
+      hash = hashText(hash, fieldMark((message as unknown as Record<string, unknown>)[key]))
+    }
+    hash = hashText(hash, '|')
+  }
+  return `${messages.length}:${(hash >>> 0).toString(36)}`
+}
+
 /** A map keyed by thread id, without private threads unless the caller is on this computer. */
 function withoutLocalOnlyKeys<T>(ctx: HandlerContext, byThread: Record<string, T>): Record<string, T> {
   if (connectionIsLocal(ctx.connection)) return byThread
@@ -3255,6 +3294,25 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const withTranscript = asOptionalBoolean(p.transcript, 'transcript') !== false
       // `newest`: only the newest messages (and `earlier` for the rest), for a reader that pages back on scroll.
       const newest = asOptionalBoundedInt(p.newest, 'newest', { min: 1, max: SNAPSHOT_NEWEST_MAX })
+      // `statusOnly`: the turn, the thread's activity and its transcript's mark, for a window's cheap check. Nothing
+      // else is built: no agents, tasks, terminals, questions, every thread's turns or messages. A service that does
+      // not know it answers in full, which carries the same fields.
+      if (asOptionalBoolean(p.statusOnly, 'statusOnly') === true) {
+        const loaded = ctx.mms.orchestrator.hasSession(threadId)
+        return {
+          activity: ctx.mms.threadRuntimes.get(threadId)?.activity ?? 'idle',
+          activeTurn: {
+            active: ctx.mms.orchestrator.isTurnActive(threadId),
+            running: ctx.mms.orchestrator.isActiveTurnRunning(threadId),
+            ...turnRunOf(ctx.mms.runEngine, threadId)
+          },
+          turnState: ctx.mms.orchestrator.getTurnState(threadId),
+          // Whether the service holds a turn state for the thread, which a full answer tells by its `turnSnapshot`.
+          turnHeld: Object.prototype.hasOwnProperty.call(ctx.mms.orchestrator.getTurnSnapshot(), threadId),
+          ...(loaded ? { messagesMark: transcriptMark(ctx.mms.orchestrator.getMessages(threadId)) } : {}),
+          revision: ctx.globalSequence()
+        }
+      }
       const rt = ctx.mms.threadRuntimes.getOrHydrate(threadId)
       const turnActive = ctx.mms.orchestrator.isTurnActive(threadId)
       const turnRunning = ctx.mms.orchestrator.isActiveTurnRunning(threadId)
@@ -3308,6 +3366,8 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const position = ctx.mms.threads.threadDbPosition(threadId)
       return {
         ...common,
+        // The mark of the transcript this answer carries, for a later `statusOnly` read to compare.
+        ...(withTranscript ? { messagesMark: transcriptMark(all) } : {}),
         messages: withNewestImages(shown.messages),
         ...(shown.earlier ? { earlier: shown.earlier } : {}),
         queue: withTranscript ? withImageBudget(ctx.mms.orchestrator.listQueue(threadId)) : [],
