@@ -127,6 +127,29 @@ describe('bots.chat.send', () => {
     expect(f.store.dispatch(activation.id, 2)?.prompt.text).toMatch(/^\[Mousse\] The owner wrote instead of answering, so the answer is not now: use your threads\. Carry on without it\.\n\nNever mind, just say hi$/)
   })
 
+  it('while paused, a message leaves the wall open and waits; an answer to the wall goes on only at Resume', async () => {
+    await send('Start a thread for my notes', 'm1')
+    const activation = chatActivation()
+    const { payload, prepared } = await start(f, activation.id)
+    prepared.authority.check(threadCall)
+    await finish(f, payload, 'interrupted', { text: '', outcome: { interruptedBy: 'bot_wall' } })
+    const askId = chatOf(f, botId).at(-1)!.ask!.askId
+    f.bots.service.pause(botId)
+    await send('yo', 'm2')
+    await flush()
+    expect(f.store.escalation(askId)?.status).toBe('open')
+    expect(f.store.dispatch(activation.id, 2)).toBeUndefined()
+    expect(f.store.laneActivations(botId, 'chat', ['running'])).toEqual([])
+    await f.bots.service.answer(botId, askId, 'allow')
+    await flush()
+    expect(f.store.dispatch(activation.id, 2)).toBeUndefined()
+    expect(f.store.activation(activation.id)?.status).toBe('waiting_grant')
+    await f.bots.service.resume(botId)
+    await flush()
+    expect(f.store.dispatch(activation.id, 2)).toMatchObject({ kind: 'continue' })
+    expect(f.store.activation(activation.id)?.status).toBe('running')
+  })
+
   it('a message saved just before Mousse stops is still answered: its activation is queued with it', async () => {
     const continueChatWith = f.bots.continueChatWith.bind(f.bots)
     f.bots.continueChatWith = async () => { throw new Error('Mousse stopped') }

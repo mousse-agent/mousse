@@ -749,6 +749,8 @@ const WORK_STARTED_CHIPS: ReadonlySet<string> = new Set(['started', 'will start'
 
 /** How long a reminder (or a question's follow-up) that failed waits before it is tried again. */
 const REMINDER_RETRY_MS = 60_000
+/** How long a reminder a paused bot holds waits before it is looked at again: Resume says it at once anyway. */
+const PAUSED_REMINDER_RETRY_MS = 60 * 60_000
 /** `bot_memory_state` key: the current pause's id, so the paused hint shows once per pause (`pausedHintInTx`). */
 const PAUSED_HINT_KEY = 'paused-hint'
 /** The end of a turn the owner's Pause stopped while it ran (`pauseBot`): its start is taken again on Resume. */
@@ -1884,6 +1886,11 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const reg = this.store.registry(botId)
     if (!reg || reg.deletedAt) return
     this.store.setPaused(botId, prior.priorPausedReason, prior.priorPausedUntil ?? undefined, { keepStreak: true })
+    // What came in while the transfer held the bot starts now, unless the bot was paused before it.
+    if (!prior.priorPausedReason) {
+      this.store.run('DELETE FROM bot_memory_state WHERE bot_id = ? AND key = ?', botId, PAUSED_HINT_KEY)
+      this.pumpLater(botId)
+    }
     this.changed({ botId })
     try { this.host.schedulesChanged?.() } catch { /* best-effort */ }
   }
@@ -2328,6 +2335,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   chatActivationFor(botId: string, options: { joinWall?: boolean } = {}): { activationId: string; continues: boolean } {
     // A tap on a question's answer never answers a permission ask: it waits its turn behind the chat at a wall.
     if (options.joinWall === false) return { activationId: newActivationId(), continues: false }
+    // A paused bot's wall waits for Resume: the message waits as a turn of its own (`pauseHolds`).
+    if (this.pauseHolds(botId)) return { activationId: newActivationId(), continues: false }
     const walls = this.openChatWalls(botId)
     const first = walls[0]
     // A limit answered Not now ends its turn: the message starts a chat of its own.
@@ -7494,6 +7503,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * was not waiting.
    */
   async continueChatWith(botId: string, text: string, owner?: BotOwnerTurn): Promise<boolean> {
+    if (this.pauseHolds(botId)) return false
     const walls = this.openChatWalls(botId)
     if (!walls.length) return false
     // An ask a device's memory export is answering is not the message's to settle: the message waits its turn.
@@ -8658,6 +8668,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   private async continueWith(activationId: string, from: readonly BotActivationRow['status'][], input: { answers?: BotEscalationRow[]; restart?: boolean; acknowledgeUncertain?: boolean; reload?: boolean; usageRetry?: boolean; ownerText?: string; network?: boolean; afterReport?: boolean; allowed?: string[]; turnCap?: boolean; windowEnd?: true; moreRoom?: boolean; usageReset?: boolean; switchCut?: true; questionAnswered?: boolean; unanswered?: boolean }): Promise<'sent' | 'paused' | 'wall' | 'none'> {
     const row = this.store.activation(activationId)
     if (!row || !from.includes(row.status)) return 'none'
+    // A paused bot's chat turn answered at its wall goes on at Resume (`continueAnsweredWalls`), not now.
+    if (row.lane === 'chat' && row.status === 'waiting_grant' && this.pauseHolds(row.botId)) return 'none'
     if (this.cancelRemovedScheduleRun(row)) return 'none'
     const definition = this.host.definitions.revision(row.botId, row.revision)
     const grant = this.store.activeGrant(row.botId)
@@ -11146,6 +11158,16 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       this.changed({ botId: row.botId, activationId: row.id })
       return
     }
+    // A paused bot's turn cut off or never started is not started again by itself: it ends as Pause ends one, and a chat
+    // turn's start is taken again on Resume (`pausedTurnsToRetry`).
+    if (this.pauseHolds(row.botId) && (!run || run.status === 'queued' || run.status === 'interrupted')) {
+      if (run?.status === 'queued') try { runs.markTerminal(run.runId, 'cancelled', { error: 'bot_activation_ended' }) } catch { /* it started meanwhile */ }
+      if (this.store.moveActivation(row.id, ['running'], 'cancelled', { endReason: OWNER_PAUSED })) {
+        this.store.closeEscalations(row.id, 'cancelled')
+        this.afterEnd(this.store.activation(row.id) ?? row)
+      }
+      return
+    }
     // Row 6: the dispatch intent was written, its run never was: send it again with the same request id.
     if (!run) {
       if (!this.grantHolds(row)) return void this.block(row, 'bot_grant_revoked', 'The bot\'s permissions were revoked or changed.')
@@ -13193,6 +13215,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // A row that can't run is not paused: it clears when its pick can run again, which is checked now too.
     await this.recheckStuck(botId).catch(() => {})
     await this.pump(botId)
+    await this.continueAnsweredWalls(botId)
     // Reminders the bot set for itself that fell due while it was paused are said now, once each.
     for (const id of [...this.reminderRetryAt.keys()]) if (this.store.reminder(id)?.botId === botId) this.reminderRetryAt.delete(id)
     await this.deliverDueReminders().catch((error: unknown) => console.warn('bot reminders could not be delivered after Resume', { botId, error: error instanceof Error ? error.message : String(error) }))
@@ -13211,6 +13234,19 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const row = this.store.newestActivation(botId, 'chat')
     if (!row || row.status !== 'failed' || row.endReason !== 'usage_limit' || row.trigger.kind !== 'manual') return undefined
     return this.chatRetryOf(botId, row)
+  }
+
+  /** Chat turns whose wall the owner answered while the bot was paused go on now, with those answers. */
+  private async continueAnsweredWalls(botId: string): Promise<void> {
+    for (const row of this.store.laneActivations(botId, 'chat', ['waiting_grant'])) {
+      if (this.store.escalations({ activationId: row.id, status: 'open' }).some((ask) => ask.mode === 'wall')) continue
+      const answers = this.store.pendingAnswers(row.id)
+      if (!answers.length) continue
+      const ownerText = this.ownerTexts.get(row.id) ?? this.wallReplyOf(row, answers)
+      this.ownerTexts.delete(row.id)
+      await this.continueWith(row.id, ['waiting_grant'], { answers, ...(ownerText !== undefined ? { ownerText } : {}) }).catch((error: unknown) =>
+        console.warn('a paused bot\'s answered turn could not go on after Resume', { activationId: row.id, error: error instanceof Error ? error.message : String(error) }))
+    }
   }
 
   /**
@@ -14474,13 +14510,18 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // carries the ask on setting what the chat turn already did) is the one already waiting: it is said once, however it
     // is worded. Two asks of the owner are two reminders, even with the same words a few minutes apart. Only a call
     // traced to no ask of theirs is matched against every reminder waiting.
+    const ownerSet = this.timerOwnerSet(botId, from)
     const same = this.store.waitingReminders(botId).find((row) => !row.wake && !row.workId && !row.snoozedFrom &&
       (!replyTo || row.replyTo === replyTo) &&
       (row.work?.brief ?? null) === (work?.brief ?? null) && sameReminder(row, { dueAt, text }))
-    if (same) return { reminderId: same.id, dueAt: same.dueAt, already: true }
+    if (same) {
+      // The owner asks for one the bot had set for itself: it is theirs now, and said even while the bot is paused.
+      if (ownerSet && same.ownerSet === false) this.store.run('UPDATE bot_reminders SET owner_set = 1 WHERE id = ?', same.id)
+      return { reminderId: same.id, dueAt: same.dueAt, already: true }
+    }
     const reminderId = `rem_${randomUUID()}`
     // Set in a turn held to another device: the work it starts is held to that device too (`deviceOf`).
-    this.store.insertReminder({ id: reminderId, botId, dueAt, text, work, replyTo, createdAt: this.store.now(), ownerSet: this.timerOwnerSet(botId, from), device: this.deviceOfId(botId, from) })
+    this.store.insertReminder({ id: reminderId, botId, dueAt, text, work, replyTo, createdAt: this.store.now(), ownerSet, device: this.deviceOfId(botId, from) })
     this.armDue()
     this.changed({ botId })
     return { reminderId, dueAt }
@@ -15891,7 +15932,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
           if (this.readsAtDeadline(reminder)) { this.reminderRetryAt.set(reminder.id, now.getTime() + REMINDER_RETRY_MS); continue }
           try {
             // One the bot set for itself waits while its owner has it paused: looked at again in a minute, said on Resume.
-            if (await this.deliverReminder(reminder, now) === 'held') this.reminderRetryAt.set(reminder.id, now.getTime() + REMINDER_RETRY_MS)
+            if (await this.deliverReminder(reminder, now) === 'held') this.reminderRetryAt.set(reminder.id, now.getTime() + PAUSED_REMINDER_RETRY_MS)
             else this.reminderRetryAt.delete(reminder.id)
           } catch (error) {
             // Tried again in a minute (a full disk clears, a journal comes back), never in a tight loop.

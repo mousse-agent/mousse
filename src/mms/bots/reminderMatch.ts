@@ -2,7 +2,7 @@
  * Whether two reminders of a bot are the same one, set twice: due within `SAME_REMINDER_WITHIN_MS` of each other and
  * saying the same thing. Wording may differ between the two calls ("Call mom" and "Reminder: call Mom!"), so the words
  * are compared without case, punctuation or the reminder's own framing words; two reminders for different things at
- * the same time ("call mom", "call dad") stay two.
+ * the same time ("call mom", "call dad") stay two, as do one and a fuller one ("Call mom", "Call mom back about dinner").
  */
 export const SAME_REMINDER_WITHIN_MS = 15 * 60_000
 
@@ -19,6 +19,7 @@ export function sameReminder(a: { dueAt: string; text: string }, b: { dueAt: str
   if (!left.size || !right.size) return a.text.trim().toLowerCase() === b.text.trim().toLowerCase()
   let shared = 0
   for (const word of left) if (right.has(word)) shared++
-  // One says all the other does (a longer wording of it), or most of their words are the same.
-  return shared === Math.min(left.size, right.size) || shared / (left.size + right.size - shared) >= 0.6
+  // Most of their words are the same. One that adds to the other ("Take medicine", "Take medicine and call the
+  // doctor") is another reminder.
+  return shared / (left.size + right.size - shared) >= 0.6
 }
