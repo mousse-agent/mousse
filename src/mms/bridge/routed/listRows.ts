@@ -256,9 +256,75 @@ export function projectRow(
   return row
 }
 
-/** Rows are the same row when everything they say is the same; an unchanged row keeps its object. */
+/**
+ * Rows are the same row when everything they say is the same; an unchanged row keeps its object. "The same" is
+ * `JSON.stringify(a) === JSON.stringify(b)`, compared value by value without building either string: every row of
+ * every computer is compared on each snapshot, and the strings were most of the time a merge took.
+ */
 export function sameRow(a: object, b: object): boolean {
-  return JSON.stringify(a) === JSON.stringify(b)
+  return sameJson(a, b)
+}
+
+type JsonRecord = Record<string, unknown>
+
+/** What `JSON.stringify` leaves out of an object, and writes as `null` in an array. */
+function unwritten(value: unknown): boolean {
+  return value === undefined || typeof value === 'function' || typeof value === 'symbol'
+}
+
+/** An array or a plain object with no `toJSON`: one `JSON.stringify` writes from its own keys alone. */
+function plainJson(value: object): boolean {
+  if (typeof (value as { toJSON?: unknown }).toJSON === 'function') return false
+  if (Array.isArray(value)) return true
+  const prototype: unknown = Object.getPrototypeOf(value)
+  return prototype === Object.prototype || prototype === null
+}
+
+/** A value outside any object, as `JSON.stringify` writes it: no text, `null`, or itself. */
+function jsonLeaf(value: unknown): unknown {
+  if (unwritten(value)) return undefined
+  return typeof value === 'number' && !Number.isFinite(value) ? null : value
+}
+
+/** The next key of `keys` from `start` that `JSON.stringify` writes for `record`, or `keys.length`. */
+function nextWritten(record: JsonRecord, keys: readonly string[], start: number): number {
+  let index = start
+  while (index < keys.length && unwritten(record[keys[index]])) index++
+  return index
+}
+
+function sameJson(a: unknown, b: unknown): boolean {
+  if (a === b) return true
+  const objectA = typeof a === 'object' && a !== null
+  const objectB = typeof b === 'object' && b !== null
+  // A date, a class instance or a `toJSON` writes what it chooses: compare the text, as rarely as rows hold one.
+  if ((objectA && !plainJson(a)) || (objectB && !plainJson(b))) return JSON.stringify(a) === JSON.stringify(b)
+  if (!objectA || !objectB) return !objectA && !objectB && jsonLeaf(a) === jsonLeaf(b)
+  const arrayA = Array.isArray(a)
+  if (arrayA !== Array.isArray(b)) return false
+  if (arrayA) {
+    const listA = a as readonly unknown[]
+    const listB = b as readonly unknown[]
+    if (listA.length !== listB.length) return false
+    for (let index = 0; index < listA.length; index++) {
+      const itemA = listA[index]
+      const itemB = listB[index]
+      if (!sameJson(unwritten(itemA) ? null : itemA, unwritten(itemB) ? null : itemB)) return false
+    }
+    return true
+  }
+  // Keys in the order JSON writes them, so a reordered object differs as its text does.
+  const recordA = a as JsonRecord
+  const recordB = b as JsonRecord
+  const keysA = Object.keys(recordA)
+  const keysB = Object.keys(recordB)
+  let indexB = nextWritten(recordB, keysB, 0)
+  for (let indexA = nextWritten(recordA, keysA, 0); indexA < keysA.length; indexA = nextWritten(recordA, keysA, indexA + 1)) {
+    if (indexB >= keysB.length || keysA[indexA] !== keysB[indexB]) return false
+    if (!sameJson(recordA[keysA[indexA]], recordB[keysB[indexB]])) return false
+    indexB = nextWritten(recordB, keysB, indexB + 1)
+  }
+  return indexB >= keysB.length
 }
 
 // ---------------------------------------------------------------------------------------- the cache
