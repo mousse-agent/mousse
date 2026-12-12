@@ -129,7 +129,7 @@ export function ExtensionInstallModal({ target, onClose, onDone }: {
         <ExtensionLogo src={review.iconDataUrl} size="lg" name={review.name} />
         <div className="extension-review-title">
           <span className="extension-review-name">{review.name}</span>
-          <span className="extension-review-meta">{review.publisher} <TrustBadge tier={review.tier} /> · {review.version}</span>
+          <span className="extension-review-meta"><span className="extension-publisher">{review.publisher} <TrustBadge tier={review.tier} /></span> · {review.version}</span>
         </div>
       </div>
       {review.lines.length === 0

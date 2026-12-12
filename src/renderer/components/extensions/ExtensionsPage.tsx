@@ -247,7 +247,7 @@ function ListingRow({ listing, installed, stale, onOpen, onInstall }: {
       leading={<ExtensionLogo src={listing.iconDataUrl} name={entry.name} />}
       title={<button type="button" className="extension-row-open" onClick={onOpen}>{entry.name}</button>}
       description={<span className="extension-line" title={entry.summary}>
-        {publisher.displayName} <TrustBadge tier={publisher.trustTier} /> · {entry.summary}
+        <span className="extension-publisher">{publisher.displayName} <TrustBadge tier={publisher.trustTier} /></span> · {entry.summary}
       </span>}
       control={installed
         ? <CircleCheck size={16} className="settings-status-ok" aria-label="Installed" />
@@ -285,7 +285,7 @@ function ExtensionListingView({ listing, installed, stale, onBack, onInstall, on
       <div className="extension-detail-title">
         <h2 className="settings-page-title">{entry.name}</h2>
         <span className="extension-detail-meta">
-          {publisher.displayName} <TrustBadge tier={publisher.trustTier} />
+          <span className="extension-publisher">{publisher.displayName} <TrustBadge tier={publisher.trustTier} /></span>
           {resolved ? ` · ${resolved.version}` : ''}
           {entry.license ? ` · ${entry.license}` : ''}
         </span>

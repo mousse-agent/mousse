@@ -46,7 +46,7 @@ export function ExtensionDetailView({ summary, onBack }: { summary: ExtensionSum
       <div className="extension-detail-title">
         <h2 className="settings-page-title">{record.manifest.name}</h2>
         <span className="extension-detail-meta">
-          {record.manifest.publisher} <TrustBadge tier={record.trustTier} /> · {record.version}
+          <span className="extension-publisher">{record.manifest.publisher} <TrustBadge tier={record.trustTier} /></span> · {record.version}
           {status && <span className={`settings-status-${status.tone} extension-status`} title={record.failure?.message ?? record.revocation?.reason}> · {status.text}</span>}
         </span>
       </div>
