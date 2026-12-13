@@ -1576,8 +1576,8 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
       return { messages }
     }),
   // Pushed again with each change of the thread's run, mostly as they were: a repeat changes nothing.
-  setAgents: (agents) => set((s) => (samePlainData(s.agents, agents) ? s : { agents })),
-  setTasks: (tasks) => set((s) => (samePlainData(s.tasks, tasks) ? s : { tasks })),
+  setAgents: (agents) => set((s) => (!Array.isArray(agents) || samePlainData(s.agents, agents) ? s : { agents })),
+  setTasks: (tasks) => set((s) => (!Array.isArray(tasks) || samePlainData(s.tasks, tasks) ? s : { tasks })),
   setMainAreaWidth: (width) => set({ mainAreaWidth: savedMainAreaWidth(width) }),
   setThreadsSidebarWidth: (threadsSidebarWidth) => set({ threadsSidebarWidth }),
   setSettingsOpen: (settingsOpen) => set(settingsOpen ? { settingsOpen, scheduledOpen: false, usageOpen: false, extensionsOpen: false } : { settingsOpen }),
@@ -1702,13 +1702,15 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
       // The first view of the warm start's thread replaces what it showed, keeping only what arrived live since.
       const warm = warmTranscript?.threadId === view.threadId ? warmTranscript.messages : null
       if (warm) warmTranscript = null
-      const reconciled = reconcileMessageSnapshot(warm ? s.messages.filter((message) => !warm.has(message)) : s.messages, view.messages)
+      // A view whose messages are not a list adds none: the window keeps what it shows (#3092).
+      const reconciled = reconcileMessageSnapshot(warm ? s.messages.filter((message) => !warm.has(message)) : s.messages, Array.isArray(view.messages) ? view.messages : [])
       const messagesUnchanged = sameMessageSnapshot(s.messages, reconciled)
       // The cache keeps the array the store shows, so an unchanged view never holds a second copy of the transcript.
       const messages = messagesUnchanged ? s.messages : reconciled
       rememberMessages(view.threadId, messages)
-      const agents = view.agents && !samePlainData(view.agents, s.agents) ? view.agents : s.agents
-      const tasks = view.tasks && !samePlainData(view.tasks, s.tasks) ? view.tasks : s.tasks
+      // Agents and tasks are taken only as lists: anything else keeps what the window shows (#3092).
+      const agents = Array.isArray(view.agents) && !samePlainData(view.agents, s.agents) ? view.agents : s.agents
+      const tasks = Array.isArray(view.tasks) && !samePlainData(view.tasks, s.tasks) ? view.tasks : s.tasks
       // A view with older messages left out says so; one without them has the whole transcript.
       const had = s.earlierByThread[view.threadId]
       // Older messages this window already loaded stay: a view that stops at the same boundary again

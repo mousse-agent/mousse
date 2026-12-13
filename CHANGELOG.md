@@ -14,6 +14,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - The command line tool now works on Linux computers with no screen attached.
 - The window no longer keeps reconnecting and retrying many times a second.
 - A bot's reply time no longer covers its copy and reply buttons.
+- The To-dos card no longer fails for a thread on another computer with a long task list.
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
 

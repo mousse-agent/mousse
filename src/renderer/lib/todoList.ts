@@ -108,7 +108,8 @@ function claudeTaskList(messages: readonly ChatMessage[]): TodoEntry[] {
 export function threadTodoEntries(messages: readonly ChatMessage[], tasks: readonly Task[] = []): TodoEntry[] {
   const claude = claudeTaskList(messages)
   const runtime = claude.length ? claude : todoEntriesOf(latestTodoMessage(messages))
-  const kept = tasks
+  // The store's list, never anything else: a value that is not one shows no tasks rather than failing the card (#3092).
+  const kept = (Array.isArray(tasks) ? tasks : [])
     .filter((task) => text(task.description))
     .map((task): TodoEntry => {
       const note = text(task.progressMessage)

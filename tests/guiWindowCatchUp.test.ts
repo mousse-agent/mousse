@@ -71,7 +71,8 @@ const service = {
   revision: 10,
   // The run still records its end checkpoint after its turn shows completed (#1245): the service then reports the run
   // as active and running while its turn's phase is already `completed`.
-  runFinalizing: false
+  runFinalizing: false,
+  tasks: [] as Array<{ id: string; description: string; status: string }>
 }
 const runActive = (): boolean => service.runFinalizing || service.turn.phase === 'thinking'
 const snapshot = () => ({
@@ -81,6 +82,7 @@ const snapshot = () => ({
   activeTurn: { active: runActive(), running: runActive() },
   turnState: service.turn,
   connectionFailed: false,
+  tasks: [...service.tasks],
   revision: service.revision
 })
 
@@ -222,6 +224,29 @@ beforeEach(async () => {
   logLines.length = 0
   undelivered.length = 0
   vi.clearAllMocks()
+})
+
+// A thread of another computer whose tasks are too large for its stream sends only that they changed (#3092).
+describe('tasks that changed without their list', () => {
+  const shipIt = { id: 'k1', description: 'Ship the fix', status: 'in_progress' }
+  afterEach(() => { service.tasks = [] })
+
+  it('are never sent to the window as its tasks: it reads the thread again, once for a burst, and gets the list', async () => {
+    service.tasks = [shipIt]
+    push('tasks.updated', { threadId: 't1', omitted: true })
+    push('tasks.updated', { threadId: 't1', omitted: true })
+    expect(ofChannel('tasks:updated')).toEqual([])
+    await vi.advanceTimersByTimeAsync(1_000)
+    await vi.waitFor(() => expect(ofChannel<{ tasks?: unknown }>('thread:view').map((view) => view.tasks)).toEqual([[shipIt]]))
+    expect(logLines.find((line) => line.event === 'catch-up')?.fields.reasons).toEqual(['registry-omitted'])
+  })
+
+  it('a list is sent as it is, and the thread is not read again', async () => {
+    push('tasks.updated', { threadId: 't1', tasks: [shipIt] })
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(ofChannel('tasks:updated')).toEqual([[shipIt]])
+    expect(views()).toEqual([])
+  })
 })
 
 describe('a window that missed the end of a turn', () => {
