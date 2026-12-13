@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -124,10 +124,11 @@ describe('a lifecycle gate on a full disk (#3077)', () => {
     const { store, gateDir, gate } = fixture()
     emptyGate(gate, ABANDONED_GATE_MS + 1_000)
     const other = { pid: process.pid, processInstanceId: PROCESS_INSTANCE_ID, token: 'other-recoverer' }
-    // Another process recovers it first, between this one's checks and its move, and holds the gate.
+    // Another process recovers it first, between this one's checks and its move, and holds the gate. Its gate is
+    // written before the old one goes, so it is a new file even where the file system reuses a freed inode at once.
     faults.beforeRename = () => {
-      unlinkSync(gate)
-      writeFileSync(gate, JSON.stringify(other))
+      writeFileSync(`${gate}.other`, JSON.stringify(other))
+      renameSync(`${gate}.other`, gate)
     }
     const held = lstatSync(gate).ino
     expect(() => store.withGate('task', () => 'ran')).toThrow('requires recovery')
