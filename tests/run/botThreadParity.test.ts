@@ -384,7 +384,7 @@ describe('a bot uses what a thread\'s agent can', () => {
       const { call, asked, files } = await world({ tools: ['shell'], host: { secrets: () => secrets as never } })
       expect(await call('secret_request', { label: 'API token', reason: 'To call the API you asked about.' })).toMatchObject({ error: false })
       // Filed under its chat thread, where its owner sees the card.
-      expect(request).toHaveBeenCalledWith('home', expect.objectContaining({ label: 'API token' }), expect.anything())
+      expect(request).toHaveBeenCalledWith('home', expect.objectContaining({ label: 'API token' }), expect.anything(), expect.objectContaining({ bot: true }))
       expect(await call('secret_run', { command: 'curl -H "Authorization: $API_TOKEN" https://example.com', secrets: [{ name: 'API_TOKEN' }] })).toMatchObject({ error: false })
       expect(run).toHaveBeenCalledWith(expect.objectContaining({ threadId: 'home', cwd: files }))
       expect(asked).toEqual([])

@@ -6,11 +6,11 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
-- A bot that runs into its provider's rate limit through a gateway now pauses with one note instead of posting an error on every try.
-- When an agent asks for a secret, it waits 10 minutes (set in Guardrails) and then carries on; the request stays open for a day and the agent hears when you answer it.
+- A bot that hits its provider's rate limit through a gateway now pauses with one note, not an error on every try.
+- An agent waits 10 minutes for a secret, then carries on. The request stays open a day, and a late answer reaches it.
 - A full-size picture from a bot on another computer opens faster on the phone.
 - A paired phone can answer a thread's request for a secret.
-- A message you send from your phone or another computer while a reply is starting now joins that reply instead of failing with an error.
+- A message sent from your phone or another computer while a reply is starting now joins it instead of failing.
 - In the browser, an agent waits for a scroll to stop before clicking, and says so when a box it ticks does not change.
 - From your phone you can now send a thread videos and files up to 2 GB.
 - From your phone you can now send a bot videos and files up to 2 GB.
