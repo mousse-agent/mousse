@@ -31,16 +31,16 @@
       "expiresAt": "2026-12-13T16:35:04.752Z"
     },
     {
-      "task": "mousse/fix-antigravity-update-already-in-progress",
-      "session": "Aeonix-1bdb69",
-      "machine": "Aeonix",
-      "branch": "mousse/fix-antigravity-update-already-in-progress",
+      "task": "fix-scroll-settles-and-check-confirms",
+      "session": "animatrix-k-574501",
+      "machine": "animatrix-k",
+      "branch": "fix-scroll-settles-and-check-confirms",
       "paths": [
-        "src/mms/harness/acp/presets/antigravity",
-        "src/renderer/components/providers/CliSections.tsx"
+        "src/browser-worker/action",
+        "tests/fixtures/agent-platform/electron-attached-browser"
       ],
-      "claimedAt": "2026-12-12T14:26:30.750Z",
-      "expiresAt": "2026-12-12T16:26:30.750Z"
+      "claimedAt": "2026-12-13T16:42:02.922Z",
+      "expiresAt": "2026-12-13T18:42:02.922Z"
     },
     {
       "task": "side-panel-keeps-thread-copy",
