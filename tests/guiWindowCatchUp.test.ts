@@ -528,6 +528,113 @@ describe('a shown thread of another computer that cannot be reached', () => {
   })
 })
 
+// The service is up and answers the cheap status check, but the window's own connection is closed each time it reads
+// in full (#3079): every update used to start another full read, about every 100 ms, each logging three lines.
+describe("a window whose own connection is not open when it catches up", () => {
+  let down = false
+  const notConnected = (): Error => Object.assign(new Error('Window MMS session is not connected'), { code: 'window_not_connected' })
+  /** When each full read of the thread was tried, in ms since the test started. */
+  let tries: number[] = []
+  let started = 0
+  const gaps = (): number[] => tries.slice(1).map((time, index) => time - tries[index])
+  const lines = (event: string) => logLines.filter((line) => line.event === event)
+
+  beforeEach(() => {
+    down = false
+    tries = []
+    started = Date.now()
+    guiMms.activityForSender.mockImplementation(async (_senderId: number, clearsGap?: boolean) => {
+      if (down) throw notConnected()
+      if (clearsGap) gapFlag = false
+      return { activity: { ...service.activity }, revision: service.revision }
+    })
+    guiMms.snapshotThreadForSender.mockImplementation(async () => {
+      tries.push(Date.now() - started)
+      if (down) throw notConnected()
+      return snapshot()
+    })
+  })
+  afterEach(async () => {
+    down = false
+    // The connection is back: nothing is left waiting for the next test.
+    for (const listener of listeners.get('window-subscribed') ?? []) listener({ senderId: WINDOW, profileId: PROFILE, sequence: eventsReceived, how: 'profile-bound' })
+    await vi.advanceTimersByTimeAsync(0)
+    guiMms.activityForSender.mockImplementation(async (_senderId: number, clearsGap?: boolean) => {
+      if (clearsGap) gapFlag = false
+      return { activity: { ...service.activity }, revision: service.revision }
+    })
+    guiMms.snapshotThreadForSender.mockImplementation(async () => snapshot())
+  })
+
+  it('tries again after 1 s, then 2, 4 and 8, not on each of the updates that keep arriving every 100 ms', async () => {
+    startTurn()
+    finishTurnSilently()
+    down = true
+    for (let i = 0; i < 150; i += 1) {
+      liveGap()
+      await vi.advanceTimersByTimeAsync(100)
+    }
+    expect(gaps()).toEqual([1_000, 2_000, 4_000, 8_000])
+  })
+
+  it('waits at most 30 s between tries however long the connection stays closed', async () => {
+    startTurn()
+    finishTurnSilently()
+    down = true
+    liveGap()
+    await vi.advanceTimersByTimeAsync(5 * 60_000)
+    expect(gaps().slice(0, 5)).toEqual([1_000, 2_000, 4_000, 8_000, 16_000])
+    expect(gaps().slice(5).every((gap) => gap === 30_000)).toBe(true)
+    expect(gaps().length).toBeGreaterThan(5)
+  })
+
+  it('reads the thread at once when the connection is back, and a later failure waits 1 s again', async () => {
+    startTurn()
+    finishTurnSilently()
+    down = true
+    liveGap()
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(views()).toEqual([])
+    const before = tries.length
+
+    down = false
+    for (const listener of listeners.get('window-subscribed') ?? []) listener({ senderId: WINDOW, profileId: PROFILE, sequence: eventsReceived, how: 'opened' })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(tries).toHaveLength(before + 1)
+    expect(views()).toHaveLength(1)
+    expect(lastTurn()?.phase).toBe('completed')
+
+    // The connection is lost again: the wait starts from 1 s, not from where it stopped.
+    down = true
+    tries = []
+    for (const listener of listeners.get('window-resnapshot') ?? []) listener({ senderId: WINDOW, subscribed: true })
+    await vi.advanceTimersByTimeAsync(1_500)
+    expect(gaps()).toEqual([1_000])
+  })
+
+  it('logs the failure once while it repeats, and how many times it repeated when the read works again', async () => {
+    startTurn()
+    finishTurnSilently()
+    down = true
+    for (let i = 0; i < 150; i += 1) {
+      liveGap()
+      await vi.advanceTimersByTimeAsync(100)
+    }
+    expect(lines('catch-up.failed')).toHaveLength(1)
+    expect(lines('catch-up.failed')[0].fields).toMatchObject({ error: 'Error:window_not_connected', retryInMs: 1_000 })
+    expect(lines('check.behind')).toHaveLength(1)
+    expect(tries).toHaveLength(5)
+
+    down = false
+    for (const listener of listeners.get('window-subscribed') ?? []) listener({ senderId: WINDOW, profileId: PROFILE, sequence: eventsReceived, how: 'opened' })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(lines('catch-up')).toHaveLength(1)
+    // Four more tries failed the same way after the one logged.
+    expect(lines('catch-up')[0].fields.earlierRepeats).toBe(4)
+    expect(lines('catch-up.failed')).toHaveLength(1)
+  })
+})
+
 describe('an answer older than an update the window already has', () => {
   it('a "turn finished" update that arrived before an older status answer is not undone by it, nor read in full', async () => {
     startTurn()
