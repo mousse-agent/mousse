@@ -6,11 +6,14 @@
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { connect, createServer, type AddressInfo, type Server, type Socket } from 'node:net'
+import { networkInterfaces } from 'node:os'
 import { Worker } from 'node:worker_threads'
 import { afterEach, describe, expect, it } from 'vitest'
 import { lanFrontWorkerBuild, sharedBuild } from '../support/build'
 import {
+  isOwn,
   LanFront,
+  ownAddresses,
   readFront,
   socketAddr,
   type FrontHelper,
@@ -103,7 +106,7 @@ afterEach(() => {
   for (const close of closing.splice(0)) close()
 })
 
-function front(made: FrontMdns[] = []): LanFront {
+function front(made: FrontMdns[] = [], found = ['192.168.1.20:4100']): LanFront {
   const lan = new LanFront({
     log: () => undefined,
     makeMdns: () => {
@@ -112,7 +115,7 @@ function front(made: FrontMdns[] = []): LanFront {
         advertise(record) {
           this.advertised.push(record)
         },
-        browse: async () => ['192.168.1.20:4100'],
+        browse: async () => found,
         close: () => undefined
       }
       made.push(mdns)
@@ -364,6 +367,56 @@ describe('LAN front', () => {
       browse: 7,
       addrs: ['192.168.1.20:4100']
     })
+  })
+
+  it('leaves this computer listening on its own port out of what a browse found, and keeps everything else', async () => {
+    const target = await helperFront()
+    closing.push(() => target.server.close())
+    const listenPort = await freePort()
+    const lanV4 = Object.values(networkInterfaces())
+      .flat()
+      .find((one) => one && !one.internal && one.family === 'IPv4')?.address
+    const lanV6 = Object.values(networkInterfaces())
+      .flat()
+      .find((one) => one && !one.internal && one.family === 'IPv6')?.address
+    // What the browse heard, and whether the helper is told: this computer's own record (it hears its own answers)
+    // is dropped; another profile on this computer (another port) and other computers are kept.
+    const rows: Array<[string, boolean]> = [
+      [`127.0.0.1:${listenPort}`, false],
+      [`[::1]:${listenPort}`, false],
+      ...(lanV4 ? ([[`${lanV4}:${listenPort}`, false], [`${lanV4}:${listenPort - 1}`, true]] as Array<[string, boolean]>) : []),
+      ...(lanV6 ? ([[`[${lanV6.replace(/%.*$/u, '')}]:${listenPort}`, false]] as Array<[string, boolean]>) : []),
+      [`127.0.0.1:${listenPort - 1}`, true],
+      [`192.0.2.7:${listenPort}`, true],
+      [`[2001:db8::7]:${listenPort}`, true]
+    ]
+    const helper = new Helper()
+    const lan = front([], rows.map(([addr]) => addr))
+    await lan.attach(helper, { port: target.port, token: TOKEN, listenPort, fixed: false, addrs: ['127.0.0.1'] })
+    helper.emit({ ev: 'front.browse', browse: 3, wait_ms: 200 })
+    await until(() => helper.requests.some((r) => r.op === 'front.found'))
+    expect(helper.requests.find((r) => r.op === 'front.found')!.fields.addrs).toEqual(
+      rows.filter(([, kept]) => kept).map(([addr]) => addr)
+    )
+  })
+})
+
+describe('which found addresses are this computer', () => {
+  // The same IPv6 address in two spellings: as an interface lists it and as an mDNS answer decodes it.
+  const own = ownAddresses({
+    eth0: [
+      { address: '2001:0:0:1::7', family: 'IPv6', internal: false, netmask: '', mac: '', cidr: null, scopeid: 0 },
+      { address: '192.168.1.9', family: 'IPv4', internal: false, netmask: '', mac: '', cidr: null }
+    ]
+  })
+  it.each([
+    ['[2001::1:0:0:0:7]:7443', true],
+    ['[2001:0000:0000:0001:0000:0000:0000:0007]:7443', true],
+    ['[2001::1:0:0:0:7]:7444', false],
+    ['192.168.1.9:7443', true],
+    ['192.168.1.10:7443', false]
+  ])('%s on port 7443: %s', (addr, expected) => {
+    expect(isOwn(addr, 7443, own)).toBe(expected)
   })
 })
 
