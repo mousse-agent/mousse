@@ -233,6 +233,26 @@ export function ownBotOf<T extends { botId: string; node?: string }>(thread: { s
 }
 
 /**
+ * The owner's bot on this computer that started `threadId` or the thread it is a subagent of (`ownBotOf` of the thread,
+ * else of the nearest parent with one): a subagent carries no `startedByBot` of its own, yet it is that bot's work.
+ */
+export function ownBotOfFamily(
+  threadId: string,
+  threadOf: (id: string) => Pick<Thread, 'id' | 'lineage' | 'startedByBot'> | undefined
+): { botId: string; name: string } | undefined {
+  let current = threadOf(threadId)
+  for (let depth = 0; current && depth < 64; depth++) {
+    // The first thread a bot started decides, even a bot of another computer (which decides nothing here).
+    if (current.startedByBot) return ownBotOf(current)
+    // Only a subagent is its parent's work: a side chat is its owner's own, whatever thread it sits beside.
+    if (!isSubagentThread(current)) return undefined
+    const parentId = current.lineage?.parentThreadId
+    current = parentId ? threadOf(parentId) : undefined
+  }
+  return undefined
+}
+
+/**
  * True for a thread kept out of the owner's sidebar by one of their bots (`Thread.hidden` on a thread a bot started),
  * and for any subagent below one: a subagent takes its root's visibility. Such a thread notifies the owner only when
  * they chose `notifications.botThreads`; Show in sidebar clears the mark and it notifies like any thread again. A hidden

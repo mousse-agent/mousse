@@ -10,7 +10,7 @@
  * - one routed call;
  * - a thread and a terminal (`net.info`, `routed.stream.open`), each attached through the Hub;
  * - live records, Hub replay from disk and a snapshot install after the link comes back;
- * - a paged read, a durable artifact reply and a staged write, each by its own path;
+ * - a paged reply read whole on the bulk lane, a durable artifact reply and a staged write, each by its own path;
  * - the clock moved 8 and 40 days, with a terminal held open through each renewal;
  * - a second reader is refused, on the owner and by the caller's binding;
  * - lists and Git progress attached through the Hub;
@@ -343,7 +343,7 @@ describe('Bridge over an engine session, v1 off', () => {
   })
 
   describe('large data, each path on its own', () => {
-    it('reads a large reply in pages (routed.page)', async () => {
+    it('reads a large reply whole in one stream on the bulk lane (mousse.blob reply), with no routed.page calls', async () => {
       const thread = owner.threads.createThread('Paged')
       const session = owner.orchestrator.getOrCreateSession(thread.id)
       session.messages = [
@@ -353,7 +353,12 @@ describe('Bridge over an engine session, v1 off', () => {
       const from = crossed.length
       const page = await dispatch('thread.messages', { threadId: q(thread.id), before: 'tail', limit: 10 })
       expect(page.messages[0].content).toHaveLength(200 * 1024)
-      expect(kinds(from)).toContain('caller mousse.rpc call routed.page')
+      // The owner says replyBlob in net.info, so the paged reply is read in one stream; an owner that does not is read
+      // in pages (tests/net/bridge/routed/replyBlob.test.ts).
+      const steps = kinds(from)
+      expect(steps.filter((line) => line === 'caller mousse.blob reply')).toHaveLength(1)
+      expect(steps.filter((line) => line === 'owner mousse.blob done')).toHaveLength(1)
+      expect(steps).not.toContain('caller mousse.rpc call routed.page')
     }, 60_000)
 
     it('sends a large write with its message (routed.send.open, its bytes on mousse.put, then routed.orchestrator.send)', async () => {

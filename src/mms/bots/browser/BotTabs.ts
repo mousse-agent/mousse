@@ -54,6 +54,12 @@ export const BOT_SESSION_GONE = 'That browser session ended with your earlier tu
  * the signed-out browser without a window then, which would quietly drop its owner's sign-ins.
  */
 export const BOT_TAB_NOT_READY = 'The Mousse window is open, but its in-app tab for this bot did not get ready in time. Nothing was opened; try browser_open again.'
+/** What a bot hears when its close went through but the tab or browser is still open afterwards. */
+export const BOT_CLOSE_UNCONFIRMED = 'The close was sent, but the window has not closed the tab: it may still be open. Your tab list no longer shows it, so it is no proof either way. Tell your owner it may still be open, and that they can close it.'
+/** What a bot hears when the browser of a thread it started is still open after its close. */
+export const BOT_BROWSER_CLOSE_UNCONFIRMED = 'The close was sent, but that thread\'s browser is still open. Tell your owner, who can close it from the thread\'s Browser panel.'
+/** What a bot hears when a person holds the browser of a thread it started: it never closes it from under them. */
+export const BOT_BROWSER_HELD = 'Your owner is using that thread\'s browser now; leave it open. Ask them to close it, or try again once they hand it back.'
 /** How many more tabs a run tries when the one it picked is refused or goes away before its session opens. */
 const BOT_TAB_RETRIES = 2
 /** The answer to signing in for a bot while no window is open. */
@@ -77,6 +83,8 @@ export interface BotTabsOptions {
   formerHomeThread?(botId: string): string | undefined
   /** The bot that started a thread of this computer (`Thread.startedByBot`), if a bot did. */
   startedBy?(threadId: string): string | undefined
+  /** How long a bot's tab close waits for the window to confirm the tab is gone (default five seconds). */
+  closeCheckMs?: number
   /** How long the owner's session on a bot tab stays with no view elsewhere asking and none watching (default a minute). */
   viewerIdleMs?: number
 }
@@ -279,9 +287,38 @@ export class BotTabs implements BotBrowserHost {
   /** Closes the browser session a thread the bot started left open, as its owner's Close would. */
   private async closeStartedThreadBrowser(threadId: string, sessionId: string, signal: AbortSignal): Promise<BrowserToolOutput> {
     const browser = this.service()
+    const listed = () => browser.sessions.listThreadSessions({ profileId: this.options.profileId, threadId }).find((record) => record.id === sessionId)
+    // A browser a person holds now (they took it over) stays open: closing it would lose their work in it.
+    const held = listed()
+    if (held && (held.lifecycle === 'human-controlled' || held.humanHandoff?.state === 'waiting-human'))
+      throw new BrowserAutomationError({ code: 'human_controlled', message: BOT_BROWSER_HELD })
     await browser.views.close(threadId, { sessionId, signal })
-    const session = browser.sessions.listThreadSessions({ profileId: this.options.profileId, threadId }).find((record) => record.id === sessionId)
-    return session ? { session } : {}
+    // A guard: a close that went through leaves the session out of the thread's open sessions. Should it still be
+    // listed, the bot never says it closed.
+    if (listed()) throw new BrowserAutomationError({ code: 'invalid_action', message: BOT_BROWSER_CLOSE_UNCONFIRMED })
+    return {}
+  }
+
+  /**
+   * After the bot's `browser_tabs` close of one of its in-app tabs: waits until the window really closed a tab of the
+   * bot's (one listed before is gone), so the bot never says it closed a tab that is still open. Another of its tabs
+   * closing in the same moment (its owner closed one) also counts: the window does not say which tab it closed.
+   */
+  private async confirmTabClosed(state: BotState, before: ReadonlySet<string>, signal: AbortSignal): Promise<void> {
+    const browser = this.service()
+    const deadline = Date.now() + (this.options.closeCheckMs ?? 5_000)
+    for (;;) {
+      const now = new Set(browser.botTabs(state.homeThreadId))
+      // A tab gone with the window (its connection dropped) is no proof the window closed it.
+      if ([...before].some((uiTabId) => !now.has(uiTabId))) {
+        if (browser.windowPresent()) return
+        throw new BrowserAutomationError({ code: 'invalid_action', message: BOT_CLOSE_UNCONFIRMED })
+      }
+      // The turn stopped: the close was sent, and nobody is left to tell.
+      if (signal.aborted) return
+      if (Date.now() >= deadline) throw new BrowserAutomationError({ code: 'invalid_action', message: BOT_CLOSE_UNCONFIRMED })
+      await new Promise((resolve) => setTimeout(resolve, 50))
+    }
   }
 
   /**
@@ -343,11 +380,17 @@ export class BotTabs implements BotBrowserHost {
         ? this.startedThreadOf(state, params.sessionId)
         : undefined
       if (started) return this.closeStartedThreadBrowser(started, params.sessionId as string, signal)
+      const closing = name === 'browser_tabs' && params.operation === 'close' && typeof params.sessionId === 'string' && run.sessions.get(params.sessionId)?.headless === false
+      const before = closing ? new Set(browser.botTabs(state.homeThreadId)) : undefined
+      let output: BrowserToolOutput
       try {
-        return unwrap(await browser.dispatch(context, name, params))
+        output = unwrap(await browser.dispatch(context, name, params))
       } catch (error) {
         throw sessionGone(error)
       }
+      // The window closes the tab a moment after the session lets it go: checked before the bot hears it closed.
+      if (before?.size) await this.confirmTabClosed(state, before, signal)
+      return output
     }
     // Opening: in a bot tab of the window when one is on screen, else in a browser without a window.
     let inApp = browser.windowPresent() || this.liveRunTab(state, run) !== undefined
