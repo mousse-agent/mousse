@@ -25,6 +25,8 @@ export interface PaneEntry {
   /** Its id, as the name's tooltip in the detail. */
   idTip?: string
   icon: ReactNode
+  /** What it runs, one short line under its status ("Mousse 0.1.4 · Linux", "Version unknown"). */
+  about?: string
   direction: EngineDirection
   status: PaneStatus
   /** How it is connected now, after the state in the detail's header; the tooltip lists its addresses. */
@@ -169,6 +171,7 @@ export function DevicesPane({
                     )}
                     <DirectionLabel direction={entry.direction} place={place} />
                   </span>
+                  {entry.about && <span className="engine-device-line engine-device-about" data-device-about="">{entry.about}</span>}
                 </span>
               </div>
             </div>

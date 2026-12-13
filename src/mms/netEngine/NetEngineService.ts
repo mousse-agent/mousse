@@ -2310,10 +2310,17 @@ export class NetEngineService implements EngineDirectoryPort {
         },
         // A thread agent's browser watched from another computer: on the thread's own lane, under the routed checks.
         threadview: (caller, channel) => bridge().threadViews.accept(caller, channel),
-        calledBy: (caller, name, features, deviceKind) => {
+        calledBy: (caller, name, features, deviceKind, about) => {
           const knownPhone = this.phoneBotChoice(caller.node)
           pairing.heard(caller.node, features, deviceKind)
           pairing.named(caller.node, name)
+          // What it runs, as it says each time it connects: a phone or a one-way pairing is never asked (`net.info`).
+          if (about)
+            this.notePeer((presence) => {
+              const before = presence.get(caller.node)
+              presence.said(caller.node, about)
+              if (before?.version !== about.version || before.platform !== (about.platform ?? before.platform)) this.changed()
+            })
           if (deviceKind === 'phone' && !knownPhone) this.options.bridge()?.peers.changed()
         },
         isPhone: (caller) => this.phoneBotChoice(caller.node) !== undefined,
@@ -2328,7 +2335,9 @@ export class NetEngineService implements EngineDirectoryPort {
           return bridge().threads.store
         },
         verify: (stream, _record, _snapshot, client) => this.verifyIngest(stream, client),
-        features: () => access.features()
+        features: () => access.features(),
+        // Said in each hello, so the other computer knows what this one runs even when it never asks (`net.info`).
+        about: () => ({ version: mousseVersion(), platform: process.platform, arch: process.arch })
       },
       hooks: {
         // The bridge hears of the computer coming and going from its status (`tellBridge`), not from here.
@@ -3079,7 +3088,8 @@ export class NetEngineService implements EngineDirectoryPort {
         } catch {
           // Presence is a convenience; the list works without it.
         }
-        const standing = versionStanding(seen, current)
+        // A phone runs the phone app, whose version is its own: never compared with this computer's.
+        const standing = row.phoneBots ? undefined : versionStanding(seen, current)
         const lastSeenAt = online ? Date.now() : (status?.lastSeenAt ?? seen?.lastSeenAt)
         return {
           node: row.localId,

@@ -153,7 +153,7 @@ describe('the delegation tools models are offered', () => {
           ],
         },
         {
-          "description": "List the user's other computers you may start subagents or threads on (thread_create with computer): name, whether it is online, and whether it has this repository. Each of them decides what your agents may do there. Their threads can also be listed and searched (thread_list and thread_search with computer) and read by their ids. A computer paired one way (it uses this one, which never calls it) is not listed; naming one is refused with computer_not_used. Starts nothing.",
+          "description": "List the user's other computers you may start subagents or threads on (thread_create with computer): name, whether it is online, whether it has this repository, and the Mousse version it runs ("unknown" when it does not say). Each of them decides what your agents may do there. Their threads can also be listed and searched (thread_list and thread_search with computer) and read by their ids. A computer paired one way (it uses this one, which never calls it) is not listed; naming one is refused with computer_not_used. Starts nothing.",
           "name": "computer_list",
           "parameters": [],
           "required": [],

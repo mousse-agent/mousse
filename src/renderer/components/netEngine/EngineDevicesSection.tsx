@@ -127,7 +127,17 @@ function orList(names: string[]): string {
 /** A computer behind: Update (or Check again), and where to update it when not from here. */
 type RowUpdate = { control?: ReactNode; hint?: ReactNode }
 
-const PLATFORM_WORDS: Readonly<Record<string, string>> = { darwin: 'macOS', win32: 'Windows', linux: 'Linux' }
+const PLATFORM_WORDS: Readonly<Record<string, string>> = { darwin: 'macOS', win32: 'Windows', linux: 'Linux', android: 'Android', ios: 'iOS' }
+
+/**
+ * A device's one short line of what it runs, under its name in the list: "Mousse 0.1.4 · Linux", "Phone app 0.4.8 ·
+ * Android", or "Version unknown" from a device too old to say.
+ */
+export function aboutLine(device: { version?: string; platform?: string } | undefined, phone: boolean): string {
+  if (!device?.version) return 'Version unknown'
+  const platform = device.platform ? (PLATFORM_WORDS[device.platform] ?? device.platform) : undefined
+  return [`${phone ? 'Phone app' : 'Mousse'} ${device.version}`, platform].filter(Boolean).join(' · ')
+}
 
 /**
  * Settings → Devices (design §7): one Networking switch, the devices on the left and the chosen one on the right
@@ -394,8 +404,7 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
   /** The detail's first section: its platform and Mousse version, and its update when it is behind or cut off. */
   const versionGroup = (name: string, device: Device | undefined, update: RowUpdate | undefined) => {
     const tag = device ? versionTag({ ...device, name }, current) : undefined
-    const words = [device?.platform && (PLATFORM_WORDS[device.platform] ?? device.platform), device?.version].filter(Boolean)
-    if (!words.length && !tag && !update) return null
+    const words = [device?.platform && (PLATFORM_WORDS[device.platform] ?? device.platform), device?.version ?? 'Version unknown'].filter(Boolean)
     return (
       <SettingsGroup className="prov-editor-section">
         <SettingsRow
@@ -689,6 +698,7 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
       ...(device.realName ? { realName: device.realName } : {}),
       idTip: `Id ${device.shortId}`,
       icon: device.deviceKind === 'phone' ? <Smartphone size={16} /> : <Laptop size={16} />,
+      about: aboutLine(node, device.deviceKind === 'phone'),
       direction: directionOf(sides),
       status: statusView,
       how,
@@ -774,6 +784,7 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
       name: device.name,
       ...(device.realName ? { realName: device.realName } : {}),
       icon: device.kind === 'phone' ? <Smartphone size={16} /> : <Laptop size={16} />,
+      about: aboutLine(device, device.kind === 'phone'),
       direction: directionOf(sides),
       status: state.warn
         ? { short: state.line, line: state.line, detail: state.detail, tone: 'warn' }

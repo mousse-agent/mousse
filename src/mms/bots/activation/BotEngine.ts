@@ -313,7 +313,7 @@ function heldMessageId(messageId: string): string {
  * Another of the owner's bots as `bot_list` names it: one of this computer, or one of another computer (`elsewhere`:
  * where it lives, its id there, and whether that computer is offline now), named here by its qualified id.
  */
-interface OtherBot { botId: string; name: string; does: string; paused: boolean; elsewhere?: { node: string; botId: string; computer: string; offline: boolean } }
+interface OtherBot { botId: string; name: string; does: string; paused: boolean; elsewhere?: { node: string; botId: string; computer: string; computerVersion?: string; offline: boolean } }
 /** The repeat guard's start for a bot whose owner never wrote to it: every message it ever sent counts. */
 const EPOCH = new Date(0).toISOString()
 
@@ -11747,12 +11747,12 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * to. It goes on with that exchange between bots (`chain`), so answering from news is no way round its limit. The
    * same news again is `replayed`.
    */
-  private async deliverRelayNews(botId: string, from: { botId: string; name: string; computer?: string }, turn: string | undefined, chain: number, newsId: string, news: BotRelayNews): Promise<{ replayed?: true }> {
+  private async deliverRelayNews(botId: string, from: { botId: string; name: string; computer?: string; computerVersion?: string }, turn: string | undefined, chain: number, newsId: string, news: BotRelayNews): Promise<{ replayed?: true }> {
     const key = botNewsKey(from.botId, newsId)
     if (this.store.activationByKey(key)) return { replayed: true }
     const registry = this.store.registry(botId)
     if (!registry || registry.deletedAt) throw new BotEngineError('bot_not_found', 'That bot is gone.')
-    const input = botNewsInput({ fromName: from.name, ...(from.computer ? { computer: from.computer } : {}), news })
+    const input = botNewsInput({ fromName: from.name, ...(from.computer ? { computer: from.computer, ...(from.computerVersion ? { computerVersion: from.computerVersion } : {}) } : {}), news })
     const activationId = newActivationId()
     const device = turn ? this.deviceOfId(botId, turn) : undefined
     const refused = this.store.db.transaction(() => this.queueChatInTx(botId, key, input, activationId, device, { relayNews: { ...(turn ? { turn } : {}), chain } }))
@@ -11802,7 +11802,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       computer = undefined
     }
     // The answer is the next step of the exchange the message was part of.
-    return this.deliverRelayNews(input.botId, { botId: qualifyId(input.from.node, input.from.botId), name: input.from.name, ...(computer ? { computer } : {}) }, sent.turn, sent.chain + 1, input.newsId, input.news)
+    const computerVersion = computer ? this.computerVersionOf(input.from.node) : undefined
+    return this.deliverRelayNews(input.botId, { botId: qualifyId(input.from.node, input.from.botId), name: input.from.name, ...(computer ? { computer } : {}), ...(computerVersion ? { computerVersion } : {}) }, sent.turn, sent.chain + 1, input.newsId, input.news)
   }
 
   // -- Replies and tags across computers (`botOutbox.ts`) ------------------------------------------------------------
@@ -11811,6 +11812,15 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   // name, through this computer's outbox: the message waits here, the bots feed tells the other computer how many wait
   // for it, and that computer pulls them (`outboxFor`) and says what became of each (`outboxOutcome`). This computer
   // never calls it. On the other side, `receiveOutboxItem` takes what was pulled, checked against its own records.
+
+  /** The Mousse version `node` last said it runs, or undefined when it never said. */
+  private computerVersionOf(node: string): string | undefined {
+    try {
+      return this.host.otherComputersBots?.()?.computerVersion?.(node)
+    } catch {
+      return undefined
+    }
+  }
 
   /** The name this computer knows `node` by, or undefined. */
   private computerNameOf(node: string): string | undefined {
@@ -12295,7 +12305,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       if (this.store.activationByKey(key)) return
       const activationId = newActivationId()
       const sender: BotMessageSender = { botId: senderId, name: fromName, chain: 1 }
-      const where = computer ? { computer } : {}
+      const computerVersion = computer ? this.computerVersionOf(node) : undefined
+      const where = computer ? { computer, ...(computerVersion ? { computerVersion } : {}) } : {}
       const text = tagged ? taggedMessageInput({ fromName, ...where, text: item.text }) : botMessageInput({ fromName, message: item.text, limit: this.guardrails().botExchangeLimit, ...where })
       const refused = this.store.db.transaction(() => {
         const error = this.queueChatInTx(to, key, text, activationId, { limit: 'ask' }, { fromBot: sender })
@@ -12839,7 +12850,12 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       const job = device ? undefined : this.store.latestJobOn(botId, threadId)
       const fromThread = { threadId, title: jobLine(input.title, 200) }
       const elsewhere = input.device?.node !== undefined && parseQualifiedId(threadId)?.node === input.device.node
-      const messageInput = threadMessageInput({ threadId, title: input.title, message: input.message, ...(input.tagged ? { tagged: true as const } : {}), ...(elsewhere ? { elsewhere: true as const } : {}) })
+      // The computer it came from, named with the Mousse version it runs (metadata for the bot, never a chat line).
+      const fromNode = elsewhere ? input.device!.node! : input.from?.length === 1 ? input.from[0] : undefined
+      const fromName = fromNode ? this.computerNameOf(fromNode) : undefined
+      const fromVersion = fromNode && fromName ? this.computerVersionOf(fromNode) : undefined
+      const messageInput = threadMessageInput({ threadId, title: input.title, message: input.message, ...(input.tagged ? { tagged: true as const } : {}), ...(elsewhere ? { elsewhere: true as const } : {}),
+        ...(fromName ? { computer: { name: fromName, ...(fromVersion ? { version: fromVersion } : {}) } } : {}) })
       const error = this.queueChatInTx(botId, key, messageInput, activationId, device ?? (job ? this.jobDevice(job) : undefined), {
         fromThread, threadMessageNodes: [...threadMessageNodes].sort()
       })
@@ -13614,7 +13630,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
           name: bot.name,
           does: bot.does,
           ...(bot.paused ? { paused: true as const } : {}),
-          ...(bot.elsewhere ? { computer: bot.elsewhere.computer, ...(bot.elsewhere.offline ? { offline: true as const } : {}) } : {})
+          // Its computer's Mousse version, "unknown" from one that never said (an older build).
+          ...(bot.elsewhere ? { computer: bot.elsewhere.computer, computerVersion: bot.elsewhere.computerVersion ?? 'unknown', ...(bot.elsewhere.offline ? { offline: true as const } : {}) } : {})
         })), ...replyOnly.map((target) => ({
           botId: target.id,
           name: target.name,
@@ -15229,7 +15246,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       name: bot.name,
       does: plainLabel(bot.does, 200),
       paused: Boolean(bot.paused),
-      elsewhere: { node: bot.node, botId: bot.botId, computer: bot.computer, offline: Boolean(bot.offline) }
+      elsewhere: { node: bot.node, botId: bot.botId, computer: bot.computer, ...(bot.computerVersion ? { computerVersion: bot.computerVersion } : {}), offline: Boolean(bot.offline) }
     }))]
   }
 
@@ -15617,7 +15634,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const webhookRooted = input.origin === 'webhook'
     const ownerBot = input.origin === 'bot' && this.pairedNow(input.botId, input.from.node) ? {} : undefined
     const refused = this.store.db.transaction(() => {
-      const error = this.deliverBotMessageInTx(senderId, input.botId, sender, message, activationId, input.messageId, { device: input.device, ...(computer ? { computer } : {}), ...(webhookRooted ? { webhookRooted: true as const } : {}), ...(ownerBot ? { ownerBot } : {}) })
+      const computerVersion = computer ? this.computerVersionOf(input.from.node) : undefined
+      const error = this.deliverBotMessageInTx(senderId, input.botId, sender, message, activationId, input.messageId, { device: input.device, ...(computer ? { computer } : {}), ...(computerVersion ? { computerVersion } : {}), ...(webhookRooted ? { webhookRooted: true as const } : {}), ...(ownerBot ? { ownerBot } : {}) })
       // The sender may be answered through this computer's outbox, for a while (`botOutbox.ts`); never a webhook's chain.
       if (!error && input.replyChannel && !webhookRooted) this.replyRight(input.botId, { messageId: input.messageId, node: input.from.node, botId: input.from.botId, name: input.from.name, at: new Date(this.now()).toISOString() })
       return error
@@ -15669,12 +15687,12 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * Posts a bot's message in `to`'s chat, labelled as the sender's, and queues the chat turn that reads it, under
    * `messageId`; nothing more when a message under that id was delivered already.
    */
-  private deliverBotMessageInTx(botId: string, to: string, sender: BotMessageSender, message: string, activationId: string, messageId: string = randomUUID(), elsewhere?: { device?: BotOwnerTurn; computer?: string; webhookRooted?: true; ownerBot?: { turn?: string } }): BotEngineError | undefined {
+  private deliverBotMessageInTx(botId: string, to: string, sender: BotMessageSender, message: string, activationId: string, messageId: string = randomUUID(), elsewhere?: { device?: BotOwnerTurn; computer?: string; computerVersion?: string; webhookRooted?: true; ownerBot?: { turn?: string } }): BotEngineError | undefined {
     if (this.store.activationByKey(botMessageKey(botId, messageId))) return undefined
     // The turn this message starts is told when an answer from it would be past the exchange's limit.
     const last = this.pastExchangeLimit(Math.max(1, sender.chain) + 1)
     // From a bot of another computer: held to that computer's limit here, and told where it came from.
-    const computer = elsewhere?.computer ? { computer: elsewhere.computer } : {}
+    const computer = elsewhere?.computer ? { computer: elsewhere.computer, ...(elsewhere.computerVersion ? { computerVersion: elsewhere.computerVersion } : {}) } : {}
     const input = botMessageInput({ fromName: sender.name, message, last, limit: this.guardrails().botExchangeLimit, ...computer })
     // From one of the owner's own bots, as Mousse identified it: Mousse's mark, never the sender's text. The turn starts
     // with the message as the owner's while the mark holds (`turnInput`), naming the owner as this computer does. Never

@@ -11028,7 +11028,8 @@ export class OrchestratorService extends EventEmitter {
         if (match !== undefined) repository = match && !match.weak ? 'same' : 'none'
       }
       // `online` as agents read it; `status` says more: connecting (a call waits for it), offline, update or denied.
-      return { id: computer.node, name: computer.name, online: computer.status === 'online', status: computer.status, repository }
+      // The Mousse version it last said it runs, "unknown" from one that never said (an older build).
+      return { id: computer.node, name: computer.name, online: computer.status === 'online', status: computer.status, repository, version: computer.version ?? 'unknown', ...(computer.platform ? { platform: computer.platform } : {}) }
     }))
     return {
       computers,

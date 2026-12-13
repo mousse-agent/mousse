@@ -36,6 +36,8 @@ interface Computer {
   closed: Set<string>
   methods: RpcMethod[]
   port?: OtherComputersBotsPort
+  /** Its names for the other computers (Settings → Devices). */
+  names?: Map<string, string>
   /** The answers its threads got (`threadReply`), in order. */
   replies: Array<{ threadId: string; id: string; from: { name: string; computer?: string }; text: string }>
   /** Its threads that are gone. */
@@ -53,6 +55,8 @@ function computer(name: string): Computer {
   const c = { node: newId('node') as NodeId, name, closed: new Set<string>(), replies: [], gone: new Set<string>() } as unknown as Computer
   c.f = botFixture({
     otherComputersBots: () => c.port,
+    // Settings → Devices's name for another computer, as Bridge gives it.
+    deviceName: (node) => c.names?.get(node),
     deviceLimit: () => 'accept_edits',
     offerAccess: { open: (botId) => !c.closed.has(botId) },
     threadReply: (input) => {
@@ -98,6 +102,15 @@ beforeEach(async () => {
     version: async (_node, method) => BOT_METHODS[method as keyof typeof BOT_METHODS]?.remote?.version ?? 1,
     enabled: () => true
   })
+  // The Mac mini reaches none of animatrix-k's bots, yet knows its name and the Mousse it said it runs.
+  mac.names = new Map([[pc.node, 'animatrix-k']])
+  mac.port = otherComputersBots({
+    registry: { rows: () => [], reach: () => [] },
+    callBot: async () => { throw new Error('The Mac mini never calls animatrix-k.') },
+    offers: async () => false,
+    enabled: () => true,
+    versionOf: (node) => (node === pc.node ? '0.1.4' : undefined)
+  })
   await pc.f.bots.reconcileOnStartup()
   await mac.f.bots.reconcileOnStartup()
   mouskey = (await createBot(mac.f, { name: 'Mouskey', description: 'Keep my notes.', reply: 'Hello.' })).botId
@@ -131,6 +144,8 @@ describe('an answer to a thread of a computer that this one does not reach', () 
     const turn = await threadAsks()
     // The bot is told it can answer even though its computer can't reach animatrix-k.
     expect(turn.prepared.prompt).toContain("even when this computer can't reach that one, your answer goes back over the link this message came in on")
+    // It reads which computer sent it, and the Mousse that computer runs.
+    expect(turn.prepared.prompt).toContain('Sent from animatrix-k (Mousse 0.1.4).')
     expect(answer(turn.activation.id, 'Database: hosted Supabase for v1.')).toMatchObject({ queued: true, replayed: false, left: 2 })
     // The Mac mini's feed tells animatrix-k one answer waits for it, and no other computer.
     expect(rowsOf(pc, mac)[0]).toMatchObject({ outbox: 1 })

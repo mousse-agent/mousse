@@ -10,6 +10,7 @@ import type {
 import type { AppendOutcome, BlobStore, EngineCaller, StreamStore } from '../../net/contracts'
 import type { DurableRpcDispatcher } from '../../net/sync/rpcDispatcher'
 import { engineControl, engineLimits } from '../limits'
+import { helloAbout, type HelloAbout } from './about'
 import { isBotNetMethod } from '../../../shared/bots/personal/methodTable'
 import type { EngineMessage } from './frame'
 import {
@@ -77,8 +78,11 @@ export interface EngineHostPort {
    * the caller is checked for each watch there. Without it the watch is `bad_request`, as from an older app.
    */
   threadview?(caller: EngineCaller, channel: Channel): (message: EngineMessage) => void
-  /** The caller said its name in `hello` (`<computer> (<profile>)`, or empty) and its app's session features. */
-  calledBy?(caller: EngineCaller, name: string, features: string[], deviceKind?: 'phone'): void
+  /**
+   * The caller said its name in `hello` (`<computer> (<profile>)`, or empty), its app's session features and, from an
+   * app that says them, its Mousse version and platform (`about`).
+   */
+  calledBy?(caller: EngineCaller, name: string, features: string[], deviceKind?: 'phone', about?: HelloAbout): void
   isPhone?(caller: EngineCaller): boolean
   /** The session features said in the hello reply (`SESSION_FEATURES` without it). */
   features?(): readonly string[]
@@ -262,7 +266,7 @@ export class EngineHost {
             ? h.features.filter((feature): feature is string => typeof feature === 'string')
             : []
           const deviceKind = h.deviceKind === 'phone' ? 'phone' : undefined
-          this.port.calledBy?.(caller, typeof h.name === 'string' ? h.name : '', features, deviceKind)
+          this.port.calledBy?.(caller, typeof h.name === 'string' ? h.name : '', features, deviceKind, helloAbout(h))
           // The caller's role here now (§8.4): it learns a role edit from the hello of the connection the edit
           // makes it open again. It only records it; this side enforces from its own grant.
           channel.send({

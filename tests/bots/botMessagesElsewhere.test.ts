@@ -69,6 +69,8 @@ interface Computer {
   versions: Map<string, number>
   /** Asking it for its versions fails (it did not answer in time). */
   versionLookupFails?: boolean
+  /** The Mousse version it said it runs when it connected; absent: an older build that says none. */
+  mousseVersion?: string
 }
 
 let laptop: Computer
@@ -156,13 +158,16 @@ function join(from: Computer, to: Computer): OtherComputersBotsPort {
       if (to.versionLookupFails) throw new NetError('deadline_exceeded')
       return to.missing.has(method) ? undefined : to.versions.get(method) ?? BOT_METHODS[method as keyof typeof BOT_METHODS]?.remote?.version ?? 1
     },
-    enabled: () => true
+    enabled: () => true,
+    versionOf: (node) => (node === to.node ? to.mousseVersion : undefined)
   })
 }
 
 beforeEach(async () => {
   reach = statusOf('online')
   laptop = computer('LAPTOP-HIEROJK7', 'Aen')
+  // The laptop says its version when it connects; the PC is an older build that says none.
+  laptop.mousseVersion = '0.1.4'
   pc = computer('ANIMATRIX', 'adi')
   laptop.port = join(laptop, pc)
   pc.port = join(pc, laptop)
@@ -208,14 +213,14 @@ const send = (c: Computer, from: string, turn: string, to: string, message = 'Th
   c.f.bots.tools.bots!.send(from, turn, { to, message, ...(requestKey ? { requestKey } : {}) })
 
 describe('a bot sees its owner\'s bots on their other computers', () => {
-  it('bot_list on each computer names the other\'s bots, with the computer each lives on', async () => {
+  it('bot_list on each computer names the other\'s bots, with the computer each lives on and the Mousse it runs', async () => {
     const onLaptop = await chat(laptop, loki, 'Who else is there?', 'm1')
     expect(JSON.parse((await tool(laptop, 'bot_list', onLaptop.prepared, onLaptop.payload.threadId, {})).text)).toEqual({
-      bots: [{ name: 'Alpha', does: 'Keep track of bugs.', computer: 'ANIMATRIX' }]
+      bots: [{ name: 'Alpha', does: 'Keep track of bugs.', computer: 'ANIMATRIX', computerVersion: 'unknown' }]
     })
     const onPc = await chat(pc, alpha, 'Who else is there?', 'm1')
     expect(JSON.parse((await tool(pc, 'bot_list', onPc.prepared, onPc.payload.threadId, {})).text)).toEqual({
-      bots: [{ name: 'Loki', does: 'Watch the laptop builds.', computer: 'LAPTOP-HIEROJK7' }]
+      bots: [{ name: 'Loki', does: 'Watch the laptop builds.', computer: 'LAPTOP-HIEROJK7', computerVersion: '0.1.4' }]
     })
   })
 
@@ -230,7 +235,7 @@ describe('a bot sees its owner\'s bots on their other computers', () => {
     const listed = JSON.parse((await tool(laptop, 'bot_list', turn.prepared, turn.payload.threadId, {})).text)
     expect(listed.computers).toEqual([{ computer: 'ANIMATRIX', status, note: expect.stringContaining(words) }])
     // Kept from the last copy while that computer is away, marked so; never while it said no.
-    expect(listed.bots).toEqual(status === 'offline' ? [{ name: 'Alpha', does: 'Keep track of bugs.', computer: 'ANIMATRIX', offline: true }] : status === 'no_access' ? [] : [expect.objectContaining({ name: 'Alpha' })])
+    expect(listed.bots).toEqual(status === 'offline' ? [{ name: 'Alpha', does: 'Keep track of bugs.', computer: 'ANIMATRIX', computerVersion: 'unknown', offline: true }] : status === 'no_access' ? [] : [expect.objectContaining({ name: 'Alpha' })])
   })
 
   it('a computer that shares none of its bots with this one says so', async () => {
@@ -266,7 +271,7 @@ describe('a message to a bot on another computer', () => {
     expect(got.activation.trigger).toMatchObject({ ownerBot: { messageId: expect.any(String) } })
     expect(ownerChatTurn(got.activation)).toBe(true)
     expect(got.prepared.prompt.startsWith('<mousse_notice kind="owner_bot_message"')).toBe(true)
-    expect(got.prepared.prompt).toContain('"Loki", another of your owner\'s bots, on their computer LAPTOP-HIEROJK7, sent you a message. Mousse checked that Loki is your owner\'s own bot')
+    expect(got.prepared.prompt).toContain('"Loki", another of your owner\'s bots, on their computer LAPTOP-HIEROJK7 (Mousse 0.1.4), sent you a message. Mousse checked that Loki is your owner\'s own bot')
     expect(got.prepared.prompt).toContain('Your owner is adi')
     expect(got.prepared.prompt).not.toContain('Aen')
 
@@ -617,7 +622,7 @@ describe('a message from the owner\'s bot on another computer', () => {
     expect(JSON.parse((await tool(pc, 'question_ask', got.prepared, got.payload.threadId, { question: 'Which lab, A or B?', choices: ['A', 'B'] })).text)).toMatchObject({ asked: true })
     await finish(pc.f, got.payload, 'completed', { text: 'One question first.' })
     const asks = await turnOf(laptop, loki, 'botnews:')
-    expect(asks.prepared.prompt).toContain('Alpha on ANIMATRIX, the bot you messaged, asked your owner something')
+    expect(asks.prepared.prompt).toContain('Alpha on ANIMATRIX (Mousse version unknown), the bot you messaged, asked your owner something')
     expect(asks.prepared.prompt).toContain('Which lab, A or B?')
     // Loki answers from what its owner said: the PC takes it as the owner's again.
     await send(laptop, loki, asks.activation.id, 'Alpha', 'Lab A.')

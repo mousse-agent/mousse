@@ -132,6 +132,21 @@ export class PeerPresence {
         .run(node, info.version, info.platform || null, info.arch || null, info.update ? JSON.stringify(info.update) : null)
     })
   }
+  /**
+   * The device said its version and platform when it connected (`hello`): kept as `net.info`'s answer is, so a device
+   * this computer never calls (a phone, a one-way pairing) has a version too. Its update report is kept only while the
+   * version is the same one it was reported for.
+   */
+  said(node: NodeId, about: { version: string; platform?: string; arch?: string }): void {
+    this.db.transaction(() => {
+      this.db.charge(1, 128)
+      this.db.database
+        .prepare(
+          `INSERT INTO ${this.table}(node,version,platform,arch,legacy) VALUES(?,?,?,?,0) ON CONFLICT(node) DO UPDATE SET updater=CASE WHEN version IS excluded.version THEN updater ELSE NULL END,version=excluded.version,platform=COALESCE(excluded.platform,platform),arch=COALESCE(excluded.arch,arch),legacy=0`
+        )
+        .run(node, about.version, about.platform ?? null, about.arch ?? null)
+    })
+  }
   /** The device could not be asked: what it said before may be out of date, so nothing is claimed of it. */
   unknown(node: NodeId): void {
     this.db.database

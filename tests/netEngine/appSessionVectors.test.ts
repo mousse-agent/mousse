@@ -168,7 +168,8 @@ async function replay(vector: Vector): Promise<void> {
       )
     }
     if (vector.label === 'mousse.hello') {
-      expect(calledBy).toHaveBeenCalledExactlyOnceWith({ node: caller, grant: '1' }, 'Phone', ['one-way'], 'phone')
+      // The phone says what it runs in its hello, so the computer knows it without ever asking (a phone serves nothing).
+      expect(calledBy).toHaveBeenCalledExactlyOnceWith({ node: caller, grant: '1' }, 'Phone', ['one-way'], 'phone', { version: '0.4.8', platform: 'android' })
     }
   } finally {
     link.cut()

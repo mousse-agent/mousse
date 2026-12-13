@@ -215,9 +215,9 @@ export interface BotToolHost {
   bots?: {
     /**
      * `botId`: what an address (`bot:<name>`) records, so a retry reaches the same bot after a rename; never shown to a
-     * bot. A bot of another computer (`computer`) is named by its qualified id, and is `offline` while that computer is.
+     * bot. A bot of another computer (`computer`, with the Mousse version it runs as `computerVersion`) is named by its qualified id, and is `offline` while that computer is.
      */
-    list(botId: string): Array<{ botId: string; name: string; does: string; paused?: true; computer?: string; offline?: true; replyOnly?: { left: number; until: string } }>
+    list(botId: string): Array<{ botId: string; name: string; does: string; paused?: true; computer?: string; computerVersion?: string; offline?: true; replyOnly?: { left: number; until: string } }>
     /**
      * A bot `named` that turn `from` of bot `botId` may message though it is not listed: one whose message it may still
      * answer (`replyOnly` in `list`), or one its owner tagged by name (`@Name`) in the message that started the turn,

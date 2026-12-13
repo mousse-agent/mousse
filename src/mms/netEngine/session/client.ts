@@ -16,6 +16,7 @@ import type {
 } from '../../net/contracts'
 import { SubscriptionReceiver } from '../../net/sync/subscription'
 import { engineLimits } from '../limits'
+import type { HelloAbout } from './about'
 import { isBotNetMethod } from '../../../shared/bots/personal/methodTable'
 import type { EngineMessage } from './frame'
 import {
@@ -63,7 +64,10 @@ export interface EngineClientPort {
   verify(stream: StreamId, record: StoredRecord, snapshot: boolean, client: EngineClient): void
   /** The session features said in `hello` (`SESSION_FEATURES` without it). */
   features?(): readonly string[]
+  /** What this app says of itself in `hello`: its Mousse version and platform. Absent: nothing is said. */
+  about?(): HelloAbout
 }
+
 
 /** The label a call rides on: a bot's on the bot label (its own places and credit), every other on the thread one. */
 const rpcLabel = (method: string | undefined): EngineLabel =>
@@ -149,7 +153,7 @@ export class EngineClient implements BridgeClient {
   ): Promise<{ name: string; features: string[]; role?: string }> {
     const reply = await this.exchange(
       'mousse.hello',
-      { t: 'hello', proto: 1, name, features: [...(this.port.features?.() ?? SESSION_FEATURES)] },
+      { t: 'hello', proto: 1, name, features: [...(this.port.features?.() ?? SESSION_FEATURES)], ...this.port.about?.() },
       [],
       { deadlineMs, until: 'hello', keepOpen: true }
     )
