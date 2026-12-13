@@ -1,5 +1,6 @@
 import {
   BROWSER_VIEW_CAPABILITY,
+  BROWSER_VIEW_CLOSE_METHOD,
   BROWSER_VIEW_FILES_METHOD,
   BROWSER_VIEW_FRAME_EVENT,
   BROWSER_VIEW_METHODS,
@@ -115,6 +116,26 @@ export function registerBrowserViewMethods(domains: DomainHandlerRegistry, brows
       }
     })
   }
+  // The person's Close of the thread's browser without a window: only this computer's desktop app, never an agent.
+  domains.register({
+    method: BROWSER_VIEW_CLOSE_METHOD,
+    scope: 'profile',
+    capability: BROWSER_VIEW_CAPABILITY,
+    validate: (params): Record<string, unknown> => {
+      const p = domainObject(params ?? {}, ['profileId', 'threadId'])
+      if (!isThreadId(p.threadId)) throw new DomainRpcError('invalid_params', 'A thread id is required')
+      return p
+    },
+    async handle(context, params, binding) {
+      appWindowConnection(context, REFUSAL)
+      const browser = await browserForProfile(binding!.profileId)
+      try {
+        return { browser: await browser.views.close(params.threadId as string) }
+      } catch (error) {
+        throw asDomainError(error)
+      }
+    }
+  })
   // The files the person chose in this computer's own file dialog, from the app's main process (the
   // renderer's request bridge does not offer this method): a one-time token for the hold's `files` input.
   domains.register({

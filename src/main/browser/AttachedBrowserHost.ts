@@ -567,6 +567,10 @@ export class AttachedBrowserHost {
         const record = byUiTab(uiTabId)
         return Boolean(record && record.agentOpened && record.ownerThreadId === threadId)
       },
+      ownBotTab: (uiTabId, threadId) => {
+        const record = byUiTab(uiTabId)
+        return Boolean(record && record.botHomeThreadId === threadId && !record.kept)
+      },
       // Typing in one tab takes the window's keyboard focus from the tab, address bar or picker the person uses.
       personBusyElsewhere: (uiTabId) => [...records.values()].some((record) => record.uiTabId !== uiTabId && live(record) && record.activity.userActive()),
       close: (uiTabId) => {

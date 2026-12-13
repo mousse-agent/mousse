@@ -157,6 +157,27 @@ export class ThreadBrowsers {
     return { browser: this.threadView(state, await state.viewer.viewAfterChange(viewId, connectionId)) }
   }
 
+  /**
+   * The person closes the thread's browser without a window: every session its agents opened here closes, whichever
+   * turn or run opened it, and the view says none is open. Its agent opens a new one with its next `browser_open`.
+   * `sessionId`: only that one (a bot closing the browser of a thread it started names the session it saw).
+   */
+  async close(threadId: string, options: { sessionId?: string } = {}): Promise<ThreadBrowserView> {
+    const state = this.stateFor(threadId)
+    const browser = this.options.browser()
+    if (!browser) throw new BrowserAutomationError({ code: 'session_closed', message: 'No browser is open for this thread.' })
+    const open = browser.sessions.listThreadSessions({ profileId: this.options.profileId, threadId })
+      .filter((record) => record.backend === 'managed-chromium' && LIVE.has(record.lifecycle) && this.opened.get(record.id) === threadId)
+      .filter((record) => options.sessionId === undefined || record.id === options.sessionId)
+    if (options.sessionId !== undefined && !open.length) throw new BrowserAutomationError({ code: 'session_closed', message: 'That browser is already closed.' })
+    for (const record of open) {
+      await this.personCallOn(threadId, record.id, (context) => browser.sessions.close(context, record.id))
+      this.opened.delete(record.id)
+    }
+    this.sync(state)
+    return this.threadView(state, await state.viewer.view({}))
+  }
+
   async send(threadId: string, viewId: string, holdId: string, inputs: WatchedBrowserSent[], connectionId: string): Promise<{ acks: WatchedBrowserAck[]; lastSeq: number }> {
     return this.stateFor(threadId, connectionId).viewer.send(viewId, holdId, inputs, connectionId)
   }
@@ -330,10 +351,15 @@ export class ThreadBrowsers {
    * person's view (`source: 'gui'`), whose budget is retired after each call. `signal` ends it early.
    */
   private async personCall<T>(state: ThreadBrowserState, call: (context: BrowserToolContext) => Promise<T>, signal?: AbortSignal): Promise<T> {
+    if (!state.sessionId) throw new BrowserAutomationError({ code: 'session_closed', message: 'No browser is open for this thread.' })
+    return this.personCallOn(state.threadId, state.sessionId, call, signal)
+  }
+
+  /** `personCall` over one named session of the thread, followed by the view or not. */
+  private async personCallOn<T>(threadId: string, sessionId: string, call: (context: BrowserToolContext) => Promise<T>, signal?: AbortSignal): Promise<T> {
     const browser = this.options.browser()
-    const sessionId = state.sessionId
-    if (!browser || !sessionId) throw new BrowserAutomationError({ code: 'session_closed', message: 'No browser is open for this thread.' })
-    const scope = browser.sessions.trustedSessionScope({ profileId: this.options.profileId, threadId: state.threadId, sessionId })
+    if (!browser) throw new BrowserAutomationError({ code: 'session_closed', message: 'No browser is open for this thread.' })
+    const scope = browser.sessions.trustedSessionScope({ profileId: this.options.profileId, threadId, sessionId })
     const policy = this.policy()
     const context: BrowserToolContext = {
       signal: signal ?? new AbortController().signal,
@@ -341,11 +367,11 @@ export class ThreadBrowsers {
         profileId: this.options.profileId,
         threadId: scope.threadId,
         ...(scope.runId === undefined ? {} : { runId: scope.runId }),
-        turnId: `viewer-${state.threadId}`,
+        turnId: `viewer-${threadId}`,
         actor: { kind: 'main' },
         policySnapshotId: policy.id,
         source: 'gui',
-        cancellationId: `viewer-${state.threadId}`
+        cancellationId: `viewer-${threadId}`
       },
       policy,
       target: { backend: 'managed-chromium' }

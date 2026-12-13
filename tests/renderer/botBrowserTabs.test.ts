@@ -54,6 +54,7 @@ beforeEach(() => {
       return { browser: threadViews[threadId], hold: { id: 'hold_1', lastSeq: 0, computer: 'This PC' } }
     }
     if (method === 'browser.view.unwatch') return { ok: true }
+    if (method === 'browser.view.close') threadViews[threadId] = { open: false, control: 'bot' }
     return { browser: threadViews[threadId] }
   }) as never)
   setBotBrowserTransport((async (method: string, params: Record<string, unknown>) => {
@@ -128,6 +129,18 @@ describe('a bot\'s Browser in its side panel', () => {
     choose('Browser')
     await vi.waitFor(() => expect(host.textContent).toContain('MoussePRBot hasn’t used its browser yet.'))
     expect(current()).toEqual(['Browser'])
+  })
+
+  it('the owner closes a started thread\'s browser with its close button: that thread\'s browser closes, and its tab goes', async () => {
+    act(() => root.render(createElement(Harness)))
+    await vi.waitFor(() => expect(names()).toEqual(['Example', 'GitHub App setup']))
+    const close = tab('GitHub App setup')!.querySelector<HTMLButtonElement>('[aria-label="Close GitHub App setup"]')
+    expect(close).not.toBeNull()
+    act(() => close!.click())
+    await vi.waitFor(() => expect(names()).toEqual(['Example']))
+    expect(calls.filter((call) => call.method === 'browser.view.close').map((call) => call.params)).toEqual([{ threadId: 'thread_app' }])
+    // The bot's own page is untouched.
+    expect(tabCalls()).toEqual([])
   })
 
   it('has no thread tab while no thread it started has a browser', async () => {

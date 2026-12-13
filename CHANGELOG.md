@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- You can now close a browser a bot's thread left open, and a bot can close its own old tabs.
 - Antigravity now shows its signed-in email, hidden until clicked, like the other AI providers.
 - Calls to another computer no longer stay busy for minutes after a wake; short busy spells retry quietly.
 - After an update, Mousse shows what changed since the version you used before.

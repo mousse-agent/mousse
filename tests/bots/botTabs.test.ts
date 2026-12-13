@@ -16,7 +16,7 @@ const BOT = 'bot_1'
 
 type TabFacts = { front?: boolean; blank?: boolean; kept?: boolean }
 
-function fixture(options: { window?: boolean; tabs?: string[]; facts?: Record<string, TabFacts>; refuse?: string[]; windowOpens?: 'at-once' | 'by-hand' | 'never' } = {}) {
+function fixture(options: { window?: boolean; tabs?: string[]; facts?: Record<string, TabFacts>; refuse?: string[]; windowOpens?: 'at-once' | 'by-hand' | 'never'; sessionThreads?: Record<string, string>; startedBy?: Record<string, string> } = {}) {
   const tabs = [...(options.tabs ?? [])]
   // What the window said of each tab (`MmsBrowserService.botTabStates`): in front, blank, taken back by the owner.
   const facts: Record<string, TabFacts> = { ...(options.facts ?? {}) }
@@ -36,7 +36,8 @@ function fixture(options: { window?: boolean; tabs?: string[]; facts?: Record<st
     send: vi.fn(async () => ({ acks: [], lastSeq: 1 })),
     chooseFiles: vi.fn(),
     endHoldsOf: vi.fn(async () => undefined),
-    tab: vi.fn()
+    tab: vi.fn(),
+    close: vi.fn(async () => ({ open: false, control: 'bot' as const }))
   }
   const browser = {
     windowPresent: () => window,
@@ -65,6 +66,7 @@ function fixture(options: { window?: boolean; tabs?: string[]; facts?: Record<st
     }),
     workspaceDataDir: (workspaceId: string) => { removedDirs.push(workspaceId); return `/nonexistent-mousse-test/${workspaceId}` },
     sessions: {
+      threadOf: (sessionId: string) => options.sessionThreads?.[sessionId],
       // The in-app sessions open on the bot's tabs now, as the profile's inventory lists them.
       listThreadSessions: () => opened.filter((open) => open.target?.backend === 'electron-attached').map((_open, index) => ({ id: `session_${index + 1}`, backend: 'electron-attached', lifecycle: 'ready' }))
         .filter((record) => !closedSessions.some((closed) => closed.sessionId === record.id)),
@@ -79,7 +81,8 @@ function fixture(options: { window?: boolean; tabs?: string[]; facts?: Record<st
     views
   } as unknown as BotTabsBrowser
   let deleted = false
-  const bots = new BotTabs({ profileId: PROFILE, browser: () => browser, homeThread: () => (deleted ? undefined : HOME), formerHomeThread: () => HOME })
+  const bots = new BotTabs({ profileId: PROFILE, browser: () => browser, homeThread: () => (deleted ? undefined : HOME), formerHomeThread: () => HOME,
+    startedBy: (threadId) => options.startedBy?.[threadId] })
   const run = (activationId: string, runId: string) => {
     const turn = bots.turn({ botId: BOT, activationId, lane: 'work', homeThreadId: HOME, runId, signal: new AbortController().signal })!
     const context: BrowserToolContext = { execution: turn.binding.execution, policy: turn.binding.policy }
@@ -108,6 +111,24 @@ describe('a bot run while a Mousse window is on screen', () => {
     await f.run('act_1', 'run_1').open()
     expect(f.requested).toEqual([])
     expect(f.opened[0]!.target).toEqual({ backend: 'electron-attached', uiTabId: 'tab_signed_in' })
+  })
+})
+
+describe('a bot closes a browser a thread it started left open', () => {
+  it('closes that thread\'s browser session when it asks to close it, from a later turn; another bot\'s thread and its owner\'s threads stay refused', async () => {
+    const f = fixture({ window: true, tabs: ['tab_owner'],
+      sessionThreads: { session_started: 'thread_started', session_other_bot: 'thread_other_bot', session_owner: 'thread_owner', session_home: HOME },
+      startedBy: { thread_started: BOT, thread_other_bot: 'bot_2' } })
+    const later = f.run('act_chat', 'run_chat')
+    await later.call('browser_tabs', { sessionId: 'session_started', operation: 'close', tabId: 'public_1' })
+    expect(f.views.close).toHaveBeenCalledWith('thread_started', { sessionId: 'session_started' })
+    // Anything else goes to the browser as before, where another thread's session is refused to the bot.
+    for (const sessionId of ['session_other_bot', 'session_owner', 'session_home']) await later.call('browser_tabs', { sessionId, operation: 'close', tabId: 'public_1' })
+    expect(f.views.close).toHaveBeenCalledTimes(1)
+    expect(f.browser.dispatch).toHaveBeenCalledTimes(3)
+    // Only a close: reading or acting in that thread's browser still goes to the browser, which refuses it.
+    await later.call('browser_tabs', { sessionId: 'session_started', operation: 'list' })
+    expect(f.views.close).toHaveBeenCalledTimes(1)
   })
 })
 

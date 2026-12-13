@@ -17,7 +17,7 @@ import type { BotsElsewhereMethod, BotsPersonalV2Method } from './bots/personal/
 import type { BotsBrowserMethod } from './bots/personal/browser'
 import type { BotDeviceLocalMethod } from './bots/personal/deviceAccess'
 import type { BotMarkMethod } from './bots/personal/marks'
-import type { BrowserViewMethod } from './browser/threadView'
+import type { BROWSER_VIEW_CLOSE_METHOD, BrowserViewMethod } from './browser/threadView'
 import type { AutomationsMethod } from './automations'
 import type { SpaceArchiveMethod } from './spaces/archive'
 import type { SpeechHostMethod, SpeechRemoteMethod } from './speechRelay'
@@ -30,7 +30,7 @@ import type { RemoteDevicesMethod } from './bridge/remoteDevices'
 
 export type PlatformRequestMethod = ChatMethod | ChatResourceMethod | WorkflowRunMethod | BrowserGuiMethod | BrowserSetupMethod | BrowserTabRequestMethod
   | ChatNetworkMethod | NetLocalMethod | NetEngineLocalMethod | BridgeHubLocalMethod | BridgeActivityMethod | BridgeListsMethod | SpacesLocalMethod | BotsLocalMethod | SpaceArchiveMethod | SpeechHostMethod | SpeechRemoteMethod
-  | BotsPersonalV2Method | BotsElsewhereMethod | BotMarkMethod | BotDeviceLocalMethod | BotOfferMethod | BotGrantMethod | BotsBrowserMethod | BrowserViewMethod
+  | BotsPersonalV2Method | BotsElsewhereMethod | BotMarkMethod | BotDeviceLocalMethod | BotOfferMethod | BotGrantMethod | BotsBrowserMethod | BrowserViewMethod | typeof BROWSER_VIEW_CLOSE_METHOD
   | AutomationsMethod
   | RolloutMethod
   | RemoteDevicesMethod

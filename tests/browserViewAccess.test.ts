@@ -9,7 +9,7 @@ import { registerBrowserViewMethods } from '../src/mms/browser/viewer/registerBr
 import type { MmsBrowserService } from '../src/mms/browser/MmsBrowserService'
 import { DomainHandlerRegistry } from '../src/mms/protocol/domainRegistry'
 import type { HandlerContext } from '../src/mms/protocol/handlers'
-import { BROWSER_VIEW_CAPABILITY, BROWSER_VIEW_FILES_METHOD, BROWSER_VIEW_METHODS } from '../src/shared/browser/threadView'
+import { BROWSER_VIEW_CAPABILITY, BROWSER_VIEW_CLOSE_METHOD, BROWSER_VIEW_FILES_METHOD, BROWSER_VIEW_METHODS } from '../src/shared/browser/threadView'
 
 const profileId = '55555555-5555-4555-8555-555555555555'
 
@@ -17,7 +17,7 @@ const profileId = '55555555-5555-4555-8555-555555555555'
 function fakeBrowser() {
   const reached: string[] = []
   const answer = (name: string) => async () => { reached.push(name); return name === 'send' ? { acks: [], lastSeq: 0 } : name === 'files' ? { token: 'files_00000000', count: 1 } : { open: false, control: 'bot' } }
-  const views = { view: answer('get'), watch: answer('watch'), unwatch: () => { reached.push('unwatch') }, hold: async () => { reached.push('hold'); return { browser: { open: false, control: 'bot' } } }, send: answer('send'), chooseFiles: answer('files') }
+  const views = { view: answer('get'), watch: answer('watch'), unwatch: () => { reached.push('unwatch') }, hold: async () => { reached.push('hold'); return { browser: { open: false, control: 'bot' } } }, send: answer('send'), chooseFiles: answer('files'), close: answer('close') }
   return { browser: { views } as unknown as MmsBrowserService, reached }
 }
 
@@ -27,6 +27,7 @@ const PARAMS: Record<string, Record<string, unknown>> = {
   'browser.view.unwatch': { threadId: 'thread-1', watchId: 'watch-1' },
   'browser.view.hold': { threadId: 'thread-1', viewId: 'view-1', request: { op: 'take' } },
   'browser.view.send': { threadId: 'thread-1', viewId: 'view-1', holdId: 'hold_1', inputs: [{ seq: 1, input: { kind: 'type', text: 'hi' } }] },
+  [BROWSER_VIEW_CLOSE_METHOD]: { threadId: 'thread-1' },
   [BROWSER_VIEW_FILES_METHOD]: { threadId: 'thread-1', viewId: 'view-1', holdId: 'hold_1', paths: ['/tmp/a.txt'] }
 }
 
@@ -47,18 +48,18 @@ describe('who may use a thread\'s browser view', () => {
       registerBrowserViewMethods(domains, () => browser)
       domains.seal()
       const context = { connection: { id: 'conn-1', binding: { profileId, epoch: 1 }, capabilities: new Set([BROWSER_VIEW_CAPABILITY]), ...caller.connection } } as unknown as HandlerContext
-      for (const method of [...BROWSER_VIEW_METHODS, BROWSER_VIEW_FILES_METHOD]) {
+      for (const method of [...BROWSER_VIEW_METHODS, BROWSER_VIEW_CLOSE_METHOD, BROWSER_VIEW_FILES_METHOD]) {
         const call = domains.dispatch(context, method, PARAMS[method])
         if (caller.allowed) await expect(call, method).resolves.toBeDefined()
         else await expect(call, method).rejects.toMatchObject({ code: 'unsupported' })
       }
-      expect(reached).toHaveLength(caller.allowed ? BROWSER_VIEW_METHODS.length + 1 : 0)
+      expect(reached).toHaveLength(caller.allowed ? BROWSER_VIEW_METHODS.length + 2 : 0)
     })
   }
 
   it('the renderer may ask for the view\'s methods, never for the files method', async () => {
     const { PLATFORM_REQUEST_METHODS } = await import('../src/main/ipc/registerGuiIpc')
-    for (const method of BROWSER_VIEW_METHODS) expect(PLATFORM_REQUEST_METHODS.has(method)).toBe(true)
+    for (const method of [...BROWSER_VIEW_METHODS, BROWSER_VIEW_CLOSE_METHOD]) expect(PLATFORM_REQUEST_METHODS.has(method)).toBe(true)
     expect(PLATFORM_REQUEST_METHODS.has(BROWSER_VIEW_FILES_METHOD as never)).toBe(false)
   })
 })

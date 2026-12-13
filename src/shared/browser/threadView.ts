@@ -51,6 +51,17 @@ export const BROWSER_VIEW_METHODS = ['browser.view.get', 'browser.view.watch', '
 export type BrowserViewMethod = (typeof BROWSER_VIEW_METHODS)[number]
 
 /**
+ * The person closes a thread's browser without a window, from the desktop app on this computer: every session its agents
+ * opened closes. Kept apart from `BROWSER_VIEW_METHODS`, which other computers' views also route: a thread of another
+ * computer has no Close here.
+ */
+export const BROWSER_VIEW_CLOSE_METHOD = 'browser.view.close'
+export interface BrowserViewCloseApi {
+  params: { threadId: string }
+  result: { browser: ThreadBrowserView }
+}
+
+/**
  * The files the person chose for a page's file picker, from this computer's own file dialog: the app's
  * main process alone calls it (it is not one of the renderer's methods), on the window's own
  * connection, and gets a one-time token the view sends as its `files` input. A thread of this computer

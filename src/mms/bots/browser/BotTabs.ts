@@ -75,6 +75,8 @@ export interface BotTabsOptions {
   homeThread(botId: string): string | undefined
   /** The bot's home thread even once it is deleted, for erasing its browser data (default `homeThread`). */
   formerHomeThread?(botId: string): string | undefined
+  /** The bot that started a thread of this computer (`Thread.startedByBot`), if a bot did. */
+  startedBy?(threadId: string): string | undefined
   /** How long the owner's session on a bot tab stays with no view elsewhere asking and none watching (default a minute). */
   viewerIdleMs?: number
 }
@@ -264,6 +266,25 @@ export class BotTabs implements BotBrowserHost {
   }
 
   /**
+   * The thread a session belongs to, when it is a thread this bot started (never the bot's home thread); undefined for
+   * any other. Beyond its own tabs, only such a thread's browser does the bot close.
+   */
+  private startedThreadOf(state: BotState, sessionId: string): string | undefined {
+    if ([...state.runs.values()].some((run) => run.sessions.has(sessionId))) return undefined
+    const threadId = this.options.browser()?.sessions.threadOf(sessionId)
+    if (!threadId || threadId === state.homeThreadId) return undefined
+    return this.options.startedBy?.(threadId) === state.botId ? threadId : undefined
+  }
+
+  /** Closes the browser session a thread the bot started left open, as its owner's Close would. */
+  private async closeStartedThreadBrowser(threadId: string, sessionId: string): Promise<BrowserToolOutput> {
+    const browser = this.service()
+    await browser.views.close(threadId, { sessionId })
+    const session = browser.sessions.listThreadSessions({ profileId: this.options.profileId, threadId }).find((record) => record.id === sessionId)
+    return session ? { session } : {}
+  }
+
+  /**
    * The run lets go of its browser: its sessions close, and its tabs stay open across turns (the next run finds them),
    * for its owner to close. `closeOpened` (the owner's Close): the tabs the window opened for the bot's runs close too;
    * a tab the owner opened never does.
@@ -317,6 +338,11 @@ export class BotTabs implements BotBrowserHost {
     this.markUsed(state, activationId)
     if (name !== 'browser_open') {
       const context: BrowserToolContext = { ...original, signal, target: { backend: 'managed-chromium' } }
+      // A browser a thread the bot started left open: the bot closes it when its owner asks, from any later turn.
+      const started = name === 'browser_tabs' && params.operation === 'close' && typeof params.sessionId === 'string'
+        ? this.startedThreadOf(state, params.sessionId)
+        : undefined
+      if (started) return this.closeStartedThreadBrowser(started, params.sessionId as string)
       try {
         return unwrap(await browser.dispatch(context, name, params))
       } catch (error) {

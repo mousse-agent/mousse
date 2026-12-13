@@ -1,4 +1,4 @@
-import type { BrowserViewApi, BrowserViewMethod, ThreadBrowserFrameEvent, ThreadBrowserView } from '../../shared/browser/threadView'
+import { BROWSER_VIEW_CLOSE_METHOD, type BrowserViewApi, type BrowserViewMethod, type ThreadBrowserFrameEvent, type ThreadBrowserView } from '../../shared/browser/threadView'
 import { createWatchedBrowserStore, type WatchedBrowserCall } from './watchedBrowserStore'
 
 /**
@@ -15,7 +15,8 @@ const threads = createWatchedBrowserStore<ThreadBrowserView, ThreadBrowserFrameE
     watch: 'browser.view.watch',
     unwatch: 'browser.view.unwatch',
     hold: 'browser.view.hold',
-    send: 'browser.view.send'
+    send: 'browser.view.send',
+    close: BROWSER_VIEW_CLOSE_METHOD
   },
   frames: (listener) => window.mousse.browser?.onViewFrame?.(listener) ?? (() => undefined),
   chooseFiles: () => {

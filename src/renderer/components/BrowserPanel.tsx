@@ -573,7 +573,7 @@ function ProfileBrowserPanel({ profileId, active, botBrowser, fullScreen }: { pr
       provisionedRequests.current.add(request.requestId)
       // The tab belongs to the requesting thread. Hidden guests still load, so the
       // trusted host registers it on dom-ready and wakes the waiting tool call.
-      agentOpenedTabs.current.add(store.addBrowserTab(request.threadId, request.bot ? { bot: true, botHolder: 'bot' } : undefined))
+      agentOpenedTabs.current.add(store.addBrowserTab(request.threadId, { agentOpened: true, ...(request.bot ? { bot: true, botHolder: 'bot' as const } : {}) }))
       if (store.activeThreadId === request.threadId) store.openSurfaceKind('browser')
     }
     if (recheckIn === undefined) return
@@ -594,7 +594,7 @@ function ProfileBrowserPanel({ profileId, active, botBrowser, fullScreen }: { pr
       return
     }
     const previous = store.browserActiveTabByThread[command.threadId]
-    const tabId = store.addBrowserTab(command.threadId, command.bot ? { bot: true, botHolder: 'bot' } : undefined)
+    const tabId = store.addBrowserTab(command.threadId, { agentOpened: true, ...(command.bot ? { bot: true, botHolder: 'bot' as const } : {}) })
     openRequests.current.set(tabId, command.requestId)
     agentOpenedTabs.current.add(tabId)
     if (!command.activate && previous && previous !== tabId) store.setActiveBrowserTab(command.threadId, previous)
@@ -759,7 +759,7 @@ function ProfileBrowserPanel({ profileId, active, botBrowser, fullScreen }: { pr
         openRequests.current.delete(id)
         const registration = window.mousse.inAppBrowser.registerTab({
           localTabId: id, webContentsId: webview.getWebContentsId(), ...(threadId ? { threadId } : {}), ...(openRequestId ? { openRequestId } : {}),
-          ...(agentOpenedTabs.current.has(id) ? { agentOpened: true } : {})
+          ...(agentOpenedTabs.current.has(id) || tab?.agentOpened ? { agentOpened: true } : {})
         })
         registrations.current.set(id, registration)
         reportedOwners.current.set(id, threadId ?? null)

@@ -2846,6 +2846,11 @@ export interface BrowserTabState {
    * opened it and the bot has not used it; asked to browse, the bot may use it, as every tab of their shared list.
    */
   botHolder?: 'bot' | 'user'
+  /**
+   * The window opened it because its thread's agent (or its bot) asked for a tab: the only tabs an agent may close. Kept
+   * with the tab, so a reload of the window or the app still lets that agent close it.
+   */
+  agentOpened?: true
   /** The tab whose page opened this one as a new tab (`target=_blank`, `window.open(url)`): closing this one shows it. */
   openerTabId?: string
 }

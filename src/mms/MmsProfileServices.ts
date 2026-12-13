@@ -975,7 +975,12 @@ export class MmsProfileServices {
         return entry && !entry.deletedAt ? entry.homeThreadId ?? undefined : undefined
       },
       // A deleted bot's too: its browser data is erased after it is marked deleted.
-      formerHomeThread: (botId) => this.botStore?.registry(botId)?.homeThreadId ?? undefined
+      formerHomeThread: (botId) => this.botStore?.registry(botId)?.homeThreadId ?? undefined,
+      // A bot of this computer that started the thread here (a bot of another computer names its computer).
+      startedBy: (threadId) => {
+        const started = this.threads.getThread(threadId)?.startedByBot
+        return started && !started.node ? started.botId : undefined
+      }
     })
     this.botBrowsers = botBrowsers
     this.botDeviceAccess = new BotDeviceAccessStore(join(homeDir, 'bots'))
