@@ -14,7 +14,7 @@ import { MousseMainService } from '../src/mms/MousseMainService'
 import { MmsProtocolServer } from '../src/mms/protocol/server'
 import { GuiMmsController } from '../src/main/mms/GuiMmsController'
 import { AttachedBrowserHost } from '../src/main/browser/AttachedBrowserHost'
-import { LocalMmsClient } from '../src/mms/protocol/client'
+import { LocalMmsClient, MmsProtocolError } from '../src/mms/protocol/client'
 import type { ProtocolEvent } from '../src/mms/protocol/types'
 import { newId } from '../src/shared/net'
 import { qualifyId } from '../src/shared/threadRef'
@@ -130,6 +130,27 @@ describe("a window's own service connection", () => {
     expect(focused(second)).toEqual(expected)
     vi.restoreAllMocks()
     gui.setShownThreadSource(null)
+  })
+
+  // A closed tab's proof the service refused closed each new connection right after it subscribed, so the window's
+  // next request opened another: thousands of connections, and catch-ups failing with `window_not_connected` (#3079).
+  it("stays open when the in-app browser's proof for a tab closed earlier is refused", async () => {
+    const refusal = new MmsProtocolError('policy_denied', 'Invalid attached browser closure proof')
+    const acknowledgeClosed = vi.fn(async () => { throw refusal })
+    gui.setAttachedBrowserHost({ handleCommand: vi.fn(), releaseWindow: async () => undefined, acknowledgeClosed, shutdown: async () => undefined })
+    const sender = windowSender(905)
+    await gui.prepareWindow(sender)
+    const internals = gui as unknown as Internals
+    const client = internals.windowSessions.get(905)!.client
+    expect(client.connected).toBe(true)
+
+    // The window's own requests go through the same connection: none opens another.
+    await gui.runWithSender(sender, () => gui.request('threads.list'))
+    await gui.runWithSender(sender, () => gui.request('threads.list'))
+    expect(internals.windowSessions.get(905)!.client).toBe(client)
+    expect(log.filter((line) => line.event === 'window.subscribed')).toHaveLength(1)
+    expect(acknowledgeClosed).toHaveBeenCalledTimes(1)
+    expect(log.find((line) => line.event === 'window.browser-ack-failed')?.fields).toMatchObject({ window: 905, error: 'MmsProtocolError:policy_denied' })
   })
 
   it("is not opened again after main closed it itself", async () => {

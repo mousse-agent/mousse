@@ -82,6 +82,50 @@ describe('AttachedBrowserHost production ownership', () => {
     else await expect(host.shutdown()).rejects.toMatchObject({ errors: [refusal] })
   })
 
+  // A tab closed while the window's connection was down leaves a proof for the next connection to acknowledge. A
+  // restarted service holds no registration from before it started and refuses it; kept, the proof was refused on
+  // every connection the window opened (#3079).
+  it.each([
+    { reason: 'the service no longer holds the registration', code: 'session_closed', message: 'Attached browser registration is not current', dropped: true },
+    { reason: 'the service refuses the proof', code: 'policy_denied', message: 'Invalid attached browser closure proof', dropped: false }
+  ])('decides whether a closed tab\'s proof is sent again when $reason', async ({ code, message, dropped }) => {
+    const artifactRoot = await mkdtemp(join(tmpdir(), 'mousse-attached-host-'))
+    roots.push(artifactRoot)
+    const binding = { profileId: 'prof_host', epoch: 7 }
+    let currentBinding: typeof binding | null = binding
+    const refusal = new MmsProtocolError(code, message)
+    let acknowledgements = 0
+    const host = new AttachedBrowserHost({
+      binding: () => currentBinding,
+      request: async (_sender, method, params) => {
+        if (method === 'browser.attachments.acknowledgeClosed') {
+          acknowledgements += 1
+          throw refusal
+        }
+        if (method === 'browser.attachments.register') return { ...(params as object), profileId: binding.profileId, profileEpoch: binding.epoch, artifactRoot }
+        return { ok: true }
+      }
+    })
+    const page = { url: 'http://127.0.0.1/page', title: 'Fixture', nameValue: '', result: '', posts: 0, cookie: '', destroyed: false, loaderId: 'loader', frameId: 'frame' }
+    const owner = new Contents(10, null, { ...page, url: 'app://mousse' })
+    const guest = new Contents(11, owner, page)
+    host.observeGuest(owner as never, guest as never)
+    await host.registerTab(owner as never, { localTabId: 'local_tab', webContentsId: guest.id })
+    // The tab closes while the window has no connection: its proof waits for the next one.
+    currentBinding = null
+    guest.destroy()
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    currentBinding = binding
+
+    const first = host.acknowledgeClosed(owner as never)
+    if (dropped) await expect(first).resolves.toBeUndefined()
+    else await expect(first).rejects.toBe(refusal)
+    expect(acknowledgements).toBe(1)
+    // The window's next connection.
+    await host.acknowledgeClosed(owner as never).catch(() => undefined)
+    expect(acknowledgements).toBe(dropped ? 1 : 2)
+  })
+
   it('routes the registered existing guest and drains raw work before unregistering it', async () => {
     const artifactRoot = await mkdtemp(join(tmpdir(), 'mousse-attached-host-'))
     roots.push(artifactRoot)

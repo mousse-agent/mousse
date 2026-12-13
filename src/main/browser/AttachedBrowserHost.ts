@@ -455,11 +455,17 @@ export class AttachedBrowserHost {
     if (!binding || sender.isDestroyed()) invalid('Replacement browser window connection is unavailable')
     for (const [key, orphan] of [...this.orphaned]) {
       if (!sameBinding(binding, orphan.binding)) continue
-      await this.connection.request(sender, 'browser.attachments.acknowledgeClosed', {
-        registrationId: orphan.registrationId,
-        registrationEpoch: orphan.registrationEpoch,
-        closureToken: orphan.closureToken
-      } satisfies BrowserAttachmentAcknowledgeClosedParams)
+      try {
+        await this.connection.request(sender, 'browser.attachments.acknowledgeClosed', {
+          registrationId: orphan.registrationId,
+          registrationEpoch: orphan.registrationEpoch,
+          closureToken: orphan.closureToken
+        } satisfies BrowserAttachmentAcknowledgeClosedParams)
+      } catch (error) {
+        // The service no longer holds the registration (it restarted, or took this proof already): nothing is left to
+        // acknowledge. Kept, the proof would be sent, and refused, on every connection the window opens (#3079).
+        if (!isRegistrationGone(error)) throw error
+      }
       this.orphaned.delete(key)
     }
   }
@@ -640,8 +646,7 @@ export class AttachedBrowserHost {
         return
       } catch (error) {
         // Registration may have failed or an earlier cleanup may already have removed it.
-        if (error instanceof MmsProtocolError && error.code === 'session_closed' &&
-            error.message === 'Attached browser registration is not current') return
+        if (isRegistrationGone(error)) return
         if (sameBinding(this.connection.binding(record.sender.id), record.binding)) throw error
       }
     }
@@ -667,4 +672,10 @@ export class AttachedBrowserHost {
       })
     }
   }
+}
+
+/** The service's answer for a registration it does not hold (`MmsBrowserService`): already removed, or never known. */
+function isRegistrationGone(error: unknown): boolean {
+  return error instanceof MmsProtocolError && error.code === 'session_closed' &&
+    error.message === 'Attached browser registration is not current'
 }

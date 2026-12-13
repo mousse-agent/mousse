@@ -980,7 +980,11 @@ export class GuiMmsController extends EventEmitter {
     // A new desktop can attach to a service that never stopped. Refresh its bound profile in the
     // background, after subscribing so the window hears the results. Older daemons just read the snapshots.
     void windowClient.request('providers.snapshots', { scope: { kind: 'device' }, refreshStaleModels: true }).catch(() => undefined)
-    await this.attachedBrowserHost?.acknowledgeClosed(sender)
+    // A closed tab's proof that cannot be acknowledged stays for the next connection; it never closes this one. Closing
+    // it opened the window's connection again at once, every 100 ms, for as long as the proof was refused (#3079).
+    await this.attachedBrowserHost?.acknowledgeClosed(sender).catch((error: unknown) => {
+      this.log('window.browser-ack-failed', { window: sender.id, error: describeLinkError(error) })
+    })
     // Hold the threads the window shows again. The service released the lost connection's leases, including streams
     // from other computers, which would otherwise leave the window showing an old transcript.
     for (const threadId of this.shownThreadsOf?.(sender.id) ?? []) {
