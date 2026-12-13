@@ -7,7 +7,7 @@
  */
 import { describe, expect, it, vi } from 'vitest'
 import { BrowserAutomationError } from '../../src/mms/browser/automation/BrowserSessionManager'
-import { BOT_SESSION_GONE, HOLD_EXPIRED_NOTICE, BOT_HEADLESS_NOTE, BOT_SIGN_IN_NEEDS_APP, BOT_TAB_NOT_READY, BotTabs, type BotTabsBrowser } from '../../src/mms/bots/browser/BotTabs'
+import { BOT_BROWSER_CLOSE_UNCONFIRMED, BOT_BROWSER_HELD, BOT_CLOSE_UNCONFIRMED, BOT_SESSION_GONE, HOLD_EXPIRED_NOTICE, BOT_HEADLESS_NOTE, BOT_SIGN_IN_NEEDS_APP, BOT_TAB_NOT_READY, BotTabs, type BotTabsBrowser } from '../../src/mms/bots/browser/BotTabs'
 import type { BrowserAutomationTool, BrowserToolContext, BrowserToolResult } from '../../src/shared/browser/automation'
 
 const PROFILE = '22222222-2222-4222-8222-222222222222'
@@ -16,7 +16,7 @@ const BOT = 'bot_1'
 
 type TabFacts = { front?: boolean; blank?: boolean; kept?: boolean }
 
-function fixture(options: { window?: boolean; tabs?: string[]; facts?: Record<string, TabFacts>; refuse?: string[]; windowOpens?: 'at-once' | 'by-hand' | 'never'; sessionThreads?: Record<string, string>; startedBy?: Record<string, string> } = {}) {
+function fixture(options: { window?: boolean; tabs?: string[]; facts?: Record<string, TabFacts>; refuse?: string[]; windowOpens?: 'at-once' | 'by-hand' | 'never'; sessionThreads?: Record<string, string>; startedBy?: Record<string, string>; onCall?: (name: BrowserAutomationTool, args: Record<string, unknown>) => void; liveSessions?: Array<{ id: string; lifecycle: string }> } = {}) {
   const tabs = [...(options.tabs ?? [])]
   // What the window said of each tab (`MmsBrowserService.botTabStates`): in front, blank, taken back by the owner.
   const facts: Record<string, TabFacts> = { ...(options.facts ?? {}) }
@@ -55,8 +55,8 @@ function fixture(options: { window?: boolean; tabs?: string[]; facts?: Record<st
       }
     }),
     queueBotPurge: (home: string) => { purged.push(home) },
-    dispatch: vi.fn(async (context: BrowserToolContext, name: BrowserAutomationTool): Promise<BrowserToolResult> => {
-      if (name !== 'browser_open') return { ok: true, value: {} }
+    dispatch: vi.fn(async (context: BrowserToolContext, name: BrowserAutomationTool, args?: Record<string, unknown>): Promise<BrowserToolResult> => {
+      if (name !== 'browser_open') { options.onCall?.(name, args ?? {}); return { ok: true, value: {} } }
       const target = context.target!
       if (target.backend === 'electron-attached' && options.refuse?.includes(target.uiTabId))
         return { ok: false, error: { code: 'human_controlled', message: 'This browser tab is in use by another agent execution' } }
@@ -69,7 +69,7 @@ function fixture(options: { window?: boolean; tabs?: string[]; facts?: Record<st
       threadOf: (sessionId: string) => options.sessionThreads?.[sessionId],
       // The in-app sessions open on the bot's tabs now, as the profile's inventory lists them.
       listThreadSessions: () => opened.filter((open) => open.target?.backend === 'electron-attached').map((_open, index) => ({ id: `session_${index + 1}`, backend: 'electron-attached', lifecycle: 'ready' }))
-        .filter((record) => !closedSessions.some((closed) => closed.sessionId === record.id)),
+        .filter((record) => !closedSessions.some((closed) => closed.sessionId === record.id)).concat((options.liveSessions ?? []) as never[]),
       tabs: vi.fn(async () => ({})),
       // `closeTab`: the session's own tab closes with it in the window, even as its only tab.
       close: vi.fn(async (context: BrowserToolContext, sessionId: string, options?: { closeTab?: boolean }) => {
@@ -82,7 +82,7 @@ function fixture(options: { window?: boolean; tabs?: string[]; facts?: Record<st
   } as unknown as BotTabsBrowser
   let deleted = false
   const bots = new BotTabs({ profileId: PROFILE, browser: () => browser, homeThread: () => (deleted ? undefined : HOME), formerHomeThread: () => HOME,
-    startedBy: (threadId) => options.startedBy?.[threadId] })
+    startedBy: (threadId) => options.startedBy?.[threadId], closeCheckMs: 200 })
   const run = (activationId: string, runId: string) => {
     const turn = bots.turn({ botId: BOT, activationId, lane: 'work', homeThreadId: HOME, runId, signal: new AbortController().signal })!
     const context: BrowserToolContext = { execution: turn.binding.execution, policy: turn.binding.policy }
@@ -129,6 +129,58 @@ describe('a bot closes a browser a thread it started left open', () => {
     // Only a close: reading or acting in that thread's browser still goes to the browser, which refuses it.
     await later.call('browser_tabs', { sessionId: 'session_started', operation: 'list' })
     expect(f.views.close).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('a bot\'s close is checked afterwards', () => {
+  it('a later turn closes its own tab, and hears it closed only once the window closed it', async () => {
+    let fixtureRef: ReturnType<typeof fixture> | undefined
+    // The window closes the tab a moment after the session lets it go.
+    const f = fixtureRef = fixture({ window: true, tabs: ['tab_dashboard', 'tab_anchor'], facts: { tab_anchor: { front: true } },
+      onCall: (name, args) => { if (name === 'browser_tabs' && args.operation === 'close') setTimeout(() => fixtureRef!.closeTab('tab_dashboard'), 20) } })
+    const earlier = f.run('act_work', 'run_work')
+    await earlier.open('http://localhost:8317/management.html')
+    f.bots.activationEnded({ botId: BOT, activationId: 'act_work' })
+    const later = f.run('act_chat', 'run_chat')
+    const opened = await later.open()
+    await later.call('browser_tabs', { sessionId: opened.session!.id, operation: 'close', tabId: 'public_1' })
+    expect(f.browser.botTabs(HOME)).toEqual(['tab_anchor'])
+  })
+
+  it('says the tab is still open when the window never closed it', async () => {
+    const f = fixture({ window: true, tabs: ['tab_dashboard', 'tab_anchor'] })
+    const run = f.run('act_chat', 'run_chat')
+    const opened = await run.open()
+    await expect(run.call('browser_tabs', { sessionId: opened.session!.id, operation: 'close', tabId: 'public_2' })).rejects.toMatchObject({ code: 'invalid_action', message: BOT_CLOSE_UNCONFIRMED })
+  })
+
+  it('says a started thread\'s browser is still open when its session did not end', async () => {
+    const f = fixture({ window: true, tabs: [], sessionThreads: { session_started: 'thread_started' }, startedBy: { thread_started: BOT },
+      liveSessions: [{ id: 'session_started', lifecycle: 'ready' }] })
+    await expect(f.run('act_chat', 'run_chat').call('browser_tabs', { sessionId: 'session_started', operation: 'close' })).rejects.toMatchObject({ message: BOT_BROWSER_CLOSE_UNCONFIRMED })
+  })
+
+  it('never closes a started thread\'s browser a person holds now', async () => {
+    const f = fixture({ window: true, tabs: [], sessionThreads: { session_started: 'thread_started' }, startedBy: { thread_started: BOT },
+      liveSessions: [{ id: 'session_started', lifecycle: 'human-controlled' }] })
+    await expect(f.run('act_chat', 'run_chat').call('browser_tabs', { sessionId: 'session_started', operation: 'close' })).rejects.toMatchObject({ code: 'human_controlled', message: BOT_BROWSER_HELD })
+    expect(f.views.close).not.toHaveBeenCalled()
+  })
+
+  it('a tab gone because the window went away is not a confirmed close', async () => {
+    let fixtureRef: ReturnType<typeof fixture> | undefined
+    const f = fixtureRef = fixture({ window: true, tabs: ['tab_dashboard', 'tab_anchor'],
+      onCall: (name, args) => { if (name === 'browser_tabs' && args.operation === 'close') { fixtureRef!.setWindow(false); fixtureRef!.closeTab('tab_dashboard') } } })
+    const run = f.run('act_chat', 'run_chat')
+    const opened = await run.open()
+    await expect(run.call('browser_tabs', { sessionId: opened.session!.id, operation: 'close', tabId: 'public_2' })).rejects.toMatchObject({ message: BOT_CLOSE_UNCONFIRMED })
+  })
+
+  it('a close that never reaches a tab of the window (a browser without a window) waits for nothing', async () => {
+    const f = fixture({ window: false, tabs: [] })
+    const run = f.run('act_chat', 'run_chat')
+    const opened = await run.open()
+    await expect(run.call('browser_tabs', { sessionId: opened.session!.id, operation: 'close', tabId: 'public_2' })).resolves.toEqual({})
   })
 })
 
