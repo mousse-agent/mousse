@@ -94,7 +94,14 @@ export interface ListsChat {
  * `activity`, the live chip of the bot's working activation. Bots are the owner's, and so are the devices that read
  * the lists, so the phone's lists and another computer's both carry them.
  */
-export type ListsBot = BotSummary & { activity?: BotChip }
+export type ListsBot = BotSummary & {
+  activity?: BotChip
+  /**
+   * What the bot said it is doing now in its working turn (`BotEngine.liveActivity`), the words beside its typing dots.
+   * Absent when it has said nothing yet, and from an older computer.
+   */
+  status?: string
+}
 
 /** What a phone needs to draw the Projects, Threads, Chats and Bots tabs and their status icons. */
 export interface ListsSnapshot {
@@ -165,7 +172,7 @@ export interface ListsSnapshot {
 /** What the lists read and watch of the profile's personal bots (`BotEngine`). */
 export interface ListsBotsPort {
   service: { list(): { bots: BotSummary[] } }
-  liveActivity(botId: string): { chip?: BotChip } | undefined
+  liveActivity(botId: string): { chip?: BotChip; status?: string } | undefined
   /** `changed`, `message` and `activity`, as `bots.changed`, `bots.message` and `bots.activity`. */
   events: Emitter
 }
@@ -217,13 +224,14 @@ function statusOf(
   return undefined
 }
 
-function botOf(bot: BotSummary, activity: { chip?: BotChip } | undefined): ListsBot {
+function botOf(bot: BotSummary, activity: { chip?: BotChip; status?: string } | undefined): ListsBot {
   const summary = phoneBotSummary(bot)
   const last = summary.last ? { ...summary.last, text: clip(summary.last.text, PREVIEW_CHARS) ?? '' } : undefined
   return {
     ...summary,
     ...(last ? { last } : {}),
-    ...(activity?.chip ? { activity: activity.chip } : {})
+    ...(activity?.chip ? { activity: activity.chip } : {}),
+    ...(activity?.status ? { status: activity.status } : {})
   }
 }
 
@@ -622,7 +630,7 @@ export class MmsListsSource {
       this.botsStale = true
       poke()
     }
-    // A bot's state, its last message and its live chip.
+    // A bot's state, its last message, its live chip and its status.
     const bots = s.personalBots?.events
     if (bots)
       for (const event of ['changed', 'message', 'activity']) {
