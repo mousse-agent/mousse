@@ -31,18 +31,6 @@
       "expiresAt": "2026-12-13T16:35:04.752Z"
     },
     {
-      "task": "mousse-net-pin-c9d71d6",
-      "session": "animatrix-k-3feb16",
-      "machine": "animatrix-k",
-      "branch": "mousse-net-pin-c9d71d6",
-      "paths": [
-        "native/net-helper/ENGINE_COMMIT",
-        "tests/netEngine/fixtures/direct-address.json"
-      ],
-      "claimedAt": "2026-12-13T14:52:11.000Z",
-      "expiresAt": "2026-12-13T16:52:11.000Z"
-    },
-    {
       "task": "mousse/fix-antigravity-update-already-in-progress",
       "session": "Aeonix-1bdb69",
       "machine": "Aeonix",
