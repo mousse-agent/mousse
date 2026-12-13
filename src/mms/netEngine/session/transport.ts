@@ -214,8 +214,8 @@ export function toWireError(error: unknown): EngineWireError {
   const counted = details as { freeBytes?: unknown; limitBytes?: unknown } | undefined
   return {
     code,
-    ...(reason && Number.isSafeInteger(counted?.freeBytes) ? { freeBytes: counted!.freeBytes as number } : {}),
-    ...(reason && Number.isSafeInteger(counted?.limitBytes) ? { limitBytes: counted!.limitBytes as number } : {}),
+    ...(reason && Number.isSafeInteger(counted?.freeBytes) && (counted!.freeBytes as number) >= 0 ? { freeBytes: counted!.freeBytes as number } : {}),
+    ...(reason && Number.isSafeInteger(counted?.limitBytes) && (counted!.limitBytes as number) >= 0 ? { limitBytes: counted!.limitBytes as number } : {}),
     ...(reason ? { reason } : {}),
     ...(busy && LIMIT_NAME.test(busy.limit) ? { limit: busy.limit } : {}),
     ...(busy && Number.isSafeInteger(busy.value) ? { value: busy.value } : {})
@@ -239,8 +239,8 @@ export function fromWireError(error: unknown): NetError {
     if (typeof wire?.reason !== 'string') return new NetError(code)
     const details = {
       reason: wire.reason,
-      ...(Number.isSafeInteger(wire.freeBytes) ? { freeBytes: wire.freeBytes } : {}),
-      ...(Number.isSafeInteger(wire.limitBytes) ? { limitBytes: wire.limitBytes } : {})
+      ...(Number.isSafeInteger(wire.freeBytes) && (wire.freeBytes as number) >= 0 ? { freeBytes: wire.freeBytes } : {}),
+      ...(Number.isSafeInteger(wire.limitBytes) && (wire.limitBytes as number) >= 0 ? { limitBytes: wire.limitBytes } : {})
     }
     return new NetError(code, stageRefusalText(details), { details })
   } catch {
