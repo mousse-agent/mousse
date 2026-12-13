@@ -885,7 +885,65 @@
             "t": "error",
             "error": {
               "code": "stream_unknown",
-            "reason": "bot_unavailable"
+              "reason": "bot_unavailable"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "paged reply read whole on the bulk lane",
+      "label": "mousse.blob",
+      "fixture": {
+        "heldReply": true
+      },
+      "steps": [
+        {
+          "send": {
+            "t": "reply",
+            "id": "rpl-held"
+          }
+        },
+        {
+          "receive": {
+            "t": "blob",
+            "bytes": 25
+          }
+        },
+        {
+          "receive": {
+            "t": "bytes"
+          },
+          "partsHex": [
+            "7b226f6b223a747275652c22726573756c74223a226869227d"
+          ]
+        },
+        {
+          "receive": {
+            "t": "done"
+          }
+        }
+      ]
+    },
+    {
+      "name": "paged reply no longer held is refused on the bulk lane",
+      "label": "mousse.blob",
+      "fixture": {
+        "heldReply": true
+      },
+      "steps": [
+        {
+          "send": {
+            "t": "reply",
+            "id": "rpl-gone"
+          }
+        },
+        {
+          "receive": {
+            "t": "error",
+            "error": {
+              "code": "stream_unknown",
+              "reason": "reply_expired"
             }
           }
         }

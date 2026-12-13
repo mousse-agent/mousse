@@ -75,6 +75,17 @@ export class ReplyPages {
     }
   }
 
+  /**
+   * The whole of a result `caller` holds, as the bytes its pages are cut from, for one read on the bulk lane
+   * (`mousse.blob` `{ t: 'reply' }`); absent as `page` is. It stays held until it expires or is pushed out, so a read
+   * cut short can be made again, or in pages.
+   */
+  whole(caller: NodeId, id: string): Buffer | undefined {
+    this.expire()
+    const entry = this.held.get(id)
+    return entry && entry.caller === caller ? entry.bytes : undefined
+  }
+
   /** The caller is gone (blocked, or its session ended): what it held goes with it. */
   dropCaller(caller: NodeId): void {
     for (const [id, entry] of [...this.held]) if (entry.caller === caller) this.drop(id)
@@ -122,10 +133,43 @@ export async function reassemblePagedReply(
     parts.push(bytes)
   }
   if (received !== paged.bytes) throw new NetError('bad_request', 'A paged reply is too short.')
-  const whole = Buffer.concat(parts)
-  if (createHash('sha256').update(whole).digest('hex') !== paged.sha256)
+  return wholePagedReply(paged, Buffer.concat(parts))
+}
+
+/** The reply a paged reply's bytes hold, read whole (`ReplyPages.whole`) or put together from its pages: checked against its length and hash. */
+export function wholePagedReply(paged: RoutedPaged, whole: Uint8Array): RoutedReply {
+  if (whole.byteLength !== paged.bytes) throw new NetError('bad_request', 'A paged reply has the wrong length.')
+  const bytes = Buffer.from(whole.buffer, whole.byteOffset, whole.byteLength)
+  if (createHash('sha256').update(bytes).digest('hex') !== paged.sha256)
     throw new NetError('bad_request', 'A paged reply does not match its hash.')
-  const reply: unknown = JSON.parse(whole.toString('utf8'))
+  let reply: unknown
+  try {
+    reply = JSON.parse(bytes.toString('utf8'))
+  } catch {
+    throw new NetError('bad_request', 'A paged reply is not a reply.')
+  }
   if (!isRoutedReply(reply)) throw new NetError('bad_request', 'A paged reply is not a reply.')
   return reply
+}
+
+/**
+ * A paged reply read whole on the bulk lane when the owner serves that (`readWhole`, from `net.info`'s `replyBlob`), else
+ * page by page. A whole read that fails for any reason but a cancel is read in pages: an owner that turned out not to
+ * serve it, or a stream cut short, still answers, and one no longer held is refused `page_expired` as pages are.
+ */
+export async function readPagedReply(
+  paged: RoutedPaged,
+  fetchPage: (id: string, index: number) => Promise<RoutedPage>,
+  readWhole?: (id: string) => Promise<Uint8Array>
+): Promise<RoutedReply> {
+  if (readWhole) {
+    let bytes: Uint8Array | undefined
+    try {
+      bytes = await readWhole(paged.id)
+    } catch (error) {
+      if ((error instanceof NetError && error.code === 'cancelled') || (error instanceof Error && error.name === 'AbortError')) throw error
+    }
+    if (bytes) return wholePagedReply(paged, bytes)
+  }
+  return reassemblePagedReply(paged, fetchPage)
 }

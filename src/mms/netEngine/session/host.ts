@@ -39,6 +39,12 @@ export interface EngineHostPort {
   /** The latest delta of each reply in progress on a stream, sent right after its `caughtUp`. */
   latestDeltas?(stream: StreamId): Array<{ data: unknown; key: string }>
   canFetchBlob(stream: StreamId, blob: BlobId, caller: EngineCaller): boolean
+  /**
+   * The whole of a paged routed reply held for `caller` (`ReplyPages.whole`), read on `mousse.blob` with
+   * `{ t: 'reply', id }`: absent when it is no longer held or is another caller's. Throws when the caller may not read
+   * pages now (`routed.page`'s checks). Without this port the read is `bad_request`, as from an older computer.
+   */
+  heldReply?(caller: EngineCaller, id: string): Uint8Array | undefined
   /** Request artifacts: the only streams a caller writes into (its own input artifacts). */
   artifacts: {
     acceptBlob(stream: StreamId, blob: BlobId, bytes: number, sealed: boolean, caller: EngineCaller): void
@@ -299,6 +305,7 @@ export class EngineHost {
       case 'mousse.botview':
         return
       case 'mousse.blob':
+        if (first && h.t === 'reply') return this.reply(channel, h.id, caller)
         if (!first || h.t !== 'get') throw new NetError('bad_request')
         return this.blob(channel, h.stream as StreamId, h.blob as BlobId, caller)
       case 'mousse.put':
@@ -385,6 +392,24 @@ export class EngineHost {
       if (!this.port.canFetchBlob(stream, blob, caller)) throw new NetError('forbidden')
       channel.send({ t: 'bytes' }, [this.port.blobs.read(blob, at, Math.min(blobChunkBytes, size - at))])
       // A slow reader holds the next chunk back here, not in memory.
+      await channel.drained()
+    }
+    if (!channel.isOpen()) return
+    channel.send({ t: 'done' })
+    channel.end()
+  }
+
+  /** A paged routed reply read whole: the same messages as a blob read, from the bytes held for this caller. */
+  private async reply(channel: Channel, id: unknown, caller: EngineCaller): Promise<void> {
+    if (!this.port.heldReply || typeof id !== 'string' || !id.length || id.length > 64) throw new NetError('bad_request')
+    const bytes = this.port.heldReply(caller, id)
+    if (!bytes)
+      throw new NetError('stream_unknown', 'That result is no longer held. Ask for it again.', { details: { reason: 'reply_expired' } })
+    const { blobChunkBytes } = engineLimits()
+    channel.send({ t: 'blob', bytes: bytes.byteLength })
+    for (let at = 0; at < bytes.byteLength; at += blobChunkBytes) {
+      if (!channel.isOpen()) return
+      channel.send({ t: 'bytes' }, [bytes.subarray(at, at + blobChunkBytes)])
       await channel.drained()
     }
     if (!channel.isOpen()) return

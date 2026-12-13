@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Pictures and files from another computer load faster: each comes in one stream instead of many small pieces.
 - A photo copied and pasted into a message is sent as its own file when the clipboard has it, not as a much larger PNG.
 - On Linux, the command line tool and Connect over SSH keep working after Mousse closes or restarts.
 - Antigravity now shows its signed-in email, hidden until clicked, like the other AI providers.

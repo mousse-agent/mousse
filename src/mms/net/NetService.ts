@@ -82,7 +82,7 @@ import type {
 } from '../../shared/net/local'
 import { isBotLevel } from '../../shared/net/local'
 import type { PermissionMode } from '../../shared/permissionMode'
-import { isBotStreamKind, routedVersions, type PrivateStreamKind } from '../../shared/bridge/routed'
+import { ROUTED_REPLY_BLOB_VERSION, isBotStreamKind, routedVersions, type PrivateStreamKind } from '../../shared/bridge/routed'
 import { bridgeRemoteMethodNames } from '../bridge/remote/capabilities'
 import { remoteBotVersions } from '../bridge/remote/RemoteBots'
 import { threadFilesInfo } from '../../shared/bridge/threadFiles'
@@ -842,6 +842,9 @@ export class NetService {
           // ends that run alone, one being set up included. Absent: an older computer, which takes no `runId` on the device
           // link and refuses a routed Stop of a run still being set up.
           stopRun: 1,
+          // A paged reply may be read whole on the bulk lane (`mousse.blob` `{ t: 'reply', id }`), not only a page per call.
+          // Absent: an older computer, read in pages.
+          replyBlob: ROUTED_REPLY_BLOB_VERSION,
           // Its channel and whether it updates itself, so another computer can say how to update it. Absent: an
           // older computer, which is never assumed either way, and a caller this computer blocks.
           ...(this.options.selfUpdate && !policy.isBlocked(context.caller.node) ? { update: this.selfUpdateNow() } : {})

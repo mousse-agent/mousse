@@ -160,7 +160,7 @@ describe('the owner keeps a few paged results for a minute', () => {
   }
   const reply = (size: number): RoutedReply => ({ ok: true, result: 'q'.repeat(size) })
 
-  it('holds four results per computer, pushes out the oldest, and lets each computer fetch only its own', () => {
+  it('holds eight results per computer, pushes out the oldest, and lets each computer fetch only its own', () => {
     clock.t = 1_000_000
     const pages = new ReplyPages(clock)
     const a = 'nod_aaaaaaaaaaaaaaaaaaaaaaaaaa' as never
@@ -170,7 +170,7 @@ describe('the owner keeps a few paged results for a minute', () => {
     )
     const other = pages.hold(b, reply(100_000))
     expect(pages.heldCount(a)).toBe(ROUTED_PAGES_PER_CALLER)
-    // The fifth result of one computer pushes out its oldest; another computer's is untouched.
+    // One result more than it holds pushes out its oldest; another computer's is untouched.
     const fifth = pages.hold(a, reply(100_000))
     expect(pages.heldCount(a)).toBe(ROUTED_PAGES_PER_CALLER)
     expect(pages.page(a, held[0].id, 0)).toBeUndefined()

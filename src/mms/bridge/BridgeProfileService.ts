@@ -1338,6 +1338,16 @@ export class BridgeProfileService {
     return this.staging.beginWrite(caller.node, request.stage, request.offset, request.bytes, allowed, events)
   }
 
+  /**
+   * The whole of a paged reply held here for `caller`, read on the bulk lane (`mousse.blob` `{ t: 'reply' }`): checked
+   * like `routed.page`, the call it stands in for, so a device that may no longer read pages here reads nothing.
+   */
+  heldReply(caller: RpcCaller, id: string): Uint8Array | undefined {
+    if (this.stopped) throw new NetError('cancelled')
+    this.options.runtime.rpc.authorizedMethod(routedNetMethod('page'), caller)
+    return this.routes.pages.whole(caller.node, id)
+  }
+
   /** Everything held here for one computer ends: its private streams, pages, staged values and terminals. */
   releaseNode(node: NodeId): void {
     if (this.stopped) return

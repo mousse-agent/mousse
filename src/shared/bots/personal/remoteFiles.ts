@@ -34,6 +34,11 @@ export const BOT_FILE_PICTURES_VERSION = 2
  * files folder.
  */
 export const BOT_SHOWN_FILE_VERSION = 4
+/**
+ * `bots.chat.attachment` version 2: `width` (between `BOT_FILE_MIN_WIDTH` and `BOT_FILE_MAX_WIDTH`) reads the picture
+ * drawn that wide, as `bots.chat.file` does: a WebP whose part says `thumb`. A computer that reports version 1 refuses it.
+ */
+export const BOT_ATTACHMENT_WIDTH_VERSION = 2
 export const BOT_FILE_MIN_WIDTH = 64
 export const BOT_FILE_MAX_WIDTH = 4096
 /** One part of `bots.stage`: 32 KiB, under 44 KiB as base64, so a part and its keys fit one bot call (48 KiB). */

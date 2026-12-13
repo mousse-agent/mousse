@@ -21,6 +21,8 @@ type Vector = { name: string; label: EngineLabel; fixture?: {
   answered?: boolean
   approvalTooHigh?: boolean
   botFace?: 'saved' | 'missing'
+  /** The computer holds one paged reply for the caller, `rpl-held`: `{"ok":true,"result":"hi"}`. */
+  heldReply?: boolean
 } } & (
   | { steps: ({ send: Header } | { receive: Header; partsHex?: string[] } | { publishDelta: Delta })[] }
   | { rawHeader: Header; reset: string }
@@ -110,7 +112,10 @@ async function replay(vector: Vector): Promise<void> {
         close: () => undefined
       })
     },
-    rpc: { dispatch }
+    rpc: { dispatch },
+    ...(vector.fixture?.heldReply
+      ? { heldReply: (who: { node: NodeId }, id: string) => (who.node === caller && id === 'rpl-held' ? Buffer.from('{"ok":true,"result":"hi"}') : undefined) }
+      : {})
   } as unknown as EngineHostPort)
 
   try {

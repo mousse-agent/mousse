@@ -119,6 +119,10 @@ describe('bot method params', () => {
     bad('bots.chat.attachment', { botId: BOT, messageId: 'm1', index: 10 })
     bad('bots.chat.attachment', { botId: BOT, messageId: 'm1', index: 0, offset: -1 })
     bad('bots.chat.attachment', { botId: BOT, messageId: 'm1', index: 0, path: '/etc/passwd' })
+    // Version 2: a picture drawn as wide as its box, within the widths `bots.chat.file` takes.
+    expect(validateRemoteBotParams('bots.chat.attachment', { botId: BOT, messageId: 'm1', index: 0, width: 640 })).toBeTruthy()
+    bad('bots.chat.attachment', { botId: BOT, messageId: 'm1', index: 0, width: 10 })
+    bad('bots.chat.attachment', { botId: BOT, messageId: 'm1', index: 0, width: 5000 })
     expect(validateRemoteBotParams('bots.chat.file', { botId: BOT, path: 'images/a b.png', offset: 40_960 })).toBeTruthy()
     expect(validateRemoteBotParams('bots.update', { botId: BOT, name: 'Pip' })).toBeTruthy()
     expect(validateRemoteBotParams('bots.reminders.cancel', { botId: BOT, reminderId: REM })).toBeTruthy()

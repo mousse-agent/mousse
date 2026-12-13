@@ -32,7 +32,7 @@ import { BOT_DEVICES_REFUSALS, MAX_BOT_DEVICES, REMOTE_BOT_REACH, botDeviceAcces
 import { modelPickProblem, modelRowsProblem } from '../../../shared/bots/personal/modelSlots'
 import type { BotModelPick, BotModelSlots } from '../../../shared/bots/personal/definition'
 import { botDevicesView, type BotDevicesSource } from '../../bots/deviceMethods'
-import { BOT_FILE_MAX_WIDTH, BOT_FILE_MIN_WIDTH, BOT_STAGE_PART_BYTES, REMOTE_BOT_FILE_PAGE_BYTES, REMOTE_BOT_LARGE_FILE_BYTES, isBotFileRef, isBotFolderRef, isBotStageId, isShownFileRef, parseShownFileRef, shownFileRef } from '../../../shared/bots/personal/remoteFiles'
+import { BOT_FILE_MAX_WIDTH, BOT_FILE_MIN_WIDTH, BOT_STAGE_PART_BYTES, REMOTE_BOT_FILE_BYTES, REMOTE_BOT_FILE_PAGE_BYTES, REMOTE_BOT_LARGE_FILE_BYTES, isBotFileRef, isBotFolderRef, isBotStageId, isShownFileRef, parseShownFileRef, shownFileRef } from '../../../shared/bots/personal/remoteFiles'
 import { WEB_PICTURE_MAX_BYTES } from '../../net-public/publicImageFetch'
 import { botFileRef, devicePictureFiles, listBotFolder, openInside, readBotFilePage, readShownPicture, remoteFileType, sniffImage } from './botFiles'
 import { shownInOwnWords, type ShowingMessage } from '../../bots/chat/messagePictures'
@@ -40,6 +40,7 @@ import type { PictureInfo } from '../../../shared/pictureInfo'
 import { webImageAddress } from '../../../shared/replyImages'
 import { SECFORM_MAX_FIELDS } from '../../../shared/secform'
 import { pictureInfos, pictureThumbs } from '../../pictures/PictureInfos'
+import type { PictureThumbs } from '../../pictures/PictureThumbs'
 import type { BotStaging } from './botStaging'
 import { BOT_SETUP_REFUSALS, isBotSetupRefusal } from '../../bots/setupRefusals'
 import { remoteSaveFolder } from './remoteFolders'
@@ -269,6 +270,7 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
       ok(text(p.messageId, 200))
       ok(whole(p.index, 0, MAX_BOT_CHAT_ATTACHMENTS - 1))
       if (p.offset !== undefined) ok(whole(p.offset, 0, REMOTE_BOT_IMAGE_BYTES))
+      if (p.width !== undefined) ok(whole(p.width, BOT_FILE_MIN_WIDTH, BOT_FILE_MAX_WIDTH))
       break
     case 'bots.chat.webPicture':
       ok(text(p.messageId, 200) && text(p.src, 4096))
@@ -832,22 +834,57 @@ function fittedPage(page: BotsPersonalV2Api['bots.chat.list']['result'], botId: 
   return { ...page, messages: kept }
 }
 
+/** One part of `bots.chat.attachment`; `thumb` when its parts are of the picture drawn smaller (`width` asked). */
+export interface RemoteBotImagePart {
+  name: string
+  mime: string
+  size: number
+  offset: number
+  dataB64: string
+  /** The parts are of a WebP of this size, drawn from the original whose hash is `of`. */
+  thumb?: { width: number; height: number; of: string }
+}
+
 /**
  * One part of an image file of a bot's chat, checked to be a raster image (by its first bytes) within the size limit,
- * and opened only as the file inside the bot's files folder that was checked (`openInside`).
+ * and opened only as the file inside the bot's files folder that was checked (`openInside`). With `drawn`, the parts are
+ * of the picture drawn for a box that wide, when that is smaller than the file; else of the file itself. A picture drawn
+ * smaller may be up to `REMOTE_BOT_FILE_BYTES`; the file itself crosses only up to `REMOTE_BOT_IMAGE_BYTES`.
  */
-async function imagePart(file: { name: string; path: string; folder: string }, offset: number): Promise<{ name: string; mime: string; size: number; offset: number; dataB64: string }> {
+export async function imagePart(
+  file: { name: string; path: string; folder: string },
+  offset: number,
+  drawn?: { width: number; thumbs: Pick<PictureThumbs, 'ofOpened'> }
+): Promise<RemoteBotImagePart> {
   if (!remoteFileType(file.name).image && !remoteFileType(file.path).image)
     throw new NetError('conflict', 'Only images open on another device.')
   const opened = await openInside(file.folder, file.path)
   if (!opened) throw new NetError('stream_unknown', `${file.name} is no longer on the computer.`)
   const { handle, size } = opened
   try {
-    if (size > REMOTE_BOT_IMAGE_BYTES) throw new NetError('too_large', `${file.name} is too large to show here. Open it on the computer.`)
+    const tooLarge = (): never => {
+      throw new NetError('too_large', `${file.name} is too large to show here. Open it on the computer.`)
+    }
+    // A picture asked for drawn smaller may be as large as a thread's file: only the drawing crosses.
+    if (size > (drawn ? REMOTE_BOT_FILE_BYTES : REMOTE_BOT_IMAGE_BYTES)) tooLarge()
     const head = Buffer.alloc(Math.min(16, size))
     if (head.length) await handle.read(head, 0, head.length, 0)
     const mime = sniffImage(head)
     if (!mime) throw new NetError('conflict', 'Only images open on another device.')
+    // Only the open file is drawn, kept by its checked real path.
+    const thumb = drawn ? await drawn.thumbs.ofOpened(file.path, handle, drawn.width, size) : undefined
+    if (thumb) {
+      if (offset > thumb.data.length) throw new NetError('bad_request')
+      return {
+        name: file.name,
+        mime: 'image/webp',
+        size: thumb.data.length,
+        offset,
+        dataB64: thumb.data.subarray(offset, offset + REMOTE_BOT_IMAGE_PART_BYTES).toString('base64'),
+        thumb: { width: thumb.width, height: thumb.height, of: thumb.of }
+      }
+    }
+    if (size > REMOTE_BOT_IMAGE_BYTES) tooLarge()
     if (offset > size) throw new NetError('bad_request')
     const part = Buffer.alloc(Math.min(REMOTE_BOT_IMAGE_PART_BYTES, size - offset))
     const { bytesRead } = part.length ? await handle.read(part, 0, part.length, offset) : { bytesRead: 0 }
@@ -1441,8 +1478,13 @@ export function remoteBotMethods(options: {
         context.caller.node
       )
     ),
+    // Version 2: `width` reads the picture drawn that wide (a few parts, not the whole file), as `bots.chat.file` does.
     method('bots.chat.attachment', async (p, port) =>
-      imagePart(port.attachmentFile(botId(p), p.messageId as string, p.index as number), (p.offset as number | undefined) ?? 0)
+      imagePart(
+        port.attachmentFile(botId(p), p.messageId as string, p.index as number),
+        (p.offset as number | undefined) ?? 0,
+        typeof p.width === 'number' ? { width: p.width, thumbs: pictureThumbs } : undefined
+      )
     ),
     // A file of the bot's files folder, a page at a time: only inside that folder, never SVG (`readBotFilePage`).
     // Version 2: `width` reads the picture drawn that wide (a few pages, not the whole file), `describe` has its first page
