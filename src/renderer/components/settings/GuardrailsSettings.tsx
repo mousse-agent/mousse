@@ -14,7 +14,8 @@ export const GUARDRAIL_CHOICES: { readonly [K in keyof GuardrailSettings]: reado
   chainPauseAt: [0, 12, 25, 50, 100, 200],
   botExchangeLimit: [0, 25, 50, 100, 250, 500],
   botMessageMaxChars: [4_000, 8_000, 16_000, 32_000, 64_000],
-  commandMaxHours: [0, 1, 12, 24, 168, 720]
+  commandMaxHours: [0, 1, 12, 24, 168, 720],
+  secretWaitMinutes: [1, 5, 10, 30, 60]
 }
 
 function choicesWith(listed: readonly number[], current: number): number[] {
@@ -110,6 +111,12 @@ export function GuardrailsSettings({ settings, updateSettings }: { settings: Mou
           anchor="guardrails-command-time"
           description={<span title="The longest an agent's background command or a bot's watcher may run before it is stopped. It applies to commands started from now on.">Longest a background command may run.</span>}
           control={select('commandMaxHours', 'Max background command time', hoursLabel)}
+        />
+        <SettingsRow
+          title="Secret request wait"
+          anchor="guardrails-secret-wait"
+          description={<span title="How long an agent waits for you to answer a secret request before it carries on. The request stays open in the thread for a day, and the agent hears when you answer or decline it.">How long an agent waits for a secret.</span>}
+          control={select('secretWaitMinutes', 'Secret request wait', (value) => count(value, value === 1 ? 'minute' : 'minutes'))}
         />
       </SettingsGroup>
     </section>

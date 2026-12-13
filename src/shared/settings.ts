@@ -438,6 +438,8 @@ export function normalizeRunSettings(raw?: Partial<RunSettings> | null): RunSett
  * - `botExchangeLimit`: messages in one unbroken exchange between bots before what they send waits for the owner.
  * - `botMessageMaxChars`: the longest message an agent or a bot sends a bot, or a subagent its parent.
  * - `commandMaxHours`: the longest a background command or a bot's watcher may run.
+ * - `secretWaitMinutes`: how long an agent's turn waits on a `secret_request` before it carries on; the request stays
+ *   open and its answer reaches the thread later.
  */
 export interface GuardrailSettings {
   chainNudgeAt: number
@@ -445,6 +447,7 @@ export interface GuardrailSettings {
   botExchangeLimit: number
   botMessageMaxChars: number
   commandMaxHours: number
+  secretWaitMinutes: number
 }
 
 /** Each guardrail's default and range (`min`..`max`; where `min` is 0, 0 is off). */
@@ -453,7 +456,8 @@ export const GUARDRAIL_RANGES: { readonly [K in keyof GuardrailSettings]: { read
   chainPauseAt: { default: 0, min: 0, max: 10_000 },
   botExchangeLimit: { default: 100, min: 0, max: 10_000 },
   botMessageMaxChars: { default: 16_000, min: 1_000, max: 64_000 },
-  commandMaxHours: { default: 168, min: 0, max: 8_760 }
+  commandMaxHours: { default: 168, min: 0, max: 8_760 },
+  secretWaitMinutes: { default: 10, min: 1, max: 60 }
 }
 
 export function normalizeGuardrailSettings(raw?: Partial<GuardrailSettings> | null): GuardrailSettings {
@@ -467,7 +471,8 @@ export function normalizeGuardrailSettings(raw?: Partial<GuardrailSettings> | nu
     chainPauseAt: pick('chainPauseAt'),
     botExchangeLimit: pick('botExchangeLimit'),
     botMessageMaxChars: pick('botMessageMaxChars'),
-    commandMaxHours: pick('commandMaxHours')
+    commandMaxHours: pick('commandMaxHours'),
+    secretWaitMinutes: pick('secretWaitMinutes')
   }
 }
 

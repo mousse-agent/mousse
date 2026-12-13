@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- When an agent asks for a secret, it waits 10 minutes (set in Guardrails) and then carries on; the request stays open for a day and the agent hears when you answer it.
 - A full-size picture from a bot on another computer opens faster on the phone.
 - A paired phone can answer a thread's request for a secret.
 - A message you send from your phone or another computer while a reply is starting now joins that reply instead of failing with an error.

@@ -24,8 +24,14 @@ export const SECRET_DAY_MS = 24 * 60 * 60 * 1000
 /** The shortest value Mousse keeps: shorter text would be masked wherever it appears in a thread. */
 export const MIN_SECRET_VALUE_LENGTH = 4
 
-/** A request waits at most this long for the person (or until the agent's turn ends). */
-export const SECRET_REQUEST_TIMEOUT_MS = 60 * 60 * 1000
+/** How long an agent's turn waits on a request by default before carrying on (`guardrails.secretWaitMinutes`). */
+export const SECRET_REQUEST_WAIT_MS = 10 * 60 * 1000
+
+/** A request the agent stopped waiting on stays answerable this long, then is dropped. */
+export const SECRET_REQUEST_DETACHED_MS = 24 * 60 * 60 * 1000
+
+/** What the agent is told when its wait runs out; the transcript row reads it to say the card is still open. */
+export const SECRET_REQUEST_WAITING_TEXT = "Not answered yet. The request stays open in the thread, and you'll get a message here when the person answers or declines it. Carry on with other work, or end your turn."
 
 /** One pending request, as a card shows it. Never holds a value. */
 export interface SecretRequestView {
@@ -45,6 +51,8 @@ export interface SecretRequestView {
   /** A saved secret already has this name: the card offers to use it instead of typing a new one. */
   savedExists: boolean
   createdAt: string
+  /** The agent stopped waiting and carried on; the card stays answerable and the answer reaches the thread later. */
+  detached?: boolean
 }
 
 /** One secret in the store, as Settings lists it. Never holds a value. */

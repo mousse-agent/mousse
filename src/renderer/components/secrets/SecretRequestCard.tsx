@@ -68,7 +68,7 @@ export function SecretRequestCard({ request, inline, botName, onSave, onUseSaved
       <div className="composer-question-modal-header">
         <h3 className="composer-question-modal-title" id={titleId}>
           <Lock size={15} aria-hidden="true" />
-          {request.label}
+          {request.detached ? `Waiting for your secret: ${request.label}` : request.label}
         </h3>
       </div>
       <div className="composer-question-modal-body">
