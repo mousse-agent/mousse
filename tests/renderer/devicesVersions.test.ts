@@ -146,8 +146,10 @@ describe('Settings → Devices, versions', () => {
     expect(about('n1')).toBe('Mousse 0.9.2 · macOS')
     expect(about('n2')).toBe('Phone app 0.4.8 · Android')
     expect(about('n3')).toBe('Version unknown')
-    // The detail says it too.
+    // The detail says it too, under the same name as the list line.
     expect(await rowText('n3')).toContain('Version unknown')
+    expect(await rowText('n2')).toMatch(/Phone app\s*Android · 0\.4\.8/)
+    expect(await rowText('n1')).toMatch(/Mousse\s*macOS · 0\.9\.2/)
   })
 
   it('updates a computer this one installed over SSH from here, through its update dialog', async () => {

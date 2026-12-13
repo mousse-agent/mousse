@@ -408,7 +408,7 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
     return (
       <SettingsGroup className="prov-editor-section">
         <SettingsRow
-          title="Mousse"
+          title={device?.kind === 'phone' ? 'Phone app' : 'Mousse'}
           description={
             <span className="engine-row-line">
               {words.join(' · ')}
