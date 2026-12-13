@@ -2,6 +2,18 @@
   "version": 1,
   "claims": [
     {
+      "task": "check-readback-followups",
+      "session": "animatrix-k-574501",
+      "machine": "animatrix-k",
+      "branch": "check-readback-followups",
+      "paths": [
+        "src/browser-worker/action",
+        "tests/browserCheckAction.test.ts"
+      ],
+      "claimedAt": "2026-12-13T17:50:53.674Z",
+      "expiresAt": "2026-12-13T19:50:53.674Z"
+    },
+    {
       "task": "direct-route-transport",
       "session": "Avarnics-Mac-mini.local-b8200f",
       "machine": "Avarnics-Mac-mini.local",
