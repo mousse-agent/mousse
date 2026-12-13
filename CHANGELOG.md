@@ -7,6 +7,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - A computer id this computer does not know now says so, instead of "The delegation is invalid or expired".
+- A photo copied and pasted into a message is sent as its own file when the clipboard has it, not as a much larger PNG.
+- On Linux, the command line tool and Connect over SSH keep working after Mousse closes or restarts.
 - Antigravity now shows its signed-in email, hidden until clicked, like the other AI providers.
 - Calls to another computer no longer stay busy for minutes after a wake; short busy spells retry quietly.
 - After an update, Mousse shows what changed since the version you used before.
