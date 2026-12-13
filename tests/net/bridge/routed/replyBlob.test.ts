@@ -27,12 +27,13 @@ const picture = { mime: 'image/png', dataB64: Buffer.alloc(1024 * 1024, 7).toStr
  * A computer that answers `thread.replyImage` with a paged reply. `blob`: it says `replyBlob` in `net.info`;
  * `serves`: its host reads a held reply whole (`heldReply`); `forget`: it lets go of every held reply before it is read.
  */
-function computer(options: { blob: boolean; serves: boolean; forget?: boolean }) {
+function computer(options: { blob: boolean; serves: boolean; forget?: boolean; blockedAfterFirst?: boolean }) {
   const caller = newId('node') as NodeId
   const node = newId('node') as NodeId
   const link = fakeLink({ ownerOnCaller: node, callerOnOwner: caller, grant: '1', endpoint: 'e' })
   const pages = new ReplyPages({ now: () => Date.now() })
   const dispatched: string[] = []
+  let asked = 0
   new EngineHost(link.inbound, {
     caller: () => ({ node: caller, grant: '1' }),
     revoked: () => new AbortController().signal,
@@ -40,7 +41,15 @@ function computer(options: { blob: boolean; serves: boolean; forget?: boolean })
     name: () => 'Owner',
     assertReadable: () => undefined,
     store: {},
-    ...(options.serves ? { heldReply: (who: { node: NodeId }, id: string) => pages.whole(who.node, id) } : {}),
+    ...(options.serves
+      ? {
+          heldReply: (who: { node: NodeId }, id: string) => {
+            // Blocked once the stream has started: every later check refuses, as `routed.page`'s would.
+            if (options.blockedAfterFirst && (asked += 1) > 1) throw new NetError('forbidden')
+            return pages.whole(who.node, id)
+          }
+        }
+      : {}),
     rpc: {
       dispatch: async (method: string, params: { id: string; index: number }) => {
         dispatched.push(method)
@@ -113,6 +122,12 @@ describe('the bulk read of a held reply', () => {
     expect(bytes.byteLength).toBe(mine.bytes)
     await expect(c.session.getHeldReply(theirs.id)).rejects.toMatchObject({ code: 'stream_unknown' })
     await expect(c.session.getHeldReply('never-issued')).rejects.toMatchObject({ code: 'stream_unknown' })
+  })
+
+  it('stops when the device is blocked while it streams, and sends nothing more', async () => {
+    const c = computer({ blob: true, serves: true, blockedAfterFirst: true })
+    const held = c.pages.hold(c.caller, { ok: true, result: 'b'.repeat(1024 * 1024) })
+    await expect(c.session.getHeldReply(held.id)).rejects.toMatchObject({ code: 'forbidden' })
   })
 
   it('is checked against the paged reply’s length and hash, and a cancel is not retried in pages', async () => {

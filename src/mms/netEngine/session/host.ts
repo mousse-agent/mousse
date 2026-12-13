@@ -41,8 +41,9 @@ export interface EngineHostPort {
   canFetchBlob(stream: StreamId, blob: BlobId, caller: EngineCaller): boolean
   /**
    * The whole of a paged routed reply held for `caller` (`ReplyPages.whole`), read on `mousse.blob` with
-   * `{ t: 'reply', id }`: absent when it is no longer held or is another caller's. Throws when the caller may not read
-   * pages now (`routed.page`'s checks). Without this port the read is `bad_request`, as from an older computer.
+   * `{ t: 'reply', id }`: absent when it is no longer held or is another caller's; the same bytes each time while it is
+   * held, since it is asked again before each chunk. Throws when the caller may not read pages now (`routed.page`'s
+   * checks). Without this port the read is `bad_request`, as from an older computer.
    */
   heldReply?(caller: EngineCaller, id: string): Uint8Array | undefined
   /** Request artifacts: the only streams a caller writes into (its own input artifacts). */
@@ -409,6 +410,10 @@ export class EngineHost {
     channel.send({ t: 'blob', bytes: bytes.byteLength })
     for (let at = 0; at < bytes.byteLength; at += blobChunkBytes) {
       if (!channel.isOpen()) return
+      // Checked again before each chunk, as a page per call was: a device blocked meanwhile, or whose result was let go,
+      // gets nothing more.
+      if (at > 0 && this.port.heldReply(caller, id) !== bytes)
+        throw new NetError('stream_unknown', 'That result is no longer held. Ask for it again.', { details: { reason: 'reply_expired' } })
       channel.send({ t: 'bytes' }, [bytes.subarray(at, at + blobChunkBytes)])
       await channel.drained()
     }
