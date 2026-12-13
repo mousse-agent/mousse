@@ -209,7 +209,11 @@ export const ALL_COMPUTERS = 'all'
 export const THIS_COMPUTER = 'self'
 
 /** A provider as one computer reported it; `account` is an opaque key of the signed-in account, when reported. */
-export type AccountUsage = ProviderUsage & { account?: string }
+export type AccountUsage = ProviderUsage & {
+  account?: string
+  /** Another computer's single sign-in as its proxy names it (an email): shown on the card, never matched across computers. */
+  accountLabel?: string
+}
 
 /** One computer's reading: this computer (`self`) or another, by its node. */
 export interface ComputerUsage {
@@ -247,8 +251,12 @@ export function usageRows(readings: readonly ComputerUsage[], selected: string):
   const byAccount = new Map<string, (typeof rows)[number]>()
   for (const reading of readings) {
     for (const provider of reading.providers) {
-      // An account is the same across computers only for the same kind of provider (`codex:work` is `codex`).
-      const accountKey = provider.account ? `${provider.id.split(':')[0]}\u0000${provider.account}` : undefined
+      // An account is the same across computers only for the same kind of provider (`codex:work` is `codex`). It is
+      // known by the account the provider itself reported (its email and organization), else by an opaque key.
+      const kind = provider.id.split(':')[0]
+      const named = provider.signedInAs?.email?.trim().toLowerCase()
+      const accountKey = named ? `${kind}\u0000@${named}\u0000${provider.signedInAs?.organization?.trim().toLowerCase() ?? ''}`
+        : provider.account ? `${kind}\u0000${provider.account}` : undefined
       const seen = accountKey ? byAccount.get(accountKey) : undefined
       if (seen) {
         seen.provider = better(seen.provider, provider)

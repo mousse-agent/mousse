@@ -1034,6 +1034,8 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   'composer.options': read('computer', ['threadId', 'projectId'], { via: 'backend', version: 2, since: { projectId: 2 } }),
   // `provider` filters the agent logs (`agent` on the Hub/phone API) so it does not collide with `ROUTED_AGENT_KEY`.
   'usage.history': read('computer', ['range', 'timeZone', 'provider'], { via: 'backend', required: ['range'] }),
+  // The Usage page's current limits of another computer, by account, as `usage.limits` answers a phone.
+  'usage.limits': read('computer', [], { via: 'backend' }),
   // The Usage page's Limit trends of another computer: the 5-hour and weekly readings it kept, as its own page draws them.
   'providers.limitTrends': read('computer', ['range'], { required: ['range'] }),
   'projects.list': read('computer', []),
