@@ -52,11 +52,18 @@
     </p>
     <div id="shift-gap"></div>
     <p><label><input id="shifty" type="checkbox"> Remind me</label> <span id="toggles">0 0</span></p>
+    <ul id="todo-list"><li><span id="todo" role="checkbox" aria-checked="false" tabindex="0">Water the plants</span></li></ul>
+    <ul id="done-list"></ul>
+    <p><span id="away" role="checkbox" aria-checked="false" tabindex="0">Open the next page</span></p>
   </form>
   <table id="mail"></table>
   <p id="end">Final marker: the quarterly report is ready</p>
   <label>Total <input id="total" value="$5" readonly></label>
   <script>
+    // The page's own requestAnimationFrame, wrapped as zone.js or a polyfill would: it counts every call made in its world.
+    window.pageFrameRequests = 0
+    const pageRequestAnimationFrame = window.requestAnimationFrame.bind(window)
+    window.requestAnimationFrame = (callback) => { window.pageFrameRequests += 1; return pageRequestAnimationFrame(callback) }
     const rows = []
     for (let i = 1; i <= 120; i += 1) {
       rows.push('<tr><td><input type="checkbox"></td><td>Message ' + i + ' from sender' + i + '@example.com about the weekly planning notes</td><td><button type="button"><svg width="12" height="12" aria-hidden="true"><circle cx="6" cy="6" r="5"></circle></svg></button></td></tr>')
@@ -74,6 +81,14 @@
     const toggles = () => { document.getElementById('toggles').textContent = refused + ' ' + presses }
     document.getElementById('refuse').addEventListener('click', (event) => { refused += 1; toggles(); event.preventDefault() })
     document.getElementById('shifty').addEventListener('mousedown', () => { presses += 1; toggles(); if (presses === 1) document.getElementById('shift-gap').style.height = '40px' })
+    // A to-do item that moves to the done list when ticked: the page builds a new element for it there.
+    document.getElementById('todo').addEventListener('click', (event) => {
+      const done = document.createElement('li')
+      done.innerHTML = '<span role="checkbox" aria-checked="true" tabindex="0">Water the plants</span>'
+      document.getElementById('done-list').append(done)
+      event.target.closest('li').remove()
+    })
+    document.getElementById('away').addEventListener('click', () => { location.href = location.pathname + '?away=1' })
     const dark = document.getElementById('dark')
     dark.addEventListener('click', () => dark.setAttribute('aria-checked', String(dark.getAttribute('aria-checked') !== 'true')))
   </script>

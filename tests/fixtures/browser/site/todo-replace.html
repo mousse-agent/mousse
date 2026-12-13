@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Fixture To-do</title>
+</head>
+<body>
+  <h1>To-do</h1>
+  <ul id="todo"><li><span role="checkbox" aria-checked="false" tabindex="0">Water the plants</span></li></ul>
+  <h2>Done</h2>
+  <ul id="done"></ul>
+  <script>
+    // Ticking an item moves it to the done list: the page builds a new element for it there.
+    document.querySelector('#todo [role=checkbox]').addEventListener('click', (event) => {
+      const item = document.createElement('li')
+      item.innerHTML = '<span role="checkbox" aria-checked="true" tabindex="0">Water the plants</span>'
+      document.getElementById('done').append(item)
+      event.target.closest('li').remove()
+    })
+  </script>
+</body>
+</html>

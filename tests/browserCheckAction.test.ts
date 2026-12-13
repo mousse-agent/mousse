@@ -4,8 +4,9 @@
  * `attachedPageReading-electron.test.ts`.
  *
  * Inputs: the state before (unchecked, checked, mixed, none to read, a radio button), what the click does (takes, is
- * refused, lands beside a box the page moves, takes a frame late), and where the target came from (a ref, a point on
- * the tab's picture). It never clicks twice: the first click may have reached the page.
+ * refused, lands beside a box the page moves, takes a frame late, sets another state, makes the page replace the box,
+ * takes the page elsewhere), and where the target came from (a ref, a point on the tab's picture). It never clicks
+ * twice: the first click may have reached the page.
  */
 import { createContext, runInContext } from 'node:vm'
 import { describe, expect, it } from 'vitest'
@@ -25,7 +26,11 @@ function scriptedPage(options: { state: State; radio?: boolean; onClick?: (page:
     clicks: [] as Array<{ x: number; y: number }>,
     /** A change the page makes on its next frame. */
     nextFrame: undefined as (() => void) | undefined,
-    measured: 0
+    measured: 0,
+    /** False once the page has replaced the box with a new element: the old one is read from then on. */
+    attached: true,
+    /** Set once the page has gone elsewhere: reading the old box fails with this. */
+    gone: undefined as string | undefined
   }
   type Page = typeof page
   const inBox = (point: { x: number; y: number }) => point.x >= page.box.x && point.x <= page.box.x + page.box.width && point.y >= page.box.y && point.y <= page.box.y + page.box.height
@@ -38,6 +43,8 @@ function scriptedPage(options: { state: State; radio?: boolean; onClick?: (page:
         page.clicks.push(point)
         if (inBox(point)) options.onClick?.(page, page.clicks.length)
       }
+      if (method === 'Page.getFrameTree') return answer({ frameTree: { frame: { id: 'frame-1' } } })
+      if (method === 'Page.createIsolatedWorld') return answer({ executionContextId: 7 })
       if (method === 'Runtime.evaluate') {
         page.nextFrame?.()
         page.nextFrame = undefined
@@ -50,11 +57,12 @@ function scriptedPage(options: { state: State; radio?: boolean; onClick?: (page:
         return answer({ quads: [[x, y, x + width, y, x + width, y + height, x, y + height]] })
       }
       if (method === 'Runtime.callFunctionOn') {
+        if (page.gone) throw new Error(page.gone)
         const args = params.arguments as Array<{ value: number }> | undefined
         // A hit test at a point: is the box what a click there reaches?
         if (args) return answer({ result: { value: { ok: inBox({ x: args[0]!.value, y: args[1]!.value }) } } })
         // Reading the box: its state, and the control facts a target is made ready with.
-        return answer({ result: { value: { state: page.state, radio: options.radio === true, tag: 'INPUT', type: options.radio ? 'radio' : 'checkbox', disabled: false, readOnly: false, hidden: false, valueLength: 0 } } })
+        return answer({ result: { value: { state: page.state, radio: options.radio === true, attached: page.attached, tag: 'INPUT', type: options.radio ? 'radio' : 'checkbox', disabled: false, readOnly: false, hidden: false, valueLength: 0 } } })
       }
       return answer({})
     },
@@ -110,11 +118,42 @@ describe('a check reads back the box it clicked', () => {
     expect(page.clicks).toHaveLength(1)
   })
 
-  it('fails, and does not click again, when the page moved the box from under the click', async () => {
+  it('fails, and does not click again, when the page moved the box from under the click, saying another control may have been clicked', async () => {
     const { page, cdp } = scriptedPage({ state: false, onClick: (box) => { box.box = { ...box.box, y: box.box.y + 40 } } })
-    await expect(check(cdp, targetOf(page.box), true)).rejects.toMatchObject({ code: 'not_actionable', message: expect.stringMatching(/moved.*unchecked/) })
+    await expect(check(cdp, targetOf(page.box), true)).rejects.toMatchObject({ code: 'not_actionable', message: expect.stringMatching(/moved.*another control.*unchecked/) })
     expect(page.clicks).toHaveLength(1)
     expect(page.measured).toBe(0)
+  })
+
+  it('says what the box shows now when the click set it to another state than the one asked for', async () => {
+    const { page, cdp } = scriptedPage({ state: 'mixed', onClick: (box) => { box.state = true } })
+    await expect(check(cdp, targetOf(page.box), false)).rejects.toMatchObject({ code: 'not_actionable', message: expect.stringMatching(/to checked, not unchecked/) })
+    expect(page.clicks).toHaveLength(1)
+  })
+
+  it('reports the outcome as unconfirmed, not failed, when the page replaced the box after the click', async () => {
+    // A list that redraws its row, or moves a done item to another list: the old element is left behind, unchanged.
+    const { page, cdp } = scriptedPage({ state: false, onClick: (box) => { box.attached = false } })
+    expect(await check(cdp, targetOf(page.box), true)).toEqual({ unconfirmed: expect.stringMatching(/replaced/) })
+    expect(page.clicks).toHaveLength(1)
+  })
+
+  it('reports the outcome as unconfirmed when the click took the page elsewhere, without the browser\'s own error', async () => {
+    const { page, cdp } = scriptedPage({ state: false, onClick: (box) => { box.gone = 'Cannot find context with specified id' } })
+    const outcome = await check(cdp, targetOf(page.box), true)
+    expect(outcome).toEqual({ unconfirmed: expect.stringMatching(/page changed/) })
+    expect(JSON.stringify(outcome)).not.toMatch(/context/)
+    expect(page.clicks).toHaveLength(1)
+  })
+
+  it('says the click went but could not be read back, in its own words, when the step is stopped after its click', async () => {
+    // The page leaves for another one and the session fences the step: the read of the old box fails meanwhile.
+    const stop = new AbortController()
+    const { page, cdp } = scriptedPage({ state: false, onClick: (box) => { box.gone = 'Could not find object with given id'; stop.abort('cancelled') } })
+    const sent = dispatchAction(cdp, 'tab', { type: 'check', target: { kind: 'ref', ref: 'el_box' }, checked: true }, targetOf(page.box), stop.signal)
+    await expect(sent).rejects.toMatchObject({ code: 'cancelled', message: expect.stringMatching(/clicked.*read back/) })
+    await expect(sent).rejects.not.toMatchObject({ message: expect.stringMatching(/object/) })
+    expect(page.clicks).toHaveLength(1)
   })
 
   it('asks whether a point chosen on the tab\'s picture still reaches the box at that point in the box\'s own frame', async () => {
@@ -144,27 +183,33 @@ describe('a check reads back the box it clicked', () => {
 /**
  * The page's side of `waitForStillPage`, run in a sandbox with frames and scroll events played in order. `frames[n]`
  * says whether something scrolled in frame n + 1; past the list, nothing does. `drawn` is how many frames the page draws.
+ * The page's own world has wrapped `requestAnimationFrame` and counts its calls (as zone.js and polyfills do); a world
+ * made with `Page.createIsolatedWorld` has its own, and both hear the document's scroll events.
  */
 async function stillPage(frames: boolean[], drawn = Infinity) {
   let frameCallbacks: Array<() => void> = []
   let timer: (() => void) | undefined
   const scrollListeners = new Set<() => void>()
   let drawnFrames = 0
-  const sandbox = createContext({
+  let pageFrameRequests = 0
+  const world = (requestAnimationFrame: (callback: () => void) => void) => createContext({
     globalThis: {
       addEventListener: (type: string, listener: () => void) => { if (type === 'scroll') scrollListeners.add(listener) },
       removeEventListener: (type: string, listener: () => void) => { if (type === 'scroll') scrollListeners.delete(listener) }
     },
-    requestAnimationFrame: (callback: () => void) => { frameCallbacks.push(callback) },
+    requestAnimationFrame,
     setTimeout: (callback: () => void) => { timer = callback; return 1 },
     clearTimeout: () => { timer = undefined }
   })
-  let expression = ''
+  const pageWorld = world((callback) => { pageFrameRequests += 1; frameCallbacks.push(callback) })
+  const isolatedWorld = world((callback) => { frameCallbacks.push(callback) })
+  const worlds: Array<Record<string, unknown>> = []
   const cdp: CdpTransport = {
     connected: true,
-    send: async <T>(_method: string, params: Record<string, unknown> = {}) => {
-      expression = String(params.expression)
-      const pending = runInContext(expression, sandbox) as Promise<unknown>
+    send: async <T>(method: string, params: Record<string, unknown> = {}) => {
+      if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'main-frame' } } } as T
+      if (method === 'Page.createIsolatedWorld') { worlds.push(params); return { executionContextId: 42 } as T }
+      const pending = runInContext(String(params.expression), params.contextId === 42 ? isolatedWorld : pageWorld) as Promise<unknown>
       let settled = false
       void pending.then(() => { settled = true })
       while (!settled) {
@@ -184,22 +229,33 @@ async function stillPage(frames: boolean[], drawn = Infinity) {
     off: () => undefined
   }
   const result = await waitForStillPage(cdp, 'tab', 1_000)
-  return { ...result, frames: drawnFrames, listening: scrollListeners.size }
+  return { ...result, frames: drawnFrames, listening: scrollListeners.size, pageFrameRequests, worlds }
 }
 
 describe('a step waits for the page to stop moving', () => {
+  const still = async (frames: boolean[], drawn?: number) => {
+    const { scrolled, still: isStill, frames: count, listening } = await stillPage(frames, drawn)
+    return { scrolled, still: isStill, frames: count, listening }
+  }
+
   it('takes two frames when nothing moves', async () => {
-    expect(await stillPage([])).toEqual({ scrolled: false, still: true, frames: 2, listening: 0 })
+    expect(await still([])).toEqual({ scrolled: false, still: true, frames: 2, listening: 0 })
   })
 
   it('waits while the page scrolls, and stops at the first frame after it in which nothing scrolled', async () => {
-    expect(await stillPage([true, true, true])).toEqual({ scrolled: true, still: true, frames: 4, listening: 0 })
+    expect(await still([true, true, true])).toEqual({ scrolled: true, still: true, frames: 4, listening: 0 })
     // A wheel the page takes on its second frame, as a frame already under way had not seen it.
-    expect(await stillPage([false, true])).toEqual({ scrolled: true, still: true, frames: 3, listening: 0 })
+    expect(await still([false, true])).toEqual({ scrolled: true, still: true, frames: 3, listening: 0 })
   })
 
   it('gives up at its limit on a page that draws too few frames to tell', async () => {
-    expect(await stillPage([], 1)).toEqual({ scrolled: false, still: false, frames: 1, listening: 0 })
+    expect(await still([], 1)).toEqual({ scrolled: false, still: false, frames: 1, listening: 0 })
+  })
+
+  it('waits in a world of its own, out of reach of the page\'s scripts', async () => {
+    const run = await stillPage([true])
+    expect(run).toMatchObject({ scrolled: true, still: true, pageFrameRequests: 0 })
+    expect(run.worlds).toEqual([expect.objectContaining({ frameId: 'main-frame' })])
   })
 
   it('takes a page that cannot answer as it is, and stops when the step is stopped', async () => {

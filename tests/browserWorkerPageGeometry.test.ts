@@ -2,6 +2,7 @@
  * Where the browser worker reads and acts on a page, with Chromium scripted:
  * - a viewport screenshot of a scrolled page is the viewport, not the top of the page;
  * - an image point inside a tall element is hit-tested where it is, not at the element's middle;
+ * - an element on a page still moving is measured again where the page came to rest, a few times at most;
  * - a page whose layout could not be read keeps its form controls and says so, without calling them
  *   visible or reading out a text control whose input type it cannot see;
  * - an observation narrowed to part of the page spends its element budget only on that part.
@@ -107,6 +108,44 @@ describe('an element is made ready at the image point asked for', () => {
 
   it('without a point, a tall element whose middle is off screen is still refused (the case the point is for)', async () => {
     await expect(prepareActionableTarget(page(tall), 'tab', node)).rejects.toMatchObject({ code: 'not_actionable', message: expect.stringMatching(/intercepted by overlay/) })
+  })
+})
+
+describe('an element is measured where the page came to rest', () => {
+  const node = { backendNodeId: 7, frameRef: 'frame_main', cdpSessionId: 'tab', fingerprint: 'ref' }
+  /** A page whose element sits at each `y` in turn, one per reading of its box, then stays at the last. */
+  const moving = (ys: number[]) => {
+    let reading = 0
+    return new ScriptedCdp({
+      'DOM.getContentQuads': () => {
+        const y = ys[Math.min(reading++, ys.length - 1)]!
+        return { quads: [[100, y, 300, y, 300, y + 50, 100, y + 50]] }
+      },
+      'DOM.resolveNode': () => ({ object: { objectId: 'obj-1' } }),
+      'Runtime.callFunctionOn': (params) => params.arguments
+        ? { result: { value: { ok: true, occluded: false, hitTag: 'BUTTON', hitText: '' } } }
+        : { result: { value: { tag: 'BUTTON', type: '', disabled: false, readOnly: false, hidden: false, valueLength: 0 } } }
+    })
+  }
+
+  it('measures again, scrolled into view, when the page moved between two readings, and acts where it stopped', async () => {
+    // Read at 100, then 300 (a wheel the page drew late), then 300 again.
+    const cdp = moving([100, 300, 300, 300])
+    const target = await prepareActionableTarget(cdp, 'tab', node)
+    expect(target.point).toEqual({ x: 200, y: 325 })
+    expect(cdp.params('DOM.scrollIntoViewIfNeeded')).toHaveLength(2)
+  })
+
+  it('refuses an element still moving after three measurings', async () => {
+    const cdp = moving([0, 10, 20, 30, 40, 50, 60])
+    await expect(prepareActionableTarget(cdp, 'tab', node)).rejects.toMatchObject({ code: 'not_actionable', message: expect.stringMatching(/not stable/) })
+    expect(cdp.params('DOM.scrollIntoViewIfNeeded')).toHaveLength(3)
+  })
+
+  it('measures a point chosen on a picture once: the page moved from where the picture showed it', async () => {
+    const cdp = moving([100, 300, 300])
+    await expect(prepareActionableTarget(cdp, 'tab', node, undefined, { point: { x: 200, y: 125 } })).rejects.toMatchObject({ code: 'not_actionable' })
+    expect(cdp.params('DOM.getContentQuads')).toHaveLength(2)
   })
 })
 

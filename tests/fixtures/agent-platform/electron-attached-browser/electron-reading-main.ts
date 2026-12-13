@@ -249,6 +249,25 @@ async function main(): Promise<void> {
   const radio = await check(byName(forChecks, 'Small', 'radio')?.ref, false)
   evidence.uncheckRadio = { error: failure(radio), checked: await page<boolean>('document.getElementById("small").checked') }
 
+  // Every step so far waited for the page's frames: none of it ran in the page's own world.
+  evidence.pageFrameRequests = await page<number>('window.pageFrameRequests')
+
+  // 8. A box the page replaces when it is ticked (a to-do moved to the done list), and one whose click opens another
+  // page: the old box cannot say what the click did, so the step says it could not confirm it, and does not fail.
+  // Last, as it leaves the page.
+  const forReplaced = await observe({ visibleOnly: false })
+  const outcome = (response: BrowserWorkerResponse) => {
+    const result = response.ok ? response.result as BrowserActionResult : undefined
+    return { outcome: result?.outcome ?? null, message: result?.message ?? null }
+  }
+  const replaced = await act(forReplaced, { type: 'check', target: { kind: 'ref', ref: byName(forReplaced, 'Water the plants', 'checkbox')?.ref ?? 'el_missing' }, checked: true })
+  evidence.checkReplaced = {
+    error: failure(replaced), ...outcome(replaced),
+    ariaChecked: await page<string | null>('document.querySelector("#done-list [role=checkbox]")?.getAttribute("aria-checked") ?? null')
+  }
+  const away = await act(forReplaced, { type: 'check', target: { kind: 'ref', ref: byName(forReplaced, 'Open the next page', 'checkbox')?.ref ?? 'el_missing' }, checked: true })
+  evidence.checkAway = { error: failure(away), ...outcome(away) }
+
   writeFileSync(evidencePath!, JSON.stringify(evidence, null, 2))
   await backend.call(request('session.close', { sessionId: session.id }))
   host.destroy()

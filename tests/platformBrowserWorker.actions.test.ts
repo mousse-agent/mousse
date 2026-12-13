@@ -108,6 +108,23 @@ describe.skipIf(!chrome.ok)('atomic action execution', () => {
     await broker.close()
   }, 120_000)
 
+  it('reports a check as unverified, not failed, when the page replaces the box it ticked', async () => {
+    const { broker } = await createInProcessBroker()
+    const opened = await broker.call(workerRequest('profile_todo', 'session.open', { url: `${origin}/todo-replace.html` }))
+    expect(opened.ok, JSON.stringify(opened.error)).toBe(true)
+    const payload = opened.result as { session: BrowserSessionRecord; observation: BrowserObservation }
+    const item = named(payload.observation, 'Water the plants', 'checkbox')
+    const checked = await broker.call(workerRequest('profile_todo', 'act', actParams(payload.session, payload.observation, {
+      type: 'check', target: { kind: 'ref', ref: item.ref }, checked: true
+    }, 'check_todo')))
+    expect(checked.ok, JSON.stringify(checked.error)).toBe(true)
+    const result = checked.result as BrowserActionResult
+    expect(result.outcome).toBe('unverified')
+    expect(result.message).toMatch(/replaced/)
+    expect(named(result.observation!, 'Water the plants', 'checkbox').states).toContain('checked')
+    await broker.close()
+  }, 120_000)
+
   it('fences queued agent actions on human takeover and cancels before dispatch', async () => {
     const { broker } = await createInProcessBroker()
     const opened = await broker.call(workerRequest('profile_take', 'session.open', { url: `${origin}/form.html` }))
