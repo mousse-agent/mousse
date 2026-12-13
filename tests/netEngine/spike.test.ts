@@ -356,8 +356,8 @@ describe('Bridge over an engine session, v1 off', () => {
       // The owner says replyBlob in net.info, so the paged reply is read in one stream; an owner that does not is read
       // in pages (tests/net/bridge/routed/replyBlob.test.ts).
       const steps = kinds(from)
-      expect(steps).toContain('caller mousse.blob reply')
-      expect(steps).toContain('owner mousse.blob done')
+      expect(steps.filter((line) => line === 'caller mousse.blob reply')).toHaveLength(1)
+      expect(steps.filter((line) => line === 'owner mousse.blob done')).toHaveLength(1)
       expect(steps).not.toContain('caller mousse.rpc call routed.page')
     }, 60_000)
 
