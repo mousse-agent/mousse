@@ -1,5 +1,5 @@
 import { memo, useSyncExternalStore } from 'react'
-import { CircleAlert, CircleCheck, CircleDotDashed, Clock, Loader2, MessageQuestion, Pause, Pencil, Shield } from '../lib/icons'
+import { CircleAlert, CircleCheck, CircleDotDashed, Clock, Loader2, Lock, MessageQuestion, Pause, Pencil, Shield } from '../lib/icons'
 import { formatPauseUntil } from '../../shared/pauseDisplay'
 import { expiresInLabel } from '../../shared/threadExpiry'
 import { isThreadActivityActive, type Thread, type ThreadActivitySnapshot, type ThreadActivityState, type TurnPause } from '../../shared/types'
@@ -45,7 +45,12 @@ interface RowStatusProps {
    * over Working and Waiting (what still runs is what keeps it), under an answer or approval it waits for.
    */
   archiveKept?: ThreadArchiveKept
+  /** It has a secret card open (`Thread.openSecretRequests`), even after its agent stopped waiting on it. */
+  secretWaiting?: boolean
 }
+
+/** The words of a thread's mark while a secret card of it is open. */
+export const SECRET_WAITING_TITLE = 'Waiting for your secret'
 
 /** What a row says of a thread whose message did not start, as its tooltip. */
 const setupFailedTitle = (reason: string): string => `Didn't start. ${reason}`
@@ -58,9 +63,12 @@ const showsArchiveKept = (kept: ThreadArchiveKept | undefined, status: ThreadLin
  * The mark in the gap before a Projects tree row's title: what the thread is doing, else its unsent draft (which
  * outranks Done: the draft is what the person left to come back to). Nothing for a quiet thread with no draft.
  */
-export const ThreadRowStatusIcon = memo(function ThreadRowStatusIcon({ threadId, activity, live, awaitsApproval, setupFailed, archiveKept, draft = false }: RowStatusProps & { draft?: boolean }) {
+export const ThreadRowStatusIcon = memo(function ThreadRowStatusIcon({ threadId, activity, live, awaitsApproval, setupFailed, archiveKept, secretWaiting = false, draft = false }: RowStatusProps & { draft?: boolean }) {
   countRender(`SidebarStatus:${threadId}`)
   const status = threadStatus(useRowActivity(threadId, activity, live), awaitsApproval)
+  // An open secret card waits on the person whatever the turn does; a permission request still comes first.
+  if (secretWaiting && status !== 'approval')
+    return <span className="threads-sidebar-status-icon threads-sidebar-status-icon--question" title={SECRET_WAITING_TITLE}><Lock size={14} strokeWidth={2} aria-label={SECRET_WAITING_TITLE} /></span>
   const animateWorking = useAppStore((s) => status === 'working' && s.sidebarAnimations)
   const pause = useOwnPause(threadId)
   // When the limit resets moves with the clock; the other icons show no time.
@@ -177,7 +185,7 @@ function pausedTerseLabel(pause: Pick<TurnPause, 'until' | 'estimated'> | undefi
  * states that need the person or went wrong keep their word. `icon: false` leaves the icon out: a Projects tree row
  * shows it in the gap before its title.
  */
-export const ThreadCardStatus = memo(function ThreadCardStatus({ threadId, activity, live, awaitsApproval, updatedAt, withAge = false, setupFailed, archiveKept, linkStatus, terse = false, icon = true }: RowStatusProps & { updatedAt?: string; withAge?: boolean; linkStatus?: ThreadLinkStatus; terse?: boolean; icon?: boolean }) {
+export const ThreadCardStatus = memo(function ThreadCardStatus({ threadId, activity, live, awaitsApproval, updatedAt, withAge = false, setupFailed, archiveKept, linkStatus, terse = false, icon = true, secretWaiting = false }: RowStatusProps & { updatedAt?: string; withAge?: boolean; linkStatus?: ThreadLinkStatus; terse?: boolean; icon?: boolean }) {
   countRender(`SidebarStatus:${threadId}`)
   useAgeClock(true)
   const shown = useRowActivity(threadId, activity, live)
@@ -220,6 +228,14 @@ export const ThreadCardStatus = memo(function ThreadCardStatus({ threadId, activ
       <span className="threads-sidebar-card-status threads-sidebar-card-status-input" title="Needs your approval">
         {icon && <Shield size={12} strokeWidth={2} aria-hidden="true" />}
         Approval{settledAge}
+      </span>
+    )
+  }
+  if (secretWaiting) {
+    return (
+      <span className="threads-sidebar-card-status threads-sidebar-card-status-input" title={SECRET_WAITING_TITLE}>
+        {icon && <Lock size={12} strokeWidth={2} aria-hidden="true" />}
+        Secret{settledAge}
       </span>
     )
   }

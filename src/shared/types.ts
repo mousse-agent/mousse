@@ -1824,6 +1824,11 @@ export interface Thread {
   startedByBot?: { botId: string; name: string; node?: string }
   /** The bot's name when this No project thread was created. */
   answeredAs?: ThreadAnsweredAsInput & { name: string }
+  /**
+   * How many secret cards (`secret_request`) are open in the thread, including one the agent stopped waiting on; absent
+   * at none. Set on the rows a window, another computer or a phone lists, never stored.
+   */
+  openSecretRequests?: number
   /** Local record of the first provider turn, independent of the bot's journal retention. */
   answeredAsJournaled?: true
   /**

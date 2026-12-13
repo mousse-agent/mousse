@@ -157,6 +157,13 @@ export class SecretRequests extends EventEmitter {
     return [...this.pending.values()].map((entry) => entry.view).filter((view) => view.threadId === threadId)
   }
 
+  /** How many cards of the thread are open, one the agent stopped waiting on included (`Thread.openSecretRequests`). */
+  openCount(threadId: string): number {
+    let count = 0
+    for (const entry of this.pending.values()) if (entry.view.threadId === threadId) count += 1
+    return count
+  }
+
   /** Whether an agent's turn of the thread waits on a request; one left open after the wait holds nothing up. */
   waiting(threadId: string): boolean {
     for (const entry of this.pending.values()) if (entry.view.threadId === threadId && !entry.detached) return true
