@@ -37,6 +37,8 @@ env:
   VERSION: ${{ inputs.version }}
   # The fourth number of the Windows file version, which only takes numbers.
   BUILD_NUMBER: ${{ github.run_number }}
+  # The bundled changelog needs the git history; fail rather than file every line under this version.
+  MOUSSE_CHANGELOG_STRICT: '1'
   # onnxruntime-node, which transformers.js installs for the tests, would download the CUDA
   # provider (hundreds of MB) on Linux x64.
   ONNXRUNTIME_NODE_INSTALL_CUDA: skip
@@ -68,6 +70,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # The changelog files each line under the release that first had it, from the history and tags.
+          fetch-depth: 0
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: '24.20.0'
@@ -234,6 +238,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # The changelog files each line under the release that first had it, from the history and tags.
+          fetch-depth: 0
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: '24.20.0'
@@ -383,6 +389,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # The changelog files each line under the release that first had it, from the history and tags.
+          fetch-depth: 0
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: '24.20.0'

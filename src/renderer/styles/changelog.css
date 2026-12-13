@@ -1,0 +1,28 @@
+/* What changed in each version: "What's new" after an update and Settings, General, About. */
+
+.changelog-list { display: flex; flex-direction: column; gap: var(--space-16, 16px); user-select: text; }
+.changelog-release h4 {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-8, 8px);
+  margin: 0 0 var(--space-4, 4px);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.changelog-version { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.changelog-date { flex: none; font-size: 12px; font-weight: 400; color: var(--ui-faint, var(--text-secondary)); }
+.changelog-release ul { margin: 0; padding-left: 16px; list-style: disc; }
+.changelog-release li { margin: 0 0 4px; font-size: 12.5px; line-height: 1.45; color: var(--text-secondary); overflow-wrap: anywhere; }
+.changelog-release li:last-child { margin-bottom: 0; }
+
+.whats-new-since { margin: 0 0 var(--space-12, 12px); font-size: 12.5px; color: var(--text-secondary); }
+
+/* In Settings the list sits under its row on the group's surface, and scrolls on its own past a screenful. */
+.settings-changelog {
+  max-height: 420px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  margin-top: var(--space-8, 8px);
+  padding-right: var(--space-8, 8px);
+}

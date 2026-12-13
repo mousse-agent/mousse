@@ -15,6 +15,8 @@ import { Select } from '../ui/Select'
 import { SettingsGroup, SettingsRow, Switch } from './SettingsRow'
 import { RunSettingsGroup } from './RunSettingsGroup'
 import { NotificationSettingsGroup } from './NotificationSettingsGroup'
+import { BUNDLED_CHANGELOG } from '../../lib/changelog'
+import { ChangelogList } from '../changelog/ChangelogList'
 
 /** Set at build time from package.json (electron.vite.config.ts). */
 declare const __MOUSSE_VERSION__: string | undefined
@@ -53,6 +55,7 @@ export function GeneralSettings({ settings, onUpdate }: GeneralSettingsProps) {
 
       <SettingsGroup title="About" icon={Info}>
         <AboutRow />
+        <ChangelogRow />
       </SettingsGroup>
 
       <ErrorReportsGroup settings={settings} onUpdate={onUpdate} />
@@ -171,6 +174,22 @@ function updateStatusClass(state: UpdateState): string | undefined {
   if (state.notAppliedVersion && state.notAppliedVersion === state.availableVersion) return undefined
   if (state.phase === 'downloaded') return 'settings-status-ok'
   return undefined
+}
+
+/** Every version's changes, newest first, from the changelog bundled with this build. */
+function ChangelogRow() {
+  const [open, setOpen] = useState(false)
+  if (!BUNDLED_CHANGELOG.length) return null
+  return (
+    <SettingsRow
+      title="Changelog"
+      anchor="general-changelog"
+      description="What changed in each version."
+      control={<button type="button" className="settings-btn" aria-expanded={open} onClick={() => setOpen((value) => !value)}>{open ? 'Hide' : 'Show'}</button>}
+    >
+      {open && <ChangelogList releases={BUNDLED_CHANGELOG} className="settings-changelog" />}
+    </SettingsRow>
+  )
 }
 
 /** Copies the installed version, for a bug report or a message; a check says it was copied. */

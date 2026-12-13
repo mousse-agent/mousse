@@ -5,6 +5,7 @@ import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import { asciiSourcePlugin } from './scripts/ascii-source.mjs'
 import { esmShimPlacementPlugin } from './scripts/esm-shim-placement.mjs'
+import { buildChangelog } from './scripts/changelog.mjs'
 
 const pdfjsCmapsDir = resolve(__dirname, 'node_modules/pdfjs-dist/cmaps')
 
@@ -66,6 +67,9 @@ function sandboxedPreloadPlugin(names: string[]) {
 }
 
 const mousseVersion: string = JSON.parse(readFileSync(resolve(__dirname, 'package.json'), 'utf-8')).version
+// What changed in each version, from CHANGELOG.md, for Settings and "What's new" (scripts/changelog.mjs). Release
+// builds set MOUSSE_CHANGELOG_STRICT so a checkout without the git history fails instead of misfiling lines.
+const mousseChangelog = buildChangelog({ root: __dirname, version: mousseVersion, strict: process.env.MOUSSE_CHANGELOG_STRICT === '1' })
 const rendererPort = process.env.MOUSSE_RENDERER_PORT ? Number(process.env.MOUSSE_RENDERER_PORT) : 5713
 if (!Number.isInteger(rendererPort) || rendererPort < 1024 || rendererPort > 65535) {
   throw new Error('MOUSSE_RENDERER_PORT must be an integer between 1024 and 65535')
@@ -134,7 +138,8 @@ export default defineConfig({
     // The package version, which release builds stamp before building (shown in settings).
     define: {
       __MOUSSE_ID_ORIGIN__: JSON.stringify(process.env.MOUSSE_ID_ORIGIN || process.env.MOUSSE_PLUS_ORIGIN || ''),
-      __MOUSSE_VERSION__: JSON.stringify(mousseVersion)
+      __MOUSSE_VERSION__: JSON.stringify(mousseVersion),
+      __MOUSSE_CHANGELOG__: JSON.stringify(mousseChangelog)
     },
     resolve: {
       alias: [
