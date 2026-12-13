@@ -50,7 +50,7 @@ import { SPACE_ARCHIVE_METHODS } from '../../shared/spaces/archive'
  * Does not take a MousseMainService / owner lease.
  */
 
-import { app, BrowserWindow, dialog, ipcMain, nativeTheme, Notification, powerMonitor, screen, session, shell } from 'electron'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeTheme, Notification, powerMonitor, screen, session, shell } from 'electron'
 import { SAVE_TOO_LARGE_MESSAGE, saveExceedsRequest } from '../../shared/fileAssets'
 import { readAssetInPieces, readAssetStamp, type AssetPiece } from './assetPieces'
 import { readHandedFileInPieces, saveHandedFileCopy, saveHandedFileInPages, saveName, type HandedFilePieceReply } from './handedFiles'
@@ -135,6 +135,7 @@ import { showCopyMenu, writePngToClipboard } from '../contextMenu'
 import { setPageKeyboard } from '../zoomShortcuts'
 import { fileFullScreenFor } from '../fileFullScreen'
 import { pickExecutable } from './pickExecutable'
+import { readClipboardOriginalImage } from '../clipboardOriginalImage'
 import { discardKeptFile, keepAttachedFile, stageBotAttachment, stageThreadAttachment } from './botAttachments'
 import { chooseBrowserViewFiles, readFileUpTo, type BrowserViewFilesDeps } from './browserViewFiles'
 import { readFile, stat } from 'node:fs/promises'
@@ -5267,6 +5268,8 @@ export function registerGuiIpc(
     showCopyMenu(() => windowBySender(event.sender.id) ?? null, x, y, text)
   })
   registerHandler('clipboard:writeImage', (_e, png: unknown) => { writePngToClipboard(png) })
+  // A pasted picture's own file or JPEG bytes, when the clipboard carries them beside the bitmap.
+  registerHandler('clipboard:originalImage', () => readClipboardOriginalImage(clipboard))
   registerHandler('zoom:pageKeyboard', (event, on: unknown) => { setPageKeyboard(event.sender.id, on === true) })
   registerHandler('window:fileFullScreen', (event, on: unknown) => fileFullScreenFor(event.sender.id)?.set(on === true))
 

@@ -242,7 +242,7 @@ function BotModelMenu({ bot }: { bot: BotSummary }) {
       {left !== undefined && <UsageRing left={left} />}
       {logo ? <ProviderIcon providerId={logo} size={15} /> : <Brain size={15} aria-hidden="true" />}
     </button>
-    {mounted && <div className="bot-model-pop" role="dialog" aria-label={`${bot.name}'s models`} data-shown={shown} inert={!open || undefined}>
+    {mounted && <div className="bot-model-pop" role="dialog" aria-label={`${bot.name}'s models`} data-shown={shown} data-tooltip-placement="outside" inert={!open || undefined}>
       {/* About's own rows, so the menu looks and reads as Runs on does. */}
       <div className="bot-model-picker"><div className="bot-model-rows">
         {ROWS.map((row) => {

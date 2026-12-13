@@ -204,7 +204,9 @@ const APPLICATION_REASON_PREFIX = 'application.'
 const isBotCreateRefusalReason = (reason: unknown): boolean => reason === 'model_unavailable'
 /** An error as it crosses the wire (exported for the round-trip tests). */
 export function wireError(error: unknown): WireError {
-  const code = error instanceof NetError ? error.code : 'internal'
+  // `unknown_computer` is this computer's own answer to its caller and newer than the wire: an older peer, whose schema
+  // lists every code, would drop the frame, so it crosses as the malformed request it is to that peer.
+  const code = error instanceof NetError ? (error.code === 'unknown_computer' ? 'bad_request' : error.code) : 'internal'
   // Do not serialize arbitrary provider/OS messages, credentials or payloads. A refusal of a routed
   // call says which kind it was (a fixed word), in the cause slot older peers already accept.
   const reason =

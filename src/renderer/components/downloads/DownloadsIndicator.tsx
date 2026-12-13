@@ -194,7 +194,8 @@ function DownloadsPopover({ anchorRef, placement, entries, target, onClose, onIn
   return (
     <FloatingPortal>
       {/* With other computers listed it is the update dialog, on the shared modal surface (modal-surface.css). */}
-      <div ref={contentRef} className={`downloads-popover${computers.length > 1 ? ' computers ui-modal-surface' : ''}`} role="dialog" aria-label="Downloads" style={style}>
+      <div ref={contentRef} className={`downloads-popover${computers.length > 1 ? ' computers ui-modal-surface' : ''}`} role="dialog" aria-label="Downloads" style={style}
+        data-tooltip-placement={computers.length > 1 ? undefined : 'outside'}>
         <DownloadsList
           entries={entries}
           target={target}
