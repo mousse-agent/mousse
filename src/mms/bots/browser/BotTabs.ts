@@ -54,6 +54,8 @@ export const BOT_SESSION_GONE = 'That browser session ended with your earlier tu
  * the signed-out browser without a window then, which would quietly drop its owner's sign-ins.
  */
 export const BOT_TAB_NOT_READY = 'The Mousse window is open, but its in-app tab for this bot did not get ready in time. Nothing was opened; try browser_open again.'
+/** What a bot hears when its close went through but the tab or browser is still open afterwards. */
+export const BOT_CLOSE_UNCONFIRMED = 'The close was sent, but the tab is still open: it was not closed. List your tabs again before saying it is closed.'
 /** How many more tabs a run tries when the one it picked is refused or goes away before its session opens. */
 const BOT_TAB_RETRIES = 2
 /** The answer to signing in for a bot while no window is open. */
@@ -77,6 +79,8 @@ export interface BotTabsOptions {
   formerHomeThread?(botId: string): string | undefined
   /** The bot that started a thread of this computer (`Thread.startedByBot`), if a bot did. */
   startedBy?(threadId: string): string | undefined
+  /** How long a bot's tab close waits for the window to confirm the tab is gone (default five seconds). */
+  closeCheckMs?: number
   /** How long the owner's session on a bot tab stays with no view elsewhere asking and none watching (default a minute). */
   viewerIdleMs?: number
 }
@@ -280,8 +284,26 @@ export class BotTabs implements BotBrowserHost {
   private async closeStartedThreadBrowser(threadId: string, sessionId: string, signal: AbortSignal): Promise<BrowserToolOutput> {
     const browser = this.service()
     await browser.views.close(threadId, { sessionId, signal })
+    // Checked afterwards: the bot says it closed only once the session really ended.
     const session = browser.sessions.listThreadSessions({ profileId: this.options.profileId, threadId }).find((record) => record.id === sessionId)
+    if (session && session.lifecycle !== 'closed') throw new BrowserAutomationError({ code: 'invalid_action', message: BOT_CLOSE_UNCONFIRMED })
     return session ? { session } : {}
+  }
+
+  /**
+   * After the bot's `browser_tabs` close of one of its in-app tabs: waits until the window really closed a tab of the
+   * bot's (one listed before is gone), so the bot never says it closed a tab that is still open.
+   */
+  private async confirmTabClosed(state: BotState, before: ReadonlySet<string>, signal: AbortSignal): Promise<void> {
+    const browser = this.service()
+    const deadline = Date.now() + (this.options.closeCheckMs ?? 5_000)
+    for (;;) {
+      const now = new Set(browser.botTabs(state.homeThreadId))
+      if ([...before].some((uiTabId) => !now.has(uiTabId))) return
+      if (signal.aborted) throw new BrowserAutomationError({ code: 'cancelled', message: 'This run of the bot has ended.' })
+      if (Date.now() >= deadline) throw new BrowserAutomationError({ code: 'invalid_action', message: BOT_CLOSE_UNCONFIRMED })
+      await new Promise((resolve) => setTimeout(resolve, 50))
+    }
   }
 
   /**
@@ -343,11 +365,17 @@ export class BotTabs implements BotBrowserHost {
         ? this.startedThreadOf(state, params.sessionId)
         : undefined
       if (started) return this.closeStartedThreadBrowser(started, params.sessionId as string, signal)
+      const closing = name === 'browser_tabs' && params.operation === 'close' && typeof params.sessionId === 'string' && run.sessions.get(params.sessionId)?.headless === false
+      const before = closing ? new Set(browser.botTabs(state.homeThreadId)) : undefined
+      let output: BrowserToolOutput
       try {
-        return unwrap(await browser.dispatch(context, name, params))
+        output = unwrap(await browser.dispatch(context, name, params))
       } catch (error) {
         throw sessionGone(error)
       }
+      // The window closes the tab a moment after the session lets it go: checked before the bot hears it closed.
+      if (before?.size) await this.confirmTabClosed(state, before, signal)
+      return output
     }
     // Opening: in a bot tab of the window when one is on screen, else in a browser without a window.
     let inApp = browser.windowPresent() || this.liveRunTab(state, run) !== undefined

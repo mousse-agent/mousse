@@ -100,7 +100,7 @@ describe('main keeps a bot\'s tab in its home thread', () => {
     const binding = { profileId: PROFILE, epoch: 7 }
     const registrations = new Map<string, { registrationId: string; registrationEpoch: number; uiTabId: string; closureToken: string }>()
     const requests: Array<[string, unknown]> = []
-    const botGuests = new Set<unknown>()
+    const botGuests = new Map<unknown, string>()
     const host = new AttachedBrowserHost({
       binding: () => binding,
       request: async (_sender, method, raw) => {
@@ -112,12 +112,12 @@ describe('main keeps a bot\'s tab in its home thread', () => {
         }
         return { ok: true }
       }
-    }, { botHomeThreadOf: (guest) => (botGuests.has(guest) ? HOME : undefined) })
+    }, { botHomeThreadOf: (guest) => botGuests.get(guest) })
     const owner = new Contents(30, null, page('owner'))
     let nextId = 31
-    const tab = async (localTabId: string, threadId?: string, bot = false, agentOpened = false, kept = false) => {
+    const tab = async (localTabId: string, threadId?: string, bot: boolean | string = false, agentOpened = false, kept = false) => {
       const guest = new Contents(nextId++, owner, page(localTabId))
-      if (bot) botGuests.add(guest)
+      if (bot) botGuests.set(guest, typeof bot === 'string' ? bot : HOME)
       host.observeGuest(owner as never, guest as never)
       const { uiTabId } = await host.registerTab(owner as never, { localTabId, webContentsId: guest.id, ...(threadId ? { threadId } : {}), ...(agentOpened ? { agentOpened: true } : {}), ...(kept ? { kept: true } : {}) })
       return { guest, uiTabId }
@@ -149,6 +149,33 @@ describe('main keeps a bot\'s tab in its home thread', () => {
     const again = await w.invoke(ownerTab.uiTabId, 'session.open', { uiTabId: ownerTab.uiTabId, threadId: HOME })
     await w.invoke(ownerTab.uiTabId, 'session.close', { sessionId: (again.result as { session: BrowserSessionRecord }).session.id, closeTab: true })
     expect(closeCommands()).toHaveLength(1)
+    await w.host.shutdown()
+  })
+
+  it('a later turn of the bot closes a tab an earlier turn opened; never its owner\'s tab, nor another bot\'s', async () => {
+    const w = await window()
+    const closeCommands = () => w.owner.sent.filter((item) => item.channel === 'browser:tab-command' && (item.payload as { kind: string }).kind === 'close')
+      .map((item) => (item.payload as { localTabId: string }).localTabId)
+    const dashboard = await w.tab('local_dashboard', HOME, true, true)
+    const anchor = await w.tab('local_anchor', HOME, true, true)
+    await w.tab('local_signed_in', HOME, true)
+    await w.tab('local_other_bot', OTHER, OTHER, true)
+    await w.tab('local_owner', OTHER)
+    // The earlier turn opened the dashboard; its session ended with it, and the tab stayed open.
+    const earlier = await w.invoke(dashboard.uiTabId, 'session.open', { uiTabId: dashboard.uiTabId, threadId: HOME, runId: 'run_work' })
+    expect((await w.invoke(dashboard.uiTabId, 'session.close', { sessionId: (earlier.result as { session: BrowserSessionRecord }).session.id })).error).toBeUndefined()
+    expect(closeCommands()).toEqual([])
+    // A later chat turn: a session of its own, on another of the bot's tabs.
+    const later = await w.invoke(anchor.uiTabId, 'session.open', { uiTabId: anchor.uiTabId, threadId: HOME, runId: 'run_chat' })
+    const sessionId = (later.result as { session: BrowserSessionRecord }).session.id
+    const listed = (await w.invoke(anchor.uiTabId, 'tabs.list', { sessionId })).result as { tabs: Array<{ id: string; title: string }> }
+    // Another bot's tab and the owner's own tab are not even listed to it.
+    expect(listed.tabs.map((tab) => tab.title).sort()).toEqual(['local_anchor', 'local_dashboard', 'local_signed_in'])
+    const tabOf = (title: string) => listed.tabs.find((tab) => tab.title === title)!.id
+    // The tab its owner opened in the bot's browser keeps its page.
+    expect((await w.invoke(anchor.uiTabId, 'tabs.close', { sessionId, tabId: tabOf('local_signed_in') })).error?.code).toBe('policy_denied')
+    expect((await w.invoke(anchor.uiTabId, 'tabs.close', { sessionId, tabId: tabOf('local_dashboard') })).error).toBeUndefined()
+    expect(closeCommands()).toEqual(['local_dashboard'])
     await w.host.shutdown()
   })
 

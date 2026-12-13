@@ -158,7 +158,7 @@ import { permissionModeAllows } from '../shared/permissionMode'
 import type { ExtensionPanelDomainServices } from './extensions/registerPanelMethods'
 import { isRecordRunning } from './extensions/ExtensionInstallerService'
 import { bindExtensionToolHost, type ExtensionSummonablePanel, type ExtensionToolHost } from './run/mcp/appTools'
-import { ownBotOf } from '../shared/threadLineage'
+import { ownBotOf, ownBotOfFamily } from '../shared/threadLineage'
 import type { ExtensionsChangedEventData, InstalledExtensionRecord } from '../shared/extensions/types'
 import type { NodeId } from '../shared/net'
 import type { SshRecordView } from '../shared/net/local'
@@ -976,11 +976,9 @@ export class MmsProfileServices {
       },
       // A deleted bot's too: its browser data is erased after it is marked deleted.
       formerHomeThread: (botId) => this.botStore?.registry(botId)?.homeThreadId ?? undefined,
-      // A bot of this computer that started the thread here (a bot of another computer names its computer).
-      startedBy: (threadId) => {
-        const started = this.threads.getThread(threadId)?.startedByBot
-        return started && !started.node ? started.botId : undefined
-      }
+      // A bot of this computer that started the thread here, or the thread it is a subagent of (a bot of another
+      // computer names its computer, and decides nothing here).
+      startedBy: (threadId) => ownBotOfFamily(threadId, (id) => this.threads.getThread(id) ?? undefined)?.botId
     })
     this.botBrowsers = botBrowsers
     this.botDeviceAccess = new BotDeviceAccessStore(join(homeDir, 'bots'))
