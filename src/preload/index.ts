@@ -2080,7 +2080,12 @@ const api = {
     showCopyMenu: (x: number, y: number, text: string): Promise<void> =>
       invoke('clipboard:showCopyMenu', x, y, text),
     /** Puts a picture, as PNG bytes, on the clipboard as an image that other apps paste. */
-    writeImage: (png: Uint8Array): Promise<void> => invoke('clipboard:writeImage', png)
+    writeImage: (png: Uint8Array): Promise<void> => invoke('clipboard:writeImage', png),
+    /**
+     * The original of a picture pasted as a bitmap: its own file (name and bytes) or its JPEG bytes (no name), when
+     * the clipboard carries them; null when it holds only the bitmap.
+     */
+    originalImage: (): Promise<{ name: string; type: string; data: Uint8Array } | null> => invoke('clipboard:originalImage')
   },
   zoom: {
     /** A page the window draws (a browser without a window) has the keyboard, or no longer: its zoom keys are its own then. */
