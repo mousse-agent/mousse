@@ -166,6 +166,17 @@ describe('calls about a request name the thread for the router', () => {
     }
     const tries = calls.filter((call) => call.method === 'orchestrator.answerQuestions')
     expect(tries).toHaveLength(3)
+    // The yes-or-no call rejects an answer refused on the way, so a caller that keeps its prompt on a failure still does.
+    request.mockImplementation(async (method: string, params?: unknown) => {
+      calls.push({ method, params })
+      if (method === 'orchestrator.answerQuestions') throw new MmsProtocolError('forbidden', 'You cannot answer this.')
+      return {}
+    })
+    try {
+      await expect(invoke('orchestrator:answerQuestions', 'req-10', { a: 'yes' }, REMOTE)).rejects.toThrow('You cannot answer this.')
+    } finally {
+      request.mockImplementation(usual)
+    }
     expect(new Set(tries.map((call) => (call.params as { clientRequestId: string }).clientRequestId)).size).toBe(1)
   })
 

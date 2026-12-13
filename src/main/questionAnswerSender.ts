@@ -53,6 +53,8 @@ const STILL_TRYING = 'The computer that asked has not taken it yet.'
 interface Sending {
   /** The answer, to tell a second click with the same answer from a new one. */
   same: string
+  /** The thread it answers, as the window named it. */
+  threadId?: unknown
   /** A different answer to the same request took over: this one stops trying. */
   replaced: boolean
   /** Ends the wait before the next try. */
@@ -102,7 +104,7 @@ export function createQuestionAnswerSender(options: QuestionAnswerSenderOptions)
       current.replaced = true
       current.wake?.()
     }
-    const entry: Sending = { same, replaced: false, waiting: new Set() }
+    const entry: Sending = { same, threadId: answer.threadId, replaced: false, waiting: new Set() }
     sending.set(answer.requestId, entry)
     const shown = wait(answer, entry)
     void run(answer, randomUUID(), entry)
@@ -116,7 +118,7 @@ export function createQuestionAnswerSender(options: QuestionAnswerSenderOptions)
       for (const told of [...entry.waiting]) told(outcome)
     }
     for (let tries = 0; ; tries += 1) {
-      if (entry.replaced) return done({ ok: false, reason: 'not_sent', message: 'A newer answer replaced this one.' })
+      if (entry.replaced) return done({ ok: false, reason: 'not_sent', message: 'This answer was replaced or withdrawn.' })
       try {
         const outcome = await options.attempt({ ...answer, clientRequestId })
         // Taken, or refused by the computer that asked: a bare refusal means the request no longer waits there.
@@ -147,8 +149,22 @@ export function createQuestionAnswerSender(options: QuestionAnswerSenderOptions)
     }
   }
 
+  /** Stops sending the answer to a request: the person dismissed it, or moved on in its thread. */
+  function cancel(requestId: string): void {
+    const current = sending.get(requestId)
+    if (!current) return
+    current.replaced = true
+    sending.delete(requestId)
+    current.wake?.()
+  }
+
   return {
     send,
+    cancel,
+    /** Stops every answer still being sent to the thread `threadId` (a message sent there, which moves on). */
+    cancelThread: (threadId: unknown): void => {
+      for (const [requestId, entry] of [...sending]) if (entry.threadId === threadId) cancel(requestId)
+    },
     /** How many answers are still being sent. */
     pending: (): number => sending.size
   }

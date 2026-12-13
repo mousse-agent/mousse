@@ -102,6 +102,21 @@ describe('sending a person\'s answer', () => {
     expect(tries.filter((t) => t.answers.q1 === 'reject')).toHaveLength(1)
   })
 
+  it('stops sending an answer the person dismissed, or whose thread they sent a message to', async () => {
+    const { answers, tries } = sender([fail('computer_offline')])
+    const dismissed = answers.send(answer)
+    const other = answers.send({ ...answer, requestId: 'req-2', threadId: 'node:other' })
+    await vi.advanceTimersByTimeAsync(100)
+    answers.cancel('req-1')
+    answers.cancelThread('node:other')
+    await expect(dismissed).resolves.toMatchObject({ ok: false, reason: 'not_sent' })
+    await expect(other).resolves.toMatchObject({ ok: false, reason: 'not_sent' })
+    const before = tries.length
+    await vi.advanceTimersByTimeAsync(120_000)
+    expect(tries.length).toBe(before)
+    expect(answers.pending()).toBe(0)
+  })
+
   it('ends at once on a refusal that is not about reaching the computer', async () => {
     const { answers, tries } = sender([fail('forbidden', 'You cannot answer this.')])
     await expect(answers.send(answer)).resolves.toEqual({ ok: false, reason: 'failed', message: 'You cannot answer this.' })

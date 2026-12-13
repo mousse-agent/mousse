@@ -2528,6 +2528,8 @@ export function registerGuiIpc(
   ): Promise<unknown> => {
     const targetThreadId = threadId ?? currentPresentation().getActiveThreadId()
     if (!targetThreadId) return { message: '', actions: [], requestAcknowledged: false, error: serializeAppError(knownAppError({ code: 'thread_not_selected', message: 'Select a thread before sending.' }, { category: 'invalid', retryable: false })) }
+    // A message to the thread moves on: an answer there that has not gone through yet is not sent later.
+    answerSender.cancelThread(targetThreadId)
     const previousBusyThreadId = activityTrackerFor().getBusyThreadId()
     const previousActivity = activityTrackerFor().getState(targetThreadId)
     activityTrackerFor().setBusyThreadId(targetThreadId)
@@ -2658,7 +2660,13 @@ export function registerGuiIpc(
   }
   registerHandler(
     'orchestrator:answerQuestions',
-    async (_e, requestId: string, answers: UserQuestionAnswers, threadId?: unknown) => (await answerQuestions(requestId, answers, threadId)).ok
+    async (_e, requestId: string, answers: UserQuestionAnswers, threadId?: unknown) => {
+      const outcome = await answerQuestions(requestId, answers, threadId)
+      // Not through (still being sent, or refused on the way): the request still waits, so the caller keeps its prompt,
+      // as it does for any call that fails.
+      if (!outcome.ok && (outcome.reason === 'not_sent' || outcome.reason === 'failed')) throw new Error(outcome.message ?? 'The answer was not sent.')
+      return outcome.ok
+    }
   )
   // The same answer with its outcome: when another client answered a saved approval request first,
   // the card says who decided what (SPEC §17.4).
@@ -2667,6 +2675,8 @@ export function registerGuiIpc(
     async (_e, requestId: string, answers: UserQuestionAnswers, threadId?: unknown, attachments?: unknown) => answerQuestions(requestId, answers, threadId, attachments)
   )
   registerHandler('orchestrator:dismissQuestions', async (_e, requestId: string, threadId?: unknown) => {
+    // Dismissed: an answer to it that has not gone through yet is never sent later.
+    answerSender.cancel(requestId)
     const res = await guiMms.request<{ ok: boolean }>('orchestrator.dismissQuestions', withThreadId({
       requestId
     }, threadId))
