@@ -82,6 +82,16 @@ describe('buildChangelog files each Unreleased line under the release that first
     }
   })
 
+  it('a full clone without tags fails a release build too', () => {
+    const tagless = mkdtempSync(join(tmpdir(), 'changelog-tagless-'))
+    try {
+      execFileSync('git', ['clone', '-q', '--no-tags', `file://${repo}`, tagless])
+      expect(() => buildChangelog({ root: tagless, version: '0.1.1-nightly.20261206.3', strict: true })).toThrow(/release tags/)
+    } finally {
+      rmSync(tagless, { recursive: true, force: true })
+    }
+  })
+
   it('a line not committed yet belongs to this build', () => {
     write(readFileSync(join(repo, 'CHANGELOG.md'), 'utf8').replace('## Unreleased\n\n', '## Unreleased\n\n- Working change.\n'))
     expect(buildChangelog({ root: repo, version: '0.1.1-nightly.20261206.3' })[0]!.items).toEqual(['Working change.', 'Third change.'])

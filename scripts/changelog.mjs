@@ -163,6 +163,8 @@ export function buildChangelog({ root, version, today = new Date().toISOString()
     let history = false
     try {
       history = git(['rev-parse', '--is-shallow-repository']).trim() === 'false'
+      // A full clone made without tags (`--no-tags`) has no releases to file lines under.
+      if (strict && history && !git(['tag', '--list', 'v*']).trim()) history = false
     } catch {
       history = false
     }
@@ -173,7 +175,7 @@ export function buildChangelog({ root, version, today = new Date().toISOString()
         // A CHANGELOG.md not committed yet has nothing to blame: its lines are this build's.
         if (strict) throw error
       }
-    } else if (strict) throw new Error('CHANGELOG.md: a release build needs the full git history and tags (fetch-depth: 0)')
+    } else if (strict) throw new Error('CHANGELOG.md: a release build needs the full git history and its release tags (fetch-depth: 0)')
   }
 
   /** @type {Map<string, { version: string, date?: string, items: string[] }>} */
