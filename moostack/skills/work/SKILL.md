@@ -62,6 +62,7 @@ This is the only place the pre-PR test rule lives. Run on the commit you will pu
 ## Write it up and hand off
 
 - Reading "Writing PRs and issues" in the policy, and the templates in `.github/`, is for the moment you create or edit an issue, PR or comment. Rewrite the body when scope changes; never append a log.
+- A change people will notice adds one line under `## Unreleased` in `CHANGELOG.md`: plain words, one short line, no jargon, no em dashes. The app shows it in Settings and in "What's new" after an update; builds file it under the right version ("The changelog" in `docs/releases.md`).
 - The PR body must contain `Closes #N` (merging finishes the issue), `Refs #N` (partial; keeps it open) or `No issue`; a workflow checks it. Copy the Verification section from `task-notes.mjs show`: it lists each check with the exact command run, which is the evidence the PR needs.
 - Review: [review](../review/SKILL.md) says who reviews at each tier. One pass, then merge; a re-check reads only the fix.
 - Report the published commit and links. This is ordinary task completion; do not start a session-end menu.

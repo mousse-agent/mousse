@@ -98,5 +98,5 @@ jobs:
             --jq '[.[] | select(.tagName | test("-nightly\\."))] | sort_by(.createdAt) | reverse | .['"$KEEP_NIGHTLIES"':][].tagName' |
           while read -r tag; do
             echo "Deleting $tag"
-            gh release delete "$tag" --yes --cleanup-tag
+            gh release delete "$tag" --yes
           done

@@ -1,0 +1,387 @@
+# Changelog
+
+What changed in each version of Mousse, newest first. The app shows this list in Settings and, after an update, in "What's new".
+
+Add one line under Unreleased for each change people will notice. Write plain, simple English, one short line per change, with no jargon and no em dashes. Each build files the Unreleased lines under its own version, so nobody moves them at release time. Put the changes people will notice most first: "What's new" shows the first 8 lines of each version.
+
+## Unreleased
+
+- After an update, Mousse shows what changed since the version you used before.
+- Settings lists what changed in every version.
+- Every device now shows which version of Mousse it runs, in Devices and in bots.
+- The Usage tab shows the current limits of your other computers.
+- Paired devices can read this computer's provider limits, split by account.
+- The command line tool now works on Linux computers with no screen attached.
+- The window no longer keeps reconnecting and retrying many times a second.
+- A bot's reply time no longer covers its copy and reply buttons.
+
+## 0.2.1-nightly.20261213.280 (2026-12-13)
+
+- On Linux, the AppImage opens again in a Wayland session.
+- Opening another computer's bot browser now says why it could not open.
+- The browser shared between you and a bot hands control back more reliably.
+
+## 0.2.1-nightly.20261212.278 (2026-12-13)
+
+- Bots can now run on OpenCode, within their permissions.
+- Videos, sounds and PDFs show in place in a bot's chat, with one file menu.
+- Files can be opened full screen and zoomed with keys, in Files and bot views.
+- A bot and its owner share one list of browser tabs, with a handover between them.
+- Agents read busy web pages in full and type, pick and click more like a person.
+- Sign-in pop-ups open as windows, and links that open new tabs open as in-app tabs.
+- Web pages in the in-app browser stop hanging on passkey requests that cannot work.
+- A bot's browser shows in its side panel, and its preview shows in the chat.
+- Pictures a bot's reply shows from outside its files folder now open on other devices.
+- A bot of another computer offers its Files in the side panel.
+- Pausing a bot keeps cut-off work and held messages in order for when you resume.
+- Read aloud on another computer reads the whole reply without dropping parts.
+- New phones get Full access by default.
+- Devices shows more accurate results for direct connections between computers.
+- Trust folder and retry fixes a thread whose project folder Git refuses.
+- A failed Git command's error now says which command failed and why.
+- The guided setup shows how to create a bot and turn meeting notes into an email.
+- Files and desktop controls stay readable in light mode.
+- The hover sidebar opens flush against the rail, with no gap.
+- An AppImage update no longer keeps the old copy mounted.
+- On Linux, video no longer crashes the app under Xwayland.
+- The app stalls and repaints less, so it feels quicker.
+
+## 0.2.1-nightly.20261211.275 (2026-12-11)
+
+- Your own messages now show their formatting, as replies do.
+- Side panel videos fit the panel, show a loader and explain unsupported formats.
+- A local bot's browser shows inside its side panel, with no second panel.
+- Bot faces on thread rows show the whole head, without a circle crop.
+- A bot answers threads on computers it reaches only one way.
+- The Extensions marketplace has clickable rows and an official badge.
+
+## 0.2.1-nightly.20261210.274 (2026-12-11)
+
+- Bots work in their own in-app browser tabs, shown in the Browser panel.
+- Each bot gets its own browser session, tied to its home thread.
+- An agent works in the browser tab its thread shows.
+- Phones and other computers can watch and use in-app browser tabs.
+- A bot can sign in with a password you saved for the site, without seeing it.
+- In-app browser pages take file uploads from bots and threads.
+- Dropdowns on pages in the bot or thread browser now open and can be chosen.
+- In voice chat, you can ask to change speaking speed and voice settings.
+- Voice chat checks it heard speech before cutting off a reply.
+- Spoken replies are shorter, with short cues while tools run.
+- New English read-aloud voices are available.
+- Local read-aloud voices run faster.
+- Read aloud skips non-Latin text and emoji in English voices.
+- The bot checklist badge counts only open items and folds finished ones under Done.
+- A bot reply shows each handed file once.
+- Quoting selected words blinks only those words, not the whole message.
+- A phone's speech goes on to your chosen computer when this one cannot serve it.
+- A full wallpaper store makes room by dropping an unused image.
+
+## 0.2.1-nightly.20261209.270 (2026-12-10)
+
+- A new Extensions marketplace adds side panels, skills, tools and bot connections.
+- Local dictation is more accurate, trims silence and guards against repeated words.
+- Dictation has new settings for language, filler words and a shared vocabulary.
+- Read aloud keeps punctuation and natural pauses.
+- Agents reply in a read-aloud friendly way when you speak to them.
+- Short voice replies that arrive late are still spoken.
+- Tag a bot of another computer from the @ list.
+- A phone can answer a bot's questions.
+- A reply's quote in a thread takes you to the quoted message, which blinks twice.
+- Threads with an open question show in Needs me while the agent keeps working.
+- A bot's chat shows one sign of work at a time and never acts on a message twice.
+- A long typing status no longer scrolls a bot's chat sideways.
+- Notice rows are tidier, with one row per thread and provider logos.
+- Stop from a paired device or agent ends the right run and nothing else.
+- Another device's stale change can no longer overwrite a bot's newer settings.
+- Quick actions are kept for every project on this computer.
+- Sites in the in-app browser stop offering passkey sign-ins that cannot work.
+- Mousse's own Antigravity install stays put when Google ships a new release.
+
+## 0.2.1-nightly.20261209.266 (2026-12-09)
+
+- The composer keeps focus after a new thread's first message.
+- A phone that stops waiting no longer cancels a speech download it joined.
+- Direct connections between computers are used by default.
+
+## 0.2.1-nightly.20261209.265 (2026-12-09)
+
+- Replies show when they finished in their action row.
+- A new command regenerates the open thread's title.
+- Bots on other computers can answer and be tagged without being shared.
+- Pi threads compact their context, keeping tasks, running work and recent files.
+- Antigravity threads show how much context they use.
+- Pictures sent while steering a reply are resized and checked before sending.
+- Long paths, links and code wrap inside reply table cells.
+- PowerShell commands show like other commands in the chat.
+- Repeated background command rows collapse into one with a count.
+- Group by status moved into the thread filter menu.
+- Threads stay in Input and Needs me while a question is open.
+- Right-clicking a link offers Copy link.
+- Mousse no longer jumps in front of other apps when a web page loads.
+- The pull request panel shows outside images.
+- Offline computers show in a compact list in updates.
+- Agents use the in-app browser more reliably, including keys and clicks on sharp screens.
+- An Antigravity sign-in check now says what to do instead of posing as a reply.
+- Direct connections between computers can be used.
+- A phone's dictation and read aloud follow this computer's Run on choice.
+- Saving threads does less disk work.
+
+## 0.2.1-nightly.20261208.261 (2026-12-08)
+
+- The thread list is grouped by status by default.
+- A project whose folder is gone is marked in the sidebar.
+- A thread whose project folder is gone says so instead of failing.
+- A failed worktree setup says why, and how to trust a folder Git refuses.
+- Local llama.cpp thinking models offer Off, Low, Medium and High.
+- Cohere Transcribe 2 Nano is available as a local dictation model.
+- An agent's background commands open to show the command, with Copy and run time.
+- Background commands and monitors work in a thread with no project.
+- A terminal on a chat with no project opens while the agent works.
+- Save as shows a download icon and progress while it saves.
+- Edit is hidden in threads whose folder has no Git.
+- Wake-up rows with folded work between them collapse into one.
+- Pictures sent as web data save correctly, and broken saved ones show again.
+- A stray click outside no longer closes a dialog with typed text.
+- Text typed right after a thread chip no longer joins its link.
+- Pairing a device asks how it will connect first.
+- Bots on local models use a smaller setup, and can run on unchecked local models.
+- Bot chats no longer post empty messages or a line above each command.
+- A bot's chat on Antigravity can use Mousse tools again.
+- On Linux, networking starts after an update on KDE Plasma 6.
+- On Linux, agents and tools start on the right display.
+- A stale connection-failed notice clears when you switch threads.
+
+## 0.2.1-nightly.20261207.257 (2026-12-07)
+
+- Phones given access to bots keep it, and switching Off to Use gives every bot.
+
+## 0.2.1-nightly.20261207.256 (2026-12-07)
+
+- The Mousse relay switch for older devices turns on again and keeps its priority.
+
+## 0.2.1-nightly.20261207.255 (2026-12-07)
+
+- Voice chat can ignore other voices, found in settings search.
+- Stop and Send in dictation keep the last word.
+- Voice chat no longer mistakes its own speaker sound for you talking.
+- Kokoro read aloud keeps every word at faster speeds, and starts sooner.
+- Voice chat reads finished lines sooner, at line breaks.
+- A phone signed in to your account finds every bot it was given.
+
+## 0.2.1-nightly.20261207.253 (2026-12-07)
+
+- Behind-the-scenes fixes and upkeep.
+
+## 0.2.1-nightly.20261206.252 (2026-12-07)
+
+- Voice chat can use speech on another computer, and Stop ends it at once.
+- An update spoken aloud never cuts off a message being read.
+- Speaking over an update stops only the update, not the reply.
+
+## 0.2.1-nightly.20261206.251 (2026-12-06)
+
+- Web fetch reads sites that serve only data files.
+- A note to a subagent by name now reaches it.
+- Pi threads keep a steady setup from their first turn.
+
+## 0.2.1-nightly.20261206.250 (2026-12-06)
+
+- Behind-the-scenes fixes and upkeep.
+
+## 0.2.1-nightly.20261206.248 (2026-12-06)
+
+- Sign-in pop-ups a site opens now show in the bot browser.
+
+## 0.2.1-nightly.20261205.247 (2026-12-06)
+
+- Local model servers show the Mousse mark.
+- Live replies to other bots now show.
+- A bot chat scrolled to the end stays there as approvals or late content arrive.
+- Device links stay responsive on slow disks.
+- Windows shows how to fix the firewall for local network access.
+- Settings lists another computer's models for a project's default model.
+- A failed agent update shows plain text.
+- Limit trends show the chosen computer's own readings.
+- The Working section stays pinned above Archived.
+- On Windows, agents installed with npm are found more reliably.
+- Clicks in a watched browser tab are no longer lost during a resize.
+
+## 0.2.1-nightly.20261205.245 (2026-12-05)
+
+- Watch and use a remote thread's browser, which loads local pages from that computer.
+- Open local tabs and see terminals running on another computer.
+- Send files, pictures, short videos and voice replies to threads on another computer.
+- Files handed over by another computer's thread or bot open here like local ones.
+- A bot of another computer has a Terminal tab that opens a shell in its folder.
+- Bots of other computers send and receive files up to 50 MiB, including SVG.
+- Videos play in the bot file viewer.
+- Fork, schedule and read threads on another computer from agent tools.
+- The command line tool works on threads of another computer.
+- The automations inbox includes runs on your other computers.
+- Errors on another computer's thread say which computer and why.
+- A failed turn on another computer offers Roll back there.
+- Messages from your own bots are trusted as your own.
+- Files attached from outside a thread's folder are kept with the thread.
+- Delete answers once a thread is in the trash.
+- Cleanup no longer keeps worktrees for files Mousse can restore.
+- Clear cookies and Clear cache clear the open tab's session.
+- Claude sign-in check failures are explained.
+- New threads are created faster.
+
+## 0.2.1-nightly.20261205.240 (2026-12-05)
+
+- A subagent call now says subagent, not thread.
+
+## 0.2.1-nightly.20261204.238 (2026-12-05)
+
+- New chats remember the last computer, model and permission mode.
+- Reply tables keep readable columns and scroll sideways.
+- Hover a thread's pull request count to see its pull requests, checks and review.
+- The sidebar can group threads by status.
+- Thread rows are tighter, with no branch name.
+- Text size, margins and wrap can be set for Markdown files.
+- Manage projects and quick actions across computers in Settings.
+- Agents and bots can hand you files, shown as chips under the reply.
+- Background work lists each task by name, with its own Stop.
+- Tapping a reply quote takes you to the quoted message.
+- Right-click a picture to save it.
+- Videos can be previewed before sending.
+- A bot's work for you shows one live bubble until its report replaces it.
+- Bots can steer the threads they started, and wait on threads on other computers.
+- A bot's memory gauge shows your part, and a full memory says what to free.
+- A thread shows Done only once its work has settled.
+- The permission shield keeps its mode and stays usable during a turn.
+
+## 0.2.0 (2026-12-04)
+
+- You can reply to any message in a thread.
+- Background work now shows as a small panel above the message box.
+- Videos play in a pop-out viewer.
+- PDF, Word, Excel and PowerPoint files can be previewed in Files and bot panes.
+- Right-click a file link to show it in its folder or copy its path.
+- Pick which project copy to work in before sending, and new chats reuse the last one.
+- Grok Build replaces the Grok CLI as a provider.
+- The model picker shows each provider's logo on every row.
+- A new Connections page in Settings lists your devices and this computer.
+- You can give a device a nickname that only this computer sees.
+- Agents can watch pull requests and wake up on new or edited comments.
+- A thread now lists the scheduled jobs its agent created.
+- Chats delete faster, and threads load while others are still saving.
+- Thread titles are better, and Regenerate title gives a different one.
+- Fixed updates that could get stuck and fail to install.
+
+## 0.1.5 (2026-12-02)
+
+- A floating pill window offers dictation, voice chat and quick questions to your bot.
+- The pill can record long meetings and write meeting notes, with computer audio on Windows.
+- Voice chat now works in the message box of threads and bot chats.
+- Threads, projects, bots and terminals on your other computers work like local ones.
+- Pair computers by name or IP address, add a Windows computer over SSH, or pair your phone.
+- Personal bots can move to another of your computers and be shared with your phone.
+- Bots run commands in a sandbox you can turn on or off, with network access as an option.
+- Share named secrets with a thread or bot using /secform, with expiry and single use.
+- Connect GitHub from Settings, and clone your repositories when making a project.
+- Roll any provider tool back to the version that last worked, in one click.
+- Signed macOS builds now update themselves, and background services can update too.
+- Local model servers can be connected as a provider.
+- OpenCode runs with Ask and Auto-accept edits modes and names its threads.
+- Failed provider requests are retried up to 10 times before the turn gives up.
+- Search threads also finds threads on your other computers by their messages.
+- Long threads load older messages a few turns at a time, without jumping.
+- Plan mode is gone; read-only subagents take its place.
+- Command-line tools start in about 0.1 seconds instead of about 2.
+
+## 0.1.4 (2026-11-26)
+
+- Pair your computers on the same network or over the internet, and pick what each may do.
+- Side chats let you ask a question beside a thread without adding to it.
+- Thread rows show two lines with status, branch and model, and a card when you hover.
+- Search and filter threads by computer, project or bot, including what messages say.
+- One search box now finds threads, archived threads, bots, chats and messages.
+- New thread lets you pick a project from a grid, and Add project can clone from GitHub.
+- Agents can use apps on your computer, after a short setup card.
+- OpenCode and Antigravity are now available as agent providers.
+- The Usage page shows history, limit trends and Antigravity limits.
+- New threads start and get their titles faster, and long threads open quicker.
+- Agents can start background commands and watches that report back to the thread.
+- A finished reply folds in place, and folds you open stay open.
+- Bots can use every tool a thread can, keep a checklist, and work with no time limit.
+- Bots ask before sending or changing things, and can keep pasted keys as secrets.
+- Bot faces have new colours, bigger eyes and a mascot on the empty Bots page.
+- The window is frameless with a rounded chat pane, and opens on your last view at startup.
+- The computer stays awake while threads, subagents or bots are working.
+- On Windows, a tray icon shows Mousse keeps running after you close its window.
+- Drag files out of Mousse into Finder or Explorer.
+- Errors have a Report button that drafts a GitHub issue for you.
+
+## 0.1.3 (2026-11-16)
+
+- Make, chat with and schedule personal bots that keep their memory.
+- Bots can use the browser, ask you questions with answers to tap, and remind you later.
+- Bot chats read like a messenger, with emoji reactions, find, and slash commands.
+- Pick a character and eye shape for each bot's face.
+- Agents can start and manage threads and subagents on your other computers.
+- Phones and other computers can chat with a computer's bots.
+- Edit an earlier message, or fork a thread from any finished turn.
+- The new /goal command keeps a thread working until the goal is met.
+- Reply to selected text, and send messages while a reply is still running.
+- Choose which hunks and lines to commit, and revert files or hunks from the Changes tab.
+- Themes with your own CSS, custom fonts, and an optional frosted glass composer.
+- Back and forward buttons and the open thread's path now sit in the title bar.
+- The update button also updates Claude Code, Codex and other agent tools.
+- Threads are stored in a faster database, and long threads open at their newest page.
+- Replies stream more smoothly, and the app uses less memory and graphics power.
+- Read aloud starts in about 2 seconds and uses much less memory.
+- A shortcut (Ctrl/Cmd+Shift+Space) starts and finishes dictation.
+- Describe an automation in words, and read every run in one inbox.
+- Choose a toast, system notification or sound for each thread event.
+- Threads can be private to one computer or delete themselves after a set time.
+
+## 0.1.2 (2026-11-03)
+
+- Claude Code, Codex, Cursor, Grok, Antigravity and other coding agents now run inside Mousse.
+- You can sign in a second Claude Code or Codex account from the app.
+- Use Mousse from your phone to follow threads, read live replies and send messages.
+- Sign in with a Mousse ID in one click, and your phones and computers join without a code.
+- See and run threads on your other computers from the same list, and add one over SSH.
+- Open a thread's folder on another computer in your editor, including JetBrains IDEs and Zed.
+- Read messages aloud and dictate messages with local speech models.
+- Update Mousse from inside the app, from stable or nightly releases.
+- A new side panel shows the thread's Git state, pull requests, checks and subagents.
+- Stage, commit, pull and manage branches in the app, with a suggested commit message.
+- Create a pull request from Mousse, start a thread from one, and get told about its reviews.
+- Review a turn's changes as full diffs and leave line comments for the agent.
+- Press Ctrl/Cmd+K for a command palette, Ctrl/Cmd+F to find text, and rebind shortcuts.
+- Find files by name, search file contents and mention folders in your message.
+- Replies show Mermaid diagrams, math, GitHub callouts and code highlighting in every language.
+- Each thread has a permission mode, and approval requests show inline with Approve and Deny.
+- Subagents show as cards in the chat, and Stop now stops them too.
+- Scheduled jobs pick their model and mode, and can be started by a webhook.
+- A run that hits a usage limit pauses and continues when the limit resets.
+- New chats work in their own copy of the project, and deleted threads can be restored.
+
+## 0.1.1 (2026-08-19)
+
+- Your own prompts stay pinned at the top of the chat as you scroll.
+- The app remembers your default model.
+- Thread titles come from your first words unless you pick a model to write them.
+- You can define your own agent modes in files, with their own permissions.
+- Added a new dark theme in the style of VS Code.
+- The chat shows more reliably when a reply is running or finished.
+
+## 0.1.0 (2026-08-11)
+
+- Mousse is a desktop app for chatting with AI coding agents on your projects.
+- Work in many threads at once, each with its own conversation and model.
+- Agents can read and edit files, run commands and use a built-in browser.
+- Agents can start subagents, follow their progress and stop them.
+- Type a new message while a reply is running to queue it or steer the agent.
+- Stop a reply at any time, and paste images into your message.
+- Each thread can work in its own copy of the project, so changes stay apart.
+- Undo, revert or fork a thread from any message.
+- Edit files in a built-in code editor, and use a terminal that keeps its history.
+- Sign in with ChatGPT, Grok and other providers, and see your subscription usage.
+- Keep a task list that you and the agent can both edit.
+- Use Mousse from the command line, with the same threads and models.
+- Chat with your agents from messaging apps using slash commands.
+- Choose an appearance theme, with a see-through glass window option.

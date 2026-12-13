@@ -33,6 +33,7 @@ import { NewProjectDialog } from './components/NewProjectDialog'
 import { SelectionReplyButton } from './components/SelectionReplyButton'
 import { ToastHost } from './components/ui/Toast'
 import { RemoteUpdateToast } from './components/updates/RemoteUpdateToast'
+import { WhatsNewModal } from './components/changelog/WhatsNewModal'
 import { PairLinkHost } from './components/netEngine/PairLinkHost'
 import { BugReportDialogHost } from './components/bugReports/BugReportDialog'
 import { useBugReportStore } from './stores/bugReportStore'
@@ -844,6 +845,7 @@ export default function App() {
       {profileReady && <PairLinkHost />}
       <ToastHost />
       <RemoteUpdateToast />
+      <WhatsNewModal />
       <BugReportDialogHost />
 
     </div>

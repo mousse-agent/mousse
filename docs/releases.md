@@ -14,7 +14,7 @@ Both nightly and stable builds publish only when everything passes: typecheck, l
 
 The nightly compares `master` with the commit of the newest nightly release. With no new commits it stops after that check. A failed nightly leaves no release, so the next night tries again. Run it by hand from the Actions tab (Nightly → Run workflow); tick **force** to build even without new commits.
 
-The newest 10 nightlies are kept; older ones and their tags are deleted.
+The newest 10 nightly releases are kept; older releases are deleted. Their tags stay, so the changelog can tell which nightly first had each line.
 
 Every desktop build exists for x64 and arm64: Windows (`Mousse.Setup.<version>.exe` and `Mousse.Setup.<version>-arm64.exe`), Linux (`Mousse-<version>.AppImage` and `Mousse-<version>-arm64.AppImage`) and macOS. Each packages on a runner of its own architecture, and carries the network helper built for it (see [the engine's desktop builds](net/engine-desktop-builds.md)).
 
@@ -162,6 +162,15 @@ systemctl --user restart "$UNIT"
 ```
 
 Then check it from the service's own home: `MOUSSE_HOME="$(tr '\0' '\n' < /proc/$(systemctl --user show -p MainPID --value mousse-mms)/environ | sed -n 's/^MOUSSE_HOME=//p')" ~/.local/bin/mousse-cli update status` (with your unit's name, and adding `--home` instead if the unit passes one). It shows the service ready on `V` and "Installs its own updates". Remove the old unpacked folder once the service runs on `V`; `$U.before-self-update` is the unit as it was. The CLI package (`mousse-cli-$V-linux-x86_64.AppImage`, launcher ending in `exec "$DQ/squashfs-root/mousse-cli" "\$@"`) works the same way, but only the full package's networking helper is checked by the release workflow.
+
+## The changelog
+
+`CHANGELOG.md` is what users read: Settings → General → About → Changelog lists every version newest first, and the first launch after an update shows "What's new": up to 8 highlights (the first lines) of every version since the one last used on this computer, with "See all changes" opening the full list in Settings. Both work offline: the build bundles the list into the app (`scripts/changelog.mjs`, called from `electron.vite.config.ts`).
+
+- **Adding a line.** A pull request with a change people will notice adds one line under `## Unreleased`: plain words, one short line, no jargon, no em dashes. Nobody moves lines at release time.
+- **Which version a line belongs to.** The build files each Unreleased line under the oldest release tag that contains the commit that added it (git blame), or under the version being built when no tag has it yet. A line under a `## <version> (<yyyy-mm-dd>)` heading stays there; use one to fix where an old line landed. Rewording or moving an Unreleased line counts as adding it again, so a line already released is first moved under its version heading, then reworded. A nightly's date is the day in its version; a stable release's is its tagged commit's day. Nightly builds list every nightly; stable builds list stable versions only, with the nightlies' lines folded into the stable version they led to. Before publishing a stable release, its notes can be curated by moving its lines under a `## X.Y.Z (date)` heading.
+- **Release builds need the history.** `package.yml` checks out with `fetch-depth: 0` and sets `MOUSSE_CHANGELOG_STRICT=1`, so a checkout without history or tags fails the build instead of filing every line under the new version.
+- **When "What's new" shows.** Only in a packaged build (a development build may share the installed app's user data; `MOUSSE_WHATS_NEW_IN_DEV=1` turns it on to check it), and only when this computer runs a newer version than the one whose changes it last showed (`whats-new.json` in Electron's user data folder, written atomically), and only when some version in between has lines. It never shows on a fresh install, on the same version, or after a downgrade. The first launch of the first version with this feature reads the version an in-app update replaced from `updates.json`. Closing it (Escape, the close button or a click outside) records the version; quitting without closing shows it again next launch.
 
 ## Contract versions, not component versions
 

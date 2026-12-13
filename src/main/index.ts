@@ -67,6 +67,7 @@ import {
 } from './windowResume'
 import { attachContextMenu } from './contextMenu'
 import { startDesktopUpdates, startRemoteUpdateAgent } from './updates'
+import { startWhatsNew, type WhatsNew } from './changelog/whatsNew'
 import type { RemoteUpdateAgent } from './updates/remoteUpdateAgent'
 import { freeInstallFolder, listInstallFolderProcesses } from './updates/installFolder'
 import { INSTALL_QUIT_DEADLINE_MS } from './updates/installGate'
@@ -205,6 +206,7 @@ function startGuiApp(): void {
   let resumeRecoveryAttached = false
   let devGuiPollerStop: (() => void) | null = null
   let desktopUpdater: DesktopUpdater | null = null
+  let whatsNew: WhatsNew | null = null
   let remoteUpdateAgent: RemoteUpdateAgent | null = null
   let serviceTray: import('electron').Tray | null = null
   let trayQuitRequested = false
@@ -731,6 +733,17 @@ function startGuiApp(): void {
       if (!resumeRecoveryAttached && settings) {
         attachWindowResumeRecovery(settings)
         resumeRecoveryAttached = true
+      }
+
+      // "What's new" reads the version an update replaced before the updater clears it. Optional like updates.
+      try {
+        whatsNew ??= startWhatsNew({
+          userData: app.getPath('userData'),
+          current: app.getVersion(),
+          packaged: app.isPackaged || process.env.MOUSSE_WHATS_NEW_IN_DEV === '1'
+        })
+      } catch (error) {
+        console.error('What\'s new could not start:', error instanceof Error ? error.message : String(error))
       }
 
       // Before the window, so its first request for update state has a handler. Updates are

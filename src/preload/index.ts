@@ -24,6 +24,7 @@ import type { LocalTtsModelId, LocalTtsModelStatus, NativeSpeechResult, Provider
 import type { LocalSttModelId, LocalSttModelStatus, ProviderTranscriptionRequest, ProviderTranscriptionResult } from '../shared/dictation'
 import type { WindowResizeEdge } from '../shared/windowResize'
 import { UPDATE_IPC, type UpdateChannel, type UpdateState } from '../shared/updates'
+import { WHATS_NEW_IPC, type WhatsNewState } from '../shared/changelog'
 import { REMOTE_UPDATE_IPC, type RemoteUpdateToast } from '../shared/remoteUpdates'
 import { ipcResult } from '../shared/ipcFailure'
 import type {
@@ -2011,6 +2012,11 @@ const api = {
       ipcRenderer.on('netEngine:openInviteAsk', handler)
       return () => ipcRenderer.removeListener('netEngine:openInviteAsk', handler)
     }
+  },
+  /** "What's new" after an update (src/main/changelog/whatsNew.ts): the versions to show once, then never again. */
+  whatsNew: {
+    get: (): Promise<WhatsNewState | null> => invoke(WHATS_NEW_IPC.get),
+    dismiss: (): Promise<void> => invoke(WHATS_NEW_IPC.dismiss)
   },
   /** In-app updates from GitHub Releases (src/main/updates). */
   updates: {
