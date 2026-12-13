@@ -1,6 +1,7 @@
 import { NetError, isId } from '../../../shared/net'
 import { canonicalJson } from '../../net/sync/codec'
 import type { BridgeRemoteMethod } from './capabilities'
+import { SECRET_KEEPS } from '../../../shared/secretRequests'
 import { USAGE_AGENT_LABELS, USAGE_HISTORY_RANGES, type UsageHistoryRange } from '../../../shared/usageHistory'
 import {
   REMOTE_MAX_ATTACHMENTS,
@@ -310,6 +311,22 @@ export function validateRemoteParams(
       keys(['threadId'])
       text('threadId')
       break
+    case 'secrets.requests.list':
+      keys(['threadId'])
+      text('threadId')
+      break
+    case 'secrets.requests.answer':
+      // A retry may leave the value out: the ledger matches it without one and answers the first call's result. A first
+      // call without one is refused by the service as `invalid`. The value's own checks run there, in words that never
+      // repeat it.
+      keys(['threadId', 'requestId', 'keep'], ['value'])
+      text('threadId')
+      text('requestId')
+      if (Object.hasOwn(p, 'value') && typeof p.value !== 'string') throw new NetError('bad_request')
+      if (!(SECRET_KEEPS as readonly unknown[]).includes(p.keep)) throw new NetError('bad_request')
+      break
+    case 'secrets.requests.decline':
+    case 'secrets.requests.useSaved':
     case 'orchestrator.dismissQuestions':
       keys(['threadId', 'requestId'])
       text('threadId')

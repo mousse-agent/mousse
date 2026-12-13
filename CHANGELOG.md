@@ -7,6 +7,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - A full-size picture from a bot on another computer opens faster on the phone.
+- A paired phone can answer a thread's request for a secret.
 - A message you send from your phone or another computer while a reply is starting now joins that reply instead of failing with an error.
 - In the browser, an agent waits for a scroll to stop before clicking, and says so when a box it ticks does not change.
 - You can now close a browser a bot's thread left open, and a bot can close its own old tabs.
