@@ -13453,6 +13453,7 @@ export class OrchestratorService extends EventEmitter {
     let item: QueuedMessage
     let promotedRunId: string | undefined
     let steerRunId: string | undefined
+    let joinsOnStart: string | undefined
     // A steer joins the active run, so the promoted item no longer owns a run of its own.
     const promote = (items: QueuedMessage[]): QueuedMessage[] => {
       assertQueueRevision(items, opts?.expectedRevision)
@@ -13463,6 +13464,11 @@ export class OrchestratorService extends EventEmitter {
       // the engine has now, and written on the item: nothing else can make the text join another run.
       const queued = items.find((entry) => entry.id === itemId)
       this.assertAnsweredAsSteer(threadId, queued)
+      // The turn runs but has not bound its mode yet (it is still being set up), so a message with a mode limit cannot be
+      // checked against it: the message goes first and joins the turn once its mode is known (`deliverSteersOnStart`
+      // after the bind), as a message sent while the turn is set up does.
+      joinsOnStart = this.runAwaitingBinding(threadId, queued, opts)
+      if (joinsOnStart) return this.placedToJoinOnStart(session, items, itemId, joinsOnStart, strictestMode(queued?.permissionMode, opts?.permissionCeiling))
       const bind = this.checkPromotion(threadId, queued, opts)
       steerRunId = bind.steerRunId
       const result = promoteQueuedMessageToSteer(items, itemId, bind)
@@ -13479,6 +13485,10 @@ export class OrchestratorService extends EventEmitter {
       session.queue = mutateDurableQueue(this.threadStore, threadId, promote)
     } else {
       session.queue = promote(session.queue)
+    }
+    if (joinsOnStart) {
+      this.emitQueueUpdated(threadId, session.queue)
+      return { ok: true }
     }
     this.cancelQueuedRuns([promotedRunId])
     if (
@@ -13537,23 +13547,67 @@ export class OrchestratorService extends EventEmitter {
   private steerWhenStarted(session: ThreadSession, itemId: string, expectedRevision?: string): SendNowOutcome {
     const order = (items: QueuedMessage[]): QueuedMessage[] => {
       assertQueueRevision(items, expectedRevision)
-      const pending = listPendingQueue(items).filter((entry) => !entry.internal)
-      const item = pending.find((entry) => entry.id === itemId)
-      if (!item || item.state !== 'pending') throw new QueueConflictError('queue_item_not_found', 'That message is not in the queue.')
-      // A message already targeted at this run keeps its place while it waits for the Stop hold to lift.
-      const first = new Set(pending.filter((entry) => runId
-        ? entry.steerOnStart?.runId === runId
-        : session.steerOnStart.includes(entry.id)).map((entry) => entry.id))
-      if (first.has(itemId)) return items
-      first.add(itemId)
-      // Saved with the item: the run it joins. Another run that meets it never takes it as a steer.
-      return markSteerOnStart(reorderQueuedMessages(items, [...first, ...pending.filter((entry) => !first.has(entry.id)).map((entry) => entry.id)]), itemId, runId)
+      return this.placedToJoinOnStart(session, items, itemId, runId)
     }
     const runId = this.steerTarget(session)
     session.queue = this.threadStore ? mutateDurableQueue(this.threadStore, session.threadId, order) : order(session.queue)
     session.steerOnStart.push(itemId)
     this.emitQueueUpdated(session.threadId, session.queue)
     return { ok: true }
+  }
+
+  /**
+   * `items` with the message first, after the others already waiting to join run `runId` as it starts, and saved with
+   * that run (`steerOnStart`). `limit`: the mode limit the message keeps from here on, narrowed as a promotion narrows it.
+   */
+  private placedToJoinOnStart(session: ThreadSession, items: QueuedMessage[], itemId: string, runId: string | undefined, limit?: PermissionMode): QueuedMessage[] {
+    const pending = listPendingQueue(items).filter((entry) => !entry.internal)
+    const item = pending.find((entry) => entry.id === itemId)
+    if (!item || item.state !== 'pending') throw new QueueConflictError('queue_item_not_found', 'That message is not in the queue.')
+    const narrowed = limit && item.permissionMode !== limit ? items.map((entry) => (entry.id === itemId ? { ...entry, permissionMode: limit } : entry)) : items
+    // A message already targeted at this run keeps its place while it waits for the Stop hold to lift.
+    const first = new Set(pending.filter((entry) => runId
+      ? entry.steerOnStart?.runId === runId
+      : session.steerOnStart.includes(entry.id)).map((entry) => entry.id))
+    if (first.has(itemId)) return narrowed
+    first.add(itemId)
+    // Saved with the item: the run it joins. Another run that meets it never takes it as a steer.
+    return markSteerOnStart(reorderQueuedMessages(narrowed, [...first, ...pending.filter((entry) => !first.has(entry.id)).map((entry) => entry.id)]), itemId, runId)
+  }
+
+  /** Whether the session's turn is not set up far enough to have bound its mode: it does not run yet, or has no binding. */
+  private turnAwaitsBinding(session: ThreadSession): boolean {
+    const runId = session.activeTurn?.runId
+    if (!session.activeTurn) return true
+    return Boolean(runId && this.runEngine && !this.runEngine.bindingForRun(runId))
+  }
+
+  /**
+   * Whether a message with a mode limit waits to join run `runId` once its mode is known, in the saved queue (another
+   * process may have placed it there).
+   */
+  private limitedSteerWaits(session: ThreadSession, runId: string): boolean {
+    let items: QueuedMessage[]
+    try {
+      items = this.threadStore ? readDurableQueue(this.threadStore, session.threadId) : session.queue
+    } catch (error) {
+      logDebug('OrchestratorService', 'could not read the queue for messages waiting for the turn\'s mode', error, { threadId: session.threadId })
+      return false
+    }
+    return items.some((item) => item.state === 'pending' && !item.heldAfterStop && Boolean(item.permissionMode) && item.steerOnStart?.runId === runId)
+  }
+
+  /**
+   * The run a promotion waits for: the thread's active run, when the message carries a mode limit (its own, or the
+   * caller's) and that run has not bound its turn yet, so its mode is not known. Undefined when the promotion can be
+   * checked now (`checkPromotion`), including when the caller named another run.
+   */
+  private runAwaitingBinding(threadId: string, item: QueuedMessage | undefined, opts?: { expectedRunId?: string; permissionCeiling?: PermissionMode }): string | undefined {
+    const engine = this.runEngine
+    if (!item || !engine || !strictestMode(item.permissionMode, opts?.permissionCeiling)) return undefined
+    const active = engine.getActiveRun(threadId)
+    if (!active || (opts?.expectedRunId !== undefined && opts.expectedRunId !== active.runId)) return undefined
+    return engine.bindingForRun(active.runId) ? undefined : active.runId
   }
 
   /**
@@ -13735,7 +13789,10 @@ export class OrchestratorService extends EventEmitter {
     if (!stopped && missed.some((item) => !item.heldAfterStop)) session.drainAfterSettle = true
   }
 
-  /** The turn now runs: the messages sent now while it was set up join it, in the order they were sent. */
+  /**
+   * The turn now runs: the messages sent now while it was set up join it, in the order they were sent. Called again once
+   * the turn has bound its mode: a message with a mode limit waits for that, and the ones sent after it wait with it.
+   */
   private deliverSteersOnStart(session: ThreadSession): void {
     const legacyIds = session.steerOnStart.splice(0)
     // A Stop reached the turn while it was set up: nothing joins it, and nothing runs them after it, as after a Stop of
@@ -13753,7 +13810,9 @@ export class OrchestratorService extends EventEmitter {
     const pending = items.filter((item) => item.state === 'pending' && !item.heldAfterStop && (item.steerOnStart
       ? item.steerOnStart.runId === runId
       : legacyIds.includes(item.id)))
-    for (const { id: itemId } of pending) {
+    const unbound = this.turnAwaitsBinding(session)
+    for (const { id: itemId, permissionMode } of pending) {
+      if (unbound && permissionMode) break
       try {
         this.promoteQueueItem(session.threadId, itemId, { expectedRunId: this.runEngine ? runId : undefined })
       } catch (error) {
@@ -16435,15 +16494,18 @@ export class OrchestratorService extends EventEmitter {
     this.assertAnsweredAsSteer(threadId, opts)
     // A person's steer while a turn of this thread runs here is a queue item sent now: it is taken once, by its id,
     // and a turn that never reads it (a Stop, the turn ending as it lands) puts it back first in the queue and takes
-    // its copy out of the turn, as for a queued message. A device's limit keeps the steer of its own below.
+    // its copy out of the turn, as for a queued message. A device's limit keeps the steer of its own below once the turn
+    // has bound its mode; until then (it is still set up) the text waits in the queue with the limit, after anything sent
+    // now before it, and joins the turn once its mode is known.
     const session = this.boundSession.threadId === threadId ? this.boundSession : this.sessions.get(threadId)
-    if (text.trim() && !opts?.permissionMode && session?.isTurnRunning() && !session.stopping && !session.abortRequested && !this.isThreadLeaseHeldExternally(threadId, session.executionLease?.owner.token)) {
+    if (text.trim() && (!opts?.permissionMode || !session || this.turnAwaitsBinding(session)) && session?.isTurnRunning() && !session.stopping && !session.abortRequested && !this.isThreadLeaseHeldExternally(threadId, session.executionLease?.owner.token)) {
       // The answer is complete and the turn only saves it: the text is the next turn, first in the queue, and says so.
       const followUp = Boolean(session.activeTurn?.inputClosed)
       const item = this.enqueueForThread(threadId, { content: text.trim(), ...(opts?.spoken ? { spoken: true } : {}) }, {
         source: opts?.source ?? 'steer',
         sentFrom: opts?.sentFrom,
-        localSender: opts?.localSender
+        localSender: opts?.localSender,
+        ...(opts?.permissionMode ? { permissionMode: opts.permissionMode } : {})
       })
       try {
         if (this.promoteQueueItem(threadId, item.id).ok) return followUp ? { steered: false, queued: true, item } : { steered: true, queued: false, item }
@@ -18491,6 +18553,9 @@ export class OrchestratorService extends EventEmitter {
         ...this.turnApprovals(session.threadId, engineRunId, opts)
       }, botNow?.policy ?? opts?.bot?.policy)
       turnTimingMark(session.threadId, 'bind')
+      // Its mode is known now: the messages with a mode limit sent now while it was set up join it (with the ones sent
+      // after them).
+      if (engineRunId && session.activeTurn === turn && this.limitedSteerWaits(session, engineRunId)) this.deliverSteersOnStart(session)
       // Every runtime owns its loop, context and tools and receives prior turns as a prompt preamble.
       const contextSettings = normalizeContextSettings(this.settingsStore.get().context)
       // Every thread turn is admitted to its task tree's browser grant, so a subagent on another runtime still finds the
