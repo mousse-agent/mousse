@@ -24,6 +24,14 @@ import {
 /** The bytes of records one message may carry: the rest of it is the header's. */
 const recordsBudget = (): number => engineLimits().maxMessageBytes - engineLimits().headerReserveBytes
 
+/** One read of a held reply (`EngineHostPort.heldReply`), released when its stream ends. */
+export interface HeldReplyRead {
+  bytes: Uint8Array
+  /** Throws once the caller may no longer read it: blocked meanwhile, or the result let go. */
+  check(): void
+  release(): void
+}
+
 /** What the host side of an engine session needs from the profile. */
 export interface EngineHostPort {
   rpc: Pick<DurableRpcDispatcher, 'dispatch' | 'result' | 'cancel'>
@@ -39,6 +47,13 @@ export interface EngineHostPort {
   /** The latest delta of each reply in progress on a stream, sent right after its `caughtUp`. */
   latestDeltas?(stream: StreamId): Array<{ data: unknown; key: string }>
   canFetchBlob(stream: StreamId, blob: BlobId, caller: EngineCaller): boolean
+  /**
+   * The whole of a paged routed reply held for `caller` (`ReplyPages.read`), read on `mousse.blob` with
+   * `{ t: 'reply', id }`: absent when it is no longer held or is another caller's. Throws when the caller may not read
+   * pages now (`routed.page`'s checks) or already has as many such reads under way as it may. Without this port the read
+   * is `bad_request`, as from an older computer.
+   */
+  heldReply?(caller: EngineCaller, id: string): HeldReplyRead | undefined
   /** Request artifacts: the only streams a caller writes into (its own input artifacts). */
   artifacts: {
     acceptBlob(stream: StreamId, blob: BlobId, bytes: number, sealed: boolean, caller: EngineCaller): void
@@ -299,6 +314,7 @@ export class EngineHost {
       case 'mousse.botview':
         return
       case 'mousse.blob':
+        if (first && h.t === 'reply') return this.reply(channel, h.id, caller)
         if (!first || h.t !== 'get') throw new NetError('bad_request')
         return this.blob(channel, h.stream as StreamId, h.blob as BlobId, caller)
       case 'mousse.put':
@@ -390,6 +406,39 @@ export class EngineHost {
     if (!channel.isOpen()) return
     channel.send({ t: 'done' })
     channel.end()
+  }
+
+  /** A paged routed reply read whole: the same messages as a blob read, from the bytes held for this caller. */
+  private async reply(channel: Channel, id: unknown, caller: EngineCaller): Promise<void> {
+    if (!this.port.heldReply || typeof id !== 'string' || !id.length || id.length > 64) throw new NetError('bad_request')
+    const read = this.port.heldReply(caller, id)
+    if (!read)
+      throw new NetError('stream_unknown', 'That result is no longer held. Ask for it again.', { details: { reason: 'reply_expired' } })
+    const { blobChunkBytes, blobDeadlineMs } = engineLimits()
+    // A reader that stops taking bytes does not keep them here: the read ends when the caller's own would give up.
+    let late: ReturnType<typeof setTimeout> | undefined
+    const expired = new Promise<'late'>((resolve) => (late = setTimeout(() => resolve('late'), blobDeadlineMs)))
+    try {
+      const { bytes } = read
+      channel.send({ t: 'blob', bytes: bytes.byteLength })
+      for (let at = 0; at < bytes.byteLength; at += blobChunkBytes) {
+        if (!channel.isOpen()) return
+        // Checked again before each chunk, as a page per call was: a device blocked meanwhile, or whose result was let
+        // go, gets nothing more.
+        if (at > 0) read.check()
+        channel.send({ t: 'bytes' }, [bytes.subarray(at, at + blobChunkBytes)])
+        if ((await Promise.race([channel.drained(), expired])) === 'late') {
+          channel.reset('deadline_exceeded')
+          return
+        }
+      }
+      if (!channel.isOpen()) return
+      channel.send({ t: 'done' })
+      channel.end()
+    } finally {
+      clearTimeout(late)
+      read.release()
+    }
   }
 
   private readonly stagedWrites = new WeakMap<Channel, StagedWrite>()

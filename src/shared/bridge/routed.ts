@@ -1230,8 +1230,11 @@ export const ROUTED_REPLY_MAX_BYTES = 63 * 1024
 export const ROUTED_PAGE_BYTES = 45 * 1024
 /** How long a paged result waits for the caller to fetch it. */
 export const ROUTED_PAGES_TTL_MS = 60_000
-/** Results held for one caller at once, and their bytes. A newer one pushes out the oldest. */
-export const ROUTED_PAGES_PER_CALLER = 4
+/**
+ * Results held for one caller at once, and their bytes. A newer one pushes out the oldest. Eight, so a caller that reads
+ * several pictures ahead (a thread's replies, a chat's attachments) still finds the first when it comes to fetch it.
+ */
+export const ROUTED_PAGES_PER_CALLER = 8
 export const ROUTED_PAGES_CALLER_BYTES = 32 * 1024 * 1024
 
 /** Staged values: one at most 25 MiB (the blob store's bound), per caller and in total, and how long each is kept. */
@@ -1357,6 +1360,20 @@ export const isRoutedPagedReply = (value: unknown): value is RoutedPagedReply =>
     typeof reply.paged.sha256 === 'string'
   )
 }
+
+/**
+ * A paged reply read whole on the bulk lane: `mousse.blob` with `{ t: 'reply', id }` (the paged reply's `id`) answers
+ * `{ t: 'blob', bytes }`, the reply's bytes in `bytes` messages, then `{ t: 'done' }`, as a blob read does. One stream
+ * instead of one `routed.page` call per 45 KiB; the caller checks the length and hash as it does for pages. A computer
+ * that serves it says `replyBlob: ROUTED_REPLY_BLOB_VERSION` in `net.info`; an older one is read in pages.
+ */
+export const ROUTED_REPLY_BLOB_VERSION = 1
+/**
+ * Whole reads of held replies one caller has under way at once. A read keeps its bytes until it ends, even once they
+ * are let go, so this bounds them; one more is refused busy and read in pages. Each stream already takes the link's
+ * whole bandwidth.
+ */
+export const ROUTED_REPLY_READS_PER_CALLER = 2
 
 /** What `routed.page` answers: one page of a paged reply. */
 export interface RoutedPage {

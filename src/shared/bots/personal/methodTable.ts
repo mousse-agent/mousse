@@ -8,7 +8,7 @@ import {
   type BOT_BROWSER_FILES_METHOD,
   type BotsBrowserMethod
 } from './browser'
-import { BOT_LARGE_SEND_VERSION, BOT_SHOWN_FILE_VERSION } from './remoteFiles'
+import { BOT_ATTACHMENT_WIDTH_VERSION, BOT_LARGE_SEND_VERSION, BOT_SHOWN_FILE_VERSION } from './remoteFiles'
 
 /**
  * Who on this computer may call a local method, when not every client of the profile may: `window`, only the app's own
@@ -250,8 +250,9 @@ export const BOT_METHODS = {
 
   // ---------------------------------------------------------------- another device only
   // A picture from a bot's chat, in parts; this computer's app reads the file itself.
-  // It stays until the phone app moves to `bots.chat.file` (#2023).
-  'bots.chat.attachment': { level: 'use', remote: reads(['botId', 'messageId', 'index'], ['offset']) },
+  // It stays until the phone app moves to `bots.chat.file` (#2023). Version 2: a picture drawn as wide as the box that
+  // shows it (`width`, `BOT_ATTACHMENT_WIDTH_VERSION`).
+  'bots.chat.attachment': { level: 'use', remote: reads(['botId', 'messageId', 'index'], ['offset', 'width'], BOT_ATTACHMENT_WIDTH_VERSION) },
   // A file of the bot's files folder, in pages (never SVG); this computer's app reads the file itself. Version 2: a
   // picture drawn as wide as the box that shows it (`width`), and its first page saying what it is (`describe`).
   // Version 3: a file up to 50 MiB (`BOT_LARGE_FILE_VERSION`); before, 25 MiB. Version 4: also a picture a message of

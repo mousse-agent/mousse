@@ -11,7 +11,7 @@ import {
 } from '../../../shared/bridge/routed'
 import { engineLimits } from '../../netEngine/limits'
 import type { BridgeClient } from '../peers'
-import { reassemblePagedReply } from '../routed/pages'
+import { readPagedReply } from '../routed/pages'
 
 /**
  * The Hub's engine branch (Phase 1b §9.1). An engine pairing serves the routed rows, not v1's phone API, so each
@@ -136,13 +136,13 @@ function refusal(reply: Extract<RoutedReply, { ok: false }>): NetError {
 }
 
 /**
- * The result a routed row answered: a paged reply is fetched page by page (`routed.page`) and checked, and a
- * refusal is thrown.
+ * The result a routed row answered: a paged reply is read whole on the bulk lane, or page by page (`routed.page`) from
+ * an owner that does not serve that, and checked; a refusal is thrown.
  */
 export async function routedResult(value: unknown, client: BridgeClient, signal?: AbortSignal): Promise<unknown> {
   let reply: RoutedReply
   if (isRoutedPagedReply(value))
-    reply = await reassemblePagedReply(value.paged, async (id, index): Promise<RoutedPage> => {
+    reply = await readPagedReply(value.paged, async (id, index): Promise<RoutedPage> => {
       const page = await client.rpc(
         routedNetMethod('page'),
         { id, index },
@@ -151,7 +151,8 @@ export async function routedResult(value: unknown, client: BridgeClient, signal?
       if (!isRoutedReply(page)) throw new NetError('bad_request')
       if (!page.ok) throw refusal(page)
       return page.result as RoutedPage
-    })
+      // Whole on the bulk lane over an engine session; an owner that does not serve that is read in pages.
+    }, client.getHeldReply ? (paged) => client.getHeldReply!(paged.id, paged.bytes, signal ? { signal } : {}) : undefined)
   else if (isRoutedReply(value)) reply = value
   else throw new NetError('bad_request')
   if (!reply.ok) throw refusal(reply)
