@@ -10,7 +10,7 @@ import { usageWatch } from '../../protocol/usageWatch'
  * `usage.limits`: the limits of every provider this computer's Usage page lists, for the person's own devices (the
  * `read` grant), whether or not this computer has bots. It answers from the readings this computer keeps for its own
  * page, and keeps each provider read for a lease through the same watch a window's ring uses (`usageWatch.ts`), so the
- * provider's cadence, cache and backoff hold and a device adds no reads of its own.
+ * provider's cadence, cache and backoff hold: asking can start a read that is due, never one sooner.
  *
  * Only what a device draws leaves: each limit's window, the share left and when it resets, the plan, and who the limits
  * belong to as the provider itself reported it (its email and organization). Never a key, a proxy address, credit
