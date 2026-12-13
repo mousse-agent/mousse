@@ -44,20 +44,6 @@
       "expiresAt": "2026-12-13T15:49:40.542Z"
     },
     {
-      "task": "issue-3101-stable-cli-shim",
-      "session": "animatrix-k-87ac39",
-      "machine": "animatrix-k",
-      "branch": "issue-3101-stable-cli-shim",
-      "paths": [
-        "src/mms/netEngine/ssh/remote.ts",
-        "src/main/index.ts",
-        "src/main/updates/index.ts",
-        "src/main/netHelperEntry.ts"
-      ],
-      "claimedAt": "2026-12-13T13:51:40.767Z",
-      "expiresAt": "2026-12-13T15:51:40.767Z"
-    },
-    {
       "task": "mousse/fix-antigravity-update-already-in-progress",
       "session": "Aeonix-1bdb69",
       "machine": "Aeonix",
