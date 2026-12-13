@@ -172,8 +172,9 @@ export interface ProviderUsage {
   /** How the provider is signed in, for a pi-ai provider (an API key or OAuth). */
   authType?: ProviderAuthType
   /**
-   * The signed-in account the limits belong to, as the provider itself reports it with the reading (never read from a
-   * credentials file). Absent when the provider does not say.
+   * The signed-in account the limits belong to, as the provider itself reports it: with the reading, or in what its
+   * own client recorded for the account that read it (Antigravity's log). Never read from a keyring. Absent when the
+   * provider does not say.
    */
   signedInAs?: UsageAccountIdentity
 }
