@@ -3,13 +3,15 @@ import type { Thread } from '../../../shared/types'
 import { parseQualifiedId } from '../../../shared/threadRef'
 import type { NodeId } from '../../../shared/net'
 import { useAppStore } from '../../stores/appStore'
-import { followSideThread, loadSideChat, useSideChatsStore } from '../../stores/sideChatsStore'
-import { ArrowUpRight, X } from '../../lib/icons'
+import { followSideThread, loadSideChat, refreshSideChat, useSideChatsStore } from '../../stores/sideChatsStore'
+import { ArrowUpRight, RefreshCw, X } from '../../lib/icons'
 import { setThreadHidden } from '../../lib/threadActions'
 import { readUnlistedThread } from '../../lib/unlistedThreads'
 import { UNKNOWN_COMPUTER_NAME, useComputer } from '../../lib/computers'
 import { ComputerBadgeView } from '../ComputerBadge'
 import { OrchestratorChat } from '../OrchestratorChat'
+import { ipcErrorLine } from '../../lib/errorText'
+import '../../styles/computers.css'
 import './sideChats.css'
 
 export type SideThreadKind = 'sideChat' | 'subagent' | 'botThread'
@@ -112,6 +114,15 @@ export function SideThreadColumn({ threadId, thread: providedThread, kind, fallb
             )}
           </div>
         </header>
+      )}
+      {/* The copy on screen could not be read again, even after quiet retries: it stays, with this note and Retry. */}
+      {loadError && hasMessages && (
+        <div className="thread-computer-bar side-thread-stale" data-state="cached" data-cached role="status">
+          <span className="thread-computer-bar-text" title={ipcErrorLine(loadError) || loadError}>Couldn't refresh this thread</span>
+          <button type="button" className="thread-computer-bar-retry" onClick={() => void refreshSideChat(threadId)}>
+            <RefreshCw size={12} aria-hidden="true" />Retry
+          </button>
+        </div>
       )}
       {loadError && !hasMessages ? (
         <div className="side-thread-state" role="status">

@@ -130,11 +130,47 @@ function withoutTakenBack(current: readonly ChatMessage[], copy: readonly ChatMe
 }
 
 /**
- * Reads `threadId`'s whole transcript and follows it from now on. A copy shown before stays on screen while it runs,
- * unless its computer refuses this one the thread: then the copy goes and the panel says why.
+ * Answers that the thread is gone, or no longer this computer's to read: its computer refuses this one (`denied`), or
+ * no longer has it for this one (deleted, or made private there: `thread_not_found`). A copy of it is not shown.
  */
-export async function loadSideChat(threadId: string): Promise<void> {
+const GONE_CODES: ReadonlySet<string> = new Set(['thread_not_found', 'stream_unknown', 'not_found', 'forbidden'])
+
+function refusesThread(error: unknown): boolean {
+  if (computerFailureKind(error) === 'denied') return true
+  const code = error && typeof error === 'object' ? (error as { code?: unknown }).code : undefined
+  return typeof code === 'string' && GONE_CODES.has(code)
+}
+
+/**
+ * The waits before each quiet retry of a read that failed while a copy is on screen (a busy, slow or offline
+ * computer): sooner at first, about a minute in all. Then the panel says it couldn't refresh, with Retry.
+ */
+export const SIDE_READ_RETRY_MS: readonly number[] = [2_000, 4_000, 8_000, 16_000, 30_000]
+/** The newest read of each thread: a retry of an older one does nothing. */
+const readTurns = new Map<string, number>()
+let lastReadTurn = 0
+const retries = new Map<string, ReturnType<typeof setTimeout>>()
+
+function stopRetrying(threadId: string): void {
+  const timer = retries.get(threadId)
+  if (timer !== undefined) clearTimeout(timer)
+  retries.delete(threadId)
+}
+
+/**
+ * Reads `threadId`'s whole transcript and follows it from now on. A copy shown before stays on screen while it runs. A
+ * read that fails behind a copy is tried again quietly (`SIDE_READ_RETRY_MS`) while a panel shows the thread; one that
+ * says the thread is gone or refused clears the copy, so the panel says why. `retry`: a later attempt of a read
+ * (`turn`), or a read whose failure is said at once (`attempt` past the last wait).
+ */
+export async function loadSideChat(threadId: string, retry?: { turn?: number; attempt: number }): Promise<void> {
   const profileId = useAppStore.getState().profileId
+  const turn = retry?.turn ?? ++lastReadTurn
+  if (retry?.turn === undefined) {
+    readTurns.set(threadId, turn)
+    stopRetrying(threadId)
+  }
+  const stillCurrent = () => readTurns.get(threadId) === turn && useAppStore.getState().profileId === profileId
   startTranscript(threadId)
   const copy = useSideChatsStore.getState().transcripts[threadId] ?? []
   try {
@@ -143,8 +179,17 @@ export async function loadSideChat(threadId: string): Promise<void> {
     writeTranscript(threadId, (current) => reconcileMessageSnapshot([...withoutTakenBack(current, copy, messages)], messages))
     useSideChatsStore.setState((state) => ({ loaded: { ...state.loaded, [threadId]: true } }))
   } catch (caught) {
-    if (useAppStore.getState().profileId !== profileId) return
-    const refused = computerFailureKind(caught) === 'denied'
+    if (!stillCurrent()) return
+    const refused = refusesThread(caught)
+    const attempt = retry?.attempt ?? 0
+    const behindCopy = !refused && Boolean(useSideChatsStore.getState().transcripts[threadId]?.length)
+    if (behindCopy && attempt < SIDE_READ_RETRY_MS.length && shownThreads.has(threadId)) {
+      retries.set(threadId, setTimeout(() => {
+        retries.delete(threadId)
+        if (stillCurrent() && shownThreads.has(threadId)) void loadSideChat(threadId, { turn, attempt: attempt + 1 })
+      }, SIDE_READ_RETRY_MS[attempt]))
+      return
+    }
     useSideChatsStore.setState((state) => ({
       ...(refused && state.transcripts[threadId] ? { transcripts: { ...state.transcripts, [threadId]: [] } } : {}),
       loaded: { ...state.loaded, [threadId]: true },
@@ -153,6 +198,11 @@ export async function loadSideChat(threadId: string): Promise<void> {
   }
   // Its panel closed while it was read: the copy it grew is held to the limits.
   if (!shownThreads.has(threadId) && shownOrder.includes(threadId)) trimKept()
+}
+
+/** The panel's Retry: the thread is read again now, and a failure is said at once rather than tried again quietly. */
+export function refreshSideChat(threadId: string): Promise<void> {
+  return loadSideChat(threadId, { attempt: SIDE_READ_RETRY_MS.length })
 }
 
 /** Writes an optimistic prompt to the transcript of the thread it was sent to. */
@@ -265,8 +315,12 @@ export function followSideThread(threadId: string): () => void {
     offReconnect()
     const panels = (shownThreads.get(threadId) ?? 1) - 1
     if (panels > 0) shownThreads.set(threadId, panels)
-    else shownThreads.delete(threadId)
-    noteShown(threadId)
+    else {
+      shownThreads.delete(threadId)
+      stopRetrying(threadId)
+    }
+    // A panel of the profile before keeps nothing in this one's copies.
+    if (useAppStore.getState().profileId === profileId) noteShown(threadId)
     unwatch()
     trimKept()
     void window.mousse.threads.focus(threadId, false).catch(() => undefined)
@@ -277,6 +331,8 @@ export function followSideThread(threadId: string): () => void {
 useAppStore.subscribe((state, previous) => {
   if (state.profileId === previous.profileId) return
   shownOrder.splice(0)
+  for (const threadId of [...retries.keys()]) stopRetrying(threadId)
+  readTurns.clear()
   useSideChatsStore.setState({ transcripts: {}, loaded: {}, loadErrors: {} })
 })
 

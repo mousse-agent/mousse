@@ -6,7 +6,8 @@
  *
  * Inputs: the panel closed and opened again; the panel switched to another thread and back; a thread shown in the main
  * view before; a thread never shown (Connecting…, the control); a read that never answers (a slow or busy computer);
- * rows undone there while the panel was closed, down to none; a computer that now refuses the thread; a read that
+ * rows undone there while the panel was closed, down to none; a computer that now refuses the thread, or no longer has
+ * it for this one (deleted, or made private there); a busy computer, briefly and for over a minute; a read that
  * finishes after the panel closed; a ninth thread; another profile.
  */
 import { act, createElement } from 'react'
@@ -84,6 +85,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  vi.useRealTimers()
   act(() => root.unmount())
   host.remove()
   document.body.innerHTML = ''
@@ -100,6 +102,7 @@ const show = (threadId: string | null) => act(async () => {
 const shownText = () => host.querySelector('[data-side-thread-id]')?.textContent ?? ''
 const composer = () => host.querySelector<HTMLTextAreaElement>('[data-side-thread-id] textarea')
 const connecting = () => composer()?.placeholder === CONNECTING_TEXT
+const retryButton = () => [...host.querySelectorAll<HTMLButtonElement>('[data-side-thread-id] button')].find((button) => button.textContent?.trim() === 'Retry')
 
 /** Opens `threadId` in the panel and lets its read answer with `rows`. */
 async function openAndRead(threadId: string, rows: ChatMessage[]): Promise<void> {
@@ -178,14 +181,72 @@ it('lets the copy go and says why when its computer now refuses this one the thr
   expect(host.querySelector('[data-side-thread-id] button.settings-btn')?.textContent).toBe('Retry')
 })
 
-it('keeps the copy on screen when the read fails for a blip', async () => {
+it('lets the copy go when its computer no longer has the thread for this one (deleted, or made private there)', async () => {
   await openAndRead(LOKI, [row('u1', 1), row('a1', 2)])
   await show(null)
-  getMessages.mockRejectedValueOnce(Object.assign(new Error('Studio is busy'), { code: 'computer_busy' }))
+  getMessages.mockRejectedValueOnce(Object.assign(new Error('Thread not found'), { code: 'thread_not_found', details: { node: NODE } }))
   await show(LOKI)
-  await vi.waitFor(() => expect(useSideChatsStore.getState().loaded[LOKI]).toBe(true))
+  await vi.waitFor(() => expect(shownText()).toContain('Thread not found'))
+  expect(shownText()).not.toContain('said a1')
+  expect(retryButton()).toBeDefined()
+})
+
+const busy = () => Object.assign(new Error('Studio is busy'), { code: 'rate_limited', details: { node: NODE } })
+const COULD_NOT_REFRESH = "Couldn't refresh this thread"
+const settle = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+
+it('tries a read that failed behind the copy again quietly, and takes the one that gets through', async () => {
+  await openAndRead(LOKI, [row('u1', 1), row('a1', 2)])
+  await show(null)
+  vi.useFakeTimers()
+  getMessages.mockRejectedValueOnce(busy()).mockRejectedValueOnce(busy()).mockResolvedValueOnce([row('u1', 1), row('a1', 2), row('u2', 3), row('a2', 4)])
+  await show(LOKI)
+  await settle(0)
+  // The copy stays, with no Connecting… and nothing said about the failure.
+  expect(shownText()).toContain('said a1')
+  expect(shownText()).not.toContain(COULD_NOT_REFRESH)
+  expect(connecting()).toBe(false)
+  await settle(2_000)
+  expect(getMessages).toHaveBeenCalledTimes(3)
+  await settle(4_000)
+  expect(getMessages).toHaveBeenCalledTimes(4)
+  expect(shownText()).toContain('said a2')
+  expect(shownText()).not.toContain(COULD_NOT_REFRESH)
+})
+
+it("says it couldn't refresh, with Retry, only after about a minute of failed reads, and keeps the copy", async () => {
+  await openAndRead(LOKI, [row('u1', 1), row('a1', 2)])
+  await show(null)
+  vi.useFakeTimers()
+  getMessages.mockRejectedValue(busy())
+  await show(LOKI)
+  await settle(55_000)
+  expect(shownText()).not.toContain(COULD_NOT_REFRESH)
+  await settle(10_000)
+  expect(shownText()).toContain(COULD_NOT_REFRESH)
   expect(shownText()).toContain('said a1')
   expect(connecting()).toBe(false)
+  // The first read, the read on opening again, and five quiet retries.
+  expect(getMessages).toHaveBeenCalledTimes(7)
+  // Retry reads again at once; the note goes when the read gets through.
+  getMessages.mockResolvedValueOnce([row('u1', 1), row('a1', 2), row('u2', 3), row('a2', 4)])
+  await act(async () => { retryButton()!.click() })
+  await settle(0)
+  expect(getMessages).toHaveBeenCalledTimes(8)
+  expect(shownText()).toContain('said a2')
+  expect(shownText()).not.toContain(COULD_NOT_REFRESH)
+})
+
+it('stops retrying when the panel closes', async () => {
+  await openAndRead(LOKI, [row('u1', 1), row('a1', 2)])
+  await show(null)
+  vi.useFakeTimers()
+  getMessages.mockRejectedValue(busy())
+  await show(LOKI)
+  await settle(0)
+  await show(null)
+  await settle(120_000)
+  expect(getMessages).toHaveBeenCalledTimes(2)
 })
 
 it('holds a copy that grew after its panel closed to the size limit', async () => {
