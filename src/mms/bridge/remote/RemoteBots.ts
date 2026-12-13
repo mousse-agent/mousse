@@ -1,4 +1,5 @@
 import { botActionRefusalText, isBotActionRefusalCode } from '../../../shared/bots/personal/actionRefusal'
+import type { BotBrowserRefusalReason } from '../../bots/browser/BotTabs'
 import { GUARDRAIL_RANGES } from '../../../shared/settings'
 import { MAX_RELAY_NEWS_QUESTIONS } from '../../../shared/bots/personal/botMessages'
 import { BOT_OFFERS_REPORTED, MAX_OFFER_TO_CHARS, isBotOfferOutcome, isOfferId, isOffersTaken, isRunToken, offerCardFor, type BotOfferOutcome } from '../../../shared/bots/personal/offers'
@@ -875,6 +876,9 @@ export function remoteAppletStatePage(state: unknown, offset: number): RemoteApp
   return { size: json.length, offset, hash, dataB64: json.subarray(offset, offset + REMOTE_APPLET_PAGE_BYTES).toString('base64') }
 }
 
+/** Why a bot's browser could not open for its owner (`BotTabs.open`), passed on as `browser_<reason>`. */
+const BOT_BROWSER_REFUSALS: ReadonlySet<string> = new Set(['no_window', 'tab_not_ready', 'tab_in_use', 'tab_held'] satisfies BotBrowserRefusalReason[])
+
 /** An engine refusal as a plain error; it never becomes an uncertain outcome. */
 function refusal(error: unknown): never {
   if (error instanceof NetError) throw error
@@ -898,6 +902,12 @@ function refusal(error: unknown): never {
   if (code === 'agent_hops_exceeded') throw new NetError('conflict', message, { details: { reason: code } })
   // A browser hold that ended (taken back, run out): the window says it no longer holds it.
   if (code === 'hold_ended') throw new NetError('conflict', message, { details: { reason: 'hold_ended' } })
+  // A bot's browser that could not open here, with why (`BotBrowserRefusalReason`): the device's window says it in its
+  // own words, since a refusal's message does not travel.
+  if (code === 'setup_required' || code === 'human_controlled') {
+    const why = (error as { details?: { reason?: unknown } }).details?.reason
+    if (typeof why === 'string' && BOT_BROWSER_REFUSALS.has(why)) throw new NetError('conflict', message, { details: { reason: `browser_${why}` } })
+  }
   // A sandbox change made from a view that is no longer current: the window reads the setting again.
   if (code === 'stale') throw new NetError('conflict', message, { details: { reason: 'stale' } })
   // A kept background command no longer waiting (answered on another device, dropped): nothing started.

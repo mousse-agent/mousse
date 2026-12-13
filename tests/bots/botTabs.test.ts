@@ -65,6 +65,9 @@ function fixture(options: { window?: boolean; tabs?: string[]; facts?: Record<st
     }),
     workspaceDataDir: (workspaceId: string) => { removedDirs.push(workspaceId); return `/nonexistent-mousse-test/${workspaceId}` },
     sessions: {
+      // The in-app sessions open on the bot's tabs now, as the profile's inventory lists them.
+      listThreadSessions: () => opened.filter((open) => open.target?.backend === 'electron-attached').map((_open, index) => ({ id: `session_${index + 1}`, backend: 'electron-attached', lifecycle: 'ready' }))
+        .filter((record) => !closedSessions.some((closed) => closed.sessionId === record.id)),
       tabs: vi.fn(async () => ({})),
       // `closeTab`: the session's own tab closes with it in the window, even as its only tab.
       close: vi.fn(async (context: BrowserToolContext, sessionId: string, options?: { closeTab?: boolean }) => {
@@ -422,9 +425,10 @@ describe('a bot run through the profile\'s real browser service', () => {
       const answered = await second
       expect(answered.isError, answered.text).toBe(false)
       expect(opens.map((params) => [params.uiTabId, params.threadId, params.runId])).toEqual([['bot_tab_1', HOME, 'run_chat'], ['bot_tab_2', HOME, 'run_work']])
-      // The owner signs in from a phone: a session opens on the bot's tab, and the phone's view holds that tab.
+      // The owner signs in from a phone while both runs use their tabs: the phone's view holds the tab a run has open,
+      // and no session of the owner's is opened on a tab a run drives (the window would refuse it).
       const signIn = await bots.open(BOT, undefined, { viewId: 'view_phone', connectionId: 'remote:nod_phone' })
-      expect(opens.at(-1)).toMatchObject({ uiTabId: 'bot_tab_1', threadId: HOME, runId: `owner-${BOT}` })
+      expect(opens).toHaveLength(2)
       expect(signIn.hold).toBeDefined()
     } finally {
       for (const registration of registered) service.unregisterAttachment(registration, owner)

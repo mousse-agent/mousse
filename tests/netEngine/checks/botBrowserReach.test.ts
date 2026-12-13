@@ -84,6 +84,25 @@ describe('a bot’s browser of another computer, as that computer loses the devi
     asked.length = 0
   }, 60_000)
 
+  it('says why the bot’s browser could not open there, in plain words, not as a bare conflict', async () => {
+    // No window on the bot's computer: its real `open` refuses (reason `no_window`), as when its app is closed.
+    await expect(fromWindow('bots.browser.open', { botId: q, viewId: 'view_reach_open' }))
+      .rejects.toMatchObject({ code: 'setup_required', message: expect.stringMatching(/^Open Mousse on .+ to use this bot's browser, then try again\.$/) })
+    // A tab a person has control of there (the bot's own refusal, with its reason), and one another run of the bot uses.
+    const open = vi.spyOn(owner.mms.botBrowsers, 'open')
+      .mockRejectedValueOnce(new BrowserAutomationError({ code: 'human_controlled', message: 'You have control of this tab; resume the agent to continue', details: { reason: 'tab_held' } }))
+      .mockRejectedValueOnce(new BrowserAutomationError({ code: 'human_controlled', message: 'This browser tab is in use by another agent execution', details: { reason: 'tab_in_use' } }))
+      .mockRejectedValueOnce(new BrowserAutomationError({ code: 'setup_required', message: 'The in-app browser did not connect in time. Keep the Mousse window open and retry.', details: { reason: 'tab_not_ready' } }))
+    await expect(fromWindow('bots.browser.open', { botId: q, viewId: 'view_reach_open' }))
+      .rejects.toMatchObject({ code: 'human_controlled', message: expect.stringMatching(/^Someone has control of this bot's browser on .+\. Give it back from the view that holds it, then try again\.$/) })
+    await expect(fromWindow('bots.browser.open', { botId: q, viewId: 'view_reach_open' }))
+      .rejects.toMatchObject({ code: 'human_controlled', message: expect.stringMatching(/^Another run of this bot is using its browser on .+ now\. Try again in a moment\.$/) })
+    await expect(fromWindow('bots.browser.open', { botId: q, viewId: 'view_reach_open' }))
+      .rejects.toMatchObject({ code: 'setup_required', message: expect.stringMatching(/^Mousse on .+ did not get this bot's browser tab ready in time\./) })
+    open.mockRestore()
+    asked.length = 0
+  }, 60_000)
+
   it('ends a device’s hold at once when its connection drops', async () => {
     await viewer.dispatch('bots.browser.hold', { botId: q, viewId: 'view_reach_1', request: { op: 'take' } })
     expect(asked).toContain(`hold take remote:${viewerOnOwner}`)

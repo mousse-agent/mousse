@@ -380,6 +380,11 @@ export class ThreadBrowsers {
     return inApp
   }
 
+  /** Whether a person holds the thread's in-app tab from a view elsewhere now (a bot's run leaves that tab alone). */
+  inAppHeld(threadId: string): boolean {
+    return this.attached.get(threadId)?.viewer.held === true
+  }
+
   /** Called with the thread whose browser a view held until its window went away (its lease ran out). */
   onHoldExpired(listener: ((threadId: string) => void) | undefined): void {
     this.expired = listener
