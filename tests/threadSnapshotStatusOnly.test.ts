@@ -89,6 +89,32 @@ describe('thread.snapshot statusOnly', () => {
     expect(reads).toBeGreaterThan(0)
   })
 
+  it('changes the mark when a value a loaded transcript shows becomes a secret, and the next full read masks it', async () => {
+    const value = 'sk-test-Q7r2Vb9Lm4Xc8Np1'
+    const thread = mms.threads.createThread('Pasted', undefined, undefined, { started: true })
+    mms.threads.mutateThreadData(thread.id, () => ({ messages: [message('u1', `use ${value}`, { role: 'user' })] }))
+    mms.orchestrator.getOrCreateSession(thread.id)
+    const held = await dispatchMethod(ctx(), 'thread.snapshot', { threadId: thread.id }) as { messagesMark?: string; messages: ChatMessage[] }
+    expect(held.messages[0].content).toContain(value)
+
+    mms.secretVault.store('TEST_KEY', value, { keep: 'thread', threadId: thread.id })
+    const status = await dispatchMethod(ctx(), 'thread.snapshot', { threadId: thread.id, transcript: false, statusOnly: true }) as { messagesMark?: string }
+    expect(status.messagesMark).not.toBe(held.messagesMark)
+    const full = await dispatchMethod(ctx(), 'thread.snapshot', { threadId: thread.id }) as { messagesMark?: string; messages: ChatMessage[] }
+    expect(full.messages[0].content).not.toContain(value)
+  })
+
+  it('keeps the mark when the steer poll reads the queue again and finds it unchanged', async () => {
+    const thread = mms.threads.createThread('Polled', undefined, undefined, { started: true })
+    mms.orchestrator.getOrCreateSession(thread.id)
+    const orchestrator = mms.orchestrator as unknown as { loadedSession(id: string): object; refreshSessionQueueFromDisk(session: object, opts?: { poll?: boolean }): void }
+    const session = orchestrator.loadedSession(thread.id)
+    orchestrator.refreshSessionQueueFromDisk(session)
+    const before = mms.orchestrator.transcriptMark(thread.id)
+    orchestrator.refreshSessionQueueFromDisk(session, { poll: true })
+    expect(mms.orchestrator.transcriptMark(thread.id)).toBe(before)
+  })
+
   it('changes the mark with every message and queue change a window is sent, and keeps it while nothing changes', async () => {
     const provider = mms.providerAuth.models.getProviders().find((item) => mms.providerAuth.models.getModels(item.id).length)!
     const model = mms.providerAuth.models.getModels(provider.id)[0]

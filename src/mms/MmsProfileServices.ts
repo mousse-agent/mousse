@@ -1744,6 +1744,7 @@ export class MmsProfileServices {
       ancestorsOf: (threadId) => threadAncestors(this.threads, threadId),
       threadBusy: (threadId) => secretThreadBusy(threadId, this.orchestrator, this.runEngine),
       changed: () => {
+        this.orchestrator.noteSecretsChanged()
         this.secretsChanged.emit('changed')
         this.secretShares?.storeChanged()
       },

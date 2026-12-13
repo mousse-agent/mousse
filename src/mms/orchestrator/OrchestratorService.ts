@@ -12239,7 +12239,8 @@ export class OrchestratorService extends EventEmitter {
       // its last full read it takes those items again, without finding the thread's folder (`peekUnchangedDurableQueue`).
       const unchanged = poll ? peekUnchangedDurableQueue(session.threadId) : undefined
       if (unchanged) {
-        session.queue = unchanged
+        // Kept when equal: a new copy of the same queue would change the transcript mark and make windows reload.
+        if (!isDeepStrictEqual(session.queue, unchanged)) session.queue = unchanged
         return
       }
       if (!this.threadStore.getThread(session.threadId)) return
@@ -13101,7 +13102,16 @@ export class OrchestratorService extends EventEmitter {
     for (const item of this.withQueueWait(threadId, listPendingQueue(session.queue).filter((item) => !item.internal))) {
       waits += `${item.waitsFor ?? ''}${item.sendsNext ? 'n' : ''}${item.steerMissed ? 'm' : ''},`
     }
-    return `${TRANSCRIPT_MARK_PROCESS}:${session.transcriptRevision}:${waits}`
+    return `${TRANSCRIPT_MARK_PROCESS}:${this.secretsGeneration}:${session.transcriptRevision}:${waits}`
+  }
+
+  /**
+   * Counts changes to the stored secrets (`noteSecretsChanged`). A value that becomes a secret is masked in a loaded
+   * transcript only when it is next read, so every transcript mark changes with it and windows read the masked copy.
+   */
+  private secretsGeneration = 0
+  noteSecretsChanged(): void {
+    this.secretsGeneration += 1
   }
 
   private emitQueueUpdated(threadId: string, items: QueuedMessage[]): void {
