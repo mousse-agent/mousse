@@ -385,8 +385,15 @@ export class ElectronAttachedBrowserBackend {
         return guest
       },
       drivenByOther: (uiTabId, sessionId) => this.drivenByOther(uiTabId, sessionId),
-      drivenByOtherThread: (uiTabId, sessionId, threadId) => [...this.sessions.values()].some((session) => session.id !== sessionId && session.drives(uiTabId)
-        && session.controlState().owner !== 'disconnected' && session.record().threadId !== threadId),
+      // Another run of the same bot gives way; another thread's agent, a person holding the tab, or the owner's own session
+      // on it (a view on a phone or another computer, `owner-` runs) never does.
+      drivenByOtherThanOwnRuns: (uiTabId, sessionId, threadId) => [...this.sessions.values()].some((session) => {
+        if (session.id === sessionId || !session.drives(uiTabId)) return false
+        const owner = session.controlState().owner
+        if (owner === 'disconnected') return false
+        const record = session.record()
+        return record.threadId !== threadId || owner === 'human' || String(record.runId ?? '').startsWith('owner-')
+      }),
       ownBotTab: (uiTabId, threadId) => window.ownBotTab?.(uiTabId, threadId) === true,
       open: (input, signal) => window.open(input, signal),
       closable: (uiTabId, threadId) => window.closable(uiTabId, threadId),

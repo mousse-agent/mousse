@@ -581,6 +581,14 @@ describe('an agent\'s tabs', () => {
     const closed = await h.tabsCall(chat.id, 'tabs.close', { tabId: byTitle(await h.listTabs(chat.id), 'uitab_b').id })
     expect(closed.ok, JSON.stringify(closed.error)).toBe(true)
     expect(h.window.closed).toEqual(['uitab_b'])
+    // The owner's own session on a bot tab (a view on a phone or another computer) keeps it open.
+    h.add('uitab_d', threadId)
+    h.botTabs.add('uitab_d')
+    const viewer = await h.backend.call(req('session.open', { uiTabId: 'uitab_d', threadId, runId: 'owner-bot_1' }))
+    expect(viewer.ok, JSON.stringify(viewer.error)).toBe(true)
+    const kept = await h.tabsCall(chat.id, 'tabs.close', { tabId: byTitle(await h.listTabs(chat.id), 'uitab_d').id })
+    expect(kept.error).toMatchObject({ code: 'invalid_action', message: expect.stringContaining('Another agent is using this tab') })
+    expect(h.window.closed).toEqual(['uitab_b'])
     // A tab its owner took back is not the bot's to close while another run drives it.
     h.add('uitab_c', threadId)
     const again = await h.backend.call(req('session.open', { uiTabId: 'uitab_c', threadId, runId: 'run_other' }))
