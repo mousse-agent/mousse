@@ -127,12 +127,18 @@ function releasedLines({ git, file, lines, listed }) {
         .filter((version) => VERSION.test(version) && listed(version))
         .sort(compareVersions)
       const version = tags[0]
-      byCommit.set(sha, version ? { version, date: git(['log', '-1', '--format=%cs', `v${version}`]).trim() } : null)
+      byCommit.set(sha, version ? { version, date: releaseDate(git, version) } : null)
     }
     const found = byCommit.get(sha)
     if (found) result.set(line, found)
   }
   return result
+}
+
+/** A nightly's build day is in its version; a stable release's is its tagged commit's day. */
+function releaseDate(git, version) {
+  const nightly = /-nightly\.(\d{4})(\d{2})(\d{2})\./.exec(version)
+  return nightly ? `${nightly[1]}-${nightly[2]}-${nightly[3]}` : git(['log', '-1', '--format=%cs', `v${version}`]).trim()
 }
 
 function runGit(cwd) {

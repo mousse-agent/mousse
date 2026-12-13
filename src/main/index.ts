@@ -737,7 +737,11 @@ function startGuiApp(): void {
 
       // "What's new" reads the version an update replaced before the updater clears it. Optional like updates.
       try {
-        whatsNew ??= startWhatsNew({ userData: app.getPath('userData'), current: app.getVersion() })
+        whatsNew ??= startWhatsNew({
+          userData: app.getPath('userData'),
+          current: app.getVersion(),
+          packaged: app.isPackaged || process.env.MOUSSE_WHATS_NEW_IN_DEV === '1'
+        })
       } catch (error) {
         console.error('What\'s new could not start:', error instanceof Error ? error.message : String(error))
       }

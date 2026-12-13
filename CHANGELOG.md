@@ -2,7 +2,7 @@
 
 What changed in each version of Mousse, newest first. The app shows this list in Settings and, after an update, in "What's new".
 
-Add one line under Unreleased for each change people will notice. Write plain, simple English, one short line per change, with no jargon and no em dashes. Each build files the Unreleased lines under its own version, so nobody moves them at release time.
+Add one line under Unreleased for each change people will notice. Write plain, simple English, one short line per change, with no jargon and no em dashes. Each build files the Unreleased lines under its own version, so nobody moves them at release time. Put the changes people will notice most first: "What's new" shows the first 8 lines of each version.
 
 ## Unreleased
 

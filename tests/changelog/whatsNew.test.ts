@@ -25,7 +25,7 @@ const seenFile = () => join(dir, 'whats-new.json')
 const readSeen = () => JSON.parse(readFileSync(seenFile(), 'utf8')) as { seen?: string }
 /** One launch of `current`, as main starts it, answering through the registered handlers. */
 function launch(current: string) {
-  startWhatsNew({ userData: dir, current })
+  startWhatsNew({ userData: dir, current, packaged: true })
   return {
     get: () => handlers.get(WHATS_NEW_IPC.get)!({}),
     dismiss: () => handlers.get(WHATS_NEW_IPC.dismiss)!({})
@@ -94,6 +94,13 @@ describe('the record across launches', () => {
   it('an install that did not apply is not an update', async () => {
     writeFileSync(join(dir, 'updates.json'), JSON.stringify({ install: { from: '0.2.0', to: '0.2.1', at: 1 } }))
     expect(await launch('0.2.0').get()).toBeNull()
+  })
+
+  it('a development build neither shows nor records anything, so the installed app keeps its record', () => {
+    writeFileSync(seenFile(), JSON.stringify({ seen: '0.2.1-nightly.20261213.280' }))
+    expect(startWhatsNew({ userData: dir, current: '0.2.1', packaged: false })).toBeNull()
+    expect(handlers.has(WHATS_NEW_IPC.get)).toBe(false)
+    expect(readSeen()).toEqual({ seen: '0.2.1-nightly.20261213.280' })
   })
 
   it('a write that fails (full disk) keeps the old record whole and never throws', () => {

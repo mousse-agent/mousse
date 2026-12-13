@@ -15,7 +15,7 @@ import { Select } from '../ui/Select'
 import { SettingsGroup, SettingsRow, Switch } from './SettingsRow'
 import { RunSettingsGroup } from './RunSettingsGroup'
 import { NotificationSettingsGroup } from './NotificationSettingsGroup'
-import { BUNDLED_CHANGELOG } from '../../lib/changelog'
+import { BUNDLED_CHANGELOG, onChangelogOpenRequest, takeChangelogOpenRequest } from '../../lib/changelog'
 import { ChangelogList } from '../changelog/ChangelogList'
 
 /** Set at build time from package.json (electron.vite.config.ts). */
@@ -178,7 +178,9 @@ function updateStatusClass(state: UpdateState): string | undefined {
 
 /** Every version's changes, newest first, from the changelog bundled with this build. */
 function ChangelogRow() {
-  const [open, setOpen] = useState(false)
+  // "See all changes" in What's new opens Settings here with the list shown.
+  const [open, setOpen] = useState(takeChangelogOpenRequest)
+  useEffect(() => onChangelogOpenRequest(() => setOpen(true)), [])
   if (!BUNDLED_CHANGELOG.length) return null
   return (
     <SettingsRow

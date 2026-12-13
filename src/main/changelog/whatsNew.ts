@@ -67,9 +67,13 @@ export class WhatsNew {
 
 /**
  * Starts "What's new". Call before the updater starts: it reads the version an in-app update replaced from
- * `updates.json`, which the updater clears on start.
+ * `updates.json`, which the updater clears on start. Only for a packaged build: a development build reports
+ * package.json's version and may share the installed app's user data, so it must not record a version the installed
+ * app then reads as newer (MOUSSE_WHATS_NEW_IN_DEV=1 passes `packaged` to check it). Null when off; the window then
+ * finds no handler and shows nothing.
  */
-export function startWhatsNew(options: { userData: string; current: string }): WhatsNew {
+export function startWhatsNew(options: { userData: string; current: string; packaged: boolean }): WhatsNew | null {
+  if (!options.packaged) return null
   const install = updaterRecordFile(join(options.userData, 'updates.json')).read().install
   const whatsNew = new WhatsNew({
     store: whatsNewFile(join(options.userData, 'whats-new.json')),

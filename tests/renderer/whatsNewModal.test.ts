@@ -3,6 +3,9 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { WhatsNewModal } from '../../src/renderer/components/changelog/WhatsNewModal'
+import { takeChangelogOpenRequest } from '../../src/renderer/lib/changelog'
+import { takePendingSettingsAnchor, takePendingSettingsSection } from '../../src/renderer/lib/settingsNavigation'
+import { useAppStore } from '../../src/renderer/stores/appStore'
 import type { ChangelogRelease, WhatsNewState } from '../../src/shared/changelog'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -48,6 +51,21 @@ describe("What's new", () => {
     expect(text).not.toContain('Not out yet here.')
     expect([...dialog()!.querySelectorAll('h4')].map((h) => h.textContent)).toEqual(['0.2.113 Dec 2026', '0.2.04 Dec 2026'])
     expect(dismiss).not.toHaveBeenCalled()
+  })
+
+  it('shows the first 8 lines of a long version, and See all changes opens the full list in Settings', async () => {
+    const long = [{ version: '0.2.1', items: Array.from({ length: 20 }, (_, i) => `Change ${i + 1}.`) }]
+    await mount({ since: '0.2.0', current: '0.2.1' }, long)
+    expect([...dialog()!.querySelectorAll('li')].map((li) => li.textContent)).toEqual(long[0]!.items.slice(0, 8))
+    expect(dialog()!.textContent).toContain('12 more changes')
+    const all = [...dialog()!.querySelectorAll('button')].find((b) => b.textContent === 'See all changes')!
+    await act(async () => all.click())
+    expect(dialog()).toBeNull()
+    expect(dismiss).toHaveBeenCalledTimes(1)
+    expect(useAppStore.getState().settingsOpen).toBe(true)
+    expect(takePendingSettingsSection()).toBe('general')
+    expect(takePendingSettingsAnchor()).toBe('general-changelog')
+    expect(takeChangelogOpenRequest()).toBe(true)
   })
 
   it('does not show when there is nothing new (fresh install, same version, downgrade)', async () => {
