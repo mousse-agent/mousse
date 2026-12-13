@@ -1006,16 +1006,18 @@ function sendRefused(reply: RoutedReply | { ok: false; error: { code: string; me
   const { code, message, details } = (reply as { error: { code: string; message?: string; details?: unknown } }).error
   const netCode = code === 'stage_too_large' ? 'too_large' : code === 'stage_not_found' ? 'stream_unknown' : 'conflict'
   // The number a disk or size refusal names crosses with it, so the device says it in the same words. A message whose
-  // files together are more than a device may hold at once keeps the staging's words, which name that limit.
+  // files together are more than a device may hold at once says so (`scope: 'message'`), with that limit.
   const counted = details as { freeBytes?: unknown; limitBytes?: unknown } | undefined
   const together = code === 'stage_too_large' && message?.startsWith('Together')
   const crossing =
     code === 'stage_no_room' && Number.isSafeInteger(counted?.freeBytes)
       ? { reason: code, freeBytes: counted!.freeBytes as number }
       : code === 'stage_too_large'
-        ? { reason: code, limitBytes: together && Number.isSafeInteger(counted?.limitBytes) ? (counted!.limitBytes as number) : REMOTE_BOT_SENT_FILE_BYTES }
+        ? together && Number.isSafeInteger(counted?.limitBytes)
+          ? { reason: code, limitBytes: counted!.limitBytes as number, scope: 'message' as const }
+          : { reason: code, limitBytes: REMOTE_BOT_SENT_FILE_BYTES }
         : { reason: code }
-  throw new NetError(netCode, (together ? message : stageRefusalText(crossing)) ?? SEND_REFUSALS[code] ?? message, { details: crossing })
+  throw new NetError(netCode, stageRefusalText(crossing) ?? SEND_REFUSALS[code] ?? message, { details: crossing })
 }
 
 /** Runs a check or claim of a send's files; what the routed staging refuses is a bot call's refusal (`sendRefused`). */

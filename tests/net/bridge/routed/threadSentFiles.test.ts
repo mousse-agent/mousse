@@ -155,6 +155,8 @@ describe('a paired device sends a thread a large file raw', () => {
     for (const bad of [[], [{ name: 'a.mp4', stage: first }, { name: 'again.mp4', stage: first }], [{ name: '', stage: first }], [{ name: 'a.mp4', stage: 'stg_1' }], [{ name: 'a.mp4', stage: first, size: 2 }]])
       expect(await message(bad), JSON.stringify(bad)).toMatchObject({ ok: false, error: { code: 'invalid_params' } })
     expect(await message([{ name: 'a.mp4', stage: first }, { name: 'b.mp4', stage: second }], { files: [{ name: 'n.txt', data: 'YQ==' }] })).toMatchObject({ ok: false, error: { code: 'invalid_params' } })
+    // Staged files (`stagedValues.files`) count as files too: never beside sentFiles.
+    expect(await message([{ name: 'a.mp4', stage: first }, { name: 'b.mp4', stage: second }], { stagedValues: { files: first } })).toMatchObject({ ok: false, error: { code: 'invalid_params' } })
     // Only one of the send's two files named: the message is all of them or none.
     expect(await message([{ name: 'a.mp4', stage: first }])).toMatchObject({ ok: false, error: { code: 'send_incomplete' } })
     expect(send).not.toHaveBeenCalled()

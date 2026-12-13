@@ -827,7 +827,9 @@ export class OwnerRoutes {
         savingLarge = true
       }
       if (SENT_FILES_METHODS.has(method) && params[ROUTED_SENT_FILES_KEY] !== undefined) {
-        if (params[ROUTED_FILES_KEY] !== undefined)
+        // Inline or staged (`stagedValues.files`, restored by `unstage` below): either way never beside `sentFiles`.
+        const staged = params[ROUTED_STAGED_KEY]
+        if (params[ROUTED_FILES_KEY] !== undefined || (isPlainObject(staged) && Object.hasOwn(staged, ROUTED_FILES_KEY)))
           throw new DomainRpcError('invalid_params', 'A message carries its files as files or as sentFiles, never both.')
         sentFiles = checkSentThreadFiles(params[ROUTED_SENT_FILES_KEY])
       }
