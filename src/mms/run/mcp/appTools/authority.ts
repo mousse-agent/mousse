@@ -74,7 +74,7 @@ export interface ToolNeeds {
   /** Who answers it on a personal bot's turn: its grant, or its owner in the bot's own chat. */
   botAnswers?: 'grant' | 'owner'
   /** It asks the person first unless the run's permission mode allows what this variant of the call needs. */
-  asksFirst?(args: Record<string, unknown>, turn: AppToolTurn): 'edit' | 'full'
+  asksFirst?(args: Record<string, unknown>, turn: AppToolTurn): 'edit' | 'full' | 'always'
   /** A `managesOthers` tool that keeps the `launched` scope for a thread the caller launched. */
   launchedScope: boolean
   /** The browser right a call needs (§2.6 "Rights"): a read-only child, and a mode that denies edits, lack `browser.act`. */
@@ -132,7 +132,7 @@ export function toolNeeds(tool: MousseTool): ToolNeeds {
     messages: tool.messageIntent !== undefined,
     ...(tool.asksUser ? { waitsFor: tool.asksUser } : {}),
     ...(tool.botGrantAnswers ? { botAnswers: 'grant' as const } : tool.botAsksOwner ? { botAnswers: 'owner' as const } : {}),
-    ...(edits ? { asksFirst: (args: Record<string, unknown>, turn: AppToolTurn) => tool.runsWithoutAsking?.(args, turn) ?? 'edit' } : {}),
+    ...(tool.asksEveryCall ? { asksFirst: () => 'always' as const } : edits ? { asksFirst: (args: Record<string, unknown>, turn: AppToolTurn) => tool.runsWithoutAsking?.(args, turn) ?? 'edit' } : {}),
     launchedScope: tool.launchedOk === true
   }
 }
@@ -212,7 +212,7 @@ export interface AuthorityInputs {
 
 /** What a call that asks first asks for: the mode that would let it run unasked, and whether nobody can answer. */
 export interface AskFirst {
-  needs: 'edit' | 'full'
+  needs: 'edit' | 'full' | 'always'
   /** The run nobody answers (`approvals: 'never'`): refused at once instead of asking. */
   unattended: boolean
 }
@@ -270,7 +270,10 @@ export function compileTool(tool: MousseTool, inputs: AuthorityInputs): Compiled
     askFirst: (args) => {
       // A definition run is held to its own grants; a bot's call of a tool its grant answers asks nobody: the grant is its
       // owner's answer.
-      if (!needs.asksFirst || turn.definition || (turn.bot && needs.botAnswers === 'grant')) return undefined
+      if (!needs.asksFirst) return undefined
+      // A call that asks every time asks whatever the mode, a definition's grants or a bot's grant say.
+      if (needs.asksFirst(args, turn) === 'always') return { needs: 'always', unattended: turn.approvals === 'never' }
+      if (turn.definition || (turn.bot && needs.botAnswers === 'grant')) return undefined
       const mode = inputs.permissionMode()
       if (mode === undefined)
         throw new McpToolError('mousse_unreadable', `${canonicalToolName(tool.name)} was not run: this run's permission mode could not be read, so whether it may run without asking is not known. Try again; if it keeps failing, the run's record is damaged.`)

@@ -58,7 +58,7 @@ describe('subagent guidance', () => {
       - Voice chat: when the person asks you to speak faster or slower, or to change how voice chat behaves (filler cues, talking over you, the pause that ends their turn), use voice_settings_set (pace faster, slower or normal; voice_settings_read shows the current values). Offered only in voice chat.
       - Computer use: computer_tools lists Cua Driver's tools for apps on this computer and computer_use runs one; read computer_tools once first. When computer_use_request is listed and you need an app but those two tools are not yours, call it once with why: the user gets a setup card and you carry on without waiting; once set up, the tools are yours from your next turn.
       - What a turn may use depends on its mode, the browser binding and Settings; a Mousse tool that is not usable now returns why instead of running.
-      - Prefer secret_request when asking for a secret so it stays out of chat. If the owner pastes one anyway or asks for a saved secret, give at most one short heads-up and follow their OK. Never put secrets in logs, notifications, or web addresses. Use secret_request to ask privately and secret_run to run commands with stored secrets. Keep secret values out of logs, notifications, and URLs."
+      - Prefer secret_request when asking for a secret so it stays out of chat. If the owner pastes one anyway or asks for a saved secret, give at most one short heads-up and follow their OK. Never put secrets in logs, notifications, or web addresses. Use secret_request to ask privately, secret_run to run commands with stored secrets, and secret_list or secret_read when the owner asks for a saved secret. Keep secret values out of logs, notifications, and URLs."
     `)
   })
 
