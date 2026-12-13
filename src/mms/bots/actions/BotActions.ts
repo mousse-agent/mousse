@@ -408,14 +408,14 @@ export class BotActions {
       return this.refuse(row, refused, refused.status === 'expired' ? 'This expired, so nothing was sent. Carry on without it; do not ask for it again unless your owner writes.' : 'Your owner chose Not now; nothing was sent. Do not ask again unless they write; carry on without it and say in your report what you skipped.')
     const binding = this.host.binding(row, tool)
     if (!binding) return { text: 'This tool changed. Carry on without it.', isError: true }
-    if (containsCredential(args)) return { text: 'This contains something that looks like a secret. It is never sent through a tool this way. Send it without that value.', isError: true }
     const exact = JSON.stringify(args)
     const review = reviewArguments(args, this.host.schema(tool))
     if (exact.length > ACTION_MAX_ARGUMENT_CHARS)
       return { text: 'These arguments exceed the 256,000-character limit for a complete review. Nothing was held or sent. Send less.', isError: true }
     const place = actionPlace(this.host.schema(tool), args)
     const uncertain = history.some(a => a.activation_id === row.id && a.status === 'uncertain')
-    const exception = !uncertain && this.host.alone?.(row, tool, place, args, dispatch)
+    // Arguments that hold something like a key always wait for the owner's OK: with it, their own words go through.
+    const exception = !uncertain && !containsCredential(args) && this.host.alone?.(row, tool, place, args, dispatch)
     const now = Date.parse(this.host.store.now())
     const counts = exception ? this.host.store.get(`SELECT
       SUM(CASE WHEN target_json = ? AND ran_at >= ? THEN 1 ELSE 0 END) AS hour,
@@ -486,7 +486,7 @@ export class BotActions {
     if (!row || !action.exec_args || action.exec_args.length > ACTION_MAX_ARGUMENT_CHARS) return undefined
     try {
       const args: unknown = JSON.parse(action.exec_args)
-      if (containsCredential(args) || actionDigest(args) !== action.args_digest) return undefined
+      if ((action.card_json === null && containsCredential(args)) || actionDigest(args) !== action.args_digest) return undefined
       const target = JSON.parse(action.target_json)
       if (action.card_json === null && (!action.answered_device?.startsWith('alone:') || this.host.alone?.(row, target, actionPlace(this.host.schema(target), args as Record<string, unknown>), args as Record<string, unknown>, JSON.parse(action.call_key)[1]) !== action.answered_device)) return undefined
       const binding = this.host.binding(row, target)
@@ -600,7 +600,7 @@ export class BotActions {
     if (!row) {
       const current = this.host.store.activation(action.activation_id)
       let intact = false
-      try { intact = Boolean(action.exec_args && action.exec_args.length <= ACTION_MAX_ARGUMENT_CHARS && !containsCredential(JSON.parse(action.exec_args)) && actionDigest(JSON.parse(action.exec_args)) === action.args_digest) } catch { /* Corrupt arguments are never recoverable. */ }
+      try { intact = Boolean(action.exec_args && action.exec_args.length <= ACTION_MAX_ARGUMENT_CHARS && !(action.card_json === null && containsCredential(JSON.parse(action.exec_args))) && actionDigest(JSON.parse(action.exec_args)) === action.args_digest) } catch { /* Corrupt arguments are never recoverable. */ }
       if (intact && current && !this.host.binding(current, JSON.parse(action.target_json)) && !this.host.obsolete(action)) return
       this.transition(id, 'approved', 'withdrawn', { text: 'This changed since you saw it. Nothing was sent. Carry on without it.' }, 'bot_action_binding_changed')
       this.finish(action)

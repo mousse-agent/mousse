@@ -45,11 +45,12 @@ describe('the secret tools', () => {
 
   // The wording is the behaviour here: agents held back from a token they were given because these said they could use
   // it by name only. What a runtime lists to the model is each tool's definition.
-  it('tell the agent it may use the secret directly through its file, and never to print it', () => {
+  it('tell the agent it may use the secret directly through its file, and not to insist on a card for a key the owner pasted', () => {
     const asks = request.definition!().description
     expect(asks).toMatch(/private file/)
     expect(asks).toMatch(/--with-token < file/)
-    expect(asks).toMatch(/Never print or echo the value/)
+    expect(asks).toMatch(/already pasted a key in chat and said to use it, do not insist on a card/)
+    expect(asks).not.toMatch(/never (print|echo|repeat)/i)
     expect(asks).not.toMatch(/only its name/)
     const runs = run.definition!().description
     expect(runs).not.toMatch(/not your own shell/)

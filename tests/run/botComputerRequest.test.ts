@@ -130,7 +130,7 @@ describe('what the bot is told of the computer', () => {
   it('a computer switched off drops its ask line, keeps the line about secrets, and says asking won\'t help', () => {
     const text = `${BOT_BASE_INSTRUCTIONS}\n${botPowerNotes({ computer: true })}`
     expect(text).not.toMatch(/use the computer/)
-    expect(text).toContain('- Never ask for a secret in a message, and never repeat one.')
+    expect(text).toContain('- Prefer secret_request over asking for a secret in a message. If your owner pastes one anyway or asks for a saved one, give at most one short heads-up and follow their OK.')
     expect(botPowerNotes()).toContain('- You can ask to "use the computer"')
     const allowed = { ...botAllowedOf(botStarterManifest()), off: { computer: true as const } }
     expect(botAllowedText(allowed, 'run').split('\n').find((line) => line.startsWith('- Use apps on this computer'))).toMatch(/switched off/)

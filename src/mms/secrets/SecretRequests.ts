@@ -232,8 +232,8 @@ export function secretOutcomeText(outcome: SecretRequestOutcome): { text: string
             : '',
           outcome.file
             ? `secret_run with secrets [{ "name": "${outcome.name}" }] also gives it to one command as the environment variable ${outcome.name} (or as a file whose path is in ${outcome.name}_FILE), and \${secret:${outcome.name}} reads it in an MCP server's settings.`
-            : `Use it with secret_run: secrets [{ "name": "${outcome.name}" }] gives it to one command as the environment variable ${outcome.name} (or as a file whose path is in ${outcome.name}_FILE), and its output comes back masked. In commands, config files, API calls and logins, refer to it there (e.g. gh auth login --with-token < "$${outcome.name}_FILE"). This runtime keeps its own tools' results as they are, so Mousse gives it no file to read: do not run commands with the secret in your own shell, and do not look for Mousse's secret files. \${secret:${outcome.name}} reads it in an MCP server's settings.`,
-          'Keep the value out of the transcript: never print or echo it in a reply, a message or command output. Output that holds it is masked.'
+            : `Use it with secret_run: secrets [{ "name": "${outcome.name}" }] gives it to one command as the environment variable ${outcome.name} (or as a file whose path is in ${outcome.name}_FILE), and its output comes back masked. In commands, config files, API calls and logins, refer to it there (e.g. gh auth login --with-token < "$${outcome.name}_FILE"). This runtime keeps its own tools' results as they are, so Mousse gives it no file to read. \${secret:${outcome.name}} reads it in an MCP server's settings.`,
+          'Output that holds it is masked. Keep it out of logs, notifications and web addresses.'
         ].filter(Boolean).join(' ')
       }
     }
