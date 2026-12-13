@@ -43,7 +43,7 @@ import { SettingsAdvanced, SettingsGroup, SettingsRow, Switch } from '../setting
 import { DelayedLoader } from '../ui/DelayedLoader'
 import { Modal } from '../ui/Modal'
 import { AccessPanel, showsLevel } from './AccessPanel'
-import { DevicesPane, type PaneEntry, type PaneNeed, type PaneStatus } from './DevicesPane'
+import { aboutLine, DevicesPane, PLATFORM_WORDS, type PaneEntry, type PaneNeed, type PaneStatus } from './DevicesPane'
 import { AllowPrompt } from './AllowPrompt'
 import { EnginePlusGroup } from './EnginePlusGroup'
 import { ActiveInvites } from './ActiveInvites'
@@ -127,7 +127,6 @@ function orList(names: string[]): string {
 /** A computer behind: Update (or Check again), and where to update it when not from here. */
 type RowUpdate = { control?: ReactNode; hint?: ReactNode }
 
-const PLATFORM_WORDS: Readonly<Record<string, string>> = { darwin: 'macOS', win32: 'Windows', linux: 'Linux' }
 
 /**
  * Settings → Devices (design §7): one Networking switch, the devices on the left and the chosen one on the right
@@ -394,12 +393,11 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
   /** The detail's first section: its platform and Mousse version, and its update when it is behind or cut off. */
   const versionGroup = (name: string, device: Device | undefined, update: RowUpdate | undefined) => {
     const tag = device ? versionTag({ ...device, name }, current) : undefined
-    const words = [device?.platform && (PLATFORM_WORDS[device.platform] ?? device.platform), device?.version].filter(Boolean)
-    if (!words.length && !tag && !update) return null
+    const words = [device?.platform && (PLATFORM_WORDS[device.platform] ?? device.platform), device?.version ?? 'Version unknown'].filter(Boolean)
     return (
       <SettingsGroup className="prov-editor-section">
         <SettingsRow
-          title="Mousse"
+          title={device?.kind === 'phone' ? 'Phone app' : 'Mousse'}
           description={
             <span className="engine-row-line">
               {words.join(' · ')}
@@ -689,6 +687,7 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
       ...(device.realName ? { realName: device.realName } : {}),
       idTip: `Id ${device.shortId}`,
       icon: device.deviceKind === 'phone' ? <Smartphone size={16} /> : <Laptop size={16} />,
+      about: aboutLine(node, device.deviceKind === 'phone'),
       direction: directionOf(sides),
       status: statusView,
       how,
@@ -774,6 +773,7 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
       name: device.name,
       ...(device.realName ? { realName: device.realName } : {}),
       icon: device.kind === 'phone' ? <Smartphone size={16} /> : <Laptop size={16} />,
+      about: aboutLine(device, device.kind === 'phone'),
       direction: directionOf(sides),
       status: state.warn
         ? { short: state.line, line: state.line, detail: state.detail, tone: 'warn' }

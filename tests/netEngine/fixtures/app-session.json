@@ -13,7 +13,9 @@
             "features": [
               "one-way"
             ],
-            "deviceKind": "phone"
+            "deviceKind": "phone",
+            "version": "0.4.8",
+            "platform": "android"
           }
         },
         {

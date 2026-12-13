@@ -865,7 +865,8 @@ export class BridgeProfileService {
       // One-way computers too (status `not_used`): `computer_list` leaves them out, and an agent that names one is told why.
       computers: () => (this.router.enabled() ? this.router.pairedComputers({ notUsed: true }) : undefined),
       status: (node) => this.router.statusOf(node),
-      self: () => rt.identity.self()?.node
+      self: () => rt.identity.self()?.node,
+      about: (node) => this.peers.about(node)
     })
     services.orchestrator.setRemoteComputers(computersPort)
     this.disposers.add(() => services.orchestrator.setRemoteComputers(undefined))
@@ -996,7 +997,8 @@ export class BridgeProfileService {
       callBot: (node, method, params, options) => this.router.client.callBot(node, method, params, options),
       offers: async (node, method) => (await this.router.client.botVersions(node))?.[method] !== undefined,
       version: async (node, method) => (await this.router.client.botVersions(node))?.[method],
-      enabled: () => this.bridgeOn()
+      enabled: () => this.bridgeOn(),
+      versionOf: (node) => (isId('node', node) ? this.peers.about(node as NodeId)?.version : undefined)
     })
     services.otherComputersBots = otherBots
     // Replies and tags that bots of those computers keep waiting for this one, pulled here: that computer never calls

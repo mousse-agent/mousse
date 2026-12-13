@@ -204,6 +204,15 @@ describe('Settings → Devices of another computer', () => {
     expect(radio('Bots on Mac mini for Tablet', 'Full')).toBeUndefined()
   })
 
+  it('shows under each of its devices what it runs, and "Version unknown" for one that does not say', async () => {
+    view = { ...view, devices: [...view.devices, row('nod_phone', 'Pixel', full, { kind: 'phone', version: '0.4.8', platform: 'android' }), row('nod_nas', 'NAS', full, { version: undefined, platform: undefined })] }
+    await pick('Mac mini')
+    const about = (node: string) => document.querySelector(`[data-device-node="${node}"] [data-device-about]`)?.textContent
+    expect(about('nod_laptop')).toBe('Mousse 0.1.5 · Linux')
+    expect(about('nod_phone')).toBe('Phone app 0.4.8 · Android')
+    expect(about('nod_nas')).toBe('Version unknown')
+  })
+
   it('keeps the last values, disabled, while that computer is offline', async () => {
     await pick('Mac mini')
     const since = new Date(2026, 10, 30, 10, 42).getTime()

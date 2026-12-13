@@ -122,6 +122,13 @@ pairing. This is an optional app-session field. Missing or unfamiliar values
 keep the existing computer behavior. Phones use the host's services over
 their own connection.
 
+Every app may also say what it runs in its `hello`: `version` (its app
+version), `platform` and `arch`, each up to 64 letters, digits or `._+-`.
+The host keeps the latest value for each device and shows it in Settings →
+Devices, `computer_list`, `bot_list` and the notice a bot reads for a message
+from another computer. A phone's version is the phone app's own and is never
+compared with the desktop's. An app that says nothing shows "Version unknown".
+
 After hello, the host offers **Use my bots on this phone**, on by default.
 Saving adds the phone to the current bots' Devices choices. Each bot's
 choice can be changed later. A bot call held while the owner picks returns

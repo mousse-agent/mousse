@@ -708,14 +708,15 @@ describe('remote subagents (issue #469)', () => {
     await expect(d.orch.send('hello', false, { threadId: out.started.childThreadId, clientRequestId: 'person-1' })).rejects.toMatchObject({ code: 'runs_on_other_computer' })
   })
 
-  it('computer_list lists every computer, online or not, and whether it has this repository', async () => {
+  it('computer_list lists every computer, online or not, whether it has this repository, and the Mousse it runs', async () => {
     const { steps, out, say, mac } = remoteWorld()
-    mac.allowed.push({ node: 'node-win', name: 'Windows box', status: 'offline' })
+    // The Mac said its version when it connected; the Windows box is an older build that says none.
+    mac.allowed = [{ node: MAC, name: 'Studio Mac', status: 'online', version: '0.1.4', platform: 'darwin' }, { node: 'node-win', name: 'Windows box', status: 'offline' }]
     steps['go'] = async (tools) => { out.list = await tools.listComputers() as Json }
     await say('go')
     expect(out.list.computers).toEqual([
-      { id: MAC, name: 'Studio Mac', online: true, status: 'online', repository: 'no_project' },
-      { id: 'node-win', name: 'Windows box', online: false, status: 'offline', repository: 'no_project' }
+      { id: MAC, name: 'Studio Mac', online: true, status: 'online', repository: 'no_project', version: '0.1.4', platform: 'darwin' },
+      { id: 'node-win', name: 'Windows box', online: false, status: 'offline', repository: 'no_project', version: 'unknown' }
     ])
   })
 

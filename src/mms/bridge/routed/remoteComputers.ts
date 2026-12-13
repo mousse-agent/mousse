@@ -21,11 +21,13 @@ export function remoteComputersPort(options: {
   /** Its one status kind (`ThreadRouter.statusOf`). */
   status: (node: NodeId) => ComputerStatusKind
   self?: () => string | undefined
+  /** What it last said it runs (`PeerDirectory.about`). */
+  about?: (node: NodeId) => { version?: string; platform?: string } | undefined
 }): RemoteComputersPort {
   const { services, client } = options
   return {
     computers: (): RemoteComputer[] | undefined =>
-      options.computers()?.map(({ node, name }) => ({ node, name, status: options.status(node) })),
+      options.computers()?.map(({ node, name }) => ({ node, name, status: options.status(node), ...options.about?.(node) })),
     self: () => options.self?.(),
     // Read from the merged lists, so where a plain link points is known without asking any computer.
     locate: (id) => services.remoteLists?.locate?.(id) ?? [],

@@ -28,11 +28,10 @@ import { WorkHereRow } from '../devices/WorkHereRow'
 import { SettingsGroup, SettingsRow } from '../settings/SettingsRow'
 import { DelayedLoader } from '../ui/DelayedLoader'
 import { Modal } from '../ui/Modal'
-import { DevicesPane, type PaneEntry } from './DevicesPane'
+import { aboutLine, DevicesPane, PLATFORM_WORDS, type PaneEntry } from './DevicesPane'
 import '../../styles/devices.css'
 import './engine.css'
 
-const PLATFORM_WORDS: Readonly<Record<string, string>> = { darwin: 'macOS', win32: 'Windows', linux: 'Linux' }
 
 /** "10:42", the time a computer went offline, as the line names it. */
 const clock = (at: number): string => new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
@@ -194,6 +193,7 @@ export function RemoteDevicesSection({ node, name, picker }: { node: string; nam
       node: row.device,
       name: row.name,
       icon: computer ? <Laptop size={16} /> : <Smartphone size={16} />,
+      about: aboutLine(row, !computer),
       direction: row.direction,
       status: row.removing
         ? { short: 'Removing', line: `Removing from ${name}`, tone: 'warn' }
@@ -208,7 +208,7 @@ export function RemoteDevicesSection({ node, name, picker }: { node: string; nam
         <>
           {words.length > 0 && (
             <SettingsGroup className="prov-editor-section">
-              <SettingsRow title="Mousse" description={words.join(' · ')} />
+              <SettingsRow title={computer ? 'Mousse' : 'Phone app'} description={words.join(' · ')} />
             </SettingsGroup>
           )}
           {!usesIt && <SettingsGroup className="prov-editor-section">{removeRow}</SettingsGroup>}

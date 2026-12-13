@@ -46,6 +46,14 @@
   white-space: nowrap;
 }
 
+/* What the device runs, one quiet line under its state. */
+.engine-device-about {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .engine-dot {
   width: 6px;
   height: 6px;

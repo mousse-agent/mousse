@@ -13,6 +13,8 @@ export interface OtherComputerBot {
   paused?: true
   node: string
   computer: string
+  /** The Mousse version its computer last said it runs; absent when it never said. */
+  computerVersion?: string
   /** Its computer can't be reached now: listed from the last copy, and a message to it is refused. */
   offline?: true
 }
@@ -73,6 +75,8 @@ export interface OtherComputersBotsPort {
   list(): { bots: OtherComputerBot[]; computers: OtherComputerBots[] }
   /** The name of a computer this one knows, for a message that came from it. */
   computerName(node: string): string | undefined
+  /** The Mousse version a computer last said it runs, for a message that came from it; undefined when it never said. */
+  computerVersion?(node: string): string | undefined
   /**
    * Sends `message` to bot `botId` on `node`. `replayed`: that computer had the message already (a retry). Throws
    * `OtherComputerBotRefusal` when it did not go.

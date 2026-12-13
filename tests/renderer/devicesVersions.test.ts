@@ -121,6 +121,37 @@ describe('Settings → Devices, versions', () => {
     expect(button('Update')).toBeUndefined()
   })
 
+  it('shows under each device in the list what it runs, and "Version unknown" for one that does not say', async () => {
+    answers['netEngine.status'] = {
+      enabled: true,
+      on: true,
+      helper: { state: 'running' },
+      approvals: [],
+      devices: [
+        { node: 'n1', name: 'Studio', shortId: 'a1b2c3d4', state: 'connected', online: true },
+        { node: 'n2', name: 'Pixel', shortId: 'b1b2c3d4', state: 'connected', online: true, deviceKind: 'phone' },
+        { node: 'n3', name: 'Old box', shortId: 'c1b2c3d4', state: 'offline', online: false }
+      ]
+    }
+    answers['net.status'] = { enabled: false }
+    answers['bridge.nodes'] = {
+      nodes: [
+        row('n1', 'Studio', { source: 'engine', version: '0.9.2', platform: 'darwin' }),
+        row('n2', 'Pixel', { source: 'engine', kind: 'phone', version: '0.4.8', platform: 'android' }),
+        row('n3', 'Old box', { source: 'engine' })
+      ]
+    }
+    await mount()
+    const about = (node: string) => host.querySelector(`[data-device-node="${node}"] [data-device-about]`)?.textContent
+    expect(about('n1')).toBe('Mousse 0.9.2 · macOS')
+    expect(about('n2')).toBe('Phone app 0.4.8 · Android')
+    expect(about('n3')).toBe('Version unknown')
+    // The detail says it too, under the same name as the list line.
+    expect(await rowText('n3')).toContain('Version unknown')
+    expect(await rowText('n2')).toMatch(/Phone app\s*Android · 0\.4\.8/)
+    expect(await rowText('n1')).toMatch(/Mousse\s*macOS · 0\.9\.2/)
+  })
+
   it('updates a computer this one installed over SSH from here, through its update dialog', async () => {
     answers['bridge.nodes'] = {
       nodes: [row('node_b', 'Laptop', { version: '0.9.0', update: unsigned, olderThanThis: true })]
