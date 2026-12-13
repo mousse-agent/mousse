@@ -2,17 +2,6 @@
   "version": 1,
   "claims": [
     {
-      "task": "bot-status-in-lists",
-      "session": "animatrix-k-2a24f8",
-      "machine": "animatrix-k",
-      "branch": "bot-status-in-lists",
-      "paths": [
-        "src/mms/bridge/remote/MmsListsSource.ts"
-      ],
-      "claimedAt": "2026-12-13T12:23:27.789Z",
-      "expiresAt": "2026-12-13T14:23:27.789Z"
-    },
-    {
       "task": "direct-route-transport",
       "session": "Avarnics-Mac-mini.local-b8200f",
       "machine": "Avarnics-Mac-mini.local",
