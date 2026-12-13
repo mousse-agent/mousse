@@ -15,9 +15,10 @@ import type { CdpTransport } from '../cdp/transport'
 import { BrowserWorkerError, fail } from '../errors'
 import { browserNavigationUrl } from '../../shared/browser/validation'
 import type { ActionableTarget } from './actionability'
-import { readControlValue } from './actionability'
+import { prepareActionableTarget, TRUSTED_HIT } from './actionability'
 import { sleep } from '../util'
 import { CHOOSER_WAIT_MS, type AgentChooserWatch } from './fileChooser'
+import { waitForStillPage } from './stillPage'
 
 function mouseButton(button?: 'left' | 'right' | 'middle'): 'left' | 'right' | 'middle' {
   return button ?? 'left'
@@ -201,10 +202,7 @@ export async function dispatchAction(
     case 'check': {
       if (!target || 'from' in target) fail('invalid_action', 'Check requires a target')
       if (target.disabled) fail('not_actionable', 'Target is disabled')
-      const current = await readControlValue(cdp, cdpSessionId, target.objectId, signal)
-      if (!!current.checked !== action.checked) {
-        await mouseClick(cdp, pointerSession(target, cdpSessionId), target.point.x, target.point.y, 'left', 1, signal)
-      }
+      await setChecked(cdp, cdpSessionId, target, action.checked, signal)
       return
     }
     case 'scroll': {
@@ -212,6 +210,9 @@ export async function dispatchAction(
       const x = one?.point.x ?? 10
       const y = one?.point.y ?? 10
       await cdp.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x, y, deltaX: action.deltaX, deltaY: action.deltaY }, { sessionId: one ? pointerSession(one, cdpSessionId) : cdpSessionId, signal })
+      // The page takes a wheel on its next frame, and a smooth scroll goes on for a few more: the step ends once it has
+      // stopped, so its own reading and the next step's measuring see the page where the scroll left it.
+      await waitForStillPage(cdp, cdpSessionId, SCROLL_SETTLE_MS, signal)
       return
     }
     case 'drag': {
@@ -259,6 +260,99 @@ export async function dispatchAction(
     default:
       fail('unsupported', 'Unsupported action')
   }
+}
+
+/** How long a scroll waits for the page to stop moving, and a check for a click the page applies a moment late. */
+const SCROLL_SETTLE_MS = 1_000
+const CHECK_SETTLE_MS = 500
+
+/** A checkbox's, radio button's or switch's state: checked, unchecked, mixed, or null when it has none to read. */
+type CheckedState = boolean | 'mixed' | null
+
+/**
+ * What a control shows: a native checkbox or radio button's `checked`, the field a label (or a node inside one) names,
+ * or the `aria-checked` of a control with a checkable role. Run on the target (a text node stands for its parent).
+ */
+const CHECKED_STATE = `function() {
+  const el = this && this.nodeType === 3 ? this.parentElement : this;
+  if (!el || el.nodeType !== 1) return null;
+  const box = (node) => node instanceof HTMLInputElement && (node.type === 'checkbox' || node.type === 'radio');
+  const label = el.closest('label');
+  const input = box(el) ? el : label && box(label.control) ? label.control : null;
+  if (input) return { state: input.checked, radio: input.type === 'radio' };
+  const control = el.closest('[role=checkbox], [role=radio], [role=switch], [role=menuitemcheckbox], [role=menuitemradio]');
+  const aria = control && control.getAttribute('aria-checked');
+  const state = aria === 'true' ? true : aria === 'false' ? false : aria === 'mixed' ? 'mixed' : null;
+  return { state, radio: !!control && /radio/.test(control.getAttribute('role')) };
+}`
+
+async function readChecked(cdp: CdpTransport, sessionId: string, objectId: string, signal?: AbortSignal): Promise<{ state: CheckedState; radio: boolean }> {
+  const read = await cdp.send<{ result?: { value?: { state?: unknown; radio?: unknown } | null } }>('Runtime.callFunctionOn', {
+    objectId, functionDeclaration: CHECKED_STATE, returnByValue: true
+  }, { sessionId, signal })
+  const value = read.result?.value
+  const state = value?.state
+  return { state: state === true || state === false || state === 'mixed' ? state : null, radio: value?.radio === true }
+}
+
+const stateWord = (state: CheckedState) => state === true ? 'checked' : state === 'mixed' ? 'partly checked' : 'unchecked'
+
+/** Whether the target is still what a click at its point reaches (`TRUSTED_HIT`), in its own frame. */
+async function stillAt(cdp: CdpTransport, sessionId: string, target: ActionableTarget, signal?: AbortSignal): Promise<boolean> {
+  const hit = await cdp.send<{ result?: { value?: { ok?: boolean } } }>('Runtime.callFunctionOn', {
+    objectId: target.objectId, functionDeclaration: TRUSTED_HIT, arguments: [{ value: target.point.x }, { value: target.point.y }], returnByValue: true
+  }, { sessionId, signal })
+  return hit.result?.value?.ok === true
+}
+
+/**
+ * Clicks a checkbox, radio button or switch into the state asked for, then reads that it took, as a person looks at
+ * the box after clicking it. A click that did not take is tried once more only when the box is no longer where it was
+ * clicked (the page moved under the click); a click the page refused is not repeated. Fails, never reports success,
+ * while the box shows another state. A control with no state to read is clicked once when asked to be checked, and
+ * not read again, as before.
+ */
+async function setChecked(cdp: CdpTransport, cdpSessionId: string, target: ActionableTarget, wanted: boolean, signal?: AbortSignal): Promise<void> {
+  const read = async () => (await readChecked(cdp, cdpSessionId, target.objectId, signal)).state
+  const before = await readChecked(cdp, cdpSessionId, target.objectId, signal)
+  if (before.state === wanted) return
+  const click = (at: ActionableTarget) => mouseClick(cdp, pointerSession(at, cdpSessionId), at.point.x, at.point.y, 'left', 1, signal)
+  if (before.state === null) {
+    if (wanted) await click(target)
+    return
+  }
+  if (before.radio && !wanted) fail('not_actionable', 'A radio button is not unchecked by clicking it: choose another option in its group')
+  // A page may apply a click a frame later (it redraws the box, or answers the click in its own handler).
+  const settled = async (): Promise<CheckedState> => {
+    const now = await read()
+    if (now === wanted) return now
+    await waitForStillPage(cdp, cdpSessionId, CHECK_SETTLE_MS, signal)
+    return read()
+  }
+  await click(target)
+  const after = await settled()
+  if (after === wanted) return
+  // A point chosen on the tab's picture is the agent's own: it is not moved to the box and clicked again.
+  if (target.pointerSessionId) fail('not_actionable', `The checkbox is still ${stateWord(after)} after the click. Read the page again before trying another way.`)
+  // Still under the point it was clicked at: the click reached it, and the page did not take it. Asked before anything
+  // scrolls, as measuring it again would bring it back into view.
+  if (await stillAt(cdp, cdpSessionId, target, signal)) {
+    fail('not_actionable', `The page did not take the click: the checkbox is still ${stateWord(after)}. Read the page again to see why before trying another way.`)
+  }
+  // The page moved under the click: measured where it is now, and clicked once more.
+  let again: ActionableTarget
+  try {
+    again = await prepareActionableTarget(cdp, target.cdpSessionId, {
+      backendNodeId: target.backendNodeId, frameRef: '', fingerprint: '', ...(target.frameId ? { frameId: target.frameId } : {})
+    }, signal)
+  } catch (error) {
+    if (signal?.aborted) throw error
+    fail('not_actionable', `The checkbox moved while it was clicked and is still ${stateWord(after)}; it could not be clicked again: ${error instanceof Error ? error.message : String(error)}`)
+  }
+  await click(again)
+  const last = await settled()
+  if (last === wanted) return
+  fail('not_actionable', `The checkbox moved while it was clicked, and is still ${stateWord(last)} after a second click. Read the page again before trying again.`)
 }
 
 /** An upload's target that takes its files directly: an `<input type=file>`. */

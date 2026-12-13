@@ -1,8 +1,8 @@
 import type { BrowserBounds, BrowserPoint } from '../../shared/browser/types'
 import type { CdpTransport } from '../cdp/transport'
 import { fail } from '../errors'
-import { sleep } from '../util'
 import type { ObservedNode } from '../observation/ReferenceStore'
+import { waitForStillPage } from './stillPage'
 
 export interface ActionableTarget {
   cdpSessionId: string
@@ -126,6 +126,10 @@ function isFileInput(node: { nodeName?: string; attributes?: string[] } | undefi
   return false
 }
 
+/** How long a target's measuring waits for the page to draw a still frame, and how often it measures a moving one. */
+const STILL_WAIT_MS = 500
+const STABLE_READINGS = 3
+
 function sameBounds(a: BrowserBounds, b: BrowserBounds): boolean {
   return Math.abs(a.x - b.x) < 1 && Math.abs(a.y - b.y) < 1 && Math.abs(a.width - b.width) < 1 && Math.abs(a.height - b.height) < 1
 }
@@ -164,18 +168,26 @@ export async function prepareActionableTarget(
       }
     }
   }
-  // A requested point is already in viewport coordinates; scrolling would move the target out from under it.
-  if (!requestedPoint) {
-    try {
-      await cdp.send('DOM.scrollIntoViewIfNeeded', { backendNodeId: node.backendNodeId }, { sessionId: cdpSessionId, signal })
-    } catch {
-      fail('not_actionable', 'Target could not be scrolled into view')
+  // Measured as a person waits for the page to stop before clicking: two readings a still frame apart must agree
+  // (`waitForStillPage`). A page still moving, such as a wheel scroll it has not drawn yet, is measured again where it
+  // came to rest. A requested point is read once: it names a place in a picture of the page as it was.
+  const readings = requestedPoint ? 1 : STABLE_READINGS
+  let second: BrowserBounds | undefined
+  for (let reading = 1; !second; reading += 1) {
+    // A requested point is already in viewport coordinates; scrolling would move the target out from under it.
+    if (!requestedPoint) {
+      try {
+        await cdp.send('DOM.scrollIntoViewIfNeeded', { backendNodeId: node.backendNodeId }, { sessionId: cdpSessionId, signal })
+      } catch {
+        fail('not_actionable', 'Target could not be scrolled into view')
+      }
     }
+    const first = await quads(cdp, cdpSessionId, node.backendNodeId, signal)
+    await waitForStillPage(cdp, cdpSessionId, STILL_WAIT_MS, signal)
+    const next = await quads(cdp, cdpSessionId, node.backendNodeId, signal)
+    if (sameBounds(first, next)) second = next
+    else if (reading >= readings) fail('not_actionable', 'Target geometry is not stable')
   }
-  const first = await quads(cdp, cdpSessionId, node.backendNodeId, signal)
-  await sleep(50, signal)
-  const second = await quads(cdp, cdpSessionId, node.backendNodeId, signal)
-  if (!sameBounds(first, second)) fail('not_actionable', 'Target geometry is not stable')
   const objectId = await resolveObject(cdp, cdpSessionId, node.backendNodeId, signal)
   const state = await cdp.send<{ result: { value?: ControlState } }>('Runtime.callFunctionOn', {
     objectId,

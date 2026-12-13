@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- In the browser, an agent waits for a scroll to stop before clicking, and says so when a box it ticks does not change.
 - You can now close a browser a bot's thread left open, and a bot can close its own old tabs.
 - Pictures and files from another computer load faster: each comes in one stream instead of many small pieces.
 - Answers to approvals and questions on another computer now get through when it is busy, and retry when it is offline.

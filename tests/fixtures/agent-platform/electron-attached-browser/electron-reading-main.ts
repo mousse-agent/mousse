@@ -92,7 +92,8 @@ async function main(): Promise<void> {
     focusable: false,
     width: 1280,
     height: 720,
-    webPreferences: { webviewTag: true, contextIsolation: true, nodeIntegration: false, sandbox: true, backgroundThrottling: false }
+    // Drawn offscreen, so it can draw few frames (`setFrameRate`).
+    webPreferences: { offscreen: true, webviewTag: true, contextIsolation: true, nodeIntegration: false, sandbox: true, backgroundThrottling: false }
   })
   host.webContents.on('will-attach-webview', (_event, webPreferences) => {
     delete webPreferences.preload
@@ -122,6 +123,9 @@ async function main(): Promise<void> {
   const initialHost = readFileSync(hostHtml!, 'utf8').replace('src="about:blank"', `src="${site.origin}/dense.html"`)
   await host.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(initialHost))
   const guest = await attached
+  // The page draws two frames a second, as a hidden window on a busy computer can: a step must see the page as it is
+  // drawn, not as it was. Set once the page is shown: its frames keep the rate they started with.
+  host.webContents.setFrameRate(2)
   const page = <T>(expression: string) => guest.executeJavaScript(expression) as Promise<T>
 
   const opened = await backend.call(request('session.open', { uiTabId, threadId }))
@@ -213,10 +217,11 @@ async function main(): Promise<void> {
   const blocked = await act(forBlocked, { type: 'click', target: { kind: 'ref', ref: byName(forBlocked, 'Delete all', 'button')?.ref ?? 'el_missing' } })
   evidence.clickOverlay = { error: failure(blocked), clicks: await page<string>('document.getElementById("clicks").textContent') }
 
-  // 6. A scroll that names one delta, and a ref from an observation 12 readings back.
+  // 6. A scroll that names one delta, and a ref from an observation 12 readings back. The page takes a wheel only on its
+  // next frame, so the scroll is read back at once.
   const forScroll = await observe()
   const scrolled = await act(forScroll, { type: 'scroll', deltaY: 200 })
-  evidence.scrollOneDelta = { error: failure(scrolled) }
+  evidence.scrollOneDelta = { error: failure(scrolled), scrollY: await page<number>('scrollY') }
   const old = await observe({ visibleOnly: false })
   const oldRef = byName(old, 'I agree', 'checkbox')?.ref
   const oldObservation = oldRef ? old : undefined
@@ -224,7 +229,26 @@ async function main(): Promise<void> {
   const checked = oldObservation
     ? await act(oldObservation, { type: 'check', target: { kind: 'ref', ref: oldRef! }, checked: true })
     : { ok: false, error: { code: 'fixture', message: 'checkbox not observed' } } as BrowserWorkerResponse
-  evidence.oldRef = { error: failure(checked), agree: await page<boolean>('document.getElementById("agree").checked') }
+  evidence.oldRef = {
+    error: failure(checked),
+    agree: await page<boolean>('document.getElementById("agree").checked'),
+    rowsChecked: await page<number>('document.querySelectorAll("#mail input:checked").length')
+  }
+
+  // 7. A check is read back after its click: one the page refuses fails and is not clicked again; one that lands beside
+  // a box the page moved is clicked again where the box is; a switch says its state in `aria-checked`; a radio button is
+  // not unchecked by a click.
+  const forChecks = await observe({ visibleOnly: false })
+  const check = (ref: string | undefined, value: boolean) => act(forChecks, { type: 'check', target: { kind: 'ref', ref: ref ?? 'el_missing' }, checked: value })
+  const toggles = () => page<string>('document.getElementById("toggles").textContent')
+  const refused = await check(byName(forChecks, 'Keep me signed in', 'checkbox')?.ref, true)
+  evidence.checkRefused = { error: failure(refused), checked: await page<boolean>('document.getElementById("refuse").checked'), toggles: await toggles() }
+  const moved = await check(byName(forChecks, 'Remind me', 'checkbox')?.ref, true)
+  evidence.checkMoved = { error: failure(moved), checked: await page<boolean>('document.getElementById("shifty").checked'), toggles: await toggles() }
+  const switched = await check(byName(forChecks, 'Dark mode', 'switch')?.ref, true)
+  evidence.checkSwitch = { error: failure(switched), ariaChecked: await page<string>('document.getElementById("dark").getAttribute("aria-checked")') }
+  const radio = await check(byName(forChecks, 'Small', 'radio')?.ref, false)
+  evidence.uncheckRadio = { error: failure(radio), checked: await page<boolean>('document.getElementById("small").checked') }
 
   writeFileSync(evidencePath!, JSON.stringify(evidence, null, 2))
   await backend.call(request('session.close', { sessionId: session.id }))
