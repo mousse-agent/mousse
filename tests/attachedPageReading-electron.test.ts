@@ -8,7 +8,7 @@
  * - a select step picks an option by its label, and one the select lacks fails with the options it has;
  * - a click on a button's words that lands on another part of the same button goes through; a real overlay stops it;
  * - a scroll may name one delta and ends once the page has moved; a ref stays usable a dozen readings later;
- * - a check is read back after its click: refused, it fails; beside a box the page moved, it is clicked again there.
+ * - a check is read back after its click and fails, never clicking twice, when the page refused it or moved the box.
  * The page draws two frames a second, as a hidden window on a busy computer can.
  */
 import { spawn } from 'node:child_process'
@@ -182,10 +182,11 @@ describe('an agent checks a box and reads that it took', () => {
     expect(evidence.checkRefused?.toggles).toBe('1 0')
   })
 
-  it('clicks once more where the box is when the page moved it under the first click', () => {
-    expect(evidence.checkMoved?.error).toBeNull()
-    expect(evidence.checkMoved?.checked).toBe(true)
-    expect(evidence.checkMoved?.toggles).toBe('1 2')
+  it('fails, and does not click again, when the page moved the box from under the click', () => {
+    expect(evidence.checkMoved?.error?.code).toBe('not_actionable')
+    expect(evidence.checkMoved?.error?.message).toMatch(/moved/)
+    expect(evidence.checkMoved?.checked).toBe(false)
+    expect(evidence.checkMoved?.toggles).toBe('1 1')
   })
 
   it('reads a switch\'s aria-checked, and does not try to uncheck a radio button by clicking it', () => {

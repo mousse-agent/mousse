@@ -15,7 +15,7 @@ import type { CdpTransport } from '../cdp/transport'
 import { BrowserWorkerError, fail } from '../errors'
 import { browserNavigationUrl } from '../../shared/browser/validation'
 import type { ActionableTarget } from './actionability'
-import { prepareActionableTarget, TRUSTED_HIT } from './actionability'
+import { TRUSTED_HIT } from './actionability'
 import { sleep } from '../util'
 import { CHOOSER_WAIT_MS, type AgentChooserWatch } from './fileChooser'
 import { waitForStillPage } from './stillPage'
@@ -262,7 +262,7 @@ export async function dispatchAction(
   }
 }
 
-/** How long a scroll waits for the page to stop moving, and a check for a click the page applies a moment late. */
+/** How long a scroll waits for the page to stop moving, and a check for a click the page shows a moment late. */
 const SCROLL_SETTLE_MS = 1_000
 const CHECK_SETTLE_MS = 500
 
@@ -299,60 +299,40 @@ const stateWord = (state: CheckedState) => state === true ? 'checked' : state ==
 
 /** Whether the target is still what a click at its point reaches (`TRUSTED_HIT`), in its own frame. */
 async function stillAt(cdp: CdpTransport, sessionId: string, target: ActionableTarget, signal?: AbortSignal): Promise<boolean> {
+  const point = target.framePoint ?? target.point
   const hit = await cdp.send<{ result?: { value?: { ok?: boolean } } }>('Runtime.callFunctionOn', {
-    objectId: target.objectId, functionDeclaration: TRUSTED_HIT, arguments: [{ value: target.point.x }, { value: target.point.y }], returnByValue: true
+    objectId: target.objectId, functionDeclaration: TRUSTED_HIT, arguments: [{ value: point.x }, { value: point.y }], returnByValue: true
   }, { sessionId, signal })
   return hit.result?.value?.ok === true
 }
 
 /**
  * Clicks a checkbox, radio button or switch into the state asked for, then reads that it took, as a person looks at
- * the box after clicking it. A click that did not take is tried once more only when the box is no longer where it was
- * clicked (the page moved under the click); a click the page refused is not repeated. Fails, never reports success,
- * while the box shows another state. A control with no state to read is clicked once when asked to be checked, and
- * not read again, as before.
+ * the box after clicking it. Fails, never reports success, while the box shows another state, and says whether the page
+ * refused the click or the box had moved from under it. Never clicks a second time: the first click may have reached
+ * the page. A control with no state to read is clicked once when asked to be checked, and not read again, as before.
  */
 async function setChecked(cdp: CdpTransport, cdpSessionId: string, target: ActionableTarget, wanted: boolean, signal?: AbortSignal): Promise<void> {
   const read = async () => (await readChecked(cdp, cdpSessionId, target.objectId, signal)).state
   const before = await readChecked(cdp, cdpSessionId, target.objectId, signal)
   if (before.state === wanted) return
-  const click = (at: ActionableTarget) => mouseClick(cdp, pointerSession(at, cdpSessionId), at.point.x, at.point.y, 'left', 1, signal)
+  const click = () => mouseClick(cdp, pointerSession(target, cdpSessionId), target.point.x, target.point.y, 'left', 1, signal)
   if (before.state === null) {
-    if (wanted) await click(target)
+    if (wanted) await click()
     return
   }
   if (before.radio && !wanted) fail('not_actionable', 'A radio button is not unchecked by clicking it: choose another option in its group')
+  await click()
+  if (await read() === wanted) return
   // A page may apply a click a frame later (it redraws the box, or answers the click in its own handler).
-  const settled = async (): Promise<CheckedState> => {
-    const now = await read()
-    if (now === wanted) return now
-    await waitForStillPage(cdp, cdpSessionId, CHECK_SETTLE_MS, signal)
-    return read()
-  }
-  await click(target)
-  const after = await settled()
+  await waitForStillPage(cdp, cdpSessionId, CHECK_SETTLE_MS, signal)
+  const after = await read()
   if (after === wanted) return
-  // A point chosen on the tab's picture is the agent's own: it is not moved to the box and clicked again.
-  if (target.pointerSessionId) fail('not_actionable', `The checkbox is still ${stateWord(after)} after the click. Read the page again before trying another way.`)
-  // Still under the point it was clicked at: the click reached it, and the page did not take it. Asked before anything
-  // scrolls, as measuring it again would bring it back into view.
+  // Still under the point it was clicked at: the click reached it, and the page did not take it.
   if (await stillAt(cdp, cdpSessionId, target, signal)) {
     fail('not_actionable', `The page did not take the click: the checkbox is still ${stateWord(after)}. Read the page again to see why before trying another way.`)
   }
-  // The page moved under the click: measured where it is now, and clicked once more.
-  let again: ActionableTarget
-  try {
-    again = await prepareActionableTarget(cdp, target.cdpSessionId, {
-      backendNodeId: target.backendNodeId, frameRef: '', fingerprint: '', ...(target.frameId ? { frameId: target.frameId } : {})
-    }, signal)
-  } catch (error) {
-    if (signal?.aborted) throw error
-    fail('not_actionable', `The checkbox moved while it was clicked and is still ${stateWord(after)}; it could not be clicked again: ${error instanceof Error ? error.message : String(error)}`)
-  }
-  await click(again)
-  const last = await settled()
-  if (last === wanted) return
-  fail('not_actionable', `The checkbox moved while it was clicked, and is still ${stateWord(last)} after a second click. Read the page again before trying again.`)
+  fail('not_actionable', `The checkbox moved as it was clicked, so the click missed it: it is still ${stateWord(after)}. Read the page again and check it where it is now.`)
 }
 
 /** An upload's target that takes its files directly: an `<input type=file>`. */

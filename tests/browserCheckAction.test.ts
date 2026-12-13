@@ -5,7 +5,7 @@
  *
  * Inputs: the state before (unchecked, checked, mixed, none to read, a radio button), what the click does (takes, is
  * refused, lands beside a box the page moves, takes a frame late), and where the target came from (a ref, a point on
- * the tab's picture).
+ * the tab's picture). It never clicks twice: the first click may have reached the page.
  */
 import { createContext, runInContext } from 'node:vm'
 import { describe, expect, it } from 'vitest'
@@ -106,29 +106,23 @@ describe('a check reads back the box it clicked', () => {
 
   it('fails, and does not click again, when the page refuses a click that reached the box', async () => {
     const { page, cdp } = scriptedPage({ state: false })
-    await expect(check(cdp, targetOf(page.box), true)).rejects.toMatchObject({ code: 'not_actionable', message: expect.stringMatching(/unchecked/) })
+    await expect(check(cdp, targetOf(page.box), true)).rejects.toMatchObject({ code: 'not_actionable', message: expect.stringMatching(/did not take.*unchecked/) })
     expect(page.clicks).toHaveLength(1)
   })
 
-  it('clicks once more where the box is when the page moved it under the first click', async () => {
-    const { page, cdp } = scriptedPage({ state: false, onClick: (box, nth) => { if (nth === 1) box.box = { ...box.box, y: box.box.y + 40 }; else toggle(box) } })
-    const target = targetOf(page.box)
-    await check(cdp, target, true)
-    expect(page.state).toBe(true)
-    expect(page.clicks).toEqual([target.point, { x: target.point.x, y: target.point.y + 40 }])
-  })
-
-  it('fails after the second click when the moved box still does not change', async () => {
-    const { page, cdp } = scriptedPage({ state: false, onClick: (box, nth) => { if (nth === 1) box.box = { ...box.box, y: box.box.y + 40 } } })
-    await expect(check(cdp, targetOf(page.box), true)).rejects.toMatchObject({ code: 'not_actionable', message: expect.stringMatching(/unchecked/) })
-    expect(page.clicks).toHaveLength(2)
-  })
-
-  it('does not move a point chosen on the tab\'s picture to the box and click again', async () => {
+  it('fails, and does not click again, when the page moved the box from under the click', async () => {
     const { page, cdp } = scriptedPage({ state: false, onClick: (box) => { box.box = { ...box.box, y: box.box.y + 40 } } })
-    await expect(check(cdp, targetOf(page.box, { pointerSessionId: 'tab' }), true)).rejects.toMatchObject({ code: 'not_actionable', message: expect.stringMatching(/unchecked/) })
+    await expect(check(cdp, targetOf(page.box), true)).rejects.toMatchObject({ code: 'not_actionable', message: expect.stringMatching(/moved.*unchecked/) })
     expect(page.clicks).toHaveLength(1)
     expect(page.measured).toBe(0)
+  })
+
+  it('asks whether a point chosen on the tab\'s picture still reaches the box at that point in the box\'s own frame', async () => {
+    const { page, cdp } = scriptedPage({ state: false })
+    // Input goes to the tab at its picture point; the box sits in a frame, where the same place has other coordinates.
+    const target = targetOf(page.box, { pointerSessionId: 'page', point: { x: 500, y: 400 }, framePoint: { x: 17, y: 67 } })
+    await expect(check(cdp, target, true)).rejects.toMatchObject({ code: 'not_actionable', message: expect.stringMatching(/did not take/) })
+    expect(page.clicks).toEqual([{ x: 500, y: 400 }])
   })
 
   it('does not try to uncheck a radio button by clicking it', async () => {

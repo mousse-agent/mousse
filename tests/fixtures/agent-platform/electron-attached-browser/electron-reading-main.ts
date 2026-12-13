@@ -235,9 +235,8 @@ async function main(): Promise<void> {
     rowsChecked: await page<number>('document.querySelectorAll("#mail input:checked").length')
   }
 
-  // 7. A check is read back after its click: one the page refuses fails and is not clicked again; one that lands beside
-  // a box the page moved is clicked again where the box is; a switch says its state in `aria-checked`; a radio button is
-  // not unchecked by a click.
+  // 7. A check is read back after its click: one the page refuses, and one that lands beside a box the page moved, fail
+  // without a second click; a switch says its state in `aria-checked`; a radio button is not unchecked by a click.
   const forChecks = await observe({ visibleOnly: false })
   const check = (ref: string | undefined, value: boolean) => act(forChecks, { type: 'check', target: { kind: 'ref', ref: ref ?? 'el_missing' }, checked: value })
   const toggles = () => page<string>('document.getElementById("toggles").textContent')
