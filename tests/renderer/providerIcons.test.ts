@@ -65,6 +65,23 @@ describe('placeTooltip', () => {
     const anchor = { top: 790, left: 400, width: 40, height: 10, side: 'left' as const }
     expect(placeTooltip(anchor, box, viewport)).toEqual({ top: 768, left: 272 })
   })
+
+  // A popover 300 wide; its row is 20 high at y 300.
+  const popover = (left: number) => ({ top: 300, left, width: 300, height: 20, side: 'beside' as const })
+
+  it('puts a beside tooltip just right of the popover, centred on the row', () => {
+    expect(placeTooltip(popover(400), box, viewport)).toEqual({ top: 298, left: 708 })
+  })
+
+  it('flips a beside tooltip left of the popover when the right has no room', () => {
+    expect(placeTooltip(popover(680), box, viewport)).toEqual({ top: 298, left: 552 })
+  })
+
+  it('takes the roomier side, kept in the window, when neither side has room', () => {
+    const narrow = { width: 500, height: 800 }
+    // 114 free on the left, 54 on the right.
+    expect(placeTooltip(popover(130), box, narrow)).toEqual({ top: 298, left: 8 })
+  })
 })
 
 describe('subagent provider icons', () => {
