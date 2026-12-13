@@ -69,6 +69,23 @@
       "expiresAt": "2026-12-13T19:31:53.983Z"
     },
     {
+      "task": "raise-desktop-file-size-limits",
+      "session": "animatrix-k-7c96b6",
+      "machine": "animatrix-k",
+      "branch": "mousse/raise-desktop-file-size-limits",
+      "paths": [
+        "src/mms/bridge/routed/staging.ts",
+        "src/mms/bridge/remote/RemoteBots.ts",
+        "src/mms/bots/chat/attachments.ts",
+        "src/mms/netEngine/session/host.ts",
+        "src/mms/netEngine/helper/appChannel.ts",
+        "src/shared/bots/personal/remoteFiles.ts",
+        "src/mms/bridge/routed/threadFiles.ts"
+      ],
+      "claimedAt": "2026-12-13T18:18:28.121Z",
+      "expiresAt": "2026-12-13T20:18:28.121Z"
+    },
+    {
       "task": "side-panel-keeps-thread-copy",
       "session": "animatrix-k-c735c5",
       "machine": "animatrix-k",
