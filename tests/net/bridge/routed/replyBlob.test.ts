@@ -17,7 +17,7 @@ import { EngineHost, type HeldReplyRead } from '../../../../src/mms/netEngine/se
 import { fakeLink } from '../../../netEngine/fakeLink'
 import { engineLimits } from '../../../../src/mms/netEngine/limits'
 import { encodeMessage } from '../../../../src/mms/netEngine/session/frame'
-import type { EngineStream } from '../../../../src/mms/netEngine/session/transport'
+import { Channel, type EngineStream } from '../../../../src/mms/netEngine/session/transport'
 import { cleanupAll, linked } from './routerFixture'
 
 afterAll(cleanupAll)
@@ -163,6 +163,45 @@ describe('the bulk read of a held reply', () => {
     first.release()
     expect(pages.read(node, ids[2])).toBeDefined()
     expect(() => pages.read(node, ids[0])).toThrow(expect.objectContaining({ code: 'rate_limited' }))
+  })
+
+  it('keeps a result let go while it is read whole counted until the read ends', () => {
+    const pages = new ReplyPages({ now: () => 0 })
+    const node = 'nod_aaaaaaaaaaaaaaaaaaaaaaaaaa' as NodeId
+    const MIB = 1024 * 1024
+    const first = pages.hold(node, { ok: true, result: 'a'.repeat(20 * MIB) })
+    const read = pages.read(node, first.id)!
+    // A newer result pushes the first out of what is held, but its read still has its bytes: they still count, so a
+    // second 20 MiB does not fit the caller's 32 MiB and is refused busy.
+    expect(() => pages.hold(node, { ok: true, result: 'b'.repeat(20 * MIB) })).toThrow(expect.objectContaining({ code: 'rate_limited' }))
+    expect(read.held()).toBe(false)
+    expect(pages.heldBytes()).toBe(first.bytes)
+    read.release()
+    expect(pages.heldBytes()).toBe(0)
+    const second = pages.hold(node, { ok: true, result: 'b'.repeat(20 * MIB) })
+    expect(pages.heldBytes()).toBe(second.bytes)
+  })
+
+  it('is refused by the caller as soon as the owner sends more than it said', async () => {
+    const caller = newId('node') as NodeId
+    const link = fakeLink({ ownerOnCaller: newId('node') as NodeId, callerOnOwner: caller, grant: '1', endpoint: 'e' })
+    // An owner that says 100,000 bytes and sends three 60 KiB chunks, never `done`.
+    link.inbound.onStream((stream) => {
+      const channel = new Channel(stream)
+      channel.onMessage(() => {
+        channel.send({ t: 'blob', bytes: 100_000 })
+        for (let chunk = 0; chunk < 3; chunk += 1) {
+          if (!channel.isOpen()) return
+          channel.send({ t: 'bytes' }, [new Uint8Array(60 * 1024)])
+        }
+      })
+    })
+    const session = new EngineClient(link.outbound, { store: {} as never, verify: () => undefined })
+    // Refused at the second chunk, which goes past 100,000, not at the end: no `done` ever comes, and the read would
+    // otherwise wait out its two minutes.
+    const started = Date.now()
+    await expect(session.getHeldReply('r1', 100_000)).rejects.toMatchObject({ code: 'bad_request' })
+    expect(Date.now() - started).toBeLessThan(5_000)
   })
 
   it('is checked against the paged reply’s length and hash, and a cancel is not retried in pages', async () => {

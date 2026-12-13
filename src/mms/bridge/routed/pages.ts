@@ -41,17 +41,23 @@ export class ReplyPages {
     this.expire()
     const mine = (): Array<[string, Held]> =>
       [...this.held].filter(([, entry]) => entry.caller === caller)
+    // A result let go while a whole read still has it (`read`) counts until that read ends.
+    const kept = (): number =>
+      [...this.reads.values()].reduce((sum, read) => sum + (read.dropped && read.caller === caller ? read.bytes : 0), 0)
     let own = mine()
     while (
       own.length >= ROUTED_PAGES_PER_CALLER ||
-      own.reduce((sum, [, entry]) => sum + entry.bytes.length, 0) + bytes.length >
+      own.reduce((sum, [, entry]) => sum + entry.bytes.length, 0) + kept() + bytes.length >
         ROUTED_PAGES_CALLER_BYTES
     ) {
+      if (!own.length) throw busyError({ limit: 'routedPagesCallerBytes', value: ROUTED_PAGES_CALLER_BYTES, side: 'this_computer' })
       this.drop(own[0][0])
       own = mine()
     }
     while (this.total + bytes.length > ALL_CALLERS_BYTES && this.held.size)
       this.drop(this.held.keys().next().value!)
+    if (this.total + bytes.length > ALL_CALLERS_BYTES)
+      throw busyError({ limit: 'routedPagesAllBytes', value: ALL_CALLERS_BYTES, side: 'this_computer' })
     const id = randomUUID()
     this.held.set(id, { caller, bytes, expiresAt: this.clock.now() + ROUTED_PAGES_TTL_MS })
     this.total += bytes.length
@@ -91,8 +97,8 @@ export class ReplyPages {
   /**
    * One read of a result `caller` holds, whole (`whole`), for a stream on the bulk lane: `held()` says whether it is
    * still held as it was, and `release()` ends the read. A caller has at most `ROUTED_REPLY_READS_PER_CALLER` under way;
-   * one more is refused busy (it reads in pages). The bytes of a read stay in memory until it ends, held or not, so this
-   * bounds what a caller that stops reading keeps here beyond what it holds.
+   * one more is refused busy (it reads in pages). The bytes of a read stay in memory until it ends, held or not, and stay
+   * counted in the caller's 32 MiB and the computer's total until then: a newer result that does not fit is refused busy.
    */
   read(caller: NodeId, id: string): { bytes: Buffer; held(): boolean; release(): void } | undefined {
     const bytes = this.whole(caller, id)
@@ -101,6 +107,9 @@ export class ReplyPages {
     if (under >= ROUTED_REPLY_READS_PER_CALLER)
       throw busyError({ limit: 'routedReplyReadsPerCaller', value: ROUTED_REPLY_READS_PER_CALLER, side: 'this_computer' })
     this.reading.set(caller, under + 1)
+    const pin = this.reads.get(id) ?? { caller, bytes: bytes.length, count: 0, dropped: false }
+    pin.count += 1
+    this.reads.set(id, pin)
     let released = false
     return {
       bytes,
@@ -111,10 +120,21 @@ export class ReplyPages {
         const left = (this.reading.get(caller) ?? 1) - 1
         if (left > 0) this.reading.set(caller, left)
         else this.reading.delete(caller)
+        pin.count -= 1
+        if (pin.count > 0) return
+        this.reads.delete(id)
+        if (pin.dropped) this.total -= pin.bytes
       }
     }
   }
   private readonly reading = new Map<NodeId, number>()
+  /** Results with whole reads under way: their bytes stay in memory, and counted, until the last read ends. */
+  private readonly reads = new Map<string, { caller: NodeId; bytes: number; count: number; dropped: boolean }>()
+
+  /** Bytes held for readers, a result being read whole after it was let go included. */
+  heldBytes(): number {
+    return this.total
+  }
 
   /** The caller is gone (blocked, or its session ended): what it held goes with it. */
   dropCaller(caller: NodeId): void {
@@ -140,7 +160,10 @@ export class ReplyPages {
     const entry = this.held.get(id)
     if (!entry) return
     this.held.delete(id)
-    this.total -= entry.bytes.length
+    const pin = this.reads.get(id)
+    // Still being read whole: its bytes stay counted until that read ends.
+    if (pin) pin.dropped = true
+    else this.total -= entry.bytes.length
   }
 }
 
