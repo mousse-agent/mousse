@@ -235,6 +235,8 @@ describe('managed Codex: launch', () => {
     await signIn(issuer, auth, alice)
     const usage = await runtime.usage!(new AbortController().signal)
     expect(usage).toMatchObject({ status: 'available', manageUrl: CHATGPT_USAGE_URL })
+    // The account the limits belong to, as the sign-in reports it, for another device to tell accounts apart.
+    expect(usage.signedInAs).toEqual({ email: 'a@example.com' })
     expect(usage.windows.map((window) => [window.label, window.remainingPercent])).toEqual([['5-hour limit', 70], ['Weekly limit', 90]])
     expect(usage.readAt).toBeUndefined()
     // The managed Codex itself is not started for it.
@@ -250,7 +252,10 @@ describe('managed Codex: launch', () => {
     const userCodex = { status: async () => ({}) as never, account: () => ({ subject: 'chatgpt:other@example.com' }), rateLimits: vi.fn() }
     const { runtime, auth } = setup(undefined, {}, { userCodex: () => userCodex })
     await signIn(issuer, auth, alice)
-    expect(await runtime.usage!(new AbortController().signal)).toMatchObject({ status: 'unavailable', message: 'For current limits, open ChatGPT Usage.', manageUrl: CHATGPT_USAGE_URL })
+    const unread = await runtime.usage!(new AbortController().signal)
+    expect(unread).toMatchObject({ status: 'unavailable', message: 'For current limits, open ChatGPT Usage.', manageUrl: CHATGPT_USAGE_URL })
+    // No numbers, no account named.
+    expect(unread.signedInAs).toBeUndefined()
     expect(userCodex.rateLimits).not.toHaveBeenCalled()
   })
 

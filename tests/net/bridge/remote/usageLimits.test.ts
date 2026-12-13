@@ -91,7 +91,7 @@ describe('usage.limits', () => {
     }
   })
 
-  it('tells each sign-in of a proxy on its own, never added up, and only an email label as its account', () => {
+  it('tells each sign-in of a proxy on its own, never added up, showing an email label but never keying it', () => {
     const told = deviceUsageOf({ id: 'claude-subscription', label: 'Claude' }, 'claude', reading({
       signedInAs: undefined,
       windows: [],
@@ -104,9 +104,10 @@ describe('usage.limits', () => {
     }), NOW)
     expect(told.state).toBe('shown')
     expect(told.accounts).toEqual([
-      { key: deviceAccountKey('claude', { email: 'first@example.com' }), email: 'first@example.com', plan: 'Pro', limits: [{ id: 'five_hour', label: '5-hour', left: 50 }] },
+      // A proxy's label is shown when it is an email, never keyed: two computers' proxies are never merged by it.
+      { email: 'first@example.com', plan: 'Pro', limits: [{ id: 'five_hour', label: '5-hour', left: 50 }] },
       { limits: [{ id: 'five_hour', label: '5-hour', left: 50 }] },
-      { key: deviceAccountKey('claude', { email: 'expired@example.com' }), email: 'expired@example.com', limits: [], problem: 'read_failed' }
+      { email: 'expired@example.com', limits: [], problem: 'read_failed' }
     ])
     expect(strings(told).join('\n')).not.toMatch(/cred-|Sign-in expired|Backup sign-in/)
   })

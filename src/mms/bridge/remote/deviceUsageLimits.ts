@@ -14,9 +14,10 @@ import { usageWatch } from '../../protocol/usageWatch'
  *
  * Only what a device draws leaves: each limit's window, the share left and when it resets, the plan, and who the limits
  * belong to as the provider itself reported it (its email and organization). Never a key, a proxy address, credit
- * amounts, a provider's message or a path. Each account carries `key`, a digest of the provider and the account that is
- * the same on every computer, so a device can tell one account read on two computers from two accounts with the same
- * numbers. A sign-in that names no account has no key: a device never merges it with another.
+ * amounts, a provider's message or a path. An account the provider itself names carries `key`, a digest of the provider
+ * and the account that is the same on every computer, so a device can tell one account read on two computers from two
+ * accounts with the same numbers. A sign-in that names no account, or is named only by a proxy's label, has no key: a
+ * device never merges it with another.
  */
 
 export const DEVICE_USAGE_VERSION = 1
@@ -112,10 +113,15 @@ function limitsOf(windows: readonly ProviderUsageWindow[], now: number): DeviceU
   }).slice(0, MAX_DEVICE_LIMITS)
 }
 
-function accountOf(provider: string, identity: UsageAccountIdentity | undefined, plan: string | undefined, limits: DeviceUsageLimit[], problem?: DeviceUsageAccount['problem']): DeviceUsageAccount {
+/**
+ * `keyed`: the identity is the provider's own report of the account (its sign-in), so it may carry a key. A proxy's
+ * name for one of its sign-ins is only a display label: shown when it is an email, never keyed, so a device never merges
+ * two computers' proxy sign-ins by what they are called.
+ */
+function accountOf(provider: string, identity: UsageAccountIdentity | undefined, plan: string | undefined, limits: DeviceUsageLimit[], problem?: DeviceUsageAccount['problem'], keyed = true): DeviceUsageAccount {
   const email = emailOf(identity?.email)
   const organization = email ? bounded(identity?.organization, 128) : undefined
-  const key = email ? deviceAccountKey(provider, { email, ...(organization ? { organization } : {}) }) : undefined
+  const key = email && keyed ? deviceAccountKey(provider, { email, ...(organization ? { organization } : {}) }) : undefined
   const named = bounded(plan, 48)
   return {
     ...(key ? { key } : {}),
@@ -134,10 +140,10 @@ export function deviceUsageOf(slot: { id: string; label: string; signedOut?: tru
   if (!usage) return { ...base, state: 'reading', accounts: [] }
   const readAt = usage.readAt && !Number.isNaN(Date.parse(usage.readAt)) ? { readAt: usage.readAt } : {}
   if (usage.accounts?.length) {
-    // Several sign-ins (a proxy): each with its own windows, named as the proxy names it when that is an email.
+    // Several sign-ins (a proxy): each with its own windows, named as the proxy names it when that is an email, unkeyed.
     const accounts = usage.accounts.filter((account) => !account.pending).slice(0, MAX_DEVICE_ACCOUNTS).map((account) => {
       const limits = account.problem ? [] : limitsOf(account.windows, now)
-      return accountOf(base.provider, { email: account.label }, account.plan, limits, limits.length ? undefined : 'read_failed')
+      return accountOf(base.provider, { email: account.label }, account.plan, limits, limits.length ? undefined : 'read_failed', false)
     })
     const shown = accounts.some((account) => account.limits.length)
     return { ...base, state: shown ? 'shown' : usage.status === 'error' ? 'read_failed' : 'reading', ...readAt, accounts }
