@@ -22,7 +22,8 @@ import {
 } from './transport'
 
 /** The bytes of records one message may carry: the rest of it is the header's. */
-const recordsBudget = (): number => engineLimits().maxMessageBytes - engineLimits().headerReserveBytes
+const recordsBudget = (): number =>
+  engineLimits().maxMessageBytes - engineLimits().headerReserveBytes
 
 /** One read of a held reply (`EngineHostPort.heldReply`), released when its stream ends. */
 export interface HeldReplyRead {
@@ -77,9 +78,27 @@ export interface EngineHostPort {
   botFile?(caller: EngineCaller, request: { botId: string; path: string }): Promise<BotFileRead>
   /** Request artifacts: the only streams a caller writes into (its own input artifacts). */
   artifacts: {
-    acceptBlob(stream: StreamId, blob: BlobId, bytes: number, sealed: boolean, caller: EngineCaller): void
-    blobCommitted(stream: StreamId, blob: BlobId, bytes: number, sealed: boolean, caller: EngineCaller): void
-    append(stream: StreamId, id: EventId, envelope: Uint8Array, sig: Uint8Array, caller: EngineCaller): AppendOutcome
+    acceptBlob(
+      stream: StreamId,
+      blob: BlobId,
+      bytes: number,
+      sealed: boolean,
+      caller: EngineCaller
+    ): void
+    blobCommitted(
+      stream: StreamId,
+      blob: BlobId,
+      bytes: number,
+      sealed: boolean,
+      caller: EngineCaller
+    ): void
+    append(
+      stream: StreamId,
+      id: EventId,
+      envelope: Uint8Array,
+      sig: Uint8Array,
+      caller: EngineCaller
+    ): AppendOutcome
   }
   name(): string
   /**
@@ -118,7 +137,13 @@ export interface EngineHostPort {
    * The caller said its name in `hello` (`<computer> (<profile>)`, or empty), its app's session features and, from an
    * app that says them, its Mousse version and platform (`about`).
    */
-  calledBy?(caller: EngineCaller, name: string, features: string[], deviceKind?: 'phone', about?: HelloAbout): void
+  calledBy?(
+    caller: EngineCaller,
+    name: string,
+    features: string[],
+    deviceKind?: 'phone',
+    about?: HelloAbout
+  ): void
   isPhone?(caller: EngineCaller): boolean
   /** The session features said in the hello reply (`SESSION_FEATURES` without it). */
   features?(): readonly string[]
@@ -171,7 +196,8 @@ export class EngineHost {
     for (const sub of this.subscriptions) if (sub.stream === stream) sub.delta(data, key)
   }
   fail(stream: StreamId, code: import('../../../shared/net').NetErrorCode): void {
-    for (const sub of [...this.subscriptions]) if (sub.stream === stream) sub.end(new NetError(code))
+    for (const sub of [...this.subscriptions])
+      if (sub.stream === stream) sub.end(new NetError(code))
   }
   serves(stream: StreamId): boolean {
     for (const sub of this.subscriptions) if (sub.stream === stream && sub.live) return true
@@ -235,7 +261,12 @@ export class EngineHost {
         // Read for every message: a pairing removed or a grant replaced serves nothing more.
         const caller = this.port.caller(this.connection)
         phone = botLane && this.port.isPhone?.(caller) === true
-        if (first && stream.label === 'mousse.rpc' && message.header.t === 'browser.watch' && this.port.threadview) {
+        if (
+          first &&
+          stream.label === 'mousse.rpc' &&
+          message.header.t === 'browser.watch' &&
+          this.port.threadview
+        ) {
           view = this.port.threadview(caller, channel)
           return view(message)
         }
@@ -259,7 +290,9 @@ export class EngineHost {
           sub?.request(message.header)
           return
         }
-        void this.route(stream.label, channel, message, first, caller, stream.role).catch((error) => refuse(error, phone))
+        void this.route(stream.label, channel, message, first, caller, stream.role).catch((error) =>
+          refuse(error, phone)
+        )
       } catch (error) {
         if (sub) sub.end(error)
         else refuse(error, phone)
@@ -270,7 +303,10 @@ export class EngineHost {
   private wireError(label: EngineStream['label'], error: unknown, phone: boolean) {
     const wire = toWireError(error)
     // A refused bot and an unknown bot stay indistinguishable.
-    return phone && !wire.reason && (label === 'mousse.botrpc' || label === 'mousse.botsub') && wire.code === 'stream_unknown'
+    return phone &&
+      !wire.reason &&
+      (label === 'mousse.botrpc' || label === 'mousse.botsub') &&
+      wire.code === 'stream_unknown'
       ? { ...wire, reason: 'bot_unavailable' }
       : wire
   }
@@ -302,7 +338,13 @@ export class EngineHost {
             ? h.features.filter((feature): feature is string => typeof feature === 'string')
             : []
           const deviceKind = h.deviceKind === 'phone' ? 'phone' : undefined
-          this.port.calledBy?.(caller, typeof h.name === 'string' ? h.name : '', features, deviceKind, helloAbout(h))
+          this.port.calledBy?.(
+            caller,
+            typeof h.name === 'string' ? h.name : '',
+            features,
+            deviceKind,
+            helloAbout(h)
+          )
           // The caller's role here now (§8.4): it learns a role edit from the hello of the connection the edit
           // makes it open again. It only records it; this side enforces from its own grant.
           channel.send({
@@ -312,8 +354,7 @@ export class EngineHost {
             features: [...(this.port.features?.() ?? SESSION_FEATURES)],
             ...(role ? { role } : {})
           })
-        }
-        else if (h.t === 'pairback') {
+        } else if (h.t === 'pairback') {
           if (!this.port.pairback) throw new NetError('bad_request')
           const routes = Array.isArray(h.routes)
             ? h.routes.filter((route): route is string => typeof route === 'string')
@@ -347,9 +388,18 @@ export class EngineHost {
   }
 
   /** `bot`: the call came on the bot label, which carries bot calls alone; the thread label carries no bot call. */
-  private async rpc(channel: Channel, h: EngineMessage['header'], caller: EngineCaller, bot: boolean): Promise<void> {
+  private async rpc(
+    channel: Channel,
+    h: EngineMessage['header'],
+    caller: EngineCaller,
+    bot: boolean
+  ): Promise<void> {
     const deadlineMs = Number(h.deadline)
-    if (!Number.isSafeInteger(deadlineMs) || deadlineMs <= 0 || deadlineMs > engineLimits().maxCallDeadlineMs)
+    if (
+      !Number.isSafeInteger(deadlineMs) ||
+      deadlineMs <= 0 ||
+      deadlineMs > engineLimits().maxCallDeadlineMs
+    )
       throw new NetError('bad_request')
     const id = h.id as RpcId
     if (h.t === 'cancel' || h.t === 'result.get') {
@@ -406,13 +456,22 @@ export class EngineHost {
       if (!channel.isOpen()) return
       channel.send({
         t: 'error',
-        error: this.wireError(bot ? 'mousse.botrpc' : 'mousse.rpc', error, bot && this.port.isPhone?.(caller) === true)
+        error: this.wireError(
+          bot ? 'mousse.botrpc' : 'mousse.rpc',
+          error,
+          bot && this.port.isPhone?.(caller) === true
+        )
       })
       channel.end()
     }
   }
 
-  private async blob(channel: Channel, stream: StreamId, blob: BlobId, caller: EngineCaller): Promise<void> {
+  private async blob(
+    channel: Channel,
+    stream: StreamId,
+    blob: BlobId,
+    caller: EngineCaller
+  ): Promise<void> {
     if (!this.port.canFetchBlob(stream, blob, caller)) throw new NetError('forbidden')
     const size = this.port.blobs.size(blob)
     const { maxBlobBytes, blobChunkBytes } = engineLimits()
@@ -421,7 +480,9 @@ export class EngineHost {
     for (let at = 0; at < size; at += blobChunkBytes) {
       if (!channel.isOpen()) return
       if (!this.port.canFetchBlob(stream, blob, caller)) throw new NetError('forbidden')
-      channel.send({ t: 'bytes' }, [this.port.blobs.read(blob, at, Math.min(blobChunkBytes, size - at))])
+      channel.send({ t: 'bytes' }, [
+        this.port.blobs.read(blob, at, Math.min(blobChunkBytes, size - at))
+      ])
       // A slow reader holds the next chunk back here, not in memory.
       await channel.drained()
     }
@@ -432,10 +493,13 @@ export class EngineHost {
 
   /** A paged routed reply read whole: the same messages as a blob read, from the bytes held for this caller. */
   private async reply(channel: Channel, id: unknown, caller: EngineCaller): Promise<void> {
-    if (!this.port.heldReply || typeof id !== 'string' || !id.length || id.length > 64) throw new NetError('bad_request')
+    if (!this.port.heldReply || typeof id !== 'string' || !id.length || id.length > 64)
+      throw new NetError('bad_request')
     const read = this.port.heldReply(caller, id)
     if (!read)
-      throw new NetError('stream_unknown', 'That result is no longer held. Ask for it again.', { details: { reason: 'reply_expired' } })
+      throw new NetError('stream_unknown', 'That result is no longer held. Ask for it again.', {
+        details: { reason: 'reply_expired' }
+      })
     const { bytes } = read
     await this.sendWhole(channel, {
       bytes: bytes.byteLength,
@@ -446,8 +510,21 @@ export class EngineHost {
   }
 
   /** A bot's file read whole: the same messages as a blob read, with its type and name, read from disk as it goes. */
-  private async botFile(channel: Channel, botId: unknown, path: unknown, caller: EngineCaller): Promise<void> {
-    if (!this.port.botFile || typeof botId !== 'string' || !botId.length || botId.length > 128 || typeof path !== 'string' || !path.length || path.length > 4096)
+  private async botFile(
+    channel: Channel,
+    botId: unknown,
+    path: unknown,
+    caller: EngineCaller
+  ): Promise<void> {
+    if (
+      !this.port.botFile ||
+      typeof botId !== 'string' ||
+      !botId.length ||
+      botId.length > 128 ||
+      typeof path !== 'string' ||
+      !path.length ||
+      path.length > 4096
+    )
       throw new NetError('bad_request')
     const read = await this.port.botFile(caller, { botId, path })
     await this.sendWhole(channel, {
@@ -463,7 +540,7 @@ export class EngineHost {
    * Sends `read` whole: `{ t: 'blob', bytes, ...head }`, its bytes in chunks, then `{ t: 'done' }`. The caller is checked
    * before the header and again after each chunk is read, before it goes, so a device blocked meanwhile (during the open
    * or a read) gets nothing more. A reader that takes no chunk for `blobDeadlineMs`, or a chunk whose read does not
-   * settle in that time, has the read ended; a slow link that keeps taking them is never cut off, however large the read.
+   * settle in that time, has the read ended (as does a stream that ends while a chunk is read); a slow link that keeps taking them is never cut off, however large the read.
    * `release` runs however it ends; after a read that did not settle it is not awaited, so the caller's place is freed
    * at once and the file closes once that read settles.
    */
@@ -482,9 +559,13 @@ export class EngineHost {
     // Counted from the last chunk the reader took, not from the start.
     const expired = (): Promise<'late'> => {
       clearTimeout(late)
-      return new Promise<'late'>((resolve) => (late = setTimeout(() => resolve('late'), blobDeadlineMs)))
+      return new Promise<'late'>(
+        (resolve) => (late = setTimeout(() => resolve('late'), blobDeadlineMs))
+      )
     }
     let stalled = false
+    // A stream that ends while a chunk is being read stops waiting on that read.
+    const ended = new Promise<'ended'>((resolve) => channel.onEnd(() => resolve('ended')))
     try {
       await read.check()
       if (!channel.isOpen()) return
@@ -492,7 +573,12 @@ export class EngineHost {
       for (let at = 0; at < read.bytes; at += blobChunkBytes) {
         if (!channel.isOpen()) return
         const reading = Promise.resolve(read.chunk(at, Math.min(blobChunkBytes, read.bytes - at)))
-        const chunk = await Promise.race([reading, expired()])
+        const chunk = await Promise.race([reading, expired(), ended])
+        if (chunk === 'ended') {
+          stalled = true
+          reading.catch(() => undefined)
+          return
+        }
         if (chunk === 'late') {
           stalled = true
           reading.catch(() => undefined)
@@ -512,7 +598,10 @@ export class EngineHost {
       channel.end()
     } finally {
       clearTimeout(late)
-      if (stalled) void Promise.resolve().then(() => read.release()).catch(() => undefined)
+      if (stalled)
+        void Promise.resolve()
+          .then(() => read.release())
+          .catch(() => undefined)
       else await read.release()
     }
   }
@@ -520,22 +609,51 @@ export class EngineHost {
   private readonly stagedWrites = new WeakMap<Channel, StagedWrite>()
   private readonly uploads = new WeakMap<
     Channel,
-    { stream: StreamId; blob: BlobId; bytes: number; upload: ReturnType<BlobStore['begin']>; at: number }
+    {
+      stream: StreamId
+      blob: BlobId
+      bytes: number
+      upload: ReturnType<BlobStore['begin']>
+      at: number
+    }
   >()
-  private async put(channel: Channel, message: EngineMessage, caller: EngineCaller, first: boolean): Promise<void> {
+  private async put(
+    channel: Channel,
+    message: EngineMessage,
+    caller: EngineCaller,
+    first: boolean
+  ): Promise<void> {
     const h = message.header
     if (first && h.t === 'append') {
       const [envelope, sig] = message.parts
       if (!envelope || !sig) throw new NetError('bad_request')
-      const outcome = this.port.artifacts.append(h.stream as StreamId, h.id as EventId, envelope, sig, caller)
-      channel.send({ t: 'appended', epoch: outcome.epoch, seq: outcome.seq, recvTs: outcome.recvTs })
+      const outcome = this.port.artifacts.append(
+        h.stream as StreamId,
+        h.id as EventId,
+        envelope,
+        sig,
+        caller
+      )
+      channel.send({
+        t: 'appended',
+        epoch: outcome.epoch,
+        seq: outcome.seq,
+        recvTs: outcome.recvTs
+      })
       channel.end()
       return
     }
     if (first && h.t === 'stage.put') {
       const offset = Number(h.offset),
         bytes = Number(h.bytes)
-      if (!this.port.stagedWrite || typeof h.stage !== 'string' || !Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(bytes) || bytes < 0)
+      if (
+        !this.port.stagedWrite ||
+        typeof h.stage !== 'string' ||
+        !Number.isSafeInteger(offset) ||
+        offset < 0 ||
+        !Number.isSafeInteger(bytes) ||
+        bytes < 0
+      )
         throw new NetError('bad_request')
       // Ends the exchange with `error`, once, while this write is still the channel's.
       const refuse = (error: unknown): void => {
@@ -546,12 +664,16 @@ export class EngineHost {
         channel.send({ t: 'error', error: toWireError(error) })
         channel.end()
       }
-      const write: StagedWrite = this.port.stagedWrite(caller, { stage: h.stage, offset, bytes }, {
-        held: (received) => {
-          if (channel.isOpen()) channel.send({ t: 'held', received })
-        },
-        failed: (error) => refuse(error)
-      })
+      const write: StagedWrite = this.port.stagedWrite(
+        caller,
+        { stage: h.stage, offset, bytes },
+        {
+          held: (received) => {
+            if (channel.isOpen()) channel.send({ t: 'held', received })
+          },
+          failed: (error) => refuse(error)
+        }
+      )
       this.stagedWrites.set(channel, write)
       // Ended before its commit, either way (a reset, or a FIN with bytes missing): what was saved stays.
       channel.onEnd(() => {
@@ -590,10 +712,21 @@ export class EngineHost {
       const stream = h.stream as StreamId,
         blob = h.blob as BlobId,
         bytes = Number(h.bytes)
-      if (h.sealed !== false || !Number.isSafeInteger(bytes) || bytes < 0 || bytes > engineLimits().maxBlobBytes)
+      if (
+        h.sealed !== false ||
+        !Number.isSafeInteger(bytes) ||
+        bytes < 0 ||
+        bytes > engineLimits().maxBlobBytes
+      )
         throw new NetError('forbidden')
       this.port.artifacts.acceptBlob(stream, blob, bytes, false, caller)
-      this.uploads.set(channel, { stream, blob, bytes, upload: this.port.blobs.begin(blob, bytes, false), at: 0 })
+      this.uploads.set(channel, {
+        stream,
+        blob,
+        bytes,
+        upload: this.port.blobs.begin(blob, bytes, false),
+        at: 0
+      })
       channel.onEnd((reason) => {
         if (reason !== undefined) this.uploads.get(channel)?.upload.abort()
       })
@@ -698,7 +831,8 @@ class HostSubscription {
     await this.pumpPages()
     // A reply in progress is shown at once, not only with its next update.
     if (this.run === run && this.live && !this.ended)
-      for (const delta of this.port.latestDeltas?.(this.stream) ?? []) this.delta(delta.data, delta.key)
+      for (const delta of this.port.latestDeltas?.(this.stream) ?? [])
+        this.delta(delta.data, delta.key)
   }
 
   /**
@@ -815,6 +949,10 @@ class HostSubscription {
   }
 }
 
-const meta = (record: StoredRecord) => ({ epoch: record.epoch, seq: record.seq, recvTs: record.recvTs })
+const meta = (record: StoredRecord) => ({
+  epoch: record.epoch,
+  seq: record.seq,
+  recvTs: record.recvTs
+})
 const parts = (records: StoredRecord[]): Uint8Array[] =>
   records.flatMap((record) => [record.envelope, record.sig])
