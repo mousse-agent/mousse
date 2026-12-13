@@ -67,9 +67,9 @@ function read(clipboard: ClipboardFormats, format: string): Buffer {
 }
 
 /** The copied picture's own file, when the clipboard names exactly one image file. */
-async function fromFile(clipboard: ClipboardFormats): Promise<ClipboardOriginalImage | null> {
+async function fromFile(formats: ReadonlyMap<string, Buffer>): Promise<ClipboardOriginalImage | null> {
   for (const format of FILE_FORMATS) {
-    const paths = pathsOf(format, read(clipboard, format))
+    const paths = pathsOf(format, formats.get(format) ?? Buffer.alloc(0))
     if (paths.length !== 1) continue
     const path = paths[0]!
     try {
@@ -86,16 +86,20 @@ async function fromFile(clipboard: ClipboardFormats): Promise<ClipboardOriginalI
 }
 
 /** The picture's JPEG bytes, when an app put them beside the bitmap. */
-function fromJpeg(clipboard: ClipboardFormats): ClipboardOriginalImage | null {
+function fromJpeg(formats: ReadonlyMap<string, Buffer>): ClipboardOriginalImage | null {
   for (const format of JPEG_FORMATS) {
-    const data = read(clipboard, format)
+    const data = formats.get(format) ?? Buffer.alloc(0)
     if (data.length === 0 || data.length > MAX_STAGED_FILE_BYTES || sniffImageType(data) !== 'image/jpeg') continue
     return { name: '', type: 'image/jpeg', data: new Uint8Array(data.buffer, data.byteOffset, data.byteLength) }
   }
   return null
 }
 
-/** The original of the picture on the clipboard: its file, else its JPEG bytes; null when only a bitmap is there. */
+/**
+ * The original of the picture on the clipboard: its file, else its JPEG bytes; null when only a bitmap is there. Every
+ * format is read at once, before any file is opened, so a copy made meanwhile can't mix into the answer.
+ */
 export async function readClipboardOriginalImage(clipboard: ClipboardFormats): Promise<ClipboardOriginalImage | null> {
-  return (await fromFile(clipboard)) ?? fromJpeg(clipboard)
+  const formats = new Map([...FILE_FORMATS, ...JPEG_FORMATS].map((format) => [format, read(clipboard, format)] as const))
+  return (await fromFile(formats)) ?? fromJpeg(formats)
 }

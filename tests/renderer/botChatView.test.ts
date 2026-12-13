@@ -2179,6 +2179,24 @@ describe('the composer', () => {
     expect(sha256(new Uint8Array(await staged!.arrayBuffer()))).toBe(sha256(jpeg))
   })
 
+  it('waits to send while a pasted picture is still being read, so it goes with its message', async () => {
+    let answer: (value: null) => void = () => {}
+    const originalImage = vi.fn(() => new Promise<null>((resolve) => { answer = resolve }))
+    installPreload(fake, { app: { setViewedBot }, clipboard: { originalImage } })
+    await open()
+    await type(box(), 'look')
+    const bitmap = new File([new Uint8Array([137, 80, 78, 71])], 'image.png', { type: 'image/png' })
+    await fire(box(), 'paste', 'clipboardData', { items: [{ kind: 'file', type: 'image/png', getAsFile: () => bitmap }], files: [] })
+    expect(button('Send message')?.disabled).toBe(true)
+    await act(async () => { answer(null) })
+    await settle()
+    expect(button('Send message')?.disabled).toBe(false)
+    await click(button('Send message'))
+    await settle()
+    const send = fake.calls.find(([name]) => name === 'send')!
+    expect(send[4]).toEqual([{ name: 'image-1.png', path: '/tmp/mousse-bot-attachments/1/image-1.png' }])
+  })
+
   it('a picture the clipboard holds only as a bitmap is still sent as its PNG', async () => {
     installPreload(fake, { app: { setViewedBot }, clipboard: { originalImage: vi.fn(async () => null) } })
     await open()

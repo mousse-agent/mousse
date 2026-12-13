@@ -43,7 +43,8 @@ describe('the original of a pasted picture', () => {
   })
 
   it('reads file URLs one per line and a UTF-16 path', () => {
-    expect(pathsOf('text/uri-list', Buffer.from('# comment\r\nfile:///tmp/a%20b.jpg\r\nhttps://x.test/c.jpg\n'))).toEqual(['/tmp/a b.jpg'])
+    const photo = join(tmpdir(), 'a b.jpg')
+    expect(pathsOf('text/uri-list', Buffer.from(`# comment\r\n${pathToFileURL(photo).href}\r\nhttps://x.test/c.jpg\n`))).toEqual([photo])
     expect(pathsOf('FileNameW', Buffer.from('C:\\p\\photo.jpg\0\0', 'utf16le'))).toEqual(['C:\\p\\photo.jpg'])
   })
 })

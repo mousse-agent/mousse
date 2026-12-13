@@ -854,6 +854,14 @@ export function ChatComposer({
       : showOwnSuggestions
         ? ownSuggestions.length
         : suggestions.length
+  // Pasted pictures still being read from the clipboard or made smaller: Send waits for them, so each stays with its
+  // message. A paste the composer outlives (a thread switched away) never attaches.
+  const [pendingPastes, setPendingPastes] = useState(0)
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
   // `/skills` is a local UI command — never send it as a chat message.
   // While a turn is active, ordinary sends are still allowed (they stack on the per-thread queue).
   const canSend =
@@ -862,6 +870,7 @@ export function ChatComposer({
     !recordingPending &&
     !transcribing &&
     pendingReferences === 0 &&
+    pendingPastes === 0 &&
     !disabled &&
     !sendBlocked &&
     (!connecting || sendsWhenConnected) &&
@@ -1243,14 +1252,22 @@ export function ChatComposer({
       attachPasted(files)
       return
     }
+    setPendingPastes((count) => count + 1)
     void (async () => {
-      const read = window.mousse?.clipboard?.originalImage
-      const original = read ? await read().catch(() => null) : null
-      const replaced = original
-        ? withClipboardOriginal(raw, original)
-        : await Promise.all(raw.map((file) => (file === standIns[0] ? compactBitmap(file) : file)))
-      const { heldAttachments: heldNow, attachPasted: attachNow } = latestPaste.current
-      attachNow(nameDataTransferFiles(replaced, heldNow()))
+      let replaced = raw
+      try {
+        const read = window.mousse?.clipboard?.originalImage
+        const original = read ? await read().catch(() => null) : null
+        replaced = original
+          ? withClipboardOriginal(raw, original)
+          : await Promise.all(raw.map((file) => (file === standIns[0] ? compactBitmap(file) : file)))
+      } finally {
+        if (mountedRef.current) {
+          const { heldAttachments: heldNow, attachPasted: attachNow } = latestPaste.current
+          attachNow(nameDataTransferFiles(replaced, heldNow()))
+          setPendingPastes((count) => count - 1)
+        }
+      }
     })()
   }
 
