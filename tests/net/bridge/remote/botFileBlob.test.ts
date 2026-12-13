@@ -20,7 +20,7 @@ import { BotDeviceAccessStore } from '../../../../src/mms/bots/definitions/BotDe
 import { EngineClient } from '../../../../src/mms/netEngine/session/client'
 import { EngineHost, type BotFileRead } from '../../../../src/mms/netEngine/session/host'
 import { engineLimits } from '../../../../src/mms/netEngine/limits'
-import { encodeMessage } from '../../../../src/mms/netEngine/session/frame'
+import { encodeMessage, MessageReader } from '../../../../src/mms/netEngine/session/frame'
 import type { EngineStream } from '../../../../src/mms/netEngine/session/transport'
 import { BOT_FILE_BLOB_READS_PER_CALLER, shownFileRef } from '../../../../src/shared/bots/personal/remoteFiles'
 import type { BotReachPort } from '../../../../src/mms/protocol/botReachPort'
@@ -175,6 +175,57 @@ describe('a bot file read whole', () => {
   })
 })
 
+/** An EngineHost serving one `botFile` read from `read`, and the message kinds it sends back. */
+function hostServing(read: Omit<BotFileRead, 'release'> & { release: () => void | Promise<void> }) {
+  let data: (bytes: Uint8Array) => void = () => undefined
+  const reset = vi.fn()
+  const reader = new MessageReader()
+  const sent: string[] = []
+  const stream: EngineStream = {
+    label: 'mousse.blob',
+    write: (bytes: Uint8Array) => void sent.push(...reader.push(bytes).map((message) => String(message.header.t))),
+    end: () => undefined,
+    reset,
+    ready: () => Promise.resolve(),
+    onData: (listener) => void (data = listener),
+    onEnd: () => undefined
+  }
+  let accept: (stream: EngineStream) => void = () => undefined
+  new EngineHost({ id: '1', peer: 'node', direction: 'inbound', onStream: (listener: typeof accept) => void (accept = listener), onClose: () => undefined } as never, {
+    caller: () => ({}) as never,
+    botFile: async () => read
+  } as never)
+  accept(stream)
+  data(encodeMessage({ t: 'botFile', botId: 'bot-0123456789ab', path: 'a.png' }))
+  return { reset, sent }
+}
+
+describe('a device blocked while its bot file is opened or read', () => {
+  const forbidden = () => Object.assign(new Error('forbidden'), { code: 'forbidden' })
+
+  it('gets no header when it is blocked before the first message goes', async () => {
+    const release = vi.fn()
+    const { sent } = hostServing({ bytes: 1024, mime: 'image/png', name: 'a.png', read: async (_at, length) => new Uint8Array(length), check: () => { throw forbidden() }, release })
+    await vi.waitFor(() => expect(release).toHaveBeenCalledOnce())
+    expect(sent).not.toContain('blob')
+    expect(sent).not.toContain('bytes')
+  })
+
+  it('gets no bytes when it is blocked while the first chunk is read', async () => {
+    const release = vi.fn()
+    let checks = 0
+    const { sent } = hostServing({
+      bytes: 1024, mime: 'image/png', name: 'a.png',
+      read: async (_at, length) => new Uint8Array(length),
+      check: () => { if (++checks > 1) throw forbidden() },
+      release
+    })
+    await vi.waitFor(() => expect(release).toHaveBeenCalledOnce())
+    expect(sent).not.toContain('bytes')
+    expect(sent).not.toContain('done')
+  })
+})
+
 describe('a reader that stops taking a bot file', () => {
   it('has its read ended when the caller’s own would give up, and the file released', async () => {
     vi.useFakeTimers()
@@ -204,6 +255,25 @@ describe('a reader that stops taking a bot file', () => {
       await vi.advanceTimersByTimeAsync(1)
       expect(reset).toHaveBeenCalledWith('deadline_exceeded')
       expect(release).toHaveBeenCalledOnce()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('has its read ended at the deadline when a chunk read never settles, and frees its place without waiting for the file', async () => {
+    vi.useFakeTimers()
+    try {
+      const { blobDeadlineMs } = engineLimits()
+      let freed = false
+      // Frees the place at once, then waits for the stuck read, as BridgeProfileService's release does.
+      const release = vi.fn(() => { freed = true; return new Promise<void>(() => undefined) })
+      const { reset } = hostServing({ bytes: 1024, mime: 'image/png', name: 'a.png', read: () => new Promise<Uint8Array>(() => undefined), check: () => undefined, release })
+      await vi.advanceTimersByTimeAsync(blobDeadlineMs - 1)
+      expect(reset).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(1)
+      expect(reset).toHaveBeenCalledWith('deadline_exceeded')
+      expect(release).toHaveBeenCalledOnce()
+      expect(freed).toBe(true)
     } finally {
       vi.useRealTimers()
     }

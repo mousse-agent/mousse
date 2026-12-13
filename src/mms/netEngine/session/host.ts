@@ -461,9 +461,11 @@ export class EngineHost {
 
   /**
    * Sends `read` whole: `{ t: 'blob', bytes, ...head }`, its bytes in chunks, then `{ t: 'done' }`. The caller is checked
-   * again before each chunk after the first, so a device blocked meanwhile gets nothing more. A reader that takes no
-   * chunk for `blobDeadlineMs` has the read ended; a slow link that keeps taking them is never cut off, however large the
-   * read. `release` runs however it ends.
+   * before the header and again after each chunk is read, before it goes, so a device blocked meanwhile (during the open
+   * or a read) gets nothing more. A reader that takes no chunk for `blobDeadlineMs`, or a chunk whose read does not
+   * settle in that time, has the read ended; a slow link that keeps taking them is never cut off, however large the read.
+   * `release` runs however it ends; after a read that did not settle it is not awaited, so the caller's place is freed
+   * at once and the file closes once that read settles.
    */
   private async sendWhole(
     channel: Channel,
@@ -482,12 +484,22 @@ export class EngineHost {
       clearTimeout(late)
       return new Promise<'late'>((resolve) => (late = setTimeout(() => resolve('late'), blobDeadlineMs)))
     }
+    let stalled = false
     try {
+      await read.check()
+      if (!channel.isOpen()) return
       channel.send({ t: 'blob', bytes: read.bytes, ...read.head })
       for (let at = 0; at < read.bytes; at += blobChunkBytes) {
         if (!channel.isOpen()) return
-        if (at > 0) await read.check()
-        const chunk = await read.chunk(at, Math.min(blobChunkBytes, read.bytes - at))
+        const reading = Promise.resolve(read.chunk(at, Math.min(blobChunkBytes, read.bytes - at)))
+        const chunk = await Promise.race([reading, expired()])
+        if (chunk === 'late') {
+          stalled = true
+          reading.catch(() => undefined)
+          channel.reset('deadline_exceeded')
+          return
+        }
+        await read.check()
         if (!channel.isOpen()) return
         channel.send({ t: 'bytes' }, [chunk])
         if ((await Promise.race([channel.drained(), expired()])) === 'late') {
@@ -500,7 +512,8 @@ export class EngineHost {
       channel.end()
     } finally {
       clearTimeout(late)
-      await read.release()
+      if (stalled) void Promise.resolve().then(() => read.release()).catch(() => undefined)
+      else await read.release()
     }
   }
 
