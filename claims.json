@@ -82,6 +82,22 @@
       "expiresAt": "2026-12-13T20:37:34.433Z"
     },
     {
+      "task": "mousse/fix-secret-request-no-timeout",
+      "session": "animatrix-k-1744b3",
+      "machine": "animatrix-k",
+      "branch": "mousse/fix-secret-request-no-timeout",
+      "paths": [
+        "src/mms/secrets/SecretRequests.ts",
+        "src/shared/secretRequests.ts",
+        "src/mms/run/mcp/appTools/secrets.ts",
+        "src/renderer/components/secrets/SecretRequestRow.tsx",
+        "src/shared/settings.ts",
+        "src/renderer/components/settings/GuardrailsSettings.tsx"
+      ],
+      "claimedAt": "2026-12-13T18:47:17.227Z",
+      "expiresAt": "2026-12-13T20:47:17.227Z"
+    },
+    {
       "task": "raise-desktop-file-size-limits",
       "session": "animatrix-k-7c96b6",
       "machine": "animatrix-k",
