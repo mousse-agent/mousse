@@ -68,7 +68,6 @@ export interface EngineClientPort {
   about?(): HelloAbout
 }
 
-
 /** The label a call rides on: a bot's on the bot label (its own places and credit), every other on the thread one. */
 const rpcLabel = (method: string | undefined): EngineLabel =>
   method !== undefined && isBotNetMethod(method) ? 'mousse.botrpc' : 'mousse.rpc'
