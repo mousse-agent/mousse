@@ -60,7 +60,10 @@ export const BRIDGE_REMOTE_METHODS = {
   'secrets.requests.list': { capability: 'read', mutating: false, ephemeral: true },
   'secrets.requests.answer': { capability: 'chat', mutating: true },
   'secrets.requests.decline': { capability: 'chat', mutating: true },
-  'secrets.requests.useSaved': { capability: 'chat', mutating: true }
+  'secrets.requests.useSaved': { capability: 'chat', mutating: true },
+  // A key pasted into a thread's or a bot's composer on the device, kept here as at a window (`secrets.keepPasted`).
+  // The ledger matches a retry without its value.
+  'secrets.keepPasted': { capability: 'chat', mutating: true }
 } as const satisfies Record<string, { capability: NodeCapability; mutating: boolean; ephemeral?: boolean }>
 export type BridgeRemoteMethod = keyof typeof BRIDGE_REMOTE_METHODS
 /**
@@ -82,7 +85,7 @@ export type BridgeOrdinaryMethod = Exclude<
 >
 
 /** The keys of a call's params that hold a secret value: never part of what the request ledger matches a retry on. */
-const REMOTE_SECRET_KEYS: Partial<Record<BridgeRemoteMethod, readonly string[]>> = { 'secrets.requests.answer': ['value'] }
+const REMOTE_SECRET_KEYS: Partial<Record<BridgeRemoteMethod, readonly string[]>> = { 'secrets.requests.answer': ['value'], 'secrets.keepPasted': ['value'] }
 /** What the ledger matches a retry of `method` on, when its params hold a secret value; absent otherwise. */
 export function remoteLedgerMatch(method: BridgeRemoteMethod): ((params: unknown) => unknown) | undefined {
   const secret = REMOTE_SECRET_KEYS[method]

@@ -1,7 +1,8 @@
 import { useSyncExternalStore } from 'react'
 import type { BotSummary } from '../../../shared/bots/personal/chat'
 import { pastedSecretShape, pastedSecretValue, missingAwsSecret } from '../../../shared/secretShapes'
-import { SECRET_KEEPS, secretKeepLabel, secretKeepLine, type SecretKeep } from '../../../shared/secretRequests'
+import { SECRET_KEEPS, type SecretKeep } from '../../../shared/secretRequests'
+import type { ComposerKeyHint } from '../PastedKeyHint'
 import { botsClient, useBotsStore } from '../../stores/botsStore'
 import { privateBotDraft, subscribePrivateBotDrafts, updatePrivateBotDraft, changePrivateBotDraft, savedPrivateBotDraft, admitPrivateBotDraft, sentPrivateBotDraft } from './privateBotDrafts'
 
@@ -10,9 +11,6 @@ import { privateBotDraft, subscribePrivateBotDrafts, updatePrivateBotDraft, chan
  * one (`bots.secrets.share`), which has no thread to keep it with, and is revoked from its chip in the chat.
  */
 const REMOTE_KEEPS: readonly SecretKeep[] = ['day', 'saved']
-const remoteKeepLabel = (keep: SecretKeep) => (keep === 'saved' ? 'Until revoked' : '24 hours')
-const remoteKeepLine = (keep: SecretKeep, computer: string, botName: string) =>
-  `Kept in Mousse's secret store on ${computer} for ${botName} only, ${keep === 'saved' ? 'until you revoke it from its chip in the chat' : 'for 24 hours'}. ${botName} can use it but never shows it in the chat.`
 
 /** A private paste survives unmounts, but lives only in this window's in-memory draft map. */
 export function usePastedBotSecret(bot: BotSummary, storedDraft: string) {
@@ -48,31 +46,18 @@ export function usePastedBotSecret(bot: BotSummary, storedDraft: string) {
     }
     finally { if(current()) updatePrivateBotDraft(bot.id,{busy:false}) }
   }
+  // Send is never held for the key: sending it is the owner's "Send as is" (the composer remembers it).
   const beforeSend=()=>{
     const current=privateBotDraft(bot.id)
     if(current.busy) return false
-    const currentShape=pastedSecretShape(current.text??useBotsStore.getState().drafts[bot.id]??'')
-    if(currentShape && !current.dismissed && !current.highlighted) {updatePrivateBotDraft(bot.id,{highlighted:true});return false}
     if(current.text!==undefined) admitPrivateBotDraft(bot.id,current.text)
     sentPrivateBotDraft(bot.id)
     return true
   }
+  const keyHint:ComposerKeyHint={chat:`bot:${bot.id}`,save:async()=>{await save()},busy:held.busy,...(held.error?{error:held.error}:{})}
   const offer=<>
     {!shape && missingAwsSecret(draft) && <p role="status" className="secret-request-keep-line">That is an access key ID; paste its secret access key too.</p>}
     {held.notice && <p role="status" className="secret-request-keep-line">{held.notice}</p>}
-    {shape && !held.dismissed && <div className="composer-question-modal bot-pasted-secret secret-request-card is-inline" role={held.highlighted?'alert':'status'}>
-      <p className="composer-question-prompt">This looks like a key. {held.error??'Keep it as a secret?'}</p>
-      <div className="bot-pasted-secret-controls">
-      <div className="secret-request-keep" role="radiogroup" aria-label="Keep it for">
-        {keeps.map(option=><button key={option} type="button" role="radio" aria-checked={keep===option} className={`secret-request-keep-option${keep===option?' is-selected':''}`} disabled={held.busy} onClick={()=>updatePrivateBotDraft(bot.id,{keep:option})}>{lives?remoteKeepLabel(option):secretKeepLabel(option)}</button>)}
-      </div>
-      <div className="bot-pasted-secret-actions">
-        <button type="button" className="composer-question-btn is-primary" disabled={held.busy} onClick={()=>void save()}>Keep as secret</button>
-        <button type="button" className="composer-question-btn is-quiet" disabled={held.busy} onClick={()=>updatePrivateBotDraft(bot.id,{dismissed:true})}>Send as text</button>
-      </div>
-      </div>
-      <p className="composer-question-reason secret-request-keep-line">{lives?remoteKeepLine(keep,lives.name,bot.name):secretKeepLine(keep)}</p>
-    </div>}
   </>
-  return {draft,change,beforeSend,offer}
+  return {draft,change,beforeSend,offer,keyHint}
 }

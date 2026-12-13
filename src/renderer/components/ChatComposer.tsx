@@ -127,6 +127,7 @@ import { BotFace } from './bots/face/BotFace'
 import { admitAttachments, type ChipStatus } from '../lib/attachmentPreparation'
 import { countRender } from '../chat/components/agent-elements/render-counts'
 import { errorText } from '../lib/errorText'
+import { PastedKeyHint, keyHintSent, useKeyHint, type ComposerKeyHint } from './PastedKeyHint'
 
 export interface AttachedFile {
   id: string
@@ -294,6 +295,8 @@ export interface ChatComposerProps {
   disableSkillsPicker?: boolean
   /** A row above the input, such as a subagent asking a question; it brings its own layout. */
   banner?: ReactNode
+  /** A key in the draft: one quiet line under the composer to save it as a secret, never a block on Send. */
+  keyHint?: ComposerKeyHint
   /**
    * Bots the `@` list offers to tag (a bot's chat: the owner's other bots; a thread: the owner's bots). A pick leaves the bot's chip, its face and
    * name, which goes as the bot's tag (`lib/composerBotChips.ts`); a tag of one of them typed, pasted or brought back
@@ -447,6 +450,7 @@ export function ChatComposer({
   lastPrompt,
   disableSkillsPicker = false,
   banner,
+  keyHint,
   mentionBots,
   chipTypedBots = false,
   searchMentions,
@@ -864,6 +868,7 @@ export function ChatComposer({
   }, [])
   // `/skills` is a local UI command — never send it as a chat message.
   // While a turn is active, ordinary sends are still allowed (they stack on the per-thread queue).
+  const keyShape = useKeyHint(keyHint, input).shape
   const canSend =
     (trimmedInput.length > 0 || hasAttachments) &&
     !isRecording &&
@@ -1534,6 +1539,7 @@ export function ChatComposer({
 
   const submit = (options?: { steer?: boolean }) => {
     if (!canSend) return
+    keyHintSent(keyHint, input)
     const skillMode: SkillChatMode | undefined = skillToken
       ? { type: 'skill', skillId: skillToken.skillId }
       : undefined
@@ -2244,6 +2250,15 @@ export function ChatComposer({
         connectingNote={connecting && (input.length > 0 || hasAttachments) ? CONNECTING_TEXT : null}
         {...(sendModeShown ? { sendMode: { mode: sendMode, onSwitch: switchSendMode } } : {})}
       />
+      {keyHint && keyShape && (
+        <PastedKeyHint
+          hint={keyHint}
+          input={input}
+          value={input.slice(keyShape.start, keyShape.end)}
+          onReplace={onInputChange}
+          onSend={() => submit(sendMode === 'steer' ? { steer: true } : undefined)}
+        />
+      )}
     </div>
   )
 }

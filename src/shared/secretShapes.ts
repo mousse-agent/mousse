@@ -1,5 +1,5 @@
 // Deliberately narrower than the memory heuristic: bare IDs, JWTs and prose are not credentials.
-const PASTED_KEYS = /sk-(?:(?:ant|or|proj|svcacct|admin)-[A-Za-z0-9_-]{32,}|[A-Za-z0-9]{48,})|(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}|(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{35}(?![0-9A-Za-z_-])|ya29\.[0-9A-Za-z_-]{20,}|(?:glpat-|whsec_|gsk_|GOCSPX-)[A-Za-z0-9_-]{20,}|npm_[A-Za-z0-9]{36}(?![A-Za-z0-9_])|hf_[A-Za-z0-9]{34,}(?![A-Za-z0-9_])|SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{32,}|[0-9]{8,10}:AA[A-Za-z0-9_-]{30,}|-----BEGIN (?:[A-Z ]*PRIVATE KEY|PGP PRIVATE KEY BLOCK)-----/
+const PASTED_KEYS = /sk-(?:(?:ant|or|proj|svcacct|admin)-[A-Za-z0-9_-]{32,}|[A-Za-z0-9]{48,})|(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}|(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{35}(?![0-9A-Za-z_-])|ya29\.[0-9A-Za-z_-]{20,}|(?:glpat-|whsec_|gsk_|GOCSPX-)[A-Za-z0-9_-]{20,}|npm_[A-Za-z0-9]{36}(?![A-Za-z0-9_])|hf_[A-Za-z0-9]{34,}(?![A-Za-z0-9_])|SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{32,}|(?<![A-Za-z0-9_])re_[A-Za-z0-9]{6,}_[A-Za-z0-9]{16,}(?![A-Za-z0-9_])|[0-9]{8,10}:AA[A-Za-z0-9_-]{30,}|-----BEGIN (?:[A-Z ]*PRIVATE KEY|PGP PRIVATE KEY BLOCK)-----/
 export interface SecretShape { start: number; end: number; name: string }
 const awsId = /(?:AKIA|ASIA)[0-9A-Z]{16}(?![0-9A-Z])/
 interface AwsSecretToken { 0: string; index: number; labelStart?: number }
@@ -31,7 +31,7 @@ function keyName(key: string): string {
   if (/^(?:AKIA|ASIA)/.test(key)) return 'AWS_ACCESS_KEY_ID'
   if (key.startsWith('xox')) return 'SLACK_TOKEN'
   if (key.startsWith('AIza')) return 'GOOGLE_API_KEY'
-  const names: Record<string,string> = { 'ya29.':'GOOGLE_OAUTH_TOKEN','glpat-':'GITLAB_TOKEN','npm_':'NPM_TOKEN','hf_':'HUGGING_FACE_TOKEN','whsec_':'STRIPE_WEBHOOK_SECRET','gsk_':'GROQ_API_KEY','GOCSPX-':'GOOGLE_CLIENT_SECRET','SG.':'SENDGRID_API_KEY' }
+  const names: Record<string,string> = { 'ya29.':'GOOGLE_OAUTH_TOKEN','glpat-':'GITLAB_TOKEN','npm_':'NPM_TOKEN','hf_':'HUGGING_FACE_TOKEN','whsec_':'STRIPE_WEBHOOK_SECRET','gsk_':'GROQ_API_KEY','GOCSPX-':'GOOGLE_CLIENT_SECRET','SG.':'SENDGRID_API_KEY','re_':'RESEND_API_KEY' }
   for (const [prefix,name] of Object.entries(names)) if (key.startsWith(prefix)) return name
   return /^[0-9]/.test(key) ? 'TELEGRAM_BOT_TOKEN' : key.startsWith('-----BEGIN') ? 'PRIVATE_KEY' : 'API_KEY'
 }

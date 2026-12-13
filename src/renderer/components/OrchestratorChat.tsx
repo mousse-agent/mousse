@@ -1,3 +1,5 @@
+import type { ComposerKeyHint } from './PastedKeyHint'
+import { DEFAULT_SECRET_KEEP } from '../../shared/secretRequests'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useStore } from 'zustand'
 import type { ReactNode } from 'react'
@@ -843,6 +845,11 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   // Messages a delta did not change stay the same objects, so only the turn that changed renders again.
   const shownMessagesRef = useRef<UIMessage[]>([])
   // A thread of another computer has its cards there: its open requests say where to answer them instead.
+  // A key in this computer's thread is saved here, for that thread only (`secrets.keepPasted`).
+  const threadKeyHint = useMemo<ComposerKeyHint | undefined>(() => (activeThreadId && !activeThread?.node ? {
+    chat: `thread:${activeThreadId}`,
+    save: async (value) => (await window.mousse.platformRequest.request<{ name: string }>('secrets.keepPasted', { threadId: activeThreadId, value, keep: DEFAULT_SECRET_KEEP })).name
+  } : undefined), [activeThreadId, activeThread?.node])
   const secretRequestsElsewhere = useSecretRequestsElsewhere(activeThread?.node, uiMessages, turnPhase)
   const shownMessages = useMemo(() => {
     // An open secret request is the form at the end of the turn that asked for it.
@@ -2979,6 +2986,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
               input={composerHeld ? '' : input}
               onInputChange={takeComposerDraft}
               draftKey={activeThreadId ?? '__blank__'}
+              {...(threadKeyHint ? { keyHint: threadKeyHint } : {})}
               draftFlushRef={composerDraftFlushRef}
               attachedFiles={composerHeld ? NO_ATTACHED_FILES : attachedFiles}
               onAttachedFilesChange={setAttachedFiles}
