@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- A thread you opened before in a side panel, like a bot's thread beside its chat, shows its messages at once instead of "Connecting" again.
 - Answers to approvals and questions on another computer now get through when it is busy, and retry when it is offline.
 - Tooltips in the bot checklist and other small popups now open beside the popup instead of covering it.
 - A photo copied and pasted into a message is sent as its own file when the clipboard has it, not as a much larger PNG.

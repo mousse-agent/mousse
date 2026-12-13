@@ -437,8 +437,12 @@ const api = {
       request: OrchestratorSendInput
     ): Promise<OrchestratorResponse> =>
       invoke('orchestrator:sendToThread', threadId, request),
-    getMessages: (threadId?: string): Promise<ChatMessage[]> =>
-      invoke('orchestrator:getMessages', threadId),
+    /**
+     * A thread's whole transcript, oldest first. `held`: the ids of the rows a whole copy the window shows holds; the
+     * read stops at the first page that begins at one of them, since the rows before it are history the copy has.
+     */
+    getMessages: (threadId?: string, options?: { held?: readonly string[] }): Promise<ChatMessage[]> =>
+      invoke('orchestrator:getMessages', threadId, options),
     getContextUsage: (request?: OrchestratorContextUsageInput): Promise<ContextUsageSnapshot> =>
       invoke('orchestrator:getContextUsage', request),
     onResponse: (cb: (resp: OrchestratorResponse) => void): (() => void) => {

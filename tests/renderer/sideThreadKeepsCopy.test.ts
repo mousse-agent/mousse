@@ -1,0 +1,196 @@
+// @vitest-environment jsdom
+/**
+ * A thread shown in a side panel (a bot's thread beside its chat, a subagent beside its parent) that this window showed
+ * before shows its last copy at once, and its composer says Connecting… only while there is nothing to show. The read
+ * from its computer then runs quietly: what is new joins the copy, and rows the copy already holds are not read again.
+ *
+ * Inputs: the panel closed and opened again; the panel switched to another thread and back; a thread shown in the main
+ * view before; a thread never shown (Connecting…, the control); a read that never answers (a slow or busy computer);
+ * a copy known to be whole (its older rows are not read again) and one that is not (read whole); another profile.
+ */
+import { act, createElement } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { SideThreadColumn } from '../../src/renderer/components/sideChats/SideThreadColumn'
+import { useAppStore } from '../../src/renderer/stores/appStore'
+import { useSideChatsStore } from '../../src/renderer/stores/sideChatsStore'
+import { CONNECTING_TEXT } from '../../src/renderer/components/ConnectingDots'
+import { getDefaultSettings } from '../../src/shared/settings'
+import { newId } from '../../src/shared/net'
+import type { ChatMessage, Thread } from '../../src/shared/types'
+
+vi.mock('../../src/renderer/dictation/microphone', () => ({}))
+
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+/** A bridge whose every call stays pending and every subscription is a no-op, with `overrides` on top. */
+function bridge(overrides: Record<string, Record<string, unknown>>): unknown {
+  const pending: Record<string, unknown> = {}
+  pending.then = () => pending
+  pending.catch = () => pending
+  pending.finally = () => pending
+  const node = (path: string[]): unknown => new Proxy(() => {}, {
+    get: (_target, key) => {
+      if (key === 'then') return undefined
+      const own = path.length === 1 ? overrides[path[0]]?.[String(key)] : undefined
+      return own ?? node([...path, String(key)])
+    },
+    apply: (_target, _this, args) => (path.at(-1)?.startsWith('on') ? () => {} : (void args, pending))
+  })
+  return node([])
+}
+
+const NODE = newId('node')
+const LOKI = `${NODE}:loki-1`
+const OTHER = `${NODE}:loki-2`
+const row = (id: string, minute: number): ChatMessage => ({
+  id, role: id.startsWith('u') ? 'user' : 'assistant', content: `said ${id}`, timestamp: `2026-12-13T10:${String(minute).padStart(2, '0')}:00.000Z`
+})
+const thread = (id: string, name: string): Thread => ({
+  id, name, projectId: null, node: NODE, hidden: true, createdAt: '2026-12-13T10:00:00.000Z', updatedAt: '2026-12-13T10:00:00.000Z'
+}) as Thread
+
+const focus = vi.fn<(threadId: string, focused: boolean) => Promise<void>>()
+const getMessages = vi.fn<(threadId: string, options?: { held?: readonly string[] }) => Promise<ChatMessage[]>>()
+const never = () => new Promise<never>(() => undefined)
+
+let root: Root
+let host: HTMLElement
+let profiles = 0
+const initialState = useAppStore.getState()
+
+beforeEach(() => {
+  host = document.createElement('div')
+  document.body.append(host)
+  root = createRoot(host)
+  focus.mockReset().mockResolvedValue(undefined)
+  getMessages.mockReset().mockImplementation(never)
+  vi.stubGlobal('IntersectionObserver', class { observe() {} unobserve() {} disconnect() {} })
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+  ;(window as unknown as { mousse: unknown }).mousse = bridge({
+    threads: { focus },
+    orchestrator: { getMessages, pendingQuestions: async () => [] },
+    settings: { get: async () => getDefaultSettings(), getOptions: async () => ({ llmProviders: [] }) }
+  })
+  useAppStore.setState({
+    activeThreadId: 'home',
+    profileId: 'p1',
+    profileReady: true,
+    workspaceReady: true,
+    threads: [thread(LOKI, 'Nightly fix'), thread(OTHER, 'Updater logs')],
+    messages: []
+  })
+})
+
+afterEach(() => {
+  act(() => root.unmount())
+  host.remove()
+  document.body.innerHTML = ''
+  // A profile of its own for the next test: the main view's copies go with this one.
+  useAppStore.getState().activateProfile(`reset-${++profiles}`)
+  useAppStore.setState(initialState, true)
+  useSideChatsStore.setState({ openByParent: {}, transcripts: {}, loaded: {}, loadErrors: {} })
+  vi.unstubAllGlobals()
+})
+
+const show = (threadId: string | null) => act(async () => {
+  root.render(threadId ? createElement(SideThreadColumn, { key: threadId, threadId, kind: 'botThread' }) : null)
+})
+const shownText = () => host.querySelector('[data-side-thread-id]')?.textContent ?? ''
+const composer = () => host.querySelector<HTMLTextAreaElement>('[data-side-thread-id] textarea')
+const connecting = () => composer()?.placeholder === CONNECTING_TEXT
+
+/** Opens `threadId` in the panel and lets its read answer with `rows`. */
+async function openAndRead(threadId: string, rows: ChatMessage[]): Promise<void> {
+  getMessages.mockResolvedValueOnce(rows)
+  await show(threadId)
+  await vi.waitFor(() => expect(useSideChatsStore.getState().loaded[threadId]).toBe(true))
+}
+
+it('says Connecting… for a thread it has never shown, until its messages arrive', async () => {
+  await show(LOKI)
+  expect(connecting()).toBe(true)
+  expect(shownText()).not.toContain('said a1')
+})
+
+it('shows the copy at once when the panel opens the thread again, with no Connecting… while the read is slow', async () => {
+  await openAndRead(LOKI, [row('u1', 1), row('a1', 2)])
+  expect(shownText()).toContain('said a1')
+  await show(null)
+  // The computer is slow to answer this time: the read never comes back.
+  await show(LOKI)
+  expect(shownText()).toContain('said u1')
+  expect(shownText()).toContain('said a1')
+  expect(connecting()).toBe(false)
+})
+
+it('keeps both copies when the panel moves to another thread and back', async () => {
+  await openAndRead(LOKI, [row('u1', 1), row('a1', 2)])
+  await openAndRead(OTHER, [row('u9', 3), row('a9', 4)])
+  await show(LOKI)
+  expect(shownText()).toContain('said a1')
+  expect(connecting()).toBe(false)
+  await show(OTHER)
+  expect(shownText()).toContain('said a9')
+  expect(connecting()).toBe(false)
+})
+
+it('reads only what is new for a whole copy, and the new reply joins it', async () => {
+  await openAndRead(LOKI, [row('u1', 1), row('a1', 2)])
+  expect(getMessages).toHaveBeenLastCalledWith(LOKI)
+  await show(null)
+  getMessages.mockResolvedValueOnce([row('a1', 2), row('u2', 5), row('a2', 6)])
+  await show(LOKI)
+  await vi.waitFor(() => expect(shownText()).toContain('said a2'))
+  // The rows it holds are named, so the read stops once it reaches them.
+  expect(getMessages).toHaveBeenLastCalledWith(LOKI, { held: ['u1', 'a1'] })
+  expect(shownText()).toContain('said u1')
+})
+
+it('drops a row taken back on its computer while the panel was closed, and keeps older rows the read did not bring', async () => {
+  await openAndRead(LOKI, [row('u1', 1), row('a1', 2), row('u2', 3), row('a2', 4)])
+  await show(null)
+  // The last turn was undone there, and another one ran: the read begins at a1, the newest row before the undo.
+  getMessages.mockResolvedValueOnce([row('a1', 2), row('u3', 5), row('a3', 6)])
+  await show(LOKI)
+  await vi.waitFor(() => expect(shownText()).toContain('said a3'))
+  expect(shownText()).toContain('said u1')
+  expect(shownText()).not.toContain('said u2')
+  expect(shownText()).not.toContain('said a2')
+})
+
+it('shows a thread the main view showed before at once, and reads it whole since that copy may be only its newest part', async () => {
+  const app = useAppStore.getState()
+  app.setActiveThreadId(LOKI)
+  app.setMessages([row('u1', 1), row('a1', 2)])
+  useAppStore.getState().switchToThread('home')
+  await show(LOKI)
+  expect(shownText()).toContain('said a1')
+  expect(connecting()).toBe(false)
+  await vi.waitFor(() => expect(getMessages).toHaveBeenCalled())
+  expect(getMessages).toHaveBeenLastCalledWith(LOKI)
+})
+
+it('keeps the eight threads shown last: a ninth pushes out the one shown longest ago', async () => {
+  const ids = Array.from({ length: 9 }, (_, index) => `${NODE}:t${index}`)
+  act(() => useAppStore.setState({ threads: ids.map((id, index) => thread(id, `Thread ${index}`)) }))
+  for (const [index, id] of ids.entries()) await openAndRead(id, [row(`a${index}`, index)])
+  await show(null)
+  await show(ids[1]!)
+  expect(shownText()).toContain('said a1')
+  await show(ids[0]!)
+  expect(shownText()).not.toContain('said a0')
+  expect(connecting()).toBe(true)
+})
+
+it("drops the copies when the window moves to another profile", async () => {
+  await openAndRead(LOKI, [row('u1', 1), row('a1', 2)])
+  await show(null)
+  act(() => {
+    useAppStore.getState().activateProfile('p2')
+    useAppStore.setState({ workspaceReady: true, threads: [thread(LOKI, 'Nightly fix')] })
+  })
+  await show(LOKI)
+  expect(shownText()).not.toContain('said a1')
+  expect(connecting()).toBe(true)
+})

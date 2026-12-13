@@ -144,7 +144,10 @@ function rememberMessages(threadId: string, messages: ChatMessage[]): void {
   trimMessageCache()
 }
 
-/** The transcript the cache keeps for `threadId`, as it keeps it. For tests. */
+/**
+ * The transcript the cache keeps for `threadId`, as it keeps it: what a side panel showing the thread starts from
+ * (`sideChatsStore`), and for tests.
+ */
 export function peekCachedMessages(threadId: string): ChatMessage[] | undefined {
   return messageCache.get(threadId)
 }
