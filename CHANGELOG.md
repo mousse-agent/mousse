@@ -7,6 +7,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - A thread you opened before in a side panel, like a bot's thread beside its chat, shows its messages at once instead of "Connecting" again.
+- In the browser, an agent waits for a scroll to stop before clicking, and says so when a box it ticks does not change.
 - You can now close a browser a bot's thread left open, and a bot can close its own old tabs.
 - Pictures and files from another computer load faster: each comes in one stream instead of many small pieces.
 - A bot only says it closed a tab once it is really closed, and can close a browser its thread's subagents left open.

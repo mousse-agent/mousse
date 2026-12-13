@@ -44,6 +44,14 @@
       <span id="blocked-wrap"><button id="blocked" type="button">Delete all</button><span id="overlay"></span></span>
       <span id="clicks">none</span>
     </p>
+    <p>
+      <label><input id="refuse" type="checkbox"> Keep me signed in</label>
+      <span id="dark" role="switch" aria-checked="false" tabindex="0">Dark mode</span>
+      <label><input id="small" type="radio" name="size" checked> Small</label>
+      <label><input id="large" type="radio" name="size"> Large</label>
+    </p>
+    <div id="shift-gap"></div>
+    <p><label><input id="shifty" type="checkbox"> Remind me</label> <span id="toggles">0 0</span></p>
   </form>
   <table id="mail"></table>
   <p id="end">Final marker: the quarterly report is ready</p>
@@ -60,6 +68,14 @@
     note.addEventListener('keydown', (event) => { if (event.metaKey || event.ctrlKey) return; keys += 1; document.getElementById('note-keys').textContent = String(keys) })
     document.getElementById('fancy').addEventListener('click', () => { document.getElementById('clicks').textContent = 'archived' })
     document.getElementById('blocked').addEventListener('click', () => { document.getElementById('clicks').textContent = 'deleted' })
+    // A box the page will not let change; one that moves down on its first press, so that click lands beside it.
+    let refused = 0
+    let presses = 0
+    const toggles = () => { document.getElementById('toggles').textContent = refused + ' ' + presses }
+    document.getElementById('refuse').addEventListener('click', (event) => { refused += 1; toggles(); event.preventDefault() })
+    document.getElementById('shifty').addEventListener('mousedown', () => { presses += 1; toggles(); if (presses === 1) document.getElementById('shift-gap').style.height = '40px' })
+    const dark = document.getElementById('dark')
+    dark.addEventListener('click', () => dark.setAttribute('aria-checked', String(dark.getAttribute('aria-checked') !== 'true')))
   </script>
 </body>
 </html>
