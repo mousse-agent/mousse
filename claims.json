@@ -31,19 +31,6 @@
       "expiresAt": "2026-12-13T16:35:04.752Z"
     },
     {
-      "task": "issue-3100-unknown-computer",
-      "session": "animatrix-k-7925d9",
-      "machine": "animatrix-k",
-      "branch": "issue-3100-unknown-computer",
-      "paths": [
-        "src/mms/bridge/hub/service.ts",
-        "src/mms/bridge/routed/ThreadRouter.ts",
-        "src/shared/net/errors.ts"
-      ],
-      "claimedAt": "2026-12-13T13:49:40.542Z",
-      "expiresAt": "2026-12-13T15:49:40.542Z"
-    },
-    {
       "task": "mousse-net-pin-c9d71d6",
       "session": "animatrix-k-3feb16",
       "machine": "animatrix-k",
