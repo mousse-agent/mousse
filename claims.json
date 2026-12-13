@@ -2,17 +2,6 @@
   "version": 1,
   "claims": [
     {
-      "task": "device-usage-limits",
-      "session": "animatrix-k-e6964f",
-      "machine": "animatrix-k",
-      "branch": "local/device-limits",
-      "paths": [
-        "src/mms/bridge/remote/MmsBackend.ts"
-      ],
-      "claimedAt": "2026-12-13T07:34:26.344Z",
-      "expiresAt": "2026-12-13T09:34:26.344Z"
-    },
-    {
       "task": "direct-route-transport",
       "session": "Avarnics-Mac-mini.local-b8200f",
       "machine": "Avarnics-Mac-mini.local",
