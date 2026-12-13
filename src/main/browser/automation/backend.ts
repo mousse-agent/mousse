@@ -46,6 +46,8 @@ export interface AttachedWindowTabs {
   open(input: { threadId: string; activate: boolean }, signal?: AbortSignal): Promise<string>
   /** Whether an agent of the thread opened the tab, and it is still the thread's. */
   closable(uiTabId: string, threadId: string): boolean
+  /** Whether the tab is a tab of the bot whose home thread is `threadId`, which its owner has not taken back. */
+  ownBotTab?(uiTabId: string, threadId: string): boolean
   /** Whether the person is using a tab of the window other than this one (its page, address bar or picker). */
   personBusyElsewhere(uiTabId: string): boolean
   close(uiTabId: string): void
@@ -383,6 +385,16 @@ export class ElectronAttachedBrowserBackend {
         return guest
       },
       drivenByOther: (uiTabId, sessionId) => this.drivenByOther(uiTabId, sessionId),
+      // Another run of the same bot gives way; another thread's agent, a person holding the tab, or the owner's own session
+      // on it (a view on a phone or another computer, `owner-` runs) never does.
+      drivenByOtherThanOwnRuns: (uiTabId, sessionId, threadId) => [...this.sessions.values()].some((session) => {
+        if (session.id === sessionId || !session.drives(uiTabId)) return false
+        const owner = session.controlState().owner
+        if (owner === 'disconnected') return false
+        const record = session.record()
+        return record.threadId !== threadId || owner === 'human' || String(record.runId ?? '').startsWith('owner-')
+      }),
+      ownBotTab: (uiTabId, threadId) => window.ownBotTab?.(uiTabId, threadId) === true,
       open: (input, signal) => window.open(input, signal),
       closable: (uiTabId, threadId) => window.closable(uiTabId, threadId),
       personBusyElsewhere: (uiTabId) => window.personBusyElsewhere(uiTabId),

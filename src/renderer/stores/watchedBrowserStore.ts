@@ -121,6 +121,11 @@ export interface WatchedBrowserState<V extends WatchedBrowserView> {
    */
   tab(key: string, request: { op: 'show' | 'close'; tabId: string } | { op: 'new'; url?: string }): Promise<void>
   /**
+   * The person closes the browser (a thread's only): this window's hold and larger view go with it, and its agent opens
+   * a new one when it next needs a browser. Resolves once the service answered; a refusal is the store's error.
+   */
+  close(key: string): Promise<void>
+  /**
    * The page asks for files: this computer's own file dialog (opened by the app, not the page) picks
    * them, and the page gets only those, by a one-time token; the paths never pass through here.
    */
@@ -147,6 +152,8 @@ export interface WatchedBrowserStoreConfig<E extends WatchedBrowserUpdate> {
     open?: string
     /** The person's tab operations (show, new, close): a bot's only. */
     tab?: string
+    /** The person's Close of the whole browser (every session its agents opened): a thread's only. */
+    close?: string
     /** What a service that predates holds takes instead (`control`, `input`): a bot's only. */
     legacy?: { control: string; input: string }
   }
@@ -434,6 +441,12 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
         // Opening, showing or closing a tab is using the browser: while it is theirs, it goes back that long from now.
         if (get().holds[key]) armIdle(key)
       },
+      close: (key) => act(key, async () => {
+        if (!config.methods.close) throw new Error('This browser closes from where it runs.')
+        if (get().pane === key) set({ pane: null })
+        dropHold(key)
+        return await call(config.methods.close, params(key)) as { browser: V }
+      }),
       chooseFiles: (key, chooser) => pausingIdle(key, async () => {
         const hold = get().holds[key]
         const choose = config.chooseFiles()

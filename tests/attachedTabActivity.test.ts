@@ -64,6 +64,8 @@ function harness() {
   const registry = new TrustedGuestRegistry({ ownerBinding: () => true })
   const pairs = new Map<string, ReturnType<typeof createFakeGuestPair>>()
   const owners = new Map<string, string | null>()
+  /** Tabs of a bot's own browser (their owner thread is the bot's home thread), which its owner has not taken back. */
+  const botTabs = new Set<string>()
   // Tabs the window opened for an agent (its first tab, or `browser_tabs` new): the only ones an agent closes.
   const agentOpened = new Set<string>()
   const window = { opened: [] as boolean[], closed: [] as string[], reanchored: [] as string[] }
@@ -94,6 +96,7 @@ function harness() {
     visible: (thread, ownOnly) => [...owners].filter(([, owner]) => owner === thread || (!ownOnly && owner === null)).map(([id]) => id),
     claim: (uiTabId, thread) => { registry.reassignThread(uiTabId, thread) },
     closable: (uiTabId, thread) => agentOpened.has(uiTabId) && owners.get(uiTabId) === thread,
+    ownBotTab: (uiTabId, thread) => botTabs.has(uiTabId) && owners.get(uiTabId) === thread,
     personBusyElsewhere: (uiTabId) => [...owners.keys()].some((id) => id !== uiTabId && backend.activityFor(id).userActive()),
     open: async ({ threadId: thread, activate }) => {
       window.opened.push(activate)
@@ -171,7 +174,7 @@ function harness() {
     registry.reassignThread(uiTabId, owner)
     backend.tabOwnerChanged(uiTabId, owner)
   }
-  return { clock, sleeps, hooks, commands, typed, sent, registry, pairs, owners, add, move, window, backend, activity, states, open, observe, fill, click, tabsCall, listTabs }
+  return { clock, sleeps, hooks, commands, typed, sent, registry, pairs, owners, botTabs, add, move, window, backend, activity, states, open, observe, fill, click, tabsCall, listTabs }
 }
 
 describe('who is using a tab', () => {
@@ -562,6 +565,36 @@ describe('an agent\'s tabs', () => {
     const refused = await h.tabsCall(session.id, 'tabs.close', { tabId: byTitle(await h.listTabs(session.id), 'uitab_b').id })
     expect(refused.error).toMatchObject({ code: 'invalid_action', message: expect.stringContaining('Another agent is using this tab') })
     expect(h.window.closed).toEqual([])
+    await h.backend.shutdown()
+  })
+
+  it('a bot closes its own tab that another run of the same bot still drives (its work waiting for its owner); never another thread\'s', async () => {
+    const h = harness()
+    h.add('uitab_a', threadId)
+    h.add('uitab_b', threadId)
+    h.botTabs.add('uitab_a')
+    h.botTabs.add('uitab_b')
+    // The bot's work, waiting for its owner, still drives uitab_b; its chat, a later run, is asked to close it.
+    const work = await h.backend.call(req('session.open', { uiTabId: 'uitab_b', threadId, runId: 'run_work' }))
+    expect(work.ok, JSON.stringify(work.error)).toBe(true)
+    const chat = await h.open()
+    const closed = await h.tabsCall(chat.id, 'tabs.close', { tabId: byTitle(await h.listTabs(chat.id), 'uitab_b').id })
+    expect(closed.ok, JSON.stringify(closed.error)).toBe(true)
+    expect(h.window.closed).toEqual(['uitab_b'])
+    // The owner's own session on a bot tab (a view on a phone or another computer) keeps it open.
+    h.add('uitab_d', threadId)
+    h.botTabs.add('uitab_d')
+    const viewer = await h.backend.call(req('session.open', { uiTabId: 'uitab_d', threadId, runId: 'owner-bot_1' }))
+    expect(viewer.ok, JSON.stringify(viewer.error)).toBe(true)
+    const kept = await h.tabsCall(chat.id, 'tabs.close', { tabId: byTitle(await h.listTabs(chat.id), 'uitab_d').id })
+    expect(kept.error).toMatchObject({ code: 'invalid_action', message: expect.stringContaining('Another agent is using this tab') })
+    expect(h.window.closed).toEqual(['uitab_b'])
+    // A tab its owner took back is not the bot's to close while another run drives it.
+    h.add('uitab_c', threadId)
+    const again = await h.backend.call(req('session.open', { uiTabId: 'uitab_c', threadId, runId: 'run_other' }))
+    expect(again.ok, JSON.stringify(again.error)).toBe(true)
+    const refused = await h.tabsCall(chat.id, 'tabs.close', { tabId: byTitle(await h.listTabs(chat.id), 'uitab_c').id })
+    expect(refused.error).toMatchObject({ code: 'invalid_action', message: expect.stringContaining('Another agent is using this tab') })
     await h.backend.shutdown()
   })
 

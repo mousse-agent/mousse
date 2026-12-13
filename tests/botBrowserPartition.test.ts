@@ -115,11 +115,11 @@ describe('main keeps a bot\'s tab in its home thread', () => {
     }, { botHomeThreadOf: (guest) => (botGuests.has(guest) ? HOME : undefined) })
     const owner = new Contents(30, null, page('owner'))
     let nextId = 31
-    const tab = async (localTabId: string, threadId?: string, bot = false, agentOpened = false) => {
+    const tab = async (localTabId: string, threadId?: string, bot = false, agentOpened = false, kept = false) => {
       const guest = new Contents(nextId++, owner, page(localTabId))
       if (bot) botGuests.add(guest)
       host.observeGuest(owner as never, guest as never)
-      const { uiTabId } = await host.registerTab(owner as never, { localTabId, webContentsId: guest.id, ...(threadId ? { threadId } : {}), ...(agentOpened ? { agentOpened: true } : {}) })
+      const { uiTabId } = await host.registerTab(owner as never, { localTabId, webContentsId: guest.id, ...(threadId ? { threadId } : {}), ...(agentOpened ? { agentOpened: true } : {}), ...(kept ? { kept: true } : {}) })
       return { guest, uiTabId }
     }
     const invoke = (uiTabId: string, method: BrowserWorkerRequest['method'], params: Record<string, unknown>) => host.handleCommand(owner as never, {
@@ -169,6 +169,16 @@ describe('main keeps a bot\'s tab in its home thread', () => {
     const said = w.requests.length
     await w.host.setBotTab(w.owner as never, 'local_owner', { kept: true })
     expect(w.requests).toHaveLength(said)
+    await w.host.shutdown()
+  })
+
+  it('a reloaded window registers a tab its owner had taken back as theirs at once, before it reports the tab\'s state', async () => {
+    const w = await window()
+    const tab = await w.tab('local_bot', HOME, true, true, true)
+    expect((await w.invoke(tab.uiTabId, 'session.open', { uiTabId: tab.uiTabId, threadId: HOME })).error).toMatchObject({ code: 'policy_denied', message: expect.stringContaining('took this tab back') })
+    // Not taken back, the bot opens it as before.
+    const free = await w.tab('local_free', HOME, true, true)
+    expect((await w.invoke(free.uiTabId, 'session.open', { uiTabId: free.uiTabId, threadId: HOME })).error).toBeUndefined()
     await w.host.shutdown()
   })
 

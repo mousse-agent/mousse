@@ -47,6 +47,7 @@ beforeEach(() => {
     }
     if (method === 'browser.view.send') return { acks: (params.inputs as Array<{ seq: number }>).map((sent) => ({ seq: sent.seq, status: 'applied' })), lastSeq: (params.inputs as Array<{ seq: number }>).at(-1)!.seq }
     if (method === 'browser.view.unwatch') return { ok: true }
+    if (method === 'browser.view.close') views[threadId] = { open: false, control: 'bot' }
     return { browser: views[threadId] }
   }) as never)
   useAppStore.setState({ profileId: 'profile_a', activeThreadId: 'thread_a', sidebarMode: 'projects', mainView: 'browser', mainAreaOpen: true,
@@ -150,6 +151,35 @@ describe('a thread agent\'s browser without a window, in its Browser panel', () 
     expect(calls.find((call) => call.method === 'browser.view.hold')!.params).toMatchObject({ request: { op: 'take' } })
     const sent = calls.find((call) => call.method === 'browser.view.send')!
     expect((sent.params.inputs as Array<{ input: unknown }>).map((entry) => entry.input)).toEqual([{ kind: 'dialog', accept: true, text: 'Jo' }])
+  })
+
+  it('the person closes it from its line, whichever turn opened it: the line goes, and nothing is left open', async () => {
+    act(() => root.render(createElement(BrowserPanel)))
+    await vi.waitFor(() => expect(button('Close the agent\'s browser')).toBeDefined())
+    act(() => button('Close the agent\'s browser')!.click())
+    await vi.waitFor(() => expect(host.querySelector('[aria-label="The agent\'s browser"]')).toBeNull())
+    expect(calls.filter((call) => call.method === 'browser.view.close').map((call) => call.params)).toEqual([{ threadId: 'thread_a' }])
+    expect(useThreadBrowserStore.getState().views.thread_a).toMatchObject({ open: false })
+  })
+
+  it('a Close that fails says why on the line, and the browser stays listed', async () => {
+    setThreadBrowserTransport((async (method: string, params: Record<string, unknown>) => {
+      if (method === 'browser.view.close') throw new Error('The browser did not answer')
+      return { browser: views[params.threadId as string] }
+    }) as never)
+    act(() => root.render(createElement(BrowserPanel)))
+    await vi.waitFor(() => expect(button('Close the agent\'s browser')).toBeDefined())
+    act(() => button('Close the agent\'s browser')!.click())
+    await vi.waitFor(() => expect(host.querySelector('[role="alert"]')?.textContent).toContain('The browser did not answer'))
+    expect(host.querySelector('[aria-label="The agent\'s browser"]')).not.toBeNull()
+  })
+
+  it('offers no Close for a thread of another computer: that computer closes its browser', async () => {
+    views['nod_aaaaaaaaaaaaaaaaaaaaaaaaaa:thread_c'] = agentHas
+    useAppStore.setState({ activeThreadId: 'nod_aaaaaaaaaaaaaaaaaaaaaaaaaa:thread_c' })
+    act(() => root.render(createElement(BrowserPanel)))
+    await vi.waitFor(() => expect(button('View')).toBeDefined())
+    expect(button('Close the agent\'s browser')).toBeUndefined()
   })
 
   it('shows no line for a thread whose agent has no browser open', async () => {

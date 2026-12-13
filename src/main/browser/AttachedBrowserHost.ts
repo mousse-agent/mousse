@@ -171,8 +171,9 @@ export class AttachedBrowserHost {
     return true
   }
 
-  async registerTab(sender: WebContents, input: { localTabId: string; webContentsId: number; threadId?: string; openRequestId?: string; agentOpened?: boolean }): Promise<{ uiTabId: string }> {
+  async registerTab(sender: WebContents, input: { localTabId: string; webContentsId: number; threadId?: string; openRequestId?: string; agentOpened?: boolean; kept?: boolean }): Promise<{ uiTabId: string }> {
     const localTabId = identifier(input.localTabId)
+    if (input.kept !== undefined && typeof input.kept !== 'boolean') invalid('Invalid kept')
     const openRequestId = input.openRequestId === undefined ? undefined : identifier(input.openRequestId)
     if (!Number.isSafeInteger(input.webContentsId) || input.webContentsId < 1) invalid('Invalid guest handle')
     const requestedThread = input.threadId === undefined ? undefined : identifier(input.threadId)
@@ -206,6 +207,8 @@ export class AttachedBrowserHost {
     const record: Registration = {
       sender, guest, localTabId, uiTabId: randomUUID(), registrationId: randomUUID(), registrationEpoch: 1,
       binding: { ...binding }, threadId, ownerThreadId: threadId ?? null, ...(botHomeThreadId ? { botHomeThreadId } : {}), agentOpened: input.agentOpened === true || openRequestId !== undefined,
+      // A bot's tab its owner took back before the window reloaded stays theirs from the start, never the bot's meanwhile.
+      ...(botHomeThreadId && input.kept === true ? { kept: true } : {}),
       activity: new TabActivity(this.options.activityClock), stopActivity: [],
       closureToken: randomBytes(32).toString('base64url'), pending: new Set(), stopping: false
     }
@@ -566,6 +569,10 @@ export class AttachedBrowserHost {
       closable: (uiTabId, threadId) => {
         const record = byUiTab(uiTabId)
         return Boolean(record && record.agentOpened && record.ownerThreadId === threadId)
+      },
+      ownBotTab: (uiTabId, threadId) => {
+        const record = byUiTab(uiTabId)
+        return Boolean(record && record.botHomeThreadId === threadId && !record.kept)
       },
       // Typing in one tab takes the window's keyboard focus from the tab, address bar or picker the person uses.
       personBusyElsewhere: (uiTabId) => [...records.values()].some((record) => record.uiTabId !== uiTabId && live(record) && record.activity.userActive()),
