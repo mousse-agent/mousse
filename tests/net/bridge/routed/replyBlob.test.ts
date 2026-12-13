@@ -19,6 +19,7 @@ import { engineLimits } from '../../../../src/mms/netEngine/limits'
 import { encodeMessage } from '../../../../src/mms/netEngine/session/frame'
 import { Channel, type EngineStream } from '../../../../src/mms/netEngine/session/transport'
 import { cleanupAll, linked } from './routerFixture'
+import { BOT_FILE_BLOB_VERSION } from '../../../../src/shared/bots/personal/remoteFiles'
 
 afterAll(cleanupAll)
 
@@ -228,8 +229,10 @@ describe('the bulk read of a held reply', () => {
 describe('a computer of the user’s', () => {
   it('says in net.info that it reads a paged reply whole, and hands one over only to a device that may read pages', async () => {
     const t = await linked()
-    const info = (await t.caller.net.session(t.node).rpc('net.info', {}, { id: newId('rpc'), deadlineMs: 15_000 })) as { replyBlob?: unknown }
+    const info = (await t.caller.net.session(t.node).rpc('net.info', {}, { id: newId('rpc'), deadlineMs: 15_000 })) as { replyBlob?: unknown; botFileBlob?: unknown }
     expect(info.replyBlob).toBe(ROUTED_REPLY_BLOB_VERSION)
+    // And that a bot's file may be read whole (tests/net/bridge/remote/botFileBlob.test.ts).
+    expect(info.botFileBlob).toBe(BOT_FILE_BLOB_VERSION)
     const bridge = t.owner.bridge as unknown as { heldReply(caller: unknown, id: string): HeldReplyRead | undefined }
     // The device as the owner's session with it knows it.
     const peer = (t.owner.net.session(t.callerNode as NodeId) as unknown as { peer: unknown }).peer

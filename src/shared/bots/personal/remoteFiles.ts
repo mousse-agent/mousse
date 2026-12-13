@@ -207,3 +207,14 @@ export function cleanBotFolderListing(value: unknown): BotFolderListing {
   const more = (value as { more?: unknown } | null)?.more === true || (Array.isArray(raw) && raw.length > BOT_FOLDER_MAX_ENTRIES)
   return { entries, ...(more ? { more: true as const } : {}) }
 }
+
+/**
+ * A bot's file read whole on the bulk lane: `mousse.blob` with `{ t: 'botFile', botId, path }` (`path` as
+ * `bots.chat.file` takes it, a file of the bot's files folder or a shown picture's `shownFileRef`) answers
+ * `{ t: 'blob', bytes, mime, name }`, the file's raw bytes in `bytes` messages, then `{ t: 'done' }`. One stream of raw
+ * bytes instead of a `bots.chat.file` call per 40 KiB of base64, with the same checks, made again before each chunk. A
+ * computer that serves it says `botFileBlob: BOT_FILE_BLOB_VERSION` in `net.info`; an older one is read in pages.
+ */
+export const BOT_FILE_BLOB_VERSION = 1
+/** Whole bot-file reads one caller has under way at once; one more is refused busy (`rate_limited`) and read in pages. */
+export const BOT_FILE_BLOB_READS_PER_CALLER = 2

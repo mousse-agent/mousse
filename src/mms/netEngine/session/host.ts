@@ -32,6 +32,21 @@ export interface HeldReplyRead {
   release(): void
 }
 
+/**
+ * One read of a bot's file whole (`EngineHostPort.botFile`): the file opened once, read a chunk at a time from disk,
+ * closed when its stream ends.
+ */
+export interface BotFileRead {
+  bytes: number
+  mime: string
+  name: string
+  /** Exactly `length` bytes from `at`; throws when the file was cut short meanwhile. */
+  read(at: number, length: number): Promise<Uint8Array>
+  /** Throws once the caller may no longer read it (`bots.chat.file`'s checks, made again). */
+  check(): void | Promise<void>
+  release(): void | Promise<void>
+}
+
 /** What the host side of an engine session needs from the profile. */
 export interface EngineHostPort {
   rpc: Pick<DurableRpcDispatcher, 'dispatch' | 'result' | 'cancel'>
@@ -54,6 +69,12 @@ export interface EngineHostPort {
    * is `bad_request`, as from an older computer.
    */
   heldReply?(caller: EngineCaller, id: string): HeldReplyRead | undefined
+  /**
+   * A bot's file read whole on `mousse.blob` with `{ t: 'botFile', botId, path }`, checked as `bots.chat.file` is (the
+   * call it stands in for). Throws when the caller may not read it, or already has as many such reads under way as it
+   * may. Without this port the read is `bad_request`, as from an older computer.
+   */
+  botFile?(caller: EngineCaller, request: { botId: string; path: string }): Promise<BotFileRead>
   /** Request artifacts: the only streams a caller writes into (its own input artifacts). */
   artifacts: {
     acceptBlob(stream: StreamId, blob: BlobId, bytes: number, sealed: boolean, caller: EngineCaller): void
@@ -315,6 +336,7 @@ export class EngineHost {
         return
       case 'mousse.blob':
         if (first && h.t === 'reply') return this.reply(channel, h.id, caller)
+        if (first && h.t === 'botFile') return this.botFile(channel, h.botId, h.path, caller)
         if (!first || h.t !== 'get') throw new NetError('bad_request')
         return this.blob(channel, h.stream as StreamId, h.blob as BlobId, caller)
       case 'mousse.put':
@@ -414,19 +436,55 @@ export class EngineHost {
     const read = this.port.heldReply(caller, id)
     if (!read)
       throw new NetError('stream_unknown', 'That result is no longer held. Ask for it again.', { details: { reason: 'reply_expired' } })
+    const { bytes } = read
+    await this.sendWhole(channel, {
+      bytes: bytes.byteLength,
+      chunk: (at, length) => bytes.subarray(at, at + length),
+      check: () => read.check(),
+      release: () => read.release()
+    })
+  }
+
+  /** A bot's file read whole: the same messages as a blob read, with its type and name, read from disk as it goes. */
+  private async botFile(channel: Channel, botId: unknown, path: unknown, caller: EngineCaller): Promise<void> {
+    if (!this.port.botFile || typeof botId !== 'string' || !botId.length || botId.length > 128 || typeof path !== 'string' || !path.length || path.length > 4096)
+      throw new NetError('bad_request')
+    const read = await this.port.botFile(caller, { botId, path })
+    await this.sendWhole(channel, {
+      bytes: read.bytes,
+      head: { mime: read.mime, name: read.name },
+      chunk: (at, length) => read.read(at, length),
+      check: () => read.check(),
+      release: () => read.release()
+    })
+  }
+
+  /**
+   * Sends `read` whole: `{ t: 'blob', bytes, ...head }`, its bytes in chunks, then `{ t: 'done' }`. The caller is checked
+   * again before each chunk after the first, so a device blocked meanwhile gets nothing more; a reader that stops taking
+   * bytes does not keep the read open past the time its own read would give up. `release` runs however it ends.
+   */
+  private async sendWhole(
+    channel: Channel,
+    read: {
+      bytes: number
+      head?: Record<string, unknown>
+      chunk(at: number, length: number): Uint8Array | Promise<Uint8Array>
+      check(): void | Promise<void>
+      release(): void | Promise<void>
+    }
+  ): Promise<void> {
     const { blobChunkBytes, blobDeadlineMs } = engineLimits()
-    // A reader that stops taking bytes does not keep them here: the read ends when the caller's own would give up.
     let late: ReturnType<typeof setTimeout> | undefined
     const expired = new Promise<'late'>((resolve) => (late = setTimeout(() => resolve('late'), blobDeadlineMs)))
     try {
-      const { bytes } = read
-      channel.send({ t: 'blob', bytes: bytes.byteLength })
-      for (let at = 0; at < bytes.byteLength; at += blobChunkBytes) {
+      channel.send({ t: 'blob', bytes: read.bytes, ...read.head })
+      for (let at = 0; at < read.bytes; at += blobChunkBytes) {
         if (!channel.isOpen()) return
-        // Checked again before each chunk, as a page per call was: a device blocked meanwhile, or whose result was let
-        // go, gets nothing more.
-        if (at > 0) read.check()
-        channel.send({ t: 'bytes' }, [bytes.subarray(at, at + blobChunkBytes)])
+        if (at > 0) await read.check()
+        const chunk = await read.chunk(at, Math.min(blobChunkBytes, read.bytes - at))
+        if (!channel.isOpen()) return
+        channel.send({ t: 'bytes' }, [chunk])
         if ((await Promise.race([channel.drained(), expired])) === 'late') {
           channel.reset('deadline_exceeded')
           return
@@ -437,7 +495,7 @@ export class EngineHost {
       channel.end()
     } finally {
       clearTimeout(late)
-      read.release()
+      await read.release()
     }
   }
 
