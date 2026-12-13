@@ -7,7 +7,9 @@
  * - short plain text is typed as key presses, long text in one insert;
  * - a select step picks an option by its label, and one the select lacks fails with the options it has;
  * - a click on a button's words that lands on another part of the same button goes through; a real overlay stops it;
- * - a scroll may name one delta; a ref stays usable a dozen readings later.
+ * - a scroll may name one delta and ends once the page has moved; a ref stays usable a dozen readings later;
+ * - a check is read back after its click and fails, never clicking twice, when the page refused it or moved the box.
+ * The page draws two frames a second, as a hidden window on a busy computer can.
  */
 import { spawn } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync } from 'node:fs'
@@ -40,8 +42,12 @@ interface Evidence {
   selectMissing?: Step & { value: string }
   clickInner?: Step & { outcome: string | null; clicks: string }
   clickOverlay?: Step & { clicks: string }
-  scrollOneDelta?: Step
-  oldRef?: Step & { agree: boolean }
+  scrollOneDelta?: Step & { scrollY: number }
+  oldRef?: Step & { agree: boolean; rowsChecked: number }
+  checkRefused?: Step & { checked: boolean; toggles: string }
+  checkMoved?: Step & { checked: boolean; toggles: string }
+  checkSwitch?: Step & { ariaChecked: string }
+  uncheckRadio?: Step & { checked: boolean }
 }
 
 let evidence: Evidence = {}
@@ -158,5 +164,36 @@ describe('an agent types, picks and clicks on a dense page', () => {
     expect(evidence.scrollOneDelta?.error).toBeNull()
     expect(evidence.oldRef?.error).toBeNull()
     expect(evidence.oldRef?.agree).toBe(true)
+  })
+
+  it('ends a scroll once the page has moved, so the next step clicks where the box is now', () => {
+    // The page takes a wheel only on its next frame: read back at once, it had not moved, and a check measured the box
+    // where it had been, clicked a table row's box instead and still said it had checked the box asked for.
+    expect(evidence.scrollOneDelta?.scrollY).toBe(200)
+    expect(evidence.oldRef?.rowsChecked).toBe(0)
+  })
+})
+
+describe('an agent checks a box and reads that it took', () => {
+  it('fails, and does not click again, when the page refuses the click', () => {
+    expect(evidence.checkRefused?.error?.code).toBe('not_actionable')
+    expect(evidence.checkRefused?.error?.message).toMatch(/unchecked/)
+    expect(evidence.checkRefused?.checked).toBe(false)
+    expect(evidence.checkRefused?.toggles).toBe('1 0')
+  })
+
+  it('fails, and does not click again, when the page moved the box from under the click', () => {
+    expect(evidence.checkMoved?.error?.code).toBe('not_actionable')
+    expect(evidence.checkMoved?.error?.message).toMatch(/moved/)
+    expect(evidence.checkMoved?.checked).toBe(false)
+    expect(evidence.checkMoved?.toggles).toBe('1 1')
+  })
+
+  it('reads a switch\'s aria-checked, and does not try to uncheck a radio button by clicking it', () => {
+    expect(evidence.checkSwitch?.error).toBeNull()
+    expect(evidence.checkSwitch?.ariaChecked).toBe('true')
+    expect(evidence.uncheckRadio?.error?.code).toBe('not_actionable')
+    expect(evidence.uncheckRadio?.error?.message).toMatch(/radio button/)
+    expect(evidence.uncheckRadio?.checked).toBe(true)
   })
 })
