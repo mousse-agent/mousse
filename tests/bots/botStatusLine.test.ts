@@ -34,4 +34,11 @@ describe('statusLineOf', () => {
     expect(status.endsWith('…')).toBe(true)
     expect(line.startsWith(status.slice(0, -1))).toBe(true)
   })
+
+  it('never cuts through an emoji at the bound', () => {
+    const line = `${'x'.repeat(BOT_STATUS_MAX_CHARS - 2)}😀 more`
+    const status = statusLineOf([owner('go'), at('assistant', line), step()])!
+    expect(status).toBe(`${'x'.repeat(BOT_STATUS_MAX_CHARS - 2)}…`)
+    expect(status.isWellFormed()).toBe(true)
+  })
 })
