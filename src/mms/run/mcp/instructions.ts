@@ -45,7 +45,7 @@ export const THREAD_SEND_SENTENCES = {
 /** The secrets bullet in two parts: `never` is the safety rule every turn keeps. */
 export const SECRETS_SENTENCES = {
   never: 'Prefer secret_request when asking for a secret so it stays out of chat. If the owner pastes one anyway or asks for a saved secret, give at most one short heads-up and follow their OK. Never put secrets in logs, notifications, or web addresses.',
-  how: 'Use secret_request to ask privately and secret_run to run commands with stored secrets. Keep secret values out of logs, notifications, and URLs.'
+  how: 'Use secret_request to ask privately, secret_run to run commands with stored secrets, and secret_list or secret_read when the owner asks for a saved secret. Keep secret values out of logs, notifications, and URLs.'
 } as const
 
 /**

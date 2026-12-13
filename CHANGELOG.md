@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Agents can show you a saved key or share it with another thread, after you allow it on a card
 - When you paste a key in chat and say to use it, agents give one short heads up at most, then use it
 
 - A bot that hits its provider's rate limit through a gateway now pauses with one note, not an error on every try.

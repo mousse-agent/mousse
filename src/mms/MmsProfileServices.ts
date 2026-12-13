@@ -1788,7 +1788,7 @@ export class MmsProfileServices {
     })
     this.orchestrator.setBugReports(this.bugReports)
     this.orchestrator.setSecrets({
-      masker: (threadId) => vault.maskerFor(threadId),
+      masker: (threadId, except) => vault.maskerFor(threadId, except),
       storeMasker: (threadId) => vault.maskerForStore(threadId),
       strictMasker: (threadIds) => vault.strictMasker(threadIds),
       copies: { allow: (threadId) => vault.allowCopies(threadId, true), hold: (threadIds) => vault.holdCopies(threadIds) },

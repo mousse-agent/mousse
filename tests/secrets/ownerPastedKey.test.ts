@@ -19,7 +19,7 @@ const botRequest = request.botDescription ?? ''
 describe('the owner pastes a key and says "use it"', () => {
   it('a thread agent is told to give one heads-up at most, then follow the OK', () => {
     expect(SECRETS_SENTENCES.never).toBe('Prefer secret_request when asking for a secret so it stays out of chat. If the owner pastes one anyway or asks for a saved secret, give at most one short heads-up and follow their OK. Never put secrets in logs, notifications, or web addresses.')
-    expect(SECRETS_SENTENCES.how).toBe('Use secret_request to ask privately and secret_run to run commands with stored secrets. Keep secret values out of logs, notifications, and URLs.')
+    expect(SECRETS_SENTENCES.how).toBe('Use secret_request to ask privately, secret_run to run commands with stored secrets, and secret_list or secret_read when the owner asks for a saved secret. Keep secret values out of logs, notifications, and URLs.')
     for (const text of [mousseOrchestrationInstructions(), threadCatalogueInstructions()]) {
       expect(text).toMatch(HEADS_UP)
       expect(text).not.toMatch(REFUSALS)

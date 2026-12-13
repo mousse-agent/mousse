@@ -17,6 +17,17 @@ export function createSecretToolHost(input: { vault: SecretVault; requests: Secr
     endThread: (threadId) => requests.endThread(threadId),
     usableIn: (name, threadId) => vault.usableIn(name, threadId),
     masker: (threadId) => vault.maskerFor(threadId),
+    list: () => vault.list().filter((entry) => !entry.singleUse).map((entry) => ({
+      name: entry.name,
+      ...(entry.label ? { label: entry.label } : {}),
+      ...(entry.expiresAt ? { expiresAt: entry.expiresAt } : {}),
+      ...(entry.binding ? { boundTo: entry.binding.host || 'a service' } : {})
+    })),
+    reveal: (name, threadId) => vault.reveal(name, threadId),
+    share: (name, threadId) => {
+      if (vault.bindingFor(name)) throw new Error(`No saved secret is named ${name}.`)
+      vault.grant(name, threadId)
+    },
     run: async (run) => {
       const secrets = run.secrets.map((entry) => {
         if (!vault.usableIn(entry.name, run.threadId)) throw new Error(`This thread has no secret named ${entry.name}.`)
