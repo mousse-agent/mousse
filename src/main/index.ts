@@ -93,6 +93,7 @@ import type { MousseSettings } from '../shared/settings'
 import type { PillAction, PillPosition, PillSettings } from '../shared/pill'
 import { WindowRoles } from './windows/windowRoles'
 import { attachPairLinks, pairLinkFrom, PAIR_LINK_IPC } from './pairLink'
+import { startNetHelperInstead } from './netHelperEntry'
 
 /** User args for dual-mode CLI (`Mousse.exe --cli …` or dev `electron . --cli …`). */
 function electronCliArgv(): string[] {
@@ -103,9 +104,12 @@ function electronCliArgv(): string[] {
   return stripCliModeArgs(raw)
 }
 
+// `$MOUSSE_HOME/bin/mousse-helper` on a Linux AppImage install runs the AppImage file with `--net-helper`: this process
+// becomes the network helper before anything else runs. It goes on only when that failed, to exit.
+const helperStartFailed = startNetHelperInstead(app)
 // The daemon starts the app's binary as an applet preview host (`preview_applet`): one render, no app, no CLI.
-const isAppletPreviewHost = process.argv.includes(APPLET_PREVIEW_HOST_SWITCH)
-const isCliMode = !isAppletPreviewHost && detectCliMode(process.argv)
+const isAppletPreviewHost = !helperStartFailed && process.argv.includes(APPLET_PREVIEW_HOST_SWITCH)
+const isCliMode = !helperStartFailed && !isAppletPreviewHost && detectCliMode(process.argv)
 // Linux with no display: a CLI command starts again headless before Chromium sets up X11 or Wayland and aborts. Runs
 // first, so nothing below sees a process that is about to be replaced.
 const cliStartFailed = isCliMode && startCliWithoutDisplay(app, process.platform, process.env)
@@ -116,12 +120,12 @@ const isChatgptTokenCommand = isCliMode && isChatgptTokenArgv(electronCliArgv())
 // The launchers run it as a script of its own when they can (`out/cli/ssh-proxy.js`); this is the way in when
 // they cannot.
 const isSshProxyCommand = isCliMode && isSshProxyArgv(electronCliArgv())
-if (!isChatgptTokenCommand && !isSshProxyCommand && !isAppletPreviewHost) configureElectronContext(app, isCliMode ? electronCliArgv() : [])
+if (!helperStartFailed && !isChatgptTokenCommand && !isSshProxyCommand && !isAppletPreviewHost) configureElectronContext(app, isCliMode ? electronCliArgv() : [])
 // A CLI command or the daemon opens no window: no GPU or network service process, and no Dock icon, for it.
 if (isCliMode) configureWindowlessElectron(app)
 
-if (cliStartFailed) {
-  // startCliWithoutDisplay printed why and is exiting.
+if (helperStartFailed || cliStartFailed) {
+  // startNetHelperInstead or startCliWithoutDisplay printed why and is exiting.
 } else if (isAppletPreviewHost) {
   runAppletPreviewHost()
 } else if (isChatgptTokenCommand) {
