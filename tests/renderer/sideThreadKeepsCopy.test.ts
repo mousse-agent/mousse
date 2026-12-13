@@ -10,7 +10,7 @@
  * it for this one (deleted, or made private there); a busy computer, briefly and for over a minute; a read that
  * finishes after the panel closed; a ninth thread; another profile.
  */
-import { act, createElement } from 'react'
+import { act, createElement, Fragment } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { SideThreadColumn } from '../../src/renderer/components/sideChats/SideThreadColumn'
@@ -271,6 +271,33 @@ it('keeps a row undone while a read was under way out, though that read still ha
   await act(async () => answer([row('u1', 1), row('a1', 2), row('u2', 3), row('a2', 4)]))
   expect(shownText()).toContain('said a1')
   expect(shownText()).not.toContain('said u2')
+})
+
+it('reads the whole transcript again when a replacement makes the read of a copy that may be only its newest part stale', async () => {
+  // The main view kept the newest part of a long thread: a1 to a3.
+  const app = useAppStore.getState()
+  app.setActiveThreadId(LOKI)
+  app.setMessages([row('a1', 11), row('a2', 12), row('a3', 13)])
+  useAppStore.getState().switchToThread('home')
+  getMessages.mockImplementationOnce(never)
+  await show(LOKI)
+  await vi.waitFor(() => expect(getMessages).toHaveBeenCalledTimes(1))
+  // A resync of the same newest part, with older rows before a1 left to load, makes that read stale.
+  getMessages.mockResolvedValueOnce([row('u0', 1), row('a0', 2), row('a1', 11), row('a2', 12), row('a3', 13)])
+  await act(async () => replacements.forEach((deliver) => deliver({ threadId: LOKI, messages: [row('a1', 11), row('a2', 12), row('a3', 13)], replace: true, earlier: { before: 'a1', count: 2 } } as never)))
+  await vi.waitFor(() => expect(shownText()).toContain('said u0'))
+  expect(getMessages).toHaveBeenCalledTimes(2)
+})
+
+it('holds a copy no panel shows to the size limit when another panel keeps its events coming', async () => {
+  await openAndRead(LOKI, [row('u1', 1), row('a1', 2)])
+  getMessages.mockImplementation(never)
+  // A second panel stays open, so this window keeps following transcripts after the first closes.
+  await act(async () => { root.render(createElement(Fragment, null, createElement(SideThreadColumn, { key: LOKI, threadId: LOKI, kind: 'botThread' }), createElement(SideThreadColumn, { key: OTHER, threadId: OTHER, kind: 'botThread' }))) })
+  await act(async () => { root.render(createElement(SideThreadColumn, { key: OTHER, threadId: OTHER, kind: 'botThread' })) })
+  expect(useSideChatsStore.getState().transcripts[LOKI]).toBeDefined()
+  await act(async () => replacements.forEach((deliver) => deliver({ threadId: LOKI, messages: [row('u1', 1), row('a1', 2), { ...row('a2', 3), content: 'x'.repeat(7_000_000) }], replace: true })))
+  expect(useSideChatsStore.getState().transcripts[LOKI]).toBeUndefined()
 })
 
 it("says a failed read of a side chat with only its parent's rows at once, with Retry, rather than Connecting… through retries", async () => {
