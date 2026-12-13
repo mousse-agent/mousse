@@ -215,7 +215,7 @@ export interface OwnerMarks { reaction?: string; passedOn?: boolean; title?: str
 export function tagDeliveryMark(delivery: Pick<BotTagDelivery, 'state' | 'name' | 'computer' | 'reason'>): { text: string; title: string } | undefined {
   const where = delivery.computer ?? 'its computer'
   // A tag this computer carried on knows why it went nowhere: said in full, since nothing else in the chat says it.
-  if (delivery.state === 'refused' && delivery.reason) return { text: `Not delivered: ${delivery.reason}`, title: delivery.reason }
+  if (delivery.state === 'refused' && delivery.reason) return { text: `Not delivered. ${delivery.reason}`, title: delivery.reason }
   if (delivery.state === 'refused') return { text: 'Not delivered', title: `${delivery.name} on ${where} didn't take it.` }
   if (delivery.state === 'expired') return { text: 'Not delivered', title: `${where} didn't pick it up within 24 hours.` }
   return undefined

@@ -93,6 +93,12 @@ export interface BotCarriedMessage {
   replyTo?: string
 }
 
+/**
+ * Why the receiving computer refused a carried message (`BOT_CARRY_METHOD`), as a code: the carrying computer, which
+ * knows the bot's and the computer's names, says it to the owner in a sentence (`BotCarrier`).
+ */
+export type BotCarryRefusal = 'gone' | 'paused' | 'switch_off' | 'too_long' | 'not_an_answer' | 'replies_spent' | 'busy'
+
 /** What the pulling computer says became of one. `not_here`: it has no bot of a tagged name. */
 export type BotOutboxOutcome = 'delivered' | 'refused' | 'not_here'
 

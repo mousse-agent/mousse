@@ -4235,7 +4235,7 @@ describe('tagging another of the owner\'s bots with @', () => {
   it('in a chat of another computer\'s bot, @ also offers the bots this computer lists elsewhere, saying this computer passes the message on', async () => {
     const reach = vi.fn(async (botId: string) => ({
       bots: [],
-      sent: botId === far.id ? [{ messageId: 'carried-1', state: 'refused' as const, name: 'Coxy', reason: 'Coxy on Desk: Coxy\'s "Messages from other computers\' bots" switch is off.' }] : []
+      sent: botId === far.id ? [{ messageId: 'carried-1', state: 'refused' as const, name: 'Coxy', reason: 'Coxy on Desk has "Messages from other computers\' bots" turned off.' }] : []
     }))
     ;(fake.client as unknown as { reach: typeof reach }).reach = reach
     fake.chats[far.id] = [message(1, { id: 'carried-1', author: 'owner', text: 'ask [@Coxy](mousse://bot/coxy)' })]
@@ -4257,7 +4257,7 @@ describe('tagging another of the owner\'s bots with @', () => {
     // What became of a tag this computer carried, asked here for that chat: one not delivered says exactly why.
     expect(reach).toHaveBeenCalledWith(far.id)
     const mark = transcript().querySelector<HTMLElement>('.bot-across-receipt')
-    expect(mark?.textContent).toBe('Not delivered: Coxy on Desk: Coxy\'s "Messages from other computers\' bots" switch is off.')
+    expect(mark?.textContent).toBe('Not delivered. Coxy on Desk has "Messages from other computers\' bots" turned off.')
     expect(mark?.dataset.state).toBe('refused')
   })
 

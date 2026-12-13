@@ -152,7 +152,7 @@ import type { BotCommandSandbox } from '../../../shared/bots/personal/authority'
 import { BOT_OFFERS_REPORTED, MAX_OFFERS_PER_TURN, MAX_OFFER_TO_CHARS, OFFER_ROW_PREFIX, RECENT_OFFERS_LISTED, RECENT_OFFERS_WINDOW_MS, RECENT_OFFER_ROWS_READ, isOffersTaken, isRunToken, offerMessageProblem, offerRowText, offerShownState, plainOfferName, type BotOfferCard, type BotOfferOutcome, type BotRecentOffer } from '../../../shared/bots/personal/offers'
 import { BOT_MESSAGE_KEY_PREFIX, BOT_MESSAGE_REPEAT_WINDOW_MS, MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER, botAddressName, botMessageInput, botMessageKey, botMessageRowId, botMessageRowText, botNamed, botNewsInput, botNewsKey, MAX_RELAY_NEWS_QUESTIONS, otherComputerNote, ownerBotMessageInput, type BotMessageSender, type BotOwnerBotMark, type BotRelayNews, type OtherComputerBotsStatus } from '../../../shared/bots/personal/botMessages'
 import { parseQualifiedId, qualifyId } from '../../../shared/threadRef'
-import { MAX_OUTBOX_TEXT_BYTES, MAX_OUTBOX_WAITING, MAX_REPLIES_PER_MESSAGE, OUTBOX_WAIT_MS, REACH_KNOWN_MS, REPLY_WINDOW_MS, hasUnknownTag, outboxTextBytes, taggedBotIds, taggedBots, taggedMessageInput, tagsName, type BotCarriedMessage, type BotOutboxItem, type BotOutboxOutcome, type BotReachView, type BotReachableBot, type BotTagDelivery } from '../../../shared/bots/personal/botOutbox'
+import { MAX_OUTBOX_TEXT_BYTES, MAX_OUTBOX_WAITING, MAX_REPLIES_PER_MESSAGE, OUTBOX_WAIT_MS, REACH_KNOWN_MS, REPLY_WINDOW_MS, hasUnknownTag, outboxTextBytes, taggedBotIds, taggedBots, taggedMessageInput, tagsName, type BotCarriedMessage, type BotCarryRefusal, type BotOutboxItem, type BotOutboxOutcome, type BotReachView, type BotReachableBot, type BotTagDelivery } from '../../../shared/bots/personal/botOutbox'
 import { OtherComputerBotRefusal, type OtherComputerBotMessage, type OtherComputersBotsPort } from '../../protocol/otherComputersBotsPort'
 import { message as mousseMessage, notice as mousseNotice, quoted } from '../../../shared/mousseContext'
 import { reminderWords, sameReminder } from '../reminderMatch'
@@ -12381,28 +12381,27 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * computer's bot, and for a `reply`, that it answers a message of this bot's that the same computer carried, within the
    * reply window and at most `MAX_REPLIES_PER_MESSAGE` times. Delivered as outside text, never the owner's words, with
    * the sender named by its name alone; the bot may answer it (a reply right to `<node>:<route>`), and the answer waits
-   * here for that computer to carry it back. The same message again is delivered once (`replayed`). `reason`: why not,
-   * in words for the owner.
+   * here for that computer to carry it back. The same message again is delivered once (`replayed`). `reason`: why not
+   * (`BotCarryRefusal`), which that computer says to the owner.
    */
-  async receiveCarried(input: { botId: string; node: string; message: BotCarriedMessage }): Promise<{ state: 'delivered' | 'refused'; reason?: string; replayed?: true }> {
+  async receiveCarried(input: { botId: string; node: string; message: BotCarriedMessage }): Promise<{ state: 'delivered' | 'refused'; reason?: BotCarryRefusal; replayed?: true }> {
     const { botId, node, message } = input
     const registry = this.store.registry(botId)
-    const name = this.botName(botId) ?? 'That bot'
-    if (!registry || registry.deletedAt) return { state: 'refused', reason: `${name} is gone.` }
+    if (!registry || registry.deletedAt) return { state: 'refused', reason: 'gone' }
     const senderId = qualifyId(node, message.from.route)
     const key = botMessageKey(senderId, message.id)
     if (this.store.activationByKey(key) || (message.kind !== 'reply' && this.messageTaken(botId, message.id))) return { state: 'delivered', replayed: true }
-    if (registry.pausedReason) return { state: 'refused', reason: `${name} is paused.` }
-    if (!this.channelOpen(botId)) return { state: 'refused', reason: `${name}'s "Messages from other computers' bots" switch is off.` }
-    if (outboxTextBytes(message.text) > MAX_OUTBOX_TEXT_BYTES) return { state: 'refused', reason: `The message is longer than ${MAX_OUTBOX_TEXT_BYTES / 1024} KiB.` }
+    if (registry.pausedReason) return { state: 'refused', reason: 'paused' }
+    if (!this.channelOpen(botId)) return { state: 'refused', reason: 'switch_off' }
+    if (outboxTextBytes(message.text) > MAX_OUTBOX_TEXT_BYTES) return { state: 'refused', reason: 'too_long' }
     let counted: { replyTo: string; replies: string[] } | undefined
     if (message.kind === 'reply') {
       const answered = message.replyTo ? this.outboxEntry(botId, message.replyTo) : undefined
       // Only an answer to a message of this bot's that this same computer took, within the window and the count.
       if (!answered || answered.state !== 'delivered' || answered.takenBy !== node || Date.parse(answered.at) + REPLY_WINDOW_MS <= this.now())
-        return { state: 'refused', reason: `${name} sent no message that this answers, or its replies window has closed.` }
+        return { state: 'refused', reason: 'not_an_answer' }
       const replies = this.carriedReplies(botId, answered.id)
-      if (replies.length >= MAX_REPLIES_PER_MESSAGE) return { state: 'refused', reason: `${name}'s message already has ${MAX_REPLIES_PER_MESSAGE} replies.` }
+      if (replies.length >= MAX_REPLIES_PER_MESSAGE) return { state: 'refused', reason: 'replies_spent' }
       counted = { replyTo: answered.id, replies }
     }
     const fromName = message.from.name
@@ -12423,7 +12422,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       if (message.kind !== 'reply') this.replyRight(botId, { messageId: message.id, node, botId: message.from.route, name: fromName, at: new Date(this.now()).toISOString() })
       return undefined
     })
-    if (refused) return { state: 'refused', reason: `${name} can't take messages now.` }
+    if (refused) return { state: 'refused', reason: 'busy' }
     this.changed({ botId })
     void this.startQueuedChat(botId, activationId).catch((error: unknown) => this.chatError(botId, error instanceof Error ? error.message : String(error)))
     return { state: 'delivered' }

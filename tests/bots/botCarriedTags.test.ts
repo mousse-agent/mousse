@@ -339,7 +339,7 @@ describe('what stops a carry, said to the owner', () => {
     mac.old = true
     const owner = await ownerWrites(desk, alpha, '@Beta hi')
     await outbox.pass()
-    expect(carrier.sent(desk.node, alpha)).toEqual([expect.objectContaining({ messageId: owner.messageId, state: 'refused', reason: 'Mac mini needs a newer Mousse to take messages this computer carries for your bots.' })])
+    expect(carrier.sent(desk.node, alpha)).toEqual([expect.objectContaining({ messageId: owner.messageId, state: 'refused', reason: 'Mac mini needs a newer Mousse to take messages passed on by this computer.' })])
   })
 
   it("Beta's switch off: refused there, with the reason", async () => {
@@ -347,7 +347,7 @@ describe('what stops a carry, said to the owner', () => {
     const owner = await ownerWrites(desk, alpha, '@Beta hi')
     await outbox.pass()
     expect(turnsOf(mac, beta)).toBe(0)
-    expect(carrier.sent(desk.node, alpha)[0]).toMatchObject({ messageId: owner.messageId, state: 'refused', reason: expect.stringContaining(`"Messages from other computers' bots" switch is off`) })
+    expect(carrier.sent(desk.node, alpha)[0]).toMatchObject({ messageId: owner.messageId, state: 'refused', reason: `Beta on Mac mini has "Messages from other computers' bots" turned off.` })
   })
 
   it("Alpha's switch off: nothing waits for any computer", async () => {
@@ -363,7 +363,7 @@ describe('what stops a carry, said to the owner', () => {
     await ownerWrites(desk, alpha, '@Beta hi')
     const item = desk.f.bots.outboxFor(alpha, laptop.node).items[0]!
     expect(await stale.carry({ node: desk.node, from: item.from, item })).toEqual({ state: 'refused' })
-    expect(stale.sent(desk.node, alpha)[0]).toMatchObject({ state: 'refused', reason: expect.stringContaining("Devices list") })
+    expect(stale.sent(desk.node, alpha)[0]).toMatchObject({ state: 'refused', reason: "This computer can no longer reach Beta on Mac mini. Check Beta's Devices list there." })
     expect(turnsOf(mac, beta)).toBe(0)
   })
 })
@@ -393,9 +393,9 @@ describe('privacy and limits', () => {
     const reply = (n: number, from: Computer = laptop) => callBot(from, desk, BOT_CARRY_METHOD, { botId: alpha, kind: 'reply', from: { route: '00000000-0000-4000-8000-0000000000cc', name: 'Beta' }, text: `Reply ${n}.`, replyTo: tag, clientRequestId: `00000000-0000-4000-8000-00000000010${n}` })
     // Another device the desk lets reach Alpha, which did not carry the tag: refused by the takenBy check.
     const tablet = { node: newId('node') as NodeId, name: 'Tablet' } as Computer
-    expect(await reply(9, tablet)).toMatchObject({ state: 'refused', reason: expect.stringContaining('sent no message that this answers') })
+    expect(await reply(9, tablet)).toMatchObject({ state: 'refused', reason: 'not_an_answer' })
     for (const n of [1, 2, 3]) expect(await reply(n)).toMatchObject({ state: 'delivered' })
-    expect(await reply(4)).toMatchObject({ state: 'refused', reason: expect.stringContaining('already has 3 replies') })
+    expect(await reply(4)).toMatchObject({ state: 'refused', reason: 'replies_spent' })
     // The same reply again is the same message, still once.
     expect(await reply(1)).toMatchObject({ state: 'delivered', replayed: true })
     expect(botRows(desk, alpha)).toHaveLength(3)

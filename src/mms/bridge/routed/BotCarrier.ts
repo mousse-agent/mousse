@@ -8,7 +8,9 @@ import {
   REPLY_WINDOW_MS,
   taggedBots,
   tagsName,
+  MAX_OUTBOX_TEXT_BYTES,
   type BotCarriedMessage,
+  type BotCarryRefusal,
   type BotOutboxItem,
   type BotOutboxOutcome,
   type BotTagDelivery
@@ -42,6 +44,19 @@ interface Route { node: string; botId: string; name: string; at: string }
 interface Carried { fromNode: string; fromBot: string; toNode: string; toBot: string; at: string; replies: string[] }
 /** What became of the owner's tag in a chat of a bot of another computer, as this computer carried it. */
 interface Mark { messageId: string; state: BotTagDelivery['state']; name: string; computer?: string; reason?: string; at: string }
+
+/** Why the receiving computer refused it (`BotCarryRefusal`), in one plain sentence for the owner. */
+function refusalWords(code: unknown, to: Pick<RemoteBotRow, 'name' | 'computerName'>): string {
+  const bot = `${to.name} on ${to.computerName}`
+  switch (code as BotCarryRefusal) {
+    case 'switch_off': return `${bot} has "Messages from other computers' bots" turned off.`
+    case 'paused': return `${bot} is paused.`
+    case 'gone': return `${to.name} is no longer on ${to.computerName}.`
+    case 'too_long': return `The message is too long to pass on (over ${MAX_OUTBOX_TEXT_BYTES / 1024} KiB).`
+    case 'busy': return `${bot} can't take messages right now.`
+    default: return `${bot} didn't take it.`
+  }
+}
 
 /** Thrown when the receiving computer can't be reached now: the message stays waiting where it was written. */
 export class CarryLater extends Error {}
@@ -262,7 +277,7 @@ export class BotCarrier {
     } catch {
       throw new CarryLater(`${to.computerName} can't be reached`)
     }
-    if (!offered) return { state: 'refused', reason: `${to.computerName} needs a newer Mousse to take messages this computer carries for your bots.` }
+    if (!offered) return { state: 'refused', reason: `${to.computerName} needs a newer Mousse to take messages passed on by this computer.` }
     const route = this.routeOf(memory, node, from.botId, from.name)
     let answer: unknown
     try {
@@ -275,10 +290,10 @@ export class BotCarrier {
       // away, slow, or anything else: it waits, and the next pass tries again.
       const code = (error as { code?: unknown } | undefined)?.code
       if (isComputerUnreached(error) || typeof code !== 'string' || !REFUSED_CODES.has(code)) throw new CarryLater(`${to.computerName} did not answer`)
-      return { state: 'refused', reason: `${to.computerName} didn't let this computer give ${to.name} the message: this computer may no longer be in ${to.name}'s Devices list there, or its bot access there may be off.` }
+      return { state: 'refused', reason: `This computer can no longer reach ${to.name} on ${to.computerName}. Check ${to.name}'s Devices list there.` }
     }
     const result = isRecord(answer) ? answer : {}
-    if (result.state !== 'delivered') return { state: 'refused', reason: typeof result.reason === 'string' ? `${to.name} on ${to.computerName}: ${result.reason.slice(0, 200)}` : `${to.name} on ${to.computerName} didn't take it.` }
+    if (result.state !== 'delivered') return { state: 'refused', reason: refusalWords(result.reason, to) }
     // Kept so the answers go back between these two bots alone (`carryReply`), and a message to a name follows the tag.
     // A reply is not kept: it can't be answered, so an exchange ends with the answers to the owner's tag.
     if (kind !== 'reply' && !memory.get(`${CARRIED_KEY}${item.id}`))
