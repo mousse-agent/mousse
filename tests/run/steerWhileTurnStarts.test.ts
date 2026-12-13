@@ -88,8 +88,11 @@ describe('a message sent now from another device while the reply starts', () => 
   let home: string | undefined
   let previousHome: string | undefined
   let daemon: Phase6Daemon | undefined
+  /** Every held start, let go before the daemon stops, so a failed test never leaves its turn waiting. */
+  const gates: Array<() => void> = []
 
   afterEach(async () => {
+    for (const release of gates.splice(0)) release()
     vi.restoreAllMocks()
     await daemon?.stop().catch(() => undefined)
     daemon = undefined
@@ -127,6 +130,7 @@ describe('a message sent now from another device while the reply starts', () => 
   /** Starts a held turn `first` and holds its start at `at`; `release` lets the start go on. */
   const startingTurn = async (w: World, at: 'setup' | 'unbound') => {
     const gate = deferred()
+    gates.push(gate.resolve)
     w.adapter.held.add('first')
     if (at === 'setup') {
       // Admitted, its folders not ready: the turn does not exist yet.
@@ -189,6 +193,21 @@ describe('a message sent now from another device while the reply starts', () => 
       expect(w.adapter.steers).toEqual(['S'])
       expect(w.adapter.prompts).toEqual(['first'])
     })
+  })
+
+  it('a Send now and a later Steer from the device join the turn in the order they were sent', async () => {
+    const w = world()
+    const { first, release } = await startingTurn(w, 'unbound')
+
+    await expect(paths['phone: queue, then Send now'](w)).resolves.toMatchObject({ ok: true })
+    await expect(w.device('orchestrator.steer', { text: 'T' })).resolves.toMatchObject({ ok: true })
+
+    release()
+    await waitFor(() => w.adapter.steers.join('\n').includes('T'), 'both joined the turn')
+    w.adapter.release('first')
+    await first
+    expect(w.adapter.steers.join('\n')).toBe('S\nT')
+    expect(w.adapter.prompts).toEqual(['first'])
   })
 
   it('a message the starting turn cannot take (it runs looser than the device may) stays first and runs next, once', async () => {
