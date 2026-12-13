@@ -121,8 +121,11 @@ export interface AttachedTabsPort {
   ownBotTab?(uiTabId: AttachedUiTabId, threadId: string): boolean
   /** Asks the window for a new tab of the thread; resolves once it is registered. */
   open(input: { threadId: string; activate: boolean }, signal?: AbortSignal): Promise<AttachedUiTabId>
-  /** Whether an agent of the thread opened the tab (and it is still the thread's): only such a tab may be closed by one. */
-  closable(uiTabId: AttachedUiTabId, threadId: string): boolean
+  /**
+   * Whether an agent of the thread opened the tab (and it is still the thread's): only such a tab may be closed by one.
+   * `botOwnsAll`: an explicit close, where any tab of the bot's own browser (home thread `threadId`) is the bot's.
+   */
+  closable(uiTabId: AttachedUiTabId, threadId: string, botOwnsAll?: boolean): boolean
   /** Whether the person is using another tab of the window (typing in it, its address bar or the picker): typing elsewhere would take their focus. */
   personBusyElsewhere(uiTabId: AttachedUiTabId): boolean
   /** Asks the window to close a tab. */
@@ -535,7 +538,7 @@ export class AttachedPageSession {
     const tab = this.tabs.get(tabId)
     if (!tab) fail('stale_ref', 'Unknown tab: list the tabs first')
     // The person's own tabs keep their pages: an agent closes only the tabs its thread's agents opened.
-    if (!this.port.closable(tab.uiTabId, this.threadId)) fail('policy_denied', 'An agent closes only tabs its thread\'s agents opened; leave this one open.')
+    if (!this.port.closable(tab.uiTabId, this.threadId, true)) fail('policy_denied', 'An agent closes only tabs its thread\'s agents opened; leave this one open.')
     if (tab.activity.userActive() || tab.activity.state() === 'waiting-human') fail('human_controlled', 'The person is using this tab; leave it open.')
     if (this.inFlight?.tab === tab) fail('invalid_action', 'A browser action is still running in this tab')
     // A bot's own tab that another run of the same bot still holds (work that waits for its owner) is the bot's to close:

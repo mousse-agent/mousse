@@ -152,7 +152,7 @@ describe('main keeps a bot\'s tab in its home thread', () => {
     await w.host.shutdown()
   })
 
-  it('a later turn of the bot closes a tab an earlier turn opened; never its owner\'s tab, nor another bot\'s', async () => {
+  it('a later turn of the bot closes any tab of its own browser, even one its owner opened; never another bot\'s, nor the owner\'s own', async () => {
     const w = await window()
     const closeCommands = () => w.owner.sent.filter((item) => item.channel === 'browser:tab-command' && (item.payload as { kind: string }).kind === 'close')
       .map((item) => (item.payload as { localTabId: string }).localTabId)
@@ -172,10 +172,18 @@ describe('main keeps a bot\'s tab in its home thread', () => {
     // Another bot's tab and the owner's own tab are not even listed to it.
     expect(listed.tabs.map((tab) => tab.title).sort()).toEqual(['local_anchor', 'local_dashboard', 'local_signed_in'])
     const tabOf = (title: string) => listed.tabs.find((tab) => tab.title === title)!.id
-    // The tab its owner opened in the bot's browser keeps its page.
-    expect((await w.invoke(anchor.uiTabId, 'tabs.close', { sessionId, tabId: tabOf('local_signed_in') })).error?.code).toBe('policy_denied')
     expect((await w.invoke(anchor.uiTabId, 'tabs.close', { sessionId, tabId: tabOf('local_dashboard') })).error).toBeUndefined()
-    expect(closeCommands()).toEqual(['local_dashboard'])
+    // A tab its owner opened in the bot's browser is the bot's too (its work, a subagent's, goes through the bot's home).
+    expect((await w.invoke(anchor.uiTabId, 'tabs.close', { sessionId, tabId: tabOf('local_signed_in') })).error).toBeUndefined()
+    expect(closeCommands()).toEqual(['local_dashboard', 'local_signed_in'])
+    // An ordinary thread's agent still closes only its own agents' tabs.
+    const plain = await w.tab('local_plain', 'thread_plain', false, true)
+    await w.tab('local_person', 'thread_plain')
+    const other = await w.invoke(plain.uiTabId, 'session.open', { uiTabId: plain.uiTabId, threadId: 'thread_plain' })
+    const otherId = (other.result as { session: BrowserSessionRecord }).session.id
+    const otherTabs = ((await w.invoke(plain.uiTabId, 'tabs.list', { sessionId: otherId })).result as { tabs: Array<{ id: string; title: string }> }).tabs
+    expect(otherTabs.map((tab) => tab.title).sort()).toEqual(['local_person', 'local_plain'])
+    expect((await w.invoke(plain.uiTabId, 'tabs.close', { sessionId: otherId, tabId: otherTabs.find((tab) => tab.title === 'local_person')!.id })).error?.code).toBe('policy_denied')
     await w.host.shutdown()
   })
 
