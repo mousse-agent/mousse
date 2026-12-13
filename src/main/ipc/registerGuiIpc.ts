@@ -76,6 +76,7 @@ export { bootstrapPresentation } from '../mms/bootstrapPresentation'
 import { MmsProtocolError } from '../../mms/protocol/client'
 import { DELETE_TOO_LONG } from '../../shared/resourceLifecycle'
 import { guiChatRequestError, guiPlatformRequestError, guiSendFailureAnswer } from '../mms/requestErrors'
+import { createQuestionAnswerSender } from '../questionAnswerSender'
 import type { ProtocolEvent } from '../../mms/protocol'
 import {
   bridgeProtocolEvent,
@@ -2528,6 +2529,8 @@ export function registerGuiIpc(
   ): Promise<unknown> => {
     const targetThreadId = threadId ?? currentPresentation().getActiveThreadId()
     if (!targetThreadId) return { message: '', actions: [], requestAcknowledged: false, error: serializeAppError(knownAppError({ code: 'thread_not_selected', message: 'Select a thread before sending.' }, { category: 'invalid', retryable: false })) }
+    // A message to the thread moves on: an answer there that has not gone through yet is not sent later.
+    answerSender.cancelThread(targetThreadId)
     const previousBusyThreadId = activityTrackerFor().getBusyThreadId()
     const previousActivity = activityTrackerFor().getState(targetThreadId)
     activityTrackerFor().setBusyThreadId(targetThreadId)
@@ -2631,20 +2634,40 @@ export function registerGuiIpc(
     }
   )
 
+  // A person's answer is sent again quietly while the computer that asked is busy or out of reach, always with the
+  // same key, so it is taken once (`questionAnswerSender`).
+  const answerSender = createQuestionAnswerSender({
+    attempt: ({ requestId, answers, threadId, attachments, clientRequestId }) =>
+      guiMms.request<QuestionAnswerOutcome>('orchestrator.answerQuestions', withThreadId({
+        requestId,
+        answers,
+        clientRequestId,
+        // Images sent with the answers, by question id; the daemon checks them.
+        ...(attachments && typeof attachments === 'object' && Object.keys(attachments).length ? { attachments: attachments as UserQuestionAttachments } : {})
+      }, threadId)),
+    describe: (error) => {
+      // This app's link to the service is down for now (it reconnects): nothing was sent.
+      if (error instanceof Error && error.message === 'Not connected') return { code: 'service_connection_lost', message: error.message }
+      const known = guiChatRequestError(error)
+      return { code: known.code, message: known.message }
+    },
+    log: (line) => console.warn(line)
+  })
   const answerQuestions = async (requestId: string, answers: UserQuestionAnswers, threadId?: unknown, attachments?: unknown): Promise<QuestionAnswerOutcome> => {
-    const res = await guiMms.request<QuestionAnswerOutcome>('orchestrator.answerQuestions', withThreadId({
-      requestId,
-      answers,
-      // Images sent with the answers, by question id; the daemon checks them.
-      ...(attachments && typeof attachments === 'object' && Object.keys(attachments).length ? { attachments: attachments as UserQuestionAttachments } : {})
-    }, threadId))
+    const res = await answerSender.send({ requestId, answers, threadId, attachments })
     const busy = activityTrackerFor().getBusyThreadId()
     if (res.ok && busy) setThreadActivity(busy, 'processing')
     return res
   }
   registerHandler(
     'orchestrator:answerQuestions',
-    async (_e, requestId: string, answers: UserQuestionAnswers, threadId?: unknown) => (await answerQuestions(requestId, answers, threadId)).ok
+    async (_e, requestId: string, answers: UserQuestionAnswers, threadId?: unknown) => {
+      const outcome = await answerQuestions(requestId, answers, threadId)
+      // Not through (still being sent, or refused on the way): the request still waits, so the caller keeps its prompt,
+      // as it does for any call that fails.
+      if (!outcome.ok && (outcome.reason === 'not_sent' || outcome.reason === 'failed')) throw new Error(outcome.message ?? 'The answer was not sent.')
+      return outcome.ok
+    }
   )
   // The same answer with its outcome: when another client answered a saved approval request first,
   // the card says who decided what (SPEC §17.4).
@@ -2653,6 +2676,8 @@ export function registerGuiIpc(
     async (_e, requestId: string, answers: UserQuestionAnswers, threadId?: unknown, attachments?: unknown) => answerQuestions(requestId, answers, threadId, attachments)
   )
   registerHandler('orchestrator:dismissQuestions', async (_e, requestId: string, threadId?: unknown) => {
+    // Dismissed: an answer to it that has not gone through yet is never sent later.
+    answerSender.cancel(requestId)
     const res = await guiMms.request<{ ok: boolean }>('orchestrator.dismissQuestions', withThreadId({
       requestId
     }, threadId))

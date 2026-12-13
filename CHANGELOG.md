@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Answers to approvals and questions on another computer now get through when it is busy, and retry when it is offline.
 - Tooltips in the bot checklist and other small popups now open beside the popup instead of covering it.
 - A photo copied and pasted into a message is sent as its own file when the clipboard has it, not as a much larger PNG.
 - On Linux, the command line tool and Connect over SSH keep working after Mousse closes or restarts.

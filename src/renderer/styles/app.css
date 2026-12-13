@@ -5950,6 +5950,17 @@ div.files-asset-preview { display: grid; place-items: center; overflow: auto; pa
   margin-left: auto;
 }
 
+/* An answer that has not gone through: calm while it is still being sent, red once it failed. */
+.composer-question-error {
+  margin: 0 16px 8px;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+
+.composer-question-error.is-alert {
+  color: var(--danger);
+}
+
 /* The question can be selected, to read part of it aloud or reply to it (the app root is not selectable). */
 .composer-question-prompt,
 .composer-question-reason {

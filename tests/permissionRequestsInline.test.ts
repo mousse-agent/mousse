@@ -257,6 +257,34 @@ describe('answering through the daemon', () => {
     expect(request()).toBeNull()
   })
 
+  it('says Sending… while the answer is on its way, then calmly that it has not gone yet, and stays answerable', async () => {
+    const daemon = mockDaemon()
+    let finish!: (outcome: unknown) => void
+    daemon.orchestrator.answerQuestionsDetailed.mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)))
+    await act(async () => root.render(createElement(Chat, { messages: base, onRefused: () => undefined })))
+    daemon.setHistory([saved('r1', 2)])
+    await daemon.ask(pending('r1'))
+    await click('Approve')
+    expect(request()!.querySelector('[role="status"]')?.textContent).toBe('Sending…')
+    await act(async () => finish({ ok: false, reason: 'not_sent', retrying: true, message: 'Desk is offline.' }))
+    expect(request()!.querySelector('[role="status"]')?.textContent).toBe('Not sent yet: Desk is offline. Mousse keeps trying and sends it once.')
+    expect(request()!.querySelector('[role="alert"]')).toBeNull()
+    expect(buttons()).toEqual(['Deny', 'Always for this thread', 'Approve'])
+    // Clicked again, it goes this time: the row shows the answer.
+    await click('Approve')
+    expect(request()!.querySelector('.permission-request-answer')!.textContent).toBe('Approved')
+  })
+
+  it('says why when the answer failed, and keeps the request answerable', async () => {
+    const daemon = mockDaemon()
+    daemon.orchestrator.answerQuestionsDetailed.mockResolvedValueOnce({ ok: false, reason: 'failed', message: 'You can only answer your own threads.' })
+    await act(async () => root.render(createElement(Chat, { messages: base, onRefused: () => undefined })))
+    await daemon.ask(pending('r1'))
+    await click('Deny')
+    expect(request()!.querySelector('[role="alert"]')?.textContent).toBe('Couldn’t send your answer: You can only answer your own threads. Try again.')
+    expect(buttons()).toEqual(['Deny', 'Always for this thread', 'Approve'])
+  })
+
   it('says so when someone else answered first', async () => {
     const daemon = mockDaemon()
     daemon.orchestrator.answerQuestionsDetailed.mockResolvedValueOnce({ ok: false, reason: 'already_answered', decision: 'reject', answeredBy: { kind: 'user', via: 'cli' } })
