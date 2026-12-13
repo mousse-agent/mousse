@@ -41,6 +41,7 @@ import {
   onlyThisComputer,
   routesForPerson,
   translateNetError,
+  unknownComputer,
   type ComputerRef
 } from './computerErrors'
 import { RoutedClient, type RoutedClientDeps } from './RoutedClient'
@@ -107,7 +108,7 @@ export interface ThreadRouterOptions {
   services: MmsProfileServices
   net: Pick<NetService, 'runtime'>
   /** The other computers and a client for each, over v1 or an engine pairing. */
-  peers: Pick<PeerDirectory, 'client' | 'computers' | 'online' | 'name' | 'nextChange'> & Partial<Pick<PeerDirectory, 'cutOff' | 'status'>>
+  peers: Pick<PeerDirectory, 'client' | 'computers' | 'online' | 'name' | 'nextChange'> & Partial<Pick<PeerDirectory, 'cutOff' | 'status' | 'accountDevices' | 'isEngine'>>
   /** Whether threads route to other computers (`bridgeThreadsOn`). */
   enabled(): boolean
   hub: BridgeHub
@@ -218,6 +219,15 @@ export class ThreadRouter implements ThreadRouterPort {
     return this.options.peers.cutOff?.(node)
   }
 
+  /**
+   * `node` is none of the owner's other devices this computer knows (roster or pairing); false while that is not known.
+   * A pairing in any state counts as known (one whose key was replaced is not serving, but it is not a stranger).
+   */
+  private unknown(node: NodeId): boolean {
+    const known = this.options.peers.accountDevices?.()
+    return !!known && !known.includes(node) && !this.options.peers.isEngine?.(node)
+  }
+
   private nameOf(node: NodeId): string {
     return this.options.peers.name(node, 'the other computer')
   }
@@ -261,6 +271,7 @@ export class ThreadRouter implements ThreadRouterPort {
     const node = nodes[0] as NodeId
     if (node === this.selfNode())
       throw new DomainRpcError('invalid_params', 'That thread is on this computer. Use its own id.')
+    if (this.unknown(node)) throw unknownComputer(node)
     const computer = this.computer(node)
     // Cut off for its version: no call, read or copy of its threads until a connection agrees a version.
     const cutOff = this.cutOff(node)
@@ -639,6 +650,7 @@ export class ThreadRouter implements ThreadRouterPort {
         lifetime.addEventListener('abort', () => this.attached.dropLeases(lease), { once: true })
       }
     }
+    if (this.unknown(ref.node as NodeId)) throw unknownComputer(ref.node)
     const cutOff = this.cutOff(ref.node as NodeId)
     if (cutOff) throw computerNeedsUpdate(this.computer(ref.node as NodeId), cutOff)
     // A thread opened here notifies for the next seven days.
