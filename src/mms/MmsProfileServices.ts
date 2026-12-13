@@ -1759,6 +1759,8 @@ export class MmsProfileServices {
       waitMs: () => normalizeGuardrailSettings(this.settings.get().guardrails).secretWaitMinutes * 60_000,
       post: (threadId, payload, key) => { postNote(this.runEngine, key, payload, threadId) }
     })
+    const secretRequests = this.secretRequests
+    this.threads.countOpenSecretRequestsWith((threadId) => secretRequests.openCount(threadId))
     // Secrets a person shares with /secform (asks i121, i125): kept in the same store, for the thread or bot chosen.
     this.secretShares = new SecretShares({
       profileRoot: homeDir,

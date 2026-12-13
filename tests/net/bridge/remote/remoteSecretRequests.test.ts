@@ -259,6 +259,6 @@ describe('secret requests answered from a phone', () => {
     const stop = source.onThread(thread.id, (event: ThreadSourceEvent) => void seen.push(event))
     resources.push(() => stop())
     void p.mms.secretRequests.request(thread.id, { label: 'Key', reason: 'r' })
-    expect(seen).toContainEqual(expect.objectContaining({ type: 'secrets.requests.changed', data: { threadId: thread.id } }))
+    expect(seen).toContainEqual(expect.objectContaining({ type: 'secrets.requests.changed', data: { threadId: thread.id, opened: true } }))
   })
 })

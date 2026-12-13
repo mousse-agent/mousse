@@ -886,6 +886,8 @@ export class MmsProtocolServer {
         else if (!questions.listPendingForThread(payload.threadId).length) services.orchestrator.inputAnswered(payload.threadId)
         // `opened`: a new request, which windows announce as they do a question. Its label and value never travel.
         emitToSubscribers(this.ring.push('secrets.requests.changed', { threadId: payload.threadId, ...(payload.opened ? { opened: true } : {}) }, payload.threadId))
+        // The thread's row carries its open cards (`Thread.openSecretRequests`): windows are sent it again.
+        this.threadListPushers.get(services.profileId)?.(payload.threadId)
       })
     }
     // Secrets shared with /secform: only the thread id travels; a window reads the thread's chips itself.

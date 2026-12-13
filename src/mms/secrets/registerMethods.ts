@@ -41,13 +41,14 @@ function fromWindow(context: HandlerContext): void {
 }
 
 /**
- * `/secform` is filled in by a person at a Mousse window: on this computer, or on another of the user's computers for a
- * thread this one runs (a routed call, sent over the encrypted link between them). Never an agent or a CLI.
+ * `/secform` and a secret card are filled in by a person at a Mousse window: on this computer, or on another of the
+ * user's computers for a thread this one runs (a routed call, sent over the encrypted link between them). Never an
+ * agent or a CLI.
  */
 function fromPerson(context: HandlerContext): void {
   const connection = context.connection
   if (connection?.clientType === 'gui' || (connection?.clientType === 'bridge' && connection.bridgeCaller)) return
-  throw new DomainRpcError('forbidden', 'Share secrets from a Mousse window.')
+  throw new DomainRpcError('forbidden', 'Answer it in a Mousse window.')
 }
 
 /** A refusal in words that never repeat what was typed. */
@@ -121,7 +122,7 @@ export function registerSecretMethods(domains: DomainHandlerRegistry, domainFor:
       return p
     },
     async handle(context, params, binding) {
-      fromWindow(context)
+      fromPerson(context)
       const domain = await bound(binding)
       try {
         return domain.requests.answer(params.threadId as string, params.requestId as string, params.value, params.keep)
@@ -141,7 +142,7 @@ export function registerSecretMethods(domains: DomainHandlerRegistry, domainFor:
       return p
     },
     async handle(context, params, binding) {
-      fromWindow(context)
+      fromPerson(context)
       const domain = await bound(binding)
       try {
         return domain.requests.useSaved(params.threadId as string, params.requestId as string)
@@ -161,7 +162,7 @@ export function registerSecretMethods(domains: DomainHandlerRegistry, domainFor:
       return p
     },
     async handle(context, params, binding) {
-      fromWindow(context)
+      fromPerson(context)
       const domain = await bound(binding)
       try {
         domain.requests.decline(params.threadId as string, params.requestId as string)

@@ -4,6 +4,8 @@ import { DEFAULT_SECRET_KEEP, SECRET_KEEPS, secretKeepLabel, secretKeepLine, sec
 import { errorMessage } from '../../lib/errorText'
 
 export interface SecretRequestCardProps {
+  /** The computer that runs the thread and keeps the value, when that is another one. */
+  keptOn?: string
   request: SecretRequestView
   /** In the transcript, in the turn that asked (rather than over the composer). */
   inline?: boolean
@@ -19,7 +21,7 @@ export interface SecretRequestCardProps {
  * sent once, to this computer's daemon; it is never put in the composer, the thread or a notice, and the field is
  * cleared as soon as it is saved.
  */
-export function SecretRequestCard({ request, inline, botName, onSave, onUseSaved, onDecline }: SecretRequestCardProps) {
+export function SecretRequestCard({ request, inline, botName, keptOn, onSave, onUseSaved, onDecline }: SecretRequestCardProps) {
   const [value, setValue] = useState('')
   const [shown, setShown] = useState(false)
   const [keep, setKeep] = useState<SecretKeep>(DEFAULT_SECRET_KEEP)
@@ -138,7 +140,7 @@ export function SecretRequestCard({ request, inline, botName, onSave, onUseSaved
             </button>
           ))}
         </div>
-        <p className="composer-question-reason secret-request-keep-line" id={keepLineId}>{secretKeepLine(keep, request.binding ? { bound: botName ?? 'The bot' } : undefined)}</p>
+        <p className="composer-question-reason secret-request-keep-line" id={keepLineId}>{secretKeepLine(keep, { ...(request.binding ? { bound: botName ?? 'The bot' } : {}), ...(keptOn ? { on: keptOn } : {}) })}</p>
         {error && <p className="secret-request-error" role="alert">{error}</p>}
       </div>
       <div className="composer-question-modal-footer" data-mousse-decision="">

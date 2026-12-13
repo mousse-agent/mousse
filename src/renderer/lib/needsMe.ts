@@ -183,6 +183,15 @@ export function useOpenQuestionThreads(): ReadonlySet<string> {
   return threads
 }
 
+/**
+ * `open` with the threads that have a secret card open (`Thread.openSecretRequests`): they wait on the person too, after
+ * their agent stopped waiting. The same set object while no thread has one.
+ */
+export function useWithOpenSecrets(threads: readonly Thread[], open: ReadonlySet<string>): ReadonlySet<string> {
+  const key = threads.filter((thread) => thread.openSecretRequests).map((thread) => thread.id).join('\n')
+  return useMemo(() => (key ? new Set([...open, ...key.split('\n')]) : open), [open, key])
+}
+
 /** `needsMeThreads` for the open profile, kept current. */
 export function useNeedsMeThreads(): Thread[] {
   const threads = useAppStore((s) => s.threads)
@@ -190,7 +199,7 @@ export function useNeedsMeThreads(): Thread[] {
   const agentChats = useChatsStore((s) => s.snapshot.chats)
   const notifyBotThreads = useAppStore((s) => s.notifyBotThreads)
   const supervised = useSupervisedWaits()
-  const open = useOpenQuestionThreads()
+  const open = useWithOpenSecrets(threads, useOpenQuestionThreads())
   return useMemo(
     () => needsMeThreads(threads, activity, new Set(agentChats.map((chat) => chat.threadId)), notifyBotThreads, supervised, open),
     [threads, activity, agentChats, notifyBotThreads, supervised, open]

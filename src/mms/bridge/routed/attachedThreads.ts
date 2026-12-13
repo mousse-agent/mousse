@@ -684,6 +684,10 @@ export class AttachedThreads {
           out.push({ type: 'questions.cleared', data: qualified('questions.cleared', { requestId, threadId: owner }) })
         return out
       }
+      // The thread's secret cards changed there: windows read them again (`secrets.requests.list`, routed). `opened` is
+      // announced as a question is; nothing else travels.
+      case 'secrets.requests.changed':
+        return [{ type, data: { threadId: attachment.qualified, ...(isRecord(data) && data.opened === true ? { opened: true } : {}) } }]
       case 'subagents.updated': {
         const parent = isRecord(data) && typeof data.parentThreadId === 'string' ? data.parentThreadId : owner
         return [{ type, data: qualified(type, { parentThreadId: parent }), threadId: qualifyId(attachment.node, parent) }]
