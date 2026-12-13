@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- A bot that runs into its provider's rate limit through a gateway now pauses with one note instead of posting an error on every try.
 - When an agent asks for a secret, it waits 10 minutes (set in Guardrails) and then carries on; the request stays open for a day and the agent hears when you answer it.
 - A full-size picture from a bot on another computer opens faster on the phone.
 - A paired phone can answer a thread's request for a secret.

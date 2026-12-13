@@ -1,5 +1,5 @@
 import type { SDKMessage, SDKResultMessage } from '@anthropic-ai/claude-agent-sdk'
-import { boundedResetIso, usageLimitError } from '../../../orchestrator/providerErrors'
+import { boundedResetIso, isUpstreamRateLimitText, resetSecondsInText, upstreamRateLimitError, usageLimitError } from '../../../orchestrator/providerErrors'
 import type { AppError } from '../../../../shared/errors'
 import type { PlanWindowUse } from '../../adapter'
 
@@ -146,8 +146,6 @@ export function usageLimitFromWindows(seen: RejectedWindows, nowMs = Date.now())
   return limitError(boundedResetIso(resetsAt, nowMs), limitKind)
 }
 
-const RESET_AFTER = /\(reset after\s+(?:(\d+)h)?\s*(?:(\d+)m)?\s*(?:(\d+)s)?\s*\)/i
-
 /** The usage limit a result stands for, or undefined when the result is anything else. */
 export function usageLimitFromResult(result: SDKResultMessage, seen: RejectedWindows, nowMs = Date.now()): AppError | undefined {
   // Mousse ended the turn itself; whatever the result says, the limit is why.
@@ -159,9 +157,10 @@ export function usageLimitFromResult(result: SDKResultMessage, seen: RejectedWin
   if (seen.recorded && apiStatusOk && (terminal === undefined || terminal === 'api_error' || terminal === 'blocking_limit')) return usageLimitFromWindows(seen, nowMs)
   // A 429 whose body says when the limit resets, from a Claude Code that reported no window.
   const text = 'errors' in result ? result.errors.join('\n') : result.result
-  const after = RESET_AFTER.exec(text)
-  if (apiStatusOk && /rate_limit_error/.test(text) && after && (after[1] || after[2] || after[3])) {
-    const seconds = Number(after[1] ?? 0) * 3600 + Number(after[2] ?? 0) * 60 + Number(after[3] ?? 0)
+  // A gateway in front of Claude (a 503 `auth_unavailable`) whose cause is Claude's own rate limit.
+  if (isUpstreamRateLimitText(text)) return upstreamRateLimitError(text, 'claude', nowMs)
+  const seconds = resetSecondsInText(text)
+  if (apiStatusOk && /rate_limit_error/.test(text) && seconds !== undefined && /\(reset after/i.test(text)) {
     return limitError(boundedResetIso(new Date(nowMs + seconds * 1000).toISOString(), nowMs), undefined)
   }
   return undefined

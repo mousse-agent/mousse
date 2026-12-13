@@ -252,6 +252,33 @@ export function isAuthUnavailableText(...texts: Array<string | null | undefined>
 }
 
 /**
+ * A gateway or 5xx refusal whose cause is the provider's own rate limit: a proxy in front of Claude answers 503
+ * `auth_unavailable` with `last upstream error: rate_limit_error: This request would exceed your account's rate limit`.
+ * That is a usage limit, not an outage, so the run pauses instead of failing on every try.
+ */
+export function isUpstreamRateLimitText(text: string | null | undefined): boolean {
+  return !!text && (/last upstream error:\s*rate_limit_error/i.test(text) || (/rate_limit_error/.test(text) && /would exceed your account's rate limit/i.test(text)))
+}
+
+const RESET_AFTER_TEXT = /\(reset after\s+(?:(\d+)h)?\s*(?:(\d+)m)?\s*(?:(\d+)s)?\s*\)/i
+const RETRY_AFTER_TEXT = /retry[- ]after[:\s]+(\d+)\s*(?:s\b|sec|seconds?\b)?/i
+
+/** The seconds a refusal's text says until its limit resets ("(reset after 1h2m)", "retry-after: 90"), if it says. */
+export function resetSecondsInText(text: string): number | undefined {
+  const after = RESET_AFTER_TEXT.exec(text)
+  if (after && (after[1] || after[2] || after[3])) return Number(after[1] ?? 0) * 3600 + Number(after[2] ?? 0) * 60 + Number(after[3] ?? 0)
+  const retry = RETRY_AFTER_TEXT.exec(text)
+  return retry ? Number(retry[1]) : undefined
+}
+
+/** The usage limit an upstream rate limit in a refusal's text stands for: its reset when the text names one, else an estimate. */
+export function upstreamRateLimitError(text: string, provider: string | undefined, nowMs: number, cause?: unknown, extra: Record<string, unknown> = {}): AppError {
+  const seconds = resetSecondsInText(text)
+  const resetsAt = seconds !== undefined ? boundedResetIso(new Date(nowMs + seconds * 1000).toISOString(), nowMs) : undefined
+  return usageLimitError({ provider, ...(resetsAt ? { resetsAt } : {}), estimated: resetsAt === undefined }, cause, extra)
+}
+
+/**
  * OpenAI's capacity refusal (`turn_rate_limit_exceeded`: "Codex is at capacity, please try again later").
  * Not a personal ChatGPT plan usage limit, and not something tight in-turn retries can clear.
  */
@@ -303,6 +330,7 @@ export function normalizeProviderError(error: unknown, provider?: string, respon
   if (status === 401 || /authentication_error|invalid_api_key/.test(code) || /invalid (?:api key|auth|credential)|authentication (?:failed|required|error)|unauthorized|incorrect api key/i.test(text)) return providerErrors.create('provider_auth_invalid', error, details)
   if (status === 403 || /permission_denied/.test(code) || /permission denied|forbidden|access denied|denied by policy|refused by policy/i.test(text)) return refused('provider_permission_denied')
   if (isAppLimitText(text, code)) return appLimitError(provider, error)
+  if (isUpstreamRateLimitText(text)) return upstreamRateLimitError(text, provider, Date.now(), error, details)
   if (isAuthUnavailableText(text, code)) return providerStatusError(status ?? 503, readProviderStatus(text)?.body ?? text, { ...(provider ? { provider } : {}), code: 'provider_unavailable', errorInfo: { category: 'unavailable', retryable: false }, cause: error })
   if (isCapacityLimitText(text, code)) return providerStatusError(status, readProviderStatus(text)?.body ?? text, { ...(provider ? { provider } : {}), code: 'provider_rate_limited', errorInfo: { category: 'unavailable', retryable: false }, cause: error })
   if (/hit your ChatGPT usage limit/i.test(text)) return usageLimitError({ provider, estimated: true }, error, details)
