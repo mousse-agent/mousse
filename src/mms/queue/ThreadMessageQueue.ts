@@ -96,6 +96,27 @@ export class QueueConflictError extends Error {
   }
 }
 
+/**
+ * What a person is told when a message they send now cannot join the reply: plain words, no run or item ids. The code
+ * and details stay as they were; clients act on the code and show the words as they are.
+ */
+const PERSON_STEER_REFUSALS: Partial<Record<QueueConflictCode, string>> = {
+  run_not_active: 'That reply has ended, so your message stays in the queue.',
+  run_paused: 'The reply is paused by a usage limit, so your message stays in the queue.',
+  run_not_ready: 'The reply is still starting, so your message stays in the queue.',
+  ceiling_exceeded: 'This reply runs with more access than this device may give it, so your message stays in the queue and runs as its own turn.',
+  queue_item_not_found: 'That message is no longer in the queue.',
+  item_steering: 'That message is already on its way into the reply.',
+  item_started: 'That message has already started.'
+}
+
+/** `error` as a person is told it, when it is a refusal of a message sent now (`PERSON_STEER_REFUSALS`); else as it is. */
+export function personSteerRefusal(error: unknown): unknown {
+  if (!(error instanceof QueueConflictError)) return error
+  const words = PERSON_STEER_REFUSALS[error.code]
+  return words ? new QueueConflictError(error.code, words, error.details) : error
+}
+
 /** A change the caller's agent access does not allow (it is not a stale queue: reading again does not help). */
 export class QueueAccessError extends Error {
   constructor(message: string) {

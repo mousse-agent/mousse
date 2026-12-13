@@ -19,7 +19,7 @@ import { normalizeContextSettings } from '../../../shared/settings'
 import { keepImagesWithin, messagesBefore, newestPage, type EarlierMessages } from '../../protocol/transcriptPaging'
 import { cursorAt } from '../../../shared/pageCursor'
 import { isOpenActivityRow } from '../../run/restartNote'
-import { listPendingQueue } from '../../queue/ThreadMessageQueue'
+import { listPendingQueue, personSteerRefusal, QueueConflictError } from '../../queue/ThreadMessageQueue'
 import type { MessagePageResult } from '../../data/ThreadDataStore'
 import {
   PHONE_MESSAGES_PAGE_BYTES,
@@ -573,7 +573,9 @@ export class MmsRemoteBackend implements RemoteBackendPort {
           const { ok } = s.orchestrator.promoteQueueItem(threadId, params.itemId as string, { sender: { sentFrom: caller } })
           return { ok, items: s.orchestrator.listQueue(threadId).map(queueRow) }
         } catch (error) {
-          return failure(error)
+          // Why, in plain words, with its stable code for the app to act on.
+          const refusal = personSteerRefusal(error)
+          return { ...failure(refusal), ...(refusal instanceof QueueConflictError ? { code: refusal.code } : {}) }
         }
       default:
         return undefined
