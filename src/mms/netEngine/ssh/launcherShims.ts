@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { join, posix } from 'node:path'
 
 /**
@@ -11,23 +11,26 @@ export const NET_HELPER_SWITCH = '--net-helper'
 /** The `sh` launchers in `$MOUSSE_HOME/bin` on macOS and Linux. */
 export const SH_LAUNCHERS = ['mousse-cli', 'mousse-helper'] as const
 
-/** Writes `text` to `path` in one step, readable by this account only. */
-export function writePrivate(path: string, text: string): void {
+/** Writes `text` to `path` in one step, readable (and with `mode` 0o700, runnable) by this account only. */
+export function writePrivate(path: string, text: string, mode = 0o600): void {
   const temporary = `${path}.${process.pid}.tmp`
-  writeFileSync(temporary, text, { mode: 0o600 })
-  renameSync(temporary, path)
+  // The file has its mode before it takes the name, so an interrupted write never leaves a launcher that can't run.
+  writeFileSync(temporary, text, { mode })
   try {
-    chmodSync(path, 0o600)
+    chmodSync(temporary, mode)
   } catch {
     // Windows: the folder's rights hold.
   }
+  renameSync(temporary, path)
 }
 
-/** Writes a launcher that only this account can run, unless it already says `text`. */
+/** Writes a launcher that only this account can run, unless it already says `text`; then only its mode is put right. */
 export function writeLauncher(path: string, text: string): void {
-  if (existsSync(path) && readFileSync(path, 'utf8') === text) return
-  writePrivate(path, text)
-  chmodSync(path, 0o700)
+  if (existsSync(path) && readFileSync(path, 'utf8') === text) {
+    if (process.platform !== 'win32' && (statSync(path).mode & 0o777) !== 0o700) chmodSync(path, 0o700)
+    return
+  }
+  writePrivate(path, text, 0o700)
 }
 
 /** `text` as one `sh` word. */

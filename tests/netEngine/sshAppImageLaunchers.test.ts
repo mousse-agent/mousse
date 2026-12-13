@@ -4,7 +4,7 @@
  * away when the service that wrote them exits. An AppImage update that renames the file points them at the new one.
  */
 import { spawnSync } from 'node:child_process'
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -74,7 +74,7 @@ describe('the CLI and helper commands the launchers run', () => {
   })
 })
 
-describe.runIf(process.platform !== 'win32')('the launchers written on an AppImage install', () => {
+describe.runIf(process.platform === 'linux')('the launchers written on an AppImage install', () => {
   /** A stand-in AppImage file: prints the arguments and MOUSSE_HOME it got, and exits 7. */
   function stubAppImage(path: string): void {
     mkdirSync(dirname(path), { recursive: true })
@@ -142,6 +142,14 @@ describe.runIf(process.platform !== 'win32')('the launchers written on an AppIma
     expect(readFileSync(helper, 'utf8')).toBe(other)
     const version = spawnSync(cli, ['--version'], { encoding: 'utf8', env: { PATH: '/usr/bin:/bin' } })
     expect(version.stdout.split('\n')).toEqual([`MOUSSE_HOME=${home}`, '--cli', '--version', ''])
+
+    // A launcher left with the right text but not runnable (a write cut short) is made runnable when the service
+    // writes the launchers again.
+    chmodSync(cli, 0o600)
+    setEnv({ APPIMAGE: after, APPDIR: dirname(process.execPath), MOUSSE_NET_ENGINE_CLI: undefined })
+    remote(home).writeLaunchers()
+    expect(readFileSync(cli, 'utf8')).toBe(shLauncherText(home, [after, '--cli']))
+    expect(statSync(cli).mode & 0o777).toBe(0o700)
 
     // No launchers yet: nothing to do.
     expect(() => retargetLaunchers(join(root, 'none'), before, after)).not.toThrow()
