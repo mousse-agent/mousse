@@ -374,6 +374,9 @@ export class EngineClient implements BridgeClient {
     const old = this.current
     const prepared: Prepared[] = []
     const moving = new Set<LiveSubscription>()
+    // Once one prepare failed, the others still under way end their streams on `next` as soon as they are ready:
+    // nothing moves, and none may stay open there holding a place.
+    let failed = false
     try {
       // A subscription opened while these prepare (it starts on the old path) is prepared too, until none is
       // left: from the last check to the move nothing waits, so none can open in between.
@@ -384,13 +387,15 @@ export class EngineClient implements BridgeClient {
         await Promise.all(
           fresh.map(async (subscription) => {
             const ready = await subscription.prepare(next, deadlineMs)
-            if (ready) prepared.push(ready)
+            if (ready && failed) ready.abort()
+            else if (ready) prepared.push(ready)
           })
         )
         if (this.state() !== 'open' || !next.isOpen()) throw new NetError('peer_offline')
       }
     } catch (error) {
-      for (const ready of prepared) ready.abort()
+      failed = true
+      for (const ready of prepared.splice(0)) ready.abort()
       throw error
     }
     this.current = next
@@ -721,11 +726,13 @@ class LiveSubscription {
       })
       const commit = (): void => {
         if (phase !== 'ready') return
+        // Closed or failed while it was being prepared: its stream on the new path goes too. Moved first, it would
+        // stay open there, holding a stream place on both computers for as long as that connection lasts.
+        if (this.stopped) return drop()
         phase = 'moved'
         const old = this.channel
         this.channel = channel
         this.closeChannel(old)
-        if (this.stopped) return drop()
         // From the head the owner gave here: what the old channel already stored is skipped as a repeat.
         this.receiver.close()
         for (const message of early.splice(0)) {
