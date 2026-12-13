@@ -290,9 +290,13 @@ export function watchSideChats(): () => void {
             return sortMessagesDeterministic([...(kept ?? []), ...snapshot.messages, ...pending])
           })
           // Where its newest part begins is not among the rows shown (another branch), or the rows before it may not all
-          // be here (a copy not read whole yet, its read just made stale): the rest is read again.
+          // be here (a copy not read whole yet, its read just made stale): the rest is read again. Until that read is in,
+          // the copy is not whole, so a later replacement that cancels the read starts another.
           if (whole && snapshot.replace && !snapshot.earlier) readWhole.add(snapshot.threadId)
-          if (!whole) void loadSideChat(snapshot.threadId)
+          if (!whole) {
+            readWhole.delete(snapshot.threadId)
+            void loadSideChat(snapshot.threadId)
+          }
         }
       }),
       // Another profile's side chats are not this one's.

@@ -289,6 +289,20 @@ it('reads the whole transcript again when a replacement makes the read of a copy
   expect(getMessages).toHaveBeenCalledTimes(2)
 })
 
+it('reads the whole transcript again when a second partial replacement cancels the read the first one started', async () => {
+  await openAndRead(LOKI, [row('u0', 1), row('a0', 2), row('a1', 3), row('a2', 4)])
+  const partial = (messages: ChatMessage[], before: string) => act(async () => replacements.forEach((deliver) => deliver({ threadId: LOKI, messages, replace: true, earlier: { before, count: 2 } } as never)))
+  // Another branch's newest part: where it begins is not in the copy, so the rows before it are read again.
+  getMessages.mockImplementationOnce(never)
+  await partial([row('b1', 11), row('b2', 12)], 'b1')
+  expect(getMessages).toHaveBeenCalledTimes(2)
+  // A resync of that newest part, before that read answers: the rows before b1 are still not here.
+  getMessages.mockResolvedValueOnce([row('u0', 1), row('a0', 2), row('b1', 11), row('b2', 12)])
+  await partial([row('b1', 11), row('b2', 12)], 'b1')
+  await vi.waitFor(() => expect(shownText()).toContain('said u0'))
+  expect(getMessages).toHaveBeenCalledTimes(3)
+})
+
 it('holds a copy no panel shows to the size limit when another panel keeps its events coming', async () => {
   await openAndRead(LOKI, [row('u1', 1), row('a1', 2)])
   getMessages.mockImplementation(never)
