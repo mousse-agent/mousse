@@ -79,7 +79,7 @@
         "src/mms/queue/ThreadMessageQueue.ts"
       ],
       "claimedAt": "2026-12-13T17:31:53.983Z",
-      "expiresAt": "2026-12-13T19:31:53.983Z"
+      "expiresAt": "2026-12-13T20:37:34.433Z"
     },
     {
       "task": "raise-desktop-file-size-limits",
