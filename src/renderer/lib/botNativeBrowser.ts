@@ -17,6 +17,12 @@ export function botHasNativeBrowser(bot: Pick<BotSummary, 'lives' | 'homeThreadI
   return Boolean(typeof window !== 'undefined' && window.mousse?.inAppBrowser)
 }
 
+/**
+ * Home threads whose bot's last in-app tab the owner closed (Close or a dismissed preview): its browser stays closed,
+ * with no blank tab opened for it, until the owner opens it again.
+ */
+export const botLastTabClosed = new Set<string>()
+
 /** The tabs of a bot's own browser: those of its home thread. Never a tab kept in every thread, nor the owner's. */
 export function botBrowserTabs(tabs: readonly BrowserTabState[], homeThreadId: string): BrowserTabState[] {
   return tabs.filter((tab) => tab.bot && tab.ownerThreadId === homeThreadId)

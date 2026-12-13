@@ -1,6 +1,6 @@
 import { useEffect, useState, type RefObject } from 'react'
 import type { InAppBrowserThumbnail } from '../../../shared/browser/inApp'
-import { botHasNativeBrowser, botPreviewTab, botTabHolderLabel } from '../../lib/botNativeBrowser'
+import { botBrowserTabs, botHasNativeBrowser, botLastTabClosed, botPreviewTab, botTabHolderLabel } from '../../lib/botNativeBrowser'
 import { useAppStore } from '../../stores/appStore'
 import type { BotSummary } from '../../../shared/bots/personal/chat'
 import { BOT_BROWSER_PREVIEW_WATCH, type BotBrowserView } from '../../../shared/bots/personal/browser'
@@ -92,7 +92,12 @@ function BotTabPreview({ bot, homeThreadId }: { bot: BotSummary; homeThreadId: s
       useBotBrowserStore.getState().openPane(bot.id)
     }}
     // The preview and the side panel's tab are one browser: dismissing it closes that tab, as the tab's Close does.
-    onDismiss={() => useAppStore.getState().closeBrowserTab(tab.id)}
+    onDismiss={() => {
+      const store = useAppStore.getState()
+      store.closeBrowserTab(tab.id)
+      // Its last tab closed: no blank tab opens for it when its side panel shows (as the tab's Close).
+      if (botBrowserTabs(useAppStore.getState().browserTabs, homeThreadId).length === 0) botLastTabClosed.add(homeThreadId)
+    }}
     onShow={() => {
       dismissedTabs.delete(key)
       setDismissed(new Set(dismissedTabs))

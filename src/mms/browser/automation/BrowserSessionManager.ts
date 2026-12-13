@@ -327,6 +327,8 @@ export class BrowserSessionManager {
       return this.tabs(context, sessionId, { operation: 'close', tabId })
     }
     const result = await this.call(context.execution.profileId, 'tabs.close', { sessionId, tabId, owner: true }, this.signal(context)) as { tabs?: BrowserTab[] }
+    // Its last tab closed the session in the window: the record says so too, as any close does.
+    if (!result.tabs?.length) await this.close(context, sessionId)
     return { tabs: result.tabs ?? [] }
   }
 

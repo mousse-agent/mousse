@@ -577,16 +577,19 @@ export class AttachedPageSession {
     const tab = this.tabs.get(tabId)
     if (!tab) fail('stale_ref', 'Unknown tab: list the tabs first')
     const others = [...this.tabs.values()].filter((candidate) => candidate !== tab)
-    if (!others.length) {
+    const endWith = async () => {
       const uiTabId = tab.uiTabId
       await this.close()
-      this.port.close(uiTabId)
-      return { closed: tabId, tabs: [] }
+      this.port!.close(uiTabId)
+      return { closed: tabId, tabs: [] as BrowserTab[] }
     }
+    if (!others.length) return endWith()
     let anchorUiTabId: string | undefined
     if (tab === this.anchor) {
-      const next = others.includes(this.current) ? this.current : others[0]!
-      next.guest = this.port.claim(next.uiTabId, this.threadId, this.id, this.ownThreadOnly)
+      // The session moves to a tab it may take; with none free (another session drives them), it ends with this tab.
+      const next = [others.includes(this.current) ? this.current : undefined, ...others].find((candidate) => candidate && !this.port!.drivenByOther(candidate.uiTabId, this.id))
+      if (!next) return endWith()
+      try { next.guest = this.port.claim(next.uiTabId, this.threadId, this.id, this.ownThreadOnly) } catch { return endWith() }
       next.claimed = true
       this.port.reanchor(this.id, next.uiTabId)
       this.anchor = next
