@@ -31,6 +31,15 @@ import { botMessageFrom } from '../../src/shared/bots/personal/botMessages'
 import { BOT_CARRY_METHOD, BOT_OUTBOX_OUTCOME_METHOD } from '../../src/shared/bots/personal/botOutbox'
 import { botTag } from '../../src/shared/botLink'
 import { qualifyId } from '../../src/shared/threadRef'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { systemClock } from '../../src/mms/net/clock'
+import type { IdentityService } from '../../src/mms/net/contracts'
+import { NetDatabase } from '../../src/mms/net/store/database'
+import { SqliteExecutionLedger } from '../../src/mms/net/store/executions'
+import { DurableRpcDispatcher } from '../../src/mms/net/sync/rpcDispatcher'
+import type { NodeDelegation, Roster } from '../../src/shared/net'
 import { botFixture, chatOf, createBot, finish, flush, start, type BotFixture } from './botFixture'
 
 const DAY = 24 * 60 * 60_000
@@ -51,6 +60,7 @@ interface Computer {
 }
 
 const names = new Map<string, string>()
+const closers: Array<() => void> = []
 let laptop: Computer
 let desk: Computer
 let mac: Computer
@@ -110,15 +120,40 @@ function rowsOf(from: Computer, to: Computer): RemoteBotRow[] {
 }
 
 /**
- * A change sent with a key, as the receiving computer's request ledger (`rpcDispatcher`) answers it: the first call
- * runs, and any call again with the same key (from the same computer, to the same method) gets what the first one gave.
+ * A change sent with a key goes through the receiving computer's real request ledger (`DurableRpcDispatcher` over its
+ * own net database): the first call runs, and a call again with the same key from the same computer gets what the first
+ * one gave. One dispatcher per receiving computer, with its remote bot methods.
  */
-const ledger = new Map<string, Promise<unknown>>()
-function ledgered(from: Computer, to: Computer, method: string, params: Record<string, unknown>, idem?: string): Promise<unknown> {
+const dispatchers = new Map<string, DurableRpcDispatcher>()
+const delegationOf = (node: string) => ({ subject: node, keyEpoch: 1, issuedAt: 0, expiresAt: Number.MAX_SAFE_INTEGER, caps: ['read', 'chat', 'write'] }) as unknown as NodeDelegation
+function dispatcherOf(to: Computer): DurableRpcDispatcher {
+  const held = dispatchers.get(to.node)
+  if (held) return held
+  const directory = mkdtempSync(join(tmpdir(), 'mousse-carry-ledger-'))
+  const db = new NetDatabase({ profileDir: directory })
+  closers.push(() => { db.close(); rmSync(directory, { recursive: true, force: true }) })
+  const identity = {
+    self: () => ({ user: 'usr_owner', node: to.node }),
+    pinnedRootKey: () => 'root',
+    // Every computer of the test is on the owner's roster.
+    roster: () => ({ nodes: [...names.keys()].map(delegationOf), revoked: [] }) as unknown as Roster,
+    rosterState: () => 'ok',
+    verifySigned: (signed: unknown) => signed
+  } as unknown as IdentityService
+  const rpc = new DurableRpcDispatcher({ db, executions: new SqliteExecutionLedger(db), identity, clock: systemClock })
+  for (const method of to.methods) rpc.register(method)
+  dispatchers.set(to.node, rpc)
+  return rpc
+}
+async function ledgered(from: Computer, to: Computer, method: string, params: Record<string, unknown>, idem?: string): Promise<unknown> {
   if (!idem) return callBot(from, to, method, params)
-  const key = `${to.node}|${from.node}|${method}|${idem}`
-  if (!ledger.has(key)) ledger.set(key, callBot(from, to, method, params))
-  return ledger.get(key)!
+  calls.push({ from: from.name, to: to.name, method, params })
+  if (to.away) throw Object.assign(new Error(`${to.name} is offline`), { code: 'computer_offline' })
+  try {
+    return await dispatcherOf(to).dispatch(method, params, idem, { id: newId('rpc'), caller: { node: from.node, user: 'usr_owner', delegation: delegationOf(from.node) }, signal: new AbortController().signal, deadlineAt: Date.now() + 60_000, progress() {} } as never)
+  } catch (error) {
+    throw translateNetError(error, { node: to.node, name: to.name }, method, { reasons: true }) ?? error
+  }
 }
 
 const byNode = (node: string): Computer => [laptop, desk, mac, ...listed].find((c) => c.node === node)!
@@ -136,7 +171,7 @@ function laptopOutbox(withCarrier = true): RemoteBotOutbox {
 
 beforeEach(async () => {
   calls = []
-  ledger.clear()
+  dispatchers.clear()
   laptop = computer('Laptop')
   desk = computer('Desk')
   mac = computer('Mac mini')
@@ -159,6 +194,7 @@ beforeEach(async () => {
   outbox = laptopOutbox()
 })
 afterEach(() => {
+  for (const close of closers.splice(0).reverse()) close()
   outbox.close()
   for (const c of [laptop, desk, mac]) c.f.close()
 })
