@@ -16,18 +16,6 @@
       "expiresAt": "2026-12-12T19:14:10.334Z"
     },
     {
-      "task": "fix-appimage-xwayland-relaunch",
-      "session": "agibook-d10c73",
-      "machine": "agibook",
-      "branch": "fix-appimage-xwayland-relaunch",
-      "paths": [
-        "src/main/linuxRendering.ts",
-        "tests/linuxRendering.test.ts"
-      ],
-      "claimedAt": "2026-12-13T06:11:26.327Z",
-      "expiresAt": "2026-12-13T08:11:26.327Z"
-    },
-    {
       "task": "mousse/fix-antigravity-update-already-in-progress",
       "session": "Aeonix-1bdb69",
       "machine": "Aeonix",
