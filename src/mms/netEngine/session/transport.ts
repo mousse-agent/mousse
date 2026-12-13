@@ -1,4 +1,4 @@
-import { NetError, type NetErrorCode } from '../../../shared/net/errors'
+import { NetError, stageRefusalText, type NetErrorCode } from '../../../shared/net/errors'
 import { busyDetails, busyError } from '../../../shared/net/busy'
 import { forbiddenReason, type NodeId } from '../../../shared/net'
 import { encodeMessage, MessageReader, type EngineMessage } from './frame'
@@ -195,6 +195,9 @@ export interface EngineWireError {
   reason?: string
   limit?: string
   value?: number
+  /** A stage refusal's number (`StageRefusalDetails`): the free disk, or the size limit. */
+  freeBytes?: number
+  limitBytes?: number
 }
 
 export function toWireError(error: unknown): EngineWireError {
@@ -208,8 +211,11 @@ export function toWireError(error: unknown): EngineWireError {
         ? (details as { reason: string }).reason
         : undefined
   const busy = code === 'rate_limited' ? busyDetails(error) : undefined
+  const counted = details as { freeBytes?: unknown; limitBytes?: unknown } | undefined
   return {
     code,
+    ...(reason && Number.isSafeInteger(counted?.freeBytes) ? { freeBytes: counted!.freeBytes as number } : {}),
+    ...(reason && Number.isSafeInteger(counted?.limitBytes) ? { limitBytes: counted!.limitBytes as number } : {}),
     ...(reason ? { reason } : {}),
     ...(busy && LIMIT_NAME.test(busy.limit) ? { limit: busy.limit } : {}),
     ...(busy && Number.isSafeInteger(busy.value) ? { value: busy.value } : {})
@@ -230,11 +236,13 @@ export function fromWireError(error: unknown): NetError {
         side: 'other_computer',
         ...(typeof wire.reason === 'string' ? { reason: wire.reason } : {})
       })
-    return new NetError(
-      code,
-      undefined,
-      typeof wire?.reason === 'string' ? { details: { reason: wire.reason } } : undefined
-    )
+    if (typeof wire?.reason !== 'string') return new NetError(code)
+    const details = {
+      reason: wire.reason,
+      ...(Number.isSafeInteger(wire.freeBytes) ? { freeBytes: wire.freeBytes } : {}),
+      ...(Number.isSafeInteger(wire.limitBytes) ? { limitBytes: wire.limitBytes } : {})
+    }
+    return new NetError(code, stageRefusalText(details), { details })
   } catch {
     return new NetError('internal')
   }

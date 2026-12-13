@@ -3,7 +3,7 @@ import type { BotBrowserRefusalReason } from '../../bots/browser/BotTabs'
 import { GUARDRAIL_RANGES } from '../../../shared/settings'
 import { MAX_RELAY_NEWS_QUESTIONS } from '../../../shared/bots/personal/botMessages'
 import { BOT_OFFERS_REPORTED, MAX_OFFER_TO_CHARS, isBotOfferOutcome, isOfferId, isOffersTaken, isRunToken, offerCardFor, type BotOfferOutcome } from '../../../shared/bots/personal/offers'
-import { NetError, isBlobId, isId, type BlobId, type NodeCapability, type NodeId } from '../../../shared/net'
+import { NetError, stageRefusalText, isBlobId, isId, type BlobId, type NodeCapability, type NodeId } from '../../../shared/net'
 import { isSendId, isStageId, type RoutedReply } from '../../../shared/bridge/routed'
 import type { RoutedStaging } from '../routed/staging'
 import { launchedActive, type BotChatCard, type BotChatMessage, type BotDetail, type BotError, type BotSummary } from '../../../shared/bots/personal/chat'
@@ -1003,9 +1003,17 @@ const SEND_REFUSALS: Record<string, string> = {
 
 /** The routed staging's refusal of a message's files, as a bot call refuses: the code as the reason. */
 function sendRefused(reply: RoutedReply | { ok: false; error: { code: string; message?: string } }): never {
-  const { code, message } = (reply as { error: { code: string; message?: string } }).error
+  const { code, message, details } = (reply as { error: { code: string; message?: string; details?: unknown } }).error
   const netCode = code === 'stage_too_large' ? 'too_large' : code === 'stage_not_found' ? 'stream_unknown' : 'conflict'
-  throw new NetError(netCode, SEND_REFUSALS[code] ?? message, { details: { reason: code } })
+  // The number a disk or size refusal names crosses with it, so the device says it in the same words.
+  const counted = details as { freeBytes?: unknown; limitBytes?: unknown } | undefined
+  const crossing =
+    code === 'stage_no_room' && Number.isSafeInteger(counted?.freeBytes)
+      ? { reason: code, freeBytes: counted!.freeBytes as number }
+      : code === 'stage_too_large'
+        ? { reason: code, limitBytes: REMOTE_BOT_SENT_FILE_BYTES }
+        : { reason: code }
+  throw new NetError(netCode, stageRefusalText(crossing) ?? SEND_REFUSALS[code] ?? message, { details: crossing })
 }
 
 /** Runs a check or claim of a send's files; what the routed staging refuses is a bot call's refusal (`sendRefused`). */

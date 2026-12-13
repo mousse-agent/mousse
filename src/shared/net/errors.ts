@@ -219,3 +219,32 @@ export class NetError extends Error {
     return NET_ERRORS[this.code].retryable
   }
 }
+
+/** Bytes as a person reads them: `1.4 GB`, `2 GB`, `350 MB`, `300 KB`. */
+export const shownBytes = (bytes: number): string =>
+  bytes >= 1024 ** 3
+    ? `${Number((bytes / 1024 ** 3).toFixed(1))} GB`
+    : bytes >= 1024 ** 2
+      ? `${Math.floor(bytes / 1024 ** 2)} MB`
+      : `${Math.max(0, Math.floor(bytes / 1024))} KB`
+
+/** The words for a disk refusal of a sent file, rebuilt from the free space it names. */
+export const stageNoRoomText = (freeBytes: number): string =>
+  `The computer has ${shownBytes(freeBytes)} free, which isn't enough for this. Free up some space there and send it again.`
+
+/**
+ * What a refusal of a file sent to a bot carries across (`details`): which one, and the number it names. Only these
+ * cross; the words are rebuilt from them on receipt (`stageRefusalText`).
+ */
+export type StageRefusalDetails =
+  | { reason: 'stage_no_room'; freeBytes: number }
+  | { reason: 'stage_too_large'; limitBytes: number }
+
+/** The plain words for `details` when they are a stage refusal with its number, else undefined. */
+export function stageRefusalText(details: unknown): string | undefined {
+  const d = details as { reason?: unknown; freeBytes?: unknown; limitBytes?: unknown } | null | undefined
+  if (d?.reason === 'stage_no_room' && Number.isSafeInteger(d.freeBytes)) return stageNoRoomText(d.freeBytes as number)
+  if (d?.reason === 'stage_too_large' && Number.isSafeInteger(d.limitBytes))
+    return `That file is larger than the ${shownBytes(d.limitBytes as number)} another device may send a bot.`
+  return undefined
+}

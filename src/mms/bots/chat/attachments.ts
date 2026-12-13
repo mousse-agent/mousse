@@ -2,7 +2,7 @@ import { constants, mkdirSync, rmSync, statSync, statfsSync } from 'node:fs'
 import { copyFile, link } from 'node:fs/promises'
 import { dirname, extname, join } from 'node:path'
 import { ROUTED_STAGE_DISK_RESERVE_BYTES } from '../../../shared/bridge/routed'
-import { shownBytes } from '../../bridge/routed/staging'
+import { stageNoRoomText } from '../../../shared/net/errors'
 import { attachmentFileName, attachmentTooLargeText } from '../../../shared/bots/personal/attachments'
 import { MAX_BOT_CHAT_ATTACHMENT_BYTES, type BotChatAttachment } from '../../../shared/bots/personal/methods'
 import { REMOTE_BOT_SENT_FILE_BYTES } from '../../../shared/bots/personal/remoteFiles'
@@ -59,7 +59,7 @@ async function place(file: BotChatFile, path: string, freeBytes: (folder: string
     if (free !== undefined && free - statSync(file.path).size < ROUTED_STAGE_DISK_RESERVE_BYTES)
       throw new BotEngineError(
         'storage_full',
-        `The computer has ${shownBytes(free)} free, which isn't enough for this. Free up some space there and send it again.`
+        stageNoRoomText(free)
       )
   }
   await copyFile(file.path, path, constants.COPYFILE_EXCL)

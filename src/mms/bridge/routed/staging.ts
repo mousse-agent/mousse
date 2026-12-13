@@ -2,6 +2,7 @@ import { createHash, randomUUID, type Hash } from 'node:crypto'
 import { closeSync, fstatSync, ftruncateSync, mkdirSync, openSync, rmSync, statfsSync } from 'node:fs'
 import { open, readdir, rm, stat, type FileHandle } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
+import { shownBytes, stageNoRoomText } from '../../../shared/net/errors'
 import {
   BLOB_CHUNK_BYTES,
   NetError,
@@ -290,14 +291,10 @@ interface Row {
   created_at: number
 }
 
-const refusal = (code: string, message: string): RoutedReply => ({ ok: false, error: { code, message } })
-/** Bytes as a person reads them: `1.4 GB`, `2 GB`, `350 MB`, `300 KB`. */
-export const shownBytes = (bytes: number): string =>
-  bytes >= 1024 ** 3
-    ? `${Number((bytes / 1024 ** 3).toFixed(1))} GB`
-    : bytes >= 1024 ** 2
-      ? `${Math.floor(bytes / 1024 ** 2)} MB`
-      : `${Math.max(0, Math.floor(bytes / 1024))} KB`
+const refusal = (code: string, message: string, details?: Record<string, unknown>): RoutedReply => ({
+  ok: false,
+  error: { code, message, ...(details ? { details } : {}) }
+})
 const notHeld = (stage: string): DomainRpcError =>
   new DomainRpcError('stage_not_found', 'That staged value is no longer held. Send it again.', { stage })
 
@@ -1077,7 +1074,7 @@ export class RoutedStaging {
 
   /** Refuses new values of `size` in all, the largest `largest`, that would go over a limit (one value's: `item`). */
   private admit(size: number, caller: NodeId, largest = size, item = this.item): RoutedReply | undefined {
-    if (largest > item) return refusal('stage_too_large', `That is larger than the ${shownBytes(item)} this computer takes from another device.`)
+    if (largest > item) return refusal('stage_too_large', `That is larger than the ${shownBytes(item)} this computer takes from another device.`, { limitBytes: item })
     if (this.used(caller) + size > this.perCaller)
       return refusal(
         'stage_full',
@@ -1092,7 +1089,7 @@ export class RoutedStaging {
     const free = this.freeBytes()
     const reserve = this.options.limits?.diskReserve ?? ROUTED_STAGE_DISK_RESERVE_BYTES
     if (free !== undefined && free - this.arriving() - size < reserve)
-      return refusal('stage_no_room', `The computer has ${shownBytes(free)} free, which isn't enough for this. Free up some space there and send it again.`)
+      return refusal('stage_no_room', stageNoRoomText(free), { freeBytes: Math.max(0, Math.floor(free)) })
     return undefined
   }
 
