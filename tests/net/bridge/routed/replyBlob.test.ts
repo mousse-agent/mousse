@@ -7,14 +7,17 @@
  * The calls go through a real `RoutedClient` and `EngineClient` over a fake link to a real `EngineHost`, whose held
  * replies are a real `ReplyPages`.
  */
-import { afterAll, describe, expect, it } from 'vitest'
+import { afterAll, describe, expect, it, vi } from 'vitest'
 import { NetError, newId, type NodeId } from '../../../../src/shared/net'
 import { ROUTED_METHODS, ROUTED_REPLY_BLOB_VERSION, type RoutedReply } from '../../../../src/shared/bridge/routed'
 import { RoutedClient } from '../../../../src/mms/bridge/routed/RoutedClient'
 import { ReplyPages, readPagedReply } from '../../../../src/mms/bridge/routed/pages'
 import { EngineClient } from '../../../../src/mms/netEngine/session/client'
-import { EngineHost } from '../../../../src/mms/netEngine/session/host'
+import { EngineHost, type HeldReplyRead } from '../../../../src/mms/netEngine/session/host'
 import { fakeLink } from '../../../netEngine/fakeLink'
+import { engineLimits } from '../../../../src/mms/netEngine/limits'
+import { encodeMessage } from '../../../../src/mms/netEngine/session/frame'
+import type { EngineStream } from '../../../../src/mms/netEngine/session/transport'
 import { cleanupAll, linked } from './routerFixture'
 
 afterAll(cleanupAll)
@@ -33,7 +36,6 @@ function computer(options: { blob: boolean; serves: boolean; forget?: boolean; b
   const link = fakeLink({ ownerOnCaller: node, callerOnOwner: caller, grant: '1', endpoint: 'e' })
   const pages = new ReplyPages({ now: () => Date.now() })
   const dispatched: string[] = []
-  let asked = 0
   new EngineHost(link.inbound, {
     caller: () => ({ node: caller, grant: '1' }),
     revoked: () => new AbortController().signal,
@@ -43,10 +45,19 @@ function computer(options: { blob: boolean; serves: boolean; forget?: boolean; b
     store: {},
     ...(options.serves
       ? {
+          // As the owner's Bridge serves it: its checks again before each chunk.
           heldReply: (who: { node: NodeId }, id: string) => {
-            // Blocked once the stream has started: every later check refuses, as `routed.page`'s would.
-            if (options.blockedAfterFirst && (asked += 1) > 1) throw new NetError('forbidden')
-            return pages.whole(who.node, id)
+            const read = pages.read(who.node, id)
+            if (!read) return undefined
+            return {
+              bytes: read.bytes,
+              check: () => {
+                // Blocked once the stream has started: every later check refuses, as `routed.page`'s would.
+                if (options.blockedAfterFirst) throw new NetError('forbidden')
+                if (!read.held()) throw new NetError('stream_unknown')
+              },
+              release: read.release
+            }
           }
         }
       : {}),
@@ -118,16 +129,40 @@ describe('the bulk read of a held reply', () => {
     const c = computer({ blob: true, serves: true })
     const mine = c.pages.hold(c.caller, { ok: true, result: 'x'.repeat(100_000) })
     const theirs = c.pages.hold('nod_someoneelse' as NodeId, { ok: true, result: 'y'.repeat(100_000) })
-    const bytes = await c.session.getHeldReply(mine.id)
+    const bytes = await c.session.getHeldReply(mine.id, mine.bytes)
     expect(bytes.byteLength).toBe(mine.bytes)
-    await expect(c.session.getHeldReply(theirs.id)).rejects.toMatchObject({ code: 'stream_unknown' })
-    await expect(c.session.getHeldReply('never-issued')).rejects.toMatchObject({ code: 'stream_unknown' })
+    await expect(c.session.getHeldReply(theirs.id, theirs.bytes)).rejects.toMatchObject({ code: 'stream_unknown' })
+    await expect(c.session.getHeldReply('never-issued', 100)).rejects.toMatchObject({ code: 'stream_unknown' })
   })
 
   it('stops when the device is blocked while it streams, and sends nothing more', async () => {
     const c = computer({ blob: true, serves: true, blockedAfterFirst: true })
     const held = c.pages.hold(c.caller, { ok: true, result: 'b'.repeat(1024 * 1024) })
-    await expect(c.session.getHeldReply(held.id)).rejects.toMatchObject({ code: 'forbidden' })
+    await expect(c.session.getHeldReply(held.id, held.bytes)).rejects.toMatchObject({ code: 'forbidden' })
+  })
+
+  it('is refused by the caller when the owner says another length than the paged reply', async () => {
+    const c = computer({ blob: true, serves: true })
+    const held = c.pages.hold(c.caller, { ok: true, result: 'l'.repeat(100_000) })
+    await expect(c.session.getHeldReply(held.id, held.bytes - 1)).rejects.toMatchObject({ code: 'bad_request' })
+    await expect(c.session.getHeldReply(held.id, 64 * 1024 * 1024)).rejects.toMatchObject({ code: 'bad_request' })
+    expect((await c.session.getHeldReply(held.id, held.bytes)).byteLength).toBe(held.bytes)
+  })
+
+  it('lets a caller have two under way, refuses a third busy, and frees the room when one ends', () => {
+    const pages = new ReplyPages({ now: () => 0 })
+    const node = 'nod_aaaaaaaaaaaaaaaaaaaaaaaaaa' as NodeId
+    const ids = [1, 2, 3].map(() => pages.hold(node, { ok: true, result: 'r'.repeat(70_000) }).id)
+    const first = pages.read(node, ids[0])!
+    pages.read(node, ids[1])
+    expect(() => pages.read(node, ids[2])).toThrow(expect.objectContaining({ code: 'rate_limited' }))
+    // Another computer is not held back by it.
+    const other = pages.hold('nod_other' as NodeId, { ok: true, result: 'o' })
+    expect(pages.read('nod_other' as NodeId, other.id)).toBeDefined()
+    first.release()
+    first.release()
+    expect(pages.read(node, ids[2])).toBeDefined()
+    expect(() => pages.read(node, ids[0])).toThrow(expect.objectContaining({ code: 'rate_limited' }))
   })
 
   it('is checked against the paged reply’s length and hash, and a cancel is not retried in pages', async () => {
@@ -156,13 +191,53 @@ describe('a computer of the user’s', () => {
     const t = await linked()
     const info = (await t.caller.net.session(t.node).rpc('net.info', {}, { id: newId('rpc'), deadlineMs: 15_000 })) as { replyBlob?: unknown }
     expect(info.replyBlob).toBe(ROUTED_REPLY_BLOB_VERSION)
-    const bridge = t.owner.bridge as unknown as { heldReply(caller: unknown, id: string): Uint8Array | undefined }
+    const bridge = t.owner.bridge as unknown as { heldReply(caller: unknown, id: string): HeldReplyRead | undefined }
     // The device as the owner's session with it knows it.
     const peer = (t.owner.net.session(t.callerNode as NodeId) as unknown as { peer: unknown }).peer
     const held = t.insideOwner.routes.pages.hold(t.callerNode as NodeId, { ok: true, result: 'p'.repeat(100_000) })
-    expect(bridge.heldReply(peer, held.id)?.byteLength).toBe(held.bytes)
-    // A blocked device reads nothing, held or not.
+    const read = bridge.heldReply(peer, held.id)!
+    expect(read.bytes.byteLength).toBe(held.bytes)
+    read.check()
+    // A blocked device reads nothing, held or not, and a read under way stops at its next check.
     await t.owner.net.request('bridge.policy', { node: t.callerNode, blocked: true })
+    expect(() => read.check()).toThrow(expect.objectContaining({ code: 'forbidden' }))
+    read.release()
     expect(() => bridge.heldReply(peer, held.id)).toThrow(expect.objectContaining({ code: 'forbidden' }))
   }, 120_000)
+})
+
+describe('a reader that stops taking bytes', () => {
+  it('has its read ended when the caller’s own would give up, and the read released', async () => {
+    vi.useFakeTimers()
+    try {
+      const { blobDeadlineMs } = engineLimits()
+      let data: (bytes: Uint8Array) => void = () => undefined
+      const reset = vi.fn()
+      const stream: EngineStream = {
+        label: 'mousse.blob',
+        write: () => undefined,
+        end: () => undefined,
+        reset,
+        // It never takes more.
+        ready: () => new Promise<void>(() => undefined),
+        onData: (listener) => void (data = listener),
+        onEnd: () => undefined
+      }
+      let accept: (stream: EngineStream) => void = () => undefined
+      const release = vi.fn()
+      new EngineHost({ id: '1', peer: 'node', direction: 'inbound', onStream: (listener: typeof accept) => void (accept = listener), onClose: () => undefined } as never, {
+        caller: () => ({}) as never,
+        heldReply: () => ({ bytes: new Uint8Array(1024 * 1024), check: () => undefined, release })
+      } as never)
+      accept(stream)
+      data(encodeMessage({ t: 'reply', id: 'r1' }))
+      await vi.advanceTimersByTimeAsync(blobDeadlineMs - 1)
+      expect(reset).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(1)
+      expect(reset).toHaveBeenCalledWith('deadline_exceeded')
+      expect(release).toHaveBeenCalledOnce()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

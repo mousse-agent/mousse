@@ -114,7 +114,7 @@ async function replay(vector: Vector): Promise<void> {
     },
     rpc: { dispatch },
     ...(vector.fixture?.heldReply
-      ? { heldReply: (who: { node: NodeId }, id: string) => (who.node === caller && id === 'rpl-held' ? Buffer.from('{"ok":true,"result":"hi"}') : undefined) }
+      ? { heldReply: (who: { node: NodeId }, id: string) => (who.node === caller && id === 'rpl-held' ? { bytes: Buffer.from('{"ok":true,"result":"hi"}'), check: () => undefined, release: () => undefined } : undefined) }
       : {})
   } as unknown as EngineHostPort)
 

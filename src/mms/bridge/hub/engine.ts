@@ -152,7 +152,7 @@ export async function routedResult(value: unknown, client: BridgeClient, signal?
       if (!page.ok) throw refusal(page)
       return page.result as RoutedPage
       // Whole on the bulk lane over an engine session; an owner that does not serve that is read in pages.
-    }, client.getHeldReply ? (id) => client.getHeldReply!(id, signal ? { signal } : {}) : undefined)
+    }, client.getHeldReply ? (paged) => client.getHeldReply!(paged.id, paged.bytes, signal ? { signal } : {}) : undefined)
   else if (isRoutedReply(value)) reply = value
   else throw new NetError('bad_request')
   if (!reply.ok) throw refusal(reply)

@@ -16,6 +16,7 @@ import {
   routedNetMethod,
   routedParamsForOwner,
   type RoutedPage,
+  type RoutedPaged,
   type RoutedReply,
   type RoutedRow,
   type RoutedStreamKind,
@@ -1006,7 +1007,7 @@ export class RoutedClient {
     // One stream on the bulk lane for the whole reply, where the owner serves that: not a call per page.
     const readWhole =
       session.getHeldReply && (await this.info(node, session).catch(() => undefined))?.replyBlob
-        ? (held: string) => session.getHeldReply!(held, { signal })
+        ? (paged: RoutedPaged) => session.getHeldReply!(paged.id, paged.bytes, { signal })
         : undefined
     try {
       return await readPagedReply(reply.paged, fetchPage, readWhole)

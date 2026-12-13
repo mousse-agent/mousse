@@ -1,7 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { NetError, type NodeId } from '../../../shared/net'
+import { busyError } from '../../../shared/net/busy'
 import {
   ROUTED_PAGES_CALLER_BYTES,
+  ROUTED_REPLY_READS_PER_CALLER,
   ROUTED_PAGES_PER_CALLER,
   ROUTED_PAGES_TTL_MS,
   ROUTED_PAGE_BYTES,
@@ -86,6 +88,34 @@ export class ReplyPages {
     return entry && entry.caller === caller ? entry.bytes : undefined
   }
 
+  /**
+   * One read of a result `caller` holds, whole (`whole`), for a stream on the bulk lane: `held()` says whether it is
+   * still held as it was, and `release()` ends the read. A caller has at most `ROUTED_REPLY_READS_PER_CALLER` under way;
+   * one more is refused busy (it reads in pages). The bytes of a read stay in memory until it ends, held or not, so this
+   * bounds what a caller that stops reading keeps here beyond what it holds.
+   */
+  read(caller: NodeId, id: string): { bytes: Buffer; held(): boolean; release(): void } | undefined {
+    const bytes = this.whole(caller, id)
+    if (!bytes) return undefined
+    const under = this.reading.get(caller) ?? 0
+    if (under >= ROUTED_REPLY_READS_PER_CALLER)
+      throw busyError({ limit: 'routedReplyReadsPerCaller', value: ROUTED_REPLY_READS_PER_CALLER, side: 'this_computer' })
+    this.reading.set(caller, under + 1)
+    let released = false
+    return {
+      bytes,
+      held: () => this.whole(caller, id) === bytes,
+      release: () => {
+        if (released) return
+        released = true
+        const left = (this.reading.get(caller) ?? 1) - 1
+        if (left > 0) this.reading.set(caller, left)
+        else this.reading.delete(caller)
+      }
+    }
+  }
+  private readonly reading = new Map<NodeId, number>()
+
   /** The caller is gone (blocked, or its session ended): what it held goes with it. */
   dropCaller(caller: NodeId): void {
     for (const [id, entry] of [...this.held]) if (entry.caller === caller) this.drop(id)
@@ -160,12 +190,12 @@ export function wholePagedReply(paged: RoutedPaged, whole: Uint8Array): RoutedRe
 export async function readPagedReply(
   paged: RoutedPaged,
   fetchPage: (id: string, index: number) => Promise<RoutedPage>,
-  readWhole?: (id: string) => Promise<Uint8Array>
+  readWhole?: (paged: RoutedPaged) => Promise<Uint8Array>
 ): Promise<RoutedReply> {
   if (readWhole) {
     let bytes: Uint8Array | undefined
     try {
-      bytes = await readWhole(paged.id)
+      bytes = await readWhole(paged)
     } catch (error) {
       if ((error instanceof NetError && error.code === 'cancelled') || (error instanceof Error && error.name === 'AbortError')) throw error
     }

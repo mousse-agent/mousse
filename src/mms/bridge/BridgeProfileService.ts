@@ -67,7 +67,7 @@ import { RoutedStaging } from './routed/staging'
 import { routedStreamsPort } from './routed/streamsPort'
 import { isPrivateKey, PRIVATE_STREAM_END, privateRecordSubject, type PrivateSpec } from './remote/privateStreams'
 import { BOT_STREAM_KINDS, isBotStreamKind, ROUTED_STREAM_KINDS, routedNetMethod } from '../../shared/bridge/routed'
-import type { StagedWrite } from '../netEngine/session/host'
+import type { HeldReplyRead, StagedWrite } from '../netEngine/session/host'
 import { deviceLabelOf, deviceNameOf } from './routed/deviceName'
 import { clearDeviceRules, deviceActivityOf, messageSendersOf, validateActivityParams } from './deviceActivity'
 import type { BridgeActivityMethod, BridgeActivityParams } from '../../shared/bridge/deviceActivity'
@@ -1342,10 +1342,23 @@ export class BridgeProfileService {
    * The whole of a paged reply held here for `caller`, read on the bulk lane (`mousse.blob` `{ t: 'reply' }`): checked
    * like `routed.page`, the call it stands in for, so a device that may no longer read pages here reads nothing.
    */
-  heldReply(caller: RpcCaller, id: string): Uint8Array | undefined {
-    if (this.stopped) throw new NetError('cancelled')
-    this.options.runtime.rpc.authorizedMethod(routedNetMethod('page'), caller)
-    return this.routes.pages.whole(caller.node, id)
+  heldReply(caller: RpcCaller, id: string): HeldReplyRead | undefined {
+    const allowed = (): void => {
+      if (this.stopped) throw new NetError('cancelled')
+      this.options.runtime.rpc.authorizedMethod(routedNetMethod('page'), caller)
+    }
+    allowed()
+    const read = this.routes.pages.read(caller.node, id)
+    if (!read) return undefined
+    return {
+      bytes: read.bytes,
+      check: () => {
+        allowed()
+        if (!read.held())
+          throw new NetError('stream_unknown', 'That result is no longer held. Ask for it again.', { details: { reason: 'reply_expired' } })
+      },
+      release: read.release
+    }
   }
 
   /** Everything held here for one computer ends: its private streams, pages, staged values and terminals. */

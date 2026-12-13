@@ -269,7 +269,9 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
     case 'bots.chat.attachment':
       ok(text(p.messageId, 200))
       ok(whole(p.index, 0, MAX_BOT_CHAT_ATTACHMENTS - 1))
-      if (p.offset !== undefined) ok(whole(p.offset, 0, REMOTE_BOT_IMAGE_BYTES))
+      // A picture drawn smaller (`width`) may come from a file up to `REMOTE_BOT_FILE_BYTES`, and its drawing be over
+      // what the file itself may be; the part read checks the offset against what it reads.
+      if (p.offset !== undefined) ok(whole(p.offset, 0, p.width !== undefined ? REMOTE_BOT_FILE_BYTES : REMOTE_BOT_IMAGE_BYTES))
       if (p.width !== undefined) ok(whole(p.width, BOT_FILE_MIN_WIDTH, BOT_FILE_MAX_WIDTH))
       break
     case 'bots.chat.webPicture':

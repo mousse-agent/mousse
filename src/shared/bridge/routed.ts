@@ -1368,6 +1368,12 @@ export const isRoutedPagedReply = (value: unknown): value is RoutedPagedReply =>
  * that serves it says `replyBlob: ROUTED_REPLY_BLOB_VERSION` in `net.info`; an older one is read in pages.
  */
 export const ROUTED_REPLY_BLOB_VERSION = 1
+/**
+ * Whole reads of held replies one caller has under way at once. A read keeps its bytes until it ends, even once they
+ * are let go, so this bounds them; one more is refused busy and read in pages. Each stream already takes the link's
+ * whole bandwidth.
+ */
+export const ROUTED_REPLY_READS_PER_CALLER = 2
 
 /** What `routed.page` answers: one page of a paged reply. */
 export interface RoutedPage {
