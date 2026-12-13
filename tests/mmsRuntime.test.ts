@@ -1,5 +1,6 @@
 import {
   closeSync,
+  existsSync,
   mkdtempSync,
   openSync,
   readFileSync,
@@ -115,7 +116,7 @@ describe('mmsRuntime readiness (secondary to owner lease)', () => {
     expect(readStopRequest(home, 'token-c')).toBeNull()
   })
 
-  it("the earlier versions' shared stop file: written for a daemon holding the home, honoured only for its token, never removed", () => {
+  it("the earlier versions' shared stop file: written for a daemon holding the home, honoured only for its token, removed once that daemon has stopped", () => {
     const shared = join(home, MMS_STOP_REQUEST_FILENAME)
     // The daemon holding the home may be an earlier version, which reads only the shared file.
     writeStopRequest(home, 'token-held', { shared: true })
@@ -124,10 +125,12 @@ describe('mmsRuntime readiness (secondary to owner lease)', () => {
     writeFileSync(shared, JSON.stringify({ token: 'token-old', requestedAt: new Date().toISOString() }))
     expect(readStopRequest(home, 'token-old')?.token).toBe('token-old')
     expect(readStopRequest(home, 'token-b')).toBeNull()
-    // Clearing a daemon's stop leaves the shared file to whoever wrote it last.
+    // Clearing another daemon's stop leaves the shared file to the daemon it names.
     clearStopRequest(home, 'token-held')
-    clearStopRequest(home, 'token-old')
     expect(JSON.parse(readFileSync(shared, 'utf-8')).token).toBe('token-old')
+    // Once that daemon has stopped, nothing reads it any more.
+    clearStopRequest(home, 'token-old')
+    expect(existsSync(shared)).toBe(false)
   })
 
   it('removeOwnRuntimeRecord never deletes a different token', () => {

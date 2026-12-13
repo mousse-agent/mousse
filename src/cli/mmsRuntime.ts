@@ -9,8 +9,10 @@ import {
   existsSync,
   mkdirSync,
   openSync,
+  readdirSync,
   readFileSync,
   renameSync,
+  statSync,
   unlinkSync,
   writeFileSync,
   writeSync
@@ -33,7 +35,9 @@ export const MMS_RUNTIME_FILENAME = 'mms.runtime.json'
 /**
  * The one stop request file of earlier versions. Still written for a daemon that holds the home (it may
  * be an earlier version, which reads only this file) and honoured for the daemon whose token it carries.
- * Never removed: an earlier version may have just written it for another daemon.
+ * Removed only once the daemon it names has stopped (`clearStopRequest`), or when it has named a daemon
+ * that does not hold the home for `STALE_STOP_REQUEST_MS` (`removeStaleStopRequests`): an earlier version
+ * may have just written it for another daemon.
  */
 export const MMS_STOP_REQUEST_FILENAME = 'mms.stop.request.json'
 /**
@@ -53,6 +57,8 @@ export const RUNTIME_CORRUPT_STALE_MS = 30_000
 export const SERVICE_START_TIMEOUT_MS = 30_000
 export const SERVICE_STOP_TIMEOUT_MS = 30_000
 export const SERVICE_POLL_INTERVAL_MS = 100
+/** A stop request for a daemon that does not hold the home, this old, is left over: no daemon will read it. */
+export const STALE_STOP_REQUEST_MS = 10 * 60_000
 
 export interface MmsRuntimeRecord {
   pid: number
@@ -433,9 +439,8 @@ export function writeStopRequest(homeDir: string, token: string, opts: { shared?
   return request
 }
 
-function readStopRequestFile(path: string): MmsStopRequest | null {
+function parseStopRequestFile(path: string): MmsStopRequest | null {
   try {
-    if (!existsSync(path)) return null
     const raw = JSON.parse(readFileSync(path, 'utf-8')) as Partial<MmsStopRequest>
     if (typeof raw.token !== 'string' || !raw.token) return null
     return {
@@ -448,22 +453,81 @@ function readStopRequestFile(path: string): MmsStopRequest | null {
   }
 }
 
-/** The stop request for the daemon with `token`, from its own file or the earlier versions' shared one. */
-export function readStopRequest(homeDir: string, token: string): MmsStopRequest | null {
-  for (const path of [getMmsStopRequestPath(homeDir, token), getLegacyStopRequestPath(homeDir)]) {
-    const request = readStopRequestFile(path)
-    if (request?.token === token) return request
+/**
+ * The shared file as last read, by path: a service polls for its stop many times a second, and a shared file
+ * left for another daemon is only read again once it has been replaced (every write renames a new file in).
+ */
+const sharedStopRequestSeen = new Map<string, { version: string; request: MmsStopRequest | null }>()
+
+function readStopRequestFile(path: string, remember = false): MmsStopRequest | null {
+  let version: string
+  try {
+    const stat = statSync(path, { throwIfNoEntry: false })
+    if (!stat) {
+      if (remember) sharedStopRequestSeen.delete(path)
+      return null
+    }
+    version = `${stat.ino}:${stat.size}:${stat.mtimeMs}`
+  } catch {
+    return null
   }
-  return null
+  const seen = remember ? sharedStopRequestSeen.get(path) : undefined
+  if (seen?.version === version) return seen.request
+  const request = parseStopRequestFile(path)
+  if (remember && request) sharedStopRequestSeen.set(path, { version, request })
+  return request
 }
 
-/** Removes the stop request for the daemon with `token` only; another daemon's, and the shared file, stay. */
+/** The stop request for the daemon with `token`, from its own file or the earlier versions' shared one. */
+export function readStopRequest(homeDir: string, token: string): MmsStopRequest | null {
+  const own = readStopRequestFile(getMmsStopRequestPath(homeDir, token))
+  if (own?.token === token) return own
+  const shared = readStopRequestFile(getLegacyStopRequestPath(homeDir), true)
+  return shared?.token === token ? shared : null
+}
+
+/**
+ * Removes the stop request for the daemon with `token`, once it has stopped: its own file, and the shared one
+ * while that still names it. A shared file naming another daemon stays.
+ */
 export function clearStopRequest(homeDir: string, token: string): void {
+  removeFile(getMmsStopRequestPath(homeDir, token))
+  const shared = getLegacyStopRequestPath(homeDir)
+  if (parseStopRequestFile(shared)?.token === token) removeFile(shared)
+}
+
+/**
+ * Removes stop requests left over in the home: those naming a daemon other than `ownToken` (the daemon that
+ * now holds the home) that are older than `STALE_STOP_REQUEST_MS`. A newer one may be for a daemon still
+ * starting, which reads its stop before it takes the home.
+ */
+export function removeStaleStopRequests(homeDir: string, ownToken: string, now = Date.now()): void {
+  const home = canonicalizeHome(homeDir)
+  let names: string[]
   try {
-    const path = getMmsStopRequestPath(homeDir, token)
-    if (existsSync(path)) unlinkSync(path)
+    names = readdirSync(home)
   } catch {
-    /* ignore */
+    return
+  }
+  for (const name of names) {
+    if (!/^mms\.stop\.request(\.[0-9a-f]{16})?\.json$/.test(name)) continue
+    const path = join(home, name)
+    try {
+      const stat = statSync(path, { throwIfNoEntry: false })
+      if (!stat || now - stat.mtimeMs < STALE_STOP_REQUEST_MS) continue
+    } catch {
+      continue
+    }
+    if (parseStopRequestFile(path)?.token === ownToken) continue
+    removeFile(path)
+  }
+}
+
+function removeFile(path: string): void {
+  try {
+    unlinkSync(path)
+  } catch {
+    /* already gone, or held open on Windows: a later clear or sweep removes it */
   }
 }
 
