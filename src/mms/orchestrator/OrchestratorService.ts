@@ -13106,8 +13106,9 @@ export class OrchestratorService extends EventEmitter {
   }
 
   /**
-   * Counts changes to the stored secrets (`noteSecretsChanged`). A value that becomes a secret is masked in a loaded
-   * transcript only when it is next read, so every transcript mark changes with it and windows read the masked copy.
+   * Counts the times a value became a secret (`noteSecretsChanged`: stored, given to a thread or changed). It is masked
+   * in a loaded transcript only when that is next read, so every transcript mark changes with it and windows read the
+   * masked copy. Using or deleting a secret masks nothing new and leaves the marks.
    */
   private secretsGeneration = 0
   noteSecretsChanged(): void {

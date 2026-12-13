@@ -102,6 +102,13 @@ describe('thread.snapshot statusOnly', () => {
     expect(status.messagesMark).not.toBe(held.messagesMark)
     const full = await dispatchMethod(ctx(), 'thread.snapshot', { threadId: thread.id }) as { messagesMark?: string; messages: ChatMessage[] }
     expect(full.messages[0].content).not.toContain(value)
+
+    // Using or deleting a secret masks nothing new: the window keeps the transcript it holds.
+    const settled = (await dispatchMethod(ctx(), 'thread.snapshot', { threadId: thread.id, transcript: false, statusOnly: true }) as { messagesMark?: string }).messagesMark
+    expect(settled).toBe(full.messagesMark)
+    mms.secretVault.markUsed('TEST_KEY')
+    mms.secretVault.delete('TEST_KEY')
+    expect((await dispatchMethod(ctx(), 'thread.snapshot', { threadId: thread.id, transcript: false, statusOnly: true }) as { messagesMark?: string }).messagesMark).toBe(settled)
   })
 
   it('keeps the mark when the steer poll reads the queue again and finds it unchanged', async () => {

@@ -1743,8 +1743,9 @@ export class MmsProfileServices {
       // A subagent's thread is masked with its parents' secrets: their agents may hand it the value.
       ancestorsOf: (threadId) => threadAncestors(this.threads, threadId),
       threadBusy: (threadId) => secretThreadBusy(threadId, this.orchestrator, this.runEngine),
+      // A value that becomes a secret is masked in loaded transcripts when they are next read: windows read them again.
+      masksGrew: () => this.orchestrator.noteSecretsChanged(),
       changed: () => {
-        this.orchestrator.noteSecretsChanged()
         this.secretsChanged.emit('changed')
         this.secretShares?.storeChanged()
       },
