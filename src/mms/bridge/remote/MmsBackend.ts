@@ -29,6 +29,7 @@ import {
 } from '../../../shared/bridge/routed'
 import type { RemoteBackendPort, RemoteChatExtras } from './RemoteApi'
 import { mmsJson } from './jsonOutput'
+import { SecretRequestError } from '../../secrets/SecretRequests'
 import { BRIDGE_REMOTE_METHODS, type BridgeOrdinaryMethod } from './capabilities'
 import { validateRemoteParams } from './dto'
 import { COMPOSER_COMMANDS } from '../../../shared/composerCommands'
@@ -257,6 +258,7 @@ export class MmsRemoteBackend implements RemoteBackendPort {
       )
         return { ok: false }
     }
+    if (method.startsWith('secrets.requests.')) return this.secretRequest(method, params)
     if (method === 'projects.open') return mmsJson(this.openProject(params.path, caller, params.checkoutLink))
     if (method === 'projects.setPath') {
       // An expected refusal (another project's folder) reaches the device in words, as the folder checks' do.
@@ -291,6 +293,30 @@ export class MmsRemoteBackend implements RemoteBackendPort {
       }
     }
     return mmsJson(await this.dispatch(method, params))
+  }
+  /**
+   * A thread's secret requests, answered by the device's person as at a window here. The service finds a request only
+   * in the thread named, so another thread's is `not_found`. An expected refusal comes back as `{ ok: false, code }`
+   * (a thrown mutating error reaches a phone only as maybe done); no reply, refusal or log line holds the value.
+   */
+  private secretRequest(method: BridgeOrdinaryMethod, params: Record<string, unknown>): unknown {
+    const requests = this.services.secretRequests
+    const threadId = params.threadId as string
+    const requestId = params.requestId as string
+    try {
+      switch (method) {
+        case 'secrets.requests.list': return mmsJson({ requests: requests.list(threadId) })
+        case 'secrets.requests.answer': return { ok: true, name: requests.answer(threadId, requestId, params.value, params.keep).name }
+        case 'secrets.requests.useSaved': return { ok: true, name: requests.useSaved(threadId, requestId).name }
+        case 'secrets.requests.decline': requests.decline(threadId, requestId); return { ok: true }
+        default: throw new NetError('bad_request')
+      }
+    } catch (error) {
+      if (error instanceof SecretRequestError) return { ok: false, code: error.code, error: error.message }
+      if (error instanceof NetError) throw error
+      // Anything else (a disk error while saving) is reported by kind only.
+      throw new NetError('internal', 'The secret could not be saved. Nothing was stored.')
+    }
   }
   /** `person`: the device whose person asked, for a call the handler holds to a person's confirmation (a delete). */
   private dispatch(method: BridgeOrdinaryMethod, params: Record<string, unknown>, person?: { node: NodeId }): Promise<unknown> {

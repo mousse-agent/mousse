@@ -54,7 +54,13 @@ export const BRIDGE_REMOTE_METHODS = {
   'usage.history': { capability: 'read', mutating: false, ephemeral: true },
   // The limits of each provider this computer's Usage page lists, with the account each belongs to as the provider
   // reports it (`deviceUsageLimits.ts`): shares left and resets, never a key, proxy, amount or path.
-  'usage.limits': { capability: 'read', mutating: false, ephemeral: true }
+  'usage.limits': { capability: 'read', mutating: false, ephemeral: true },
+  // A thread's secret requests (`secret_request`), answered by the device's person as at a window here. The ledger
+  // matches a retry of `answer` without its value (`remoteLedgerMatch`), so net.db keeps no trace of it.
+  'secrets.requests.list': { capability: 'read', mutating: false, ephemeral: true },
+  'secrets.requests.answer': { capability: 'chat', mutating: true },
+  'secrets.requests.decline': { capability: 'chat', mutating: true },
+  'secrets.requests.useSaved': { capability: 'chat', mutating: true }
 } as const satisfies Record<string, { capability: NodeCapability; mutating: boolean; ephemeral?: boolean }>
 export type BridgeRemoteMethod = keyof typeof BRIDGE_REMOTE_METHODS
 /**
@@ -74,3 +80,12 @@ export type BridgeOrdinaryMethod = Exclude<
   | 'reply.page'
   | 'attachments.stage'
 >
+
+/** The keys of a call's params that hold a secret value: never part of what the request ledger matches a retry on. */
+const REMOTE_SECRET_KEYS: Partial<Record<BridgeRemoteMethod, readonly string[]>> = { 'secrets.requests.answer': ['value'] }
+/** What the ledger matches a retry of `method` on, when its params hold a secret value; absent otherwise. */
+export function remoteLedgerMatch(method: BridgeRemoteMethod): ((params: unknown) => unknown) | undefined {
+  const secret = REMOTE_SECRET_KEYS[method]
+  if (!secret) return undefined
+  return (params) => (params && typeof params === 'object' && !Array.isArray(params) ? Object.fromEntries(Object.entries(params).filter(([key]) => !secret.includes(key))) : params)
+}

@@ -3,6 +3,7 @@ import { NetError } from '../../../shared/net'
 import { isEngineCaller, type Clock, type RpcContext, type RpcDispatcher, type RpcMethod } from '../../net/contracts'
 import {
   BRIDGE_REMOTE_METHODS,
+  remoteLedgerMatch,
   type BridgeOrdinaryMethod,
   type BridgeRemoteMethod
 } from './capabilities'
@@ -133,6 +134,7 @@ export class RemoteApi {
     return (Object.keys(BRIDGE_REMOTE_METHODS) as BridgeRemoteMethod[]).map((method) => ({
       method,
       ...BRIDGE_REMOTE_METHODS[method],
+      ...(remoteLedgerMatch(method) ? { ledgerMatch: remoteLedgerMatch(method) } : {}),
       validate: (params) => {
         validateRemoteParams(method, params)
         return params
