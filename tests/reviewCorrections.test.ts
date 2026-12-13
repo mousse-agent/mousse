@@ -3,7 +3,7 @@
  * projects/threads fan-out, daemon.shutdown, activity map.
  */
 
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'fs'
 import { createConnection } from 'net'
 import { tmpdir } from 'os'
 import { join } from 'path'
@@ -18,7 +18,14 @@ import {
   stopRunningDaemon,
   type DaemonLifecycleState
 } from '../src/cli/daemonShutdown'
-import { getMmsRuntimePath, readStopRequest } from '../src/cli/mmsRuntime'
+import {
+  getMmsRuntimePath,
+  getMmsStopRequestPath,
+  MMS_STOP_REQUEST_FILENAME,
+  readStopRequest,
+  STALE_STOP_REQUEST_MS,
+  writeStopRequest
+} from '../src/cli/mmsRuntime'
 import { resolveLocalEndpoint } from '../src/mms/protocol/endpoint'
 import type { MousseMainService as MmsInstance } from '../src/cli/contract'
 import { acquireMmsOwnerLease, getMmsOwnerPath, resolveOwnerStatus } from '../src/mms/ownership/MmsOwnerLease'
@@ -230,6 +237,20 @@ describe('Review: service startup fault cleanup', () => {
       expect(owner.owned).toBe(false)
     }, 60_000)
   }
+
+  it('a daemon that takes the home removes stop requests left there long ago for other daemons', async () => {
+    home = mkdtempSync(join(tmpdir(), 'mousse-stale-stops-'))
+    process.env.MOUSSE_HOME = home
+    const old = new Date(Date.now() - STALE_STOP_REQUEST_MS - 60_000)
+    writeStopRequest(home, 'token-gone', { shared: true })
+    for (const path of [getMmsStopRequestPath(home, 'token-gone'), join(home, MMS_STOP_REQUEST_FILENAME)]) utimesSync(path, old, old)
+    // A stop just sent for a daemon that has not taken the home yet stays.
+    writeStopRequest(home, 'token-starting')
+    await runDaemonForeground({ homeDir: home, failAfter: 'protocol-start', skipSignals: true, onLog: () => undefined })
+    expect(existsSync(getMmsStopRequestPath(home, 'token-gone'))).toBe(false)
+    expect(existsSync(join(home, MMS_STOP_REQUEST_FILENAME))).toBe(false)
+    expect(existsSync(getMmsStopRequestPath(home, 'token-starting'))).toBe(true)
+  }, 60_000)
 
   it('a stop while the owner is still being created shuts the daemon down fully', async () => {
     home = mkdtempSync(join(tmpdir(), 'mousse-stop-early-'))

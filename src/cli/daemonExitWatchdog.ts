@@ -34,7 +34,7 @@ export interface DaemonExitWatchdogOptions {
  */
 const WATCHDOG_SOURCE = String.raw`
 const { workerData, parentPort } = require('node:worker_threads')
-const { readFileSync } = require('node:fs')
+const { readFileSync, statSync } = require('node:fs')
 const { spawnSync } = require('node:child_process')
 const { paths, token, ms, pollMs, pid } = workerData
 let deadline = null
@@ -50,9 +50,19 @@ const arm = () => {
   if (deadline) return
   deadline = setTimeout(end, ms)
 }
+// A file already read for another daemon is read again only once it has been replaced.
+const seen = new Map()
 const requested = () => {
   for (const path of paths) {
-    try { if (JSON.parse(readFileSync(path, 'utf8')).token === token) return true } catch {}
+    try {
+      const stat = statSync(path, { throwIfNoEntry: false })
+      if (!stat) { seen.delete(path); continue }
+      const version = stat.ino + ':' + stat.size + ':' + stat.mtimeMs
+      if (seen.get(path) === version) continue
+      const other = JSON.parse(readFileSync(path, 'utf8')).token
+      if (other === token) return true
+      if (typeof other === 'string' && other) seen.set(path, version)
+    } catch {}
   }
   return false
 }
