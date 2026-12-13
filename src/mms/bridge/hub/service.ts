@@ -382,8 +382,11 @@ export class BridgeHub {
         .sort((a, b) => b.keyEpoch - a.keyEpoch || b.issuedAt - a.issuedAt)[0]
     // The live roster drops revoked delegations but keeps their revocation evidence.
     if (!latest && roster.revoked.some((r) => r.subject === node)) return fail('revoked')
+    // Another computer neither paired by the engine nor on the roster: an id this computer has never heard of (engine
+    // pairing ids are each computer's own, so one copied from another computer's `bridge nodes` is unknown here). That
+    // is not a delegation problem; this computer missing from its own roster still is.
+    if (!latest) return fail(node === self.node ? 'bad_delegation' : 'unknown_computer')
     if (
-      !latest ||
       latest.owner !== self.user ||
       latest.issuedAt > this.clock.now() ||
       this.clock.now() >= latest.expiresAt

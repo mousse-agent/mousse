@@ -41,6 +41,12 @@ export const NET_ERRORS = {
     retryable: false,
     message: 'The delegation is invalid or expired.'
   },
+  unknown_computer: {
+    category: 'invalid',
+    retryable: false,
+    message:
+      'No computer with that id is paired with this one. Computer ids differ on each computer: run mousse-cli bridge nodes here to see the ids this computer uses.'
+  },
   peer_key_mismatch: {
     category: 'denied',
     retryable: false,

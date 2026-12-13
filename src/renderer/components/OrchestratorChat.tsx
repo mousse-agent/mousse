@@ -59,6 +59,8 @@ import {
   APPROVAL_COMPOSER_PLACEHOLDER,
   ComposerQuestionModal,
   QUESTION_COMPOSER_PLACEHOLDER,
+  answerNoticeTone,
+  answerStillWaits,
   describeAnswerOutcome,
   questionComposerSendLabel,
   type QuestionCardHandle
@@ -661,6 +663,8 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   const [contextCompactionSetting, setContextCompactionSetting] = useState<ContextSettings>()
   // The open thread's agent questions; a question from another thread never shows or takes a message here.
   const [pendingQuestions, setPendingQuestions] = usePendingQuestions(activeThreadId, sidePanel)
+  // The question card's answer on its way, or why it did not go through (the card still waits then).
+  const [questionSending, setQuestionSending] = useState<{ requestId: string; sending: boolean; error: { text: string; tone: 'status' | 'alert' } | null } | null>(null)
   // The open thread's secret cards (#595): an agent asked for a secret; the value goes only to this computer's daemon.
   const secretsClient = useMemo(() => createSecretsClient(window.mousse?.platformRequest), [])
   const { requests: secretRequests, refresh: refreshSecretRequests } = usePendingSecretRequests(activeThreadId, secretsClient)
@@ -2195,13 +2199,18 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
         questionAnswerThreadId(asked, activeThreadId),
         answered.attachments
       )
+      // Not through yet, or refused on the way: the questions still wait, and the message stays in the composer.
+      if (answerStillWaits(outcome)) {
+        setSendError(describeAnswerOutcome(outcome) ?? 'Couldn’t send your answer. Try again.')
+        return
+      }
       setPendingQuestions((current) => (current?.requestId === asked.requestId ? null : current))
       if (outcome.ok) {
         clearSent()
         return true
       }
       // Another client answered first or the request was closed: say so and keep the message.
-      const refusal = describeAnswerOutcome(outcome)
+      const refusal = outcome.reason === 'expired' ? null : describeAnswerOutcome(outcome)
       if (refusal) {
         setSendError(refusal)
         return
@@ -2868,10 +2877,19 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
                 pending={questionsSnapshot}
                 handleRef={questionCardRef}
                 onComposerSubmitsChange={setQuestionAnswerSubmits}
+                sending={questionSending?.requestId === questionsSnapshot.requestId && questionSending.sending}
+                error={questionSending?.requestId === questionsSnapshot.requestId ? questionSending.error : null}
                 onSubmit={(answers, attachments) => {
                   const requestId = questionsSnapshot.requestId
                   const threadId = questionAnswerThreadId(questionsSnapshot, activeThreadId)
+                  setQuestionSending({ requestId, sending: true, error: null })
                   void window.mousse.orchestrator.answerQuestionsDetailed(requestId, answers, threadId, attachments).then((outcome) => {
+                    // Not through yet (still being sent) or refused on the way: the questions still wait, and say so.
+                    if (answerStillWaits(outcome)) {
+                      setQuestionSending((current) => current?.requestId === requestId ? { requestId, sending: false, error: { text: describeAnswerOutcome(outcome) ?? 'Couldn’t send your answer. Try again.', tone: answerNoticeTone(outcome) } } : current)
+                      return
+                    }
+                    setQuestionSending((current) => current?.requestId === requestId ? null : current)
                     // The daemon accepted the answers or no longer knows this
                     // question (answered elsewhere / expired / preempted) —
                     // either way the prompt is settled: drop it so a decided
@@ -2884,6 +2902,9 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
                     // Another client answered a saved approval request first, or it was closed: say so.
                     const refusal = describeAnswerOutcome(outcome)
                     if (refusal) setSendError(refusal)
+                  }, () => {
+                    // This app's service did not take it: the questions stay, to answer again.
+                    setQuestionSending((current) => current?.requestId === requestId ? { requestId, sending: false, error: { text: 'Couldn’t send your answer. Try again.', tone: 'alert' } } : current)
                   })
                 }}
                 onDismiss={() => {

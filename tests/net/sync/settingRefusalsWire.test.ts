@@ -14,3 +14,8 @@ it('carries the reason of every refused change to a bot\'s settings across the o
   // A reason that is not on the list crosses as a bare conflict.
   expect(remoteError(wireError(new NetError('conflict', 'Port 8080 at /home/someone', { details: { reason: 'home_folder' } }))).details).toBeUndefined()
 })
+
+it('sends an unknown computer id across the wire as a code older peers know', () => {
+  // `unknown_computer` is newer than the wire; an older peer's schema would drop a frame that carries it.
+  expect(wireError(new NetError('unknown_computer'))).toMatchObject({ code: 'bad_request', retryable: false })
+})

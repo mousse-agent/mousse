@@ -16,6 +16,7 @@ let root: Root
 let host: HTMLElement
 let pendingListeners: Array<(payload: PendingUserQuestions) => void>
 let answerCalls: unknown[][]
+let answerOutcome: () => Promise<unknown> = () => Promise.resolve({ ok: true })
 
 /** `window.mousse` for the composer: question events are captured; any other call stays pending. */
 function stubBridge(): void {
@@ -34,7 +35,7 @@ function stubBridge(): void {
         pendingListeners.push(listener)
         return () => { pendingListeners = pendingListeners.filter((entry) => entry !== listener) }
       },
-      answerQuestionsDetailed: (...args: unknown[]) => { answerCalls.push(args); return Promise.resolve({ ok: true }) },
+      answerQuestionsDetailed: (...args: unknown[]) => { answerCalls.push(args); return answerOutcome() },
       answerQuestions: (...args: unknown[]) => { answerCalls.push(args); return Promise.resolve(true) }
     }),
     skills: section({ list: () => Promise.resolve({ skills: [] }) })
@@ -76,6 +77,7 @@ beforeEach(async () => {
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
   pendingListeners = []
   answerCalls = []
+  answerOutcome = () => Promise.resolve({ ok: true })
   stubBridge()
   const { useAppStore } = await import('../../src/renderer/stores/appStore')
   useAppStore.setState({ profileId: 'prf_test', profileReady: true, workspaceReady: true, activeThreadId: 'thread-a' })
@@ -130,6 +132,36 @@ describe('a question card belongs to the thread that asked it', () => {
     await ask(question('req-b'))
     expect(card()?.textContent).toContain('Which area?')
     await openThread('thread-c')
+    expect(card()).toBeNull()
+  })
+})
+
+describe('a question card whose answer has not gone through', () => {
+  const press = async (label: string) => {
+    const target = [...card()!.querySelectorAll('button')].find((button) => button.textContent?.includes(label))!
+    await act(async () => target.click())
+    await settle()
+  }
+
+  it('says Sending… on Submit, then calmly that it has not gone yet, and keeps the questions to answer again', async () => {
+    let finish!: (outcome: unknown) => void
+    answerOutcome = () => new Promise((resolve) => (finish = resolve))
+    await ask(question('req-a', 'thread-a'))
+    await press('UI')
+    await press('Submit')
+    expect(answerCalls).toHaveLength(1)
+    const submit = [...card()!.querySelectorAll('button')].find((button) => button.textContent === 'Sending…')
+    expect(submit?.disabled).toBe(true)
+    await act(async () => finish({ ok: false, reason: 'not_sent', retrying: true, message: 'Desk is offline.' }))
+    await settle()
+    expect(card()?.querySelector('[role="status"]')?.textContent).toBe('Not sent yet: Desk is offline. Mousse keeps trying and sends it once.')
+    expect(card()?.textContent).toContain('Which area?')
+    answerOutcome = () => Promise.resolve({ ok: true })
+    await press('Submit')
+    expect(answerCalls).toHaveLength(2)
+    // The card leaves over its closing animation.
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 350)) })
+    await settle()
     expect(card()).toBeNull()
   })
 })

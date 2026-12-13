@@ -139,7 +139,7 @@ export function BotTasksButton({ botId, tasks }: { botId: string; tasks: readonl
         <span className="bot-header-tasks-count">{openCount}</span>
       </button></div>
       {mounted && (
-        <div className="bot-tasks-popover" role="dialog" aria-label="Checklist" data-shown={shown} inert={!open || undefined}>
+        <div className="bot-tasks-popover" role="dialog" aria-label="Checklist" data-shown={shown} data-tooltip-placement="outside" inert={!open || undefined}>
           <div className="bot-tasks-popover-head">
             <span>Checklist</span>
             <span className="bot-tasks-popover-progress">{progress}</span>
