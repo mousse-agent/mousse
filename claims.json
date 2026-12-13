@@ -2,19 +2,6 @@
   "version": 1,
   "claims": [
     {
-      "task": "bot-file-blob",
-      "session": "animatrix-k-368f6a",
-      "machine": "animatrix-k",
-      "branch": "bot-file-blob",
-      "paths": [
-        "src/mms/netEngine/session",
-        "src/mms/bridge/remote/botFiles.ts",
-        "src/mms/bridge/BridgeProfileService.ts"
-      ],
-      "claimedAt": "2026-12-13T18:32:23.668Z",
-      "expiresAt": "2026-12-13T20:32:23.668Z"
-    },
-    {
       "task": "check-readback-followups",
       "session": "animatrix-k-574501",
       "machine": "animatrix-k",
@@ -25,20 +12,6 @@
       ],
       "claimedAt": "2026-12-13T17:50:53.674Z",
       "expiresAt": "2026-12-13T20:21:32.036Z"
-    },
-    {
-      "task": "direct-route-transport",
-      "session": "Avarnics-Mac-mini.local-b8200f",
-      "machine": "Avarnics-Mac-mini.local",
-      "branch": "direct-route-transport",
-      "paths": [
-        "src/mms/netEngine",
-        "src/renderer/components/netEngine",
-        "src/shared/netEngine/local.ts",
-        "native/net-helper/ENGINE_COMMIT"
-      ],
-      "claimedAt": "2026-12-12T13:14:10.334Z",
-      "expiresAt": "2026-12-12T19:14:10.334Z"
     },
     {
       "task": "fix-owner-and-bot-close-browser-tabs",
