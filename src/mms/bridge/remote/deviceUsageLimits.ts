@@ -146,7 +146,9 @@ export function deviceUsageOf(slot: { id: string; label: string; signedOut?: tru
       return accountOf(base.provider, { email: account.label }, account.plan, limits, limits.length ? undefined : 'read_failed', false)
     })
     const shown = accounts.some((account) => account.limits.length)
-    return { ...base, state: shown ? 'shown' : usage.status === 'error' ? 'read_failed' : 'reading', ...readAt, accounts }
+    // Still reading only while a sign-in's read is pending; once every one has answered without limits, it failed.
+    const pending = usage.status !== 'error' && usage.accounts.some((account) => account.pending)
+    return { ...base, state: shown ? 'shown' : pending ? 'reading' : 'read_failed', ...readAt, accounts }
   }
   const limits = usage.status === 'available' ? limitsOf(usage.windows, now) : []
   if (limits.length) return { ...base, state: 'shown', ...readAt, accounts: [accountOf(base.provider, usage.signedInAs, usage.plan, limits)] }
@@ -159,9 +161,9 @@ export function deviceUsageOf(slot: { id: string; label: string; signedOut?: tru
 
 export interface DeviceUsageDeps {
   /** The providers the Usage page lists (`usageSlotList`). */
-  slots(): ReadonlyArray<{ id: string; label: string; signedOut?: true; onRequestOnly?: true; instanceId?: string }>
-  /** The entries this computer offers, for each provider's kind. */
-  listing(): Promise<LlmProviderOption[]>
+  slots(): ReadonlyArray<{ id: string; label: string; signedOut?: true; onRequestOnly?: true; instanceId?: string; kind?: string }>
+  /** The entries this computer offers, as already known (never waiting on a provider's check), for each provider's kind. */
+  listing(): LlmProviderOption[]
   /** A provider's kept reading (`cachedUsage`). */
   cached(id: string): ProviderUsage | undefined
   /** Keeps a provider read for a lease (`UsageWatch.watch`). */
@@ -172,11 +174,17 @@ export interface DeviceUsageDeps {
 /** What `usage.limits` answers. A provider read only when its page asks (`onRequestOnly`) is told from its last reading. */
 export async function deviceUsageLimits(deps: DeviceUsageDeps): Promise<DeviceUsageLimits> {
   const now = (deps.clock ?? Date.now)()
-  const listing = await deps.listing().catch(() => [] as LlmProviderOption[])
+  let listing: LlmProviderOption[] = []
+  try {
+    listing = deps.listing()
+  } catch {
+    // No listing: each provider is named by its own kind, or its id.
+  }
   const providers = deps.slots().slice(0, MAX_DEVICE_PROVIDERS).map((slot) => {
     if (!slot.signedOut && !slot.onRequestOnly) deps.watch(slot.id)
     const entry = listing.find((option) => option.instanceId === (slot.instanceId ?? slot.id))
-    return deviceUsageOf(slot, entry?.id ?? slot.id, deps.cached(slot.id), now)
+    // The kind comes from the entry itself first, so a locked entry (not in the listing) keys as on any other computer.
+    return deviceUsageOf(slot, slot.kind ?? entry?.id ?? slot.id, deps.cached(slot.id), now)
   })
   return { version: DEVICE_USAGE_VERSION, providers, now: new Date(now).toISOString() }
 }
@@ -185,7 +193,7 @@ export async function deviceUsageLimits(deps: DeviceUsageDeps): Promise<DeviceUs
 export function profileUsageLimits(mms: MmsProfileServices): Promise<DeviceUsageLimits> {
   return deviceUsageLimits({
     slots: () => usageSlotList(mms),
-    listing: async () => (await mms.harness?.llmProviders({ kind: 'device' })) ?? [],
+    listing: () => mms.harness?.listedLlmProviders({ kind: 'device' }) ?? [],
     cached: (id) => cachedUsage(mms, id),
     watch: (id) => usageWatch(mms).watch(id)
   })

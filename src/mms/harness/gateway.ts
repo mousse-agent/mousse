@@ -470,7 +470,7 @@ export interface HarnessInstances {
    */
   usage(scope: ProviderScope, options?: { includeSignedOut?: boolean }): Promise<ProviderUsage[]>
   /** The instances the usage page lists (enabled ones with a usage reader, signed in or not), without reading any. */
-  usageSlots(scope: ProviderScope): Array<{ id: string; label: string; signedOut?: true; onRequestOnly?: true }>
+  usageSlots(scope: ProviderScope): Array<{ id: string; label: string; signedOut?: true; onRequestOnly?: true; kind?: string }>
   /** One listed instance's usage, as `usage` reads it; undefined for an instance the page does not list. */
   usageFor(scope: ProviderScope, instanceId: string): Promise<ProviderUsage | undefined>
   /** Uses one limit-reset credit of a listed, signed-in instance whose runtime has them. */
@@ -1088,7 +1088,9 @@ export class Harness implements HarnessGateway {
       usage: (scope, options) => this.usage(scope, options),
       usageSlots: (scope) => this.usageIds(scope, true).map(({ instanceId, signedOut }) => {
         const record = this.record(instanceId, { allowDisabled: true })
-        return { id: instanceId, label: this.displayName(record), ...(signedOut ? { signedOut: true as const } : {}), ...(record.runtime.usageOnRequest ? { onRequestOnly: true as const } : {}) }
+        // The provider's kind as its picker entry names it, locked entries included (`usage.limits` keys accounts by it).
+        const kind = record.runtime.llmProvider?.()?.id
+        return { id: instanceId, label: this.displayName(record), ...(signedOut ? { signedOut: true as const } : {}), ...(record.runtime.usageOnRequest ? { onRequestOnly: true as const } : {}), ...(kind ? { kind } : {}) }
       }),
       useLimitReset: async (scope, instanceId, creditId) => {
         const listed = this.usageIds(scope, false).find((entry) => entry.instanceId === instanceId)

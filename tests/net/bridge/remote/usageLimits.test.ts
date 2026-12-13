@@ -120,6 +120,10 @@ describe('usage.limits', () => {
     expect(deviceUsageOf(slot, 'p', reading({ status: 'unavailable', windows: [] }), NOW).state).toBe('no_info')
     expect(deviceUsageOf(slot, 'p', reading({ windows: [], credit: { balanceUsd: 10, limitUsd: 40 } as ProviderUsage['credit'] }), NOW))
       .toMatchObject({ state: 'shown', budgetLeft: 25, accounts: [] })
+    // A proxy: reading while a sign-in's read is pending, failed once every one answered without limits.
+    const failed = { id: 'c', label: 'c@example.com', windows: [], problem: 'Sign-in expired' }
+    expect(deviceUsageOf(slot, 'p', reading({ windows: [], accounts: [failed, { id: 'd', label: 'd', windows: [], pending: true }] }), NOW).state).toBe('reading')
+    expect(deviceUsageOf(slot, 'p', reading({ windows: [], accounts: [failed] }), NOW).state).toBe('read_failed')
     // A window whose reset passed is full again, as the Usage page counts it.
     expect(deviceUsageOf(slot, 'p', reading({ windows: [{ id: 'five_hour', label: '5-hour', remainingPercent: 3, resetsAt: iso(-1) }] }), NOW).accounts[0]!.limits[0]!.left).toBe(100)
   })
@@ -131,20 +135,23 @@ describe('usage.limits', () => {
       slots: () => [
         { id: 'claude-subscription', label: 'Claude subscription', instanceId: 'claude' },
         { id: 'codex', label: 'Codex' },
+        // A locked entry runs bots only and is not in the listing: its own kind still names it.
+        { id: 'codex:bots', label: 'Codex for bots', kind: 'openai-codex' },
         { id: 'agy', label: 'Antigravity', onRequestOnly: true },
         { id: 'gone', label: 'Gone', signedOut: true }
       ],
-      listing: async () => listing,
+      listing: () => listing,
       cached: (id) => (id === 'codex' ? reading({ id: 'codex', signedInAs: { email: 'dev@example.com' } }) : undefined),
       watch,
       clock: () => NOW
     })
-    expect(watch.mock.calls.map(([id]) => id)).toEqual(['claude-subscription', 'codex'])
+    expect(watch.mock.calls.map(([id]) => id)).toEqual(['claude-subscription', 'codex', 'codex:bots'])
     expect(told.version).toBe(1)
     expect(told.now).toBe(iso(0))
     expect(told.providers.map((provider) => [provider.id, provider.provider, provider.state])).toEqual([
       ['claude-subscription', 'claude-subscription', 'reading'],
       ['codex', 'openai-codex', 'shown'],
+      ['codex:bots', 'openai-codex', 'reading'],
       ['agy', 'agy', 'reading'],
       ['gone', 'gone', 'signed_out']
     ])
