@@ -2,18 +2,6 @@
   "version": 1,
   "claims": [
     {
-      "task": "antigravity-first-entry-email",
-      "session": "animatrix-k-b6f4ff",
-      "machine": "animatrix-k",
-      "branch": "antigravity-first-entry-email",
-      "paths": [
-        "src/mms/harness/acp/presets/antigravity/AntigravityProviderService.ts",
-        "src/mms/harness/drivers/antigravity.ts"
-      ],
-      "claimedAt": "2026-12-13T13:26:22.374Z",
-      "expiresAt": "2026-12-13T15:26:22.374Z"
-    },
-    {
       "task": "direct-route-transport",
       "session": "Avarnics-Mac-mini.local-b8200f",
       "machine": "Avarnics-Mac-mini.local",
