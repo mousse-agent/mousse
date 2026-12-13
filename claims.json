@@ -2,6 +2,19 @@
   "version": 1,
   "claims": [
     {
+      "task": "bot-file-blob",
+      "session": "animatrix-k-368f6a",
+      "machine": "animatrix-k",
+      "branch": "bot-file-blob",
+      "paths": [
+        "src/mms/netEngine/session",
+        "src/mms/bridge/remote/botFiles.ts",
+        "src/mms/bridge/BridgeProfileService.ts"
+      ],
+      "claimedAt": "2026-12-13T18:32:23.668Z",
+      "expiresAt": "2026-12-13T20:32:23.668Z"
+    },
+    {
       "task": "check-readback-followups",
       "session": "animatrix-k-574501",
       "machine": "animatrix-k",
