@@ -1,11 +1,12 @@
 import { randomBytes } from 'node:crypto'
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
 import { hostname } from 'node:os'
 import { join, posix, win32 } from 'node:path'
 import { NetError } from '../../../shared/net/errors'
 import type { NetEngineService } from '../NetEngineService'
 import { findNetHelper } from '../helper/process'
 import { engineControl, engineLimits } from '../limits'
+import { NET_HELPER_SWITCH, runningAppImage, shLauncherText, writeLauncher, writePrivate } from './launcherShims'
 import { prepare, type PrepareRequest, type PrepareStep } from './prepare'
 import { SshRequestStore } from './requests'
 
@@ -30,17 +31,6 @@ const BASE32 = 'abcdefghijklmnopqrstuvwxyz234567'
 /** A new selector: 26 characters of `[a-z2-7]`, random. */
 function newSelector(): string {
   return [...randomBytes(26)].map((byte) => BASE32[byte & 31]).join('')
-}
-
-function writePrivate(path: string, text: string): void {
-  const temporary = `${path}.${process.pid}.tmp`
-  writeFileSync(temporary, text, { mode: 0o600 })
-  renameSync(temporary, path)
-  try {
-    chmodSync(path, 0o600)
-  } catch {
-    // Windows: the folder's rights hold.
-  }
 }
 
 /**
@@ -165,13 +155,10 @@ export class SshRemote {
       }
       return
     }
-    const quote = (text: string) => `'${text.replace(/'/g, `'\\''`)}'`
-    const home = `MOUSSE_HOME=${quote(this.host.home)}; export MOUSSE_HOME`
-    const helper = findNetHelper()
+    const helper = helperCommand()
     const cli = cliCommand()
-    const script = (command: string) => `#!/bin/sh\n${home}\nexec ${command} "$@"\n`
-    if (helper) writeLauncher(join(bin, 'mousse-helper'), script(quote(helper)))
-    if (cli) writeLauncher(join(bin, 'mousse-cli'), script(cli.map(quote).join(' ')))
+    if (helper) writeLauncher(join(bin, 'mousse-helper'), shLauncherText(this.host.home, helper))
+    if (cli) writeLauncher(join(bin, 'mousse-cli'), shLauncherText(this.host.home, cli))
   }
 
   /** One request from `mousse-cli net-engine ssh`; answers its reply, or `{error}` with a §3.5 reason. */
@@ -296,15 +283,11 @@ function networkingOn(root: string): boolean {
   }
 }
 
-function writeLauncher(path: string, text: string): void {
-  if (existsSync(path) && readFileSync(path, 'utf8') === text) return
-  writePrivate(path, text)
-  chmodSync(path, 0o700)
-}
-
 /**
  * How this build's `mousse-cli` runs: `MOUSSE_NET_ENGINE_CLI` (a check's own command line, words split on spaces),
- * else the launcher an installed app ships beside its binary (`mousse-cli.cmd` on Windows).
+ * else on a Linux AppImage install the AppImage file with `--cli` (the launcher beside the binary is in the AppImage's
+ * mount, gone once this run exits), else the launcher an installed app ships beside its binary (`mousse-cli.cmd` on
+ * Windows).
  */
 export function cliCommand(
   env: NodeJS.ProcessEnv = process.env,
@@ -314,9 +297,28 @@ export function cliCommand(
 ): string[] | undefined {
   const given = env.MOUSSE_NET_ENGINE_CLI?.trim()
   if (given) return given.split(/\s+/)
+  const appImage = runningAppImage(env, execPath, platform, exists)
+  if (appImage) return [appImage, '--cli']
   const name = platform === 'darwin' ? '../Resources/mousse-cli' : platform === 'win32' ? 'mousse-cli.cmd' : 'mousse-cli'
   const beside = (platform === 'win32' ? win32 : posix).join(execPath, '..', name)
   return exists(beside) ? [beside] : undefined
+}
+
+/**
+ * How this build's network helper runs, or undefined when the build has none: on a Linux AppImage install the
+ * AppImage file with `--net-helper`, which becomes the helper in its own mount, else the helper binary itself.
+ */
+export function helperCommand(
+  env: NodeJS.ProcessEnv = process.env,
+  execPath = process.execPath,
+  platform: NodeJS.Platform = process.platform,
+  exists: (path: string) => boolean = existsSync,
+  helper: () => string | undefined = findNetHelper
+): string[] | undefined {
+  const binary = helper()
+  if (!binary) return undefined
+  const appImage = runningAppImage(env, execPath, platform, exists)
+  return appImage ? [appImage, NET_HELPER_SWITCH] : [binary]
 }
 
 /**

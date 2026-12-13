@@ -14,6 +14,7 @@ import { teamSignedMacApp } from '../../mms/providers/secretCodec'
 import { LAUNCHER_ICON_SIZES, launcherIconName, syncLinuxLauncher, type LauncherIcon } from './linuxLauncher'
 import { updaterRecordFile } from './updaterRecord'
 import { selfUpdateReporter } from '../../mms/updates/selfUpdateReport'
+import { retargetLaunchers } from '../../mms/netEngine/ssh/launcherShims'
 
 const REPOSITORY_URL = 'https://github.com/mousse-agent/mousse'
 
@@ -34,7 +35,7 @@ export function updatesDisabledReason(
   return undefined
 }
 
-async function loadElectronUpdater(): Promise<UpdaterBackend> {
+async function loadElectronUpdater(home: string | undefined): Promise<UpdaterBackend> {
   const module = (await import('electron-updater')) as { autoUpdater?: unknown; default?: { autoUpdater?: unknown } }
   const autoUpdater = (module.autoUpdater ?? module.default?.autoUpdater) as import('electron-updater').AppUpdater
   autoUpdater.logger = { info: () => undefined, warn: console.warn, error: console.error, debug: () => undefined }
@@ -50,7 +51,7 @@ async function loadElectronUpdater(): Promise<UpdaterBackend> {
       autoUpdater.forceDevUpdateConfig = true
     }
   }
-  if (process.platform === 'linux' && process.env.APPIMAGE) replaceAppImageInstall(autoUpdater)
+  if (process.platform === 'linux' && process.env.APPIMAGE) replaceAppImageInstall(autoUpdater, home)
   else if (process.platform === 'darwin') waitForSquirrelOnInstall(autoUpdater)
   else reportInstallerLaunch(autoUpdater)
   const backend = autoUpdater as unknown as UpdaterBackend
@@ -63,7 +64,7 @@ async function loadElectronUpdater(): Promise<UpdaterBackend> {
  * leaves launchers naming the old file, and starts the new copy while this one still holds the
  * single-instance lock, so it quits at once. This install avoids all three.
  */
-function replaceAppImageInstall(autoUpdater: import('electron-updater').AppUpdater): void {
+function replaceAppImageInstall(autoUpdater: import('electron-updater').AppUpdater, home: string | undefined): void {
   const updater = autoUpdater as unknown as { installerPath: string | null; quitAndInstall: UpdaterBackend['quitAndInstall'] }
   updater.quitAndInstall = (_isSilent, isForceRunAfter) => {
     try {
@@ -73,7 +74,11 @@ function replaceAppImageInstall(autoUpdater: import('electron-updater').AppUpdat
       const destination = installAppImage({
         current,
         downloaded,
-        onReplaced: (next, previous) => syncLauncher(next, previous)
+        onReplaced: (next, previous) => {
+          syncLauncher(next, previous)
+          // `mousse-cli` and `mousse-helper` in `$MOUSSE_HOME/bin` name the AppImage file, which may have a new name now.
+          if (home) retargetLaunchers(home, previous, next)
+        }
       })
       if (isForceRunAfter) startAfterExit(process.pid, destination, process.argv.slice(1), process.env)
     } catch (error) {
@@ -166,7 +171,7 @@ export function startDesktopUpdates(hooks: {
     repositoryUrl: REPOSITORY_URL,
     ...(disabledReason ? { disabledReason } : {}),
     store: updaterRecordFile(join(app.getPath('userData'), 'updates.json')),
-    loadBackend: loadElectronUpdater,
+    loadBackend: () => loadElectronUpdater(hooks.home),
     prepareInstall: hooks.prepareInstall,
     recoverInstall: hooks.recoverInstall,
     ...(hooks.onInstallStarted ? { onInstallStarted: hooks.onInstallStarted } : {}),
