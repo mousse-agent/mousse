@@ -47,6 +47,52 @@ export function configureLinuxWindowing(
   return true
 }
 
+/**
+ * The switches a CLI command with no display starts again with: the display ones of HEADLESS_DISPLAY_SWITCHES. Not its
+ * `--password-store`, which would override the keyring recorded for the vault (usePasswordStore).
+ */
+export const NO_DISPLAY_CLI_SWITCHES = ['--ozone-platform=headless', '--disable-gpu'] as const
+
+/** The arguments a CLI process must start again with because Linux has no display for it, or undefined when it has one
+ * or names its platform itself. Chromium sets up X11 or Wayland right after main JS runs, and with neither it aborts
+ * with SIGTRAP and a core dump; switches appended now come too late, so only a new start with them helps. */
+export function noDisplayCliArgs(platform: NodeJS.Platform, env: NodeJS.ProcessEnv, argv: readonly string[]): string[] | undefined {
+  if (platform !== 'linux' || env.DISPLAY || env.WAYLAND_DISPLAY || ozonePlatform(argv) !== undefined) return undefined
+  // After the arguments, before any `--`: a dev run reads its app path and CLI arguments by position.
+  const args = [...argv]
+  args.splice(switchArgs(args).length, 0, ...NO_DISPLAY_CLI_SWITCHES)
+  return args
+}
+
+type Execve = (file: string, args: string[], env: NodeJS.ProcessEnv) => never
+
+/**
+ * Linux, CLI mode with no display (over SSH, or a shell without the desktop's variables): this process becomes the same
+ * program started with the headless switches. `execve` keeps the process: the same PID for whoever waits on it, the
+ * same terminal and signals, and an AppImage's mount stays for as long as it runs. Call while main JS first runs, before
+ * anything else. Answers true when the caller must not go on: the start failed, and the process is exiting with a message.
+ */
+export function startCliWithoutDisplay(
+  app: { exit(code: number): void },
+  platform: NodeJS.Platform, env: NodeJS.ProcessEnv, argv: readonly string[] = process.argv,
+  execPath: string = process.execPath,
+  execve: Execve | null = (process as { execve?: Execve }).execve?.bind(process) ?? null
+): boolean {
+  const args = noDisplayCliArgs(platform, env, argv)
+  if (!args) return false
+  let reason = 'this runtime cannot start a program in its place'
+  if (execve) {
+    try {
+      execve(execPath, args, env)
+    } catch (error) {
+      reason = error instanceof Error ? error.message : String(error)
+    }
+  }
+  process.stderr.write(`mousse-cli: there is no display (DISPLAY and WAYLAND_DISPLAY are unset), and starting again headless failed: ${reason}. Run it with ${NO_DISPLAY_CLI_SWITCHES.join(' ')}.\n`)
+  app.exit(1)
+  return true
+}
+
 /** Holds `WAYLAND_DISPLAY` across the Xwayland relaunch, while Chromium starts without it. */
 export const HIDDEN_WAYLAND_DISPLAY = 'MOUSSE_WAYLAND_DISPLAY'
 

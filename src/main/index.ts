@@ -80,7 +80,7 @@ import { attachGuestShortcuts, clearGuestShortcuts } from './menu/guestShortcutF
 import { openExternalSafely } from './safeExternalUrl'
 import { attachDevGuiConsoleCapture, isDevGuiMainEnabled } from './devgui/devGuiMain'
 import { startDevGuiPoller } from './devgui/devGuiPoller'
-import { configureLinuxGpuEnvironment, configureLinuxGraphics, configureLinuxVsync, configureLinuxWindowing, linuxTransparencyOptions, restoreWaylandDisplay } from './linuxRendering'
+import { configureLinuxGpuEnvironment, configureLinuxGraphics, configureLinuxVsync, configureLinuxWindowing, linuxTransparencyOptions, restoreWaylandDisplay, startCliWithoutDisplay } from './linuxRendering'
 import { addToSwitchList, KEEP_GPU_PROGRAMS_FEATURE } from '../shared/chromiumSwitches'
 import { watchKeepAwake } from './keepAwake'
 import { createServiceTray, updateServiceTrayMenu, usesServiceTray } from './serviceTray'
@@ -105,6 +105,9 @@ function electronCliArgv(): string[] {
 // The daemon starts the app's binary as an applet preview host (`preview_applet`): one render, no app, no CLI.
 const isAppletPreviewHost = process.argv.includes(APPLET_PREVIEW_HOST_SWITCH)
 const isCliMode = !isAppletPreviewHost && detectCliMode(process.argv)
+// Linux with no display: a CLI command starts again headless before Chromium sets up X11 or Wayland and aborts. Runs
+// first, so nothing below sees a process that is about to be replaced.
+const cliStartFailed = isCliMode && startCliWithoutDisplay(app, process.platform, process.env)
 // Codex runs the ChatGPT token command for every token it needs: it answers before Electron is
 // ready, without the CLI's module graph, a vault context or a dock icon.
 const isChatgptTokenCommand = isCliMode && isChatgptTokenArgv(electronCliArgv())
@@ -116,7 +119,9 @@ if (!isChatgptTokenCommand && !isSshProxyCommand && !isAppletPreviewHost) config
 // A CLI command or the daemon opens no window: no GPU or network service process, and no Dock icon, for it.
 if (isCliMode) configureWindowlessElectron(app)
 
-if (isAppletPreviewHost) {
+if (cliStartFailed) {
+  // startCliWithoutDisplay printed why and is exiting.
+} else if (isAppletPreviewHost) {
   runAppletPreviewHost()
 } else if (isChatgptTokenCommand) {
   void import('../cli/fastpath/chatgptToken')
