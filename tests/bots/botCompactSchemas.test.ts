@@ -219,10 +219,10 @@ describe('advanced forms on a compact turn', () => {
 describe('the full profile', () => {
   // The default branch's at 195f35b21 (#2935 reworded thread_create's kinds), with thread_stop's words on another
   // computer's threads reworded (an agent's Stop of a named run there ends it on a thread it may change), and the voice
-  // group and its tools added (#3013), platform-neutral (`platformNeutralDigest`): the full profile declares exactly what it did.
+  // group and its tools added (#3013), and computer_list and bots naming each computer's Mousse version (#3085), platform-neutral (`platformNeutralDigest`): the full profile declares exactly what it did.
   const GOLDEN = {
     starter: '3f34475ed738c0a645eeef5e71a865c2efc66de1b7148f0c38379cf735f619fb',
-    wide: '50c86c3615912fc5bdf234c195dfdb4c4108246a038d7d087f8af938096ca1bd'
+    wide: 'f82f7aa4d5da823939405dcd050f9d6a5619c0719c5ef78916fa3b5eebbb2a46'
   }
   it.each([false, true])('declares exactly what it did (wide powers: %s)', async (wide) => {
     const w = await world({ wide })
