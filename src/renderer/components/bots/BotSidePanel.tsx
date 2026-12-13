@@ -24,7 +24,7 @@ import { botSetupBlock } from './botSetup'
 import { botBrowserTabs, botHasNativeBrowser, botTabHolderLabel } from '../../lib/botNativeBrowser'
 import './botTabHandover.css'
 import { BrowserDockSlot } from '../BrowserDock'
-import { ThreadBrowserPane } from '../browser/ThreadBrowserView'
+import { closeThreadBrowser, threadBrowserClosable, ThreadBrowserPane } from '../browser/ThreadBrowserView'
 import { BotFilePane, fileActions, useBotFiles } from './BotFiles'
 import { BotRemoteFiles } from './BotRemoteFiles'
 import type { WatchedBrowserFullScreen } from '../browser/WatchedBrowserPane'
@@ -85,7 +85,7 @@ interface StripItem {
   owner?: string
   selected: boolean
   select(): void
-  /** None: it closes with what it shows (a started thread's browser). */
+  /** None: nothing here closes it (a started thread's browser that is no longer open). */
   close?(): void
 }
 
@@ -581,6 +581,8 @@ export function BotSidePanel({ bot, state, browser, folder, file, opened = 0, on
   useEffect(() => { setChosen(null) }, [bot.id])
   useEffect(() => { if (state.ownBrowserAsked) setChosen(OWN_BROWSER) }, [state.ownBrowserAsked])
   const tabIds = useThreadBrowserStore((s) => botBrowserThreadTabs(bot.threads, s.views).map((thread) => thread.threadId).join('\n'))
+  // The started threads whose browser the owner can close from here (it is open, on this computer).
+  const closableIds = useThreadBrowserStore((s) => (bot.threads ?? []).filter((thread) => threadBrowserClosable(thread.threadId, s.views[thread.threadId])).map((thread) => thread.threadId).join('\n'))
   const tabs = useMemo(() => {
     const ids = new Set(tabIds ? tabIds.split('\n') : [])
     return (bot.threads ?? []).filter((thread) => ids.has(thread.threadId))
@@ -748,7 +750,11 @@ export function BotSidePanel({ bot, state, browser, folder, file, opened = 0, on
     const threads = tabs.map((thread): StripItem => ({
       key: `thread:${thread.threadId}`, label: thread.title, title: `${thread.title}: the agent's browser`, icon: Bot, browser: true,
       selected: front && shownThread === thread.threadId,
-      select: () => { state.select(tab.id); setChosen(thread.threadId) }
+      select: () => { state.select(tab.id); setChosen(thread.threadId) },
+      // The owner closes the browser a thread the bot started left open, whichever of its turns opened it.
+      ...(closableIds.split('\n').includes(thread.threadId)
+        ? { close: () => void closeThreadBrowser(thread.threadId) }
+        : {})
     }))
     return [...own, ...threads]
   })

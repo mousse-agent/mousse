@@ -6,6 +6,7 @@ import {
   ROUTED_LARGE_READS_PER_CALLER,
   ROUTED_METHODS,
   ROUTED_RENAMED_METHODS,
+  ROUTED_REPLY_BLOB_VERSION,
   ROUTED_DROPPABLE_KEYS,
   ROUTED_STAGE_PART_BYTES,
   ROUTED_STAGED_KEY,
@@ -15,6 +16,7 @@ import {
   routedNetMethod,
   routedParamsForOwner,
   type RoutedPage,
+  type RoutedPaged,
   type RoutedReply,
   type RoutedRow,
   type RoutedStreamKind,
@@ -41,7 +43,7 @@ import {
   translateNetError,
   type ComputerRef
 } from './computerErrors'
-import { reassemblePagedReply } from './pages'
+import { readPagedReply } from './pages'
 import { uploadInParts, type RoutedStager } from './stager'
 import { sendIdOf, sendWithValues, valueOfBytes, type SendDeps, type SendValue } from './sendUpload'
 
@@ -186,6 +188,8 @@ export interface BotCallOptions extends RoutedCallOptions {
 interface PeerVersions {
   routed: Record<string, number>
   bots?: Record<string, number>
+  /** A paged reply may be read whole on the bulk lane (`replyBlob`). */
+  replyBlob?: boolean
 }
 
 function versionsIn(value: unknown): Record<string, number> | undefined {
@@ -244,9 +248,15 @@ export class RoutedClient {
             id: newId('rpc'),
             deadlineMs: 10_000,
             signal: this.deps.signal
-          })) as { routed?: unknown; bots?: unknown } | null
+          })) as { routed?: unknown; bots?: unknown; replyBlob?: unknown } | null
           const routed = versionsIn(info?.routed)
-          return routed ? { routed, bots: versionsIn(info?.bots) } : undefined
+          return routed
+            ? {
+                routed,
+                bots: versionsIn(info?.bots),
+                ...(Number.isSafeInteger(info?.replyBlob) && (info!.replyBlob as number) >= ROUTED_REPLY_BLOB_VERSION ? { replyBlob: true } : {})
+              }
+            : undefined
         } catch (error) {
           // A computer from before `net.info` answers `forbidden`: it has none of the API.
           if (error instanceof NetError && error.code === 'forbidden') return undefined
@@ -994,8 +1004,13 @@ export class RoutedClient {
       if (!page.ok) throw refusalError(page.error)
       return page.result as RoutedPage
     }
+    // One stream on the bulk lane for the whole reply, where the owner serves that: not a call per page.
+    const readWhole =
+      session.getHeldReply && (await this.info(node, session).catch(() => undefined))?.replyBlob
+        ? (paged: RoutedPaged) => session.getHeldReply!(paged.id, paged.bytes, { signal })
+        : undefined
     try {
-      return await reassemblePagedReply(reply.paged, fetchPage)
+      return await readPagedReply(reply.paged, fetchPage, readWhole)
     } catch (error) {
       if (error instanceof DomainRpcError && error.code === 'page_expired')
         // Held for a minute only; the caller asks for it again.

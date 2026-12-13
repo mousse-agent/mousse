@@ -167,6 +167,7 @@ describe('who is using the tab', () => {
     access = { tabRequests: [{ requestId: 'request_1', threadId: 'thread_a' }] }
     await show()
     const agentTab = useAppStore.getState().browserTabs.find((tab) => tab.id !== tabId)!.id
+    expect(useAppStore.getState().browserTabs.find((tab) => tab.id === agentTab)).toMatchObject({ agentOpened: true })
     const registerTab = (window as unknown as { mousse: { inAppBrowser: { registerTab: ReturnType<typeof vi.fn> } } }).mousse.inAppBrowser.registerTab
     for (const id of [tabId, agentTab]) {
       const webview = host.querySelector(`webview[data-browser-tab-id="${id}"]`) as HTMLElement & Record<string, unknown>
@@ -177,6 +178,22 @@ describe('who is using the tab', () => {
     const registered = new Map(registerTab.mock.calls.map(([input]: [{ localTabId: string; agentOpened?: boolean }]) => [input.localTabId, input.agentOpened]))
     expect(registered.get(agentTab)).toBe(true)
     expect(registered.get(tabId)).toBeUndefined()
+  })
+
+  it('a tab it opened for an agent stays one agents may close after the window reloads (it registers again from the saved tab)', async () => {
+    // As restored after a reload: the tab says an agent asked for it; this window's own memory of that is gone.
+    const restored = useAppStore.getState().addBrowserTab('thread_a', { agentOpened: true })
+    expect(useAppStore.getState().browserTabs.find((tab) => tab.id === restored)).toMatchObject({ agentOpened: true })
+    // A tab the person opens is never marked.
+    expect(useAppStore.getState().browserTabs.find((tab) => tab.id === tabId)!.agentOpened).toBeUndefined()
+    useAppStore.getState().setActiveBrowserTab('thread_a', restored)
+    await show()
+    const registerTab = (window as unknown as { mousse: { inAppBrowser: { registerTab: ReturnType<typeof vi.fn> } } }).mousse.inAppBrowser.registerTab
+    const webview = host.querySelector(`webview[data-browser-tab-id="${restored}"]`) as HTMLElement & Record<string, unknown>
+    Object.assign(webview, { getURL: () => 'about:blank', getTitle: () => '', canGoBack: () => false, canGoForward: () => false, isLoading: () => false, setZoomFactor: () => {}, getWebContentsId: () => 7 })
+    act(() => { webview.dispatchEvent(new Event('dom-ready')) })
+    await settle()
+    expect(registerTab.mock.calls.find(([input]: [{ localTabId: string }]) => input.localTabId === restored)?.[0]).toMatchObject({ agentOpened: true })
   })
 
   it('offers Resume agent for a tab the agent handed over, and sends it to that tab', async () => {

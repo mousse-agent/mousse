@@ -4,6 +4,11 @@
 .thread-browser-row-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-primary); }
 .thread-browser-row > button { height: 24px; padding: 0 10px; border-radius: 6px; font-size: 12px; font-weight: 500; color: var(--text-primary); background: rgba(var(--accent-rgb), .16); }
 .thread-browser-row > button:hover { background: rgba(var(--accent-rgb), .26); }
+.thread-browser-row > .thread-browser-row-close { display: inline-flex; align-items: center; justify-content: center; width: 24px; padding: 0; color: var(--text-secondary); background: transparent; }
+.thread-browser-row > .thread-browser-row-close:hover { color: var(--text-primary); background: color-mix(in srgb, var(--text-secondary) 14%, transparent); }
+.thread-browser-row > .thread-browser-row-close:disabled { opacity: .5; }
+.thread-browser-row { flex-wrap: wrap; }
+.thread-browser-row-error { flex-basis: 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--danger); }
 
 /* The view covers the panel's tabs, which stay mounted underneath. */
 .browser-panel:has(> .thread-browser-layer) { position: relative; }

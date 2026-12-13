@@ -112,6 +112,13 @@ export interface AttachedTabsPort {
   claim(uiTabId: AttachedUiTabId, threadId: string, sessionId: string, ownOnly?: boolean): TrustedGuestRecord
   /** Whether another live session drives the tab (claimed it or is stepping in it); listing a tab never counts. */
   drivenByOther(uiTabId: AttachedUiTabId, sessionId: string): boolean
+  /**
+   * Whether a live session other than another run of `threadId`'s agent drives the tab: another thread's, one a person
+   * holds, or the owner's own session on a bot's tab.
+   */
+  drivenByOtherThanOwnRuns?(uiTabId: AttachedUiTabId, sessionId: string, threadId: string): boolean
+  /** Whether the tab is a tab of the bot whose home thread is `threadId`, which its owner has not taken back. */
+  ownBotTab?(uiTabId: AttachedUiTabId, threadId: string): boolean
   /** Asks the window for a new tab of the thread; resolves once it is registered. */
   open(input: { threadId: string; activate: boolean }, signal?: AbortSignal): Promise<AttachedUiTabId>
   /** Whether an agent of the thread opened the tab (and it is still the thread's): only such a tab may be closed by one. */
@@ -531,7 +538,12 @@ export class AttachedPageSession {
     if (!this.port.closable(tab.uiTabId, this.threadId)) fail('policy_denied', 'An agent closes only tabs its thread\'s agents opened; leave this one open.')
     if (tab.activity.userActive() || tab.activity.state() === 'waiting-human') fail('human_controlled', 'The person is using this tab; leave it open.')
     if (this.inFlight?.tab === tab) fail('invalid_action', 'A browser action is still running in this tab')
-    if (this.port.drivenByOther(tab.uiTabId, this.id)) fail('invalid_action', 'Another agent is using this tab; leave it open.')
+    // A bot's own tab that another run of the same bot still holds (work that waits for its owner) is the bot's to close:
+    // that run's session lets it go. Another thread's agent keeps its tab.
+    const busy = this.port.ownBotTab?.(tab.uiTabId, this.threadId) === true && this.port.drivenByOtherThanOwnRuns
+      ? this.port.drivenByOtherThanOwnRuns(tab.uiTabId, this.id, this.threadId)
+      : this.port.drivenByOther(tab.uiTabId, this.id)
+    if (busy) fail('invalid_action', 'Another agent is using this tab; leave it open.')
     const others = [...this.tabs.values()].filter((candidate) => candidate !== tab)
     if (!others.length) fail('invalid_action', 'This is the only tab of the session; open or switch to another tab first')
     let anchorUiTabId: string | undefined

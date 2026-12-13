@@ -12,6 +12,8 @@ import { PictureInfos } from '../src/mms/pictures/PictureInfos'
 import { PictureThumbs } from '../src/mms/pictures/PictureThumbs'
 import { pictureInfoOfBytes } from '../src/shared/pictureInfo'
 import { readBotFilePage } from '../src/mms/bridge/remote/botFiles'
+import { imagePart } from '../src/mms/bridge/remote/RemoteBots'
+import { realpathSync } from 'node:fs'
 
 /** A noisy photo, so it does not compress to nothing: `width` by `height`, saved with an EXIF orientation. */
 async function photo(width: number, height: number, orientation?: number): Promise<Buffer> {
@@ -84,5 +86,35 @@ describe('a picture drawn as wide as its box', () => {
       pages.push(Buffer.from(page.dataB64, 'base64'))
     }
     expect(pictureInfoOfBytes(Buffer.concat(pages))).toMatchObject({ mimeType: 'image/webp', width: 960, height: 640 })
+  })
+
+  it('goes to another device as a bot chat attachment drawn small when it asks with a width, and whole otherwise', async () => {
+    const folder = realpathSync(dir)
+    const path = join(folder, 'photo.png')
+    writeFileSync(path, await sharp(await photo(1200, 800)).png().toBuffer())
+    const file = { name: 'photo.png', path, folder }
+    const thumbs = new PictureThumbs(new PictureInfos())
+    // Over the 1.5 MiB the file itself may be: without a width it is refused, as before.
+    expect(statSync(path).size).toBeGreaterThan(1536 * 1024)
+    await expect(imagePart(file, 0)).rejects.toMatchObject({ code: 'too_large' })
+    // With one: the parts are of a WebP drawn that wide, a fraction of the file.
+    const first = await imagePart(file, 0, { width: 300, thumbs })
+    expect(first).toMatchObject({ mime: 'image/webp', thumb: { width: 320, height: 213 } })
+    expect(first.size).toBeLessThan(statSync(path).size / 4)
+    const parts: Buffer[] = []
+    for (let offset = 0; offset < first.size; ) {
+      const part = await imagePart(file, offset, { width: 300, thumbs })
+      parts.push(Buffer.from(part.dataB64, 'base64'))
+      offset += parts.at(-1)!.length
+    }
+    expect(pictureInfoOfBytes(Buffer.concat(parts))).toMatchObject({ mimeType: 'image/webp', width: 320, height: 213 })
+    // Asked wider than the picture, it is not drawn, and the file itself is still too large.
+    await expect(imagePart(file, 0, { width: 2000, thumbs })).rejects.toMatchObject({ code: 'too_large' })
+    // A small picture asked with a width no smaller than it is the file itself.
+    const small = join(folder, 'small.jpg')
+    writeFileSync(small, await photo(200, 100))
+    const whole = await imagePart({ name: 'small.jpg', path: small, folder }, 0, { width: 300, thumbs })
+    expect(whole).toMatchObject({ mime: 'image/jpeg', size: statSync(small).size })
+    expect(whole.thumb).toBeUndefined()
   })
 })

@@ -1,7 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { NetError, type NodeId } from '../../../shared/net'
+import { busyError } from '../../../shared/net/busy'
 import {
   ROUTED_PAGES_CALLER_BYTES,
+  ROUTED_REPLY_READS_PER_CALLER,
   ROUTED_PAGES_PER_CALLER,
   ROUTED_PAGES_TTL_MS,
   ROUTED_PAGE_BYTES,
@@ -39,17 +41,23 @@ export class ReplyPages {
     this.expire()
     const mine = (): Array<[string, Held]> =>
       [...this.held].filter(([, entry]) => entry.caller === caller)
+    // A result let go while a whole read still has it (`read`) counts until that read ends.
+    const kept = (): number =>
+      [...this.reads.values()].reduce((sum, read) => sum + (read.dropped && read.caller === caller ? read.bytes : 0), 0)
     let own = mine()
     while (
       own.length >= ROUTED_PAGES_PER_CALLER ||
-      own.reduce((sum, [, entry]) => sum + entry.bytes.length, 0) + bytes.length >
+      own.reduce((sum, [, entry]) => sum + entry.bytes.length, 0) + kept() + bytes.length >
         ROUTED_PAGES_CALLER_BYTES
     ) {
+      if (!own.length) throw busyError({ limit: 'routedPagesCallerBytes', value: ROUTED_PAGES_CALLER_BYTES, side: 'this_computer' })
       this.drop(own[0][0])
       own = mine()
     }
     while (this.total + bytes.length > ALL_CALLERS_BYTES && this.held.size)
       this.drop(this.held.keys().next().value!)
+    if (this.total + bytes.length > ALL_CALLERS_BYTES)
+      throw busyError({ limit: 'routedPagesAllBytes', value: ALL_CALLERS_BYTES, side: 'this_computer' })
     const id = randomUUID()
     this.held.set(id, { caller, bytes, expiresAt: this.clock.now() + ROUTED_PAGES_TTL_MS })
     this.total += bytes.length
@@ -73,6 +81,59 @@ export class ReplyPages {
       index,
       data: entry.bytes.subarray(start, start + ROUTED_PAGE_BYTES).toString('base64')
     }
+  }
+
+  /**
+   * The whole of a result `caller` holds, as the bytes its pages are cut from, for one read on the bulk lane
+   * (`mousse.blob` `{ t: 'reply' }`); absent as `page` is. It stays held until it expires or is pushed out, so a read
+   * cut short can be made again, or in pages.
+   */
+  whole(caller: NodeId, id: string): Buffer | undefined {
+    this.expire()
+    const entry = this.held.get(id)
+    return entry && entry.caller === caller ? entry.bytes : undefined
+  }
+
+  /**
+   * One read of a result `caller` holds, whole (`whole`), for a stream on the bulk lane: `held()` says whether it is
+   * still held as it was, and `release()` ends the read. A caller has at most `ROUTED_REPLY_READS_PER_CALLER` under way;
+   * one more is refused busy (it reads in pages). The bytes of a read stay in memory until it ends, held or not, and stay
+   * counted in the caller's 32 MiB and the computer's total until then: a newer result that does not fit is refused busy.
+   */
+  read(caller: NodeId, id: string): { bytes: Buffer; held(): boolean; release(): void } | undefined {
+    const bytes = this.whole(caller, id)
+    if (!bytes) return undefined
+    const under = this.reading.get(caller) ?? 0
+    if (under >= ROUTED_REPLY_READS_PER_CALLER)
+      throw busyError({ limit: 'routedReplyReadsPerCaller', value: ROUTED_REPLY_READS_PER_CALLER, side: 'this_computer' })
+    this.reading.set(caller, under + 1)
+    const pin = this.reads.get(id) ?? { caller, bytes: bytes.length, count: 0, dropped: false }
+    pin.count += 1
+    this.reads.set(id, pin)
+    let released = false
+    return {
+      bytes,
+      held: () => this.whole(caller, id) === bytes,
+      release: () => {
+        if (released) return
+        released = true
+        const left = (this.reading.get(caller) ?? 1) - 1
+        if (left > 0) this.reading.set(caller, left)
+        else this.reading.delete(caller)
+        pin.count -= 1
+        if (pin.count > 0) return
+        this.reads.delete(id)
+        if (pin.dropped) this.total -= pin.bytes
+      }
+    }
+  }
+  private readonly reading = new Map<NodeId, number>()
+  /** Results with whole reads under way: their bytes stay in memory, and counted, until the last read ends. */
+  private readonly reads = new Map<string, { caller: NodeId; bytes: number; count: number; dropped: boolean }>()
+
+  /** Bytes held for readers, a result being read whole after it was let go included. */
+  heldBytes(): number {
+    return this.total
   }
 
   /** The caller is gone (blocked, or its session ended): what it held goes with it. */
@@ -99,7 +160,10 @@ export class ReplyPages {
     const entry = this.held.get(id)
     if (!entry) return
     this.held.delete(id)
-    this.total -= entry.bytes.length
+    const pin = this.reads.get(id)
+    // Still being read whole: its bytes stay counted until that read ends.
+    if (pin) pin.dropped = true
+    else this.total -= entry.bytes.length
   }
 }
 
@@ -122,10 +186,43 @@ export async function reassemblePagedReply(
     parts.push(bytes)
   }
   if (received !== paged.bytes) throw new NetError('bad_request', 'A paged reply is too short.')
-  const whole = Buffer.concat(parts)
-  if (createHash('sha256').update(whole).digest('hex') !== paged.sha256)
+  return wholePagedReply(paged, Buffer.concat(parts))
+}
+
+/** The reply a paged reply's bytes hold, read whole (`ReplyPages.whole`) or put together from its pages: checked against its length and hash. */
+export function wholePagedReply(paged: RoutedPaged, whole: Uint8Array): RoutedReply {
+  if (whole.byteLength !== paged.bytes) throw new NetError('bad_request', 'A paged reply has the wrong length.')
+  const bytes = Buffer.from(whole.buffer, whole.byteOffset, whole.byteLength)
+  if (createHash('sha256').update(bytes).digest('hex') !== paged.sha256)
     throw new NetError('bad_request', 'A paged reply does not match its hash.')
-  const reply: unknown = JSON.parse(whole.toString('utf8'))
+  let reply: unknown
+  try {
+    reply = JSON.parse(bytes.toString('utf8'))
+  } catch {
+    throw new NetError('bad_request', 'A paged reply is not a reply.')
+  }
   if (!isRoutedReply(reply)) throw new NetError('bad_request', 'A paged reply is not a reply.')
   return reply
+}
+
+/**
+ * A paged reply read whole on the bulk lane when the owner serves that (`readWhole`, from `net.info`'s `replyBlob`), else
+ * page by page. A whole read that fails for any reason but a cancel is read in pages: an owner that turned out not to
+ * serve it, or a stream cut short, still answers, and one no longer held is refused `page_expired` as pages are.
+ */
+export async function readPagedReply(
+  paged: RoutedPaged,
+  fetchPage: (id: string, index: number) => Promise<RoutedPage>,
+  readWhole?: (paged: RoutedPaged) => Promise<Uint8Array>
+): Promise<RoutedReply> {
+  if (readWhole) {
+    let bytes: Uint8Array | undefined
+    try {
+      bytes = await readWhole(paged)
+    } catch (error) {
+      if ((error instanceof NetError && error.code === 'cancelled') || (error instanceof Error && error.name === 'AbortError')) throw error
+    }
+    if (bytes) return wholePagedReply(paged, bytes)
+  }
+  return reassemblePagedReply(paged, fetchPage)
 }

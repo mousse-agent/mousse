@@ -118,7 +118,7 @@ import type { KokoroFrontEnd } from '../readAloud/kokoroText'
 import type { PlatformRequestMethod, PlatformResponse } from '../../shared/platform'
 import { WORKFLOW_RUN_METHODS } from '../../shared/workflowRunPlatform'
 import { BROWSER_GUI_METHODS } from '../../shared/browser/host'
-import { BROWSER_VIEW_METHODS } from '../../shared/browser/threadView'
+import { BROWSER_VIEW_CLOSE_METHOD, BROWSER_VIEW_METHODS } from '../../shared/browser/threadView'
 import { BROWSER_TAB_REQUEST_METHODS, type BrowserTabRequests } from '../../shared/browser/tabRequests'
 import { purgeBotBrowserPartition } from '../browser/botPartitions'
 import { BROWSER_SETUP_METHODS } from '../../shared/browser/setup'
@@ -362,6 +362,7 @@ export const PLATFORM_REQUEST_METHODS: ReadonlySet<PlatformRequestMethod> = new 
   ...BROWSER_TAB_REQUEST_METHODS,
   ...BROWSER_GUI_METHODS,
   ...BROWSER_VIEW_METHODS,
+  BROWSER_VIEW_CLOSE_METHOD,
   ...BROWSER_SETUP_METHODS,
   ...WORKFLOW_RUN_METHODS,
   'workflows.list', 'workflows.get', 'workflows.getRevision', 'workflows.create',

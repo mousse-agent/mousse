@@ -36,8 +36,11 @@ export interface InAppBrowserThumbnail {
 }
 
 export interface InAppBrowserApi {
-  /** `agentOpened`: the window opened the tab because an agent asked for one (agents may close only such tabs). */
-  registerTab(input: { localTabId: string; webContentsId: number; threadId?: string; openRequestId?: string; agentOpened?: boolean }): Promise<{ uiTabId: string }>
+  /**
+   * `agentOpened`: the window opened the tab because an agent asked for one (agents may close only such tabs). `kept`: a
+   * bot's tab its owner took back (as `setBotTab` says), so it is never the bot's between registering and that report.
+   */
+  registerTab(input: { localTabId: string; webContentsId: number; threadId?: string; openRequestId?: string; agentOpened?: boolean; kept?: boolean }): Promise<{ uiTabId: string }>
   selectTab(input: { localTabId: string; threadId: string }): Promise<void>
   resumeAgent(localTabId: string): Promise<void>
   /** The person used the tab (see `InAppBrowserActivity`). */
