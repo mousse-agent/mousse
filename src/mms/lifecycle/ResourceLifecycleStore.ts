@@ -801,7 +801,8 @@ export class ResourceLifecycleStore {
         if (still.token !== old.token) throw new ResourceLifecycleError('busy', 'Task lifecycle gate changed')
         unlinkSync(path)
       }
-      try { gate = createGateFile(path, owner) } catch { throw new ResourceLifecycleError('busy', 'Task lifecycle gate is busy') }
+      // A failure other than a gate already there (a full disk) keeps its cause, as on the first try.
+      gate = createGateFile(path, owner)
       if (!gate) throw new ResourceLifecycleError('busy', 'Task lifecycle gate is busy')
     }
     const { fd, created } = gate

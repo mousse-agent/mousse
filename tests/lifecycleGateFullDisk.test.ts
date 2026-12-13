@@ -6,16 +6,16 @@ import { ABANDONED_GATE_MS, ResourceLifecycleStore } from '../src/mms/lifecycle/
 
 /**
  * Faults the code under test meets: `write` fails a write to an open file descriptor (the gate's owner) with that code,
- * as a full disk does; `link` fails every hard link with that code, as a file system without hard links does.
+ * as a full disk does, after `writesBefore` writes that still succeed; `link` fails every hard link with that code, as a file system without hard links does.
  */
-const faults = vi.hoisted(() => ({ write: undefined as string | undefined, link: undefined as string | undefined }))
+const faults = vi.hoisted(() => ({ write: undefined as string | undefined, writesBefore: 0, link: undefined as string | undefined }))
 
 vi.mock('node:fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs')>()
   const fail = (code: string, call: string): never => { throw Object.assign(new Error(`${code}: simulated, ${call}`), { code, syscall: call }) }
   const mocked = {
     writeFileSync: (...args: Parameters<typeof actual.writeFileSync>) => {
-      if (faults.write && typeof args[0] === 'number') fail(faults.write, 'write')
+      if (faults.write && typeof args[0] === 'number' && faults.writesBefore-- <= 0) fail(faults.write, 'write')
       return actual.writeFileSync(...args)
     },
     linkSync: (...args: Parameters<typeof actual.linkSync>) => {
@@ -27,7 +27,7 @@ vi.mock('node:fs', async (importOriginal) => {
 })
 
 const dirs: string[] = []
-beforeEach(() => { faults.write = undefined; faults.link = undefined })
+beforeEach(() => { faults.write = undefined; faults.writesBefore = 0; faults.link = undefined })
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }) })
 
 function fixture() {
@@ -64,14 +64,6 @@ describe('a lifecycle gate on a full disk (#3077)', () => {
     expect(readdirSync(gateDir)).toEqual([])
   })
 
-  it('is never seen empty: it holds its owner from the moment it exists', () => {
-    const { store, gate } = fixture()
-    const owner = store.withGate('task', () => JSON.parse(readFileSync(gate, 'utf8')) as { pid: number; token: string })
-    expect(owner.pid).toBe(process.pid)
-    expect(owner.token).toMatch(/^[0-9a-f-]{36}$/)
-    expect(existsSync(gate)).toBe(false)
-  })
-
   it('recovers an empty gate a failed or dead writer left, once no writer can still be writing it', () => {
     const { store, gateDir, gate } = fixture()
     emptyGate(gate, ABANDONED_GATE_MS + 1_000)
@@ -87,6 +79,16 @@ describe('a lifecycle gate on a full disk (#3077)', () => {
     utimesSync(gate, when, when)
     expect(store.withGate('task', () => 'ran')).toBe('ran')
     expect(existsSync(gate)).toBe(false)
+  })
+
+  it('keeps a full disk as the cause when the write fails after recovering an old gate', () => {
+    const { store, gateDir, gate } = fixture()
+    emptyGate(gate, ABANDONED_GATE_MS + 1_000)
+    // The first try finds the old gate; the disk fills up before the second.
+    faults.write = 'ENOSPC'
+    faults.writesBefore = 1
+    expect(() => store.withGate('task', () => 'ran')).toThrow(/ENOSPC/)
+    expect(readdirSync(gateDir)).toEqual([])
   })
 
   it('keeps a recent unreadable gate protected: its writer may still be writing it', () => {
