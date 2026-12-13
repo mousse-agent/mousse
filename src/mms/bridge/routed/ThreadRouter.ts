@@ -647,6 +647,7 @@ export class ThreadRouter implements ThreadRouterPort {
         lifetime.addEventListener('abort', () => this.attached.dropLeases(lease), { once: true })
       }
     }
+    if (this.unknown(ref.node as NodeId)) throw unknownComputer(ref.node)
     const cutOff = this.cutOff(ref.node as NodeId)
     if (cutOff) throw computerNeedsUpdate(this.computer(ref.node as NodeId), cutOff)
     // A thread opened here notifies for the next seven days.
