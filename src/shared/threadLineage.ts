@@ -242,8 +242,10 @@ export function ownBotOfFamily(
 ): { botId: string; name: string } | undefined {
   let current = threadOf(threadId)
   for (let depth = 0; current && depth < 64; depth++) {
-    const bot = ownBotOf(current)
-    if (bot) return bot
+    // The first thread a bot started decides, even a bot of another computer (which decides nothing here).
+    if (current.startedByBot) return ownBotOf(current)
+    // Only a subagent is its parent's work: a side chat is its owner's own, whatever thread it sits beside.
+    if (!isSubagentThread(current)) return undefined
     const parentId = current.lineage?.parentThreadId
     current = parentId ? threadOf(parentId) : undefined
   }

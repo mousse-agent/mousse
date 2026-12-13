@@ -284,15 +284,17 @@ export class BotTabs implements BotBrowserHost {
   private async closeStartedThreadBrowser(threadId: string, sessionId: string, signal: AbortSignal): Promise<BrowserToolOutput> {
     const browser = this.service()
     await browser.views.close(threadId, { sessionId, signal })
-    // Checked afterwards: the bot says it closed only once the session really ended.
-    const session = browser.sessions.listThreadSessions({ profileId: this.options.profileId, threadId }).find((record) => record.id === sessionId)
-    if (session && session.lifecycle !== 'closed') throw new BrowserAutomationError({ code: 'invalid_action', message: BOT_CLOSE_UNCONFIRMED })
-    return session ? { session } : {}
+    // A guard: a close that went through leaves the session out of the thread's open sessions. Should it still be
+    // listed, the bot never says it closed.
+    if (browser.sessions.listThreadSessions({ profileId: this.options.profileId, threadId }).some((record) => record.id === sessionId))
+      throw new BrowserAutomationError({ code: 'invalid_action', message: BOT_CLOSE_UNCONFIRMED })
+    return {}
   }
 
   /**
    * After the bot's `browser_tabs` close of one of its in-app tabs: waits until the window really closed a tab of the
-   * bot's (one listed before is gone), so the bot never says it closed a tab that is still open.
+   * bot's (one listed before is gone), so the bot never says it closed a tab that is still open. Another of its tabs
+   * closing in the same moment (its owner closed one) also counts: the window does not say which tab it closed.
    */
   private async confirmTabClosed(state: BotState, before: ReadonlySet<string>, signal: AbortSignal): Promise<void> {
     const browser = this.service()
@@ -300,7 +302,8 @@ export class BotTabs implements BotBrowserHost {
     for (;;) {
       const now = new Set(browser.botTabs(state.homeThreadId))
       if ([...before].some((uiTabId) => !now.has(uiTabId))) return
-      if (signal.aborted) throw new BrowserAutomationError({ code: 'cancelled', message: 'This run of the bot has ended.' })
+      // The turn stopped: the close was sent, and nobody is left to tell.
+      if (signal.aborted) return
       if (Date.now() >= deadline) throw new BrowserAutomationError({ code: 'invalid_action', message: BOT_CLOSE_UNCONFIRMED })
       await new Promise((resolve) => setTimeout(resolve, 50))
     }
