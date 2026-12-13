@@ -56,18 +56,6 @@
       "expiresAt": "2026-12-13T15:49:37.715Z"
     },
     {
-      "task": "issue-3103-skip-own-mdns-record",
-      "session": "animatrix-k-c2c102",
-      "machine": "animatrix-k",
-      "branch": "issue-3103-skip-own-mdns-record",
-      "paths": [
-        "src/mms/netEngine/helper/front.ts",
-        "tests/netEngine/lanFront.test.ts"
-      ],
-      "claimedAt": "2026-12-13T13:49:27.659Z",
-      "expiresAt": "2026-12-13T15:49:27.659Z"
-    },
-    {
       "task": "mousse/fix-antigravity-update-already-in-progress",
       "session": "Aeonix-1bdb69",
       "machine": "Aeonix",
