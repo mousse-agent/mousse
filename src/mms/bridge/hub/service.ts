@@ -7,6 +7,7 @@ import {
   newId,
   validateStreamDescriptor
 } from '../../../shared/net'
+import { busyError, logBusy } from '../../../shared/net/busy'
 import type {
   Envelope,
   EventId,
@@ -343,6 +344,12 @@ export class BridgeHub {
     if (this.listeners.size >= 64) return fail('rate_limited')
     this.listeners.add(listener)
     return () => this.listeners.delete(listener)
+  }
+  /** The refusal of a request past `maxActiveRequests`, named and logged (`logBusy`). */
+  private tooManyActive(): NetError {
+    const value = this.options.maxActiveRequests ?? 32
+    logBusy('hub:active', `refused a request to another computer: ${this.active.size} already running (hubActiveRequests ${value})`)
+    return busyError({ limit: 'hubActiveRequests', value, side: 'this_computer' })
   }
   activeCount(): number {
     return this.active.size + this.inputs.activeCount() + this.cleanup.size + this.attaching.size
@@ -749,8 +756,7 @@ export class BridgeHub {
     if (signal?.aborted) return Promise.reject(new NetError('cancelled'))
     const held = this.active.get(request.id)
     if (held) return held.promise
-    if (this.active.size >= (this.options.maxActiveRequests ?? 32))
-      return Promise.reject(new NetError('rate_limited'))
+    if (this.active.size >= (this.options.maxActiveRequests ?? 32)) return Promise.reject(this.tooManyActive())
     const controller = new AbortController(),
       abort = () => controller.abort()
     signal?.addEventListener('abort', abort, { once: true })
@@ -968,8 +974,7 @@ export class BridgeHub {
     if (!Number.isSafeInteger(deadlineMs) || deadlineMs < 1 || deadlineMs > 86400000)
       return Promise.reject(new NetError('bad_request'))
     if (signal?.aborted) return Promise.reject(new NetError('cancelled'))
-    if (this.active.size >= (this.options.maxActiveRequests ?? 32))
-      return Promise.reject(new NetError('rate_limited'))
+    if (this.active.size >= (this.options.maxActiveRequests ?? 32)) return Promise.reject(this.tooManyActive())
     const id = newId('rpc'),
       now = this.clock.now(),
       request: Request = {

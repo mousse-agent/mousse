@@ -1,4 +1,5 @@
 import { NetError } from '../../../shared/net/errors'
+import { logBusy } from '../../../shared/net/busy'
 import type { NodeId } from '../../../shared/net'
 import { ROUTED_LARGE_READS, routedNetMethod } from '../../../shared/bridge/routed'
 import { parseRelayDestination } from '../../../shared/netEngine/routes'
@@ -8,6 +9,7 @@ import {
   GRANT_ROLE,
   isBotLabel,
   isControlLabel,
+  REFUSED_HERE,
   type EngineConnection,
   type EngineRoute,
   type EngineLabel,
@@ -204,14 +206,33 @@ class HelperStream implements EngineStream {
   }
 }
 
+/**
+ * Streams that stay open as long as they are read: a subscription (a thread, a terminal, the lists) or a tunnel. On
+ * their own they could take every place of a connection and leave none for a call, so they never take the last
+ * `appCallReserve` places (`SlotPool.hasRoom`).
+ */
+const LONG_LIVED: ReadonlySet<EngineLabel> = new Set(['mousse.sub', 'mousse.tunnel'])
+
 /** The places of one pool of a connection: the thread labels', the bot labels' (`isBotLabel`) or the control labels' (`isControlLabel`). */
 class SlotPool {
   live = 0
+  /** Of `live`, the long-lived streams (`LONG_LIVED`). */
+  lasting = 0
   readonly started = new Set<HelperStream>()
   readonly waiting: Array<{ stream: HelperStream; start: () => void }> = []
-  constructor(private readonly cap: () => number) {}
-  hasRoom(): boolean {
-    return this.live < this.cap()
+  constructor(
+    private readonly cap: () => number,
+    /** Places only calls may take: long-lived streams stop short of them. At most a quarter of the places. */
+    private readonly reserve: () => number = () => 0
+  ) {}
+  hasRoom(label: EngineLabel): boolean {
+    if (this.live >= this.cap()) return false
+    return !LONG_LIVED.has(label) || this.lasting < this.lastingCap()
+  }
+  /** The places long-lived streams may take: all but the reserve, which a connection with few places keeps small. */
+  lastingCap(): number {
+    const cap = this.cap()
+    return cap - Math.min(this.reserve(), Math.floor(cap / 4))
   }
 }
 
@@ -223,7 +244,10 @@ class SlotPool {
  * connection, and never holds one of the places calls need.
  */
 class ConnectionSlots {
-  private readonly app = new SlotPool(() => engineLimits().appStreamsPerConnection)
+  private readonly app = new SlotPool(
+    () => engineLimits().appStreamsPerConnection,
+    () => engineLimits().appCallReserve
+  )
   private readonly bot = new SlotPool(() => engineLimits().botStreamsPerConnection)
   private readonly control = new SlotPool(() => engineLimits().controlStreamsPerConnection)
   private pool(label: EngineLabel): SlotPool {
@@ -231,12 +255,25 @@ class ConnectionSlots {
   }
 
   hasRoom(label: EngineLabel): boolean {
-    return this.pool(label).hasRoom()
+    return this.pool(label).hasRoom(label)
+  }
+  /** The limit a label's places are counted against, its value and how many are held and waiting now, for a log line. */
+  describe(label: EngineLabel): string {
+    const pool = this.pool(label)
+    const limit = isBotLabel(label)
+      ? 'botStreamsPerConnection'
+      : isControlLabel(label)
+        ? 'controlStreamsPerConnection'
+        : 'appStreamsPerConnection'
+    const value = engineLimits()[limit]
+    const lasting = LONG_LIVED.has(label) ? `, ${pool.lasting} of ${pool.lastingCap()} long-lived (appCallReserve)` : ''
+    return `${limit} ${value}: ${pool.live} held${lasting}, ${pool.waiting.length} waiting`
   }
   admit(stream: HelperStream): void {
     const pool = this.pool(stream.label)
     pool.started.add(stream)
     pool.live += 1
+    if (LONG_LIVED.has(stream.label)) pool.lasting += 1
   }
   enqueue(stream: HelperStream, start: () => void): void {
     this.pool(stream.label).waiting.push({ stream, start })
@@ -257,8 +294,10 @@ class ConnectionSlots {
       return
     }
     pool.live = Math.max(0, pool.live - 1)
-    const next = pool.waiting.shift()
-    next?.start()
+    if (LONG_LIVED.has(stream.label)) pool.lasting = Math.max(0, pool.lasting - 1)
+    // The first one waiting that the freed place may take: a call may take any, a long-lived stream not a reserved one.
+    const at = pool.waiting.findIndex((entry) => pool.hasRoom(entry.stream.label))
+    if (at >= 0) pool.waiting.splice(at, 1)[0]!.start()
   }
   clearWaitingFor(streams: Set<HelperStream>): void {
     for (const pool of [this.app, this.bot, this.control])
@@ -323,7 +362,12 @@ export class HelperConnection implements EngineConnection {
       // (`refusedStreamWaitMs`), then ends refused, as that one does. A place only a stream of the same caller holds
       // (a thread's subscription, while the snapshot it serves makes its call) may never come free.
       const timer = setTimeout(() => {
-        if (this.slots.withdraw(stream)) stream.failed('refused')
+        if (!this.slots.withdraw(stream)) return
+        logBusy(
+          `here:${this.peer}:${label}`,
+          `no stream place on this computer for ${label}${method ? ` ${method}` : ''} to ${this.peer} after ${engineLimits().refusedStreamWaitMs} ms (${this.slots.describe(label)})`
+        )
+        stream.failed(REFUSED_HERE)
       }, engineLimits().refusedStreamWaitMs)
       timer.unref?.()
       this.slots.enqueue(stream, () => {
@@ -337,6 +381,11 @@ export class HelperConnection implements EngineConnection {
   /** A stream the other side opened (`stream.incoming`), accepted, with the role of the grant it is served under. */
   incoming(handle: number, label: EngineLabel, cls: StreamClass, role?: string): void {
     if (!this.open_ || !this.slots.hasRoom(label)) {
+      if (this.open_)
+        logBusy(
+          `there:${this.peer}:${label}`,
+          `refused a ${label} stream from ${this.peer}: no stream place on this computer (${this.slots.describe(label)})`
+        )
       this.channel.reset(handle, 'refused')
       return
     }

@@ -15,6 +15,7 @@ import { PRIVATE_BOTS_SUBJECT } from '../../../../src/mms/bridge/remote/privateS
 import { BotMarksStore } from '../../../../src/mms/bots/marks/BotMarksStore'
 import { RemoteBotFiles } from '../../../../src/mms/bridge/routed/remoteBotFiles'
 import { RoutedClient } from '../../../../src/mms/bridge/routed/RoutedClient'
+import { engineLimits } from '../../../../src/mms/netEngine/limits'
 import type { ComputerStatus } from '../../../../src/shared/netEngine/computerStatus'
 import { NetError, newId, type NodeId } from '../../../../src/shared/net'
 
@@ -620,7 +621,8 @@ describe('this computer’s bot level on the other computer', () => {
     ['internal', 'unknown']
   ] as const)('from an older computer, an ask that fails with %s leaves it unknown, saying %s', async (code, problem) => {
     const h = harness()
-    h.access.error = new NetError(code)
+    // A busy refusal as the link gives it up: after it already tried again quietly for the whole time it may.
+    h.access.error = code === 'rate_limited' ? new NetError(code, undefined, { details: { waitedMs: engineLimits().busyRetryMs } }) : new NetError(code)
     const registry = await opened(h)
     h.feed().update({ kind: 'snapshot', value: { ...feedOf(KEEPER), level: 'full' } })
     await vi.waitFor(() => expect(levelOf(registry, h.node)).toEqual({ level: undefined, problem }))

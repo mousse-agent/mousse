@@ -1,4 +1,5 @@
 import { NetError, forbiddenReason, type ForbiddenReason, type NodeId } from '../../../shared/net'
+import { busyDetails, type BusySide } from '../../../shared/net/busy'
 import { terminalOffMessage, type RoutedRefusal } from '../../../shared/bridge/routed'
 import { notUsedMessage } from '../../../shared/bridge/computerErrors'
 import { ROUTED_FILES_KEY } from '../../../shared/bridge/threadFiles'
@@ -237,7 +238,9 @@ export function translateNetError(
         node: computer.node,
         name: computer.name,
         // This computer's link refused it before sending anything (`queueFullError`): it can go again as it is.
-        ...((error.details as { queueFull?: unknown } | undefined)?.queueFull === true ? { queueFull: true } : {})
+        ...((error.details as { queueFull?: unknown } | undefined)?.queueFull === true ? { queueFull: true } : {}),
+        // Which limit refused, its value and on which computer, when it said (`BusyDetails`).
+        ...busyFields(error)
       })
     case 'deadline_exceeded':
       return new DomainRpcError('deadline_exceeded', `${computer.name} did not answer in time.`, {
@@ -257,4 +260,11 @@ export function translateNetError(
       })
     }
   }
+}
+
+/** The parts of a busy refusal's `BusyDetails` a person's error carries: the limit, its value, which computer refused. */
+function busyFields(error: unknown): { limit?: string; value?: number; side?: BusySide } {
+  const busy = busyDetails(error)
+  if (!busy) return {}
+  return { limit: busy.limit, ...(busy.value === undefined ? {} : { value: busy.value }), side: busy.side }
 }

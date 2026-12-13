@@ -71,6 +71,12 @@ export interface EngineLimits {
   /** Streams one connection may have open, both directions counted; this computer queues its own opens past it. */
   appStreamsPerConnection: number
   /**
+   * Places of `appStreamsPerConnection` that streams which stay open (subscriptions and tunnels) never take, so a call
+   * always finds one: threads, terminals and lists read from a computer could otherwise hold every place and leave
+   * every call to it busy until they are let go. At most a quarter of the places are kept so.
+   */
+  appCallReserve: number
+  /**
    * The first wait before a stream the other computer refused unread (no room there yet) opens again; each further
    * refusal doubles it, up to `refusedStreamRetryMaxMs`, within the exchange's own deadline.
    */
@@ -82,6 +88,13 @@ export interface EngineLimits {
    * before it says busy (`rate_limited`); within the call's own deadline. Nothing ran there, so it never says offline.
    */
   refusedStreamWaitMs: number
+  /**
+   * How long an exchange keeps opening a stream that is refused for want of a place (here, for `refusedStreamWaitMs`
+   * each time, or there) before it says busy (`rate_limited`), within its own deadline. Nothing ran anywhere, so it
+   * tries again quietly: a short burst of calls, or a connection that is replaced and has to come free, never reaches
+   * the person as an error.
+   */
+  busyRetryMs: number
   /**
    * Bot streams (`mousse.botsub`, `mousse.botrpc`, `mousse.botview`) one connection may have open, counted apart from
    * `appStreamsPerConnection`: a bot open never queues behind thread opens. At most the helper's own bot places (16).
@@ -296,9 +309,11 @@ export const ENGINE_LIMIT_DEFAULTS: Readonly<EngineLimits> = Object.freeze({
   appStreamCreditBytes: 256 * 1024,
   appInteractiveReserveBytes: 1024 * 1024,
   appStreamsPerConnection: 32,
+  appCallReserve: 8,
   refusedStreamRetryFirstMs: 50,
   refusedStreamRetryMaxMs: 1_000,
   refusedStreamWaitMs: 2_000,
+  busyRetryMs: 30_000,
   botStreamsPerConnection: 16,
   controlStreamsPerConnection: 4,
   appStreamQueueBytes: 1024 * 1024,
@@ -385,9 +400,11 @@ export const ENGINE_LIMIT_VARIABLES: Readonly<Record<keyof EngineLimits, string>
   appStreamCreditBytes: 'MOUSSE_NET_ENGINE_APP_STREAM_CREDIT_BYTES',
   appInteractiveReserveBytes: 'MOUSSE_NET_ENGINE_APP_INTERACTIVE_RESERVE_BYTES',
   appStreamsPerConnection: 'MOUSSE_NET_ENGINE_APP_STREAMS_PER_CONNECTION',
+  appCallReserve: 'MOUSSE_NET_ENGINE_APP_CALL_RESERVE',
   refusedStreamRetryFirstMs: 'MOUSSE_NET_ENGINE_REFUSED_STREAM_RETRY_FIRST_MS',
   refusedStreamRetryMaxMs: 'MOUSSE_NET_ENGINE_REFUSED_STREAM_RETRY_MAX_MS',
   refusedStreamWaitMs: 'MOUSSE_NET_ENGINE_REFUSED_STREAM_WAIT_MS',
+  busyRetryMs: 'MOUSSE_NET_ENGINE_BUSY_RETRY_MS',
   botStreamsPerConnection: 'MOUSSE_NET_ENGINE_BOT_STREAMS_PER_CONNECTION',
   controlStreamsPerConnection: 'MOUSSE_NET_ENGINE_CONTROL_STREAMS_PER_CONNECTION',
   appStreamQueueBytes: 'MOUSSE_NET_ENGINE_APP_STREAM_QUEUE_BYTES',
@@ -520,6 +537,9 @@ export function readEngineLimits(env: NodeJS.ProcessEnv): {
   if (limits.keyRetryFirstMs > limits.keyRetryMaxMs)
     for (const key of ['keyRetryFirstMs', 'keyRetryMaxMs'] as const)
       keep(key, 'makes the first wait for the network key longer than the longest')
+  if (limits.busyRetryMs < limits.refusedStreamWaitMs)
+    for (const key of ['busyRetryMs', 'refusedStreamWaitMs'] as const)
+      keep(key, 'makes a refused call give up before it has waited once for a place here')
   if (limits.refusedStreamRetryFirstMs > limits.refusedStreamRetryMaxMs)
     for (const key of ['refusedStreamRetryFirstMs', 'refusedStreamRetryMaxMs'] as const)
       keep(key, 'makes the first wait for a refused stream longer than the longest')

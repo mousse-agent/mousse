@@ -1,4 +1,5 @@
 import { NetError } from '../../../shared/net/errors'
+import { busyError, logBusy } from '../../../shared/net/busy'
 import { engineLimits, helperReadAheadBytes } from '../limits'
 
 /**
@@ -157,6 +158,12 @@ export class AppChannel {
   >()
   private readonly eventListeners = new Set<(event: Json) => void>()
   private readonly closeListeners = new Set<(reason: string) => void>()
+  /**
+   * `stream.open` requests that ran out of time here, by id: a reply that still comes names a stream nobody here
+   * reads, so it is reset at once instead of holding a place on the connection, here and on the other computer,
+   * until the connection closes.
+   */
+  private readonly lateOpens = new Set<number>()
   private nextId = 1
   private granted = 0
   private writable = true
@@ -193,11 +200,18 @@ export class AppChannel {
     const id = this.nextId++
     onId?.(id)
     const frame = jsonFrame({ id, op: name, ...fields })
-    if (this.controlBytes + frame.byteLength > engineLimits().appControlQueueBytes)
-      return Promise.reject(new NetError('rate_limited', 'Too much waiting for the helper.'))
+    if (this.controlBytes + frame.byteLength > engineLimits().appControlQueueBytes) {
+      const limit = engineLimits().appControlQueueBytes
+      logBusy('appControlQueue', `refused a ${name} request to the helper: ${this.controlBytes} bytes already waiting (appControlQueueBytes ${limit})`)
+      return Promise.reject(busyError({ limit: 'appControlQueueBytes', value: limit, side: 'this_computer' }, 'Too much waiting for the helper.'))
+    }
     return new Promise<Json>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id)
+        if (name === 'stream.open') {
+          this.lateOpens.add(id)
+          if (this.lateOpens.size > LATE_OPENS_KEPT) this.lateOpens.delete(this.lateOpens.values().next().value!)
+        }
         reject(new NetError('deadline_exceeded'))
       }, deadlineMs)
       this.pending.set(id, { resolve, reject, timer, onReply })
@@ -450,7 +464,12 @@ export class AppChannel {
     if (!message || typeof message !== 'object') throw new NetError('bad_request')
     if (typeof message.re === 'number') {
       const waiting = this.pending.get(message.re)
-      if (!waiting) return
+      if (!waiting) {
+        // The helper opened a stream this side gave up waiting for: it goes, both ways.
+        if (this.lateOpens.delete(message.re) && typeof message.handle === 'number')
+          this.sendControl(jsonFrame({ id: this.nextId++, op: 'stream.reset', handle: message.handle, code: 'cancelled' }))
+        return
+      }
       this.pending.delete(message.re)
       clearTimeout(waiting.timer)
       if (typeof message.error === 'string') {
@@ -511,6 +530,9 @@ export class AppChannel {
     for (const handle of this.starved.splice(0)) this.topUp(handle)
   }
 }
+
+/** How many `stream.open` requests that ran out of time are remembered, for their late replies (`lateOpens`). */
+const LATE_OPENS_KEPT = 1024
 
 /** The wire's reset codes (`spec/wire.md`); the app's own words map onto them. */
 const WIRE_CODES = new Set([

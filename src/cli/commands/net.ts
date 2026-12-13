@@ -13,7 +13,7 @@ import {
 } from 'node:fs'
 import { flagString } from '../parseArgs'
 import { connectDaemonClient, type DaemonClient } from '../daemonClient'
-import { writeOutput } from '../output'
+import { failureJson, writeOutput } from '../output'
 import { NODE_CAPABILITIES, type NodeCapability } from '../../shared/net/capabilities'
 import { NET_ERRORS, isNetErrorCode, type NetErrorCode } from '../../shared/net/errors'
 import { isId } from '../../shared/net/ids'
@@ -1007,7 +1007,7 @@ export async function runNet(args: ParsedArgs): Promise<void> {
     const failure = netCliFailure(error, method)
     process.stderr.write(
       args.globals.mode === 'json'
-        ? `${JSON.stringify({ code: failure.code, error: failure.error })}\n`
+        ? `${failureJson(failure, error)}\n`
         : `Error [${failure.code}]: ${failure.error}\n`
     )
     process.exitCode = failure.exitCode

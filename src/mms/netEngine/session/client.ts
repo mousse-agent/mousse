@@ -1,4 +1,5 @@
 import { NetError } from '../../../shared/net/errors'
+import { busyError, logBusy } from '../../../shared/net/busy'
 import type {
   BlobId,
   EventId,
@@ -23,6 +24,9 @@ import {
   Channel,
   fromWireError,
   GRANT_ROLE,
+  isBotLabel,
+  isControlLabel,
+  REFUSED_HERE,
   SESSION_FEATURES,
   type EngineConnection,
   type EngineLabel
@@ -372,6 +376,9 @@ export class EngineClient implements BridgeClient {
     const old = this.current
     const prepared: Prepared[] = []
     const moving = new Set<LiveSubscription>()
+    // Once one prepare failed, the others still under way end their streams on `next` as soon as they are ready:
+    // nothing moves, and none may stay open there holding a place.
+    let failed = false
     try {
       // A subscription opened while these prepare (it starts on the old path) is prepared too, until none is
       // left: from the last check to the move nothing waits, so none can open in between.
@@ -382,13 +389,15 @@ export class EngineClient implements BridgeClient {
         await Promise.all(
           fresh.map(async (subscription) => {
             const ready = await subscription.prepare(next, deadlineMs)
-            if (ready) prepared.push(ready)
+            if (ready && failed) ready.abort()
+            else if (ready) prepared.push(ready)
           })
         )
         if (this.state() !== 'open' || !next.isOpen()) throw new NetError('peer_offline')
       }
     } catch (error) {
-      for (const ready of prepared) ready.abort()
+      failed = true
+      for (const ready of prepared.splice(0)) ready.abort()
       throw error
     }
     this.current = next
@@ -480,11 +489,14 @@ export class EngineClient implements BridgeClient {
     return new Promise<EngineMessage>((resolve, reject) => {
       const method = typeof header.method === 'string' ? header.method : undefined
       const on = this.current
+      const startedAt = Date.now()
       let channel: Channel | undefined
       // How many times the other computer refused the stream unread, and whether the exchange waits to open it again.
       let refusals = 0
       let firstRefusal: number | undefined
       let waitingToReopen = false
+      // Who refused the last open: this computer had no place for it (`REFUSED_HERE`), or the other one refused it.
+      let refusedHere = false
       let reopen: ReturnType<typeof setTimeout> | undefined
       const lost = (reason: string): void => finish(linkLost(reason))
       const running = this.running.get(on) ?? new Set<(reason: string) => void>()
@@ -509,8 +521,28 @@ export class EngineClient implements BridgeClient {
         }
       }
       const abort = (): void => finish(new NetError('cancelled'))
-      // Still refused when the time runs out: the other computer is busy, not offline, and nothing ran there.
-      const expire = (): void => finish(new NetError(waitingToReopen ? 'rate_limited' : 'deadline_exceeded'))
+      // Still refused when its time is up: busy, not offline, and nothing ran there. It names which computer refused
+      // and the limit, and the service log says so (`logBusy`).
+      const busy = (): NetError => {
+        const limits = engineLimits()
+        const waitedMs = firstRefusal === undefined ? 0 : Date.now() - firstRefusal
+        // This computer's places for the label's streams (bot and control streams have places of their own).
+        const here = isBotLabel(label)
+          ? ('botStreamsPerConnection' as const)
+          : isControlLabel(label)
+            ? ('controlStreamsPerConnection' as const)
+            : ('appStreamsPerConnection' as const)
+        const details = refusedHere
+          ? { limit: here, value: limits[here], side: 'this_computer' as const }
+          : // Its app's places for calls or its helper's (`STREAMS_PER_CONNECTION`): a stream reset says only that it was refused.
+            { limit: 'streamsPerConnection', side: 'other_computer' as const }
+        logBusy(
+          `exchange:${on.peer}:${details.side}`,
+          `${method ?? label} to ${on.peer} refused as busy by ${details.side === 'this_computer' ? 'this computer' : 'the other computer'} (${details.limit}${refusedHere ? ` ${limits[here]}` : ''}) after ${refusals} tries in ${waitedMs} ms`
+        )
+        return busyError({ ...details, label, refusals, waitedMs })
+      }
+      const expire = (): void => finish(waitingToReopen ? busy() : new NetError('deadline_exceeded'))
       let timer = setTimeout(expire, options.deadlineMs)
       options.signal?.addEventListener('abort', abort, { once: true })
       const failed = (error: unknown): void =>
@@ -525,14 +557,17 @@ export class EngineClient implements BridgeClient {
           if (settled || opened !== channel) return
           // Refused before it was read (no room for another stream there yet, or here: it waited for a place on this
           // side as long as it may): the connection is fine and nothing ran, so the same request opens again after a
-          // short wait, for at most `refusedStreamWaitMs` from the first try, within the deadline. Still refused then:
-          // the other computer is busy.
+          // short wait that grows, quietly, for at most `busyRetryMs` from the first try. Still refused then: busy.
+          // The last try must also end, refused or not, before the deadline (a try may wait `refusedStreamWaitMs` for a
+          // place here), so a short call says busy instead of "did not answer" for a request that never left.
           if (!answered && REFUSED_STREAM.has(reason ?? '') && on.isOpen()) {
             const limits = engineLimits()
             const now = Date.now()
             firstRefusal ??= openedAt
-            const left = firstRefusal + limits.refusedStreamWaitMs - now
-            if (left <= 0) return finish(new NetError('rate_limited'))
+            refusedHere = reason === REFUSED_HERE
+            const left =
+              Math.min(firstRefusal + limits.busyRetryMs, startedAt + options.deadlineMs - limits.refusedStreamWaitMs) - now
+            if (left <= 0) return finish(busy())
             waitingToReopen = true
             const backoff = Math.min(limits.refusedStreamRetryMaxMs, limits.refusedStreamRetryFirstMs * 2 ** refusals++)
             reopen = setTimeout(() => {
@@ -599,9 +634,9 @@ function linkLost(reason: string): NetError {
 /**
  * The reset words of a stream the other computer refused before reading anything (`HelperConnection.incoming` with no
  * room on the connection yet): `refused` as the app says it, `refused_stream` as it crosses the wire. An open that
- * found no place on this side for `refusedStreamWaitMs` (`HelperConnection.open`) ends `refused` too.
+ * found no place on this side for `refusedStreamWaitMs` (`HelperConnection.open`) ends `REFUSED_HERE`.
  */
-const REFUSED_STREAM: ReadonlySet<string> = new Set(['refused', 'refused_stream'])
+const REFUSED_STREAM: ReadonlySet<string> = new Set(['refused', 'refused_stream', REFUSED_HERE])
 
 /** A subscription subscribed again on a renewed connection, waiting to move there. */
 interface Prepared {
@@ -702,11 +737,13 @@ class LiveSubscription {
       })
       const commit = (): void => {
         if (phase !== 'ready') return
+        // Closed or failed while it was being prepared: its stream on the new path goes too. Moved first, it would
+        // stay open there, holding a stream place on both computers for as long as that connection lasts.
+        if (this.stopped) return drop()
         phase = 'moved'
         const old = this.channel
         this.channel = channel
         this.closeChannel(old)
-        if (this.stopped) return drop()
         // From the head the owner gave here: what the old channel already stored is skipped as a repeat.
         this.receiver.close()
         for (const message of early.splice(0)) {

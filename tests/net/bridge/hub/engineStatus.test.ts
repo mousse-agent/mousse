@@ -18,6 +18,8 @@ import { DomainHandlerRegistry, type HandlerContext } from '../../../../src/mms/
 import type { BridgeClient } from '../../../../src/mms/bridge/peers'
 import type { BridgeProfileService } from '../../../../src/mms/bridge/BridgeProfileService'
 import { bridgeCliFailure } from '../../../../src/cli/commands/bridge'
+import { failureJson } from '../../../../src/cli/output'
+import { busyError } from '../../../../src/shared/net/busy'
 import { fixture, cleanup } from './fixture'
 
 afterEach(cleanup)
@@ -187,6 +189,20 @@ describe('what the window and the CLI are told', () => {
     const h = await engineHub('offline')
     const error = await failure(bridgeMethods(h.f.hub())('bridge.hub.projects', { target: h.target }))
     expect(bridgeCliFailure(error)).toEqual({ code: 'computer_offline', error: 'ANIMATRIX is offline.', exitCode: 1 })
+  })
+
+  it('the CLI prints which limit refused a busy request, its value and which computer refused', async () => {
+    // What the link answers when the other computer refused the call by its own limit (`fromWireError`).
+    const h = await engineHub('online', async () => {
+      throw busyError({ limit: 'routedLargeReadsPerCaller', value: 2, side: 'other_computer' })
+    })
+    const error = await failure(bridgeMethods(h.f.hub())('bridge.hub.projects', { target: h.target }))
+    const printed = JSON.parse(failureJson(bridgeCliFailure(error), error)) as Record<string, unknown>
+    expect(printed).toMatchObject({
+      code: 'rate_limited',
+      error: 'ANIMATRIX is busy. Try again in a moment.',
+      details: { limit: 'routedLargeReadsPerCaller', value: 2, side: 'other_computer' }
+    })
   })
 
   it("still gets this computer's own Net errors with their fixed words", async () => {
