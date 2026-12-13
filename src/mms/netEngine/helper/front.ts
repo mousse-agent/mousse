@@ -168,6 +168,8 @@ export class LanFront {
       /** Routes, unbound and port, as `front.bound` answered. */
       onBound?: (answer: Record<string, unknown>) => void
       helperAlive?: () => Promise<boolean>
+      /** This computer's own addresses (tests); `ownAddresses` by default. */
+      ownAddresses?: () => Set<string>
     }
   ) {}
 
@@ -272,7 +274,12 @@ export class LanFront {
     try {
       this.mdns ??= this.options.makeMdns()
       // Answered a little before the helper stops waiting.
-      addrs = (await this.mdns.browse(Math.max(100, waitMs - 100))).slice(0, FOUND_MAX)
+      const found = await this.mdns.browse(Math.max(100, waitMs - 100))
+      const port = this.info?.listenPort
+      // This computer's own record is in what the browse heard: a dial to it only fails the pin check. Another
+      // profile here listens on another port, so it stays.
+      const own = port ? (this.options.ownAddresses ?? ownAddresses)() : undefined
+      addrs = (own ? found.filter((addr) => !isOwn(addr, port!, own)) : found).slice(0, FOUND_MAX)
     } catch (error) {
       this.options.log(`LAN front: mDNS browse failed: ${(error as Error).message}`)
     }
@@ -459,6 +466,24 @@ export class LanFront {
     }
     upstream.once('connect', () => { void forward().catch(finish) })
   }
+}
+
+/** Every address of this computer, loopback included, IPv6 without its zone. */
+export function ownAddresses(
+  interfaces: ReturnType<typeof networkInterfaces> = networkInterfaces()
+): Set<string> {
+  const out = new Set<string>()
+  for (const list of Object.values(interfaces))
+    for (const one of list ?? []) out.add(one.address.replace(/%.*$/u, '').toLowerCase())
+  return out
+}
+
+/** Whether `addr` (`ip:port`, `[ip]:port`) is this computer listening on `port`: on loopback or one of `own`. */
+export function isOwn(addr: string, port: number, own: Set<string>): boolean {
+  const match = /^\[([^\]]+)\]:(\d+)$/u.exec(addr) ?? /^([^:]+):(\d+)$/u.exec(addr)
+  if (!match || Number(match[2]) !== port) return false
+  const ip = match[1]!.replace(/%.*$/u, '').toLowerCase()
+  return own.has(ip) || ip === '::1' || (isIP(ip) === 4 && ip.startsWith('127.'))
 }
 
 /** This computer's addresses an mDNS record lists: every IPv4 and IPv6 one off loopback, not IPv6 link-local. */
