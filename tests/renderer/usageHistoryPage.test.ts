@@ -67,7 +67,8 @@ const laptopLimits = {
 const platformRequest = vi.fn(async (method: string, params: { target?: string } & UsageHistoryRequest): Promise<unknown> => {
   if (method === 'bridge.hub.usageLimits') {
     if (params.target === 'nod_laptop') return laptopLimits
-    if (params.target === 'nod_old') throw Object.assign(new Error('unknown'), { code: 'computer_outdated' })
+    // An older Mousse there refuses the routed read it doesn't know, as the real stack does.
+    if (params.target === 'nod_old') throw Object.assign(new Error('refused'), { code: 'computer_forbidden' })
     if (params.target === 'nod_shy') throw Object.assign(new Error('offline'), { code: 'computer_offline' })
     return { nope: true }
   }
@@ -378,7 +379,7 @@ describe('history across computers', () => {
     await click(tab('Limits'))
     const empty = () => q('[data-testid="usage-empty"]')?.textContent
     await pick('usage-computer', 'Old desktop')
-    expect(empty()).toBe('Update Mousse on Old desktop to see its limits here.')
+    expect(empty()).toBe('Update Mousse on Old desktop to see its limits here. If it’s up to date, allow this computer in Settings → Devices on Old desktop.')
     await pick('usage-computer', 'Shy box')
     expect(empty()).toBe('Shy box didn’t answer. Check that it’s on and Mousse is open.')
     await pick('usage-computer', 'Odd box')
@@ -390,7 +391,7 @@ describe('history across computers', () => {
     await render()
     await click(tab('Limits'))
     expect(q('#usage-limits-panel')!.textContent).toContain('42%')
-    expect([...document.querySelectorAll('[data-testid="usage-remote-note"]')].map((note) => note.textContent)).toEqual(['Update Mousse on Old desktop to see its limits here.'])
+    expect([...document.querySelectorAll('[data-testid="usage-remote-note"]')].map((note) => note.textContent)).toEqual(['Update Mousse on Old desktop to see its limits here. If it’s up to date, allow this computer in Settings → Devices on Old desktop.'])
   })
 
   it("one computer picked on Limits: says to update Mousse there when its Mousse has no limit trends to send, or why it can't read them", async () => {

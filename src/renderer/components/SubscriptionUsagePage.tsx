@@ -300,9 +300,9 @@ export function SubscriptionUsageView({ usage, loading, failed, now, computers, 
   const remoteNotes = picked === ALL_COMPUTERS
     ? (computers?.others ?? []).flatMap((other) => (remoteStatus?.[other.id]?.failed ? [{ id: other.id, text: remoteStatus[other.id]!.failed! }] : []))
     : []
+  // This computer's own reading (or one merged with it that won as fresher): its controls act here.
   const localRow = (row: { provider: ProviderUsage; computerName?: string }) =>
-    !pickedOther && (!row.computerName || row.computerName === computers?.selfName) &&
-    !!usage?.providers.some((provider) => provider.id === row.provider.id)
+    !pickedOther && !fromOthers.has(row.provider) && !!usage?.providers.includes(row.provider)
   // Three sections: working plans as cards; credit balances, API keys, no-data and no-subscription rows in
   // Other usage; signed out and failing rows in Needs attention. A provider still on its way waits
   // where its slot suggests.

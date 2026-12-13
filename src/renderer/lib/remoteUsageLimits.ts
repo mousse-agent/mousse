@@ -60,7 +60,8 @@ function providerOf(value: unknown): AccountUsage | undefined {
         return { ...base, status: 'available', windows: [{ id: 'budget', label: 'Key budget', remainingPercent: budget }] }
       if (accounts.length === 1 && !accounts[0]!.failed) {
         const [account] = accounts as [RemoteAccount]
-        const signedInAs = account.email ? { email: account.email, ...(account.organization ? { organization: account.organization } : {}) } : undefined
+        // Named only when the provider itself named the account (it has a key), never by a proxy's label.
+        const signedInAs = account.key && account.email ? { email: account.email, ...(account.organization ? { organization: account.organization } : {}) } : undefined
         return {
           ...base, status: 'available', windows: account.windows,
           ...(account.plan ? { plan: account.plan } : {}),
@@ -108,7 +109,8 @@ export function remoteUsageFailure(error: unknown, name: string): string {
   const code = (error as { code?: unknown } | null)?.code
   if (typeof code === 'string' && OUTDATED_CODES.has(code)) return `Update Mousse on ${name} to see its limits here.`
   if (typeof code === 'string' && OFFLINE_CODES.has(code)) return `${name} didn’t answer. Check that it’s on and Mousse is open.`
-  if (typeof code === 'string' && FORBIDDEN_CODES.has(code)) return `${name} doesn’t let this computer read its usage. Allow it in Settings → Devices on ${name}.`
+  // An older Mousse there refuses a read it doesn't know with the same plain refusal as a missing permission.
+  if (typeof code === 'string' && FORBIDDEN_CODES.has(code)) return `Update Mousse on ${name} to see its limits here. If it’s up to date, allow this computer in Settings → Devices on ${name}.`
   if (error instanceof RemoteUsageReplyError) return `${name} sent a reply this Mousse can’t read. Update Mousse on both computers.`
   return `Couldn’t read limits from ${name}.`
 }
