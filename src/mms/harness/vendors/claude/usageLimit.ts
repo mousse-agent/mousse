@@ -161,7 +161,7 @@ export function usageLimitFromResult(result: SDKResultMessage, seen: RejectedWin
   if (isUpstreamRateLimitText(text)) return upstreamRateLimitError(text, 'claude', nowMs)
   const seconds = resetSecondsInText(text)
   if (apiStatusOk && /rate_limit_error/.test(text) && seconds !== undefined && /\(reset after/i.test(text)) {
-    return limitError(boundedResetIso(new Date(nowMs + seconds * 1000).toISOString(), nowMs), undefined)
+    return limitError(boundedResetIso(nowMs / 1000 + seconds, nowMs), undefined)
   }
   return undefined
 }

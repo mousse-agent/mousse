@@ -260,13 +260,15 @@ export function isUpstreamRateLimitText(text: string | null | undefined): boolea
   return !!text && (/last upstream error:\s*rate_limit_error/i.test(text) || (/rate_limit_error/.test(text) && /would exceed your account's rate limit/i.test(text)))
 }
 
-const RESET_AFTER_TEXT = /\(reset after\s+(?:(\d+)h)?\s*(?:(\d+)m)?\s*(?:(\d+)s)?\s*\)/i
-const RETRY_AFTER_TEXT = /retry[- ]after[:\s]+(\d+)\s*(?:s\b|sec|seconds?\b)?/i
+// Each unit is one `\s*\d+[hms]` with no overlapping repetition, so a malformed message cannot make the match slow.
+const RESET_AFTER_TEXT = /\(reset after((?:\s*\d{1,9}[hms])+)\s*\)/i
+const RETRY_AFTER_TEXT = /retry[- ]after[:\s]{1,8}(\d{1,9})\b/i
+const UNIT_SECONDS: Record<string, number> = { h: 3600, m: 60, s: 1 }
 
 /** The seconds a refusal's text says until its limit resets ("(reset after 1h2m)", "retry-after: 90"), if it says. */
 export function resetSecondsInText(text: string): number | undefined {
   const after = RESET_AFTER_TEXT.exec(text)
-  if (after && (after[1] || after[2] || after[3])) return Number(after[1] ?? 0) * 3600 + Number(after[2] ?? 0) * 60 + Number(after[3] ?? 0)
+  if (after) return [...after[1]!.matchAll(/(\d+)([hms])/gi)].reduce((sum, [, n, unit]) => sum + Number(n) * UNIT_SECONDS[unit!.toLowerCase()]!, 0)
   const retry = RETRY_AFTER_TEXT.exec(text)
   return retry ? Number(retry[1]) : undefined
 }
@@ -274,7 +276,7 @@ export function resetSecondsInText(text: string): number | undefined {
 /** The usage limit an upstream rate limit in a refusal's text stands for: its reset when the text names one, else an estimate. */
 export function upstreamRateLimitError(text: string, provider: string | undefined, nowMs: number, cause?: unknown, extra: Record<string, unknown> = {}): AppError {
   const seconds = resetSecondsInText(text)
-  const resetsAt = seconds !== undefined ? boundedResetIso(new Date(nowMs + seconds * 1000).toISOString(), nowMs) : undefined
+  const resetsAt = seconds !== undefined ? boundedResetIso(nowMs / 1000 + seconds, nowMs) : undefined
   return usageLimitError({ provider, ...(resetsAt ? { resetsAt } : {}), estimated: resetsAt === undefined }, cause, extra)
 }
 

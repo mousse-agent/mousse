@@ -300,3 +300,14 @@ describe('a gateway refusal whose cause is the upstream rate limit', () => {
     expect(normalizeProviderError(new Error('503 auth_unavailable: no auth available (providers=claude)'), 'claude').code).toBe('provider_unavailable')
   })
 })
+
+describe('a reset time in a gateway refusal', () => {
+  const CAUSE = "503 auth_unavailable (last upstream error: rate_limit_error: This request would exceed your account's rate limit.)"
+
+  it('a malformed or huge reset is read quickly and falls back to an estimate', () => {
+    const started = Date.now()
+    expect(readUsageLimit(normalizeProviderError(new Error(`${CAUSE} (reset after ${' '.repeat(5000)}x`), 'claude'))).toMatchObject({ estimated: true })
+    expect(Date.now() - started).toBeLessThan(500)
+    expect(readUsageLimit(normalizeProviderError(new Error(`${CAUSE} (reset after 999999999h)`), 'claude'))).toMatchObject({ estimated: true })
+  })
+})
