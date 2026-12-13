@@ -189,19 +189,26 @@ describe('CLI with no display', () => {
     const app = { exit: vi.fn() }
     const env: NodeJS.ProcessEnv = { HOME: '/home/me', MOUSSE_CLI: '1', APPIMAGE: '/home/me/Mousse.AppImage' }
     const execve = vi.fn<(file: string, args: string[], env: NodeJS.ProcessEnv) => never>()
-    startCliWithoutDisplay(app, 'linux', env, ['/tmp/.mount_x/mousse', '--cli', '--version'], '/tmp/.mount_x/mousse', execve)
+    startCliWithoutDisplay(app, 'linux', env, ['/tmp/.mount_x/mousse', '--cli', '--version'], '/tmp/.mount_x/mousse', execve, () => {})
     expect(execve).toHaveBeenCalledWith('/tmp/.mount_x/mousse', ['/tmp/.mount_x/mousse', '--cli', '--version', ...headless], env)
   })
 
   it('exits 1 with the switches to use when the new start fails, instead of aborting', () => {
     const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true)
     try {
-      // No execve in this runtime, and one that fails.
-      for (const execve of [null, () => { throw new Error('ENOENT') }]) {
+      // No execve in this runtime, and one that throws on its arguments.
+      for (const execve of [null, () => { throw new Error('bad argument') }]) {
         const app = { exit: vi.fn() }
-        expect(startCliWithoutDisplay(app, 'linux', {}, ['/app/mousse', '--cli'], '/app/mousse', execve as never)).toBe(true)
+        expect(startCliWithoutDisplay(app, 'linux', {}, ['/app/mousse', '--cli'], '/app/mousse', execve as never, () => {})).toBe(true)
         expect(app.exit).toHaveBeenCalledWith(1)
       }
+      // A program that is gone: Node would abort inside execve, so it is never called (the real access check).
+      const app = { exit: vi.fn() }
+      const execve = vi.fn()
+      expect(startCliWithoutDisplay(app, 'linux', {}, ['/gone/mousse', '--cli'], '/gone/mousse', execve as never)).toBe(true)
+      expect(execve).not.toHaveBeenCalled()
+      expect(app.exit).toHaveBeenCalledWith(1)
+      expect(String(stderr.mock.calls.at(-1)?.[0])).toContain('/gone/mousse')
       expect(String(stderr.mock.calls.at(-1)?.[0])).toContain('--ozone-platform=headless --disable-gpu')
     } finally {
       stderr.mockRestore()

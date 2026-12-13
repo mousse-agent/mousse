@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs'
+import { accessSync, constants, existsSync } from 'node:fs'
 import { addToSwitchList, type SwitchCommandLine } from '../shared/chromiumSwitches'
 import { startAfterExit } from './updates/appImageInstall'
 
@@ -76,13 +76,17 @@ export function startCliWithoutDisplay(
   app: { exit(code: number): void },
   platform: NodeJS.Platform, env: NodeJS.ProcessEnv, argv: readonly string[] = process.argv,
   execPath: string = process.execPath,
-  execve: Execve | null = (process as { execve?: Execve }).execve?.bind(process) ?? null
+  execve: Execve | null = (process as { execve?: Execve }).execve?.bind(process) ?? null,
+  canExecute: (path: string) => void = (path) => accessSync(path, constants.X_OK)
 ): boolean {
   const args = noDisplayCliArgs(platform, env, argv)
   if (!args) return false
   let reason = 'this runtime cannot start a program in its place'
   if (execve) {
     try {
+      // Node aborts the process (SIGABRT) when the execve call itself fails, so check the program first: a missing or
+      // unrunnable one gets the message below instead.
+      canExecute(execPath)
       execve(execPath, args, env)
     } catch (error) {
       reason = error instanceof Error ? error.message : String(error)
