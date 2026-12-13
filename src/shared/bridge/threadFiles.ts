@@ -17,6 +17,25 @@ export const ROUTED_FILES_SINCE = { 'orchestrator.send': 11, 'queue.enqueue': 4 
  */
 export const ROUTED_VIDEO_FILES_SINCE = { 'orchestrator.send': 12, 'queue.enqueue': 5 } as const
 
+/**
+ * The key of a routed send that names files sent raw with it (`sentFiles: [{ name, stage }]`): each file is its own value
+ * of the call's send (`routed.send.open`), its bytes on the bulk lane, written to disk as they come and kept in the
+ * thread's own folder (`THREAD_SENT_FILES_FOLDER`), never read whole or held in memory. Never beside `files`. An interim
+ * for large files and videos: the `attachments` of `docs/plans/binary-attachments.md` (slice 3a) replaces it.
+ */
+export const ROUTED_SENT_FILES_KEY = 'sentFiles'
+/** The row versions that added `sentFiles`. */
+export const ROUTED_SENT_FILES_SINCE = { 'orchestrator.send': 14, 'queue.enqueue': 7 } as const
+/** The largest file sent that way, and all of one message's files together (what one device may hold staged at once). */
+export const THREAD_SENT_FILE_BYTES = 2 * 1024 * 1024 * 1024
+export const THREAD_SENT_FILES_BYTES = 4 * 1024 * 1024 * 1024
+/**
+ * Where in a thread's own folder its sent files are kept: `<thread folder>/sent-files/mousse-attachments/<threadId>/
+ * <unique>-<name>`, so they go with the thread (trash, restore, purge, copies) and their paths read as a thread's
+ * attachments (`isThreadAttachmentPath`).
+ */
+export const THREAD_SENT_FILES_FOLDER = 'sent-files'
+
 /** Files in one message. */
 export const THREAD_FILES_MAX = 10
 /**
@@ -72,7 +91,7 @@ export const THREAD_FILE_TYPES: Readonly<Record<string, ThreadFileKind>> = {
   ...kinds('gzip', 'gz tgz'),
   ...kinds('7z', '7z'),
   ...kinds('tar', 'tar'),
-  // Short videos, screen recordings above all, within the same limits as every other file: there is no streaming.
+  // Videos: short ones as `files`, within those limits; long ones as `sentFiles`, streamed to disk.
   ...kinds('mp4', 'mp4 m4v'),
   ...kinds('mov', 'mov'),
   ...kinds('webm', 'webm'),
@@ -138,12 +157,23 @@ export interface ThreadFilesInfo {
   v: 1
   /** Files in one message. */
   maxFiles: number
-  /** Bytes of all of one message's files together. */
+  /** Bytes of all of one message's files together, sent as `files` (base64). */
   maxBytes: number
   /** The extensions taken, lower case, without the dot. */
   extensions: string[]
+  /**
+   * Present: the thread takes files sent raw with the message (`sentFiles`, `ROUTED_SENT_FILES_SINCE`), one file up to
+   * `maxFileBytes` and all of a message's up to `maxBytes`. Absent: an older computer, which takes `files` alone.
+   */
+  sentFiles?: { maxFileBytes: number; maxBytes: number }
 }
 
 export function threadFilesInfo(): ThreadFilesInfo {
-  return { v: 1, maxFiles: THREAD_FILES_MAX, maxBytes: THREAD_FILES_MAX_BYTES, extensions: Object.keys(THREAD_FILE_TYPES).sort() }
+  return {
+    v: 1,
+    maxFiles: THREAD_FILES_MAX,
+    maxBytes: THREAD_FILES_MAX_BYTES,
+    extensions: Object.keys(THREAD_FILE_TYPES).sort(),
+    sentFiles: { maxFileBytes: THREAD_SENT_FILE_BYTES, maxBytes: THREAD_SENT_FILES_BYTES }
+  }
 }

@@ -83,8 +83,11 @@ import { isBotId } from '../../bots/definitions/BotDefinitionStore'
 import { botTerminalOwner } from '../../../shared/bots/personal/terminal'
 import { asDomainError, holdRequest, isHoldId, isWatchId, sentInputs } from '../../browser/viewer/watchedParams'
 import type { RemoteThreadBrowsers } from '../remote/RemoteThreadBrowsers'
-import { checkThreadFiles, keepThreadFiles, withAttachedFiles, type KeptThreadFiles } from './threadFiles'
-import { ROUTED_FILES_KEY } from '../../../shared/bridge/threadFiles'
+import { checkSentThreadFiles, checkThreadFiles, keepSentThreadFiles, keepThreadFiles, withAttachedFiles, type KeptThreadFiles, type SentThreadFile } from './threadFiles'
+import { ROUTED_FILES_KEY, ROUTED_SENT_FILES_KEY, THREAD_FILES_MAX, THREAD_SENT_FILE_BYTES } from '../../../shared/bridge/threadFiles'
+
+/** The routed rows that take files sent raw with the message (`sentFiles`): their sends may hold those files too. */
+const SENT_FILES_METHODS: ReadonlySet<string> = new Set(['orchestrator.send', 'queue.enqueue'])
 
 /** Ids are text of this length at most, as in the protocol handlers. */
 const ID_MAX = 256
@@ -250,7 +253,8 @@ export function validateSendOpen(params: unknown): { send: string; method: strin
     !ROUTED_METHODS[method]!.stageable?.length ||
     !Array.isArray(items) ||
     items.length < 1 ||
-    items.length > ROUTED_STAGED_MAX_PER_CALL
+    // A message's files sent raw with it are values of its send too.
+    items.length > ROUTED_STAGED_MAX_PER_CALL + (SENT_FILES_METHODS.has(method) ? THREAD_FILES_MAX : 0)
   )
     throw new NetError('bad_request')
   return {
@@ -626,9 +630,15 @@ export class OwnerRoutes {
         validate: validateSendOpen,
         handle: (params, context) =>
           track(
-            Promise.resolve().then(() =>
-              this.options.staging!.openSend(params as ReturnType<typeof validateSendOpen>, context.caller.node)
-            )
+            Promise.resolve().then(() => {
+              const opening = params as ReturnType<typeof validateSendOpen>
+              // A message's file sent raw with it may be a long video; its other values are read whole, and are held to
+              // `ROUTED_STAGE_ITEM_BYTES` when the call reads them (`RoutedStaging.resolve`).
+              return this.options.staging!.openSend(
+                SENT_FILES_METHODS.has(opening.method) ? { ...opening, item: THREAD_SENT_FILE_BYTES } : opening,
+                context.caller.node
+              )
+            })
           )
       })
     if (this.options.staging)
@@ -764,6 +774,10 @@ export class OwnerRoutes {
     let marked: RemoteAgentCall | undefined
     // The files a message brought (`files`), kept until the message is refused.
     let keptFiles: KeptThreadFiles | undefined
+    // The files it brought raw (`sentFiles`): values of its send, claimed by their paths, used up with its staged values.
+    let sentFiles: SentThreadFile[] | undefined
+    let sentPaths: Map<string, string> | undefined
+    let sentIds: string[] = []
     // Where the stream of this computer is before the snapshot is read, so no record is marked as already
     // applied that the snapshot does not hold.
     const head =
@@ -812,10 +826,22 @@ export class OwnerRoutes {
         this.largeSaves.add(node)
         savingLarge = true
       }
+      if (SENT_FILES_METHODS.has(method) && params[ROUTED_SENT_FILES_KEY] !== undefined) {
+        if (params[ROUTED_FILES_KEY] !== undefined)
+          throw new DomainRpcError('invalid_params', 'A message carries its files as files or as sentFiles, never both.')
+        sentFiles = checkSentThreadFiles(params[ROUTED_SENT_FILES_KEY])
+      }
+      const sentNamed = sentFiles?.map((file) => file.stage) ?? []
       if (params[ROUTED_STAGED_KEY] !== undefined) {
-        const unstaged = await this.unstage(params, node, method)
+        const unstaged = await this.unstage(params, node, method, sentNamed)
         params = unstaged.params
         stagedIds = unstaged.ids
+      }
+      if (sentFiles) {
+        if (!staging) throw new DomainRpcError('stage_unavailable', 'This computer does not take staged values.')
+        // Claimed where they are, never read here: each byte was checked against its digest as it arrived.
+        sentPaths = await staging.claimFiles(node, sentNamed, method, stagedIds)
+        sentIds = sentNamed
       }
       // A call marked as an agent's (another computer's daemon sets it, never a window or a phone): the owner handles it as
       // an agent's, never as a person's (`remoteAgent.ts`). The mark is taken off before anything else reads the call.
@@ -865,6 +891,18 @@ export class OwnerRoutes {
         const { [ROUTED_FILES_KEY]: sentFiles, ...rest } = params
         if (typeof rest.content !== 'string') throw new DomainRpcError('invalid_params', 'content must be a string.')
         keptFiles = await keepThreadFiles(thread!, checkThreadFiles(sentFiles))
+        params = { ...rest, content: withAttachedFiles(rest.content, keptFiles.entries) }
+      }
+      // Files sent raw with it (`sentFiles`): checked by their names and first bytes, kept in the thread's own folder
+      // (linked to the files that arrived, never read whole), and named in its text as `files` are.
+      if (sentFiles) {
+        const { [ROUTED_SENT_FILES_KEY]: _sent, ...rest } = params
+        if (typeof rest.content !== 'string') throw new DomainRpcError('invalid_params', 'content must be a string.')
+        keptFiles = await keepSentThreadFiles(
+          thread!,
+          this.options.services.threads.getThreadDir(thread!),
+          sentFiles.map((file) => ({ name: file.name, path: sentPaths!.get(file.stage)! }))
+        )
         params = { ...rest, content: withAttachedFiles(rest.content, keptFiles.entries) }
       }
       let result: unknown
@@ -919,8 +957,8 @@ export class OwnerRoutes {
           : this.withTerminalState(node, method, result)
       }
       const bytes = byteLength(reply)
-      if (stagedIds.length) {
-        staging?.consume(stagedIds)
+      if (stagedIds.length || sentIds.length) {
+        staging?.consume([...stagedIds, ...sentIds])
         consumed = true
       }
       // A numbered change is not audited call by call (that would be a row per key press): the terminal's
@@ -1015,6 +1053,7 @@ export class OwnerRoutes {
       slot?.abandon()
       // A call that did not use its staged values up gives them back, so they can be sent in a call that does.
       if (stagedIds.length && !consumed) staging?.release(stagedIds)
+      if (sentIds.length && !consumed) staging?.release(sentIds)
       if (entered) this.leaveLargeRead(node)
       if (savingLarge) this.largeSaves.delete(node)
     }
@@ -1087,14 +1126,16 @@ export class OwnerRoutes {
   private async unstage(
     params: Record<string, unknown>,
     node: NodeId,
-    method: string
+    method: string,
+    sentFiles: readonly string[] = []
   ): Promise<{ params: Record<string, unknown>; ids: string[] }> {
     const { staging } = this.options
     if (!staging)
       throw new DomainRpcError('stage_unavailable', 'This computer does not take staged values.')
     const named = params[ROUTED_STAGED_KEY] as Record<string, string>
     const ids = Object.values(named)
-    const bytes = await staging.resolve(node, ids, method)
+    // The files the call names as sent raw (`sentFiles`) are the rest of the same send.
+    const bytes = await staging.resolve(node, ids, method, sentFiles)
     const { [ROUTED_STAGED_KEY]: _staged, ...rest } = params
     const filled: Record<string, unknown> = { ...rest }
     for (const [key, id] of Object.entries(named)) {
