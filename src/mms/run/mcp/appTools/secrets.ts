@@ -57,7 +57,7 @@ const REQUEST_DEFINITION: Tool = {
 const RUN_DEFINITION: Tool = {
   name: 'secret_run',
   description: [
-    'Run one shell command in the thread\'s project folder with secrets the user gave this thread (through secret_request, or shared with /secform).',
+    'Run one shell command in the thread\'s project folder (or, with no project, the folder you work in) with secrets the user gave this thread (through secret_request, or shared with /secform).',
     'Each secret is the environment variable of its name (as: "env", the default), or a private file whose path is in NAME_FILE',
     '(as: "file"); the file is deleted when the command ends. Refer to the variable in the command (e.g. "$HF_TOKEN"), never the value.',
     'The output comes back with every secret masked, and Authorization headers hidden.',
@@ -78,12 +78,22 @@ const RUN_DEFINITION: Tool = {
   })
 }
 
-function runAvailable(turn: AppToolTurn): true | string {
+const NO_FOLDER = 'secret_run has no folder to run in: this thread has no project, and its agent has no working folder yet.'
+
+/**
+ * The folder `secret_run` runs in: a bot's files folder; a thread's project folder; and for a thread with no project, the
+ * folder its agent works in, where its own shell commands run (`AppToolHost.commandFolderFor`), as `background_run` does.
+ */
+function runFolder(host: AppToolHost, turn: AppToolTurn, threadId: string, runId: string): string | undefined {
+  if (turn.bot) return turn.bot.workspace?.files
+  return turn.projectPath ?? host.commandFolderFor?.(threadId, runId)
+}
+
+function runAvailable(host: AppToolHost, turn: AppToolTurn): true | string {
   if (turn.modeFacts.readOnly) return 'secret_run runs a command, which this mode does not allow. Ask for the secret now, and use it in a turn that may run commands.'
   // A personal bot runs it from its files folder, as its commands run.
   if (turn.bot) return turn.bot.workspace?.files ? true : 'secret_run needs your files folder, and this bot has none.'
-  if (!turn.projectPath) return 'secret_run needs a project folder, and this thread has none.'
-  return true
+  return runFolder(host, turn, turn.threadId, turn.runId) ? true : NO_FOLDER
 }
 
 const text = (value: unknown, max: number): string => (typeof value === 'string' ? value.trim().slice(0, max) : '')
@@ -138,8 +148,8 @@ export function secretTools(host: AppToolHost): MousseTool[] {
     const threadId = secretThreadOf(ctx, ctx.transport === 'mcp' ? ctx.caller.threadId : ctx.turn.threadId) as string
     const service = secrets()
     if (!service) return { text: 'secret_run is not available here.', isError: true }
-    const cwd = ctx.turn.bot ? ctx.turn.bot.workspace?.files : ctx.turn.projectPath
-    if (!cwd) return { text: ctx.turn.bot ? 'secret_run needs your files folder, and this bot has none.' : 'secret_run needs a project folder, and this thread has none.', isError: true }
+    const cwd = runFolder(host, ctx.turn, ctx.transport === 'mcp' ? ctx.caller.threadId : ctx.turn.threadId, ctx.transport === 'mcp' ? ctx.caller.runId : ctx.turn.runId)
+    if (!cwd) return { text: ctx.turn.bot ? 'secret_run needs your files folder, and this bot has none.' : NO_FOLDER, isError: true }
     const command = typeof args.command === 'string' ? args.command : ''
     if (!command.trim()) return { text: 'A command is required.', isError: true }
     if (command.length > 16_000) return { text: 'The command is too long.', isError: true }
@@ -251,8 +261,8 @@ export function secretTools(host: AppToolHost): MousseTool[] {
       botDescription: 'Run a command from your files folder with secrets your owner gave you (secret_request, or shared with /secform): each as an environment variable (default) or a private file, by name. Its output is masked. It runs without asking first, as your other commands do: from your files folder, with none of your owner\'s other settings or credentials, only the secrets you name. With your command sandbox on it runs there (only your folders, and the network as your owner set it); with it off, like your owner\'s own commands. Use it only for the work your owner asked for.',
       class: 'mutation',
       listed: () => Boolean(secrets()),
-      available: (turn) => (secrets() ? runAvailable(turn) : 'secret_run is not available here.'),
-      offered: (turn) => runAvailable(turn) === true && Boolean(secrets()),
+      available: (turn) => (secrets() ? runAvailable(host, turn) : 'secret_run is not available here.'),
+      offered: (turn) => runAvailable(host, turn) === true && Boolean(secrets()),
       describe: (args) => `Ran a command with ${Array.isArray(args.secrets) ? args.secrets.map((entry) => (entry && typeof entry === 'object' ? String((entry as Record<string, unknown>).name ?? '') : '')).filter(Boolean).join(', ') : 'a secret'}`,
       handler: (args, ctx) => runCommand(args, ctx)
     },

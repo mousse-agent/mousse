@@ -19,7 +19,7 @@ const ROWS: Array<[string, AppToolTurn, boolean, boolean]> = [
   ['Agent mode', turn({}), true, true],
   ['a read-only turn: a request card only', turn({ readOnly: true }), true, false],
   ['a subagent, as its parent', turn({ subagent: true }), true, true],
-  ['no project folder', turn({ projectPath: undefined }), true, false]
+  ['no project and no working folder', turn({ projectPath: undefined }), true, false]
 ]
 
 describe('the secret tools', () => {
