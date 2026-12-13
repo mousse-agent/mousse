@@ -183,7 +183,10 @@ held in memory or copied byte by byte. `net.info` advertises the limits as
 `botFiles: { v: 1, maxFileBytes: 2147483648, maxBytes: 4294967296 }` (one
 file, and all of one message's files). An older computer has no `botFiles`
 and takes what its `bots.send.open` version says: 50 MiB a file at version 2,
-25 MiB at version 1. Any computer also refuses a send, before any byte, when
-holding it would leave less than 1 GiB free on its disk: `conflict` with
-reason `stage_no_room`, and a message that says how much is free. Reading a
-bot's file back (`bots.chat.file`) still stops at 50 MiB.
+25 MiB at version 1. A larger file is refused when the send is opened, before
+any byte: `too_large` with reason `stage_too_large`. The computer also refuses
+a send, before any byte, when holding it would leave less than 1 GiB free on
+its disk: `conflict` with reason `stage_no_room`, and a message that says how
+much is free. A send is kept an hour after it was opened, and for as long as
+its bytes keep coming, so a slow upload is never dropped while it moves.
+Reading a bot's file back (`bots.chat.file`) still stops at 50 MiB.

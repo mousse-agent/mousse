@@ -23,7 +23,7 @@ import {
   type ReceivedSendEvent,
   type ReceivedSendState
 } from '../../../../src/mms/bridge/routed/staging'
-import { ROUTED_STAGE_PART_BYTES, routedNetMethod, routedVersions } from '../../../../src/shared/bridge/routed'
+import { ROUTED_STAGE_ITEM_BYTES, ROUTED_STAGE_PART_BYTES, routedNetMethod, routedVersions } from '../../../../src/shared/bridge/routed'
 import { NetError, newId, type NodeId } from '../../../../src/shared/net'
 import { cleanup } from '../hub/fixture'
 import { routedOwner, testClock } from './routedFixture'
@@ -96,6 +96,9 @@ describe('routed.send.open', () => {
       { send: sendId(), method: 'orchestrator.send', items: [item], more: 1 }
     ])
       expect(() => validateSendOpen(bad)).toThrow(NetError)
+    // A value larger than this computer takes is the staging's to refuse, with the limit in its words.
+    const large = { size: ROUTED_STAGE_ITEM_BYTES + 1, blob: item.blob }
+    expect(validateSendOpen({ send: sendId(), method: 'orchestrator.send', items: [large] }).items).toEqual([large])
   })
 
   it('accepts a message once every value is in, and answers a retry with the first receipt without taking bytes again', async () => {
@@ -171,7 +174,7 @@ describe('routed.send.open', () => {
     ).toMatchObject({ ok: false, error: { code: 'stage_full' } })
     expect(await openOver(f, { send: sendId(), method: 'orchestrator.send', items: [{ size: 301 * 1024, blob: digest(big) }] })).toMatchObject({
       ok: false,
-      error: { code: 'stage_too_large' }
+      error: { code: 'stage_too_large', message: expect.stringContaining('300 KB') }
     })
     expect(staging!.used(f.callerNode)).toBe(before)
   }, 120_000)
@@ -321,6 +324,32 @@ describe('routed.send.open', () => {
   }, 120_000)
 })
 
+describe('a send that takes longer than the hour', () => {
+  it('is kept with every value of it while its bytes keep coming, and goes an hour after they stop', async () => {
+    const clock = testClock()
+    const { f, staging } = await routedOwner({ staging: { saveBytes: 4 * P } as never, clock })
+    const bytes = Buffer.from(Array.from({ length: 40 * P }, (_, i) => (i * 7) % 251))
+    const other = Buffer.alloc(P, 9)
+    const manifest = { send: sendId(), method: 'orchestrator.send', items: [{ size: bytes.length, blob: digest(bytes) }, { size: other.length, blob: digest(other) }] }
+    const [first, second] = opened(staging!.openSend(manifest, f.callerNode)).items
+    // A slow link: a little more every twelve minutes, two hours in all, the second value not started.
+    const write = staging!.beginWrite(f.callerNode, first!.stage, 0, bytes.length)
+    for (let at = 0; at < bytes.length; at += 4 * P) {
+      write.write(bytes.subarray(at, at + 4 * P))
+      await write.drained!()
+      clock.advance(12 * 60_000)
+      staging!.sweep()
+    }
+    await write.commit()
+    await writeAll(staging!, f.callerNode, second!.stage, other)
+    expect(opened(staging!.openSend(manifest, f.callerNode)).state).toBe('complete')
+    // Nothing more comes for an hour: it goes.
+    clock.advance(61 * 60_000)
+    staging!.sweep()
+    expect(staging!.used(f.callerNode)).toBe(0)
+  }, 120_000)
+})
+
 /**
  * A message's files to a bot, sent with it (`bots.send.open`, the bytes on the bulk lane, then `bots.chat.send` naming
  * them as `sent`): the same send path as a thread call's values, behind the bot gate, each send bound to the device that
@@ -360,6 +389,9 @@ describe("a message's files to a bot, sent with it", () => {
     const full = await failure(botCall(f, 'bots.send.open', { botId: bots!.botId, send: sendId(), items: manifestOf([file, png(250 * 1024, 2)]) }))
     // (This link passes on no reason but a forbidden one; the engine's passes it on.)
     expect(full).toMatchObject({ code: 'conflict' })
+    // A file over the 2 GiB a bot takes from another device: too large, said so before the call is taken.
+    const huge = await failure(botCall(f, 'bots.send.open', { botId: bots!.botId, send: sendId(), items: [{ size: 2 * 1024 ** 3 + 1, blob: digest(file) }] }))
+    expect(huge).toMatchObject({ code: 'too_large' })
     expect(staging!.used(f.callerNode)).toBe(0)
   }, 120_000)
 

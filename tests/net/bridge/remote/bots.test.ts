@@ -210,7 +210,7 @@ describe('bot method params', () => {
     bad('bots.stage', { botId: BOT, clientRequestId: 's1', offset: 0, dataB64: 'aGk=', name: 'a.png', size: 1 })
   })
 
-  it('takes a bot\'s file as large as one attached on its computer (50 MiB) ahead of a message or read back, and up to 2 GiB sent with one', () => {
+  it('takes a bot\'s file as large as one attached on its computer (50 MiB) ahead of a message or read back, and larger sent with one', () => {
     const STAGE = `bst_${'a'.repeat(32)}`
     const BLOB = `blb_${'c'.repeat(64)}`
     const GiB = 1024 ** 3
@@ -218,14 +218,16 @@ describe('bot method params', () => {
     const rows: Array<[RemoteBotMethod, number, (bytes: number) => Record<string, unknown>]> = [
       ['bots.stage', MAX_BOT_CHAT_ATTACHMENT_BYTES, (size) => ({ botId: BOT, clientRequestId: 's1', offset: 0, dataB64: 'aGk=', name: 'a.png', size })],
       ['bots.stage', MAX_BOT_CHAT_ATTACHMENT_BYTES, (offset) => ({ botId: BOT, clientRequestId: 's2', offset, dataB64: 'aGk=', stage: STAGE })],
-      // Its bytes go to disk as they come: a long video.
-      ['bots.send.open', 2 * GiB, (size) => ({ botId: BOT, send: `snd_${'b'.repeat(32)}`, items: [{ size, blob: BLOB }] })],
       ['bots.chat.file', MAX_BOT_CHAT_ATTACHMENT_BYTES, (offset) => ({ botId: BOT, path: 'clip.mov', offset })]
     ]
     for (const [method, limit, params] of rows) {
       for (const bytes of [25 * 1024 * 1024 + 1, limit]) expect(validateRemoteBotParams(method, params(bytes))).toBeTruthy()
       bad(method, params(limit + 1))
     }
+    // A file sent with a message goes to disk as it comes, so it may be a long video. One over the 2 GiB a bot takes is
+    // refused when the send is opened, as too large (`sendManifest.test.ts`), not as a bad call.
+    const send = (size: number) => ({ botId: BOT, send: `snd_${'b'.repeat(32)}`, items: [{ size, blob: BLOB }] })
+    for (const bytes of [25 * 1024 * 1024 + 1, 2 * GiB, 2 * GiB + 1]) expect(validateRemoteBotParams('bots.send.open', send(bytes))).toBeTruthy()
   })
 
   it('takes the files of a send by their ids and names, and a send of up to ten files of a size and digest each', () => {

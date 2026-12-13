@@ -369,7 +369,8 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
       break
     }
     // A send of a message's files: its id, and each file's size and digest, in order. A file may be a long video: its bytes
-    // are written to disk as they come, never held in memory.
+    // are written to disk as they come, never held in memory. One over `REMOTE_BOT_SENT_FILE_BYTES` is refused before the
+    // call is taken, as too large (`stage_too_large`), not here.
     case 'bots.send.open': {
       ok(isSendId(p.send))
       const items = p.items
@@ -379,7 +380,7 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
           items.length <= MAX_BOT_CHAT_ATTACHMENTS &&
           items.every((item: unknown) => {
             const file = (item && typeof item === 'object' && !Array.isArray(item) ? item : {}) as Record<string, unknown>
-            return Object.keys(file).sort().join() === 'blob,size' && whole(file.size, 1, REMOTE_BOT_SENT_FILE_BYTES) && isBlobId(file.blob)
+            return Object.keys(file).sort().join() === 'blob,size' && whole(file.size, 1, Number.MAX_SAFE_INTEGER) && isBlobId(file.blob)
           })
       )
       break
@@ -992,7 +993,7 @@ async function answeredOrRefused<T>(answer: () => Promise<T>): Promise<T> {
 
 /** Words for a refusal of a message's files, as a device shows them; the routed staging's own speak of threads. */
 const SEND_REFUSALS: Record<string, string> = {
-  stage_too_large: 'That file is larger than another device may send.',
+  stage_too_large: `That file is larger than the ${REMOTE_BOT_SENT_FILE_BYTES / 1024 ** 3} GB another device may send a bot.`,
   stage_full: 'Too many files are on their way. Send again when these are sent.',
   stage_unavailable: 'The computer could not keep that file. Try again shortly.',
   stage_not_found: 'That file is no longer held. Send it again.',

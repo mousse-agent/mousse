@@ -190,6 +190,9 @@ const writeRefused = (reason: 'stage_not_found' | 'stage_offset' | 'stage_corrup
 /** What a running digest says once fed every byte of a value: its digest as the value names it. */
 const digestOf = (hash: Hash): string => `blb_${hash.copy().digest('hex')}`
 
+/** How often bytes coming in for a send keep it, and its other values, another `ROUTED_STAGE_TTL_MS`. */
+const SEND_KEPT_EVERY_MS = 60_000
+
 /** How much of a file one read takes, when a value is read back (its saved start after a restart, or for its call). */
 const READ_CHUNK_BYTES = 1024 * 1024
 
@@ -288,9 +291,13 @@ interface Row {
 }
 
 const refusal = (code: string, message: string): RoutedReply => ({ ok: false, error: { code, message } })
-/** Bytes as a person reads them: `1.4 GB`, `350 MB`. */
+/** Bytes as a person reads them: `1.4 GB`, `2 GB`, `350 MB`, `300 KB`. */
 const shownBytes = (bytes: number): string =>
-  bytes >= 1024 ** 3 ? `${(bytes / 1024 ** 3).toFixed(1)} GB` : `${Math.max(0, Math.floor(bytes / 1024 ** 2))} MB`
+  bytes >= 1024 ** 3
+    ? `${Number((bytes / 1024 ** 3).toFixed(1))} GB`
+    : bytes >= 1024 ** 2
+      ? `${Math.floor(bytes / 1024 ** 2)} MB`
+      : `${Math.max(0, Math.floor(bytes / 1024))} KB`
 const notHeld = (stage: string): DomainRpcError =>
   new DomainRpcError('stage_not_found', 'That staged value is no longer held. Send it again.', { stage })
 
@@ -1070,7 +1077,7 @@ export class RoutedStaging {
 
   /** Refuses new values of `size` in all, the largest `largest`, that would go over a limit (one value's: `item`). */
   private admit(size: number, caller: NodeId, largest = size, item = this.item): RoutedReply | undefined {
-    if (largest > item) return refusal('stage_too_large', `That value is larger than the ${item / 1024 / 1024} MiB a computer may stage.`)
+    if (largest > item) return refusal('stage_too_large', `That is larger than the ${shownBytes(item)} this computer takes from another device.`)
     if (this.used(caller) + size > this.perCaller)
       return refusal(
         'stage_full',
@@ -1145,10 +1152,20 @@ export class RoutedStaging {
       this.removeFile(entry.id)
     }
     this.save(entry)
-    // The send a value belongs to moves with it.
+    // The send a value belongs to moves with it, and bytes coming in keep it and all its values another hour (at most a
+    // write a minute): an upload that takes longer than the hour is never swept while it moves.
     const of = this.sendOf(entry.id)
     const send = of && this.getSend(of.caller, of.send)
-    if (send) this.refreshSend(send)
+    if (!send) return
+    if (send.state !== 'accepted' && entry.touched_at - send.touched_at >= SEND_KEPT_EVERY_MS) {
+      send.touched_at = entry.touched_at
+      this.touch(this.itemsOf(send.caller, send.send), send.touched_at)
+      this.options.db.transaction(() => {
+        this.options.db.charge(1)
+        this.options.db.database.prepare('UPDATE routed_send SET touched_at=? WHERE caller=? AND send=?').run(send.touched_at, send.caller, send.send)
+      })
+    }
+    this.refreshSend(send)
   }
 
   private pathOf(id: string): string {
