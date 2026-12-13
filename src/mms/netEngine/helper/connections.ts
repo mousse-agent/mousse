@@ -222,17 +222,17 @@ class SlotPool {
   readonly waiting: Array<{ stream: HelperStream; start: () => void }> = []
   constructor(
     private readonly cap: () => number,
-    /** Places only calls may take: long-lived streams stop short of them. Always leaves long-lived streams one. */
+    /** Places only calls may take: long-lived streams stop short of them. At most a quarter of the places. */
     private readonly reserve: () => number = () => 0
   ) {}
   hasRoom(label: EngineLabel): boolean {
-    const cap = this.cap()
-    if (this.live >= cap) return false
-    return !LONG_LIVED.has(label) || this.lasting < cap - Math.min(this.reserve(), cap - 1)
+    if (this.live >= this.cap()) return false
+    return !LONG_LIVED.has(label) || this.lasting < this.lastingCap()
   }
-  /** The places long-lived streams may take, of `cap`. */
+  /** The places long-lived streams may take: all but the reserve, which a connection with few places keeps small. */
   lastingCap(): number {
-    return this.cap() - Math.min(this.reserve(), this.cap() - 1)
+    const cap = this.cap()
+    return cap - Math.min(this.reserve(), Math.floor(cap / 4))
   }
 }
 

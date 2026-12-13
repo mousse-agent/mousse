@@ -73,7 +73,7 @@ export interface EngineLimits {
   /**
    * Places of `appStreamsPerConnection` that streams which stay open (subscriptions and tunnels) never take, so a call
    * always finds one: threads, terminals and lists read from a computer could otherwise hold every place and leave
-   * every call to it busy until they are let go. Long-lived streams always keep at least one place.
+   * every call to it busy until they are let go. At most a quarter of the places are kept so.
    */
   appCallReserve: number
   /**
