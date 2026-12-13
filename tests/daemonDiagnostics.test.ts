@@ -3,6 +3,7 @@ import { tmpdir } from 'os'
 import { join } from 'path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createProcessFailureHandlers, DAEMON_LOG_RELATIVE_PATH, daemonStopCauseOf, installDaemonDiagnostics, isStorageFullError, noteDaemonStopCause } from '../src/cli/daemonDiagnostics'
+import { ResourceLifecycleError } from '../src/mms/lifecycle/ResourceLifecycleStore'
 import { RunStoreError } from '../src/mms/run/db/RunStoreError'
 import { normalizeAppError } from '../src/shared/errors'
 import { logError, logWarn, setDiagSink } from '../src/mms/log/diag'
@@ -133,6 +134,20 @@ describe('process failure handlers', () => {
     expect(noted).toEqual([cause])
     expect(() => noteDaemonStopCause({ mms: { noteStopCause: () => { throw new Error('disk full') } } }, reason)).not.toThrow()
     expect(() => noteDaemonStopCause({ mms: null }, reason)).not.toThrow()
+  })
+
+  // One thread's gate left empty by a full disk (#3078): the service restarted every 15 to 60 s, meeting it again each time.
+  it('keeps running when one thread\'s lifecycle gate fails', async () => {
+    const { lines, deps, handlers } = setup()
+    handlers.onUncaughtException(new ResourceLifecycleError('busy', 'Lifecycle gate is being published or requires recovery'))
+    await new Promise((resolve) => setTimeout(resolve, 40))
+    expect(deps.shutdown).not.toHaveBeenCalled()
+    expect(deps.exit).not.toHaveBeenCalled()
+    expect(lines[0]).toContain('[warn:daemon] a thread\'s lifecycle gate failed, kept running')
+    expect(lines[0]).toContain('requires recovery')
+
+    handlers.onUncaughtException(new Error('crash'))
+    await vi.waitFor(() => expect(deps.exit).toHaveBeenCalledWith(1))
   })
 
   it('keeps running when a child program\'s pipe fails to start reading, and only then', async () => {
