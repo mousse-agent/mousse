@@ -34,7 +34,7 @@ import type { BotModelPick, BotModelSlots } from '../../../shared/bots/personal/
 import { botDevicesView, type BotDevicesSource } from '../../bots/deviceMethods'
 import { BOT_FILE_MAX_WIDTH, BOT_FILE_MIN_WIDTH, BOT_STAGE_PART_BYTES, REMOTE_BOT_FILE_BYTES, REMOTE_BOT_FILE_PAGE_BYTES, REMOTE_BOT_LARGE_FILE_BYTES, isBotFileRef, isBotFolderRef, isBotStageId, isShownFileRef, parseShownFileRef, shownFileRef } from '../../../shared/bots/personal/remoteFiles'
 import { WEB_PICTURE_MAX_BYTES } from '../../net-public/publicImageFetch'
-import { botFileRef, devicePictureFiles, listBotFolder, openInside, readBotFilePage, readShownPicture, remoteFileType, sniffImage } from './botFiles'
+import { botFileRef, devicePictureFiles, listBotFolder, openBotFileWhole, openInside, openShownPictureWhole, readBotFilePage, readShownPicture, remoteFileType, sniffImage, type WholeBotFile } from './botFiles'
 import { shownInOwnWords, type ShowingMessage } from '../../bots/chat/messagePictures'
 import type { PictureInfo } from '../../../shared/pictureInfo'
 import { webImageAddress } from '../../../shared/replyImages'
@@ -1049,6 +1049,31 @@ function settingRefusal(error: unknown): never {
  */
 export function botDeviceLimitFrom(policy: { get(node: NodeId): { maxPermissionMode: PermissionMode } }): (node: string) => PermissionMode {
   return (node) => policy.get(node as NodeId).maxPermissionMode
+}
+
+/**
+ * A bot's file opened whole for one stream on the bulk lane (`mousse.blob` `{ t: 'botFile' }`), as `bots.chat.file` reads
+ * it a page at a time: a file of the bot's files folder up to `REMOTE_BOT_LARGE_FILE_BYTES`, or a picture a message of
+ * the bot shows (`shownFileRef`, checked with `checkShownPicture`). `recheck` makes that message's check again, for each
+ * chunk; the gate of the call itself is the caller's. Refused as the call is.
+ */
+export async function openRemoteBotFile(
+  port: Pick<RemoteBotsPort, 'filesFolderOf' | 'checkShownPicture'>,
+  botId: string,
+  path: string
+): Promise<{ file: WholeBotFile; recheck(): void }> {
+  try {
+    if (!isShownFileRef(path))
+      return { file: await openBotFileWhole(port.filesFolderOf(botId), path, { limit: REMOTE_BOT_LARGE_FILE_BYTES }), recheck: () => void refusing(() => port.filesFolderOf(botId)) }
+    const shown = parseShownFileRef(path)
+    if (!shown) throw new NetError('stream_unknown', 'This file is no longer on the computer.')
+    const recheck = (): void => port.checkShownPicture(botId, shown.messageId, shown.path)
+    recheck()
+    const file = await openShownPictureWhole(shown.path)
+    return { file, recheck: () => refusing(recheck) }
+  } catch (error) {
+    refusal(error)
+  }
 }
 
 export function remoteBotMethods(options: {

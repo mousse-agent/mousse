@@ -1,4 +1,5 @@
 import { ROUTED_PAGES_CALLER_BYTES } from '../../../shared/bridge/routed'
+import { REMOTE_BOT_LARGE_FILE_BYTES } from '../../../shared/bots/personal/remoteFiles'
 import { NetError } from '../../../shared/net/errors'
 import { busyError, logBusy } from '../../../shared/net/busy'
 import type {
@@ -276,7 +277,9 @@ export class EngineClient implements BridgeClient {
     let size = -1,
       received = 0
     await this.exchange('mousse.blob', { t: 'reply', id }, [], {
+      // From the last chunk that came, as the computer counts it.
       deadlineMs: engineLimits().blobDeadlineMs,
+      idle: true,
       signal: options?.signal,
       until: 'done',
       onMessage: (message) => {
@@ -293,6 +296,41 @@ export class EngineClient implements BridgeClient {
     const whole = Buffer.concat(chunks)
     if (whole.length !== bytes) throw new NetError('bad_request')
     return whole
+  }
+
+  /**
+   * A bot's file read whole (`mousse.blob` `{ t: 'botFile', botId, path }`): its raw bytes in one stream, where
+   * `bots.chat.file` carries 40 KiB of base64 per call. A stream larger than a bot's file may be, or that carries more
+   * than it said, is refused as it comes. It gives up only when nothing has come for `blobDeadlineMs`.
+   */
+  async getBotFile(botId: string, path: string, options?: { signal?: AbortSignal }): Promise<{ bytes: Uint8Array; mime: string; name: string }> {
+    const chunks: Uint8Array[] = []
+    let size = -1,
+      received = 0,
+      mime = 'application/octet-stream',
+      name = ''
+    await this.exchange('mousse.blob', { t: 'botFile', botId, path }, [], {
+      // From the last chunk that came: a file of up to 50 MiB on a slow link that keeps moving gets there.
+      deadlineMs: engineLimits().blobDeadlineMs,
+      idle: true,
+      signal: options?.signal,
+      until: 'done',
+      onMessage: (message) => {
+        if (message.header.t === 'blob') {
+          size = Number(message.header.bytes)
+          if (!Number.isSafeInteger(size) || size < 0 || size > REMOTE_BOT_LARGE_FILE_BYTES) throw new NetError('bad_request')
+          if (typeof message.header.mime === 'string') mime = message.header.mime
+          if (typeof message.header.name === 'string') name = message.header.name
+        } else if (message.header.t === 'bytes' && message.parts[0]) {
+          received += message.parts[0].byteLength
+          if (size < 0 || received > size) throw new NetError('bad_request')
+          chunks.push(message.parts[0])
+        }
+      }
+    })
+    const whole = Buffer.concat(chunks)
+    if (whole.length !== size) throw new NetError('bad_request')
+    return { bytes: whole, mime, name }
   }
 
   async append(

@@ -42,7 +42,7 @@ import { RemoteThreadBrowsers } from './remote/RemoteThreadBrowsers'
 import type { BotReachPort } from '../protocol/botReachPort'
 import type { BotDeviceChoice } from '../../shared/bots/personal/deviceAccess'
 import { remoteListMethods } from './remote/RemoteLists'
-import { botDeviceLimitFrom, botOfSendMethod, remoteBotMethods } from './remote/RemoteBots'
+import { botDeviceLimitFrom, botOfSendMethod, openRemoteBotFile, remoteBotMethods } from './remote/RemoteBots'
 import { BotStaging, stagedFileLost } from './remote/botStaging'
 import { cleanDeviceName } from '../../shared/bridge/editorAsk'
 import { phoneSpeechMethods } from './remote/speech'
@@ -67,11 +67,12 @@ import { RoutedStaging } from './routed/staging'
 import { routedStreamsPort } from './routed/streamsPort'
 import { isPrivateKey, PRIVATE_STREAM_END, privateRecordSubject, type PrivateSpec } from './remote/privateStreams'
 import { BOT_STREAM_KINDS, isBotStreamKind, ROUTED_STREAM_KINDS, routedNetMethod } from '../../shared/bridge/routed'
-import type { HeldReplyRead, StagedWrite } from '../netEngine/session/host'
+import type { BotFileRead, HeldReplyRead, StagedWrite } from '../netEngine/session/host'
+import { busyError } from '../../shared/net/busy'
 import { deviceLabelOf, deviceNameOf } from './routed/deviceName'
 import { clearDeviceRules, deviceActivityOf, messageSendersOf, validateActivityParams } from './deviceActivity'
 import type { BridgeActivityMethod, BridgeActivityParams } from '../../shared/bridge/deviceActivity'
-import { BOT_FILE_PICTURES_VERSION } from '../../shared/bots/personal/remoteFiles'
+import { BOT_FILE_BLOB_READS_PER_CALLER, BOT_FILE_PICTURES_VERSION } from '../../shared/bots/personal/remoteFiles'
 
 /** Actual profile services own Bridge; no received DTO supplies a backend or path. */
 export class BridgeProfileService {
@@ -1358,6 +1359,63 @@ export class BridgeProfileService {
           throw new NetError('stream_unknown', 'That result is no longer held. Ask for it again.', { details: { reason: 'reply_expired' } })
       },
       release: read.release
+    }
+  }
+
+  /** Whole bot-file reads under way, per caller (`botFile`). */
+  private readonly botFileReads = new Map<NodeId, number>()
+
+  /**
+   * A bot's file read whole on the bulk lane (`mousse.blob` `{ t: 'botFile' }`): checked like `bots.chat.file`, the call
+   * it stands in for (its device gate, its parameters, its bot gate, and a shown picture's message), and checked again
+   * before each chunk, so a device blocked or taken off the bot meanwhile reads nothing more. A caller has at most
+   * `BOT_FILE_BLOB_READS_PER_CALLER` under way; one more is refused busy (it reads in pages).
+   */
+  async botFile(caller: RpcCaller, request: { botId: string; path: string }): Promise<BotFileRead> {
+    const params = { botId: request.botId, path: request.path }
+    const allowed = async (): Promise<void> => {
+      if (this.stopped) throw new NetError('cancelled')
+      const method = this.options.runtime.rpc.authorizedMethod('bots.chat.file', caller)
+      method.validate?.(params)
+      const context: RpcContext = { id: newId('rpc'), caller, signal: new AbortController().signal, deadlineAt: this.clock.now(), progress: () => undefined }
+      await method.authorize?.(params, context)
+    }
+    await allowed()
+    const bots = this.options.services.personalBots?.service
+    if (!bots) throw new NetError('conflict', 'Bots are unavailable on this computer.')
+    const under = this.botFileReads.get(caller.node) ?? 0
+    if (under >= BOT_FILE_BLOB_READS_PER_CALLER)
+      throw busyError({ limit: 'botFileReadsPerCaller', value: BOT_FILE_BLOB_READS_PER_CALLER, side: 'this_computer' })
+    this.botFileReads.set(caller.node, under + 1)
+    let released = false
+    const release = (): void => {
+      if (released) return
+      released = true
+      const left = (this.botFileReads.get(caller.node) ?? 1) - 1
+      if (left > 0) this.botFileReads.set(caller.node, left)
+      else this.botFileReads.delete(caller.node)
+    }
+    let opened: Awaited<ReturnType<typeof openRemoteBotFile>>
+    try {
+      opened = await openRemoteBotFile(bots, request.botId, request.path)
+    } catch (error) {
+      release()
+      throw error
+    }
+    const { file, recheck } = opened
+    return {
+      bytes: file.size,
+      mime: file.mime,
+      name: file.name,
+      read: (at, length) => file.read(at, length),
+      check: async () => {
+        await allowed()
+        recheck()
+      },
+      release: async () => {
+        release()
+        await file.close()
+      }
     }
   }
 

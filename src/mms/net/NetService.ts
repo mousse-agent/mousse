@@ -82,6 +82,7 @@ import type {
 } from '../../shared/net/local'
 import { isBotLevel } from '../../shared/net/local'
 import type { PermissionMode } from '../../shared/permissionMode'
+import { BOT_FILE_BLOB_VERSION } from '../../shared/bots/personal/remoteFiles'
 import { ROUTED_REPLY_BLOB_VERSION, isBotStreamKind, routedVersions, type PrivateStreamKind } from '../../shared/bridge/routed'
 import { bridgeRemoteMethodNames } from '../bridge/remote/capabilities'
 import { remoteBotVersions } from '../bridge/remote/RemoteBots'
@@ -845,6 +846,9 @@ export class NetService {
           // A paged reply may be read whole on the bulk lane (`mousse.blob` `{ t: 'reply', id }`), not only a page per call.
           // Absent: an older computer, read in pages.
           replyBlob: ROUTED_REPLY_BLOB_VERSION,
+          // A bot's file may be read whole, as raw bytes, on the bulk lane (`mousse.blob` `{ t: 'botFile', botId, path }`),
+          // not only 40 KiB of base64 per `bots.chat.file` call. Absent: an older computer, read in pages.
+          botFileBlob: BOT_FILE_BLOB_VERSION,
           // Its channel and whether it updates itself, so another computer can say how to update it. Absent: an
           // older computer, which is never assumed either way, and a caller this computer blocks.
           ...(this.options.selfUpdate && !policy.isBlocked(context.caller.node) ? { update: this.selfUpdateNow() } : {})
