@@ -1,6 +1,6 @@
 // An owner asks an agent for one of their saved secrets: `secret_list` names them, `secret_read` shows one (or gives it
 // to another thread) only after the owner taps Allow on a card, in every permission mode, Full access included.
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -218,5 +218,10 @@ describe('a saved secret the owner allowed secret_read to show', () => {
     await waitFor(() => laterInputs.length === 1, 'the next turn')
     expect(laterInputs[0]).not.toContain(VALUE)
     expect(logs.filter((line) => line.includes(VALUE))).toEqual([])
+    // Saved data holds it only in the secret store's own file.
+    const walk = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap((entry) => entry.isDirectory() ? walk(join(dir, entry.name)) : [join(dir, entry.name)])
+    expect(walk(home).filter((path) => !path.endsWith(join('secrets', 'refs.json')) && readFileSync(path).toString('latin1').includes(VALUE))).toEqual([])
+    // A subagent's thread masks it too.
+    expect(new SecretVault({ profileRoot, threadAlive: () => true, ancestorsOf: () => [threadId] }).maskerFor('child')!(VALUE)).not.toContain(VALUE)
   })
 })

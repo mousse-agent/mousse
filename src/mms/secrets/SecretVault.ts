@@ -348,7 +348,8 @@ export class SecretVault {
     const meta = this.readMeta()
     const names = new Set(Object.entries(meta).filter(([, entry]) => entry.threads.some((owner) => owners.has(owner))).map(([name]) => name))
     // A saved secret shown to the person in this thread (`secret_read`) is masked there from then on, like its own.
-    for (const name of this.readShown()[threadId] ?? []) names.add(name)
+    const shown = this.readShown()
+    for (const owner of owners) for (const name of shown[owner] ?? []) names.add(name)
     const all = [...names].flatMap((name) => {
       const value = this.value(name)
       return value ? [{ name, value }] : []
@@ -356,7 +357,9 @@ export class SecretVault {
     this.remember(threadId, all)
     // The reply that shows the person a secret they just allowed keeps it (`except`): built for that call only.
     const secrets = exempt ? all.filter((secret) => !exempt.has(secret.name)) : all
-    const masker = secretMasker([...secrets, ...retired]) ?? null
+    // A retired copy of an exempt secret's current value is exempt too; older values stay masked.
+    const exemptValues = new Set(all.filter((secret) => exempt?.has(secret.name)).map((secret) => secret.value))
+    const masker = secretMasker([...secrets, ...retired.filter((secret) => !exemptValues.has(secret.value))]) ?? null
     // Built with retired values it is rebuilt on each call, so it drops them once the turn has settled.
     if (!retired.length && !exempt) this.maskers.set(threadId, masker)
     return masker ?? undefined
@@ -376,7 +379,8 @@ export class SecretVault {
     if (!names.includes(name)) {
       ensurePrivateDirectory(join(this.options.profileRoot, 'secrets'))
       atomicWriteJsonSync(this.shownPath, { ...shown, [threadId]: [...names, name] }, { mode: 0o600 })
-      this.maskers.delete(threadId)
+      // Its subagents mask it too: every cached masker is rebuilt.
+      this.maskers.clear()
     }
     this.markUsed(name)
     return value

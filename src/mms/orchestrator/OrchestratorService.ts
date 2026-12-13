@@ -1851,8 +1851,8 @@ export class OrchestratorService extends EventEmitter {
   }
 
   /** Masks every secret the thread may use in the messages, in place (their objects stay the same). */
-  private maskThreadSecrets(threadId: string, messages: readonly ChatMessage[]): void {
-    const mask = this.secretMaskerFor?.(threadId)
+  private maskThreadSecrets(threadId: string, messages: readonly ChatMessage[], kept = false): void {
+    const mask = (kept ? this.keptSecretMaskerFor : this.secretMaskerFor)?.(threadId)
     if (!mask) return
     let changed = false
     for (const message of messages) if (maskInPlace(message, mask)) changed = true
@@ -5986,7 +5986,12 @@ export class OrchestratorService extends EventEmitter {
       threadModels: () => this.harness.listedLlmProviders({ kind: 'device' }).flatMap((provider) =>
         provider.instanceId ? provider.models.map((model) => ({ instanceId: provider.instanceId!, entry: provider.label, model: model.id, name: model.label })) : []),
       searchThreads: async (query, limit, options) => (await this.threadStore?.searchThreadsAsync(query, limit, { hideSubagents: true, ...options })) ?? [],
-      threadMessages: (threadId) => this.visibleMessagesWithoutLoading(threadId),
+      // Another thread's agent reads a copy that keeps no secret this thread's running turn showed its person.
+      threadMessages: (threadId) => {
+        const messages = this.visibleMessagesWithoutLoading(threadId)
+        const mask = this.keptSecretMaskerFor?.(threadId)
+        return mask ? maskedCopy(messages, mask) : messages
+      },
       selfNode: () => this.remoteComputers?.self?.(),
       runSentFrom: (threadId, runId) => this.runSentFromNodes(threadId, runId),
       threadActivity: (threadId) => this.threadActivity(threadId),
@@ -13060,7 +13065,8 @@ export class OrchestratorService extends EventEmitter {
    */
   liveMessagesForSave(threadId: string): readonly ChatMessage[] {
     const messages = threadId === this.boundSession.threadId ? this.boundSession.messages : this.getOrCreateSession(threadId).messages
-    this.maskThreadSecrets(threadId, messages)
+    // What is saved never keeps a secret the running turn showed the person (`shownSecrets`).
+    this.maskThreadSecrets(threadId, messages, true)
     return messages
   }
 
@@ -15243,7 +15249,7 @@ export class OrchestratorService extends EventEmitter {
     const context = !threadId || threadId === this.boundSession.threadId
       ? structuredClone(this.boundSession.nativeContext)
       : structuredClone(this.getOrCreateSession(threadId).nativeContext)
-    const mask = this.secretMaskerFor?.(id)
+    const mask = this.keptSecretMaskerFor?.(id)
     if (mask) maskInPlace(context, mask)
     return context
   }
