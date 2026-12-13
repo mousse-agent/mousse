@@ -71,6 +71,12 @@ export interface EngineLimits {
   /** Streams one connection may have open, both directions counted; this computer queues its own opens past it. */
   appStreamsPerConnection: number
   /**
+   * Places of `appStreamsPerConnection` that streams which stay open (subscriptions and tunnels) never take, so a call
+   * always finds one: threads, terminals and lists read from a computer could otherwise hold every place and leave
+   * every call to it busy until they are let go. Long-lived streams always keep at least one place.
+   */
+  appCallReserve: number
+  /**
    * The first wait before a stream the other computer refused unread (no room there yet) opens again; each further
    * refusal doubles it, up to `refusedStreamRetryMaxMs`, within the exchange's own deadline.
    */
@@ -303,6 +309,7 @@ export const ENGINE_LIMIT_DEFAULTS: Readonly<EngineLimits> = Object.freeze({
   appStreamCreditBytes: 256 * 1024,
   appInteractiveReserveBytes: 1024 * 1024,
   appStreamsPerConnection: 32,
+  appCallReserve: 8,
   refusedStreamRetryFirstMs: 50,
   refusedStreamRetryMaxMs: 1_000,
   refusedStreamWaitMs: 2_000,
@@ -393,6 +400,7 @@ export const ENGINE_LIMIT_VARIABLES: Readonly<Record<keyof EngineLimits, string>
   appStreamCreditBytes: 'MOUSSE_NET_ENGINE_APP_STREAM_CREDIT_BYTES',
   appInteractiveReserveBytes: 'MOUSSE_NET_ENGINE_APP_INTERACTIVE_RESERVE_BYTES',
   appStreamsPerConnection: 'MOUSSE_NET_ENGINE_APP_STREAMS_PER_CONNECTION',
+  appCallReserve: 'MOUSSE_NET_ENGINE_APP_CALL_RESERVE',
   refusedStreamRetryFirstMs: 'MOUSSE_NET_ENGINE_REFUSED_STREAM_RETRY_FIRST_MS',
   refusedStreamRetryMaxMs: 'MOUSSE_NET_ENGINE_REFUSED_STREAM_RETRY_MAX_MS',
   refusedStreamWaitMs: 'MOUSSE_NET_ENGINE_REFUSED_STREAM_WAIT_MS',

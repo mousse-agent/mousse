@@ -261,13 +261,14 @@ describe('the helper, as the app sees it', () => {
       p.written
         .filter((frame) => frame.type === FRAME_CREDIT && frame.body.readUInt32BE(0) === handle)
         .reduce((sum, frame) => sum + frame.body.readUInt32BE(4), 0)
-    const { appStreamsPerConnection, appStreamCreditBytes, appCreditBudgetBytes } = engineLimits()
+    const { appStreamsPerConnection, appCallReserve, appStreamCreditBytes, appCreditBudgetBytes } = engineLimits()
     // Each connected computer's hello and subscriptions stay open and send nothing; together they take every byte.
+    // Subscriptions take every place of a connection but the calls' own.
     const idle = Math.ceil(appCreditBudgetBytes / appStreamCreditBytes)
     let handle = 0
     for (let conn = 1; handle < idle; conn += 1) {
       p.push(jsonFrame({ ev: 'conn.up', conn, identity: 'ab', dir: 'in', grant: 1 }))
-      for (let n = 0; n < appStreamsPerConnection && handle < idle; n += 1)
+      for (let n = 0; n < appStreamsPerConnection - appCallReserve && handle < idle; n += 1)
         p.push(jsonFrame({ ev: 'stream.incoming', conn, handle: ++handle, label: 'mousse.sub', class: 'interactive' }))
     }
     let held = 0
@@ -726,6 +727,53 @@ describe('the helper, as the app sees it', () => {
     for (let i = 3; i <= botCap; i += 1) outbound.open('mousse.botsub')
     expect(opens().filter((open) => open.label === 'mousse.rpc')).toHaveLength(cap)
     expect(opens().filter((open) => open.label?.startsWith('mousse.bot'))).toHaveLength(botCap)
+    channel.close()
+  })
+
+  it('keeps places for calls that subscriptions and tunnels never take, here and for the other computer\'s opens', async () => {
+    const { appStreamsPerConnection: cap, appCallReserve: reserve } = engineLimits()
+    const p = pipe()
+    const channel = new AppChannel(p.app)
+    let outbound!: EngineConnection
+    let inbound!: EngineConnection
+    new EngineHelper(channel, {
+      peers: { byIdentity: () => ({ node: 'node' as NodeId, grant: '1', endpoint: 'ab' }) },
+      attach: async (connection) => void (connection.direction === 'outbound' ? (outbound = connection) : (inbound = connection)),
+      name: () => 'Desk'
+    })
+    const opens = () =>
+      p.written
+        .filter((frame) => frame.type === FRAME_JSON)
+        .map((frame) => JSON.parse(frame.body.toString('utf8')) as { id: number; op: string; label?: string })
+        .filter((message) => message.op === 'stream.open')
+    p.push(jsonFrame({ ev: 'conn.up', conn: 1, identity: 'ab', dir: 'out' }))
+    p.push(jsonFrame({ ev: 'conn.up', conn: 2, identity: 'ab', dir: 'in', grant: 1 }))
+    // Threads, terminals and lists read from that computer, and an editor tunnel: as many as long-lived streams may hold.
+    const lasting: EngineStream[] = []
+    for (let i = 0; i < cap - reserve - 1; i += 1) lasting.push(outbound.open('mousse.sub'))
+    lasting.push(outbound.open('mousse.tunnel'))
+    // One more waits: the places left are the calls'.
+    const waiting = outbound.open('mousse.sub')
+    expect(opens()).toHaveLength(cap - reserve)
+    // Every call still opens at once, as many as the reserve holds.
+    for (let i = 0; i < reserve; i += 1) outbound.open('mousse.rpc', 'projects.list')
+    expect(opens().filter((open) => open.label === 'mousse.rpc')).toHaveLength(reserve)
+    // The connection the other computer dialled here keeps its own places: its subscriptions stop short the same way.
+    for (let handle = 500; handle < 500 + cap - reserve; handle += 1)
+      p.push(jsonFrame({ ev: 'stream.incoming', conn: 2, handle, label: 'mousse.sub' }))
+    expect(resets(p.written)).toEqual([])
+    p.push(jsonFrame({ ev: 'stream.incoming', conn: 2, handle: 900, label: 'mousse.sub' }))
+    expect(resets(p.written)).toEqual([900])
+    p.push(jsonFrame({ ev: 'stream.incoming', conn: 2, handle: 901, label: 'mousse.rpc' }))
+    expect(resets(p.written)).toEqual([900])
+    expect(inbound).toBeDefined()
+    // A subscription let go gives its place to the one waiting.
+    for (const open of opens()) p.push(jsonFrame({ re: open.id, handle: 100 + open.id }))
+    await new Promise((resolve) => setImmediate(resolve))
+    lasting[0]!.reset('cancelled')
+    expect(opens()).toHaveLength(cap + 1)
+    expect(opens().at(-1)!.label).toBe('mousse.sub')
+    waiting.reset('cancelled')
     channel.close()
   })
 
