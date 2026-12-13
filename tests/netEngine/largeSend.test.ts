@@ -286,7 +286,7 @@ describe('a long video sent to a bot from another device', () => {
         call: async (stages) => {
           // As `bots.chat.send` takes a send's files: claimed where they are, linked into the bot's files, used up.
           const paths = await staging.claimFiles(caller, stages, method)
-          const [saved] = copyBotAttachments(botFolder, [{ name: 'clip.mp4', path: paths.get(stages[0]!)!, held: true }], Date.now())
+          const [saved] = await copyBotAttachments(botFolder, [{ name: 'clip.mp4', path: paths.get(stages[0]!)!, held: true }], Date.now())
           copy = saved!.path
           staging.consume(stages)
           return { ok: true, result: { message: 'kept' } }

@@ -949,7 +949,7 @@ export class BotChatService {
     // A question the bot's work waits on: the tap answers the work, which goes on with it; no chat turn starts. Once the
     // work ended (it went on with its default), a late tap is an ordinary reply to the chat (below).
     if (question.lane === 'run') {
-      const message = this.answerWork({ botId: input.botId, text: choice.label, clientRequestId: input.clientRequestId }, question, choice.label)
+      const message = this.answerWork({ botId: input.botId, text: choice.label, clientRequestId: input.clientRequestId }, [], question, choice.label)
       if (message && message !== 'chat') return { message, ...this.bubbleOf(question.id) }
       if (!message) {
         const withdrawn = this.store.question(question.id)?.status === 'withdrawn'
@@ -986,9 +986,9 @@ export class BotChatService {
    * answer is then an ordinary reply to the chat. `undefined` when the question is no longer open (answered on another
    * device, or withdrawn): nothing is written.
    */
-  private answerWork(input: { botId: string; text: string; attachments?: BotChatFile[]; clientRequestId: string }, question: BotQuestionRow, choice?: string): BotChatMessage | 'chat' | undefined {
+  /** `saved`: the message's files, already copied (`copyBotAttachments`); kept for the chat on `'chat'`, else removed on failure. */
+  private answerWork(input: { botId: string; text: string; clientRequestId: string }, saved: SavedBotAttachment[], question: BotQuestionRow, choice?: string): BotChatMessage | 'chat' | undefined {
     if (this.workAnswerMode(question) === 'chat') return 'chat'
-    const saved = input.attachments?.length ? copyBotAttachments(this.engine.filesFolder(input.botId), input.attachments, this.options.now()) : []
     const closed = new Error('question no longer open')
     const toChat = new Error('work ended')
     let messageId: string
@@ -1019,9 +1019,9 @@ export class BotChatService {
         return posted.id
       })
     } catch (error) {
+      if (error === toChat) return 'chat'
       removeBotAttachments(saved)
       if (error === closed) return undefined
-      if (error === toChat) return 'chat'
       if (error instanceof BotEngineError) throw error
       const code = (error as { code?: unknown } | null)?.code
       if (code !== 'bot_journal_failed' && code !== 'storage_full') throw error
@@ -1091,16 +1091,22 @@ export class BotChatService {
     const onWork = !tap && input.replyTo ? this.store.message(input.replyTo) : undefined
     const workQuestion = onWork?.botId === input.botId && onWork.author === 'bot' && onWork.questionId ? this.store.question(onWork.questionId) : undefined
     const workMode = workQuestion ? this.workAnswerMode(workQuestion) : undefined
+    // The files are copied into the bot's files folder first: the bot reads its copies, so its grant needs nothing more.
+    const copyFiles = async (): Promise<SavedBotAttachment[]> =>
+      input.attachments?.length ? copyBotAttachments(this.engine.filesFolder(input.botId), input.attachments, this.options.now()) : []
+    let workSaved: SavedBotAttachment[] | undefined
     if (workQuestion && (workMode === 'answer' || workMode === 'late')) {
-      const answered = this.answerWork({ botId: input.botId, text, ...(input.attachments ? { attachments: input.attachments } : {}), clientRequestId: input.clientRequestId }, workQuestion)
+      workSaved = await copyFiles()
+      const answered = this.answerWork({ botId: input.botId, text, clientRequestId: input.clientRequestId }, workSaved, workQuestion)
       if (answered && answered !== 'chat') return { message: answered, started: Promise.resolve() }
+      // Not taken by the work: an answer no longer open removed its copies, one to the chat keeps them.
+      if (answered !== 'chat') workSaved = undefined
     }
     // The activation this message belongs to: its row and journal row say so (the chat pack then
     // leaves it out, as it is the request). A tap starts a turn of its own: it never answers a permission ask a chat
     // waits at (as Not now), so it waits its turn behind it.
     const target = this.engine.chatActivationFor(input.botId, tap ? { joinWall: false } : {})
-    // The files are copied into the bot's files folder first: the bot reads its copies, so its grant needs nothing more.
-    const saved = input.attachments?.length ? copyBotAttachments(this.engine.filesFolder(input.botId), input.attachments, this.options.now()) : []
+    const saved = workSaved ?? (await copyFiles())
     // A reply names a message of this bot's chat; any other id is dropped, never shown or sent.
     const quoted = input.replyTo ? this.store.message(input.replyTo) : undefined
     const replyTo = quoted && quoted.botId === input.botId ? quoted : undefined
