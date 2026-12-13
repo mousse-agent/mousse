@@ -55,21 +55,6 @@
       "expiresAt": "2026-12-13T14:23:12.617Z"
     },
     {
-      "task": "issue-3092-todos-non-array-tasks",
-      "session": "animatrix-k-de014e",
-      "machine": "animatrix-k",
-      "branch": "issue-3092-todos-non-array-tasks",
-      "paths": [
-        "src/renderer/lib/todoList.ts",
-        "src/renderer/stores/appStore.ts",
-        "src/main/mms/protocolEventBridge.ts",
-        "src/main/ipc/registerGuiIpc.ts",
-        "src/preload/index.ts"
-      ],
-      "claimedAt": "2026-12-13T12:21:16.066Z",
-      "expiresAt": "2026-12-13T14:21:16.066Z"
-    },
-    {
       "task": "mousse/fix-antigravity-update-already-in-progress",
       "session": "Aeonix-1bdb69",
       "machine": "Aeonix",
