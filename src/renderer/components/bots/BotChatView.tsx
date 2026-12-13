@@ -420,17 +420,33 @@ const sameBotMessage = (a: BotMessageProps, b: BotMessageProps) => a.message ===
 interface BotMessageProps { bot: BotSummary; message: BotChatMessage; onAction(action: NonNullable<BotError['action']>): void; settled?: boolean; quote: boolean; starts: boolean; time: boolean; onReply(message: BotChatMessage): void; asked?: BotChatMessage; hiddenWatchers?: ReadonlySet<string>; onApplet(applet: BotOpenApplet): void; live?: BotLive; follow?: (article: HTMLElement | null) => void; onRetry?: () => void; expanded?: boolean; onToggleExpand?(id: string, expanded: boolean): void }
 
 /**
- * A reply's tools hang off its bubble's right edge: beside a wide bubble they move left, inside the transcript. Measured
- * by their contents, which sit where they will show even while the box is still folded (its fold or open can lag the
+ * A reply's tools hang off its bubble's right edge. Beside a bubble too wide for them (a table, long words in a narrow
+ * chat) they move into the bubble's lower right corner instead, marked `data-inside`: there they sit on the bubble's
+ * own fill and its time steps aside while they show (bots.css), so the two are never drawn over each other; a Steps
+ * button there keeps its place, the tools left of it. Measured by
+ * their contents, which sit where they will show even while the box is still folded (its fold or open can lag the
  * pointer by a frame).
  */
 function clampBotTools(element: HTMLElement) {
   const lane = element.closest('.chat-transcript')
   if (!lane || !lane.clientWidth) return
   element.style.removeProperty('--bot-tools-shift')
-  const right = Math.max(...Array.from(element.children, (child) => child.getBoundingClientRect().right))
-  const over = right - (lane.getBoundingClientRect().left + lane.clientWidth - 8)
-  if (over > 0) element.style.setProperty('--bot-tools-shift', `${-Math.ceil(over)}px`)
+  delete element.dataset.inside
+  const boxes = Array.from(element.children, (child) => child.getBoundingClientRect())
+  const right = Math.max(...boxes.map((box) => box.right))
+  if (!Number.isFinite(right)) return
+  const edge = lane.getBoundingClientRect().left + lane.clientWidth - 8
+  if (right <= edge) return
+  const bubble = element.parentElement?.querySelector(':scope > .bot-bubble')
+  // Inside the bubble's corner, clear of its rounded edge; never past the transcript's edge either.
+  let target = bubble ? Math.min(edge, bubble.getBoundingClientRect().right - 8) : edge
+  // A reply's Steps button sits in that corner when it has no time beside it: the tools then sit left of it, so it stays
+  // in sight and in reach.
+  const steps = bubble?.querySelector(':scope > .bot-bubble-foot > .bot-worked')?.getBoundingClientRect()
+  const width = right - Math.min(...boxes.map((box) => box.left))
+  if (steps && steps.right > target - width - 4) target = Math.min(target, steps.left - 8)
+  element.style.setProperty('--bot-tools-shift', `${-Math.ceil(right - target)}px`)
+  element.dataset.inside = ''
 }
 
 /**
