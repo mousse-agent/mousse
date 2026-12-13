@@ -17,21 +17,6 @@
       "expiresAt": "2026-12-13T11:34:23.847Z"
     },
     {
-      "task": "device-version-in-peer-info",
-      "session": "animatrix-k-f8dc9f",
-      "machine": "animatrix-k",
-      "branch": "device-version-in-peer-info",
-      "paths": [
-        "src/mms/netEngine/session",
-        "src/mms/net/presence.ts",
-        "src/renderer/components/netEngine",
-        "src/mms/bridge",
-        "src/shared/bots/personal/botMessages.ts"
-      ],
-      "claimedAt": "2026-12-13T09:30:18.017Z",
-      "expiresAt": "2026-12-13T11:30:18.017Z"
-    },
-    {
       "task": "direct-route-transport",
       "session": "Avarnics-Mac-mini.local-b8200f",
       "machine": "Avarnics-Mac-mini.local",
