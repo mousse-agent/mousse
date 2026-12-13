@@ -1004,6 +1004,26 @@
     "digest": "d0c80e301dd9220b",
     "security": "72e89bafebed915a"
   },
+  "secrets.requests.answer": {
+    "version": 1,
+    "digest": "1a1afb3f83f30807",
+    "security": "f08db5bfb7498147"
+  },
+  "secrets.requests.decline": {
+    "version": 1,
+    "digest": "561d0ba0df9fd5f7",
+    "security": "f08db5bfb7498147"
+  },
+  "secrets.requests.list": {
+    "version": 1,
+    "digest": "2a27f073e7829290",
+    "security": "60219ce49c8ee245"
+  },
+  "secrets.requests.useSaved": {
+    "version": 1,
+    "digest": "561d0ba0df9fd5f7",
+    "security": "f08db5bfb7498147"
+  },
   "secrets.share": {
     "version": 1,
     "digest": "2d82d30b7bbb4bae",

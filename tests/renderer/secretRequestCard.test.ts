@@ -26,6 +26,7 @@ let host: HTMLElement
 let open: Record<string, SecretRequestView[]>
 let calls: Array<{ method: string; params: Record<string, unknown> }>
 let changed: Array<(payload: { threadId: string }) => void>
+let outdated: Set<string>
 
 const request = (threadId: string, extra: Partial<SecretRequestView> = {}): SecretRequestView => ({
   requestId: `req-${threadId}`,
@@ -65,7 +66,10 @@ function stubBridge(): void {
       request: async (method: string, params: Record<string, unknown>) => {
         calls.push({ method, params })
         const threadId = params.threadId as string
-        if (method === 'secrets.requests.list') return { requests: open[threadId] ?? [] }
+        if (method === 'secrets.requests.list') {
+          if (outdated.has(threadId)) throw Object.assign(new Error('Update Mousse on Desk to do this.'), { code: 'computer_outdated' })
+          return { requests: open[threadId] ?? [] }
+        }
         if (method === 'secrets.requests.answer' || method === 'secrets.requests.useSaved') { answered(threadId); return { name: 'HF_TOKEN' } }
         if (method === 'secrets.requests.decline') { answered(threadId); return { ok: true } }
         return pending()
@@ -115,6 +119,7 @@ beforeEach(async () => {
   open = {}
   calls = []
   changed = []
+  outdated = new Set()
   stubBridge()
   const { useAppStore } = await import('../../src/renderer/stores/appStore')
   useAppStore.setState({ profileId: 'prf_test', profileReady: true, workspaceReady: true, activeThreadId: 'thread-a' })
@@ -179,6 +184,45 @@ describe('the secret card', () => {
     await asked('thread-a', { savedExists: true })
     await click(button('Use saved HF_TOKEN'))
     expect(calls.filter((call) => call.method === 'secrets.requests.useSaved')).toEqual([{ method: 'secrets.requests.useSaved', params: { threadId: 'thread-a', requestId: 'req-thread-a' } }])
+    expect(card()).toBeNull()
+  })
+
+  it("answers a card of another computer's thread from here, under the thread's id there", async () => {
+    const { newId } = await import('../../src/shared/net')
+    const node = newId('node')
+    const remote = `${node}:thread-r`
+    const { useAppStore } = await import('../../src/renderer/stores/appStore')
+    await act(async () => { useAppStore.setState({ threads: [{ id: remote, name: 'There', node } as never], activeThreadId: remote }) })
+    await settle()
+    // The owner answers with its own id for the thread; the card is answered under the id this window knows it by.
+    open[remote] = [request('thread-r')]
+    await act(async () => { for (const listener of changed) listener({ threadId: remote }) })
+    await settle()
+    expect(host.querySelector('[data-testid="secret-request-elsewhere"]')).toBeNull()
+    await type(VALUE)
+    await click(button('Save securely'))
+    expect(calls.filter((call) => call.method === 'secrets.requests.answer')).toEqual([
+      { method: 'secrets.requests.answer', params: { threadId: remote, requestId: 'req-thread-r', value: VALUE, keep: 'day' } }
+    ])
+    expect(card()).toBeNull()
+
+    open[remote] = [request('thread-r')]
+    await act(async () => { for (const listener of changed) listener({ threadId: remote }) })
+    await settle()
+    await click(button('Decline'))
+    expect(calls.filter((call) => call.method === 'secrets.requests.decline')).toEqual([{ method: 'secrets.requests.decline', params: { threadId: remote, requestId: 'req-thread-r' } }])
+  })
+
+  it('shows no form for a thread whose computer is too old to take an answer from here', async () => {
+    const { newId } = await import('../../src/shared/net')
+    const node = newId('node')
+    const remote = `${node}:thread-old`
+    outdated.add(remote)
+    open[remote] = [request('thread-old')]
+    const { useAppStore } = await import('../../src/renderer/stores/appStore')
+    await act(async () => { useAppStore.setState({ threads: [{ id: remote, name: 'Old', node } as never], activeThreadId: remote }) })
+    await settle()
+    expect(calls.some((call) => call.method === 'secrets.requests.list' && call.params.threadId === remote)).toBe(true)
     expect(card()).toBeNull()
   })
 })

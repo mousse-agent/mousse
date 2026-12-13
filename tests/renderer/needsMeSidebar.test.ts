@@ -266,3 +266,18 @@ describe('the sidebar toggle', () => {
     expect(titleBar()).not.toContain('titlebar-attention-badge')
   })
 })
+
+describe('a secret card left open after the agent stopped waiting', () => {
+  it("lists its thread in Needs me with the secret's mark, its own or another computer's", () => {
+    const left = [
+      thread('a', 'Fix tests', { projectId: 'p1', updatedAt: at(1), openSecretRequests: 1 }),
+      thread('node_x:r', 'Deploy there', { node: 'node_x', updatedAt: at(2), openSecretRequests: 2 }),
+      thread('c', 'Refactor', { projectId: 'p1', updatedAt: at(3) })
+    ]
+    // The turns ended: no activity says they wait.
+    setStore({ projects, threads: left, threadActivity: { a: 'completed', c: 'completed' }, threadsSidebarView: 'threads', threadFeedGroupByStatus: false })
+    const group = needsMeSection(sidebar())
+    expect(titlesIn(group)).toEqual(['Deploy there', 'Fix tests'])
+    expect(group.match(/title="Waiting for your secret"/g)).toHaveLength(2)
+  })
+})
