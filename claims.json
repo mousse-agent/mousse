@@ -41,22 +41,6 @@
       ],
       "claimedAt": "2026-12-12T14:26:30.750Z",
       "expiresAt": "2026-12-12T16:26:30.750Z"
-    },
-    {
-      "task": "routed-reply-bulk-read",
-      "session": "animatrix-k-448d5a",
-      "machine": "animatrix-k",
-      "branch": "routed-reply-bulk-read",
-      "paths": [
-        "src/mms/bridge/routed/pages.ts",
-        "src/mms/netEngine/session/host.ts",
-        "src/mms/netEngine/session/client.ts",
-        "src/mms/bridge/routed/RoutedClient.ts",
-        "src/mms/bridge/remote/RemoteBots.ts",
-        "src/shared/bridge/routed.ts"
-      ],
-      "claimedAt": "2026-12-13T14:52:06.952Z",
-      "expiresAt": "2026-12-13T16:52:06.952Z"
     }
   ]
 }
