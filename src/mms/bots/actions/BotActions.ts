@@ -136,7 +136,10 @@ function reviewArguments(value: unknown, schema: unknown): { args: unknown; hasH
     const { nodes, unresolved } = expand(schemas, inheritedUnknown)
     if (Array.isArray(item)) return item.map((entry, i) => visit(entry, nodes.map(node => Array.isArray(node.prefixItems) && i < node.prefixItems.length ? node.prefixItems[i] : Array.isArray(node.items) ? node.items[i] : node.items), unresolved))
     if (item && typeof item === 'object') {
-      const entries = Object.entries(item).map(([key, entry]) => {
+      const entries = Object.entries(item).map(([rawKey, entry], index) => {
+        // A key-shaped name is hidden with its value; the sent arguments keep both as they are.
+        if (unmistakableCredential(rawKey)) { hiddenValues.push(entry); return [`hidden ${index + 1}`, ACTION_HIDDEN_VALUE] }
+        const key = rawKey
         const declarations = nodes.map(node => record(node.properties)).filter(properties => properties && Object.hasOwn(properties, key))
         if ((declarations.length || unresolved) && hiddenKey(key)) { hiddenValues.push(entry); return [key, ACTION_HIDDEN_VALUE] }
         return [key, visit(entry, declarations.map(properties => properties![key]), unresolved)]
@@ -145,6 +148,9 @@ function reviewArguments(value: unknown, schema: unknown): { args: unknown; hasH
       // Escape every object in the reserved namespace, including an attempted literal wrapper.
       return Object.hasOwn(item, '$mousse') ? { $mousse: 'literal', value } : value
     }
+    // A key the owner pasted is hidden in every review copy (the card, its chat row and journal, args_json);
+    // exec_args keeps it exact for the send.
+    if (typeof item === 'string' && unmistakableCredential(item)) { hiddenValues.push(item); return ACTION_HIDDEN_VALUE }
     return item
   }
   const args = visit(value, [schema])

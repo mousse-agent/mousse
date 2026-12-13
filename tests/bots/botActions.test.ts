@@ -4,7 +4,7 @@ import { BOT_CHAT_INSTRUCTIONS, botInstructions } from '../../src/mms/bots/instr
 import { askProblem } from '../../src/shared/bots/personal/escalation'
 import masterGrant from './fixtures/asksFirstMasterGrant.json'
 import { MmsProfileServices } from '../../src/mms/MmsProfileServices'
-import { actionContinuation, actionDigest } from '../../src/mms/bots/actions/BotActions'
+import { ACTION_HIDDEN_VALUE, actionContinuation, actionDigest } from '../../src/mms/bots/actions/BotActions'
 import { foldChatSummary } from '../../src/mms/bots/memory/chatSummary'
 import { createBotContextProvider } from '../../src/mms/bots/memory/contextPack'
 import { BOT_SCHEDULE_ACT_TOOLS, botMayBeOffered } from '../../src/shared/bots/personal/manifest'
@@ -4578,6 +4578,29 @@ it('E1 Allow lets only the same schedule destination run on the action ledger wi
   expect(next.action).toMatchObject({ status: 'done', card_json: null, exec_args: null })
   expect(t.calls).toHaveLength(2)
   expect(f.store.message(next.action.message_id)).toBeUndefined()
+})
+/** Every stored text that holds `raw`, outside the exact arguments a held action sends (exec_args). */
+function rawCopies(raw: string): string[] {
+  const tables = f.store.all("SELECT name FROM sqlite_master WHERE type = 'table'").map(row => String(row.name))
+  return tables.flatMap(table => f.store.all(`SELECT * FROM "${table}"`).flatMap(row =>
+    Object.entries(row).filter(([column, value]) => !(table === 'bot_actions' && column === 'exec_args') && typeof value === 'string' && value.includes(raw)).map(([column]) => `${table}.${column}`)))
+}
+it.each(['send', 'not_now', 'expire'] as const)('a held action with a key keeps it only in what it sends; %s leaves no raw key behind', async outcome => {
+  const key = `sk-proj-${'K'.repeat(70)}`
+  const t = await setup(true)
+  Object.assign(t.args, { body: key, nested: { list: [key] } })
+  await t.call()
+  const a = f.bots.actions.forWork(t.workId)!
+  expect(rawCopies(key)).toEqual([])
+  expect(JSON.parse(a.args_json).body).toEqual(ACTION_HIDDEN_VALUE)
+  expect(f.store.message(a.message_id)?.text).toContain('Hidden values will be sent')
+  if (outcome === 'send') {
+    await f.bots.actions.answer({ actionId: a.id, digest: a.args_digest, answer: 'send' })
+    expect(t.calls).toEqual([t.args])
+  } else if (outcome === 'not_now') await f.bots.actions.answer({ actionId: a.id, digest: a.args_digest, answer: 'not_now' })
+  else f.bots.actions.transition(a.id, 'open', 'expired', { text: 'This expired.' })
+  expect(rawCopies(key)).toEqual([])
+  expect(f.bots.actions.get(a.id)!.exec_args).toBeNull()
 })
 it('E1 a key in the arguments still waits for the owner\'s OK, even where the schedule may send alone', async () => {
   const t = await aloneAsk()
