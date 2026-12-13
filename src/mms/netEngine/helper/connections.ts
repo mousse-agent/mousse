@@ -1,4 +1,5 @@
 import { NetError } from '../../../shared/net/errors'
+import { logBusy } from '../../../shared/net/busy'
 import type { NodeId } from '../../../shared/net'
 import { ROUTED_LARGE_READS, routedNetMethod } from '../../../shared/bridge/routed'
 import { parseRelayDestination } from '../../../shared/netEngine/routes'
@@ -8,6 +9,7 @@ import {
   GRANT_ROLE,
   isBotLabel,
   isControlLabel,
+  REFUSED_HERE,
   type EngineConnection,
   type EngineRoute,
   type EngineLabel,
@@ -233,6 +235,17 @@ class ConnectionSlots {
   hasRoom(label: EngineLabel): boolean {
     return this.pool(label).hasRoom()
   }
+  /** The limit a label's places are counted against, its value and how many are held and waiting now, for a log line. */
+  describe(label: EngineLabel): string {
+    const pool = this.pool(label)
+    const limit = isBotLabel(label)
+      ? 'botStreamsPerConnection'
+      : isControlLabel(label)
+        ? 'controlStreamsPerConnection'
+        : 'appStreamsPerConnection'
+    const value = engineLimits()[limit]
+    return `${limit} ${value}: ${pool.live} held, ${pool.waiting.length} waiting`
+  }
   admit(stream: HelperStream): void {
     const pool = this.pool(stream.label)
     pool.started.add(stream)
@@ -323,7 +336,12 @@ export class HelperConnection implements EngineConnection {
       // (`refusedStreamWaitMs`), then ends refused, as that one does. A place only a stream of the same caller holds
       // (a thread's subscription, while the snapshot it serves makes its call) may never come free.
       const timer = setTimeout(() => {
-        if (this.slots.withdraw(stream)) stream.failed('refused')
+        if (!this.slots.withdraw(stream)) return
+        logBusy(
+          `here:${this.peer}:${label}`,
+          `no stream place on this computer for ${label}${method ? ` ${method}` : ''} to ${this.peer} after ${engineLimits().refusedStreamWaitMs} ms (${this.slots.describe(label)})`
+        )
+        stream.failed(REFUSED_HERE)
       }, engineLimits().refusedStreamWaitMs)
       timer.unref?.()
       this.slots.enqueue(stream, () => {
@@ -337,6 +355,11 @@ export class HelperConnection implements EngineConnection {
   /** A stream the other side opened (`stream.incoming`), accepted, with the role of the grant it is served under. */
   incoming(handle: number, label: EngineLabel, cls: StreamClass, role?: string): void {
     if (!this.open_ || !this.slots.hasRoom(label)) {
+      if (this.open_)
+        logBusy(
+          `there:${this.peer}:${label}`,
+          `refused a ${label} stream from ${this.peer}: no stream place on this computer (${this.slots.describe(label)})`
+        )
       this.channel.reset(handle, 'refused')
       return
     }

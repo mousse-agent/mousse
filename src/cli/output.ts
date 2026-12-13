@@ -25,6 +25,16 @@ export function writeError(message: string, mode: OutputMode): void {
   }
 }
 
+/**
+ * A failed command's line as `--json` prints it: its code and words, and the error's own `details` when it carried a
+ * plain object of them (a busy refusal names the limit that refused, its value and which computer refused).
+ */
+export function failureJson(failure: { code: string; error: string }, error: unknown): string {
+  const details = error && typeof error === 'object' ? (error as { details?: unknown }).details : undefined
+  const plain = details !== null && typeof details === 'object' && !Array.isArray(details) && Object.keys(details).length > 0
+  return JSON.stringify({ code: failure.code, error: failure.error, ...(plain ? { details } : {}) })
+}
+
 export function exitWithError(message: string, mode: OutputMode, code = 1): never {
   writeError(message, mode)
   process.exit(code)

@@ -1,8 +1,8 @@
 /**
  * A window reads a thread of another computer (`thread.snapshot`) while the connection has few stream places. The read
- * holds places of its own (the thread's subscription) and needs one more for its call; with none left it must say
- * busy within about the refused-stream wait (`refusedStreamWaitMs`), never wait for a place only its own stream would
- * free until its deadline ("did not answer"). With places enough, every read works, also after it said busy.
+ * holds places of its own (the thread's subscription) and needs one more for its call; with none left it tries again
+ * quietly for `busyRetryMs` and then says busy, never waits for a place only its own stream would free until its
+ * deadline ("did not answer"). With places enough, every read works, also after it said busy.
  *
  * Both computers run in this process, so each has the number of places a row sets, as two computers with the same
  * settings do. The connection also carries the other long-lived streams a paired computer reads, as a real one does.
@@ -38,7 +38,10 @@ describe('a remote thread read with few stream places', () => {
   /** Twelve reads of the thread at once, as the harness's `busy` check sends them, with `places` per connection. */
   async function readAtOnce(places: number): Promise<Answer[]> {
     const before = engineLimits().appStreamsPerConnection
+    const quiet = engineLimits().busyRetryMs
     engineLimits().appStreamsPerConnection = places
+    // A short quiet retry keeps the test quick; the rule is the same at its default.
+    engineLimits().busyRetryMs = 3_000
     try {
       const start = Date.now()
       return await Promise.all(
@@ -51,11 +54,12 @@ describe('a remote thread read with few stream places', () => {
       )
     } finally {
       engineLimits().appStreamsPerConnection = before
+      engineLimits().busyRetryMs = quiet
     }
   }
 
-  // The refused-stream wait and some slack: far below any call's deadline (30 s to open the stream, 60 s for a call).
-  const prompt = () => engineLimits().refusedStreamWaitMs + 2_000
+  // The quiet retry (as `readAtOnce` sets it) and some slack: far below any call's deadline (60 s for a call).
+  const prompt = () => 3_000 + engineLimits().refusedStreamWaitMs + 2_000
 
   it('says busy promptly for every read when one place cannot hold the subscription and the call', async () => {
     const answers = await readAtOnce(1)

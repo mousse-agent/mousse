@@ -1,6 +1,6 @@
 import type { ParsedArgs } from '../parseArgs'
 import { connectDaemonClient, type DaemonClient } from '../daemonClient'
-import { writeOutput } from '../output'
+import { failureJson, writeOutput } from '../output'
 import { NetError, newId } from '../../shared/net'
 import type {
   BridgeHubLocalMethod,
@@ -383,7 +383,7 @@ export async function runBridgeHubCommand(args: ParsedArgs): Promise<void> {
     const failure = bridgeCliFailure(error)
     process.stderr.write(
       args.globals.mode === 'json'
-        ? `${JSON.stringify({ code: failure.code, error: failure.error })}\n`
+        ? `${failureJson(failure, error)}\n`
         : `Error [${failure.code}]: ${failure.error}\n`
     )
     process.exitCode = failure.exitCode

@@ -1,4 +1,5 @@
 import { NetError, type NetErrorCode } from '../../../shared/net/errors'
+import { busyDetails, busyError } from '../../../shared/net/busy'
 import { forbiddenReason, type NodeId } from '../../../shared/net'
 import { encodeMessage, MessageReader, type EngineMessage } from './frame'
 
@@ -171,10 +172,22 @@ export class Channel {
   }
 }
 
-/** What crosses for an error: its code and, for a refusal, the fixed word that says which kind. */
+/**
+ * Why a stream this computer opened ended before it had a place here: it waited for one as long as it may
+ * (`refusedStreamWaitMs`, `HelperConnection.open`). The other computer's refusal of a stream ends it `refused` or
+ * `refused_stream` instead.
+ */
+export const REFUSED_HERE = 'refused_here'
+
+/**
+ * What crosses for an error: its code and, for a refusal, the fixed word that says which kind. A busy refusal
+ * (`rate_limited`) also names the limit that refused and its value, when it knows them (`BusyDetails`).
+ */
 export interface EngineWireError {
   code: NetErrorCode
   reason?: string
+  limit?: string
+  value?: number
 }
 
 export function toWireError(error: unknown): EngineWireError {
@@ -187,13 +200,29 @@ export function toWireError(error: unknown): EngineWireError {
           /^[a-z_]{1,64}$/.test((details as { reason: string }).reason)
         ? (details as { reason: string }).reason
         : undefined
-  return { code, ...(reason ? { reason } : {}) }
+  const busy = code === 'rate_limited' ? busyDetails(error) : undefined
+  return {
+    code,
+    ...(reason ? { reason } : {}),
+    ...(busy && LIMIT_NAME.test(busy.limit) ? { limit: busy.limit } : {}),
+    ...(busy && Number.isSafeInteger(busy.value) ? { value: busy.value } : {})
+  }
 }
+/** A limit's name as it may cross: a code or settings name, never free text. */
+const LIMIT_NAME = /^[A-Za-z_][A-Za-z0-9_.]{0,63}$/
 
 export function fromWireError(error: unknown): NetError {
   const wire = error as Partial<EngineWireError> | undefined
   const code = (typeof wire?.code === 'string' ? wire.code : 'internal') as NetErrorCode
   try {
+    // A busy refusal the other computer named the limit of: that computer refused it.
+    if (code === 'rate_limited' && typeof wire?.limit === 'string' && LIMIT_NAME.test(wire.limit))
+      return busyError({
+        limit: wire.limit,
+        ...(Number.isSafeInteger(wire.value) ? { value: wire.value } : {}),
+        side: 'other_computer',
+        ...(typeof wire.reason === 'string' ? { reason: wire.reason } : {})
+      })
     return new NetError(
       code,
       undefined,

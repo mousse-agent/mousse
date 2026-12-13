@@ -642,8 +642,9 @@ describe('the helper, as the app sees it', () => {
     vi.advanceTimersByTime(wait - 1)
     expect(waitingEnds).toEqual([])
     vi.advanceTimersByTime(1)
-    // Refused as a full owner refuses one, so a call over it says busy; nothing was sent to the helper for it.
-    expect(waitingEnds).toEqual(['refused'])
+    // Refused for want of a place on this side, so a call over it tries again quietly and then says busy, naming this
+    // computer; nothing was sent to the helper for it.
+    expect(waitingEnds).toEqual(['refused_here'])
     expect(opens()).toHaveLength(cap)
 
     // One that gets a place before the wait ends opens there and is not ended later.
@@ -655,6 +656,41 @@ describe('the helper, as the app sees it', () => {
     expect(opens()).toHaveLength(cap + 1)
     vi.advanceTimersByTime(wait * 2)
     expect(servedEnds).toEqual([])
+    channel.close()
+  })
+
+  it('resets a stream the helper names after its open ran out of time here, so it holds no place on either computer', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    onTestFinished(() => void vi.useRealTimers())
+    const p = pipe()
+    const channel = new AppChannel(p.app)
+    let outbound!: EngineConnection
+    new EngineHelper(channel, {
+      peers: { byIdentity: () => ({ node: 'node' as NodeId, grant: '1', endpoint: 'ab' }) },
+      attach: async (connection) => void (outbound = connection),
+      name: () => 'Desk'
+    })
+    p.push(jsonFrame({ ev: 'conn.up', conn: 1, identity: 'ab', dir: 'out' }))
+    const opens = () =>
+      p.written
+        .filter((frame) => frame.type === FRAME_JSON)
+        .map((frame) => JSON.parse(frame.body.toString('utf8')) as { id: number; op: string })
+        .filter((message) => message.op === 'stream.open')
+    const late = outbound.open('mousse.rpc')
+    const ended: Array<string | undefined> = []
+    late.onEnd((reason) => ended.push(reason))
+    vi.advanceTimersByTime(engineLimits().appRequestDeadlineMs)
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(ended).toEqual(['deadline_exceeded'])
+    // The helper answers after all: the stream it opened is reset, and the place here is free again.
+    p.push(jsonFrame({ re: opens()[0]!.id, handle: 77 }))
+    expect(resets(p.written)).toEqual([77])
+    // An answer to an open still waited for is kept.
+    const kept = outbound.open('mousse.rpc')
+    p.push(jsonFrame({ re: opens()[1]!.id, handle: 78 }))
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(resets(p.written)).toEqual([77])
+    kept.reset('cancelled')
     channel.close()
   })
 

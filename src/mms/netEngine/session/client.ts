@@ -1,4 +1,5 @@
 import { NetError } from '../../../shared/net/errors'
+import { busyError, logBusy } from '../../../shared/net/busy'
 import type {
   BlobId,
   EventId,
@@ -23,6 +24,7 @@ import {
   Channel,
   fromWireError,
   GRANT_ROLE,
+  REFUSED_HERE,
   SESSION_FEATURES,
   type EngineConnection,
   type EngineLabel
@@ -485,6 +487,8 @@ export class EngineClient implements BridgeClient {
       let refusals = 0
       let firstRefusal: number | undefined
       let waitingToReopen = false
+      // Who refused the last open: this computer had no place for it (`REFUSED_HERE`), or the other one refused it.
+      let refusedHere = false
       let reopen: ReturnType<typeof setTimeout> | undefined
       const lost = (reason: string): void => finish(linkLost(reason))
       const running = this.running.get(on) ?? new Set<(reason: string) => void>()
@@ -509,8 +513,22 @@ export class EngineClient implements BridgeClient {
         }
       }
       const abort = (): void => finish(new NetError('cancelled'))
-      // Still refused when the time runs out: the other computer is busy, not offline, and nothing ran there.
-      const expire = (): void => finish(new NetError(waitingToReopen ? 'rate_limited' : 'deadline_exceeded'))
+      // Still refused when its time is up: busy, not offline, and nothing ran there. It names which computer refused
+      // and the limit, and the service log says so (`logBusy`).
+      const busy = (): NetError => {
+        const limits = engineLimits()
+        const waitedMs = firstRefusal === undefined ? 0 : Date.now() - firstRefusal
+        const details = refusedHere
+          ? { limit: 'appStreamsPerConnection', value: limits.appStreamsPerConnection, side: 'this_computer' as const }
+          : // Its app's places for calls or its helper's (`STREAMS_PER_CONNECTION`): a stream reset says only that it was refused.
+            { limit: 'streamsPerConnection', side: 'other_computer' as const }
+        logBusy(
+          `exchange:${on.peer}:${details.side}`,
+          `${method ?? label} to ${on.peer} refused as busy by ${details.side === 'this_computer' ? 'this computer' : 'the other computer'} (${details.limit}${refusedHere ? ` ${limits.appStreamsPerConnection}` : ''}) after ${refusals} tries in ${waitedMs} ms`
+        )
+        return busyError({ ...details, label, refusals, waitedMs })
+      }
+      const expire = (): void => finish(waitingToReopen ? busy() : new NetError('deadline_exceeded'))
       let timer = setTimeout(expire, options.deadlineMs)
       options.signal?.addEventListener('abort', abort, { once: true })
       const failed = (error: unknown): void =>
@@ -525,14 +543,15 @@ export class EngineClient implements BridgeClient {
           if (settled || opened !== channel) return
           // Refused before it was read (no room for another stream there yet, or here: it waited for a place on this
           // side as long as it may): the connection is fine and nothing ran, so the same request opens again after a
-          // short wait, for at most `refusedStreamWaitMs` from the first try, within the deadline. Still refused then:
-          // the other computer is busy.
+          // short wait that grows, quietly, for at most `busyRetryMs` from the first try, within the deadline. Still
+          // refused then: busy.
           if (!answered && REFUSED_STREAM.has(reason ?? '') && on.isOpen()) {
             const limits = engineLimits()
             const now = Date.now()
             firstRefusal ??= openedAt
-            const left = firstRefusal + limits.refusedStreamWaitMs - now
-            if (left <= 0) return finish(new NetError('rate_limited'))
+            refusedHere = reason === REFUSED_HERE
+            const left = firstRefusal + limits.busyRetryMs - now
+            if (left <= 0) return finish(busy())
             waitingToReopen = true
             const backoff = Math.min(limits.refusedStreamRetryMaxMs, limits.refusedStreamRetryFirstMs * 2 ** refusals++)
             reopen = setTimeout(() => {
@@ -599,9 +618,9 @@ function linkLost(reason: string): NetError {
 /**
  * The reset words of a stream the other computer refused before reading anything (`HelperConnection.incoming` with no
  * room on the connection yet): `refused` as the app says it, `refused_stream` as it crosses the wire. An open that
- * found no place on this side for `refusedStreamWaitMs` (`HelperConnection.open`) ends `refused` too.
+ * found no place on this side for `refusedStreamWaitMs` (`HelperConnection.open`) ends `REFUSED_HERE`.
  */
-const REFUSED_STREAM: ReadonlySet<string> = new Set(['refused', 'refused_stream'])
+const REFUSED_STREAM: ReadonlySet<string> = new Set(['refused', 'refused_stream', REFUSED_HERE])
 
 /** A subscription subscribed again on a renewed connection, waiting to move there. */
 interface Prepared {

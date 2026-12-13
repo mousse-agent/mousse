@@ -53,6 +53,8 @@ export const ROUTED_INLINE_MAX_BYTES = 48 * 1024
  * never overtakes a long one. Other threads do not wait.
  */
 const ORDERED_SENDS: ReadonlySet<string> = new Set(['orchestrator.send', 'orchestrator.steer', 'queue.enqueue', 'orchestrator.answerQuestions'])
+/** The first wait before a read refused as busy is asked again; each further refusal doubles it, up to 4 s. */
+const BUSY_RETRY_FIRST_MS = 250
 /** How long a call waits for a lost link to come back before it gives up with "offline". */
 const RECONNECT_WINDOW_MS = 30_000
 /** Deadlines of a call: most are quick, a Git action or a publish can run for minutes. */
@@ -700,7 +702,10 @@ export class RoutedClient {
               ? new DomainRpcError('cancelled', 'Mousse is shutting down.')
               : new DomainRpcError('rate_limited', `${computer.name} is busy with other reads. Try again in a moment.`, {
                   node: computer.node,
-                  name: computer.name
+                  name: computer.name,
+                  limit: 'routedLargeReadsPerCaller',
+                  value: ROUTED_LARGE_READS_PER_CALLER,
+                  side: 'this_computer'
                 })
           )
         }
@@ -814,8 +819,11 @@ export class RoutedClient {
     params: Record<string, unknown>,
     options: RoutedCallOptions & { signal: AbortSignal }
   ): Promise<RoutedReply> {
-    const id = newId('rpc') as RpcId
+    let id = newId('rpc') as RpcId
     const idem = wire.durable ? `${method}:${options.idem ?? id}`.slice(0, 256) : undefined
+    // When the first busy refusal of this read came, and how many followed (`busyRetryMs`).
+    let busySince: number | undefined
+    let busyTries = 0
     const deadlineMs = wire.deadlineMs
     // A result asked for again waits at most what is left of the call's own time, and no less than the result-wait
     // floor (v1 owners answer at once anyway): an engine owner holds the answer while the handler still runs.
@@ -877,6 +885,21 @@ export class RoutedClient {
         if (isUnresponsive(error)) throw wire.durable ? mayHaveHappened(computer, method) : stoppedAnswering(computer)
         const lost = isLinkLoss(error) || session.state() !== 'open'
         if (!lost) {
+          // A read refused as busy before it ran (no stream place, or the other computer's own limit) is asked again
+          // quietly, with a growing wait, until `busyRetryMs` after its first refusal; only then is the person told the
+          // computer is busy. The exchange already tried again for a stream that found no place, and its error says
+          // how long (`waitedMs`), so that time counts. A write is not sent again here: it is found by its request id.
+          if (!wire.durable && error instanceof NetError && error.code === 'rate_limited') {
+            const waited = (error.details as { waitedMs?: unknown } | undefined)?.waitedMs
+            busySince ??= Date.now() - (typeof waited === 'number' && waited > 0 ? waited : 0)
+            const left = busySince + engineLimits().busyRetryMs - Date.now()
+            if (left > 0) {
+              await this.sleep(Math.min(BUSY_RETRY_FIRST_MS * 2 ** Math.min(busyTries++, 4), left), signal)
+              // A new request id: the refusal may be kept as the first one's answer there.
+              id = newId('rpc') as RpcId
+              continue
+            }
+          }
           if (error instanceof NetError && error.code === 'outcome_uncertain')
             throw mayHaveHappened(computer, method)
           throw translateNetError(error, computer, method, { reasons: !wire.enveloped }) ?? error

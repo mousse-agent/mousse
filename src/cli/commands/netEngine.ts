@@ -3,7 +3,7 @@ import qrcode from 'qrcode-generator'
 import type { ParsedArgs } from '../parseArgs'
 import { flagString } from '../parseArgs'
 import { connectDaemonClient, type DaemonClient } from '../daemonClient'
-import { formatTable, writeOutput } from '../output'
+import { failureJson, formatTable, writeOutput } from '../output'
 import { netCliFailure } from './net'
 import { runNetEngineCommand } from './netEngineSsh'
 import { engineLimits } from '../../mms/netEngine/limits'
@@ -768,7 +768,7 @@ export async function runNetEngine(args: ParsedArgs): Promise<void> {
         : netEngineFailure(error)
     process.stderr.write(
       args.globals.mode === 'json'
-        ? `${JSON.stringify({ code: failure.code, error: failure.error })}\n`
+        ? `${failureJson(failure, error)}\n`
         : `Error [${failure.code}]: ${failure.error}\n`
     )
     process.exitCode = failure.exitCode

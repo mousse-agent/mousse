@@ -4,6 +4,7 @@ import { isLocalOnlyThread } from '../../../shared/threadLineage'
 import { threadFolderIsLocalOnly } from '../../data/localOnlyThreads'
 import { isAbsolute, win32 } from 'node:path'
 import { NetError, isBlobId, isId, type BlobId, type NodeId, type RpcArtifactRef } from '../../../shared/net'
+import { busyError, logBusy } from '../../../shared/net/busy'
 import type { NodeCapability } from '../../../shared/net'
 import {
   ROUTED_AGENT_BOT_KEY,
@@ -1064,7 +1065,10 @@ export class OwnerRoutes {
   private readonly largeReads = new Map<NodeId, number>()
   private enterLargeRead(node: NodeId): void {
     const running = this.largeReads.get(node) ?? 0
-    if (running >= ROUTED_LARGE_READS_PER_CALLER) throw new NetError('rate_limited')
+    if (running >= ROUTED_LARGE_READS_PER_CALLER) {
+      logBusy(`largeReads:${node}`, `refused a large read from ${node}: ${running} already running (routedLargeReadsPerCaller ${ROUTED_LARGE_READS_PER_CALLER})`)
+      throw busyError({ limit: 'routedLargeReadsPerCaller', value: ROUTED_LARGE_READS_PER_CALLER, side: 'this_computer' })
+    }
     this.largeReads.set(node, running + 1)
   }
   private leaveLargeRead(node: NodeId): void {
