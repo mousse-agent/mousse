@@ -15,7 +15,7 @@ import { botRunnerFolders } from '../../../bots/sandbox/mousseRunner'
 export interface SecretToolHost {
   fetch?(input: SecretFetchInput): Promise<ToolOutcome>
   prepareFetch?(input: SecretFetchInput): PreparedSecretFetch
-  /** Puts the private card in the thread and waits for the person, the turn's end or an hour. */
+  /** Puts the private card in the thread and waits for the person, the turn's end or the profile's secret wait. */
   request(threadId: string, input: SecretRequestInput, signal: AbortSignal): Promise<SecretRequestOutcome>
   /** Ends the thread's requests (an in-process turn stopped). */
   endThread(threadId: string): void

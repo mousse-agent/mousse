@@ -4,7 +4,9 @@ import { randomUUID } from 'node:crypto'
 import {
   safeSecretLink,
   SECRET_KEEPS,
-  SECRET_REQUEST_TIMEOUT_MS,
+  SECRET_REQUEST_DETACHED_MS,
+  SECRET_REQUEST_WAIT_MS,
+  SECRET_REQUEST_WAITING_TEXT,
   secretGivenSentence,
   secretNameFor,
   secretValueProblem,
@@ -12,6 +14,7 @@ import {
   type SecretRequestView
 } from '../../shared/secretRequests'
 import type { SecretVault } from './SecretVault'
+import type { ThreadWakePayload } from '../run/types'
 
 /** What the agent asked for. */
 export interface SecretRequestInput {
@@ -29,7 +32,17 @@ export type SecretRequestOutcome =
   | { kind: 'stored'; name: string; keep: SecretKeep; file?: string; binding?: SecretBindingView }
   | { kind: 'saved_reused'; name: string; file?: string; binding?: SecretBindingView }
   | { kind: 'declined' }
-  | { kind: 'ended'; why: 'stopped' | 'timed_out' | 'shutdown' }
+  /** The agent's wait ran out: the request stays open, and the thread gets a notice when the person answers it. */
+  | { kind: 'waiting' }
+  | { kind: 'ended'; why: 'stopped' | 'expired' | 'shutdown' }
+
+/** What the service needs from the profile: how long an agent waits, and where a late answer is posted. */
+export interface SecretRequestsOptions {
+  /** How long the agent's turn waits before the request is left open on its own (Settings → Guardrails). */
+  waitMs?: () => number
+  /** Posts a notice to the thread's inbox, as a wake-up does: it wakes an idle thread or joins its running turn. */
+  post?: (threadId: string, payload: ThreadWakePayload, key: string) => void
+}
 
 /** A refusal a window is shown; its message never repeats what was typed. */
 export class SecretRequestError extends Error {
@@ -42,18 +55,22 @@ export class SecretRequestError extends Error {
 interface Pending {
   binding?: SecretBinding
   view: SecretRequestView
+  /** The agent stopped waiting: the turn no longer ends it, and its outcome goes to the thread's inbox. */
+  detached: boolean
   settle(outcome: SecretRequestOutcome): void
 }
 
 /**
- * The secret requests waiting in threads. A request lives in memory only, until the person answers it, declines it,
- * the agent's turn ends (Stop, the turn finishing, a restart) or an hour passes; only an answer stores anything. The
+ * The secret requests waiting in threads. A request lives in memory only. The agent's turn waits for it a while
+ * (`waitMs`, ten minutes by default); a Stop or the turn ending meanwhile ends it. Then the agent is told it is still
+ * open and carries on: the request stays answerable from any device until the person answers or declines it, the
+ * daemon stops, or 24 hours pass, and its outcome is posted to the thread's inbox. Only an answer stores anything. The
  * service sees a value only inside `answer`, which hands it straight to the vault.
  */
 export class SecretRequests extends EventEmitter {
   private readonly pending = new Map<string, Pending>()
 
-  constructor(private readonly vault: SecretVault, private readonly now: () => number = Date.now) {
+  constructor(private readonly vault: SecretVault, private readonly now: () => number = Date.now, private readonly options: SecretRequestsOptions = {}) {
     super()
   }
 
@@ -80,23 +97,56 @@ export class SecretRequests extends EventEmitter {
     return new Promise<SecretRequestOutcome>((resolve) => {
       let timer: ReturnType<typeof setTimeout> | undefined
       const onAbort = (): void => finish({ kind: 'ended', why: 'stopped' })
+      const entry: Pending = { view, binding: input.binding ? structuredClone(input.binding) : undefined, detached: false, settle: (outcome) => finish(outcome) }
       const finish = (outcome: SecretRequestOutcome): void => {
         if (!this.pending.delete(requestId)) return
         if (timer) clearTimeout(timer)
         options.signal?.removeEventListener('abort', onAbort)
         this.emit('changed', { threadId })
-        resolve(outcome)
+        if (entry.detached) this.postLate(threadId, requestId, label, outcome)
+        else resolve(outcome)
       }
-      this.pending.set(requestId, { view, binding: input.binding ? structuredClone(input.binding) : undefined, settle: finish })
+      const detach = (): void => {
+        if (!this.pending.has(requestId)) return
+        entry.detached = true
+        entry.view = { ...entry.view, detached: true }
+        options.signal?.removeEventListener('abort', onAbort)
+        timer = setTimeout(() => finish({ kind: 'ended', why: 'expired' }), SECRET_REQUEST_DETACHED_MS)
+        timer.unref?.()
+        this.emit('changed', { threadId })
+        resolve({ kind: 'waiting' })
+      }
+      this.pending.set(requestId, entry)
       if (options.signal?.aborted) {
         finish({ kind: 'ended', why: 'stopped' })
         return
       }
       options.signal?.addEventListener('abort', onAbort, { once: true })
-      timer = setTimeout(() => finish({ kind: 'ended', why: 'timed_out' }), options.timeoutMs ?? SECRET_REQUEST_TIMEOUT_MS)
+      timer = setTimeout(detach, options.timeoutMs ?? this.options.waitMs?.() ?? SECRET_REQUEST_WAIT_MS)
       timer.unref?.()
-      this.emit('changed', { threadId })
+      this.emit('changed', { threadId, opened: { requestId, label } })
     })
+  }
+
+  /** A detached request was answered, reused or declined: the thread's inbox hears it once, by name, never the value. */
+  private postLate(threadId: string, requestId: string, label: string, outcome: SecretRequestOutcome): void {
+    if (outcome.kind !== 'stored' && outcome.kind !== 'saved_reused' && outcome.kind !== 'declined') return
+    const text = outcome.kind === 'declined'
+      ? `The user declined your secret request for ${label}. Nothing was stored. Carry on without it, and do not ask for it again unless the user asks you to.`
+      : `The user answered your secret request for ${label}. ${secretOutcomeText(outcome).text}`
+    const payload: ThreadWakePayload = {
+      kind: 'thread_wake',
+      wakeId: `secret:${requestId}`,
+      label: outcome.kind === 'declined' ? `Secret declined · ${label}` : `Secret given · ${label}`,
+      brief: `Asked for ${label}`,
+      text,
+      attention: 'needed'
+    }
+    try {
+      this.options.post?.(threadId, payload, `secret-request:${requestId}`)
+    } catch {
+      // The thread is gone: nothing to tell.
+    }
   }
 
   /** The thread's waiting requests, oldest first. */
@@ -104,9 +154,10 @@ export class SecretRequests extends EventEmitter {
     return [...this.pending.values()].map((entry) => entry.view).filter((view) => view.threadId === threadId)
   }
 
-  /** Whether the thread has a request waiting. */
+  /** Whether an agent's turn of the thread waits on a request; one left open after the wait holds nothing up. */
   waiting(threadId: string): boolean {
-    return this.list(threadId).length > 0
+    for (const entry of this.pending.values()) if (entry.view.threadId === threadId && !entry.detached) return true
+    return false
   }
 
   /**
@@ -140,10 +191,10 @@ export class SecretRequests extends EventEmitter {
     this.find(threadId, requestId).settle({ kind: 'declined' })
   }
 
-  /** Ends every request of a thread (its turn stopped or ended); nothing is stored. */
+  /** Ends the requests a thread's turn waits on (it stopped or ended); one left open after the wait stays. */
   endThread(threadId: string): void {
     for (const entry of [...this.pending.values()]) {
-      if (entry.view.threadId === threadId) entry.settle({ kind: 'ended', why: 'stopped' })
+      if (entry.view.threadId === threadId && !entry.detached) entry.settle({ kind: 'ended', why: 'stopped' })
     }
   }
 
@@ -185,12 +236,9 @@ export function secretOutcomeText(outcome: SecretRequestOutcome): { text: string
     }
     case 'declined':
       return { text: 'The user declined to give the secret. Nothing was stored. Carry on without it, and do not ask for it again unless the user asks you to.', isError: true }
+    case 'waiting':
+      return { text: SECRET_REQUEST_WAITING_TEXT }
     case 'ended':
-      return {
-        text: outcome.why === 'timed_out'
-          ? 'The user did not answer the secret request within an hour. Nothing was stored.'
-          : 'The secret request ended before the user answered (the turn stopped or ended). Nothing was stored.',
-        isError: true
-      }
+      return { text: 'The secret request ended before the user answered (the turn stopped or ended). Nothing was stored.', isError: true }
   }
 }
