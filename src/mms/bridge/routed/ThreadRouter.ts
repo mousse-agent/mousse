@@ -41,6 +41,7 @@ import {
   onlyThisComputer,
   routesForPerson,
   translateNetError,
+  unknownComputer,
   type ComputerRef
 } from './computerErrors'
 import { RoutedClient, type RoutedClientDeps } from './RoutedClient'
@@ -85,6 +86,12 @@ const SENDS = new Set(['orchestrator.send', 'queue.enqueue'])
 /** Methods whose request id the caller supplies, so a retry of the same request reaches the same execution. */
 const REQUEST_ID_IS_IDEM = new Set(['orchestrator.send', 'queue.enqueue'])
 /**
+ * Calls whose `clientRequestId` only names the attempt on this computer: it is the call's idempotency key (`idemOf`),
+ * so a person's answer sent again after a lost link or a busy refusal is answered from the owner's request ledger and
+ * never settles twice. The owner's row has no such key, so it is not sent as a param.
+ */
+const CLIENT_REQUEST_ID_IS_IDEM_ONLY = new Set(['orchestrator.answerQuestions', 'orchestrator.dismissQuestions'])
+/**
  * The calls that send a person's chat text to a thread there, and the param that holds it. Its references and thread
  * links are named the way the owner names threads (`outgoingMessageText`). Any other text is sent as written: a saved
  * file's content, a commit message, a task's note.
@@ -107,7 +114,7 @@ export interface ThreadRouterOptions {
   services: MmsProfileServices
   net: Pick<NetService, 'runtime'>
   /** The other computers and a client for each, over v1 or an engine pairing. */
-  peers: Pick<PeerDirectory, 'client' | 'computers' | 'online' | 'name' | 'nextChange'> & Partial<Pick<PeerDirectory, 'cutOff' | 'status'>>
+  peers: Pick<PeerDirectory, 'client' | 'computers' | 'online' | 'name' | 'nextChange'> & Partial<Pick<PeerDirectory, 'cutOff' | 'status' | 'accountDevices' | 'isEngine'>>
   /** Whether threads route to other computers (`bridgeThreadsOn`). */
   enabled(): boolean
   hub: BridgeHub
@@ -218,6 +225,15 @@ export class ThreadRouter implements ThreadRouterPort {
     return this.options.peers.cutOff?.(node)
   }
 
+  /**
+   * `node` is none of the owner's other devices this computer knows (roster or pairing); false while that is not known.
+   * A pairing in any state counts as known (one whose key was replaced is not serving, but it is not a stranger).
+   */
+  private unknown(node: NodeId): boolean {
+    const known = this.options.peers.accountDevices?.()
+    return !!known && !known.includes(node) && !this.options.peers.isEngine?.(node)
+  }
+
   private nameOf(node: NodeId): string {
     return this.options.peers.name(node, 'the other computer')
   }
@@ -261,6 +277,7 @@ export class ThreadRouter implements ThreadRouterPort {
     const node = nodes[0] as NodeId
     if (node === this.selfNode())
       throw new DomainRpcError('invalid_params', 'That thread is on this computer. Use its own id.')
+    if (this.unknown(node)) throw unknownComputer(node)
     const computer = this.computer(node)
     // Cut off for its version: no call, read or copy of its threads until a connection agrees a version.
     const cutOff = this.cutOff(node)
@@ -431,6 +448,7 @@ export class ThreadRouter implements ThreadRouterPort {
         throw new DomainRpcError('invalid_params', `${method} does not take ${key} from a window: only this computer's agents' calls are marked.`)
       // The owner answers a send once the turn is admitted, however long the turn runs.
       if (key === 'await' && method === 'orchestrator.send') continue
+      if (key === 'clientRequestId' && CLIENT_REQUEST_ID_IS_IDEM_ONLY.has(method)) continue
       // Numbers belong to the router: a window never picks one.
       if (routedKeyForbidden(row, key) || !row.keys.includes(key) || (key === 'seq' && row.sequenced))
         throw new DomainRpcError('invalid_params', `${method} does not take ${key} for a thread on another computer.`)
@@ -639,6 +657,7 @@ export class ThreadRouter implements ThreadRouterPort {
         lifetime.addEventListener('abort', () => this.attached.dropLeases(lease), { once: true })
       }
     }
+    if (this.unknown(ref.node as NodeId)) throw unknownComputer(ref.node)
     const cutOff = this.cutOff(ref.node as NodeId)
     if (cutOff) throw computerNeedsUpdate(this.computer(ref.node as NodeId), cutOff)
     // A thread opened here notifies for the next seven days.

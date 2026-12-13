@@ -1,13 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { BotLaunchedThread } from '../../../shared/bots/personal/chat'
 import { subagentDescendantsIn } from '../../../shared/threadLineage'
-import type { PendingUserQuestions } from '../../../shared/types'
+import type { PendingUserQuestions, QuestionAnswerOutcome } from '../../../shared/types'
 import {
   PermissionRequestContext,
   PermissionRequestRow,
   permissionRequestOptions,
-  type PermissionOptions
+  type PermissionOptions,
+  type PermissionRequestControls
 } from '../../chat/components/agent-elements/tools/permission-request'
+import { answerNoticeTone, answerStillWaits, describeAnswerOutcome } from '../ComposerQuestionModal'
 import { personalBotsEvents } from '../../services/personalBotsClient'
 import { useAppStore } from '../../stores/appStore'
 import { launchedThreadBlock, useComputersStore } from '../../lib/computers'
@@ -102,34 +104,65 @@ function WorkerApprovals({ botId, threadId, title }: Worker & { botId: string })
 
 function WorkerApproval({ threadId, pending, options, onSettled }: WorkerRequest & { threadId: string; onSettled(): void }) {
   const [chosen, setChosen] = useState<string | null>(null)
-  const [error, setError] = useState(false)
+  const [notice, setNotice] = useState<PermissionRequestControls['notice']>(null)
+  // Answered elsewhere or gone: said for a moment before the card goes.
+  const [closed, setClosed] = useState<{ text: string; outcome: QuestionAnswerOutcome } | null>(null)
   const submitting = useRef(false)
+  const settledRef = useRef(onSettled)
+  settledRef.current = onSettled
   const question = pending.questions[0]!
 
+  useEffect(() => {
+    if (!closed) return
+    const timer = setTimeout(() => settledRef.current(), CLOSED_NOTE_MS)
+    return () => clearTimeout(timer)
+  }, [closed])
+
   const answer = async (optionId: string) => {
-    if (submitting.current) return
+    if (submitting.current || closed) return
     submitting.current = true
     setChosen(optionId)
-    setError(false)
+    setNotice(null)
     try {
-      // A person clicked this button. The normal GUI answer call records that person, even over the Bridge.
+      // A person clicked this button. The normal GUI answer call records that person, even over the Bridge. It is sent
+      // again quietly while the computer that asked is busy or out of reach, and taken once.
       const outcome = await window.mousse.orchestrator.answerQuestionsDetailed(pending.requestId, { [question.id]: optionId }, threadId)
-      if (outcome.ok || outcome.reason === 'already_answered' || outcome.reason === 'cancelled') {
+      if (outcome.ok) {
         onSettled()
         return
       }
+      const text = describeAnswerOutcome(outcome)
+      if (!answerStillWaits(outcome)) {
+        // Already answered, closed or expired: the card says so, then goes.
+        if (text) setClosed({ text, outcome })
+        else onSettled()
+        return
+      }
+      setNotice(text ? { text, tone: answerNoticeTone(outcome) } : null)
     } catch {
-      // The request stays available to retry if the decision did not get through.
+      // The answer did not reach this app's service: the request stays available to answer again.
+      setNotice({ text: 'Couldn’t send your answer. Try again.', tone: 'alert' })
     }
     submitting.current = false
     setChosen(null)
-    setError(true)
   }
 
   return <PermissionRequestContext.Provider value={{
-    [pending.requestId]: { options, approval: pending.approval, chosen, onAnswer: (optionId) => void answer(optionId) }
+    [pending.requestId]: { options, approval: pending.approval, chosen, notice, onAnswer: (optionId) => void answer(optionId) }
   }}>
-    <PermissionRequestRow data={{ requestId: pending.requestId, action: 'tool', prompt: question.prompt, status: 'pending' }} />
-    {error && <p className="permission-request-note" role="alert">Couldn’t send your decision. Try again.</p>}
+    <PermissionRequestRow data={{
+      requestId: pending.requestId,
+      action: 'tool',
+      prompt: question.prompt,
+      ...(!closed
+        ? { status: 'pending' as const }
+        : closed.outcome.reason === 'already_answered'
+          ? { status: 'answered' as const, decision: closed.outcome.decision ?? 'reject', ...(closed.outcome.answeredBy ? { answeredBy: closed.outcome.answeredBy } : {}) }
+          : { status: 'cancelled' as const })
+    }} />
+    {closed && <p className="permission-request-note" role="status">{closed.text}</p>}
   </PermissionRequestContext.Provider>
 }
+
+/** How long a card answered elsewhere says so before it goes. */
+const CLOSED_NOTE_MS = 4_000

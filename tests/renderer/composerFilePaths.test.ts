@@ -38,7 +38,9 @@ function stubBridge(): void {
     threads: section(threads),
     // A pasted file has no path of its own.
     fileDrag: section({ pathOf: (file: File) => ownPath(file) }),
-    skills: section({ list: () => Promise.resolve({ skills: [] }) })
+    skills: section({ list: () => Promise.resolve({ skills: [] }) }),
+    // The clipboard holds only what the paste hands over.
+    clipboard: section({ originalImage: () => Promise.resolve(null) })
   }
   ;(window as unknown as { mousse: unknown }).mousse = new Proxy(sections, {
     get: (target, key) => {

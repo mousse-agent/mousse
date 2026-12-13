@@ -65,6 +65,15 @@ const NUMBERED_IMAGE = /^image-(\d{1,6})\.[a-z0-9]+$/i
  * Text alone gives none.
  */
 export function collectFilesFromDataTransfer(data: DataTransfer | null, held: HeldAttachments = { images: 0, names: [] }): File[] {
+  return nameDataTransferFiles(dataTransferFiles(data), held)
+}
+
+/**
+ * The files of a paste or drop as they come, before any is named. A picture copied as an image comes as a bitmap the
+ * window encodes as PNG (`image.png`, `isBitmapStandIn`); when the clipboard also carries the picture's own file, that
+ * file is the picture and the bitmap is left out.
+ */
+export function dataTransferFiles(data: DataTransfer | null): File[] {
   if (!data) return []
   const raw: File[] = []
   for (const item of Array.from(data.items ?? [])) {
@@ -73,6 +82,17 @@ export function collectFilesFromDataTransfer(data: DataTransfer | null, held: He
     if (file) raw.push(file)
   }
   if (raw.length === 0) raw.push(...Array.from(data.files ?? []))
+  const realImage = raw.some((file) => !unnamed(file) && pastedType(file).startsWith('image/'))
+  return realImage ? raw.filter((file) => !isBitmapStandIn(file)) : raw
+}
+
+/** A clipboard's bitmap, which the window hands over as a PNG it made: not the picture's own bytes. */
+export function isBitmapStandIn(file: File): boolean {
+  return unnamed(file) && pastedType(file) === 'image/png'
+}
+
+/** Names `raw` as `collectFilesFromDataTransfer` says, numbering unnamed images after the images `held`. */
+export function nameDataTransferFiles(raw: readonly File[], held: HeldAttachments = { images: 0, names: [] }): File[] {
   let images = held.images
   let last = Math.max(0, ...held.names.map((name) => Number(NUMBERED_IMAGE.exec(name)?.[1] ?? 0)))
   return raw.map((file) => {
@@ -83,6 +103,26 @@ export function collectFilesFromDataTransfer(data: DataTransfer | null, held: He
     last = Math.max(images, last + 1)
     return new File([file], `image-${last}.${pasteExtension(type)}`, { type })
   })
+}
+
+/** The picture's original as the clipboard carries it beside the bitmap: its file's name ('' for none) and bytes. */
+export interface ClipboardOriginal {
+  name: string
+  type: string
+  data: Uint8Array
+}
+
+/**
+ * `raw` with its one bitmap stand-in replaced by the picture's original, byte for byte. Unchanged without an original,
+ * or when there is not exactly one stand-in (which original is which can't be told then).
+ */
+export function withClipboardOriginal(raw: readonly File[], original: ClipboardOriginal | null): File[] {
+  const standIns = raw.filter(isBitmapStandIn)
+  if (!original || standIns.length !== 1) return [...raw]
+  const bytes = new Uint8Array(original.data.byteLength)
+  bytes.set(original.data)
+  const file = new File([bytes], original.name, { type: original.type })
+  return raw.map((entry) => (entry === standIns[0] ? file : entry))
 }
 
 const PASTE_EXTENSIONS: Record<string, string> = {

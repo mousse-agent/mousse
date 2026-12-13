@@ -11,37 +11,42 @@ export function hasTooltipTarget(target: EventTarget | null): boolean {
 
 /**
  * The box a tooltip is placed against. `left` side tooltips sit to the left
- * of the box, vertically centred on it; the default sits centred above.
+ * of the box, vertically centred on it; `beside` ones sit to its right, or its
+ * left when the right has no room; the default sits centred above.
  */
 type Anchor = {
   top: number
   left: number
   width: number
   height: number
-  side?: 'left'
+  side?: 'left' | 'beside'
 }
 
 const GAP = 8
 const EDGE = 8
 
 /**
- * Opt-in: a container marked `data-tooltip-placement="outside-left"` shows
- * the tooltips of elements inside it just outside its left edge, vertically
- * centred on the hovered element. The model picker's provider rail uses this
- * so the tooltip sits beside the picker instead of over it.
+ * Opt-in: a container marked `data-tooltip-placement` shows the tooltips of
+ * elements inside it just outside its edge, vertically centred on the hovered
+ * element, so they never cover the container. `outside-left` prefers the left
+ * edge (the model picker's provider rail, sidebar rows); `outside` prefers the
+ * right edge (small popovers such as a bot's checklist).
  */
 function anchorFor(element: HTMLElement): Anchor {
   const rect = element.getBoundingClientRect()
-  const container = element.closest<HTMLElement>('[data-tooltip-placement="outside-left"]')
+  const container = element.closest<HTMLElement>('[data-tooltip-placement="outside-left"], [data-tooltip-placement="outside"]')
   if (!container) return { top: rect.top, left: rect.left, width: rect.width, height: rect.height }
   const outer = container.getBoundingClientRect()
-  return { top: rect.top, left: outer.left, width: outer.width, height: rect.height, side: 'left' }
+  const side = container.dataset.tooltipPlacement === 'outside' ? 'beside' : 'left'
+  return { top: rect.top, left: outer.left, width: outer.width, height: rect.height, side }
 }
 
 /**
  * Places a tooltip of size `box` inside the viewport. By default it is
  * centred above the anchor. A `left` anchor puts it left of the anchor,
  * vertically centred, and flips it right only when the left has no room.
+ * A `beside` anchor puts it right of the anchor and flips it left when the
+ * right has no room; with no room on either side it takes the roomier one.
  */
 export function placeTooltip(
   anchor: Anchor,
@@ -61,6 +66,18 @@ export function placeTooltip(
     return {
       top: clampTop(anchor.top + anchor.height / 2 - box.height / 2),
       left: clampLeft(!fitsLeft && fitsRight ? right : left)
+    }
+  }
+
+  if (anchor.side === 'beside') {
+    const right = anchor.left + anchor.width + GAP
+    const left = anchor.left - GAP - box.width
+    const roomRight = viewport.width - EDGE - right
+    const roomLeft = anchor.left - GAP - EDGE
+    const useRight = roomRight >= box.width || (roomLeft < box.width && roomRight >= roomLeft)
+    return {
+      top: clampTop(anchor.top + anchor.height / 2 - box.height / 2),
+      left: clampLeft(useRight ? right : left)
     }
   }
 

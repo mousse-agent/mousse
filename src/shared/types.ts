@@ -734,7 +734,16 @@ export interface AnsweredQuestion {
  */
 export interface QuestionAnswerOutcome {
   ok: boolean
-  reason?: 'already_answered' | 'cancelled'
+  /**
+   * Why it was not taken. From the computer that asked: `already_answered`, `cancelled`, or `expired` (it no longer
+   * waits there: answered elsewhere or gone, a bare refusal). From this app's own sending (`questionAnswerSender`):
+   * `not_sent` (the computer could not be reached in time; still being sent, `retrying`) or `failed` (refused, `message`).
+   */
+  reason?: 'already_answered' | 'cancelled' | 'expired' | 'not_sent' | 'failed'
+  /** `not_sent` and `failed`: what went wrong, in words. */
+  message?: string
+  /** `not_sent`: this app keeps sending it quietly, once, until it is taken or no longer waits. */
+  retrying?: boolean
   decision?: 'allow' | 'reject'
   answeredBy?: { kind: 'user'; via?: string } | { kind: 'agent'; threadId: string; runId: string; toolCallId?: string }
   cancelReason?: string

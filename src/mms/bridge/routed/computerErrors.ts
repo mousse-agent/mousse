@@ -120,6 +120,18 @@ export function computerOutdated(computer: ComputerRef, method: string, key?: st
   })
 }
 
+/**
+ * A computer id this computer has never heard of: neither on its roster nor one of its pairings. Pairing ids are each
+ * computer's own, so an id copied from another computer is unknown here; it is not offline.
+ */
+export function unknownComputer(node: string): DomainRpcError {
+  return new DomainRpcError(
+    'unknown_computer',
+    `No computer with the id ${node} is paired with this one. Computer ids differ on each computer: run mousse-cli bridge nodes here to see the ids this computer uses.`,
+    { node }
+  )
+}
+
 export function mixedComputers(): DomainRpcError {
   return new DomainRpcError(
     'mixed_computers',

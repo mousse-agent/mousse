@@ -163,3 +163,34 @@ describe('the app tooltip', () => {
     expect(tooltip()).toBe('Queue')
   })
 })
+
+describe('tooltips inside a small popover', () => {
+  const rect = (left: number, top: number, width: number, height: number) => () =>
+    ({ left, top, width, height, right: left + width, bottom: top + height, x: left, y: top, toJSON: () => ({}) }) as DOMRect
+
+  it('opens beside the popover, lined up with the hovered row, never over it', () => {
+    const popover = document.createElement('div')
+    popover.dataset.tooltipPlacement = 'outside'
+    popover.getBoundingClientRect = rect(400, 100, 300, 200)
+    const row = document.createElement('li')
+    row.title = 'To do: item one'
+    row.getBoundingClientRect = rect(410, 160, 280, 20)
+    popover.append(row)
+    document.body.append(popover)
+    const tipRect = HTMLElement.prototype.getBoundingClientRect
+    HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
+      return this.getAttribute('role') === 'tooltip' ? rect(0, 0, 120, 24)() : tipRect.call(this)
+    }
+    try {
+      fire(row, 'pointerover')
+      wait(400)
+      const tip = document.querySelector<HTMLElement>('[role="tooltip"]')!
+      expect(tip.textContent).toBe('To do: item one')
+      // Right of the popover's right edge (700) plus the gap, centred on the row (170).
+      expect(tip.style.left).toBe('708px')
+      expect(tip.style.top).toBe('158px')
+    } finally {
+      HTMLElement.prototype.getBoundingClientRect = tipRect
+    }
+  })
+})

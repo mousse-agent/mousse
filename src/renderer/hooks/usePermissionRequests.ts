@@ -10,6 +10,7 @@ import {
   type PermissionRequestData
 } from '../chat/components/agent-elements/tools/permission-request'
 import { questionAnswerThreadId } from '../chat/components/agent-elements/tools/quick-action-approval'
+import { answerNoticeTone, answerStillWaits } from '../components/ComposerQuestionModal'
 
 /** The decision and scope the option `optionId` of a waiting request means. */
 function answerOf(pending: PendingUserQuestions, optionId: string): LocalPermissionAnswer {
@@ -50,6 +51,8 @@ export function usePermissionRequests(
   // request is answered once whichever is pressed.
   const [chosen, setChosen] = useState<Record<string, string>>({})
   const [inView, setInView] = useState<Record<string, boolean>>({})
+  // What became of an answer that has not gone through, by request, shown on its row while it still waits.
+  const [notices, setNotices] = useState<Record<string, NonNullable<PermissionRequestControls['notice']>>>({})
   // The requests belong to the thread they were read for. A switch clears them in the render that shows the next
   // thread, so no frame offers one thread's approval under another's heading.
   const [owner, setOwner] = useState(threadId)
@@ -60,6 +63,7 @@ export function usePermissionRequests(
     setAnswered({})
     setChosen({})
     setInView({})
+    setNotices({})
   }
   const threadRef = useRef(threadId)
   threadRef.current = threadId
@@ -114,20 +118,28 @@ export function usePermissionRequests(
           return rest
         })
       const target = questionAnswerThreadId(pending, threadRef.current)
+      setNotices(({ [pending.requestId]: _old, ...rest }) => rest)
       void window.mousse.orchestrator
         .answerQuestionsDetailed(pending.requestId, { [question.id]: optionId }, target)
         .then((outcome) => {
+          settle()
+          // Not through yet (still being sent) or refused on the way: the request still waits and says so on its row.
+          if (answerStillWaits(outcome)) {
+            const text = describe(outcome)
+            if (text) setNotices((current) => ({ ...current, [pending.requestId]: { text, tone: answerNoticeTone(outcome) } }))
+            return
+          }
           // Taken, or no longer waiting (answered elsewhere, closed): either way it is not answerable here any more.
           if (outcome?.ok) setAnswered((current) => ({ ...current, [pending.requestId]: answerOf(pending, optionId) }))
           setWaiting((current) => current.filter((entry) => entry.requestId !== pending.requestId))
-          settle()
           const refusal = describe(outcome)
           if (refusal) onRefusedRef.current(refusal)
           refresh()
         })
         .catch(() => {
-          // The answer did not reach the daemon: the request stays answerable.
+          // The answer did not reach this app's service: the request stays answerable.
           settle()
+          setNotices((current) => ({ ...current, [pending.requestId]: { text: 'Couldn’t send your answer. Try again.', tone: 'alert' } }))
         })
     },
     [describe, refresh]
@@ -154,12 +166,13 @@ export function usePermissionRequests(
         options,
         ...(pending.approval ? { approval: pending.approval } : {}),
         chosen: chosen[pending.requestId] ?? null,
+        notice: notices[pending.requestId] ?? null,
         onAnswer: (optionId) => answer(pending, optionId),
         onInView: reportInView(pending.requestId)
       }
     }
     return out
-  }, [waiting, answered, chosen, answer, reportInView])
+  }, [waiting, answered, chosen, notices, answer, reportInView])
 
   const current = useMemo((): CurrentPermissionRequest | null => {
     const first = waiting.find((pending) => controls[pending.requestId])

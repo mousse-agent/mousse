@@ -366,7 +366,9 @@ export async function answerQuickChat(optionId: string): Promise<void> {
   const question = ask?.questions[0]
   if (!threadId || !ask || !question) return
   try {
-    await window.mousse.orchestrator.answerQuestionsDetailed(ask.requestId, { [question.id]: optionId }, threadId)
+    const outcome = await window.mousse.orchestrator.answerQuestionsDetailed(ask.requestId, { [question.id]: optionId }, threadId)
+    // Not through yet, or refused on the way: the question still waits, and stays on the toast.
+    if (!outcome.ok && (outcome.reason === 'not_sent' || outcome.reason === 'failed')) throw new Error(outcome.message ?? 'The answer was not sent.')
   } catch (error) {
     report('answer')(error)
     return

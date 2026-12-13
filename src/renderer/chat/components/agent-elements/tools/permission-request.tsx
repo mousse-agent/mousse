@@ -49,6 +49,11 @@ export type PermissionRequestControls = {
   chosen?: string | null;
   /** Sends the answer; ignored once an option is chosen. */
   onAnswer: (optionId: string) => void;
+  /**
+   * What became of the last answer sent from here, while the request still waits: it has not gone through yet and is
+   * still being sent (`status`), or it failed (`alert`).
+   */
+  notice?: { text: string; tone: "status" | "alert" } | null;
   /** The row says whether it is on screen, so the composer's cue knows when to show. */
   onInView?: (inView: boolean) => void;
 };
@@ -394,6 +399,16 @@ export const PermissionRequestRow = memo(function PermissionRequestRow({
       {notes.map((note) => (
         <p key={note} className="permission-request-note">{note}</p>
       ))}
+      {live && chosen !== null ? (
+        <p className="permission-request-note permission-request-sending" role="status">Sending…</p>
+      ) : live?.notice ? (
+        <p
+          className={`permission-request-note permission-request-notice is-${live.notice.tone}`}
+          role={live.notice.tone === "alert" ? "alert" : "status"}
+        >
+          {live.notice.text}
+        </p>
+      ) : null}
       {expanded && <pre className="permission-request-full">{data.prompt}</pre>}
     </div>
   );
