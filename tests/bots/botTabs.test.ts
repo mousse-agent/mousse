@@ -7,7 +7,7 @@
  */
 import { describe, expect, it, vi } from 'vitest'
 import { BrowserAutomationError } from '../../src/mms/browser/automation/BrowserSessionManager'
-import { BOT_CLOSE_UNCONFIRMED, BOT_SESSION_GONE, HOLD_EXPIRED_NOTICE, BOT_HEADLESS_NOTE, BOT_SIGN_IN_NEEDS_APP, BOT_TAB_NOT_READY, BotTabs, type BotTabsBrowser } from '../../src/mms/bots/browser/BotTabs'
+import { BOT_BROWSER_CLOSE_UNCONFIRMED, BOT_BROWSER_HELD, BOT_CLOSE_UNCONFIRMED, BOT_SESSION_GONE, HOLD_EXPIRED_NOTICE, BOT_HEADLESS_NOTE, BOT_SIGN_IN_NEEDS_APP, BOT_TAB_NOT_READY, BotTabs, type BotTabsBrowser } from '../../src/mms/bots/browser/BotTabs'
 import type { BrowserAutomationTool, BrowserToolContext, BrowserToolResult } from '../../src/shared/browser/automation'
 
 const PROFILE = '22222222-2222-4222-8222-222222222222'
@@ -157,7 +157,23 @@ describe('a bot\'s close is checked afterwards', () => {
   it('says a started thread\'s browser is still open when its session did not end', async () => {
     const f = fixture({ window: true, tabs: [], sessionThreads: { session_started: 'thread_started' }, startedBy: { thread_started: BOT },
       liveSessions: [{ id: 'session_started', lifecycle: 'ready' }] })
-    await expect(f.run('act_chat', 'run_chat').call('browser_tabs', { sessionId: 'session_started', operation: 'close' })).rejects.toMatchObject({ message: BOT_CLOSE_UNCONFIRMED })
+    await expect(f.run('act_chat', 'run_chat').call('browser_tabs', { sessionId: 'session_started', operation: 'close' })).rejects.toMatchObject({ message: BOT_BROWSER_CLOSE_UNCONFIRMED })
+  })
+
+  it('never closes a started thread\'s browser a person holds now', async () => {
+    const f = fixture({ window: true, tabs: [], sessionThreads: { session_started: 'thread_started' }, startedBy: { thread_started: BOT },
+      liveSessions: [{ id: 'session_started', lifecycle: 'human-controlled' }] })
+    await expect(f.run('act_chat', 'run_chat').call('browser_tabs', { sessionId: 'session_started', operation: 'close' })).rejects.toMatchObject({ code: 'human_controlled', message: BOT_BROWSER_HELD })
+    expect(f.views.close).not.toHaveBeenCalled()
+  })
+
+  it('a tab gone because the window went away is not a confirmed close', async () => {
+    let fixtureRef: ReturnType<typeof fixture> | undefined
+    const f = fixtureRef = fixture({ window: true, tabs: ['tab_dashboard', 'tab_anchor'],
+      onCall: (name, args) => { if (name === 'browser_tabs' && args.operation === 'close') { fixtureRef!.setWindow(false); fixtureRef!.closeTab('tab_dashboard') } } })
+    const run = f.run('act_chat', 'run_chat')
+    const opened = await run.open()
+    await expect(run.call('browser_tabs', { sessionId: opened.session!.id, operation: 'close', tabId: 'public_2' })).rejects.toMatchObject({ message: BOT_CLOSE_UNCONFIRMED })
   })
 
   it('a close that never reaches a tab of the window (a browser without a window) waits for nothing', async () => {
