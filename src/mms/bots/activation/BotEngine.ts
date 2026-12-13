@@ -152,7 +152,7 @@ import type { BotCommandSandbox } from '../../../shared/bots/personal/authority'
 import { BOT_OFFERS_REPORTED, MAX_OFFERS_PER_TURN, MAX_OFFER_TO_CHARS, OFFER_ROW_PREFIX, RECENT_OFFERS_LISTED, RECENT_OFFERS_WINDOW_MS, RECENT_OFFER_ROWS_READ, isOffersTaken, isRunToken, offerMessageProblem, offerRowText, offerShownState, plainOfferName, type BotOfferCard, type BotOfferOutcome, type BotRecentOffer } from '../../../shared/bots/personal/offers'
 import { BOT_MESSAGE_KEY_PREFIX, BOT_MESSAGE_REPEAT_WINDOW_MS, MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER, botAddressName, botMessageInput, botMessageKey, botMessageRowId, botMessageRowText, botNamed, botNewsInput, botNewsKey, MAX_RELAY_NEWS_QUESTIONS, otherComputerNote, ownerBotMessageInput, type BotMessageSender, type BotOwnerBotMark, type BotRelayNews, type OtherComputerBotsStatus } from '../../../shared/bots/personal/botMessages'
 import { parseQualifiedId, qualifyId } from '../../../shared/threadRef'
-import { MAX_OUTBOX_TEXT_BYTES, MAX_OUTBOX_WAITING, MAX_REPLIES_PER_MESSAGE, OUTBOX_WAIT_MS, REACH_KNOWN_MS, REPLY_WINDOW_MS, hasUnknownTag, outboxTextBytes, taggedBotIds, taggedMessageInput, tagsName, type BotCarriedMessage, type BotOutboxItem, type BotOutboxOutcome, type BotReachView, type BotReachableBot, type BotTagDelivery } from '../../../shared/bots/personal/botOutbox'
+import { MAX_OUTBOX_TEXT_BYTES, MAX_OUTBOX_WAITING, MAX_REPLIES_PER_MESSAGE, OUTBOX_WAIT_MS, REACH_KNOWN_MS, REPLY_WINDOW_MS, hasUnknownTag, outboxTextBytes, taggedBotIds, taggedBots, taggedMessageInput, tagsName, type BotCarriedMessage, type BotOutboxItem, type BotOutboxOutcome, type BotReachView, type BotReachableBot, type BotTagDelivery } from '../../../shared/bots/personal/botOutbox'
 import { OtherComputerBotRefusal, type OtherComputerBotMessage, type OtherComputersBotsPort } from '../../protocol/otherComputersBotsPort'
 import { message as mousseMessage, notice as mousseNotice, quoted } from '../../../shared/mousseContext'
 import { reminderWords, sameReminder } from '../reminderMatch'
@@ -12338,9 +12338,13 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     }
     // The bot the sending bot addressed by name, or each bot whose name the owner's message tags.
     const key = (name: string) => name.replace(/\s+/g, ' ').trim().toLowerCase()
+    // A chip of that name that names another bot (one of a third computer, as the device that wrote it listed it) is
+    // not for a bot here: the computer that pulled it may carry it there (`BotCarrier`).
+    const chips = item.toName === undefined ? taggedBots(item.text) : []
+    const chipElsewhere = (botId: string, name: string) => chips.some((chip) => key(chip.name) === key(name) && chip.id !== botId && parseQualifiedId(chip.id)?.id !== botId)
     const named = this.store.listRegistry().filter((row) => !row.deletedAt).flatMap((row) => {
       const name = this.botName(row.botId)
-      if (!name) return []
+      if (!name || chipElsewhere(row.botId, name)) return []
       return (item.toName !== undefined ? key(item.toName) === key(name) : tagsName(item.text, name)) ? [{ botId: row.botId, name }] : []
     })
     if (!named.length) return { state: 'not_here' }
@@ -12414,8 +12418,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       if (!tagged) this.chat.post({ id: botMessageRowId(senderId, message.id), botId, author: 'bot', kind: 'notice', external: true, text: botMessageRowText(fromName, message.text), lane: 'chat' })
       if (counted) this.carriedReplies(botId, counted.replyTo, [...counted.replies, message.id])
       else this.messageTaken(botId, message.id, true)
-      // The sender may be answered through the computer that carried it (`queueOutbox`), for a while.
-      this.replyRight(botId, { messageId: message.id, node, botId: message.from.route, name: fromName, at: new Date(this.now()).toISOString() })
+      // The sender may be answered through the computer that carried it (`queueOutbox`), for a while. A reply opens no
+      // new right: each exchange starts from the owner's tag and ends with the answers to it, as a pulled reply does.
+      if (message.kind !== 'reply') this.replyRight(botId, { messageId: message.id, node, botId: message.from.route, name: fromName, at: new Date(this.now()).toISOString() })
       return undefined
     })
     if (refused) return { state: 'refused', reason: `${name} can't take messages now.` }

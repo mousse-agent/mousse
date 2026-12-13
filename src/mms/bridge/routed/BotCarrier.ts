@@ -97,6 +97,21 @@ export class BotCarrier {
     return this.options.now?.() ?? Date.now()
   }
 
+  /**
+   * Whether a message bot `fromBot` of computer `node` wrote to `toName` follows an owner's tag in its chat that this
+   * computer carried to a bot of that name on another computer, within the reply window: it goes there too, before any
+   * bot here of that name.
+   */
+  follows(node: string, fromBot: string, toName: string): boolean {
+    const memory = this.options.memory()
+    if (!memory) return false
+    const rows = this.others(node).filter((row) => nameKey(row.name) === nameKey(toName))
+    return memory.list(CARRIED_KEY).some((entry) => {
+      const carried = read<Carried>(entry.value)
+      return Boolean(carried && carried.fromNode === node && carried.fromBot === fromBot && Date.parse(carried.at) + REPLY_WINDOW_MS > this.now() && rows.some((row) => row.node === carried.toNode && row.botId === carried.toBot))
+    })
+  }
+
   /** Whether `id` is a route this computer gave a bot: a reply to it is carried back here, never taken by a bot here. */
   isRoute(id: string | undefined): boolean {
     const memory = this.options.memory()
@@ -265,7 +280,8 @@ export class BotCarrier {
     const result = isRecord(answer) ? answer : {}
     if (result.state !== 'delivered') return { state: 'refused', reason: typeof result.reason === 'string' ? `${to.name} on ${to.computerName}: ${result.reason.slice(0, 200)}` : `${to.name} on ${to.computerName} didn't take it.` }
     // Kept so the answers go back between these two bots alone (`carryReply`), and a message to a name follows the tag.
-    if (!memory.get(`${CARRIED_KEY}${item.id}`))
+    // A reply is not kept: it can't be answered, so an exchange ends with the answers to the owner's tag.
+    if (kind !== 'reply' && !memory.get(`${CARRIED_KEY}${item.id}`))
       memory.set(`${CARRIED_KEY}${item.id}`, JSON.stringify({ fromNode: node, fromBot: from.botId, toNode: to.node, toBot: to.botId, at: new Date(this.now()).toISOString(), replies: [] } satisfies Carried))
     return { state: 'delivered' }
   }

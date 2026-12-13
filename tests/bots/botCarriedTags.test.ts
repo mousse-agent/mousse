@@ -8,7 +8,7 @@
  *
  * Rows:
  * - no messages before: the owner's @Beta in Alpha's chat reaches Beta through the laptop, by chip or typed, and Beta's
- *   answer reaches Alpha the same way, and Alpha's back to Beta
+ *   answer reaches Alpha the same way; a reply can't be answered, so two bots never loop
  * - before the fix the laptop answered `not_here` and the tag ended there
  * - both bots on one computer: the tag stays on that computer, nothing is carried
  * - one-way sharing: the Mac mini also reaches Alpha and pulls it itself; Beta gets it once
@@ -192,7 +192,7 @@ describe('a tag carried by a device that reaches both bots, with no messages bef
     expect(outboxStates(desk, alpha)).toMatchObject([{ kind: 'tag', state: 'waiting', declined: [laptop.node] }])
   })
 
-  it("the owner's chip of Beta in Alpha's chat reaches Beta through the laptop; Beta's answer reaches Alpha, and Alpha's Beta", async () => {
+  it("the owner's chip of Beta in Alpha's chat reaches Beta through the laptop, and Beta's answer reaches Alpha; the exchange ends there", async () => {
     const owner = await ownerWrites(desk, alpha, `${chip(mac, beta, 'Beta')} is the Mac build green?`)
     // The desk can't list Beta: the owner's message waits for the owner's other computers, the laptop among them.
     expect(rowsOf(laptop, desk)[0]).toMatchObject({ outbox: 1 })
@@ -227,11 +227,12 @@ describe('a tag carried by a device that reaches both bots, with no messages bef
     expect(back.prepared.prompt).toContain('carried here by Laptop')
     expect(ownerChatTurn(back.activation)).toBe(false)
 
-    // And Alpha's answer goes back to Beta the same way.
+    // A reply opens no new right: the exchange ends with the answers to the owner's tag, so two bots never loop past the
+    // owner's exchange limit. Alpha can't write Beta back; the owner tags again for more.
     const again = await tool(desk, 'bot_send', back.prepared, back.payload.threadId, { bot: 'Beta', message: 'Thanks, noted.' })
-    expect(again.isError, again.text).toBeFalsy()
+    expect(again.isError).toBe(true)
     await outbox.pass()
-    expect(botRows(mac, beta)).toEqual([{ botId: expect.stringContaining(laptop.node), name: 'Alpha', message: 'Thanks, noted.' }])
+    expect(botRows(mac, beta)).toEqual([])
 
     // Every carry went from the laptop, text only.
     const carries = calls.filter((call) => call.method === BOT_CARRY_METHOD)
@@ -367,7 +368,54 @@ describe('what stops a carry, said to the owner', () => {
   })
 })
 
+describe('the laptop has a bot of that name too', () => {
+  it("a chip of the Mac mini's Beta goes there, not to the laptop's own Beta; Alpha's message to Beta follows it", async () => {
+    const own = (await createBot(laptop.f, { name: 'Beta', reply: 'Hello.' })).botId
+    const owner = await ownerWrites(desk, alpha, `${chip(mac, beta, 'Beta')} is the Mac build green?`)
+    expect(JSON.parse((await tool(desk, 'bot_send', owner.prepared, owner.payload.threadId, { bot: 'Beta', message: 'Owner asks about the Mac build.' })).text)).toMatchObject({ status: 'queued' })
+    await outbox.pass()
+    expect(turnsOf(mac, beta)).toBe(2)
+    expect(turnsOf(laptop, own)).toBe(0)
+    // A plain @Beta with no chip is the laptop's own Beta's, as before.
+    await finish(desk.f, owner.payload, 'completed', { text: 'Asked.' })
+    await ownerWrites(desk, alpha, '@Beta hi')
+    await outbox.pass()
+    expect(turnsOf(laptop, own)).toBe(1)
+    expect(turnsOf(mac, beta)).toBe(2)
+  })
+})
+
 describe('privacy and limits', () => {
+  it('the desk takes a carried reply only for its message the same device delivered, 3 times, within 24 hours', async () => {
+    await ownerWrites(desk, alpha, '@Beta hi')
+    await outbox.pass()
+    const tag = (desk.f.store.all("SELECT value FROM bot_memory_state WHERE bot_id = ? AND key GLOB 'bot-outbox:*'", alpha) as Array<{ value: string }>).map((row) => JSON.parse(row.value) as { id: string })[0]!.id
+    const reply = (n: number, from: Computer = laptop) => callBot(from, desk, BOT_CARRY_METHOD, { botId: alpha, kind: 'reply', from: { route: '00000000-0000-4000-8000-0000000000cc', name: 'Beta' }, text: `Reply ${n}.`, replyTo: tag, clientRequestId: `00000000-0000-4000-8000-00000000010${n}` })
+    // Another device the desk lets reach Alpha, which did not carry the tag: refused by the takenBy check.
+    const tablet = { node: newId('node') as NodeId, name: 'Tablet' } as Computer
+    expect(await reply(9, tablet)).toMatchObject({ state: 'refused', reason: expect.stringContaining('sent no message that this answers') })
+    for (const n of [1, 2, 3]) expect(await reply(n)).toMatchObject({ state: 'delivered' })
+    expect(await reply(4)).toMatchObject({ state: 'refused', reason: expect.stringContaining('already has 3 replies') })
+    // The same reply again is the same message, still once.
+    expect(await reply(1)).toMatchObject({ state: 'delivered', replayed: true })
+    expect(botRows(desk, alpha)).toHaveLength(3)
+    desk.f.clock.now += DAY + 1
+    expect(await reply(5)).toMatchObject({ state: 'refused' })
+  })
+
+  it("the laptop carries no reply to a carried reply", async () => {
+    await ownerWrites(desk, alpha, '@Beta hi')
+    await outbox.pass()
+    const got = (await messageTurn(mac, beta))!
+    await tool(mac, 'bot_send', got.prepared, got.payload.threadId, { bot: 'Alpha', message: 'Green.' })
+    await outbox.pass()
+    const carriedReply = calls.filter((call) => call.method === BOT_CARRY_METHOD).at(-1)!.params
+    const routeB = (carriedReply.from as { route: string }).route
+    const forged = { id: '00000000-0000-4000-8000-0000000000dd', kind: 'reply' as const, from: { botId: alpha, name: 'Alpha' }, text: 'Back.', at: new Date(desk.f.clock.now).toISOString(), replyTo: carriedReply.clientRequestId as string, to: routeB }
+    expect(await carrier.carry({ node: desk.node, from: forged.from, item: forged })).toEqual({ state: 'refused' })
+    expect(botRows(mac, beta)).toEqual([])
+  })
+
   it('a reply the laptop never carried goes nowhere, on the laptop and on the desk', async () => {
     await ownerWrites(desk, alpha, '@Beta hi')
     await outbox.pass()

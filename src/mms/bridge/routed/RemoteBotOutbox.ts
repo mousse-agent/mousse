@@ -57,7 +57,7 @@ export class RemoteBotOutbox {
      * Carries one that no bot here takes on to a bot this computer lists on a third computer (`BotCarrier`): a reply to a
      * route of this computer's, or a tag no bot here has. Undefined: nothing to carry. Throws while that computer is away.
      */
-    carrier?: Pick<BotCarrier, 'carry' | 'isRoute'>
+    carrier?: Pick<BotCarrier, 'carry' | 'isRoute' | 'follows'>
     enabled(): boolean
     retryMs?: number
     settleMs?: number
@@ -110,8 +110,9 @@ export class RemoteBotOutbox {
           // Only the bot pulled from speaks: a message naming another sender is not taken.
           if (item.from.botId !== botId) continue
           const carrier = this.options.carrier
-          // An answer to a bot this computer carried a message from goes back the way it came, never to a bot here.
-          const carried = item.kind === 'reply' && carrier?.isRoute(item.to)
+          // An answer to a bot this computer carried a message from goes back the way it came, never to a bot here; and a
+          // bot's message to a name follows the owner's tag this computer carried to a bot of that name elsewhere.
+          const carried = Boolean(carrier && (item.kind === 'reply' ? carrier.isRoute(item.to) : item.kind === 'tag' && item.toName !== undefined && carrier.follows(node, item.from.botId, item.toName)))
           const received = carried ? undefined : this.options.receive({ node, from: item.from, item })
           if (!received && !carried) return
           let outcome: { state: BotOutboxOutcome; name?: string }
