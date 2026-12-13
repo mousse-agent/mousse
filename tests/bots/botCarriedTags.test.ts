@@ -466,11 +466,28 @@ describe('two devices, timing, and the routes a reply takes', () => {
     await ownerWrites(desk, alpha, '@Beta hi')
     const item = desk.f.bots.outboxFor(alpha, laptop.node).items[0]!
     await told.carry({ node: desk.node, from: item.from, item })
-    expect(marks).toEqual([qualifyId(desk.node, alpha)])
+    // Waiting as it goes, then refused there: the chat hears of each.
+    expect(marks).toEqual([qualifyId(desk.node, alpha), qualifyId(desk.node, alpha)])
+    expect(told.sent(desk.node, alpha)).toEqual([expect.objectContaining({ state: 'refused' })])
   })
 })
 
 describe('the laptop has a bot of that name too', () => {
+  it("while the Mac mini is away, Alpha's message to Beta waits with the tag, never going to the laptop's own Beta", async () => {
+    const own = (await createBot(laptop.f, { name: 'Beta', reply: 'Hello.' })).botId
+    mac.away = true
+    const owner = await ownerWrites(desk, alpha, `${chip(mac, beta, 'Beta')} is the Mac build green?`)
+    await tool(desk, 'bot_send', owner.prepared, owner.payload.threadId, { bot: 'Beta', message: 'Owner asks about the Mac build.' })
+    await outbox.pass()
+    expect(turnsOf(laptop, own)).toBe(0)
+    // Waiting: no mark text, and the chat reads the marks again while one waits.
+    expect(carrier.sent(desk.node, alpha)).toEqual([expect.objectContaining({ messageId: owner.messageId, state: 'waiting', name: 'Beta' })])
+    mac.away = false
+    await outbox.pass()
+    expect(turnsOf(mac, beta)).toBe(2)
+    expect(turnsOf(laptop, own)).toBe(0)
+  })
+
   it("a chip of the Mac mini's Beta Two is not taken by the laptop's Beta, whose name it begins with", async () => {
     const own = (await createBot(laptop.f, { name: 'Beta', reply: 'Hello.' })).botId
     const two = (await createBot(mac.f, { name: 'Beta Two', reply: 'Hello.' })).botId

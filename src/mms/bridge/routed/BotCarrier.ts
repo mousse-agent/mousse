@@ -197,10 +197,13 @@ export class BotCarrier {
     }
   }
 
-  /** Where the owner's tag `messageId` in the chat of bot `fromBot` of computer `node` went through here, if it did. */
+  /**
+   * The bot the owner's tag `messageId` in the chat of bot `fromBot` of computer `node` is for, as this computer took it:
+   * delivered, still waiting for that bot's computer, or refused there. The turn's message to that name goes the same way.
+   */
   private tagWentTo(memory: CarrierMemory, node: string, fromBot: string, messageId: string | undefined): RemoteBotRow | undefined {
     const mark = messageId ? read<Mark>(memory.get(`${MARK_KEY}${qualifyId(node, fromBot)}:${messageId}`)) : undefined
-    if (mark?.state !== 'delivered' || !mark.to) return undefined
+    if (!mark?.to) return undefined
     return this.others(node).find((row) => row.node === mark.to!.node && row.botId === mark.to!.botId)
   }
 
@@ -267,8 +270,11 @@ export class BotCarrier {
       target ??= item.messageId ? (others.length === 1 ? others[0] : undefined) : others.find((row) => carriedTo.some((carried) => carried.toNode === row.node && carried.toBot === row.botId)) ?? (others.length === 1 ? others[0] : undefined)
       if (!target) return others.length > 1 ? { state: 'refused' } : undefined
     }
+    // Noted before it goes, so the turn's message to that name waits for the same bot while its computer is away.
+    if (owner && item.messageId && !read<Mark>(memory.get(`${MARK_KEY}${qualifyId(node, from.botId)}:${item.messageId}`))?.to)
+      this.mark(memory, node, from.botId, { messageId: item.messageId, state: 'waiting', name: target.name, computer: target.computerName, to: { node: target.node, botId: target.botId } })
     const outcome = await this.hand(memory, { node, from, to: target, kind: owner ? 'tag' : 'bot', item })
-    if (owner && item.messageId) this.mark(memory, node, from.botId, { messageId: item.messageId, state: outcome.state === 'delivered' ? 'delivered' : 'refused', name: target.name, computer: target.computerName, ...(outcome.reason ? { reason: outcome.reason } : {}), ...(outcome.state === 'delivered' ? { to: { node: target.node, botId: target.botId } } : {}) })
+    if (owner && item.messageId) this.mark(memory, node, from.botId, { messageId: item.messageId, state: outcome.state === 'delivered' ? 'delivered' : 'refused', name: target.name, computer: target.computerName, ...(outcome.reason ? { reason: outcome.reason } : {}), to: { node: target.node, botId: target.botId } })
     // Taken already through another computer: delivered, but this one says no, so the sending computer keeps the answers
     // going the way it came (`takenBy`), and offers this message to this computer no more.
     if (outcome.elsewhere) return { state: 'refused' }
