@@ -567,6 +567,38 @@ export class AttachedPageSession {
     return { closed: tabId, tabs: this.listTabs(), ...(anchorUiTabId ? { anchorUiTabId } : {}) }
   }
 
+  /**
+   * The person closes one of the session's tabs from a view of it: theirs to close, whoever opened it or uses it, at
+   * once. Its last tab closes the session with it.
+   */
+  async ownerCloseTab(tabId: string): Promise<{ closed: string; tabs: BrowserTab[]; anchorUiTabId?: string }> {
+    if (!this.port) fail('unsupported', 'This in-app browser cannot close tabs')
+    this.refreshTabs()
+    const tab = this.tabs.get(tabId)
+    if (!tab) fail('stale_ref', 'Unknown tab: list the tabs first')
+    const others = [...this.tabs.values()].filter((candidate) => candidate !== tab)
+    if (!others.length) {
+      const uiTabId = tab.uiTabId
+      await this.close()
+      this.port.close(uiTabId)
+      return { closed: tabId, tabs: [] }
+    }
+    let anchorUiTabId: string | undefined
+    if (tab === this.anchor) {
+      const next = others.includes(this.current) ? this.current : others[0]!
+      next.guest = this.port.claim(next.uiTabId, this.threadId, this.id, this.ownThreadOnly)
+      next.claimed = true
+      this.port.reanchor(this.id, next.uiTabId)
+      this.anchor = next
+      anchorUiTabId = next.uiTabId
+    }
+    this.closingTabs.add(tab.uiTabId)
+    this.forget(tab)
+    this.port.close(tab.uiTabId)
+    this.touch()
+    return { closed: tabId, tabs: this.listTabs(), ...(anchorUiTabId ? { anchorUiTabId } : {}) }
+  }
+
   /** `match`: only the elements it names are read, from the whole tree, before the observation's budget is spent. */
   async observe(params: Record<string, unknown>, search?: { match?: ObservationMatch }): Promise<BrowserObservation> {
     const tab = await this.resolveTab(params.tabId)
@@ -798,7 +830,7 @@ export class AttachedPageSession {
       case 'tabs.list': return params.viewer === true ? { tabs: this.listTabs() } : { tabs: this.listTabs(), activeTabId: this.current.state.publicId }
       case 'tabs.switch': return this.switchTab(requiredId(params.tabId))
       case 'tabs.new': return this.newTab(optionalString(params.url, 4096), { signal, turn })
-      case 'tabs.close': return this.closeTab(requiredId(params.tabId ?? this.current.state.publicId))
+      case 'tabs.close': return params.owner === true ? this.ownerCloseTab(requiredId(params.tabId)) : this.closeTab(requiredId(params.tabId ?? this.current.state.publicId))
       case 'observe': return this.observe(params)
       case 'find': return this.find(params)
       case 'extract': return this.extract(params)

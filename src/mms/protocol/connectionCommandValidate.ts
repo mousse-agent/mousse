@@ -177,7 +177,12 @@ export function validateAttachedBrowserWorkerRequest(value: unknown): BrowserWor
       params = { sessionId: id(v.sessionId), ...(v.url === undefined ? {} : { url: browserNavigationUrl(v.url) }), ...turnOf(v) }
       break
     }
-    case 'tabs.close':
+    case 'tabs.close': {
+      // `owner`: the person closes it from a view (`BrowserSessionManager.ownerCloseTab`), never an agent's tool.
+      const v = exact(['sessionId', 'tabId'], ['turn', 'owner'])
+      if (v.owner !== undefined && v.owner !== true) throw new Error('invalid parameters for tabs.close')
+      params = { sessionId: id(v.sessionId), tabId: id(v.tabId), ...turnOf(v), ...(v.owner ? { owner: true } : {}) }; break
+    }
     case 'tabs.switch': {
       const v = exact(['sessionId', 'tabId'], ['turn']); params = { sessionId: id(v.sessionId), tabId: id(v.tabId), ...turnOf(v) }; break
     }

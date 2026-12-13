@@ -6,6 +6,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Closing a bot's browser tab, or dismissing its floating preview, now closes it at once, even from another computer.
+- A bot and its helpers can close any tab in the bot's own browser.
 - A full-size picture from a bot on another computer opens faster on the phone.
 - A paired phone can answer a thread's request for a secret.
 - A message you send from your phone or another computer while a reply is starting now joins that reply instead of failing with an error.

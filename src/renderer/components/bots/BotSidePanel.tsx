@@ -739,8 +739,10 @@ export function BotSidePanel({ bot, state, browser, folder, file, opened = 0, on
           close: () => {
             const last = pages.length === 1
             void browsers().tab(bot.id, { op: 'close', tabId: page.id }).then(() => {
+              // A close that did not go through is never silent: the browser shows, its line saying why.
+              if (browsers().error) { state.select(tab.id); return }
               // The browser's last page closed the browser: with no thread's browser beside it, its tab goes too.
-              if (last && tabs.length === 0 && !browsers().error) state.closeTab(tab.id)
+              if (last && tabs.length === 0) state.closeTab(tab.id)
             })
           }
         }

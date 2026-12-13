@@ -41,6 +41,8 @@ let hangWatch: Promise<void> | undefined
 let dropdown: BrowserSelectPicker | undefined
 /** Holds every answer about the browser until it opens (its first state still on its way). */
 let viewGate: Promise<void> | undefined
+/** The service refuses closing a tab with this, when set. */
+let refuseTabClose: unknown
 const chatsInitial = useChatsStore.getInitialState()
 const botsInitial = useBotsStore.getInitialState()
 const browserInitial = useBotBrowserStore.getInitialState()
@@ -118,6 +120,7 @@ beforeEach(() => {
   hangWatch = undefined
   dropdown = undefined
   viewGate = undefined
+  refuseTabClose = undefined
   browser = {
     open: true, control: 'bot', tab: { url: 'https://bank.example.com/statements', title: 'Statements' }, activations: ['act1'], activationId: 'act1',
     frame: FRAME, cursor: { x: 640, y: 180, action: 'click', at: Date.now(), viewport: { width: 1280, height: 720 } }
@@ -128,6 +131,11 @@ beforeEach(() => {
     if (method === 'bots.browser.watch' && refuseWatch) throw refuseWatch
     if (method === 'bots.browser.watch' && hangWatch) await hangWatch
     if (method === 'bots.browser.unwatch') return { ok: true }
+    if (method === 'bots.browser.tab' && (params as { request: { op: string } }).request.op === 'close') {
+      if (refuseTabClose) throw refuseTabClose
+      browser = { open: false, control: 'bot', activations: browser.activations }
+      return { browser }
+    }
     if (method === 'bots.browser.hold') return hold((params as { request: { op: string } }).request.op)
     if (method === 'bots.browser.send') return applyAll(params as BotsBrowserApi['bots.browser.send']['params'])
     return { browser }
@@ -284,6 +292,25 @@ describe('the bot browser preview', () => {
     browser = { ...browser, open: true }
     await act(async () => { await useBotBrowserStore.getState().load(noobesh.id, false) })
     expect(button('Dismiss browser preview')).toBeDefined()
+  })
+
+  it('dismissing the preview closes the tab it shows: the preview and the side panel\'s tab are one browser', async () => {
+    browser = { ...browser, tabId: 'tab_gmail' }
+    await open()
+    await click(button('Dismiss browser preview'))
+    expect(calls.filter(([method]) => method === 'bots.browser.tab').map(([, params]) => params.request)).toEqual([{ op: 'close', tabId: 'tab_gmail' }])
+    expect(button("Expand Noobesh's browser")).toBeUndefined()
+    expect(button('Show browser preview')).toBeUndefined()
+  })
+
+  it('a dismissal whose close is refused is never silent: the browser shows with one line saying why', async () => {
+    browser = { ...browser, tabId: 'tab_gmail' }
+    refuseTabClose = new Error('That tab has closed.')
+    await open()
+    await click(button('Dismiss browser preview'))
+    expect(useBotBrowserStore.getState().pane).toBe('noobesh')
+    expect(paneLine().textContent).toContain('That tab has closed.')
+    expect(host.querySelector('.composer-notice.is-error, [role=alert]')).toBeNull()
   })
 
   it('shows the page that work left open after the work ended', async () => {

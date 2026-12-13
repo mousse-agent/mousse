@@ -1242,7 +1242,7 @@ export class WatchedBrowser {
       const at = tabs.findIndex((tab) => tab.id === tabId)
       if (at < 0) throw new BrowserAutomationError({ code: 'stale_ref', message: 'That tab has closed.' })
       const next = tabs[at + 1] ?? tabs[at - 1]
-      const close = (context: BrowserToolContext) => this.sessions().tabs(context, sessionId, { operation: 'close', tabId })
+      const close = (context: BrowserToolContext) => this.sessions().ownerCloseTab(context, sessionId, tabId)
       if (hold) await this.options.input(close, tabId)
       else if (this.options.person) await this.options.person(close)
       else await this.options.call(close)

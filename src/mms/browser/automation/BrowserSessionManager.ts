@@ -312,6 +312,25 @@ export class BrowserSessionManager {
   }
 
   /**
+   * The person closes a tab from a view of the session (`WatchedBrowser.closeTab`): an owner's action, past the checks an
+   * agent's close meets; its last tab closes the session. Host-side only, like `viewerTabs`: never a model's call.
+   */
+  async ownerCloseTab(context: BrowserToolContext, sessionId: string, tabId: string): Promise<BrowserToolOutput> {
+    this.authorize(context, undefined, 'browser.session', 'external', { sessionId, tabId })
+    const entry = this.requireOwned(sessionId, context)
+    if (entry.record.backend !== 'electron-attached') {
+      const listed = await this.tabs(context, sessionId, { operation: 'list' })
+      if ((listed.tabs ?? []).every((tab) => tab.id === tabId)) {
+        await this.close(context, sessionId)
+        return { tabs: [] }
+      }
+      return this.tabs(context, sessionId, { operation: 'close', tabId })
+    }
+    const result = await this.call(context.execution.profileId, 'tabs.close', { sessionId, tabId, owner: true }, this.signal(context)) as { tabs?: BrowserTab[] }
+    return { tabs: result.tabs ?? [] }
+  }
+
+  /**
    * A managed session's tabs as a person watching sees them: each one's title as its page set it now. Host-side only,
    * like `frame`: never a model's call.
    */

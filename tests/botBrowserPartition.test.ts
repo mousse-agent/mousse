@@ -187,6 +187,23 @@ describe('main keeps a bot\'s tab in its home thread', () => {
     await w.host.shutdown()
   })
 
+  it('the owner closes the last tab of the bot\'s browser from a view at once; an agent\'s own close refuses it', async () => {
+    const w = await window()
+    const closeCommands = () => w.owner.sent.filter((item) => item.channel === 'browser:tab-command' && (item.payload as { kind: string }).kind === 'close')
+      .map((item) => (item.payload as { localTabId: string }).localTabId)
+    const gmail = await w.tab('local_gmail', HOME, true)
+    const opened = await w.invoke(gmail.uiTabId, 'session.open', { uiTabId: gmail.uiTabId, threadId: HOME, runId: 'owner-bot' })
+    const sessionId = (opened.result as { session: BrowserSessionRecord }).session.id
+    const tabId = ((await w.invoke(gmail.uiTabId, 'tabs.list', { sessionId })).result as { tabs: Array<{ id: string }> }).tabs[0]!.id
+    // The agent's own tool never closes a session's only tab.
+    expect((await w.invoke(gmail.uiTabId, 'tabs.close', { sessionId, tabId })).error?.code).toBe('invalid_action')
+    expect(closeCommands()).toEqual([])
+    // The person's Close does, and the session ends with it.
+    expect((await w.invoke(gmail.uiTabId, 'tabs.close', { sessionId, tabId, owner: true })).error).toBeUndefined()
+    expect(closeCommands()).toEqual(['local_gmail'])
+    await w.host.shutdown()
+  })
+
   it('a tab its owner takes back leaves the bot: its session loses it, the bot cannot open it, and the daemon hears it', async () => {
     const w = await window()
     const tab = await w.tab('local_bot', HOME, true)
