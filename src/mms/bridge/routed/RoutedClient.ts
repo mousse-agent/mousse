@@ -886,13 +886,14 @@ export class RoutedClient {
         const lost = isLinkLoss(error) || session.state() !== 'open'
         if (!lost) {
           // A read refused as busy before it ran (no stream place, or the other computer's own limit) is asked again
-          // quietly, with a growing wait, until `busyRetryMs` after its first refusal; only then is the person told the
-          // computer is busy. The exchange already tried again for a stream that found no place, and its error says
-          // how long (`waitedMs`), so that time counts. A write is not sent again here: it is found by its request id.
+          // quietly, with a growing wait, until `busyRetryMs` after its first refusal and within its own deadline; only
+          // then is the person told the computer is busy. The exchange already tried again for a stream that found no
+          // place, and its error says how long (`waitedMs`), so that time counts. A durable write is not sent again
+          // here: it is found by its request id. Numbered inputs may be; the owner drops a repeat.
           if (!wire.durable && error instanceof NetError && error.code === 'rate_limited') {
             const waited = (error.details as { waitedMs?: unknown } | undefined)?.waitedMs
             busySince ??= Date.now() - (typeof waited === 'number' && waited > 0 ? waited : 0)
-            const left = busySince + engineLimits().busyRetryMs - Date.now()
+            const left = Math.min(busySince + engineLimits().busyRetryMs, deadlineAt) - Date.now()
             if (left > 0) {
               await this.sleep(Math.min(BUSY_RETRY_FIRST_MS * 2 ** Math.min(busyTries++, 4), left), signal)
               // A new request id: the refusal may be kept as the first one's answer there.

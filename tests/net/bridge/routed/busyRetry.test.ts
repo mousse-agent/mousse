@@ -93,6 +93,15 @@ describe('a call the other computer refuses as busy', () => {
     expect(c.refused.length).toBeGreaterThan(3)
   })
 
+  it('never asks again past the call\'s own deadline: a key press waits at most its 15 s', async () => {
+    const c = computer(() => true)
+    const error = await failure(c.routed.call(c.node, 'pty.write', { threadId: 't1', ptyId: 'p1', seq: 1, data: 'x' }))
+    expect(error?.code).toBe('rate_limited')
+    const waited = c.waits.reduce((sum, ms) => sum + ms, 0)
+    expect(waited).toBeGreaterThan(0)
+    expect(waited).toBeLessThanOrEqual(15_000)
+  })
+
   it('sends a write once: a busy refusal of it is not sent again', async () => {
     const c = computer(() => true)
     const error = await failure(c.routed.call(c.node, 'threads.rename', { threadId: 't1', name: 'New name' }))
