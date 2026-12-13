@@ -83,6 +83,24 @@
       "expiresAt": "2026-12-12T16:26:30.750Z"
     },
     {
+      "task": "mousse/fix-approval-answer-busy-stream-slots",
+      "session": "animatrix-k-9c57cb",
+      "machine": "animatrix-k",
+      "branch": "mousse/fix-approval-answer-busy-stream-slots",
+      "paths": [
+        "src/main/ipc/registerGuiIpc.ts",
+        "src/main/questionAnswers",
+        "src/renderer/components/bots/BotThreadApprovals.tsx",
+        "src/renderer/hooks/usePermissionRequests.ts",
+        "src/mms/netEngine/helper/connections.ts",
+        "src/mms/netEngine/limits.ts",
+        "src/mms/protocol/handlers.ts",
+        "src/shared/bridge/routed.ts"
+      ],
+      "claimedAt": "2026-12-13T14:36:12.291Z",
+      "expiresAt": "2026-12-13T16:36:12.291Z"
+    },
+    {
       "task": "paste-sends-original-image",
       "session": "animatrix-k-6cfcee",
       "machine": "animatrix-k",
