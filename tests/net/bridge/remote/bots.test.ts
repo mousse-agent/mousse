@@ -36,6 +36,7 @@ import { BOT_FOLDER_MAX_ENTRIES, isShownFileRef, isSvgName, parseShownFileRef, s
 import { MAX_BOT_CHAT_ATTACHMENT_BYTES } from '../../../../src/shared/bots/personal/methods'
 import type { BotChatMessage, BotLaunchedThread, BotSummary } from '../../../../src/shared/bots/personal/chat'
 import { qualifyId } from '../../../../src/shared/threadRef'
+import type { ChatMessage } from '../../../../src/shared/types'
 import type { PermissionMode } from '../../../../src/shared/permissionMode'
 import { botFixture, chatOf, createBot, finish, flush, start, type BotFixture } from '../../../bots/botFixture'
 import { actionDigest } from '../../../../src/mms/bots/actions/BotActions'
@@ -850,6 +851,18 @@ describe('bot methods on a real bot', () => {
     timeouts.splice(0).forEach((run) => run())
     expect(lists.snapshot().bots[0]!.activity).toBeUndefined()
     expect(pushes).toBeGreaterThanOrEqual(4)
+    // The bot's words for what it is doing now: a change of them alone pushes the lists again, and the turn's end clears them.
+    const { payload } = await start(f, working.id)
+    timeouts.splice(0).forEach((run) => run())
+    const before = pushes
+    const said = (id: string, role: ChatMessage['role'], content: string, kind?: ChatMessage['kind']): ChatMessage => ({ id, role, content, timestamp: '2026-11-14T10:00:00.000Z', turnId: 't1', ...(kind ? { kind } : {}) })
+    f.bots.stepStarted(`thread:bot:${botId}`, () => [said('u1', 'user', 'Look it up'), said('a1', 'assistant', 'Checking prices now'), said('c1', 'assistant', '', 'tool_call')])
+    timeouts.splice(0).forEach((run) => run())
+    expect(pushes).toBe(before + 1)
+    expect(lists.snapshot().bots[0]!.status).toBe('Checking prices now')
+    await finish(f, payload, 'completed', { text: 'Found it.' })
+    timeouts.splice(0).forEach((run) => run())
+    expect(lists.snapshot().bots[0]).not.toHaveProperty('status')
     stop()
     expect(f.bots.events.listenerCount('activity')).toBe(0)
   })

@@ -34,7 +34,12 @@ export function statusLineOf(messages: readonly ChatMessage[]): string | undefin
     if (message.role !== 'assistant' || (message.kind !== undefined && message.kind !== 'message')) continue
     const text = message.content.replace(/\s+/g, ' ').trim()
     if (!text) continue
-    return text.length > BOT_STATUS_MAX_CHARS ? `${text.slice(0, BOT_STATUS_MAX_CHARS - 1).trimEnd()}…` : text
+    if (text.length <= BOT_STATUS_MAX_CHARS) return text
+    // Never cut through a character: half of an emoji makes the whole lists snapshot unsendable.
+    let cut = BOT_STATUS_MAX_CHARS - 1
+    const end = text.charCodeAt(cut - 1)
+    if (end >= 0xd800 && end <= 0xdbff) cut--
+    return `${text.slice(0, cut).trimEnd()}…`
   }
   return undefined
 }
