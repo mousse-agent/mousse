@@ -34,6 +34,7 @@ import { botDeviceAllowed } from '../../shared/bots/personal/deviceAccess'
 import { otherComputersBots } from './routed/otherComputersBots'
 import { RemoteBotOutbox } from './routed/RemoteBotOutbox'
 import { BotCarrier } from './routed/BotCarrier'
+import { qualifyId } from '../../shared/threadRef'
 import { RemoteBotBrowsers } from './remote/RemoteBotBrowsers'
 import { RemoteBotViews } from './routed/remoteBotViews'
 import { RemoteThreadViews } from './routed/remoteThreadViews'
@@ -977,7 +978,9 @@ export class BridgeProfileService {
       registry: this.remoteBots,
       callBot: (node, method, params, options) => this.router.client.callBot(node, method, params, options),
       offers: async (node, method) => (await this.router.client.botVersions(node))?.[method] !== undefined,
-      memory: () => services.personalBots?.carrierMemory()
+      memory: () => services.personalBots?.carrierMemory(),
+      // A chat of that bot open in a window shows the new mark at once (`bots.reach.list`, read again for `reach`).
+      onMark: (node, botId) => services.events.emit({ channel: 'protocol:event', data: { type: 'bots.changed', data: { botId: qualifyId(node, botId), reach: true } } })
     })
     this.botRouter = new BotRouter({
       carried: (node, botId) => carrier.sent(node, botId),

@@ -829,6 +829,11 @@ export const useBotsStore = create<BotsState>((set, get) => {
         }
         // Only a chat's grant ("Allow for this chat") opened or ended: that chat reads it again (`useChatGrant`).
         if (event?.grant) return
+        // Only what became of a tag this computer carried on from that chat: its marks are read again (`BotCarrier`).
+        if (event?.reach) {
+          if (event.botId && reachAsked.has(event.botId)) void get().loadReach(event.botId)
+          return
+        }
         void get().refresh()
         // About, and a chat card that shows one of the bot's automations (`watchBotDetail`), read its runs again.
         if (event?.botId && (get().aboutOpen || detailWatchers.has(event.botId)) && get().details[event.botId]) void get().loadDetail(event.botId)

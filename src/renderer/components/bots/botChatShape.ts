@@ -521,18 +521,18 @@ export function stickerOf(presence: BotPresence, chip: BotChip | undefined): Bot
 
 /**
  * What the `@` list of the chat of bot `botId`, which lives on computer `node`, offers besides the bots of that computer:
- * every other bot this computer lists, here or on a third computer. That computer can't list them: the owner's tag waits
- * there for this computer, which passes it on (`BotCarrier`), so each row says so. One whose computer is offline is
- * offered too, marked: the tag waits until it is back.
+ * the bots this computer lists on a third computer. That computer can't list them: the owner's tag waits there for this
+ * computer, which passes it on (`BotCarrier`), so each row says so. Their ids are already `<node>:<botId>`, so the chip
+ * names exactly one bot there. One whose computer is offline is offered too, marked: the tag waits until it is back.
+ * This computer's own bots are not offered: their plain ids would name no bot there.
  */
 export function carriedTaggable(bots: readonly BotSummary[], botId: string, node: string): TaggableBot[] {
   return bots
-    .filter((other) => other.id !== botId && other.lives?.node !== node)
+    .filter((other): other is BotSummary & { lives: NonNullable<BotSummary['lives']> } => other.id !== botId && Boolean(other.lives) && other.lives!.node !== node)
     .map((other): TaggableBot => ({
-      id: other.id, name: other.name, look: other.look, across: true,
+      id: other.id, name: other.name, look: other.look, across: true, computer: other.lives.name, via: 'passed on by this computer',
       ...(other.description ? { description: other.description } : {}),
-      ...(other.lives ? { computer: other.lives.name, via: 'passed on by this computer' } : { via: 'on this computer' }),
-      ...(other.lives?.offline ? { offline: true as const } : {})
+      ...(other.lives.offline ? { offline: true as const } : {})
     }))
 }
 

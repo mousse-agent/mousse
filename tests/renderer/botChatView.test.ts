@@ -4239,21 +4239,36 @@ describe('tagging another of the owner\'s bots with @', () => {
     }))
     ;(fake.client as unknown as { reach: typeof reach }).reach = reach
     fake.chats[far.id] = [message(1, { id: 'carried-1', author: 'owner', text: 'ask [@Coxy](mousse://bot/coxy)' })]
-    await openWithBots(far)
+    const studio = summary('nod_00000000000000000000000003:star', { name: 'Star', description: 'Edits video.', lives: { node: 'nod_00000000000000000000000003', name: 'Studio' } })
+    fake.bots = [inbox, coxy, cobalt, far, nearby, away, studio]
+    await act(async () => useChatsStore.getState().activate('p1'))
+    await act(async () => root.render(createElement(ChatWorkspace)))
+    await act(async () => useChatsStore.getState().openBot(far.id))
     await type(box(), 'ask @')
+    // That computer's bots, then those of a third computer; this computer's own bots are not offered there.
     expect(rows()).toEqual([
       'OrbitTracks flights.',
-      'Inbox helperon this computer · Tells me which emails need a reply.',
-      'Coxyon this computer · Reviews pull requests.',
-      'Cobalton this computer · What cobalt does.',
-      'AwayMini · offline · passed on by this computer · What nod_00000000000000000000000002:away does.'
+      'AwayMini · offline · passed on by this computer · What nod_00000000000000000000000002:away does.',
+      'StarStudio · passed on by this computer · Edits video.'
     ])
-    await type(box(), 'ask @Cox')
+    // Typed without picking, a bot passed on stays its name: the chat's computer reads it as it always has.
+    // As typing does it: the space comes as typed text, which is when a name of that computer's bots becomes a chip.
+    const typeSpace = async (text: string) => {
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(box(), text)
+        box().setSelectionRange(text.length, text.length)
+        box().dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: ' ' }))
+      })
+      await settle()
+    }
+    await typeSpace('ask @Star ')
+    expect(chips()).toEqual([])
+    await type(box(), 'ask @Sta')
     await press('Enter')
-    expect(chips()).toEqual(['Coxy'])
+    expect(chips()).toEqual(['Star'])
     await press('Enter')
     await settle()
-    expect(fake.client.send).toHaveBeenCalledWith(far.id, 'ask [@Coxy](mousse://bot/coxy)', expect.any(String), [], undefined)
+    expect(fake.client.send).toHaveBeenCalledWith(far.id, `ask [@Star](mousse://bot/${studio.id})`, expect.any(String), [], undefined)
     // What became of a tag this computer carried, asked here for that chat: one not delivered says exactly why.
     expect(reach).toHaveBeenCalledWith(far.id)
     const mark = transcript().querySelector<HTMLElement>('.bot-across-receipt')

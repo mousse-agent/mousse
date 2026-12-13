@@ -152,7 +152,7 @@ import type { BotCommandSandbox } from '../../../shared/bots/personal/authority'
 import { BOT_OFFERS_REPORTED, MAX_OFFERS_PER_TURN, MAX_OFFER_TO_CHARS, OFFER_ROW_PREFIX, RECENT_OFFERS_LISTED, RECENT_OFFERS_WINDOW_MS, RECENT_OFFER_ROWS_READ, isOffersTaken, isRunToken, offerMessageProblem, offerRowText, offerShownState, plainOfferName, type BotOfferCard, type BotOfferOutcome, type BotRecentOffer } from '../../../shared/bots/personal/offers'
 import { BOT_MESSAGE_KEY_PREFIX, BOT_MESSAGE_REPEAT_WINDOW_MS, MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER, botAddressName, botMessageInput, botMessageKey, botMessageRowId, botMessageRowText, botNamed, botNewsInput, botNewsKey, MAX_RELAY_NEWS_QUESTIONS, otherComputerNote, ownerBotMessageInput, type BotMessageSender, type BotOwnerBotMark, type BotRelayNews, type OtherComputerBotsStatus } from '../../../shared/bots/personal/botMessages'
 import { parseQualifiedId, qualifyId } from '../../../shared/threadRef'
-import { MAX_OUTBOX_TEXT_BYTES, MAX_OUTBOX_WAITING, MAX_REPLIES_PER_MESSAGE, OUTBOX_WAIT_MS, REACH_KNOWN_MS, REPLY_WINDOW_MS, hasUnknownTag, outboxTextBytes, taggedBotIds, taggedBots, taggedMessageInput, tagsName, type BotCarriedMessage, type BotCarryRefusal, type BotOutboxItem, type BotOutboxOutcome, type BotReachView, type BotReachableBot, type BotTagDelivery } from '../../../shared/bots/personal/botOutbox'
+import { MAX_OUTBOX_TEXT_BYTES, MAX_OUTBOX_WAITING, MAX_REPLIES_PER_MESSAGE, OUTBOX_WAIT_MS, REACH_KNOWN_MS, REPLY_WINDOW_MS, BOT_CARRY_NOT_YET, hasUnknownTag, outboxTextBytes, taggedBotIds, taggedBots, taggedMessageInput, tagsName, withoutChips, type BotCarriedMessage, type BotCarryRefusal, type BotOutboxItem, type BotOutboxOutcome, type BotReachView, type BotReachableBot, type BotTagDelivery } from '../../../shared/bots/personal/botOutbox'
 import { OtherComputerBotRefusal, type OtherComputerBotMessage, type OtherComputersBotsPort } from '../../protocol/otherComputersBotsPort'
 import { message as mousseMessage, notice as mousseNotice, quoted } from '../../../shared/mousseContext'
 import { reminderWords, sameReminder } from '../reminderMatch'
@@ -12040,7 +12040,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       throw new BotEngineError('invalid_params', `You already answered ${target.name}'s message ${MAX_REPLIES_PER_MESSAGE} times. Nothing was sent: ${target.name} can write again, or tell your owner.`)
     const entry: OutboxEntry = {
       id: messageId, kind: target.kind, toName: target.name, text: message, at: new Date(this.now()).toISOString(), state: 'waiting', declined: [],
-      ...(target.kind === 'reply' ? { node, to, replyTo: target.right.messageId } : {})
+      ...(target.kind === 'reply' ? { node, to, replyTo: target.right.messageId } : {}),
+      // The owner's message that tagged the name: a computer that carried that tag sends this one the same way.
+      ...(target.kind === 'tag' && this.ownerMessageOf(row.id) ? { messageId: this.ownerMessageOf(row.id)! } : {})
     }
     const computer = target.kind === 'reply' ? target.computer : undefined
     // No row in the chat: the bot's own words say it, and `thread_send` tells it the message waits.
@@ -12224,7 +12226,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     for (const entry of waiting) {
       const item: BotOutboxItem = {
         id: entry.id, kind: entry.kind, from: { botId, name }, text: entry.text, at: entry.at,
-        ...(entry.kind === 'reply' ? { replyTo: entry.replyTo!, to: entry.to! } : entry.kind === 'thread_reply' ? { replyTo: entry.replyTo!, thread: entry.thread! } : entry.toName ? { toName: entry.toName } : entry.messageId ? { messageId: entry.messageId } : {})
+        ...(entry.kind === 'reply' ? { replyTo: entry.replyTo!, to: entry.to! } : entry.kind === 'thread_reply' ? { replyTo: entry.replyTo!, thread: entry.thread! } : entry.toName ? { toName: entry.toName } : {}),
+        ...(entry.kind === 'tag' && entry.messageId ? { messageId: entry.messageId } : {})
       }
       const size = Buffer.byteLength(JSON.stringify(item), 'utf8')
       if (items.length && bytes + size > 48 * 1024) return { items, more: true }
@@ -12338,14 +12341,16 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     }
     // The bot the sending bot addressed by name, or each bot whose name the owner's message tags.
     const key = (name: string) => name.replace(/\s+/g, ' ').trim().toLowerCase()
-    // A chip of that name that names another bot (one of a third computer, as the device that wrote it listed it) is
-    // not for a bot here: the computer that pulled it may carry it there (`BotCarrier`).
+    // A chip names one bot by its id (plain, or `<node>:<botId>` as another device wrote it); a name is read only in the
+    // text outside chips. So a chip of a bot of a third computer is never taken by a bot here of the same name, or of a
+    // name its own begins with: the computer that pulled it may carry it there (`BotCarrier`).
     const chips = item.toName === undefined ? taggedBots(item.text) : []
-    const chipElsewhere = (botId: string, name: string) => chips.some((chip) => key(chip.name) === key(name) && chip.id !== botId && parseQualifiedId(chip.id)?.id !== botId)
+    const plain = item.toName === undefined ? withoutChips(item.text) : ''
     const named = this.store.listRegistry().filter((row) => !row.deletedAt).flatMap((row) => {
       const name = this.botName(row.botId)
-      if (!name || chipElsewhere(row.botId, name)) return []
-      return (item.toName !== undefined ? key(item.toName) === key(name) : tagsName(item.text, name)) ? [{ botId: row.botId, name }] : []
+      if (!name) return []
+      const chipped = chips.some((chip) => chip.id === row.botId || parseQualifiedId(chip.id)?.id === row.botId)
+      return (item.toName !== undefined ? key(item.toName) === key(name) : chipped || tagsName(plain, name)) ? [{ botId: row.botId, name }] : []
     })
     if (!named.length) return { state: 'not_here' }
     const open = named.filter((bot) => usable(bot.botId))
@@ -12354,7 +12359,11 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     for (const bot of open) {
       try {
         // Taken once whichever way it came: pulled here, or carried by another computer (`receiveCarried`).
-        if (!this.messageTaken(bot.botId, item.id)) await deliver(bot.botId, uuidFrom(`tag:${item.id}:${bot.botId}`), item.toName === undefined, () => this.messageTaken(bot.botId, item.id, true))
+        // Taken already by a message another computer carried here: not this computer's to say it delivered, so the
+        // answers keep going the way it came (`takenBy` on the sending computer).
+        const taken = this.messageTakenVia(bot.botId, item.id)
+        if (taken !== undefined && taken !== node) continue
+        if (taken === undefined) await deliver(bot.botId, uuidFrom(`tag:${item.id}:${bot.botId}`), item.toName === undefined, () => this.messageTaken(bot.botId, item.id, node))
         delivered.push(bot.name)
       } catch {
         // Another bot tagged may still take it.
@@ -12363,15 +12372,25 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     return delivered.length ? { state: 'delivered', name: delivered.join(', ').slice(0, 100) } : { state: 'refused' }
   }
 
-  /** Whether bot `botId` already took message `id` of a bot of another computer; `mark`: notes that it did. */
-  private messageTaken(botId: string, id: string, mark?: true): boolean {
-    const key = `${MESSAGE_TAKEN_KEY}${id}`
-    if (mark) {
-      this.store.run("DELETE FROM bot_memory_state WHERE bot_id = ? AND key GLOB 'msg-taken:*' AND COALESCE(json_extract(value, '$.at'), '') < ?", botId, new Date(this.now() - 2 * OUTBOX_WAIT_MS).toISOString())
-      this.store.run('INSERT OR IGNORE INTO bot_memory_state(bot_id, key, value) VALUES(?, ?, ?)', botId, key, JSON.stringify({ at: new Date(this.now()).toISOString() }))
-      return true
+  /**
+   * Notes that bot `botId` took message `id` of a bot of another computer, and through which computer (`via`: the one
+   * that pulled it from the sender, or carried it here), so the same message is taken once whichever way it comes.
+   */
+  private messageTaken(botId: string, id: string, via: string): void {
+    this.store.run("DELETE FROM bot_memory_state WHERE bot_id = ? AND key GLOB 'msg-taken:*' AND COALESCE(json_extract(value, '$.at'), '') < ?", botId, new Date(this.now() - 2 * OUTBOX_WAIT_MS).toISOString())
+    this.store.run('INSERT OR IGNORE INTO bot_memory_state(bot_id, key, value) VALUES(?, ?, ?)', botId, `${MESSAGE_TAKEN_KEY}${id}`, JSON.stringify({ at: new Date(this.now()).toISOString(), via }))
+  }
+
+  /** The computer through which bot `botId` took message `id` (`messageTaken`); undefined when it has not. */
+  private messageTakenVia(botId: string, id: string): string | undefined {
+    const value = this.store.get('SELECT value FROM bot_memory_state WHERE bot_id = ? AND key = ?', botId, `${MESSAGE_TAKEN_KEY}${id}`)?.value
+    if (typeof value !== 'string') return undefined
+    try {
+      const via = (JSON.parse(value) as { via?: unknown }).via
+      return typeof via === 'string' ? via : ''
+    } catch {
+      return ''
     }
-    return Boolean(this.store.get('SELECT 1 AS one FROM bot_memory_state WHERE bot_id = ? AND key = ?', botId, key))
   }
 
   /**
@@ -12384,20 +12403,26 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * here for that computer to carry it back. The same message again is delivered once (`replayed`). `reason`: why not
    * (`BotCarryRefusal`), which that computer says to the owner.
    */
-  async receiveCarried(input: { botId: string; node: string; message: BotCarriedMessage }): Promise<{ state: 'delivered' | 'refused'; reason?: BotCarryRefusal; replayed?: true }> {
+  async receiveCarried(input: { botId: string; node: string; message: BotCarriedMessage }): Promise<{ state: 'delivered' | 'refused'; reason?: BotCarryRefusal | typeof BOT_CARRY_NOT_YET; replayed?: true; elsewhere?: true }> {
     const { botId, node, message } = input
     const registry = this.store.registry(botId)
     if (!registry || registry.deletedAt) return { state: 'refused', reason: 'gone' }
     const senderId = qualifyId(node, message.from.route)
     const key = botMessageKey(senderId, message.id)
-    if (this.store.activationByKey(key) || (message.kind !== 'reply' && this.messageTaken(botId, message.id))) return { state: 'delivered', replayed: true }
+    if (this.store.activationByKey(key)) return { state: 'delivered', replayed: true }
+    // Taken already through another computer (another carrier, or one that pulled it itself): delivered, but not by this
+    // one, which must not report it as its own (`elsewhere`), so the answers go back the way it came.
+    const taken = message.kind === 'reply' ? undefined : this.messageTakenVia(botId, message.id)
+    if (taken !== undefined) return taken === node ? { state: 'delivered', replayed: true } : { state: 'delivered', replayed: true, elsewhere: true }
     if (registry.pausedReason) return { state: 'refused', reason: 'paused' }
     if (!this.channelOpen(botId)) return { state: 'refused', reason: 'switch_off' }
     if (outboxTextBytes(message.text) > MAX_OUTBOX_TEXT_BYTES) return { state: 'refused', reason: 'too_long' }
     let counted: { replyTo: string; replies: string[] } | undefined
     if (message.kind === 'reply') {
       const answered = message.replyTo ? this.outboxEntry(botId, message.replyTo) : undefined
-      // Only an answer to a message of this bot's that this same computer took, within the window and the count.
+      // Only an answer to a message of this bot's that this same computer took, within the window and the count. One
+      // still waiting may have been delivered with its report not here yet: carried again later, never refused for it.
+      if (answered && answered.state === 'waiting' && Date.parse(answered.at) + REPLY_WINDOW_MS > this.now()) return { state: 'refused', reason: BOT_CARRY_NOT_YET }
       if (!answered || answered.state !== 'delivered' || answered.takenBy !== node || Date.parse(answered.at) + REPLY_WINDOW_MS <= this.now())
         return { state: 'refused', reason: 'not_an_answer' }
       const replies = this.carriedReplies(botId, answered.id)
@@ -12410,18 +12435,27 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const text = tagged ? taggedMessageInput({ fromName, via, text: message.text }) : botMessageInput({ fromName, message: message.text, via, limit: this.guardrails().botExchangeLimit })
     const sender: BotMessageSender = { botId: senderId, name: fromName, chain: 1 }
     const activationId = newActivationId()
-    const refused = this.store.db.transaction(() => {
+    const overQueue = new Error('queue full')
+    let refused: unknown
+    try {
+      refused = this.store.db.transaction(() => {
       const error = this.queueChatInTx(botId, key, text, activationId, { limit: 'ask' }, { fromBot: sender })
       if (error) return error
+      // A runaway queue cancels what came last: then nothing is kept of this message, so a retry is taken anew.
+      if (this.store.activation(activationId)?.status !== 'queued') throw overQueue
       // A bot's message shows as its message; the owner's own tag adds no row (the bot's answer is what shows).
       if (!tagged) this.chat.post({ id: botMessageRowId(senderId, message.id), botId, author: 'bot', kind: 'notice', external: true, text: botMessageRowText(fromName, message.text), lane: 'chat' })
       if (counted) this.carriedReplies(botId, counted.replyTo, [...counted.replies, message.id])
-      else this.messageTaken(botId, message.id, true)
+      else this.messageTaken(botId, message.id, node)
       // The sender may be answered through the computer that carried it (`queueOutbox`), for a while. A reply opens no
       // new right: each exchange starts from the owner's tag and ends with the answers to it, as a pulled reply does.
       if (message.kind !== 'reply') this.replyRight(botId, { messageId: message.id, node, botId: message.from.route, name: fromName, at: new Date(this.now()).toISOString() })
       return undefined
-    })
+      })
+    } catch (error) {
+      if (error !== overQueue) throw error
+      return { state: 'refused', reason: 'busy' }
+    }
     if (refused) return { state: 'refused', reason: 'busy' }
     this.changed({ botId })
     void this.startQueuedChat(botId, activationId).catch((error: unknown) => this.chatError(botId, error instanceof Error ? error.message : String(error)))

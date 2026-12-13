@@ -27,7 +27,7 @@ function itemOf(value: unknown): BotOutboxItem | undefined {
     ...base, kind: value.kind,
     ...(value.kind === 'reply' ? { replyTo: value.replyTo as string, to: value.to as string } : typeof value.toName === 'string' && value.toName.trim() ? { toName: value.toName.slice(0, 120) } : {}),
     // The owner's message an owner's tag came from, for this computer's mark when it carries it on (`BotCarrier`).
-    ...(value.kind === 'tag' && typeof value.messageId === 'string' && value.messageId.length <= 200 && !(typeof value.toName === 'string' && value.toName.trim()) ? { messageId: value.messageId } : {})
+    ...(value.kind === 'tag' && typeof value.messageId === 'string' && value.messageId.length <= 200 ? { messageId: value.messageId } : {})
   }
 }
 
@@ -112,7 +112,7 @@ export class RemoteBotOutbox {
           const carrier = this.options.carrier
           // An answer to a bot this computer carried a message from goes back the way it came, never to a bot here; and a
           // bot's message to a name follows the owner's tag this computer carried to a bot of that name elsewhere.
-          const carried = Boolean(carrier && (item.kind === 'reply' ? carrier.isRoute(item.to) : item.kind === 'tag' && item.toName !== undefined && carrier.follows(node, item.from.botId, item.toName)))
+          const carried = Boolean(carrier && (item.kind === 'reply' ? carrier.isRoute(item.to) : item.kind === 'tag' && item.toName !== undefined && carrier.follows(node, item.from.botId, item.toName, item.messageId)))
           const received = carried ? undefined : this.options.receive({ node, from: item.from, item })
           if (!received && !carried) return
           let outcome: { state: BotOutboxOutcome; name?: string }

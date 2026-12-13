@@ -48,7 +48,8 @@ export interface TaggableBot {
   across?: true
   /**
    * How a message here reaches it, said in the list instead of `across`'s words: in a chat of a bot of another computer,
-   * a bot that this computer passes the message on to (`BotCarrier`).
+   * a bot that this computer passes the message on to (`BotCarrier`). Only a pick makes its chip: an `@Name` typed for
+   * it stays text, which that chat's computer reads by name, as it always has.
    */
   via?: string
 }

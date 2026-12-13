@@ -3,11 +3,13 @@ import type { NodeId } from '../../../shared/net'
 import { parseQualifiedId, qualifyId } from '../../../shared/threadRef'
 import {
   BOT_CARRY_METHOD,
+  BOT_CARRY_NOT_YET,
   MAX_REPLIES_PER_MESSAGE,
   REACH_KNOWN_MS,
   REPLY_WINDOW_MS,
   taggedBots,
   tagsName,
+  withoutChips,
   MAX_OUTBOX_TEXT_BYTES,
   type BotCarriedMessage,
   type BotCarryRefusal,
@@ -43,7 +45,7 @@ interface Route { node: string; botId: string; name: string; at: string }
 /** One message this computer carried: from which bot to which, so only answers between those two go back. */
 interface Carried { fromNode: string; fromBot: string; toNode: string; toBot: string; at: string; replies: string[] }
 /** What became of the owner's tag in a chat of a bot of another computer, as this computer carried it. */
-interface Mark { messageId: string; state: BotTagDelivery['state']; name: string; computer?: string; reason?: string; at: string }
+interface Mark { messageId: string; state: BotTagDelivery['state']; name: string; computer?: string; reason?: string; at: string; to?: { node: string; botId: string } }
 
 /** Why the receiving computer refused it (`BotCarryRefusal`), in one plain sentence for the owner. */
 function refusalWords(code: unknown, to: Pick<RemoteBotRow, 'name' | 'computerName'>): string {
@@ -106,6 +108,8 @@ export class BotCarrier {
     memory(): CarrierMemory | undefined
     now?: () => number
     newId?: () => string
+    /** A mark of a chat of bot `botId` of computer `node` changed: that chat reads its marks again (`bots.reach.list`). */
+    onMark?(node: string, botId: string): void
   }) {}
 
   private now(): number {
@@ -117,9 +121,14 @@ export class BotCarrier {
    * computer carried to a bot of that name on another computer, within the reply window: it goes there too, before any
    * bot here of that name.
    */
-  follows(node: string, fromBot: string, toName: string): boolean {
+  follows(node: string, fromBot: string, toName: string, messageId?: string): boolean {
     const memory = this.options.memory()
     if (!memory) return false
+    // The owner's tag of that turn names where it went; an older computer does not say which tag, so any of that chat's.
+    if (messageId) {
+      const went = this.tagWentTo(memory, node, fromBot, messageId)
+      return Boolean(went && nameKey(went.name) === nameKey(toName))
+    }
     const rows = this.others(node).filter((row) => nameKey(row.name) === nameKey(toName))
     return memory.list(CARRIED_KEY).some((entry) => {
       const carried = read<Carried>(entry.value)
@@ -181,6 +190,18 @@ export class BotCarrier {
     memory.set(`${prefix}${mark.messageId}`, JSON.stringify({ ...mark, at: new Date(this.now()).toISOString() } satisfies Mark))
     const held = memory.list(prefix).map((row) => ({ key: row.key, at: read<Mark>(row.value)?.at ?? '' })).sort((a, b) => a.at.localeCompare(b.at))
     for (const old of held.slice(0, Math.max(0, held.length - MAX_MARKS))) memory.drop(old.key)
+    try {
+      this.options.onMark?.(node, botId)
+    } catch {
+      // A window that can't be told reads the marks again when it next asks.
+    }
+  }
+
+  /** Where the owner's tag `messageId` in the chat of bot `fromBot` of computer `node` went through here, if it did. */
+  private tagWentTo(memory: CarrierMemory, node: string, fromBot: string, messageId: string | undefined): RemoteBotRow | undefined {
+    const mark = messageId ? read<Mark>(memory.get(`${MARK_KEY}${qualifyId(node, fromBot)}:${messageId}`)) : undefined
+    if (mark?.state !== 'delivered' || !mark.to) return undefined
+    return this.others(node).find((row) => row.node === mark.to!.node && row.botId === mark.to!.botId)
   }
 
   /** The bots this computer lists on computers other than `node`, by this computer's id for each. */
@@ -203,7 +224,9 @@ export class BotCarrier {
       const row = ref ? others.find((other) => (other.node === ref.node && other.botId === ref.id) || (route && other.node === route.node && other.botId === route.botId)) : undefined
       if (row) return { row }
     }
-    const named = others.filter((row) => tagsName(text, row.name))
+    // A name is read only outside chips: a chip whose bot is no longer listed here names no other bot of that name.
+    const plain = withoutChips(text)
+    const named = others.filter((row) => tagsName(plain, row.name))
     if (!named.length) return undefined
     const first = named[0]!
     const same = named.filter((row) => nameKey(row.name) === nameKey(first.name))
@@ -234,15 +257,21 @@ export class BotCarrier {
       }
       target = found.row
     } else {
-      // The bot the owner's tag in that chat went to through here, else the one bot of that name.
+      // The bot the owner's tag of that turn went to through here; from an older computer, which does not say which tag,
+      // the bot one of that chat's tags went to; else the one bot of that name.
       const toName = item.toName!
+      const went = this.tagWentTo(memory, node, from.botId, item.messageId)
+      if (item.messageId && went && nameKey(went.name) === nameKey(toName)) target = went
       const carriedTo = memory.list(CARRIED_KEY).map((row) => read<Carried>(row.value)).filter((carried): carried is Carried => !!carried && carried.fromNode === node && carried.fromBot === from.botId && Date.parse(carried.at) + REPLY_WINDOW_MS > this.now())
       const others = this.others(node).filter((row) => nameKey(row.name) === nameKey(toName))
-      target = others.find((row) => carriedTo.some((carried) => carried.toNode === row.node && carried.toBot === row.botId)) ?? (others.length === 1 ? others[0] : undefined)
+      target ??= item.messageId ? (others.length === 1 ? others[0] : undefined) : others.find((row) => carriedTo.some((carried) => carried.toNode === row.node && carried.toBot === row.botId)) ?? (others.length === 1 ? others[0] : undefined)
       if (!target) return others.length > 1 ? { state: 'refused' } : undefined
     }
     const outcome = await this.hand(memory, { node, from, to: target, kind: owner ? 'tag' : 'bot', item })
-    if (owner && item.messageId) this.mark(memory, node, from.botId, { messageId: item.messageId, state: outcome.state === 'delivered' ? 'delivered' : 'refused', name: target.name, computer: target.computerName, ...(outcome.reason ? { reason: outcome.reason } : {}) })
+    if (owner && item.messageId) this.mark(memory, node, from.botId, { messageId: item.messageId, state: outcome.state === 'delivered' ? 'delivered' : 'refused', name: target.name, computer: target.computerName, ...(outcome.reason ? { reason: outcome.reason } : {}), ...(outcome.state === 'delivered' ? { to: { node: target.node, botId: target.botId } } : {}) })
+    // Taken already through another computer: delivered, but this one says no, so the sending computer keeps the answers
+    // going the way it came (`takenBy`), and offers this message to this computer no more.
+    if (outcome.elsewhere) return { state: 'refused' }
     return outcome.state === 'delivered' ? { state: 'delivered', name: target.name } : { state: 'refused' }
   }
 
@@ -260,7 +289,7 @@ export class BotCarrier {
     // That bot is no longer listed here (its computer stopped sharing it): not carried.
     if (!to) return { state: 'refused' }
     const outcome = await this.hand(memory, { node, from, to, kind: 'reply', item })
-    if (outcome.state === 'delivered') {
+    if (outcome.state === 'delivered' && !outcome.elsewhere) {
       const now = read<Carried>(memory.get(`${CARRIED_KEY}${item.replyTo}`)) ?? answered
       memory.set(`${CARRIED_KEY}${item.replyTo}`, JSON.stringify({ ...now, replies: [...new Set([...now.replies, item.id])] } satisfies Carried))
     }
@@ -268,7 +297,7 @@ export class BotCarrier {
   }
 
   /** Hands one message to bot `to` over this computer's link, and keeps what it carried for the answers. */
-  private async hand(memory: CarrierMemory, input: { node: string; from: { botId: string; name: string }; to: RemoteBotRow; kind: BotCarriedMessage['kind']; item: BotOutboxItem }): Promise<{ state: 'delivered' | 'refused'; reason?: string }> {
+  private async hand(memory: CarrierMemory, input: { node: string; from: { botId: string; name: string }; to: RemoteBotRow; kind: BotCarriedMessage['kind']; item: BotOutboxItem }): Promise<{ state: 'delivered' | 'refused'; reason?: string; elsewhere?: true }> {
     const { node, from, to, kind, item } = input
     if (to.offline) throw new CarryLater(`${to.computerName} is offline`)
     let offered: boolean
@@ -293,7 +322,10 @@ export class BotCarrier {
       return { state: 'refused', reason: `This computer can no longer reach ${to.name} on ${to.computerName}. Check ${to.name}'s Devices list there.` }
     }
     const result = isRecord(answer) ? answer : {}
+    // A reply to a message whose delivery this computer has not reported yet: carried again on a later pass.
+    if (result.state !== 'delivered' && result.reason === BOT_CARRY_NOT_YET) throw new CarryLater(`${to.computerName} waits for the delivery report`)
     if (result.state !== 'delivered') return { state: 'refused', reason: refusalWords(result.reason, to) }
+    if (result.elsewhere === true) return { state: 'delivered', elsewhere: true }
     // Kept so the answers go back between these two bots alone (`carryReply`), and a message to a name follows the tag.
     // A reply is not kept: it can't be answered, so an exchange ends with the answers to the owner's tag.
     if (kind !== 'reply' && !memory.get(`${CARRIED_KEY}${item.id}`))

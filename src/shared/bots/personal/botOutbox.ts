@@ -64,8 +64,10 @@ export interface BotOutboxItem {
    */
   toName?: string
   /**
-   * The owner's own tagged message (`kind: 'tag'` with no `toName`): its id in the sending bot's chat, so a computer
-   * that carries it on (`BOT_CARRY_METHOD`) can show what became of it under that message. Absent from older computers.
+   * `tag`: the owner's message that tagged the name, by its id in the sending bot's chat: for the owner's own message,
+   * itself, so a computer that carries it on (`BOT_CARRY_METHOD`) can show what became of it under that message; for the
+   * bot's message to a name, the owner's message whose turn wrote it, so it goes where that tag went. Absent from older
+   * computers.
    */
   messageId?: string
 }
@@ -98,6 +100,8 @@ export interface BotCarriedMessage {
  * knows the bot's and the computer's names, says it to the owner in a sentence (`BotCarrier`).
  */
 export type BotCarryRefusal = 'gone' | 'paused' | 'switch_off' | 'too_long' | 'not_an_answer' | 'replies_spent' | 'busy'
+/** A reply to a message whose delivery the carrier has not reported yet: not refused, it is carried again later. */
+export const BOT_CARRY_NOT_YET = 'not_yet'
 
 /** What the pulling computer says became of one. `not_here`: it has no bot of a tagged name. */
 export type BotOutboxOutcome = 'delivered' | 'refused' | 'not_here'
@@ -155,6 +159,11 @@ export function hasUnknownTag(text: string, known: readonly string[]): boolean {
  */
 export function taggedBotIds(text: string): string[] {
   return taggedBots(text).map((tag) => tag.id)
+}
+
+/** `text` with each chip (`[@Name](mousse://bot/<id>)`) blanked out: what a name typed as plain text is read in. */
+export function withoutChips(text: string): string {
+  return text.replace(new RegExp(BOT_TAG.source, 'g'), (chip) => ' '.repeat(chip.length))
 }
 
 export function taggedBots(text: string): Array<{ id: string; name: string }> {
