@@ -109,6 +109,18 @@ function rowsOf(from: Computer, to: Computer): RemoteBotRow[] {
   })
 }
 
+/**
+ * A change sent with a key, as the receiving computer's request ledger (`rpcDispatcher`) answers it: the first call
+ * runs, and any call again with the same key (from the same computer, to the same method) gets what the first one gave.
+ */
+const ledger = new Map<string, Promise<unknown>>()
+function ledgered(from: Computer, to: Computer, method: string, params: Record<string, unknown>, idem?: string): Promise<unknown> {
+  if (!idem) return callBot(from, to, method, params)
+  const key = `${to.node}|${from.node}|${method}|${idem}`
+  if (!ledger.has(key)) ledger.set(key, callBot(from, to, method, params))
+  return ledger.get(key)!
+}
+
 const byNode = (node: string): Computer => [laptop, desk, mac, ...listed].find((c) => c.node === node)!
 
 /** The laptop's pull of what waits for it, with the carrier, as `BridgeProfileService` builds them. */
@@ -124,6 +136,7 @@ function laptopOutbox(withCarrier = true): RemoteBotOutbox {
 
 beforeEach(async () => {
   calls = []
+  ledger.clear()
   laptop = computer('Laptop')
   desk = computer('Desk')
   mac = computer('Mac mini')
@@ -137,7 +150,7 @@ beforeEach(async () => {
   let n = 0
   carrier = new BotCarrier({
     registry: { rows: () => listed.flatMap((c) => rowsOf(laptop, c)) },
-    callBot: (node, method, params) => callBot(laptop, byNode(node), method, params),
+    callBot: (node, method, params, options) => ledgered(laptop, byNode(node), method, params, options.idem),
     offers: async (node) => !byNode(node).old,
     memory: () => laptop.f.bots.carrierMemory(),
     now: () => laptop.f.clock.now,

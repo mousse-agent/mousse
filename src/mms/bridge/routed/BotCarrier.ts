@@ -29,6 +29,7 @@ const ROUTE_KEY = 'carry-route:'
 const ROUTE_OF_KEY = 'carry-route-of:'
 const CARRIED_KEY = 'carried:'
 const MARK_KEY = 'carry-mark:'
+const TRY_KEY = 'carry-try:'
 /** The answers by which the receiving computer refuses this one: not reaching the bot there, or a call it won't take. */
 const REFUSED_CODES: ReadonlySet<string> = new Set(['forbidden', 'computer_forbidden', 'stream_unknown', 'not_found', 'bot_not_found', 'bad_request', 'invalid_params', 'unauthorized'])
 
@@ -314,12 +315,16 @@ export class BotCarrier {
     }
     if (!offered) return { state: 'refused', reason: `${to.computerName} needs a newer Mousse to take messages passed on by this computer.` }
     const route = this.routeOf(memory, node, from.botId, from.name)
+    // The receiving computer's request ledger answers a call again with the same key from what it kept: after a "not yet",
+    // the next try is a new call (the receiving computer still takes the message once, by its own records).
+    const tryKey = `${TRY_KEY}${item.id}:${to.node}:${to.botId}`
+    const tries = Number(memory.get(tryKey) ?? 0) || 0
     let answer: unknown
     try {
       answer = await this.options.callBot(to.node, BOT_CARRY_METHOD, {
         botId: to.botId, kind, from: { route, name: from.name.slice(0, 100) }, text: item.text, clientRequestId: item.id,
         ...(kind === 'reply' ? { replyTo: item.replyTo } : {})
-      }, { write: true, idem: `carry:${item.id}:${to.node}:${to.botId}`, deadlineMs: CALL_DEADLINE_MS })
+      }, { write: true, idem: `carry:${item.id}:${to.node}:${to.botId}${tries ? `:${tries}` : ''}`, deadlineMs: CALL_DEADLINE_MS })
     } catch (error) {
       // That computer's say about this one (no access to the bot there, or a call it does not take): said plainly. Gone
       // away, slow, or anything else: it waits, and the next pass tries again.
@@ -329,7 +334,11 @@ export class BotCarrier {
     }
     const result = isRecord(answer) ? answer : {}
     // A reply to a message whose delivery this computer has not reported yet: carried again on a later pass.
-    if (result.state !== 'delivered' && result.reason === BOT_CARRY_NOT_YET) throw new CarryLater(`${to.computerName} waits for the delivery report`)
+    if (result.state !== 'delivered' && result.reason === BOT_CARRY_NOT_YET) {
+      memory.set(tryKey, String(tries + 1))
+      throw new CarryLater(`${to.computerName} waits for the delivery report`)
+    }
+    if (tries) memory.drop(tryKey)
     if (result.state !== 'delivered') return { state: 'refused', reason: refusalWords(result.reason, to) }
     if (result.elsewhere === true) return { state: 'delivered', elsewhere: true }
     // Kept so the answers go back between these two bots alone (`carryReply`), and a message to a name follows the tag.
