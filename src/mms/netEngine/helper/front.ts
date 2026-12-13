@@ -468,21 +468,32 @@ export class LanFront {
   }
 }
 
-/** Every address of this computer, loopback included, IPv6 without its zone. */
+/** Every address of this computer, loopback included, each as `canonicalIp` spells it. */
 export function ownAddresses(
   interfaces: ReturnType<typeof networkInterfaces> = networkInterfaces()
 ): Set<string> {
   const out = new Set<string>()
   for (const list of Object.values(interfaces))
-    for (const one of list ?? []) out.add(one.address.replace(/%.*$/u, '').toLowerCase())
+    for (const one of list ?? []) out.add(canonicalIp(one.address))
   return out
+}
+
+/** One spelling per address: IPv6 without its zone and compressed one way (`2001::1:0:0:0:7` and `2001:0:0:1::7` differ). */
+function canonicalIp(ip: string): string {
+  const bare = ip.replace(/%.*$/u, '').toLowerCase()
+  if (isIP(bare) !== 6) return bare
+  try {
+    return new URL(`http://[${bare}]/`).hostname.slice(1, -1)
+  } catch {
+    return bare
+  }
 }
 
 /** Whether `addr` (`ip:port`, `[ip]:port`) is this computer listening on `port`: on loopback or one of `own`. */
 export function isOwn(addr: string, port: number, own: Set<string>): boolean {
   const match = /^\[([^\]]+)\]:(\d+)$/u.exec(addr) ?? /^([^:]+):(\d+)$/u.exec(addr)
   if (!match || Number(match[2]) !== port) return false
-  const ip = match[1]!.replace(/%.*$/u, '').toLowerCase()
+  const ip = canonicalIp(match[1]!)
   return own.has(ip) || ip === '::1' || (isIP(ip) === 4 && ip.startsWith('127.'))
 }
 
