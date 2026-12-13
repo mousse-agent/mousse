@@ -456,6 +456,7 @@ import { SteerHold, type PendingSteerFacts } from './steerHold'
 import { TURN_STALL_MS, TurnStalledError, watchTurnProgress, type TurnProgressWatch } from './turnStall'
 import { userQuestionService as defaultUserQuestionService, UserQuestionService, withoutStandingRules, type OwnerRelayAnswer } from './UserQuestionService'
 import { modeRegistry as defaultModeRegistry, type ModeRegistry } from '../modes/ModeRegistry'
+import { ResourceLifecycleError } from '../lifecycle/ResourceLifecycleStore'
 import { AppError, errorCauseText, errorDiagnostic, knownAppError, normalizeAppError, serializeAppError, type AppErrorShape } from '../../shared/errors'
 import {
   clearNativeContext,
@@ -12175,13 +12176,40 @@ export class OrchestratorService extends EventEmitter {
       this.persistTimers.delete(timerKey)
       const background = threadId ? this.persistInBackgroundFn : undefined
       if (!background || !threadId) {
-        this.persistFn?.(threadId)
+        try {
+          this.persistFn?.(threadId)
+          this.timedSaveSucceeded(threadId)
+        } catch (error) {
+          this.timedSaveFailed(threadId, error)
+        }
         return
       }
-      // A failed save is thrown from a timer callback, as the synchronous timed save's failure always was.
-      background(threadId).catch((error: unknown) => setImmediate(() => { throw error }))
+      background(threadId).then(() => this.timedSaveSucceeded(threadId), (error: unknown) => this.timedSaveFailed(threadId, error))
     }, 500)
     this.persistTimers.set(timerKey, timer)
+  }
+
+  /** Threads whose timed save was refused by their lifecycle gate, with the message last logged for each. */
+  private readonly refusedTimedSaves = new Map<string, string>()
+
+  private timedSaveSucceeded(threadId: string | null): void {
+    if (threadId && this.refusedTimedSaves.delete(threadId)) logWarn('orchestrator', 'a timed save works again', undefined, { threadId })
+  }
+
+  /**
+   * A timed save refused by the thread's lifecycle gate (`ResourceLifecycleError`) fails that thread's save only: it is
+   * logged once per thread and reason, and the next change tries again. Any other failure is thrown from a timer
+   * callback, as the timed save's failure always was (a full disk still stops the service and says why).
+   */
+  private timedSaveFailed(threadId: string | null, error: unknown): void {
+    if (!(error instanceof ResourceLifecycleError)) {
+      setImmediate(() => { throw error })
+      return
+    }
+    const key = threadId ?? '__unbound__'
+    if (this.refusedTimedSaves.get(key) === error.message) return
+    this.refusedTimedSaves.set(key, error.message)
+    logWarn('orchestrator', 'a timed save was refused by the thread\'s lifecycle gate; the service keeps running', error, { threadId })
   }
 
   /** Reload durable queue into the session under the mutation lock. */

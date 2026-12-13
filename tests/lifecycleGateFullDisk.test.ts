@@ -1,0 +1,99 @@
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { ABANDONED_GATE_MS, ResourceLifecycleStore } from '../src/mms/lifecycle/ResourceLifecycleStore'
+
+/**
+ * Faults the code under test meets: `write` fails a write to an open file descriptor (the gate's owner) with that code,
+ * as a full disk does; `link` fails every hard link with that code, as a file system without hard links does.
+ */
+const faults = vi.hoisted(() => ({ write: undefined as string | undefined, link: undefined as string | undefined }))
+
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>()
+  const fail = (code: string, call: string): never => { throw Object.assign(new Error(`${code}: simulated, ${call}`), { code, syscall: call }) }
+  const mocked = {
+    writeFileSync: (...args: Parameters<typeof actual.writeFileSync>) => {
+      if (faults.write && typeof args[0] === 'number') fail(faults.write, 'write')
+      return actual.writeFileSync(...args)
+    },
+    linkSync: (...args: Parameters<typeof actual.linkSync>) => {
+      if (faults.link) fail(faults.link, 'link')
+      return actual.linkSync(...args)
+    }
+  }
+  return { ...actual, ...mocked, default: { ...actual, ...mocked } }
+})
+
+const dirs: string[] = []
+beforeEach(() => { faults.write = undefined; faults.link = undefined })
+afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }) })
+
+function fixture() {
+  const home = mkdtempSync(join(tmpdir(), 'mousse-gate-full-disk-'))
+  dirs.push(home)
+  const store = new ResourceLifecycleStore({ profileId: 'profile-a', profileHome: home })
+  const gateDir = join(home, 'lifecycle', 'gates', 'task')
+  return { store, gateDir, gate: join(gateDir, 'gate.lock') }
+}
+
+/** A gate file as a writer that failed or died between creating it and writing its owner left it. */
+function emptyGate(gate: string, ageMs: number): void {
+  mkdirSync(join(gate, '..'), { recursive: true })
+  writeFileSync(gate, '')
+  const when = new Date(Date.now() - ageMs)
+  utimesSync(gate, when, when)
+}
+
+describe('a lifecycle gate on a full disk (#3077)', () => {
+  it.each([
+    ['with hard links (the gate is published whole)', undefined],
+    ['on a file system without hard links (the gate is made in place)', 'EPERM']
+  ])('leaves nothing behind when its owner cannot be written, %s', (_name, link) => {
+    const { store, gateDir, gate } = fixture()
+    faults.link = link
+    faults.write = 'ENOSPC'
+    expect(() => store.withGate('task', () => 'ran')).toThrow(/ENOSPC/)
+    expect(existsSync(gate)).toBe(false)
+    expect(readdirSync(gateDir)).toEqual([])
+
+    // Once there is room again, the thread takes its gate as before.
+    faults.write = undefined
+    expect(store.withGate('task', () => 'ran')).toBe('ran')
+    expect(readdirSync(gateDir)).toEqual([])
+  })
+
+  it('is never seen empty: it holds its owner from the moment it exists', () => {
+    const { store, gate } = fixture()
+    const owner = store.withGate('task', () => JSON.parse(readFileSync(gate, 'utf8')) as { pid: number; token: string })
+    expect(owner.pid).toBe(process.pid)
+    expect(owner.token).toMatch(/^[0-9a-f-]{36}$/)
+    expect(existsSync(gate)).toBe(false)
+  })
+
+  it('recovers an empty gate a failed or dead writer left, once no writer can still be writing it', () => {
+    const { store, gateDir, gate } = fixture()
+    emptyGate(gate, ABANDONED_GATE_MS + 1_000)
+    expect(store.withGate('task', () => JSON.parse(readFileSync(gate, 'utf8')).pid)).toBe(process.pid)
+    expect(readdirSync(gateDir)).toEqual([])
+  })
+
+  it('recovers a half-written gate the same way', () => {
+    const { store, gate } = fixture()
+    emptyGate(gate, ABANDONED_GATE_MS + 1_000)
+    writeFileSync(gate, '{"pid":12')
+    const when = new Date(Date.now() - ABANDONED_GATE_MS - 1_000)
+    utimesSync(gate, when, when)
+    expect(store.withGate('task', () => 'ran')).toBe('ran')
+    expect(existsSync(gate)).toBe(false)
+  })
+
+  it('keeps a recent unreadable gate protected: its writer may still be writing it', () => {
+    const { store, gate } = fixture()
+    emptyGate(gate, 0)
+    expect(() => store.withGate('task', () => 'ran')).toThrow('requires recovery')
+    expect(existsSync(gate)).toBe(true)
+    expect(readFileSync(gate, 'utf8')).toBe('')
+  })
+})

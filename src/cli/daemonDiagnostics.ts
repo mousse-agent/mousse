@@ -2,6 +2,7 @@ import { join } from 'path'
 import { setErrorReferenceSink, type ErrorReferenceEntry } from '../shared/errors'
 import { setDiagSink } from '../mms/log/diag'
 import { RotatingFileLog } from '../mms/log/rotatingFileLog'
+import { ResourceLifecycleError } from '../mms/lifecycle/ResourceLifecycleStore'
 
 export const DAEMON_LOG_RELATIVE_PATH = join('logs', 'daemon.log')
 const UNCAUGHT_SHUTDOWN_TIMEOUT_MS = 5000
@@ -90,6 +91,15 @@ export function noteDaemonStopCause(state: { mms: { noteStopCause(cause: 'reques
   }
 }
 
+/**
+ * A failure of one thread's lifecycle gate or admission (`ResourceLifecycleError`): it belongs to that thread's work,
+ * which it already stopped, so the service logs it and keeps running. Shutting down for it would only meet it again
+ * after the restart, and cut off every other thread's turn each time.
+ */
+export function isThreadScopedFailure(error: unknown): boolean {
+  return error instanceof ResourceLifecycleError
+}
+
 export function createProcessFailureHandlers(deps: ProcessFailureHandlerDeps): ProcessFailureHandlers {
   let crashing = false
   return {
@@ -99,6 +109,10 @@ export function createProcessFailureHandlers(deps: ProcessFailureHandlerDeps): P
     onUncaughtException(error) {
       if (isChildPipeReadFailure(error)) {
         deps.logLine(`[warn:daemon] child program pipe failed, kept running: ${describeFailure(error)}`)
+        return
+      }
+      if (isThreadScopedFailure(error)) {
+        deps.logLine(`[warn:daemon] a thread's lifecycle gate failed, kept running: ${describeFailure(error)}`)
         return
       }
       deps.logLine(`[error:daemon] uncaughtException: ${describeFailure(error)}`)

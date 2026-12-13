@@ -1,4 +1,4 @@
-import { closeSync, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { closeSync, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -134,8 +134,9 @@ function lifecycleFixture() {
 
 describe('releasing a lock', () => {
   /** The lock's descriptor is closed only after its file was checked and removed. */
-  function expectClosedAfterRemoval(path: string): void {
-    const opened = fsView.calls.findLastIndex(([name, value]) => name === 'openSync' && (value as { path: string }).path === path)
+  /** `openedAs`: the path the lock was opened at, when it is written elsewhere first and then linked to `path`. */
+  function expectClosedAfterRemoval(path: string, openedAs: (opened: string) => boolean = (opened) => opened === path): void {
+    const opened = fsView.calls.findLastIndex(([name, value]) => name === 'openSync' && openedAs(String((value as { path: string }).path)))
     const fd = (fsView.calls[opened]![1] as { fd: number }).fd
     const checked = fsView.calls.findIndex(([name, value], index) => index > opened && name === 'lstatSync' && value === path)
     const removed = fsView.calls.findIndex(([name, value], index) => index > opened && name === 'unlinkSync' && value === path)
@@ -157,8 +158,17 @@ describe('releasing a lock', () => {
     const { home, store } = lifecycleFixture()
     fsView.calls = []
     store.withGate('task', () => undefined)
-    expectClosedAfterRemoval(join(home, 'lifecycle', 'gates', 'task', 'gate.lock'))
+    const gate = join(home, 'lifecycle', 'gates', 'task', 'gate.lock')
+    // The gate is written whole to a temporary file, linked to its name, and its descriptor kept.
+    expectClosedAfterRemoval(gate, (opened) => opened.startsWith(`${gate}.`) && opened.endsWith('.tmp'))
     store.withGate('task', () => undefined)
+  })
+
+  it('removes a task gate on a file system without file identities', () => {
+    const { home, store } = lifecycleFixture()
+    fsView.mode = 'no-identity'
+    store.withGate('task', () => undefined)
+    expect(readdirSync(join(home, 'lifecycle', 'gates', 'task'))).toEqual([])
   })
 
   it('keeps a thread save lock open until it is removed', () => {

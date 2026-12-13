@@ -1,6 +1,6 @@
 import { AppError } from '../../shared/errors'
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { closeSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, unlinkSync, writeFileSync, type BigIntStats } from 'node:fs'
+import { closeSync, existsSync, fstatSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, unlinkSync, writeFileSync, type BigIntStats } from 'node:fs'
 import { lstat, open, readFile, readdir } from 'node:fs/promises'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
@@ -785,38 +785,37 @@ export class ResourceLifecycleStore {
     }
     mkdirSync(dirname(path), { recursive: true })
     const owner = { pid: process.pid, processInstanceId: PROCESS_INSTANCE_ID, token: randomUUID() }
-    let fd: number
-    try { fd = openSync(path, 'wx') }
-    catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
-      let old: typeof owner
-      try { old = this.readJson(path) as typeof owner } catch { throw new ResourceLifecycleError('busy', 'Lifecycle gate is being published or requires recovery') }
-      // Unknown/corrupt owners and every live PID remain protected, without clock-based stealing.
-      if (!Number.isInteger(old.pid) || !old.token || !old.processInstanceId || isOwnerLive(old)) throw new ResourceLifecycleError('busy', 'Task lifecycle gate is busy')
-      const still = this.readJson(path) as typeof owner
-      if (still.token !== old.token) throw new ResourceLifecycleError('busy', 'Task lifecycle gate changed')
-      unlinkSync(path)
-      try { fd = openSync(path, 'wx') } catch { throw new ResourceLifecycleError('busy', 'Task lifecycle gate is busy') }
+    let gate = createGateFile(path, owner)
+    if (!gate) {
+      let old: typeof owner | undefined
+      try { old = this.readJson(path) as typeof owner }
+      catch {
+        // Empty or half written: left by a writer that failed or died. Gates are now published whole, so only an
+        // older version, or one on a file system without hard links, could still be writing it.
+        if (!removeAbandonedGate(path)) throw new ResourceLifecycleError('busy', 'Lifecycle gate is being published or requires recovery')
+      }
+      if (old) {
+        // Unknown/corrupt owners and every live PID remain protected, without clock-based stealing.
+        if (!Number.isInteger(old.pid) || !old.token || !old.processInstanceId || isOwnerLive(old)) throw new ResourceLifecycleError('busy', 'Task lifecycle gate is busy')
+        const still = this.readJson(path) as typeof owner
+        if (still.token !== old.token) throw new ResourceLifecycleError('busy', 'Task lifecycle gate changed')
+        unlinkSync(path)
+      }
+      try { gate = createGateFile(path, owner) } catch { throw new ResourceLifecycleError('busy', 'Task lifecycle gate is busy') }
+      if (!gate) throw new ResourceLifecycleError('busy', 'Task lifecycle gate is busy')
     }
-    let created: FileIdentityStats | undefined
+    const { fd, created } = gate
     const release = (): void => {
       gateDepth.delete(path)
       try {
         // The gate is still ours while it is the file this process created. Its descriptor stays open until it
         // is removed, so a gate another process made after ours was removed cannot be given our file's identity.
         // Reading the token back is needed only on a file system without file identities.
-        const ours = (created && sameFileIdentity(lstatSync(path, { bigint: true }), created)) ??
+        const ours = sameFileIdentity(lstatSync(path, { bigint: true }), created) ??
           (this.readJson(path) as typeof owner).token === owner.token
         if (ours) unlinkSync(path)
       } catch { /* leave ambiguous gate protected */ }
       finally { closeSync(fd) }
-    }
-    try {
-      writeFileSync(fd, JSON.stringify(owner))
-      created = fstatSync(fd, { bigint: true })
-    } catch (error) {
-      release()
-      throw error
     }
     gateDepth.set(path, 1)
     return { release, fresh: true }
@@ -934,5 +933,86 @@ export class ResourceLifecycleStore {
   private readJson(path: string): unknown {
     try { return JSON.parse(readFileSync(path, 'utf8')) }
     catch (error) { throw new ResourceLifecycleError('ambiguous', 'Lifecycle source unreadable. Check the owned storage and report this error.', error) }
+  }
+}
+
+/** An unreadable gate younger than this may still be in the middle of being written by an older version. */
+export const ABANDONED_GATE_MS = 30_000
+/** Errors of `link` on a file system without hard links; the gate is then created in place. */
+const NO_HARD_LINKS = new Set(['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EXDEV'])
+
+/**
+ * Creates the gate file at `path` with its owner already in it, or returns undefined when a gate exists. The owner is
+ * written to a temporary file that is then linked to `path`, so the gate appears whole or not at all: a write that
+ * fails (a full disk) leaves no gate behind. The descriptor stays open while the gate is held (see `release`). On a
+ * file system without hard links the gate is created in place, and removed again when its write fails.
+ */
+function createGateFile(path: string, owner: object): { fd: number; created: FileIdentityStats } | undefined {
+  const text = JSON.stringify(owner)
+  const temporary = `${path}.${randomUUID()}.tmp`
+  const fd = openSync(temporary, 'wx')
+  let linked: 'yes' | 'exists' | 'unsupported'
+  let created: FileIdentityStats
+  try {
+    writeFileSync(fd, text)
+    created = fstatSync(fd, { bigint: true })
+    try {
+      linkSync(temporary, path)
+      linked = 'yes'
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code ?? ''
+      if (code === 'EEXIST') linked = 'exists'
+      else if (NO_HARD_LINKS.has(code)) linked = 'unsupported'
+      else throw error
+    }
+  } catch (error) {
+    closeSync(fd)
+    throw error
+  } finally {
+    try { unlinkSync(temporary) } catch { /* already gone */ }
+  }
+  if (linked === 'yes') return { fd, created }
+  closeSync(fd)
+  return linked === 'exists' ? undefined : createGateFileInPlace(path, text)
+}
+
+function createGateFileInPlace(path: string, text: string): { fd: number; created: FileIdentityStats } | undefined {
+  let fd: number
+  try { fd = openSync(path, 'wx') }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'EEXIST') return undefined
+    throw error
+  }
+  // Known as ours before the write, so a failed write can remove it.
+  const created = fstatSync(fd, { bigint: true })
+  try { writeFileSync(fd, text) }
+  catch (error) {
+    try { if (sameFileIdentity(lstatSync(path, { bigint: true }), created) !== false) unlinkSync(path) } catch { /* left for removeAbandonedGate */ }
+    closeSync(fd)
+    throw error
+  }
+  return { fd, created }
+}
+
+/**
+ * Removes a gate file nobody can read (empty or half written) once it is old enough that no writer can still be
+ * writing it: the writer failed or died. Returns whether the gate is gone, so it can be taken.
+ */
+function removeAbandonedGate(path: string, now = Date.now()): boolean {
+  let seen: BigIntStats
+  try { seen = lstatSync(path, { bigint: true }) }
+  catch (error) { return (error as NodeJS.ErrnoException).code === 'ENOENT' }
+  if (!seen.isFile() || now - Number(seen.mtimeMs) < ABANDONED_GATE_MS) return false
+  try {
+    JSON.parse(readFileSync(path, 'utf8'))
+    return false // Readable now: an owner published it after all.
+  } catch { /* still unreadable */ }
+  try {
+    const still = lstatSync(path, { bigint: true })
+    if (sameFileIdentity(still, seen) === false || still.mtimeNs !== seen.mtimeNs || still.size !== seen.size) return false
+    unlinkSync(path)
+    return true
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ENOENT'
   }
 }

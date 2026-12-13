@@ -14,6 +14,7 @@ import type { ChatMessage, ThreadData } from '../src/shared/types'
 import { getThreadDataMutationLockPath, settleThreadMutationOwnership, withThreadDataMutationLock } from '../src/mms/queue/ThreadExecutionLease'
 import { backgroundSaveCount } from '../src/mms/data/backgroundSaves'
 import { ThreadDbClient } from '../src/mms/data/threadDb/threadDbClient'
+import { setDiagSink } from '../src/mms/log/diag'
 
 const message = (id: string, content = id): ChatMessage => ({ id, role: 'user', content, createdAt: '2026-11-30T00:00:00.000Z' }) as ChatMessage
 const ids = (data: ThreadData) => data.messages.map((item) => item.id)
@@ -209,5 +210,52 @@ describe('the timed save, written in the background', () => {
     }
     expect(background).toHaveBeenCalledWith(threadId, expect.any(Function), expect.anything())
     await background.mock.results[0]!.value
+  })
+
+  // A gate left empty by a full disk made every timed save of its thread throw from a timer, and the service went down
+  // and came back every 15 to 60 s (#3078). The refusal now stays with that thread: logged once, and the next save retries.
+  it('keeps the service running when the thread\'s lifecycle gate refuses it, and logs that once', async () => {
+    const orchestrator = mms.orchestrator as unknown as {
+      getOrCreateSession(id: string): unknown
+      sessionAls: { run(session: unknown, fn: () => void): void }
+      persist(immediate?: boolean): void
+    }
+    const session = orchestrator.getOrCreateSession(threadId)
+    const background = vi.spyOn(mms.threads, 'mutateThreadDataInBackground')
+    const gate = join(mms.threads.lifecycleStore.root, 'gates', threadId, 'gate.lock')
+    mkdirSync(dirname(gate), { recursive: true })
+    writeFileSync(gate, '') // Unreadable and recent: protected, so every save of the thread is refused.
+    const warnings: string[] = []
+    setDiagSink((level, line) => { if (level === 'warn') warnings.push(line) })
+    const uncaught = vi.fn()
+    process.on('uncaughtException', uncaught)
+    const timedSave = async (): Promise<void> => {
+      vi.useFakeTimers({ toFake: ['setTimeout'] })
+      try {
+        orchestrator.sessionAls.run(session, () => orchestrator.persist())
+        vi.advanceTimersByTime(500)
+      } finally {
+        vi.useRealTimers()
+      }
+      await background.mock.results.at(-1)!.value.catch(() => undefined)
+      await new Promise((resolve) => setImmediate(resolve))
+    }
+    try {
+      await timedSave()
+      await timedSave()
+      expect(background).toHaveBeenCalledTimes(2)
+      await expect(background.mock.results[0]!.value).rejects.toThrow('requires recovery')
+      expect(uncaught).not.toHaveBeenCalled()
+      expect(warnings.filter((line) => line.includes('timed save was refused'))).toHaveLength(1)
+      expect(warnings[0]).toContain(threadId)
+
+      unlinkSync(gate)
+      await timedSave()
+      expect(uncaught).not.toHaveBeenCalled()
+      expect(warnings.filter((line) => line.includes('works again'))).toHaveLength(1)
+    } finally {
+      process.off('uncaughtException', uncaught)
+      setDiagSink(null)
+    }
   })
 })
