@@ -7,7 +7,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - A computer id this computer does not know now says so, instead of "The delegation is invalid or expired".
-- Calls to another computer no longer fail as busy for minutes after a laptop wakes, and short busy spells are retried quietly.
+- Calls to another computer no longer fail as busy for minutes after a laptop wakes; short busy spells retry quietly.
 - After an update, Mousse shows what changed since the version you used before.
 - Settings lists what changed in every version.
 - Mousse no longer gets busy and slow while windows check on long threads.
