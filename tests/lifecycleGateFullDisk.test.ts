@@ -1,14 +1,23 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ABANDONED_GATE_MS, ResourceLifecycleStore } from '../src/mms/lifecycle/ResourceLifecycleStore'
+import { PROCESS_INSTANCE_ID } from '../src/mms/queue/processLiveness'
 
 /**
  * Faults the code under test meets: `write` fails a write to an open file descriptor (the gate's owner) with that code,
  * as a full disk does, after `writesBefore` writes that still succeed; `link` fails every hard link with that code, as a file system without hard links does.
  */
-const faults = vi.hoisted(() => ({ write: undefined as string | undefined, writesBefore: 0, link: undefined as string | undefined }))
+const faults = vi.hoisted(() => ({
+  write: undefined as string | undefined,
+  writesBefore: 0,
+  link: undefined as string | undefined,
+  /** Fails reading this path with EACCES. */
+  unreadable: undefined as string | undefined,
+  /** Runs once, just before the next rename: what another process does at that moment. */
+  beforeRename: undefined as (() => void) | undefined
+}))
 
 vi.mock('node:fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs')>()
@@ -17,6 +26,16 @@ vi.mock('node:fs', async (importOriginal) => {
     writeFileSync: (...args: Parameters<typeof actual.writeFileSync>) => {
       if (faults.write && typeof args[0] === 'number' && faults.writesBefore-- <= 0) fail(faults.write, 'write')
       return actual.writeFileSync(...args)
+    },
+    readFileSync: ((...args: Parameters<typeof actual.readFileSync>) => {
+      if (faults.unreadable && String(args[0]) === faults.unreadable) fail('EACCES', 'open')
+      return actual.readFileSync(...args)
+    }) as typeof actual.readFileSync,
+    renameSync: (...args: Parameters<typeof actual.renameSync>) => {
+      const hook = faults.beforeRename
+      faults.beforeRename = undefined
+      hook?.()
+      return actual.renameSync(...args)
     },
     linkSync: (...args: Parameters<typeof actual.linkSync>) => {
       if (faults.link) fail(faults.link, 'link')
@@ -27,7 +46,7 @@ vi.mock('node:fs', async (importOriginal) => {
 })
 
 const dirs: string[] = []
-beforeEach(() => { faults.write = undefined; faults.writesBefore = 0; faults.link = undefined })
+beforeEach(() => { faults.write = undefined; faults.writesBefore = 0; faults.link = undefined; faults.unreadable = undefined; faults.beforeRename = undefined })
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }) })
 
 function fixture() {
@@ -89,6 +108,30 @@ describe('a lifecycle gate on a full disk (#3077)', () => {
     faults.writesBefore = 1
     expect(() => store.withGate('task', () => 'ran')).toThrow(/ENOSPC/)
     expect(readdirSync(gateDir)).toEqual([])
+  })
+
+  it('keeps an old gate protected when reading it fails: a failed read proves nothing about its owner', () => {
+    const { store, gate } = fixture()
+    emptyGate(gate, ABANDONED_GATE_MS + 1_000)
+    faults.unreadable = gate
+    expect(() => store.withGate('task', () => 'ran')).toThrow('requires recovery')
+    expect(existsSync(gate)).toBe(true)
+  })
+
+  it('leaves the gate to the first of two processes recovering the same abandoned gate', () => {
+    const { store, gateDir, gate } = fixture()
+    emptyGate(gate, ABANDONED_GATE_MS + 1_000)
+    const other = { pid: process.pid, processInstanceId: PROCESS_INSTANCE_ID, token: 'other-recoverer' }
+    // Another process recovers it first, between this one's checks and its move, and holds the gate.
+    faults.beforeRename = () => {
+      unlinkSync(gate)
+      writeFileSync(gate, JSON.stringify(other))
+    }
+    const held = lstatSync(gate).ino
+    expect(() => store.withGate('task', () => 'ran')).toThrow('requires recovery')
+    expect(JSON.parse(readFileSync(gate, 'utf8'))).toEqual(other)
+    expect(lstatSync(gate).ino).not.toBe(held)
+    expect(readdirSync(gateDir)).toEqual(['gate.lock'])
   })
 
   it('keeps a recent unreadable gate protected: its writer may still be writing it', () => {

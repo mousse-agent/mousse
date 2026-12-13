@@ -20549,7 +20549,16 @@ export class OrchestratorService extends EventEmitter {
     if (this.lifecycle.stopping || this.startupDrainTimer) return
     while (this.startupDrainPending.length > 0) {
       const threadId = this.startupDrainPending.shift()!
-      const session = this.getOrCreateSession(threadId)
+      let session: ThreadSession
+      try {
+        session = this.getOrCreateSession(threadId)
+      } catch (error) {
+        if (!(error instanceof ResourceLifecycleError)) throw error
+        // Fenced (trashed while it waited) or its gate refused it: skip it, and the queue goes on to the next thread.
+        this.startupDrainScheduled.delete(threadId)
+        logWarn('orchestrator', 'a thread queued at startup could not be opened; skipped', error, { threadId })
+        continue
+      }
       this.reclaimStaleThreadLease(threadId)
       if (
         session.deleted ||

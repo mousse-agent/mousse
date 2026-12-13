@@ -1,6 +1,6 @@
 import { AppError } from '../../shared/errors'
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { closeSync, existsSync, fstatSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, unlinkSync, writeFileSync, type BigIntStats } from 'node:fs'
+import { closeSync, existsSync, fstatSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync, type BigIntStats } from 'node:fs'
 import { lstat, open, readFile, readdir } from 'node:fs/promises'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
@@ -985,35 +985,52 @@ function createGateFileInPlace(path: string, text: string): { fd: number; create
     throw error
   }
   // Known as ours before the write, so a failed write can remove it.
-  const created = fstatSync(fd, { bigint: true })
-  try { writeFileSync(fd, text) }
-  catch (error) {
-    try { if (sameFileIdentity(lstatSync(path, { bigint: true }), created) !== false) unlinkSync(path) } catch { /* left for removeAbandonedGate */ }
+  let created: FileIdentityStats | undefined
+  try {
+    created = fstatSync(fd, { bigint: true })
+    writeFileSync(fd, text)
+  } catch (error) {
+    // Removed unless it is provably another file (no identity, as on FAT, still means the one just made here); without
+    // its identity it is left for `removeAbandonedGate`.
+    try { if (created && sameFileIdentity(lstatSync(path, { bigint: true }), created) !== false) unlinkSync(path) } catch { /* see above */ }
     closeSync(fd)
     throw error
   }
   return { fd, created }
 }
 
+/** Whether the gate at `path` was read and holds no owner (empty or half written). A failed read proves nothing. */
+function holdsNoOwner(path: string): boolean {
+  let text: string
+  try { text = readFileSync(path, 'utf8') } catch { return false }
+  try { JSON.parse(text); return false } catch { return true }
+}
+
 /**
- * Removes a gate file nobody can read (empty or half written) once it is old enough that no writer can still be
+ * Removes a gate file that holds no owner (empty or half written) once it is old enough that no writer can still be
  * writing it: the writer failed or died. Returns whether the gate is gone, so it can be taken.
+ *
+ * The file is first moved to a name only this process knows, and checked there, where nothing can replace it: when two
+ * processes recover the same gate, the one that comes second moves the first one's new gate instead, sees that, and
+ * puts it back (same file, so its owner still recognises it on release).
  */
 function removeAbandonedGate(path: string, now = Date.now()): boolean {
   let seen: BigIntStats
   try { seen = lstatSync(path, { bigint: true }) }
   catch (error) { return (error as NodeJS.ErrnoException).code === 'ENOENT' }
-  if (!seen.isFile() || now - Number(seen.mtimeMs) < ABANDONED_GATE_MS) return false
+  if (!seen.isFile() || now - Number(seen.mtimeMs) < ABANDONED_GATE_MS || !holdsNoOwner(path)) return false
+  const aside = `${path}.${randomUUID()}.abandoned`
+  try { renameSync(path, aside) }
+  catch (error) { return (error as NodeJS.ErrnoException).code === 'ENOENT' }
+  let abandoned = false
   try {
-    JSON.parse(readFileSync(path, 'utf8'))
-    return false // Readable now: an owner published it after all.
-  } catch { /* still unreadable */ }
-  try {
-    const still = lstatSync(path, { bigint: true })
-    if (sameFileIdentity(still, seen) === false || still.mtimeNs !== seen.mtimeNs || still.size !== seen.size) return false
-    unlinkSync(path)
-    return true
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === 'ENOENT'
+    const moved = lstatSync(aside, { bigint: true })
+    abandoned = sameFileIdentity(moved, seen) !== false && moved.mtimeNs === seen.mtimeNs && moved.size === seen.size && holdsNoOwner(aside)
+  } catch { /* not provably the abandoned gate */ }
+  if (!abandoned) {
+    try { linkSync(aside, path) }
+    catch (error) { if (NO_HARD_LINKS.has((error as NodeJS.ErrnoException).code ?? '') && !existsSync(path)) { renameSync(aside, path); return false } }
   }
+  try { unlinkSync(aside) } catch { /* already gone */ }
+  return abandoned
 }

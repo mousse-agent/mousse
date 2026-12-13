@@ -12,6 +12,7 @@ import {
   reclaimAbandonedClaimsDurable
 } from '../src/mms/queue/durableQueue'
 import { OrchestratorService } from '../src/mms/orchestrator/OrchestratorService'
+import { ResourceLifecycleError } from '../src/mms/lifecycle/ResourceLifecycleStore'
 import { createOrchestrator, piAdapter } from './run/phase6Fixture'
 import { testHarness } from '../src/mms/run/testkit/harness'
 import { getExecutionLeasePath } from '../src/mms/queue/ThreadExecutionLease'
@@ -511,6 +512,32 @@ describe('OrchestratorService concurrent threads and queue', () => {
         store.loadThreadData(thread.id).messages.some((m) => m.content === 'after-restart')
       ).toBe(true)
     })
+  })
+
+  // Before #3078 the refusal stopped the service; kept running, it must not stall the threads queued behind it.
+  it('skips a queued thread its lifecycle refuses at startup, and starts the next one', () => {
+    const o = orch as unknown as {
+      startupDrainSpacingMs: number
+      startupDrainPending: string[]
+      startupDrainScheduled: Set<string>
+      getOrCreateSession(id: string): unknown
+      pumpStartupDrainQueue(): void
+    }
+    o.startupDrainSpacingMs = 0
+    const fenced = store.createThread('Trashed while queued')
+    const next = store.createThread('Next')
+    const open = o.getOrCreateSession.bind(o)
+    const opened: string[] = []
+    vi.spyOn(o, 'getOrCreateSession').mockImplementation((id: string) => {
+      opened.push(id)
+      if (id === fenced.id) throw new ResourceLifecycleError('unavailable', 'Task is draining; admission is fenced')
+      return open(id)
+    })
+    for (const id of [fenced.id, next.id]) { o.startupDrainScheduled.add(id); o.startupDrainPending.push(id) }
+    expect(() => o.pumpStartupDrainQueue()).not.toThrow()
+    expect(opened).toEqual([fenced.id, next.id])
+    expect(o.startupDrainScheduled.has(fenced.id)).toBe(false)
+    expect(o.startupDrainPending).toEqual([])
   })
 
   // Twelve real orchestrator turns with thread-file persistence after each.
