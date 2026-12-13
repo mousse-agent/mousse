@@ -1,6 +1,7 @@
 /**
  * A service polls for its stop ten times a second. A stop request left in the home for a daemon that is gone
- * must not cost a read and parse on every poll, and must not stay in the home for good.
+ * must not cost a read and parse on every poll, and must not stay in the home for good. Removing it never
+ * removes a newer request another process wrote in its place.
  */
 import { existsSync, mkdtempSync, readdirSync, renameSync, rmSync, utimesSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
@@ -8,10 +9,25 @@ import { join } from 'path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const reads = vi.hoisted(() => ({ paths: [] as string[] }))
+/** Runs once, just before the next rename or unlink: another process writing at that moment. */
+const race = vi.hoisted(() => ({ beforeTouch: null as null | ((path: string) => void) }))
 vi.mock('fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('fs')>()
+  const touching = (path: unknown) => {
+    const hook = race.beforeTouch
+    race.beforeTouch = null
+    hook?.(String(path))
+  }
   return {
     ...actual,
+    renameSync: ((from: string, to: string) => {
+      touching(from)
+      actual.renameSync(from, to)
+    }) as typeof actual.renameSync,
+    unlinkSync: ((path: string) => {
+      touching(path)
+      actual.unlinkSync(path)
+    }) as typeof actual.unlinkSync,
     readFileSync: ((path: Parameters<typeof actual.readFileSync>[0], ...rest: unknown[]) => {
       reads.paths.push(String(path))
       return (actual.readFileSync as (...args: unknown[]) => unknown)(path, ...rest)
@@ -20,6 +36,7 @@ vi.mock('fs', async (importOriginal) => {
 })
 
 import {
+  clearStopRequest,
   getLegacyStopRequestPath,
   getMmsStopRequestPath,
   readStopRequest,
@@ -32,6 +49,7 @@ let home: string
 beforeEach(() => {
   home = mkdtempSync(join(tmpdir(), 'mousse-stop-poll-'))
   reads.paths.length = 0
+  race.beforeTouch = null
 })
 afterEach(() => rmSync(home, { recursive: true, force: true }))
 
@@ -86,5 +104,36 @@ describe('removing stop requests nobody will read', () => {
     age(other, STALE_STOP_REQUEST_MS + 1_000)
     removeStaleStopRequests(home, 'token-own')
     expect(readdirSync(home)).toEqual(['mms.runtime.json'])
+  })
+})
+
+describe('a request written in place of the one being removed', () => {
+  /** Replaces the shared file the way every writer does, just before the cleanup moves or removes it. */
+  const replaceSharedFirst = (token: string) => {
+    race.beforeTouch = function replace(path) {
+      // Another file first: wait for the shared one.
+      if (path !== getLegacyStopRequestPath(home)) return void (race.beforeTouch = replace)
+      const staged = join(home, 'staged.tmp')
+      writeFileSync(staged, JSON.stringify({ token, requestedAt: new Date().toISOString() }))
+      renameSync(staged, getLegacyStopRequestPath(home))
+    }
+  }
+
+  it("is kept when a stopped daemon's stop is cleared", () => {
+    writeStopRequest(home, 'token-stopped', { shared: true })
+    replaceSharedFirst('token-next')
+    clearStopRequest(home, 'token-stopped')
+    expect(readStopRequest(home, 'token-next')?.token).toBe('token-next')
+    expect(readdirSync(home)).toEqual(['mms.stop.request.json'])
+  })
+
+  it('is kept when old requests are removed', () => {
+    writeStopRequest(home, 'token-gone', { shared: true })
+    age(getLegacyStopRequestPath(home), STALE_STOP_REQUEST_MS + 1_000)
+    rmSync(getMmsStopRequestPath(home, 'token-gone'))
+    replaceSharedFirst('token-next')
+    removeStaleStopRequests(home, 'token-own')
+    expect(readStopRequest(home, 'token-next')?.token).toBe('token-next')
+    expect(readdirSync(home)).toEqual(['mms.stop.request.json'])
   })
 })

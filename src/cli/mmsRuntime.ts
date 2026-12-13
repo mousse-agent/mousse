@@ -7,6 +7,7 @@ import {
   chmodSync,
   closeSync,
   existsSync,
+  linkSync,
   mkdirSync,
   openSync,
   readdirSync,
@@ -58,7 +59,7 @@ export const SERVICE_START_TIMEOUT_MS = 30_000
 export const SERVICE_STOP_TIMEOUT_MS = 30_000
 export const SERVICE_POLL_INTERVAL_MS = 100
 /** A stop request for a daemon that does not hold the home, this old, is left over: no daemon will read it. */
-export const STALE_STOP_REQUEST_MS = 10 * 60_000
+export const STALE_STOP_REQUEST_MS = 24 * 60 * 60_000
 
 export interface MmsRuntimeRecord {
   pid: number
@@ -493,7 +494,8 @@ export function readStopRequest(homeDir: string, token: string): MmsStopRequest 
 export function clearStopRequest(homeDir: string, token: string): void {
   removeFile(getMmsStopRequestPath(homeDir, token))
   const shared = getLegacyStopRequestPath(homeDir)
-  if (parseStopRequestFile(shared)?.token === token) removeFile(shared)
+  const names = (path: string) => parseStopRequestFile(path)?.token === token
+  if (names(shared)) removeClaimed(shared, names)
 }
 
 /**
@@ -509,18 +511,55 @@ export function removeStaleStopRequests(homeDir: string, ownToken: string, now =
   } catch {
     return
   }
+  const stale = (path: string): boolean => {
+    const stat = statSync(path, { throwIfNoEntry: false })
+    return Boolean(stat) && now - stat!.mtimeMs >= STALE_STOP_REQUEST_MS && parseStopRequestFile(path)?.token !== ownToken
+  }
   for (const name of names) {
     if (!/^mms\.stop\.request(\.[0-9a-f]{16})?\.json$/.test(name)) continue
     const path = join(home, name)
     try {
-      const stat = statSync(path, { throwIfNoEntry: false })
-      if (!stat || now - stat.mtimeMs < STALE_STOP_REQUEST_MS) continue
+      if (stale(path)) removeClaimed(path, stale)
     } catch {
-      continue
+      /* unreadable: left as it is */
     }
-    if (parseStopRequestFile(path)?.token === ownToken) continue
-    removeFile(path)
   }
+}
+
+/**
+ * Removes `path` only when the file it removes still passes `remove`. A writer may replace the file between a check
+ * and an unlink, so the file is first moved aside (a rename moves exactly one file), checked there, and put back
+ * unless it passes. A request written meanwhile in its place is kept; it is newer than the one moved aside.
+ */
+function removeClaimed(path: string, remove: (claimed: string) => boolean): void {
+  const claimed = `${path}.${process.pid}.${randomBytes(4).toString('hex')}.claim`
+  try {
+    renameSync(path, claimed)
+  } catch {
+    return
+  }
+  let passes = false
+  try {
+    passes = remove(claimed)
+  } catch {
+    /* unreadable: put back */
+  }
+  if (!passes) {
+    try {
+      // Fails when a newer request has taken its place, which then stays.
+      linkSync(claimed, path)
+    } catch (error) {
+      // No hard links on this file system: put it back unless a newer request is there.
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {
+        try {
+          if (!existsSync(path)) renameSync(claimed, path)
+        } catch {
+          /* best effort */
+        }
+      }
+    }
+  }
+  removeFile(claimed)
 }
 
 function removeFile(path: string): void {
