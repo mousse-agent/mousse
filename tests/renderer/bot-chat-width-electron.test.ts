@@ -23,7 +23,7 @@ const NO_MICROPHONE: Plugin = { name: 'no-microphone', setup(builder) {
   builder.onLoad({ filter: /.*/, namespace: 'no-microphone' }, () => ({ contents: 'export function openMicrophone() { throw new Error("no microphone in this test") }\nexport async function finishMicrophone() { return new Float32Array(0) }', loader: 'js' }))
 } }
 
-type Measured = { width: number; scrollWidth: number; clientWidth: number; chatScrollWidth: number; chatClientWidth: number; open?: boolean; over?: number; inside?: boolean; underTime?: string[]; unreachable?: string[] }
+type Measured = { width: number; scrollWidth: number; clientWidth: number; chatScrollWidth: number; chatClientWidth: number; open?: boolean; over?: number; inside?: boolean; underTime?: string[]; overSteps?: string[]; stepsReachable?: boolean | null; hasTime?: boolean; unreachable?: string[] }
 type AppletWidth = { reply: number; applet: number; bubble: number; tableReply: number; table: number }
 type Hits = { total: number; overLater: number; misses: string[] }
 type Evidence = {
@@ -71,7 +71,7 @@ it('keeps a narrow bot chat free of sideways scroll (tools hidden, shown by poin
       ...Object.entries(evidence.hover).map(([id, m]) => [`hover ${id}`, m] as const),
       ...Object.entries(evidence.keyboard).flatMap(([id, { measured }]) => Object.entries(measured).map(([label, m]) => [`Tab to ${label} in ${id}`, m] as const))
     ]
-    expect(shown.length).toBe(6)
+    expect(shown.length).toBe(12)
     for (const [where, measured] of shown) {
       // Shown, inside the transcript.
       expect(measured.open, `${where}: ${all}`).toBe(true)
@@ -79,10 +79,19 @@ it('keeps a narrow bot chat free of sideways scroll (tools hidden, shown by poin
       // The reply's time is never drawn over a shown tool, and each one is what the pointer finds at its centre.
       expect(measured.underTime, `${where}: ${all}`).toEqual([])
       expect(measured.unreachable, `${where}: ${all}`).toEqual([])
+      // Nor do they cover a reply's Steps button: it stays what the pointer finds at its centre.
+      expect(measured.overSteps, `${where}: ${all}`).toEqual([])
+      expect(measured.stepsReachable, `${where}: ${all}`).not.toBe(false)
       noSidewaysScroll(measured, where)
     }
     // The table reply's tools are the ones moved into its corner, beside its time: the case above covers.
     expect(evidence.hover.m4.inside, all).toBe(true)
+    // And the wide replies with steps, with and without their time.
+    for (const [id, time] of [['m8', false], ['m9', true]] as const) {
+      expect(evidence.hover[id].inside, `${id}: ${all}`).toBe(true)
+      expect(evidence.hover[id].stepsReachable, `${id}: ${all}`).toBe(true)
+      expect(evidence.hover[id].hasTime, `${id}: ${all}`).toBe(time)
+    }
     noSidewaysScroll(evidence.afterHover, 'after the pointer left')
     // Open while the pane narrows: the control shows the tools fit at the roomy width, then they move in.
     expect(evidence.roomy.width).toBeGreaterThan(evidence.narrowed.width)
