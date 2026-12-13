@@ -48,6 +48,22 @@ describe('Linux client-side window controls', () => {
     expect(configureLinuxWindowing(app, 'linux', { ...env, WAYLAND_DISPLAY: 'wayland-0' }, ['electron', '.', '--ozone-platform=x11'])).toBe(false)
     expect(app.relaunch).toHaveBeenCalledOnce()
   })
+  it('relaunches a packaged AppImage through the AppImage file, not the binary in its mount that goes away on exit', () => {
+    const app = { relaunch: vi.fn(), exit: vi.fn() }
+    const mount = '/tmp/.mount_MousseAbc123'
+    const env: NodeJS.ProcessEnv = {
+      DISPLAY: ':0', WAYLAND_DISPLAY: 'wayland-0',
+      APPIMAGE: '/home/u/Applications/Mousse.AppImage', APPDIR: mount, ARGV0: 'Mousse.AppImage', OWD: '/home/u',
+      PATH: `${mount}:${mount}/usr/sbin:/usr/bin`, LD_LIBRARY_PATH: `${mount}/usr/lib`
+    }
+    let envAtRelaunch: NodeJS.ProcessEnv = {}
+    app.relaunch.mockImplementation(() => { envAtRelaunch = { ...env } })
+    // The desktop launcher's own command line: the AppImage with an explicit X11 switch.
+    expect(configureLinuxWindowing(app, 'linux', env, [`${mount}/mousse`, '--ozone-platform=x11'])).toBe(true)
+    expect(app.relaunch).toHaveBeenCalledWith({ args: ['--ozone-platform=x11'], execPath: '/home/u/Applications/Mousse.AppImage' })
+    // The new runtime sets its own AppImage variables; the old mount is gone from every search path.
+    expect(envAtRelaunch).toEqual({ DISPLAY: ':0', [HIDDEN_WAYLAND_DISPLAY]: 'wayland-0', PATH: '/usr/bin' })
+  })
   it('keeps a WAYLAND_DISPLAY set after the relaunch and still drops the hidden copy', () => {
     const env: NodeJS.ProcessEnv = { [HIDDEN_WAYLAND_DISPLAY]: 'wayland-0', WAYLAND_DISPLAY: 'wayland-2' }
     expect(restoreWaylandDisplay(env)).toBe(true)
