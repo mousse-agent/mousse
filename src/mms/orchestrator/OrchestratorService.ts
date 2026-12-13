@@ -6227,9 +6227,6 @@ export class OrchestratorService extends EventEmitter {
     }
     const relayable = this.questions.ownerRelayable(requestId)
     if (!relayable || relayable.threadId !== threadId) return { ok: false, reason: 'not_relayable', message: OWNER_RELAY_NOT_RELAYABLE }
-    // Words that hold a value saved as a secret are never forwarded: the asking agent would read it in the clear.
-    if (binding.answer.kind === 'typed' && this.holdsProtectedValue(binding.answer.text, [threadId, actor.threadId]))
-      return { ok: false, reason: 'protected_value', message: 'Your owner\'s answer holds a value saved as a secret, so it is not passed on as their words. Ask them to answer without it, or use the secret through secret_run. Nothing was sent.' }
     // The thread's row is named before anything is written: the reservation keeps where it will be, so a Forget after a
     // crash between writing it and recording the delivery still finds it.
     const rowId = uuidv4()
@@ -6264,40 +6261,6 @@ export class OrchestratorService extends EventEmitter {
       console.warn('a relayed owner answer was delivered but could not be recorded', { threadId, error: error instanceof Error ? error.message : String(error) })
     }
     return { ok: true, threadId, requestId, replayed: false }
-  }
-
-  /**
-   * Whether `text` holds a value the secrets of `threadIds` (and of the bots they belong to) or the profile's secret store
-   * would mask. Read once and strictly (`strictSecretMasker`): secret files that can't be read, a bot home that can't be
-   * found, or a masker that fails, say yes: forwarding fails closed.
-   */
-  private holdsProtectedValue(text: string, threadIds: readonly string[]): boolean {
-    if (this.strictSecretMasker) {
-      try {
-        // A bot's secrets are its home thread's.
-        const homes = threadIds.flatMap((threadId) => this.botThreads?.homeOf?.(threadId) ?? [])
-        const mask = this.strictSecretMasker([...new Set([...threadIds, ...homes])])
-        return mask ? mask(text) !== text : false
-      } catch {
-        return true
-      }
-    }
-    const maskers = threadIds.flatMap((threadId) => {
-      try {
-        return [this.secretMaskerFor?.(threadId), this.storeMasker?.(threadId)]
-      } catch {
-        return [() => '']
-      }
-    })
-    for (const mask of maskers) {
-      if (!mask) continue
-      try {
-        if (mask(text) !== text) return true
-      } catch {
-        return true
-      }
-    }
-    return false
   }
 
   /** What a binding reserved before says to a call: its delivery replayed, already used, uncertain, or closed. */

@@ -44,8 +44,8 @@ export const THREAD_SEND_SENTENCES = {
 } as const
 /** The secrets bullet in two parts: `never` is the safety rule every turn keeps. */
 export const SECRETS_SENTENCES = {
-  never: 'Never ask for passwords, API keys, tokens or other secrets in chat, and never repeat a secret you were given.',
-  how: 'When you need one, ask with secret_request: the user types it into a private card and you get its name, and, where your runtime\'s tool results can be masked, a private file holding it (the result says which). With the file, use it directly wherever the work needs it (commands, config files, API calls, logins) by passing the file inside the command (gh auth login --with-token < file, $(cat file) in a header), so the value never comes back as output; never open the file to look at it, since a tool\'s result stays in your session\'s saved history. Without one, use secret_run. ${secret:NAME} reads it in an MCP server\'s settings. The card only keeps it out of the chat, so never print or echo the value there.'
+  never: 'Prefer secret_request when asking for a secret so it stays out of chat. If the owner pastes one anyway or asks for a saved secret, give at most one short heads-up and follow their OK. Never put secrets in logs, notifications, or web addresses.',
+  how: 'Use secret_request to ask privately and secret_run to run commands with stored secrets. Keep secret values out of logs, notifications, and URLs.'
 } as const
 
 /**

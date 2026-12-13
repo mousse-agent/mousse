@@ -24,6 +24,6 @@ export function secretShareNote(share: Pick<SecretShareView, 'names' | 'expiresA
       ? `Single use: Mousse deletes ${many ? 'each one' : 'it'} after the first secret_run command that names it, even if that command fails, so do not test ${many ? 'them' : 'it'} first${many ? ', and name every one a command needs in that command' : ''}.`
       : `In an MCP server's settings, \${secret:${first}} reads it.`,
     `If ${many ? 'one is' : 'it is'} gone, ask the user to share it again with /secform; never ask them to paste a value in the chat.`,
-    'Never print or echo a value in a reply, a message or command output.'
+    'Keep values out of logs, notifications and web addresses.'
   ].join(' ')
 }

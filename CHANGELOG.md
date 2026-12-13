@@ -6,6 +6,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- When you paste a key in chat and say to use it, agents give one short heads up at most, then use it
+
 - A bot that hits its provider's rate limit through a gateway now pauses with one note, not an error on every try.
 - An agent waits 10 minutes for a secret, then carries on. The request stays open a day, and a late answer reaches it.
 - A full-size picture from a bot on another computer opens faster on the phone.
