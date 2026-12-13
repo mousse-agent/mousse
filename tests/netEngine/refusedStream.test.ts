@@ -131,4 +131,25 @@ describe('a stream the other computer refused', () => {
     expect((error as NetError).code).toBe('rate_limited')
     expect((error as NetError).details).toMatchObject({ limit: 'routedLargeReadsPerCaller', value: 2, side: 'other_computer' })
   })
+
+  it('says busy, naming this computer, before a short deadline when no place here ever frees: never "did not answer"', async () => {
+    const limits = engineLimits()
+    const caller = newId('node') as NodeId
+    const link = fakeLink({ ownerOnCaller: newId('node') as NodeId, callerOnOwner: caller, grant: '1', endpoint: 'e' })
+    // Every call open waits its time for a place on this computer and ends refused there (`HelperConnection.open`).
+    const outbound: EngineConnection = Object.create(link.outbound)
+    outbound.open = (label: EngineLabel, method?: string): EngineStream => {
+      if (label !== 'mousse.rpc') return link.outbound.open(label, method)
+      const ends: Array<(reason?: string) => void> = []
+      setTimeout(() => ends.forEach((end) => end('refused_here')), limits.refusedStreamWaitMs)
+      return { label, write: () => undefined, end: () => undefined, reset: () => undefined, onData: () => undefined, onEnd: (listener) => void ends.push(listener) }
+    }
+    const client = new EngineClient(outbound, { store: {} as never, verify: () => undefined })
+    const deadlineMs = 3 * limits.refusedStreamWaitMs
+    const start = Date.now()
+    const error = await client.rpc('pty.write', {}, { id: newId('rpc'), deadlineMs }).catch((caught: unknown) => caught)
+    expect((error as NetError).code).toBe('rate_limited')
+    expect(Date.now() - start).toBeLessThan(deadlineMs)
+    expect((error as NetError).details).toMatchObject({ limit: 'appStreamsPerConnection', value: limits.appStreamsPerConnection, side: 'this_computer' })
+  })
 })

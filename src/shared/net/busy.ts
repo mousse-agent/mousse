@@ -31,11 +31,6 @@ export function busyDetails(error: unknown): BusyDetails | undefined {
   return details as BusyDetails
 }
 
-/** The same limit, as the other computer sees it: what this one refused is the other one's refusal there. */
-export function busyFromOtherSide(details: BusyDetails): BusyDetails {
-  return { ...details, side: details.side === 'this_computer' ? 'other_computer' : 'this_computer' }
-}
-
 const lastLogged = new Map<string, { at: number; quiet: number }>()
 /** One line per limit and place this often at most; the refusals in between are counted into the next line. */
 export const BUSY_LOG_EVERY_MS = 10_000

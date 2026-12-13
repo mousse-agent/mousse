@@ -756,8 +756,12 @@ describe('the helper, as the app sees it', () => {
     const waiting = outbound.open('mousse.sub')
     expect(opens()).toHaveLength(cap - reserve)
     // Every call still opens at once, as many as the reserve holds.
-    for (let i = 0; i < reserve; i += 1) outbound.open('mousse.rpc', 'projects.list')
+    const calls: EngineStream[] = []
+    for (let i = 0; i < reserve; i += 1) calls.push(outbound.open('mousse.rpc', 'projects.list'))
     expect(opens().filter((open) => open.label === 'mousse.rpc')).toHaveLength(reserve)
+    // The connection is full now: a call waits behind the subscription, and the place a call frees goes to it.
+    const queuedCall = outbound.open('mousse.rpc', 'projects.list')
+    expect(opens()).toHaveLength(cap)
     // The connection the other computer dialled here keeps its own places: its subscriptions stop short the same way.
     for (let handle = 500; handle < 500 + cap - reserve; handle += 1)
       p.push(jsonFrame({ ev: 'stream.incoming', conn: 2, handle, label: 'mousse.sub' }))
@@ -767,13 +771,17 @@ describe('the helper, as the app sees it', () => {
     p.push(jsonFrame({ ev: 'stream.incoming', conn: 2, handle: 901, label: 'mousse.rpc' }))
     expect(resets(p.written)).toEqual([900])
     expect(inbound).toBeDefined()
-    // A subscription let go gives its place to the one waiting.
     for (const open of opens()) p.push(jsonFrame({ re: open.id, handle: 100 + open.id }))
     await new Promise((resolve) => setImmediate(resolve))
-    lasting[0]!.reset('cancelled')
+    calls[0]!.reset('cancelled')
     expect(opens()).toHaveLength(cap + 1)
+    expect(opens().at(-1)!.label).toBe('mousse.rpc')
+    // A subscription let go gives its place to the subscription waiting.
+    lasting[0]!.reset('cancelled')
+    expect(opens()).toHaveLength(cap + 2)
     expect(opens().at(-1)!.label).toBe('mousse.sub')
     waiting.reset('cancelled')
+    queuedCall.reset('cancelled')
     channel.close()
   })
 

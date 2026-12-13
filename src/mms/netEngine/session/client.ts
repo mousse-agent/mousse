@@ -24,6 +24,8 @@ import {
   Channel,
   fromWireError,
   GRANT_ROLE,
+  isBotLabel,
+  isControlLabel,
   REFUSED_HERE,
   SESSION_FEATURES,
   type EngineConnection,
@@ -487,6 +489,7 @@ export class EngineClient implements BridgeClient {
     return new Promise<EngineMessage>((resolve, reject) => {
       const method = typeof header.method === 'string' ? header.method : undefined
       const on = this.current
+      const startedAt = Date.now()
       let channel: Channel | undefined
       // How many times the other computer refused the stream unread, and whether the exchange waits to open it again.
       let refusals = 0
@@ -523,13 +526,19 @@ export class EngineClient implements BridgeClient {
       const busy = (): NetError => {
         const limits = engineLimits()
         const waitedMs = firstRefusal === undefined ? 0 : Date.now() - firstRefusal
+        // This computer's places for the label's streams (bot and control streams have places of their own).
+        const here = isBotLabel(label)
+          ? ('botStreamsPerConnection' as const)
+          : isControlLabel(label)
+            ? ('controlStreamsPerConnection' as const)
+            : ('appStreamsPerConnection' as const)
         const details = refusedHere
-          ? { limit: 'appStreamsPerConnection', value: limits.appStreamsPerConnection, side: 'this_computer' as const }
+          ? { limit: here, value: limits[here], side: 'this_computer' as const }
           : // Its app's places for calls or its helper's (`STREAMS_PER_CONNECTION`): a stream reset says only that it was refused.
             { limit: 'streamsPerConnection', side: 'other_computer' as const }
         logBusy(
           `exchange:${on.peer}:${details.side}`,
-          `${method ?? label} to ${on.peer} refused as busy by ${details.side === 'this_computer' ? 'this computer' : 'the other computer'} (${details.limit}${refusedHere ? ` ${limits.appStreamsPerConnection}` : ''}) after ${refusals} tries in ${waitedMs} ms`
+          `${method ?? label} to ${on.peer} refused as busy by ${details.side === 'this_computer' ? 'this computer' : 'the other computer'} (${details.limit}${refusedHere ? ` ${limits[here]}` : ''}) after ${refusals} tries in ${waitedMs} ms`
         )
         return busyError({ ...details, label, refusals, waitedMs })
       }
@@ -548,14 +557,16 @@ export class EngineClient implements BridgeClient {
           if (settled || opened !== channel) return
           // Refused before it was read (no room for another stream there yet, or here: it waited for a place on this
           // side as long as it may): the connection is fine and nothing ran, so the same request opens again after a
-          // short wait that grows, quietly, for at most `busyRetryMs` from the first try, within the deadline. Still
-          // refused then: busy.
+          // short wait that grows, quietly, for at most `busyRetryMs` from the first try. Still refused then: busy.
+          // The last try must also end, refused or not, before the deadline (a try may wait `refusedStreamWaitMs` for a
+          // place here), so a short call says busy instead of "did not answer" for a request that never left.
           if (!answered && REFUSED_STREAM.has(reason ?? '') && on.isOpen()) {
             const limits = engineLimits()
             const now = Date.now()
             firstRefusal ??= openedAt
             refusedHere = reason === REFUSED_HERE
-            const left = firstRefusal + limits.busyRetryMs - now
+            const left =
+              Math.min(firstRefusal + limits.busyRetryMs, startedAt + options.deadlineMs - limits.refusedStreamWaitMs) - now
             if (left <= 0) return finish(busy())
             waitingToReopen = true
             const backoff = Math.min(limits.refusedStreamRetryMaxMs, limits.refusedStreamRetryFirstMs * 2 ** refusals++)

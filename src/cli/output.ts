@@ -32,7 +32,12 @@ export function writeError(message: string, mode: OutputMode): void {
 export function failureJson(failure: { code: string; error: string }, error: unknown): string {
   const details = error && typeof error === 'object' ? (error as { details?: unknown }).details : undefined
   const plain = details !== null && typeof details === 'object' && !Array.isArray(details) && Object.keys(details).length > 0
-  return JSON.stringify({ code: failure.code, error: failure.error, ...(plain ? { details } : {}) })
+  try {
+    if (plain) return JSON.stringify({ code: failure.code, error: failure.error, details })
+  } catch {
+    // Details that cannot be written as JSON are left out; the failure itself is still printed.
+  }
+  return JSON.stringify({ code: failure.code, error: failure.error })
 }
 
 export function exitWithError(message: string, mode: OutputMode, code = 1): never {
