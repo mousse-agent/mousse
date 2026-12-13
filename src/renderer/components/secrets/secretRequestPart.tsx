@@ -2,6 +2,7 @@ import { createContext, useContext, useMemo } from 'react'
 import type { UIMessage } from 'ai'
 import type { SecretKeep, SecretRequestView } from '../../../shared/secretRequests'
 import { isTurnActivePhase, type TurnPhase } from '../../../shared/types'
+import { parseQualifiedId } from '../../../shared/threadRef'
 import { UNKNOWN_COMPUTER_NAME, useComputer } from '../../lib/computers'
 import { Lock } from '../../lib/icons'
 import { SecretRequestCard } from './SecretRequestCard'
@@ -117,6 +118,10 @@ export const SecretRequestActionsContext = createContext<SecretRequestActions | 
  */
 export function SecretRequestInline({ request }: { request: ShownSecretRequest }) {
   const actions = useContext(SecretRequestActionsContext)
+  // A thread another computer runs keeps the value there: the card names it.
+  const node = 'answerOn' in request ? undefined : parseQualifiedId(request.threadId)?.node
+  const computer = useComputer(node)
+  const keptOn = node ? computer?.name ?? UNKNOWN_COMPUTER_NAME : undefined
   if (isElsewhere(request)) {
     return (
       <p className="secret-request-row" data-testid="secret-request-elsewhere" role="status" title={SECRET_ELSEWHERE_HINT}>
@@ -131,6 +136,7 @@ export function SecretRequestInline({ request }: { request: ShownSecretRequest }
     <SecretRequestCard
       inline
       request={request}
+      keptOn={keptOn}
       onSave={(value, keep) => actions.save(request, value, keep)}
       onUseSaved={() => actions.useSaved(request)}
       onDecline={() => actions.decline(request)}

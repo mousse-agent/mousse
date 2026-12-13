@@ -199,6 +199,8 @@ describe('the secret card', () => {
     await act(async () => { for (const listener of changed) listener({ threadId: remote }) })
     await settle()
     expect(host.querySelector('[data-testid="secret-request-elsewhere"]')).toBeNull()
+    // The value is kept on the computer that runs the thread, and the card says so.
+    expect(card()!.textContent).not.toContain('on this computer')
     await type(VALUE)
     await click(button('Save securely'))
     expect(calls.filter((call) => call.method === 'secrets.requests.answer')).toEqual([
