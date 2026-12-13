@@ -38,7 +38,8 @@ import { FileAttachment } from '../chat/components/agent-elements/input/file-att
 import { viewKindForPath } from '../utils/fileEditor'
 import { ImageGalleryProvider } from '../chat/components/agent-elements/image-gallery'
 import { formatBrowserElementBlock } from '../utils/messageAttachments'
-import { collectFilesFromDataTransfer } from '../utils/imageAttachments'
+import { compactBitmap } from '../lib/pastedBitmap'
+import { dataTransferFiles, isBitmapStandIn, nameDataTransferFiles, withClipboardOriginal } from '../utils/imageAttachments'
 import { fileAttachments } from '../lib/composerFilePaths'
 import { ATTACHMENT_LINES_ROOM, isLongPaste, longPasteFile, pastedTextBlock, pastedTextName } from '../lib/longPaste'
 import { PastedTextPreview } from './PastedTextPreview'
@@ -1168,13 +1169,27 @@ export function ChatComposer({
 
   // Pasted files (images, videos, any file) are attached; a paste without files pastes its text, unless the text is
   // long (`LONG_PASTE_BYTES`): then it goes on the message as a text file, which the chip can put back as text.
-  const handlePaste = (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
-    // Pasted screenshots are numbered after the message's images, never taking a name still here or kept for an undo.
+  // Pasted screenshots are numbered after the message's images, never taking a name still here or kept for an undo.
+  const heldAttachments = () => {
     const held = [...attachedFiles, ...[...removedRef.current.values()].flatMap((entry) => ('file' in entry ? [entry.file] : []))]
-    const files = collectFilesFromDataTransfer(event.clipboardData, {
+    return {
       images: attachedFiles.filter((attached) => attached.file.type.startsWith('image/') && !attached.pastedText).length,
       names: held.map(attachedFileName)
-    })
+    }
+  }
+  // Each pasted file gets its chip at the caret (a selection stays: a file never replaces words).
+  const attachPasted = (files: File[]) => {
+    const added = addFiles(files)
+    const at = composerInputRef.current?.selectionEnd ?? input.length
+    if (added?.length) placeChips(at, at, added.map(attachmentEntry))
+  }
+  // A paste that waits on the clipboard's original picture attaches with what the composer holds by then.
+  const latestPaste = useRef({ heldAttachments, attachPasted })
+  latestPaste.current = { heldAttachments, attachPasted }
+
+  const handlePaste = (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const raw = dataTransferFiles(event.clipboardData)
+    const files = nameDataTransferFiles(raw, heldAttachments())
     const node = event.currentTarget
     if (files.length === 0) {
       // Text copied from this composer with chips in it goes back with its chips, while their attachments are here.
@@ -1220,9 +1235,23 @@ export function ChatComposer({
       if (filePasteKey.current.consumed) return
       filePasteKey.current.consumed = true
     }
-    // Among text, each pasted file also gets its chip at the caret (a selection stays: a file never replaces words).
-    const added = addFiles(files)
-    if (added?.length) placeChips(node.selectionEnd, node.selectionEnd, added.map(attachmentEntry))
+    // A picture copied as an image comes as a PNG the window made from its bitmap: the picture's own file or JPEG
+    // bytes, when the clipboard has them too, go instead, so the photo is sent as it is. A bitmap alone goes as
+    // lossless WebP when that is clearly smaller than the PNG.
+    const standIns = raw.filter(isBitmapStandIn)
+    if (standIns.length !== 1) {
+      attachPasted(files)
+      return
+    }
+    void (async () => {
+      const read = window.mousse?.clipboard?.originalImage
+      const original = read ? await read().catch(() => null) : null
+      const replaced = original
+        ? withClipboardOriginal(raw, original)
+        : await Promise.all(raw.map((file) => (file === standIns[0] ? compactBitmap(file) : file)))
+      const { heldAttachments: heldNow, attachPasted: attachNow } = latestPaste.current
+      attachNow(nameDataTransferFiles(replaced, heldNow()))
+    })()
   }
 
   const applySuggestion = (command: ComposerCommandDef) => {

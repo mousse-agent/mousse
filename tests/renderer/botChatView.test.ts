@@ -11,6 +11,7 @@ import { act, createElement, Fragment } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { rollUpChips } from '../../src/shared/bots/personal/chips'
+import { createHash } from 'node:crypto'
 import { AT, fakeBots, installPreload, message, summary, type FakeBots } from './fakeBotsClient'
 import { setAnimationSpeed } from '../../src/renderer/lib/motion'
 import { setSidePanelSettings } from '../../src/renderer/lib/sidePanelSettings'
@@ -2151,6 +2152,43 @@ describe('the composer', () => {
     expect([...sent.querySelectorAll('.bot-file-pill')].map((pill) => pill.getAttribute('title'))).toEqual(['/home/me/.mousse/bots/files/inbox/attachments/2026-11-08/sheet.csv'])
     // The pasted screenshot shows as a picture, named on hover.
     expect([...sent.querySelectorAll('.bot-images .bot-image')].map((tile) => tile.getAttribute('title'))).toEqual(['image-1.png'])
+  })
+
+  it('a photo copied as an image is sent as its own JPEG, byte for byte, not the PNG the window made of it', async () => {
+    // The photo's bytes: a JPEG the clipboard names as its file beside the bitmap.
+    const jpeg = new Uint8Array(4096)
+    jpeg.set([0xff, 0xd8, 0xff, 0xe0])
+    for (let index = 4; index < jpeg.length - 2; index += 1) jpeg[index] = (index * 31) & 0xff
+    jpeg.set([0xff, 0xd9], jpeg.length - 2)
+    const originalImage = vi.fn(async () => ({ name: 'IMG_2041.jpg', type: 'image/jpeg', data: jpeg }))
+    installPreload(fake, { app: { setViewedBot }, clipboard: { originalImage } })
+    await open()
+    // What the window's paste hands over: the bitmap, as a PNG it encoded, named `image.png`.
+    const bitmap = new File([new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3])], 'image.png', { type: 'image/png' })
+    await fire(box(), 'paste', 'clipboardData', { items: [{ kind: 'file', type: 'image/png', getAsFile: () => bitmap }], files: [] })
+    await settle()
+    expect(originalImage).toHaveBeenCalledTimes(1)
+    await click(button('Send message'))
+    await settle()
+    const send = fake.calls.find(([name]) => name === 'send')!
+    expect(send[4]).toEqual([{ name: 'IMG_2041.jpg', path: '/home/me/Desktop/IMG_2041.jpg' }])
+    // The bytes the app stages for the bot are the photo's own.
+    const [staged] = vi.mocked(fake.events.attachmentPath!).mock.calls.map(([file]) => file as File)
+    expect(staged).toMatchObject({ name: 'IMG_2041.jpg', type: 'image/jpeg' })
+    const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')
+    expect(sha256(new Uint8Array(await staged!.arrayBuffer()))).toBe(sha256(jpeg))
+  })
+
+  it('a picture the clipboard holds only as a bitmap is still sent as its PNG', async () => {
+    installPreload(fake, { app: { setViewedBot }, clipboard: { originalImage: vi.fn(async () => null) } })
+    await open()
+    const bitmap = new File([new Uint8Array([137, 80, 78, 71])], 'image.png', { type: 'image/png' })
+    await fire(box(), 'paste', 'clipboardData', { items: [{ kind: 'file', type: 'image/png', getAsFile: () => bitmap }], files: [] })
+    await settle()
+    await click(button('Send message'))
+    await settle()
+    const send = fake.calls.find(([name]) => name === 'send')!
+    expect(send[4]).toEqual([{ name: 'image-1.png', path: '/tmp/mousse-bot-attachments/1/image-1.png' }])
   })
 
   it('a picture pasted among words is sent as its bracket and shows as its chip in the sent bubble, never as the composer token', async () => {

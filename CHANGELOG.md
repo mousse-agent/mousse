@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- A photo copied and pasted into a message is sent as its own file when the clipboard has it, not as a much larger PNG.
 - Calls to another computer no longer fail as busy for minutes after a laptop wakes, and short busy spells are retried quietly.
 - After an update, Mousse shows what changed since the version you used before.
 - Settings lists what changed in every version.
