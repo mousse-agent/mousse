@@ -336,6 +336,8 @@ describe('bot method params', () => {
       'bots.botMessage.news': { capability: 'chat', mutating: true },
       'bots.botMessage.outbox': { capability: 'read', mutating: false },
       'bots.botMessage.outboxOutcome': { capability: 'chat', mutating: true },
+      // A message another computer carries between two bots it reaches: a message to the bot, as chat is.
+      'bots.botMessage.carry': { capability: 'chat', mutating: true },
       'bots.threadMessage.send': { capability: 'chat', mutating: true },
       'bots.memory.list': { capability: 'read', mutating: false },
       'bots.update': { capability: 'write', mutating: true },
@@ -870,6 +872,7 @@ describe('the bot level of the calling device', () => {
       'bots.botMessage.send': { botId: BOT, from: { botId: 'bot-0123456789ac', name: 'Loki', chain: 1 }, message: 'Hi', clientRequestId: '00000000-0000-4000-8000-000000000000' },
       'bots.botMessage.news': { botId: BOT, from: { botId: 'bot-0123456789ac', name: 'Loki' }, messageId: '00000000-0000-4000-8000-000000000000', clientRequestId: '00000000-0000-4000-8000-000000000002', state: 'done', text: 'Done.' },
       'bots.botMessage.outbox': { botId: BOT },
+      'bots.botMessage.carry': { botId: BOT, kind: 'tag', from: { route: '00000000-0000-4000-8000-000000000005', name: 'Loki' }, text: '@Alpha hi', clientRequestId: '00000000-0000-4000-8000-000000000004' },
       'bots.botMessage.outboxOutcome': { botId: BOT, id: '00000000-0000-4000-8000-000000000000', state: 'delivered', clientRequestId: '00000000-0000-4000-8000-000000000003' },
       'bots.threadMessage.send': { botId: BOT, thread: { id: 'thread-1', title: 'Desk' }, message: 'Hi', clientRequestId: '00000000-0000-4000-8000-000000000001' },
       'bots.offers.outcome': { botId: BOT, offerId: '0d6b3b62-8a5b-4b0c-9f1e-2f6c1d1a7b10', state: 'delivered', to: 'Alpha' },
@@ -930,7 +933,7 @@ describe('the bot level of the calling device', () => {
   }
   const names = Object.keys(REMOTE_BOT_METHODS) as RemoteBotMethod[]
   /** The rows another device may call at Use; every other remote row needs Full. */
-  const USE_ROWS = ['bots.botMessage.send', 'bots.botMessage.news', 'bots.botMessage.outbox', 'bots.botMessage.outboxOutcome', 'bots.threadMessage.send', 'bots.offers.outcome', 'bots.get', 'bots.chat.list', 'bots.chat.attachment', 'bots.chat.file', 'bots.files.list', 'bots.stage', 'bots.send.open', 'bots.applets.get', 'bots.applets.state.get', 'bots.applets.state.save', 'bots.memory.list', 'bots.chat.send', 'bots.chat.stop', 'bots.work.stop', 'bots.chat.markRead', 'bots.questions.answer', 'bots.reminders.snooze', 'bots.chat.react', 'bots.chat.webPicture', 'bots.actions.answer', 'bots.chainHold.answer', 'bots.secrets.share', 'bots.secrets.list', 'bots.secrets.revoke', 'bots.browser.get']
+  const USE_ROWS = ['bots.botMessage.send', 'bots.botMessage.news', 'bots.botMessage.outbox', 'bots.botMessage.outboxOutcome', 'bots.botMessage.carry', 'bots.threadMessage.send', 'bots.offers.outcome', 'bots.get', 'bots.chat.list', 'bots.chat.attachment', 'bots.chat.file', 'bots.files.list', 'bots.stage', 'bots.send.open', 'bots.applets.get', 'bots.applets.state.get', 'bots.applets.state.save', 'bots.memory.list', 'bots.chat.send', 'bots.chat.stop', 'bots.work.stop', 'bots.chat.markRead', 'bots.questions.answer', 'bots.reminders.snooze', 'bots.chat.react', 'bots.chat.webPicture', 'bots.actions.answer', 'bots.chainHold.answer', 'bots.secrets.share', 'bots.secrets.list', 'bots.secrets.revoke', 'bots.browser.get']
   /** Methods over a port that counts every read, for a device at `level`. */
   const counted = (level: BotLevel) => {
     const seen = { reads: 0 }

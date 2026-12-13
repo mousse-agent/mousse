@@ -6,6 +6,7 @@ import type { BotChatCard, BotWatcherCard } from '../../../shared/bots/personal/
 import { botMessageFrom, type BotMessageFrom } from '../../../shared/bots/personal/botMessages'
 import { WAKE_LINE_PREFIX } from '../../../shared/bots/personal/wakes'
 import type { BotTagDelivery } from '../../../shared/bots/personal/botOutbox'
+import type { TaggableBot } from '../../lib/composerBotChips'
 
 /**
  * How a bot's chat reads as a messenger: what the renderer infers from the chat's rows alone (`bot_messages`), with
@@ -211,8 +212,10 @@ export interface OwnerMarks { reaction?: string; passedOn?: boolean; title?: str
  * it was not delivered: refused there, or not picked up within 24 hours. Waiting and delivered show nothing beyond the
  * message and its chip, and no line in the chat says it.
  */
-export function tagDeliveryMark(delivery: Pick<BotTagDelivery, 'state' | 'name' | 'computer'>): { text: string; title: string } | undefined {
+export function tagDeliveryMark(delivery: Pick<BotTagDelivery, 'state' | 'name' | 'computer' | 'reason'>): { text: string; title: string } | undefined {
   const where = delivery.computer ?? 'its computer'
+  // A tag this computer carried on knows why it went nowhere: said in full, since nothing else in the chat says it.
+  if (delivery.state === 'refused' && delivery.reason) return { text: `Not delivered: ${delivery.reason}`, title: delivery.reason }
   if (delivery.state === 'refused') return { text: 'Not delivered', title: `${delivery.name} on ${where} didn't take it.` }
   if (delivery.state === 'expired') return { text: 'Not delivered', title: `${where} didn't pick it up within 24 hours.` }
   return undefined
@@ -515,3 +518,21 @@ export function stickerOf(presence: BotPresence, chip: BotChip | undefined): Bot
   if (chip.icon === 'memory') return 'memory'
   return 'working'
 }
+
+/**
+ * What the `@` list of the chat of bot `botId`, which lives on computer `node`, offers besides the bots of that computer:
+ * every other bot this computer lists, here or on a third computer. That computer can't list them: the owner's tag waits
+ * there for this computer, which passes it on (`BotCarrier`), so each row says so. One whose computer is offline is
+ * offered too, marked: the tag waits until it is back.
+ */
+export function carriedTaggable(bots: readonly BotSummary[], botId: string, node: string): TaggableBot[] {
+  return bots
+    .filter((other) => other.id !== botId && other.lives?.node !== node)
+    .map((other): TaggableBot => ({
+      id: other.id, name: other.name, look: other.look, across: true,
+      ...(other.description ? { description: other.description } : {}),
+      ...(other.lives ? { computer: other.lives.name, via: 'passed on by this computer' } : { via: 'on this computer' }),
+      ...(other.lives?.offline ? { offline: true as const } : {})
+    }))
+}
+

@@ -75,7 +75,7 @@ import { ComposerNoticeProvider, ComposerNoticeSlot, ComposerNoticeSource } from
 import { BotChainHoldNotice } from './BotChainHoldNotice'
 import { BotThreadApprovals } from './BotThreadApprovals'
 import { botGroupTime, placeMessages } from './messageGroups'
-import { tagDeliveryMark } from './botChatShape'
+import { carriedTaggable, tagDeliveryMark } from './botChatShape'
 import type { BotTagDelivery } from '../../../shared/bots/personal/botOutbox'
 import { botDoingLine, botExchanges, chatRows, resumedWork, resumedWorkLine, savedMemory, threadSenderOf, watcherInSteps, withNotes, workBubbleLine, workBubbleShown, type BotChatRow, type BotExchange, type OwnerMarks } from './botChatShape'
 import { BOT_CHAT_WINDOW_STEP, rowIndex, rowKey, windowStart } from './botChatWindow'
@@ -1650,11 +1650,12 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
   // This window knows the local bot's peers. For a remote chat it only knows the bots on that chat's computer.
   // A bot of this computer also offers the bots of other computers, not shared with this one, that a message here still
   // reaches (`bots.reach.list`): only those this computer already knows, saying which computer each is on.
-  const reach = useBotsStore((s) => (bot.lives ? undefined : s.reach[bot.id]))
+  // A bot of another computer: its chat here also offers the bots this computer lists elsewhere (here, or on a third
+  // computer); this computer passes such a tag on itself (`BotCarrier`), and keeps what became of each (`sent`).
+  const reach = useBotsStore((s) => s.reach[bot.id])
   const reachWaits = Boolean(reach?.sent.some((entry) => entry.state === 'waiting'))
   const reachMessages = messages.length
   useEffect(() => {
-    if (bot.lives) return
     void store().loadReach(bot.id)
     // Read again a moment after a message, once the service has kept its tag; and now and then while one waits.
     const soon = setTimeout(() => void store().loadReach(bot.id), 2_000)
@@ -1663,20 +1664,22 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
       clearTimeout(soon)
       if (timer) clearInterval(timer)
     }
-  }, [bot.id, bot.lives, reachMessages, reachWaits, store])
+  }, [bot.id, reachMessages, reachWaits, store])
   // Read again as `@` starts a tag, and when the window comes back (a switch changed elsewhere, a reconnect).
   const tagging = /(^|\s)@\S*$/.test(draft)
   useEffect(() => {
-    if (bot.lives) return
     if (tagging) void store().loadReach(bot.id)
     const onFocus = () => void store().loadReach(bot.id)
     window.addEventListener('focus', onFocus)
     return () => window.removeEventListener('focus', onFocus)
-  }, [bot.id, bot.lives, tagging, store])
+  }, [bot.id, tagging, store])
   const mentionBots = useMemo<TaggableBot[]>(() => [
     ...ownBots
       .filter((other) => other.id !== bot.id && !other.lives?.offline && (!botNode || other.lives?.node === botNode))
       .map((other) => ({ id: other.id, name: other.name, description: other.description, look: other.look })),
+    // In a chat of a bot of another computer: the bots this computer lists anywhere else. That computer keeps the tag
+    // waiting for this one, which hands it on (`carriedTaggable`).
+    ...(botNode ? carriedTaggable(ownBots, bot.id, botNode) : []),
     ...(reach?.bots ?? []).map((other): TaggableBot => ({ id: other.id, name: other.name, look: DEFAULT_BOT_LOOK, ...(other.computer ? { computer: other.computer } : {}), across: true }))
   ], [ownBots, bot.id, botNode, reach])
   const deliveries = useMemo(() => new Map((reach?.sent ?? []).map((entry) => [entry.messageId, entry])), [reach])

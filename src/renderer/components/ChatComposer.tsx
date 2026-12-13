@@ -2364,7 +2364,7 @@ function ComposerBotChip({ token, look }: { token: string; look?: BotLook }) {
 function BotMentionRow({ bot, query = '' }: { bot: TaggableBot; query?: string }) {
   const where = bot.computer ? (bot.offline ? `${bot.computer} · offline` : bot.computer) : undefined
   // A bot of another computer not shared with this one: the message goes there, to be picked up.
-  const line = [where, bot.across ? 'goes to your other computer' : undefined, bot.description].filter(Boolean).join(' · ')
+  const line = [where, bot.via ?? (bot.across ? 'goes to your other computer' : undefined), bot.description].filter(Boolean).join(' · ')
   return (
     <span className="composer-suggestion-row" {...(bot.offline ? { 'data-offline': '' } : {})}>
       <span className="composer-suggestion-icon composer-suggestion-bot" aria-hidden="true">

@@ -1,0 +1,404 @@
+/**
+ * A tag the owner writes in one bot's chat from a device that reaches two bots whose computers do not reach each other
+ * (`BotCarrier`, docs/bots.md "Carried by a device that reaches both"), over three real bot engines and `bots.db`s joined
+ * through each computer's real gate (`remoteBotMethods`), as `botReplyChannel.test.ts` joins two. The case it was built
+ * for: a laptop with no bots of its own lists Alpha (on the desk computer) and Beta (on the Mac mini); neither of those
+ * computers shares its bot with the other. Every call goes from the laptop, except where a row pairs two others on
+ * purpose (one-way sharing).
+ *
+ * Rows:
+ * - no messages before: the owner's @Beta in Alpha's chat reaches Beta through the laptop, by chip or typed, and Beta's
+ *   answer reaches Alpha the same way, and Alpha's back to Beta
+ * - before the fix the laptop answered `not_here` and the tag ended there
+ * - both bots on one computer: the tag stays on that computer, nothing is carried
+ * - one-way sharing: the Mac mini also reaches Alpha and pulls it itself; Beta gets it once
+ * - duplicate names, the receiving computer away or too old, the switches, Devices: each said, nothing twice
+ * - privacy: what each computer learns is a name and a random route; a reply the laptop never carried goes nowhere
+ */
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { NetError, newId, type NodeId } from '../../src/shared/net'
+import type { RpcContext, RpcMethod } from '../../src/mms/net/contracts'
+import { remoteBotMethods } from '../../src/mms/bridge/remote/RemoteBots'
+import { RemoteBotOutbox } from '../../src/mms/bridge/routed/RemoteBotOutbox'
+import { BotCarrier } from '../../src/mms/bridge/routed/BotCarrier'
+import type { RemoteBotRow } from '../../src/mms/bridge/routed/RemoteBotRegistry'
+import { translateNetError } from '../../src/mms/bridge/routed/computerErrors'
+import { ownerChatTurn } from '../../src/mms/bots/activation/BotEngine'
+import type { PreparedBotTurn } from '../../src/mms/bots/activation/dispatcher'
+import { botTools } from '../../src/mms/run/mcp/appTools/bots'
+import type { MousseTool, ToolCallContext } from '../../src/mms/run/mcp/appTools/types'
+import { botMessageFrom } from '../../src/shared/bots/personal/botMessages'
+import { BOT_CARRY_METHOD, BOT_OUTBOX_OUTCOME_METHOD } from '../../src/shared/bots/personal/botOutbox'
+import { botTag } from '../../src/shared/botLink'
+import { qualifyId } from '../../src/shared/threadRef'
+import { botFixture, chatOf, createBot, finish, flush, start, type BotFixture } from './botFixture'
+
+const DAY = 24 * 60 * 60_000
+
+interface Computer {
+  node: NodeId
+  name: string
+  f: BotFixture
+  /** Its bots whose Devices leave out a computer, by bot id: the computers left out. */
+  hidden: Map<string, Set<string>>
+  /** Its bots whose "Messages from other computers' bots" switch is off. */
+  closed: Set<string>
+  methods: RpcMethod[]
+  /** Away: every call to it fails as a computer offline does, and its rows show offline. */
+  away?: boolean
+  /** An older Mousse: it does not take carried messages. */
+  old?: boolean
+}
+
+const names = new Map<string, string>()
+let laptop: Computer
+let desk: Computer
+let mac: Computer
+let alpha: string
+let beta: string
+/** Every call made, from which computer to which. */
+let calls: Array<{ from: string; to: string; method: string; params: Record<string, unknown> }>
+let carrier: BotCarrier
+let outbox: RemoteBotOutbox
+/** What the laptop lists, from which computers. */
+let listed: Computer[]
+
+function computer(name: string): Computer {
+  const c = { node: newId('node') as NodeId, name, hidden: new Map(), closed: new Set<string>() } as Computer
+  names.set(c.node, name)
+  c.f = botFixture({
+    deviceLimit: () => 'accept_edits',
+    deviceName: (node) => names.get(node),
+    offerAccess: { open: (botId) => !c.closed.has(botId) }
+  })
+  let caller = ''
+  c.methods = remoteBotMethods({
+    bots: () => c.f.bots.service,
+    deviceLimit: () => 'accept_edits',
+    reach: { level: () => 'full', canReach: (botId: string) => !c.hidden.get(botId)?.has(caller) }
+  }).map((method) => ({ ...method, handle: (value: unknown, context: RpcContext) => { caller = context.caller.node; return method.handle(value, context) }, authorize: (value: unknown, context: RpcContext) => { caller = context.caller.node; return method.authorize?.(value, context) } }) as RpcMethod)
+  return c
+}
+
+/** A bot call from `from` to `to`, as the gate there runs it. */
+async function callBot(from: Computer, to: Computer, name: string, params: Record<string, unknown>): Promise<unknown> {
+  calls.push({ from: from.name, to: to.name, method: name, params })
+  if (to.away) throw Object.assign(new Error(`${to.name} is offline`), { code: 'computer_offline' })
+  const context = { caller: { node: from.node, user: 'usr_owner' }, signal: new AbortController().signal } as unknown as RpcContext
+  try {
+    const method = to.methods.find((entry) => entry.method === name)
+    if (!method) throw new NetError('forbidden')
+    const valid = method.validate ? method.validate(params) : params
+    method.authorize?.(valid, context)
+    await method.authorizeNew?.(valid, context)
+    return await method.handle(valid, context)
+  } catch (error) {
+    throw translateNetError(error, { node: to.node, name: to.name }, name, { reasons: true }) ?? error
+  }
+}
+
+/** `from`'s copy of `to`'s bots feed: the bots `to` lets it reach, with what waits for it. */
+function rowsOf(from: Computer, to: Computer): RemoteBotRow[] {
+  return to.f.bots.service.list().bots.filter((bot) => !to.hidden.get(bot.id)?.has(from.node)).map((bot) => {
+    const waiting = to.f.bots.outboxWaiting(bot.id, from.node)
+    return {
+      ...bot, id: qualifyId(to.node, bot.id), botId: bot.id, node: to.node, computerName: to.name, readSeq: 0, telling: { attention: [] },
+      ...(waiting ? { outbox: waiting } : {}),
+      ...(to.away ? { offline: true as const } : {})
+    } as unknown as RemoteBotRow
+  })
+}
+
+const byNode = (node: string): Computer => [laptop, desk, mac, ...listed].find((c) => c.node === node)!
+
+/** The laptop's pull of what waits for it, with the carrier, as `BridgeProfileService` builds them. */
+function laptopOutbox(withCarrier = true): RemoteBotOutbox {
+  return new RemoteBotOutbox({
+    registry: { rows: () => listed.flatMap((c) => rowsOf(laptop, c)), onChange: () => () => undefined },
+    callBot: (node, method, params) => callBot(laptop, byNode(node), method, params),
+    receive: (input) => laptop.f.bots.receiveOutboxItem(input),
+    ...(withCarrier ? { carrier } : {}),
+    enabled: () => true
+  })
+}
+
+beforeEach(async () => {
+  calls = []
+  laptop = computer('Laptop')
+  desk = computer('Desk')
+  mac = computer('Mac mini')
+  for (const c of [laptop, desk, mac]) await c.f.bots.reconcileOnStartup()
+  alpha = (await createBot(desk.f, { name: 'Alpha', description: 'Watch the builds.', reply: 'Hello.' })).botId
+  beta = (await createBot(mac.f, { name: 'Beta', description: 'Run the Mac.', reply: 'Hello.' })).botId
+  // Each is shared with the laptop alone: the desk and the Mac mini do not reach each other's bot.
+  desk.hidden.set(alpha, new Set([mac.node]))
+  mac.hidden.set(beta, new Set([desk.node]))
+  listed = [desk, mac]
+  let n = 0
+  carrier = new BotCarrier({
+    registry: { rows: () => listed.flatMap((c) => rowsOf(laptop, c)) },
+    callBot: (node, method, params) => callBot(laptop, byNode(node), method, params),
+    offers: async (node) => !byNode(node).old,
+    memory: () => laptop.f.bots.carrierMemory(),
+    now: () => laptop.f.clock.now,
+    newId: () => `00000000-0000-4000-8000-${String(++n).padStart(12, '0')}`
+  })
+  outbox = laptopOutbox()
+})
+afterEach(() => {
+  outbox.close()
+  for (const c of [laptop, desk, mac]) c.f.close()
+})
+
+async function tool(c: Computer, name: string, prepared: PreparedBotTurn, threadId: string, args: Record<string, unknown>): Promise<{ text: string; isError?: boolean }> {
+  const tools = new Map(botTools(() => ({ host: c.f.bots.tools })).map((entry) => [entry.name, entry]))
+  const ctx = {
+    caller: { threadId, runId: 'r', provider: 'pi', accessLevel: 'lineage' },
+    turn: { threadId, bot: prepared.authority },
+    toolCallId: `call-${Math.random()}`,
+    signal: new AbortController().signal,
+    transport: 'mcp'
+  } as unknown as ToolCallContext
+  return (tools.get(name) as MousseTool).handler(args, ctx)
+}
+
+/** The owner's message in bot `botId`'s chat on `c`, as the laptop's window sends it there (`bots.chat.send`). */
+async function ownerWrites(c: Computer, botId: string, text: string, id = `m-${Math.random()}`) {
+  const { message } = await c.f.bots.service.chatSend({ botId, text, clientRequestId: id })
+  const activation = c.f.store.laneActivations(botId, 'chat', ['running'])[0]!
+  return { messageId: message.id, activation, ...(await start(c.f, activation.id)) }
+}
+
+async function messageTurn(c: Computer, botId: string) {
+  await flush()
+  const activation = c.f.store.laneActivations(botId, 'chat', ['running']).find((row) => row.idempotencyKey.startsWith('botmsg:'))
+  if (!activation) return undefined
+  return { activation, ...(await start(c.f, activation.id)) }
+}
+
+const outboxStates = (c: Computer, botId: string) => (c.f.store.all("SELECT value FROM bot_memory_state WHERE bot_id = ? AND key GLOB 'bot-outbox:*'", botId) as Array<{ value: string }>)
+  .map((row) => JSON.parse(row.value) as { kind: string; state: string; toName: string; seq: number; takenBy?: string; declined: string[] }).sort((a, b) => a.seq - b.seq)
+const botRows = (c: Computer, botId: string) => chatOf(c.f, botId).filter((message) => message.id.startsWith('bm_botmsg_')).map((row) => botMessageFrom(row))
+const chip = (c: Computer, botId: string, name: string) => botTag(qualifyId(c.node, botId), name)
+const turnsOf = (c: Computer, botId: string) => c.f.store.all("SELECT id FROM bot_activations WHERE bot_id = ? AND idempotency_key GLOB 'botmsg:*'", botId).length
+
+describe('a tag carried by a device that reaches both bots, with no messages before', () => {
+  it('before: the laptop has no bot of that name and answers not_here, so the tag goes nowhere', async () => {
+    outbox.close()
+    outbox = laptopOutbox(false)
+    await ownerWrites(desk, alpha, `${chip(mac, beta, 'Beta')} is the Mac build green?`)
+    await outbox.pass()
+    expect(await messageTurn(mac, beta)).toBeUndefined()
+    expect(outboxStates(desk, alpha)).toMatchObject([{ kind: 'tag', state: 'waiting', declined: [laptop.node] }])
+  })
+
+  it("the owner's chip of Beta in Alpha's chat reaches Beta through the laptop; Beta's answer reaches Alpha, and Alpha's Beta", async () => {
+    const owner = await ownerWrites(desk, alpha, `${chip(mac, beta, 'Beta')} is the Mac build green?`)
+    // The desk can't list Beta: the owner's message waits for the owner's other computers, the laptop among them.
+    expect(rowsOf(laptop, desk)[0]).toMatchObject({ outbox: 1 })
+    await outbox.pass()
+
+    const got = (await messageTurn(mac, beta))!
+    expect(got).toBeDefined()
+    expect(ownerChatTurn(got.activation)).toBe(false)
+    expect(got.activation.trigger).toMatchObject({ fromBot: { name: 'Alpha', chain: 1 }, owner: { limit: 'ask' } })
+    expect(got.prepared.prompt.startsWith('<mousse_notice kind="bot_message"')).toBe(true)
+    expect(got.prepared.prompt).toContain('A message that tags you was written in the chat of "Alpha"')
+    expect(got.prepared.prompt).toContain('on another of their computers (carried here by Laptop)')
+    expect(got.prepared.prompt).toContain('is the Mac build green?')
+    // The Mac mini never learns the desk or Alpha's id: the sender is a route the laptop keeps.
+    expect(got.prepared.prompt).not.toContain(desk.node)
+    expect(got.prepared.prompt).not.toContain(alpha)
+    // The desk learns Beta's name and which computer took it; the laptop's window shows no mark (delivered).
+    expect(outboxStates(desk, alpha)).toMatchObject([{ kind: 'tag', state: 'delivered', toName: 'Beta', takenBy: laptop.node }])
+    expect(carrier.sent(desk.node, alpha)).toEqual([{ messageId: owner.messageId, state: 'delivered', name: 'Beta', computer: 'Mac mini' }])
+
+    // Beta answers Alpha by name: Alpha is reply-only for it, through the laptop.
+    const listedForBeta = JSON.parse((await tool(mac, 'bot_list', got.prepared, got.payload.threadId, {})).text)
+    expect(listedForBeta.bots).toEqual([expect.objectContaining({ name: 'Alpha', computer: 'Laptop', replyOnly: expect.objectContaining({ left: 3 }) })])
+    const answer = await tool(mac, 'bot_send', got.prepared, got.payload.threadId, { bot: 'Alpha', message: 'Green since 9:00.' })
+    expect(answer.isError, answer.text).toBeFalsy()
+    expect(JSON.parse(answer.text)).toMatchObject({ status: 'queued', to: 'Alpha' })
+    await finish(mac.f, got.payload, 'completed', { text: 'Answered.' })
+    listed = [desk, mac]
+    await outbox.pass()
+    expect(botRows(desk, alpha)).toEqual([{ botId: expect.stringContaining(laptop.node), name: 'Beta', message: 'Green since 9:00.' }])
+    const back = (await messageTurn(desk, alpha))!
+    expect(back.prepared.prompt).toContain('carried here by Laptop')
+    expect(ownerChatTurn(back.activation)).toBe(false)
+
+    // And Alpha's answer goes back to Beta the same way.
+    const again = await tool(desk, 'bot_send', back.prepared, back.payload.threadId, { bot: 'Beta', message: 'Thanks, noted.' })
+    expect(again.isError, again.text).toBeFalsy()
+    await outbox.pass()
+    expect(botRows(mac, beta)).toEqual([{ botId: expect.stringContaining(laptop.node), name: 'Alpha', message: 'Thanks, noted.' }])
+
+    // Every carry went from the laptop, text only.
+    const carries = calls.filter((call) => call.method === BOT_CARRY_METHOD)
+    expect(carries.every((call) => call.from === 'Laptop')).toBe(true)
+    for (const call of carries) {
+      expect(Object.keys(call.params).sort()).toEqual(call.params.kind === 'reply' ? ['botId', 'clientRequestId', 'from', 'kind', 'replyTo', 'text'] : ['botId', 'clientRequestId', 'from', 'kind', 'text'])
+      expect(Object.keys(call.params.from as object).sort()).toEqual(['name', 'route'])
+    }
+    // The desk and the Mac mini never called each other.
+    expect(calls.some((call) => (call.from === 'Desk' && call.to === 'Mac mini') || (call.from === 'Mac mini' && call.to === 'Desk'))).toBe(false)
+  })
+
+  it('a plain @Beta typed without picking it is carried too, and Alpha may message Beta in the turn it started', async () => {
+    const owner = await ownerWrites(desk, alpha, '@Beta is the Mac build green?')
+    const sent = await tool(desk, 'bot_send', owner.prepared, owner.payload.threadId, { bot: 'Beta', message: 'Owner asks about the Mac build.' })
+    expect(JSON.parse(sent.text)).toMatchObject({ status: 'queued', to: 'Beta' })
+    await outbox.pass()
+    expect(turnsOf(mac, beta)).toBe(2)
+    expect(botRows(mac, beta)).toEqual([{ botId: expect.any(String), name: 'Alpha', message: 'Owner asks about the Mac build.' }])
+  })
+
+  it('both bots on one computer: the tag stays there, nothing waits for the laptop', async () => {
+    const gamma = (await createBot(desk.f, { name: 'Gamma', reply: 'Hello.' })).botId
+    await ownerWrites(desk, alpha, `${chip(desk, gamma, 'Gamma')} please check.`)
+    expect(outboxStates(desk, alpha)).toEqual([])
+    await outbox.pass()
+    expect(calls.filter((call) => call.method === BOT_CARRY_METHOD)).toEqual([])
+  })
+
+  it('a pull again, or a second carrier, delivers it once', async () => {
+    await ownerWrites(desk, alpha, '@Beta hi')
+    const item = desk.f.bots.outboxFor(alpha, laptop.node).items[0]!
+    expect(await carrier.carry({ node: desk.node, from: item.from, item })).toEqual({ state: 'delivered', name: 'Beta' })
+    expect(await carrier.carry({ node: desk.node, from: item.from, item })).toEqual({ state: 'delivered', name: 'Beta' })
+    // Another device that reaches both carries the same message: one message there.
+    const route = calls.find((call) => call.method === BOT_CARRY_METHOD)!.params
+    const tablet = { node: newId('node') as NodeId, name: 'Tablet' } as Computer
+    expect(await callBot(tablet, mac, BOT_CARRY_METHOD, { ...route, from: { route: '00000000-0000-4000-8000-0000000000ff', name: 'Alpha' } })).toMatchObject({ state: 'delivered', replayed: true })
+    expect(turnsOf(mac, beta)).toBe(1)
+  })
+})
+
+describe('one-way sharing', () => {
+  it('the Mac mini also reaches Alpha and pulls the tag itself: Beta gets it once', async () => {
+    desk.hidden.delete(alpha)
+    const macOutbox = new RemoteBotOutbox({
+      registry: { rows: () => rowsOf(mac, desk), onChange: () => () => undefined },
+      callBot: (node, method, params) => callBot(mac, byNode(node), method, params),
+      receive: (input) => mac.f.bots.receiveOutboxItem(input),
+      enabled: () => true
+    })
+    await ownerWrites(desk, alpha, '@Beta hi')
+    await Promise.all([macOutbox.pass(), outbox.pass()])
+    await macOutbox.pass()
+    await outbox.pass()
+    macOutbox.close()
+    expect(turnsOf(mac, beta)).toBe(1)
+    expect(outboxStates(desk, alpha)).toMatchObject([{ state: 'delivered' }])
+  })
+
+  it('Beta is not shared with the laptop: the laptop does not list it and carries nothing', async () => {
+    mac.hidden.get(beta)!.add(laptop.node)
+    await ownerWrites(desk, alpha, '@Beta hi')
+    await outbox.pass()
+    expect(turnsOf(mac, beta)).toBe(0)
+    expect(calls.filter((call) => call.method === BOT_CARRY_METHOD)).toEqual([])
+    expect(outboxStates(desk, alpha)).toMatchObject([{ state: 'waiting', declined: [laptop.node] }])
+  })
+})
+
+describe('what stops a carry, said to the owner', () => {
+  it('two bots of one name and no chip: neither gets it, and the mark says to pick one; a chip picks one', async () => {
+    const third = computer('Studio')
+    try {
+      await third.f.bots.reconcileOnStartup()
+      const beta2 = (await createBot(third.f, { name: 'Beta', reply: 'Hello.' })).botId
+      listed = [desk, mac, third]
+      const owner = await ownerWrites(desk, alpha, '@Beta hi')
+      await outbox.pass()
+      await finish(desk.f, owner.payload, 'completed', { text: 'Asked.' })
+      expect(turnsOf(mac, beta) + turnsOf(third, beta2)).toBe(0)
+      expect(carrier.sent(desk.node, alpha)).toEqual([expect.objectContaining({ messageId: owner.messageId, state: 'refused', reason: expect.stringContaining('More than one of your bots is called Beta (Mac mini, Studio)') })])
+      await ownerWrites(desk, alpha, `${chip(third, beta2, 'Beta')} hi`)
+      await outbox.pass()
+      expect(turnsOf(third, beta2)).toBe(1)
+      expect(turnsOf(mac, beta)).toBe(0)
+    } finally {
+      third.f.close()
+    }
+  })
+
+  it('the Mac mini away: the tag waits on the desk, and goes once when it is back', async () => {
+    mac.away = true
+    await ownerWrites(desk, alpha, '@Beta hi')
+    await outbox.pass()
+    expect(outboxStates(desk, alpha)).toMatchObject([{ state: 'waiting', declined: [] }])
+    mac.away = false
+    await outbox.pass()
+    expect(turnsOf(mac, beta)).toBe(1)
+    expect(outboxStates(desk, alpha)).toMatchObject([{ state: 'delivered' }])
+  })
+
+  it('a Mac mini too old to take it: not delivered, saying it needs a newer Mousse', async () => {
+    mac.old = true
+    const owner = await ownerWrites(desk, alpha, '@Beta hi')
+    await outbox.pass()
+    expect(carrier.sent(desk.node, alpha)).toEqual([expect.objectContaining({ messageId: owner.messageId, state: 'refused', reason: 'Mac mini needs a newer Mousse to take messages this computer carries for your bots.' })])
+  })
+
+  it("Beta's switch off: refused there, with the reason", async () => {
+    mac.closed.add(beta)
+    const owner = await ownerWrites(desk, alpha, '@Beta hi')
+    await outbox.pass()
+    expect(turnsOf(mac, beta)).toBe(0)
+    expect(carrier.sent(desk.node, alpha)[0]).toMatchObject({ messageId: owner.messageId, state: 'refused', reason: expect.stringContaining(`"Messages from other computers' bots" switch is off`) })
+  })
+
+  it("Alpha's switch off: nothing waits for any computer", async () => {
+    desk.closed.add(alpha)
+    await ownerWrites(desk, alpha, '@Beta hi')
+    expect(outboxStates(desk, alpha)).toEqual([])
+  })
+
+  it('the laptop taken off Beta at the Mac mini after it listed it: refused there, saying so', async () => {
+    const rows = listed.flatMap((c) => rowsOf(laptop, c))
+    const stale = new BotCarrier({ registry: { rows: () => rows }, callBot: (node, method, params) => callBot(laptop, byNode(node), method, params), offers: async () => true, memory: () => laptop.f.bots.carrierMemory() })
+    mac.hidden.get(beta)!.add(laptop.node)
+    await ownerWrites(desk, alpha, '@Beta hi')
+    const item = desk.f.bots.outboxFor(alpha, laptop.node).items[0]!
+    expect(await stale.carry({ node: desk.node, from: item.from, item })).toEqual({ state: 'refused' })
+    expect(stale.sent(desk.node, alpha)[0]).toMatchObject({ state: 'refused', reason: expect.stringContaining("Devices list") })
+    expect(turnsOf(mac, beta)).toBe(0)
+  })
+})
+
+describe('privacy and limits', () => {
+  it('a reply the laptop never carried goes nowhere, on the laptop and on the desk', async () => {
+    await ownerWrites(desk, alpha, '@Beta hi')
+    await outbox.pass()
+    const route = (calls.find((call) => call.method === BOT_CARRY_METHOD)!.params.from as { route: string }).route
+    // A reply to a message Alpha never sent through the laptop.
+    const forged = { id: '00000000-0000-4000-8000-0000000000aa', kind: 'reply' as const, from: { botId: beta, name: 'Beta' }, text: 'Hi', at: new Date(mac.f.clock.now).toISOString(), replyTo: '00000000-0000-4000-8000-0000000000bb', to: route }
+    expect(await carrier.carry({ node: mac.node, from: forged.from, item: forged })).toEqual({ state: 'refused' })
+    // And the desk refuses one straight from a computer that did not take Alpha's message.
+    const tag = outboxStates(desk, alpha)[0] as unknown as { id: string }
+    expect(await callBot(mac, desk, BOT_CARRY_METHOD, { botId: alpha, kind: 'reply', from: { route, name: 'Beta' }, text: 'Hi', replyTo: tag.id, clientRequestId: forged.id }).catch((error: { code?: string }) => error.code)).toBeTruthy()
+    expect(botRows(desk, alpha)).toEqual([])
+  })
+
+  it('3 replies per message, within 24 hours', async () => {
+    await ownerWrites(desk, alpha, '@Beta hi')
+    await outbox.pass()
+    const got = (await messageTurn(mac, beta))!
+    for (const words of ['One.', 'Two.', 'Three.']) expect((await tool(mac, 'bot_send', got.prepared, got.payload.threadId, { bot: 'Alpha', message: words })).isError).toBeFalsy()
+    expect((await tool(mac, 'bot_send', got.prepared, got.payload.threadId, { bot: 'Alpha', message: 'Four.' })).isError).toBe(true)
+    await outbox.pass()
+    expect(botRows(desk, alpha).map((row) => row?.message)).toEqual(['One.', 'Two.', 'Three.'])
+    mac.f.clock.now += DAY + 1
+    expect((await tool(mac, 'bot_send', got.prepared, got.payload.threadId, { bot: 'Alpha', message: 'Late.' })).isError).toBe(true)
+  })
+
+  it('the desk settles the tag with the name alone; the laptop never sends it the Mac mini or Beta\'s id', async () => {
+    await ownerWrites(desk, alpha, '@Beta hi')
+    await outbox.pass()
+    for (const call of calls.filter((entry) => entry.method === BOT_OUTBOX_OUTCOME_METHOD)) {
+      expect(JSON.stringify(call.params)).not.toContain(mac.node)
+      expect(JSON.stringify(call.params)).not.toContain(beta)
+    }
+  })
+})

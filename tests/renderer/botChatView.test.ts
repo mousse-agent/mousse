@@ -4215,7 +4215,8 @@ describe('tagging another of the owner\'s bots with @', () => {
     await openWithBots(chat)
     await type(box(), 'ask @')
     expect(list()?.getAttribute('aria-label')).toBe('Bots to tag')
-    if (chat.lives) expect(rows()).toEqual([expect.stringMatching(/^Orbit/)])
+    // A chat of another computer's bot offers that computer's bots first, then every other bot this computer lists.
+    if (chat.lives) expect(rows()?.[0]).toMatch(/^Orbit/)
     await type(box(), `ask @${picked.name}`)
     expect(rows()).toEqual([expect.stringContaining(picked.name)])
     await press('Enter')
@@ -4227,6 +4228,37 @@ describe('tagging another of the owner\'s bots with @', () => {
     expect(words(transcript().querySelector('.bot-you .bot-tag'))).toBe(picked.name)
     await press('ArrowUp')
     expect(chips()).toEqual([picked.name])
+  })
+
+  // Before, a chat of another computer's bot offered only the bots of that computer: a laptop with no bots that lists
+  // Comet (on Laptop) and bots elsewhere could not tag them from Comet's chat, and `@Name` stayed plain text.
+  it('in a chat of another computer\'s bot, @ also offers the bots this computer lists elsewhere, saying this computer passes the message on', async () => {
+    const reach = vi.fn(async (botId: string) => ({
+      bots: [],
+      sent: botId === far.id ? [{ messageId: 'carried-1', state: 'refused' as const, name: 'Coxy', reason: 'Coxy on Desk: Coxy\'s "Messages from other computers\' bots" switch is off.' }] : []
+    }))
+    ;(fake.client as unknown as { reach: typeof reach }).reach = reach
+    fake.chats[far.id] = [message(1, { id: 'carried-1', author: 'owner', text: 'ask [@Coxy](mousse://bot/coxy)' })]
+    await openWithBots(far)
+    await type(box(), 'ask @')
+    expect(rows()).toEqual([
+      'OrbitTracks flights.',
+      'Inbox helperon this computer · Tells me which emails need a reply.',
+      'Coxyon this computer · Reviews pull requests.',
+      'Cobalton this computer · What cobalt does.',
+      'AwayMini · offline · passed on by this computer · What nod_00000000000000000000000002:away does.'
+    ])
+    await type(box(), 'ask @Cox')
+    await press('Enter')
+    expect(chips()).toEqual(['Coxy'])
+    await press('Enter')
+    await settle()
+    expect(fake.client.send).toHaveBeenCalledWith(far.id, 'ask [@Coxy](mousse://bot/coxy)', expect.any(String), [], undefined)
+    // What became of a tag this computer carried, asked here for that chat: one not delivered says exactly why.
+    expect(reach).toHaveBeenCalledWith(far.id)
+    const mark = transcript().querySelector<HTMLElement>('.bot-across-receipt')
+    expect(mark?.textContent).toBe('Not delivered: Coxy on Desk: Coxy\'s "Messages from other computers\' bots" switch is off.')
+    expect(mark?.dataset.state).toBe('refused')
   })
 
   it('sends the tag, which names the bot exactly; the sent message shows its face and name, which open its chat', async () => {

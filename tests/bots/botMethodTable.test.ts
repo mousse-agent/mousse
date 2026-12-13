@@ -72,6 +72,8 @@ describe('the bot method table', () => {
       'bots.botMessage.news': 'use',
       'bots.botMessage.outbox': 'use',
       'bots.botMessage.outboxOutcome': 'use',
+      // A message another computer carries between two bots it reaches: a message to the bot, as chat is.
+      'bots.botMessage.carry': 'use',
       'bots.threadMessage.send': 'use',
       'bots.chat.stop': 'use',
       'bots.work.stop': 'use',

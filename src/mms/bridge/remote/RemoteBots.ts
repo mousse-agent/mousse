@@ -237,7 +237,7 @@ export function remoteBotLedgerMatch(name: RemoteBotMethod): ((params: unknown) 
 const MESSAGE_PARAMS_BYTES = 512 * 1024
 const PARAMS_BYTES = 64 * 1024
 const paramsBytesOf = (method: RemoteBotMethod): number =>
-  method === 'bots.botMessage.send' || method === 'bots.threadMessage.send' || method === 'bots.botMessage.news' ? MESSAGE_PARAMS_BYTES : PARAMS_BYTES
+  method === 'bots.botMessage.send' || method === 'bots.threadMessage.send' || method === 'bots.botMessage.news' || method === 'bots.botMessage.carry' ? MESSAGE_PARAMS_BYTES : PARAMS_BYTES
 
 export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown): Record<string, unknown> {
   if (
@@ -331,6 +331,19 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
       ok(p.state === 'delivered' || p.state === 'refused' || p.state === 'not_here')
       if (p.name !== undefined) ok(p.state === 'delivered' && text(p.name, MAX_BOT_NAME_CHARS))
       break
+    case 'bots.botMessage.carry': {
+      // The sender as the carrying computer names it: a route id it gave it there, and its name; never its id or computer.
+      const from = p.from as Record<string, unknown> | null
+      ok(!!from && typeof from === 'object' && !Array.isArray(from) && Object.keys(from).sort().join() === 'name,route' && typeof from.route === 'string' && UUID.test(from.route) && text(from.name, MAX_BOT_NAME_CHARS))
+      ok(p.kind === 'tag' || p.kind === 'bot' || p.kind === 'reply')
+      // The message's id where it was written: a retry, or the same message from another computer, is one message.
+      ok(UUID.test(p.clientRequestId as string))
+      ok(text(p.text, GUARDRAIL_RANGES.botMessageMaxChars.max))
+      // A reply names the message of the bot here it answers, which the same computer carried; nothing else does.
+      if (p.kind === 'reply') ok(typeof p.replyTo === 'string' && UUID.test(p.replyTo))
+      else ok(p.replyTo === undefined)
+      break
+    }
     case 'bots.botMessage.news': {
       // The bot of the calling computer the message went to, by its id and name there; the message; what it did.
       const from = p.from as Record<string, unknown> | null
@@ -1615,6 +1628,20 @@ export function remoteBotMethods(options: {
     method('bots.botMessage.outboxOutcome', async (p, port, context) => {
       try {
         return await port.botOutboxOutcome({ botId: botId(p), node: context.caller.node, id: p.id as string, state: p.state as 'delivered' | 'refused' | 'not_here', ...(typeof p.name === 'string' ? { name: p.name } : {}) })
+      } catch (error) {
+        refusal(error)
+      }
+    }),
+    // A message the calling computer carries to bot `botId` from a bot of a third computer it reaches (`BotEngine.receiveCarried`):
+    // the wrapper already checked the caller reaches this bot here (its level and the bot's Devices).
+    method('bots.botMessage.carry', async (p, port, context) => {
+      const from = p.from as { route: string; name: string }
+      try {
+        return await port.botCarryAccept({
+          botId: botId(p),
+          node: context.caller.node,
+          message: { kind: p.kind as 'tag' | 'bot' | 'reply', id: p.clientRequestId as string, text: p.text as string, from: { route: from.route, name: from.name }, ...(typeof p.replyTo === 'string' ? { replyTo: p.replyTo } : {}) }
+        })
       } catch (error) {
         refusal(error)
       }

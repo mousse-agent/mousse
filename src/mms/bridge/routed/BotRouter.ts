@@ -1,3 +1,4 @@
+import type { BotReachView, BotTagDelivery } from '../../../shared/bots/personal/botOutbox'
 import { createHash, randomUUID } from 'node:crypto'
 import { open, stat } from 'node:fs/promises'
 import { isAbsolute } from 'node:path'
@@ -224,6 +225,11 @@ function windowRow(row: RemoteBotRow, level: BotLevel | undefined, levelProblem:
 }
 
 export interface BotRouterOptions {
+  /**
+   * What became of the owner's tags in the chat of bot `botId` of computer `node` that this computer carried on to a
+   * bot of a third computer (`BotCarrier.sent`): answered here for `bots.reach.list` of that chat, never asked there.
+   */
+  carried?(node: string, botId: string): BotTagDelivery[]
   /** Calls to other computers, on the transport their threads use (`ThreadRouter.client`). */
   client: Pick<RoutedClient, 'callBot' | 'botVersions' | 'takesBotSends' | 'sendToBot'>
   /** The other computers' bots as this one lists them, with the copies of their chats. */
@@ -640,6 +646,12 @@ export class BotRouter implements BotRouterPort {
     if (ref && target !== undefined && target !== ref.node)
       throw new DomainRpcError('invalid_params', 'A bot lives on one computer: name it by its id alone.')
     const node = (ref?.node ?? target) as NodeId
+    // A chat of a bot of another computer offers this computer's own bots to tag in the window; the marks of tags this
+    // computer carried are kept here, so it answers that computer's chat itself (`BotCarrier`).
+    if (method === 'bots.reach.list' && ref) {
+      if (!routesForPerson(ctx.connection)) throw onlyThisComputer()
+      return { result: { bots: [], sent: this.options.carried?.(ref.node, ref.id) ?? [] } satisfies BotReachView }
+    }
     const computer = this.computer(node)
     if (!this.options.enabled()) throw computerOffline(computer)
     // A person on this computer routes, from a window or the command line; a routed call never goes on to a third.

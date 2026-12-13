@@ -258,7 +258,7 @@ interface BotsState {
   reach: Record<string, BotsPersonalV2Result<'bots.reach.list'>>
   /** Every bot of another computer `reach` listed in this window, by id: a chip already sent keeps its look after it drops out. */
   reachSeen: Record<string, { name: string; computer?: string }>
-  /** Reads `reach` again for this computer's bot `botId`; nothing for a bot of another computer. */
+  /** Reads `reach` again for bot `botId`; for a bot of another computer, the marks this computer keeps of its tags. */
   loadReach(botId: string): Promise<void>
   /**
    * The usage of the provider each bot of another computer talks on, as its computer told it while a window here showed
@@ -1131,7 +1131,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
     },
 
     async loadReach(botId) {
-      if (isRemoteBot(botId)) return
+      // A bot of another computer: answered here, with the marks of the tags this computer carried on (`BotCarrier`).
       reachAsked.add(botId)
       const owner = epoch
       try {

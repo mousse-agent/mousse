@@ -3,7 +3,7 @@ import type { BotFileAccessChange, BotFileAccessView } from '../../../shared/bot
 import type { BotForwardChange, BotSandboxServers } from '../../../shared/bots/personal/localServers'
 import { BOT_OFFER_REFUSALS, BOT_OFFERS_REPORTED, MAX_OFFERS_KEPT_PER_HOUR, OFFERED_ROW_PREFIX, OFFER_ALLOWED_DROPPED_LINE, isOffersTaken, isRunToken, offeredRowText, type BotOfferDelivered, type BotOfferOutcome, type BotOfferRecipient, type BotOfferRefusal } from '../../../shared/bots/personal/offers'
 import type { BotOfferAccessStore } from '../definitions/BotOfferAccessStore'
-import type { BotOutboxItem, BotOutboxOutcome, BotReachView } from '../../../shared/bots/personal/botOutbox'
+import type { BotCarriedMessage, BotOutboxItem, BotOutboxOutcome, BotReachView } from '../../../shared/bots/personal/botOutbox'
 import { PageChecks } from '../pageChecks'
 import { qualifyId } from '../../../shared/threadRef'
 import { botScheduleProblem } from '../../scheduled/botJobs'
@@ -856,6 +856,14 @@ export class BotChatService {
   async botOutboxOutcome(input: { botId: string; node: string; id: string; state: BotOutboxOutcome; name?: string }): Promise<{ ok: true }> {
     this.engine.outboxOutcome(input)
     return { ok: true }
+  }
+
+  /**
+   * `bots.botMessage.carry` from another computer: a message it carries to bot `botId` here from a bot of a third
+   * computer (`BotEngine.receiveCarried`). Answers what became of it, with the reason in words when refused.
+   */
+  async botCarryAccept(input: { botId: string; node: string; message: BotCarriedMessage }): Promise<{ state: 'delivered' | 'refused'; reason?: string; replayed?: true }> {
+    return this.engine.receiveCarried(input)
   }
 
   /**
