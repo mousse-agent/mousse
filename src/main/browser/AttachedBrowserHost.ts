@@ -454,7 +454,8 @@ export class AttachedBrowserHost {
     const binding = this.connection.binding(sender.id)
     if (!binding || sender.isDestroyed()) invalid('Replacement browser window connection is unavailable')
     for (const [key, orphan] of [...this.orphaned]) {
-      if (!sameBinding(binding, orphan.binding)) continue
+      // Read for each proof: a profile switch while an earlier one was sent moves the connection to another profile.
+      if (!sameBinding(this.connection.binding(sender.id), orphan.binding)) continue
       try {
         await this.connection.request(sender, 'browser.attachments.acknowledgeClosed', {
           registrationId: orphan.registrationId,
@@ -462,9 +463,10 @@ export class AttachedBrowserHost {
           closureToken: orphan.closureToken
         } satisfies BrowserAttachmentAcknowledgeClosedParams)
       } catch (error) {
-        // The service no longer holds the registration (it restarted, or took this proof already): nothing is left to
-        // acknowledge. Kept, the proof would be sent, and refused, on every connection the window opens (#3079).
-        if (!isRegistrationGone(error)) throw error
+        // The proof's profile no longer holds the registration (the service restarted, or took this proof already):
+        // nothing is left to acknowledge. Kept, the proof would be sent, and refused, on every connection the window
+        // opens (#3079). An answer from after a switch to another profile says nothing about the proof's own.
+        if (!isRegistrationGone(error) || !sameBinding(this.connection.binding(sender.id), orphan.binding)) throw error
       }
       this.orphaned.delete(key)
     }

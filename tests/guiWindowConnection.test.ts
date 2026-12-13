@@ -153,6 +153,23 @@ describe("a window's own service connection", () => {
     expect(log.find((line) => line.event === 'window.browser-ack-failed')?.fields).toMatchObject({ window: 905, error: 'MmsProtocolError:policy_denied' })
   })
 
+  it('is opened again when it drops while the proof for a closed tab is being acknowledged', async () => {
+    const internals = gui as unknown as Internals
+    let drops = 1
+    const acknowledgeClosed = vi.fn(async () => {
+      if (drops <= 0) return
+      drops -= 1
+      const client = internals.windowSessions.get(906)!.client
+      ;(client as unknown as { socket: { destroy: () => void } }).socket.destroy()
+      await vi.waitFor(() => expect(client.connected).toBe(false))
+      throw Object.assign(new Error('socket closed'), { code: 'ECONNRESET' })
+    })
+    gui.setAttachedBrowserHost({ handleCommand: vi.fn(), releaseWindow: async () => undefined, acknowledgeClosed, shutdown: async () => undefined })
+    await gui.prepareWindow(windowSender(906)).catch(() => undefined)
+    await vi.waitFor(() => expect(internals.windowSessions.get(906)?.client.connected).toBe(true), { timeout: 5_000 })
+    expect(acknowledgeClosed).toHaveBeenCalledTimes(2)
+  })
+
   it("is not opened again after main closed it itself", async () => {
     const sender = windowSender(902)
     await gui.prepareWindow(sender)

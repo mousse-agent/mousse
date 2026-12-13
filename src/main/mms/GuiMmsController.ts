@@ -982,7 +982,9 @@ export class GuiMmsController extends EventEmitter {
     void windowClient.request('providers.snapshots', { scope: { kind: 'device' }, refreshStaleModels: true }).catch(() => undefined)
     // A closed tab's proof that cannot be acknowledged stays for the next connection; it never closes this one. Closing
     // it opened the window's connection again at once, every 100 ms, for as long as the proof was refused (#3079).
+    // A connection that dropped meanwhile fails as before, so its reopen goes on.
     await this.attachedBrowserHost?.acknowledgeClosed(sender).catch((error: unknown) => {
+      if (!windowClient.connected) throw error
       this.log('window.browser-ack-failed', { window: sender.id, error: describeLinkError(error) })
     })
     // Hold the threads the window shows again. The service released the lost connection's leases, including streams
