@@ -43,7 +43,7 @@ import { SettingsAdvanced, SettingsGroup, SettingsRow, Switch } from '../setting
 import { DelayedLoader } from '../ui/DelayedLoader'
 import { Modal } from '../ui/Modal'
 import { AccessPanel, showsLevel } from './AccessPanel'
-import { DevicesPane, type PaneEntry, type PaneNeed, type PaneStatus } from './DevicesPane'
+import { aboutLine, DevicesPane, PLATFORM_WORDS, type PaneEntry, type PaneNeed, type PaneStatus } from './DevicesPane'
 import { AllowPrompt } from './AllowPrompt'
 import { EnginePlusGroup } from './EnginePlusGroup'
 import { ActiveInvites } from './ActiveInvites'
@@ -127,17 +127,6 @@ function orList(names: string[]): string {
 /** A computer behind: Update (or Check again), and where to update it when not from here. */
 type RowUpdate = { control?: ReactNode; hint?: ReactNode }
 
-const PLATFORM_WORDS: Readonly<Record<string, string>> = { darwin: 'macOS', win32: 'Windows', linux: 'Linux', android: 'Android', ios: 'iOS' }
-
-/**
- * A device's one short line of what it runs, under its name in the list: "Mousse 0.1.4 · Linux", "Phone app 0.4.8 ·
- * Android", or "Version unknown" from a device too old to say.
- */
-export function aboutLine(device: { version?: string; platform?: string } | undefined, phone: boolean): string {
-  if (!device?.version) return 'Version unknown'
-  const platform = device.platform ? (PLATFORM_WORDS[device.platform] ?? device.platform) : undefined
-  return [`${phone ? 'Phone app' : 'Mousse'} ${device.version}`, platform].filter(Boolean).join(' · ')
-}
 
 /**
  * Settings → Devices (design §7): one Networking switch, the devices on the left and the chosen one on the right

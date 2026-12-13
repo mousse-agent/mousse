@@ -153,6 +153,13 @@ export class PeerPresence {
       .prepare(`UPDATE ${this.table} SET version=NULL,platform=NULL,arch=NULL,legacy=0,updater=NULL WHERE node=?`)
       .run(node)
   }
+  /**
+   * The device could not be asked, but said its version and platform in its hello on this connection (`said`): those
+   * stay, and only what `net.info` alone reports (its update report) is dropped.
+   */
+  unasked(node: NodeId): void {
+    this.db.database.prepare(`UPDATE ${this.table} SET legacy=0,updater=NULL WHERE node=?`).run(node)
+  }
   /** Forgets a "too old to answer" verdict that was never earned (the device could not be asked). */
   clearLegacy(node: NodeId): void {
     this.db.database

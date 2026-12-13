@@ -41,6 +41,19 @@ export interface PaneEntry {
   detail: ReactNode
 }
 
+/** A platform's name in words. */
+export const PLATFORM_WORDS: Readonly<Record<string, string>> = { darwin: 'macOS', win32: 'Windows', linux: 'Linux', android: 'Android', ios: 'iOS' }
+
+/**
+ * A device's one short line of what it runs, under its name in the list: "Mousse 0.1.4 · Linux", "Phone app 0.4.8 ·
+ * Android", or "Version unknown" from a device too old to say.
+ */
+export function aboutLine(device: { version?: string; platform?: string } | undefined, phone: boolean): string {
+  if (!device?.version) return 'Version unknown'
+  const platform = device.platform ? (PLATFORM_WORDS[device.platform] ?? device.platform) : undefined
+  return [`${phone ? 'Phone app' : 'Mousse'} ${device.version}`, platform].filter(Boolean).join(' · ')
+}
+
 /** Something in a device's detail that waits on this owner: a word for its row, its whole line for the tooltip. */
 export interface PaneNeed {
   word: string

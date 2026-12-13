@@ -2315,6 +2315,9 @@ export class NetEngineService implements EngineDirectoryPort {
           pairing.heard(caller.node, features, deviceKind)
           pairing.named(caller.node, name)
           // What it runs, as it says each time it connects: a phone or a one-way pairing is never asked (`net.info`).
+          // Kept while it last said them, so a failed `net.info` there leaves what it said (`askPeerInfo`).
+          if (about) this.helloSaid.add(caller.node)
+          else this.helloSaid.delete(caller.node)
           if (about)
             this.notePeer((presence) => {
               const before = presence.get(caller.node)
@@ -3119,6 +3122,8 @@ export class NetEngineService implements EngineDirectoryPort {
       })
   }
 
+  /** The pairings whose last hello here said their version (`calledBy`). */
+  private readonly helloSaid = new Set<NodeId>()
   /** The pairings' last version and time seen, in the profile's net database; its table is made on first use. */
   private presenceStore?: PeerPresence
   private presence(started: Started): PeerPresence {
@@ -3158,7 +3163,7 @@ export class NetEngineService implements EngineDirectoryPort {
       info = undefined
     }
     if (this.started !== started) return undefined
-    this.notePeer((presence) => (info ? presence.info(node, info) : presence.unknown(node)))
+    this.notePeer((presence) => (info ? presence.info(node, info) : this.helloSaid.has(node) ? presence.unasked(node) : presence.unknown(node)))
     this.changed()
     return info
   }

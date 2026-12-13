@@ -11795,12 +11795,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const sent = this.relaySent(input.botId, input.messageId)
     if (!sent || sent.state === 'failed' || sent.node !== input.from.node || sent.to !== input.from.botId)
       throw new BotEngineError('bot_not_found', 'This bot sent that bot no such message.')
-    let computer: string | undefined
-    try {
-      computer = this.host.otherComputersBots?.()?.computerName(input.from.node)
-    } catch {
-      computer = undefined
-    }
+    // Its name, also for a computer whose bots this one does not reach (paired one way): the device directory's.
+    const computer = this.computerNameOf(input.from.node)
     // The answer is the next step of the exchange the message was part of.
     const computerVersion = computer ? this.computerVersionOf(input.from.node) : undefined
     return this.deliverRelayNews(input.botId, { botId: qualifyId(input.from.node, input.from.botId), name: input.from.name, ...(computer ? { computer } : {}), ...(computerVersion ? { computerVersion } : {}) }, sent.turn, sent.chain + 1, input.newsId, input.news)
@@ -13636,7 +13632,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
           botId: target.id,
           name: target.name,
           does: 'Not shared with this computer: you may answer its message (text only).',
-          ...(target.computer ? { computer: target.computer } : {}),
+          ...(target.computer ? { computer: target.computer, computerVersion: this.computerVersionOf(target.right.node) ?? 'unknown' } : {}),
           replyOnly: { left: target.left, until: target.until }
         }))]
       },
@@ -15624,12 +15620,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const sender: BotMessageSender = { botId: senderId, name: input.from.name, chain: input.from.chain }
     if (input.since !== undefined && this.store.botMessageRowSince(input.botId, botMessageRowText(sender.name, message), input.since))
       throw new BotEngineError('bot_message_loop', `You already sent ${name} this same message since your owner last wrote. Nothing was sent: that would be a loop. Tell your owner where things stand instead.`)
-    let computer: string | undefined
-    try {
-      computer = this.host.otherComputersBots?.()?.computerName(input.from.node)
-    } catch {
-      computer = undefined
-    }
+    // Its name, also for a computer whose bots this one does not reach (paired one way): the device directory's.
+    const computer = this.computerNameOf(input.from.node)
     const activationId = newActivationId()
     const webhookRooted = input.origin === 'webhook'
     const ownerBot = input.origin === 'bot' && this.pairedNow(input.botId, input.from.node) ? {} : undefined

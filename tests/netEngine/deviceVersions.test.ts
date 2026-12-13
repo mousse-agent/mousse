@@ -71,6 +71,33 @@ describe('what each device runs', () => {
     expect(owner.mms.peers.about(node)).toEqual({ version: '0.1.4', platform: process.platform })
   }, 60_000)
 
+  it('a computer paired both ways keeps the version its hello said when asking it (net.info) fails', async () => {
+    const owner = await computer(fabric, 'version-both-owner'),
+      caller = await computer(fabric, 'version-both-caller')
+    const rpc = EngineClient.prototype.rpc
+    const failing = vi.spyOn(EngineClient.prototype, 'rpc').mockImplementation(function (this: EngineClient, method, ...rest) {
+      if (method === 'net.info') return Promise.reject(new Error('deadline_exceeded'))
+      return rpc.call(this, method, ...rest)
+    } as typeof rpc)
+    try {
+      const invite = await owner.dispatch('netEngine.invite', {}, true)
+      const stop = approveAll(owner)
+      try {
+        await caller.dispatch('netEngine.join', { ticket: invite.uri, back: true }, true)
+      } finally {
+        stop()
+      }
+      const node = rowFor(owner, caller)!.localId
+      // Both ways: the owner asks the caller too, and that fails; what the caller's hello said stays.
+      await eventually(() => expect(failing.mock.calls.some(([method]) => method === 'net.info')).toBe(true))
+      await eventually(async () => expect(await listed(owner, node)).toMatchObject({ version: '0.1.4', platform: process.platform }))
+      await new Promise((resolve) => setTimeout(resolve, 300))
+      expect(await listed(owner, node)).toMatchObject({ version: '0.1.4' })
+    } finally {
+      failing.mockRestore()
+    }
+  }, 60_000)
+
   it('a phone says its own app version, never compared with this computer\'s; one that says none has no version', async () => {
     const owner = await computer(fabric, 'version-phone-owner')
     const phone = await computer(fabric, 'version-phone')
