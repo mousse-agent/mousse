@@ -8,7 +8,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 - A computer id this computer does not know now says so, instead of "The delegation is invalid or expired".
 - Antigravity now shows its signed-in email, hidden until clicked, like the other AI providers.
-- Calls to another computer no longer fail as busy for minutes after a laptop wakes; short busy spells retry quietly.
+- Calls to another computer no longer stay busy for minutes after a wake; short busy spells retry quietly.
 - After an update, Mousse shows what changed since the version you used before.
 - Settings lists what changed in every version.
 - Mousse no longer gets busy and slow while windows check on long threads.
