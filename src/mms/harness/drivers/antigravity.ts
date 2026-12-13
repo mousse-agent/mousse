@@ -168,7 +168,12 @@ export function antigravityDriver(options: {
         // Turn admission reads the recorded sign-in only: it never starts the agent.
         identity: async () => (service.signedIn() ? subject : undefined),
         // The plan limits, read by `agy` itself when the usage page asks; never in the background.
-        usage: (signal) => service.usage(signal),
+        // A reading names its account, so another device can group it by email as it does Claude's and Codex's.
+        usage: async (signal) => {
+          const usage = await service.usage(signal)
+          const email = usage.status === 'available' && service.signedIn() ? service.accountEmail() : undefined
+          return email ? { ...usage, signedInAs: { email } } : usage
+        },
         usageOnRequest: true,
         refreshModels: async (cwd) => void (await service.refreshModels(cwd)),
         signIn: (session, cwd) => service.login(session, cwd),

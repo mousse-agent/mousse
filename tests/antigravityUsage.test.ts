@@ -151,6 +151,18 @@ describe('the read Mousse runs', () => {
     expect(options.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE).toBe('1')
   })
 
+  it('names the account agy logged, so another device can group its limits by email', async () => {
+    const { home, service, runtime } = setup()
+    expect((await runtime.usage!(signal())).signedInAs).toBeUndefined()
+    const log = join(home, 'providers', 'antigravity', 'gemini-home', 'antigravity-acp', 'log')
+    mkdirSync(log, { recursive: true })
+    writeFileSync(join(log, 'cli-20261213_185141.log'), 'I1213 18:51:41.1 1 server_oauth.go:314] applyAuthResult: email=reader@example.test, authMethod=consumer, quotaProject=\n')
+    // Not signed in: nothing is named.
+    expect((await runtime.usage!(signal())).signedInAs).toBeUndefined()
+    vi.spyOn(service, 'signedIn').mockReturnValue(true)
+    expect((await runtime.usage!(signal())).signedInAs).toEqual({ email: 'reader@example.test' })
+  })
+
   it('is read only when asked, never by the background limit reads', () => {
     expect(setup().runtime.usageOnRequest).toBe(true)
   })

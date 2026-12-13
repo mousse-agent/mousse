@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, unlinkSync } from 'node:fs'
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, statSync, unlinkSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import { isAbsolute, join, relative } from 'node:path'
 import { methods, type NewSessionResponse } from '@agentclientprotocol/sdk'
@@ -919,19 +919,24 @@ export class AntigravityProviderService {
   }
 
   /**
-   * The signed-in Google account's email, as `agy` records it beside the token of an added entry, whose sign-in is a
-   * file in its own app data (`privateSignInEnv`; `id_token_email`, seen in agy 1.5.26). Only that field is kept. The
-   * first entry signs in from this computer's keyring, so a file in its home may be an older sign-in: none is read.
+   * The signed-in Google account's email, read from what `agy` itself wrote in this entry's home, never from the
+   * keyring or the network. An added entry's sign-in is a file in its own app data (`privateSignInEnv`;
+   * `id_token_email`, seen in agy 1.5.26); only that field is kept. The first entry signs in from this computer's
+   * keyring, so a token file in its home may be an older sign-in and is not read: its email is the one `agy` logged
+   * when it last started in this home (`agyLoggedEmail`), which an added entry also falls back to.
    */
   accountEmail(): string | undefined {
-    if (!this.options.entry || this.runtimeKind() !== 'native') return undefined
-    try {
-      const parsed: unknown = JSON.parse(readFileSync(join(antigravityGeminiHome(this.geminiRoot), ANTIGRAVITY_APP_DATA_DIR, ANTIGRAVITY_TOKEN_FILE), 'utf8'))
-      const email = parsed && typeof parsed === 'object' ? (parsed as { id_token_email?: unknown }).id_token_email : undefined
-      return typeof email === 'string' ? accountEmail(email) : undefined
-    } catch {
-      return undefined
+    const appData = join(antigravityGeminiHome(this.geminiRoot), ANTIGRAVITY_APP_DATA_DIR)
+    if (this.options.entry && this.runtimeKind() === 'native') {
+      try {
+        const parsed: unknown = JSON.parse(readFileSync(join(appData, ANTIGRAVITY_TOKEN_FILE), 'utf8'))
+        const email = parsed && typeof parsed === 'object' ? (parsed as { id_token_email?: unknown }).id_token_email : undefined
+        if (typeof email === 'string' && accountEmail(email)) return accountEmail(email)
+      } catch {
+        // No sign-in file: the log may still name the account.
+      }
     }
+    return agyLoggedEmail(join(appData, 'log'))
   }
 
   /** Models of the last sign-in or refresh. */
@@ -1302,4 +1307,40 @@ async function removeAgentHome(home: string, folders?: readonly string[]): Promi
     if (folders) await rm(dir, { recursive: true, force: true, maxRetries: 25, retryDelay: 200 })
   }
   if (!folders) await rm(home, { recursive: true, force: true, maxRetries: 25, retryDelay: 200 })
+}
+
+/** `agy`'s own log line naming the account it signed in with at start (agy 1.5.30: `applyAuthResult: email=<email>, ...`). */
+const AGY_AUTH_LINE = /applyAuthResult: email=([^\s,]+),/g
+/** `agy`'s log names: `cli-<YYYYMMDD_HHMMSS>.log` and `acp-server-<YYYYMMDD_HHMMSS>-<pid>.log`. */
+const AGY_LOG_NAME = /^(?:cli|acp-server)-(\d{8}_\d{6})(?:-\d+)?\.log$/
+/** The newest logs looked at: a launch that names no account (a sign-out, a failed start) is passed over, not many. */
+const AGY_LOGS_READ = 8
+/** The start of a log holds its sign-in line; more than any log's start. */
+const AGY_LOG_HEAD_BYTES = 256 * 1024
+
+/**
+ * The email `agy` last logged signing in with, in the log folder of its app data: the newest log (by the start time in
+ * its name) that names one, its last such line. Undefined when none of the newest logs names a valid email.
+ */
+export function agyLoggedEmail(logDir: string): string | undefined {
+  let names: string[]
+  try { names = readdirSync(logDir) } catch { return undefined }
+  const newest = names
+    .map((name) => ({ name, at: AGY_LOG_NAME.exec(name)?.[1] }))
+    .filter((entry): entry is { name: string; at: string } => Boolean(entry.at))
+    .sort((a, b) => (a.at === b.at ? b.name.localeCompare(a.name) : b.at.localeCompare(a.at)))
+    .slice(0, AGY_LOGS_READ)
+  for (const { name } of newest) {
+    let text: string
+    try {
+      const fd = openSync(join(logDir, name), 'r')
+      try {
+        const buffer = Buffer.alloc(AGY_LOG_HEAD_BYTES)
+        text = buffer.toString('utf8', 0, readSync(fd, buffer, 0, buffer.length, 0))
+      } finally { closeSync(fd) }
+    } catch { continue }
+    const found = [...text.matchAll(AGY_AUTH_LINE)].map((match) => accountEmail(match[1])).filter(Boolean).at(-1)
+    if (found) return found
+  }
+  return undefined
 }

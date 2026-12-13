@@ -350,6 +350,34 @@ describe('the shared agy sign-in', () => {
     expect(auth.account).toBeUndefined()
   })
 
+  // agy 1.5.30 logs the account it signed in with each time it starts in a home; the addresses here are made up.
+  const agyLog = (appData: string, name: string, email?: string) => {
+    mkdirSync(join(appData, 'log'), { recursive: true })
+    const lines = ['I1213 18:54:34.070608     253 keyring.go:60] keyringAuth: loaded token, expired=false']
+    if (email) lines.push(`I1213 18:54:34.070657       1 server_oauth.go:314] applyAuthResult: email=${email}, authMethod=consumer, quotaProject=`)
+    writeFileSync(join(appData, 'log', name), `${lines.join('\n')}\n`)
+  }
+
+  it('shows the first entry\'s email as agy last logged it in its home, never the older sign-in file there', async () => {
+    const { driver, home, paths } = setup({ manual: 'agy', settings: { nativeSignedIn: true, models: [{ id: 'account-model', label: 'Account Model' }] } })
+    const appData = join(home, 'providers', 'antigravity', 'gemini-home', 'antigravity-acp')
+    tokenFile(appData, 'older@example.test')
+    agyLog(appData, 'cli-20261209_120830.log', 'earlier@example.test')
+    agyLog(appData, 'acp-server-20261213_185306-592333.log', 'current@example.test')
+    // The newest start that named no account (a failed start) is passed over.
+    agyLog(appData, 'acp-server-20261213_190000-600000.log')
+    const auth = await runtimeOf(driver, () => paths.manualAgy).auth({ force: false })
+    expect(auth).toMatchObject({ state: 'signed_in', account: { label: 'current@example.test' } })
+  })
+
+  it('shows no email for a first entry signed out, whatever agy logged', async () => {
+    const { driver, home, paths } = setup({ manual: 'agy' })
+    agyLog(join(home, 'providers', 'antigravity', 'gemini-home', 'antigravity-acp'), 'cli-20261213_185141.log', 'current@example.test')
+    const auth = await runtimeOf(driver, () => paths.manualAgy).auth({ force: false })
+    expect(auth.state).toBe('signed_out')
+    expect(auth.account).toBeUndefined()
+  })
+
   it('stays signed out when agy asks for a sign-in, and starts no Google flow', async () => {
     const { driver, requests, paths } = setup({ userAgy: '1.5.13', signedOut: true })
     const runtime = runtimeOf(driver, () => paths.userAgy)
