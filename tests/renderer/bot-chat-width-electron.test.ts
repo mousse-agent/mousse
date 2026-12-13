@@ -23,7 +23,7 @@ const NO_MICROPHONE: Plugin = { name: 'no-microphone', setup(builder) {
   builder.onLoad({ filter: /.*/, namespace: 'no-microphone' }, () => ({ contents: 'export function openMicrophone() { throw new Error("no microphone in this test") }\nexport async function finishMicrophone() { return new Float32Array(0) }', loader: 'js' }))
 } }
 
-type Measured = { width: number; scrollWidth: number; clientWidth: number; chatScrollWidth: number; chatClientWidth: number; open?: boolean; over?: number }
+type Measured = { width: number; scrollWidth: number; clientWidth: number; chatScrollWidth: number; chatClientWidth: number; open?: boolean; over?: number; inside?: boolean; underTime?: string[]; unreachable?: string[] }
 type AppletWidth = { reply: number; applet: number; bubble: number; tableReply: number; table: number }
 type Hits = { total: number; overLater: number; misses: string[] }
 type Evidence = {
@@ -76,8 +76,13 @@ it('keeps a narrow bot chat free of sideways scroll (tools hidden, shown by poin
       // Shown, inside the transcript.
       expect(measured.open, `${where}: ${all}`).toBe(true)
       expect(measured.over, `${where}: ${all}`).toBeLessThanOrEqual(0)
+      // The reply's time is never drawn over a shown tool, and each one is what the pointer finds at its centre.
+      expect(measured.underTime, `${where}: ${all}`).toEqual([])
+      expect(measured.unreachable, `${where}: ${all}`).toEqual([])
       noSidewaysScroll(measured, where)
     }
+    // The table reply's tools are the ones moved into its corner, beside its time: the case above covers.
+    expect(evidence.hover.m4.inside, all).toBe(true)
     noSidewaysScroll(evidence.afterHover, 'after the pointer left')
     // Open while the pane narrows: the control shows the tools fit at the roomy width, then they move in.
     expect(evidence.roomy.width).toBeGreaterThan(evidence.narrowed.width)

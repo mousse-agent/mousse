@@ -19,8 +19,9 @@ const MESSAGES: BotChatMessage[] = [
   row(1, 'owner', 'run some command pls'),
   row(2, 'bot', 'Done. I ran a few commands that only read info, and nothing was changed. Want me to run something next? I could list the apps using the most memory, find your biggest folders, or check your network.'),
   row(3, 'owner', 'and the drives?'),
-  row(4, 'bot', ['| Drive | Free | Size | Device |', '|---|---|---|---|', '| C: | 268.5 GB free out of 951.8 GB | 1 TB NVMe system drive | Samsung 990 PRO on the first M.2 slot |', '| D: | 1.2 TB free out of 1.8 TB | 2 TB SATA storage drive | WD Blue on the second SATA port |'].join('\n')),
-  row(5, 'bot', 'Short one.')
+  row(4, 'bot', ['| Drive | Free | Size | Device |', '|---|---|---|---|', '| C: | 268.5 GB free out of 951.8 GB | 1 TB NVMe system drive | Samsung 990 PRO on the first M.2 slot |', '| D: | 1.2 TB free out of 1.8 TB | 2 TB SATA storage drive | WD Blue on the second SATA port |', '', 'Both drives are healthy. Want me to look for the biggest folders on C:?'].join('\n')),
+  // A minute later, so the table reply above keeps its own time in its corner.
+  { ...row(5, 'bot', 'Short one.'), at: '2026-11-07T09:01:00.000Z' }
 ]
 /** Added for the last step only: a reply with an applet, which takes the whole reply width where bubbles keep a gutter. */
 const WITH_APPLET: BotChatMessage = { ...row(6, 'bot', 'Here it is.'), applets: [{ threadId: 'thread', reference: { appletId: 'applet', revisionId: 'revision', sourceHash: 'hash', title: 'Sudoku hint', description: '' } }] }
@@ -94,7 +95,17 @@ function render(px: number) {
       ...(tools ? {
         open: tools.getBoundingClientRect().width > 0 && shown.length > 0,
         // The rightmost visible tool's right edge, against the transcript's.
-        over: Math.max(...shown.map((button) => button.getBoundingClientRect().right)) - edge
+        over: Math.max(...shown.map((button) => button.getBoundingClientRect().right)) - edge,
+        // Moved into the bubble's corner, beside the reply's time.
+        inside: tools.hasAttribute('data-inside'),
+        // Shown tools the time is drawn over (a time still showing), and shown tools the pointer does not find at their centre.
+        underTime: shown.filter((button) => {
+          const time = article(id!).querySelector<HTMLElement>('.bot-bubble-time')
+          if (!time || Number(getComputedStyle(time).opacity) <= 0.3) return false
+          const a = button.getBoundingClientRect(), b = time.getBoundingClientRect()
+          return a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom
+        }).map((button) => button.getAttribute('aria-label')),
+        unreachable: shown.filter((button) => { const box = button.getBoundingClientRect(); const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2); return !hit || !button.contains(hit) }).map((button) => button.getAttribute('aria-label'))
       } : {})
     }
   },

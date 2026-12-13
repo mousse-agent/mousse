@@ -181,13 +181,23 @@ html:not([data-acrylic='true']):not([data-wallpaper]) .bot-conversation .chat-in
 .bot-message-tools:has(.is-open, [data-read-aloud='loading'], [data-read-aloud='playing'], [data-read-aloud='paused']) { max-width: 100vw; overflow: visible; transition-delay: 0s; }
 /* While a picture's menu is open, the menu is what the owner looks at: the tools step aside, as the carousel's arrows do. */
 .bot-message.is-menu-open .bot-message-tools { visibility: hidden; }
-.bot-bubble { position: relative; min-width: 0; max-width: 100%; padding: 9px 12px 7px; border-radius: 16px 16px 16px 5px; color: var(--text-primary); background: color-mix(in srgb, var(--text-primary) 7%, var(--bg-primary, transparent)); }
+/* Beside a bubble too wide for them (clampBotTools marks them `data-inside`), the tools sit in its lower right corner, on
+   the bubble's own fill, and its time steps aside while they show: the two are never drawn over each other, and nothing
+   moves. Each group carries the fill, so a group that fades (the reaction bar after a pick) takes its fill with it. */
+.bot-message-tools[data-inside] { bottom: 3px; }
+.bot-message-tools[data-inside] > * { border-radius: 8px; background: var(--bot-bubble-fill); box-shadow: 0 0 0 2px var(--bot-bubble-fill); }
+/* (The time stays while a picture's menu has put the tools away.) */
+.bot-message:not(.is-menu-open):hover .bot-message-line:has(> .bot-message-tools[data-inside]) > .bot-bubble .bot-bubble-time,
+.bot-message:not(.is-menu-open) .bot-message-line:has(> .bot-message-tools[data-inside]:focus-within) > .bot-bubble .bot-bubble-time,
+.bot-message:not(.is-menu-open) .bot-message-line:has(> .bot-message-tools[data-inside] :is(.is-open, [data-read-aloud='loading'], [data-read-aloud='playing'], [data-read-aloud='paused'])) > .bot-bubble .bot-bubble-time { opacity: 0; }
+.bot-message { --bot-bubble-fill: color-mix(in srgb, var(--text-primary) 7%, var(--bg-primary, transparent)); }
+.bot-message.is-from-bot { --bot-bubble-fill: color-mix(in srgb, var(--from-colour) 13%, var(--bg-primary, transparent)); }
+.bot-bubble { position: relative; min-width: 0; max-width: 100%; padding: 9px 12px 7px; border-radius: 16px 16px 16px 5px; color: var(--text-primary); background: var(--bot-bubble-fill); }
 .bot-message:not(.is-group-start) .bot-bubble { border-top-left-radius: 6px; }
 /* A message from another of the owner's bots, as in a group chat: that bot's face at the foot of its bubble, its name on
    the bubble's first line in its colour, and the bubble lightly tinted with it (--from-colour, set on the message). */
 .bot-from-row { display: flex; align-items: flex-end; gap: 8px; min-width: 0; }
 .bot-from-face { flex: none; margin-bottom: 2px; }
-.bot-message.is-from-bot .bot-bubble { background: color-mix(in srgb, var(--from-colour) 13%, var(--bg-primary, transparent)); }
 .bot-from-name { display: block; margin-bottom: 1px; font-size: var(--bot-meta); font-weight: 600; line-height: 18px; color: color-mix(in srgb, var(--from-colour) 62%, var(--text-primary)); }
 .bot-thread-sender { margin-bottom: 4px; font-size: var(--bot-meta); font-weight: 600; line-height: 18px; }
 .bot-thread-sender .thread-chip:is([data-state='listed']:not([data-archived]), [data-state='unknown']) { color: var(--text-primary); }
@@ -221,7 +231,8 @@ html:not([data-acrylic='true']):not([data-wallpaper]) .bot-conversation .chat-in
 .bot-markdown .an-md-code { margin: 0; overflow-wrap: anywhere; }
 .bot-markdown .an-md-code.is-whole { white-space: nowrap; }
 .bot-bubble-foot { display: flex; align-items: center; justify-content: flex-end; gap: 10px; margin-top: 2px; }
-.bot-bubble-time { margin-left: auto; font-size: 11px; line-height: 16px; color: var(--text-secondary); opacity: .8; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.bot-bubble-time { margin-left: auto; font-size: 11px; line-height: 16px; color: var(--text-secondary); opacity: .8; font-variant-numeric: tabular-nums; white-space: nowrap; transition: opacity .12s; }
+@media (prefers-reduced-motion: reduce) { .bot-bubble-time { transition: none; } }
 /* A reply its turn stopped before finishing: muted, with "Stopped" where a time would be (this window only). */
 .bot-cut-reply .bot-bubble .bot-markdown { opacity: .7; }
 .bot-cut-mark { margin-left: auto; font-size: 11px; line-height: 16px; color: var(--text-secondary); }
