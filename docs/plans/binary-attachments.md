@@ -2,6 +2,8 @@
 
 Tracking issue: #2885. Design level **3** (cross-device wire protocol, on-disk thread storage, and authorization boundary). Revised over three council rounds. Checked against `mousse` `617e6e1b6`, `mousse-client` `feat/mousse-net-engine` `ee4e064` and `mousse-net` `50936f5` (wire `1.4`). Builds on [attachments-with-message.md](attachments-with-message.md) (`routed.send.open`, bulk upload) and [handed-files.md](handed-files.md). Slice 0 is PR #2886; its two small follow-ups are in section 8.
 
+> **Interim for large files (`sentFiles`).** Until Slice 3a lands, a thread message's large files and videos go raw as `sentFiles: [{ name, stage }]` on `orchestrator.send` v14 and `queue.enqueue` v7: each file is its own value of the call's `routed.send.open` send (bulk lane, written to disk as it arrives), kept in the thread's own folder (`<thread folder>/sent-files/mousse-attachments/<threadId>/`), and advertised as `net.info.threadFiles.sentFiles: { maxFileBytes: 2 GiB, maxBytes: 4 GiB }`. Bots take the same sizes through `bots.send.open` (`net.info.botFiles`). Slice 3a's `attachments` replaces `sentFiles`, so its keys move to the next versions (`orchestrator.send` v15, `queue.enqueue` v8), and 3a keeps these large-file limits: a file or video from another device stays up to 2 GiB, never back to 25 MiB. `sentFiles` ingress is retired in Slice 6b (section 4.10).
+
 ---
 
 ## 1. Problem statement
@@ -315,6 +317,7 @@ Rolling back one machine to an older build is unsupported, but **mixed-version p
 |---|---|---|---|
 | **Outbound legacy projection** (`projectAttachmentsForLegacyPeer`) + blob-backed legacy read RPCs (`thread.messageImage`, `thread.attachedFile`, `thread.handedFile`, `thread.replyImage`, `bots.chat.file`, `bots.chat.attachment`) | Older phones/desktops without `attachments-view` (and 4b/5b viewers paired to a 3a-only owner with `bulkDownload: false`) can still view snapshots, paged `thread.messages`, `thread.changesSince`, live events, queues, and files | Single predicate `sendRefs = ownerSupportsBulkDownload && callerAdvertisesAttachmentsView` applied at `OwnerRoutes.ts:897` and `MmsBackend.ts` (`remoteThreadEventData`, plus `v1` Bridge) | **Slice 6b** (`v1` Bridge `RemoteApi.ts` retires with v1 Bridge) |
 | **Legacy base64 upload ingress on owner** (`images`/`files` on `orchestrator.send` & `queue.enqueue`, `attachments` on `answerQuestions`, `files` on `browser.view.files`, `bots.stage`) | Older phones/desktops can still send photos and files to a newer owner | Decode once at ingress (guarded by Slice 0 validator), ingest into `<threadDir>/blobs/`, store `AttachmentRef[]` | **Slice 6b** |
+| **Interim raw-file ingress `sentFiles`** (`orchestrator.send` v14, `queue.enqueue` v7, `net.info.threadFiles.sentFiles`; files in `<thread folder>/sent-files/`) | Phones that send large files and videos before Slice 3a keep working with owners that have 3a | Owner keeps taking `sentFiles` and reading the `sent-files` folder; senders switch to `attachments` once the owner advertises it | **Slice 6b** |
 | **Newer sender/viewer fallback to older owner** (`net.info.attachments` absent or `bulkDownload: false`) | Newly updated phones/desktops still work with an owner computer that has not updated yet | Apply legacy caps upfront (18 MiB files, 8 MiB images), fall back to `routed.send.open` v1 + `stagedValues` clean base64 / `bots.stage` and legacy read RPCs | **Slice 6b** |
 | **Legacy on-disk readers** (pre-upgrade `images[].data`, `queue-images/*.b64`, `answer-images/`, `<temp>/mousse-attachments/`, inline `NativeLlmContext` `{ type: 'image' }`, `threadPictures.ts` `data:` strip) | Existing threads created before this rollout stay readable until one-time migration converts them | Read-only fallback until Slice 6a migrates every SQLite and flat-JSON thread on disk | **Slice 6a** (storage writers + migration) and **Slice 6b** (wire fallbacks + `threadPictures.ts`) |
 
@@ -323,8 +326,8 @@ Rolling back one machine to an older build is unsupported, but **mixed-version p
 - `net.info` capability block: **`attachments: { v: 1, maxImages, maxFiles, maxImageBytes, maxFileBytes, maxMessageImageBytes, bulkDownload: boolean, thumbnails?: boolean, botBulk?: boolean }`** (host capability only; `maxMessageImageBytes = 80 MiB`)
 - `mousse.hello` feature: **`attachments-view`** (viewer capability only: "I render `ChatMessage.attachments` / `QueuedMessage.attachments` and download via `mousse.blob`"; added only in Slices 4b and 5b, never in 3b)
 - `routed.send.open`: `v1` -> **`v2`** (up to 32 items, `128 MiB/caller`, `512 MiB` total staging)
-- `orchestrator.send`: `v13` -> **`v14`** (`attachments`)
-- `queue.enqueue`: `v5` -> **`v6`** (`attachments`, `clientRequestId`)
+- `orchestrator.send`: **`v15`** (`attachments`); v14 is the interim `sentFiles`
+- `queue.enqueue`: **`v8`** (`attachments`, `clientRequestId`); v6 is `spoken`, v7 the interim `sentFiles`
 - `orchestrator.answerQuestions`: `v2` -> **`v3`** (`answerAttachments`)
 - `browser.view.files`: `v2` -> **`v3`** (`attachments`)
 

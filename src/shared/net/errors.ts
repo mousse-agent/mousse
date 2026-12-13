@@ -242,9 +242,11 @@ export type StageRefusalDetails =
 
 /** The plain words for `details` when they are a stage refusal with its number, else undefined. */
 export function stageRefusalText(details: unknown): string | undefined {
-  const d = details as { reason?: unknown; freeBytes?: unknown; limitBytes?: unknown } | null | undefined
+  const d = details as { reason?: unknown; freeBytes?: unknown; limitBytes?: unknown; scope?: unknown } | null | undefined
   if (d?.reason === 'stage_no_room' && Number.isSafeInteger(d.freeBytes)) return stageNoRoomText(d.freeBytes as number)
   if (d?.reason === 'stage_too_large' && Number.isSafeInteger(d.limitBytes))
-    return `That file is larger than the ${shownBytes(d.limitBytes as number)} another device may send a bot.`
+    return d.scope === 'message'
+      ? `Together these files are larger than the ${shownBytes(d.limitBytes as number)} this computer takes from another device at once.`
+      : `That file is larger than the ${shownBytes(d.limitBytes as number)} another device may send a bot.`
   return undefined
 }

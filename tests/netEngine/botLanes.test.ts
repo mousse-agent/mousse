@@ -95,11 +95,13 @@ describe('bot lanes on an engine connection', () => {
     expect(errors).toEqual([])
   })
 
-  // Rows: a disk refusal (the free space it names), a size refusal (the limit it names).
+  // Rows: a disk refusal (the free space it names), a size refusal (the limit it names), one for a message's files together.
   it('carries why a sent file was refused, and its number, so the caller says it in the same plain words', async () => {
     const rows = [
       { code: 'conflict' as const, details: { reason: 'stage_no_room', freeBytes: 1536 * 1024 ** 2 }, words: "The computer has 1.5 GB free, which isn't enough for this. Free up some space there and send it again." },
-      { code: 'too_large' as const, details: { reason: 'stage_too_large', limitBytes: 2 * 1024 ** 3 }, words: 'That file is larger than the 2 GB another device may send a bot.' }
+      { code: 'too_large' as const, details: { reason: 'stage_too_large', limitBytes: 2 * 1024 ** 3 }, words: 'That file is larger than the 2 GB another device may send a bot.' },
+      // A message's files together over what a device may hold at once: said as all of them, not as one file.
+      { code: 'too_large' as const, details: { reason: 'stage_too_large', limitBytes: 4 * 1024 ** 3, scope: 'message' }, words: 'Together these files are larger than the 4 GB this computer takes from another device at once.' }
     ]
     for (const row of rows) {
       const { client } = pair(new NetError(row.code, row.words, { details: row.details }))
