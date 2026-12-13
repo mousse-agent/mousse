@@ -58,19 +58,6 @@
       "expiresAt": "2026-12-13T15:51:40.767Z"
     },
     {
-      "task": "issue-3102-stop-request-cleanup",
-      "session": "animatrix-k-758ea0",
-      "machine": "animatrix-k",
-      "branch": "issue-3102-stop-request-cleanup",
-      "paths": [
-        "src/cli/mmsRuntime.ts",
-        "src/cli/daemonExitWatchdog.ts",
-        "src/cli/commands/service.ts"
-      ],
-      "claimedAt": "2026-12-13T13:49:37.715Z",
-      "expiresAt": "2026-12-13T15:49:37.715Z"
-    },
-    {
       "task": "mousse/fix-antigravity-update-already-in-progress",
       "session": "Aeonix-1bdb69",
       "machine": "Aeonix",
