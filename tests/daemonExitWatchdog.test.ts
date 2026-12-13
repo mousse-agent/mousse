@@ -3,12 +3,12 @@
  * synchronous work: the deadline runs on its own thread and reads the stop request itself.
  */
 import { spawn, type ChildProcess } from 'node:child_process'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { startDaemonExitWatchdog, type DaemonExitWatchdog } from '../src/cli/daemonExitWatchdog'
-import { writeStopRequest } from '../src/cli/mmsRuntime'
+import { MMS_STOP_REQUEST_FILENAME, writeStopRequest } from '../src/cli/mmsRuntime'
 
 const cleanup: Array<() => void> = []
 afterEach(() => { for (const close of cleanup.splice(0).reverse()) close() })
@@ -54,6 +54,24 @@ describe('the daemon exit watchdog', () => {
     writeStopRequest(dir, 'token-b')
     await new Promise((resolve) => setTimeout(resolve, 1_000))
     expect(exited(child)).toBe(false)
+  }, 20_000)
+
+  it("sees a stop an earlier version wrote in the shared file after reading that file's stop for another daemon", async () => {
+    const dir = home()
+    const child = stuckProcess()
+    watchdog(dir, 'token-a', child.pid!)
+    const shared = join(dir, MMS_STOP_REQUEST_FILENAME)
+    const replaceShared = (token: string) => {
+      writeFileSync(`${shared}.tmp`, JSON.stringify({ token, requestedAt: new Date().toISOString() }))
+      renameSync(`${shared}.tmp`, shared)
+    }
+    replaceShared('token-b')
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    expect(exited(child)).toBe(false)
+    replaceShared('token-a')
+    blockMainThread(3_000)
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(exited(child)).toBe(true)
   }, 20_000)
 
   it('starts the deadline when the main thread reports a stop that came another way', async () => {

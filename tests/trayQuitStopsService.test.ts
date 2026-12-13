@@ -32,7 +32,7 @@ import { stopServiceForQuit } from '../src/main/mms/stopServiceForQuit'
 import { createServiceTray } from '../src/main/serviceTray'
 import { createTrayQuit, type QuitWindow } from '../src/main/trayQuit'
 import { runDaemonForeground } from '../src/cli/commands/service'
-import { getMmsRuntimePath, readStopRequest } from '../src/cli/mmsRuntime'
+import { getMmsRuntimePath, MMS_STOP_REQUEST_FILENAME, readStopRequest } from '../src/cli/mmsRuntime'
 import { acquireMmsOwnerLease, createOwnerToken, readOwnerRecord, resolveOwnerStatus } from '../src/mms/ownership/MmsOwnerLease'
 
 function senderWindow(id: number): WebContents {
@@ -143,6 +143,8 @@ describe('Quit from the tray', () => {
       await vi.waitFor(() => expect(logs.join('')).toContain('Shutting down MMS (stop-request)'), { timeout: 5_000 })
       releaseCreation()
       await service
+      // The stop also went in the shared file earlier versions read: nothing is left there for later services to read.
+      expect(existsSync(join(home, MMS_STOP_REQUEST_FILENAME))).toBe(false)
       expect(serviceStart).not.toHaveBeenCalled()
       expect(resolveOwnerStatus(home).owned).toBe(false)
 

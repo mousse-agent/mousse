@@ -20,6 +20,7 @@ import {
   publishOwnRuntimeRecord,
   readStopRequest,
   removeOwnRuntimeRecord,
+  removeStaleStopRequests,
   resolveRuntimeStatus,
   RuntimeOwnershipError,
   SERVICE_POLL_INTERVAL_MS,
@@ -268,6 +269,8 @@ export async function runDaemonForeground(opts: DaemonForegroundOptions): Promis
     if (opened.mms.getOwnerLease()?.owner.token !== ownerToken) {
       throw new Error('Daemon started without owner lease')
     }
+    // This daemon holds the home now: stop requests left by daemons long gone would only be read on every poll.
+    removeStaleStopRequests(homeDir, ownerToken)
 
     // Protocol server after MMS start; publish endpoint on owner then readiness.
     const protocolServer = new MmsProtocolServer({
