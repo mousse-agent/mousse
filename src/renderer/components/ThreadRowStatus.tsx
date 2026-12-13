@@ -66,13 +66,13 @@ const showsArchiveKept = (kept: ThreadArchiveKept | undefined, status: ThreadLin
 export const ThreadRowStatusIcon = memo(function ThreadRowStatusIcon({ threadId, activity, live, awaitsApproval, setupFailed, archiveKept, secretWaiting = false, draft = false }: RowStatusProps & { draft?: boolean }) {
   countRender(`SidebarStatus:${threadId}`)
   const status = threadStatus(useRowActivity(threadId, activity, live), awaitsApproval)
-  // An open secret card waits on the person whatever the turn does; a permission request still comes first.
-  if (secretWaiting && status !== 'approval')
-    return <span className="threads-sidebar-status-icon threads-sidebar-status-icon--question" title={SECRET_WAITING_TITLE}><Lock size={14} strokeWidth={2} aria-label={SECRET_WAITING_TITLE} /></span>
   const animateWorking = useAppStore((s) => status === 'working' && s.sidebarAnimations)
   const pause = useOwnPause(threadId)
   // When the limit resets moves with the clock; the other icons show no time.
   useAgeClock(status === 'paused')
+  // An open secret card waits on the person whatever the turn does; a permission request still comes first.
+  if (secretWaiting && status !== 'approval')
+    return <span className="threads-sidebar-status-icon threads-sidebar-status-icon--question" title={SECRET_WAITING_TITLE}><Lock size={14} strokeWidth={2} aria-label={SECRET_WAITING_TITLE} /></span>
   if (showsArchiveKept(archiveKept, status)) {
     const title = archiveBusyMessage(archiveKept.blockers, archiveTime)
     return <span className="threads-sidebar-status-icon threads-sidebar-status-icon--kept" title={title}><CircleAlert size={14} strokeWidth={2} aria-label={title} /></span>
