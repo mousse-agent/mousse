@@ -1,0 +1,420 @@
+{
+  "description": "usage.limits as a computer answers a paired device (desktop deviceUsageLimits.ts) and as the phone keeps it (phone src/connection/usageLimits.ts). Synthetic accounts only.",
+  "cases": [
+    {
+      "name": "one account the provider names, with a model pool and a window that reset since",
+      "told": {
+        "id": "claude-subscription",
+        "provider": "claude-subscription",
+        "label": "Claude subscription",
+        "state": "shown",
+        "readAt": "2026-12-13T09:54:00.000Z",
+        "accounts": [
+          {
+            "key": "a1.oYKhTkobudSME7n06u-V-G-ZKNf3Cll0",
+            "email": "Sam.Rivera@example.com",
+            "organization": "Example Labs",
+            "plan": "Max",
+            "limits": [
+              {
+                "id": "five_hour",
+                "label": "5-hour",
+                "left": 100,
+                "resetsAt": "2026-12-13T09:00:00.000Z"
+              },
+              {
+                "id": "seven_day",
+                "label": "Weekly",
+                "left": 42,
+                "resetsAt": "2026-12-15T14:00:00.000Z"
+              },
+              {
+                "id": "seven_day_fable",
+                "label": "Weekly · Fable",
+                "left": 88,
+                "resetsAt": "2026-12-15T14:00:00.000Z"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "a ChatGPT sign-in with its email and plan",
+      "told": {
+        "id": "codex",
+        "provider": "openai-codex",
+        "label": "Codex",
+        "state": "shown",
+        "accounts": [
+          {
+            "key": "a1.JJm6stDIAzCGrxpIO2pgsA4FaJ3UIId3",
+            "email": "dev@example.com",
+            "plan": "Pro",
+            "limits": [
+              {
+                "id": "five_hour",
+                "label": "5-hour",
+                "left": 18,
+                "resetsAt": "2026-12-13T11:30:00.000Z"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "a proxy with several sign-ins: each its own, a label never keyed",
+      "told": {
+        "id": "claude-proxy",
+        "provider": "claude-subscription",
+        "label": "Claude via proxy",
+        "state": "shown",
+        "readAt": "2026-12-13T09:30:00.000Z",
+        "accounts": [
+          {
+            "email": "first@example.com",
+            "plan": "Pro",
+            "limits": [
+              {
+                "id": "five_hour",
+                "label": "5-hour",
+                "left": 50
+              }
+            ]
+          },
+          {
+            "limits": [
+              {
+                "id": "five_hour",
+                "label": "5-hour",
+                "left": 50
+              }
+            ]
+          },
+          {
+            "email": "expired@example.com",
+            "limits": [],
+            "problem": "read_failed"
+          }
+        ]
+      }
+    },
+    {
+      "name": "a key with a spend budget: its share, never its amounts",
+      "told": {
+        "id": "openrouter",
+        "provider": "openrouter",
+        "label": "OpenRouter",
+        "state": "shown",
+        "accounts": [],
+        "budgetLeft": 25
+      }
+    },
+    {
+      "name": "signed out",
+      "told": {
+        "id": "gemini",
+        "provider": "gemini",
+        "label": "Gemini",
+        "state": "signed_out",
+        "accounts": []
+      }
+    },
+    {
+      "name": "not read yet",
+      "told": {
+        "id": "antigravity",
+        "provider": "antigravity",
+        "label": "Antigravity",
+        "state": "reading",
+        "accounts": []
+      }
+    },
+    {
+      "name": "a failed read",
+      "told": {
+        "id": "openai",
+        "provider": "openai",
+        "label": "OpenAI",
+        "state": "read_failed",
+        "accounts": []
+      }
+    },
+    {
+      "name": "no limits reported",
+      "told": {
+        "id": "xai",
+        "provider": "xai",
+        "label": "xAI",
+        "state": "no_info",
+        "accounts": []
+      }
+    }
+  ],
+  "answer": {
+    "version": 1,
+    "providers": [
+      {
+        "id": "claude-subscription",
+        "provider": "claude-subscription",
+        "label": "Claude subscription",
+        "state": "shown",
+        "readAt": "2026-12-13T09:54:00.000Z",
+        "accounts": [
+          {
+            "key": "a1.oYKhTkobudSME7n06u-V-G-ZKNf3Cll0",
+            "email": "Sam.Rivera@example.com",
+            "organization": "Example Labs",
+            "plan": "Max",
+            "limits": [
+              {
+                "id": "five_hour",
+                "label": "5-hour",
+                "left": 100,
+                "resetsAt": "2026-12-13T09:00:00.000Z"
+              },
+              {
+                "id": "seven_day",
+                "label": "Weekly",
+                "left": 42,
+                "resetsAt": "2026-12-15T14:00:00.000Z"
+              },
+              {
+                "id": "seven_day_fable",
+                "label": "Weekly · Fable",
+                "left": 88,
+                "resetsAt": "2026-12-15T14:00:00.000Z"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "codex",
+        "provider": "openai-codex",
+        "label": "Codex",
+        "state": "shown",
+        "accounts": [
+          {
+            "key": "a1.JJm6stDIAzCGrxpIO2pgsA4FaJ3UIId3",
+            "email": "dev@example.com",
+            "plan": "Pro",
+            "limits": [
+              {
+                "id": "five_hour",
+                "label": "5-hour",
+                "left": 18,
+                "resetsAt": "2026-12-13T11:30:00.000Z"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "claude-proxy",
+        "provider": "claude-subscription",
+        "label": "Claude via proxy",
+        "state": "shown",
+        "readAt": "2026-12-13T09:30:00.000Z",
+        "accounts": [
+          {
+            "email": "first@example.com",
+            "plan": "Pro",
+            "limits": [
+              {
+                "id": "five_hour",
+                "label": "5-hour",
+                "left": 50
+              }
+            ]
+          },
+          {
+            "limits": [
+              {
+                "id": "five_hour",
+                "label": "5-hour",
+                "left": 50
+              }
+            ]
+          },
+          {
+            "email": "expired@example.com",
+            "limits": [],
+            "problem": "read_failed"
+          }
+        ]
+      },
+      {
+        "id": "openrouter",
+        "provider": "openrouter",
+        "label": "OpenRouter",
+        "state": "shown",
+        "accounts": [],
+        "budgetLeft": 25
+      },
+      {
+        "id": "gemini",
+        "provider": "gemini",
+        "label": "Gemini",
+        "state": "signed_out",
+        "accounts": []
+      },
+      {
+        "id": "antigravity",
+        "provider": "antigravity",
+        "label": "Antigravity",
+        "state": "reading",
+        "accounts": []
+      },
+      {
+        "id": "openai",
+        "provider": "openai",
+        "label": "OpenAI",
+        "state": "read_failed",
+        "accounts": []
+      },
+      {
+        "id": "xai",
+        "provider": "xai",
+        "label": "xAI",
+        "state": "no_info",
+        "accounts": []
+      }
+    ],
+    "now": "2026-12-13T10:00:00.000Z"
+  },
+  "phone": {
+    "receivedAt": "2026-12-13T10:02:00.000Z",
+    "parsed": {
+      "providers": [
+        {
+          "id": "claude-subscription",
+          "provider": "claude-subscription",
+          "label": "Claude subscription",
+          "state": "shown",
+          "readAt": 1797155760000,
+          "accounts": [
+            {
+              "key": "a1.oYKhTkobudSME7n06u-V-G-ZKNf3Cll0",
+              "email": "Sam.Rivera@example.com",
+              "organization": "Example Labs",
+              "plan": "Max",
+              "limits": [
+                {
+                  "id": "five_hour",
+                  "label": "5-hour",
+                  "left": 100,
+                  "resetsAt": 1797152520000
+                },
+                {
+                  "id": "seven_day",
+                  "label": "Weekly",
+                  "left": 42,
+                  "resetsAt": 1797343320000
+                },
+                {
+                  "id": "seven_day_fable",
+                  "label": "Weekly · Fable",
+                  "left": 88,
+                  "resetsAt": 1797343320000
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "codex",
+          "provider": "openai-codex",
+          "label": "Codex",
+          "state": "shown",
+          "accounts": [
+            {
+              "key": "a1.JJm6stDIAzCGrxpIO2pgsA4FaJ3UIId3",
+              "email": "dev@example.com",
+              "plan": "Pro",
+              "limits": [
+                {
+                  "id": "five_hour",
+                  "label": "5-hour",
+                  "left": 18,
+                  "resetsAt": 1797161520000
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "claude-proxy",
+          "provider": "claude-subscription",
+          "label": "Claude via proxy",
+          "state": "shown",
+          "readAt": 1797154320000,
+          "accounts": [
+            {
+              "email": "first@example.com",
+              "plan": "Pro",
+              "limits": [
+                {
+                  "id": "five_hour",
+                  "label": "5-hour",
+                  "left": 50
+                }
+              ]
+            },
+            {
+              "limits": [
+                {
+                  "id": "five_hour",
+                  "label": "5-hour",
+                  "left": 50
+                }
+              ]
+            },
+            {
+              "email": "expired@example.com",
+              "limits": [],
+              "problem": "read_failed"
+            }
+          ]
+        },
+        {
+          "id": "openrouter",
+          "provider": "openrouter",
+          "label": "OpenRouter",
+          "state": "shown",
+          "accounts": [],
+          "budgetLeft": 25
+        },
+        {
+          "id": "gemini",
+          "provider": "gemini",
+          "label": "Gemini",
+          "state": "signed_out",
+          "accounts": []
+        },
+        {
+          "id": "antigravity",
+          "provider": "antigravity",
+          "label": "Antigravity",
+          "state": "reading",
+          "accounts": []
+        },
+        {
+          "id": "openai",
+          "provider": "openai",
+          "label": "OpenAI",
+          "state": "read_failed",
+          "accounts": []
+        },
+        {
+          "id": "xai",
+          "provider": "xai",
+          "label": "xAI",
+          "state": "no_info",
+          "accounts": []
+        }
+      ]
+    }
+  }
+}

@@ -16,6 +16,7 @@ import type {
   ProviderLoginResult,
   ProviderUsage,
   UsageAccount,
+  UsageAccountIdentity,
   UsageProxyKeyResult
 } from '../../../../shared/providerAuth'
 import type { LlmModelOption, LlmProviderOption } from '../../../../shared/settings'
@@ -503,6 +504,32 @@ type Dependencies = {
   /** Whether this computer's Claude Code policy forbids added MCP servers (default `claudeMcpPolicyForbidsAdded`; tests). */
   mcpPolicy?: (claudeHome: string | undefined) => boolean
 }
+/** How long the account's name may take beside a usage read before the reading is kept without it. */
+const USAGE_ACCOUNT_MS = 3_000
+
+/**
+ * The claude.ai account a usage reading belongs to, from Claude Code's own `accountInfo()` on the same query (its email
+ * and organization, as Anthropic reports them): never read from its credentials. Undefined for a sign-in that is not
+ * claude.ai's (an API key, a cloud provider), when it names no email, or when it does not answer in time.
+ */
+export async function claudeUsageAccount(query: Pick<Query, 'accountInfo'> | undefined, aborted?: Promise<never>): Promise<UsageAccountIdentity | undefined> {
+  if (typeof query?.accountInfo !== 'function') return undefined
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    const late = new Promise<undefined>((resolve) => { timer = setTimeout(() => resolve(undefined), USAGE_ACCOUNT_MS) })
+    const info = await Promise.race([query.accountInfo(), late, ...(aborted ? [aborted] : [])])
+    if (!info || (info.apiProvider !== undefined && info.apiProvider !== 'firstParty')) return undefined
+    const email = typeof info.email === 'string' ? info.email.trim() : ''
+    if (!email || email.length > 254 || !email.includes('@') || /[\s\x00-\x1f\x7f]/.test(email)) return undefined
+    const organization = typeof info.organization === 'string' ? info.organization.trim() : ''
+    return { email, ...(organization && organization.length <= 128 && !/[\x00-\x1f\x7f]/.test(organization) ? { organization } : {}) }
+  } catch {
+    return undefined
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 /** How `claude auth status` names its sign-in methods, for display. */
 const CLAUDE_AUTH_METHOD_LABELS: Record<string, string> = {
   'claude.ai': 'Claude account',
@@ -2815,7 +2842,10 @@ export class ClaudeSubscriptionProviderService {
         aborted
       ])
       controller.signal.throwIfAborted()
-      return parseClaudeSubscriptionUsage(response)
+      const parsed = parseClaudeSubscriptionUsage(response)
+      // Who the limits belong to, as Claude Code reports its own sign-in; a reading never waits on it or fails for it.
+      const account = parsed.status === 'available' ? await claudeUsageAccount(query, aborted) : undefined
+      return account ? { ...parsed, signedInAs: account } : parsed
     } catch {
       return {
         ...unavailable,

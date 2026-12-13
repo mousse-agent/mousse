@@ -122,6 +122,12 @@ export function managedCodexUsage(signedIn: boolean, reported: { snapshot: RateL
   return { status: 'available', windows, ...(plan ? { plan } : {}), ...(resets ? { resets } : {}), ...(options.live ? {} : { readAt: new Date(reported.at).toISOString() }), ...link }
 }
 
+/** An email a sign-in reports, when it is one: trimmed, bounded, with no spaces or control characters. */
+export function usageEmail(value: string | null | undefined): string | undefined {
+  const email = typeof value === 'string' ? value.trim() : ''
+  return email && email.length <= 254 && email.includes('@') && !/[\s\x00-\x1f\x7f]/.test(email) ? email : undefined
+}
+
 /** A turn's snapshot younger than this is shown as it is; an older one is read again. */
 export const REPORTED_LIMITS_FRESH_MS = 5 * 60_000
 
@@ -421,12 +427,17 @@ export function createManagedCodexRuntime(context: DriverContext, deps: ManagedC
       const status = auth.status()
       if (status.state !== 'signed_in') return managedCodexUsage(false, undefined, Date.now())
       const identity = auth.identity()
+      // The ChatGPT account the sign-in reports, so another device can tell this account's limits from another's.
+      const owned = (usage: RuntimeUsage): RuntimeUsage => {
+        const email = usageEmail(status.email)
+        return email && usage.status === 'available' ? { ...usage, signedInAs: { email } } : usage
+      }
       const reported = codex.reportedRateLimits(identity)
-      if (reported && Date.now() - reported.at < REPORTED_LIMITS_FRESH_MS) return managedCodexUsage(true, reported, Date.now())
+      if (reported && Date.now() - reported.at < REPORTED_LIMITS_FRESH_MS) return owned(managedCodexUsage(true, reported, Date.now()))
       const live = await userCodexLimits(deps.userCodex?.(), status.email, signal)
-      if (!live) return managedCodexUsage(true, reported, Date.now())
+      if (!live) return owned(managedCodexUsage(true, reported, Date.now()))
       codex.keepRateLimits(live.snapshot, identity)
-      return managedCodexUsage(true, live, Date.now(), { live: true })
+      return owned(managedCodexUsage(true, live, Date.now(), { live: true }))
     },
     // The key of the CLIProxyAPI a route points at, which its usage is read through.
     usageProxyKey: routeProxyKey(() => route()?.baseUrl, () => deps.proxyKeys?.()),

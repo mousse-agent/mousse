@@ -171,6 +171,17 @@ export interface ProviderUsage {
   problem?: UsageProblem
   /** How the provider is signed in, for a pi-ai provider (an API key or OAuth). */
   authType?: ProviderAuthType
+  /**
+   * The signed-in account the limits belong to, as the provider itself reports it with the reading (never read from a
+   * credentials file). Absent when the provider does not say.
+   */
+  signedInAs?: UsageAccountIdentity
+}
+
+/** Who a reading's limits belong to, as the provider reports it: its email and organization, when it says. */
+export interface UsageAccountIdentity {
+  email?: string
+  organization?: string
 }
 
 /**

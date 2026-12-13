@@ -51,7 +51,10 @@ export const BRIDGE_REMOTE_METHODS = {
   // Disk usage totals by project, thread and kind: ids, names and byte counts only, never a path. Cached; a remote caller cannot force a rescan.
   'storage.usage': { capability: 'read', mutating: false },
   // Token and cost totals from the coding agents' logs on that computer: agents, models and numbers, never a path or log line.
-  'usage.history': { capability: 'read', mutating: false, ephemeral: true }
+  'usage.history': { capability: 'read', mutating: false, ephemeral: true },
+  // The limits of each provider this computer's Usage page lists, with the account each belongs to as the provider
+  // reports it (`deviceUsageLimits.ts`): shares left and resets, never a key, proxy, amount or path.
+  'usage.limits': { capability: 'read', mutating: false, ephemeral: true }
 } as const satisfies Record<string, { capability: NodeCapability; mutating: boolean; ephemeral?: boolean }>
 export type BridgeRemoteMethod = keyof typeof BRIDGE_REMOTE_METHODS
 /**

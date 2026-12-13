@@ -291,3 +291,23 @@ describe('Claude subscription account quota', () => {
     })
   })
 })
+
+describe('the account a usage reading belongs to', () => {
+  // Synthetic: Claude Code's own `accountInfo()` on the usage query; no credentials are read for it.
+  it('names the claude.ai account Claude Code reports, and keeps the reading when it cannot say', async () => {
+    const named = Object.assign(fakeQuery(), { accountInfo: vi.fn(async () => ({ email: 'sam@example.com', organization: 'Example Labs', apiProvider: 'firstParty' })) }) as unknown as Query
+    const one = fixture(() => named)
+    expect(await one.service.getUsage(one.home)).toMatchObject({ status: 'available', signedInAs: { email: 'sam@example.com', organization: 'Example Labs' } })
+
+    const failing = Object.assign(fakeQuery(), { accountInfo: vi.fn(async () => { throw new Error('no account') }) }) as unknown as Query
+    const two = fixture(() => failing)
+    const reading = await two.service.getUsage(two.home)
+    expect(reading.status).toBe('available')
+    expect(reading.signedInAs).toBeUndefined()
+
+    // A cloud sign-in is not a claude.ai account: nothing is named.
+    const cloud = Object.assign(fakeQuery(), { accountInfo: vi.fn(async () => ({ email: 'sam@example.com', apiProvider: 'bedrock' })) }) as unknown as Query
+    const three = fixture(() => cloud)
+    expect((await three.service.getUsage(three.home)).signedInAs).toBeUndefined()
+  })
+})

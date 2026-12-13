@@ -38,6 +38,7 @@ import { resolveThreadProjectPath } from '../../data/resolveActiveProjectPath'
 import type { ChatMessage, OrchestratorSendRequest, QueuedMessage, SubagentWorkspaceBinding, Thread, ThreadStartedFrom } from '../../../shared/types'
 import { defaultIntegrationActor } from '../../../shared/integrations/actor'
 import { resolveEffectiveSkills } from '../../integrations/catalog/EffectiveIntegrationResolver'
+import { profileUsageLimits } from './deviceUsageLimits'
 
 /** Chat modes a remote composer offers, as in the desktop composer's mode menu. */
 const REMOTE_CHAT_MODES = ['agent', 'build'] as const
@@ -267,6 +268,7 @@ export class MmsRemoteBackend implements RemoteBackendPort {
       }
     }
     if (method === 'projects.match') return mmsJson(await this.matchProject(params))
+    if (method === 'usage.limits') return mmsJson(await profileUsageLimits(this.services))
     const composer = await this.composer(method, params, caller)
     if (composer !== undefined) return mmsJson(composer)
     if (method === 'threads.create') {
