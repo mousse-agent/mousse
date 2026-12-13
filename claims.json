@@ -43,6 +43,20 @@
       "expiresAt": "2026-12-13T19:17:11.864Z"
     },
     {
+      "task": "fix-steer-while-turn-starts",
+      "session": "animatrix-k-c063c6",
+      "machine": "animatrix-k",
+      "branch": "fix-steer-while-turn-starts",
+      "paths": [
+        "src/mms/orchestrator/OrchestratorService.ts",
+        "src/mms/protocol/handlers.ts",
+        "src/mms/bridge/remote/MmsBackend.ts",
+        "src/mms/queue/ThreadMessageQueue.ts"
+      ],
+      "claimedAt": "2026-12-13T17:31:53.983Z",
+      "expiresAt": "2026-12-13T19:31:53.983Z"
+    },
+    {
       "task": "side-panel-keeps-thread-copy",
       "session": "animatrix-k-c735c5",
       "machine": "animatrix-k",
