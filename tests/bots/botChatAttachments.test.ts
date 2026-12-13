@@ -3,7 +3,7 @@
  * bot's files folder under `attachments/<date>/`, with a safe name and never over another file; a
  * pasted file first waits in the temporary folder, as it has no path of its own.
  */
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, truncateSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -62,6 +62,21 @@ describe('copyBotAttachments', () => {
     expect(() => copyBotAttachments(files, [kept, { name: 'gone.txt', path: join(base, 'owner', 'gone.txt') }], at)).toThrow('gone.txt is no longer there.')
     expect(() => copyBotAttachments(files, [kept, { name: 'owner', path: join(base, 'owner') }], at)).toThrow('owner is a folder. Attach the files in it instead.')
     expect(() => readdirSync(day())).toThrow()
+  })
+
+  // Rows: a file of the owner's (copied, so the bot never changes it, and held to the attach limit); a file this computer
+  // holds for the message (`held`: linked, and held to the larger limit of a file sent from another device).
+  it("copies the owner's own files and links a file held for the message, each to its own limit", () => {
+    const own = owned('notes.txt', 'mine')
+    const arrived = owned('clip.mp4', 'video')
+    const [copied, linked] = copyBotAttachments(files, [own, { ...arrived, held: true }], at)
+    expect(statSync(copied!.path).ino).not.toBe(statSync(own.path).ino)
+    expect(statSync(linked!.path).ino).toBe(statSync(arrived.path).ino)
+    // Over the attach limit: refused for the owner's file, taken for a held one.
+    const large = owned('large.bin', '')
+    truncateSync(large.path, MAX_BOT_CHAT_ATTACHMENT_BYTES + 1)
+    expect(() => copyBotAttachments(files, [large], at)).toThrow('large.bin is larger than 50 MB.')
+    expect(statSync(copyBotAttachments(files, [{ ...large, held: true }], at)[0]!.path).size).toBe(MAX_BOT_CHAT_ATTACHMENT_BYTES + 1)
   })
 
   it('removes copies made for a message that was never recorded', () => {

@@ -86,6 +86,7 @@ import { ROUTED_REPLY_BLOB_VERSION, isBotStreamKind, routedVersions, type Privat
 import { bridgeRemoteMethodNames } from '../bridge/remote/capabilities'
 import { remoteBotVersions } from '../bridge/remote/RemoteBots'
 import { threadFilesInfo } from '../../shared/bridge/threadFiles'
+import { botFilesInfo } from '../../shared/bots/personal/remoteFiles'
 import type { AgentReach, NodePolicy } from './store/nodePolicy'
 import type {
   AddonRecordStore,
@@ -836,6 +837,9 @@ export class NetService {
           // The files a message to a thread here may carry (`files` on `orchestrator.send` version 11, videos from version
           // 12): how many, how large together, and of which types. Absent: an older computer, whose threads take images only.
           threadFiles: threadFilesInfo(),
+          // The files a message to a bot here may carry (`bots.send.open`): one file and all of a message's files, in bytes.
+          // Absent: an older computer, which takes what its `bots.send.open` version says (50 MiB a file at version 2).
+          botFiles: botFilesInfo(),
           // `bridge.access.mine` is here, so a refusal of it is a refusal, not an older build.
           access: 1,
           // A device's Stop may name the run it saw (`orchestrator.abort`'s `runId`, on the device link and routed), and

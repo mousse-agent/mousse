@@ -25,7 +25,7 @@ import type { BotOwnerTurn } from '../../../shared/bots/personal/definition'
 import type { BotRelayNews } from '../../../shared/bots/personal/botMessages'
 import type { PermissionMode } from '../../../shared/permissionMode'
 import type { BotMemoryEntry, BotMemoryForgetResult, BotMemoryListing } from '../../../shared/bots/personal/memory'
-import { MAX_BOT_CHAT_ATTACHMENT_BYTES, MAX_BOT_CHAT_PAGE, type BotAskAnswer, type BotChatAttachment, type BotComputerChoice, type BotImageUsage, type BotModelOption, type BotRunsOnChoices, type BotShownRows, type BotSystemInstructions, type BotWebPicturePiece } from '../../../shared/bots/personal/methods'
+import { MAX_BOT_CHAT_ATTACHMENT_BYTES, MAX_BOT_CHAT_PAGE, type BotAskAnswer, type BotComputerChoice, type BotImageUsage, type BotModelOption, type BotRunsOnChoices, type BotShownRows, type BotSystemInstructions, type BotWebPicturePiece } from '../../../shared/bots/personal/methods'
 import { allPinned, isCustomSlotName, isPinned, plainLabel, shownPick, slotsAllOn, UNPICKED_SLOTS, withImagePick, withSlots } from '../../../shared/bots/personal/modelSlots'
 import type { BotImageOption } from '../images/BotImageMaker'
 import { openInside, sniffImage } from '../../bridge/remote/botFiles'
@@ -36,7 +36,7 @@ import { providerTakesImage } from '../../../shared/imageLimits'
 import type { ChatImageAttachment } from '../../../shared/types'
 import { BOT_CHAT_ATTACHMENT_TOOL } from '../../../shared/bots/personal/catalogue'
 import { botPickProviderOptions, type LlmProviderOption } from '../../../shared/settings'
-import { copyBotAttachments, removeBotAttachments, type SavedBotAttachment } from './attachments'
+import { copyBotAttachments, removeBotAttachments, type BotChatFile, type SavedBotAttachment } from './attachments'
 import { BotCreateModelRefused, BotEngineError, memoryLaneOf, type BotEngine } from '../activation/BotEngine'
 import type { BotMemoryAdmin } from '../seams'
 import type { BotQuestionRow, BotStore } from '../store/BotStore'
@@ -306,7 +306,7 @@ export function replyLine(quoted: QuotedMessage): string {
 interface BotChatSendInput {
   botId: string
   text: string
-  attachments?: BotChatAttachment[]
+  attachments?: BotChatFile[]
   clientRequestId: string
   replyTo?: string
   spoken?: true
@@ -986,7 +986,7 @@ export class BotChatService {
    * answer is then an ordinary reply to the chat. `undefined` when the question is no longer open (answered on another
    * device, or withdrawn): nothing is written.
    */
-  private answerWork(input: { botId: string; text: string; attachments?: BotChatAttachment[]; clientRequestId: string }, question: BotQuestionRow, choice?: string): BotChatMessage | 'chat' | undefined {
+  private answerWork(input: { botId: string; text: string; attachments?: BotChatFile[]; clientRequestId: string }, question: BotQuestionRow, choice?: string): BotChatMessage | 'chat' | undefined {
     if (this.workAnswerMode(question) === 'chat') return 'chat'
     const saved = input.attachments?.length ? copyBotAttachments(this.engine.filesFolder(input.botId), input.attachments, this.options.now()) : []
     const closed = new Error('question no longer open')

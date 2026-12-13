@@ -210,19 +210,21 @@ describe('bot method params', () => {
     bad('bots.stage', { botId: BOT, clientRequestId: 's1', offset: 0, dataB64: 'aGk=', name: 'a.png', size: 1 })
   })
 
-  it('takes a bot\'s file as large as one attached on its computer (50 MiB), sent or read, and nothing larger', () => {
+  it('takes a bot\'s file as large as one attached on its computer (50 MiB) ahead of a message or read back, and up to 2 GiB sent with one', () => {
     const STAGE = `bst_${'a'.repeat(32)}`
     const BLOB = `blb_${'c'.repeat(64)}`
-    // Each method's file size or offset: over the 25 MiB a computer took before, at the limit, and past it.
-    const rows: Array<[RemoteBotMethod, (bytes: number) => Record<string, unknown>]> = [
-      ['bots.stage', (size) => ({ botId: BOT, clientRequestId: 's1', offset: 0, dataB64: 'aGk=', name: 'a.png', size })],
-      ['bots.stage', (offset) => ({ botId: BOT, clientRequestId: 's2', offset, dataB64: 'aGk=', stage: STAGE })],
-      ['bots.send.open', (size) => ({ botId: BOT, send: `snd_${'b'.repeat(32)}`, items: [{ size, blob: BLOB }] })],
-      ['bots.chat.file', (offset) => ({ botId: BOT, path: 'clip.mov', offset })]
+    const GiB = 1024 ** 3
+    // Each method's file size or offset: over the 25 MiB a computer took before, at the method's limit, and past it.
+    const rows: Array<[RemoteBotMethod, number, (bytes: number) => Record<string, unknown>]> = [
+      ['bots.stage', MAX_BOT_CHAT_ATTACHMENT_BYTES, (size) => ({ botId: BOT, clientRequestId: 's1', offset: 0, dataB64: 'aGk=', name: 'a.png', size })],
+      ['bots.stage', MAX_BOT_CHAT_ATTACHMENT_BYTES, (offset) => ({ botId: BOT, clientRequestId: 's2', offset, dataB64: 'aGk=', stage: STAGE })],
+      // Its bytes go to disk as they come: a long video.
+      ['bots.send.open', 2 * GiB, (size) => ({ botId: BOT, send: `snd_${'b'.repeat(32)}`, items: [{ size, blob: BLOB }] })],
+      ['bots.chat.file', MAX_BOT_CHAT_ATTACHMENT_BYTES, (offset) => ({ botId: BOT, path: 'clip.mov', offset })]
     ]
-    for (const [method, params] of rows) {
-      for (const bytes of [25 * 1024 * 1024 + 1, MAX_BOT_CHAT_ATTACHMENT_BYTES]) expect(validateRemoteBotParams(method, params(bytes))).toBeTruthy()
-      bad(method, params(MAX_BOT_CHAT_ATTACHMENT_BYTES + 1))
+    for (const [method, limit, params] of rows) {
+      for (const bytes of [25 * 1024 * 1024 + 1, limit]) expect(validateRemoteBotParams(method, params(bytes))).toBeTruthy()
+      bad(method, params(limit + 1))
     }
   })
 

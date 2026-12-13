@@ -32,7 +32,7 @@ import { BOT_DEVICES_REFUSALS, MAX_BOT_DEVICES, REMOTE_BOT_REACH, botDeviceAcces
 import { modelPickProblem, modelRowsProblem } from '../../../shared/bots/personal/modelSlots'
 import type { BotModelPick, BotModelSlots } from '../../../shared/bots/personal/definition'
 import { botDevicesView, type BotDevicesSource } from '../../bots/deviceMethods'
-import { BOT_FILE_MAX_WIDTH, BOT_FILE_MIN_WIDTH, BOT_STAGE_PART_BYTES, REMOTE_BOT_FILE_BYTES, REMOTE_BOT_FILE_PAGE_BYTES, REMOTE_BOT_LARGE_FILE_BYTES, isBotFileRef, isBotFolderRef, isBotStageId, isShownFileRef, parseShownFileRef, shownFileRef } from '../../../shared/bots/personal/remoteFiles'
+import { BOT_FILE_MAX_WIDTH, BOT_FILE_MIN_WIDTH, BOT_STAGE_PART_BYTES, REMOTE_BOT_FILE_BYTES, REMOTE_BOT_FILE_PAGE_BYTES, REMOTE_BOT_LARGE_FILE_BYTES, REMOTE_BOT_SENT_FILE_BYTES, isBotFileRef, isBotFolderRef, isBotStageId, isShownFileRef, parseShownFileRef, shownFileRef } from '../../../shared/bots/personal/remoteFiles'
 import { WEB_PICTURE_MAX_BYTES } from '../../net-public/publicImageFetch'
 import { botFileRef, devicePictureFiles, listBotFolder, openInside, readBotFilePage, readShownPicture, remoteFileType, sniffImage } from './botFiles'
 import { shownInOwnWords, type ShowingMessage } from '../../bots/chat/messagePictures'
@@ -368,7 +368,8 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
       if (p.from !== undefined) ok(Array.isArray(p.from) && p.from.length > 0 && p.from.length <= MAX_THREAD_MESSAGE_FROM && p.from.every((node) => isId('node', node)) && new Set(p.from).size === p.from.length)
       break
     }
-    // A send of a message's files: its id, and each file's size and digest, in order.
+    // A send of a message's files: its id, and each file's size and digest, in order. A file may be a long video: its bytes
+    // are written to disk as they come, never held in memory.
     case 'bots.send.open': {
       ok(isSendId(p.send))
       const items = p.items
@@ -378,7 +379,7 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
           items.length <= MAX_BOT_CHAT_ATTACHMENTS &&
           items.every((item: unknown) => {
             const file = (item && typeof item === 'object' && !Array.isArray(item) ? item : {}) as Record<string, unknown>
-            return Object.keys(file).sort().join() === 'blob,size' && whole(file.size, 1, REMOTE_BOT_LARGE_FILE_BYTES) && isBlobId(file.blob)
+            return Object.keys(file).sort().join() === 'blob,size' && whole(file.size, 1, REMOTE_BOT_SENT_FILE_BYTES) && isBlobId(file.blob)
           })
       )
       break
@@ -1319,12 +1320,12 @@ export function remoteBotMethods(options: {
     if (!options.sends) throw new NetError('stream_unknown', 'That file is no longer held. Send it again.', { details: { reason: 'stage_not_found' } })
     return options.sends
   }
-  // A bot's file may be as large as one attached here, larger than a thread call's value.
+  // A bot's file may be a long video (`REMOTE_BOT_SENT_FILE_BYTES`), far larger than a thread call's value.
   const sendOpening = (p: Record<string, unknown>): { send: string; method: string; items: Array<{ size: number; blob: BlobId }>; item: number } => ({
     send: p.send as string,
     method: botSendMethod(botId(p)),
     items: p.items as Array<{ size: number; blob: BlobId }>,
-    item: REMOTE_BOT_LARGE_FILE_BYTES
+    item: REMOTE_BOT_SENT_FILE_BYTES
   })
   const sentIds = (p: Record<string, unknown>): string[] => ((p.sent as Array<{ stage: string }> | undefined) ?? []).map((file) => file.stage)
   /**
@@ -1590,7 +1591,8 @@ export function remoteBotMethods(options: {
       let kept = false
       try {
         // Checked again as it runs: each file must be one this device staged for this bot, whole and unused.
-        const files = staged.length ? takeStaged(context.caller.node, botId(p), staged) : sent.map((file) => ({ name: file.name, path: paths!.get(file.stage)! }))
+        // A send's file is this computer's own (`held`): the bot's copy is linked to it, not copied byte by byte.
+        const files = staged.length ? takeStaged(context.caller.node, botId(p), staged) : sent.map((file) => ({ name: file.name, path: paths!.get(file.stage)!, held: true as const }))
         // A retry with the same `clientRequestId` returns the first message and adds no second one. Each file is copied
         // into the bot's files folder before this answers.
         ;({ message } = await port.chatAccept({

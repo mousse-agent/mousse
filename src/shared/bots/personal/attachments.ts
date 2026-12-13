@@ -17,5 +17,5 @@ export function attachmentFileName(name: string): string {
  * bot of another computer.
  */
 export function attachmentTooLargeText(name: string, limit = MAX_BOT_CHAT_ATTACHMENT_BYTES): string {
-  return `${name} is larger than ${limit / 1024 / 1024} MB.`
+  return `${name} is larger than ${limit >= 1024 ** 3 ? `${limit / 1024 ** 3} GB` : `${limit / 1024 / 1024} MB`}.`
 }

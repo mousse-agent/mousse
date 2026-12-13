@@ -1237,10 +1237,18 @@ export const ROUTED_PAGES_TTL_MS = 60_000
 export const ROUTED_PAGES_PER_CALLER = 8
 export const ROUTED_PAGES_CALLER_BYTES = 32 * 1024 * 1024
 
-/** Staged values: one at most 25 MiB (the blob store's bound), per caller and in total, and how long each is kept. */
+/**
+ * Staged values: one at most 25 MiB (the blob store's bound), per caller and in total, and how long each is kept. A
+ * value of a send is written to disk as it arrives, never held in memory, so what a caller and all callers may hold is
+ * room on disk: per caller as much as a message's files to a bot may be (`REMOTE_BOT_SENT_BYTES` is this), and room
+ * for two such in all. A send is also refused when holding it would leave less than `ROUTED_STAGE_DISK_RESERVE_BYTES`
+ * free on that disk.
+ */
 export const ROUTED_STAGE_ITEM_BYTES = 25 * 1024 * 1024
-export const ROUTED_STAGE_CALLER_BYTES = 64 * 1024 * 1024
-export const ROUTED_STAGE_TOTAL_BYTES = 256 * 1024 * 1024
+export const ROUTED_STAGE_CALLER_BYTES = 4 * 1024 * 1024 * 1024
+export const ROUTED_STAGE_TOTAL_BYTES = 8 * 1024 * 1024 * 1024
+/** Free disk a send never takes: holding it must leave at least this much free where staged values are kept. */
+export const ROUTED_STAGE_DISK_RESERVE_BYTES = 1024 * 1024 * 1024
 export const ROUTED_STAGE_TTL_MS = 60 * 60 * 1000
 /**
  * One part of `routed.stage.part`: 32 KiB, under 44 KiB as base64, so a part and its keys fit one request. A value goes

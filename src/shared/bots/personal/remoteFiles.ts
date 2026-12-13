@@ -4,6 +4,7 @@
  * pages from the bot's files folder (`bots.chat.file`). These are the limits both sides hold to.
  */
 
+import { ROUTED_STAGE_CALLER_BYTES } from '../../bridge/routed'
 import { MAX_BOT_CHAT_ATTACHMENT_BYTES } from './methods'
 
 /**
@@ -19,6 +20,27 @@ export const REMOTE_BOT_LARGE_FILE_BYTES = MAX_BOT_CHAT_ATTACHMENT_BYTES
  * A computer that reports version 1 takes at most `REMOTE_BOT_FILE_BYTES`, and through `bots.stage` maybe no SVG.
  */
 export const BOT_LARGE_SEND_VERSION = 2
+/**
+ * The largest file another device sends a bot with a message (`bots.send.open`, its bytes on the bulk lane, written to
+ * disk as they come), on a computer whose `net.info` has `botFiles` (`botFilesInfo`): a long video. A computer without
+ * `botFiles` takes what its `bots.send.open` version says. `bots.stage` and reading a file back keep their limits.
+ */
+export const REMOTE_BOT_SENT_FILE_BYTES = 2 * 1024 * 1024 * 1024
+/** All the files of one such message together: what one device may hold staged on a computer at once. */
+export const REMOTE_BOT_SENT_BYTES = ROUTED_STAGE_CALLER_BYTES
+
+/** What `net.info` tells another device about the files a message to a bot here may carry (`bots.send.open`). */
+export interface BotFilesInfo {
+  v: 1
+  /** Bytes of one file. */
+  maxFileBytes: number
+  /** Bytes of all of one message's files together. */
+  maxBytes: number
+}
+
+export function botFilesInfo(): BotFilesInfo {
+  return { v: 1, maxFileBytes: REMOTE_BOT_SENT_FILE_BYTES, maxBytes: REMOTE_BOT_SENT_BYTES }
+}
 /** `bots.chat.file` version 3: a file up to `REMOTE_BOT_LARGE_FILE_BYTES`; before, at most `REMOTE_BOT_FILE_BYTES`. */
 export const BOT_LARGE_FILE_VERSION = 3
 /** One page of `bots.chat.file`: 40 KiB, under 55 KiB as base64, so a page fits one reply. */

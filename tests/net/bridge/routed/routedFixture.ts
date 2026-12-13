@@ -140,8 +140,8 @@ export function readStream(
 export interface RoutedOwnerOptions {
   caps?: NodeCapability[]
   maxMode?: PermissionMode
-  /** Offers `routed.stage`, with these limits (bytes). */
-  staging?: { item?: number; caller?: number; total?: number; ttlMs?: number }
+  /** Offers `routed.stage`, with these limits (bytes); `freeBytes` stands for the disk's free space. */
+  staging?: { item?: number; caller?: number; total?: number; ttlMs?: number; diskReserve?: number; freeBytes?: () => number | undefined }
   /** Offers `routed.stream.open`, backed by a real display adapter over the owner's own stores. */
   streams?:
     | boolean
@@ -193,6 +193,7 @@ export async function routedOwner(options: RoutedOwnerOptions = {}) {
         store: f.targetStore,
         clock,
         limits: options.staging,
+        ...(options.staging.freeBytes ? { freeBytes: options.staging.freeBytes } : {}),
         readInput: (ref, context) => f.targetArtifacts.input(ref, context, 'routed.stage'),
         folder: folder!
       })

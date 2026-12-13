@@ -69,6 +69,13 @@ export interface EngineStream {
    * it never holds a producer back.
    */
   ready?(): Promise<void>
+  /**
+   * Stops taking bytes for now: the other side is given no more room to send on this stream until `resume`, so a reader
+   * slower than the link (a disk) holds the sender back instead of keeping what comes in memory. What was already sent
+   * still arrives. A stream without them is read as fast as it comes.
+   */
+  pause?(): void
+  resume?(): void
   onData(listener: (bytes: Uint8Array) => void): void
   /** The other side's FIN (no reason) or a reset (with its reason). */
   onEnd(listener: (reason?: string) => void): void
