@@ -72,19 +72,6 @@
       ],
       "claimedAt": "2026-12-13T14:36:12.291Z",
       "expiresAt": "2026-12-13T16:36:12.291Z"
-    },
-    {
-      "task": "paste-sends-original-image",
-      "session": "animatrix-k-6cfcee",
-      "machine": "animatrix-k",
-      "branch": "paste-sends-original-image",
-      "paths": [
-        "src/renderer/utils/imageAttachments.ts",
-        "src/renderer/components/ChatComposer.tsx",
-        "src/main/clipboardOriginals.ts"
-      ],
-      "claimedAt": "2026-12-13T13:54:21.661Z",
-      "expiresAt": "2026-12-13T15:54:21.661Z"
     }
   ]
 }
