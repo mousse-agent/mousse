@@ -54,8 +54,10 @@ describe('a secret request in the transcript', () => {
     expect(show([{ type: 'text', text: secretOutcomeText(OUTCOMES[0][1]).text }], 'success')).toContain('as GITHUB_TOKEN.')
   })
 
-  it('shows a request the agent stopped waiting on as still open', () => {
-    expect(show(secretOutcomeText({ kind: 'waiting' }).text, 'success')).toContain('Still open')
+  it('shows a request the agent stopped waiting on as not answered in time, without pointing at a card', () => {
+    const line = show(secretOutcomeText({ kind: 'waiting' }).text, 'success')
+    expect(line).toContain('Not answered in time.')
+    expect(line).not.toContain('card above')
   })
 
   it('shows a declined request as not given', () => {

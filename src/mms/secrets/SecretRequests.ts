@@ -75,7 +75,7 @@ export class SecretRequests extends EventEmitter {
   }
 
   /** Puts a card in the thread and waits for the person. */
-  request(threadId: string, input: SecretRequestInput, options: { signal?: AbortSignal; timeoutMs?: number } = {}): Promise<SecretRequestOutcome> {
+  request(threadId: string, input: SecretRequestInput, options: { signal?: AbortSignal; timeoutMs?: number; detach?: boolean } = {}): Promise<SecretRequestOutcome> {
     const label = input.label.trim().slice(0, 120)
     const reason = input.reason.trim().slice(0, 600)
     const link = safeSecretLink(input.link)
@@ -122,7 +122,8 @@ export class SecretRequests extends EventEmitter {
         return
       }
       options.signal?.addEventListener('abort', onAbort, { once: true })
-      timer = setTimeout(detach, options.timeoutMs ?? this.options.waitMs?.() ?? SECRET_REQUEST_WAIT_MS)
+      // A bot's late answer has no inbox to reach: its request ends when the wait does.
+      timer = setTimeout(options.detach === false ? () => finish({ kind: 'ended', why: 'expired' }) : detach, options.timeoutMs ?? this.options.waitMs?.() ?? SECRET_REQUEST_WAIT_MS)
       timer.unref?.()
       this.emit('changed', { threadId, opened: { requestId, label } })
     })
@@ -239,6 +240,11 @@ export function secretOutcomeText(outcome: SecretRequestOutcome): { text: string
     case 'waiting':
       return { text: SECRET_REQUEST_WAITING_TEXT }
     case 'ended':
-      return { text: 'The secret request ended before the user answered (the turn stopped or ended). Nothing was stored.', isError: true }
+      return {
+        text: outcome.why === 'expired'
+          ? 'The user did not answer the secret request in time. Nothing was stored.'
+          : 'The secret request ended before the user answered (the turn stopped or ended). Nothing was stored.',
+        isError: true
+      }
   }
 }

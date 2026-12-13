@@ -142,6 +142,15 @@ describe('a secret request the agent stopped waiting on', () => {
     expect(posts).toEqual([])
   })
 
+  it("ends a bot's request when the wait runs out, since a bot has no inbox for a late answer", async () => {
+    vi.useFakeTimers()
+    const { requests } = fixture()
+    const pending = requests.request('t1', { label: 'Token', reason: 'Why' }, { detach: false })
+    await vi.advanceTimersByTimeAsync(10 * MINUTE)
+    expect(await pending).toEqual({ kind: 'ended', why: 'expired' })
+    expect(requests.list('t1')).toEqual([])
+  })
+
   it('waits as long as the setting says', async () => {
     vi.useFakeTimers()
     const { requests } = fixture(1)

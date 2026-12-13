@@ -33,10 +33,11 @@ export function SecretRequestRow({ input, output, status }: CustomToolRendererPr
   const label = typeof input.label === 'string' && input.label.trim() ? input.label.trim() : 'a secret'
   const waiting = status === 'pending' || status === 'streaming'
   const name = secretNameFromResult(output)
-  // The agent stopped waiting and carried on: the card stays open until the person answers it.
-  const stillOpen = !waiting && resultText(output).startsWith(SECRET_REQUEST_WAITING_TEXT.slice(0, 17))
-  const line = waiting || stillOpen
-    ? computer ? answerSecretOn(computer) : stillOpen ? 'Still open: enter it in the card above the message box.' : 'Waiting for you: enter it in the card above the message box.'
+  // The agent stopped waiting and carried on. The card may since have been answered, so the row says only what happened.
+  const leftOpen = !waiting && resultText(output).startsWith(SECRET_REQUEST_WAITING_TEXT.slice(0, 17))
+  const line = waiting
+    ? computer ? answerSecretOn(computer) : 'Waiting for you: enter it in the card above the message box.'
+    : leftOpen ? 'Not answered in time. The agent carried on and hears when you answer.'
     : status === 'success' && name ? `Given. Kept out of the chat as ${name}.` : 'Not given. Nothing was stored.'
   return (
     <p className="secret-request-row" data-testid="secret-request-row" role="status" title={waiting && computer ? SECRET_ELSEWHERE_HINT : undefined}>
