@@ -461,8 +461,9 @@ export class EngineHost {
 
   /**
    * Sends `read` whole: `{ t: 'blob', bytes, ...head }`, its bytes in chunks, then `{ t: 'done' }`. The caller is checked
-   * again before each chunk after the first, so a device blocked meanwhile gets nothing more; a reader that stops taking
-   * bytes does not keep the read open past the time its own read would give up. `release` runs however it ends.
+   * again before each chunk after the first, so a device blocked meanwhile gets nothing more. A reader that takes no
+   * chunk for `blobDeadlineMs` has the read ended; a slow link that keeps taking them is never cut off, however large the
+   * read. `release` runs however it ends.
    */
   private async sendWhole(
     channel: Channel,
@@ -476,7 +477,11 @@ export class EngineHost {
   ): Promise<void> {
     const { blobChunkBytes, blobDeadlineMs } = engineLimits()
     let late: ReturnType<typeof setTimeout> | undefined
-    const expired = new Promise<'late'>((resolve) => (late = setTimeout(() => resolve('late'), blobDeadlineMs)))
+    // Counted from the last chunk the reader took, not from the start.
+    const expired = (): Promise<'late'> => {
+      clearTimeout(late)
+      return new Promise<'late'>((resolve) => (late = setTimeout(() => resolve('late'), blobDeadlineMs)))
+    }
     try {
       channel.send({ t: 'blob', bytes: read.bytes, ...read.head })
       for (let at = 0; at < read.bytes; at += blobChunkBytes) {
@@ -485,7 +490,7 @@ export class EngineHost {
         const chunk = await read.chunk(at, Math.min(blobChunkBytes, read.bytes - at))
         if (!channel.isOpen()) return
         channel.send({ t: 'bytes' }, [chunk])
-        if ((await Promise.race([channel.drained(), expired])) === 'late') {
+        if ((await Promise.race([channel.drained(), expired()])) === 'late') {
           channel.reset('deadline_exceeded')
           return
         }

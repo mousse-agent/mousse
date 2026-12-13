@@ -277,7 +277,9 @@ export class EngineClient implements BridgeClient {
     let size = -1,
       received = 0
     await this.exchange('mousse.blob', { t: 'reply', id }, [], {
+      // From the last chunk that came, as the computer counts it.
       deadlineMs: engineLimits().blobDeadlineMs,
+      idle: true,
       signal: options?.signal,
       until: 'done',
       onMessage: (message) => {
@@ -299,7 +301,7 @@ export class EngineClient implements BridgeClient {
   /**
    * A bot's file read whole (`mousse.blob` `{ t: 'botFile', botId, path }`): its raw bytes in one stream, where
    * `bots.chat.file` carries 40 KiB of base64 per call. A stream larger than a bot's file may be, or that carries more
-   * than it said, is refused as it comes.
+   * than it said, is refused as it comes. It gives up only when nothing has come for `blobDeadlineMs`.
    */
   async getBotFile(botId: string, path: string, options?: { signal?: AbortSignal }): Promise<{ bytes: Uint8Array; mime: string; name: string }> {
     const chunks: Uint8Array[] = []
@@ -308,7 +310,9 @@ export class EngineClient implements BridgeClient {
       mime = 'application/octet-stream',
       name = ''
     await this.exchange('mousse.blob', { t: 'botFile', botId, path }, [], {
+      // From the last chunk that came: a file of up to 50 MiB on a slow link that keeps moving gets there.
       deadlineMs: engineLimits().blobDeadlineMs,
+      idle: true,
       signal: options?.signal,
       until: 'done',
       onMessage: (message) => {

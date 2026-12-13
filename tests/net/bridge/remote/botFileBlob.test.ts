@@ -208,4 +208,39 @@ describe('a reader that stops taking a bot file', () => {
       vi.useRealTimers()
     }
   })
+
+  it('is never cut off on a slow link that keeps taking chunks, however long the whole read takes', async () => {
+    vi.useFakeTimers()
+    try {
+      const { blobDeadlineMs, blobChunkBytes } = engineLimits()
+      let data: (bytes: Uint8Array) => void = () => undefined
+      const reset = vi.fn()
+      let written = 0
+      const stream: EngineStream = {
+        label: 'mousse.blob',
+        write: (bytes: Uint8Array) => void (written += bytes.byteLength),
+        end: () => undefined,
+        reset,
+        // Each chunk takes most of the deadline to go out: the whole read takes several deadlines.
+        ready: () => new Promise<void>((resolve) => setTimeout(resolve, blobDeadlineMs * 0.6)),
+        onData: (listener) => void (data = listener),
+        onEnd: () => undefined
+      }
+      let accept: (stream: EngineStream) => void = () => undefined
+      const release = vi.fn()
+      const bytes = 4 * blobChunkBytes
+      new EngineHost({ id: '1', peer: 'node', direction: 'inbound', onStream: (listener: typeof accept) => void (accept = listener), onClose: () => undefined } as never, {
+        caller: () => ({}) as never,
+        botFile: async () => ({ bytes, mime: 'image/png', name: 'a.png', read: async (_at: number, length: number) => new Uint8Array(length), check: () => undefined, release })
+      } as never)
+      accept(stream)
+      data(encodeMessage({ t: 'botFile', botId: 'bot-0123456789ab', path: 'a.png' }))
+      await vi.advanceTimersByTimeAsync(blobDeadlineMs * 3)
+      expect(reset).not.toHaveBeenCalled()
+      expect(release).toHaveBeenCalledOnce()
+      expect(written).toBeGreaterThan(bytes)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })
