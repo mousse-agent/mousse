@@ -16,6 +16,21 @@
       "expiresAt": "2026-12-12T19:14:10.334Z"
     },
     {
+      "task": "fix-owner-and-bot-close-browser-tabs",
+      "session": "animatrix-k-df2c95",
+      "machine": "animatrix-k",
+      "branch": "fix-owner-and-bot-close-browser-tabs",
+      "paths": [
+        "src/mms/browser/viewer",
+        "src/mms/bots/browser/BotTabs.ts",
+        "src/renderer/components/browser/ThreadBrowserView.tsx",
+        "src/renderer/components/bots/BotSidePanel.tsx",
+        "src/shared/browser/threadView.ts"
+      ],
+      "claimedAt": "2026-12-13T14:35:04.752Z",
+      "expiresAt": "2026-12-13T16:35:04.752Z"
+    },
+    {
       "task": "issue-3100-unknown-computer",
       "session": "animatrix-k-7925d9",
       "machine": "animatrix-k",
