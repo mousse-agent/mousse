@@ -450,6 +450,26 @@ describe('two devices, timing, and the routes a reply takes', () => {
     }
   })
 
+  it("a second tag that joins Alpha's turn before it reads it does not take the message Alpha writes for the first", async () => {
+    const studio = computer('Studio')
+    try {
+      await studio.f.bots.reconcileOnStartup()
+      const beta2 = (await createBot(studio.f, { name: 'Beta', reply: 'Hello.' })).botId
+      listed = [desk, mac, studio]
+      const first = await ownerWrites(desk, alpha, `${chip(mac, beta, 'Beta')} first`)
+      await outbox.pass()
+      // The owner writes again while Alpha still answers: the message joins that turn, unread so far.
+      await desk.f.bots.service.chatSend({ botId: alpha, text: `${chip(studio, beta2, 'Beta')} second`, clientRequestId: 'm-second' })
+      expect(desk.f.store.laneActivations(alpha, 'chat', ['queued'])).toEqual([])
+      expect(JSON.parse((await tool(desk, 'bot_send', first.prepared, first.payload.threadId, { bot: 'Beta', message: 'For the first tag.' })).text)).toMatchObject({ status: 'queued' })
+      await outbox.pass()
+      expect(botRows(mac, beta).map((row) => row?.message)).toEqual(['For the first tag.'])
+      expect(botRows(studio, beta2)).toEqual([])
+    } finally {
+      studio.f.close()
+    }
+  })
+
   it('a chip whose bot is no longer listed goes to no other bot of that name', async () => {
     const studio = computer('Studio')
     try {

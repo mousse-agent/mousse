@@ -12047,8 +12047,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const entry: OutboxEntry = {
       id: messageId, kind: target.kind, toName: target.name, text: message, at: new Date(this.now()).toISOString(), state: 'waiting', declined: [],
       ...(target.kind === 'reply' ? { node, to, replyTo: target.right.messageId } : {}),
-      // The owner's message that tagged the name: a computer that carried that tag sends this one the same way.
-      ...(target.kind === 'tag' && this.ownerMessageOf(row.id) ? { messageId: this.ownerMessageOf(row.id)! } : {})
+      // The owner's message that tagged the name, the newest the turn has read (one that joined it and is still unread is
+      // not what it answers): a computer that carried that tag sends this one the same way.
+      ...(target.kind === 'tag' && this.answeredOwnerMessageOf(row.id) ? { messageId: this.answeredOwnerMessageOf(row.id)! } : {})
     }
     const computer = target.kind === 'reply' ? target.computer : undefined
     // No row in the chat: the bot's own words say it, and `thread_send` tells it the message waits.
