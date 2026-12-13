@@ -16,7 +16,7 @@ const cli = {
   connection: { id: 'cli-1', clientType: 'cli', capabilities: new Set() }
 } as unknown as HandlerContext
 
-function router(devices: NodeId[] | undefined) {
+function router(devices: NodeId[] | undefined, pairings: NodeId[] = []) {
   const call = vi.fn(async () => ({}))
   const routed = new ThreadRouter({
     services: {} as never,
@@ -27,7 +27,8 @@ function router(devices: NodeId[] | undefined) {
       computers: () => [],
       online: () => false,
       name: () => 'the other computer',
-      accountDevices: () => devices
+      accountDevices: () => devices,
+      isEngine: (node: NodeId) => pairings.includes(node)
     },
     enabled: () => true,
     hub: {} as never,
@@ -62,6 +63,13 @@ describe('a thread address on a computer this one does not know', () => {
     const { routed, call } = router([PAIRED])
     await routed.dispatch(cli, 'threads.get', { threadId: qualifyId(PAIRED, 't1') })
     expect(call).toHaveBeenCalledWith(PAIRED, 'threads.get', expect.objectContaining({ threadId: 't1' }), expect.any(Object))
+  })
+
+  it('is not called unknown for a pairing that is not serving now (its key was replaced)', async () => {
+    const replaced = newId('node')
+    const { routed, call } = router([PAIRED], [replaced])
+    await routed.dispatch(cli, 'threads.get', { threadId: qualifyId(replaced, 't1') })
+    expect(call).toHaveBeenCalled()
   })
 
   it('is not called unknown while the list of devices cannot be read', async () => {
