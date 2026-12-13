@@ -18241,6 +18241,8 @@ export class OrchestratorService extends EventEmitter {
           conversationBranchId
         }
       }
+      // A failed turn sends no rows after this: a window's next check must still see the stamped rows as new.
+      session.noteTranscriptChanged()
     }
     this.activeTurn = turn
     // From here a Stop aborts the turn itself.
