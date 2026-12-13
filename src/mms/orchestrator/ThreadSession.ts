@@ -91,10 +91,29 @@ export interface ActiveTurnControl {
   takeExternalSteers?: () => SteerEntry[]
 }
 
+/**
+ * Counts transcript changes across every session of this process, so a session made again for the same thread never
+ * repeats a revision an earlier one gave out (`ThreadSession.transcriptRevision`).
+ */
+let transcriptRevisions = 0
+
 /** Mutable per-thread execution state owned by MMS. */
 export class ThreadSession {
   readonly threadId: string
-  messages: ChatMessage[] = []
+  /**
+   * Changes whenever the transcript or the queue may have changed what a window shows: the arrays are replaced, or a
+   * row is added, updated or removed (`noteTranscriptChanged`). Read for `thread.snapshot` `messagesMark` without
+   * walking the messages.
+   */
+  transcriptRevision = ++transcriptRevisions
+  private transcriptRows: ChatMessage[] = []
+  get messages(): ChatMessage[] {
+    return this.transcriptRows
+  }
+  set messages(value: ChatMessage[]) {
+    this.transcriptRows = value
+    this.noteTranscriptChanged()
+  }
   nativeContext: NativeLlmContext = createNativeContext()
   /**
    * Only on a copy read for the context gauge (`measuredSession`): the estimate of each active message, made in the
@@ -162,7 +181,14 @@ export class ThreadSession {
   failedConnectionRequest: import('../../shared/types').OrchestratorSendInput | null = null
   /** The mode limit the failed request was sent under (a device's), so its Retry runs under it too. */
   failedConnectionLimit: import('../../shared/permissionMode').PermissionMode | null = null
-  queue: QueuedMessage[] = []
+  private queueRows: QueuedMessage[] = []
+  get queue(): QueuedMessage[] {
+    return this.queueRows
+  }
+  set queue(value: QueuedMessage[]) {
+    this.queueRows = value
+    this.noteTranscriptChanged()
+  }
   /** When true, no further turns/drain may execute for this thread. */
   deleted = false
   /** Released from memory (`ThreadResidency`): a use of this object is re-resolved to the thread's current session. */
@@ -196,6 +222,11 @@ export class ThreadSession {
 
   constructor(threadId: string) {
     this.threadId = threadId
+  }
+
+  /** A message or queued item was added, updated or removed in place. */
+  noteTranscriptChanged(): void {
+    this.transcriptRevision = ++transcriptRevisions
   }
 
   isTurnActive(): boolean {

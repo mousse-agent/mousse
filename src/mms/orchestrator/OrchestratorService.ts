@@ -527,6 +527,11 @@ interface SnapshotFolder {
  * starts and ends, so its task's result says what changed there while it worked (`delegationResultReport`).
  */
 const SHARED_FOLDER_SNAPSHOTS_FILE = 'shared-folder-snapshots.json'
+/**
+ * Names this process in a transcript mark: session revisions start over when the service restarts, so a window must not
+ * take a mark from before the restart as one it still holds.
+ */
+const TRANSCRIPT_MARK_PROCESS = randomUUID().slice(0, 8)
 
 function readSharedFolderSnapshots(file: string): Record<string, { start?: string; end?: string }> {
   try {
@@ -1816,7 +1821,16 @@ export class OrchestratorService extends EventEmitter {
   private maskThreadSecrets(threadId: string, messages: readonly ChatMessage[]): void {
     const mask = this.secretMaskerFor?.(threadId)
     if (!mask) return
-    for (const message of messages) maskInPlace(message, mask)
+    let changed = false
+    for (const message of messages) if (maskInPlace(message, mask)) changed = true
+    if (changed) this.noteTranscriptChanged(threadId)
+  }
+
+  /** The thread's transcript or queue may show something new: a later `transcriptMark` differs from earlier ones. */
+  private noteTranscriptChanged(threadId: string, session?: ThreadSession): void {
+    session?.noteTranscriptChanged()
+    const loaded = this.loadedSession(threadId)
+    if (loaded && loaded !== session) loaded.noteTranscriptChanged()
   }
 
   /**
@@ -3013,10 +3027,14 @@ export class OrchestratorService extends EventEmitter {
       transcript = new TranscriptAssembler(
         {
           getMessage: (id) => session.messages.find((message) => message.id === id),
-          addMessage: (message) => { session.messages.push(message) },
+          addMessage: (message) => {
+            session.messages.push(message)
+            session.noteTranscriptChanged()
+          },
           updateMessage: (message) => {
             const index = session.messages.findIndex((entry) => entry.id === message.id)
             if (index !== -1) session.messages[index] = message
+            session.noteTranscriptChanged()
           },
           removeMessage: (id) => this.removeMessage(id),
           emitAdded: (message) => this.emitMessageAdded(message),
@@ -12221,7 +12239,8 @@ export class OrchestratorService extends EventEmitter {
       // its last full read it takes those items again, without finding the thread's folder (`peekUnchangedDurableQueue`).
       const unchanged = poll ? peekUnchangedDurableQueue(session.threadId) : undefined
       if (unchanged) {
-        session.queue = unchanged
+        // Kept when equal: a new copy of the same queue would change the transcript mark and make windows reload.
+        if (!isDeepStrictEqual(session.queue, unchanged)) session.queue = unchanged
         return
       }
       if (!this.threadStore.getThread(session.threadId)) return
@@ -13069,16 +13088,31 @@ export class OrchestratorService extends EventEmitter {
   }
 
   /**
-   * Read-only view of an already-loaded session's visible messages and pending queue, for cheap status hashing.
-   * Returns null when the session is not loaded; never hydrates runtimes or touches disk.
+   * A mark of a loaded thread's transcript and queue that changes when a message or queued item is added, removed or
+   * updated (`thread.snapshot` `messagesMark`). A window that holds the transcript and queue an answer carried need
+   * not read them again while the mark stays the same. Read from the session's revision, never from the messages:
+   * a window's status check asks for it often, on threads of any length. Null when the session is not loaded; never
+   * hydrates runtimes or touches disk.
    */
-  getLoadedTranscriptAndQueue(threadId: string): { messages: ChatMessage[]; queue: QueuedMessage[] } | null {
+  transcriptMark(threadId: string): string | null {
     const session = this.loadedSession(threadId)
     if (!session) return null
-    this.maskThreadSecrets(threadId, session.messages)
-    const messages = session.messages.filter((message) => !message.hidden)
-    const queue = this.withQueueWait(threadId, listPendingQueue(session.queue).filter((item) => !item.internal))
-    return { messages, queue }
+    // Why each pending message waits follows the turn, not a queue change: it is part of what the queue shows.
+    let waits = ''
+    for (const item of this.withQueueWait(threadId, listPendingQueue(session.queue).filter((item) => !item.internal))) {
+      waits += `${item.waitsFor ?? ''}${item.sendsNext ? 'n' : ''}${item.steerMissed ? 'm' : ''},`
+    }
+    return `${TRANSCRIPT_MARK_PROCESS}:${this.secretsGeneration}:${session.transcriptRevision}:${waits}`
+  }
+
+  /**
+   * Counts the times a value became a secret (`noteSecretsChanged`: stored, given to a thread or changed). It is masked
+   * in a loaded transcript only when that is next read, so every transcript mark changes with it and windows read the
+   * masked copy. Using or deleting a secret masks nothing new and leaves the marks.
+   */
+  private secretsGeneration = 0
+  noteSecretsChanged(): void {
+    this.secretsGeneration += 1
   }
 
   private emitQueueUpdated(threadId: string, items: QueuedMessage[]): void {
@@ -13086,6 +13120,7 @@ export class OrchestratorService extends EventEmitter {
     this.settleNotices?.touch(threadId)
     // Every change sends the whole queue: images past a preview budget go by name and type (`withImageBudget`).
     const pending = withImageBudget(listPendingQueue(items).filter((item) => !item.internal))
+    this.noteTranscriptChanged(threadId)
     const session = this.loadedSession(threadId)
     if (session) session.queueWaitShown = this.queueWaitOf(session) ?? null
     this.emit('queue-updated', { threadId, items: this.withQueueWait(threadId, pending) })
@@ -13137,6 +13172,7 @@ export class OrchestratorService extends EventEmitter {
   }
 
   private emitThreadMessages(threadId: string, messages: ChatMessage[], replace = false): void {
+    this.noteTranscriptChanged(threadId)
     this.maskThreadSecrets(threadId, messages)
     const visible = messages.filter((message) => !message.hidden).map((message) => this.shownMessage(threadId, message))
     this.emit('thread-messages', { threadId, messages: [...visible], ...(replace ? { replace: true } : {}) })
@@ -13155,6 +13191,7 @@ export class OrchestratorService extends EventEmitter {
   private emitTurnMessages(session: ThreadSession, rowsAtStart: ReadonlySet<ChatMessage>): void {
     const changed = session.messages.filter((message) => !rowsAtStart.has(message) && !message.hidden)
     if (!changed.length) return
+    this.noteTranscriptChanged(session.threadId, session)
     this.maskThreadSecrets(session.threadId, changed)
     this.emit('thread-messages', { threadId: session.threadId, messages: changed.map((message) => this.shownMessage(session.threadId, message)), partial: true })
   }
@@ -13162,6 +13199,7 @@ export class OrchestratorService extends EventEmitter {
   /** Always emit thread-scoped add; legacy `message` only for the bound session. */
   private emitMessageAdded(message: ChatMessage): void {
     const threadId = this.session.threadId
+    this.noteTranscriptChanged(threadId, this.session)
     this.maskThreadSecrets(threadId, [message])
     const shown = this.shownMessage(threadId, message)
     this.emit('thread-message', { threadId, message: shown })
@@ -13173,6 +13211,7 @@ export class OrchestratorService extends EventEmitter {
   /** Always emit thread-scoped update; legacy `message-updated` only for the bound session. */
   private emitMessageUpdated(message: ChatMessage): void {
     const threadId = this.session.threadId
+    this.noteTranscriptChanged(threadId, this.session)
     this.maskThreadSecrets(threadId, [message])
     const shown = this.shownMessage(threadId, message)
     this.emit('thread-message-updated', { threadId, message: shown })
@@ -15743,13 +15782,16 @@ export class OrchestratorService extends EventEmitter {
       assembler = new TranscriptAssembler(
         {
           getMessage: (id) => session.messages.find((message) => message.id === id),
+          // Streamed text can be shown a moment after it is written: the mark changes with the write itself.
           addMessage: (message) => {
             session.messages.push(message)
+            session.noteTranscriptChanged()
             this.noteRunningCommand(session, message)
           },
           updateMessage: (message) => {
             const index = session.messages.findIndex((entry) => entry.id === message.id)
             if (index !== -1) session.messages[index] = message
+            session.noteTranscriptChanged()
             this.noteRunningCommand(session, message)
           },
           removeMessage: (id) => this.removeMessage(id),
@@ -18210,6 +18252,8 @@ export class OrchestratorService extends EventEmitter {
           conversationBranchId
         }
       }
+      // A failed turn sends no rows after this: a window's next check must still see the stamped rows as new.
+      session.noteTranscriptChanged()
     }
     this.activeTurn = turn
     // From here a Stop aborts the turn itself.

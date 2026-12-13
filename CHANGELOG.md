@@ -9,6 +9,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Calls to another computer no longer fail as busy for minutes after a laptop wakes, and short busy spells are retried quietly.
 - After an update, Mousse shows what changed since the version you used before.
 - Settings lists what changed in every version.
+- Mousse no longer gets busy and slow while windows check on long threads.
 - Every device now shows which version of Mousse it runs, in Devices and in bots.
 - The Usage tab shows the current limits of your other computers.
 - Paired devices can read this computer's provider limits, split by account.

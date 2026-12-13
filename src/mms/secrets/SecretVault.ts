@@ -88,6 +88,8 @@ export interface SecretVaultOptions {
   removePath?(path: string): void
   /** The store changed (a secret added, used, deleted or expired). */
   changed?(): void
+  /** A value may now be masked that was not before: a secret was stored, given to a thread, or changed. */
+  masksGrew?(): void
   /** A single-use secret was used and deleted. */
   usedUp?(name: string, shareId: string | undefined): void
 }
@@ -235,7 +237,7 @@ export class SecretVault {
         ...(input.singleUse ? { singleUse: true as const } : {})
       }
     })
-    this.didChange()
+    this.didChange(true)
   }
 
   /** Lets a thread's agents use a saved secret by name (the person chose "Use saved" on its card). */
@@ -245,7 +247,7 @@ export class SecretVault {
     const current = meta[name] ?? { keep: 'saved' as const, createdAt: new Date(this.now()).toISOString(), threads: [] }
     if (current.threads.includes(threadId)) return
     this.writeMeta({ ...meta, [name]: { ...current, threads: [...current.threads, threadId] } })
-    this.didChange()
+    this.didChange(true)
   }
 
   /** Whether the thread's agents may use the secret by name. */
@@ -481,7 +483,7 @@ export class SecretVault {
 
   /** The store changed outside the vault (an automation's key was set): masks are rebuilt from the file. */
   refresh(): void {
-    this.didChange()
+    this.didChange(true)
   }
 
   /** Removes a file or folder; a failure is left to the caller to find on disk (`holdCopies` checks). */
@@ -494,7 +496,7 @@ export class SecretVault {
     }
   }
 
-  private didChange(): void {
+  private didChange(masksGrew = false): void {
     // A thread whose turn runs keeps masking every value it had: output still on its way may hold one just removed.
     const now = this.now()
     for (const [threadId, secrets] of this.known) {
@@ -510,6 +512,7 @@ export class SecretVault {
     this.known.clear()
     this.maskers.clear()
     this.syncFiles()
+    if (masksGrew) this.options.masksGrew?.()
     this.options.changed?.()
   }
 

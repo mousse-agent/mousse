@@ -1,4 +1,3 @@
-import { createHash, type Hash } from 'node:crypto'
 import { repositoryIdentitiesFor } from '../bridge/remote/repositoryIdentity'
 import { turnRunOf } from '../bridge/remote/turnRun'
 import { refreshProjectOrigin, withProjectOrigin } from '../sourceControl/projectOrigin'
@@ -255,66 +254,6 @@ export interface HandlerContext {
   globalSequence: () => number
   /** Optional: push a protocol event while a handler is running (e.g. auth prompts). */
   emitEvent?: (type: string, data: unknown, threadId?: string) => void
-}
-
-/** Folds `text` into a streaming SHA-256 hash with a separator so "ab"+"c" and "a"+"bc" differ. */
-function hashText(hash: Hash, text: string): void {
-  hash.update(text)
-  hash.update('\x1f')
-}
-
-/** Folds a message or queue field into a streaming SHA-256 hash without allocating serialized copies. */
-function hashField(hash: Hash, value: unknown, depth = 0): void {
-  if (typeof value === 'string') {
-    hashText(hash, `s${value.length}`)
-    hashText(hash, value)
-    return
-  }
-  if (typeof value !== 'object' || value === null) {
-    hashText(hash, `p${String(value)}`)
-    return
-  }
-  if (depth >= 4) {
-    hashText(hash, Array.isArray(value) ? `a${value.length}` : `o${Object.keys(value).length}`)
-    return
-  }
-  if (Array.isArray(value)) {
-    hashText(hash, `a${value.length}`)
-    for (let index = 0; index < value.length; index += 1) {
-      hashField(hash, value[index], depth + 1)
-    }
-    hashText(hash, ']')
-    return
-  }
-  const record = value as Record<string, unknown>
-  const keys = Object.keys(record)
-  hashText(hash, `o${keys.length}`)
-  for (let index = 0; index < keys.length; index += 1) {
-    const key = keys[index]
-    hashText(hash, key)
-    hashField(hash, record[key], depth + 1)
-  }
-  hashText(hash, '}')
-}
-
-/**
- * A mark of a loaded thread's transcript and queue that changes when a message or queued item is added, removed or
- * changes what it shows, read without copying or serializing them (`thread.snapshot` `messagesMark`). A window that
- * holds the transcript and queue an answer carried need not read them again while the mark stays the same.
- */
-export function transcriptMark(messages: readonly ChatMessage[], queue: readonly object[] = []): string {
-  const hash = createHash('sha256')
-  for (const rows of [messages, queue] as ReadonlyArray<readonly object[]>) {
-    for (const row of rows) {
-      for (const key of Object.keys(row)) {
-        hashText(hash, key)
-        hashField(hash, (row as unknown as Record<string, unknown>)[key])
-      }
-      hashText(hash, '|')
-    }
-    hashText(hash, '#')
-  }
-  return `${messages.length}:${queue.length}:${hash.digest('base64url')}`
 }
 
 /** A map keyed by thread id, without private threads unless the caller is on this computer. */
@@ -3320,7 +3259,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       // else is built: no agents, tasks, terminals, questions, every thread's turns or messages. A service that does
       // not know it answers in full, which carries the same fields.
       if (asOptionalBoolean(p.statusOnly, 'statusOnly') === true) {
-        const loaded = ctx.mms.orchestrator.getLoadedTranscriptAndQueue(threadId)
+        const mark = ctx.mms.orchestrator.transcriptMark(threadId)
         return {
           activity: ctx.mms.threadRuntimes.get(threadId)?.activity ?? 'idle',
           activeTurn: {
@@ -3331,7 +3270,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
           turnState: ctx.mms.orchestrator.getTurnState(threadId),
           // Whether the service holds a turn state for the thread, which a full answer tells by its `turnSnapshot`.
           turnHeld: Object.prototype.hasOwnProperty.call(ctx.mms.orchestrator.getTurnSnapshot(), threadId),
-          ...(loaded ? { messagesMark: transcriptMark(loaded.messages, loaded.queue) } : {}),
+          ...(mark ? { messagesMark: mark } : {}),
           revision: ctx.globalSequence()
         }
       }
@@ -3386,10 +3325,11 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const all = withTranscript ? ctx.mms.orchestrator.getMessages(threadId) : []
       const shown = newest ? newestPage(all, newest, ROUTED_SNAPSHOT_MESSAGE_BYTES) : { messages: all }
       const position = ctx.mms.threads.threadDbPosition(threadId)
+      const mark = ctx.mms.orchestrator.transcriptMark(threadId)
       return {
         ...common,
         // The mark of the transcript this answer carries, for a later `statusOnly` read to compare.
-        ...(withTranscript ? { messagesMark: transcriptMark(all, ctx.mms.orchestrator.listQueue(threadId)) } : {}),
+        ...(withTranscript && mark ? { messagesMark: mark } : {}),
         messages: withNewestImages(shown.messages),
         ...(shown.earlier ? { earlier: shown.earlier } : {}),
         queue: withTranscript ? withImageBudget(ctx.mms.orchestrator.listQueue(threadId)) : [],
