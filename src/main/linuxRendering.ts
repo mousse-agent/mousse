@@ -1,7 +1,8 @@
 import { existsSync } from 'node:fs'
+import { dropForeignAppImageMounts } from '../cli/appImageMounts'
 import { addToSwitchList, type SwitchCommandLine } from '../shared/chromiumSwitches'
 
-interface LinuxAppLauncher { relaunch(options: { args: string[] }): void; exit(code: number): void }
+interface LinuxAppLauncher { relaunch(options: { args: string[]; execPath?: string }): void; exit(code: number): void }
 
 /** Chromium reads switches only before a `--` argument. */
 function switchArgs(argv: readonly string[]): readonly string[] {
@@ -33,9 +34,22 @@ export function configureLinuxWindowing(app: LinuxAppLauncher, platform: NodeJS.
   // changing commandLine here would mix Wayland GTK with X11 Chromium surfaces.
   const args = argv.slice(1)
   if (ozone !== 'x11') args.splice(switchArgs(args).length, 0, '--ozone-platform=x11')
-  app.relaunch({ args })
+  app.relaunch(relaunchOptions(env, args))
   app.exit(0)
   return true
+}
+
+/** A packaged AppImage runs Mousse from a private mount that its runtime removes once this process exits, so a copy
+ * relaunched from `process.execPath` starts from a dead mount and crashes before it can log anything. Relaunch the
+ * AppImage file itself: its runtime mounts it again and sets the variables removed here, and the old mount leaves the
+ * search paths (as in daemonCommand). The relaunched copy inherits `env`. */
+function relaunchOptions(env: NodeJS.ProcessEnv, args: string[]): { args: string[]; execPath?: string } {
+  const appImage = env.APPIMAGE
+  if (!appImage) return { args }
+  for (const name of ['APPIMAGE', 'APPDIR', 'ARGV0', 'OWD']) delete env[name]
+  // Without APPDIR, every mount is foreign, this copy's own included.
+  dropForeignAppImageMounts(env, 'linux')
+  return { args, execPath: appImage }
 }
 
 /** Holds `WAYLAND_DISPLAY` across the Xwayland relaunch, while Chromium starts without it. */
