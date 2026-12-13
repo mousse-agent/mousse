@@ -67,11 +67,13 @@ function emptyGate(gate: string, ageMs: number): void {
 
 describe('a lifecycle gate on a full disk (#3077)', () => {
   it.each([
-    ['with hard links (the gate is published whole)', undefined],
-    ['on a file system without hard links (the gate is made in place)', 'EPERM']
-  ])('leaves nothing behind when its owner cannot be written, %s', (_name, link) => {
+    ['with hard links (the gate is published whole)', undefined, 0],
+    // The temporary file is written; the link fails; then the write of the gate made in place fails.
+    ['on a file system without hard links (the gate is made in place)', 'EPERM', 1]
+  ])('leaves nothing behind when its owner cannot be written, %s', (_name, link, writesBefore) => {
     const { store, gateDir, gate } = fixture()
     faults.link = link
+    faults.writesBefore = writesBefore
     faults.write = 'ENOSPC'
     expect(() => store.withGate('task', () => 'ran')).toThrow(/ENOSPC/)
     expect(existsSync(gate)).toBe(false)
