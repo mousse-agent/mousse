@@ -1526,8 +1526,8 @@ const api = {
       cb: (payload: {
         threadId: string
         messages: ChatMessage[]
-        agents: Agent[]
-        tasks: Task[]
+        agents?: Agent[]
+        tasks?: Task[]
         earlier?: { before: string; count: number }
       }) => void
     ): (() => void) => {
@@ -1536,8 +1536,8 @@ const api = {
         payload: {
           threadId: string
           messages: ChatMessage[]
-          agents: Agent[]
-          tasks: Task[]
+          agents?: Agent[]
+          tasks?: Task[]
           earlier?: { before: string; count: number }
         }
       ) => cb(payload)

@@ -17,6 +17,17 @@ function earlierOf(value: unknown): { before: string; count: number } | undefine
 }
 
 /**
+ * The thread's agents or tasks an `agents.updated` / `tasks.updated` event carries: the list, or undefined when the event
+ * has none. A thread of another computer whose list is too large for its stream sends only that it changed
+ * (`{ omitted: true, threadId }`, see `ThreadStreamAdapter`); that note is never the list (#3092).
+ */
+export function registryListOf(data: unknown, kind: 'agents' | 'tasks'): unknown[] | undefined {
+  if (Array.isArray(data)) return data
+  const list = (data as Record<string, unknown> | null | undefined)?.[kind]
+  return Array.isArray(list) ? list : undefined
+}
+
+/**
  * A thread list as the `threads:updated` channel carries it: `{ threads, version }` when the service versioned the
  * snapshot (a push or a `threads.list` reply), so the window can drop one older than a list it already holds;
  * the bare list otherwise.
@@ -204,17 +215,14 @@ export function bridgeProtocolEvent(
     case 'agents.updated': {
       // The existing renderer stores one selected thread's registry. Background
       // runtime updates remain available through snapshots but must not replace it.
-      if (isSelected) {
-        const agents = (event.data as { agents?: unknown })?.agents ?? event.data
-        broadcast('agents:updated', agents)
-      }
+      // A note without the list (`registryListOf`) is not sent: the window reads the thread again instead.
+      const agents = registryListOf(event.data, 'agents')
+      if (isSelected && agents) broadcast('agents:updated', agents)
       return true
     }
     case 'tasks.updated': {
-      if (isSelected) {
-        const tasks = (event.data as { tasks?: unknown })?.tasks ?? event.data
-        broadcast('tasks:updated', tasks)
-      }
+      const tasks = registryListOf(event.data, 'tasks')
+      if (isSelected && tasks) broadcast('tasks:updated', tasks)
       return true
     }
     case 'agent.spawned': {
@@ -518,11 +526,12 @@ export function broadcastThreadSnapshot(
   }
   // Selected thread: one combined view event so the renderer can apply
   // messages + agents + tasks in a single store update (avoids 3–4 paints).
+  // Agents and tasks go only as lists: anything else is left out, and the window keeps the ones it shows (#3092).
   broadcast('thread:view', {
     threadId,
     messages: snapshot.messages,
-    agents: snapshot.agents ?? [],
-    tasks: snapshot.tasks ?? [],
+    ...(Array.isArray(snapshot.agents) ? { agents: snapshot.agents } : {}),
+    ...(Array.isArray(snapshot.tasks) ? { tasks: snapshot.tasks } : {}),
     ...(snapshot.earlier ? { earlier: snapshot.earlier } : {})
   })
   if (snapshot.connectionFailed) {

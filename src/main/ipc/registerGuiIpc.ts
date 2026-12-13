@@ -80,6 +80,7 @@ import type { ProtocolEvent } from '../../mms/protocol'
 import {
   bridgeProtocolEvent,
   broadcastThreadSnapshot,
+  registryListOf,
   threadListPayload
 } from '../mms/protocolEventBridge'
 import { SettingsStore } from '../../mms/settings/SettingsStore'
@@ -297,6 +298,9 @@ let warmStartViewListening = false
 
 /** An update main could not hand to a window is followed by a catch-up this long after the first of a burst. */
 const UNDELIVERED_CATCH_UP_DELAY_MS = 1_000
+/** The catch-up reason for agents or tasks that changed without their list (#3092), and how long a burst is gathered. */
+const REGISTRY_OMITTED = 'registry-omitted'
+const REGISTRY_OMITTED_DELAY_MS = 1_000
 
 /** One thread's activity, sent alone (preload `threads.onActivityDelta`); `threads:activity` carries every thread's. */
 export const THREAD_ACTIVITY_DELTA_CHANNEL = 'threads:activity-delta'
@@ -1701,6 +1705,14 @@ export function registerGuiIpc(
     if (event.type === 'threads.updated') notificationThreads.note(binding.profileId, event.data)
     if (event.type === 'threads.row') notificationThreads.noteRow(binding.profileId, event.data)
     if (event.type === 'projects.updated') notificationThreads.noteProjects(binding.profileId, event.data)
+    // The shown thread's agents or tasks changed, but the note says only that (a list too large for another computer's
+    // stream): the window reads the thread again for them, once for a burst of such notes (#3092).
+    if (
+      (event.type === 'agents.updated' || event.type === 'tasks.updated') &&
+      event.threadId &&
+      event.threadId === senderPresentation.getActiveThreadId() &&
+      !registryListOf(event.data, event.type === 'agents.updated' ? 'agents' : 'tasks')
+    ) requestCatchUp(senderId, REGISTRY_OMITTED, REGISTRY_OMITTED_DELAY_MS)
     // routeWindowState already broadcast activity and turn state updates; bridging them again would duplicate every IPC.
     if (!routedState) {
       bridgeProtocolEvent(
@@ -1956,7 +1968,7 @@ export function registerGuiIpc(
    * Reasons after which the window may no longer hold what it was sent, or an older answer is not comparable: the
    * replay lost events, the connection or the service was replaced, the renderer started again.
    */
-  const WHOLE_TRANSCRIPT_REASONS = new Set(['gap', 'reconnected', 'renderer-replaced', 'gpu-replaced', 'service-reconnected', 'computer-retry'])
+  const WHOLE_TRANSCRIPT_REASONS = new Set(['gap', 'reconnected', 'renderer-replaced', 'gpu-replaced', 'service-reconnected', 'computer-retry', REGISTRY_OMITTED])
   const catchUpReasons = new Map<number, Set<string>>()
   /** Windows whose catch-up waits for their connection to be opened again, logged once each time. */
   const catchUpWaiting = new Set<number>()
