@@ -65,7 +65,7 @@ function providerOf(value: unknown): AccountUsage | undefined {
         return {
           ...base, status: 'available', windows: account.windows,
           ...(account.plan ? { plan: account.plan } : {}),
-          ...(signedInAs ? { signedInAs } : {}),
+          ...(signedInAs ? { signedInAs } : account.email ? { accountLabel: account.email } : {}),
           ...(account.key ? { account: account.key } : {})
         }
       }

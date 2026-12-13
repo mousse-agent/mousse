@@ -13,7 +13,7 @@ import { AlertTriangle, ExternalLink, RefreshCw } from '../lib/icons'
 import { useComputers } from '../lib/computers'
 import {
   ALL_COMPUTERS, THIS_COMPUTER, planCreditsLabel, resetsLabel, totalResets, formatResetLine, orderUsageWindows, remainingNow, rememberedUsageComputer, rememberUsageComputer, resetTooltip, shortUsageNote,
-  usageLevel, usageReadAtLabel, usageReadingTime, usageRows, usageRunningLow, usageSelection, type ComputerUsage, resetEffect, resetOutcomeText
+  usageLevel, usageReadAtLabel, usageReadingTime, usageRows, usageRunningLow, usageSelection, type AccountUsage, type ComputerUsage, resetEffect, resetOutcomeText
 } from '../lib/subscriptionUsage'
 import { useAppStore } from '../stores/appStore'
 import { localDeviceName } from './sideCard/deviceMenu'
@@ -127,7 +127,7 @@ const UsageProviderCard = memo(function UsageProviderCard({ collapseAccounts = f
   const multi = provider.accounts && provider.accounts.length > 1 ? provider.accounts : undefined
   const refreshThis = () => onRefresh(provider.id)
   // Another computer's card names the account its limits belong to, so the same provider on two computers is told apart.
-  const account = !local ? provider.signedInAs?.email : undefined
+  const account = !local ? provider.signedInAs?.email ?? (provider as AccountUsage).accountLabel : undefined
   return <SettingsGroup
     // A proxy is named in the gear's tooltip, not in the title.
     title={provider.source && !provider.proxy ? `${usageProviderTitle(provider)} · ${provider.source}` : usageProviderTitle(provider)}
@@ -282,16 +282,19 @@ export function SubscriptionUsageView({ usage, loading, failed, now, computers, 
   const [attentionOpen, setAttentionOpen] = useState<boolean>(() => rememberedSectionOpen('attention') ?? false)
   const readAt = usage ? usageReadingTime(usage.fetchedAt) : undefined
   const picked = computers ? usageSelection(selected ?? ALL_COMPUTERS, [THIS_COMPUTER, ...computers.others.map((other) => other.id)]) : THIS_COMPUTER
-  const readings: ComputerUsage[] = usage ? [{ id: THIS_COMPUTER, name: computers?.selfName ?? '', providers: usage.providers }, ...(computers ? remote ?? [] : [])] : []
+  // Each computer's hide rule applies to its own readings before accounts are matched across computers, so a reading
+  // hidden here never takes a shown one from another computer down with it.
   // A provider still on its way keeps its placeholder: whether Claude has the proxy's numbers is known only once read.
+  const shownHere = (usage?.providers ?? []).filter((provider) => !hiddenClaude(provider) || !!loadingIds?.has(provider.id))
   // Another computer's Claude has no proxy here: it is hidden only when that computer sent no numbers for it.
-  const fromOthers = new Set<ProviderUsage>(computers ? (remote ?? []).flatMap((reading) => reading.providers) : [])
-  const hiddenHere = (provider: ProviderUsage) => fromOthers.has(provider)
-    ? provider.id === CLAUDE_USAGE_ID && provider.windows.length === 0 && !provider.accounts?.length && !provider.signedOut && provider.status !== 'error'
-    : hiddenClaude(provider) && !loadingIds?.has(provider.id)
-  const rows = usageRows(readings, picked).filter(({ provider }) =>
-    (!providerFamily || usageProviderFamily(provider.id) === providerFamily) && !hiddenHere(provider)
-  )
+  const shownThere = (computers ? remote ?? [] : []).map((reading) => ({
+    ...reading,
+    providers: reading.providers.filter((provider) =>
+      !(provider.id === CLAUDE_USAGE_ID && provider.windows.length === 0 && !provider.accounts?.length && !provider.signedOut && provider.status !== 'error'))
+  }))
+  const fromOthers = new Set<ProviderUsage>(shownThere.flatMap((reading) => reading.providers))
+  const readings: ComputerUsage[] = usage ? [{ id: THIS_COMPUTER, name: computers?.selfName ?? '', providers: shownHere }, ...shownThere] : []
+  const rows = usageRows(readings, picked).filter(({ provider }) => !providerFamily || usageProviderFamily(provider.id) === providerFamily)
   const pickedOther = picked !== ALL_COMPUTERS && picked !== THIS_COMPUTER
   const pickedName = computers?.others.find((other) => other.id === picked)?.name ?? 'That computer'
   const pickedStatus = pickedOther ? remoteStatus?.[picked] : undefined

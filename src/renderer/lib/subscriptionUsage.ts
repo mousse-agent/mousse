@@ -209,7 +209,11 @@ export const ALL_COMPUTERS = 'all'
 export const THIS_COMPUTER = 'self'
 
 /** A provider as one computer reported it; `account` is an opaque key of the signed-in account, when reported. */
-export type AccountUsage = ProviderUsage & { account?: string }
+export type AccountUsage = ProviderUsage & {
+  account?: string
+  /** Another computer's single sign-in as its proxy names it (an email): shown on the card, never matched across computers. */
+  accountLabel?: string
+}
 
 /** One computer's reading: this computer (`self`) or another, by its node. */
 export interface ComputerUsage {

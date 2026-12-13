@@ -446,6 +446,20 @@ describe('several computers', () => {
     expect([...html.matchAll(/data-testid="usage-provider-computer"/g)]).toHaveLength(2)
   })
 
+  it("All computers: this computer's hidden Claude never hides the same account's card from another computer", () => {
+    const account = { email: 'sam@example.com', organization: 'Labs' }
+    const hiddenHere = { id: 'claude-subscription', label: 'Claude subscription', status: 'available' as const, windows: [], signedInAs: account }
+    const there = { id: 'claude-subscription', label: 'Claude subscription', status: 'available' as const, signedInAs: account, account: 'a1.k', readAt: '2026-11-05T11:00:00Z', windows: [{ id: 'seven_day', label: 'Weekly', remainingPercent: 41 }] }
+    const html = view({ computers, usage: response([hiddenHere]), remote: [{ id: 'n2', name: 'Studio', providers: [there] }] })
+    expect(windows(html)).toEqual(['41'])
+  })
+
+  it("another computer's single proxy sign-in shows its email on the card, unmatched", () => {
+    const there = { id: 'codex', label: 'Codex', status: 'available' as const, accountLabel: 'me@example.com', windows: [{ id: 'five_hour', label: '5-hour', remainingPercent: 50 }] }
+    const html = view({ computers, selected: 'n2', remote: [{ id: 'n2', name: 'Studio', providers: [there] }] })
+    expect(html).toContain('data-testid="usage-provider-account">me@example.com')
+  })
+
   it('a provider without an account is never merged, and one computer alone names none', () => {
     const plain: ComputerUsage[] = [{ id: THIS_COMPUTER, name: 'Animatrix', providers: [claude] }, { id: 'n2', name: 'Studio', providers: [claude] }]
     expect(usageRows(plain, ALL_COMPUTERS)).toHaveLength(2)
