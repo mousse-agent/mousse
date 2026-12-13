@@ -72,7 +72,7 @@ import { OwnerNameRefused } from '../settings/OwnerAddress'
 import type { ScheduledConfigSection } from '../config/types'
 import { AppError, createErrorProvider, knownAppError } from '../../shared/errors'
 import type { DiscardedCopy, GitOperationHandle } from '../git/GitService'
-import { listClaimedQueue, listPendingQueue, QueueConflictError, QueueValidationError } from '../queue/ThreadMessageQueue'
+import { listClaimedQueue, listPendingQueue, personSteerRefusal, QueueConflictError, QueueValidationError } from '../queue/ThreadMessageQueue'
 import { readDurableQueue } from '../queue/durableQueue'
 import { describeQuestionAnswers, formatQuestionAnswersMessage, formatQuestionDismissMessage } from '../orchestrator/OrchestratorService'
 import { answerMessageImages, answersWithImagePaths, attachmentsForQuestions, removeAnswerImages, saveAnswerImages } from '../orchestrator/questionAttachments'
@@ -4127,7 +4127,14 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const limit = deviceLimit(ctx)
       // A thread released from memory is read off the event loop before the Steer reaches it.
       if (!ctx.mms.orchestrator.hasSession(threadId) && ctx.mms.threads.getThread(threadId)) await ctx.mms.orchestrator.ensureSessionLoaded(threadId).catch(() => undefined)
-      const sent = queueRpc(() => ctx.mms.orchestrator.promoteQueueItem(threadId, itemId, { expectedRevision, expectedRunId, sender: turnSenderOf(ctx), ...(limit ? { permissionCeiling: limit } : {}) }))
+      // A refusal says why in plain words, with its stable code (`personSteerRefusal`).
+      const sent = queueRpc(() => {
+        try {
+          return ctx.mms.orchestrator.promoteQueueItem(threadId, itemId, { expectedRevision, expectedRunId, sender: turnSenderOf(ctx), ...(limit ? { permissionCeiling: limit } : {}) })
+        } catch (error) {
+          throw personSteerRefusal(error)
+        }
+      })
       return { ok: sent.ok, ...(sent.notice ? { notice: sent.notice } : {}), items: withImageBudget(ctx.mms.orchestrator.listQueue(threadId)) }
     }
     case 'orchestrator.contextUsage': {

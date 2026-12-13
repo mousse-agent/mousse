@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- A message you send from your phone or another computer while a reply is starting now joins that reply instead of failing with an error.
 - You can now close a browser a bot's thread left open, and a bot can close its own old tabs.
 - Pictures and files from another computer load faster: each comes in one stream instead of many small pieces.
 - A bot only says it closed a tab once it is really closed, and can close a browser its thread's subagents left open.
