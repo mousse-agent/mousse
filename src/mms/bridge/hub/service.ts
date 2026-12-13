@@ -1026,6 +1026,10 @@ export class BridgeHub {
   usageHistory(target: NodeId, request: BridgeRemoteParams['usage.history']): Promise<unknown> {
     return this.call(target, 'usage.history', request, { deadlineMs: USAGE_HISTORY_DEADLINE_MS })
   }
+  /** The other computer's current provider limits, by account, from the readings it keeps for its own Usage page. */
+  usageLimits(target: NodeId): Promise<unknown> {
+    return this.call(target, 'usage.limits', {})
+  }
   get(ref: BridgeEntityRef): Promise<unknown> {
     return this.call(ref.nodeId, 'threads.get', { threadId: ref.entityId })
   }

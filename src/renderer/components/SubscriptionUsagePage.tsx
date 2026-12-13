@@ -8,6 +8,7 @@ import { paceRemaining } from '../lib/usagePace'
 import { accountTrendProviders, type LimitTrend, type LimitTrendRange } from '../../shared/limitTrends'
 import { LimitTrendsReplyError, parseLimitTrends } from '../lib/limitTrends'
 import { machineStatusLabel } from '../lib/storageUsage'
+import { parseRemoteUsageLimits, remoteUsageFailure } from '../lib/remoteUsageLimits'
 import { AlertTriangle, ExternalLink, RefreshCw } from '../lib/icons'
 import { useComputers } from '../lib/computers'
 import {
@@ -125,12 +126,15 @@ const UsageProviderCard = memo(function UsageProviderCard({ collapseAccounts = f
   // Several sign-ins (a proxy): a summary strip and a table instead of one bar per window.
   const multi = provider.accounts && provider.accounts.length > 1 ? provider.accounts : undefined
   const refreshThis = () => onRefresh(provider.id)
+  // Another computer's card names the account its limits belong to, so the same provider on two computers is told apart.
+  const account = !local ? provider.signedInAs?.email : undefined
   return <SettingsGroup
     // A proxy is named in the gear's tooltip, not in the title.
     title={provider.source && !provider.proxy ? `${usageProviderTitle(provider)} · ${provider.source}` : usageProviderTitle(provider)}
     icon={providerLogo(provider.id)}
-    titleAction={provider.plan || multi || planCreditsLabel(provider.planCredits) || resetsLabel(provider.resets) || (provider.proxy && onSaveProxyKey && onClearProxyKey && local)
+    titleAction={account || provider.plan || multi || planCreditsLabel(provider.planCredits) || resetsLabel(provider.resets) || (provider.proxy && onSaveProxyKey && onClearProxyKey && local)
       ? <>
+          {account && <span className="usage-provider-plan settings-muted" data-testid="usage-provider-account">{account}</span>}
           {provider.plan && <span className="usage-provider-plan settings-muted" data-testid="usage-provider-plan">{provider.plan}</span>}
           {!multi && planCreditsLabel(provider.planCredits) && <span className="usage-provider-plan settings-muted" data-testid="usage-provider-credits">{planCreditsLabel(provider.planCredits)}</span>}
           {multi && provider.proxy && <span className="usage-provider-plan settings-muted" data-testid="usage-provider-source">via CLI API proxy</span>}
@@ -184,6 +188,12 @@ export function hiddenClaude(provider: ProviderUsage): boolean {
   return !provider.proxy || (provider.windows.length === 0 && !provider.accounts?.length)
 }
 
+/** Another computer's limits on their way (`loading`), or why they could not be read (`failed`). */
+export interface RemoteUsageStatus {
+  loading?: boolean
+  failed?: string
+}
+
 export interface SubscriptionUsageViewProps {
   /** The last reading, kept after a failed refresh. Null before the first one arrives. */
   usage: ProvidersUsageResponse | null
@@ -198,6 +208,8 @@ export interface SubscriptionUsageViewProps {
   onSelect?: (value: string) => void
   /** Other computers' readings, by node id, when they share them. */
   remote?: readonly ComputerUsage[]
+  /** Other computers whose limits are still on their way, or could not be read (why and what to do, in one line). */
+  remoteStatus?: Readonly<Record<string, RemoteUsageStatus>>
   /** Reads every provider again (Refresh all, Retry). */
   onRefresh: () => void
   /** Reads one of this computer's providers again from its Refresh button or after a reset. */
@@ -227,7 +239,7 @@ export interface SubscriptionUsageViewProps {
   onTab?: (tab: UsageTab) => void
 }
 
-export function SubscriptionUsageView({ usage, loading, failed, now, computers, selected, onSelect, remote, onRefresh, onRefreshProvider, refreshingIds, onManage, onSaveProxyKey, onClearProxyKey, loadingIds, onReconnect, hidden, rowActions, onUseReset, history, limitTrends, toolbar, providerFamily, tab = 'history', onTab }: SubscriptionUsageViewProps) {
+export function SubscriptionUsageView({ usage, loading, failed, now, computers, selected, onSelect, remote, remoteStatus, onRefresh, onRefreshProvider, refreshingIds, onManage, onSaveProxyKey, onClearProxyKey, loadingIds, onReconnect, hidden, rowActions, onUseReset, history, limitTrends, toolbar, providerFamily, tab = 'history', onTab }: SubscriptionUsageViewProps) {
   // One provider read again when the page can, else all of them.
   const refreshOne = useCallback((providerId: string) => (onRefreshProvider ? onRefreshProvider(providerId) : onRefresh()), [onRefreshProvider, onRefresh])
   const [showHidden, setShowHidden] = useState(false)
@@ -272,11 +284,22 @@ export function SubscriptionUsageView({ usage, loading, failed, now, computers, 
   const picked = computers ? usageSelection(selected ?? ALL_COMPUTERS, [THIS_COMPUTER, ...computers.others.map((other) => other.id)]) : THIS_COMPUTER
   const readings: ComputerUsage[] = usage ? [{ id: THIS_COMPUTER, name: computers?.selfName ?? '', providers: usage.providers }, ...(computers ? remote ?? [] : [])] : []
   // A provider still on its way keeps its placeholder: whether Claude has the proxy's numbers is known only once read.
+  // Another computer's Claude has no proxy here: it is hidden only when that computer sent no numbers for it.
+  const fromOthers = new Set<ProviderUsage>(computers ? (remote ?? []).flatMap((reading) => reading.providers) : [])
+  const hiddenHere = (provider: ProviderUsage) => fromOthers.has(provider)
+    ? provider.id === CLAUDE_USAGE_ID && provider.windows.length === 0 && !provider.accounts?.length && !provider.signedOut && provider.status !== 'error'
+    : hiddenClaude(provider) && !loadingIds?.has(provider.id)
   const rows = usageRows(readings, picked).filter(({ provider }) =>
-    (!providerFamily || usageProviderFamily(provider.id) === providerFamily) &&
-    (!hiddenClaude(provider) || !!loadingIds?.has(provider.id))
+    (!providerFamily || usageProviderFamily(provider.id) === providerFamily) && !hiddenHere(provider)
   )
   const pickedOther = picked !== ALL_COMPUTERS && picked !== THIS_COMPUTER
+  const pickedName = computers?.others.find((other) => other.id === picked)?.name ?? 'That computer'
+  const pickedStatus = pickedOther ? remoteStatus?.[picked] : undefined
+  const pickedWaiting = pickedOther && !!pickedStatus?.loading && !remote?.some((reading) => reading.id === picked)
+  // Why another computer's limits are missing: the picked one's alone, or every one that failed in All computers.
+  const remoteNotes = picked === ALL_COMPUTERS
+    ? (computers?.others ?? []).flatMap((other) => (remoteStatus?.[other.id]?.failed ? [{ id: other.id, text: remoteStatus[other.id]!.failed! }] : []))
+    : []
   const localRow = (row: { provider: ProviderUsage; computerName?: string }) =>
     !pickedOther && (!row.computerName || row.computerName === computers?.selfName) &&
     !!usage?.providers.some((provider) => provider.id === row.provider.id)
@@ -300,8 +323,8 @@ export function SubscriptionUsageView({ usage, loading, failed, now, computers, 
     {...(row.computerName ? { computerName: row.computerName } : {})}
     loading={row.loading}
     hidden={isHidden(row)}
-    {...(rowActions ? { actions: rowActions } : {})}
-    {...(onReconnect ? { onReconnect } : {})}
+    {...(rowActions && !pickedOther ? { actions: rowActions } : {})}
+    {...(onReconnect && !pickedOther ? { onReconnect } : {})}
     {...(onRefreshProvider && localRow(row) ? { onRefresh: refreshOne, refreshing: !!refreshingIds?.has(row.provider.id) } : {})}
   />
   const otherShown = otherOpen ?? subscriptions.length === 0
@@ -367,7 +390,12 @@ export function SubscriptionUsageView({ usage, loading, failed, now, computers, 
             <button type="button" className="settings-btn" data-testid="usage-retry" onClick={onRefresh} disabled={loading}>Retry</button>
           </p>}
           {!usage && loading && <DelayedLoader label="Loading usage" className="usage-loader" data-testid="usage-loading" />}
-          {usage && rows.length === 0 && !loading && <p className="settings-muted usage-empty" data-testid="usage-empty">{pickedOther ? 'No usage shared yet.' : providerFamily ? 'No limits reported for this provider.' : 'No subscription providers are connected.'}</p>}
+          {pickedWaiting && <DelayedLoader label={`Loading ${pickedName}’s limits`} className="usage-loader" data-testid="usage-remote-loading" />}
+          {usage && rows.length === 0 && !loading && !pickedWaiting && <p className="settings-muted usage-empty" data-testid="usage-empty">{
+            pickedStatus?.failed ? pickedStatus.failed
+              : providerFamily ? 'No limits reported for this provider.'
+                : pickedOther ? `${pickedName} has no providers with limits.` : 'No subscription providers are connected.'
+          }</p>}
           {subscriptions.map((row) => {
             const { key, provider, computerName, loading: waiting } = row
             // Proxy controls act on this computer's Claude only.
@@ -399,6 +427,7 @@ export function SubscriptionUsageView({ usage, loading, failed, now, computers, 
           {attention.length > 0 && <UsageCollapsibleSection id="usage-attention" title="Needs attention" count={attention.length} open={attentionOpen} onToggle={toggleAttention} dimmed>
             {attention.map((row) => listRow('attention', row))}
           </UsageCollapsibleSection>}
+          {remoteNotes.map((note) => <p key={note.id} className="settings-muted usage-remote-note" data-testid="usage-remote-note">{note.text}</p>)}
           {hiddenCount > 0 && <p className="usage-hidden-footer settings-muted" data-testid="usage-hidden-footer">
             {hiddenCount} hidden · <button type="button" className="usage-text-btn" data-testid="usage-hidden-toggle" onClick={() => setShowHidden((value) => !value)}>{showHidden ? 'Hide' : 'Show'}</button>
           </p>}
@@ -475,6 +504,42 @@ export function SubscriptionUsagePage({ onClose }: { onClose: () => void }) {
       .catch((error: unknown) => { if (current) setTrendRead({ source: trendSource, range: trendRange, trends: [], failed: trendFailure(error) }) })
     return () => { current = false }
   }, [tab, trendRange, trendNode, trendSource, busy, trendTick])
+  // Other computers' current limits, each read from that computer itself (`usage.limits`), while Limits shows them:
+  // the picked one, or every one online in All computers. A failed read says why instead of showing an older reading.
+  const remoteTargets = tab !== 'limits' ? [] : effective === ALL_COMPUTERS ? others : others.filter((other) => other.id === effective)
+  const remoteKey = remoteTargets.map((other) => `${other.id}\u0000${other.name}`).join('\u0001')
+  const [remoteReads, setRemoteReads] = useState<Readonly<Record<string, ComputerUsage>>>({})
+  const [remoteStatus, setRemoteStatus] = useState<Readonly<Record<string, RemoteUsageStatus>>>({})
+  const [remoteTick, setRemoteTick] = useState(0)
+  useEffect(() => {
+    if (!remoteKey) return
+    const timer = setInterval(() => setRemoteTick((tick) => tick + 1), USAGE_REFRESH_MS)
+    return () => clearInterval(timer)
+  }, [remoteKey])
+  useEffect(() => {
+    if (!remoteKey) return
+    let current = true
+    const targets = remoteKey.split('\u0001').map((row) => { const [id, name] = row.split('\u0000'); return { id: id!, name: name! } })
+    setRemoteStatus((shown) => Object.fromEntries(targets.map((target) => [target.id, { ...shown[target.id], loading: true }])))
+    for (const target of targets) {
+      void Promise.resolve()
+        .then(() => window.mousse.platformRequest.request('bridge.hub.usageLimits', { target: target.id }))
+        .then((reply) => {
+          const reading = parseRemoteUsageLimits(reply, target)
+          if (!current) return
+          setRemoteReads((shown) => ({ ...shown, [target.id]: reading }))
+          setRemoteStatus((shown) => ({ ...shown, [target.id]: {} }))
+        })
+        .catch((error: unknown) => {
+          if (!current) return
+          setRemoteStatus((shown) => ({ ...shown, [target.id]: { failed: remoteUsageFailure(error, target.name) } }))
+        })
+    }
+    return () => { current = false }
+  }, [remoteKey, remoteTick])
+  const shownTargets = new Set<string>(remoteTargets.map((other) => other.id))
+  // A computer whose last read failed shows nothing from before: its line says why.
+  const remote = Object.values(remoteReads).filter((reading) => shownTargets.has(reading.id) && !remoteStatus[reading.id]?.failed)
   // Each provider's read belongs to the latest run that asked for it: a newer read of the same provider
   // (Refresh all, or its own Refresh) makes an older one's answer stale; other providers' reads carry on.
   const generation = useRef(0)
@@ -640,6 +705,8 @@ export function SubscriptionUsagePage({ onClose }: { onClose: () => void }) {
     computers={computers}
     selected={effective}
     onSelect={pickComputer}
+    remote={remote}
+    remoteStatus={remoteStatus}
     onRefresh={refresh}
     onRefreshProvider={refreshOne}
     refreshingIds={reading}

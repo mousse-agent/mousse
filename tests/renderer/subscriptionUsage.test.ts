@@ -455,7 +455,7 @@ describe('several computers', () => {
   it('a picked computer shows only its own providers, unlabelled', () => {
     expect(usageRows(readings, 'n2').map((row) => [row.provider.windows[0]?.remainingPercent, row.computerName])).toEqual([[35, undefined], [90, undefined]])
     const html = view({ computers, selected: 'n2' })
-    expect(text(html)).toContain('No usage shared yet.')
+    expect(text(html)).toContain('Studio has no providers with limits.')
     expect(html).not.toContain('usage-provider-computer')
   })
 

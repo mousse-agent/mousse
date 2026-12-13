@@ -55,6 +55,7 @@ const TWINS: Partial<Record<BridgeMethod, Twin>> = {
       }
     }
   },
+  'usage.limits': same('usage.limits'),
   'threads.setModel': same('threads.setModel'),
   'quickActions.list': same('quickActions.list'),
   'orchestrator.pendingQuestions': same('orchestrator.pendingQuestions'),
