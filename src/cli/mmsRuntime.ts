@@ -549,12 +549,12 @@ function removeClaimed(path: string, remove: (claimed: string) => boolean): void
       // Fails when a newer request has taken its place, which then stays.
       linkSync(claimed, path)
     } catch (error) {
-      // No hard links on this file system: put it back unless a newer request is there.
+      // No hard links on this file system: an exclusive create puts it back, and fails too when a newer request is there.
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {
         try {
-          if (!existsSync(path)) renameSync(claimed, path)
+          writeFileSync(path, readFileSync(claimed), { flag: 'wx', mode: 0o600 })
         } catch {
-          /* best effort */
+          /* a newer request is there, or the home is unwritable */
         }
       }
     }

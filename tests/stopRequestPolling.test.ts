@@ -10,7 +10,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const reads = vi.hoisted(() => ({ paths: [] as string[] }))
 /** Runs once, just before the next rename or unlink: another process writing at that moment. */
-const race = vi.hoisted(() => ({ beforeTouch: null as null | ((path: string) => void) }))
+const race = vi.hoisted(() => ({
+  beforeTouch: null as null | ((path: string) => void),
+  /** A file system without hard links; `onLink` runs as the link fails. */
+  noLinks: false,
+  onLink: null as null | (() => void)
+}))
 vi.mock('fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('fs')>()
   const touching = (path: unknown) => {
@@ -24,6 +29,11 @@ vi.mock('fs', async (importOriginal) => {
       touching(from)
       actual.renameSync(from, to)
     }) as typeof actual.renameSync,
+    linkSync: ((existing: string, path: string) => {
+      if (!race.noLinks) return actual.linkSync(existing, path)
+      race.onLink?.()
+      throw Object.assign(new Error('EPERM: operation not permitted, link'), { code: 'EPERM' })
+    }) as typeof actual.linkSync,
     unlinkSync: ((path: string) => {
       touching(path)
       actual.unlinkSync(path)
@@ -50,6 +60,8 @@ beforeEach(() => {
   home = mkdtempSync(join(tmpdir(), 'mousse-stop-poll-'))
   reads.paths.length = 0
   race.beforeTouch = null
+  race.noLinks = false
+  race.onLink = null
 })
 afterEach(() => rmSync(home, { recursive: true, force: true }))
 
@@ -134,6 +146,22 @@ describe('a request written in place of the one being removed', () => {
     replaceSharedFirst('token-next')
     removeStaleStopRequests(home, 'token-own')
     expect(readStopRequest(home, 'token-next')?.token).toBe('token-next')
+    expect(readdirSync(home)).toEqual(['mms.stop.request.json'])
+  })
+
+  it('is put back on a file system without hard links, and a newer one written meanwhile is not overwritten', () => {
+    writeStopRequest(home, 'token-stopped', { shared: true })
+    replaceSharedFirst('token-next')
+    race.noLinks = true
+    clearStopRequest(home, 'token-stopped')
+    expect(readStopRequest(home, 'token-next')?.token).toBe('token-next')
+    expect(readdirSync(home)).toEqual(['mms.stop.request.json'])
+
+    writeStopRequest(home, 'token-stopped', { shared: true })
+    replaceSharedFirst('token-next')
+    race.onLink = () => writeFileSync(getLegacyStopRequestPath(home), JSON.stringify({ token: 'token-newest' }))
+    clearStopRequest(home, 'token-stopped')
+    expect(readStopRequest(home, 'token-newest')?.token).toBe('token-newest')
     expect(readdirSync(home)).toEqual(['mms.stop.request.json'])
   })
 })
