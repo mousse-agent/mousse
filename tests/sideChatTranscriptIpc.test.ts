@@ -47,23 +47,3 @@ it("gives a side chat every message of a thread longer than one page, oldest fir
   const messages = await handlers.get('orchestrator:getMessages')!({ sender: { id: 1 } }, 'side') as Array<{ id: string }>
   expect(messages.map((row) => row.id)).toEqual(transcript.map((row) => row.id))
 })
-
-it('stops reading older pages once a page begins at a row a whole copy the panel shows already holds', async () => {
-  request.mockClear()
-  // The panel's copy runs from the first message to m599; the thread has grown to m649 since.
-  const held = transcript.slice(0, 600).map((row) => row.id)
-  const messages = await handlers.get('orchestrator:getMessages')!({ sender: { id: 1 } }, 'side', { held }) as Array<{ id: string }>
-  // The newest page begins at m450, which the copy holds: the 450 rows before it are not read again.
-  expect(messages.map((row) => row.id)).toEqual(transcript.slice(450).map((row) => row.id))
-  expect(request.mock.calls.filter(([method]) => method === 'thread.messages')).toHaveLength(0)
-})
-
-it('reads back until it reaches the copy when more than a page is new', async () => {
-  request.mockClear()
-  // The copy runs from the first message to m399: the newest page (from m450) and one page before it (from m150) are
-  // read, and that page begins at a row the copy holds.
-  const held = transcript.slice(0, 400).map((row) => row.id)
-  const messages = await handlers.get('orchestrator:getMessages')!({ sender: { id: 1 } }, 'side', { held }) as Array<{ id: string }>
-  expect(messages.map((row) => row.id)).toEqual(transcript.slice(150).map((row) => row.id))
-  expect(request.mock.calls.filter(([method]) => method === 'thread.messages')).toHaveLength(1)
-})

@@ -2597,21 +2597,14 @@ export function registerGuiIpc(
   )
 
   // A side chat's whole transcript: the newest page, then each older page before it until none is left. The panel
-  // keeps every row, so a replacement that begins at a row it holds keeps the shared rows before it. A panel that shows
-  // a whole copy already names its rows (`held`): reading stops at the first page that begins at one of them, since the
-  // rows before it are history the copy has.
-  registerHandler('orchestrator:getMessages', async (_e, threadId?: string, options?: { held?: unknown }) => {
+  // keeps every row, so a replacement that begins at a row it holds keeps the shared rows before it.
+  registerHandler('orchestrator:getMessages', async (_e, threadId?: string) => {
     const id = threadId ?? currentPresentation().getActiveThreadId()
     if (!id) return []
-    const held = new Set(Array.isArray(options?.held) ? options.held.filter((value): value is string => typeof value === 'string') : [])
-    const reachesHeld = (rows: unknown[]): boolean => {
-      const first = rows[0] as { id?: unknown } | undefined
-      return typeof first?.id === 'string' && held.has(first.id)
-    }
     const snap = await guiMms.snapshotThread(id)
     let messages = snap.messages as unknown[]
     let earlier = snap.earlier
-    while (earlier && !reachesHeld(messages)) {
+    while (earlier) {
       const page = await guiMms.request<{ messages: unknown[]; earlier?: { before: string; count: number } }>(
         'thread.messages',
         withThreadId({ before: earlier.before, limit: EARLIER_PAGE_MESSAGES }, id)

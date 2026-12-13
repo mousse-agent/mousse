@@ -2,11 +2,12 @@
 /**
  * A thread shown in a side panel (a bot's thread beside its chat, a subagent beside its parent) that this window showed
  * before shows its last copy at once, and its composer says Connecting… only while there is nothing to show. The read
- * from its computer then runs quietly: what is new joins the copy, and rows the copy already holds are not read again.
+ * of its whole transcript then runs quietly and is what the panel ends up showing.
  *
  * Inputs: the panel closed and opened again; the panel switched to another thread and back; a thread shown in the main
  * view before; a thread never shown (Connecting…, the control); a read that never answers (a slow or busy computer);
- * a copy known to be whole (its older rows are not read again) and one that is not (read whole); another profile.
+ * rows undone there while the panel was closed, down to none; a computer that now refuses the thread; a read that
+ * finishes after the panel closed; a ninth thread; another profile.
  */
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -51,7 +52,7 @@ const thread = (id: string, name: string): Thread => ({
 }) as Thread
 
 const focus = vi.fn<(threadId: string, focused: boolean) => Promise<void>>()
-const getMessages = vi.fn<(threadId: string, options?: { held?: readonly string[] }) => Promise<ChatMessage[]>>()
+const getMessages = vi.fn<(threadId: string) => Promise<ChatMessage[]>>()
 const never = () => new Promise<never>(() => undefined)
 
 let root: Root
@@ -135,28 +136,68 @@ it('keeps both copies when the panel moves to another thread and back', async ()
   expect(connecting()).toBe(false)
 })
 
-it('reads only what is new for a whole copy, and the new reply joins it', async () => {
+it('reads the whole transcript again behind the copy, and the new reply joins it', async () => {
   await openAndRead(LOKI, [row('u1', 1), row('a1', 2)])
-  expect(getMessages).toHaveBeenLastCalledWith(LOKI)
   await show(null)
-  getMessages.mockResolvedValueOnce([row('a1', 2), row('u2', 5), row('a2', 6)])
+  getMessages.mockResolvedValueOnce([row('u1', 1), row('a1', 2), row('u2', 5), row('a2', 6)])
   await show(LOKI)
   await vi.waitFor(() => expect(shownText()).toContain('said a2'))
-  // The rows it holds are named, so the read stops once it reaches them.
-  expect(getMessages).toHaveBeenLastCalledWith(LOKI, { held: ['u1', 'a1'] })
+  // Rows already held are read again too: their content is the computer's as of now (a secret registered since is masked).
+  expect(getMessages).toHaveBeenLastCalledWith(LOKI)
   expect(shownText()).toContain('said u1')
 })
 
-it('drops a row taken back on its computer while the panel was closed, and keeps older rows the read did not bring', async () => {
+it('drops rows taken back on its computer while the panel was closed', async () => {
   await openAndRead(LOKI, [row('u1', 1), row('a1', 2), row('u2', 3), row('a2', 4)])
   await show(null)
-  // The last turn was undone there, and another one ran: the read begins at a1, the newest row before the undo.
-  getMessages.mockResolvedValueOnce([row('a1', 2), row('u3', 5), row('a3', 6)])
+  // The last turn was undone there, and another one ran.
+  getMessages.mockResolvedValueOnce([row('u1', 1), row('a1', 2), row('u3', 5), row('a3', 6)])
   await show(LOKI)
   await vi.waitFor(() => expect(shownText()).toContain('said a3'))
   expect(shownText()).toContain('said u1')
   expect(shownText()).not.toContain('said u2')
   expect(shownText()).not.toContain('said a2')
+})
+
+it('drops every row when the read finds none left, as after the only turn was undone there', async () => {
+  await openAndRead(LOKI, [row('u1', 1), row('a1', 2)])
+  await show(null)
+  getMessages.mockResolvedValueOnce([])
+  await show(LOKI)
+  await vi.waitFor(() => expect(useSideChatsStore.getState().loaded[LOKI]).toBe(true))
+  expect(shownText()).not.toContain('said a1')
+})
+
+it('lets the copy go and says why when its computer now refuses this one the thread', async () => {
+  await openAndRead(LOKI, [row('u1', 1), row('a1', 2)])
+  await show(null)
+  getMessages.mockRejectedValueOnce(Object.assign(new Error('Studio is not sharing its threads with this computer right now'), { code: 'computer_not_shared' }))
+  await show(LOKI)
+  await vi.waitFor(() => expect(shownText()).toContain('not sharing its threads'))
+  expect(shownText()).not.toContain('said a1')
+  expect(host.querySelector('[data-side-thread-id] button.settings-btn')?.textContent).toBe('Retry')
+})
+
+it('keeps the copy on screen when the read fails for a blip', async () => {
+  await openAndRead(LOKI, [row('u1', 1), row('a1', 2)])
+  await show(null)
+  getMessages.mockRejectedValueOnce(Object.assign(new Error('Studio is busy'), { code: 'computer_busy' }))
+  await show(LOKI)
+  await vi.waitFor(() => expect(useSideChatsStore.getState().loaded[LOKI]).toBe(true))
+  expect(shownText()).toContain('said a1')
+  expect(connecting()).toBe(false)
+})
+
+it('holds a copy that grew after its panel closed to the size limit', async () => {
+  await openAndRead(LOKI, [row('u1', 1), row('a1', 2)])
+  await show(null)
+  let answer!: (rows: ChatMessage[]) => void
+  getMessages.mockImplementationOnce(() => new Promise((done) => { answer = done }))
+  await show(LOKI)
+  await show(null)
+  // The read lands after the panel closed, with a reply far past what closed panels may keep.
+  await act(async () => answer([row('u1', 1), row('a1', 2), { ...row('a2', 3), content: 'x'.repeat(7_000_000) }]))
+  await vi.waitFor(() => expect(useSideChatsStore.getState().transcripts[LOKI]).toBeUndefined())
 })
 
 it('shows a thread the main view showed before at once, and reads it whole since that copy may be only its newest part', async () => {

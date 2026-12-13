@@ -4,6 +4,7 @@ import { isDefaultThreadName } from '../../shared/threadTitle'
 import { isQualifiedId } from '../../shared/threadRef'
 import { cursorIndex } from '../../shared/pageCursor'
 import { errorText } from '../lib/errorText'
+import { computerFailureKind } from '../../shared/bridge/computerErrors'
 import { applyStreamedUpdates, dropSettledLiveText, landTranscriptMessage } from './liveTextStore'
 import { createMessageUpdateBatcher } from './messageUpdateBatcher'
 import { watchThreadTranscripts } from './threadTranscriptEvents'
@@ -72,11 +73,6 @@ const KEPT_MAX_BYTES = MESSAGE_CACHE_MAX_BYTES / 2
 const shownThreads = new Map<string, number>()
 /** Threads with a transcript here, the one shown longest ago first. */
 const shownOrder: string[] = []
-/**
- * Threads whose transcript here was read whole: its rows run from the thread's first message, so a read again can stop
- * once it reaches rows it holds (`loadSideChat`). A copy the main view had may be only the newest part, and is not one.
- */
-const wholeTranscripts = new Set<string>()
 
 function noteShown(threadId: string): void {
   const at = shownOrder.indexOf(threadId)
@@ -91,7 +87,6 @@ function trimKept(): void {
     let changed = false
     const drop = (threadId: string) => {
       delete transcripts[threadId]
-      wholeTranscripts.delete(threadId)
       const at = shownOrder.indexOf(threadId)
       if (at >= 0) shownOrder.splice(at, 1)
       changed = true
@@ -113,9 +108,8 @@ function startTranscript(threadId: string): void {
     const hasTranscript = Boolean(state.transcripts[threadId])
     if (hasTranscript && !hasError) return state
     const loadErrors = hasError ? Object.fromEntries(Object.entries(state.loadErrors).filter(([id]) => id !== threadId)) : state.loadErrors
-    // A thread the main view showed before starts from its copy there, which may be only its newest part.
+    // A thread the main view showed before starts from its copy there, until its whole transcript is read.
     const copy = hasTranscript ? undefined : peekCachedMessages(threadId)
-    if (!hasTranscript) wholeTranscripts.delete(threadId)
     return {
       transcripts: hasTranscript ? state.transcripts : { ...state.transcripts, [threadId]: copy ? [...copy] : [] },
       loadErrors
@@ -124,43 +118,41 @@ function startTranscript(threadId: string): void {
 }
 
 /**
- * `current` without the rows a copy held before a read (`copy`) that the read no longer has, from the read's first row
- * on: they were taken back on the thread's computer (an undo) while no panel followed the thread. Rows before where the
- * read begins are older history it did not read again; rows that arrived while it was read were not in the copy, and
- * stay. A read with no rows takes nothing away.
+ * `current` once a read of the whole transcript (`read`) is in: the rows a copy held as the read began (`copy`) that
+ * the read no longer has were taken back on the thread's computer (an undo) while no panel followed it, and go. Rows
+ * that arrived while it was read were not in the copy, and stay, as do prompts not saved yet.
  */
 function withoutTakenBack(current: readonly ChatMessage[], copy: readonly ChatMessage[], read: readonly ChatMessage[]): readonly ChatMessage[] {
-  if (!copy.length || !read.length) return current
+  if (!copy.length) return current
   const readIds = new Set(read.map((message) => message.id))
-  const from = Math.max(0, copy.findIndex((message) => message.id === read[0]!.id))
-  const gone = new Set(copy.slice(from).filter((message) => !readIds.has(message.id) && !message.id.startsWith('optimistic:')).map((message) => message.id))
+  const gone = new Set(copy.filter((message) => !readIds.has(message.id) && !message.id.startsWith('optimistic:')).map((message) => message.id))
   return gone.size ? current.filter((message) => !gone.has(message.id)) : current
 }
 
 /**
- * Reads `threadId`'s transcript and follows it from now on. A whole copy names the rows it holds, so the read brings
- * only what is newer than them, and the copy stays on screen while it runs.
+ * Reads `threadId`'s whole transcript and follows it from now on. A copy shown before stays on screen while it runs,
+ * unless its computer refuses this one the thread: then the copy goes and the panel says why.
  */
 export async function loadSideChat(threadId: string): Promise<void> {
   const profileId = useAppStore.getState().profileId
   startTranscript(threadId)
   const copy = useSideChatsStore.getState().transcripts[threadId] ?? []
-  const held = wholeTranscripts.has(threadId) ? copy.map((message) => message.id).filter((id) => !id.startsWith('optimistic:')) : []
   try {
-    const messages = (held.length
-      ? await window.mousse.orchestrator.getMessages(threadId, { held })
-      : await window.mousse.orchestrator.getMessages(threadId)) ?? []
+    const messages = await window.mousse.orchestrator.getMessages(threadId) ?? []
     if (useAppStore.getState().profileId !== profileId) return
     writeTranscript(threadId, (current) => reconcileMessageSnapshot([...withoutTakenBack(current, copy, messages)], messages))
-    if (useSideChatsStore.getState().transcripts[threadId]) wholeTranscripts.add(threadId)
     useSideChatsStore.setState((state) => ({ loaded: { ...state.loaded, [threadId]: true } }))
   } catch (caught) {
     if (useAppStore.getState().profileId !== profileId) return
+    const refused = computerFailureKind(caught) === 'denied'
     useSideChatsStore.setState((state) => ({
+      ...(refused && state.transcripts[threadId] ? { transcripts: { ...state.transcripts, [threadId]: [] } } : {}),
       loaded: { ...state.loaded, [threadId]: true },
       loadErrors: { ...state.loadErrors, [threadId]: errorText(caught) || 'Could not load this thread.' }
     }))
   }
+  // Its panel closed while it was read: the copy it grew is held to the limits.
+  if (!shownThreads.has(threadId) && shownOrder.includes(threadId)) trimKept()
 }
 
 /** Writes an optimistic prompt to the transcript of the thread it was sent to. */
@@ -219,11 +211,8 @@ export function watchSideChats(): () => void {
             const pending = pendingOptimisticMessages(current.slice(kept?.length ?? 0), snapshot.messages)
             return sortMessagesDeterministic([...(kept ?? []), ...snapshot.messages, ...pending])
           })
-          // Where its newest part begins is not among the rows shown (another branch): the rest is read again, whole.
-          if (!whole) {
-            wholeTranscripts.delete(snapshot.threadId)
-            void loadSideChat(snapshot.threadId)
-          }
+          // Where its newest part begins is not among the rows shown (another branch): the rest is read again.
+          if (!whole) void loadSideChat(snapshot.threadId)
         }
       }),
       // Another profile's side chats are not this one's.
@@ -287,7 +276,6 @@ export function followSideThread(threadId: string): () => void {
 // Another profile's side threads are not this one's, followed or kept.
 useAppStore.subscribe((state, previous) => {
   if (state.profileId === previous.profileId) return
-  wholeTranscripts.clear()
   shownOrder.splice(0)
   useSideChatsStore.setState({ transcripts: {}, loaded: {}, loadErrors: {} })
 })
