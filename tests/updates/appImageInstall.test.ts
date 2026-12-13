@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path'
 import { build } from 'esbuild'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { appImageDestination, installAppImage, startAfterExit } from '../../src/main/updates/appImageInstall'
+import { shLauncherText } from '../../src/mms/netEngine/ssh/launcherShims'
 
 let root: string
 
@@ -26,6 +27,22 @@ describe('appImageDestination', () => {
 })
 
 describe('installAppImage', () => {
+  it("points $MOUSSE_HOME/bin's launchers at the release saved under a new name", () => {
+    const current = join(root, 'apps', 'Mousse-0.1.2.AppImage')
+    const downloaded = join(root, 'cache', 'Mousse-0.1.3.AppImage')
+    writeFileSync(current, 'old')
+    writeFileSync(downloaded, 'new')
+    const home = join(root, 'home')
+    mkdirSync(join(home, 'bin'), { recursive: true })
+    writeFileSync(join(home, 'bin', 'mousse-cli'), shLauncherText(home, [current, '--cli']))
+    writeFileSync(join(home, 'bin', 'mousse-helper'), shLauncherText(home, [current, '--net-helper']))
+
+    const destination = installAppImage({ current, downloaded, launcherHome: home })
+    expect(destination).toBe(join(root, 'apps', 'Mousse-0.1.3.AppImage'))
+    expect(readFileSync(join(home, 'bin', 'mousse-cli'), 'utf8')).toBe(shLauncherText(home, [destination, '--cli']))
+    expect(readFileSync(join(home, 'bin', 'mousse-helper'), 'utf8')).toBe(shLauncherText(home, [destination, '--net-helper']))
+  })
+
   it('puts the new release in place before removing the old one and reports both paths', () => {
     const current = join(root, 'apps', 'Mousse-0.1.2-nightly.20261025.15.AppImage')
     const downloaded = join(root, 'cache', 'Mousse-0.1.2-nightly.20261029.20.AppImage')
