@@ -152,7 +152,7 @@ describe('the read Mousse runs', () => {
   })
 
   it('names the account agy logged, so another device can group its limits by email', async () => {
-    const { home, service, runtime } = setup()
+    const { home, service, runtime, run } = setup()
     expect((await runtime.usage!(signal())).signedInAs).toBeUndefined()
     const log = join(home, 'providers', 'antigravity', 'gemini-home', 'antigravity-acp', 'log')
     mkdirSync(log, { recursive: true })
@@ -161,6 +161,12 @@ describe('the read Mousse runs', () => {
     expect((await runtime.usage!(signal())).signedInAs).toBeUndefined()
     vi.spyOn(service, 'signedIn').mockReturnValue(true)
     expect((await runtime.usage!(signal())).signedInAs).toEqual({ email: 'reader@example.test' })
+    // Another account signed in while the read ran: its windows are not named after the new account.
+    run.mockImplementationOnce(async () => {
+      writeFileSync(join(log, 'cli-20261213_190000.log'), 'I1213 19:00:00.1 1 server_oauth.go:314] applyAuthResult: email=other@example.test, authMethod=consumer, quotaProject=\n')
+      return RECORDED
+    })
+    expect((await runtime.usage!(signal())).signedInAs).toBeUndefined()
   })
 
   it('is read only when asked, never by the background limit reads', () => {

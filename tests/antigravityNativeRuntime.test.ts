@@ -378,6 +378,14 @@ describe('the shared agy sign-in', () => {
     expect(auth.account).toBeUndefined()
   })
 
+  it('shows no logged email on the 1.1.1 server, whose sign-in is its own', async () => {
+    const { driver, home } = setup({ manual: 'legacy', settings: { signedIn: true, nativeSignedIn: true } })
+    agyLog(join(home, 'providers', 'antigravity', 'gemini-home', 'antigravity-acp'), 'cli-20261213_185141.log', 'native@example.test')
+    const auth = await runtimeOf(driver, () => undefined).auth({ force: false })
+    expect(auth.state).toBe('signed_in')
+    expect(auth.account).toBeUndefined()
+  })
+
   it('stays signed out when agy asks for a sign-in, and starts no Google flow', async () => {
     const { driver, requests, paths } = setup({ userAgy: '1.5.13', signedOut: true })
     const runtime = runtimeOf(driver, () => paths.userAgy)

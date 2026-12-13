@@ -923,11 +923,13 @@ export class AntigravityProviderService {
    * keyring or the network. An added entry's sign-in is a file in its own app data (`privateSignInEnv`;
    * `id_token_email`, seen in agy 1.5.26); only that field is kept. The first entry signs in from this computer's
    * keyring, so a token file in its home may be an older sign-in and is not read: its email is the one `agy` logged
-   * when it last started in this home (`agyLoggedEmail`), which an added entry also falls back to.
+   * when it last started in this home (`agyLoggedEmail`), which an added entry also falls back to. Native `agy` only.
    */
   accountEmail(): string | undefined {
+    // The 1.1.1 server keeps its own sign-in: a log in this home may be the native agy's account, so none is read.
+    if (this.runtimeKind() !== 'native') return undefined
     const appData = join(antigravityGeminiHome(this.geminiRoot), ANTIGRAVITY_APP_DATA_DIR)
-    if (this.options.entry && this.runtimeKind() === 'native') {
+    if (this.options.entry) {
       try {
         const parsed: unknown = JSON.parse(readFileSync(join(appData, ANTIGRAVITY_TOKEN_FILE), 'utf8'))
         const email = parsed && typeof parsed === 'object' ? (parsed as { id_token_email?: unknown }).id_token_email : undefined
