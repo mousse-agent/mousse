@@ -1,8 +1,8 @@
 import { existsSync } from 'node:fs'
-import { dropForeignAppImageMounts } from '../cli/appImageMounts'
 import { addToSwitchList, type SwitchCommandLine } from '../shared/chromiumSwitches'
+import { startAfterExit } from './updates/appImageInstall'
 
-interface LinuxAppLauncher { relaunch(options: { args: string[]; execPath?: string }): void; exit(code: number): void }
+interface LinuxAppLauncher { relaunch(options: { args: string[] }): void; exit(code: number): void }
 
 /** Chromium reads switches only before a `--` argument. */
 function switchArgs(argv: readonly string[]): readonly string[] {
@@ -17,7 +17,10 @@ function ozonePlatform(argv: readonly string[]): string | undefined {
 
 /** Client-side resizing needs global cursor/bounds support, which Wayland denies.
  * Use the Xwayland display when available; retain explicit backend overrides. */
-export function configureLinuxWindowing(app: LinuxAppLauncher, platform: NodeJS.Platform, env: NodeJS.ProcessEnv, argv: readonly string[] = process.argv): boolean {
+export function configureLinuxWindowing(
+  app: LinuxAppLauncher, platform: NodeJS.Platform, env: NodeJS.ProcessEnv, argv: readonly string[] = process.argv,
+  startAppImage: typeof startAfterExit = startAfterExit
+): boolean {
   if (platform !== 'linux' || !env.DISPLAY) return false
   const ozone = ozonePlatform(argv)
   if (ozone !== undefined && ozone !== 'x11') return false
@@ -34,22 +37,14 @@ export function configureLinuxWindowing(app: LinuxAppLauncher, platform: NodeJS.
   // changing commandLine here would mix Wayland GTK with X11 Chromium surfaces.
   const args = argv.slice(1)
   if (ozone !== 'x11') args.splice(switchArgs(args).length, 0, '--ozone-platform=x11')
-  app.relaunch(relaunchOptions(env, args))
+  // A packaged AppImage cannot use app.relaunch: it re-runs the binary inside the AppImage's private mount, which the
+  // runtime removes once this process exits, and relaunching the AppImage file fails too, as Chromium starts the copy
+  // with no_new_privs and the setuid fusermount then cannot mount it. Start the AppImage file the way an update does,
+  // from Node, once this process has exited; the copy inherits `env` without the old mount.
+  if (env.APPIMAGE) startAppImage(process.pid, env.APPIMAGE, args, env)
+  else app.relaunch({ args })
   app.exit(0)
   return true
-}
-
-/** A packaged AppImage runs Mousse from a private mount that its runtime removes once this process exits, so a copy
- * relaunched from `process.execPath` starts from a dead mount and crashes before it can log anything. Relaunch the
- * AppImage file itself: its runtime mounts it again and sets the variables removed here, and the old mount leaves the
- * search paths (as in daemonCommand). The relaunched copy inherits `env`. */
-function relaunchOptions(env: NodeJS.ProcessEnv, args: string[]): { args: string[]; execPath?: string } {
-  const appImage = env.APPIMAGE
-  if (!appImage) return { args }
-  for (const name of ['APPIMAGE', 'APPDIR', 'ARGV0', 'OWD']) delete env[name]
-  // Without APPDIR, every mount is foreign, this copy's own included.
-  dropForeignAppImageMounts(env, 'linux')
-  return { args, execPath: appImage }
 }
 
 /** Holds `WAYLAND_DISPLAY` across the Xwayland relaunch, while Chromium starts without it. */
