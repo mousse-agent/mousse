@@ -158,6 +158,20 @@ function stopRetrying(threadId: string): void {
 }
 
 /**
+ * A replacement of the thread's transcript came (an undo, a branch switch, a resync): reads already under way are older
+ * than it and are not applied, retries stop, and a note that the copy couldn't be refreshed goes. It is the transcript.
+ */
+function supersedeReads(threadId: string): void {
+  readTurns.set(threadId, ++lastReadTurn)
+  stopRetrying(threadId)
+  useSideChatsStore.setState((state) => {
+    if (state.loaded[threadId] && !(threadId in state.loadErrors)) return state
+    const { [threadId]: _gone, ...loadErrors } = state.loadErrors
+    return { loaded: { ...state.loaded, [threadId]: true }, loadErrors }
+  })
+}
+
+/**
  * Reads `threadId`'s whole transcript and follows it from now on. A copy shown before stays on screen while it runs. A
  * read that fails behind a copy is tried again quietly (`SIDE_READ_RETRY_MS`) while a panel shows the thread; one that
  * says the thread is gone or refused clears the copy, so the panel says why. `retry`: a later attempt of a read
@@ -175,14 +189,16 @@ export async function loadSideChat(threadId: string, retry?: { turn?: number; at
   const copy = useSideChatsStore.getState().transcripts[threadId] ?? []
   try {
     const messages = await window.mousse.orchestrator.getMessages(threadId) ?? []
-    if (useAppStore.getState().profileId !== profileId) return
+    // A newer read, or a replacement that came meanwhile (an undo), is newer than this answer: it is not applied.
+    if (!stillCurrent()) return
     writeTranscript(threadId, (current) => reconcileMessageSnapshot([...withoutTakenBack(current, copy, messages)], messages))
     useSideChatsStore.setState((state) => ({ loaded: { ...state.loaded, [threadId]: true } }))
   } catch (caught) {
     if (!stillCurrent()) return
     const refused = refusesThread(caught)
     const attempt = retry?.attempt ?? 0
-    const behindCopy = !refused && Boolean(useSideChatsStore.getState().transcripts[threadId]?.length)
+    // A copy is what the pane shows: a side chat's inherited rows alone are not one (`sideChatMessages`).
+    const behindCopy = !refused && sideChatMessages(useSideChatsStore.getState().transcripts[threadId] ?? []).length > 0
     if (behindCopy && attempt < SIDE_READ_RETRY_MS.length && shownThreads.has(threadId)) {
       retries.set(threadId, setTimeout(() => {
         retries.delete(threadId)
@@ -251,6 +267,7 @@ export function watchSideChats(): () => void {
         snapshot: (snapshot) => {
           if (!read(snapshot.threadId)) return
           updates.flush()
+          if (snapshot.replace) supersedeReads(snapshot.threadId)
           let whole = true
           writeTranscript(snapshot.threadId, (current) => {
             if (!snapshot.replace) return reconcileMessageSnapshot([...current], snapshot.messages)

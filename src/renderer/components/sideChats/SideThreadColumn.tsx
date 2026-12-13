@@ -3,7 +3,7 @@ import type { Thread } from '../../../shared/types'
 import { parseQualifiedId } from '../../../shared/threadRef'
 import type { NodeId } from '../../../shared/net'
 import { useAppStore } from '../../stores/appStore'
-import { followSideThread, loadSideChat, refreshSideChat, useSideChatsStore } from '../../stores/sideChatsStore'
+import { followSideThread, refreshSideChat, sideChatMessages, useSideChatsStore } from '../../stores/sideChatsStore'
 import { ArrowUpRight, RefreshCw, X } from '../../lib/icons'
 import { setThreadHidden } from '../../lib/threadActions'
 import { readUnlistedThread } from '../../lib/unlistedThreads'
@@ -59,7 +59,11 @@ export function SideThreadColumn({ threadId, thread: providedThread, kind, fallb
 
   useEffect(() => followSideThread(threadId), [threadId])
   const loadError = useSideChatsStore((state) => state.loadErrors[threadId])
-  const hasMessages = useSideChatsStore((state) => Boolean(state.transcripts[threadId]?.length))
+  // What the pane shows: a side chat's inherited rows are its parent's (`sideChatMessages`).
+  const hasMessages = useSideChatsStore((state) => {
+    const transcript = state.transcripts[threadId] ?? []
+    return (kind === 'sideChat' ? sideChatMessages(transcript) : transcript).length > 0
+  })
   const remoteComputer = useComputer(remoteNode)
   const [showingInSidebar, setShowingInSidebar] = useState(false)
 
@@ -127,7 +131,7 @@ export function SideThreadColumn({ threadId, thread: providedThread, kind, fallb
       {loadError && !hasMessages ? (
         <div className="side-thread-state" role="status">
           <p>{loadError}</p>
-          <button type="button" className="settings-btn" onClick={() => void loadSideChat(threadId)}>Retry</button>
+          <button type="button" className="settings-btn" onClick={() => void refreshSideChat(threadId)}>Retry</button>
         </div>
       ) : (
         <OrchestratorChat

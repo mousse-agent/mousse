@@ -55,6 +55,8 @@ const thread = (id: string, name: string): Thread => ({
 const focus = vi.fn<(threadId: string, focused: boolean) => Promise<void>>()
 const getMessages = vi.fn<(threadId: string) => Promise<ChatMessage[]>>()
 const never = () => new Promise<never>(() => undefined)
+/** The window's transcript replacements (an undo, a resync), as main pushes them. */
+const replacements = new Set<(snapshot: { threadId: string; messages: ChatMessage[]; replace?: boolean }) => void>()
 
 let root: Root
 let host: HTMLElement
@@ -71,7 +73,14 @@ beforeEach(() => {
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
   ;(window as unknown as { mousse: unknown }).mousse = bridge({
     threads: { focus },
-    orchestrator: { getMessages, pendingQuestions: async () => [] },
+    orchestrator: {
+      getMessages,
+      pendingQuestions: async () => [],
+      onThreadMessages: (listener: Parameters<typeof replacements.add>[0]) => {
+        replacements.add(listener)
+        return () => replacements.delete(listener)
+      }
+    },
     settings: { get: async () => getDefaultSettings(), getOptions: async () => ({ llmProviders: [] }) }
   })
   useAppStore.setState({
@@ -93,6 +102,7 @@ afterEach(() => {
   useAppStore.getState().activateProfile(`reset-${++profiles}`)
   useAppStore.setState(initialState, true)
   useSideChatsStore.setState({ openByParent: {}, transcripts: {}, loaded: {}, loadErrors: {} })
+  replacements.clear()
   vi.unstubAllGlobals()
 })
 
@@ -246,6 +256,35 @@ it('stops retrying when the panel closes', async () => {
   await settle(0)
   await show(null)
   await settle(120_000)
+  expect(getMessages).toHaveBeenCalledTimes(2)
+})
+
+it('keeps a row undone while a read was under way out, though that read still had it', async () => {
+  await openAndRead(LOKI, [row('u1', 1), row('a1', 2), row('u2', 3), row('a2', 4)])
+  await show(null)
+  let answer!: (rows: ChatMessage[]) => void
+  getMessages.mockImplementationOnce(() => new Promise((done) => { answer = done }))
+  await show(LOKI)
+  // The last turn is undone there while the read is on its way: the replacement comes first.
+  await act(async () => replacements.forEach((deliver) => deliver({ threadId: LOKI, messages: [row('u1', 1), row('a1', 2)], replace: true })))
+  expect(shownText()).not.toContain('said u2')
+  await act(async () => answer([row('u1', 1), row('a1', 2), row('u2', 3), row('a2', 4)]))
+  expect(shownText()).toContain('said a1')
+  expect(shownText()).not.toContain('said u2')
+})
+
+it("says a failed read of a side chat with only its parent's rows at once, with Retry, rather than Connecting… through retries", async () => {
+  const SIDE = `${NODE}:side-1`
+  act(() => useAppStore.setState((state) => ({ threads: [...state.threads, thread(SIDE, 'Why is CI slow')] })))
+  const inherited = { ...row('u0', 0), inherited: true } as ChatMessage
+  getMessages.mockResolvedValueOnce([inherited])
+  await act(async () => { root.render(createElement(SideThreadColumn, { key: SIDE, threadId: SIDE, kind: 'sideChat' })) })
+  await vi.waitFor(() => expect(useSideChatsStore.getState().loaded[SIDE]).toBe(true))
+  await show(null)
+  getMessages.mockRejectedValueOnce(busy())
+  await act(async () => { root.render(createElement(SideThreadColumn, { key: SIDE, threadId: SIDE, kind: 'sideChat' })) })
+  await vi.waitFor(() => expect(retryButton()).toBeDefined())
+  expect(connecting()).toBe(false)
   expect(getMessages).toHaveBeenCalledTimes(2)
 })
 
