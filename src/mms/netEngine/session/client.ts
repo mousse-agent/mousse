@@ -1,3 +1,4 @@
+import { ROUTED_PAGES_CALLER_BYTES } from '../../../shared/bridge/routed'
 import { NetError } from '../../../shared/net/errors'
 import { busyError, logBusy } from '../../../shared/net/busy'
 import type {
@@ -48,6 +49,8 @@ export type BridgeClient = Pick<
 > & {
   /** The bulk write of a value sent with a message; only an engine session has it (`EngineClient.putStaged`). */
   putStaged?(stage: string, offset: number, bytes: Uint8Array | StagedBytes, options?: { signal?: AbortSignal; onHeld?: (received: number) => void }): Promise<number>
+  /** A paged routed reply read whole on the bulk lane; only an engine session has it (`EngineClient.getHeldReply`). */
+  getHeldReply?(id: string, bytes: number, options?: { signal?: AbortSignal }): Promise<Uint8Array>
 }
 
 /**
@@ -260,6 +263,36 @@ export class EngineClient implements BridgeClient {
     const bytes = Buffer.concat(chunks)
     if (bytes.length !== size) throw new NetError('bad_request')
     return bytes
+  }
+
+  /**
+   * A paged routed reply read whole (`mousse.blob` `{ t: 'reply', id }`): one stream for the bytes `routed.page` would
+   * carry a page per call. `bytes` is the paged reply's length: a stream that says another, or carries more, is refused
+   * as it comes, before more is kept. The caller checks the bytes against the paged reply's hash.
+   */
+  async getHeldReply(id: string, bytes: number, options?: { signal?: AbortSignal }): Promise<Uint8Array> {
+    if (!Number.isSafeInteger(bytes) || bytes < 0 || bytes > ROUTED_PAGES_CALLER_BYTES) throw new NetError('bad_request')
+    const chunks: Uint8Array[] = []
+    let size = -1,
+      received = 0
+    await this.exchange('mousse.blob', { t: 'reply', id }, [], {
+      deadlineMs: engineLimits().blobDeadlineMs,
+      signal: options?.signal,
+      until: 'done',
+      onMessage: (message) => {
+        if (message.header.t === 'blob') {
+          size = Number(message.header.bytes)
+          if (size !== bytes) throw new NetError('bad_request')
+        } else if (message.header.t === 'bytes' && message.parts[0]) {
+          received += message.parts[0].byteLength
+          if (size !== bytes || received > bytes) throw new NetError('bad_request')
+          chunks.push(message.parts[0])
+        }
+      }
+    })
+    const whole = Buffer.concat(chunks)
+    if (whole.length !== bytes) throw new NetError('bad_request')
+    return whole
   }
 
   async append(
