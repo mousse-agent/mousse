@@ -115,6 +115,27 @@
       "expiresAt": "2026-12-13T20:18:28.121Z"
     },
     {
+      "task": "secret-requests-remote-answer",
+      "session": "animatrix-k-e07908",
+      "machine": "animatrix-k",
+      "branch": "secret-requests-remote-answer",
+      "paths": [
+        "src/mms/bridge/remote/capabilities.ts",
+        "src/mms/bridge/remote/MmsBackend.ts",
+        "src/mms/bridge/remote/dto.ts",
+        "src/mms/bridge/remote/RemoteApi.ts",
+        "src/mms/secrets/registerMethods.ts",
+        "src/shared/bridge/routed.ts",
+        "src/shared/net/accessClasses.ts",
+        "src/shared/bridge/deviceActivity.ts",
+        "src/mms/bridge/routed/ThreadRouter.ts",
+        "src/renderer/hooks/usePendingSecretRequests.ts",
+        "src/renderer/components/secrets"
+      ],
+      "claimedAt": "2026-12-13T18:48:55.740Z",
+      "expiresAt": "2026-12-13T20:48:55.740Z"
+    },
+    {
       "task": "side-panel-keeps-thread-copy",
       "session": "animatrix-k-c735c5",
       "machine": "animatrix-k",
