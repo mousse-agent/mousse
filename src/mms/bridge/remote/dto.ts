@@ -92,6 +92,8 @@ export function validateRemoteParams(
     case 'projects.list':
     // No `refresh`: scanning another computer's disk is not something a remote caller may ask for.
     case 'storage.usage':
+    // No `refresh` either: the providers are read on their own cadence, never on a device's demand.
+    case 'usage.limits':
       keys([])
       break
     case 'usage.history':

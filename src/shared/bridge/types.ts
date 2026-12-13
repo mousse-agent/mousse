@@ -175,6 +175,7 @@ export interface BridgeRemoteParams {
   }
   'storage.usage': Record<string, never>
   'usage.history': { range: UsageHistoryRange; timeZone?: string; agent?: UsageAgentId }
+  'usage.limits': Record<string, never>
   'bridge.thread.open': {
     threadId: string
   }

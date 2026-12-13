@@ -75,6 +75,7 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
   'quickActions.list': 'view',
   'storage.usage': 'view',
   'usage.history': 'view',
+  'usage.limits': 'view',
   'threads.create': 'work',
   'projects.open': 'work',
   'threads.rename': 'work',

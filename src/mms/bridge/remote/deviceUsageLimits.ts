@@ -1,0 +1,186 @@
+import { createHash } from 'node:crypto'
+import type { ProviderUsage, ProviderUsageWindow, UsageAccountIdentity } from '../../../shared/providerAuth'
+import type { LlmProviderOption } from '../../../shared/settings'
+import { orderUsageWindows, remainingNow } from '../../../shared/usageLimits'
+import type { MmsProfileServices } from '../../MmsProfileServices'
+import { cachedUsage, usageSlotList } from '../../protocol/usageReads'
+import { usageWatch } from '../../protocol/usageWatch'
+
+/**
+ * `usage.limits`: the limits of every provider this computer's Usage page lists, for the person's own devices (the
+ * `read` grant), whether or not this computer has bots. It answers from the readings this computer keeps for its own
+ * page, and keeps each provider read for a lease through the same watch a window's ring uses (`usageWatch.ts`), so the
+ * provider's cadence, cache and backoff hold and a device adds no reads of its own.
+ *
+ * Only what a device draws leaves: each limit's window, the share left and when it resets, the plan, and who the limits
+ * belong to as the provider itself reported it (its email and organization). Never a key, a proxy address, credit
+ * amounts, a provider's message or a path. Each account carries `key`, a digest of the provider and the account that is
+ * the same on every computer, so a device can tell one account read on two computers from two accounts with the same
+ * numbers. A sign-in that names no account has no key: a device never merges it with another.
+ */
+
+export const DEVICE_USAGE_VERSION = 1
+/** The most providers told; a computer lists a handful. */
+export const MAX_DEVICE_PROVIDERS = 24
+/** The most sign-ins told of one provider (a proxy with several). */
+export const MAX_DEVICE_ACCOUNTS = 12
+/** The most limits told of one account. */
+export const MAX_DEVICE_LIMITS = 8
+const MAX_LABEL = 48
+const MAX_ID = 128
+
+export interface DeviceUsageLimit {
+  /** The window's stable id (`five_hour`, `seven_day`), so the same window is matched across computers. */
+  id: string
+  label: string
+  /** The share left now, 0 to 100. */
+  left: number
+  resetsAt?: string
+}
+
+export interface DeviceUsageAccount {
+  /** The same for the same provider account on every computer; absent when the provider names no account. */
+  key?: string
+  email?: string
+  organization?: string
+  plan?: string
+  limits: DeviceUsageLimit[]
+  /** No numbers for this sign-in: why, in a few fixed words. */
+  problem?: 'read_failed' | 'signed_out'
+}
+
+export interface DeviceUsageProvider {
+  /** The provider on this computer's Usage page. */
+  id: string
+  /** The provider's kind, for its logo and to scope its accounts (`claude-subscription`, `openai-codex`). */
+  provider: string
+  /** What this computer calls it. */
+  label: string
+  /**
+   * - `shown`: `accounts` carry numbers (or `budgetLeft` does);
+   * - `reading`: none kept yet, one is being read;
+   * - `no_info`: the provider reports no limits;
+   * - `read_failed`: the last read failed and there were no numbers before it;
+   * - `signed_out`: listed, not signed in.
+   */
+  state: 'shown' | 'reading' | 'no_info' | 'read_failed' | 'signed_out'
+  /** When the numbers were read, on this computer's clock. */
+  readAt?: string
+  /** Each sign-in the provider read: one for most providers, several through a proxy. Their limits are never added up. */
+  accounts: DeviceUsageAccount[]
+  /** The share left of a key's spend budget, never its amounts. */
+  budgetLeft?: number
+}
+
+export interface DeviceUsageLimits {
+  version: typeof DEVICE_USAGE_VERSION
+  providers: DeviceUsageProvider[]
+  /** This computer's clock when it answered, so a device can tell its readings' ages. */
+  now: string
+}
+
+const share = (value: number): number => Math.max(0, Math.min(100, Math.round(value)))
+const bounded = (value: string | undefined, max: number): string | undefined => {
+  const text = value?.trim()
+  return text && text.length <= max && !/[\x00-\x1f\x7f]/.test(text) ? text : undefined
+}
+const EMAIL = /^[^\s@\x00-\x1f\x7f]+@[^\s@\x00-\x1f\x7f]+$/
+const emailOf = (value: string | undefined): string | undefined => {
+  const text = value?.trim()
+  return text && text.length <= 254 && EMAIL.test(text) ? text : undefined
+}
+
+/**
+ * The account key: a digest of the provider kind, the email (case does not count) and the organization. The same
+ * account on another computer gives the same key; another organization of the same email does not.
+ */
+export function deviceAccountKey(provider: string, identity: UsageAccountIdentity): string | undefined {
+  const email = emailOf(identity.email)?.toLowerCase()
+  if (!email) return undefined
+  const organization = bounded(identity.organization, 128)?.toLowerCase() ?? ''
+  return `a1.${createHash('sha256').update(`mousse.usage.account\0${provider}\0${email}\0${organization}`).digest('base64url').slice(0, 32)}`
+}
+
+function limitsOf(windows: readonly ProviderUsageWindow[], now: number): DeviceUsageLimit[] {
+  return orderUsageWindows(windows).flatMap((window): DeviceUsageLimit[] => {
+    const left = remainingNow(window, now)
+    const id = bounded(window.id, MAX_ID)
+    const label = bounded(window.label, 200)
+    if (left === undefined || !id || !label) return []
+    const resetsAt = window.resetsAt && !Number.isNaN(Date.parse(window.resetsAt)) ? { resetsAt: window.resetsAt } : {}
+    return [{ id, label: label.slice(0, MAX_LABEL), left: share(left), ...resetsAt }]
+  }).slice(0, MAX_DEVICE_LIMITS)
+}
+
+function accountOf(provider: string, identity: UsageAccountIdentity | undefined, plan: string | undefined, limits: DeviceUsageLimit[], problem?: DeviceUsageAccount['problem']): DeviceUsageAccount {
+  const email = emailOf(identity?.email)
+  const organization = email ? bounded(identity?.organization, 128) : undefined
+  const key = email ? deviceAccountKey(provider, { email, ...(organization ? { organization } : {}) }) : undefined
+  const named = bounded(plan, 48)
+  return {
+    ...(key ? { key } : {}),
+    ...(email ? { email } : {}),
+    ...(organization ? { organization } : {}),
+    ...(named ? { plan: named } : {}),
+    limits,
+    ...(problem ? { problem } : {})
+  }
+}
+
+/** One provider as a device sees it, from this computer's kept reading of it (none yet: `reading`). */
+export function deviceUsageOf(slot: { id: string; label: string; signedOut?: true }, provider: string, usage: ProviderUsage | undefined, now: number): DeviceUsageProvider {
+  const base = { id: slot.id.slice(0, MAX_ID), provider: provider.slice(0, MAX_ID), label: (bounded(slot.label, 200) ?? slot.id).slice(0, 80) }
+  if (slot.signedOut || usage?.signedOut) return { ...base, state: 'signed_out', accounts: [] }
+  if (!usage) return { ...base, state: 'reading', accounts: [] }
+  const readAt = usage.readAt && !Number.isNaN(Date.parse(usage.readAt)) ? { readAt: usage.readAt } : {}
+  if (usage.accounts?.length) {
+    // Several sign-ins (a proxy): each with its own windows, named as the proxy names it when that is an email.
+    const accounts = usage.accounts.filter((account) => !account.pending).slice(0, MAX_DEVICE_ACCOUNTS).map((account) => {
+      const limits = account.problem ? [] : limitsOf(account.windows, now)
+      return accountOf(base.provider, { email: account.label }, account.plan, limits, limits.length ? undefined : 'read_failed')
+    })
+    const shown = accounts.some((account) => account.limits.length)
+    return { ...base, state: shown ? 'shown' : usage.status === 'error' ? 'read_failed' : 'reading', ...readAt, accounts }
+  }
+  const limits = usage.status === 'available' ? limitsOf(usage.windows, now) : []
+  if (limits.length) return { ...base, state: 'shown', ...readAt, accounts: [accountOf(base.provider, usage.signedInAs, usage.plan, limits)] }
+  if (usage.status === 'error') return { ...base, state: 'read_failed', accounts: [] }
+  const credit = usage.credit
+  if (usage.status === 'available' && credit?.limitUsd && credit.limitUsd > 0)
+    return { ...base, state: 'shown', ...readAt, accounts: [], budgetLeft: share((credit.balanceUsd / credit.limitUsd) * 100) }
+  return { ...base, state: 'no_info', accounts: [] }
+}
+
+export interface DeviceUsageDeps {
+  /** The providers the Usage page lists (`usageSlotList`). */
+  slots(): ReadonlyArray<{ id: string; label: string; signedOut?: true; onRequestOnly?: true; instanceId?: string }>
+  /** The entries this computer offers, for each provider's kind. */
+  listing(): Promise<LlmProviderOption[]>
+  /** A provider's kept reading (`cachedUsage`). */
+  cached(id: string): ProviderUsage | undefined
+  /** Keeps a provider read for a lease (`UsageWatch.watch`). */
+  watch(id: string): boolean
+  clock?: () => number
+}
+
+/** What `usage.limits` answers. A provider read only when its page asks (`onRequestOnly`) is told from its last reading. */
+export async function deviceUsageLimits(deps: DeviceUsageDeps): Promise<DeviceUsageLimits> {
+  const now = (deps.clock ?? Date.now)()
+  const listing = await deps.listing().catch(() => [] as LlmProviderOption[])
+  const providers = deps.slots().slice(0, MAX_DEVICE_PROVIDERS).map((slot) => {
+    if (!slot.signedOut && !slot.onRequestOnly) deps.watch(slot.id)
+    const entry = listing.find((option) => option.instanceId === (slot.instanceId ?? slot.id))
+    return deviceUsageOf(slot, entry?.id ?? slot.id, deps.cached(slot.id), now)
+  })
+  return { version: DEVICE_USAGE_VERSION, providers, now: new Date(now).toISOString() }
+}
+
+/** The profile's `usage.limits`. */
+export function profileUsageLimits(mms: MmsProfileServices): Promise<DeviceUsageLimits> {
+  return deviceUsageLimits({
+    slots: () => usageSlotList(mms),
+    listing: async () => (await mms.harness?.llmProviders({ kind: 'device' })) ?? [],
+    cached: (id) => cachedUsage(mms, id),
+    watch: (id) => usageWatch(mms).watch(id)
+  })
+}
