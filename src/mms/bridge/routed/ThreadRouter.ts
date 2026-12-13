@@ -85,6 +85,12 @@ const SENDS = new Set(['orchestrator.send', 'queue.enqueue'])
 /** Methods whose request id the caller supplies, so a retry of the same request reaches the same execution. */
 const REQUEST_ID_IS_IDEM = new Set(['orchestrator.send', 'queue.enqueue'])
 /**
+ * Calls whose `clientRequestId` only names the attempt on this computer: it is the call's idempotency key (`idemOf`),
+ * so a person's answer sent again after a lost link or a busy refusal is answered from the owner's request ledger and
+ * never settles twice. The owner's row has no such key, so it is not sent as a param.
+ */
+const CLIENT_REQUEST_ID_IS_IDEM_ONLY = new Set(['orchestrator.answerQuestions', 'orchestrator.dismissQuestions'])
+/**
  * The calls that send a person's chat text to a thread there, and the param that holds it. Its references and thread
  * links are named the way the owner names threads (`outgoingMessageText`). Any other text is sent as written: a saved
  * file's content, a commit message, a task's note.
@@ -431,6 +437,7 @@ export class ThreadRouter implements ThreadRouterPort {
         throw new DomainRpcError('invalid_params', `${method} does not take ${key} from a window: only this computer's agents' calls are marked.`)
       // The owner answers a send once the turn is admitted, however long the turn runs.
       if (key === 'await' && method === 'orchestrator.send') continue
+      if (key === 'clientRequestId' && CLIENT_REQUEST_ID_IS_IDEM_ONLY.has(method)) continue
       // Numbers belong to the router: a window never picks one.
       if (routedKeyForbidden(row, key) || !row.keys.includes(key) || (key === 'seq' && row.sequenced))
         throw new DomainRpcError('invalid_params', `${method} does not take ${key} for a thread on another computer.`)

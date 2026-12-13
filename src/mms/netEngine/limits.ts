@@ -77,6 +77,12 @@ export interface EngineLimits {
    */
   appCallReserve: number
   /**
+   * Places of `appStreamsPerConnection` that only a person's answer to an approval or a question (or its dismissal)
+   * may take (`isUserActionMethod`): every other call, and every stream that stays open, stops short of them, so a
+   * click on a card never waits behind a burst of reads. At most an eighth of the places are kept so.
+   */
+  appUserActionReserve: number
+  /**
    * The first wait before a stream the other computer refused unread (no room there yet) opens again; each further
    * refusal doubles it, up to `refusedStreamRetryMaxMs`, within the exchange's own deadline.
    */
@@ -310,6 +316,7 @@ export const ENGINE_LIMIT_DEFAULTS: Readonly<EngineLimits> = Object.freeze({
   appInteractiveReserveBytes: 1024 * 1024,
   appStreamsPerConnection: 32,
   appCallReserve: 8,
+  appUserActionReserve: 2,
   refusedStreamRetryFirstMs: 50,
   refusedStreamRetryMaxMs: 1_000,
   refusedStreamWaitMs: 2_000,
@@ -401,6 +408,7 @@ export const ENGINE_LIMIT_VARIABLES: Readonly<Record<keyof EngineLimits, string>
   appInteractiveReserveBytes: 'MOUSSE_NET_ENGINE_APP_INTERACTIVE_RESERVE_BYTES',
   appStreamsPerConnection: 'MOUSSE_NET_ENGINE_APP_STREAMS_PER_CONNECTION',
   appCallReserve: 'MOUSSE_NET_ENGINE_APP_CALL_RESERVE',
+  appUserActionReserve: 'MOUSSE_NET_ENGINE_APP_USER_ACTION_RESERVE',
   refusedStreamRetryFirstMs: 'MOUSSE_NET_ENGINE_REFUSED_STREAM_RETRY_FIRST_MS',
   refusedStreamRetryMaxMs: 'MOUSSE_NET_ENGINE_REFUSED_STREAM_RETRY_MAX_MS',
   refusedStreamWaitMs: 'MOUSSE_NET_ENGINE_REFUSED_STREAM_WAIT_MS',

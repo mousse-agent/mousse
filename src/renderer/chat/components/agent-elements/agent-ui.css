@@ -1022,6 +1022,10 @@ html[data-theme="high-contrast"] .permission-request-btn-primary {
   font-size: 12.5px;
 }
 
+.permission-request-notice.is-alert {
+  color: var(--danger);
+}
+
 .permission-request-full {
   max-height: 240px;
   margin: 0;

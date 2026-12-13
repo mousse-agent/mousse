@@ -68,6 +68,8 @@ class HelperStream implements EngineStream {
     private readonly gone: () => void,
     readonly role?: string
   ) {}
+  /** A person's answer (`isUserActionMethod`), set when this computer opens it: it may take the answers' places. */
+  userAction = false
 
   /** Marks that `stream.open` has been sent to the helper and holds a slot until it settles. */
   markOpening(): void {
@@ -213,6 +215,15 @@ class HelperStream implements EngineStream {
  */
 const LONG_LIVED: ReadonlySet<EngineLabel> = new Set(['mousse.sub', 'mousse.tunnel'])
 
+/**
+ * A person's answer to an approval or a question, or its dismissal, sent to the computer that asked: places of their
+ * own (`appUserActionReserve`) and the front of the line, so a click never waits behind reads and subscriptions.
+ */
+const USER_ACTION_METHODS: ReadonlySet<string> = new Set(
+  ['orchestrator.answerQuestions', 'orchestrator.dismissQuestions'].map(routedNetMethod)
+)
+export const isUserActionMethod = (method: string | undefined): boolean => method !== undefined && USER_ACTION_METHODS.has(method)
+
 /** The places of one pool of a connection: the thread labels', the bot labels' (`isBotLabel`) or the control labels' (`isControlLabel`). */
 class SlotPool {
   live = 0
@@ -223,16 +234,33 @@ class SlotPool {
   constructor(
     private readonly cap: () => number,
     /** Places only calls may take: long-lived streams stop short of them. At most a quarter of the places. */
-    private readonly reserve: () => number = () => 0
+    private readonly reserve: () => number = () => 0,
+    /** Places only a person's answer may take (`isUserActionMethod`): every other stream stops short of them. */
+    private readonly userReserve: () => number = () => 0
   ) {}
-  hasRoom(label: EngineLabel): boolean {
+  /**
+   * Whether `stream` may take a place now. `incoming`: the other computer opened it, and decided itself which of its
+   * calls may use the places kept for answers, so only the long-lived share is held back from it.
+   */
+  hasRoom(stream: { label: EngineLabel; userAction: boolean }, incoming = false): boolean {
     if (this.live >= this.cap()) return false
-    return !LONG_LIVED.has(label) || this.lasting < this.lastingCap()
+    if (!stream.userAction && !incoming && this.live >= this.callCap()) return false
+    return !LONG_LIVED.has(stream.label) || this.lasting < this.lastingCap()
+  }
+  /** The places streams other than a person's answers may take: all but the answers' reserve, at most an eighth. */
+  callCap(): number {
+    const cap = this.cap()
+    return cap - Math.min(this.userReserve(), Math.floor(cap / 8))
   }
   /** The places long-lived streams may take: all but the reserve, which a connection with few places keeps small. */
   lastingCap(): number {
     const cap = this.cap()
-    return cap - Math.min(this.reserve(), Math.floor(cap / 4))
+    return Math.min(this.callCap(), cap - Math.min(this.reserve(), Math.floor(cap / 4)))
+  }
+  /** Joins the line: a person's answer goes ahead of everything but the answers already waiting. */
+  enqueue(stream: HelperStream, start: () => void): void {
+    const at = stream.userAction ? this.waiting.findIndex((entry) => !entry.stream.userAction) : -1
+    this.waiting.splice(at < 0 ? this.waiting.length : at, 0, { stream, start })
   }
 }
 
@@ -246,7 +274,8 @@ class SlotPool {
 class ConnectionSlots {
   private readonly app = new SlotPool(
     () => engineLimits().appStreamsPerConnection,
-    () => engineLimits().appCallReserve
+    () => engineLimits().appCallReserve,
+    () => engineLimits().appUserActionReserve
   )
   private readonly bot = new SlotPool(() => engineLimits().botStreamsPerConnection)
   private readonly control = new SlotPool(() => engineLimits().controlStreamsPerConnection)
@@ -254,8 +283,8 @@ class ConnectionSlots {
     return isBotLabel(label) ? this.bot : isControlLabel(label) ? this.control : this.app
   }
 
-  hasRoom(label: EngineLabel): boolean {
-    return this.pool(label).hasRoom(label)
+  hasRoom(stream: { label: EngineLabel; userAction: boolean }, incoming = false): boolean {
+    return this.pool(stream.label).hasRoom(stream, incoming)
   }
   /** The limit a label's places are counted against, its value and how many are held and waiting now, for a log line. */
   describe(label: EngineLabel): string {
@@ -267,7 +296,8 @@ class ConnectionSlots {
         : 'appStreamsPerConnection'
     const value = engineLimits()[limit]
     const lasting = LONG_LIVED.has(label) ? `, ${pool.lasting} of ${pool.lastingCap()} long-lived (appCallReserve)` : ''
-    return `${limit} ${value}: ${pool.live} held${lasting}, ${pool.waiting.length} waiting`
+    const calls = pool.callCap() < value ? `, ${pool.callCap()} for calls (appUserActionReserve)` : ''
+    return `${limit} ${value}: ${pool.live} held${lasting}${calls}, ${pool.waiting.length} waiting`
   }
   admit(stream: HelperStream): void {
     const pool = this.pool(stream.label)
@@ -276,7 +306,7 @@ class ConnectionSlots {
     if (LONG_LIVED.has(stream.label)) pool.lasting += 1
   }
   enqueue(stream: HelperStream, start: () => void): void {
-    this.pool(stream.label).waiting.push({ stream, start })
+    this.pool(stream.label).enqueue(stream, start)
   }
   /** Takes a stream that still waits for a place out of the line; false when it has a place already or is gone. */
   withdraw(stream: HelperStream): boolean {
@@ -295,8 +325,9 @@ class ConnectionSlots {
     }
     pool.live = Math.max(0, pool.live - 1)
     if (LONG_LIVED.has(stream.label)) pool.lasting = Math.max(0, pool.lasting - 1)
-    // The first one waiting that the freed place may take: a call may take any, a long-lived stream not a reserved one.
-    const at = pool.waiting.findIndex((entry) => pool.hasRoom(entry.stream.label))
+    // The first one waiting that the freed place may take: a call may take any, a long-lived stream not a reserved one,
+    // and only a person's answer one of the answers' places. Answers wait at the front.
+    const at = pool.waiting.findIndex((entry) => pool.hasRoom(entry.stream))
     if (at >= 0) pool.waiting.splice(at, 1)[0]!.start()
   }
   clearWaitingFor(streams: Set<HelperStream>): void {
@@ -343,6 +374,7 @@ export class HelperConnection implements EngineConnection {
     const stream: HelperStream = new HelperStream(label, classOf(label, method), this.channel, () =>
       this.released(stream)
     )
+    stream.userAction = isUserActionMethod(method)
     this.streams.add(stream)
     const start = (): void => {
       if (!this.open_) return stream.failed('peer_offline')
@@ -356,7 +388,7 @@ export class HelperConnection implements EngineConnection {
         })
         .catch((error) => stream.failed(error instanceof NetError ? error.code : 'peer_offline'))
     }
-    if (this.slots.hasRoom(label)) start()
+    if (this.slots.hasRoom(stream)) start()
     else {
       // No place on this side: it waits for one only as long as an open the other side refuses waits for room there
       // (`refusedStreamWaitMs`), then ends refused, as that one does. A place only a stream of the same caller holds
@@ -380,7 +412,7 @@ export class HelperConnection implements EngineConnection {
 
   /** A stream the other side opened (`stream.incoming`), accepted, with the role of the grant it is served under. */
   incoming(handle: number, label: EngineLabel, cls: StreamClass, role?: string): void {
-    if (!this.open_ || !this.slots.hasRoom(label)) {
+    if (!this.open_ || !this.slots.hasRoom({ label, userAction: false }, true)) {
       if (this.open_)
         logBusy(
           `there:${this.peer}:${label}`,

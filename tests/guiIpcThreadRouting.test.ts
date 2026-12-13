@@ -134,9 +134,13 @@ describe('calls about a request name the thread for the router', () => {
     await invoke('pty:detach', 'pty-3', REMOTE)
     // The sidebar reads which threads of another computer wait on an approval there, one thread at a time.
     await invoke('orchestrator:pendingQuestions', REMOTE)
+    // Each answer carries a key of its own, which its tries share (`questionAnswerSender`).
+    const keys = calls.slice(0, 2).map((call) => (call.params as { clientRequestId?: unknown }).clientRequestId)
+    expect(keys.every((key) => typeof key === 'string' && key.length > 0)).toBe(true)
+    expect(keys[0]).not.toBe(keys[1])
     expect(calls).toEqual([
-      { method: 'orchestrator.answerQuestions', params: { requestId: 'req-1', answers: { a: 'yes' }, threadId: REMOTE } },
-      { method: 'orchestrator.answerQuestions', params: { requestId: 'req-2', answers: { a: 'no' }, threadId: REMOTE } },
+      { method: 'orchestrator.answerQuestions', params: { requestId: 'req-1', answers: { a: 'yes' }, threadId: REMOTE, clientRequestId: keys[0] } },
+      { method: 'orchestrator.answerQuestions', params: { requestId: 'req-2', answers: { a: 'no' }, threadId: REMOTE, clientRequestId: keys[1] } },
       { method: 'orchestrator.dismissQuestions', params: { requestId: 'req-3', threadId: REMOTE } },
       { method: 'git.cancelOperation', params: { operationId: 'op-1', threadId: REMOTE } },
       { method: 'pty.isAlive', params: { ptyId: 'pty-1', threadId: REMOTE } },
@@ -144,6 +148,25 @@ describe('calls about a request name the thread for the router', () => {
       { method: 'pty.detach', params: { ptyId: 'pty-3', threadId: REMOTE } },
       { method: 'orchestrator.pendingQuestions', params: { threadId: REMOTE } }
     ])
+  })
+
+  it('sends an answer again with the same key while the computer that asked is busy, and the window hears it was taken', async () => {
+    let busy = 2
+    const usual = request.getMockImplementation()!
+    request.mockImplementation(async (method: string, params?: unknown) => {
+      calls.push({ method, params })
+      if (method !== 'orchestrator.answerQuestions') return {}
+      if (busy-- > 0) throw new MmsProtocolError('rate_limited', 'Desk is busy. Try again in a moment.')
+      return { ok: true }
+    })
+    try {
+      await expect(invoke('orchestrator:answerQuestionsDetailed', 'req-9', { a: 'yes' }, REMOTE)).resolves.toEqual({ ok: true })
+    } finally {
+      request.mockImplementation(usual)
+    }
+    const tries = calls.filter((call) => call.method === 'orchestrator.answerQuestions')
+    expect(tries).toHaveLength(3)
+    expect(new Set(tries.map((call) => (call.params as { clientRequestId: string }).clientRequestId)).size).toBe(1)
   })
 
   it('leaves the key out when no thread, or an empty one, is given', async () => {

@@ -56,6 +56,15 @@ const sink = (): HandleSink & { got: number; ended?: string } => {
   return out
 }
 
+/** A person's answer to an approval: the only call that may take the last `appUserActionReserve` places. */
+const ANSWER = 'routed.orchestrator.answerQuestions'
+
+/** Opens as many calls as a connection holds: ordinary calls up to theirs, then answers in the answers' places. */
+function fillWithCalls(connection: EngineConnection, count = engineLimits().appStreamsPerConnection): EngineStream[] {
+  const { appStreamsPerConnection: cap, appUserActionReserve: answers } = engineLimits()
+  return Array.from({ length: count }, (_, i) => connection.open('mousse.rpc', i < cap - answers ? 'projects.list' : ANSWER))
+}
+
 /** The handles the app reset, from the frames it wrote. */
 const resets = (written: Array<{ type: number; body: Buffer }>) =>
   written
@@ -591,7 +600,7 @@ describe('the helper, as the app sees it', () => {
     expect(reverseInbound).toBeDefined()
     // Fill the remaining slots with outbound streams, then queue 5 more past the shared cap.
     const liveOut: EngineStream[] = []
-    for (let i = 0; i < cap - half; i += 1) liveOut.push(outbound.open('mousse.rpc'))
+    for (let i = 0; i < cap - half; i += 1) liveOut.push(outbound.open('mousse.rpc', i < cap - half - engineLimits().appUserActionReserve ? 'projects.list' : ANSWER))
     expect(opens()).toHaveLength(cap - half)
     const queued: EngineStream[] = []
     for (let i = 0; i < 5; i += 1) queued.push(outbound.open('mousse.rpc'))
@@ -599,7 +608,7 @@ describe('the helper, as the app sees it', () => {
 
     // Cancelling all 5 queued streams must NOT decrement live slots or trigger any new `stream.open`.
     for (const stream of queued) stream.reset('deadline_exceeded')
-    const extra = outbound.open('mousse.rpc')
+    const extra = outbound.open('mousse.rpc', ANSWER)
     expect(opens()).toHaveLength(cap - half)
 
     // Bind the in-flight outbound opens, then reset one: exactly one waiting stream (`extra`) starts.
@@ -631,14 +640,13 @@ describe('the helper, as the app sees it', () => {
         .filter((message) => message.op === 'stream.open')
     p.push(jsonFrame({ ev: 'conn.up', conn: 1, identity: 'ab', dir: 'out' }))
     // Every place taken by streams that stay open (a thread's subscription holds its place as long as it is read).
-    const live: EngineStream[] = []
-    for (let i = 0; i < cap; i += 1) live.push(outbound.open('mousse.rpc'))
+    const live = fillWithCalls(outbound)
     const ends = (stream: EngineStream) => {
       const seen: Array<string | undefined> = []
       stream.onEnd((reason) => seen.push(reason))
       return seen
     }
-    const waiting = outbound.open('mousse.rpc')
+    const waiting = outbound.open('mousse.rpc', ANSWER)
     const waitingEnds = ends(waiting)
     vi.advanceTimersByTime(wait - 1)
     expect(waitingEnds).toEqual([])
@@ -649,7 +657,7 @@ describe('the helper, as the app sees it', () => {
     expect(opens()).toHaveLength(cap)
 
     // One that gets a place before the wait ends opens there and is not ended later.
-    const served = outbound.open('mousse.rpc')
+    const served = outbound.open('mousse.rpc', ANSWER)
     const servedEnds = ends(served)
     for (const open of opens()) p.push(jsonFrame({ re: open.id, handle: 100 + open.id }))
     await new Promise((resolve) => setImmediate(resolve))
@@ -712,7 +720,7 @@ describe('the helper, as the app sees it', () => {
         .filter((message) => message.op === 'stream.open')
     p.push(jsonFrame({ ev: 'conn.up', conn: 1, identity: 'ab', dir: 'out' }))
     // Every thread place taken, and one more thread open waiting.
-    for (let i = 0; i <= cap; i += 1) outbound.open('mousse.rpc')
+    fillWithCalls(outbound, cap + 1)
     expect(opens()).toHaveLength(cap)
     // Bot chat, a bot call and a bot's browser view still go out at once; the view as bulk.
     outbound.open('mousse.botsub')
@@ -756,11 +764,11 @@ describe('the helper, as the app sees it', () => {
     const waiting = outbound.open('mousse.sub')
     expect(opens()).toHaveLength(cap - reserve)
     // Every call still opens at once, as many as the reserve holds.
-    const calls: EngineStream[] = []
-    for (let i = 0; i < reserve; i += 1) calls.push(outbound.open('mousse.rpc', 'projects.list'))
+    const answers = engineLimits().appUserActionReserve
+    const calls = Array.from({ length: reserve }, (_, i) => outbound.open('mousse.rpc', i < reserve - answers ? 'projects.list' : ANSWER))
     expect(opens().filter((open) => open.label === 'mousse.rpc')).toHaveLength(reserve)
-    // The connection is full now: a call waits behind the subscription, and the place a call frees goes to it.
-    const queuedCall = outbound.open('mousse.rpc', 'projects.list')
+    // The connection is full now: an answer waits ahead of the subscription, and the place a call frees goes to it.
+    const queuedCall = outbound.open('mousse.rpc', ANSWER)
     expect(opens()).toHaveLength(cap)
     // The connection the other computer dialled here keeps its own places: its subscriptions stop short the same way.
     for (let handle = 500; handle < 500 + cap - reserve; handle += 1)
@@ -776,12 +784,17 @@ describe('the helper, as the app sees it', () => {
     calls[0]!.reset('cancelled')
     expect(opens()).toHaveLength(cap + 1)
     expect(opens().at(-1)!.label).toBe('mousse.rpc')
-    // A subscription let go gives its place to the subscription waiting.
+    p.push(jsonFrame({ re: opens().at(-1)!.id, handle: 999 }))
+    await new Promise((resolve) => setImmediate(resolve))
+    // A subscription let go does not hand its place to the subscription waiting while that would take an answers'
+    // place; once the answers are done it does.
     lasting[0]!.reset('cancelled')
+    expect(opens()).toHaveLength(cap + 1)
+    calls.at(-1)!.reset('cancelled')
+    queuedCall.reset('cancelled')
     expect(opens()).toHaveLength(cap + 2)
     expect(opens().at(-1)!.label).toBe('mousse.sub')
     waiting.reset('cancelled')
-    queuedCall.reset('cancelled')
     channel.close()
   })
 
@@ -802,7 +815,7 @@ describe('the helper, as the app sees it', () => {
         .filter((message) => message.op === 'stream.open')
     p.push(jsonFrame({ ev: 'conn.up', conn: 1, identity: 'ab', dir: 'out' }))
     outbound.open('mousse.hello')
-    for (let i = 0; i < cap; i += 1) outbound.open('mousse.rpc')
+    fillWithCalls(outbound)
     expect(opens().filter((open) => open.label === 'mousse.rpc')).toHaveLength(cap)
     // The control places fill on their own and never take a call's.
     for (let i = 1; i <= controlCap; i += 1) outbound.open('mousse.hello')

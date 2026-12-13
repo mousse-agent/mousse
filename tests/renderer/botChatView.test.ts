@@ -167,6 +167,47 @@ it.each([
   expect(opened.ids).not.toContain(threadId)
 })
 
+it.each([
+  [{ ok: false, reason: 'already_answered', decision: 'allow', answeredBy: { kind: 'user', via: 'bridge' } }, 'Approved', 'Already answered: approved from a remote device.'],
+  [{ ok: false, reason: 'expired' }, 'Not answered', 'This request is no longer waiting. It was answered elsewhere or has expired.']
+] as const)('says why a worker approval in bot chat is no longer waiting (%o)', async (outcome, label, text) => {
+  const threadId = 'nod_00000000000000000000000001:worker-remote'
+  const question: PendingUserQuestions = {
+    requestId: 'worker-request',
+    threadId,
+    questions: [{ id: 'permission', prompt: 'Allow Codex to run this command?\nnpm test', options: [{ id: 'allow', label: 'Allow once', decision: 'allow' }, { id: 'reject', label: 'Reject', decision: 'reject' }] }],
+    approval: { answerPath: 'live' }
+  }
+  installPreload(fake, { orchestrator: { pendingQuestions: vi.fn(async () => [question]), answerQuestionsDetailed: vi.fn(async () => outcome) } })
+  await open(summary(inbox.id, { ...inbox, threads: [{ threadId, title: 'Check the project', status: 'needs_input', startedAt: AT, updatedAt: AT }] }))
+  const card = host.querySelector('[aria-label="Permission request"]')!
+  await click(button('Approve', card))
+  expect(card.querySelector('.permission-request-answer')?.textContent).toBe(label)
+  expect(host.querySelector('.bot-thread-approval-group [role="status"]')?.textContent).toBe(text)
+  expect(button('Approve', card)).toBeUndefined()
+})
+
+it('shows Sending… on a worker approval in bot chat, then calmly that it has not gone yet', async () => {
+  const threadId = 'nod_00000000000000000000000001:worker-remote'
+  const question: PendingUserQuestions = {
+    requestId: 'worker-request',
+    threadId,
+    questions: [{ id: 'permission', prompt: 'Allow Codex to run this command?\nnpm test', options: [{ id: 'allow', label: 'Allow once', decision: 'allow' }, { id: 'reject', label: 'Reject', decision: 'reject' }] }],
+    approval: { answerPath: 'live' }
+  }
+  let finish!: (outcome: unknown) => void
+  const answerQuestionsDetailed = vi.fn(() => new Promise((resolve) => (finish = resolve)))
+  installPreload(fake, { orchestrator: { pendingQuestions: vi.fn(async () => [question]), answerQuestionsDetailed } })
+  await open(summary(inbox.id, { ...inbox, threads: [{ threadId, title: 'Check the project', status: 'needs_input', startedAt: AT, updatedAt: AT }] }))
+  const card = host.querySelector('[aria-label="Permission request"]')!
+  await click(button('Approve', card))
+  expect(card.querySelector('[role="status"]')?.textContent).toBe('Sending…')
+  await act(async () => finish({ ok: false, reason: 'not_sent', retrying: true, message: 'Desk is busy. Try again in a moment.' }))
+  expect(card.querySelector('[role="status"]')?.textContent).toBe('Not sent yet: Desk is busy. Mousse keeps trying and sends it once.')
+  expect(host.querySelector('[role="alert"]')).toBeNull()
+  expect((button('Approve', card) as HTMLButtonElement).disabled).toBe(false)
+})
+
 it('refreshes approvals for a hidden worker that stays waiting between requests', async () => {
   const threadId = 'worker-hidden'
   const questions: PendingUserQuestions['questions'] = [{

@@ -76,6 +76,7 @@ export { bootstrapPresentation } from '../mms/bootstrapPresentation'
 import { MmsProtocolError } from '../../mms/protocol/client'
 import { DELETE_TOO_LONG } from '../../shared/resourceLifecycle'
 import { guiChatRequestError, guiPlatformRequestError, guiSendFailureAnswer } from '../mms/requestErrors'
+import { createQuestionAnswerSender } from '../questionAnswerSender'
 import type { ProtocolEvent } from '../../mms/protocol'
 import {
   bridgeProtocolEvent,
@@ -2630,13 +2631,27 @@ export function registerGuiIpc(
     }
   )
 
+  // A person's answer is sent again quietly while the computer that asked is busy or out of reach, always with the
+  // same key, so it is taken once (`questionAnswerSender`).
+  const answerSender = createQuestionAnswerSender({
+    attempt: ({ requestId, answers, threadId, attachments, clientRequestId }) =>
+      guiMms.request<QuestionAnswerOutcome>('orchestrator.answerQuestions', withThreadId({
+        requestId,
+        answers,
+        clientRequestId,
+        // Images sent with the answers, by question id; the daemon checks them.
+        ...(attachments && typeof attachments === 'object' && Object.keys(attachments).length ? { attachments: attachments as UserQuestionAttachments } : {})
+      }, threadId)),
+    describe: (error) => {
+      // This app's link to the service is down for now (it reconnects): nothing was sent.
+      if (error instanceof Error && error.message === 'Not connected') return { code: 'service_connection_lost', message: error.message }
+      const known = guiChatRequestError(error)
+      return { code: known.code, message: known.message }
+    },
+    log: (line) => console.warn(line)
+  })
   const answerQuestions = async (requestId: string, answers: UserQuestionAnswers, threadId?: unknown, attachments?: unknown): Promise<QuestionAnswerOutcome> => {
-    const res = await guiMms.request<QuestionAnswerOutcome>('orchestrator.answerQuestions', withThreadId({
-      requestId,
-      answers,
-      // Images sent with the answers, by question id; the daemon checks them.
-      ...(attachments && typeof attachments === 'object' && Object.keys(attachments).length ? { attachments: attachments as UserQuestionAttachments } : {})
-    }, threadId))
+    const res = await answerSender.send({ requestId, answers, threadId, attachments })
     const busy = activityTrackerFor().getBusyThreadId()
     if (res.ok && busy) setThreadActivity(busy, 'processing')
     return res

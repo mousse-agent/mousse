@@ -23,6 +23,10 @@ interface ComposerQuestionModalProps {
   handleRef?: Ref<QuestionCardHandle | null>
   /** Whether a message from the composer would answer the last open question (and so submit), each time that changes. */
   onComposerSubmitsChange?: (submits: boolean) => void
+  /** The answers are on their way: Submit waits. */
+  sending?: boolean
+  /** Why the last answers did not go through, still being sent (`status`) or failed (`alert`); the questions still wait. */
+  error?: { text: string; tone: 'status' | 'alert' } | null
 }
 
 /** How long a picked single choice stays visible before the next question slides in. */
@@ -148,8 +152,24 @@ export function describeAnswerOutcome(outcome: QuestionAnswerOutcome | undefined
     return `Already answered: ${decided} from ${via}.`
   }
   if (outcome.reason === 'cancelled') return 'This approval request was closed before it was answered.'
+  if (outcome.reason === 'expired') return 'This request is no longer waiting. It was answered elsewhere or has expired.'
+  if (outcome.reason === 'not_sent' && outcome.retrying) return `Not sent yet${outcome.message ? `: ${withoutStop(outcome.message)}` : ''}. Mousse keeps trying and sends it once.`
+  if (outcome.reason === 'not_sent' || outcome.reason === 'failed') return `Couldn’t send your answer${outcome.message ? `: ${withoutStop(outcome.message)}` : ''}. Try again.`
   return null
 }
+
+/** How a card shows an answer that did not go through: calm while it is still being sent, as an error once it failed. */
+export function answerNoticeTone(outcome: QuestionAnswerOutcome): 'status' | 'alert' {
+  return outcome.reason === 'not_sent' && outcome.retrying ? 'status' : 'alert'
+}
+
+/** Whether the request still waits after this outcome: the answer did not reach it, so it can be answered again. */
+export function answerStillWaits(outcome: QuestionAnswerOutcome | undefined): boolean {
+  return !!outcome && !outcome.ok && (outcome.reason === 'not_sent' || outcome.reason === 'failed')
+}
+
+/** The first sentence of an error, without its stop: "animatrix-k is busy" of "animatrix-k is busy. Try again in a moment." */
+const withoutStop = (text: string): string => (text.trim().split(/(?<=[.!?])\s+/)[0] ?? '').replace(/[.!?]+$/, '')
 
 /** The lines under a saved approval request's prompt: why it asks, and what answering it does after a restart. */
 export function approvalNotes(approval: PendingApprovalInfo): string[] {
@@ -325,7 +345,7 @@ function QuestionIndicator({ kind, checked }: { kind: 'radio' | 'checkbox'; chec
   )
 }
 
-export function ComposerQuestionModal({ pending, onSubmit, onDismiss, onSkipAndSend, handleRef, onComposerSubmitsChange }: ComposerQuestionModalProps) {
+export function ComposerQuestionModal({ pending, onSubmit, onDismiss, onSkipAndSend, handleRef, onComposerSubmitsChange, sending = false, error = null }: ComposerQuestionModalProps) {
   const total = pending.questions.length
   const [step, setStep] = useState(0)
   // Which way the current question slid in: 1 from the right, -1 from the left, 0 not at all.
@@ -425,7 +445,7 @@ export function ComposerQuestionModal({ pending, onSubmit, onDismiss, onSkipAndS
   }
 
   const submit = () => {
-    if (!allAnswered) return
+    if (!allAnswered || sending) return
     cancelAdvance()
     onSubmit(resolveQuestionAnswers(pending.questions, answers, customs), attachments)
   }
@@ -579,6 +599,7 @@ export function ComposerQuestionModal({ pending, onSubmit, onDismiss, onSkipAndS
           )}
         </div>
       </div>
+      {error && <p className={`composer-question-error is-${error.tone}`} role={error.tone}>{error.text}</p>}
       <div className="composer-question-modal-footer" data-mousse-decision={grantsAccess(pending) ? '' : undefined}>
         <span className="composer-question-footer-start">
           <button type="button" className="composer-question-btn is-quiet" onClick={() => { cancelAdvance(); onDismiss() }}>
@@ -603,8 +624,8 @@ export function ComposerQuestionModal({ pending, onSubmit, onDismiss, onSkipAndS
             </button>
           )}
           {isLast && (
-            <button type="button" className="composer-question-btn is-primary" disabled={!allAnswered} onClick={submit}>
-              Submit
+            <button type="button" className="composer-question-btn is-primary" disabled={!allAnswered || sending} onClick={submit}>
+              {sending ? 'Sending…' : 'Submit'}
             </button>
           )}
         </span>
