@@ -667,7 +667,9 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   const [questionSending, setQuestionSending] = useState<{ requestId: string; sending: boolean; error: { text: string; tone: 'status' | 'alert' } | null } | null>(null)
   // The open thread's secret cards (#595): an agent asked for a secret; the value goes only to this computer's daemon.
   const secretsClient = useMemo(() => createSecretsClient(window.mousse?.platformRequest), [])
-  const { requests: secretRequests, outdated: secretCardsOutdated, refresh: refreshSecretRequests } = usePendingSecretRequests(activeThreadId, secretsClient)
+  // The open cards its row counts: a change reads the cards again (another computer's thread back in reach).
+  const listedSecretCards = useAppStore((state) => state.threads.find((thread) => thread.id === state.activeThreadId)?.openSecretRequests ?? 0)
+  const { requests: secretRequests, outdated: secretCardsOutdated, refresh: refreshSecretRequests } = usePendingSecretRequests(activeThreadId, secretsClient, listedSecretCards)
   // `/secform`: the open form (its thread and the fields it opened with), and the chips of the forms given here.
   const [secform, setSecform] = useState<{ threadId: string; fields: SecformField[] } | null>(null)
   const secretShares = useSecretShares(activeThreadId, secretsClient)

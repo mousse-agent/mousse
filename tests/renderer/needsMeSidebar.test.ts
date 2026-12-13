@@ -281,3 +281,10 @@ describe('a secret card left open after the agent stopped waiting', () => {
     expect(group.match(/title="Waiting for your secret"/g)).toHaveLength(2)
   })
 })
+
+describe('the closed sidebar', () => {
+  it('counts a thread with a secret card left open', () => {
+    setStore({ projects, threads: [thread('a', 'Fix tests', { openSecretRequests: 1 })], threadActivity: { a: 'completed' }, threadsSidebarOpen: false })
+    expect(titleBar()).toMatch(/1 thread needs? you/)
+  })
+})

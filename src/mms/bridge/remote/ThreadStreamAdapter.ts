@@ -284,8 +284,8 @@ const PRIVATE_DURABLE_SET: readonly string[] = [...BRIDGE_ROUTED_EVENT_TYPES, ..
  */
 function deltaKey(event: ThreadDisplayEvent | ThreadDeltaEvent): string | undefined {
   if (event.type === 'questions.updated') return 'questions'
-  // An opening note is kept apart, so a later change never coalesces away the window's announcement.
-  if (event.type === 'secrets.requests.changed') return (event.data as { opened?: unknown } | null)?.opened === true ? 'secrets.requests.opened' : 'secrets.requests'
+  // One key: a card answered before its opening note went out replaces it, so no window announces a card already closed.
+  if (event.type === 'secrets.requests.changed') return 'secrets.requests'
   if (PRIVATE_DELTA_SET.includes(event.type)) {
     const data = (event.data ?? {}) as { parentThreadId?: unknown; action?: { id?: unknown }; activationId?: unknown }
     // A bot's chip: one per activation, so its chat turn's and its work's do not replace each other.
