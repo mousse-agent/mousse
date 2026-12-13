@@ -49,6 +49,8 @@ export function ThreadBrowserRow({ threadId, active }: { threadId: string; activ
   const view = useThreadBrowser(threadId, !active)
   const paneOpen = useThreadBrowserStore((state) => state.pane === threadId)
   const busy = useThreadBrowserStore((state) => state.busy)
+  // Why the person's last Close here failed, on the line itself: the store's error shows only in the open view.
+  const [closeError, setCloseError] = useState<string | null>(null)
   if (!view || paneOpen || !(view.open || view.stopped)) return null
   const status = view.open ? rowStatus(view) : 'Stopped'
   const site = view.tab?.title || hostOf(view.tab?.url)
@@ -57,7 +59,11 @@ export function ThreadBrowserRow({ threadId, active }: { threadId: string; activ
     <span className="thread-browser-row-name" title={view.asks || site || undefined}>Agent's browser{status ? ` · ${status}` : ''}</span>
     <button type="button" title="Watch it here, and use it" onClick={() => useThreadBrowserStore.getState().openPane(threadId)}>View</button>
     {threadBrowserClosable(threadId, view) && <button type="button" className="thread-browser-row-close" aria-label="Close the agent's browser" title="Close the agent's browser"
-      disabled={busy} onClick={() => void closeThreadBrowser(threadId)}><X size={12} aria-hidden /></button>}
+      disabled={busy} onClick={() => {
+        setCloseError(null)
+        void closeThreadBrowser(threadId).then(() => setCloseError(useThreadBrowserStore.getState().error))
+      }}><X size={12} aria-hidden /></button>}
+    {closeError && <span className="thread-browser-row-error" role="alert" title={closeError}>Couldn't close it: {closeError}. Try again.</span>}
   </div>
 }
 

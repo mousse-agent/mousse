@@ -279,6 +279,25 @@ describe.skipIf(!chrome.ok)('a thread agent\'s browser without a window, from th
     await expect(browser.views.close(THREAD, { sessionId: first })).rejects.toMatchObject({ code: 'session_closed' })
   }, 90_000)
 
+  it('the person\'s Close goes on past a session that closed meanwhile (a bot closed it), and closes the rest', async () => {
+    const { browser, agent, origin } = await fixture()
+    const state = (sessionId: string) => browser.sessions.listThreadSessions({ profileId, threadId: THREAD }).find((record) => record.id === sessionId)?.lifecycle ?? 'closed'
+    const ids: string[] = []
+    for (const turn of ['turn-one', 'turn-two', 'turn-three']) ids.push(((await agent('browser_open', { url: `${origin}/form.html` }, THREAD, turn)).json as Opened).session.id)
+    // The second one closes while the first closes: its scope is gone when the loop reaches it.
+    const scope = browser.sessions.trustedSessionScope.bind(browser.sessions)
+    const spy = vi.spyOn(browser.sessions, 'trustedSessionScope').mockImplementation((input) => {
+      if (input.sessionId === ids[1]) throw new BrowserAutomationError({ code: 'session_closed', message: 'Browser session is closed' })
+      return scope(input)
+    })
+    try {
+      expect(await browser.views.close(THREAD)).toMatchObject({ open: false })
+    } finally {
+      spy.mockRestore()
+    }
+    expect([state(ids[0]!), state(ids[2]!)]).toEqual(['closed', 'closed'])
+  }, 90_000)
+
   it('a hold lasts while its window says it is there; when it stops, the hold ends and the agent has its browser back', async () => {
     const { browser, agent, lifecycle, origin } = await fixture({ holdLeaseMs: 600 })
     const sessionId = ((await agent('browser_open', { url: `${origin}/form.html` })).json as Opened).session.id

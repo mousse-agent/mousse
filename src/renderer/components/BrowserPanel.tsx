@@ -759,7 +759,8 @@ function ProfileBrowserPanel({ profileId, active, botBrowser, fullScreen }: { pr
         openRequests.current.delete(id)
         const registration = window.mousse.inAppBrowser.registerTab({
           localTabId: id, webContentsId: webview.getWebContentsId(), ...(threadId ? { threadId } : {}), ...(openRequestId ? { openRequestId } : {}),
-          ...(agentOpenedTabs.current.has(id) || tab?.agentOpened ? { agentOpened: true } : {})
+          ...(agentOpenedTabs.current.has(id) || tab?.agentOpened ? { agentOpened: true } : {}),
+          ...(tab?.bot && botTabFacts(tab).kept ? { kept: true } : {})
         })
         registrations.current.set(id, registration)
         reportedOwners.current.set(id, threadId ?? null)

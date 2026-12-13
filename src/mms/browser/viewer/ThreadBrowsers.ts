@@ -160,9 +160,10 @@ export class ThreadBrowsers {
   /**
    * The person closes the thread's browser without a window: every session its agents opened here closes, whichever
    * turn or run opened it, and the view says none is open. Its agent opens a new one with its next `browser_open`.
-   * `sessionId`: only that one (a bot closing the browser of a thread it started names the session it saw).
+   * `sessionId`: only that one (a bot closing the browser of a thread it started names the session it saw). `signal`
+   * ends the close early (the bot's turn stopped).
    */
-  async close(threadId: string, options: { sessionId?: string } = {}): Promise<ThreadBrowserView> {
+  async close(threadId: string, options: { sessionId?: string; signal?: AbortSignal } = {}): Promise<ThreadBrowserView> {
     const state = this.stateFor(threadId)
     const browser = this.options.browser()
     if (!browser) throw new BrowserAutomationError({ code: 'session_closed', message: 'No browser is open for this thread.' })
@@ -170,11 +171,19 @@ export class ThreadBrowsers {
       .filter((record) => record.backend === 'managed-chromium' && LIVE.has(record.lifecycle) && this.opened.get(record.id) === threadId)
       .filter((record) => options.sessionId === undefined || record.id === options.sessionId)
     if (options.sessionId !== undefined && !open.length) throw new BrowserAutomationError({ code: 'session_closed', message: 'That browser is already closed.' })
-    for (const record of open) {
-      await this.personCallOn(threadId, record.id, (context) => browser.sessions.close(context, record.id))
-      this.opened.delete(record.id)
+    try {
+      for (const record of open) {
+        try {
+          await this.personCallOn(threadId, record.id, (context) => browser.sessions.close(context, record.id), options.signal)
+        } catch (error) {
+          // Closing them all: one that closed meanwhile (a bot closed it) is done, and the rest still close.
+          if (options.sessionId !== undefined || !(error instanceof BrowserAutomationError && error.code === 'session_closed')) throw error
+        }
+        this.opened.delete(record.id)
+      }
+    } finally {
+      this.sync(state)
     }
-    this.sync(state)
     return this.threadView(state, await state.viewer.view({}))
   }
 

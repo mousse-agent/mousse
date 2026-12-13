@@ -277,9 +277,9 @@ export class BotTabs implements BotBrowserHost {
   }
 
   /** Closes the browser session a thread the bot started left open, as its owner's Close would. */
-  private async closeStartedThreadBrowser(threadId: string, sessionId: string): Promise<BrowserToolOutput> {
+  private async closeStartedThreadBrowser(threadId: string, sessionId: string, signal: AbortSignal): Promise<BrowserToolOutput> {
     const browser = this.service()
-    await browser.views.close(threadId, { sessionId })
+    await browser.views.close(threadId, { sessionId, signal })
     const session = browser.sessions.listThreadSessions({ profileId: this.options.profileId, threadId }).find((record) => record.id === sessionId)
     return session ? { session } : {}
   }
@@ -342,7 +342,7 @@ export class BotTabs implements BotBrowserHost {
       const started = name === 'browser_tabs' && params.operation === 'close' && typeof params.sessionId === 'string'
         ? this.startedThreadOf(state, params.sessionId)
         : undefined
-      if (started) return this.closeStartedThreadBrowser(started, params.sessionId as string)
+      if (started) return this.closeStartedThreadBrowser(started, params.sessionId as string, signal)
       try {
         return unwrap(await browser.dispatch(context, name, params))
       } catch (error) {

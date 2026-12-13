@@ -121,7 +121,7 @@ describe('a bot closes a browser a thread it started left open', () => {
       startedBy: { thread_started: BOT, thread_other_bot: 'bot_2' } })
     const later = f.run('act_chat', 'run_chat')
     await later.call('browser_tabs', { sessionId: 'session_started', operation: 'close', tabId: 'public_1' })
-    expect(f.views.close).toHaveBeenCalledWith('thread_started', { sessionId: 'session_started' })
+    expect(f.views.close).toHaveBeenCalledWith('thread_started', { sessionId: 'session_started', signal: expect.any(AbortSignal) })
     // Anything else goes to the browser as before, where another thread's session is refused to the bot.
     for (const sessionId of ['session_other_bot', 'session_owner', 'session_home']) await later.call('browser_tabs', { sessionId, operation: 'close', tabId: 'public_1' })
     expect(f.views.close).toHaveBeenCalledTimes(1)
