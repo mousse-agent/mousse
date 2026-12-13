@@ -10,6 +10,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A paired phone can answer a thread's request for a secret.
 - A message you send from your phone or another computer while a reply is starting now joins that reply instead of failing with an error.
 - In the browser, an agent waits for a scroll to stop before clicking, and says so when a box it ticks does not change.
+- From your phone you can now send a bot videos and files up to 2 GB.
 - You can now close a browser a bot's thread left open, and a bot can close its own old tabs.
 - Pictures and files from another computer load faster: each comes in one stream instead of many small pieces.
 - A bot only says it closed a tab once it is really closed, and can close a browser its thread's subagents left open.

@@ -238,7 +238,8 @@ function validateStageOpen(params: unknown): { size: number; blob: BlobId } {
 
 /**
  * `routed.send.open`: a send's id, the routed method whose call will name its values (one whose row stages values), and
- * each value's size and digest, in order: at least one, never more than a call may stage.
+ * each value's size and digest, in order: at least one, never more than a call may stage. A value over what this
+ * computer takes is not refused here but by the staging, as `stage_too_large` with the limit in its words.
  */
 export function validateSendOpen(params: unknown): { send: string; method: string; items: Array<{ size: number; blob: BlobId }> } {
   const { send, method, items } = exactKeys('send.open', ROUTED_TRANSPORT_METHODS['send.open'].keys, params)
@@ -257,7 +258,7 @@ export function validateSendOpen(params: unknown): { send: string; method: strin
     method,
     items: items.map((item: unknown) => {
       const { size, blob } = isPlainObject(item) && Object.keys(item).sort().join() === 'blob,size' ? item : ({} as Record<string, unknown>)
-      if (!Number.isSafeInteger(size) || (size as number) < 1 || (size as number) > ROUTED_STAGE_ITEM_BYTES || !isBlobId(blob))
+      if (!Number.isSafeInteger(size) || (size as number) < 1 || !isBlobId(blob))
         throw new NetError('bad_request')
       return { size: size as number, blob }
     })

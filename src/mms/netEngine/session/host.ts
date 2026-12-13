@@ -164,11 +164,21 @@ export interface EngineHostPort {
 export interface StagedWrite {
   /** Takes the next bytes, in order. Throws at once when they are refused (access, size, an earlier failure). */
   write(bytes: Uint8Array): void
+  /** Bytes taken and not on disk yet. */
+  backlog?(): number
+  /** Settles once every byte taken so far is on disk, or the write ended. */
+  drained?(): Promise<void>
   /** Every byte was sent: resolves with what is held, the whole value, once it is all written and checked. */
   commit(): Promise<number>
   /** The write ended before its last byte (the stream went): what was saved stays. */
   abort(): void
 }
+
+/**
+ * Bytes of a value sent with a message (`stage.put`) that may wait in memory for the disk. Past this the stream is
+ * paused until they are written, so a large file never sits in memory however fast the link is.
+ */
+const STAGED_BACKLOG_BYTES = 4 * 1024 * 1024
 
 /**
  * Serves one inbound engine connection: the calls, subscriptions, blob reads and staged writes of the pairing
@@ -607,6 +617,8 @@ export class EngineHost {
   }
 
   private readonly stagedWrites = new WeakMap<Channel, StagedWrite>()
+  /** Staged writes whose stream is paused until their disk catches up (`STAGED_BACKLOG_BYTES`). */
+  private readonly pausedWrites = new WeakSet<Channel>()
   private readonly uploads = new WeakMap<
     Channel,
     {
@@ -692,6 +704,16 @@ export class EngineHost {
           if (!part) throw new NetError('bad_request')
           // The write checks the caller again each time, as a blob upload is checked for every message.
           staged.write(part)
+          // A disk slower than the link: the sender waits for it, instead of what comes waiting here in memory.
+          const { stream } = channel
+          if (!this.pausedWrites.has(channel) && stream.pause && staged.drained && (staged.backlog?.() ?? 0) > STAGED_BACKLOG_BYTES) {
+            this.pausedWrites.add(channel)
+            stream.pause()
+            void staged.drained().finally(() => {
+              this.pausedWrites.delete(channel)
+              stream.resume?.()
+            })
+          }
           return
         }
         if (h.t !== 'commit') throw new NetError('bad_request')
