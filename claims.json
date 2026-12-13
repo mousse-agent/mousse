@@ -2,21 +2,6 @@
   "version": 1,
   "claims": [
     {
-      "task": "carry-tags-between-remote-bots",
-      "session": "animatrix-k-7f9000",
-      "machine": "animatrix-k",
-      "branch": "carry-tags-between-remote-bots",
-      "paths": [
-        "src/mms/bridge/routed/BotCarrier.ts",
-        "src/mms/bridge/routed/RemoteBotOutbox.ts",
-        "src/mms/bots/activation/BotEngine.ts",
-        "src/renderer/components/bots/BotChatView.tsx",
-        "src/shared/bots/personal/botOutbox.ts"
-      ],
-      "claimedAt": "2026-12-13T09:34:23.847Z",
-      "expiresAt": "2026-12-13T11:34:23.847Z"
-    },
-    {
       "task": "direct-route-transport",
       "session": "Avarnics-Mac-mini.local-b8200f",
       "machine": "Avarnics-Mac-mini.local",
