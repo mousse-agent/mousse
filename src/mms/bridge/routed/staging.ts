@@ -292,7 +292,7 @@ interface Row {
 
 const refusal = (code: string, message: string): RoutedReply => ({ ok: false, error: { code, message } })
 /** Bytes as a person reads them: `1.4 GB`, `2 GB`, `350 MB`, `300 KB`. */
-const shownBytes = (bytes: number): string =>
+export const shownBytes = (bytes: number): string =>
   bytes >= 1024 ** 3
     ? `${Number((bytes / 1024 ** 3).toFixed(1))} GB`
     : bytes >= 1024 ** 2
@@ -1224,13 +1224,23 @@ export class RoutedStaging {
       return entry
     }
     try {
-      const size = fstatSync(fd).size
+      const stat = fstatSync(fd)
+      if (stat.nlink > 1) {
+        // A message already took this file as a link to it: its bytes are that message's now and never change here.
+        // The staging name goes, and the value is not held, so the sender sends it again.
+        closeSync(fd)
+        fd = -1
+        this.removeFile(entry.id)
+        this.advance(entry, { kind: 'found', size: undefined })
+        return entry
+      }
+      const size = stat.size
       this.advance(entry, { kind: 'found', size })
       if (size > heldOf(entry)) ftruncateSync(fd, heldOf(entry))
     } catch {
       // Cutting the file back is best effort: bytes past what is held are never read, and the next part overwrites them.
     } finally {
-      closeSync(fd)
+      if (fd >= 0) closeSync(fd)
     }
     return entry
   }
