@@ -6,7 +6,7 @@ type Execve = (file: string, args: string[], env: NodeJS.ProcessEnv) => never
 
 /** Where the app's own arguments start: after the app path in a development run (`electron <app> ...`). */
 function firstArg(): number {
-  return process.defaultApp || /[\\/]electron(.\w+)?$/i.test(process.execPath) ? 2 : 1
+  return process.defaultApp || /[\\/]electron(\.\w+)?$/i.test(process.execPath) ? 2 : 1
 }
 
 /**

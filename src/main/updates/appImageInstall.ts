@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process'
 import { chmodSync, copyFileSync, renameSync, unlinkSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join } from 'node:path'
 import { dropForeignAppImageMounts } from '../../cli/appImageMounts'
+import { retargetLaunchers } from '../../mms/netEngine/ssh/launcherShims'
 
 /**
  * Run by this copy's Electron as Node: `pid program ...args`. Waits up to 60 s for the old Mousse to exit, then starts
@@ -63,6 +64,8 @@ export interface AppImageInstallOptions {
   downloaded: string
   /** Called once the new file is in place, before the old one is removed. */
   onReplaced?: (destination: string, previous: string) => void
+  /** `MOUSSE_HOME`: its `bin/mousse-cli` and `bin/mousse-helper` name the AppImage file, and follow it to a new name. */
+  launcherHome?: string
 }
 
 /**
@@ -98,6 +101,7 @@ export function installAppImage(options: AppImageInstallOptions): string {
   moveInto(downloaded, destination)
   chmodSync(destination, 0o755)
   options.onReplaced?.(destination, current)
+  if (options.launcherHome) retargetLaunchers(options.launcherHome, current, destination)
   if (destination !== current) {
     try {
       unlinkSync(current)

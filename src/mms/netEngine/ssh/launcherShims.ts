@@ -77,7 +77,8 @@ export function retargetLaunchers(home: string, previous: string, next: string):
     const before = `\nexec ${shQuote(previous)} `
     if (!text.includes(before)) continue
     try {
-      writeLauncher(path, text.replace(before, `\nexec ${shQuote(next)} `))
+      // A function, so a `$` in the path is not read as a replacement pattern.
+      writeLauncher(path, text.replace(before, () => `\nexec ${shQuote(next)} `))
     } catch (error) {
       // The service writes it again when it starts.
       console.warn(`${path} not updated: ${error instanceof Error ? error.message : String(error)}`)

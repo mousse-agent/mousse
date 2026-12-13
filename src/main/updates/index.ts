@@ -14,7 +14,6 @@ import { teamSignedMacApp } from '../../mms/providers/secretCodec'
 import { LAUNCHER_ICON_SIZES, launcherIconName, syncLinuxLauncher, type LauncherIcon } from './linuxLauncher'
 import { updaterRecordFile } from './updaterRecord'
 import { selfUpdateReporter } from '../../mms/updates/selfUpdateReport'
-import { retargetLaunchers } from '../../mms/netEngine/ssh/launcherShims'
 
 const REPOSITORY_URL = 'https://github.com/mousse-agent/mousse'
 
@@ -74,11 +73,8 @@ function replaceAppImageInstall(autoUpdater: import('electron-updater').AppUpdat
       const destination = installAppImage({
         current,
         downloaded,
-        onReplaced: (next, previous) => {
-          syncLauncher(next, previous)
-          // `mousse-cli` and `mousse-helper` in `$MOUSSE_HOME/bin` name the AppImage file, which may have a new name now.
-          if (home) retargetLaunchers(home, previous, next)
-        }
+        onReplaced: (next, previous) => syncLauncher(next, previous),
+        ...(home ? { launcherHome: home } : {})
       })
       if (isForceRunAfter) startAfterExit(process.pid, destination, process.argv.slice(1), process.env)
     } catch (error) {

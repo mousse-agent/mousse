@@ -126,7 +126,8 @@ describe.runIf(process.platform !== 'win32')('the launchers written on an AppIma
     const root = tempRoot()
     const home = join(root, 'home')
     const before = join(root, 'Mousse-1.2.3.AppImage')
-    const after = join(root, "Mousse-1.2.4 'new'.AppImage")
+    // `$'`, `$&` and `$$` are replacement patterns to String.replace with a string; a quote becomes `'\''`.
+    const after = join(root, "Mousse-1.2.4 a$'b $& $$.AppImage")
     stubAppImage(after)
     mkdirSync(join(home, 'bin'), { recursive: true })
     const cli = join(home, 'bin', 'mousse-cli')
