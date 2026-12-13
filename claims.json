@@ -28,6 +28,19 @@
       "expiresAt": "2026-12-12T19:14:10.334Z"
     },
     {
+      "task": "issue-3102-stop-request-cleanup",
+      "session": "animatrix-k-758ea0",
+      "machine": "animatrix-k",
+      "branch": "issue-3102-stop-request-cleanup",
+      "paths": [
+        "src/cli/mmsRuntime.ts",
+        "src/cli/daemonExitWatchdog.ts",
+        "src/cli/commands/service.ts"
+      ],
+      "claimedAt": "2026-12-13T13:49:37.715Z",
+      "expiresAt": "2026-12-13T15:49:37.715Z"
+    },
+    {
       "task": "issue-3103-skip-own-mdns-record",
       "session": "animatrix-k-c2c102",
       "machine": "animatrix-k",
