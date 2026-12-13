@@ -25,6 +25,8 @@ export interface PaneEntry {
   /** Its id, as the name's tooltip in the detail. */
   idTip?: string
   icon: ReactNode
+  /** What it runs, one short line under its status ("Mousse 0.1.4 · Linux", "Version unknown"). */
+  about?: string
   direction: EngineDirection
   status: PaneStatus
   /** How it is connected now, after the state in the detail's header; the tooltip lists its addresses. */
@@ -37,6 +39,19 @@ export interface PaneEntry {
   menu: RowMenuItem[]
   /** The detail's sections. */
   detail: ReactNode
+}
+
+/** A platform's name in words. */
+export const PLATFORM_WORDS: Readonly<Record<string, string>> = { darwin: 'macOS', win32: 'Windows', linux: 'Linux', android: 'Android', ios: 'iOS' }
+
+/**
+ * A device's one short line of what it runs, under its name in the list: "Mousse 0.1.4 · Linux", "Phone app 0.4.8 ·
+ * Android", or "Version unknown" from a device too old to say.
+ */
+export function aboutLine(device: { version?: string; platform?: string } | undefined, phone: boolean): string {
+  if (!device?.version) return 'Version unknown'
+  const platform = device.platform ? (PLATFORM_WORDS[device.platform] ?? device.platform) : undefined
+  return [`${phone ? 'Phone app' : 'Mousse'} ${device.version}`, platform].filter(Boolean).join(' · ')
 }
 
 /** Something in a device's detail that waits on this owner: a word for its row, its whole line for the tooltip. */
@@ -169,6 +184,7 @@ export function DevicesPane({
                     )}
                     <DirectionLabel direction={entry.direction} place={place} />
                   </span>
+                  {entry.about && <span className="engine-device-line engine-device-about" data-device-about="">{entry.about}</span>}
                 </span>
               </div>
             </div>

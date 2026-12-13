@@ -18,6 +18,9 @@ export interface RemoteComputer {
    * older networking is online or offline.
    */
   status: ComputerStatusKind
+  /** The Mousse version and platform it last said it runs; absent when it never said. */
+  version?: string
+  platform?: string
 }
 
 export interface RemoteComputersPort {

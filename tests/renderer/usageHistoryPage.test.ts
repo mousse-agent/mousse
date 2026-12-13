@@ -56,7 +56,22 @@ const kept = (used: number) => [{ id: 'claude-subscription', label: 'Claude subs
   { id: 'seven_day', label: 'Weekly', points: [[Date.now() - 3_600_000, used / 2]], resets: [] }
 ] }]
 const limitTrends = vi.fn(async (_range: string, _node?: string) => ({ trends: kept(30) }))
+/** `usage.limits` as another computer answers it (`deviceUsageLimits.ts`): its Claude, signed in as one account. */
+const laptopLimits = {
+  version: 1, now: '2026-12-13T10:00:00.000Z',
+  providers: [{
+    id: 'claude-subscription', provider: 'claude-subscription', label: 'Claude subscription', state: 'shown', readAt: '2026-12-13T09:54:00.000Z',
+    accounts: [{ key: 'a1.laptop', email: 'sam@example.com', plan: 'Max', limits: [{ id: 'seven_day', label: 'Weekly', left: 42 }] }]
+  }, { id: 'xai', provider: 'xai', label: 'Grok (xAI)', state: 'signed_out', accounts: [] }]
+}
 const platformRequest = vi.fn(async (method: string, params: { target?: string } & UsageHistoryRequest): Promise<unknown> => {
+  if (method === 'bridge.hub.usageLimits') {
+    if (params.target === 'nod_laptop') return laptopLimits
+    // An older Mousse there refuses the routed read it doesn't know, as the real stack does.
+    if (params.target === 'nod_old') throw Object.assign(new Error('refused'), { code: 'computer_forbidden' })
+    if (params.target === 'nod_shy') throw Object.assign(new Error('offline'), { code: 'computer_offline' })
+    return { nope: true }
+  }
   if (method !== 'bridge.hub.usageHistory') throw Object.assign(new Error('no'), { code: 'method_not_found' })
   if (params.target === 'nod_laptop') return history(params, { 'claude-code': 1_000_000, grok: 200_000 })
   if (params.target === 'nod_old') throw Object.assign(new Error('unknown'), { code: 'method_not_found' })
@@ -342,6 +357,43 @@ describe('history across computers', () => {
       vi.useRealTimers()
     }
   })
+  it("one computer picked on Limits: shows that computer's current limits, read from it, with no controls for this computer", async () => {
+    computers(['nod_laptop', 'Laptop'])
+    await render()
+    expect(platformRequest).not.toHaveBeenCalledWith('bridge.hub.usageLimits', expect.anything())
+    await click(tab('Limits'))
+    await pick('usage-computer', 'Laptop')
+    expect(platformRequest).toHaveBeenCalledWith('bridge.hub.usageLimits', { target: 'nod_laptop' })
+    const panel = q('#usage-limits-panel')!.textContent!
+    expect(panel).toContain('42%')
+    expect(panel).toContain('sam@example.com')
+    expect(q('[data-testid="usage-empty"]')).toBeNull()
+    // Its signed-out Grok is listed, but Reconnect would open this computer's settings: none is offered.
+    expect(q('[data-testid="usage-attention-chip"]')).not.toBeNull()
+    expect(q('[data-testid="usage-reconnect"]')).toBeNull()
+  })
+
+  it("one computer picked on Limits: says why that computer's limits can't be shown, and what to do", async () => {
+    computers(['nod_old', 'Old desktop'], ['nod_shy', 'Shy box'], ['nod_odd', 'Odd box'])
+    await render()
+    await click(tab('Limits'))
+    const empty = () => q('[data-testid="usage-empty"]')?.textContent
+    await pick('usage-computer', 'Old desktop')
+    expect(empty()).toBe('Update Mousse on Old desktop to see its limits here. If it’s up to date, allow this computer in Settings → Devices on Old desktop.')
+    await pick('usage-computer', 'Shy box')
+    expect(empty()).toBe('Shy box didn’t answer. Check that it’s on and Mousse is open.')
+    await pick('usage-computer', 'Odd box')
+    expect(empty()).toBe('Odd box sent a reply this Mousse can’t read. Update Mousse on both computers.')
+  })
+
+  it('All computers on Limits: adds the other computers\' limits to this one\'s and names one that could not send them', async () => {
+    computers(['nod_laptop', 'Laptop'], ['nod_old', 'Old desktop'])
+    await render()
+    await click(tab('Limits'))
+    expect(q('#usage-limits-panel')!.textContent).toContain('42%')
+    expect([...document.querySelectorAll('[data-testid="usage-remote-note"]')].map((note) => note.textContent)).toEqual(['Update Mousse on Old desktop to see its limits here. If it’s up to date, allow this computer in Settings → Devices on Old desktop.'])
+  })
+
   it("one computer picked on Limits: says to update Mousse there when its Mousse has no limit trends to send, or why it can't read them", async () => {
     computers(['nod_old', 'Old desktop'], ['nod_shy', 'Shy box'], ['nod_odd', 'Odd box'])
     limitTrends.mockImplementation(async (_range: string, node?: string) => {

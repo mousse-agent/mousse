@@ -228,6 +228,7 @@ import type { GuiConnectionLog } from '../mms/guiConnectionLog'
 import { describeLinkError } from '../mms/guiConnectionLog'
 import { QuietTurnWatch } from '../mms/quietTurnWatch'
 import { ComputerWait } from '../mms/computerWait'
+import { RepeatedFailures, WindowConnectionWait } from '../mms/windowConnectionWait'
 import { waitsForComputer, type LocalOnlyRefusal } from '../../shared/bridge/computerErrors'
 import { createDevTurnEndDropper } from '../mms/devTurnEndDropper'
 import { isQualifiedId, parseQualifiedId, unqualifyId } from '../../shared/threadRef'
@@ -1959,6 +1960,11 @@ export function registerGuiIpc(
   const catchUpReasons = new Map<number, Set<string>>()
   /** Windows whose catch-up waits for their connection to be opened again, logged once each time. */
   const catchUpWaiting = new Set<number>()
+  /** A catch-up that found the window's connection not open waits for it, or tries again later (#3079). */
+  const connectionWait = new WindowConnectionWait({ onRetry: (senderId) => void catchUpWindow(senderId) })
+  /** A window's catch-up that fails the same way again and again is logged once, then counted. */
+  const repeatedFailures = new RepeatedFailures()
+  const notConnected = (failure: string | undefined): boolean => Boolean(failure?.endsWith(':window_not_connected'))
   // A window asks for this on every event while its gap flag is set, which is a burst during streaming. One read runs
   // at a time per window (and one more if asked meanwhile); one per event filled the connection's request limit.
   const catchUpWindow = coalescedRunner(async (senderId: number) => {
@@ -1966,7 +1972,14 @@ export function registerGuiIpc(
     const win = windowBySender(senderId)
     if (!win) {
       computerWait.clear(senderId)
+      connectionWait.clear(senderId)
+      repeatedFailures.ended(`catch-up:${senderId}`)
       sentTranscripts.delete(senderId)
+      return
+    }
+    // A catch-up already waits for the window's connection: this one joins it rather than failing the same way now.
+    if (connectionWait.waiting(senderId)) {
+      for (const reason of reasons) addCatchUpReason(senderId, reason)
       return
     }
     const binding = guiMms.getWindowBindingForSender(senderId)
@@ -1999,6 +2012,7 @@ export function registerGuiIpc(
     const changed: string[] = []
     const kept: string[] = []
     let failed: string | undefined
+    let lostConnection = false
     // The missed events may have changed any thread's status (a turn ended, the service restarted): read them all
     // again, so the sidebar's Working and Done marks are the service's.
     try {
@@ -2009,7 +2023,8 @@ export function registerGuiIpc(
       target('threads:activity', activitySnap)
     } catch (error) {
       failed = describeLinkError(error)
-      console.error('window thread statuses could not be read again:', failed)
+      lostConnection ||= notConnected(failed)
+      if (!lostConnection) console.error('window thread statuses could not be read again:', failed)
     }
     // Questions asked or settled meanwhile were missed too: the sidebar reads the open ones again, itself.
     target('orchestrator:openQuestionsChanged', {})
@@ -2053,22 +2068,34 @@ export function registerGuiIpc(
         }
         computerWait.clear(senderId)
       } catch (error) {
-        failed = describeLinkError(error)
+        const threadFailed = describeLinkError(error)
+        failed = threadFailed
         if (isQualifiedId(activeId) && waitsForComputer(error)) waitMs = computerWait.failed(senderId, activeId)
         else {
           computerWait.clear(senderId)
-          console.error('window thread could not be read again:', failed)
+          if (notConnected(threadFailed)) lostConnection = true
+          else console.error('window thread could not be read again:', threadFailed)
         }
       }
     }
     if (reasons.some((reason) => LIST_REREAD_REASONS.has(reason))) {
       const listsFailed = await rereadLists(win, profileId, target)
-      if (listsFailed) failed ??= listsFailed
-      else changed.push('lists')
+      if (listsFailed) {
+        failed ??= listsFailed
+        lostConnection ||= notConnected(listsFailed)
+      } else changed.push('lists')
     }
     // A thread that finished while a focused window showed it was seen as it finished.
     reportSeenIfDone(win)
-    linkLog.write(failed ? 'catch-up.failed' : 'catch-up', {
+    // The window's connection is not open: reading again now would fail the same way. The reasons wait for it to come
+    // back (`window-subscribed`), or for the next try, 1 s later and doubling up to 30 s.
+    if (lostConnection) {
+      for (const reason of reasons) addCatchUpReason(senderId, reason)
+      waitMs ??= connectionWait.failed(senderId)
+    } else connectionWait.clear(senderId)
+    const scope = `catch-up:${senderId}`
+    const repeat = failed ? repeatedFailures.failed(scope, `${activeId ?? ''} ${failed}`) : { write: true, earlierRepeats: repeatedFailures.ended(scope) }
+    if (repeat.write) linkLog.write(failed ? 'catch-up.failed' : 'catch-up', {
       window: senderId,
       thread: activeId ?? null,
       reasons,
@@ -2081,9 +2108,12 @@ export function registerGuiIpc(
       // The service still held the transcript and queue the window was last sent: they were not sent again.
       transcript: transcriptKept ? 'current' : undefined,
       error: failed,
-      // The thread's computer cannot be reached: the next read waits this long, or until that computer may be back.
+      // The thread's computer, or the window's own connection, cannot be reached: the next read waits this long, or
+      // until it may be back.
       retryInMs: waitMs,
-      waiting: threadWaits || undefined
+      waiting: threadWaits || undefined,
+      // The failure logged before this line happened this many more times, unlogged.
+      earlierRepeats: repeat.earlierRepeats
     })
     noteShown(senderId)
   })
@@ -2163,6 +2193,11 @@ export function registerGuiIpc(
       if (!win) {
         quietWatch.forget(senderId)
         computerWait.clear(senderId)
+        return
+      }
+      // A catch-up waits for the window's connection and reads the thread when it is back: the check joins it.
+      if (connectionWait.waiting(senderId)) {
+        for (const reason of reasons) addCatchUpReason(senderId, catchUpReasonOfCheck(reason))
         return
       }
       const binding = guiMms.getWindowBindingForSender(senderId)
@@ -2297,6 +2332,7 @@ export function registerGuiIpc(
       void catchUpPill(senderId)
       return
     }
+    connectionWait.clear(senderId)
     requestCatchUp(senderId, 'reconnected')
   })
   // A window subscribed to its profile's updates: a counter that started again voids the numbers held for it.
@@ -2304,9 +2340,13 @@ export function registerGuiIpc(
     orderFor(profileId).subscribed(instance, sequence)
     const win = windowBySender(senderId)
     if (win && windows.roleOf(win) === 'pill') activityForWindow(win, profileId).order.subscribed(instance, sequence)
+    // The window's connection is open: a catch-up that waited for it runs now, once. A reopened one runs it as
+    // `window-session-reopened`, which follows.
+    const waited = connectionWait.clear(senderId)
+    if (waited && how !== 'reopened') void catchUpWindow(senderId)
     // A window's first connection: the window reads everything as it starts, so a catch-up asked before it had one
     // (the service came up after the window) has nothing to add.
-    if (how === 'opened') {
+    else if (how === 'opened') {
       catchUpReasons.delete(senderId)
       catchUpWaiting.delete(senderId)
     }
@@ -2378,6 +2418,8 @@ export function registerGuiIpc(
       catchUpTimers.delete(senderId)
       catchUpReasons.delete(senderId)
       catchUpWaiting.delete(senderId)
+      connectionWait.clear(senderId)
+      repeatedFailures.ended(`catch-up:${senderId}`)
     })
   }
   for (const win of BrowserWindow.getAllWindows()) watchWindow(win)

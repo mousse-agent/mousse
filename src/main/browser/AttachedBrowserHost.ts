@@ -454,12 +454,20 @@ export class AttachedBrowserHost {
     const binding = this.connection.binding(sender.id)
     if (!binding || sender.isDestroyed()) invalid('Replacement browser window connection is unavailable')
     for (const [key, orphan] of [...this.orphaned]) {
-      if (!sameBinding(binding, orphan.binding)) continue
-      await this.connection.request(sender, 'browser.attachments.acknowledgeClosed', {
-        registrationId: orphan.registrationId,
-        registrationEpoch: orphan.registrationEpoch,
-        closureToken: orphan.closureToken
-      } satisfies BrowserAttachmentAcknowledgeClosedParams)
+      // Read for each proof: a profile switch while an earlier one was sent moves the connection to another profile.
+      if (!sameBinding(this.connection.binding(sender.id), orphan.binding)) continue
+      try {
+        await this.connection.request(sender, 'browser.attachments.acknowledgeClosed', {
+          registrationId: orphan.registrationId,
+          registrationEpoch: orphan.registrationEpoch,
+          closureToken: orphan.closureToken
+        } satisfies BrowserAttachmentAcknowledgeClosedParams)
+      } catch (error) {
+        // The proof's profile no longer holds the registration (the service restarted, or took this proof already):
+        // nothing is left to acknowledge. Kept, the proof would be sent, and refused, on every connection the window
+        // opens (#3079). An answer from after a switch to another profile says nothing about the proof's own.
+        if (!isRegistrationGone(error) || !sameBinding(this.connection.binding(sender.id), orphan.binding)) throw error
+      }
       this.orphaned.delete(key)
     }
   }
@@ -640,8 +648,7 @@ export class AttachedBrowserHost {
         return
       } catch (error) {
         // Registration may have failed or an earlier cleanup may already have removed it.
-        if (error instanceof MmsProtocolError && error.code === 'session_closed' &&
-            error.message === 'Attached browser registration is not current') return
+        if (isRegistrationGone(error)) return
         if (sameBinding(this.connection.binding(record.sender.id), record.binding)) throw error
       }
     }
@@ -667,4 +674,10 @@ export class AttachedBrowserHost {
       })
     }
   }
+}
+
+/** The service's answer for a registration it does not hold (`MmsBrowserService`): already removed, or never known. */
+function isRegistrationGone(error: unknown): boolean {
+  return error instanceof MmsProtocolError && error.code === 'session_closed' &&
+    error.message === 'Attached browser registration is not current'
 }

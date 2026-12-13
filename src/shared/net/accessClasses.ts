@@ -195,6 +195,7 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
     'projects.match': 'view',
     'composer.options': 'view',
     'usage.history': 'view',
+    'usage.limits': 'view',
     'providers.limitTrends': 'view',
     'projects.list': 'view',
     'threads.list': 'view',

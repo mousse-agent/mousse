@@ -256,6 +256,16 @@ export class PeerDirectory {
     return this.options.engine()?.computerStatus?.(node)?.kind === 'not_used'
   }
 
+  /**
+   * What `node` last said it runs (its Mousse version and platform), for agents and bots; undefined when it never said
+   * (a device from before it was said, or one of the older networking).
+   */
+  about(node: NodeId): { version?: string; platform?: string } | undefined {
+    const row = this.engine()?.rows().find((each) => each.node === node)
+    if (!row?.version) return undefined
+    return { version: row.version, ...(row.platform ? { platform: row.platform } : {}) }
+  }
+
   /** The name a person here knows `node` by: its nickname on this computer, else its roster or pairing name. */
   name(node: NodeId, fallback = 'the other computer'): string {
     return this.nicknameOf(node) ?? this.realName(node, fallback)

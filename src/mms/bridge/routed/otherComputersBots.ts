@@ -65,7 +65,13 @@ export function otherComputersBots(options: {
    * once, nothing sent, when it can't (`callBot`).
    */
   enabled(): boolean
+  /** The Mousse version a computer last said it runs (`PeerDirectory.about`). */
+  versionOf?(node: string): string | undefined
 }): OtherComputersBotsPort {
+  const versionOf = (node: string): { computerVersion?: string } => {
+    const version = options.versionOf?.(node)
+    return version ? { computerVersion: version } : {}
+  }
   const list = (): ReturnType<OtherComputersBotsPort['list']> => {
     const bots: OtherComputerBot[] = options.registry.rows().map((row) => ({
       id: row.id,
@@ -75,6 +81,7 @@ export function otherComputersBots(options: {
       ...(row.state === 'paused' ? { paused: true as const } : {}),
       node: row.node,
       computer: row.computerName,
+      ...versionOf(row.node),
       ...(row.offline ? { offline: true as const } : {})
     }))
     const computers = options.registry.reach().map((c) => ({ node: c.node, computer: c.name, status: otherComputerStatus(c.feed, c.bots) }))
@@ -83,6 +90,7 @@ export function otherComputersBots(options: {
   return {
     list,
     computerName: (node) => options.registry.reach().find((c) => c.node === node)?.name,
+    computerVersion: (node) => options.versionOf?.(node),
     async send(node, botId, message) {
       const id = qualifyId(node, botId)
       const bot = options.registry.rows().find((row) => row.id === id)

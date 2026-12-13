@@ -11,8 +11,8 @@ app.on('window-all-closed', () => {})
 setTimeout(() => app.exit(1), 60000).unref()
 const delay = (ms: number) => new Promise(done => setTimeout(done, ms))
 
-/** The two replies whose bubbles fill their width, and the pane widths: narrow, and wide enough for the tools. */
-const WIDE = ['m2', 'm4']
+/** The replies whose bubbles fill their width (the last two with a Steps button, one without its time), and the pane widths: narrow, and wide enough for the tools. */
+const WIDE = ['m2', 'm4', 'm8', 'm9']
 const NARROW = 600
 const ROOMY = 1000
 /** A wide window's chat, as the owner saw it, and two long status lines: prose, and one unbroken path. */

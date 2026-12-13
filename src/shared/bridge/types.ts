@@ -240,7 +240,8 @@ export const BRIDGE_HUB_LOCAL_METHODS = [
   'bridge.hub.cancel',
   'bridge.hub.requests',
   'bridge.hub.storage',
-  'bridge.hub.usageHistory'
+  'bridge.hub.usageHistory',
+  'bridge.hub.usageLimits'
 ] as const
 export type BridgeHubLocalMethod = (typeof BRIDGE_HUB_LOCAL_METHODS)[number]
 /** Trusted local ingress uses the already authenticated network capability. */
@@ -347,6 +348,10 @@ export interface BridgeHubLocalParams {
     range: UsageHistoryRange
     timeZone?: string
     agent?: UsageAgentId
+  }
+  /** The other computer's current provider limits, by account (`usage.limits`). */
+  'bridge.hub.usageLimits': {
+    target: NodeId
   }
 }
 export type BridgeHubThreadEvent = import('./display').BridgeDisplayPart

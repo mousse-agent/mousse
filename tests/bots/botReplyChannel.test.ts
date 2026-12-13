@@ -40,6 +40,8 @@ interface Computer {
   node: NodeId
   name: string
   f: BotFixture
+  /** Its names for the other computers (Settings → Devices). */
+  names?: Map<string, string>
   /** Its bots whose Devices leave the other computer out. */
   hidden: Set<string>
   /** Its bots whose "Messages from other computers' bots" switch is off. */
@@ -69,6 +71,8 @@ function computer(name: string): Computer {
   const c = { node: newId('node') as NodeId, name, hidden: new Set<string>(), closed: new Set<string>() } as Computer
   c.f = botFixture({
     otherComputersBots: () => c.port,
+    // Settings → Devices's name for another computer, as Bridge gives it.
+    deviceName: (node) => c.names?.get(node),
     deviceLimit: () => 'accept_edits',
     offerAccess: { open: (botId) => !c.closed.has(botId) }
   })
@@ -194,6 +198,22 @@ async function lokiWrites(message = 'Is the Mac build green?') {
 }
 
 describe('a reply to a bot that is not shared with this computer', () => {
+  it('names the sending computer and its Mousse version when this computer reaches none of its bots (paired one way)', async () => {
+    // The Mac mini lists no computer whose bots it reaches, yet Settings → Devices knows animatrix-k and what it runs.
+    mac.names = new Map([[pc.node, 'animatrix-k']])
+    mac.port = otherComputersBots({
+      registry: { rows: () => [], reach: () => [] },
+      callBot: async () => { throw new Error('The Mac mini never calls animatrix-k.') },
+      offers: async () => false,
+      enabled: () => true,
+      versionOf: (node) => (node === pc.node ? '0.1.4' : undefined)
+    })
+    const got = await lokiWrites()
+    expect(got.prepared.prompt).toContain('on their computer animatrix-k (Mousse 0.1.4)')
+    const listed = JSON.parse((await tool(mac, 'bot_list', got.prepared, got.payload.threadId, {})).text)
+    expect(listed.bots).toEqual([expect.objectContaining({ name: 'Loki', computer: 'animatrix-k', computerVersion: '0.1.4', replyOnly: expect.any(Object) })])
+  })
+
   it('Orthivo answers Loki by name: it waits on the Mac mini, animatrix-k pulls it, and it lands in Loki\'s chat as outside text', async () => {
     const got = await lokiWrites()
     // Before this change the Mac mini refused it: Loki isn't listed there.

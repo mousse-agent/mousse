@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { configureLinuxGpuEnvironment, configureLinuxGraphics, configureLinuxVsync, configureLinuxWindowing, GPU_LAUNCHER_WITHOUT_WAYLAND, HIDDEN_WAYLAND_DISPLAY, linuxTransparencyOptions, restoreWaylandDisplay } from '../src/main/linuxRendering'
+import { configureLinuxGpuEnvironment, configureLinuxGraphics, configureLinuxVsync, configureLinuxWindowing, GPU_LAUNCHER_WITHOUT_WAYLAND, HIDDEN_WAYLAND_DISPLAY, linuxTransparencyOptions, noDisplayCliArgs, restoreWaylandDisplay, startCliWithoutDisplay } from '../src/main/linuxRendering'
 
 describe('Linux native transparency', () => {
   it('creates an alpha-capable surface for acrylic and runtime toggles', () => {
@@ -163,5 +163,63 @@ describe('Xwayland GPU process environment', () => {
     const debugging = { commandLine: commandLine('xterm -e gdb --args') }
     expect(configureLinuxGpuEnvironment(debugging, 'linux', env, ['--ozone-platform=x11'], () => true)).toBe(false)
     expect(debugging.commandLine.appendSwitch).not.toHaveBeenCalled()
+  })
+})
+
+describe('CLI with no display', () => {
+  const headless = ['--ozone-platform=headless', '--disable-gpu']
+  // Inputs: platform; DISPLAY and WAYLAND_DISPLAY each set, empty or unset; a platform the caller named (before or after
+  // `--`); the packaged binary and the dev `electron .` form.
+  it.each([
+    ['packaged, neither variable', 'linux', {}, ['/app/mousse', '--cli', '--version'], ['/app/mousse', '--cli', '--version', ...headless]],
+    ['dev electron, neither variable', 'linux', {}, ['/e/electron', '.', '--cli', 'service', 'run'], ['/e/electron', '.', '--cli', 'service', 'run', ...headless]],
+    ['both variables empty', 'linux', { DISPLAY: '', WAYLAND_DISPLAY: '' }, ['/app/mousse', '--cli', '--help'], ['/app/mousse', '--cli', '--help', ...headless]],
+    ['a platform named only after --', 'linux', {}, ['/app/mousse', '--cli', '--', '--ozone-platform=x11'], ['/app/mousse', '--cli', ...headless, '--', '--ozone-platform=x11']],
+    ['an X11 display', 'linux', { DISPLAY: ':0' }, ['/app/mousse', '--cli', '--version'], undefined],
+    ['a Wayland display', 'linux', { WAYLAND_DISPLAY: 'wayland-0' }, ['/app/mousse', '--cli', '--version'], undefined],
+    ['already headless (the restarted process)', 'linux', {}, ['/app/mousse', '--cli', '--version', ...headless], undefined],
+    ['a platform the caller named', 'linux', {}, ['/app/mousse', '--ozone-platform=x11', '--cli'], undefined],
+    ['macOS', 'darwin', {}, ['/app/Mousse', '--cli', '--version'], undefined],
+    ['Windows', 'win32', {}, ['C:\\Mousse.exe', '--cli', '--version'], undefined]
+  ] as const)('%s', (_name, platform, env, argv, expected) => {
+    expect(noDisplayCliArgs(platform, env, argv)).toEqual(expected)
+  })
+
+  it('becomes the same program with the headless switches, in the same environment', () => {
+    const app = { exit: vi.fn() }
+    const env: NodeJS.ProcessEnv = { HOME: '/home/me', MOUSSE_CLI: '1', APPIMAGE: '/home/me/Mousse.AppImage' }
+    const execve = vi.fn<(file: string, args: string[], env: NodeJS.ProcessEnv) => never>()
+    startCliWithoutDisplay(app, 'linux', env, ['/tmp/.mount_x/mousse', '--cli', '--version'], '/tmp/.mount_x/mousse', execve, () => {})
+    expect(execve).toHaveBeenCalledWith('/tmp/.mount_x/mousse', ['/tmp/.mount_x/mousse', '--cli', '--version', ...headless], env)
+  })
+
+  it('exits 1 with the switches to use when the new start fails, instead of aborting', () => {
+    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true)
+    try {
+      // No execve in this runtime, and one that throws on its arguments.
+      for (const execve of [null, () => { throw new Error('bad argument') }]) {
+        const app = { exit: vi.fn() }
+        expect(startCliWithoutDisplay(app, 'linux', {}, ['/app/mousse', '--cli'], '/app/mousse', execve as never, () => {})).toBe(true)
+        expect(app.exit).toHaveBeenCalledWith(1)
+      }
+      // A program that is gone: Node would abort inside execve, so it is never called (the real access check).
+      const app = { exit: vi.fn() }
+      const execve = vi.fn()
+      expect(startCliWithoutDisplay(app, 'linux', {}, ['/gone/mousse', '--cli'], '/gone/mousse', execve as never)).toBe(true)
+      expect(execve).not.toHaveBeenCalled()
+      expect(app.exit).toHaveBeenCalledWith(1)
+      expect(String(stderr.mock.calls.at(-1)?.[0])).toContain('/gone/mousse')
+      expect(String(stderr.mock.calls.at(-1)?.[0])).toContain('--ozone-platform=headless --disable-gpu')
+    } finally {
+      stderr.mockRestore()
+    }
+  })
+
+  it('does nothing where there is a display', () => {
+    const app = { exit: vi.fn() }
+    const execve = vi.fn()
+    expect(startCliWithoutDisplay(app, 'linux', { DISPLAY: ':0' }, ['/app/mousse', '--cli'], '/app/mousse', execve as never)).toBe(false)
+    expect(execve).not.toHaveBeenCalled()
+    expect(app.exit).not.toHaveBeenCalled()
   })
 })
