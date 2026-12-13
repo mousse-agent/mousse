@@ -284,7 +284,7 @@ export interface PersonalBotsEvents {
    */
   /** `marks`: only what this computer marks on bots changed (`bots.marks.set`, from any of its windows). */
   /** `grant`: only that chat's grant ("Allow for this chat") opened or ended; its bot's qualified id. */
-  onChanged?(cb: (event: { botId?: string; reread?: boolean; remote?: boolean; marks?: boolean; grant?: string }) => void): () => void
+  onChanged?(cb: (event: { botId?: string; reread?: boolean; remote?: boolean; marks?: boolean; grant?: string; reach?: boolean }) => void): () => void
   /** A bot of another computer writing its reply, while this window shows its chat. */
   onReply?(cb: (event: BotReplyEvent) => void): () => void
   /** The usage of the provider a bot of another computer talks on, while this window shows its chat. */

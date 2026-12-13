@@ -495,8 +495,9 @@ describe("the @ list across computers: bots the Mac mini already knows", () => {
     await outbox.pass()
     warn.mockRestore()
     expect(mac.f.bots.reachable(orthivo).sent).toMatchObject([{ messageId, state: 'waiting' }])
-    // What a pull carries is the same as for any tag: the text, never which bot or message here it waits for.
-    expect(Object.keys(mac.f.bots.outboxFor(orthivo, pc.node).items[0]!).sort()).toEqual(['at', 'from', 'id', 'kind', 'text'])
+    // What a pull carries is the same as for any tag: the text and the owner's message id in this chat (which a computer
+    // that may pull already reads there, for its mark when it carries the tag on), never which bot here it waits for.
+    expect(Object.keys(mac.f.bots.outboxFor(orthivo, pc.node).items[0]!).sort()).toEqual(['at', 'from', 'id', 'kind', 'messageId', 'text'])
     reach = statusOf('online')
     await outbox.pass()
     expect(mac.f.bots.reachable(orthivo).sent).toMatchObject([{ messageId, state: 'delivered', name: 'Loki' }])

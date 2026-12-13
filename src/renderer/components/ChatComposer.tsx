@@ -753,7 +753,8 @@ export function ChatComposer({
     // A name typing just finished (`within`): `@Name` for one of the bots offered becomes its chip, as a pick would.
     if (!chipTypedBots || !within) return tagged
     const typedRange = { start: tagged.map(within.start), end: tagged.map(within.end) }
-    const named = chipTypedBotNames(tagged.value, mentionBots, registerBotChip, typedRange)
+    // A bot this computer passes the message on to (`via`) becomes a chip only when picked: a typed name stays the name.
+    const named = chipTypedBotNames(tagged.value, mentionBots.filter((bot) => !bot.via), registerBotChip, typedRange)
     return named.value === tagged.value ? tagged : { value: named.value, map: (offset: number) => named.map(tagged.map(offset)) }
   }
   const hasChipLinks = (text: string) => {
@@ -2364,7 +2365,7 @@ function ComposerBotChip({ token, look }: { token: string; look?: BotLook }) {
 function BotMentionRow({ bot, query = '' }: { bot: TaggableBot; query?: string }) {
   const where = bot.computer ? (bot.offline ? `${bot.computer} · offline` : bot.computer) : undefined
   // A bot of another computer not shared with this one: the message goes there, to be picked up.
-  const line = [where, bot.across ? 'goes to your other computer' : undefined, bot.description].filter(Boolean).join(' · ')
+  const line = [where, bot.via ?? (bot.across ? 'goes to your other computer' : undefined), bot.description].filter(Boolean).join(' · ')
   return (
     <span className="composer-suggestion-row" {...(bot.offline ? { 'data-offline': '' } : {})}>
       <span className="composer-suggestion-icon composer-suggestion-bot" aria-hidden="true">

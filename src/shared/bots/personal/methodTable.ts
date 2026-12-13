@@ -293,6 +293,12 @@ export const BOT_METHODS = {
   'bots.botMessage.outbox': { level: 'use', remote: { ...reads(['botId']), fromBot: true } },
   // What became of one of them, said by the computer that pulled it; only that computer's say counts.
   'bots.botMessage.outboxOutcome': { level: 'use', remote: { ...chats(['botId', 'id', 'state', 'clientRequestId'], ['name']), fromBot: true } },
+  // A message this computer's bot gets carried by the calling computer (`botOutbox.ts`, `BOT_CARRY_METHOD`): that computer
+  // pulled it from a bot of a third computer that it reaches and that does not reach this one. Text only; the bot's switch
+  // holds it as it holds any message from another computer's bot. `from`: `{ route, name }`, the sender as the calling
+  // computer names it (never its id or computer); `kind`: `tag`, `bot` or `reply` (with `replyTo`, a message of this bot's
+  // the same computer carried); `clientRequestId`: the message's id there, so a retry is the same message.
+  'bots.botMessage.carry': { level: 'use', remote: { ...chats(['botId', 'kind', 'from', 'text', 'clientRequestId'], ['replyTo']), fromBot: true } },
   // News for a bot here from the bot of the calling computer it messaged (`BotEngine.receiveRelayNews`).
   'bots.botMessage.news': { level: 'use', remote: { ...chats(['botId', 'from', 'messageId', 'clientRequestId', 'state', 'text'], ['questions']), fromBot: true } },
   // A message to the bot from a thread's agent on the calling computer, whose person tagged this bot in the message that

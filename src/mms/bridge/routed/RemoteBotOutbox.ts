@@ -1,6 +1,7 @@
 import type { NodeId } from '../../../shared/net'
 import { BOT_OUTBOX_METHOD, BOT_OUTBOX_OUTCOME_METHOD, type BotOutboxItem, type BotOutboxOutcome } from '../../../shared/bots/personal/botOutbox'
 import type { RemoteBotRow } from './RemoteBotRegistry'
+import type { BotCarrier } from './BotCarrier'
 
 /** How often bots with messages still waiting are pulled again, when no feed change came meanwhile. */
 const RETRY_MS = 2 * 60_000
@@ -24,7 +25,9 @@ function itemOf(value: unknown): BotOutboxItem | undefined {
   if (value.kind === 'thread_reply') return { ...base, kind: 'thread_reply', replyTo: value.replyTo as string, thread: value.thread as string }
   return {
     ...base, kind: value.kind,
-    ...(value.kind === 'reply' ? { replyTo: value.replyTo as string, to: value.to as string } : typeof value.toName === 'string' && value.toName.trim() ? { toName: value.toName.slice(0, 120) } : {})
+    ...(value.kind === 'reply' ? { replyTo: value.replyTo as string, to: value.to as string } : typeof value.toName === 'string' && value.toName.trim() ? { toName: value.toName.slice(0, 120) } : {}),
+    // The owner's message an owner's tag came from, for this computer's mark when it carries it on (`BotCarrier`).
+    ...(value.kind === 'tag' && typeof value.messageId === 'string' && value.messageId.length <= 200 ? { messageId: value.messageId } : {})
   }
 }
 
@@ -50,6 +53,11 @@ export class RemoteBotOutbox {
     callBot(node: NodeId, method: string, params: Record<string, unknown>, options: { write: boolean; idem?: string; deadlineMs: number }): Promise<unknown>
     /** Hands one pulled message to the bots here (`BotEngine.receiveOutboxItem`); undefined while they are not up. */
     receive(input: { node: string; from: { botId: string; name: string }; item: BotOutboxItem }): Promise<{ state: BotOutboxOutcome; name?: string }> | undefined
+    /**
+     * Carries one that no bot here takes on to a bot this computer lists on a third computer (`BotCarrier`): a reply to a
+     * route of this computer's, or a tag no bot here has. Undefined: nothing to carry. Throws while that computer is away.
+     */
+    carrier?: Pick<BotCarrier, 'carry' | 'isRoute' | 'follows'>
     enabled(): boolean
     retryMs?: number
     settleMs?: number
@@ -101,13 +109,20 @@ export class RemoteBotOutbox {
         for (const item of items) {
           // Only the bot pulled from speaks: a message naming another sender is not taken.
           if (item.from.botId !== botId) continue
-          const received = this.options.receive({ node, from: item.from, item })
-          if (!received) return
+          const carrier = this.options.carrier
+          // An answer to a bot this computer carried a message from goes back the way it came, never to a bot here; and a
+          // bot's message to a name follows the owner's tag this computer carried to a bot of that name elsewhere.
+          const carried = Boolean(carrier && (item.kind === 'reply' ? carrier.isRoute(item.to) : item.kind === 'tag' && item.toName !== undefined && carrier.follows(node, item.from.botId, item.toName, item.messageId)))
+          const received = carried ? undefined : this.options.receive({ node, from: item.from, item })
+          if (!received && !carried) return
           let outcome: { state: BotOutboxOutcome; name?: string }
           try {
-            outcome = await received
+            outcome = received ? await received : { state: 'not_here' }
+            // No bot here takes it: a bot of a third computer this one lists may (`BotCarrier`).
+            if (carrier && (carried || (item.kind === 'tag' && outcome.state === 'not_here'))) outcome = (await carrier.carry({ node, from: item.from, item })) ?? (carried ? { state: 'refused' } : outcome)
           } catch {
-            // Not taken now (a full queue, a store that can't be written): it stays waiting there, tried again later.
+            // Not taken now (a full queue, a store that can't be written, the other computer away): it stays waiting
+            // there, tried again later.
             continue
           }
           await this.options.callBot(node, BOT_OUTBOX_OUTCOME_METHOD, {
