@@ -53,6 +53,8 @@ function Harness({ bot }: { bot: BotSummary }) {
     createElement(BrowserPanelDock))
 }
 
+window.matchMedia ??= (() => ({ matches: false, addEventListener: () => {}, removeEventListener: () => {} })) as unknown as typeof window.matchMedia
+
 beforeEach(() => {
   threadViews = { thread_app: { open: true, control: 'bot', tab: { url: 'https://github.com/settings/apps/new', title: 'Register new GitHub App' } } }
   botView = { open: false, control: 'bot', activations: [] }
@@ -60,6 +62,9 @@ beforeEach(() => {
     platformRequest: { request: vi.fn(async () => ({ tabRequests: [] })) },
     browser: { onViewFrame: () => () => {}, purgeDeletedBots: vi.fn(async () => 0) },
     personalBots: { onBrowserFrame: () => () => {} },
+    // Its Files tab is the app's Files panel; these tests only switch to it, so its folder never answers.
+    app: { getFilesRoot: vi.fn(() => new Promise(() => {})) },
+    fs: { listDrives: vi.fn(async () => ({ home: '', drives: [] })) },
     inAppBrowser: {
       registerTab: vi.fn(async () => ({ uiTabId: 'ui' })), onState: () => () => {},
       onTabCommand: (listener: (command: InAppBrowserTabCommand) => void) => { tabCommand = listener; return () => {} }

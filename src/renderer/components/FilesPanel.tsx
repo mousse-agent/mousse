@@ -1099,7 +1099,8 @@ export function FilesPanel({ showing = true, bot }: FilesPanelProps) {
     {/* The path and the search field share the row: one fades and slides out as the other comes in. */}
     <div className={`panel-toolbar files-header${searchOpen ? ' searching' : ''}`}>
       <div className="files-header-layer files-header-title" inert={searchOpen}>
-        {browseRoot ? <FilesPathBar path={browseRoot} canBrowse={!confined} quickPlaces={quickPlaces} loadDrives={loadDrives}
+        {/* A bot's folder is the only place its panel goes: no path to climb, no other places. */}
+        {browseRoot && !botId ? <FilesPathBar path={browseRoot} canBrowse={!confined} quickPlaces={quickPlaces} loadDrives={loadDrives}
           onNavigate={navigate} onNavigateTyped={navigateTyped} editRequest={pathEditRequest} />
           : <span className="panel-toolbar-label">Files</span>}
         <div className="files-toolbar-actions">
