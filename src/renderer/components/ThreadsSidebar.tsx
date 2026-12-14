@@ -1,4 +1,5 @@
 import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useSectionFocus, type SidebarSection } from './threadsSidebarSectionFocus'
 import { createPortal, flushSync } from 'react-dom'
 
 import { openProjectSettings } from '../lib/settingsNavigation'
@@ -1195,6 +1196,11 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
     lastWorkingIds.current = new Set([...workingRows.map((thread) => thread.id), ...[...previous].filter((threadId) => waitingIds.has(threadId))])
   }, [workingRows, waitingIds])
   const workingOpen = useAppStore((s) => s.threadFeedWorkingOpen)
+  // The open Working section and the list share the height: the one in use takes most of it (threadsSidebarSectionFocus).
+  const openedSection: SidebarSection | null = heldOpenId
+    ? (workingRows.some((thread) => thread.id === heldOpenId) ? 'working' : feedRows.some((thread) => thread.id === heldOpenId) ? 'list' : null)
+    : null
+  const sectionFocus = useSectionFocus(asideRef, contentView === 'threads' && workingOpen && workingRows.length > 0 && feedRows.length > 0, openedSection)
 
   const threadProjectColors = useThreadProjectColors()
   const hueByGroup = useMemo(
@@ -2188,7 +2194,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
   return (
 
     // While a menu is open, the rows under the pointer do not light their actions (see threads-sidebar.css).
-    <aside ref={asideRef} data-mousse="sidebar" inert={warmOnly || undefined} className={`threads-sidebar${contextMenu || tabMenu || draftMenu ? ' menu-open' : ''}${className ? ` ${className}` : ''}`} style={{ width: threadsSidebarWidth }}>
+    <aside ref={asideRef} data-mousse="sidebar" data-section-focus={sectionFocus ?? undefined} inert={warmOnly || undefined} className={`threads-sidebar${contextMenu || tabMenu || draftMenu ? ' menu-open' : ''}${className ? ` ${className}` : ''}`} style={{ width: threadsSidebarWidth }}>
 
       <div className="threads-sidebar-tabs-row">
         <PillTabs

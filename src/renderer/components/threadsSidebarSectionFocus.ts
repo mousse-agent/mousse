@@ -1,0 +1,123 @@
+import { useEffect, useRef, useState, type RefObject } from 'react'
+
+/**
+ * The Threads list and its Working section share the sidebar's height, and the one in use takes most of it: the
+ * section of the thread the pointer rests on, or, with the pointer away, the section of the open thread. The other
+ * shrinks to a faded peek (threads-sidebar.css, `data-section-focus`), so the part not in use takes little room.
+ *
+ * Only a thread row counts, never empty space or the Working heading, and nothing switches near that heading (a band
+ * of `KEEP_OUT_PX` above and below it), so the heading holds still while the pointer goes to it. The pointer must rest
+ * `HOVER_REST_MS`, nothing switches while a resize still slides (`SETTLE_MS`) or while a button is held, so a boundary
+ * moving under a still pointer cannot flip the sections back and forth and a press never lands on a row that moved.
+ * A row reached with the keyboard (focus-visible) brings its section forward at once.
+ */
+
+export type SidebarSection = 'working' | 'list'
+
+export const HOVER_REST_MS = 140
+export const SETTLE_MS = 320
+export const KEEP_OUT_PX = 28
+
+const ROW = '.threads-sidebar-thread[data-thread-id]'
+const HEADING = '.threads-sidebar-working .threads-sidebar-heading'
+
+/** The section of the thread row at `target`; null off a row or within the band around the Working heading. */
+export function sectionAt(target: Element | null, y: number, heading: Element | null): SidebarSection | null {
+  const row = target?.closest(ROW)
+  if (!row) return null
+  if (heading) {
+    const box = heading.getBoundingClientRect()
+    if (y >= box.top - KEEP_OUT_PX && y <= box.bottom + KEEP_OUT_PX) return null
+  }
+  if (row.closest('.threads-sidebar-working')) return 'working'
+  if (row.closest('.threads-sidebar-scroll')) return 'list'
+  return null
+}
+
+/**
+ * The section to bring forward in `aside`, or null while there is nothing to choose between (`enabled` false: no open
+ * Working section beside the list). `opened` is the section of the open thread, kept while the pointer is away.
+ */
+export function useSectionFocus(asideRef: RefObject<HTMLElement | null>, enabled: boolean, opened: SidebarSection | null): SidebarSection | null {
+  // The section the pointer chose; undefined while it is outside the sidebar.
+  const [pointed, setPointed] = useState<SidebarSection | undefined>(undefined)
+  const focus = enabled ? (pointed ?? opened) : null
+  const current = useRef(focus)
+  const settleUntil = useRef(0)
+  useEffect(() => {
+    if (current.current !== focus) settleUntil.current = performance.now() + SETTLE_MS
+    current.current = focus
+  }, [focus])
+
+  // Disabled (Working closed or empty), what the pointer chose is forgotten: enabled again, the open thread's section
+  // leads until the pointer chooses again.
+  useEffect(() => {
+    if (!enabled) setPointed(undefined)
+  }, [enabled])
+
+  useEffect(() => {
+    const aside = asideRef.current
+    if (!aside || !enabled) return
+    let timer = 0
+    let pressed = false
+    let inside = false
+    let x = 0
+    let y = 0
+    let lastTarget: Element | null = null
+    const under = (): Element | null => (typeof document.elementFromPoint === 'function' ? document.elementFromPoint(x, y) : null) ?? lastTarget
+    const schedule = () => {
+      window.clearTimeout(timer)
+      const wait = Math.max(HOVER_REST_MS, settleUntil.current - performance.now() + 40)
+      timer = window.setTimeout(() => {
+        if (pressed || performance.now() < settleUntil.current) { schedule(); return }
+        const section = sectionAt(under(), y, aside.querySelector(HEADING))
+        if (section && section !== current.current) setPointed(section)
+      }, wait)
+    }
+    const onMove = (event: PointerEvent) => {
+      inside = true
+      x = event.clientX
+      y = event.clientY
+      lastTarget = event.target instanceof Element ? event.target : null
+      schedule()
+    }
+    const onLeave = () => {
+      inside = false
+      window.clearTimeout(timer)
+      setPointed(undefined)
+    }
+    const onDown = () => { pressed = true }
+    const onUp = () => {
+      if (!pressed) return
+      pressed = false
+      // Released outside the sidebar: its last place inside must not choose a section after it left.
+      if (inside) schedule()
+    }
+    const onFocus = (event: FocusEvent) => {
+      const target = event.target instanceof Element ? event.target : null
+      if (!target?.matches(':focus-visible')) return
+      const section = sectionAt(target, Number.NaN, null)
+      if (!section) return
+      // The keyboard's choice stands: a hover still waiting from before must not undo it.
+      window.clearTimeout(timer)
+      setPointed(section)
+    }
+    aside.addEventListener('pointermove', onMove)
+    aside.addEventListener('pointerleave', onLeave)
+    aside.addEventListener('pointerdown', onDown)
+    aside.addEventListener('focusin', onFocus)
+    window.addEventListener('pointerup', onUp)
+    window.addEventListener('pointercancel', onUp)
+    return () => {
+      window.clearTimeout(timer)
+      aside.removeEventListener('pointermove', onMove)
+      aside.removeEventListener('pointerleave', onLeave)
+      aside.removeEventListener('pointerdown', onDown)
+      aside.removeEventListener('focusin', onFocus)
+      window.removeEventListener('pointerup', onUp)
+      window.removeEventListener('pointercancel', onUp)
+    }
+  }, [asideRef, enabled])
+
+  return focus
+}
