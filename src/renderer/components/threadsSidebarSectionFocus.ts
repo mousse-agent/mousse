@@ -49,11 +49,18 @@ export function useSectionFocus(asideRef: RefObject<HTMLElement | null>, enabled
     current.current = focus
   }, [focus])
 
+  // Disabled (Working closed or empty), what the pointer chose is forgotten: enabled again, the open thread's section
+  // leads until the pointer chooses again.
+  useEffect(() => {
+    if (!enabled) setPointed(undefined)
+  }, [enabled])
+
   useEffect(() => {
     const aside = asideRef.current
     if (!aside || !enabled) return
     let timer = 0
     let pressed = false
+    let inside = false
     let x = 0
     let y = 0
     let lastTarget: Element | null = null
@@ -68,12 +75,14 @@ export function useSectionFocus(asideRef: RefObject<HTMLElement | null>, enabled
       }, wait)
     }
     const onMove = (event: PointerEvent) => {
+      inside = true
       x = event.clientX
       y = event.clientY
       lastTarget = event.target instanceof Element ? event.target : null
       schedule()
     }
     const onLeave = () => {
+      inside = false
       window.clearTimeout(timer)
       setPointed(undefined)
     }
@@ -81,13 +90,17 @@ export function useSectionFocus(asideRef: RefObject<HTMLElement | null>, enabled
     const onUp = () => {
       if (!pressed) return
       pressed = false
-      schedule()
+      // Released outside the sidebar: its last place inside must not choose a section after it left.
+      if (inside) schedule()
     }
     const onFocus = (event: FocusEvent) => {
       const target = event.target instanceof Element ? event.target : null
       if (!target?.matches(':focus-visible')) return
       const section = sectionAt(target, Number.NaN, null)
-      if (section) setPointed(section)
+      if (!section) return
+      // The keyboard's choice stands: a hover still waiting from before must not undo it.
+      window.clearTimeout(timer)
+      setPointed(section)
     }
     aside.addEventListener('pointermove', onMove)
     aside.addEventListener('pointerleave', onLeave)

@@ -111,6 +111,41 @@ it('settles on the open thread’s section once the pointer leaves', () => {
   expect(focus()).toBe('list')
 })
 
+it('forgets the pointer’s choice while disabled, so enabled again it follows the open thread', () => {
+  show({ opened: 'list' })
+  pointer('pointermove', $('work-row'))
+  wait(HOVER_REST_MS + 10)
+  expect(focus()).toBe('working')
+  show({ enabled: false, opened: 'list' })
+  expect(focus()).toBeNull()
+  show({ enabled: true, opened: 'list' })
+  expect(focus()).toBe('list')
+})
+
+it('does not choose from its last place inside after a press released outside', () => {
+  show({ opened: 'list' })
+  pointer('pointerdown', $('work-row'))
+  pointer('pointermove', $('work-row'))
+  // It leaves; the last place inside still lies over a Working row.
+  act(() => { aside().dispatchEvent(new Event('pointerleave')) })
+  act(() => { window.dispatchEvent(new Event('pointerup')) })
+  wait(HOVER_REST_MS + SETTLE_MS)
+  expect(focus()).toBe('list')
+})
+
+it('keeps the section a keyboard focus chose, over a hover still waiting', () => {
+  show()
+  pointer('pointermove', $('list-row'))
+  const row = $('work-row')
+  row.tabIndex = 0
+  const matches = row.matches.bind(row)
+  row.matches = (selector: string) => selector === ':focus-visible' || matches(selector)
+  act(() => row.focus())
+  expect(focus()).toBe('working')
+  wait(HOVER_REST_MS + SETTLE_MS + 100)
+  expect(focus()).toBe('working')
+})
+
 it('chooses nothing without an open Working section beside the list', () => {
   show({ enabled: false, opened: 'working' })
   pointer('pointermove', $('work-row'))
