@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { engineLimits } from '../../src/mms/netEngine/limits'
-import { HELD_STREAMS } from '../../src/mms/netEngine/session/helloGate'
+import { HELD_BYTES, HELD_STREAM_BYTES, HELD_STREAMS } from '../../src/mms/netEngine/session/helloGate'
 import { ComputerIdentity } from '../../src/mms/identity/computer'
 import { NetDatabase } from '../../src/mms/net/store/database'
 import { EngineComputers } from '../../src/mms/netEngine/computers'
@@ -80,6 +80,8 @@ function serve(owner: Computer, inbound: EngineConnection, proof: HelloProofPort
   const dispatched: string[] = []
   /** What each hello the owner took said the caller is (`calledBy`): `phone` or `computer`. */
   const heard: string[] = []
+  /** Each upload the owner opened a writer for (`stagedWrite`), by its stage, and the bytes each took. */
+  const writes: Array<{ stage: string; bytes: number }> = []
   const host = new EngineHost(inbound, {
     caller: () => ({ source: 'engine', node: owner.row, grant: '1' }) as never,
     revoked: () => new AbortController().signal,
@@ -98,9 +100,14 @@ function serve(owner: Computer, inbound: EngineConnection, proof: HelloProofPort
     access: { open: () => undefined, message: () => undefined },
     pairback: async () => undefined,
     calledBy: (_caller: unknown, _name: string, _features: string[], deviceKind?: string) => void heard.push(deviceKind ?? 'computer'),
+    stagedWrite: (_caller: unknown, request: { stage: string }) => {
+      const write = { stage: request.stage, bytes: 0 }
+      writes.push(write)
+      return { write: (bytes: Uint8Array) => void (write.bytes += bytes.byteLength), commit: async () => write.bytes, abort: () => undefined }
+    },
     ...(proof ? { proof } : {})
   } as never)
-  return { host, dispatched, heard }
+  return { host, dispatched, heard, writes }
 }
 
 function connect(caller: Computer, owner: Computer, options: { ownerEndpoint?: string; ownerProof?: HelloProofPort | null } = {}) {
@@ -455,5 +462,86 @@ describe('the gate’s lifecycle', () => {
     const other = connect(caller, owner)
     const fine = new EngineClient(other.link.outbound, { store: {} as never, verify: () => undefined, proof: caller.proof })
     await expect(fine.hello('Caller')).resolves.toMatchObject({ name: 'Owner' })
+  })
+})
+
+describe('streams waiting for the hello (the CodeRabbit cases)', () => {
+  const stage = (n: number) => `stg_${String(n).repeat(32).slice(0, 32)}`
+  // As large as one message may carry; enough of them pass what a waiting stream may hold.
+  const chunk = new Uint8Array(engineLimits().blobChunkBytes)
+  const pastStream = Math.ceil(HELD_STREAM_BYTES / chunk.byteLength) + 2
+
+  it('a caller that withholds its hello and keeps sending is paused at the stream bound, and what is held stays within the bound', async () => {
+    const { caller, owner } = pair()
+    const link = fakeLink({ ownerOnCaller: caller.row, callerOnOwner: owner.row, grant: '1', endpoint: CALLER_ENDPOINT, ownerEndpoint: OWNER_ENDPOINT })
+    // The owner's streams as the helper's are: they can be paused and resumed.
+    // What each put stream was told, in the order it opened: 0 is the upload, 1 the flood.
+    const told: string[][] = []
+    const inbound: EngineConnection = Object.create(link.inbound)
+    inbound.onStream = (listener) =>
+      link.inbound.onStream((stream) => {
+        if (stream.label !== 'mousse.put') return listener(stream)
+        const mine: string[] = []
+        told.push(mine)
+        listener(Object.assign(stream, { pause: () => void mine.push('pause'), resume: () => void mine.push('resume') }))
+      })
+    const paused = { get length() { return told[0]?.length ?? 0 } }
+    const { host, writes } = serve(owner, inbound, owner.proof)
+    // A valid grant, no hello, and an upload whose bytes keep coming: far past what one waiting stream may hold.
+    const upload = new Channel(link.outbound.open('mousse.put'))
+    upload.onMessage(() => undefined)
+    upload.send({ t: 'stage.put', stage: stage(1), offset: 0, bytes: 2 * pastStream * chunk.byteLength })
+    let most = 0
+    let sent = 0
+    // It sends as long as it is given room, as the helper's credit allows: the pause stops it.
+    while (!paused.length && sent < 2 * pastStream) {
+      upload.send({ t: 'bytes' }, [chunk])
+      sent++
+      await new Promise((resolve) => setImmediate(resolve))
+      most = Math.max(most, host.heldBytes())
+    }
+    expect(told[0]).toEqual(['pause'])
+    expect(most).toBeGreaterThanOrEqual(HELD_STREAM_BYTES)
+    expect(most).toBeLessThanOrEqual(HELD_STREAM_BYTES + chunk.byteLength + 1024)
+    // A sender that ignores the pause is refused at the connection's bound, which what is held never passes.
+    const flood = new Channel(link.outbound.open('mousse.put'))
+    const refused = new Promise<EngineMessage['header']>((resolve) => flood.onMessage((message) => resolve(message.header)))
+    flood.send({ t: 'stage.put', stage: stage(2), offset: 0, bytes: 1 << 30 })
+    const pastConnection = Math.ceil(HELD_BYTES / chunk.byteLength) + 2
+    for (let n = 0; n < pastConnection; n++) {
+      flood.send({ t: 'bytes' }, [chunk])
+      await new Promise((resolve) => setImmediate(resolve))
+      most = Math.max(most, host.heldBytes())
+    }
+    expect(await refused).toMatchObject({ t: 'error', error: { code: 'rate_limited' } })
+    expect(most).toBeLessThanOrEqual(HELD_BYTES)
+    // Once the hello is done the first upload is resumed and runs with what it sent.
+    const client = new EngineClient(link.outbound, { store: {} as never, verify: () => undefined, proof: caller.proof })
+    await client.hello('Caller')
+    await vi.waitFor(() => expect(writes.find((write) => write.stage === stage(1))?.bytes).toBe(sent * chunk.byteLength))
+    expect(told[0]).toEqual(['pause', 'resume'])
+    expect(writes.map((write) => write.stage)).toEqual([stage(1)])
+    expect(host.heldBytes()).toBe(0)
+  })
+
+  it('an upload reset while it waited opens no writer; one still live runs once the hello is done', async () => {
+    const { caller, owner } = pair()
+    const { link, writes } = connect(caller, owner)
+    const dead = new Channel(link.outbound.open('mousse.put'))
+    dead.onMessage(() => undefined)
+    dead.send({ t: 'stage.put', stage: stage(3), offset: 0, bytes: 2 * chunk.byteLength })
+    dead.send({ t: 'bytes' }, [chunk])
+    const live = new Channel(link.outbound.open('mousse.put'))
+    live.onMessage(() => undefined)
+    live.send({ t: 'stage.put', stage: stage(4), offset: 0, bytes: chunk.byteLength })
+    live.send({ t: 'bytes' }, [chunk])
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    dead.reset('cancelled')
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    const client = new EngineClient(link.outbound, { store: {} as never, verify: () => undefined, proof: caller.proof })
+    await client.hello('Caller')
+    await vi.waitFor(() => expect(writes.find((write) => write.stage === stage(4))?.bytes).toBe(chunk.byteLength))
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(writes.map((write) => write.stage)).toEqual([stage(4)])
   })
 })

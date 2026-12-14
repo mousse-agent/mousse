@@ -260,6 +260,11 @@ export class EngineHost {
     this.gate.close('closed')
   }
 
+  /** Bytes held for streams waiting for the connection's hello. */
+  heldBytes(): number {
+    return this.gate.heldBytesNow()
+  }
+
   /** Whether the connection's hello is done, so its other streams are served. */
   ready(): boolean {
     return this.gate.state === 'open'
@@ -354,11 +359,22 @@ export class EngineHost {
       if (stream.label === 'mousse.hello') return this.gate.message(channel, stream.role, message, (error) => refuse(error))
       // A caller refused now is refused at once, not held for a hello.
       if (this.gate.state === 'closed' || !this.callerNow()) return refuse(new NetError('forbidden'))
+      let paused = false
       const entry: HeldStream = {
         bytes: sizeOf(message),
+        ...(stream.pause
+          ? {
+              pause: () => {
+                paused = true
+                stream.pause!()
+              }
+            }
+          : {}),
         open: () => {
           const queued = held?.messages ?? []
           held = undefined
+          // Resumed before the replay: a handler that holds the stream back itself (an upload behind its disk) pauses it again.
+          if (paused) stream.resume?.()
           for (const next of queued) handle(next)
         },
         fail: (error) => {

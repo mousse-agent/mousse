@@ -21,6 +21,8 @@ export const helloGateDeadlineMs = (): number => 4 * engineLimits().helloDeadlin
 /** Streams, and their bytes, a connection may hold waiting for its hello: more is refused. */
 export const HELD_STREAMS = 32
 export const HELD_BYTES = 4 * 1024 * 1024
+/** What one waiting stream may hold before it is paused: the caller gets no more room to send on it until the gate opens. */
+export const HELD_STREAM_BYTES = 256 * 1024
 
 /** What the gate needs from the host: the caller check, the hello's side effects and its reply. */
 export interface HelloGatePort {
@@ -39,6 +41,8 @@ export interface HelloGatePort {
 export interface HeldStream {
   /** Bytes of what it holds. */
   bytes: number
+  /** Stops taking bytes (`EngineStream.pause`); `open` resumes it. Absent: the stream is refused at the byte bound. */
+  pause?(): void
   open(): void
   fail(error: NetError): void
 }
@@ -87,16 +91,26 @@ export class HelloGate {
     return true
   }
 
-  /** A held stream took more bytes; false when that passes the bound (it is dropped and refused). */
+  /**
+   * A held stream took more bytes. At `HELD_STREAM_BYTES` it is paused, so what it holds stays near that (what was in
+   * flight still arrives); false when the connection's bound would pass anyway (it is dropped and refused).
+   */
   grow(stream: HeldStream, bytes: number): boolean {
     if (!this.held.has(stream)) return false
     if (this.heldBytes + bytes > HELD_BYTES) {
       this.drop(stream)
       return false
     }
+    const before = stream.bytes
     stream.bytes += bytes
     this.heldBytes += bytes
+    if (before < HELD_STREAM_BYTES && stream.bytes >= HELD_STREAM_BYTES) stream.pause?.()
     return true
+  }
+
+  /** Bytes the connection holds for streams waiting for the hello (for its bound, and for tests). */
+  heldBytesNow(): number {
+    return this.heldBytes
   }
 
   /** A held stream ended (reset by the caller, or refused): it is never served. */
