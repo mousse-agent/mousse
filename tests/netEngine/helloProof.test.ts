@@ -7,6 +7,8 @@ import { cpSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { engineLimits } from '../../src/mms/netEngine/limits'
+import { HELD_STREAMS } from '../../src/mms/netEngine/session/helloGate'
 import { ComputerIdentity } from '../../src/mms/identity/computer'
 import { NetDatabase } from '../../src/mms/net/store/database'
 import { EngineComputers } from '../../src/mms/netEngine/computers'
@@ -76,6 +78,8 @@ function computer(options: { own: string; other: string; upgraded?: boolean; cop
 /** The owner serving its connection from the caller: a call answers `{ ok }` once it gets past the gate. */
 function serve(owner: Computer, inbound: EngineConnection, proof: HelloProofPort | null) {
   const dispatched: string[] = []
+  /** What each hello the owner took said the caller is (`calledBy`): `phone` or `computer`. */
+  const heard: string[] = []
   const host = new EngineHost(inbound, {
     caller: () => ({ source: 'engine', node: owner.row, grant: '1' }) as never,
     revoked: () => new AbortController().signal,
@@ -93,9 +97,10 @@ function serve(owner: Computer, inbound: EngineConnection, proof: HelloProofPort
     } as never,
     access: { open: () => undefined, message: () => undefined },
     pairback: async () => undefined,
+    calledBy: (_caller: unknown, _name: string, _features: string[], deviceKind?: string) => void heard.push(deviceKind ?? 'computer'),
     ...(proof ? { proof } : {})
   } as never)
-  return { host, dispatched }
+  return { host, dispatched, heard }
 }
 
 function connect(caller: Computer, owner: Computer, options: { ownerEndpoint?: string; ownerProof?: HelloProofPort | null } = {}) {
@@ -268,7 +273,10 @@ describe('a proof is refused, the connection closed and the row marked', () => {
     expect(await refused).toMatchObject({ t: 'error', error: { code: 'peer_key_mismatch', reason: 'bad_proof' } })
     expect(owner.peers.get(owner.row)?.proofRefused?.reason).toBe('bad_proof')
     expect(owner.computers.computerOf(owner.row)).toBeUndefined()
-    await vi.waitFor(() => expect(second.link.inbound.isOpen()).toBe(false))
+    // The connection serves nothing more: a call on it is refused, never run.
+    const after = raw(second.link.outbound, 'mousse.rpc', { t: 'call', id: `rpc_${'3'.repeat(26)}`, method: 'pullRequests.list', params: null, deadline: 5_000 })
+    expect((await after.answer).header).toMatchObject({ t: 'error', error: { code: 'forbidden' } })
+    expect(second.dispatched).toEqual([])
   })
 
   it('when the other computer claims this computer’s own id (a copied profile)', async () => {
@@ -333,5 +341,119 @@ describe('a peer that sends no proof', () => {
     const client = new EngineClient(third.link.outbound, { store: {} as never, verify: () => undefined, proof: caller.proof })
     await expect(client.hello('Caller')).rejects.toMatchObject({ code: 'peer_key_mismatch', details: { reason: 'proof_required' } })
     expect(caller.peers.get(caller.row)?.proofRefused?.reason).toBe('proof_required')
+  })
+})
+
+describe('the gate’s lifecycle', () => {
+  const rpcCall = (n: number) => ({ t: 'call', id: `rpc_${String(n).padStart(26, '0')}`, method: 'pullRequests.list', params: null, deadline: 5_000 })
+
+  it('records what a hello says of the caller only once its proof passed (R1)', async () => {
+    const { caller, owner } = pair()
+    const failing = connect(caller, owner)
+    const hello = provingHello(caller)
+    const handshake = raw(failing.link.outbound, 'mousse.hello', { ...hello.header, deviceKind: 'phone' })
+    const reply = (await handshake.answer).header!
+    const refused = new Promise<EngineMessage['header']>((resolve) => handshake.channel.onMessage((message) => resolve(message.header)))
+    handshake.channel.send({ t: 'hello.proof', proof: signedProof(caller, hello, reply, { caller: CALLER_ENDPOINT, owner: 'c'.repeat(64) }) })
+    await refused
+    expect(failing.heard).toEqual([])
+    // A proof that passes records it.
+    const passing = connect(caller, owner)
+    const good = provingHello(caller)
+    const second = raw(passing.link.outbound, 'mousse.hello', { ...good.header, deviceKind: 'phone' })
+    const answer = (await second.answer).header!
+    const ok = new Promise<EngineMessage['header']>((resolve) => second.channel.onMessage((message) => resolve(message.header)))
+    second.channel.send({ t: 'hello.proof', proof: signedProof(caller, good, answer) })
+    expect(await ok).toEqual({ t: 'hello.ok' })
+    expect(passing.heard).toEqual(['phone'])
+  })
+
+  it('refuses what waited when no hello comes in time, and holds only so many streams (R2)', async () => {
+    const limits = engineLimits()
+    const before = limits.helloDeadlineMs
+    limits.helloDeadlineMs = 50
+    cleanup.push(() => void (limits.helloDeadlineMs = before))
+    const { caller, owner } = pair()
+    const { link, dispatched } = connect(caller, owner)
+    const waiting = raw(link.outbound, 'mousse.rpc', rpcCall(1))
+    expect((await waiting.answer).header).toMatchObject({ t: 'error', error: { code: 'forbidden' } })
+    expect(dispatched).toEqual([])
+    // A connection with no hello yet holds at most HELD_STREAMS streams; the next is refused at once.
+    const busy = connect(caller, owner)
+    limits.helloDeadlineMs = before
+    const held = Array.from({ length: HELD_STREAMS }, (_, n) => raw(busy.link.outbound, 'mousse.rpc', rpcCall(100 + n)))
+    const over = raw(busy.link.outbound, 'mousse.rpc', rpcCall(999))
+    expect((await over.answer).header).toMatchObject({ t: 'error', error: { code: 'rate_limited' } })
+    expect(held).toHaveLength(HELD_STREAMS)
+  })
+
+  it('takes a fresh hello after the caller reset the one it gave up on (R3)', async () => {
+    const { caller, owner } = pair()
+    const { link } = connect(caller, owner)
+    const first = raw(link.outbound, 'mousse.hello', provingHello(caller).header)
+    await first.answer
+    // Its hello timed out on its side: it resets that stream and says hello again on the same connection.
+    first.channel.reset('cancelled')
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    const client = new EngineClient(link.outbound, { store: {} as never, verify: () => undefined, proof: caller.proof })
+    await expect(client.hello('Caller')).resolves.toMatchObject({ name: 'Owner' })
+    await expect(call(client)).resolves.toEqual({ ok: 'pullRequests.list' })
+  })
+
+  it('never runs a call the caller reset while it waited for the proof (R4)', async () => {
+    const { caller, owner } = pair()
+    const { link, dispatched } = connect(caller, owner)
+    const hello = provingHello(caller)
+    const handshake = raw(link.outbound, 'mousse.hello', hello.header)
+    const reply = (await handshake.answer).header!
+    const gaveUp = raw(link.outbound, 'mousse.rpc', rpcCall(7))
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    gaveUp.channel.reset('deadline_exceeded')
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    const ok = new Promise<EngineMessage['header']>((resolve) => handshake.channel.onMessage((message) => resolve(message.header)))
+    handshake.channel.send({ t: 'hello.proof', proof: signedProof(caller, hello, reply) })
+    expect(await ok).toEqual({ t: 'hello.ok' })
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(dispatched).toEqual([])
+  })
+
+  it('a caller whose row was pinned while its plain hello was out does not go on unproven (R5)', async () => {
+    const { caller, owner } = pair()
+    const { link } = connect(caller, owner, { ownerProof: null })
+    const client = new EngineClient(link.outbound, { store: {} as never, verify: () => undefined, proof: caller.proof })
+    const hello = client.hello('Caller')
+    // Another connection to the same computer proves it meanwhile.
+    expect(caller.computers.pin(caller.row, owner.identity.id()!)).toBe('pinned')
+    await expect(hello).rejects.toMatchObject({ code: 'peer_key_mismatch', details: { reason: 'proof_required' } })
+  })
+
+  it('proves again to a client attached again on a connection already open (R6)', async () => {
+    const { caller, owner } = pair()
+    const { link } = connect(caller, owner)
+    await new EngineClient(link.outbound, { store: {} as never, verify: () => undefined, proof: caller.proof }).hello('Caller')
+    // The helper attached the same transport again: a new client says its proven hello there.
+    const again = new EngineClient(link.outbound, { store: {} as never, verify: () => undefined, proof: caller.proof })
+    await expect(again.hello('Caller')).resolves.toMatchObject({ name: 'Owner' })
+    await expect(call(again)).resolves.toEqual({ ok: 'pullRequests.list' })
+  })
+
+  it('a store that fails while pinning a good proof closes that connection alone (R8)', async () => {
+    const { caller, owner } = pair()
+    const failing: HelloProofPort = {
+      ...owner.proof,
+      proven: () => {
+        throw new Error('disk I/O error')
+      }
+    }
+    const { link, dispatched } = connect(caller, owner, { ownerProof: failing })
+    const client = new EngineClient(link.outbound, { store: {} as never, verify: () => undefined, proof: caller.proof })
+    await expect(client.hello('Caller')).rejects.toBeDefined()
+    const after = raw(link.outbound, 'mousse.rpc', rpcCall(8))
+    expect((await after.answer).header).toMatchObject({ t: 'error', error: { code: 'forbidden' } })
+    expect(dispatched).toEqual([])
+    // Another connection is untouched.
+    const other = connect(caller, owner)
+    const fine = new EngineClient(other.link.outbound, { store: {} as never, verify: () => undefined, proof: caller.proof })
+    await expect(fine.hello('Caller')).resolves.toMatchObject({ name: 'Owner' })
   })
 })

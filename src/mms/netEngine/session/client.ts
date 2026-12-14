@@ -243,7 +243,9 @@ export class EngineClient implements BridgeClient {
         if (refusal) refuse(refusal)
       }
       await this.confirmProof(channel!, proving.self.sign(proofTranscript(transcript, 'initiator')), Math.max(1, deadlineMs - (Date.now() - startedAt)))
-    } else if (row?.pinned) refuse('proof_required')
+    }
+    // A plain answer: the row as it is now, since another connection may have pinned it while this hello was out.
+    else if (port?.row(peer)?.pinned) refuse('proof_required')
     const features = Array.isArray(reply.header.features)
       ? reply.header.features.filter((feature): feature is string => typeof feature === 'string')
       : []

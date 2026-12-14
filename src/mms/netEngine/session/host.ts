@@ -11,18 +11,8 @@ import type { AppendOutcome, BlobStore, EngineCaller, StreamStore } from '../../
 import type { DurableRpcDispatcher } from '../../net/sync/rpcDispatcher'
 import { engineControl, engineLimits } from '../limits'
 import { helloAbout, type HelloAbout } from './about'
-import {
-  checkProof,
-  helloProofFields,
-  newChallenge,
-  proofTranscript,
-  readHelloProof,
-  readProof,
-  type HelloProofPort,
-  type ProofRefusal,
-  type ProofTranscript
-} from '../computerProof'
-import type { ComputerId } from '../../../shared/ref'
+import type { HelloProofPort } from '../computerProof'
+import { HelloGate, type HeldStream } from './helloGate'
 import { isBotNetMethod } from '../../../shared/bots/personal/methodTable'
 import type { EngineMessage } from './frame'
 import {
@@ -32,6 +22,10 @@ import {
   type EngineConnection,
   type EngineStream
 } from './transport'
+
+/** What a message waiting for the hello weighs against the gate's byte bound. */
+const sizeOf = (message: EngineMessage): number =>
+  JSON.stringify(message.header).length + message.parts.reduce((sum, part) => sum + part.byteLength, 0)
 
 /** The bytes of records one message may carry: the rest of it is the header's. */
 const recordsBudget = (): number =>
@@ -207,21 +201,29 @@ export class EngineHost {
   /** The caller's `access.*` exchanges on this connection (opened with `access.open`). */
   private readonly accessChannels = new WeakSet<Channel>()
   private closed = false
-  /**
-   * The hello gate (`docs/plans/computer-ids.md`, rule 5): until the connection's hello is done (proven, or a plain
-   * hello from a pairing never proven), only `hello` and `hello.proof` on one channel are served. Every other stream
-   * waits for it, and is refused if the proof fails or the connection closes; `access.open` and pairback are refused.
-   */
-  private gate: 'waiting' | 'proving' | 'open' | 'failed' = 'waiting'
-  private readonly gateWaiters: Array<{ open(): void; fail(): void }> = []
-  /** The channel the hello came on: the only one `hello.proof` is taken on. */
-  private handshake?: Channel
-  /** While proving: what the initiator's `hello.proof` is checked against. */
-  private proving?: { transcript: ProofTranscript; computerKey: Uint8Array; self: ComputerId; pinned?: ComputerId }
+  /** The connection's handshake (`HelloGate`): nothing but the hello is served until it opens. */
+  private readonly gate: HelloGate
   constructor(
     readonly connection: EngineConnection,
-    private readonly port: EngineHostPort
+    private readonly port: EngineHostPort,
+    /** `closed`: the gate closed for good (a refused proof, no hello in time); the connection serves nothing more. */
+    private readonly hooks: { closed?(reason: string): void } = {}
   ) {
+    this.gate = new HelloGate(connection, {
+      caller: () => {
+        if (this.closed) throw new NetError('peer_offline')
+        return this.port.caller(this.connection)
+      },
+      ...(port.proof ? { proof: port.proof } : {}),
+      calledBy: (caller, h) => this.calledByHello(caller, h),
+      reply: (role) => this.helloReply(role),
+      closed: (reason) => {
+        // The connection itself closing needs no word: its own close listeners hear it.
+        if (this.closed) return
+        this.endSubscriptions()
+        this.hooks.closed?.(reason)
+      }
+    })
     connection.onStream((stream) => this.accept(stream))
     connection.onClose(() => this.close())
   }
@@ -255,12 +257,12 @@ export class EngineHost {
     if (this.closed) return
     this.closed = true
     for (const sub of [...this.subscriptions]) sub.drop()
-    this.settleGate('failed')
+    this.gate.close('closed')
   }
 
   /** Whether the connection's hello is done, so its other streams are served. */
   ready(): boolean {
-    return this.gate === 'open'
+    return this.gate.state === 'open'
   }
 
   /** Whether the connection's caller is served now (`EngineHostPort.caller`). */
@@ -272,138 +274,6 @@ export class EngineHost {
     } catch {
       return false
     }
-  }
-
-  private whenOpen(open: () => void, fail: () => void): void {
-    if (this.gate === 'open') open()
-    else if (this.gate === 'failed' || this.closed) fail()
-    else this.gateWaiters.push({ open, fail })
-  }
-
-  private settleGate(to: 'open' | 'failed'): void {
-    if (this.gate === 'open' || this.gate === 'failed') return
-    this.gate = to
-    this.proving = undefined
-    for (const waiter of this.gateWaiters.splice(0)) {
-      try {
-        if (to === 'open') waiter.open()
-        else waiter.fail()
-      } catch {
-        /* Independent streams. */
-      }
-    }
-  }
-
-  /** A message on a `mousse.hello` stream before the gate opened: only the handshake is taken. */
-  private beforeGate(stream: EngineStream, channel: Channel, message: EngineMessage, refuse: (error: unknown) => void): void {
-    const h = message.header
-    if (h.t === 'hello' && this.gate === 'waiting' && !this.handshake) {
-      this.handshake = channel
-      return this.hello(stream, channel, h)
-    }
-    if (h.t === 'hello.proof' && this.gate === 'proving' && channel === this.handshake) return this.helloProof(channel, h)
-    // `access.open`, access messages, pairback, a second hello: nothing but the handshake before the proof.
-    refuse(new NetError('forbidden'))
-  }
-
-  /** The hello: proven when both sides can (the reply carries this side's proof), else today's plain exchange. */
-  private hello(stream: EngineStream, channel: Channel, h: EngineMessage['header']): void {
-    let caller: EngineCaller
-    try {
-      if (this.closed) throw new NetError('peer_offline')
-      caller = this.port.caller(this.connection)
-    } catch (error) {
-      // A refused caller's hello opens nothing: what waited for it is refused.
-      this.settleGate('failed')
-      try {
-        channel.send({ t: 'error', error: toWireError(error) })
-        channel.end()
-      } catch {
-        channel.reset('internal')
-      }
-      return
-    }
-    const port = this.port.proof
-    const peer = this.connection.peer
-    const proof = readHelloProof(h)
-    if (proof === 'malformed') return this.refuseProof(channel, 'malformed')
-    const row = port?.row(peer)
-    const self = port?.self()
-    const me = port?.endpoint()
-    const them = this.connection.endpoint
-    if (proof && port && row && self && me && them) {
-      const challenge = newChallenge()
-      const transcript: ProofTranscript = {
-        initiatorEndpoint: them,
-        responderEndpoint: me,
-        initiatorComputer: proof.computer,
-        responderComputer: self.computer,
-        initiatorChallenge: proof.challenge,
-        responderChallenge: challenge,
-        initiatorEnrollment: proof.mine,
-        responderEnrollment: Buffer.from(row.ownEnrollment, 'base64url'),
-        initiatorYours: proof.yours,
-        responderYours: null
-      }
-      this.gate = 'proving'
-      this.proving = { transcript, computerKey: proof.computerKey, self: self.computer, ...(row.pinned ? { pinned: row.pinned } : {}) }
-      this.calledByHello(caller, h)
-      channel.send({
-        ...this.helloReply(stream.role),
-        ...helloProofFields(self, challenge, row.ownEnrollment),
-        proof: Buffer.from(self.sign(proofTranscript(transcript, 'responder'))).toString('base64url')
-      })
-      return
-    }
-    // A pairing proven before takes only a proven hello: never downgraded.
-    if (row?.pinned) {
-      if (self) return this.refuseProof(channel, 'proof_required')
-      // This computer has no key to prove with: the pairing is not at fault, and its row is left as it is.
-      channel.send({ t: 'error', error: toWireError(new NetError('peer_key_mismatch')) })
-      this.settleGate('failed')
-      setImmediate(() => this.connection.close('identity_missing'))
-      return
-    }
-    // A pairing never proven (a build before proofs, today's phone): its plain hello opens the gate, as before.
-    this.calledByHello(caller, h)
-    channel.send(this.helloReply(stream.role))
-    this.settleGate('open')
-  }
-
-  private helloProof(channel: Channel, h: EngineMessage['header']): void {
-    const proving = this.proving!
-    const proof = readProof(h.proof)
-    if (!proof) return this.refuseProof(channel, 'malformed')
-    const checked = checkProof({
-      transcript: proving.transcript,
-      signer: 'initiator',
-      computerKey: proving.computerKey,
-      proof,
-      self: proving.self,
-      ...(proving.pinned ? { pinned: proving.pinned } : {})
-    })
-    if (!checked.ok) return this.refuseProof(channel, checked.reason)
-    const refusal = this.port.proof?.proven(this.connection.peer, checked.computer)
-    if (refusal) return this.refuseProof(channel, refusal)
-    channel.send({ t: 'hello.ok' })
-    this.settleGate('open')
-  }
-
-  /** A failed check: the row is marked with the reason, the other side is told, and the connection closes. */
-  private refuseProof(channel: Channel, reason: ProofRefusal): void {
-    this.settleGate('failed')
-    try {
-      this.port.proof?.refused(this.connection.peer, reason)
-    } catch {
-      /* Marking the row is best effort; the connection closes regardless. */
-    }
-    try {
-      channel.send({ t: 'error', error: toWireError(new NetError('peer_key_mismatch', undefined, { details: { reason } })) })
-    } catch {
-      /* Closed already. */
-    }
-    // After the refusal was written, so it can reach the other side first.
-    setImmediate(() => this.connection.close(`proof_refused:${reason}`))
   }
 
   private calledByHello(caller: EngineCaller, h: EngineMessage['header']): void {
@@ -426,13 +296,12 @@ export class EngineHost {
   }
 
   private accept(stream: EngineStream): void {
-    if ((stream.label === 'mousse.tunnel' || stream.label === 'mousse.botview') && this.gate !== 'open') {
+    if ((stream.label === 'mousse.tunnel' || stream.label === 'mousse.botview') && this.gate.state !== 'open') {
       // A caller refused now (a stale grant, a removed pairing) is refused at once, not held for a hello.
-      if (!this.callerNow()) return stream.reset('forbidden')
-      return this.whenOpen(
-        () => this.accept(stream),
-        () => stream.reset('forbidden')
-      )
+      if (this.gate.state === 'closed' || !this.callerNow()) return stream.reset('forbidden')
+      const waiting: HeldStream = { bytes: 0, open: () => this.accept(stream), fail: () => stream.reset('forbidden') }
+      if (!this.gate.hold(waiting)) stream.reset('forbidden')
+      return
     }
     if (stream.label === 'mousse.tunnel' || stream.label === 'mousse.botview') {
       // The tunnels and the browser views read their own stream; the caller is checked here first, and each one's own
@@ -466,26 +335,45 @@ export class EngineHost {
         channel.reset('internal')
       }
     }
-    /** Messages that came before the gate opened, served in order once it does. */
-    let held: EngineMessage[] | undefined
+    /** Messages that came before the gate opened, served in order once it does, within the gate's bound. */
+    let held: { entry: HeldStream; messages: EngineMessage[] } | undefined
     channel.onMessage((message) => {
-      if (held) return void held.push(message)
-      if (this.gate === 'open') return handle(message)
-      if (stream.label === 'mousse.hello') return this.beforeGate(stream, channel, message, (error) => refuse(error))
+      const t = message.header.t
+      if (stream.label === 'mousse.hello' && (t === 'hello' || t === 'hello.proof'))
+        return this.gate.message(channel, stream.role, message, (error) => refuse(error))
+      if (held) {
+        if (this.gate.grow(held.entry, sizeOf(message))) held.messages.push(message)
+        else {
+          held = undefined
+          refuse(new NetError('rate_limited'))
+        }
+        return
+      }
+      if (this.gate.state === 'open') return handle(message)
+      // `access.open`, access messages and pairback before the gate opens: refused.
+      if (stream.label === 'mousse.hello') return this.gate.message(channel, stream.role, message, (error) => refuse(error))
       // A caller refused now is refused at once, not held for a hello.
-      if (!this.callerNow()) return refuse(new NetError('forbidden'))
-      held = [message]
-      this.whenOpen(
-        () => {
-          const queued = held ?? []
+      if (this.gate.state === 'closed' || !this.callerNow()) return refuse(new NetError('forbidden'))
+      const entry: HeldStream = {
+        bytes: sizeOf(message),
+        open: () => {
+          const queued = held?.messages ?? []
           held = undefined
           for (const next of queued) handle(next)
         },
-        () => {
+        fail: (error) => {
           held = undefined
-          refuse(new NetError('forbidden'))
+          refuse(error)
         }
-      )
+      }
+      if (!this.gate.hold(entry)) return refuse(new NetError('rate_limited'))
+      held = { entry, messages: [message] }
+    })
+    // Reset by the caller while it waited (its call gave up): it is never served.
+    channel.onEnd(() => {
+      if (!held) return
+      this.gate.drop(held.entry)
+      held = undefined
     })
     const handle = (message: EngineMessage): void => {
       if (view) return view(message)
@@ -568,11 +456,8 @@ export class EngineHost {
           this.port.access.open(caller, this.connection, channel)
           return
         }
-        if (h.t === 'hello') {
-          // A hello after the gate opened (another channel): answered as today, with nothing to prove.
-          this.calledByHello(caller, h)
-          channel.send(this.helloReply(role))
-        } else if (h.t === 'pairback') {
+        // `hello` and `hello.proof` never get here: the gate takes them on every channel (`HelloGate`).
+        if (h.t === 'pairback') {
           if (!this.port.pairback) throw new NetError('bad_request')
           const routes = Array.isArray(h.routes)
             ? h.routes.filter((route): route is string => typeof route === 'string')
