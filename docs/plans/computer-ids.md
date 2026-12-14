@@ -2,7 +2,7 @@
 
 A thread link, bot tag or saved origin written on one of the owner's devices opens the same thing on every other device that can reach it. Each computer gets a stable id of its own that survives a network key replacement, and every reference names its computer by that id.
 
-**Status:** design, decided. Nothing built yet. Tracking issue #3183. Written against `origin/master` at `73e102029` (15 Dec 2026), mousse-net at its pin `5b50337`, and the phone app (`mousse-agent/mousse-client`, branch `main`) at `e203c92`. Find code by name, not line. Mousse is on nightly builds and has a handful of users: this is a clean break. Every device, phones included, updates; old saved references are rewritten once; no long-lived compatibility layer stays.
+**Status:** design, decided, and reviewed once (GPT 6.2 Sol, high) with its findings folded in. Tracking issue #3183. Written against `origin/master` at `73e102029` (15 Dec 2026), mousse-net at its pin `5b50337`, and the phone app (`mousse-agent/mousse-client`, branch `main`) at `e203c92`. Find code by name, not line. Mousse is on nightly builds and has a handful of users: this is a clean break. Every device, phones included, updates; old saved references are rewritten once; no long-lived compatibility layer stays.
 
 ## The problem
 
@@ -45,6 +45,7 @@ Not taken from B, and why:
 
 The computer key sits in profile data beside the threads it names, not in the keyring. Losing the keyring replaces the endpoint and keeps the computer id. Restoring a profile backup restores the id with the threads.
 
+- The key is loaded, or made, at profile startup, whether networking is on or off. Copy link and the edge codec need this computer's id with networking off, and the engine's start returns early in that case (`NetEngineService` start). The id is exposed on its own, not only through `net.status`.
 - The id is also written to the net database the first time it is made. If that record exists and the key file is missing or unreadable, networking stops with "This computer's identity file is missing", and Devices offers **Start as a new computer**. A key is never made silently over an existing one.
 - A copied profile is the same computer. When one peer sees the same computer id proven from two endpoints at once, it uses neither for the newer binding and Devices says "Two computers say they are <name>". Start as a new computer on one of them fixes it.
 - A phone makes its own computer key in app-private storage and proves it the same way.
@@ -60,17 +61,25 @@ initiator → responder  hello.proof  { proof: sign_I(T, 'initiator') }
 responder → initiator  hello.ok     {}
 
 T = "mousse-computer-proof/1" with length-framed: initiator endpoint, responder endpoint,
-    initiator computer, responder computer, Ci, Cr, Ei, Er; then the signer's role.
+    initiator computer, responder computer, Ci, Cr, Ei, Er, the initiator's yours,
+    the responder's yours (empty when null); then the signer's role.
 ```
 
-Challenges are 32 random bytes, fresh per hello. A receiver checks that the key hashes to the claimed id, that the proof verifies over T, that the id is not its own, and that the row's pinned computer and enrollment (if any) match. Then it pins them. A failed check closes the connection and marks the row with the reason Devices shows.
+Challenges are 32 random bytes, fresh per hello. A receiver checks that the key hashes to the claimed id, that the proof verifies over T, that the id is not its own, and that the row's pinned computer and enrollment (if any) match (pin rules under Enrollments). Then it pins them. A failed check closes the connection and marks the row with the reason Devices shows.
 
-**No stream other than `mousse.hello` (and pairback, which rides it) is served on a connection before its hello is proven.** Tunnels and bot views wait too.
+**Nothing but the handshake is served before the hello is proven.** The gate is by message and connection state, not by stream label: the `mousse.hello` label also carries `access.open`, access messages and pairback today (`session/host.ts` `route`). Before proof, a connection accepts only `hello` and `hello.proof` on one channel. After proof, access and pairback are admitted under the row's current grant, and pairback checks its receipt against the current ceremony. Tunnels and bot views wait too.
 
 ### Enrollments: re-pair never restores access
 
-- Every pairing ceremony, on both sides (`pairing.ts` `joined` and `owe`), makes a **new** row with a fresh random `own_enrollment`. A row this computer already holds for the same endpoint or computer is retired through the Remove path, with its grant, `net_node_policy`, device access, phone bot offers, outbox and streams. The new row's access is what the ceremony picked.
-- The first proven hello on a row pins the other side's enrollment. It may pin only when this row has no peer enrollment yet and the other side's `yours` is empty or matches this row's own. After that, a different `mine`, or a `yours` that isn't this row's, fences the row as `needs_pairing`: nothing but a new ceremony uses it again.
+- Every row has a random `own_enrollment`. Existing rows get one at upgrade, on desktop (slice 3) and on the phone (P1), before any hello signs enrollments.
+- Every pairing ceremony, on both sides, makes a **new** row with a fresh `own_enrollment`, through one receipt-keyed `replace` operation shared by link, IP and SSH pairing (`pairing.ts` `joined`, `owe` and the SSH conversion in `letIn`, which today updates the existing row). Remove's cleanup can't be reused for this. It revokes every grant for the endpoint (`finishRemoval`) and forgets the peer by endpoint, and the helper's `grant.add` hands back the live grant an endpoint already has. Either would undo the new pairing. `replace` works in this order:
+  1. A retry with the same receipt resumes the same new row.
+  2. A new receipt first fences the old row for that endpoint or computer, so it stops serving.
+  3. It then removes the old row's grant by its grant id, so the next `grant.add` makes a fresh one.
+  4. It adds the new grant and publishes the new row, with the access the ceremony picked.
+  5. Last, it prunes the old row's policy, device access, phone bot offers, outbox and streams by pairing id. Nothing in this cleanup matches by endpoint.
+- The first proven hello on a row pins the other side's enrollment, as a compare-and-set on the same row generation that is still serving. It may pin only when this row has no peer enrollment yet and the other side's `yours` is empty or matches this row's own.
+- After a pin, a different `mine` fences the row as `needs_pairing`, and so does a `yours` that names another enrollment. Nothing but a new ceremony uses the row again. A `yours` that is empty while `mine` matches the pin is accepted: the other side dropped before it committed its pin, and it pins now. Tests cut the connection on both sides of `hello.ok`.
 - **Remove and fence order:** the row stops serving first (every gate checks it), then calls, subscriptions and outbox entries keyed to that pairing are cancelled, then the row is pruned. Work in flight is keyed by pairing id, never by computer id, so a delayed reply or queued send can't cross into a new pairing.
 - **After a key replacement:** the computer key is intact, so the id is the same. The peers' old rows can't connect (the helper authenticates endpoints) and ask to pair again, as today. The new pairing proves the same id under the new endpoint, the old row for that computer is retired, and every reference to it works again with no stored text changed.
 
@@ -118,18 +127,20 @@ One module, `netEngine/computers.ts`, joins them: `pairingOf(computer)` and `com
 
 "Not connected" can only come from the pairing join, never from the form of the string.
 
+The owner's side of `not_found` (slice 6) covers lifecycle records too. `threads.get` can answer `deleting: true` today, and inventory can succeed on a trashed record. Both use a folder-only privacy check (`localOnlyThreads.ts`), which misses a descendant that is private through its root (`threadLineage.ts`). The owner answers `not_found` for absent, unshared, private and private-descendant refs, whether the thread is active, in trash or being deleted. Deletion and trash detail go only to a caller that can see the thread.
+
 ## Rules the code must keep
 
 1. A computer id is the hash of its computer key. Only the holder of that key can prove it, and every proof binds both endpoints, both ids and two fresh challenges.
 2. A reference to a thing on any computer is the same string on every device: `cmp_<id>:<local id>`. Nothing rewrites it in transit.
 3. A bare id exists only inside the stores of the computer that owns the thing. Every edge sends and receives refs.
 4. Every registered method and event declares its reference fields. The edge codec reads only those declarations.
-5. No stream other than the hello is served before the hello is proven.
+5. Nothing but the hello handshake is served before the hello is proven. The gate checks the message, not the stream label.
 6. Name state keys on computer id; access state keys on pairing id. Only `computers.ts` maps one to the other.
-7. A pairing ceremony always makes a new row on both sides and retires any older row for the same computer with its access. A row accepts only the enrollment it pinned.
+7. A pairing ceremony always makes a new row on both sides through `replace`, and retires any older row for the same computer with its access, by pairing id and grant id, never by endpoint. A row accepts only the enrollment it pinned.
 8. Work in flight is keyed by pairing id, and Remove fences a pairing before it cancels its work and prunes it.
 9. A failed lookup answers from the closed set above. "Not connected" comes only from the pairing join.
-10. A peer on an older protocol gets the helper's "update needed" refusal.
+10. A peer on an older protocol gets "update needed": from the helper before slice 9's build, from the hello's `proto` number after it.
 11. After the removal release, no code reads `nod_`-qualified references.
 
 ## The flows
@@ -153,8 +164,10 @@ Mousse keeps no compatibility between nightly builds: every device runs the same
 
 - **Identity (slices 1–8, P1):** a hello proof is checked when the peer sends one. A peer that sends none is an older build and works as today.
 - **The version cut (slice 9):** mousse-net minor 6 (its own PR and helper release), the desktop pin (`native/net-helper/ENGINE_COMMIT`), the phone pin (`native/mousse-phone-net/Cargo.toml`), and the proof required. Desktop and phone ship it together. From here an old build gets "update needed".
-- **References (slices 10–12):** every peer has a proven id, so these need no gates. The migration job runs from slice 12.
-- **Removal (slice 13):** the next release after every device reports `pending: 0` in Devices, or when the owner decides to drop what is left. Leftovers become plain text (below). Then delete `src/mms/refMigration/`, the alias table and the `ref-aliases` hello field, `threadRef.ts`, the qualifying half of `routedIds.ts`, the mapping in `botIds.ts`, `nodeOfEndpoint`, and every use of the old networking's self id for references.
+  - **Minor 5 is never released.** The helper accepts one minor back, so minor 6 refuses 4 but accepts 5. A build at 5 without the proof would get past the helper and fail at the daemon with a generic error.
+  - **Later cuts use the hello.** Slice 9 also adds `proto: <n>` to the hello. A peer whose number differs gets a hello refusal `update_needed` naming the device that is behind, and every build from slice 9 on shows it as the same notice. Later wire changes raise `proto` instead of needing a helper release.
+- **References (slices 10–12):** every peer has a proven id, so these need no gates. Slice 11 changes the reference wire format (phones forward bare ids to the owner today, `routedSession.ts`), so it raises `proto`. The migration job runs from slice 12.
+- **Removal (slice 13):** the next release after every device reports `done` with `pending: 0` for every store in Devices, or when the owner decides to drop what is left. Leftovers become plain text (below). Then delete `src/mms/refMigration/`, the alias table and the `ref-aliases` hello field, `threadRef.ts`, the qualifying half of `routedIds.ts`, the mapping in `botIds.ts`, `nodeOfEndpoint`, and every use of the old networking's self id for references.
 
 **Accepted risk before the cut:** a re-pair done while one side still runs a build from before slice 5 reuses that side's row, as today.
 
@@ -169,32 +182,41 @@ Table `legacy_alias(legacy_id, computer, source)`. Legacy ids are random and min
 | Source | Gives |
 |---|---|
 | This computer's old networking self id, read straight from `net_identity_state` (no `src/mms/net/` code) | `nod_<self>` → this computer |
-| Each of this computer's pairing rows, once its hello is proven | the row's `local_id` → the peer's computer id |
+| Each of this computer's pairing rows, written when its hello is first proven (slice 3) | the row's `local_id` and endpoint → the peer's computer id |
 | Old endpoints (`computerKey` in bot data) | through the same rows |
-| Peers' alias tables, sent in hello from slice 8 until the removal (`ref-aliases`) | each peer's self id and its pairing ids |
+| Peers' alias tables, sent after a proven hello from slice 8 until the removal (`ref-aliases`) | each peer's self id and its pairing ids |
 
-- Peer aliases are taken only from pairings at owner level.
+- Slice 3 creates the table and writes a pairing row's alias at its first proof, so the mapping outlives the row. Without that, slice 5's `replace` could retire a proven row and the next startup sweep of tombstones (`store.ts`) would lose its `nod_` mapping before slice 8 reads it.
+- Peer aliases are taken only from a pairing whose effective access is Full control, read from that row's policy. `EngineCaller.role` can't be used: it is always `owner` today (`NetEngineService.callerOf`).
 - The first answer for a legacy id is kept. A later different answer is refused and reported in Devices ("2 old links may name the wrong computer"), never applied silently.
 
 ### What a bare id meant
 
-Bare ids at rest meant different computers depending on the field. The migration reads each one by its field:
+Bare ids at rest meant different computers depending on the field, the text form and the path the text came by. Text another computer sent went through `outgoingMessageText` (thread messages, steers and bot sends, `BotRouter`), which treats the two text forms differently:
 
-| Where | A bare id means |
-|---|---|
-| A thread's messages, queue and drafts, written on this computer by the person or an agent | this computer |
-| A message another computer sent (`sentFrom`, or `AgentOrigin.from`, names it) | that computer (text was never rewritten on the way out: `unqualifyRoutedParams` skips text keys) |
-| A bot chat: the bot's own messages | this computer |
-| A bot chat: the owner's messages | the computer the owner wrote from |
-| A bot chat: a message from a thread of another computer (`fromThread` qualified), or another bot's quoted message | that computer |
-| `startedFrom.projectId` | `startedFrom.node` (the asking computer) |
-| `AgentOrigin.from.thread`, `from.run` | `from.node` |
+- **Structured references** (reference blocks and their `Thread ID:` and `Project ID:` lines) that named the receiver were made bare (`outgoingReferenceId`), so a bare one at rest means the receiving computer.
+- **Thread links** that were plain were qualified with the writer when the writer had a self id (`linkId`), so a bare one at rest means the writer.
 
-The migration slice checks each row of this table against the code and against a real profile copy before it rewrites anything. A field whose writer can't be told is pending, never guessed.
+The migration reads each id by its field and form:
+
+| Where | Form | A bare id means |
+|---|---|---|
+| A thread's messages, queue and drafts, written on this computer by the person or an agent | any | this computer |
+| A message another computer sent (`sentFrom`, or `AgentOrigin.from`, names it) | structured reference | this computer (the receiver) |
+| A message another computer sent | thread link | the sender |
+| A bot chat: the bot's own messages | any | this computer |
+| A bot chat: the owner's messages, with the writer's computer recorded | structured reference / thread link | this computer / that writer |
+| A bot chat: the owner's messages with no writer recorded | any | pending |
+| A bot chat: a message from a thread of another computer (`fromThread` qualified), or another bot's quoted message | thread link | that computer |
+| The same | structured reference | read by its send path as above; pending where the path can't be told |
+| `startedFrom.projectId` | field | `startedFrom.node` (the asking computer) |
+| `AgentOrigin.from.thread`, `from.run` | field | `from.node` |
+
+The migration slice checks each row of this table against the code, including when each rewrite in `outgoingMessageText` started, and against a real profile copy before it rewrites anything. A row whose writer or path can't be told is pending, never guessed.
 
 ### Rewrite
 
-One transaction per batch, with a cursor per store in `ref_migration(store, cursor, done, pending)`:
+Each store has a cursor in `ref_migration(store, cursor, done, pending)`. Threads live in separate databases and some still in JSON files (`ThreadDataStore`, `threadDb`), so a batch can't share one transaction with its cursor. A batch writes its store first and then advances the cursor. A crash between the two replays the batch, which changes nothing the second time (the rewrite is idempotent, below). It covers:
 
 - **Message text, queues, drafts, bot chats:** thread links, bot tags, reference blocks, `Thread ID:` and `Project ID:` lines. `nod_X:id` becomes `cmp_…:id` when X is known; a bare id becomes a ref by the table above.
 - **Records and bot data:** the name-state list under "Two key spaces". Renderer state is re-keyed by the window on first start.
@@ -219,20 +241,20 @@ Every slice merges alone and leaves `master` working. Numbers are the order of t
 
 | # | Slice | Depends on | Main files | Verified by |
 |---|---|---|---|---|
-| 1 | **Computer key and id.** Create or load the key; id derivation; id recorded in the net database; missing-file refusal; `net.status.computer`. Nothing uses it yet. | none | `src/mms/identity/computer.ts`, net status, `tests/identity/computer.test.ts` | Same id across restarts and after a simulated keyring loss; id matches its key; missing file with a recorded id refuses; file is owner-only |
+| 1 | **Computer key and id.** Create or load the key at profile startup, networking on or off; id derivation; the id exposed on its own and in `net.status.computer`; id recorded in the net database; missing-file refusal. Nothing uses it yet. | none | `src/mms/identity/computer.ts`, profile startup, net status, `tests/identity/computer.test.ts` | Same id across restarts and after a simulated keyring loss; id available with networking off; id matches its key; missing file with a recorded id refuses; file is owner-only |
 | 2 | **`ref.ts`.** `Ref`, `parseRef`, `formatRef`, `RefString`, link and tag forms. Pure, unused. | none | `src/shared/ref.ts`, `tests/refs/ref.test.ts` | Round trips; bare and `nod_` forms refused; shared test vectors in `test-vectors/` for the phone |
-| 3 | **Hello proof.** Fields, transcript, sign and verify; `net_engine_peers.computer` with one serving row per computer; `computers.ts`; streams wait for hello. A peer that sends no proof works as today until slice 9. | 1 | `netEngine/session/{client,host}.ts`, `netEngine/sessions.ts`, new `netEngine/computerProof.ts`, `netEngine/computers.ts`, `netEngine/store.ts` | Proof accepted; wrong endpoint, replayed proof, own id and key/id mismatch refused; a stream before hello waits; a peer with no proof still works |
+| 3 | **Hello proof.** Fields, transcript, sign and verify; `own_enrollment` on every row, backfilled for existing rows; `net_engine_peers.computer` with one serving row per computer; `computers.ts`; the `legacy_alias` table, written at each row's first proof; the gate by message (only the handshake before proof; access and pairback after). A peer that sends no proof works as today until slice 9. | 1 | `netEngine/session/{client,host}.ts`, `netEngine/sessions.ts`, new `netEngine/computerProof.ts`, `netEngine/computers.ts`, `netEngine/store.ts` | Proof accepted; wrong endpoint, replayed proof, own id and key/id mismatch refused; `access.open` and pairback before proof refused; an upgraded existing row proves; the alias survives the row's removal; a peer with no proof still works |
 | 4 | **Resolve and known computers.** `resolve(ref)` with the closed outcomes and sentences; `known_computers`; Devices shows "Two computers say they are…" and **Start as a new computer**. | 2, 3 | `netEngine/computers.ts`, Devices section, `tests/refs/resolve.test.ts` | Three in-process computers: written on A, stored on B, opened on C; every outcome's sentence |
-| 5 | **Enrollments and re-pair isolation.** Fresh rows in `joined` and `owe`, retire the old row with its access; enrollment pins in hello; fence, cancel, prune on Remove. Waits for #3180 (it changes `pairing.ts`). | 3, #3180 | `netEngine/pairing.ts`, `netEngine/store.ts`, `netEngine/session/*` | Remove then re-pair: old policy gone, references work; mismatched enrollment fences; a queued send to the old pairing is dropped |
-| 6 | **Thin slice: copy a link, open it anywhere.** Copy link writes a ref; link click goes through `resolve`; the router takes a `cmp_` target; `mousse-cli threads get <ref>`. | 2, 4 | renderer copy-link and link click, `ThreadRouter.ts`, `threadLink.ts`, CLI | Tests, then on the PC and the laptop: a link copied on the PC opens on the laptop, and opens locally pasted on the PC |
+| 5 | **Enrollments and re-pair isolation.** The receipt-keyed `replace` for link, IP and SSH pairing (SSH conversion included); enrollment pins in hello as a compare-and-set; fence, cancel, prune on Remove. Waits for #3180 (it changes `pairing.ts`). | 3, #3180 | `netEngine/pairing.ts`, `netEngine/store.ts`, `netEngine/session/*` | Same-endpoint re-pair keeps the new grant and drops the old policy; a retried receipt resumes its row; references work after Remove and re-pair; a cut on either side of `hello.ok` doesn't fence a healthy pairing; mismatched enrollment fences; a queued send to the old pairing is dropped |
+| 6 | **Thin slice: copy a link, open it anywhere.** Copy link writes a ref; link click goes through `resolve`; the router takes a `cmp_` target; the owner's `not_found` covers lifecycle records and private descendants (Honest failures); `mousse-cli threads get <ref>`. | 1, 2, 4 | renderer copy-link and link click, `ThreadRouter.ts`, `OwnerRoutes.ts`, `threadLink.ts`, CLI | Absent, unshared, private and private-descendant refs answer the same across active, trash and deletion; with networking off, a copied link pastes and opens locally; then on the PC and the laptop: a link copied on the PC opens on the laptop, and opens locally pasted on the PC |
 | 7 | **Reference declarations.** `refs` required on every method and event registration; the `routedIds.ts` lists move into them; today's router reads the declarations. No behavior change. | none | method registrations across `src/mms`, `routedIds.ts`, the registry type | `tests/net/bridge/routed/ids.test.ts` unchanged and passing; `--typecheck all` |
-| 8 | **Migration framework and dry run.** `refMigration/` with the alias table and sources, the `ref-aliases` hello exchange, per-store cursors, the field table as pure rewrite functions, and `scripts/ref-migration-check.mjs <profile copy>`. Not run on live data. | 3, 2 | `src/mms/refMigration/`, `scripts/ref-migration-check.mjs` | Rewrite functions tested per field row; the check on a copy of the PC's profile prints `legacy`, `resolved`, `pending` and is unchanged on a second run |
-| P1 | **Phone: key, proof, refs** (in `mousse-client`). Computer key in app-private storage; hello proof; parse refs and pick the session by computer id; the shared test vectors. | 2, 3 | `src/net/engine/client.ts`, `src/net/engine/routedSession.ts`, native key storage | Vectors pass; on a real phone: pair, prove, open a ref link from a desktop thread |
-| 9 | **The version cut.** mousse-net minor 6 (its own PR and helper release), desktop pin, phone pin (P2 in `mousse-client`), proof required. | 3, 5, P1, #3180 | `native/net-helper/ENGINE_COMMIT`, mousse-net core, phone `Cargo.toml`, hello | An old build gets "update needed"; a peer with no proof is refused; PC, laptop and phone connect |
-| 10 | **The edge codec, local clients.** The codec at the dispatcher stamps and strips refs for the window, CLI and agent tools; the router names other computers' results by computer id instead of pairing id; the renderer holds refs only and re-keys its saved state; tools return refs. | 6, 7, 9 | `src/mms/protocol`, dispatcher, `routedIds.ts`, renderer thread stores and routes, agent tool layer | ids corpus test with "no bare id leaves the edge"; renderer tests for the touched stores; a real-build click through threads, links and the sidebar |
-| 11 | **The edge codec between computers.** Owners stamp their own refs, phones' sessions included; the router passes calls and results unchanged and runs the ingress check; transcript text is no longer rewritten. | 10 | `src/mms/bridge/routed/*`, `routedIds.ts`, phone bridge methods | Three in-process computers with a third-computer link in a result; the ingress check refuses a wrong computer |
+| 8 | **Migration framework and dry run.** `refMigration/` reading the alias table slice 3 fills, plus the other sources; the `ref-aliases` exchange after a proven hello, from Full-control pairings only; per-store cursors, the field table as pure rewrite functions, and `scripts/ref-migration-check.mjs <profile copy>`. Not run on live data. | 2, 3, 5 | `src/mms/refMigration/`, `scripts/ref-migration-check.mjs` | Rewrite functions tested per field row; the check on a copy of the PC's profile prints `legacy`, `resolved`, `pending` and is unchanged on a second run |
+| P1 | **Phone: key, proof, refs** (in `mousse-client`). Computer key in app-private storage; `own_enrollment` made in native pairing (`pairing.rs`) and backfilled for existing pairings; hello proof; parse refs and pick the session by computer id; the shared test vectors. | 2, 3 | `src/net/engine/client.ts`, `src/net/engine/routedSession.ts`, `native/mousse-phone-net/src/pairing.rs`, native key storage | Vectors pass; on a real phone: an existing pairing upgrades and proves, a new one pairs and proves, a ref link from a desktop thread opens |
+| 9 | **The version cut.** mousse-net minor 6 (its own PR and helper release; minor 5 skipped), desktop pin, phone pin (P2 in `mousse-client`), proof required, and the hello's `proto` number with its `update_needed` refusal on both platforms. | 3, 5, P1, #3180 | `native/net-helper/ENGINE_COMMIT`, mousse-net core, phone `Cargo.toml`, hello | An old build gets "update needed"; a peer with no proof is refused; a `proto` mismatch shows "update needed" on both sides; an upgraded existing pairing and a new one both connect on the PC, the laptop and the phone |
+| 10 | **The edge codec, local clients.** The codec at the dispatcher stamps and strips refs for the window, CLI and agent tools; every local-facing result, snapshot and event names other computers by computer id, including those `BotRouter` and `mergedLists` qualify with their own codecs today; the wire between computers stays as it is; the renderer holds refs only and re-keys its saved state; tools return refs. | 6, 7, 9 | `src/mms/protocol`, dispatcher, `routedIds.ts`, `BotRouter.ts`, `mergedLists.ts`, renderer thread stores and routes, agent tool layer | ids corpus test with "no bare id leaves the edge"; renderer tests for the touched stores; a real-build click through threads, links and the sidebar |
+| 11 | **The edge codec between computers.** Owners stamp their own refs, phones' sessions included; the router passes calls and results unchanged and runs the ingress check; raises `proto`. Old transcript text (bare and `nod_` links) is still presented as today until slice 13, so links work while the migration hasn't reached them. | 10 | `src/mms/bridge/routed/*`, `routedIds.ts`, phone bridge methods | Three in-process computers with a third-computer link in a result; the ingress check refuses a wrong computer; an old transcript link still opens; a slice 9 phone and a slice 11 desktop show "update needed", both ways round |
 | 12 | **Writers, bot data and name state on refs; migration on.** Composer, bot tags, reference blocks and `Thread ID:` lines write refs; the two stampers; bot data carries `computer`; name-state records and nicknames keyed by computer id; each store's rewrite registered; the job runs; Devices shows `{done, pending}`. | 8, 11 | composer, `botLink.ts`, `botIds.ts`, `BotRouter.ts`, thread records, bot stores, `refMigration/` | Per-store tests; bot chat across three computers; the job on a copy of each real profile, then a second run changes nothing |
-| 13 | **Removal.** Leftovers to plain text and the leftovers file; delete the list under "Rollout". | 12, every device at `pending: 0` or the owner's go | `refMigration/`, `threadRef.ts`, `routedIds.ts`, `botIds.ts` | `rg -n "nod_" src` finds only pairing ids; full suite |
+| 13 | **Removal.** Leftovers to plain text and the leftovers file; stop presenting old transcript text; delete the list under "Rollout". | 12, every device `done` with `pending: 0`, or the owner's go | `refMigration/`, `threadRef.ts`, `routedIds.ts`, `botIds.ts` | `rg -n "nod_" src` finds only pairing ids; full suite |
 
 Slices 1, 2 and 7 start in parallel. Slices 10–12 are the largest; an implementer who finds one won't fit a day re-cuts it in the tracking issue first, keeping each piece mergeable alone. The glossary's **Qualified id** entry is replaced by **Computer id** and **Reference** in slice 10, when the window starts showing them.
 
