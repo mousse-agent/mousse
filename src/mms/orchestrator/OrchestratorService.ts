@@ -18571,6 +18571,7 @@ export class OrchestratorService extends EventEmitter {
         : this.mainBrowserFactory
           ? treeBrowser
           : this.mainAgentBrowser?.execution.threadId === session.threadId && this.mainAgentBrowser.execution.turnId === turnId ? this.mainAgentBrowser : undefined
+      let liveBrowserExecution = browserExecution
       // An edited prompt's first turn: the model is told the files were not rewound, and which ones differ.
       const editDirectory = session.threadId !== '__unbound__' && displayUserMessage && !reuseLastUser ? this.resolveThreadDir(session.threadId) : undefined
       const editNote = editDirectory ? await this.editedPromptNote(editDirectory, conversationBranchId, turnId, turnStartSha, checkpointCwd) : undefined
@@ -18975,6 +18976,28 @@ export class OrchestratorService extends EventEmitter {
         // A person's message must reach the model now; subagent results and an agent's steer may wait for its next step.
         const notices = new Set((own?.carried ?? []).map((entry) => entry.text.trim()))
         const cut = entries.some((steer) => steersAsPerson(steer) && !notices.has(steer.text.trim()))
+        // A person's steer into a non-bot turn with no browser grant (e.g. one started by an agent on another computer)
+        // binds browser tools from the next call, using the same backend a turn they sent would get.
+        if (!opts?.bot && this.mainBrowserFactory && mcpAttachable(instance.caps) && !liveBrowserExecution) {
+          const isHumanSteer = (steer: SteerEntry): boolean =>
+            !steer.origin && !steer.byAgent && !steer.botSteer && !notices.has(steer.text.trim())
+          const personSteer = entries.find((steer) => isHumanSteer(steer) && !steer.sentFrom) ?? entries.find(isHumanSteer)
+          if (personSteer) {
+            const bound = this.mainBrowserFactory({
+              threadId: session.threadId,
+              turnId,
+              ...(engineRunId ? { runId: engineRunId } : {}),
+              source: 'gui',
+              ...(personSteer.sentFrom ? { fromAnotherComputer: true } : {}),
+              mode
+            })
+            if (bound) {
+              const withVision = snapshotBrowserExecutionBinding({ ...bound, vision: this.harness.catalog.toolImages(instance.instanceId, selectedModel.model) })
+              liveBrowserExecution = withVision
+              if (engineRunId) this.appToolTurns.update(engineRunId, { browser: withVision })
+            }
+          }
+        }
         // A held batch goes in here: its Steer block moves after what the agent wrote while it waited (since the last poll).
         if (hold.holdGeneration !== undefined) this.keepHeldEchoesLast(session, entries)
         // The hold is over; the same steers handed back resume it in the same generation.
@@ -19106,7 +19129,7 @@ export class OrchestratorService extends EventEmitter {
         tools: {
           onPublishApplet,
           onReadApplet,
-          browser: browserExecution,
+          get browser() { return liveBrowserExecution },
           delegation: engineRunId && this.effectsEnabled() ? this.turnDelegationTools(session, engineRunId) : undefined,
           toolAccess: session.sharedWorkspace && isReadOnlyShared(session.sharedWorkspace)
             ? createAgentToolAccess(SHARED_READER_POLICY, session.sharedWorkspace.path)

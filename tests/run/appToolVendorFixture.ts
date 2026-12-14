@@ -60,6 +60,7 @@ export async function listTools(mcp: Mcp): Promise<string[]> {
 
 export interface VendorTurn {
   input: TurnInput
+  control: TurnControl
   host: AdapterHost
   bridge: TurnBridge
   /** The bridge's server with the turn token; null when the bridge attached none. */
@@ -79,7 +80,7 @@ export class VendorAdapter implements ProviderAdapter {
     return true
   }
 
-  async startTurn(input: TurnInput, sink: TurnSink, _ctl: TurnControl, host: AdapterHost): Promise<TurnResult> {
+  async startTurn(input: TurnInput, sink: TurnSink, ctl: TurnControl, host: AdapterHost): Promise<TurnResult> {
     const bridge = host.bridge
     if (!bridge) throw new Error('expected a turn bridge')
     this.bridges.push(bridge)
@@ -87,7 +88,7 @@ export class VendorAdapter implements ProviderAdapter {
     const providerRef = { provider: input.llmProvider, model: input.model }
     sink.providerRef(providerRef)
     const mcp = bridge.mcp ? { ...bridge.mcp, turnToken: bridge.turnToken } : null
-    const text = await this.script({ input, host, bridge, mcp })
+    const text = await this.script({ input, control: ctl, host, bridge, mcp })
     sink.text({ phase: 'complete', content: text, contentIndex: 0 })
     host.context.nativeHistoryAfterTurn(text)
     return {

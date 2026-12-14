@@ -291,4 +291,67 @@ describe('browser tools of a vendor turn', () => {
     expect(browser.dispatched.map((call) => call.name)).toEqual(['browser_wait'])
     expect(browser.dispatched[0].context.signal?.aborted).toBe(true)
   }, 30_000)
+
+  it('steering a turn started without a browser grant binds browser tools for a person steer, not an agent steer', async () => {
+    const browser = fakeBrowserPort()
+    const factoryCalls: Array<{ source?: string; fromAnotherComputer?: boolean }> = []
+    let beforeSteer: Awaited<ReturnType<typeof callTool>> | undefined
+    let afterAgentSteer: Awaited<ReturnType<typeof callTool>> | undefined
+    let afterPersonSteer: Awaited<ReturnType<typeof callTool>> | undefined
+    const vendor = new VendorAdapter(async ({ mcp, control }) => {
+      // Initial turn had no browser grant.
+      beforeSteer = await callTool(mcp!, 'browser_open', {})
+      // An agent steer must not grant browser tools.
+      d!.orch.steerThread(d!.thread.id, 'agent steer', undefined, undefined, { kind: 'agent', threadId: 'other', title: 'Other' })
+      expect(control.drainSteerEntry?.()?.text).toBe('agent steer')
+      afterAgentSteer = await callTool(mcp!, 'browser_open', {})
+      // A person steer binds browser tools on the active turn.
+      d!.orch.steerThread(d!.thread.id, 'use the mousse browser')
+      expect(control.drainSteerEntry?.()?.text).toBe('use the mousse browser')
+      afterPersonSteer = await callTool(mcp!, 'browser_open', {})
+      return 'Done.'
+    })
+    d = await vendorDaemon([vendor])
+    d.orch.setBrowserRuntime(browser.port)
+    d.orch.setMainAgentBrowserFactory((turn) => {
+      factoryCalls.push({ source: turn.source, fromAnotherComputer: turn.fromAnotherComputer })
+      // Only a GUI-rooted turn/steer gets a browser binding (simulating a remote-agent-started turn).
+      return turn.source === 'gui' ? browserBinding(turn.threadId, turn.turnId, true) : undefined
+    })
+    await d.orch.send({ content: 'Initial turn', mode: 'agent' }, false, { threadId: d.thread.id, clientRequestId: `steer-${Math.random()}`, source: 'agent-message' })
+    expect(refusalOf(beforeSteer)?.message).toMatch(/^Browser tools are not bound for this turn/)
+    expect(refusalOf(afterAgentSteer)?.message).toMatch(/^Browser tools are not bound for this turn/)
+    expect(afterPersonSteer!.error).toBeUndefined()
+    expect(afterPersonSteer!.isError).toBeUndefined()
+    expect(browser.dispatched.map((call) => call.name)).toEqual(['browser_open'])
+    expect(factoryCalls).toEqual([
+      { source: 'agent-message', fromAnotherComputer: undefined },
+      { source: 'gui', fromAnotherComputer: undefined }
+    ])
+  }, 30_000)
+
+  it('steering from another computer passes fromAnotherComputer when binding browser tools', async () => {
+    const browser = fakeBrowserPort()
+    const factoryCalls: Array<{ source?: string; fromAnotherComputer?: boolean }> = []
+    let afterRemoteSteer: Awaited<ReturnType<typeof callTool>> | undefined
+    const vendor = new VendorAdapter(async ({ mcp, control }) => {
+      d!.orch.steerThread(d!.thread.id, 'open browser from laptop', undefined, undefined, undefined, undefined, undefined, { sentFrom: 'laptop' })
+      expect(control.drainSteerEntry?.()?.text).toBe('open browser from laptop')
+      afterRemoteSteer = await callTool(mcp!, 'browser_open', {})
+      return 'Done.'
+    })
+    d = await vendorDaemon([vendor])
+    d.orch.setBrowserRuntime(browser.port)
+    d.orch.setMainAgentBrowserFactory((turn) => {
+      factoryCalls.push({ source: turn.source, fromAnotherComputer: turn.fromAnotherComputer })
+      return turn.source === 'gui' ? browserBinding(turn.threadId, turn.turnId, false) : undefined
+    })
+    await d.orch.send({ content: 'Initial turn', mode: 'agent' }, false, { threadId: d.thread.id, clientRequestId: `steer-${Math.random()}`, source: 'agent-message' })
+    expect(afterRemoteSteer!.error).toBeUndefined()
+    expect(afterRemoteSteer!.isError).toBeUndefined()
+    expect(factoryCalls).toEqual([
+      { source: 'agent-message', fromAnotherComputer: undefined },
+      { source: 'gui', fromAnotherComputer: true }
+    ])
+  }, 30_000)
 })
