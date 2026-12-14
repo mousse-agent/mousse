@@ -83,18 +83,15 @@ export function poolLine(
   pool: NetEnginePlusPool | undefined
 ): { line: string; warn: boolean } | undefined {
   if (!pool) return undefined
-  const used =
-    pool.used ??
-    (pool.allowance !== undefined && pool.available !== undefined
-      ? Math.max(0, pool.allowance - pool.available)
-      : undefined)
-  if (pool.allowance && used !== undefined)
+  // Only a reported use counts: what is available also leaves out bytes held for transfers under way.
+  if (pool.allowance && pool.used !== undefined)
     return {
-      line: `${formatBytes(used)} of ${formatBytes(pool.allowance)} used`,
-      warn: used >= pool.allowance * USAGE_WARN_SHARE
+      line: `${formatBytes(pool.used)} of ${formatBytes(pool.allowance)} used`,
+      warn: pool.used >= pool.allowance * USAGE_WARN_SHARE
     }
   if (pool.available === undefined) return undefined
-  return { line: `${formatBytes(pool.available)} left`, warn: false }
+  const left = formatBytes(pool.available)
+  return { line: pool.allowance ? `${left} of ${formatBytes(pool.allowance)} left` : `${left} left`, warn: false }
 }
 
 /** "Allowance resets 1 Jan": when the allowances start again. */
