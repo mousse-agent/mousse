@@ -4,6 +4,8 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 // xterm draws on a canvas jsdom lacks: this one records what reaches each xterm and whether it was disposed.
+/** What FitAddon proposes; a view laid out at no size proposes nothing, or nonsense. */
+const fitSize: { current: { cols: number; rows: number } | undefined } = { current: { cols: 80, rows: 24 } }
 const xterms: Array<{ written: string[]; disposed: boolean; input?: (data: string) => void }> = []
 vi.mock('@xterm/xterm', () => ({
   Terminal: class {
@@ -21,7 +23,7 @@ vi.mock('@xterm/xterm', () => ({
     dispose() { this.record.disposed = true }
   }
 }))
-vi.mock('@xterm/addon-fit', () => ({ FitAddon: class { fit() {} proposeDimensions() { return { cols: 80, rows: 24 } } } }))
+vi.mock('@xterm/addon-fit', () => ({ FitAddon: class { fit() {} proposeDimensions() { return fitSize.current } } }))
 vi.mock('@xterm/xterm/css/xterm.css', () => ({}))
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -40,7 +42,10 @@ const dataListeners = new Set<(p: { ptyId: string; data: string }) => void>()
 const exitListeners = new Set<(p: { ptyId: string; agentId: string }) => void>()
 const emit = (ptyId: string, data: string) => act(() => { for (const cb of dataListeners) cb({ ptyId, data }) })
 const exit = (ptyId: string, agentId: string) => act(() => { for (const cb of exitListeners) cb({ ptyId, agentId }) })
-const flush = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) })
+const flush = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 30)) })
+/** xterms made and not disposed, read from the mock rather than the module's own counter. */
+const undisposed = () => xterms.filter((x) => !x.disposed).length
+const resizedPtys = () => pty.resize.mock.calls.map((call) => (call as unknown[])[0])
 let botPty = 0
 const bot = {
   create: vi.fn(async (ref: { botId: string; node?: string }) => ({ ptyId: `bot-pty-${++botPty}`, folder: `/bots/files/${ref.botId}` })),
@@ -71,7 +76,10 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  // Closing every tab ends the xterms the panel keeps between mounts, so no test sees another's.
+  act(() => useAppStore.setState({ projectTerminalTabs: [] }))
   act(() => root.unmount())
+  fitSize.current = { cols: 80, rows: 24 }
   for (const id of Object.keys(useBotTerminals.getState().terminals)) useBotTerminals.getState().close(id)
   host.remove()
   document.body.innerHTML = ''
@@ -106,27 +114,77 @@ describe('the shared terminal view', () => {
     expect(useAppStore.getState().projectTerminalTabs[0]).toMatchObject({ ptyId: null, exited: true })
     expect(xterms[0]!.disposed).toBe(true)
     expect(liveTerminalViews()).toBe(0)
+    expect(undisposed()).toBe(0)
     expect(ptyRoutes()).toEqual({ routes: 0, listening: false })
     expect(dataListeners.size).toBe(0)
+    expect(exitListeners.size).toBe(0)
   })
 
-  it('disposes every xterm when the panel goes away, without stopping the shells, and shows them again on remount', async () => {
+  it('sizes only the shown terminal, never a hidden one even at mount, and sizes a hidden one once it is shown', async () => {
     await mountPanel([
       { id: 'a', ownerThreadId: 't1', ptyId: 'pty-a', cwd: '/work/app', title: 'Terminal', exited: false },
       { id: 'b', ownerThreadId: 't1', ptyId: 'pty-b', cwd: '/work/app', title: 'Terminal', exited: false }
     ], 'a')
     await flush()
-    expect(liveTerminalViews()).toBe(2)
-    act(() => root.unmount())
-    expect(liveTerminalViews()).toBe(0)
-    expect(ptyRoutes().listening).toBe(false)
-    expect(pty.kill).not.toHaveBeenCalled()
+    expect(undisposed()).toBe(2)
+    expect(resizedPtys()).toContain('pty-a')
+    expect(resizedPtys()).not.toContain('pty-b')
 
+    // The shown terminal laid out at no size: nothing nonsensical reaches its shell.
+    pty.resize.mockClear()
+    for (const size of [undefined, { cols: 0, rows: 0 }, { cols: Number.NaN, rows: 24 }]) {
+      fitSize.current = size
+      await act(async () => { window.dispatchEvent(new Event('resize')) })
+      await flush()
+    }
+    expect(pty.resize).not.toHaveBeenCalled()
+
+    fitSize.current = { cols: 100, rows: 30 }
+    await act(async () => { useAppStore.getState().setActiveProjectTerminalTab('t1', 'b') })
+    await flush()
+    expect(host.querySelector<HTMLElement>('.xterm-wrapper[data-pty-id="pty-b"]')?.style.display).toBe('block')
+    expect(pty.resize).toHaveBeenCalledWith('pty-b', 100, 30, 't1')
+    expect(resizedPtys()).not.toContain('pty-a')
+  })
+
+  it('keeps a thread terminal and its output while the panel shows a bot, and shows the same xterm on return', async () => {
+    await mountPanel([{ id: 'a', ownerThreadId: 't1', ptyId: 'pty-a', cwd: '/work/app', title: 'Terminal', exited: false }], 'a')
+    await flush()
+    await emit('pty-a', 'before ')
+    const threadXterm = xterms[0]!
+
+    // The panel targets a bot: the thread's panel goes away and the bot's terminal shows.
+    act(() => root.unmount())
+    expect(host.querySelector('.xterm-wrapper')).toBeNull()
+    const botId = useBotTerminals.getState().open('bot-1', null)
+    await flush()
+    const away = document.createElement('div')
+    document.body.appendChild(away)
+    const detach = attachBotTerminal(botId, away)
+    await emit('pty-a', 'while away')
+    await emit(useBotTerminals.getState().terminals[botId]!.ptyId!, 'bot only')
+    detach()
+
+    // Back to the thread.
     root = createRoot(host)
     await act(async () => root.render(createElement(ProjectTerminalPanel)))
     await flush()
-    expect(liveTerminalViews()).toBe(2)
+    expect(pty.kill).not.toHaveBeenCalled()
+    expect(xterms.filter((x) => x !== threadXterm && x.written.includes('bot only'))).toHaveLength(1)
+    expect(threadXterm.disposed).toBe(false)
+    expect(threadXterm.written.join('')).toBe('before while away')
     expect(host.querySelector<HTMLElement>('.xterm-wrapper[data-pty-id="pty-a"]')?.style.display).toBe('block')
+    expect(xterms).toHaveLength(2)
+    expect(undisposed()).toBe(2)
+    expect(dataListeners.size).toBe(1)
+    expect(exitListeners.size).toBe(1)
+
+    useBotTerminals.getState().close(botId)
+    await act(async () => { useAppStore.setState({ projectTerminalTabs: [] }) })
+    expect(undisposed()).toBe(0)
+    expect(dataListeners.size).toBe(0)
+    expect(exitListeners.size).toBe(0)
+    expect(pty.kill).toHaveBeenCalledWith('pty-a', 't1')
   })
 
   it('keeps a bot terminal and its shell across tab switches and a closed panel, types its command once without Enter, and ends on exit', async () => {

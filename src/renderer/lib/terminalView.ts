@@ -34,6 +34,18 @@ export interface TerminalViewOptions {
   refitOnAppearance?(): boolean
 }
 
+/** The smallest size worth giving a shell; a view laid out at no size proposes less, or nothing. */
+const usable = (cols: number, rows: number): boolean =>
+  Number.isFinite(cols) && Number.isFinite(rows) && cols >= 2 && rows >= 1
+
+/** Whether the view or anything holding it is set not to show. */
+function hidden(element: HTMLElement): boolean {
+  for (let node: HTMLElement | null = element; node; node = node.parentElement) {
+    if (node.style.display === 'none' || node.hidden) return true
+  }
+  return false
+}
+
 const transparentTheme = () => ({ ...getXtermTheme(), background: '#00000000' })
 
 /** How many views are open now: the resource count mounted tests read. */
@@ -66,10 +78,12 @@ export function createTerminalView(options: TerminalViewOptions): TerminalView {
       } else terminal.refresh(0, terminal.rows - 1)
     },
     fit() {
-      if (disposed || !opened || !wrapper.isConnected) return
-      fitAddon.fit()
+      // A hidden or detached view has no size: fitting it would shrink the shell to nothing.
+      if (disposed || !opened || !wrapper.isConnected || hidden(wrapper)) return
       const dims = fitAddon.proposeDimensions()
-      if (dims) options.onResize(dims.cols, dims.rows)
+      if (!dims || !usable(dims.cols, dims.rows)) return
+      fitAddon.fit()
+      options.onResize(dims.cols, dims.rows)
     },
     write(data) {
       if (!disposed) terminal.write(data)
