@@ -357,7 +357,9 @@ function qualifyStartedFrom(value: Record<string, unknown>, context: QualifyCont
   if (!isRecord(startedFrom) || typeof startedFrom.projectId !== 'string') return value
   const written = typeof startedFrom.node === 'string' ? startedFrom.node : undefined
   // `node` is the owner's id for that computer: with `names`, as this computer names it (`null`: this one).
-  const origin = written && context.names ? context.names.incoming(written) : written
+  const translated = written && context.names ? context.names.incoming(written) : written
+  // `undefined`: a computer this one can't match keeps the id written there.
+  const origin = translated === undefined ? written : translated
   if (!origin || origin === context.self || parseQualifiedId(startedFrom.projectId)) return value
   return { ...value, startedFrom: { ...startedFrom, projectId: qualifyId(origin, startedFrom.projectId) } }
 }

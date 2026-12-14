@@ -306,7 +306,7 @@ export class ThreadRouter implements ThreadRouterPort {
     // A message's text names computers as the owner names them (`outgoingMessageText`, `RoutedClient.withNames`). A
     // client a test stands in may not have them.
     const shaped = (names: NodeNames | undefined) => this.ownerParams(method, row, split.params, names ? { ...context, names } : context)
-    const owner = MESSAGE_TEXT_PARAMS[method] && this.client.withNames ? await this.client.withNames(node, shaped) : shaped(undefined)
+    const owner = MESSAGE_TEXT_PARAMS[method] && this.client.withNames ? await this.client.withNames(node, shaped, true) : shaped(undefined)
     // The command line routes as it works here: no discarding on a delete, a first message sent unbound, and no answer to a
     // held chain. Only a window's call carries what a window adds.
     const fromWindow = ctx.connection.clientType === 'gui'

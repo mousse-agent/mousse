@@ -50,7 +50,8 @@ describe('node ids the owner wrote, read here', () => {
     ['a computer this one does not pair with: as written', link(`${STRANGER_ON_PC}:t-4`), link(`${STRANGER_ON_PC}:t-4`)],
     ['a plain link: the owner’s thread', link('t-5'), link(`${PC_ON_LAPTOP}:t-5`)],
     ['a bot tag naming the owner', `[@Keeper](mousse://bot/${PC_SELF}:b-1)`, `[@Keeper](mousse://bot/${PC_ON_LAPTOP}:b-1)`],
-    ['a reference line naming this computer', `[Mousse references]\nThread ID: ${LAPTOP_ON_PC}:t-6`, '[Mousse references]\nThread ID: t-6']
+    ['a reference line naming this computer', `[Mousse references]\nThread ID: ${LAPTOP_ON_PC}:t-6`, '[Mousse references]\nThread ID: t-6'],
+    ['this computer’s own id, written before ids were translated: a plain link here', link(`${LAPTOP_SELF}:t-7`), link('t-7')]
   ])('%s', (_case, there, read) => {
     expect(transcript(there, named())).toBe(read)
   })
@@ -135,6 +136,8 @@ describe('the names a routed client keeps for a computer', () => {
     })
     const pc = PC_ON_LAPTOP as NodeId
     const read = (text: string) => (names: QualifyContext['names']) => transcript(text, { node: PC_ON_LAPTOP, self: LAPTOP_SELF, ...(names ? { names } : {}) })
+    // A call reads them first (`net.info`), as every routed call does.
+    await client.namesFor(pc)
     expect(await client.withNames(pc, read(link(`${MAC_ON_PC}:t-1`)))).toBe(link(`${MAC_ON_LAPTOP}:t-1`))
     expect(infos).toBe(2)
     // A computer neither knows: as written, and not read again so soon.

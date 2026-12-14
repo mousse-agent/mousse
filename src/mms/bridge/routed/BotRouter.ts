@@ -686,7 +686,7 @@ export class BotRouter implements BotRouterPort {
       const self = this.selfNode()
       const text = owner.text
       const sent = (names: NodeNames | undefined) => outgoingMessageText(text, { node, ...(self ? { self } : {}), ...(names ? { names } : {}) })
-      owner.text = this.options.client.withNames ? await this.options.client.withNames(node, sent) : sent(undefined)
+      owner.text = this.options.client.withNames ? await this.options.client.withNames(node, sent, true) : sent(undefined)
     }
     // This computer takes offered messages (issue #2490): said with the owner's message to a bot's computer that takes the
     // word (`bots.chat.send` version 3), so a chat turn it starts may offer one here; from version 4 it also hears what

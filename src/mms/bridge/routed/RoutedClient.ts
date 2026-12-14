@@ -297,12 +297,12 @@ export class RoutedClient {
   }
 
   /**
-   * `qualify` run with `node`'s names, read first when no call has read them yet; when they lack an id it met (a
-   * computer it paired since this session read them), they are read again and it runs once more, so what is read or
-   * sent now is named right.
+   * `qualify` run with `node`'s names; when they lack an id it met (a computer it paired since this session read them),
+   * they are read again and it runs once more, so what is read or sent now is named right. `load`: read them first when
+   * no call has yet (a message sent before any call); a result read through a call has them already.
    */
-  async withNames<T>(node: NodeId, qualify: (names: NodeNames | undefined) => T): Promise<T> {
-    if (!this.computerNames.has(node)) await this.namesFor(node)
+  async withNames<T>(node: NodeId, qualify: (names: NodeNames | undefined) => T, load = false): Promise<T> {
+    if (load && !this.computerNames.has(node)) await this.namesFor(node)
     let missed = false
     const first = qualify(this.names(node, () => (missed = true)))
     if (!missed || !(await this.rereadNames(node))) return first

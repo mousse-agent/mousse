@@ -168,6 +168,19 @@ function running(runId: string): void {
 const isTerminal = (runId: string): boolean => ['completed', 'interrupted', 'failed', 'cancelled', 'uncertain'].includes(t.owner.runEngine.getRun(runId)!.status)
 
 describe('the thread tools on a thread launched on another computer (issue #1160)', () => {
+  it('sends its first message with the links named as that computer names computers', async () => {
+    standInForTurns()
+    // That computer's id for this one, where each computer names the others its own way (`nodeNames.ts`).
+    const there = `nod_${'0'.repeat(24)}42`
+    const port = portOf()
+    vi.spyOn(port, 'namesFor').mockResolvedValue({ incoming: () => undefined, outgoing: () => there })
+    const sent = vi.spyOn(port, 'call')
+    const { launch } = await launcher()
+    await launch('Look at mousse://thread/t-mine')
+    const message = sent.mock.calls.find(([, method]) => method === 'orchestrator.send')
+    expect(message?.[2].content).toBe(`Look at mousse://thread/${there}:t-mine`)
+  })
+
   it('reads its events and messages there, every id named the way this computer names it', async () => {
     standInForTurns()
     const { thread, tool, launch } = await launcher()

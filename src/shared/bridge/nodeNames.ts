@@ -57,6 +57,8 @@ export function nodeNames(
     Object.keys(names.peers).find((node) => names.peers[node] === endpoint)
   return {
     incoming(node) {
+      // This computer's own id (text written before the owner translated ids keeps it): a plain id here.
+      if (self && node === self) return null
       // This computer's id for the owner: an id already named here (the router qualifies the owner's plain ids first).
       if (node === names.self || node === owner) return owner
       if (node === names.you) return null
