@@ -141,7 +141,7 @@ import { buildRemovedSubagentView, buildSubagentView } from '../run/delegation/s
 import { connectionIsLocal, listedProjectsFor, listedThreadsFor } from './threadVisibility'
 import { routeSummary } from '../../shared/harness/modelRoute'
 import { localOnlyThreadIds, threadFolderIsLocalOnly } from '../data/localOnlyThreads'
-import { threadFolderExpired } from '../data/expiredThreads'
+import { threadFolderGoesForGood } from '../data/expiredThreads'
 import { isLocalOnlyThread, isSideChatThread } from '../../shared/threadLineage'
 import { isQualifiedId, parseQualifiedId } from '../../shared/threadRef'
 import { archiveBusyMessage } from '../../shared/archiveBlockers'
@@ -2380,6 +2380,13 @@ async function createThread(ctx: HandlerContext, params: unknown, reservation?: 
   const localOnly = asOptionalBoolean(p.localOnly, 'localOnly') === true
   if (localOnly && !connectionIsLocal(ctx.connection))
     throw new DomainRpcError('invalid_params', 'A private thread can only be started on its own computer')
+  // An incognito chat (`Thread.incognito`) is started by a Mousse window on this computer only: never the CLI, an agent,
+  // another computer or a phone. It is private, in no project, and never named for a bot or given an expiry.
+  const incognito = asOptionalBoolean(p.incognito, 'incognito') === true
+  if (incognito && (ctx.connection?.clientType !== 'gui' || ctx.connection.bridgeCaller || reservation))
+    throw new DomainRpcError('invalid_params', 'An incognito chat can only be started from a Mousse window on its own computer')
+  if (incognito && (projectId || answer || p.expiresAt !== undefined || p.baseBranch !== undefined || p.worktreeEnabled === true))
+    throw new DomainRpcError('invalid_params', 'An incognito chat has no project, worktree, bot or expiry')
   const expiresAt = asOptionalString(p.expiresAt, 64)
   const expiryStopsRun = asOptionalBoolean(p.expiryStopsRun, 'expiryStopsRun') === true
   // A chat made to send a message is listed at once, instead of when that message arrives.
@@ -2420,7 +2427,8 @@ async function createThread(ctx: HandlerContext, params: unknown, reservation?: 
   reservation?.check()
   let thread = ctx.mms.threads.createThread(name, projectId, projectPath, {
     id: reservation?.id,
-    worktreeEnabled: worktreeEnabled ?? remembered.worktreeEnabled, localOnly, expiresAt, expiryStopsRun,
+    worktreeEnabled: worktreeEnabled ?? remembered.worktreeEnabled, localOnly: localOnly || incognito, expiresAt, expiryStopsRun,
+    ...(incognito ? { incognito } : {}),
     ...(started ? { started, firstSendPending: true } : {}),
     ...(worktreeStart ? { worktreeStart } : {}),
     ...(botAnswer ? { answeredAs: botAnswer.answeredAs, modelOverride: botAnswer.model } : {})
@@ -3632,6 +3640,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const thread = ctx.mms.threads.getThread(threadId)
       if (!thread) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
       if (thread.lineage) throw new DomainRpcError('invalid_params', 'A subagent expires with the thread that started it')
+      if (thread.incognito) throw new DomainRpcError('invalid_params', 'An incognito chat is deleted when you leave it; it has no expiry')
       const expiresAt = p.expiresAt === null ? null : asString(p.expiresAt, 'expiresAt', 64)
       const problem = expiresAt === null ? undefined : expiryRefusal(expiresAt)
       if (problem) throw new DomainRpcError('invalid_params', problem)
@@ -6836,9 +6845,9 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const store = ctx.mms.threads.lifecycleStore
       if (p.threadId === undefined) {
         // Another device is never told a private thread is in the trash. A thread its expiry deleted, or is
-        // deleting, is never in Recently deleted for anyone.
+        // deleting, is never in Recently deleted for anyone, nor is an incognito chat.
         const lifecycles = store.list().filter((record) =>
-          !record.purge?.expired && !threadFolderExpired(record.location) &&
+          !record.purge?.expired && !threadFolderGoesForGood(record.location) &&
           (connectionIsLocal(ctx.connection) || !threadFolderIsLocalOnly(record.location, true)))
         const taskNames: Record<string, string> = {}
         for (const record of lifecycles) {

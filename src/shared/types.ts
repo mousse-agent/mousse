@@ -1864,6 +1864,14 @@ export interface Thread {
    */
   localOnly?: true
   /**
+   * Set on an incognito chat (issue #3164): a throwaway thread a Mousse window on this computer started. It is always
+   * `localOnly` with no project, and the service deletes it (not archives it) with its subagents and side chats soon
+   * after no window shows it, and at its next start (`IncognitoThreadReaper`). Its subagents, side chats and forks carry
+   * it too; its agents start no top-level threads and no automations. Written with the first `meta.json`. Absent on
+   * every other thread, including private threads made before it existed, which these rules never delete.
+   */
+  incognito?: true
+  /**
    * Set on a personal bot's home, run and context threads: the bot's chat in the Agents tab is how the
    * owner sees them, so no client lists or searches them as threads.
    */

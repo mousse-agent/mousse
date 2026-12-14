@@ -1,7 +1,7 @@
 import { ALWAYS_OPTION_ID, PERMISSION_KEYS } from '../../../../shared/permissionKeys'
 import { modelFacingReplyText } from '../../../../shared/applets'
 import type { PermissionMode } from '../../../../shared/permissionMode'
-import { isLocalOnlyThread, isNativeHelperThread, isSideChatThread, ownBotOf, subagentDescendantsIn, visibleThreads } from '../../../../shared/threadLineage'
+import { isIncognitoThread, isLocalOnlyThread, isNativeHelperThread, isSideChatThread, ownBotOf, subagentDescendantsIn, visibleThreads } from '../../../../shared/threadLineage'
 import type { QueuedMessage, Thread, ThreadNativeHelper, UserQuestionAnswers } from '../../../../shared/types'
 import { agentMessageWords } from '../../../../shared/agentMessageWords'
 import type { ModelOverride } from '../../../../shared/providerInstances'
@@ -17,6 +17,7 @@ import { heldResult, JOINED_NOTE, noteDelivery, noteFrom, noteInboxId, postNote,
 import { isAgentMessageHeld } from '../../AgentChains'
 import type { AgentArchiveResult, AgentCreatedThread, AgentQueueCommand, AgentQueueResult, AgentRunCommandResult, AgentThreadRequest, AppToolHost, ApprovalRequestInfo } from './host'
 import { archiveBlockersForAgent } from '../../../../shared/archiveBlockers'
+import { INCOGNITO_LAUNCH_REFUSAL } from '../../../lifecycle/IncognitoThreadReaper'
 import type { BotAppToolDeps } from './bots'
 import { THREAD_TAG_GUIDANCE, threadLink } from '../../../../shared/threadLink'
 import { jobStopCauseOf, PARENT_MESSAGE_MAX_CHARS } from '../../../../shared/bots/personal/jobs'
@@ -862,6 +863,13 @@ export function agentThreadView(host: AppToolHost, callerThreadId: string): Agen
     callerThreadId,
     callerPrivate: host.threadMeta?.(callerThreadId)?.localOnly === true
   }
+}
+
+/** Whether `threadId` is an incognito chat or a thread it owns (`Thread.incognito`). */
+function incognitoThreadOf(host: AppToolHost, threadId: string): boolean {
+  if (host.incognitoThread) return host.incognitoThread(threadId)
+  const thread = host.threadMeta?.(threadId)
+  return Boolean(thread && isIncognitoThread(thread, thread.lineage?.rootThreadId ? host.listThreads?.() ?? [] : undefined))
 }
 
 /**
@@ -3726,6 +3734,9 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
         if (typeof sourceThreadId !== 'string' || !sourceThreadId) throw new Error('sourceThreadId must be a non-empty string')
         checkAssignedThread(ctx, sourceThreadId)
         if (!bot && sourceThreadId !== ctx.caller.threadId) assertForkSource(host, ctx.caller.threadId, sourceThreadId)
+        // A fork is a thread of its own: an incognito chat's agent starts none, and no agent forks an incognito chat.
+        if (incognitoThreadOf(host, ctx.caller.threadId) || incognitoThreadOf(host, sourceThreadId))
+          throw new McpToolError('mousse_scope_denied', INCOGNITO_LAUNCH_REFUSAL)
         const atRunOrdinal = args.atRunOrdinal === undefined ? 'latest_stable' : boundedInt(args.atRunOrdinal, 'atRunOrdinal', 1, Number.MAX_SAFE_INTEGER, 1)
         if (args.title !== undefined && typeof args.title !== 'string') throw new Error('title must be a string')
         if (args.seedFrom !== undefined && args.seedFrom !== 'checkpoint' && args.seedFrom !== 'current_head')

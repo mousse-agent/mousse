@@ -179,8 +179,9 @@ import type { SpaceProfileService } from './spaces/SpaceProfileService'
 import type { BotProfileService } from './bots/space/BotProfileService'
 import { randomUUID } from 'crypto'
 import { ThreadExpiryService } from './lifecycle/ThreadExpiryService'
+import { IncognitoThreadReaper } from './lifecycle/IncognitoThreadReaper'
 import { threadAncestors } from './secrets/threadAncestors'
-import { threadFolderExpired, threadFolderRoot } from './data/expiredThreads'
+import { threadFolderExpired, threadFolderGoesForGood, threadFolderRoot } from './data/expiredThreads'
 import { isThreadExpired } from '../shared/threadExpiry'
 import { DomainHandlerRegistry, DomainRpcError } from './protocol/domainRegistry'
 import type { ThreadRouterPort } from './protocol/threadRouterPort'
@@ -378,6 +379,8 @@ export class MmsProfileServices {
   readonly storageUsage: StorageUsageService
   /** Deletes threads whose expiry passed (`Thread.expiresAt`). */
   readonly threadExpiry: ThreadExpiryService
+  /** Deletes incognito chats no window shows (`Thread.incognito`). */
+  readonly incognitoReaper: IncognitoThreadReaper
   readonly orchestrator: OrchestratorService
   readonly scheduled: ScheduledJobService
   readonly agents: AgentRegistry
@@ -1730,6 +1733,8 @@ export class MmsProfileServices {
       ordinaryThread: (threadId) => {
         const thread = this.threads.getThread(threadId)
         if (!thread || thread.automationManager || thread.botOwned || thread.scheduledJobId || thread.archivedAt) return false
+        // An incognito chat is deleted when the person leaves it: it makes no automation that would outlive it.
+        if (this.orchestrator.isIncognito(threadId)) return false
         if (this.personalBots?.tools.activationOf(threadId)) return false
         return !runs?.liveRunFor({ threadId })
       },
@@ -2101,6 +2106,28 @@ export class MmsProfileServices {
       },
       log: (message, details) => console.warn(message, details)
     })
+    this.incognitoReaper = new IncognitoThreadReaper({
+      getThread: (threadId) => this.threads.getThread(threadId) ?? undefined,
+      listThreads: () => this.threads.listAllThreads(),
+      isViewed: (threadId) => this.orchestrator.residency.isViewed(threadId),
+      runInProgress: (threadId) => this.lifecycleOwnedTasks(threadId).some((task) => this.orchestrator.isTurnActive(task.taskId) || this.runEngine.getActiveRun(task.taskId) !== null),
+      stop: async (threadId) => { await this.orchestrator.stopThread(threadId, 'deleted', { clearQueue: true }) },
+      // What the delete would refuse, ended as an expiry ends it: launches on other computers, questions, terminals.
+      quiesce: (threadId) => {
+        const family = this.lifecycleOwnedTasks(threadId).map((task) => task.taskId)
+        this.orchestrator.stopRemoteLaunches(family, 'deleted')
+        for (const taskId of family) {
+          this.questions.dismissAllForThread(taskId, 'stopped')
+          this.ptyManager.killByThreadId(taskId)
+        }
+      },
+      // It goes as an expired thread goes: where it is, never archived, with its subagent threads and all it made. The
+      // purge has an expiry's authority only while the chat is still incognito (`lifecycleRecordExpired`).
+      deleteForGood: (threadId) => this.deleteExpiredThread(threadId),
+      log: (message, details) => console.warn(message, details)
+    })
+    this.orchestrator.residency.onViewChange((threadId, viewed, cause) => this.incognitoReaper.viewChanged(threadId, viewed, cause))
+    this.threads.on('created', (thread: Thread) => this.incognitoReaper.created(thread))
     this.pullRequestWatch = new PullRequestWatchService({
       threads: this.threads,
       codeHost: this.gitService.codeHost,
@@ -2493,7 +2520,8 @@ export class MmsProfileServices {
 
   /**
    * Finishes the delete of a thread an expiry started before expiry archived instead (it is in the trash or half
-   * purged), with its subagent threads (`ThreadDeleter`, with the expiry's intent and authority).
+   * purged), with its subagent threads (`ThreadDeleter`, with the expiry's intent and authority). Also deletes an
+   * incognito chat no window shows (`IncognitoThreadReaper`), which has that authority while it is incognito.
    */
   private async deleteExpiredThread(taskId: string): Promise<void> {
     const record = await this.deleteThreadForGood(taskId, { human: false, discard: false, expiry: true })
@@ -2503,19 +2531,20 @@ export class MmsProfileServices {
 
   /**
    * The expiry that lets a purge stand in for a person's Discard has passed for this thread: its own, or for a
-   * subagent its owner's (a subagent has no expiry of its own; see `Thread.expiresAt`).
+   * subagent its owner's (a subagent has no expiry of its own; see `Thread.expiresAt`). An incognito chat
+   * (`Thread.incognito`) and the threads below it carry that authority for as long as they are incognito.
    */
   private lifecycleRecordExpired(record: TaskLifecycleRecord): boolean {
     const seen = new Set<string>()
     const expired = (current: TaskLifecycleRecord | undefined): boolean => {
       if (!current || seen.has(current.taskId)) return false
       seen.add(current.taskId)
-      if (threadFolderExpired(current.location)) return true
+      if (threadFolderGoesForGood(current.location)) return true
       // A subagent thread that is not owned by its root follows the root's expiry all the same.
       const root = threadFolderRoot(current.location)
       if (root) {
         const listed = this.threads.getThread(root)
-        if (listed) return isThreadExpired(listed)
+        if (listed) return isThreadExpired(listed) || listed.incognito === true
         if (expired(this.threads.lifecycleStore.get(root))) return true
       }
       return expired(current.parentTaskId ? this.threads.lifecycleStore.get(current.parentTaskId) : undefined)
@@ -3146,6 +3175,7 @@ export class MmsProfileServices {
     this.finishStartupLifecycle()
     void this.undoRetention.stop()
     void this.threadExpiry.stop()
+    void this.incognitoReaper.stop()
     void this.pullRequestWatch.stop()
     this.stopProjectFolderWatch?.()
     void this.storageCleanup.stop()
@@ -3781,6 +3811,9 @@ export class MmsProfileServices {
     // Threads that expired, also while the daemon was not running, are deleted once the start's own request
     // ended (a delete waits for the profile to be idle). Until then no turn starts in them: the orchestrator refuses.
     this.threadExpiry.start()
+    // Incognito chats left behind (a crash, a power loss, a forced quit) are deleted unless a window shows them again
+    // within the grace windows get to reconnect.
+    this.incognitoReaper.start()
     // Bot deletions a crash or a refused trash left unfinished, once the start's own request ended,
     // then every day: a deleted bot is purged 30 days after its delete, also while schedules are off.
     void this.personalBots?.finishDeletions().catch(() => {})

@@ -241,6 +241,29 @@ describe('deleting a thread while its turn runs', () => {
     }
   })
 
+  // Issue #3164, rule 4: an incognito chat no window shows is deleted, not archived, with whatever it was doing.
+  it('deletes an incognito chat no window shows with its running turn, its question and the files only it has', async () => {
+    const p = await profile()
+    try {
+      // This fixture does not start its profile's services; a started profile starts the reaper (`MmsProfileServices.start`).
+      p.f.services.incognitoReaper.start()
+      const target = (await p.f.rpc.request<{ thread: Thread }>('threads.create', { name: 'throwaway', incognito: true })).thread
+      soleCopy(p.f, target.id)
+      await p.run(target.id, false, 'take your time @@ASK')
+      await waitFor(() => p.f.services.questions.listPendingForThread(target.id).length === 1, 'the question to be pending')
+      const location = p.f.services.threads.lifecycleStore.get(target.id)!.location
+      // Its wait for a window ended.
+      await p.f.services.incognitoReaper.reap(target.id)
+      expect(p.f.services.threads.lifecycleStore.get(target.id)?.state).toBe('purged')
+      expect(p.f.services.threads.getThread(target.id)).toBeUndefined()
+      expect(existsSync(location)).toBe(false)
+      expect(p.f.services.questions.listPendingForThread(target.id)).toEqual([])
+      expect(p.adapter.live(target.id)).toBe(0)
+    } finally {
+      await p.close()
+    }
+  })
+
   it('waits for a window\'s read that arrives while the delete runs, instead of failing with the thread half gone', async () => {
     const p = await profile()
     let release = () => {}

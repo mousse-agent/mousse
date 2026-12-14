@@ -146,7 +146,10 @@ export interface DeleteOptions {
    * and one that holds unpublished work stays in Archived instead of failing.
    */
   internal?: boolean
-  /** The thread's expiry passed (`DeleteIntent.expiry`); the daemon's own expiry pass is the only caller. */
+  /**
+   * The thread's expiry passed (`DeleteIntent.expiry`); the daemon's own expiry pass is the only caller, and its
+   * incognito pass (`IncognitoThreadReaper`), whose chats hold the same authority while they are incognito.
+   */
   expiry?: boolean
 }
 

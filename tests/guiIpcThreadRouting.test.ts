@@ -303,6 +303,25 @@ describe('selecting a thread on another computer', () => {
     expect(sent('threads.markSeen').map((call) => call.params)).toEqual([{ threadId: 'local-a' }, { threadId: 'local-b' }])
   })
 
+  // An incognito chat is deleted once no window shows it (#3164): the blank new chat shows no thread.
+  it('lets go of the thread it showed when it shows the blank new chat, unless its side panel still shows it', async () => {
+    await invoke('threads:select', 'local-a')
+    calls.length = 0
+    await invoke('threads:showNone')
+    expect(sent('threads.focus').map((call) => call.params)).toEqual([{ threadId: 'local-a', focused: false }])
+    expect(presentation.getActiveThreadId()).toBeNull()
+    // Nothing is shown now: showing the blank new chat again lets go of nothing more.
+    calls.length = 0
+    await invoke('threads:showNone')
+    expect(sent('threads.focus')).toEqual([])
+    await invoke('threads:select', 'local-b')
+    presentation.setSideThreadFocused('local-b', true)
+    calls.length = 0
+    await invoke('threads:showNone')
+    expect(sent('threads.focus')).toEqual([])
+    presentation.setSideThreadFocused('local-b', false)
+  })
+
   it('names the thread its waiting questions belong to, so a window showing another thread drops them', async () => {
     const received: Array<{ channel: string; data: unknown }> = []
     windows.push({ isDestroyed: () => false, webContents: { id: 7, send: (channel, data) => { received.push({ channel, data }) } } })
