@@ -279,4 +279,56 @@ describe("a local bot's Files tab", () => {
     expect(opened[0]![0]).not.toContain('bot:')
     expect(threadFiles()).not.toBeNull()
   })
+
+  // The panel goes away (the chat moved to another bot) with a picture or a stream still being read: it is released
+  // when it arrives, as one that arrived before is. Edits made before leaving are saved to the bot they were made in.
+  it.each([
+    ['a picture that arrives after the chat left', 'map.png', true],
+    ['a stream that arrives after the chat left', 'tour.mp4', true],
+    ['a picture that arrived before the chat left', 'map.png', false],
+    ['a stream that arrived before the chat left', 'tour.mp4', false]
+  ])('releases %s', async (_name, file, late) => {
+    const video = file.endsWith('.mp4')
+    const read = video ? fs.openMediaUrl : fs.readAsset
+    let finish!: () => void
+    const blocked = new Promise<void>((resolve) => { finish = resolve })
+    read.mockImplementationOnce(async () => {
+      await blocked
+      return video ? { url: 'mousse-media://stream/late', mimeType: 'video/mp4', size: 10, mtimeMs: 1 } : { data: new Uint8Array([0x89, 0x50]), mimeType: 'image/png', size: 2 }
+    })
+    await openChat()
+    await showFiles()
+    await vi.waitFor(() => expect(rows()).toContain(file))
+    await click([...botFiles()!.querySelectorAll('.file-tree-row')].find((row) => row.textContent?.includes(file)))
+    expect(read).toHaveBeenCalledTimes(1)
+    if (!late) { await act(async () => finish()); await settle() }
+    await act(async () => root.render(null))
+    if (late) { await act(async () => finish()); await settle() }
+    if (video) expect(fs.releaseMediaUrl).toHaveBeenCalledWith('mousse-media://stream/late')
+    else expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:map')
+  })
+
+  it('saves edits to the bot they were made in when the chat leaves before autosave', async () => {
+    await openChat()
+    await showFiles()
+    await vi.waitFor(() => expect(rows()).toContain('todo.txt'))
+    await click([...botFiles()!.querySelectorAll('.file-tree-row')].find((row) => row.textContent?.includes('todo.txt')))
+    const editor = await vi.waitFor(() => { const found = botFiles()!.querySelector<HTMLTextAreaElement>('.editor-stub'); if (!found) throw new Error('no editor'); return found })
+    await type(editor, 'remember me')
+    await act(async () => root.render(null))
+    await settle()
+    expect(fs.writeFile).toHaveBeenCalledWith(`${FOLDER}/todo.txt`, 'remember me', undefined, scopeOf(trip), undefined, FOLDER)
+  })
+
+  it('a profile change still stops a pending save rather than writing to the other profile', async () => {
+    await openChat()
+    await showFiles()
+    await vi.waitFor(() => expect(rows()).toContain('todo.txt'))
+    await click([...botFiles()!.querySelectorAll('.file-tree-row')].find((row) => row.textContent?.includes('todo.txt')))
+    const editor = await vi.waitFor(() => { const found = botFiles()!.querySelector<HTMLTextAreaElement>('.editor-stub'); if (!found) throw new Error('no editor'); return found })
+    await type(editor, 'not for p2')
+    await act(async () => useAppStore.setState({ profileId: 'p2' }))
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 900)) })
+    expect(fs.writeFile).not.toHaveBeenCalled()
+  })
 })

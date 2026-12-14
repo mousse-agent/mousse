@@ -818,6 +818,8 @@ export function FilesPanel({ showing = true, bot }: FilesPanelProps) {
     // A bot's panel closing or its chat leaving, in the same profile: what autosave holds is still saved there.
     if (botMode.current && useAppStore.getState().profileId === profileId) {
       for (const queue of queues.current.values()) void queue.flush()
+      // A read still on its way answers no panel now: its picture or stream is released as it arrives.
+      for (const key of loadSequences.current.keys()) loadSequences.current.set(key, (loadSequences.current.get(key) ?? 0) + 1)
       return
     }
     // Profile changes swap the backend behind IPC. Never let a timer created by the

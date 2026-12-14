@@ -710,6 +710,9 @@ html[data-theme='high-contrast'][data-software-rendering='true'] .app .bot-chat-
 .bot-side-close:hover { background: var(--ui-hover); color: var(--text-primary); }
 /* Each view fades in and slides from the side of the tab picked. */
 .bot-side-view { display: flex; flex-direction: column; flex: 1 1 0; min-width: 0; min-height: 0; overflow: hidden; border-radius: var(--pane-radius, 12px); }
+/* The bot's Files panel stays mounted while another tab shows; hidden, it takes no room. `display: flex` above would
+   otherwise beat [hidden] wherever the base reset's !important rule is not loaded. */
+.bot-side-files-host[hidden] { display: none; }
 .bot-side-view.from-right { animation: bot-side-from-right var(--ui-dur-slow) cubic-bezier(0.22, 1, 0.36, 1) backwards; }
 .bot-side-view.from-left { animation: bot-side-from-left var(--ui-dur-slow) cubic-bezier(0.22, 1, 0.36, 1) backwards; }
 @keyframes bot-side-from-right { from { opacity: 0; transform: translateX(12px); } }
