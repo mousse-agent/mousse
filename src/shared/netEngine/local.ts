@@ -28,6 +28,7 @@ export const NET_ENGINE_LOCAL_METHODS = [
   'netEngine.loginStart',
   // "Work on threads", the safety switch, while v1 networking is off (its Devices group has it otherwise)
   'netEngine.workOnThreads',
+  'netEngine.plusAddress',
   // Phase 1b: routes (§1.3, §1.5, §4.3)
   'netEngine.address.remove',
   'netEngine.address.use',
@@ -660,6 +661,16 @@ export interface NetEnginePlus {
   relay?: { interactive?: NetEngineRelayClass; bulk?: NetEngineRelayClass }
 }
 
+/**
+ * The Plus address the helper starts with, as Labs → Advanced shows it: `setting`, saved for this profile; and
+ * `environment`, `MOUSSE_NET_PLUS_URL` in the service's environment, which wins over the setting while it is set.
+ * Neither: the built-in address.
+ */
+export interface NetEnginePlusAddress {
+  setting?: string
+  environment?: string
+}
+
 /** One removal sent from this computer for one host ("Remove on all my hosts", design D.3). */
 export interface NetEngineRemoval {
   id: string
@@ -769,6 +780,8 @@ export interface NetEngineStatus {
   scanIntervalMs?: number
   /** Mousse Plus, once the helper said. */
   plus?: NetEnginePlus
+  /** The Plus address Labs → Advanced shows and sets (`netEngine.plusAddress {address}`). */
+  plusAddress?: NetEnginePlusAddress
   /** "Remove on all my hosts": what was sent, and the questions waiting. */
   removals?: NetEngineRemoval[]
   removalAsks?: NetEngineRemovalAsk[]
