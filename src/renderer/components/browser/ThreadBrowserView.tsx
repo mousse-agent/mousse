@@ -1,12 +1,14 @@
 import { useEffect, useRef, useState, type RefObject } from 'react'
 import { Globe, X } from '../../lib/icons'
-import { isQualifiedId } from '../../../shared/threadRef'
+import { isQualifiedId, parseQualifiedId } from '../../../shared/threadRef'
 import type { ThreadBrowserView as View } from '../../../shared/browser/threadView'
-import { WATCHED_BROWSER_PREVIEW } from '../../../shared/browser/watched'
+import { WATCHED_BROWSER_PREVIEW, offeredTabOperations } from '../../../shared/browser/watched'
 import { threadBrowserKit, useThreadBrowser, useThreadBrowserStore, useThreadBrowserStream, useThreadBrowserWatch } from '../../stores/threadBrowserStore'
 import { openSurface } from '../../lib/surfaces'
 import { useAppStore } from '../../stores/appStore'
 import { BrowserPreview } from './BrowserPreview'
+import { WatchedBrowserTabStrip } from './WatchedBrowserTabStrip'
+import { useComputer } from '../../lib/computers'
 import { WatchedBrowserPane, watchedBrowserStatus, type WatchedBrowserFullScreen, type WatchedBrowserHolding } from './WatchedBrowserPane'
 import './threadBrowser.css'
 
@@ -35,8 +37,9 @@ function hostOf(url: string | undefined): string {
  * Whether the person can close a thread's browser without a window from here: a thread of this computer whose browser
  * is open. Another computer's thread closes its browser there.
  */
-export function threadBrowserClosable(threadId: string, view: Pick<View, 'open'> | undefined): boolean {
-  return Boolean(view?.open) && !isQualifiedId(threadId)
+export function threadBrowserClosable(threadId: string, view: Pick<View, 'open' | 'tabOperations'> | undefined): boolean {
+  // A host that offers tab operations closes pages one tab at a time, never the whole browser from here.
+  return Boolean(view?.open) && !isQualifiedId(threadId) && view?.tabOperations === undefined
 }
 
 /** The person closes the thread's browser: every page its agents opened there closes. */
@@ -105,10 +108,29 @@ export function ThreadBrowserPane({ threadId, view, label, fullScreen }: { threa
   }
   // One view per browser: switching to another thread's never carries this one's pending input, menu or zoom state over.
   return <WatchedBrowserPane key={threadId} kit={threadBrowserKit} browserKey={threadId} label={label} user="The agent" view={view}
+    tabStrip={<ThreadBrowserTabs threadId={threadId} />}
     {...(fullScreen ? { fullScreen } : {})}
     closed={() => <p>No browser open</p>}
     line={line}
     lineDetail={(holding) => holding === 'another-window' && asks ? `${view.asks ? `${view.asks.replace(/[.!?\s]+$/, '')}. ` : ''}Use the page; the agent has it again when you reply.` : undefined} />
+}
+
+/**
+ * The thread's browser tabs, where its host offers tab operations (`tabOperations`): nothing for a host that does not.
+ * A tab operation goes only as the person's click; showing the view never opens, closes or shows one.
+ */
+export function ThreadBrowserTabs({ threadId }: { threadId: string }) {
+  const view = useThreadBrowserStore((state) => state.views[threadId])
+  const busy = useThreadBrowserStore((state) => state.busy)
+  const node = parseQualifiedId(threadId)?.node
+  const computer = useComputer(node)
+  if (view?.tabOperations === undefined) return null
+  const host = node ? computer?.name || 'Another computer' : 'This computer'
+  // The route to the host is checked where the call goes (`ThreadRouter`): a host without it is told here as `[]`.
+  const operations = offeredTabOperations(view, true)
+  const tab = (request: Parameters<ReturnType<typeof useThreadBrowserStore.getState>['tab']>[1]) => { void useThreadBrowserStore.getState().tab(threadId, request) }
+  return <WatchedBrowserTabStrip host={host} tabs={view.open ? view.tabs ?? [] : []} activeId={view.tabId} operations={operations} busy={busy}
+    onShow={(tabId) => tab({ op: 'show', tabId })} onNew={() => tab({ op: 'new' })} onClose={(tabId) => tab({ op: 'close', tabId })} />
 }
 
 // A dismissed preview stays dismissed while that thread's browser stays open, as a bot's does.

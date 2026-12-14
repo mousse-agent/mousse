@@ -20,7 +20,7 @@ const profileId = '55555555-5555-4555-8555-555555555555'
 const THREAD = 'thread_1'
 
 /** A thread whose managed browser has two tabs, and what reached its sessions. */
-async function setup() {
+async function setup(offered?: Array<'show' | 'new' | 'close'>) {
   const calls: string[] = []
   let lifecycle: BrowserSessionRecord['lifecycle'] = 'agent-controlled'
   const record = (): BrowserSessionRecord => ({ id: 'sess_a', profileId, threadId: THREAD, persistent: false, backend: 'managed-chromium', browserVersion: 'x', generation: 1, lifecycle, controlLeaseId: 'lease_1', createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z' })
@@ -43,6 +43,11 @@ async function setup() {
     }
   }
   const views = new ThreadBrowsers({ profileId, browser: () => ({ sessions } as unknown as ThreadBrowserService), threadExists: (threadId) => threadId === THREAD, computerName: 'Test' })
+  // The host's offer, as a later service change sets it for pilot owners: read from the view the handler checks.
+  if (offered) {
+    const read = views.view.bind(views)
+    views.view = async (...args: Parameters<typeof read>) => ({ ...await read(...args), tabOperations: [...offered] })
+  }
   // The thread's agent opened the browser here, as `browser_open` does.
   await views.agentCall({ execution: { threadId: THREAD, turnId: 'turn_1' } } as unknown as BrowserToolContext, 'browser_open', {}, async () => ({ ok: true, value: { session: record() } }) as unknown as BrowserToolResult)
   const domains = new DomainHandlerRegistry()
@@ -56,29 +61,42 @@ async function setup() {
 }
 
 describe('a view\'s tab operations on a thread\'s browser, through the registered handler', () => {
-  it('shows and closes a tab, and never advertises an operation the host does not carry out', async () => {
+  it('a host that offers no tab operations changes nothing: Show, Close and New are refused before the browser is touched', async () => {
     const { views, calls, call, windowA } = await setup()
+    for (const request of [{ op: 'show', tabId: 'tab_2' }, { op: 'close', tabId: 'tab_2' }, { op: 'new' }])
+      await expect(call(windowA, 'browser.view.tab', { threadId: THREAD, viewId: 'view_a', request }), request.op).rejects.toMatchObject({ code: 'unsupported' })
+    expect(calls).toEqual([])
+    const after = await call(windowA, 'browser.view.get', { threadId: THREAD, viewId: 'view_a' })
+    expect(after.browser).toMatchObject({ tabs: [{ id: 'tab_1' }, { id: 'tab_2' }] })
+    expect(after.browser.tabId).not.toBe('tab_2')
+    expect(after.browser.tabOperations).toBeUndefined()
+    views.dispose()
+  })
+
+  it('a pilot host: shows and closes what it offers, and refuses what it does not before anything changes', async () => {
+    const { views, calls, call, windowA } = await setup(['show', 'close'])
     const shown = await call(windowA, 'browser.view.tab', { threadId: THREAD, viewId: 'view_a', request: { op: 'show', tabId: 'tab_2' } })
     expect(shown.browser).toMatchObject({ open: true, tabId: 'tab_2' })
     // Nobody holds the browser: showing a tab follows it for the views, and takes nothing over.
     expect(calls).toEqual([])
-    expect(shown.browser.tabOperations).toBeUndefined()
+    // New is not offered: refused, nothing opened.
+    await expect(call(windowA, 'browser.view.tab', { threadId: THREAD, viewId: 'view_a', request: { op: 'new', url: 'https://example.test/' } })).rejects.toMatchObject({ code: 'unsupported' })
+    expect(calls).toEqual([])
     const closed = await call(windowA, 'browser.view.tab', { threadId: THREAD, viewId: 'view_a', request: { op: 'close', tabId: 'tab_2' } })
     expect(calls).toEqual(['ownerCloseTab:sess_a:tab_2'])
     expect(closed.browser.tabs?.map((tab) => tab.id)).toEqual(['tab_1'])
-    expect(closed.browser.tabOperations).toBeUndefined()
     views.dispose()
   })
 
-  it('refuses a new tab here, as before, without touching the browser', async () => {
-    const { views, calls, call, windowA } = await setup()
-    await expect(call(windowA, 'browser.view.tab', { threadId: THREAD, viewId: 'view_a', request: { op: 'new', url: 'https://example.test/' } })).rejects.toMatchObject({ code: 'unsupported' })
+  it('a host that offers Show alone never closes a tab', async () => {
+    const { views, calls, call, windowA } = await setup(['show'])
+    await expect(call(windowA, 'browser.view.tab', { threadId: THREAD, viewId: 'view_a', request: { op: 'close', tabId: 'tab_1' } })).rejects.toMatchObject({ code: 'unsupported' })
     expect(calls).toEqual([])
     views.dispose()
   })
 
   it('refuses malformed requests before the browser is reached', async () => {
-    const { views, calls, call, windowA } = await setup()
+    const { views, calls, call, windowA } = await setup(['show', 'new', 'close'])
     for (const params of [
       { threadId: THREAD, viewId: 'view_a', request: { op: 'steal', tabId: 'tab_1' } },
       { threadId: THREAD, viewId: 'view_a', request: { op: 'close' } },
@@ -94,7 +112,7 @@ describe('a view\'s tab operations on a thread\'s browser, through the registere
   })
 
   it('never takes another view\'s hold: its Show and Close are refused, and the holder keeps the tab', async () => {
-    const { views, calls, call, windowA, windowB } = await setup()
+    const { views, calls, call, windowA, windowB } = await setup(['show', 'close'])
     const held = await call(windowA, 'browser.view.hold', { threadId: THREAD, viewId: 'view_a', request: { op: 'take' } })
     expect(held.hold).toBeDefined()
     calls.length = 0
@@ -106,7 +124,7 @@ describe('a view\'s tab operations on a thread\'s browser, through the registere
   })
 
   it('refuses every caller but this computer\'s window, and a thread of another profile', async () => {
-    const { views, calls, call, context, windowA } = await setup()
+    const { views, calls, call, context, windowA } = await setup(['show', 'close'])
     const request = { threadId: THREAD, viewId: 'view_a', request: { op: 'close', tabId: 'tab_1' } }
     for (const connection of [
       { id: 'cli', clientType: 'cli' },

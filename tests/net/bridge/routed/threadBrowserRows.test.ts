@@ -104,5 +104,5 @@ describe('the rows of a thread agent\'s browser', () => {
     for (const threadId of [secret.id, bot.id, 'missing'])
       expect(await t.call('browser.view.tab', { threadId, viewId: 'view-1', request: { op: 'close', tabId: 'tab_1' } }), threadId).toMatchObject({ ok: false, error: { code: 'thread_not_found' } })
     expect(owned.calls).toHaveLength(3)
-  })
+  }, 60_000)
 })

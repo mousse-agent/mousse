@@ -6,7 +6,8 @@ import {
   type WatchedBrowserHoldRequest,
   type WatchedBrowserPageSize,
   type WatchedBrowserSent,
-  type WatchedBrowserTabRequest
+  type WatchedBrowserTabRequest,
+  type WatchedBrowserView
 } from '../../../shared/browser/watched'
 import { browserNavigationUrl } from '../../../shared/browser/validation'
 import { BrowserAutomationError } from '../automation/BrowserSessionManager'
@@ -123,6 +124,14 @@ export function appWindowConnection(context: HandlerContext, refusal: string): N
   if (!connection?.emitConnectionEvent || connection.clientType !== 'gui' || connection.bridgeCaller)
     throw new DomainRpcError('unsupported', refusal)
   return connection as never
+}
+
+/**
+ * Throws unless the host carries out `op` for this view now (`WatchedBrowserView.tabOperations`): a tab operation the
+ * view was not offered is refused before anything changes. A host that names none refuses them all.
+ */
+export function requireTabOperation(view: Pick<WatchedBrowserView, 'tabOperations'>, op: WatchedBrowserTabRequest['op']): void {
+  if (!view.tabOperations?.includes(op)) throw new DomainRpcError('unsupported', 'This browser does not offer that tab operation here.')
 }
 
 /** The browser's own refusals keep their code and plain message, and a failed page its class and Chromium's code. */

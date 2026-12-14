@@ -292,7 +292,7 @@ export function holdingLine(holding: WatchedBrowserHolding, user: string, blocke
   }
 }
 
-export function WatchedBrowserPane<V extends WatchedBrowserView & { setup?: { percent?: number } }>({ kit, browserKey, label, user, view: given, line, lineDetail, closed, open, fullScreen, className, blocked, remote }: {
+export function WatchedBrowserPane<V extends WatchedBrowserView & { setup?: { percent?: number } }>({ kit, browserKey, label, user, view: given, line, lineDetail, closed, open, fullScreen, className, blocked, remote, tabStrip }: {
   kit: WatchedBrowserKit<V>
   /** The browser's key in its store (a bot's id, a thread's id). */
   browserKey: string
@@ -322,6 +322,8 @@ export function WatchedBrowserPane<V extends WatchedBrowserView & { setup?: { pe
    * cancelled here).
    */
   remote?: boolean
+  /** The browser's tabs above its toolbar (`WatchedBrowserTabStrip`), where its host offers them. */
+  tabStrip?: ReactNode
 }) {
   // The picture and cursor as they are now: whoever passed `view` may keep it still between pictures.
   const view = (kit.useStore((state) => state.views[browserKey]) as V | undefined) ?? given
@@ -531,6 +533,7 @@ export function WatchedBrowserPane<V extends WatchedBrowserView & { setup?: { pe
   }
 
   return <aside className={`watched-browser-pane${className ? ` ${className}` : ''}`} aria-label={label}>
+    {tabStrip}
     <header className="browser-toolbar watched-browser-bar">
       <button type="button" className="browser-toolbar-btn" aria-label="Back" title="Back" disabled={!usable || busy} onClick={() => act({ kind: 'back' })}><ArrowLeft size={16} /></button>
       <button type="button" className="browser-toolbar-btn" aria-label="Forward" title="Forward" disabled={!usable || busy} onClick={() => act({ kind: 'forward' })}><ArrowRight size={16} /></button>

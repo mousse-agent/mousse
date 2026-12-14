@@ -1,0 +1,14 @@
+/* The tabs of a browser without a window, above its toolbar: the host they run on, then each tab. */
+
+.watched-browser-tabs { display: flex; align-items: center; gap: 4px; min-width: 0; padding: 4px 8px; overflow-x: auto; font-size: 12px; }
+.watched-browser-tabs-host { flex: none; padding: 0 8px 0 4px; color: var(--text-secondary); white-space: nowrap; }
+.watched-browser-tab { display: inline-flex; align-items: center; min-width: 0; max-width: 200px; height: 28px; border-radius: 6px; color: var(--text-secondary); }
+.watched-browser-tab.is-active { color: var(--text-primary); background: color-mix(in srgb, var(--text-secondary) 14%, transparent); }
+.watched-browser-tab > button[role="tab"] { display: inline-flex; align-items: center; gap: 6px; min-width: 0; height: 28px; padding: 0 8px; color: inherit; background: transparent; }
+.watched-browser-tab > button[role="tab"] > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.watched-browser-tab > button[role="tab"]:disabled { cursor: default; opacity: 1; }
+.watched-browser-tab:not(.is-active):hover { background: color-mix(in srgb, var(--text-secondary) 8%, transparent); }
+.watched-browser-tab-close, .watched-browser-tab-new { display: inline-flex; flex: none; align-items: center; justify-content: center; width: 24px; height: 24px; padding: 0; border-radius: 6px; color: var(--text-secondary); background: transparent; }
+.watched-browser-tab-close:hover, .watched-browser-tab-new:hover { color: var(--text-primary); background: color-mix(in srgb, var(--text-secondary) 14%, transparent); }
+.watched-browser-tab-open { flex: none; height: 28px; padding: 0 10px; border-radius: 6px; color: var(--text-primary); background: color-mix(in srgb, var(--text-secondary) 10%, transparent); }
+.watched-browser-tabs button:disabled { opacity: .5; }

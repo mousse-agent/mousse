@@ -24,6 +24,8 @@ const VIEW: ThreadBrowserView = { open: true, control: 'bot', holder: 'bot' }
 
 /** The thread browsers on the thread's computer: each watch, hold and input, and what ended. */
 function browsers(options: { paintsFirst?: boolean } = {}) {
+  /** The tab operations the host offers each view (none: an older or non-pilot host). */
+  const offered: { list?: Array<'show' | 'new' | 'close'> } = {}
   const watches: Array<{ threadId: string; watchId: string; width: number; fps: number; connectionId: string; page?: unknown; emit(event: ThreadBrowserFrameEvent): Promise<void> }> = []
   const unwatched: string[] = []
   const holds: string[] = []
@@ -47,7 +49,7 @@ function browsers(options: { paintsFirst?: boolean } = {}) {
     })
   }
   const port: RemoteThreadBrowsersPort = {
-    view: async () => VIEW,
+    view: async () => (offered.list ? { ...VIEW, tabOperations: [...offered.list] } : VIEW),
     watch: async (threadId, watchId, input) => {
       watches.push({ threadId, watchId, width: input.width, fps: input.fps, connectionId: input.connectionId, page: input.page, emit: input.emit })
       // A page already being pictured hands the new view a picture before the watch is answered.
@@ -73,7 +75,7 @@ function browsers(options: { paintsFirst?: boolean } = {}) {
     },
     endHoldsOf: async (connectionId, threadIds) => void ended.push(threadIds ? `${connectionId} ${[...threadIds].join(',')}` : connectionId)
   }
-  return { port, watches, unwatched, holds, sent, tabs, ended, push }
+  return { port, watches, unwatched, holds, sent, tabs, ended, push, offered }
 }
 
 /** A picture of `bytes` bytes, numbered `at`. */
@@ -249,8 +251,22 @@ describe('a thread agent\'s browser watched from another computer', () => {
     expect(owner.ended).toHaveLength(1)
   })
 
-  it('carries a device\'s tab operation as the device, without a picture; a new tab is its hold, which its lost access ends', async () => {
+  it('refuses a tab operation the host does not offer the device, before anything changes', async () => {
+    const { host, owner, caller } = setup()
+    for (const request of [{ op: 'show' as const, tabId: 'tab_2' }, { op: 'close' as const, tabId: 'tab_2' }, { op: 'new' as const }])
+      await expect(host.tab(caller, THREAD, 'view-1', request), request.op).rejects.toMatchObject({ code: 'unsupported' })
+    owner.offered.list = ['show']
+    await expect(host.tab(caller, THREAD, 'view-1', { op: 'close', tabId: 'tab_2' })).rejects.toMatchObject({ code: 'unsupported' })
+    await expect(host.tab(caller, THREAD, 'view-1', { op: 'new' })).rejects.toMatchObject({ code: 'unsupported' })
+    expect(owner.tabs).toEqual([])
+    // Nothing became the device's hold either.
+    host.reconcile()
+    expect(owner.ended).toEqual([])
+  })
+
+  it('carries an offered tab operation as the device, without a picture; a new tab is its hold, which its lost access ends', async () => {
     const { host, owner, caller, access } = setup()
+    owner.offered.list = ['show', 'new', 'close']
     const device = `remote:${caller.node}`
     const shown = await host.tab(caller, THREAD, 'view-1', { op: 'show', tabId: 'tab_2' })
     expect(shown.browser.frame).toBeUndefined()
@@ -268,5 +284,18 @@ describe('a thread agent\'s browser watched from another computer', () => {
     access.use = false
     host.reconcile()
     expect(owner.ended).toEqual([device])
+  })
+
+  it('a device that may watch but no longer use the browser is offered no tab operation, on its answers and its view at once', async () => {
+    const { host, viewer, owner, window, shown, ownerNode, caller, access } = setup()
+    owner.offered.list = ['show', 'close']
+    await viewer.watch(window, ownerNode, THREAD, { watchId: 'w1', width: 960, fps: 15, viewId: 'view-1' })
+    expect((await host.view(caller, THREAD, 'view-1')).browser.tabOperations).toEqual(['show', 'close'])
+    access.use = false
+    expect((await host.view(caller, THREAD, 'view-1')).browser.tabOperations).toEqual([])
+    host.reconcile()
+    await vi.waitFor(() => expect(shown.find((event) => Array.isArray(event.tabOperations))).toMatchObject({ threadId: `${ownerNode}:${THREAD}`, tabOperations: [] }))
+    // The view itself goes on.
+    expect(host.viewCount).toBe(1)
   })
 })

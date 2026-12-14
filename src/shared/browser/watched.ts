@@ -240,6 +240,8 @@ export interface WatchedBrowserUpdate {
   tabId?: string
   /** Every open tab, when the list changed (a tab opened, closed, or one's address or title changed). */
   tabs?: WatchedBrowserTab[]
+  /** The tab operations this view may use now, when they changed: `[]` once it may use none (its access was lowered). */
+  tabOperations?: WatchedBrowserTabOperation[]
   /** Where the agent acts; null clears it. */
   cursor?: BrowserAgentCursor | null
   /** The followed tab went behind (true) or came to the front (false). */

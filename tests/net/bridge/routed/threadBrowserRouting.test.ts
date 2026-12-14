@@ -18,9 +18,9 @@ const window = {
   connection: { id: 'gui-1', clientType: 'gui', capabilities: new Set(), emitConnectionEvent: async (type: string, data: unknown) => void emitted.push({ type, data }) }
 } as unknown as HandlerContext
 
-function router(versions: Record<string, number> | undefined) {
-  const call = vi.fn(async () => ({ browser: { open: true, control: 'bot' } }))
-  const views = { watch: vi.fn(async () => ({ browser: { open: true, control: 'bot' } })), unwatch: vi.fn() }
+function router(versions: Record<string, number> | undefined, browser: Record<string, unknown> = { open: true, control: 'bot' }) {
+  const call = vi.fn(async () => ({ browser }))
+  const views = { watch: vi.fn(async () => ({ browser })), unwatch: vi.fn() }
   const routed = new ThreadRouter({
     services: {} as never,
     net: { runtime: () => ({ identity: { self: () => ({ node: SELF }) } }) } as never,
@@ -91,5 +91,19 @@ describe('the browser of a thread on another computer', () => {
     expect(newer.call.mock.calls.map(([node, method, params]) => [node, method, params])).toEqual([
       [NODE, 'browser.view.files', { threadId: 't1', viewId: 'view-1', holdId: 'hold_1', files: [{ name: 'note.txt', data: 'aGk=' }] }]
     ])
+  })
+
+  it('offers no tab operation from a computer whose Mousse has no tab route, whatever its view names', async () => {
+    const offering = { open: true, control: 'bot', tabs: [{ id: 'tab_1', url: 'https://example.test/', title: 'A' }], tabOperations: ['show', 'close'] }
+    const thread = qualifyId(NODE, 't1')
+    const older = router({ 'browser.view.get': 1 }, offering)
+    expect(await older.routed.dispatch(window, 'browser.view.get', { threadId: thread, viewId: 'view-1' })).toMatchObject({ result: { browser: { tabOperations: [] } } })
+    expect(await older.routed.dispatch(window, 'browser.view.watch', watch)).toMatchObject({ result: { browser: { tabOperations: [] } } })
+    const current = router({ 'browser.view.get': 1, 'browser.view.tab': 1 }, offering)
+    expect(await current.routed.dispatch(window, 'browser.view.get', { threadId: thread, viewId: 'view-1' })).toMatchObject({ result: { browser: { tabOperations: ['show', 'close'] } } })
+    expect(await current.routed.dispatch(window, 'browser.view.watch', watch)).toMatchObject({ result: { browser: { tabOperations: ['show', 'close'] } } })
+    // A view that names none stays as it is: an older host's tabs stay read-only, and nothing is added.
+    const plain = router({ 'browser.view.get': 1 })
+    expect(((await plain.routed.dispatch(window, 'browser.view.get', { threadId: thread, viewId: 'view-1' })) as { result: { browser: Record<string, unknown> } }).result.browser).not.toHaveProperty('tabOperations')
   })
 })

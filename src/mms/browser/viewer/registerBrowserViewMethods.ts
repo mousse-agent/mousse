@@ -12,7 +12,7 @@ import type { WatchedBrowserPageSize, WatchedBrowserSent, WatchedBrowserTabReque
 import { DomainHandlerRegistry, DomainRpcError, domainObject } from '../../protocol/domainRegistry'
 import type { HandlerContext } from '../../protocol/handlers'
 import type { MmsBrowserService } from '../MmsBrowserService'
-import { appWindowConnection, asDomainError, chosenPaths, holdRequest, isCount, isHoldId, isWatchId, pageSize, sentInputs, tabRequest } from './watchedParams'
+import { appWindowConnection, asDomainError, chosenPaths, holdRequest, isCount, isHoldId, isWatchId, pageSize, requireTabOperation, sentInputs, tabRequest } from './watchedParams'
 
 /**
  * The person's view of a thread agent's browser without a window (`browser.view.*`), in that thread's
@@ -100,8 +100,15 @@ function handle(context: HandlerContext, method: BrowserViewMethod, p: Record<st
       return views.hold(threadId, p.viewId as string, p.request as BrowserViewHoldRequest, connection.id)
     case 'browser.view.send':
       return views.send(threadId, p.viewId as string, p.holdId as string, p.inputs as WatchedBrowserSent[], connection.id)
-    case 'browser.view.tab':
-      return views.tab(threadId, p.viewId as string, p.request as WatchedBrowserTabRequest, connection.id)
+    case 'browser.view.tab': {
+      // Only what this view is offered now: a host that offers no tab operations changes nothing (the bot's own route,
+      // `bots.browser.tab`, keeps its own rules).
+      const request = p.request as WatchedBrowserTabRequest
+      return views.view(threadId, { connectionId: connection.id, viewId: p.viewId as string }).then((view) => {
+        requireTabOperation(view, request.op)
+        return views.tab(threadId, p.viewId as string, request, connection.id)
+      })
+    }
   }
 }
 

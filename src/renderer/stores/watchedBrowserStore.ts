@@ -150,7 +150,7 @@ export interface WatchedBrowserStoreConfig<E extends WatchedBrowserUpdate> {
     send: string
     /** A service's own Open (the person opens a closed browser): a bot's only. */
     open?: string
-    /** The person's tab operations (show, new, close): a bot's only. */
+    /** The person's tab operations (show, new, close): a bot's, and a thread's whose host offers them (`tabOperations`). */
     tab?: string
     /** The person's Close of the whole browser (every session its agents opened): a thread's only. */
     close?: string
@@ -668,6 +668,8 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
         }
       } else if (event.viewport && previous.frame) next.frame = { ...previous.frame, viewport }
       if (event.tabs) next.tabs = event.tabs
+      // `[]` too: the view may use no tab operation now.
+      if (event.tabOperations) next.tabOperations = event.tabOperations
       if (event.cursor === null) delete next.cursor
       else if (event.cursor) next.cursor = event.cursor
       if (event.behind === true) next.behind = true
@@ -738,7 +740,10 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
       if (!watch.stopped) setStream(key, { live: false, since: lastGood.get(key) ?? Date.now() })
     }, RENEW_ANSWER_MS)
     try {
-      const ask = () => call(config.methods.watch, params(key, { watchId: watch.watchId, width: watch.width, fps: watch.fps, ...(legacyService ? {} : { viewId: viewId() }), ...(watch.page && !fixedPage ? { page: watch.page } : {}) }))
+      // A host that offers tab operations (`tabOperations`) keeps each page at its own size: watching never lays it out
+      // again at this view's.
+      const passive = useStore.getState().views[key]?.tabOperations !== undefined
+      const ask = () => call(config.methods.watch, params(key, { watchId: watch.watchId, width: watch.width, fps: watch.fps, ...(legacyService ? {} : { viewId: viewId() }), ...(watch.page && !fixedPage && !passive ? { page: watch.page } : {}) }))
       const { browser } = await ask().catch((cause: unknown) => {
         // An older service lays every page out at one size: the view shows it whole, scaled.
         if (!fixedPage && watch.page && refusesPage(cause)) {

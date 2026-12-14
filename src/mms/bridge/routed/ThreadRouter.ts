@@ -374,6 +374,7 @@ export class ThreadRouter implements ThreadRouterPort {
     // A person's send from here moves the thread to the front of its group, as it does on its own computer.
     if (SENDS.has(method) && typeof params.threadId === 'string') this.lists?.noteSent(params.threadId)
     let result = qualifyRoutedResult(method, raw, context)
+    if (method.startsWith('browser.view.')) result = await this.withTabRoute(ctx, node, result)
     if (isRecord(result)) result = this.withListedThreads(node, this.withLocalLists(ctx, method, result))
     // The automation a change answers with is named the way this computer names it.
     if (method.startsWith('scheduled.') && isRecord(result) && isRecord(result.job) && typeof result.job.id === 'string')
@@ -537,12 +538,23 @@ export class ThreadRouter implements ThreadRouterPort {
     const versions = await this.client.versionsOrRefusal(node, connection.lifetime)
     if (versions?.['browser.view.get'] === undefined) throw threadViewOutdated(this.computer(node))
     const emit = connection.emitConnectionEvent
+    const tabRoute = versions?.['browser.view.tab'] !== undefined
     return views.watch(
       { id: connection.id, emit: (type, data) => emit(type as never, data as never), ...(connection.lifetime ? { lifetime: connection.lifetime } : {}) },
       node,
       threadId,
       { watchId: params.watchId, width: params.width, fps: params.fps, ...(params.viewId ? { viewId: params.viewId as string } : {}), ...(page ? { page } : {}) }
-    )
+    ).then((answer) => tabRoute ? answer : withoutTabOperations(answer))
+  }
+
+  /**
+   * A browser view from a computer whose Mousse has no `browser.view.tab`: whatever tab operations it names, none can be
+   * sent there, so none is offered here.
+   */
+  private async withTabRoute(ctx: HandlerContext, node: NodeId, result: unknown): Promise<unknown> {
+    if (!isRecord(result) || !isRecord(result.browser) || result.browser.tabOperations === undefined) return result
+    const versions = await this.client.versionsOrRefusal(node, ctx.connection?.lifetime).catch(() => undefined)
+    return versions?.['browser.view.tab'] !== undefined ? result : withoutTabOperations(result)
   }
 
   // ------------------------------------------------------------------ Git progress
@@ -698,4 +710,10 @@ export class ThreadRouter implements ThreadRouterPort {
 /** The owner key of the terminal a call acts on there: its thread, or the bot's (`botTerminalOwner`) on a bot's row. */
 function terminalOwnerOf(row: RoutedRow, owner: Record<string, unknown>): string {
   return row.target === 'bot' ? botTerminalOwner(String(owner.botId)) : (owner.threadId as string)
+}
+
+/** A view's answer with no tab operations offered (`[]`): the route for them is missing. */
+function withoutTabOperations<T>(answer: T): T {
+  if (!isRecord(answer) || !isRecord(answer.browser) || answer.browser.tabOperations === undefined) return answer
+  return { ...answer, browser: { ...answer.browser, tabOperations: [] } } as T
 }
