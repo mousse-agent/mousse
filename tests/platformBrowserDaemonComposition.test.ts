@@ -553,4 +553,43 @@ describe('browser daemon composition', () => {
     expect(service.managedBrokerStarted).toBe(false)
     await artifacts.dispose()
   })
+
+  it('lists only owned non-bot in-app tabs in threadOwnedTabs with the selected tab first', async () => {
+    const profileId = '33333333-3333-4333-8333-333333333333'
+    const root = makeBrowserCommandTempRoot()
+    roots.push(root)
+    const artifacts = new BrowserArtifactService({
+      profileId,
+      profileRoot: root,
+      workerArtifactRoot: join(root, 'browser', 'worker-artifacts')
+    })
+    const service = new MmsBrowserService({
+      profileId,
+      profileRoot: root,
+      workerArtifactRoot: join(root, 'browser', 'worker-artifacts'),
+      artifacts,
+      installationBrowserRoot: join(root, 'browser-binaries'),
+      threadExists: (id) => id === 'thread_1' || id === 'bot_home',
+      isBotHomeThread: (id) => id === 'bot_home'
+    })
+    const owner = { connectionId: 'conn-1', profileId, profileEpoch: 1 }
+    const token = () => randomBytes(32).toString('base64url')
+    const shared = service.registerAttachment({ registrationId: randomUUID(), registrationEpoch: 1, closureToken: token(), uiTabId: 'tab_shared' }, owner)
+    const ownedA = service.registerAttachment({ registrationId: randomUUID(), registrationEpoch: 1, closureToken: token(), uiTabId: 'tab_a', threadId: 'thread_1' }, owner)
+    const ownedB = service.registerAttachment({ registrationId: randomUUID(), registrationEpoch: 1, closureToken: token(), uiTabId: 'tab_b', threadId: 'thread_1' }, owner)
+    const bot = service.registerAttachment({ registrationId: randomUUID(), registrationEpoch: 1, closureToken: token(), uiTabId: 'tab_bot', threadId: 'bot_home', botHomeThreadId: 'bot_home' }, owner)
+
+    expect(shared.uiTabId).toBe('tab_shared')
+    expect(service.threadOwnedTabs('thread_1')).toEqual([ownedA.uiTabId, ownedB.uiTabId])
+    expect(service.threadOwnedTabs('bot_home')).toEqual([])
+
+    service.selectAttachment({ threadId: 'thread_1', uiTabId: ownedB.uiTabId }, owner)
+    expect(service.threadOwnedTabs('thread_1')).toEqual([ownedB.uiTabId, ownedA.uiTabId])
+
+    for (const reg of [shared, ownedA, ownedB, bot]) {
+      service.unregisterAttachment({ registrationId: reg.registrationId, registrationEpoch: 1 }, owner)
+    }
+    await service.dispose()
+    await artifacts.dispose()
+  })
 })
