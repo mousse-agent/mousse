@@ -1,97 +1,108 @@
 # Electron 43 to 44
 
-Status: proposed, waiting for review and the owner's OK. Level 1 (a dependency move that a revert undoes).
+Status: revised after two reviews (GPT 6.3 Astra, Gemini 4 Neon), waiting for the owner's OK. Level 1: a dependency move a revert undoes.
 
 ## 1. Problem
 
-- **Who cannot do what today.** Mousse runs Electron 43.2 (Chromium 150). The owner wants Electron 44.12.2 (Chromium 152, Node 24.23, native module ABI 149) so the desktop keeps up with Chromium, and because Google refuses sign-in in the in-app browser on Windows while a comparable Electron 44 browser is accepted (the version is one of two differences left; the other shipped in #3139).
-- **Flows that must keep working.** (a) Dictation: the pill pastes the spoken text into the app in front by putting it on the clipboard, pressing Paste, then putting the person's own clipboard back. (b) Pasting a copied photo into a message sends the photo's own file or JPEG bytes, not a PNG the window made (#3109). (c) Right-click Copy and Copy link, and copying a picture (as PNG) from the app. (d) The memory report copies its text when the link can't carry it. (e) The in-app browser, its automation over CDP, and the browser sign-ins.
-- **Rules that must hold.**
-  1. A dictation paste never loses the person's clipboard: what was there before is back after the paste, or left untouched when it can't be read whole.
-  2. A clipboard marked private on Windows (history or cloud-sync markers) is never read or written back.
-  3. A copy the person makes while a paste settles is never overwritten by the restore.
-  4. A pasted photo's original is read from one moment's clipboard, never mixed with a copy made meanwhile.
-  5. Every clipboard failure is caught where it happens and reported as today; no unhandled rejection.
-  6. No renderer, preload or page gets Electron's clipboard.
-  7. Windows x64 and arm64, macOS (Apple silicon and Intel) and Linux x64 and arm64 builds still package and start.
-- **Fixed and free.** Fixed: the behaviour of every flow above, the IPC shapes the windows use, the packaged platforms. Free: how the main process talks to the clipboard. Out of scope: Electron 45, new clipboard features, the Linux selection clipboard.
+- **Today.** Mousse runs Electron 43.2 (Chromium 150). Target: Electron 44.12.2 (Chromium 152, Node 24.23, ABI 149), to keep up with Chromium, and because Google refuses sign-in in the in-app browser on Windows while a comparable Electron 44 browser is accepted (the version is one of two differences left; the other shipped in #3139).
+- **Flows that must keep working.** (a) Dictation pastes by putting the text on the clipboard, pressing Paste, then putting the person's own clipboard back. (b) Pasting a copied photo sends its own file or JPEG bytes, not a PNG the window made (#3109). (c) Copy, Copy link and copy picture. (d) The memory report copies its text when the link can't carry it. (e) The in-app browser, its CDP automation and sign-ins.
+- **Rules.**
+  1. A dictation paste puts back the person's clipboard when it was read whole. When it can't be (a private marker, or a format Mousse can't restore), the paste still happens and reports `restore-skipped`: today's behaviour, kept in this move (see 9, open question).
+  2. A clipboard marked private on Windows is never read or written back.
+  3. A copy the person makes before the restore's last check is never overwritten. The few milliseconds between that check and the write can't be closed with Electron's API and are named, not hidden.
+  4. A pasted photo's original comes from one clipboard: the formats are read and then the list is read again; if it changed, the paste falls back to the window's PNG.
+  5. Every clipboard failure is caught where it happens and reported as today; no unhandled rejection, and IPC callers get the real error.
+  6. No renderer, preload or page gets Electron's clipboard (checked: none does today).
+  7. Windows x64 and arm64, macOS (Apple silicon, Intel) and Linux x64 and arm64 build, package and start, and their native modules load.
+- **Fixed and free.** Fixed: the flows' behaviour, the windows' IPC shapes, the packaged platforms. Free: how the main process reaches the clipboard. Out of scope: Electron 45, the Linux selection clipboard, new clipboard features.
 
-## 2. What changes in Electron 44 and where Mousse meets it
+## 2. Where Electron 44 meets Mousse
 
-From Electron's breaking changes for 44:
+**Clipboard** (W3C-style rewrite: `read()` returns `ClipboardItem[]` whose `getType()` reads the live clipboard on demand and rejects a type not listed; `write([ClipboardItem])` is atomic; `readText`, `writeText`, `has` are async, `clear()` stays sync; `availableFormats`, `readHTML`, `readRTF`, `readImage`, `readBookmark`, `readBuffer`, `writeImage`, `writeBuffer` removed; raw OS formats through `electron application/osclipboard;format="…"`; bookmarks through `electron application/bookmark` as `{ title, url }`; `text/uri-list` now means the native file list).
 
-| Change | Mousse | Effect |
+| Place | Today | Flow |
 |---|---|---|
-| `clipboard` rearchitected to the W3C shape: `read()` returns `Promise<ClipboardItem[]>` with lazy `getType()`, `write([ClipboardItem])` is atomic and async, `readText`/`writeText`/`has`/`clear` are async; `availableFormats`, `readHTML`, `readRTF`, `readImage`, `readBookmark`, `readBuffer`, `writeImage`, `writeBuffer` removed; raw OS formats through `electron application/osclipboard;format="…"`; bookmarks through `electron application/bookmark`; `text/uri-list` now maps to the native file list (`CF_HDROP`, `NSFilenamesPboardType`) | yes, 13 call sites below | must port |
-| `clipboard` removed from renderers | none (renderers use `navigator.clipboard`) | none |
-| `select-client-certificate` may pass no `webContents` | not used | none |
-| `net.request` rejects frame destinations without navigate mode | not used (Mousse's `net.request` is its own engine RPC) | none |
-| macOS 12, Windows ia32, Linux armv7l, Unity dropped | none built; macOS 12 users lose support | release note |
-| ANGLE statically linked | Linux GPU launch flags (`src/main/linuxRendering.ts`) | check the Linux GPU path in CI and the nightly |
-| Pre-macOS 13 login item attributes | not used | none |
+| `src/main/pill/textDelivery/clipboard.ts:12-48` | `has(raw)`, `availableFormats`, `readText`, `readBookmark`, `readHTML`, `readRTF`, `readImage` | dictation snapshot and "still our text" |
+| `src/main/pill/textDelivery/index.ts:32-57` | `writeText`, `write(data)`, `clear` | dictation paste and restore |
+| `src/main/clipboardOriginalImage.ts:25-27,61-65` | `readBuffer` for `FileNameW`, `public.file-url`, `text/uri-list`, `x-special/gnome-copied-files`, `JFIF`, `public.jpeg`, `image/jpeg` | photo original |
+| `src/main/ipc/registerGuiIpc.ts:53,5277,5279` | `clipboard:writeImage` drops the returned promise; `clipboard:originalImage` passes Electron's `clipboard` straight in | copy picture, photo original |
+| `src/main/contextMenu.ts:27,63-68,81` | `writeText`, `writeImage` in menu clicks, no catch | Copy, Copy link, copy picture |
+| `src/main/diagnostics/memoryIpc.ts:253`, `memoryReport.ts:15-24` | sync `writeText` inside a sync `try` | memory report |
+| `tests/fixtures/image-clipboard/main.ts`, `tests/fixtures/clipboard-original/main.ts` (and their `-electron` tests) | real-Electron fixtures using the removed helpers and `Electron.Data` | existing clipboard tests |
 
-Clipboard call sites on master:
+**What `read()` lists** (Electron 44 source): the standard types, plus every other OS format as `electron application/osclipboard;format="…"`, plus on macOS `electron application/findtext` whenever the separate Find pasteboard is non-empty. On Windows a plain `writeText` also shows `format="16"` (CF_LOCALE) and `format="7"` (CF_OEMTEXT); a bookmark also shows its raw URL formats. So a type list is not `availableFormats()`, and exact matches on it would fail every paste.
 
-| File | Calls | Flow |
+**Other Electron 44 changes:**
+
+| Change | Mousse | Decision |
 |---|---|---|
-| `src/main/pill/textDelivery/clipboard.ts:12,17,20,26,28,33,34,36,44,46` | `has(rawFormat)`, `availableFormats`, `readText`, `readBookmark`, `readHTML`, `readRTF`, `readImage` | dictation snapshot and the "still our text" check |
-| `src/main/pill/textDelivery/index.ts:34,56,57` | `writeText`, `write(data)`, `clear` | dictation paste and restore |
-| `src/main/clipboardOriginalImage.ts:63` | `readBuffer(format)` for `FileNameW`, `public.file-url`, `text/uri-list`, `x-special/gnome-copied-files`, `JFIF`, `public.jpeg`, `image/jpeg` | photo original |
-| `src/main/contextMenu.ts:27,68,81` | `writeText`, `writeImage` | Copy link, copy picture, Copy |
-| `src/main/diagnostics/memoryIpc.ts:253` with `memoryReport.ts:19` | `writeText` inside a sync `try` | memory report |
+| `net.request` rejects frame destinations without navigate mode | Electron `net` is used only for `net.fetch` of fonts (`src/main/fonts/registerFontIpc.ts:19`), public URLs, no frames, no client certificates | unaffected; noted |
+| `select-client-certificate` may pass no `webContents` | not handled anywhere | unaffected |
+| Unity removed on Linux | `app.setBadgeCount` (`src/main/attentionBadge.ts:73`) | 44.12.2 keeps Linux badges through the launcher D-Bus entry; spike 5 confirms |
+| macOS 12, Windows ia32, Linux armv7l dropped | none built; macOS 12 users can't run 44 | set the macOS minimum to 13 in packaging, so macOS 12 refuses the update instead of breaking; release note |
+| ANGLE linked statically | the Linux GPU workarounds (`src/main/linuxRendering.ts:146-179`) | CI can't show it (no Wayland or GPU): hand check on a Linux desktop |
+| Workers in subframes need `nodeIntegrationInSubFrames`; DevTools extension frame preloads | browser guests have no Node; no DevTools extensions | unaffected |
 
-Other: `package.json:127` (`^43.2.0`) and the lockfile; `scripts/net-qa/owned-process/run.mjs:30` asserts `43.2.0`. node-pty is the only native module: `scripts/rebuild-native.mjs` rebuilds it from source on macOS and Linux (ABI 149), and Windows uses its prebuild.
+**Native modules.** `node-pty` is rebuilt from source only on Windows x64 and arm64 (`scripts/rebuild-native.mjs`), against Electron 44's headers; macOS and Linux use its N-API prebuilds. `koffi`, `node-datachannel`, `sharp` and the net reader (`scripts/build-net-native-reader.mjs`) are N-API, and the Rust helpers are separate programs. PR CI runs neither the rebuild nor packaging.
 
-**What is wrong at the root.** Thirteen call sites talk to Electron's clipboard directly and synchronously, so a change in its API shape reaches three flows at once and can only be checked by hand.
+**Chromium 150 to 152** (in-app browser): Local Network Access tightened (the permission names allowed in `src/main/browser/browserGuestPreload.ts:42-49` must still be the ones Chromium asks); the client hints Mousse adds (`src/shared/browser/chromeIdentity.ts:46-70`) must equal what `navigator.userAgentData.brands` says on 152; the passkey preload; `<webview>` CDP (`src/main/browser/automation/session.ts:1442-1480`, `electronGuest.ts`). Their real-Electron tests run only in the full suite.
 
-## 3. Options
+**At the root:** thirteen places talk to Electron's clipboard directly and synchronously, so an API change reaches four flows at once and can only be checked by hand.
 
-- **A. One PR: bump and port each call site in place.** Smallest diff. Every flow changes at once together with Chromium; a problem in the port or in Chromium can't be told apart, and a revert takes both back.
-- **B. Two PRs, an adapter first (recommended).** PR 1, still on Electron 43: one module, `src/main/clipboard/systemClipboard.ts`, owns every main-process clipboard access behind an async interface (`readText`, `writeText`, `snapshot()` for dictation, `restore(snapshot)`, `hasRaw(format)`, `readRaw(formats)`, `writeImagePng(bytes)`, `clear`). Its Electron 43 implementation wraps today's sync calls; every caller moves to `await` it. No behaviour change, shippable alone, and the async flow is proven on 43. PR 2: bump to 44.12.2 and swap only the adapter's implementation to the new API, plus the version script and rebuild. A revert of PR 2 alone returns to 43 with the proven async callers.
-- **C. Stay on 43.** Nothing to port; Chromium falls behind, and the Google difference stays.
+## 3. Options and decision
 
-Rubric marks (one owner per state; rules kept by structure; next features fit; parts replaceable; no compat layer without its removal):
+- **A.** One PR, bump and port in place. Smallest diff, but port bugs and Chromium bugs land together and revert together.
+- **B (chosen, both reviewers agree).** PR 1 on Electron 43: one module, `src/main/clipboard/systemClipboard.ts`, owns every main-process clipboard access behind an async interface (`writeText`, `readText`, `snapshot()`, `restore(snapshot)`, `isPrivate()`, `stillOurText(text)`, `readOriginalImage()`, `writePng(bytes)`, `clear()`), with an Electron 43 implementation; every caller awaits it and catches its failures. No behaviour change. PR 2: Electron 44.12.2 and the adapter's 44 implementation only.
+- **C.** Stay on 43.
 
-| | A | B | C |
+| Rubric | A | B | C |
 |---|---|---|---|
-| One owner of clipboard access | not met (13 sites) | met (one module) | not met |
-| Rules by structure | partly | met (snapshot and restore in one place) | partly |
-| Next known features fit (Linux selection clipboard; reading copied files for the composer) | partly | met (adapter methods) | not met |
-| Replaceable alone | not met | met | n/a |
-| No lingering compat layer | met | met (the 43 implementation is deleted in PR 2) | met |
+| One owner of clipboard access | not met | met | not met |
+| Rules kept by structure | partly | met | partly |
+| Next features fit (selection clipboard, files from the clipboard) | partly | met | not met |
+| Parts replaceable alone | not met | met | n/a |
+| No lingering compat layer | met | met (PR 2 deletes the 43 implementation) | met |
 
-## 4. Port details (the adapter's Electron 44 implementation)
+## 4. The adapter's Electron 44 implementation
 
-- **Dictation snapshot.** One `read()`; collect `types` from all items. Refuse (no restore, today's `restore-skipped`) when any type is outside `text/plain`, `text/html`, `text/rtf`, `image/png`, plus a bookmark's `text/uri-list` next to `electron application/bookmark`. Read every kept type with `getType()` in one `Promise.all` straight after `read()`. Windows privacy markers: `has('electron application/osclipboard;format="<marker>"')` for the three markers, checked before and after the reads as today.
-- **Restore.** One `write([new ClipboardItem({...})])` with every kept type (atomic), or `clear()` for an empty snapshot. The "still our text" check before it uses `read()` types equal to `['text/plain']` and `readText()`.
-- **Photo original.** Raw formats through `getType('electron application/osclipboard;format="<name>"')`. Because `text/uri-list` now maps to the native file list, it is read once as a plain type and gives `file://` URIs on every platform; `FileNameW` and `public.file-url` stay as raw-format fallbacks. All formats are read in one `Promise.all` after one `read()`.
-- **Copy picture.** `write([new ClipboardItem({ 'image/png': new Blob([png], { type: 'image/png' }) })])`, after the PNG is still checked with `nativeImage` as today.
-- **Copy text and links.** `writeText`, awaited, with its failure caught where it is today.
+- **Type list.** One normaliser used everywhere: drop `electron application/findtext`; drop the OS companions a known type brings (Windows `format="16"` and `"7"` with text; a bookmark's raw URL formats with `electron application/bookmark`; whatever spike 4 shows on each OS); anything else left that Mousse can't restore means "unknown app format".
+- **Private.** Windows markers come from the same type list (`format="ExcludeClipboardContentFromMonitorProcessing"` and the two others), checked on the first read and again after the reads.
+- **Snapshot.** `read()`; normalise; refuse on a private marker or an unknown app format (today's `restore-skipped`). Read each kept type that is listed: `text/plain`, `text/html`, `text/rtf`, `image/png` (a 0-byte blob or an empty decoded image means unreadable: refuse), and `electron application/bookmark` as `{ title, url }` (Windows gives no title). Then `read()` again: a different normalised list means the clipboard changed while reading: refuse.
+- **Still our text.** Normalised list is exactly `text/plain`, and `readText()` equals ours (CRLF folded on Windows), as today.
+- **Restore.** `stillOurText` immediately before one atomic `write([new ClipboardItem(all kept types)])`, or `clear()` for an empty snapshot. The gap between them is the one rule 3 names.
+- **Photo original.** `read()`; take only the formats that are listed. `text/uri-list` as a standard type (now the native file list on every OS); `FileNameW`, `public.file-url`, `x-special/gnome-copied-files`, `JFIF`, `public.jpeg` and `image/jpeg` strictly as `electron application/osclipboard;format="…"` (plain `image/jpeg` would re-encode the bitmap). Each read is caught on its own, so one missing format doesn't lose the others; more than one file is refused before single-path fallbacks; then `read()` again and compare (rule 4). Byte-for-byte equality is tested.
+- **Copy picture and text.** The PNG check stays (`nativeImage`); `write([new ClipboardItem({ 'image/png': new Blob([png], { type: 'image/png' }) })])`; IPC handlers return the promise; menu clicks catch and log; the memory report awaits the copy inside its `try`.
 
-**Mixing risk (rule 4).** `getType()` is lazy. A copy made between `read()` and the `getType()` calls could mix. Mitigation: read all types at once right after `read()`, and in the dictation flow compare the text read before and after the restore (as now). Whether Electron 44 holds a snapshot per `read()` is a fact to check in the spike below.
+The renderer-to-main gap (`src/renderer/components/ChatComposer.tsx:1264`, the window asks for the original after its paste event) stays as today; rule 4's second read narrows it, and a mismatch falls back to the PNG.
 
-## 5. Unknowns to run (spikes, before PR 2)
+## 5. Spikes (CI runners, Electron 44, throwaway branch, before PR 2)
 
-1. On Windows and macOS runners: do the raw formats (`FileNameW`, `JFIF`, `public.jpeg`, the privacy markers) come back through `electron application/osclipboard;format=…` exactly as `readBuffer` gave them?
-2. Does `text/uri-list` return the copied file's `file://` URI on Windows (from `CF_HDROP`) and macOS?
-3. Is a `read()` a snapshot, or does `getType()` read the live clipboard?
-4. Does `read()` list types the same way `availableFormats()` did (for example `text/plain` and not `text/plain;charset=utf-8`)?
+1. Raw formats (`FileNameW`, `JFIF`, `public.jpeg`, raw `image/jpeg`, the privacy markers) through `osclipboard` match what `readBuffer` gave.
+2. `text/uri-list` gives the copied file's `file://` URI on Windows and macOS.
+3. (Answered by Electron's source: `getType()` reads live, so section 4 reads twice.)
+4. The exact type lists on each OS for: plain text written by `writeText`, HTML, RTF, PNG, a bookmark, a copied file, a copied photo from the OS viewer. This fills the normaliser's companion list.
+5. `app.setBadgeCount` on Linux 44.12.2.
+6. Client hints Mousse sends equal `navigator.userAgentData.brands` on Chromium 152, and the Local Network Access permission names Chromium 152 asks.
 
-## 6. Test plan
+## 6. Tests
 
-- **Unit (every platform, CI):** the adapter's callers against a fake adapter: dictation keeps rules 1 to 3 (restore, private marker, copy made while settling), photo original picks file then JPEG then nothing, copy failures are caught, memory report counts a failed async copy as not copied.
-- **Real clipboard (CI desktops only):** GitHub's Windows and macOS runners have a desktop session. New round-trip tests run there in the "Windows focused checks" and "macOS focused checks" jobs, in an isolated temporary profile, saving and putting back the runner's clipboard: text, HTML, RTF, PNG, a bookmark, a privacy-marked clipboard, a copied JPEG file, and JPEG bytes. Linux CI has no display and skips them. They run on 43 in PR 1 and on 44 in PR 2, with the same expectations.
-- **Nightly:** the full suite, including the in-app browser and CDP automation tests on Chromium 152.
-- **By hand, by the owner, on the Windows laptop and the Mac:** dictation paste (and that the earlier clipboard comes back), pasting a copied photo (original file, not a PNG), right-click Copy and Copy link, copy picture, and Google sign-in in the in-app browser.
+- **Unit (all platforms, every PR):** callers against a fake adapter (rules 1 to 5, including a copy made while settling and a changed list on the second read); the normaliser against the type lists spike 4 records; IPC handlers propagate a delayed rejection; menu clicks don't leave unhandled rejections; the memory report counts a failed async copy as not copied.
+- **Real clipboard, in CI only:** the two existing fixtures move onto the adapter in PR 1; new round trips (text, HTML, RTF, PNG, bookmark, a private-marked clipboard, a copied JPEG file and its bytes) run on the Windows and macOS focused jobs and the Linux full suite (which runs under a virtual display in CI), each with a temporary profile, putting back the runner's clipboard. All real-clipboard tests run serially (`tests/test-lanes.json`), as they share one OS clipboard. `macOS focused checks` installs with `--ignore-scripts` today, so PR 1 adds the Electron download there.
+- **Before PR 2 merges:** a `ci.yml` run with the full suite (all real-Electron browser, CDP, passkey and clipboard tests on Chromium 152), and a `package.yml` run building all six targets, with a smoke start of each package that loads its native modules and opens a terminal.
+- **By hand, by the owner, on the Windows laptop and the Mac:** dictation paste (and the clipboard comes back), pasting a copied photo (original file), right-click Copy and Copy link, copy picture, Google sign-in in the in-app browser. On a Linux desktop: the app starts and draws on Wayland/Xwayland.
 
 ## 7. Rollback
 
-PR 2 is one squash commit: reverting it returns to Electron 43 with the adapter's 43 implementation restored (PR 2 deletes it; the revert brings it back). PR 1 stands on its own. A nightly from before PR 2 stays installable.
+PR 2 is one squash commit; reverting it returns to Electron 43 with the adapter's 43 implementation. Chromium may not read a browser profile that 152 has written: after a rollback, in-app browser sessions can need signing in again (tested once before PR 2 merges, on a scratch profile). A nightly from before PR 2 stays downloadable while it is among the ten newest.
 
 ## 8. Slices
 
-1. **PR 1 (Electron 43): the clipboard adapter.** All 13 call sites move to the async adapter; behaviour unchanged; unit tests; real-clipboard tests on the Windows and macOS CI jobs. Thin slice: dictation paste and restore through the adapter.
-2. **Spikes** (section 5) on the CI runners with Electron 44, in a throwaway branch.
-3. **PR 2 (Electron 44.12.2):** the version and lockfile, the native rebuild, `scripts/net-qa/owned-process/run.mjs`, the adapter's 44 implementation, the same real-clipboard tests passing on 44, and the hand-test list in the PR body.
+1. **PR 1 (Electron 43): the adapter.** All call sites and both fixtures move to it; IPC and menu promises handled; `macOS focused checks` downloads Electron; real-clipboard tests serial. Behaviour unchanged.
+2. **Spikes** 1, 2, 4, 5, 6 on CI runners.
+3. **PR 2 (Electron 44.12.2):** version and lockfile, `scripts/net-qa/owned-process/run.mjs:30`, the macOS minimum, the adapter's 44 implementation with the spike-4 companion list, the full-suite and packaging runs above, and the hand-test list in the PR body.
 
-**Not checked without hardware:** Linux clipboard round trips (no display in CI or on the build machine), and Google sign-in (only the owner's laptop can show it).
+**Not checked without hardware:** Linux GPU on Wayland/Xwayland; Google sign-in (the owner's laptop).
+
+## 9. Open question for the owner
+
+Rule 1 keeps today's behaviour: when the clipboard can't be read whole (private, or an app format Mousse can't restore), dictation still pastes and the clipboard is lost. The alternative is to not paste automatically then and show the text to copy by hand. This move keeps today's behaviour unless the owner asks otherwise.
