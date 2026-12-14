@@ -28,7 +28,7 @@ export function installSystemAudioHandler(
         request.frame && takeGrant(request.frame)) {
       callback({ audio: 'loopback' })
     } else {
-      // @ts-expect-error Electron accepts null to decline without trying to satisfy a video request.
+      // Null declines without trying to satisfy a video request.
       callback(null)
     }
   })
