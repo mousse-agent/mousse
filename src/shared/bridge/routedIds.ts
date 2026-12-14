@@ -265,6 +265,14 @@ function qualifyReferenceText(content: string, context: QualifyContext, links: b
 }
 
 /**
+ * Text a bot of another computer wrote (`botIds.ts`): its plain thread links named with that computer (`writer`), as in a
+ * transcript, so a link to a thread the bot started opens that thread here. A link that names its computer keeps it.
+ */
+export function qualifyThreadLinks(content: string, writer: string): string {
+  return mapThreadLinks(content, (id) => linkId(id, writer))
+}
+
+/**
  * A message this computer sends to the owner, with the thread and project references it carries named the way the owner
  * names them, and its plain thread links named with this computer (`linkId`; a link that names a computer keeps it).
  * Without it a reference to a thread of this computer would come back qualified with the owner's node, pointing at a
