@@ -220,6 +220,20 @@ describe('Mousse Plus in Settings → Devices', () => {
     expect(d.called('netEngine.plus.cancel')).toHaveLength(1)
   })
 
+  it('opens the same page again after Settings switched sections and back', async () => {
+    const d = daemon({ plus: { configured: true, linked: false } })
+    await mount()
+    await typeEmail('ada@example.com')
+    await click(button('Continue with email'))
+    await d.change({ plus: PENDING })
+    // The card is rendered afresh, as after leaving Devices and coming back.
+    act(() => root.unmount())
+    root = createRoot(host)
+    await mount()
+    await click(button('Open the page again'))
+    expect(opened(d).hash).toBe('#code=WXYZ-1234&email=ada%40example.com')
+  })
+
   it('turns back to the sign-in card when the code expires', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] })
     try {
@@ -292,8 +306,10 @@ describe('Mousse Plus in Settings → Devices', () => {
     })
     await mount()
     expect(text()).toContain('Plus · Connected')
-    // With no use sent, what is used is what the allowance lost.
-    expect(host.querySelector('[data-plus-usage="typing"]')?.textContent).toBe('512.0 MB of 1.00 GB used')
+    // With no use sent, only what is left shows, and never a warning.
+    const typing = host.querySelector('[data-plus-usage="typing"]')!
+    expect(typing.textContent).toBe('512.0 MB of 1.00 GB left')
+    expect(typing.classList.contains('settings-status-warn')).toBe(false)
     expect(host.querySelector('[data-plus-relay]')?.textContent).toBe('Typing: about 2h left · Copies: about 5m left')
     expect(statusLines()).toEqual([])
   })

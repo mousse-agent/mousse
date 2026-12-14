@@ -15,6 +15,12 @@ import './plus-sign-in.css'
 export const OWN_RELAY_SECTION = 'this-computer'
 export const OWN_RELAY_ANCHOR = 'devices-own-relay'
 
+/**
+ * How each pending sign-in continues in the browser, by its code: kept outside the component so Open again still
+ * carries the email or Google after Settings switches sections and back.
+ */
+const signInWays = new Map<string, PlusSignInWay>()
+
 /** Ticks once a second while `active`, for the code's countdown. */
 function useNow(active: boolean): number {
   const [now, setNow] = useState(Date.now())
@@ -37,8 +43,6 @@ export function EnginePlusGroup({ status, read }: { status: NetEngineStatus; rea
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [email, setEmail] = useState('')
-  // How this sign-in continues in the browser, so Open again lands on the same page.
-  const [way, setWay] = useState<PlusSignInWay>()
   const plus = status.plus
   const expiresAt = plus?.link?.expiresAt ? plus.link.expiresAt * 1000 : undefined
   const now = useNow(expiresAt !== undefined)
@@ -65,9 +69,11 @@ export function EnginePlusGroup({ status, read }: { status: NetEngineStatus; rea
     if (url) void window.mousse.providers?.openLoginUrl?.(url)
   }
   const signIn = async (via: PlusSignInWay) => {
-    setWay(via)
     const started = await call<{ userCode: string; verifyUrl: string }>('netEngine.plus.signIn')
-    if (started?.verifyUrl) open(started.verifyUrl, started.userCode, via)
+    if (!started?.verifyUrl) return
+    signInWays.clear()
+    signInWays.set(started.userCode, via)
+    open(started.verifyUrl, started.userCode, via)
   }
   const submitEmail = (event: FormEvent) => {
     event.preventDefault()
@@ -114,7 +120,7 @@ export function EnginePlusGroup({ status, read }: { status: NetEngineStatus; rea
                 className="settings-icon-btn primary"
                 title="Open the page again"
                 aria-label="Open the page again"
-                onClick={() => open(link.verifyUrl, link.userCode, way)}
+                onClick={() => open(link.verifyUrl, link.userCode, signInWays.get(link.userCode))}
               >
                 <ExternalLink size={14} />
               </button>
