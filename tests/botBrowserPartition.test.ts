@@ -15,7 +15,7 @@ vi.mock('electron', () => ({ session: { fromPartition: () => electronState.parti
 
 import { botBrowserPartition, parseBotBrowserPartition } from '../src/shared/browser/botTabs'
 import { guestPartition } from '../src/shared/browser/remoteTabs'
-import { AttachedBrowserHost } from '../src/main/browser/AttachedBrowserHost'
+import { AttachedBrowserHost, BOT_PAGE_SETTLE_MS } from '../src/main/browser/AttachedBrowserHost'
 import { botHomeThreadOfGuest, drainBotPartitionPurges, markBotSession, purgeBotBrowserPartition } from '../src/main/browser/botPartitions'
 import { prepareBrowserGuestSession } from '../src/main/browser/browserGuestPreload'
 import { MmsBrowserService } from '../src/mms/browser/MmsBrowserService'
@@ -221,6 +221,38 @@ describe('main keeps a bot\'s tab in its home thread', () => {
     const said = w.requests.length
     await w.host.setBotTab(w.owner as never, 'local_owner', { kept: true })
     expect(w.requests).toHaveLength(said)
+    await w.host.shutdown()
+  })
+
+  it('tells the daemon a bot tab\'s title and host once its page settles, never its address, and an owner tab\'s never', async () => {
+    const w = await window()
+    const pageReports = () => w.requests.filter(([method, params]) => method === 'browser.attachments.botTab' && (params as { page?: unknown }).page)
+      .map(([, params]) => params as { uiTabId: string; page: unknown })
+    const bot = await w.tab('local_bot', HOME, true)
+    // Registered: its page as it is then.
+    expect(pageReports()).toEqual([{ uiTabId: bot.uiTabId, page: { title: 'local_bot', site: '127.0.0.1' } }])
+    // A page loading: several titles and a navigation in a burst go as one report, of where it settled.
+    bot.guest.page.url = 'https://mail.example.com/inbox?u=me'
+    for (const title of ['Loading', 'Loading.', 'Inbox']) {
+      bot.guest.page.title = title
+      bot.guest.emit('page-title-updated')
+    }
+    bot.guest.emit('did-navigate')
+    await new Promise((resolve) => setTimeout(resolve, BOT_PAGE_SETTLE_MS + 100))
+    expect(pageReports()).toEqual([
+      { uiTabId: bot.uiTabId, page: { title: 'local_bot', site: '127.0.0.1' } },
+      { uiTabId: bot.uiTabId, page: { title: 'Inbox', site: 'mail.example.com' } }
+    ])
+    expect(JSON.stringify(w.requests)).not.toContain('/inbox')
+    // Nothing changed: nothing more is said.
+    bot.guest.emit('page-title-updated')
+    await new Promise((resolve) => setTimeout(resolve, BOT_PAGE_SETTLE_MS + 100))
+    expect(pageReports()).toHaveLength(2)
+    // The owner's own tab is no bot's: its pages are never told.
+    const ownTab = await w.tab('local_owner', OTHER)
+    ownTab.guest.emit('page-title-updated')
+    await new Promise((resolve) => setTimeout(resolve, BOT_PAGE_SETTLE_MS + 100))
+    expect(pageReports()).toHaveLength(2)
     await w.host.shutdown()
   })
 

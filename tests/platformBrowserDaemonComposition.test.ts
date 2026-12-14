@@ -342,6 +342,10 @@ describe('browser daemon composition', () => {
     await reconnected.request('browser.attachments.owner', { uiTabId: 'window1:tab_live', threadId: otherThread.id })
     // Only a bot's tab says what it shows and who has it (`browser.attachments.botTab`).
     await expect(reconnected.request('browser.attachments.botTab', { uiTabId: 'window1:tab_live', kept: true })).rejects.toMatchObject({ code: 'invalid_action' })
+    // A tab's page goes as its title and host alone: a report naming an address is refused before anything else.
+    await expect(reconnected.request('browser.attachments.botTab', { uiTabId: 'window1:tab_live', page: { title: 'Inbox', site: 'mail.example.com' } })).rejects.toMatchObject({ code: 'invalid_action' })
+    await expect(reconnected.request('browser.attachments.botTab', { uiTabId: 'window1:tab_live', page: { title: 'Inbox', site: 'https://mail.example.com/inbox' } })).rejects.toMatchObject({ code: 'invalid_params' })
+    await expect(reconnected.request('browser.attachments.botTab', { uiTabId: 'window1:tab_live', page: { title: 'Inbox', site: 'mail.example.com', url: 'https://mail.example.com/inbox' } })).rejects.toMatchObject({ code: 'invalid_params' })
     expect(browser.selectedTarget(thread.id)).toBeUndefined()
     expect(browser.listPublicSessions(thread.id).map((record) => record.id)).not.toContain(movedSession)
     const closedMoved = await browser.sessions.close(context(h.alice.id, thread.id), movedSession)

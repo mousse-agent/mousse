@@ -9,6 +9,7 @@ import type { BrowserAutomationTool, BrowserToolContext, BrowserToolResult } fro
 import {
   MAX_BROWSER_ATTACHMENTS_PER_CONNECTION,
   MAX_BROWSER_ATTACHMENTS_PER_PROFILE,
+  type BrowserAttachmentBotPage,
   type BrowserAttachmentRegisterResult,
   type BrowserSelectedTarget,
   type BrowserSessionPublicRecord
@@ -57,6 +58,8 @@ interface LiveAttachment {
   /** A bot's tab, as its window says (`setBotTab`): it shows no page yet, or its owner took it back from the bot. */
   blank?: boolean
   kept?: boolean
+  /** A bot's tab: its page's title and host, as its window says (`setBotTab`), for the bot's entry in the bots list. */
+  page?: BrowserAttachmentBotPage
 }
 
 /** One of a bot's in-app tabs, as its runs choose among them (`BotTabs.tabFor`). */
@@ -68,6 +71,8 @@ export interface BotTabState {
   blank: boolean
   /** Its owner took it back: the bot's runs leave it alone until it is shared with the bot again. */
   kept: boolean
+  /** Its page's title and host, once its window said them. */
+  page?: BrowserAttachmentBotPage
 }
 
 interface PendingGuestClosure {
@@ -153,6 +158,8 @@ export class MmsBrowserService {
   private readonly selectedByThread = new Map<string, string>()
   /** The tab in front of each bot's tab list in the window, by its home thread (`selectAttachment`). */
   private readonly botFront = new Map<string, string>()
+  /** Told the bot's home thread when its in-app tabs change: one opens or closes, comes in front, or shows another page. */
+  private readonly botTabListeners = new Set<(homeThreadId: string) => void>()
   private readonly unproven = new Map<string, PendingGuestClosure>()
   private readonly managed: LazyManagedBrowserBackend
   private disposed = false
@@ -307,7 +314,24 @@ export class MmsBrowserService {
   botTabStates(homeThreadId: string): BotTabState[] {
     const front = this.botFront.get(homeThreadId)
     return [...this.live.values()].filter((tab) => tab.botHomeThreadId === homeThreadId)
-      .map((tab) => ({ uiTabId: tab.uiTabId, front: tab.uiTabId === front, blank: tab.blank === true, kept: tab.kept === true }))
+      .map((tab) => ({ uiTabId: tab.uiTabId, front: tab.uiTabId === front, blank: tab.blank === true, kept: tab.kept === true, ...(tab.page ? { page: { ...tab.page } } : {}) }))
+  }
+
+  /** Calls `listener` with a bot's home thread when its in-app tabs change (`botTabStates` reads them); returns its removal. */
+  onBotTabsChanged(listener: (homeThreadId: string) => void): () => void {
+    this.botTabListeners.add(listener)
+    return () => { this.botTabListeners.delete(listener) }
+  }
+
+  private botTabsChanged(homeThreadId: string | undefined): void {
+    if (homeThreadId === undefined) return
+    for (const listener of [...this.botTabListeners]) {
+      try {
+        listener(homeThreadId)
+      } catch {
+        // A listener never undoes the window's report.
+      }
+    }
   }
 
   /**
@@ -315,7 +339,7 @@ export class MmsBrowserService {
    * bot, so the bot's runs leave it alone). Taking it back ends the bot's sessions on it, as when it closes: the bot's
    * next `browser_open` uses another tab. A tab that is not a bot's is refused.
    */
-  setBotTab(params: { uiTabId: string; blank?: boolean; kept?: boolean }, owner: BrowserAttachmentOwner): { ok: true } {
+  setBotTab(params: { uiTabId: string; blank?: boolean; kept?: boolean; page?: BrowserAttachmentBotPage }, owner: BrowserAttachmentOwner): { ok: true } {
     this.assertActive()
     const uiTabId = requireIdentifier(params.uiTabId, 'uiTabId')
     const live = this.liveByUiTab(uiTabId)
@@ -327,6 +351,7 @@ export class MmsBrowserService {
     const next: LiveAttachment = { ...live }
     if (params.blank !== undefined) next.blank = params.blank
     if (params.kept !== undefined) next.kept = params.kept
+    if (params.page !== undefined) next.page = { title: params.page.title, site: params.page.site }
     this.live.set(next.registrationId, next)
     if (next.kept && !live.kept) {
       for (const sessionId of this.attached.sessionsOnUiTab(uiTabId)) {
@@ -334,6 +359,7 @@ export class MmsBrowserService {
         this.attached.forgetSession(sessionId)
       }
     }
+    this.botTabsChanged(next.botHomeThreadId)
     return { ok: true }
   }
 
@@ -624,6 +650,7 @@ export class MmsBrowserService {
       tokenHash: tokenHash(params.closureToken),
       disconnected: false
     })
+    this.botTabsChanged(botHomeThreadId)
     return {
       uiTabId,
       registrationId,
@@ -683,7 +710,10 @@ export class MmsBrowserService {
     this.live.set(selected.registrationId, selected)
     this.selectedByThread.set(threadId, uiTabId)
     // A bot's tab the window shows in front of its list: the one the bot's next run uses first (`BotTabs.tabFor`).
-    if (live.botHomeThreadId === threadId) this.botFront.set(threadId, uiTabId)
+    if (live.botHomeThreadId === threadId && this.botFront.get(threadId) !== uiTabId) {
+      this.botFront.set(threadId, uiTabId)
+      this.botTabsChanged(threadId)
+    }
     return { backend: 'electron-attached', uiTabId }
   }
 
@@ -799,6 +829,7 @@ export class MmsBrowserService {
       this.selectedByThread.delete(existing.selectedThreadId)
     }
     this.attached.forgetRegistration(existing.registrationId)
+    this.botTabsChanged(existing.botHomeThreadId)
   }
 
   private createManagedBroker(): BrowserBroker {

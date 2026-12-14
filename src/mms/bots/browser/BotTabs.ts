@@ -1,6 +1,8 @@
 import { rm } from 'node:fs/promises'
 import type { BotBrowserAck, BotBrowserFrameEvent, BotBrowserHold, BotBrowserSent, BotBrowserView } from '../../../shared/bots/personal/browser'
 import type { BotLane } from '../../../shared/bots/personal/definition'
+import type { BotBrowserTabSummary } from '../../../shared/bots/personal/chat'
+import { botTabPage } from '../../../shared/browser/host'
 import { BOT_TURN_WINDOW_MS } from '../../../shared/bots/personal/definition'
 import { BOT_BROWSER_TOOLS } from '../../../shared/bots/personal/manifest'
 import type { BrowserAutomationTool, BrowserToolContext, BrowserToolOutput, BrowserToolResult } from '../../../shared/browser/automation'
@@ -67,6 +69,7 @@ export const BOT_SIGN_IN_NEEDS_APP = 'Open Mousse on this computer to sign in fo
 
 /** The browser surface `BotTabs` uses. */
 export type BotTabsBrowser = Pick<MmsBrowserService, 'dispatch' | 'sessions' | 'artifacts' | 'views' | 'windowPresent' | 'botTabs' | 'botTabStates' | 'waitForBotTab' | 'queueBotPurge' | 'workspaceDataDir'>
+  & Partial<Pick<MmsBrowserService, 'onBotTabsChanged'>>
 
 export interface BotTabsOptions {
   profileId: string
@@ -81,6 +84,10 @@ export interface BotTabsOptions {
   homeThread(botId: string): string | undefined
   /** The bot's home thread even once it is deleted, for erasing its browser data (default `homeThread`). */
   formerHomeThread?(botId: string): string | undefined
+  /** The bot whose home thread this is (not a deleted one), for a change to its in-app tabs (`setChanged`). */
+  botOfHomeThread?(threadId: string): string | undefined
+  /** How long the bots list waits after a change to a bot's tab before it is told (default `BOT_TAB_LISTED_SETTLE_MS`). */
+  listedSettleMs?: number
   /** The bot that started a thread of this computer (`Thread.startedByBot`), if a bot did. */
   startedBy?(threadId: string): string | undefined
   /** How long a bot's tab close waits for the window to confirm the tab is gone (default five seconds). */
@@ -111,6 +118,8 @@ interface RunBrowser {
   /** Its sessions, and the first tab of each. */
   sessions: Map<string, { headless: boolean; tabId?: string }>
   ended: boolean
+  /** The page its browser without a window shows, as its last call that observed it said, in that session. */
+  headlessPage?: { sessionId: string; page: BotBrowserTabSummary }
 }
 
 interface BotState {
@@ -137,6 +146,9 @@ interface BotState {
   /** The owner's session closing now: a run taking its tab waits for it to be let go. */
   closing?: Promise<void>
 }
+
+/** How long the bots list waits after a change to a bot's tab before it hears it: a page sets its title several times as it loads. */
+export const BOT_TAB_LISTED_SETTLE_MS = 250
 
 /** Why the bot's browser could not open for its owner (`BrowserAutomationError` details `reason`), for words elsewhere. */
 export type BotBrowserRefusalReason = 'no_window' | 'tab_not_ready' | 'tab_in_use' | 'tab_held'
@@ -198,6 +210,10 @@ export class BotTabs implements BotBrowserHost {
   private readonly bots = new Map<string, BotState>()
   private readonly policies = new ExecutionPolicyService()
   private setup: BotBrowserSetup | undefined
+  private changed: ((botId: string) => void) | undefined
+  /** What the bots list was last told of each bot's tab (`listed`), and the changes waiting to be told. */
+  private readonly listedSaid = new Map<string, string>()
+  private readonly listedPending = new Map<string, ReturnType<typeof setTimeout>>()
 
   constructor(private readonly options: BotTabsOptions) {}
 
@@ -220,6 +236,80 @@ export class BotTabs implements BotBrowserHost {
       const browser = this.options.browser()
       if (browser) attach(browser)
     }
+  }
+
+  /**
+   * Who hears that a bot's open tab changed (it opened, closed, came in front, or shows another page or title), for its
+   * entry in the bots list (`listed`): once that tab settles, and only when what `listed` says changed.
+   */
+  setChanged(changed: ((botId: string) => void) | undefined): void {
+    this.changed = changed
+    const attach = (browser: BotTabsBrowser) => browser.onBotTabsChanged?.((homeThreadId) => {
+      const known = [...this.bots.values()].find((state) => state.homeThreadId === homeThreadId)?.botId
+      const botId = known ?? this.options.botOfHomeThread?.(homeThreadId)
+      if (botId) this.listedChanged(botId)
+    })
+    if (this.options.whenBrowser) this.options.whenBrowser(attach)
+    else {
+      const browser = this.options.browser()
+      if (browser) attach(browser)
+    }
+  }
+
+  /**
+   * The bot's open tab as its entry in the bots list names it: the page its run's browser without a window shows while
+   * that session is open, else its in-app tab in front (or the newest), with the title and host its window said. Host
+   * alone, never the address; absent while it has no tab open. Synchronous: it opens nothing.
+   */
+  listed(botId: string): BotBrowserTabSummary | undefined {
+    const browser = this.options.browser()
+    const homeThreadId = this.bots.get(botId)?.homeThreadId ?? this.options.homeThread(botId)
+    if (!browser || !homeThreadId) return undefined
+    const state = this.bots.get(botId)
+    if (state) {
+      const pages = [...state.runs.values()].map((run) => run.headlessPage).filter((page): page is NonNullable<RunBrowser['headlessPage']> => !!page)
+      if (pages.length) {
+        const live = new Set(browser.sessions.listThreadSessions({ profileId: this.options.profileId, threadId: homeThreadId })
+          .filter((record) => LIVE_SESSION.has(record.lifecycle)).map((record) => record.id))
+        const open = pages.filter((page) => live.has(page.sessionId)).pop()
+        if (open) return { ...open.page }
+      }
+    }
+    const tabs = browser.botTabStates(homeThreadId)
+    const tab = tabs.find((candidate) => candidate.front) ?? tabs[tabs.length - 1]
+    return tab ? { title: tab.page?.title ?? '', site: tab.page?.site ?? '' } : undefined
+  }
+
+  /** The bots list hears the bot's tab changed, once it settles, when what `listed` says is not what it was last told. */
+  private listedChanged(botId: string): void {
+    if (!this.changed || this.listedPending.has(botId)) return
+    const timer = setTimeout(() => {
+      this.listedPending.delete(botId)
+      let said: string
+      try {
+        said = JSON.stringify(this.listed(botId) ?? null)
+      } catch {
+        return
+      }
+      if (this.listedSaid.get(botId) === said) return
+      this.listedSaid.set(botId, said)
+      try {
+        this.changed?.(botId)
+      } catch {
+        // The list reads it again at its next change.
+      }
+    }, this.options.listedSettleMs ?? BOT_TAB_LISTED_SETTLE_MS)
+    timer.unref?.()
+    this.listedPending.set(botId, timer)
+  }
+
+  /** Notes the page a call of the run's browser without a window observed, for the bots list. */
+  private noteHeadlessPage(state: BotState, run: RunBrowser, sessionId: string | undefined, output: BrowserToolOutput): void {
+    const observation = output.observation
+    if (!sessionId || !observation || run.sessions.get(sessionId)?.headless !== true) return
+    const page = botTabPage(typeof observation.url === 'string' ? observation.url : undefined, typeof observation.title === 'string' ? observation.title : undefined)
+    run.headlessPage = { sessionId, page }
+    this.listedChanged(state.botId)
   }
 
   // -- the bot's runs
@@ -271,6 +361,7 @@ export class BotTabs implements BotBrowserHost {
     run.ended = true
     state.runs.delete(input.activationId)
     void this.closeRun(state, run).then(() => this.afterRun(state, run.uiTabId)).catch(() => undefined)
+      .finally(() => { if (run.headlessPage) this.listedChanged(state.botId) })
   }
 
   /**
@@ -388,6 +479,9 @@ export class BotTabs implements BotBrowserHost {
       } catch (error) {
         throw sessionGone(error)
       }
+      this.noteHeadlessPage(state, run, typeof params.sessionId === 'string' ? params.sessionId : output.observation?.sessionId, output)
+      // A session the bot closed may have been the one its list entry named.
+      if (name === 'browser_tabs' && params.operation === 'close') this.listedChanged(state.botId)
       // The window closes the tab a moment after the session lets it go: checked before the bot hears it closed.
       if (before?.size) await this.confirmTabClosed(state, before, signal)
       return output
@@ -440,6 +534,7 @@ export class BotTabs implements BotBrowserHost {
     const context: BrowserToolContext = { ...original, signal, target: { backend: 'managed-chromium' } }
     const output = unwrap(await browser.dispatch(context, name, params))
     if (output.session) run.sessions.set(output.session.id, { headless: true })
+    this.noteHeadlessPage(state, run, output.session?.id ?? output.observation?.sessionId, output)
     return output.observation ? { ...output, observation: { ...output.observation, warnings: [...(output.observation.warnings ?? []), BOT_HEADLESS_NOTE] } } : output
   }
 
@@ -742,6 +837,7 @@ export class BotTabs implements BotBrowserHost {
     const state = this.stateFor(botId)
     if (elsewhere(connectionId)) await this.followTab(state, { touch: true })
     const answer = await this.service().views.tab(state.homeThreadId, viewId, request, viewConnection(connectionId)!)
+    if (request.op === 'close') this.listedChanged(botId)
     return { browser: this.botView(state, answer.browser), ...(answer.hold ? { hold: answer.hold } : {}) }
   }
 
@@ -752,12 +848,16 @@ export class BotTabs implements BotBrowserHost {
     const viewer = state.viewer
     state.viewer = undefined
     if (viewer) await this.closeViewer(state, viewer)
+    this.listedChanged(botId)
     return this.view(botId)
   }
 
   async dispose(): Promise<void> {
     for (const state of this.bots.values()) if (state.idle) clearTimeout(state.idle)
     this.bots.clear()
+    for (const timer of this.listedPending.values()) clearTimeout(timer)
+    this.listedPending.clear()
+    this.changed = undefined
   }
 
   // -- scopes and records

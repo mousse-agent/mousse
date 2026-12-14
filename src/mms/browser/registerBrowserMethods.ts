@@ -7,7 +7,10 @@ import {
   BROWSER_GUI_METHODS,
   BROWSER_VIEWER_CAPABILITY,
   MAX_BROWSER_ARTIFACT_READ_BYTES,
+  MAX_BOT_TAB_SITE,
+  MAX_BOT_TAB_TITLE,
   type BrowserArtifactReadResult,
+  type BrowserAttachmentBotPage,
   type BrowserAttachmentRegisterResult,
   type BrowserSessionPublicRecord
 } from '../../shared/browser/host'
@@ -25,7 +28,7 @@ const ATTACH_FIELDS: Record<(typeof BROWSER_ATTACHMENT_METHODS)[number], readonl
   'browser.attachments.acknowledgeClosed': ['registrationId', 'registrationEpoch', 'closureToken'],
   'browser.attachments.select': ['uiTabId', 'threadId'],
   'browser.attachments.owner': ['uiTabId', 'threadId'],
-  'browser.attachments.botTab': ['uiTabId', 'blank', 'kept']
+  'browser.attachments.botTab': ['uiTabId', 'blank', 'kept', 'page']
 }
 const GUI_FIELDS: Record<(typeof BROWSER_GUI_METHODS)[number], readonly string[]> = {
   'browser.sessions.resume': ['threadId', 'sessionId'],
@@ -55,6 +58,17 @@ function optionalString(value: unknown, key: string, max = 160): string | undefi
 function asBoolean(value: unknown, key: string): boolean {
   if (typeof value !== 'boolean') throw new DomainRpcError('invalid_params', 'Invalid ' + key)
   return value
+}
+
+/** A bot tab's page (`BrowserAttachmentBotPage`): exact keys, a title (empty allowed) and a host alone, never an address. */
+function asBotPage(value: unknown): BrowserAttachmentBotPage {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new DomainRpcError('invalid_params', 'Invalid page')
+  const page = value as Record<string, unknown>
+  if (Object.keys(page).some((key) => key !== 'title' && key !== 'site')) throw new DomainRpcError('invalid_params', 'Invalid page')
+  const { title, site } = page
+  if (typeof title !== 'string' || title.length > MAX_BOT_TAB_TITLE || /\0/.test(title)) throw new DomainRpcError('invalid_params', 'Invalid page title')
+  if (typeof site !== 'string' || site.length > MAX_BOT_TAB_SITE || /[\s/\\?#@\0]/.test(site)) throw new DomainRpcError('invalid_params', 'Invalid page site')
+  return { title, site }
 }
 
 function asEpoch(value: unknown, key: string): number {
@@ -224,7 +238,8 @@ export function registerBrowserMethods(
             return browser.setBotTab({
               uiTabId: asString(params.uiTabId, 'uiTabId'),
               ...(params.blank === undefined ? {} : { blank: asBoolean(params.blank, 'blank') }),
-              ...(params.kept === undefined ? {} : { kept: asBoolean(params.kept, 'kept') })
+              ...(params.kept === undefined ? {} : { kept: asBoolean(params.kept, 'kept') }),
+              ...(params.page === undefined ? {} : { page: asBotPage(params.page) })
             }, owner)
           }
           return browser.selectAttachment({

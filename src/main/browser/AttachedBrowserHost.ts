@@ -17,9 +17,14 @@ import { attachedUploadPort } from './automation/uploads'
 import { TabActivity, type ActivityClock } from './automation/tabActivity'
 import type { AttachedControlState } from '../../shared/browser/attached'
 import type { InAppBrowserActivity, InAppBrowserCursor, InAppBrowserTabCommand, InAppBrowserThumbnail } from '../../shared/browser/inApp'
+import { botTabPage } from '../../shared/browser/host'
 
 /** How wide the chat's preview picture of a bot's tab is, at most (`captureTab`). */
 const THUMBNAIL_WIDTH = 480
+/** How long a bot tab's page settles before its title and host go to the daemon: a loading page sets its title several times. */
+export const BOT_PAGE_SETTLE_MS = 250
+/** The page events after which a bot tab's title or host may have changed. */
+const BOT_PAGE_EVENTS = ['page-title-updated', 'did-navigate', 'did-navigate-in-page'] as const
 
 import type {
   BrowserAttachmentAcknowledgeClosedParams,
@@ -52,6 +57,8 @@ interface Registration {
   agentOpened: boolean
   /** A bot's tab its owner took back from the bot (`setBotTab`). */
   kept?: boolean
+  /** A bot's tab: the page last told the daemon (`reportBotPage`), so an unchanged one is not told again. */
+  botPage?: string
   /** Who is using the tab: the person's input in it and around it, and the agent's steps. */
   readonly activity: TabActivity
   readonly stopActivity: Array<() => void>
@@ -220,7 +227,8 @@ export class AttachedBrowserHost {
     record.stopActivity.push(
       guestHandle.onUserInput?.((kind) => record.activity.noteUserInput('guest', kind)) ?? (() => {}),
       guestHandle.onUserNavigation?.(() => record.activity.noteUserNavigation()) ?? (() => {}),
-      record.activity.onChange(() => this.emitActivity(record))
+      record.activity.onChange(() => this.emitActivity(record)),
+      ...(botHomeThreadId ? [this.watchBotPage(record)] : [])
     )
     host.records.set(localTabId, record)
     const operation = (async () => { try {
@@ -236,6 +244,7 @@ export class AttachedBrowserHost {
         invalid('Daemon returned a mismatched browser registration')
       }
       record.artifactRoot = result.artifactRoot
+      if (record.botHomeThreadId) this.reportBotPage(record)
       // A tab an agent asked for (`browser_tabs` new) is ready for it.
       const pending = openRequestId ? this.pendingOpens.get(openRequestId) : undefined
       if (pending && pending.sender === sender && pending.threadId === threadId) {
@@ -396,6 +405,43 @@ export class AttachedBrowserHost {
     record.pending.add(operation)
     void operation.catch(() => { /* A tab that closed meanwhile has nothing to say. */ }).finally(() => record.pending.delete(operation))
     return operation
+  }
+
+  /**
+   * A bot tab's title and host go to the daemon (`browser.attachments.botTab` `page`) once its page settles after it
+   * navigates or retitles, for the bot's entry in the bots list. Returns the stop.
+   */
+  private watchBotPage(record: Registration): () => void {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const settle = (): void => {
+      if (timer) return
+      timer = setTimeout(() => {
+        timer = undefined
+        this.reportBotPage(record)
+      }, BOT_PAGE_SETTLE_MS)
+      timer.unref?.()
+    }
+    const guest = record.guest as unknown as { on(event: string, listener: () => void): unknown; removeListener(event: string, listener: () => void): unknown }
+    for (const event of BOT_PAGE_EVENTS) guest.on(event, settle)
+    return () => {
+      if (timer) clearTimeout(timer)
+      timer = undefined
+      for (const event of BOT_PAGE_EVENTS) guest.removeListener(event, settle)
+    }
+  }
+
+  /** Tells the daemon the bot tab's page when it changed since it was last told. */
+  private reportBotPage(record: Registration): void {
+    const { guest, sender } = record
+    if (record.stopping || !record.artifactRoot || guest.isDestroyed() || sender.isDestroyed() || !sameBinding(this.connection.binding(sender.id), record.binding)) return
+    const page = botTabPage(guest.getURL(), guest.getTitle())
+    const said = JSON.stringify(page)
+    if (said === record.botPage) return
+    record.botPage = said
+    const operation = this.connection.request(sender, 'browser.attachments.botTab', { uiTabId: record.uiTabId, page } satisfies BrowserAttachmentBotTabParams)
+    record.pending.add(operation)
+    // Told again at its next change: a report that failed is forgotten, so it is not taken as said.
+    void operation.catch(() => { if (record.botPage === said) record.botPage = undefined }).finally(() => record.pending.delete(operation))
   }
 
   /**
