@@ -1,6 +1,7 @@
 import type { CdpCommandOptions, CdpEventListener, CdpTransport } from '../../../browser-worker/cdp/transport'
 import { navigateHistory, navigateTab } from '../../../browser-worker/action/dispatch'
 import { MAX_WAIT_MS, ViewerCaptures } from '../../../browser-worker/observation/screencast'
+import { focusOf } from '../../../browser-worker/session/focusWatch'
 import { HumanInputDriver, pageDialogOf, type HumanInputTab } from '../../../browser-worker/session/humanInput'
 import { fail } from '../../../browser-worker/errors'
 import type { BrowserNavigation } from '../../../shared/browser/navigation'
@@ -130,7 +131,8 @@ export class AttachedTabViewer {
       navigate: (_tab, input, signal) => this.navigate(input, signal),
       tabUrl: () => host.url(),
       onDialog: (sessionId, dialog) => this.captures.dialog(sessionId, dialog),
-      onChooser: (sessionId, chooser) => this.captures.chooser(sessionId, chooser)
+      onChooser: (sessionId, chooser) => this.captures.chooser(sessionId, chooser),
+      onFocus: (sessionId) => this.captures.changed(sessionId)
     })
     this.captures = new ViewerCaptures(this.cdp, {
       // A tab of the window is drawn while it is watched (`data-agent-controlled`): never a still of a tab behind.
@@ -138,6 +140,7 @@ export class AttachedTabViewer {
       document: () => host.documentId(),
       dialog: (sessionId) => this.human.dialog(sessionId),
       chooser: (sessionId) => this.human.chooser(sessionId),
+      focus: (sessionId) => this.human.focusWatch.focus(sessionId),
       hits: () => this.human.readHits(this.tab()),
       // Each picture is marked with the resize it was taken after; the tab keeps its window's size and scale.
       page: () => ({ width: 0, height: 0, scale: 1, seq: this.sizeSeq }),
@@ -158,11 +161,22 @@ export class AttachedTabViewer {
       if (!this.chooserIntercepted) return
       this.human.chooserOpened(key, params, () => this.chooserIntercepted)
     }
+    // Which kind of field has the keyboard (`FocusWatch`): a person's typing is checked against it.
+    const onBinding = (params: unknown) => this.human.focusWatch.bindingCalled(params, key)
+    const onContextGone = (params: unknown) => this.human.focusWatch.contextGone(params, key)
+    const onContextsCleared = () => this.human.focusWatch.contextsCleared(key)
+    this.cdp.on('Runtime.bindingCalled', onBinding)
+    this.cdp.on('Runtime.executionContextDestroyed', onContextGone)
+    this.cdp.on('Runtime.executionContextsCleared', onContextsCleared)
+    void this.human.focusWatch.watch(key).catch(() => undefined)
     this.cdp.on('Page.javascriptDialogOpening', onDialog)
     this.cdp.on('Page.javascriptDialogClosed', onDialogClosed)
     this.cdp.on('Page.fileChooserOpened', onChooser)
     this.cdp.on('Page.frameResized', onResized)
     this.stopEvents = () => {
+      this.cdp.off('Runtime.bindingCalled', onBinding)
+      this.cdp.off('Runtime.executionContextDestroyed', onContextGone)
+      this.cdp.off('Runtime.executionContextsCleared', onContextsCleared)
       this.cdp.off('Page.frameResized', onResized)
       this.cdp.off('Page.javascriptDialogOpening', onDialog)
       this.cdp.off('Page.javascriptDialogClosed', onDialogClosed)
@@ -295,10 +309,10 @@ export class AttachedTabViewer {
   titled(): void { this.captures.titled(this.host.key, this.host.title()) }
 
   /** The person's inputs, in order, each answered on its own. */
-  async input(entries: Array<{ input: BrowserHumanInput; spot?: BrowserPictureSpot }>, signal?: AbortSignal): Promise<BrowserHumanInputResult[]> {
+  async input(entries: Array<{ input: BrowserHumanInput; spot?: BrowserPictureSpot; focus?: number }>, signal?: AbortSignal): Promise<BrowserHumanInputResult[]> {
     this.captures.acted(this.host.key)
     const results: BrowserHumanInputResult[] = []
-    for (const entry of entries) results.push(await this.human.one(this.tab(), entry.input, entry.spot, signal))
+    for (const entry of entries) results.push({ ...await this.human.one(this.tab(), entry.input, entry.spot, signal, entry.focus), ...focusOf(this.human.focusWatch.focus(this.host.key)) })
     return results
   }
 

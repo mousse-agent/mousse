@@ -1,6 +1,6 @@
 import type { CdpEventListener, CdpTransport } from '../cdp/transport'
 import type { BrowserProblem } from '../../shared/browser/navigation'
-import type { BrowserFileChooser, BrowserPageDialog, BrowserPictureHits, BrowserPictureSpot } from '../../shared/browser/types'
+import type { BrowserFileChooser, BrowserFocus, BrowserPageDialog, BrowserPictureHits, BrowserPictureSpot } from '../../shared/browser/types'
 
 /**
  * The pictures of a managed tab a person watches (a bot's browser view), for every viewer at once.
@@ -112,6 +112,8 @@ export interface ViewerUpdate {
   dialog?: BrowserPageDialog
   /** The page's file picker waiting for files. */
   chooser?: BrowserFileChooser
+  /** Which kind of field has the keyboard. */
+  focus?: BrowserFocus
   /** Pass back as `afterFrame` / `afterState`. */
   frameSeq: number
   stateSeq: number
@@ -142,6 +144,8 @@ export interface ViewerCapturesOptions {
   /** The tab's open dialog and file picker when its capture starts. */
   dialog?(cdpSessionId: string): BrowserPageDialog | undefined
   chooser?(cdpSessionId: string): BrowserFileChooser | undefined
+  /** Which kind of field has the keyboard in the tab now (`changed` tells its watchers when it moves). */
+  focus?(cdpSessionId: string): BrowserFocus | undefined
   /**
    * What is on top at a grid of points of the tab's page now, read with each picture while a person
    * holds the browser (undefined otherwise, or when the page does not answer soon).
@@ -1059,6 +1063,7 @@ export class ViewerCaptures {
   }
 
   private update(capture: TabCapture, waiting: Waiting, picture: boolean, idle: boolean): ViewerUpdate {
+    const focus = this.options.focus?.(capture.info.cdpSessionId)
     return {
       tabId: capture.info.tabId,
       url: capture.info.url,
@@ -1071,6 +1076,7 @@ export class ViewerCaptures {
       ...(capture.problem ? { problem: capture.problem } : {}),
       ...(capture.dialog ? { dialog: capture.dialog } : {}),
       ...(capture.chooser ? { chooser: capture.chooser } : {}),
+      ...(focus ? { focus } : {}),
       frameSeq: picture ? capture.frameSeq : waiting.afterFrame,
       stateSeq: capture.stateSeq,
       ...(picture && capture.latest ? { picture: capture.latest } : {}),

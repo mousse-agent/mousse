@@ -362,7 +362,7 @@ describe.skipIf(!chrome.ok)('a person\'s input in a bot\'s browser', () => {
     const sessionId = browser.sessions.listThreadSessions({ profileId, threadId: 'home-input' })[0]!.id
     const listed = await browser.sessions.tabs(owner, sessionId, { operation: 'list' }) as { tabs?: Array<{ id: string }> }
     const results = await browser.sessions.humanInputs(owner, { sessionId, tabId: listed.tabs![0]!.id, inputs: [{ input: { kind: 'click', x: 190, y: 420 } }, { input: { kind: 'pointer', type: 'down', x: 190, y: 420, button: 'left', buttons: 1, clicks: 1 } }] })
-    expect(results).toEqual([{ applied: false, code: 'page_changed', message: 'No picture places this input' }, { applied: false, code: 'page_changed', message: 'No picture places this input' }])
+    expect(results).toMatchObject([{ applied: false, code: 'page_changed', message: 'No picture places this input' }, { applied: false, code: 'page_changed', message: 'No picture places this input' }])
     await sleep(300)
     expect((await page()).text).not.toMatch(/clicked:(below|far)/)
   }, 60_000)
