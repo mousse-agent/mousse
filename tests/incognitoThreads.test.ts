@@ -49,6 +49,7 @@ function reaperHarness(threads: Thread[]) {
   const unlisted = new Map<string, 'committed' | 'returning'>()
   const viewed = new Set<string>()
   const timers = new Map<number, () => void>()
+  const delays = new Map<number, number>()
   let nextTimer = 0
   let clock = 0
   const steps: string[] = []
@@ -79,8 +80,8 @@ function reaperHarness(threads: Thread[]) {
     log: vi.fn(),
     now: () => clock,
     timers: {
-      setTimeout: (run: () => void, _ms: number) => { const handle = ++nextTimer; timers.set(handle, run); return handle },
-      clearTimeout: (handle: unknown) => { timers.delete(handle as number) }
+      setTimeout: (run: () => void, ms: number) => { const handle = ++nextTimer; timers.set(handle, run); delays.set(handle, ms); return handle },
+      clearTimeout: (handle: unknown) => { timers.delete(handle as number); delays.delete(handle as number) }
     }
   } satisfies IncognitoReaperDeps
   const reaper = new IncognitoThreadReaper(deps)
@@ -91,6 +92,7 @@ function reaperHarness(threads: Thread[]) {
     clock += ms
     const due = [...timers.values()]
     timers.clear()
+    delays.clear()
     for (const run of due) run()
     await settle()
   }
@@ -100,7 +102,8 @@ function reaperHarness(threads: Thread[]) {
   return {
     reaper, deps, viewed, unlisted, steps, elapse, settle, show, leave,
     at: (ms: number) => { clock = ms },
-    armed: () => timers.size,
+    /** The delays of the timers armed now, in ms. */
+    armed: () => [...delays.values()],
     add: (entry: Thread) => { list = [...list, entry] },
     remove: (id: string) => { list = list.filter((entry) => entry.id !== id) },
     refuse: (times: number) => { refusals = times },
@@ -199,11 +202,11 @@ describe('when the reaper deletes an incognito chat', () => {
     expect(h.reaper.pending()).toEqual({})
   })
 
-  it('looks at nothing and keeps no timer while there is no incognito chat, and wakes when one is made (cost)', async () => {
+  it('looks at nothing while there is no incognito chat, its only timer the backstop scan, and wakes when one is made (cost)', async () => {
     const h = reaperHarness([thread('older-private', { localOnly: true }), thread('ordinary')])
     h.reaper.start()
     expect(h.deps.scanRoots).toHaveBeenCalledTimes(1)
-    expect(h.armed()).toBe(0)
+    expect(h.armed()).toEqual([600_000])
     // Events about other threads, and a check asked for, look at nothing.
     h.reaper.listChanged()
     h.reaper.viewChanged('ordinary', false, 'left')
@@ -211,14 +214,45 @@ describe('when the reaper deletes an incognito chat', () => {
     await h.elapse()
     expect(h.deps.rootState).not.toHaveBeenCalled()
     expect(h.deps.listThreads).not.toHaveBeenCalled()
-    expect(h.armed()).toBe(0)
+    expect(h.deps.scanRoots).toHaveBeenCalledTimes(1)
+    expect(h.armed()).toEqual([540_000])
     // The control: a chat made now arms it, and the check looks at that chat alone.
     const made = thread('new', { incognito: true, localOnly: true })
     h.add(made)
     h.reaper.created(made)
-    expect(h.armed()).toBe(1)
+    expect(h.armed()).toEqual([0])
     await h.elapse(0)
     expect(new Set(h.deps.rootState.mock.calls.map(([id]) => id))).toEqual(new Set(['new']))
+  })
+
+  it('misses no chat: a start scan that failed is tried again, a trash or restore names one, a backstop scan finds the rest (item 1)', async () => {
+    const h = reaperHarness([thread('ordinary'), thread('first', { incognito: true, localOnly: true })])
+    h.deps.scanRoots.mockImplementationOnce(() => { throw new Error('EIO: i/o error') })
+    h.reaper.start()
+    expect(h.reaper.pending()).toEqual({})
+    // The next check scans again.
+    await h.elapse(30_000)
+    expect(h.reaper.pending()).toEqual({ first: 30_000 })
+    // A restore names a chat no scan or creation told it of, before it is listed.
+    h.unlisted.set('restored', 'returning')
+    h.reaper.listChanged('restored')
+    h.reaper.listChanged('ordinary')
+    await h.elapse(0)
+    expect(h.reaper.pending()).toEqual({ first: 30_000, restored: 30_000 })
+    // A chat no event named (a fork published again by a replay) is found by the backstop scan.
+    h.add(thread('silent', { incognito: true, localOnly: true }))
+    await h.elapse(5 * 60_000)
+    expect(h.reaper.pending()).not.toHaveProperty('silent')
+    await h.elapse(5 * 60_000)
+    expect(h.reaper.pending()).toEqual({ silent: 30_000 })
+  })
+
+  it('reads the thread list once per check, however many chats it knows (item 3)', () => {
+    const h = reaperHarness([...family(), thread('other', { incognito: true, localOnly: true }), thread('third', { incognito: true, localOnly: true })])
+    h.reaper.start()
+    h.deps.listThreads.mockClear()
+    h.reaper.check()
+    expect(h.deps.listThreads).toHaveBeenCalledTimes(1)
   })
 
   it('goes on with a delete whose chat is in the trash, whatever a window shows late (R1)', async () => {
@@ -545,11 +579,15 @@ describe('incognito chats in the service', () => {
     }
     // The reaper is held off (its delete is committed and would go on at once), so the passes below meet them alone.
     await mms.incognitoReaper.stop()
-    // A cleanup pass drops the delete recorded for one not in the trash yet; then its move is finished, as a start does.
+    // A cleanup pass keeps the delete recorded for both, though neither is in the trash yet: it is committed.
     await mms.storageCleanup.run('manual')
+    const deletes = (mms as unknown as { threadDeletes: { committed(id: string): boolean; forgetIntent(id: string): void } }).threadDeletes
+    for (const chat of [halfway, unrecorded]) expect(deletes.committed(chat.id), chat.name).toBe(true)
+    // One whose record is lost anyway (an older version's trash) has its move finished, as a start does...
+    deletes.forgetIntent(unrecorded.id)
     await mms.lifecycle.recover(unrecorded.id)
     expect(store.get(unrecorded.id)?.state).toBe('trashed')
-    // The start's pass leaves it in the trash, never back in Archived.
+    // ...and the start's pass leaves it in the trash, never back in Archived.
     expect(await mms.finishCutShortDeletes()).toContainEqual(expect.objectContaining({ taskId: unrecorded.id, outcome: 'kept' }))
     expect(store.get(unrecorded.id)?.state).toBe('trashed')
     expect(mms.threads.getThread(unrecorded.id)).toBeUndefined()
@@ -640,6 +678,29 @@ describe('incognito chats in the service', () => {
     expect(late).toEqual([{ routed: false, focused: false, deleted: true }, { routed: false, focused: false, deleted: true }])
     for (const id of [chat.id, helper.threadId]) expect(store.get(id)?.state, id).toBe('purged')
     expect(mms.orchestrator.residency.isViewed(chat.id)).toBe(false)
+  }, 60_000)
+
+  it('commits the whole chat once its delete is recorded: a window is told it is deleted, and a failure is tried again, never put back (item 2)', async () => {
+    const chat = incognito()
+    const helper = orchestrator().createChildThread({ parentThreadId: chat.id, parentRunId: 'run-1', clientRequestId: 'c1', prompt: 'Look', workspace: 'shared', wake: 'none' })
+    const store = mms.threads.lifecycleStore
+    const focus = (threadId: string) => as('gui', { id: 'window' })('threads.focus', { threadId, focused: true })
+    const told: unknown[] = []
+    vi.spyOn(mms, 'trashThread').mockImplementationOnce(async () => {
+      // Recorded, nothing moved yet: a window that shows the chat or its subagent now is told it is deleted.
+      for (const threadId of [chat.id, helper.threadId]) told.push(await focus(threadId))
+      throw new Error('EIO: i/o error')
+    })
+    await mms.incognitoReaper.reap(chat.id)
+    expect(told).toEqual([{ routed: false, focused: false, deleted: true }, { routed: false, focused: false, deleted: true }])
+    // The trash failed: nothing went back, nothing was shown, and the chat stays committed.
+    expect(store.get(chat.id)?.state ?? 'active').toBe('active')
+    expect(mms.orchestrator.residency.isViewed(chat.id)).toBe(false)
+    expect(mms.orchestrator.residency.isViewed(helper.threadId)).toBe(false)
+    expect(await focus(chat.id)).toEqual({ routed: false, focused: false, deleted: true })
+    // The next try goes on from there, whatever a window shows.
+    await mms.incognitoReaper.reap(chat.id)
+    for (const id of [chat.id, helper.threadId]) expect(store.get(id)?.state, id).toBe('purged')
   }, 60_000)
 
   it('closes the thread databases only after a delete on its way ended, when the service stops', async () => {

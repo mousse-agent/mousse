@@ -2136,9 +2136,9 @@ export class MmsProfileServices {
     this.orchestrator.residency.onViewChange((threadId, viewed, cause) => this.incognitoReaper.viewChanged(threadId, viewed, cause))
     this.threads.on('created', (thread: Thread) => this.incognitoReaper.created(thread))
     // A thread that goes to or comes back from the trash, or is purged, is announced with the whole list (`ThreadDataStore`,
-    // `wholeList`): the reaper checks soon, whatever step of the move the thread is at.
-    this.threads.on('list-changed', (change: { wholeList?: boolean }) => {
-      if (change?.wholeList) this.incognitoReaper.listChanged()
+    // `wholeList`): the reaper learns of an incognito chat it names, whatever step of the move it is at, and checks soon.
+    this.threads.on('list-changed', (change: { id?: string; wholeList?: boolean }) => {
+      if (change?.wholeList) this.incognitoReaper.listChanged(change.id)
     })
     this.pullRequestWatch = new PullRequestWatchService({
       threads: this.threads,
@@ -2693,13 +2693,19 @@ export class MmsProfileServices {
     return [...roots]
   }
 
-  /** Where the incognito chat `rootId` is (`IncognitoThreadReaper.rootState`), read by its id alone. */
+  /**
+   * Where the incognito chat `rootId` is (`IncognitoThreadReaper.rootState`), read by its id alone. It is `committed` once
+   * its delete was recorded for the whole family (`ThreadDeleter.committed`), wherever its threads are: listed, moving or
+   * in the trash. One not listed and not committed is on its way out of the trash, or in a move someone else started.
+   */
   private incognitoRootState(rootId: string): IncognitoRootState {
+    const record = this.threads.lifecycleStore.get(rootId)
+    if (record?.state === 'purged') return 'gone'
+    if (this.threadDeletes.committed(rootId)) return 'committed'
     const listed = this.threads.getThread(rootId)
     if (listed) return listed.incognito === true && !listed.lineage ? 'listed' : 'gone'
-    const record = this.threads.lifecycleStore.get(rootId)
-    if (!record || record.state === 'purged' || !this.incognitoRootFolder(record)) return 'gone'
-    return ['draining', 'trash-moving', 'trashed', 'purge-started'].includes(record.state) ? 'committed' : 'returning'
+    if (!record || !this.incognitoRootFolder(record)) return 'gone'
+    return 'returning'
   }
 
   /**

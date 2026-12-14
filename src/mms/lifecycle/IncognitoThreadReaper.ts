@@ -9,9 +9,10 @@ import type { Thread } from '../../shared/types'
  * next deadline, and soon after an event that may change the answer (a window shows or leaves a thread of it, a
  * connection closes, a chat is made, a thread goes to or comes back from the trash, a delete ends). Events only make it
  * run sooner, so a lost event, or a delete that failed or stopped halfway, is picked up by a later check.
- * - The chats it knows are kept in memory: every one a full scan finds at start (`scanRoots`), and each made or forked
- *   since (`created`). One is dropped once it is purged or kept. A check costs what those chats cost, never the
- *   profile's history, and with none no timer runs.
+ * - The chats it knows are kept in memory: every one a full scan finds (`scanRoots`: at start, tried again until it
+ *   succeeds, then every `INCOGNITO_RESCAN_MS` as a backstop), each made or forked since (`created`), and each a trash or
+ *   restore names (`listChanged`). One is dropped once it is purged or kept. A check costs what those chats cost, never
+ *   the profile's history; with none, only the backstop scan's timer runs.
  *
  * - One deadline per chat; its subagents and side chats count with it. A window that shows the chat clears the
  *   deadline. The last window leaving sets it `INCOGNITO_LEAVE_MS` ahead. A connection that closes is owed
@@ -67,6 +68,11 @@ export const INCOGNITO_RECONNECT_MS = 30_000
 export const INCOGNITO_RETRY_MS = 60_000
 /** How often the check runs when no event asks for it sooner. */
 export const INCOGNITO_CHECK_MS = 30_000
+/**
+ * How often a full scan finds the incognito chats again, as a backstop for one no event named (a fork published again
+ * by a replay, which emits nothing): the only work that grows with the profile's history.
+ */
+export const INCOGNITO_RESCAN_MS = 10 * 60_000
 
 /** What an agent in an incognito chat is told when it asks to start a thread that is not a subagent. */
 export const INCOGNITO_LAUNCH_REFUSAL = 'This is an incognito chat: it is deleted when the person leaves it, so it cannot start threads that would outlive it. Use a subagent (thread_create with kind "subagent") instead.'
@@ -98,6 +104,8 @@ export class IncognitoThreadReaper {
   /** Chats whose last refusal was logged, so a delete refused every minute is logged once. */
   private readonly reported = new Set<string>()
   private stopped = true
+  /** When the last full scan succeeded; none yet until one does. */
+  private scannedAt: number | undefined
   private timer: unknown
   private timerAt = Infinity
 
@@ -111,16 +119,22 @@ export class IncognitoThreadReaper {
     return this.deps.now?.() ?? Date.now()
   }
 
-  /** The service started: one full scan finds the incognito chats, and the check runs now, so each gets its deadline. */
+  /** The service started: the check runs now, with a full scan first, so each incognito chat gets its deadline. */
   start(): void {
     if (!this.stopped) return
     this.stopped = false
+    this.scannedAt = undefined
+    this.check()
+  }
+
+  /** A full scan (`scanRoots`); one that fails is tried again at the next check. */
+  private scan(now: number): void {
     try {
       for (const root of this.deps.scanRoots()) this.roots.add(root)
+      this.scannedAt = now
     } catch (error) {
-      this.deps.log?.('the incognito chats could not be listed at start', { error: error instanceof Error ? error.message : String(error) })
+      this.deps.log?.('the incognito chats could not be listed; tried again soon', { error: error instanceof Error ? error.message : String(error) })
     }
-    this.check()
   }
 
   /**
@@ -148,10 +162,13 @@ export class IncognitoThreadReaper {
   }
 
   /**
-   * A thread went to or came back from the trash, or was purged (`ThreadDataStore` `list-changed`, `wholeList`): the
-   * check runs soon. It finds the chat whatever step of the move it is at, listed or not.
+   * A thread went to or came back from the trash, or was purged (`ThreadDataStore` `list-changed`, `wholeList`): one it
+   * does not know is looked up by its id and kept when it is an incognito chat, whatever step of the move it is at, and
+   * the check runs soon.
    */
-  listChanged(): void {
+  listChanged(threadId?: string): void {
+    if (this.stopped) return
+    if (threadId && !this.roots.has(threadId) && this.stateOf(threadId) !== 'gone') this.roots.add(threadId)
     this.nudge()
   }
 
@@ -194,13 +211,18 @@ export class IncognitoThreadReaper {
 
   /**
    * The check, over the chats it knows: one whose delete began has it running; any other no window shows gets a
-   * deadline, and each whose deadline passed has a delete running. A chat that is gone (purged, kept) is dropped. Then it
-   * sleeps until the next deadline or `INCOGNITO_CHECK_MS`, or not at all when it knows none.
+   * deadline, and each whose deadline passed has a delete running. A chat that is gone (purged, kept) is dropped. A full
+   * scan comes first when none succeeded yet or the backstop's time came. Then it sleeps until the next deadline or
+   * `INCOGNITO_CHECK_MS`; with no chat, until the next scan.
    */
   check(): void {
     if (this.stopped) return
     const now = this.now()
-    let next = now + INCOGNITO_CHECK_MS
+    if (this.scannedAt === undefined || now - this.scannedAt >= INCOGNITO_RESCAN_MS) this.scan(now)
+    let next = this.scannedAt === undefined ? now + INCOGNITO_CHECK_MS : this.scannedAt + INCOGNITO_RESCAN_MS
+    if (this.roots.size) next = Math.min(next, now + INCOGNITO_CHECK_MS)
+    // Which chats a window shows, read once for the whole check.
+    const shown = this.roots.size ? this.shownRoots() : new Set<string>()
     for (const root of [...this.roots]) {
       try {
         const state = this.stateOf(root)
@@ -215,7 +237,7 @@ export class IncognitoThreadReaper {
           else this.ensureDeleting(root)
           continue
         }
-        if (this.familyViewed(root)) {
+        if (shown.has(root) || this.deps.isViewed(root)) {
           this.deadlines.delete(root)
           continue
         }
@@ -229,17 +251,13 @@ export class IncognitoThreadReaper {
     this.arm(next)
   }
 
-  /** The check runs soon. */
+  /** The check runs soon; with no chat and a scan done, there is nothing to check until the backstop's scan. */
   private nudge(): void {
+    if (!this.roots.size && !this.active.size && this.scannedAt !== undefined) return
     this.arm(this.now())
   }
 
-  /** Nothing to check, the timer stays off: an event that makes or finds a chat arms it again. */
   private arm(at: number): void {
-    if (!this.roots.size && !this.active.size) {
-      this.disarm()
-      return
-    }
     if (this.stopped || (this.timer !== undefined && this.timerAt <= at)) return
     this.disarm()
     const handle = this.clock.setTimeout(() => {
@@ -304,6 +322,13 @@ export class IncognitoThreadReaper {
     } catch {
       return undefined
     }
+  }
+
+  /** The chats a window shows, by root: one of their listed threads is shown. Read once per check. */
+  private shownRoots(): Set<string> {
+    const shown = new Set<string>()
+    for (const thread of this.deps.listThreads()) if (this.deps.isViewed(thread.id)) shown.add(thread.lineage?.rootThreadId ?? thread.id)
+    return shown
   }
 
   /** Whether a window shows the chat or any thread below it. */

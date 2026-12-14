@@ -42,6 +42,11 @@ export interface DeleteIntent {
    */
   tries?: number
   triedAtStart?: number
+  /**
+   * An incognito chat's delete (`DeleteOptions.keep`), recorded for the whole family at once: from then on it only goes
+   * forward. Nothing of it is put back, and a failure leaves it for the next try (`ThreadDeleter.committed`).
+   */
+  committed?: true
 }
 
 /** What a pass did with one delete left in the trash (`ThreadDeleter.finishPending`). */
@@ -152,9 +157,10 @@ export interface DeleteOptions {
    */
   expiry?: boolean
   /**
-   * Asked right before a member goes to the trash, after every wait, until any member is there: true means the thread is
-   * wanted again (a window shows an incognito chat again), and the delete stops (`thread_in_use`). Once any part of it is
-   * in the trash the delete is committed: it is not asked again, and nothing comes back for it.
+   * An incognito chat's delete. Asked once, after the Stop and right before the delete is recorded for the whole family:
+   * true means a window shows the chat again, and nothing happens (`thread_in_use`). The record is the commit point
+   * (`DeleteIntent.committed`): after it `keep` is never asked, nothing is put back, and a failure is left for the next
+   * try, which goes on from where it stopped.
    */
   keep?: () => boolean
 }
@@ -274,6 +280,11 @@ export class ThreadDeleter {
     if (intent) intents[taskId] = intent
     else delete intents[taskId]
     this.writeIntents(intents)
+  }
+
+  /** Whether an incognito chat's delete of `taskId` was recorded (`DeleteIntent.committed`): it only goes forward. */
+  committed(taskId: string): boolean {
+    return this.readIntents()[taskId]?.committed === true
   }
 
   /** A thread's meta, also for one that is in the trash and so not listed. */
@@ -401,7 +412,9 @@ export class ThreadDeleter {
     return this.whileRequesting(members, () => this.deleteMembers(threadId, members, listed, continuing, intent, options))
   }
 
-  private async deleteMembers(threadId: string, members: readonly string[], listed: Thread | undefined, continuing: boolean, intent: DeleteIntent, options: DeleteOptions): Promise<TaskLifecycleRecord> {
+  private async deleteMembers(threadId: string, members: readonly string[], listed: Thread | undefined, continuing: boolean, requested: DeleteIntent, options: DeleteOptions): Promise<TaskLifecycleRecord> {
+    const committing = Boolean(options.keep)
+    const intent: DeleteIntent = committing ? { ...requested, committed: true } : requested
     const preparedAt = this.prepared.get(threadId)
     this.prepared.delete(threadId)
     const trashedHere: string[] = []
@@ -410,6 +423,16 @@ export class ThreadDeleter {
       // What would refuse the delete is checked before the family's turns stop (with their queues); `stopBeforeDelete`
       // did both just before when it ran.
       if (listed && !(preparedAt !== undefined && Date.now() - preparedAt < PREPARED_FOR_MS)) await this.checkThenStop(this.liveMembers(threadId), intent)
+      if (committing) {
+        // The commit point: a window that shows the chat now still keeps it; once the delete is recorded for the whole
+        // family it only goes forward. One recorded before (a try that failed) goes on without asking.
+        if (!this.committed(threadId)) {
+          if (!continuing && options.keep!()) throw new DomainRpcError('thread_in_use', 'The thread is in use again; it stays.', { threadId })
+          const intents = this.readIntents()
+          for (const id of members) if (!['purge-started', 'purged'].includes(this.deps.store.get(id)?.state ?? '')) intents[id] = intent
+          this.writeIntents(intents)
+        }
+      }
       for (const id of members) {
         const current = this.deps.store.get(id)
         if (current?.state === 'purge-started' || current?.state === 'purged') continue
@@ -419,8 +442,6 @@ export class ThreadDeleter {
             // Unarchived while the delete waited: the thread is in use again, and stays.
             if (id === threadId && listed && !options.expiry && !this.isArchived(this.deps.getThread(threadId) ?? { id: threadId }))
               throw new DomainRpcError('thread_not_archived', ARCHIVE_BEFORE_DELETE, { threadId })
-            // Wanted again while the delete waited (a window shows it), before any part of it is in the trash: it stays.
-            if (!continuing && !trashedHere.length && options.keep?.()) throw new DomainRpcError('thread_in_use', 'The thread is in use again; it stays.', { threadId })
             return this.deps.trash(id, id === threadId && attempt === 0 ? options.operationId : undefined, id === threadId ? options.expectedGeneration : undefined, keepsWork(intent))
           })
           trashedHere.push(id)
@@ -428,6 +449,8 @@ export class ThreadDeleter {
         await this.whenSettled(id, intent, () => this.check(id, intent))
       }
     } catch (error) {
+      // A committed delete puts nothing back: what moved stays in the trash, with the delete recorded, for the next try.
+      if (committing && this.committed(threadId)) throw error
       // Only what this delete trashed goes back, and the thread itself when it was left by an earlier one: a member
       // another delete is working on stays with that delete.
       const back = continuing && !trashedHere.includes(threadId) ? [threadId, ...trashedHere] : trashedHere
@@ -658,7 +681,10 @@ export class ThreadDeleter {
 
   private dropIntentUnlessTrashed(taskId: string): void {
     const state = this.deps.store.get(taskId)?.state
-    if (state !== 'trashed' && state !== 'purge-started') this.forgetIntent(taskId)
+    if (state === 'trashed' || state === 'purge-started') return
+    // A committed delete (an incognito chat's) stays recorded until its thread is gone, wherever a failure left it.
+    if (this.committed(taskId) && state && state !== 'purged') return
+    this.forgetIntent(taskId)
   }
 
   /** Changes the record of the chat delete `plan` in place (its tries); a record that is gone, or another delete's, stays as it is. */
