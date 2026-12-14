@@ -4,6 +4,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { engineLimits, packagedBuild } from '../limits'
+import { PLUS_URL_VARIABLE, plusUrl } from '../plusAddress'
 import type { AppPipe } from './appChannel'
 
 const BINARY = process.platform === 'win32' ? 'mousse-helper.exe' : 'mousse-helper'
@@ -173,10 +174,16 @@ export interface LaunchedHelper {
  * UDP path punched through both routers; the helper gets no `MOUSSE_NET_QUIC` then. The kill switch is
  * `MOUSSE_NET_QUIC=0` in this service's environment: the helper then gets that and no `MOUSSE_NET_QUIC_*` variable,
  * and opens no UDP socket.
+ *
+ * Mousse Plus is on: the helper gets `MOUSSE_NET_PLUS_URL`, the default Plus address unless the app's environment
+ * names another one, or `off` ({@link plusUrl}).
  */
 export function helperEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   const out = { ...env }
   for (const name of ['MOUSSE_NET_QA_OPT_IN', 'MOUSSE_NET_REPO']) delete out[name]
+  const plus = plusUrl(env)
+  if (plus) out[PLUS_URL_VARIABLE] = plus
+  else delete out[PLUS_URL_VARIABLE]
   if (directQuicOff(env)) {
     for (const name of Object.keys(out)) if (name.startsWith('MOUSSE_NET_QUIC_')) delete out[name]
     out.MOUSSE_NET_QUIC = '0'
