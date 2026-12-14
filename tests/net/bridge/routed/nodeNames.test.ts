@@ -95,6 +95,13 @@ describe('node ids this computer writes, sent to the owner', () => {
   ])('%s', (_case, written, sent) => {
     expect(outgoingMessageText(written, named())).toBe(sent)
   })
+
+  it('names the owner’s thread by the owner’s own id in the owner’s words to a bot there, the rest as above', () => {
+    const text = `${link(`${PC_ON_LAPTOP}:t-7`)} ${link('t-8')} ${link(`${MAC_ON_LAPTOP}:t-9`)}`
+    expect(outgoingMessageText(text, { ...named(), ownerLinksNamed: true })).toBe(
+      `${link(`${PC_SELF}:t-7`)} ${link(`${LAPTOP_ON_PC}:t-8`)} ${link(`${MAC_ON_PC}:t-9`)}`
+    )
+  })
 })
 
 describe('without a table (ids the same on both computers)', () => {

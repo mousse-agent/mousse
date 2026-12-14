@@ -181,6 +181,12 @@ export interface QualifyContext {
    * computer names the others its own way. Absent: node ids are the same on both, and the ids pass as they are.
    */
   names?: NodeNames
+  /**
+   * A link to one of the owner's threads keeps naming the owner, by its own id (`NodeNames.ownerSelf`), instead of
+   * becoming a plain link: for the owner's words in a bot's chat there, whose plain links name this computer's threads
+   * when read back here (`botIds.ts`).
+   */
+  ownerLinksNamed?: boolean
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -240,7 +246,11 @@ function incomingLinkId(id: string, context: QualifyContext): string {
 
 /** A thread link to the owner, the other way round. */
 function outgoingLinkId(id: string, context: QualifyContext): string {
-  return context.names ? outgoingReferenceId(id, context) : linkId(id, context.self)
+  if (!context.names) return linkId(id, context.self)
+  const parsed = parseQualifiedId(id)
+  const ownerSelf = context.ownerLinksNamed ? context.names.ownerSelf : undefined
+  if (parsed && ownerSelf && context.names.outgoing(parsed.node) === null) return qualifyId(ownerSelf, parsed.id)
+  return outgoingReferenceId(id, context)
 }
 
 function mapReferenceText(

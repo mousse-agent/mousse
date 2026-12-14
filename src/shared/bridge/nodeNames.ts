@@ -24,6 +24,8 @@ export interface NodeNames {
   incoming(node: string): string | null | undefined
   /** A node id this computer uses, as the owner names that computer. */
   outgoing(node: string): string | null | undefined
+  /** The owner's own id (its `self`), for a link to its thread that has to keep naming it (`ownerLinksNamed`). */
+  ownerSelf?: string
 }
 
 /** This computer's own side of the translation (`NetEngineService`). */
@@ -56,6 +58,7 @@ export function nodeNames(
   const ownerNodeOf = (endpoint: string): string | undefined =>
     Object.keys(names.peers).find((node) => names.peers[node] === endpoint)
   return {
+    ownerSelf: names.self,
     incoming(node) {
       // This computer's own id (text written before the owner translated ids keeps it): a plain id here.
       if (self && node === self) return null

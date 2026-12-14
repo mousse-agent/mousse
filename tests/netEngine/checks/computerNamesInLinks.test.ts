@@ -89,10 +89,11 @@ describe('thread links that name a computer, between computers that name each ot
       const far = `mousse://thread/${macOnLaptop}:t-far`
       const theirs = `mousse://thread/${pcOnLaptop}:t-theirs`
       await laptop.dispatch('bots.chat.send', { botId: q, text: `Look at ${mine} and ${far} and ${theirs} now`, clientRequestId: 'names-send-1' })
-      const sent = `Look at mousse://thread/${laptopOnPc}:t-fix and mousse://thread/${macOnPc}:t-far and mousse://thread/t-theirs now`
+      // A link to the PC's own thread names the PC by its own id there, which the PC reads as its own thread.
+      const sent = `Look at mousse://thread/${laptopOnPc}:t-fix and mousse://thread/${macOnPc}:t-far and mousse://thread/${pcSelf}:t-theirs now`
       expect(chatThere()).toContain(sent)
-      // The owner's own message, read back here: the links it named a computer with name the threads the owner meant.
-      expect((await chatHere()).some((text) => text.startsWith(`Look at ${mine} and ${far} and `))).toBe(true)
+      // The owner's own message, read back here: every link names the thread the owner meant, the PC's thread included.
+      expect(await chatHere()).toContain(`Look at ${mine} and ${far} and ${theirs} now`)
       // The bot repeats what it was told: read on the laptop, each link names the thread the owner meant.
       pc.mms.personalBots!.chat.post({ botId: keeper, author: 'bot', kind: 'text', text: `Repeating: ${sent.slice('Look at '.length)}` })
       expect(await chatHere()).toContain(`Repeating: ${mine} and ${far} and ${theirs} now`)

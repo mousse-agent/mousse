@@ -685,7 +685,9 @@ export class BotRouter implements BotRouterPort {
     if (sending && typeof owner.text === 'string') {
       const self = this.selfNode()
       const text = owner.text
-      const sent = (names: NodeNames | undefined) => outgoingMessageText(text, { node, ...(self ? { self } : {}), ...(names ? { names } : {}) })
+      // A link to a thread of the bot's computer keeps naming it there: read back here, the owner's plain links are this
+      // computer's (`botIds.ts`).
+      const sent = (names: NodeNames | undefined) => outgoingMessageText(text, { node, ...(self ? { self } : {}), ...(names ? { names } : {}), ownerLinksNamed: true })
       owner.text = this.options.client.withNames ? await this.options.client.withNames(node, sent, true) : sent(undefined)
     }
     // This computer takes offered messages (issue #2490): said with the owner's message to a bot's computer that takes the
