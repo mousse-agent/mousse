@@ -156,6 +156,8 @@ export interface BotBrowserHost {
   activationEnded(input: { botId: string; activationId: string; waitingForOwner?: boolean }): void
   /** The bot was deleted: its browser closes; `purge` also erases its sign-ins and site data. */
   removeBot?(botId: string, purge: boolean): Promise<void> | void
+  /** Its open tab as the bots list names it (`BotSummary.browser`): title and host alone; undefined while none is open. */
+  listed?(botId: string): import('../../../shared/bots/personal/chat').BotBrowserTabSummary | undefined
 }
 
 /** The abort reason of a bot dispatch that ended at a wall (PR 6 §5): its run ends `bot_wall`. */

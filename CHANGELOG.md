@@ -7,12 +7,17 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - A picture a bot of another computer saves again under the same name now shows its new version in the chat.
+- Picking a second account of a provider now runs the chat on it, and the model button names the account.
 - Typing from a phone into a bot's page is refused once the focused field changes, as in a thread's browser.
+- A link to a thread in the chat of a bot on another computer now opens that thread, and a link that can't open says which computer it looked on.
 - Sign in to Mousse Plus from Settings, Devices with your email or Google, and see how much of your free allowance is used.
+- Stop shows progress immediately and clears when the thread stops, even if its activity updates late.
 - A direct link to a phone stays up through short pauses, and reconnects at once after a quick switch back.
 - Closing a bot's browser tab or dismissing its floating preview now closes it at once, even from another computer.
 - A bot and its helpers can close any tab in the bot's own browser.
+- A message with a thread link sent to a thread on another computer no longer shows twice in the reply.
 - In-app browser pages get only a few safe permissions, and give the same answer when they ask and when they check.
+- Closing a Bash terminal from your phone no longer waits several seconds for the shell to exit.
 - Typing into a thread's browser from another device stops if the focused field changes, so passwords stay put.
 - A thread you opened before in a side panel shows its messages at once, not "Connecting" again.
 - A key pasted in a chat now gets one quiet hint to save it as a secret and never holds up Send

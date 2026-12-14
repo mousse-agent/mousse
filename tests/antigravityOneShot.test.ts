@@ -351,6 +351,25 @@ describe('Antigravity one-shot', () => {
     expect(failed).toMatchObject({ code: 'provider_verification_required', message: expect.stringMatching(/^Google asks you to verify the Google account Antigravity uses\./) })
   })
 
+  it("agy's failed-request notice sent as the reply fails the request with Google's status, not a title", async () => {
+    const s = fixture(async (agent) => {
+      agent.update(text('\n⚠ NOT_FOUND (code 404): Requested entity was not found.\n'))
+      return { stopReason: 'end_turn' }
+    })
+    const failed = await s.ask(s.spec(), new AbortController().signal).then(() => undefined, (error: unknown) => error)
+    expect(failed).toMatchObject({ code: 'provider_api_error', message: '404 · Requested entity was not found.', details: { status: 404 } })
+  })
+
+  it("agy's spent-quota notice in its failed-request form is the model's limit, not a title", async () => {
+    const s = fixture(async (agent) => {
+      agent.update(text('\n⚠ RESOURCE_EXHAUSTED (code 429): Individual quota reached. Resets in 2h28m19s.\n'))
+      return { stopReason: 'end_turn' }
+    })
+    const failed = await s.ask(s.spec(), new AbortController().signal).catch((error: unknown) => error)
+    expect(extractLimitFromError(failed)).toMatchObject({ scope: 'model' })
+    expect(classifyOneShotFailure(failed)).toBe('rate_limited')
+  })
+
   it('a stop before it starts launches nothing', async () => {
     const s = fixture(async () => ({ stopReason: 'end_turn' }))
     const stop = new AbortController()

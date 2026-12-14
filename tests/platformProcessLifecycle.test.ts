@@ -1,9 +1,10 @@
 import { tryAcquireExecutionLease, releaseExecutionLeaseHandle, heartbeatExecutionLease } from '../src/mms/queue/ThreadExecutionLease'
 import { assertHeldThreadLease } from '../src/mms/actions/GitOperationCoordinator'
-import { mkdtempSync, realpathSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { once } from 'node:events'
+import { existsSync, mkdtempSync, realpathSync } from 'node:fs'
+import { constants, tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { PtyManager } from '../src/mms/terminals/PtyManager'
 import { WorkerHandle } from '../src/mms/terminals/WorkerHandle'
 import {
@@ -414,6 +415,44 @@ describe('PtyManager real process lifecycle', () => {
     expect(manager.has(ptyB)).toBe(false)
   }, 45_000)
 })
+
+it.runIf(process.platform !== 'win32' && existsSync('/bin/bash'))('closes interactive Bash without forcing the shell to exit', async () => {
+  const root = trackRoot(makeLifecycleTempRoot())
+  const manager = trackRunner(new PtyManager())
+  const prompt = once(manager, 'data')
+  const exit = once(manager, 'exit')
+  vi.stubEnv('SHELL', '/bin/bash')
+  try {
+    const id = manager.create('shell', root, undefined, {
+      env: { HOME: root, PS1: 'ready> ', HISTFILE: '/dev/null' }
+    })
+    await prompt
+    await manager.killAndWait(id)
+    expect(manager.isAlive(id)).toBe(false)
+    expect(manager.getActiveCount()).toBe(0)
+    expect((await exit)[0].signal).not.toBe(String(constants.signals.SIGKILL))
+  } finally {
+    vi.unstubAllEnvs()
+  }
+}, 20_000)
+
+it.runIf(process.platform !== 'win32' && existsSync('/bin/bash'))('lets command terminal cleanup finish on SIGTERM', async () => {
+  const root = trackRoot(makeLifecycleTempRoot())
+  const manager = trackRunner(new PtyManager())
+  const ready = once(manager, 'data')
+  vi.stubEnv('SHELL', '/bin/bash')
+  try {
+    const id = manager.create(
+      'command', root,
+      "trap 'read -t 0.1; echo done > cleaned; exit 0' TERM; echo ready; read -r"
+    )
+    await ready
+    await manager.killAndWait(id)
+    expect(existsSync(join(root, 'cleaned'))).toBe(true)
+  } finally {
+    vi.unstubAllEnvs()
+  }
+}, 20_000)
 
 describe.runIf(process.platform === 'win32')('Windows terminal close', () => {
   it('closes an idle PowerShell terminal well before the forced-stop point of a 15 s stop', async () => {

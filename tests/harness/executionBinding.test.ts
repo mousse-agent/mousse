@@ -353,6 +353,27 @@ describe('execution bindings', () => {
     expect(forgotten).toEqual([thread.id])
   })
 
+  it('two accounts of one agent listing the same model: a thread runs on the one it names, from its first turn and after a switch', async () => {
+    stored = { ...(stored as Record<string, unknown>), 'claude:claude-2': { driver: 'claude', enabled: true } }
+    const second = { instanceId: 'claude:claude-2', llmProvider: 'claude-subscription', model: 'sonnet' }
+    // A new thread made on the second account.
+    const fresh = store.createThread('made on the second')
+    orch.setThreadModelOverride(fresh.id, second)
+    await orch.send('one', false, { threadId: fresh.id, clientRequestId: 'fresh-1' })
+    // A thread on the first account, switched to the second between two turns.
+    const switched = store.createThread('switched to the second')
+    orch.setThreadModelOverride(switched.id, { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'sonnet' })
+    await orch.send('one', false, { threadId: switched.id, clientRequestId: 'switched-1' })
+    orch.setThreadModelOverride(switched.id, second)
+    later()
+    await orch.send('two', false, { threadId: switched.id, clientRequestId: 'switched-2' })
+
+    expect(adapter.turns.map((turn) => [turn.instanceId, turn.model])).toEqual([['claude:claude-2', 'sonnet'], ['claude', 'sonnet'], ['claude:claude-2', 'sonnet']])
+    const bound = (threadId: string) => engine.listRuns(threadId).sort((a, b) => a.ordinal - b.ordinal).map((run) => bindingOf(run.runId)?.instanceId)
+    expect(bound(fresh.id)).toEqual(['claude:claude-2'])
+    expect(bound(switched.id)).toEqual(['claude', 'claude:claude-2'])
+  })
+
   it('a session made by another kind of agent is never resumed, even under the same instance id', async () => {
     const thread = store.createThread('same id, other agent')
     orch.setThreadModelOverride(thread.id, { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'sonnet' })

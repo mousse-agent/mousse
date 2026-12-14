@@ -14,6 +14,12 @@
   opacity: 0.75;
 }
 
+/* Which account of the provider runs it, when it has more than one ("· Antigravity 2"): quiet, like the level. */
+.composer-model-btn-account {
+  font-weight: 400;
+  opacity: 0.75;
+}
+
 /* A Fast thread: a lightning icon between the name and the level, in the level's weight and colour. */
 .composer-model-btn-speed {
   display: inline-block;

@@ -49,7 +49,7 @@ import { botIdentityLine, type BotFacePicture, type BotProfileFacts } from '../p
 import { botDeviceAllowed, DEFAULT_BOT_DEVICE_ACCESS } from '../../../shared/bots/personal/deviceAccess'
 import { BOT_COMMANDS_OPEN, BOT_HELD_POWER_TEXT, subagentHold, type BotHeldPower, type BotRuntimeHold, type BotSubagentHold } from '../../../shared/bots/personal/subagentHold'
 import type { BotAuthority, BotCheck, BotCheckDenied, BotMcpTool, BotSubagents, BotSubagentView, BotThreadRole, BotThreads, NormalisedCall, WallReason } from '../../../shared/bots/personal/authority'
-import { launchedActive, type BotChatMessage, type BotChip, type BotError, type BotLaunchedThread, type BotPermissionItem, type BotThreadSender } from '../../../shared/bots/personal/chat'
+import { launchedActive, type BotBrowserTabSummary, type BotChatMessage, type BotChip, type BotError, type BotLaunchedThread, type BotPermissionItem, type BotThreadSender } from '../../../shared/bots/personal/chat'
 import { endedLine, jobAskerOf, jobStateOf, jobStep, type JobThreadView } from '../jobs'
 import { BOT_JOB_ENDED, jobLine, jobNoticeInput, jobNoticeLabel, relatedJobsLine, THREAD_MESSAGE_KEY_PREFIX, threadMessageInput, type BotJob, type BotJobState, type JobSetupFailure } from '../../../shared/bots/personal/jobs'
 import { threadLink } from '../../../shared/threadLink'
@@ -5555,6 +5555,25 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   private facePictureOf(botId: string, look: KnownBotLook): BotFacePicture | undefined {
     const face = this.facePictures.current(botId)
     return face ? { path: face.path, current: facePictureShowsLook(face.key, look) } : undefined
+  }
+
+  /** The bot's open browser tab as its list entry names it (`BotSummary.browser`), or undefined; never throws. */
+  browserTab(botId: string): BotBrowserTabSummary | undefined {
+    try {
+      return this.host.browser?.listed?.(botId)
+    } catch {
+      return undefined
+    }
+  }
+
+  /** The bot's open browser tab changed (`BotTabs.setChanged`): its entry in the bots list is read again. */
+  browserTabChanged(botId: string): void {
+    try {
+      this.host.changed?.({ botId })
+      this.events.emit('changed', { botId })
+    } catch {
+      // A listener never undoes the tab's change.
+    }
   }
 
   /** The key the bot's saved face picture was drawn from, or undefined when it has none (or one Mousse didn't write). */
