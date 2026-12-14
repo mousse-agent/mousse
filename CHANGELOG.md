@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- A thread you opened before in a side panel shows its messages at once, not "Connecting" again.
 - A key pasted in a chat now gets one quiet hint to save it as a secret and never holds up Send
 - A secret an agent asks for can be answered from any of your computers, and its card clears on all of them
 - Agents can show you a saved key or share it with another thread, after you allow it on a card

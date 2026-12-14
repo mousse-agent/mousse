@@ -39,7 +39,8 @@ export function threadPaneStore(threadId: string, fork: boolean): Pick<StoreApi<
       openingThreadId: null,
       loading: busy,
       messages,
-      transcriptPending: !side.loaded[threadId],
+      // Still read with nothing to show: a copy shown before stays on screen while it is read again.
+      transcriptPending: !side.loaded[threadId] && messages.length === 0,
       transcriptFailed: null
     }
     return previous
