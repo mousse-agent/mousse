@@ -1742,9 +1742,24 @@ export class ThreadDataStore extends EventEmitter {
   private readonly listEpoch = uuidv4()
   private listSeq = 0
 
+  /** How many secret cards each thread has open (`Thread.openSecretRequests`), set by the profile's services. */
+  private openSecretRequestsOf?: (threadId: string) => number
+
+  countOpenSecretRequestsWith(count: (threadId: string) => number): void {
+    this.openSecretRequestsOf = count
+  }
+
+  /** A listed row with its open secret cards; the row as it is when there are none. Never written to disk. */
+  private withOpenSecrets(thread: Thread): Thread {
+    const count = this.openSecretRequestsOf?.(thread.id) ?? 0
+    return count > 0 ? { ...thread, openSecretRequests: count } : thread
+  }
+
   /** `listAllThreads()` with the version of the snapshot it returns, for what is sent to windows. */
   listAllThreadsVersioned(): { threads: Thread[]; version: ThreadListVersion } {
-    const threads = this.listAllThreads()
+    const listed = this.listAllThreads()
+    const count = this.openSecretRequestsOf
+    const threads = count && listed.some((thread) => count(thread.id) > 0) ? listed.map((thread) => this.withOpenSecrets(thread)) : listed
     return { threads, version: { epoch: this.listEpoch, seq: this.listSeq } }
   }
 
@@ -1754,7 +1769,8 @@ export class ThreadDataStore extends EventEmitter {
    */
   listedThreadVersioned(id: string): { thread?: Thread; version: ThreadListVersion } {
     const { version } = this.listAllThreadsVersioned()
-    return { thread: this.listedThread(id), version }
+    const thread = this.listedThread(id)
+    return { thread: thread ? this.withOpenSecrets(thread) : undefined, version }
   }
 
   listAllThreads(): Thread[] {

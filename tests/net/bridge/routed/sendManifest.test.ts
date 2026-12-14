@@ -14,7 +14,7 @@
 import { createHash } from 'node:crypto'
 import { closeSync, openSync, readFileSync, statSync, writeSync } from 'node:fs'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest'
 import { validateSendOpen } from '../../../../src/mms/bridge/routed/OwnerRoutes'
 import {
   RoutedStaging,
@@ -23,14 +23,16 @@ import {
   type ReceivedSendEvent,
   type ReceivedSendState
 } from '../../../../src/mms/bridge/routed/staging'
-import { ROUTED_STAGE_PART_BYTES, routedNetMethod, routedVersions } from '../../../../src/shared/bridge/routed'
+import { ROUTED_STAGE_ITEM_BYTES, ROUTED_STAGE_PART_BYTES, routedNetMethod, routedVersions } from '../../../../src/shared/bridge/routed'
 import { NetError, newId, type NodeId } from '../../../../src/shared/net'
 import { cleanup } from '../hub/fixture'
 import { routedOwner, testClock } from './routedFixture'
+import { cleanupAll, linked } from './routerFixture'
 import { remoteBotMethods } from '../../../../src/mms/bridge/remote/RemoteBots'
 import type { RpcContext } from '../../../../src/mms/net/contracts'
 import { createBot } from '../../../bots/botFixture'
 import { pngData } from '../../../support/imageData'
+import { MAX_BOT_CHAT_ATTACHMENT_BYTES } from '../../../../src/shared/bots/personal/methods'
 
 afterEach(async () => {
   vi.restoreAllMocks()
@@ -80,7 +82,7 @@ describe('the state of a send on the computer taking it', () => {
 })
 
 describe('routed.send.open', () => {
-  it('is advertised, and takes only a send id, a staging method and one to four values', () => {
+  it('is advertised, and takes only a send id, a staging method and one to four values (and a message\'s ten files)', () => {
     expect(routedVersions()['send.open']).toBe(1)
     const item = { size: 10, blob: digest(Buffer.from('x')) }
     expect(validateSendOpen({ send: sendId(), method: 'orchestrator.send', items: [item] }).items).toEqual([item])
@@ -88,12 +90,18 @@ describe('routed.send.open', () => {
       { send: 'snd_short', method: 'orchestrator.send', items: [item] },
       { send: sendId(), method: 'threads.rename', items: [item] },
       { send: sendId(), method: 'orchestrator.send', items: [] },
-      { send: sendId(), method: 'orchestrator.send', items: [item, item, item, item, item] },
+      { send: sendId(), method: 'files.write', items: [item, item, item, item, item] },
+      // A message's own four values and ten files sent raw with it (`sentFiles`), and no more.
+      { send: sendId(), method: 'orchestrator.send', items: Array.from({ length: 15 }, () => item) },
       { send: sendId(), method: 'orchestrator.send', items: [{ size: 0, blob: item.blob }] },
       { send: sendId(), method: 'orchestrator.send', items: [{ ...item, extra: 1 }] },
       { send: sendId(), method: 'orchestrator.send', items: [item], more: 1 }
     ])
       expect(() => validateSendOpen(bad)).toThrow(NetError)
+    // A value larger than this computer takes is the staging's to refuse, with the limit in its words.
+    const large = { size: ROUTED_STAGE_ITEM_BYTES + 1, blob: item.blob }
+    expect(validateSendOpen({ send: sendId(), method: 'orchestrator.send', items: [large] }).items).toEqual([large])
+    expect(validateSendOpen({ send: sendId(), method: 'orchestrator.send', items: Array.from({ length: 14 }, () => item) }).items).toHaveLength(14)
   })
 
   it('accepts a message once every value is in, and answers a retry with the first receipt without taking bytes again', async () => {
@@ -167,11 +175,35 @@ describe('routed.send.open', () => {
     expect(
       await openOver(f, { send: sendId(), method: 'orchestrator.send', items: [{ size: big.length, blob: digest(big) }, { size: big.length, blob: digest(Buffer.alloc(200 * 1024, 4)) }] })
     ).toMatchObject({ ok: false, error: { code: 'stage_full' } })
-    expect(await openOver(f, { send: sendId(), method: 'orchestrator.send', items: [{ size: 301 * 1024, blob: digest(big) }] })).toMatchObject({
+    // (A message's own files may be larger: `threadSentFiles.test.ts`.)
+    expect(await openOver(f, { send: sendId(), method: 'files.write', items: [{ size: 301 * 1024, blob: digest(big) }] })).toMatchObject({
       ok: false,
-      error: { code: 'stage_too_large' }
+      error: { code: 'stage_too_large', message: expect.stringContaining('300 KB') }
     })
     expect(staging!.used(f.callerNode)).toBe(before)
+  }, 120_000)
+
+  // Rows: the value leaves the disk's reserve free, exactly or not; a send opened earlier still has bytes to bring; the
+  // disk's free space can't be read.
+  it('refuses a send the disk has no room for, with nothing held, counting what earlier sends still have to bring', async () => {
+    const KiB = 1024
+    let free: number | undefined
+    const { f, staging } = await routedOwner({ staging: { diskReserve: 1000 * KiB, freeBytes: () => free } })
+    const open = (fill: number) => {
+      const bytes = Buffer.alloc(100 * KiB, fill)
+      return openOver(f, { send: sendId(), method: 'orchestrator.send', items: [{ size: bytes.length, blob: digest(bytes) }] })
+    }
+    free = 1099 * KiB
+    expect(await open(1)).toMatchObject({ ok: false, error: { code: 'stage_no_room', message: expect.stringContaining('1 MB free') } })
+    expect(staging!.used(f.callerNode)).toBe(0)
+    free = 1100 * KiB
+    opened(await open(2))
+    // None of that send's bytes are in yet, and they will take room too: a second send of the same size doesn't fit.
+    expect(await open(3)).toMatchObject({ ok: false, error: { code: 'stage_no_room' } })
+    free = 1200 * KiB
+    opened(await open(4))
+    free = undefined
+    opened(await open(5))
   }, 120_000)
 
   it('keeps what it saved across a restart of the owner, and goes on from there', async () => {
@@ -296,6 +328,32 @@ describe('routed.send.open', () => {
   }, 120_000)
 })
 
+describe('a send that takes longer than the hour', () => {
+  it('is kept with every value of it while its bytes keep coming, and goes an hour after they stop', async () => {
+    const clock = testClock()
+    const { f, staging } = await routedOwner({ staging: { saveBytes: 4 * P } as never, clock })
+    const bytes = Buffer.from(Array.from({ length: 40 * P }, (_, i) => (i * 7) % 251))
+    const other = Buffer.alloc(P, 9)
+    const manifest = { send: sendId(), method: 'orchestrator.send', items: [{ size: bytes.length, blob: digest(bytes) }, { size: other.length, blob: digest(other) }] }
+    const [first, second] = opened(staging!.openSend(manifest, f.callerNode)).items
+    // A slow link: a little more every twelve minutes, two hours in all, the second value not started.
+    const write = staging!.beginWrite(f.callerNode, first!.stage, 0, bytes.length)
+    for (let at = 0; at < bytes.length; at += 4 * P) {
+      write.write(bytes.subarray(at, at + 4 * P))
+      await write.drained!()
+      clock.advance(12 * 60_000)
+      staging!.sweep()
+    }
+    await write.commit()
+    await writeAll(staging!, f.callerNode, second!.stage, other)
+    expect(opened(staging!.openSend(manifest, f.callerNode)).state).toBe('complete')
+    // Nothing more comes for an hour: it goes.
+    clock.advance(61 * 60_000)
+    staging!.sweep()
+    expect(staging!.used(f.callerNode)).toBe(0)
+  }, 120_000)
+})
+
 /**
  * A message's files to a bot, sent with it (`bots.send.open`, the bytes on the bulk lane, then `bots.chat.send` naming
  * them as `sent`): the same send path as a thread call's values, behind the bot gate, each send bound to the device that
@@ -331,11 +389,22 @@ describe("a message's files to a bot, sent with it", () => {
     expect(gone).toMatchObject({ code: 'stream_unknown' })
     expect(staging!.used(f.callerNode)).toBe(0)
     reaches = true
-    // Refused before the call is taken: certain, never a change that may have happened.
-    const full = await failure(botCall(f, 'bots.send.open', { botId: bots!.botId, send: sendId(), items: manifestOf([file, png(250 * 1024, 2)]) }))
-    // (This link passes on no reason but a forbidden one; the engine's passes it on.)
-    expect(full).toMatchObject({ code: 'conflict' })
+    // Files that together are more than a device may hold at once, with nothing else held: too large, never "try again".
+    const together = await failure(botCall(f, 'bots.send.open', { botId: bots!.botId, send: sendId(), items: manifestOf([file, png(250 * 1024, 2)]) }))
+    expect(together).toMatchObject({ code: 'too_large' })
     expect(staging!.used(f.callerNode)).toBe(0)
+    // Refused before the call is taken: certain, never a change that may have happened. With another send holding room,
+    // one that would fit alone is refused as full for now.
+    await botCall(f, 'bots.send.open', { botId: bots!.botId, send: sendId(), items: manifestOf([file]) })
+    const held = staging!.used(f.callerNode)
+    expect(held).toBeGreaterThan(0)
+    const full = await failure(botCall(f, 'bots.send.open', { botId: bots!.botId, send: sendId(), items: manifestOf([png(250 * 1024, 3)]) }))
+    // (This link passes on no reason or words but a forbidden one's; the engine's passes them on.)
+    expect(full).toMatchObject({ code: 'conflict' })
+    // A file over the 2 GiB a bot takes from another device: too large, said so before the call is taken.
+    const huge = await failure(botCall(f, 'bots.send.open', { botId: bots!.botId, send: sendId(), items: [{ size: 2 * 1024 ** 3 + 1, blob: digest(file) }] }))
+    expect(huge).toMatchObject({ code: 'too_large' })
+    expect(staging!.used(f.callerNode)).toBe(held)
   }, 120_000)
 
   it('takes the message only once every file is in, with the files attached; the same request again answers the first message', async () => {
@@ -371,6 +440,28 @@ describe("a message's files to a bot, sent with it", () => {
     expect(chat()).toHaveLength(1)
   }, 120_000)
 
+  it("takes a file far over the 50 MiB it took before, and links it into the bot's files instead of copying it", async () => {
+    const { f, staging, stagingFolder, bots } = await routedOwner({ staging: {}, bots: {} })
+    const { botId } = bots!
+    // Over the 50 MiB a file sent to a bot could be before; the larger sizes run in `largeSend.test.ts`.
+    const file = png(MAX_BOT_CHAT_ATTACHMENT_BYTES + 3 * P + 17, 5)
+    const first = (await botCall(f, 'bots.send.open', { botId, send: sendId(), items: manifestOf([file]) })) as Opened
+    const stage = first.items[0]!.stage
+    await writeAll(staging!, f.callerNode, stage, file, 0, 1024 * 1024)
+    const arrived = statSync(join(stagingFolder!, stage))
+    const taken = (await botCall(f, 'bots.chat.send', { botId, text: 'Clip', clientRequestId: 'large-1', sent: [{ stage, name: 'clip.mp4' }] })) as {
+      message: { attachments: Array<{ name: string; path: string }> }
+    }
+    expect(taken.message.attachments.map((attached) => attached.name)).toEqual(['clip.mp4'])
+    const copy = join(bots!.f.bots.service.filesFolderOf(botId), taken.message.attachments[0]!.path)
+    // The bot's copy is the very file that arrived, not its bytes read and written again; and it is whole.
+    expect(statSync(copy).ino).toBe(arrived.ino)
+    expect(digest(readFileSync(copy))).toBe(digest(file))
+    // The staged file is let go of, and the bot's copy stays.
+    expect(staging!.used(f.callerNode)).toBe(0)
+    expect(statSync(copy).size).toBe(file.length)
+  }, 120_000)
+
   it("never lets another bot's message, another device's, or a thread call take a send's files", async () => {
     const { f, staging, bots, call, thread } = await routedOwner({ staging: {}, bots: {} })
     const { botId } = bots!
@@ -394,5 +485,17 @@ describe("a message's files to a bot, sent with it", () => {
     // Still the device's, whole and unused: its own message takes it.
     expect(await botCall(f, 'bots.chat.send', { botId, text: 'Mine', clientRequestId: 'own', sent })).toMatchObject({ message: { attachments: [{ name: 'a.png' }] } })
     expect(bots!.f.bots.service.chatList(other, {}).messages.some((row) => row.text === 'Mine')).toBe(false)
+  }, 120_000)
+})
+
+describe('a computer of the user’s', () => {
+  afterAll(cleanupAll)
+  it('says in net.info how large the files of a message to a bot or a thread here may be', async () => {
+    const t = await linked()
+    const info = (await t.caller.net.session(t.node).rpc('net.info', {}, { id: newId('rpc'), deadlineMs: 15_000 })) as { botFiles?: unknown; threadFiles?: { maxBytes?: unknown; sentFiles?: unknown } }
+    // What a phone reads to let a long video through: 2 GiB a file, 4 GiB a message.
+    expect(info.botFiles).toEqual({ v: 1, maxFileBytes: 2 * 1024 ** 3, maxBytes: 4 * 1024 ** 3 })
+    // A thread's files sent raw (`sentFiles`); `maxBytes` stays the 18 MiB of `files`, which older phones read.
+    expect(info.threadFiles).toMatchObject({ maxBytes: 18 * 1024 * 1024, sentFiles: { maxFileBytes: 2 * 1024 ** 3, maxBytes: 4 * 1024 ** 3 } })
   }, 120_000)
 })

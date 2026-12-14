@@ -434,7 +434,7 @@ export class MousseMainService extends MmsProfileServices {
         pasted: { vault: services.secretVault, homeFor: botId => {
           if (!services.personalBots) throw new Error('Bots are not available.')
           return services.personalBots.service.secretHome(botId)
-        } },
+        }, threadExists: threadId => Boolean(services.threads.getThread(threadId)) },
         shares: services.secretShares ? {
           share: (input) => {
             const { usableIn, ...share } = services.secretShares!.share(input)

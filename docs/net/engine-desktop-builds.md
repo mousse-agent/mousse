@@ -165,9 +165,50 @@ video to one without videos, is refused with "Update Mousse on <computer> to sen
 it files." before any setting is applied or byte uploaded. An answer to a remote
 thread's question carries no files yet.
 
+Large files and videos go raw instead, from `routed["orchestrator.send"] >= 14`
+and `routed["queue.enqueue"] >= 7`, where `net.info.threadFiles` also has
+`sentFiles: { maxFileBytes: 2147483648, maxBytes: 4294967296 }` (one file, and
+all of a message's). `threadFiles.maxBytes` stays the limit of `files`, which
+older phones read. Each file is its own value of the call's send
+(`routed.send.open`: up to 4 values of the message and 10 files, each file up
+to `maxFileBytes`, its raw bytes on the bulk lane), and the call names them:
+`sentFiles: [{ name, stage }]`, never beside `files`. The file is checked by its
+extension and first bytes as `files` are (a text file all through), kept in the
+thread's own folder (`<thread folder>/sent-files/mousse-attachments/<threadId>/
+<unique>-<name>`, linked to the file that arrived, so nothing is read whole or
+copied), and named in the `[Attached files: …]` line. A value of the send named
+in `stagedValues` is still read whole, so one over 25 MiB is refused
+`stage_too_large`. When the send is opened, a file over `maxFileBytes`, or
+values over `maxBytes` together, are refused `stage_too_large` with the limit
+in its message; a send that would leave the disk under 1 GiB free,
+`stage_no_room` with how much is free; and one that fits but not beside what
+the device already has on its way, `stage_full` (try again once those are
+sent). A computer without `sentFiles` gets `files` and the old limit.
+
 `routed.thread.attachedFile` with `{ threadId, path, offset? }` reads a file
 in that folder back in 40 KiB pages (`name`, `mime`, `size`, `offset`,
 `dataB64`, and `mtimeMs`, when the file was written), for a device that can
-read the thread. Files the user picked from elsewhere on this computer are not
+read the thread, from `<temp>` or the thread's `sent-files` folder. A file over
+25 MiB is refused `file_too_large` before any of it is read. Files the user picked from elsewhere on this computer are not
 served by it. Bot chats already take and
 serve files on their own route (`bots.send.open`, `bots.chat.file`).
+
+### Files a paired device sends to a bot
+
+A message to a bot carries its files on its own send: `bots.send.open`
+`{ botId, send, items: [{ size, blob }] }` (up to 10 files), each file's raw
+bytes on the bulk lane (`stage.put` on `mousse.put`), then `bots.chat.send`
+naming them as `sent: [{ stage, name }]`. The bytes are written to disk as
+they arrive and the file is linked into the bot's files folder, so no file is
+held in memory or copied byte by byte. `net.info` advertises the limits as
+`botFiles: { v: 1, maxFileBytes: 2147483648, maxBytes: 4294967296 }` (one
+file, and all of one message's files). An older computer has no `botFiles`
+and takes what its `bots.send.open` version says: 50 MiB a file at version 2,
+25 MiB at version 1. A larger file, or files over `maxBytes` together, are
+refused when the send is opened, before any byte: `too_large` with reason
+`stage_too_large`. The computer also refuses
+a send, before any byte, when holding it would leave less than 1 GiB free on
+its disk: `conflict` with reason `stage_no_room`, and a message that says how
+much is free. A send is kept an hour after it was opened, and for as long as
+its bytes keep coming, so a slow upload is never dropped while it moves.
+Reading a bot's file back (`bots.chat.file`) still stops at 50 MiB.

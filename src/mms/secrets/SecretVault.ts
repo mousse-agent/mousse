@@ -338,23 +338,68 @@ export class SecretVault {
    * every form it can take; while a turn that had a removed or changed value settles, that value too. Undefined when
    * the thread has none, which is every thread that never asked for a secret.
    */
-  maskerFor(threadId: string): SecretMasker | undefined {
+  maskerFor(threadId: string, except?: ReadonlySet<string>): SecretMasker | undefined {
     const ancestors = this.options.ancestorsOf?.(threadId) ?? []
     const retired = this.retiredFor(threadId, ancestors)
+    const exempt = except?.size ? except : undefined
     const cached = this.maskers.get(threadId)
-    if (cached !== undefined && !retired.length) return cached ?? undefined
+    if (cached !== undefined && !retired.length && !exempt) return cached ?? undefined
     const owners = new Set([threadId, ...ancestors])
     const meta = this.readMeta()
-    const secrets = Object.entries(meta).flatMap(([name, entry]) => {
-      if (!entry.threads.some((owner) => owners.has(owner))) return []
+    const names = new Set(Object.entries(meta).filter(([, entry]) => entry.threads.some((owner) => owners.has(owner))).map(([name]) => name))
+    // A saved secret shown to the person in this thread (`secret_read`) is masked there from then on, like its own.
+    const shown = this.readShown()
+    for (const owner of owners) for (const name of shown[owner] ?? []) names.add(name)
+    const all = [...names].flatMap((name) => {
       const value = this.value(name)
       return value ? [{ name, value }] : []
     })
-    this.remember(threadId, secrets)
-    const masker = secretMasker([...secrets, ...retired]) ?? null
+    this.remember(threadId, all)
+    // The reply that shows the person a secret they just allowed keeps it (`except`): built for that call only.
+    const secrets = exempt ? all.filter((secret) => !exempt.has(secret.name)) : all
+    // A retired copy of an exempt secret's current value is exempt too; older values stay masked.
+    const exemptValues = new Set(all.filter((secret) => exempt?.has(secret.name)).map((secret) => secret.value))
+    const masker = secretMasker([...secrets, ...retired.filter((secret) => !exemptValues.has(secret.value))]) ?? null
     // Built with retired values it is rebuilt on each call, so it drops them once the turn has settled.
-    if (!retired.length) this.maskers.set(threadId, masker)
+    if (!retired.length && !exempt) this.maskers.set(threadId, masker)
     return masker ?? undefined
+  }
+
+  /**
+   * A saved secret's value for `secret_read`, once the person allowed it: noted as shown in the thread, whose messages
+   * mask it from then on (except in the reply of the turn that showed it). Undefined when there is none.
+   */
+  reveal(name: string, threadId: string): string | undefined {
+    // A bound secret is used only by Mousse for its service; a single-use one only by its one command.
+    if (!isKeyName(name) || this.bindingFor(name) || this.readMeta()[name]?.singleUse) return undefined
+    const value = this.value(name)
+    if (value === undefined) return undefined
+    const shown = this.readShown()
+    const names = shown[threadId] ?? []
+    if (!names.includes(name)) {
+      ensurePrivateDirectory(join(this.options.profileRoot, 'secrets'))
+      atomicWriteJsonSync(this.shownPath, { ...shown, [threadId]: [...names, name] }, { mode: 0o600 })
+      // Its subagents mask it too: every cached masker is rebuilt.
+      this.maskers.clear()
+    }
+    this.markUsed(name)
+    return value
+  }
+
+  private get shownPath(): string {
+    return join(this.options.profileRoot, 'secrets', 'shown.json')
+  }
+
+  private readShown(): Record<string, string[]> {
+    try {
+      const parsed: unknown = JSON.parse(readFileSync(this.shownPath, 'utf8'))
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
+      const out: Record<string, string[]> = {}
+      for (const [threadId, names] of Object.entries(parsed)) if (Array.isArray(names)) out[threadId] = names.filter(isKeyName)
+      return out
+    } catch {
+      return {}
+    }
   }
 
   /**

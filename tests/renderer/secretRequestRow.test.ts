@@ -39,7 +39,7 @@ describe('a secret request in the transcript', () => {
   })
 
   it('reads no name from a result that stored nothing', () => {
-    for (const outcome of [{ kind: 'declined' }, { kind: 'ended', why: 'timed_out' }, { kind: 'ended', why: 'stopped' }] as SecretRequestOutcome[]) {
+    for (const outcome of [{ kind: 'declined' }, { kind: 'waiting' }, { kind: 'ended', why: 'stopped' }] as SecretRequestOutcome[]) {
       expect(secretNameFromResult(secretOutcomeText(outcome).text)).toBeUndefined()
     }
   })
@@ -52,6 +52,12 @@ describe('a secret request in the transcript', () => {
     const earlier = 'The user gave the secret. It is kept by Mousse as GITHUB_TOKEN (for 24 hours); you never see its value.'
     expect(show(earlier, 'success')).toContain('as GITHUB_TOKEN.')
     expect(show([{ type: 'text', text: secretOutcomeText(OUTCOMES[0][1]).text }], 'success')).toContain('as GITHUB_TOKEN.')
+  })
+
+  it('shows a request the agent stopped waiting on as not answered in time, without pointing at a card', () => {
+    const line = show(secretOutcomeText({ kind: 'waiting' }).text, 'success')
+    expect(line).toContain('Not answered in time.')
+    expect(line).not.toContain('card above')
   })
 
   it('shows a declined request as not given', () => {

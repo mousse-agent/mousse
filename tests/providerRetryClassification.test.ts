@@ -276,3 +276,38 @@ describe('the status forms runtimes report a refusal in', () => {
     expect(providerReportedError('Model not available', { status: 400 })).toMatchObject({ message: '400 · Model not available' })
   })
 })
+
+describe('a gateway refusal whose cause is the upstream rate limit', () => {
+  const GATEWAY = "[provider_api_error] 503 · auth_unavailable: no auth available (providers=claude, model=claude-opus-5-5; last upstream error: rate_limit_error: This request would exceed your account's rate limit. Please try again later.); check Claude auth/key session and cooldown state via /v0/management/auth-files. This is a server-side issue, usually temporary — try again in a moment. If it persists, check your inference gateway (100.89.27.27:8317)."
+
+  it('is an estimated usage limit, not an outage', () => {
+    const error = normalizeProviderError(new Error(GATEWAY), 'claude')
+    expect(error.code).toBe('provider_usage_limit')
+    expect(readUsageLimit(error)).toMatchObject({ provider: 'claude', estimated: true })
+  })
+
+  it('uses a reset time the text names', () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(Date.parse('2026-10-01T00:00:00Z'))
+    try {
+      expect(readUsageLimit(normalizeProviderError(new Error(`${GATEWAY} (reset after 1h30m)`), 'claude'))).toEqual({ provider: 'claude', resetsAt: '2026-10-01T01:30:00.000Z', estimated: false })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('a plain auth_unavailable stays a gateway outage', () => {
+    expect(normalizeProviderError(new Error('503 auth_unavailable: no auth available (providers=claude)'), 'claude').code).toBe('provider_unavailable')
+  })
+})
+
+describe('a reset time in a gateway refusal', () => {
+  const CAUSE = "503 auth_unavailable (last upstream error: rate_limit_error: This request would exceed your account's rate limit.)"
+
+  it('a malformed or huge reset is read quickly and falls back to an estimate', () => {
+    const started = Date.now()
+    expect(readUsageLimit(normalizeProviderError(new Error(`${CAUSE} (reset after ${' '.repeat(5000)}x`), 'claude'))).toMatchObject({ estimated: true })
+    expect(Date.now() - started).toBeLessThan(500)
+    expect(readUsageLimit(normalizeProviderError(new Error(`${CAUSE} (reset after 999999999h)`), 'claude'))).toMatchObject({ estimated: true })
+  })
+})

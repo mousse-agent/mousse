@@ -2,7 +2,7 @@ import { repositoryIdentitiesFor } from '../bridge/remote/repositoryIdentity'
 import { turnRunOf } from '../bridge/remote/turnRun'
 import { refreshProjectOrigin, withProjectOrigin } from '../sourceControl/projectOrigin'
 import { readProjectRemotes } from '../sourceControl/projectSource'
-import { readThreadFilePage } from '../bridge/routed/threadFiles'
+import { readThreadFilePage, sentThreadFilesRoot, threadAttachmentsRoot } from '../bridge/routed/threadFiles'
 import { handedFileState, readHandedFilePiece } from '../handedFiles/read'
 import { handedFilesOf } from '../../shared/handedFiles'
 import { REMOTE_BOT_FILE_BYTES } from '../../shared/bots/personal/remoteFiles'
@@ -72,7 +72,7 @@ import { OwnerNameRefused } from '../settings/OwnerAddress'
 import type { ScheduledConfigSection } from '../config/types'
 import { AppError, createErrorProvider, knownAppError } from '../../shared/errors'
 import type { DiscardedCopy, GitOperationHandle } from '../git/GitService'
-import { listClaimedQueue, listPendingQueue, QueueConflictError, QueueValidationError } from '../queue/ThreadMessageQueue'
+import { listClaimedQueue, listPendingQueue, personSteerRefusal, QueueConflictError, QueueValidationError } from '../queue/ThreadMessageQueue'
 import { readDurableQueue } from '../queue/durableQueue'
 import { describeQuestionAnswers, formatQuestionAnswersMessage, formatQuestionDismissMessage } from '../orchestrator/OrchestratorService'
 import { answerMessageImages, answersWithImagePaths, attachmentsForQuestions, removeAnswerImages, saveAnswerImages } from '../orchestrator/questionAttachments'
@@ -3417,7 +3417,8 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const path = asString(p.path, 'path', 4096)
       const offset = asOptionalBoundedInt(p.offset, 'offset', { min: 0, max: REMOTE_BOT_FILE_BYTES }) ?? 0
       if (!ctx.mms.threads.getThread(threadId)) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
-      return await readThreadFilePage(threadId, path, offset)
+      // Kept in `<temp>` (pasted here, or sent as `files`) or in the thread's own folder (sent raw, `sentFiles`).
+      return await readThreadFilePage(threadId, path, offset, [threadAttachmentsRoot(), sentThreadFilesRoot(ctx.mms.threads.getThreadDir(threadId))])
     }
     case 'thread.replyImage': {
       // A picture file a reply shows by its path (`![…](C:\…\shot.png)`, `<img src="C:\…\shot.png">`), in pieces. Only a
@@ -4127,7 +4128,14 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const limit = deviceLimit(ctx)
       // A thread released from memory is read off the event loop before the Steer reaches it.
       if (!ctx.mms.orchestrator.hasSession(threadId) && ctx.mms.threads.getThread(threadId)) await ctx.mms.orchestrator.ensureSessionLoaded(threadId).catch(() => undefined)
-      const sent = queueRpc(() => ctx.mms.orchestrator.promoteQueueItem(threadId, itemId, { expectedRevision, expectedRunId, sender: turnSenderOf(ctx), ...(limit ? { permissionCeiling: limit } : {}) }))
+      // A refusal says why in plain words, with its stable code (`personSteerRefusal`).
+      const sent = queueRpc(() => {
+        try {
+          return ctx.mms.orchestrator.promoteQueueItem(threadId, itemId, { expectedRevision, expectedRunId, sender: turnSenderOf(ctx), ...(limit ? { permissionCeiling: limit } : {}) })
+        } catch (error) {
+          throw personSteerRefusal(error)
+        }
+      })
       return { ok: sent.ok, ...(sent.notice ? { notice: sent.notice } : {}), items: withImageBudget(ctx.mms.orchestrator.listQueue(threadId)) }
     }
     case 'orchestrator.contextUsage': {

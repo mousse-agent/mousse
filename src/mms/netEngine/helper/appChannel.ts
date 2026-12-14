@@ -116,6 +116,8 @@ interface ReceiveStream {
   /** Credit granted to the helper for this stream and not yet used. */
   outstanding: number
   finished: boolean
+  /** Its reader takes no more for now (`pauseReceiving`): the helper is given no more credit for it. */
+  paused?: boolean
 }
 
 type Json = Record<string, unknown>
@@ -502,6 +504,23 @@ export class AppChannel {
   }
 
   /**
+   * The reader of a stream takes no more for now: the helper is given no more credit for it, so once it has used what
+   * it holds it reads no more of the stream and its sender waits. What the helper already holds credit for still
+   * arrives. `resumeReceiving` gives it its share again.
+   */
+  pauseReceiving(handle: number): void {
+    const stream = this.receiving.get(handle)
+    if (stream) stream.paused = true
+  }
+
+  resumeReceiving(handle: number): void {
+    const stream = this.receiving.get(handle)
+    if (!stream?.paused) return
+    stream.paused = false
+    this.topUp(handle)
+  }
+
+  /**
    * Keeps a stream's credit at its share, as far as the budget (and, for bulk, the reserve) allows. Every stream
    * keeps at least the helper's read-ahead whatever the budget: the helper never reads a stream with less, so open
    * streams that sit idle (each connection's hello and subscriptions) would otherwise hold the whole budget and
@@ -509,7 +528,7 @@ export class AppChannel {
    */
   private topUp(handle: number): void {
     const stream = this.receiving.get(handle)
-    if (!stream || stream.finished || this.closed) return
+    if (!stream || stream.finished || stream.paused || this.closed) return
     const limits = engineLimits()
     const room =
       limits.appCreditBudgetBytes - (stream.cls === 'bulk' ? limits.appInteractiveReserveBytes : 0) - this.granted

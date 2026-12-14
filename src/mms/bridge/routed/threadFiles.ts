@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { BigIntStats } from 'node:fs'
-import { lstat, mkdir, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises'
+import { constants, statfsSync } from 'node:fs'
+import { copyFile, link, lstat, mkdir, open, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join } from 'node:path'
 import { NetError } from '../../../shared/net'
@@ -14,15 +15,27 @@ import {
   THREAD_FILES_MAX_BYTES,
   THREAD_FILE_NAME_MAX,
   THREAD_FILE_TYPES,
+  THREAD_SENT_FILE_BYTES,
+  THREAD_SENT_FILES_FOLDER,
   threadFileExtension,
   type ThreadFileKind
 } from '../../../shared/bridge/threadFiles'
+import { isStageId, ROUTED_STAGE_DISK_RESERVE_BYTES } from '../../../shared/bridge/routed'
+import { stageNoRoomText } from '../../../shared/net/errors'
 import { DomainRpcError } from '../../protocol/domainRegistry'
 import { looksLikeSvg, readBotFilePage, type BotFilePage } from '../remote/botFiles'
 
 /** `<temp>/mousse-attachments`, where every thread's attached files are kept. */
 export function threadAttachmentsRoot(temp = tmpdir()): string {
   return join(temp, THREAD_ATTACHMENTS_FOLDER)
+}
+
+/**
+ * `<thread folder>/sent-files/mousse-attachments`, where a thread's files sent raw with a message (`sentFiles`) are kept,
+ * each in `<root>/<threadId>/<unique>-<name>`: with the thread, so they go wherever its folder goes.
+ */
+export function sentThreadFilesRoot(threadDir: string): string {
+  return join(threadDir, THREAD_SENT_FILES_FOLDER, THREAD_ATTACHMENTS_FOLDER)
 }
 
 const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/
@@ -42,8 +55,12 @@ function isText(bytes: Buffer): boolean {
   }
 }
 
-/** Whether a file's bytes are what its extension says (`ThreadFileKind`). */
-export function bytesMatchKind(kind: ThreadFileKind, bytes: Buffer): boolean {
+/**
+ * Whether a file's bytes are what its extension says (`ThreadFileKind`). `bytes` may be the first bytes of a larger file
+ * of `total` bytes (`THREAD_FILE_HEAD_BYTES` of it): a box that says it runs past them must still end inside the file.
+ * A text file is judged by all of its bytes (`fileMatchesKind` reads a large one a piece at a time).
+ */
+export function bytesMatchKind(kind: ThreadFileKind, bytes: Buffer, total = bytes.length): boolean {
   const starts = (hex: string, at = 0) => bytes.length >= at + hex.length / 2 && bytes.subarray(at, at + hex.length / 2).equals(Buffer.from(hex, 'hex'))
   switch (kind) {
     case 'pdf':
@@ -64,10 +81,10 @@ export function bytesMatchKind(kind: ThreadFileKind, bytes: Buffer): boolean {
     case 'text':
       return isText(bytes) && !looksLikeSvg(bytes, true)
     case 'mp4':
-      return isVideoFtyp(bytes)
+      return isVideoFtyp(bytes, total)
     case 'mov':
       // Newer QuickTime files start like MP4; older ones with their movie, media data or padding atom.
-      return isVideoFtyp(bytes) || firstBox(bytes, ['moov', 'mdat', 'wide']) !== undefined
+      return isVideoFtyp(bytes, total) || firstBox(bytes, ['moov', 'mdat', 'wide'], total) !== undefined
     case 'webm':
       // The document type of the EBML header, whole: not another Matroska file.
       return ebmlDocType(bytes) === 'webm'
@@ -77,19 +94,19 @@ export function bytesMatchKind(kind: ThreadFileKind, bytes: Buffer): boolean {
 }
 
 /**
- * The ISO base media / QuickTime box `bytes` start with, if it is one of `types` and fits in the file: a 32-bit
- * big-endian size of at least its 8-byte header, 1 for a 64-bit size after the type, or 0 for "to the end".
+ * The ISO base media / QuickTime box `bytes` start with, if it is one of `types` and fits in the file of `total` bytes: a
+ * 32-bit big-endian size of at least its 8-byte header, 1 for a 64-bit size after the type, or 0 for "to the end".
  */
-function firstBox(bytes: Buffer, types: readonly string[]): { header: number; size: number } | undefined {
+function firstBox(bytes: Buffer, types: readonly string[], total = bytes.length): { header: number; size: number } | undefined {
   if (bytes.length < 8 || !types.includes(bytes.subarray(4, 8).toString('latin1'))) return undefined
   const size = bytes.readUInt32BE(0)
-  if (size === 0) return { header: 8, size: bytes.length }
+  if (size === 0) return { header: 8, size: total }
   if (size === 1) {
     if (bytes.length < 16) return undefined
     const large = bytes.readBigUInt64BE(8)
-    return large >= 16n && large <= BigInt(bytes.length) ? { header: 16, size: Number(large) } : undefined
+    return large >= 16n && large <= BigInt(total) ? { header: 16, size: Number(large) } : undefined
   }
-  return size >= 8 && size <= bytes.length ? { header: 8, size } : undefined
+  return size >= 8 && size <= total ? { header: 8, size } : undefined
 }
 
 /** The `ftyp` brands of MP4, M4V and QuickTime video, and the ISO base media ones they are written with. */
@@ -103,15 +120,15 @@ const IMAGE_BRANDS: ReadonlySet<string> = new Set(['mif1', 'mif2', 'msf1', 'miaf
  * Whether `bytes` start with the `ftyp` box of a video: its major brand is not an image's, and it or one of the
  * compatible brands is a video brand. An AVIF or HEIC image named as a video is refused.
  */
-function isVideoFtyp(bytes: Buffer): boolean {
-  const box = firstBox(bytes, ['ftyp'])
+function isVideoFtyp(bytes: Buffer, total = bytes.length): boolean {
+  const box = firstBox(bytes, ['ftyp'], total)
   // The major brand and minor version come first.
-  if (!box || box.size < box.header + 8) return false
+  if (!box || box.size < box.header + 8 || box.header + 8 > bytes.length) return false
   const brandAt = (at: number) => bytes.subarray(at, at + 4).toString('latin1')
   const major = brandAt(box.header)
   if (IMAGE_BRANDS.has(major)) return false
   if (VIDEO_BRANDS.has(major)) return true
-  for (let at = box.header + 8; at + 4 <= box.size; at += 4) if (VIDEO_BRANDS.has(brandAt(at))) return true
+  for (let at = box.header + 8; at + 4 <= Math.min(box.size, bytes.length); at += 4) if (VIDEO_BRANDS.has(brandAt(at))) return true
   return false
 }
 
@@ -209,6 +226,156 @@ export function checkThreadFiles(value: unknown): CheckedThreadFile[] {
   return files
 }
 
+/** The disk's free bytes were too few for a copy (`keepSentThreadFiles`). */
+class NoRoom extends Error {
+  constructor(readonly free: number) {
+    super('no room')
+  }
+}
+
+/** Bytes free on the disk of `folder`; undefined when unreadable. */
+function diskFree(folder: string): number | undefined {
+  try {
+    const disk = statfsSync(folder)
+    return disk.bavail * disk.bsize
+  } catch {
+    return undefined
+  }
+}
+
+/** How much of a sent file's start is read to tell what it holds: every kind but text is told by these. */
+export const THREAD_FILE_HEAD_BYTES = 64 * 1024
+/** How much of a sent text file is read at once to check it is text through to its end. */
+const TEXT_CHECK_BYTES = 1024 * 1024
+
+/** One file a routed send names as sent raw with it (`sentFiles`): its name, and the value of the send that holds it. */
+export interface SentThreadFile {
+  name: string
+  stage: string
+}
+
+/**
+ * A routed send's `sentFiles` checked: 1 to `THREAD_FILES_MAX` of `{ name, stage }`, each a name and the id of a value
+ * of the call's send, no id twice. Their bytes are checked when they are kept (`keepSentThreadFiles`).
+ */
+export function checkSentThreadFiles(value: unknown): SentThreadFile[] {
+  if (!Array.isArray(value) || value.length < 1 || value.length > THREAD_FILES_MAX)
+    throw refused('invalid_params', `A message carries 1 to ${THREAD_FILES_MAX} files.`)
+  const files = value.map((file: unknown) => {
+    const entry = file as { name?: unknown; stage?: unknown } | null
+    if (
+      !entry ||
+      typeof entry !== 'object' ||
+      Array.isArray(entry) ||
+      Object.keys(entry).sort().join() !== 'name,stage' ||
+      typeof entry.name !== 'string' ||
+      !entry.name.trim() ||
+      entry.name.length > THREAD_FILE_NAME_MAX ||
+      !isStageId(entry.stage)
+    )
+      throw refused('invalid_params', 'Each sent file is { name, stage }: its name and the value of the send that holds it.')
+    return { name: entry.name, stage: entry.stage }
+  })
+  if (new Set(files.map((file) => file.stage)).size !== files.length) throw refused('invalid_params', 'Each sent file names its own value.')
+  return files
+}
+
+/**
+ * Whether the file at `path`, of `size` bytes, holds what an extension of `kind` says, from its first
+ * `THREAD_FILE_HEAD_BYTES`; a text file is read through to its end, a piece at a time, as it must be text all through.
+ * Never read whole into memory.
+ */
+async function fileMatchesKind(kind: ThreadFileKind, path: string, size: number): Promise<boolean> {
+  const handle = await open(path, 'r')
+  try {
+    const head = Buffer.alloc(Math.min(size, THREAD_FILE_HEAD_BYTES))
+    const { bytesRead } = await handle.read(head, 0, head.length, 0)
+    if (bytesRead !== head.length) return false
+    if (kind !== 'text' || size <= head.length) return bytesMatchKind(kind, head, size)
+    if (looksLikeSvg(head, false)) return false
+    // UTF-16 with a byte-order mark: whole code units. UTF-8: no zero byte, and valid across the pieces' edges.
+    if ((head[0] === 0xff && head[1] === 0xfe) || (head[0] === 0xfe && head[1] === 0xff)) return size % 2 === 0
+    const decoder = new TextDecoder('utf-8', { fatal: true })
+    const piece = Buffer.alloc(Math.min(size, TEXT_CHECK_BYTES))
+    try {
+      for (let at = 0; at < size; ) {
+        const { bytesRead: read } = await handle.read(piece, 0, Math.min(piece.length, size - at), at)
+        if (!read) return false
+        const bytes = piece.subarray(0, read)
+        if (bytes.includes(0)) return false
+        decoder.decode(bytes, { stream: true })
+        at += read
+      }
+      decoder.decode()
+    } catch {
+      return false
+    }
+    return true
+  } finally {
+    await handle.close()
+  }
+}
+
+/**
+ * Keeps files sent raw with a message (`sentFiles`), whose bytes are already on this disk where the send's values are
+ * (`files`: each one's name and that path): each checked as `checkThreadFiles` checks a file (a type the thread takes by
+ * its name, holding what that type holds by its bytes, at most `THREAD_SENT_FILE_BYTES`), then put in the thread's own
+ * folder (`sentThreadFilesRoot`) under a new name of its own, readable by this user only. Each is linked to the file
+ * that arrived, so no byte is read or written however large it is, and copied off the service's own turn only where the
+ * disk can't link it. Refusals are certain: nothing has been kept when one is thrown.
+ */
+export async function keepSentThreadFiles(
+  threadId: string,
+  threadDir: string,
+  files: ReadonlyArray<{ name: string; path: string }>
+): Promise<KeptThreadFiles> {
+  if (!THREAD_ATTACHMENTS_THREAD.test(threadId)) throw refused('invalid_params', 'That thread takes no files.')
+  const checked: Array<{ name: string; path: string }> = []
+  for (const file of files) {
+    const name = attachmentFileName(file.name)
+    const kind = THREAD_FILE_TYPES[threadFileExtension(name)]
+    if (!kind) throw refused('file_unsupported', `${name} is not a type a thread takes from another device.`, { file: name })
+    const size = (await stat(file.path).catch(() => undefined))?.size
+    if (size === undefined) throw refused('stage_not_found', 'That staged value is no longer held. Send it again.')
+    if (!size) throw refused('file_unsupported', `${name} is empty.`, { file: name })
+    if (size > THREAD_SENT_FILE_BYTES)
+      throw refused('file_too_large', `${name} is larger than the ${THREAD_SENT_FILE_BYTES / 1024 ** 3} GB a thread takes from another device.`, { file: name })
+    if (!(await fileMatchesKind(kind, file.path, size))) throw refused('file_unsupported', `${name} doesn't hold what its name says.`, { file: name })
+    checked.push({ name, path: file.path })
+  }
+  const folder = join(sentThreadFilesRoot(threadDir), threadId)
+  const written: string[] = []
+  const discard = async () => {
+    await Promise.all(written.map((path) => rm(path, { force: true }).catch(() => undefined)))
+  }
+  try {
+    await mkdir(folder, { recursive: true, mode: 0o700 })
+    // A link put where the folder goes would send the files elsewhere.
+    if (!(await lstat(folder)).isDirectory()) throw new Error('not a folder')
+    const entries: Array<AttachedFileEntry & { path: string }> = []
+    for (const file of checked) {
+      const path = join(folder, `${randomUUID().slice(0, 8)}-${file.name}`)
+      try {
+        await link(file.path, path)
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw error
+        // The disk can't link it: the copy may be as large as the file, so the disk must keep its reserve after it.
+        const free = diskFree(folder)
+        if (free !== undefined && free - (await stat(file.path)).size < ROUTED_STAGE_DISK_RESERVE_BYTES) throw new NoRoom(free)
+        await copyFile(file.path, path, constants.COPYFILE_EXCL)
+      }
+      written.push(path)
+      entries.push({ name: file.name, path })
+    }
+    return { entries, discard }
+  } catch (error) {
+    await discard()
+    if (error instanceof NoRoom) throw refused('file_unavailable', stageNoRoomText(error.free), { freeBytes: Math.max(0, Math.floor(error.free)) })
+    const code = (error as NodeJS.ErrnoException | undefined)?.code
+    throw refused('file_unavailable', code === 'ENOSPC' || code === 'EDQUOT' ? 'The computer has no room for these files.' : 'The computer could not keep these files.')
+  }
+}
+
 /** Removes thread folders in `root` untouched longer than `THREAD_ATTACHMENTS_KEEP_MS`, as a paste here does. */
 async function sweep(root: string, now: number): Promise<void> {
   let entries: string[]
@@ -296,20 +463,30 @@ function msOf(ns: bigint): number {
 
 /**
  * A page of a file in the thread's attachment folder, for another device: only a file directly in
- * `<root>/<threadId>` (a file pasted into the thread here, or one a device sent with a message), reached by its real
- * path, never through a link, never SVG, at most `REMOTE_BOT_FILE_BYTES`, in pages of `REMOTE_BOT_FILE_PAGE_BYTES`.
+ * `<root>/<threadId>` for one of `roots` (a file pasted into the thread here, or one a device sent with a message, in
+ * `<temp>` or in the thread's own folder), reached by its real path, never through a link, never SVG, at most
+ * `REMOTE_BOT_FILE_BYTES`, in pages of `REMOTE_BOT_FILE_PAGE_BYTES`. A larger file is refused (`file_too_large`) before
+ * any of it is read.
  */
-export async function readThreadFilePage(threadId: string, path: string, offset = 0, root = threadAttachmentsRoot()): Promise<BotFilePage & { mtimeMs?: number }> {
+export async function readThreadFilePage(
+  threadId: string,
+  path: string,
+  offset = 0,
+  roots: string | readonly string[] = threadAttachmentsRoot()
+): Promise<BotFilePage & { mtimeMs?: number }> {
   const missing = () => refused('file_not_found', 'That file is no longer on the computer.')
   if (!THREAD_ATTACHMENTS_THREAD.test(threadId) || !isAbsolute(path)) throw missing()
-  const folder = join(root, threadId)
-  let same: boolean
+  let folder: string | undefined
   try {
-    same = (await realpath(dirname(path))) === (await realpath(folder))
+    const at = await realpath(dirname(path))
+    for (const root of typeof roots === 'string' ? [roots] : roots) {
+      const candidate = join(root, threadId)
+      if ((await realpath(candidate).catch(() => undefined)) === at) folder = candidate
+    }
   } catch {
     throw missing()
   }
-  if (!same) throw missing()
+  if (!folder) throw missing()
   // Each page says when the file was written, so a reader can tell a changed file from the copy it keeps, and pages of
   // two versions apart. The file at the path before the read, the file the read opened, and the file at the path after
   // it must be one file in one version, or the page is refused: its bytes are never sent with another version's time,

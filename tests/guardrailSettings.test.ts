@@ -20,7 +20,7 @@ describe('the guardrail settings', () => {
   afterEach(() => rmSync(home, { recursive: true, force: true }))
 
   it('default to a nudge at 50, no pause, 100 bot messages, 16,000 characters and 7 days', () => {
-    expect(getDefaultSettings().guardrails).toEqual({ chainNudgeAt: 50, chainPauseAt: 0, botExchangeLimit: 100, botMessageMaxChars: 16_000, commandMaxHours: 168 })
+    expect(getDefaultSettings().guardrails).toEqual({ chainNudgeAt: 50, chainPauseAt: 0, botExchangeLimit: 100, botMessageMaxChars: 16_000, commandMaxHours: 168, secretWaitMinutes: 10 })
     expect(new SettingsStore(MousseConfigStore.load(home)).get().guardrails).toEqual(getDefaultSettings().guardrails)
   })
 

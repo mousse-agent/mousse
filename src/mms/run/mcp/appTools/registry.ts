@@ -1753,7 +1753,9 @@ export class ToolRegistry {
             // A helper's ask is the hosting run's own request, shown on the helper's thread as well.
             ...(helper?.kind === 'helper' ? { helper: { agentId: helper.agentId } } : {}),
             // A call that needs Full access to run unasked is the person's alone: no agent answers it for them.
-            ...(needs === 'full' ? { reason: 'Only you can allow this: it needs Full access to run without asking.' } : {})
+            ...(needs === 'full' ? { reason: 'Only you can allow this: it needs Full access to run without asking.' } : {}),
+            // A call that asks every time (`asksEveryCall`) is the person's alone, in every mode.
+            ...(needs === 'always' ? { reason: 'Only you can allow this: Mousse asks you every time.' } : {})
           }
         }
       )

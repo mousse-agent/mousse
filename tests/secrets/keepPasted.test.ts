@@ -17,7 +17,7 @@ function setup(allowed = true) {
   const home = mkdtempSync(join(tmpdir(), 'pasted-secret-')); homes.push(home)
   const vault = new SecretVault({ profileRoot: home, threadAlive: () => true })
   const domains = new DomainHandlerRegistry()
-  registerSecretMethods(domains, async () => ({ requests: new SecretRequests(vault), list: () => vault.list(), delete: name => vault.delete(name), pasted: { vault, homeFor: () => ({ threadId: 'home', allowed }) } }))
+  registerSecretMethods(domains, async () => ({ requests: new SecretRequests(vault), list: () => vault.list(), delete: name => vault.delete(name), pasted: { vault, homeFor: () => ({ threadId: 'home', allowed }), threadExists: id => id === 'thread-a' } }))
   const call = (params = {}, clientType = 'gui') => domains.dispatch({ connection: { clientType, binding: { profileId: 'p', epoch: 1 }, capabilities: new Set() } } as unknown as HandlerContext, 'secrets.keepPasted', { botId: 'bot', value, keep: 'day', ...params })
   return { home, vault, call }
 }
@@ -45,6 +45,18 @@ it.each([{ value: 'ordinary prose' }, { value: `Use ${value} please` }, { value:
   expect(error).toBeInstanceOf(Error)
   expect(error.message).not.toContain(params.value ?? value)
   expect(vault.list()).toEqual([])
+})
+it('keeps a key pasted in a thread for that thread only; an unknown thread or both targets are refused', async () => {
+  const { vault } = setup()
+  const domains = new DomainHandlerRegistry()
+  registerSecretMethods(domains, async () => ({ requests: new SecretRequests(vault), list: () => vault.list(), delete: name => vault.delete(name), pasted: { vault, homeFor: () => ({ threadId: 'home', allowed: true }), threadExists: id => id === 'thread-a' } }))
+  const call = (params: Record<string, unknown>) => domains.dispatch({ connection: { clientType: 'gui', binding: { profileId: 'p', epoch: 1 }, capabilities: new Set() } } as unknown as HandlerContext, 'secrets.keepPasted', params)
+  expect(await call({ threadId: 'thread-a', value, keep: 'day' })).toEqual({ name: 'OPENAI_API_KEY' })
+  expect(vault.usableIn('OPENAI_API_KEY', 'thread-a')).toBe(true)
+  expect(vault.usableIn('OPENAI_API_KEY', 'home')).toBe(false)
+  await expect(call({ threadId: 'thread-gone', value, keep: 'day' })).rejects.toMatchObject({ code: 'not_found' })
+  await expect(call({ threadId: 'thread-a', botId: 'bot', value, keep: 'day' })).rejects.toMatchObject({ code: 'invalid_params' })
+  expect(vault.list().map(entry => entry.name)).toEqual(['OPENAI_API_KEY'])
 })
 it('refuses a bot with no approved grant', async () => {
   const { vault, call } = setup(false)

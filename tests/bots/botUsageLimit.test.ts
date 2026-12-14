@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { botFixture, chatOf, createBot, flush, PI, runDispatch, start, type BotFixture } from './botFixture'
 import { BotEngine, memoryLaneOf, ownerChatTurn, USAGE_RECHECK_MS } from '../../src/mms/bots/activation/BotEngine'
 import { BOT_RUN_REPORT_LINE } from '../../src/mms/bots/memory/contextPack'
+import { estimatedReset, normalizeProviderError, readUsageLimit } from '../../src/mms/orchestrator/providerErrors'
 
 let f: BotFixture
 let botId: string
@@ -402,5 +403,45 @@ describe('work a usage limit stopped', () => {
     await f.bots.maintain(new Date(f.clock.now + 60_000))
     expect(f.store.dispatches(workId)).toHaveLength(3)
     expect(f.store.dispatch(workId, 3)!.runId).toBe(sent)
+  })
+})
+
+describe('a gateway refusal caused by the upstream rate limit', () => {
+  const GATEWAY = "[provider_api_error] 503 · auth_unavailable: no auth available (providers=claude, model=claude-opus-5-5; last upstream error: rate_limit_error: This request would exceed your account's rate limit. Please try again later.); check Claude auth/key session and cooldown state via /v0/management/auth-files. This is a server-side issue, usually temporary — try again in a moment. If it persists, check your inference gateway (100.89.27.27:8317)."
+
+  /** What a bot turn's run records for the gateway's refusal, as the orchestrator does. */
+  function gatewayOutcome() {
+    const limit = readUsageLimit(normalizeProviderError(new Error(GATEWAY), 'claude'))
+    const until = limit ? (limit.estimated ? undefined : limit.resetsAt) ?? estimatedReset(f.clock.now) : undefined
+    return { status: 'failed' as const, outcome: { error: limit ? 'provider_usage_limit' : 'provider_unavailable', ...(until ? { usageLimitUntil: until } : {}) } }
+  }
+
+  it('a scheduled bot posts one calm note, skips its next four runs, and runs again once the pause ends', async () => {
+    f.candidates = [CLAUDE]
+    await f.bots.reconcileOnStartup()
+    f.bots.addSchedule(botId, { when: { kind: 'interval', minutes: 30 }, prompt: 'Headlines' }, 'owner')
+    await f.tickSchedules(new Date(f.clock.now))
+    f.clock.now += 31 * 60_000
+    const first = (await f.tickSchedules(new Date(f.clock.now))).inserted
+    expect(first).toHaveLength(1)
+    await runDispatch(f, first[0]!, 1, gatewayOutcome())
+    await flush()
+    const until = f.store.registry(botId)!.pausedUntil!
+    expect(Date.parse(until)).toBe(f.clock.now + 5 * HOUR)
+    expect(f.store.registry(botId)).toMatchObject({ pausedReason: 'usage_limit', failureStreak: 0 })
+    // Four more due runs while the limit holds: none runs, and none posts anything.
+    for (const n of [1, 2, 3, 4]) {
+      f.clock.now += 31 * 60_000
+      expect((await f.tickSchedules(new Date(f.clock.now))).inserted).toEqual([])
+      expect(f.book.list(botId)[0]).toMatchObject({ skip: { reason: 'usage_limited' } })
+    }
+    const errors = chatOf(f, botId).filter((message) => message.kind === 'error')
+    expect(errors).toMatchObject([{ error: { text: `Paused until ${hhmm(until)} (your Claude usage limit)` } }])
+    expect(JSON.stringify(chatOf(f, botId))).not.toMatch(/auth_unavailable|rate_limit_error/)
+    // At the reset the next tick ends the pause and runs once.
+    f.clock.now = Date.parse(until) + 60_000
+    f.limited.clear()
+    expect((await f.tickSchedules(new Date(f.clock.now))).inserted).toHaveLength(1)
+    expect(f.store.registry(botId)).toMatchObject({ pausedReason: null, pausedUntil: null, error: null })
   })
 })

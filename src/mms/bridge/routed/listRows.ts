@@ -206,6 +206,8 @@ export function threadRow(
   if (isRecord(raw.answeredAs) && typeof raw.answeredAs.botId === 'string' && typeof raw.answeredAs.name === 'string' &&
     (raw.answeredAs.kind === 'quick_chat' || raw.answeredAs.kind === 'meeting_notes'))
     row.answeredAs = { botId: raw.answeredAs.botId, name: raw.answeredAs.name, kind: raw.answeredAs.kind }
+  if (typeof raw.openSecretRequests === 'number' && Number.isInteger(raw.openSecretRequests) && raw.openSecretRequests > 0)
+    row.openSecretRequests = Math.min(raw.openSecretRequests, 99)
   if (typeof raw.createdByThreadId === 'string') row.createdByThreadId = raw.createdByThreadId
   if (isRecord(raw.native)) row.native = raw.native as unknown as Thread['native']
   if (raw.automationManager === true) row.automationManager = true

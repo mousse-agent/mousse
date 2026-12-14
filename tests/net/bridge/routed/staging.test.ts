@@ -3,7 +3,7 @@
  * `routed.stage`, held in the blob store within limits, and named in `stagedValues`.
  */
 import { createHash } from 'node:crypto'
-import { readFileSync, rmSync, statSync } from 'node:fs'
+import { linkSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { validateRoutedParams } from '../../../../src/mms/bridge/routed/OwnerRoutes'
@@ -443,6 +443,25 @@ describe('routed.stage.part', () => {
     rmSync(join(stagingFolder!, lost))
     const again = new RoutedStaging({ ...{ db: f.targetDb, blobs: f.targetBlobs, store: f.targetStore }, clock: { now: () => Date.now() }, readInput: () => new Uint8Array(), folder: stagingFolder! })
     expect(again.openParts({ size: other.length, blob: digest(other) as never }, f.callerNode)).toMatchObject({ ok: true, result: { received: 0 } })
+  }, 120_000)
+
+  it('never changes a staged file a message holds a link to: the value is not held after a restart, and the copy keeps its bytes', async () => {
+    const { f, staging, stagingFolder } = await routedOwner({ staging: {} })
+    const P = ROUTED_STAGE_PART_BYTES
+    const bytes = Buffer.from(Array.from({ length: 3 * P + 500 }, (_, i) => i % 251))
+    const value = { size: bytes.length, blob: digest(bytes) as never }
+    const { stage } = (staging!.openParts(value, f.callerNode) as { ok: true; result: { stage: string } }).result
+    // Part 0 is held; part 2 came ahead, so the file is longer than what is held and a restart would cut it back.
+    for (const offset of [0, 2 * P]) await staging!.stagePart({ stage, offset, data: bytes.subarray(offset, offset + P) }, f.callerNode)
+    const linked = join(stagingFolder!, '..', `kept-${stage}`)
+    linkSync(join(stagingFolder!, stage), linked)
+    const before = readFileSync(linked)
+    expect(before.length).toBe(3 * P)
+
+    const restarted = new RoutedStaging({ db: f.targetDb, blobs: f.targetBlobs, store: f.targetStore, clock: { now: () => Date.now() }, readInput: () => new Uint8Array(), folder: stagingFolder! })
+    expect(restarted.openParts(value, f.callerNode)).toMatchObject({ ok: true, result: { received: 0 } })
+    expect(readFileSync(linked).equals(before)).toBe(true)
+    expect(statSync(linked).nlink).toBe(1)
   }, 120_000)
 
   it('lets two sends of the same value share it: each may use it once, and it goes after the last', async () => {

@@ -1754,7 +1754,13 @@ export class MmsProfileServices {
       },
       usedUp: (name, shareId) => this.secretShares?.usedUp(name, shareId)
     })
-    this.secretRequests = new SecretRequests(this.secretVault)
+    // A request the agent stopped waiting on is answered later: the answer reaches the thread's inbox as a wake-up does.
+    this.secretRequests = new SecretRequests(this.secretVault, Date.now, {
+      waitMs: () => normalizeGuardrailSettings(this.settings.get().guardrails).secretWaitMinutes * 60_000,
+      post: (threadId, payload, key) => { postNote(this.runEngine, key, payload, threadId) }
+    })
+    const secretRequests = this.secretRequests
+    this.threads.countOpenSecretRequestsWith((threadId) => secretRequests.openCount(threadId))
     // Secrets a person shares with /secform (asks i121, i125): kept in the same store, for the thread or bot chosen.
     this.secretShares = new SecretShares({
       profileRoot: homeDir,
@@ -1784,7 +1790,7 @@ export class MmsProfileServices {
     })
     this.orchestrator.setBugReports(this.bugReports)
     this.orchestrator.setSecrets({
-      masker: (threadId) => vault.maskerFor(threadId),
+      masker: (threadId, except) => vault.maskerFor(threadId, except),
       storeMasker: (threadId) => vault.maskerForStore(threadId),
       strictMasker: (threadIds) => vault.strictMasker(threadIds),
       copies: { allow: (threadId) => vault.allowCopies(threadId, true), hold: (threadIds) => vault.holdCopies(threadIds) },

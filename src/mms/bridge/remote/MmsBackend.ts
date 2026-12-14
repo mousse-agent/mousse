@@ -1,3 +1,4 @@
+import { PastedKeyError, checkPastedKey, keepPastedKey } from '../../secrets/keepPasted'
 import { checkoutLinkWithinPermission, readCheckoutLink } from '../../../shared/projectCheckoutLink'
 import { realpathSync, statSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
@@ -19,7 +20,7 @@ import { normalizeContextSettings } from '../../../shared/settings'
 import { keepImagesWithin, messagesBefore, newestPage, type EarlierMessages } from '../../protocol/transcriptPaging'
 import { cursorAt } from '../../../shared/pageCursor'
 import { isOpenActivityRow } from '../../run/restartNote'
-import { listPendingQueue } from '../../queue/ThreadMessageQueue'
+import { listPendingQueue, personSteerRefusal, QueueConflictError } from '../../queue/ThreadMessageQueue'
 import type { MessagePageResult } from '../../data/ThreadDataStore'
 import {
   PHONE_MESSAGES_PAGE_BYTES,
@@ -29,6 +30,7 @@ import {
 } from '../../../shared/bridge/routed'
 import type { RemoteBackendPort, RemoteChatExtras } from './RemoteApi'
 import { mmsJson } from './jsonOutput'
+import { SecretRequestError } from '../../secrets/SecretRequests'
 import { BRIDGE_REMOTE_METHODS, type BridgeOrdinaryMethod } from './capabilities'
 import { validateRemoteParams } from './dto'
 import { COMPOSER_COMMANDS } from '../../../shared/composerCommands'
@@ -241,6 +243,8 @@ export class MmsRemoteBackend implements RemoteBackendPort {
     // `usage.history` uses `agent` for its provider filter, validated by `dto.ts` against `USAGE_AGENT_LABELS`.
     if (method === 'usage.history') validateRemoteParams('usage.history', params)
     else if (Object.hasOwn(params, 'agent')) throw new NetError('bad_request', `${method} does not take agent.`)
+    // A thread outside what this device may see is refused like any unknown thread, in words, as `not_found`.
+    if (method === 'secrets.keepPasted') return this.keepPasted(params, caller)
     if (typeof params.threadId === 'string' && !this.remoteThread(params.threadId))
       throw new NetError('stream_unknown', 'Thread is outside this profile inventory.')
     if (
@@ -257,6 +261,7 @@ export class MmsRemoteBackend implements RemoteBackendPort {
       )
         return { ok: false }
     }
+    if (method.startsWith('secrets.requests.')) return this.secretRequest(method, params)
     if (method === 'projects.open') return mmsJson(this.openProject(params.path, caller, params.checkoutLink))
     if (method === 'projects.setPath') {
       // An expected refusal (another project's folder) reaches the device in words, as the folder checks' do.
@@ -291,6 +296,60 @@ export class MmsRemoteBackend implements RemoteBackendPort {
       }
     }
     return mmsJson(await this.dispatch(method, params))
+  }
+  /**
+   * A thread's secret requests, answered by the device's person as at a window here. The service finds a request only
+   * in the thread named, so another thread's is `not_found`. An expected refusal comes back as `{ ok: false, code }`
+   * (a thrown mutating error reaches a phone only as maybe done); no reply, refusal or log line holds the value.
+   */
+  private secretRequest(method: BridgeOrdinaryMethod, params: Record<string, unknown>): unknown {
+    const requests = this.services.secretRequests
+    const threadId = params.threadId as string
+    const requestId = params.requestId as string
+    try {
+      switch (method) {
+        case 'secrets.requests.list': return mmsJson({ requests: requests.list(threadId) })
+        case 'secrets.requests.answer': return { ok: true, name: requests.answer(threadId, requestId, params.value, params.keep).name }
+        case 'secrets.requests.useSaved': return { ok: true, name: requests.useSaved(threadId, requestId).name }
+        case 'secrets.requests.decline': requests.decline(threadId, requestId); return { ok: true }
+        default: throw new NetError('bad_request')
+      }
+    } catch (error) {
+      if (error instanceof SecretRequestError) return { ok: false, code: error.code, error: error.message }
+      if (error instanceof NetError) throw error
+      // Anything else (a disk error while saving) is reported by kind only.
+      throw new NetError('internal', 'The secret could not be saved. Nothing was stored.')
+    }
+  }
+  /**
+   * A key pasted on the device, kept as at a window here: granted to the thread named, or to the bot's home. Every
+   * refusal is `{ ok: false, code, error }` in words that never repeat the key; nothing of it is logged.
+   */
+  private keepPasted(params: Record<string, unknown>, caller?: { node: NodeId }): unknown {
+    try {
+      const checked = checkPastedKey(params)
+      // A bot takes a key only from a device that may reach its bots and this bot, as the bot API checks.
+      if (typeof checked.botId === 'string') {
+        const reach = this.services.botReach
+        let level: string
+        try { level = caller && reach ? reach.level(caller.node) : 'off' } catch { level = 'off' }
+        if (level === 'off') return { ok: false, code: 'forbidden', error: "This computer doesn't let this device reach its bots." }
+        if (!reach!.canReach(checked.botId, caller!.node)) return { ok: false, code: 'not_found', error: 'This bot is no longer here.' }
+      }
+      const bots = this.services.personalBots
+      return { ok: true, name: keepPastedKey({
+        vault: this.services.secretVault,
+        homeFor: (botId) => {
+          if (!bots) throw new PastedKeyError('not_found', 'Bots are not available here.')
+          try { return bots.service.secretHome(botId) }
+          catch { throw new PastedKeyError('not_found', 'This bot is no longer here.') }
+        },
+        threadExists: (threadId) => Boolean(this.remoteThread(threadId))
+      }, checked).name }
+    } catch (error) {
+      if (error instanceof PastedKeyError) return { ok: false, code: error.code, error: error.message }
+      throw new NetError('internal', 'The secret could not be saved. Nothing was stored.')
+    }
   }
   /** `person`: the device whose person asked, for a call the handler holds to a person's confirmation (a delete). */
   private dispatch(method: BridgeOrdinaryMethod, params: Record<string, unknown>, person?: { node: NodeId }): Promise<unknown> {
@@ -573,7 +632,9 @@ export class MmsRemoteBackend implements RemoteBackendPort {
           const { ok } = s.orchestrator.promoteQueueItem(threadId, params.itemId as string, { sender: { sentFrom: caller } })
           return { ok, items: s.orchestrator.listQueue(threadId).map(queueRow) }
         } catch (error) {
-          return failure(error)
+          // Why, in plain words, with its stable code for the app to act on.
+          const refusal = personSteerRefusal(error)
+          return { ...failure(refusal), ...(refusal instanceof QueueConflictError ? { code: refusal.code } : {}) }
         }
       default:
         return undefined

@@ -3,7 +3,7 @@ import type { BotBrowserRefusalReason } from '../../bots/browser/BotTabs'
 import { GUARDRAIL_RANGES } from '../../../shared/settings'
 import { MAX_RELAY_NEWS_QUESTIONS } from '../../../shared/bots/personal/botMessages'
 import { BOT_OFFERS_REPORTED, MAX_OFFER_TO_CHARS, isBotOfferOutcome, isOfferId, isOffersTaken, isRunToken, offerCardFor, type BotOfferOutcome } from '../../../shared/bots/personal/offers'
-import { NetError, isBlobId, isId, type BlobId, type NodeCapability, type NodeId } from '../../../shared/net'
+import { NetError, stageRefusalText, isBlobId, isId, type BlobId, type NodeCapability, type NodeId } from '../../../shared/net'
 import { isSendId, isStageId, type RoutedReply } from '../../../shared/bridge/routed'
 import type { RoutedStaging } from '../routed/staging'
 import { launchedActive, type BotChatCard, type BotChatMessage, type BotDetail, type BotError, type BotSummary } from '../../../shared/bots/personal/chat'
@@ -32,9 +32,9 @@ import { BOT_DEVICES_REFUSALS, MAX_BOT_DEVICES, REMOTE_BOT_REACH, botDeviceAcces
 import { modelPickProblem, modelRowsProblem } from '../../../shared/bots/personal/modelSlots'
 import type { BotModelPick, BotModelSlots } from '../../../shared/bots/personal/definition'
 import { botDevicesView, type BotDevicesSource } from '../../bots/deviceMethods'
-import { BOT_FILE_MAX_WIDTH, BOT_FILE_MIN_WIDTH, BOT_STAGE_PART_BYTES, REMOTE_BOT_FILE_BYTES, REMOTE_BOT_FILE_PAGE_BYTES, REMOTE_BOT_LARGE_FILE_BYTES, isBotFileRef, isBotFolderRef, isBotStageId, isShownFileRef, parseShownFileRef, shownFileRef } from '../../../shared/bots/personal/remoteFiles'
+import { BOT_FILE_MAX_WIDTH, BOT_FILE_MIN_WIDTH, BOT_STAGE_PART_BYTES, REMOTE_BOT_FILE_BYTES, REMOTE_BOT_FILE_PAGE_BYTES, REMOTE_BOT_LARGE_FILE_BYTES, REMOTE_BOT_SENT_FILE_BYTES, isBotFileRef, isBotFolderRef, isBotStageId, isShownFileRef, parseShownFileRef, shownFileRef } from '../../../shared/bots/personal/remoteFiles'
 import { WEB_PICTURE_MAX_BYTES } from '../../net-public/publicImageFetch'
-import { botFileRef, devicePictureFiles, listBotFolder, openInside, readBotFilePage, readShownPicture, remoteFileType, sniffImage } from './botFiles'
+import { botFileRef, devicePictureFiles, listBotFolder, openBotFileWhole, openInside, openShownPictureWhole, readBotFilePage, readShownPicture, remoteFileType, sniffImage, type WholeBotFile } from './botFiles'
 import { shownInOwnWords, type ShowingMessage } from '../../bots/chat/messagePictures'
 import type { PictureInfo } from '../../../shared/pictureInfo'
 import { webImageAddress } from '../../../shared/replyImages'
@@ -368,7 +368,9 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
       if (p.from !== undefined) ok(Array.isArray(p.from) && p.from.length > 0 && p.from.length <= MAX_THREAD_MESSAGE_FROM && p.from.every((node) => isId('node', node)) && new Set(p.from).size === p.from.length)
       break
     }
-    // A send of a message's files: its id, and each file's size and digest, in order.
+    // A send of a message's files: its id, and each file's size and digest, in order. A file may be a long video: its bytes
+    // are written to disk as they come, never held in memory. One over `REMOTE_BOT_SENT_FILE_BYTES` is refused before the
+    // call is taken, as too large (`stage_too_large`), not here.
     case 'bots.send.open': {
       ok(isSendId(p.send))
       const items = p.items
@@ -378,7 +380,7 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
           items.length <= MAX_BOT_CHAT_ATTACHMENTS &&
           items.every((item: unknown) => {
             const file = (item && typeof item === 'object' && !Array.isArray(item) ? item : {}) as Record<string, unknown>
-            return Object.keys(file).sort().join() === 'blob,size' && whole(file.size, 1, REMOTE_BOT_LARGE_FILE_BYTES) && isBlobId(file.blob)
+            return Object.keys(file).sort().join() === 'blob,size' && whole(file.size, 1, Number.MAX_SAFE_INTEGER) && isBlobId(file.blob)
           })
       )
       break
@@ -991,7 +993,7 @@ async function answeredOrRefused<T>(answer: () => Promise<T>): Promise<T> {
 
 /** Words for a refusal of a message's files, as a device shows them; the routed staging's own speak of threads. */
 const SEND_REFUSALS: Record<string, string> = {
-  stage_too_large: 'That file is larger than another device may send.',
+  stage_too_large: `That file is larger than the ${REMOTE_BOT_SENT_FILE_BYTES / 1024 ** 3} GB another device may send a bot.`,
   stage_full: 'Too many files are on their way. Send again when these are sent.',
   stage_unavailable: 'The computer could not keep that file. Try again shortly.',
   stage_not_found: 'That file is no longer held. Send it again.',
@@ -1001,9 +1003,21 @@ const SEND_REFUSALS: Record<string, string> = {
 
 /** The routed staging's refusal of a message's files, as a bot call refuses: the code as the reason. */
 function sendRefused(reply: RoutedReply | { ok: false; error: { code: string; message?: string } }): never {
-  const { code, message } = (reply as { error: { code: string; message?: string } }).error
+  const { code, message, details } = (reply as { error: { code: string; message?: string; details?: unknown } }).error
   const netCode = code === 'stage_too_large' ? 'too_large' : code === 'stage_not_found' ? 'stream_unknown' : 'conflict'
-  throw new NetError(netCode, SEND_REFUSALS[code] ?? message, { details: { reason: code } })
+  // The number a disk or size refusal names crosses with it, so the device says it in the same words. A message whose
+  // files together are more than a device may hold at once says so (`scope: 'message'`), with that limit.
+  const counted = details as { freeBytes?: unknown; limitBytes?: unknown } | undefined
+  const together = code === 'stage_too_large' && message?.startsWith('Together')
+  const crossing =
+    code === 'stage_no_room' && Number.isSafeInteger(counted?.freeBytes)
+      ? { reason: code, freeBytes: counted!.freeBytes as number }
+      : code === 'stage_too_large'
+        ? together && Number.isSafeInteger(counted?.limitBytes)
+          ? { reason: code, limitBytes: counted!.limitBytes as number, scope: 'message' as const }
+          : { reason: code, limitBytes: REMOTE_BOT_SENT_FILE_BYTES }
+        : { reason: code }
+  throw new NetError(netCode, stageRefusalText(crossing) ?? SEND_REFUSALS[code] ?? message, { details: crossing })
 }
 
 /** Runs a check or claim of a send's files; what the routed staging refuses is a bot call's refusal (`sendRefused`). */
@@ -1049,6 +1063,31 @@ function settingRefusal(error: unknown): never {
  */
 export function botDeviceLimitFrom(policy: { get(node: NodeId): { maxPermissionMode: PermissionMode } }): (node: string) => PermissionMode {
   return (node) => policy.get(node as NodeId).maxPermissionMode
+}
+
+/**
+ * A bot's file opened whole for one stream on the bulk lane (`mousse.blob` `{ t: 'botFile' }`), as `bots.chat.file` reads
+ * it a page at a time: a file of the bot's files folder up to `REMOTE_BOT_LARGE_FILE_BYTES`, or a picture a message of
+ * the bot shows (`shownFileRef`, checked with `checkShownPicture`). `recheck` makes that message's check again, for each
+ * chunk; the gate of the call itself is the caller's. Refused as the call is.
+ */
+export async function openRemoteBotFile(
+  port: Pick<RemoteBotsPort, 'filesFolderOf' | 'checkShownPicture'>,
+  botId: string,
+  path: string
+): Promise<{ file: WholeBotFile; recheck(): void }> {
+  try {
+    if (!isShownFileRef(path))
+      return { file: await openBotFileWhole(port.filesFolderOf(botId), path, { limit: REMOTE_BOT_LARGE_FILE_BYTES }), recheck: () => void refusing(() => port.filesFolderOf(botId)) }
+    const shown = parseShownFileRef(path)
+    if (!shown) throw new NetError('stream_unknown', 'This file is no longer on the computer.')
+    const recheck = (): void => port.checkShownPicture(botId, shown.messageId, shown.path)
+    recheck()
+    const file = await openShownPictureWhole(shown.path)
+    return { file, recheck: () => refusing(recheck) }
+  } catch (error) {
+    refusal(error)
+  }
 }
 
 export function remoteBotMethods(options: {
@@ -1319,12 +1358,12 @@ export function remoteBotMethods(options: {
     if (!options.sends) throw new NetError('stream_unknown', 'That file is no longer held. Send it again.', { details: { reason: 'stage_not_found' } })
     return options.sends
   }
-  // A bot's file may be as large as one attached here, larger than a thread call's value.
+  // A bot's file may be a long video (`REMOTE_BOT_SENT_FILE_BYTES`), far larger than a thread call's value.
   const sendOpening = (p: Record<string, unknown>): { send: string; method: string; items: Array<{ size: number; blob: BlobId }>; item: number } => ({
     send: p.send as string,
     method: botSendMethod(botId(p)),
     items: p.items as Array<{ size: number; blob: BlobId }>,
-    item: REMOTE_BOT_LARGE_FILE_BYTES
+    item: REMOTE_BOT_SENT_FILE_BYTES
   })
   const sentIds = (p: Record<string, unknown>): string[] => ((p.sent as Array<{ stage: string }> | undefined) ?? []).map((file) => file.stage)
   /**
@@ -1590,7 +1629,8 @@ export function remoteBotMethods(options: {
       let kept = false
       try {
         // Checked again as it runs: each file must be one this device staged for this bot, whole and unused.
-        const files = staged.length ? takeStaged(context.caller.node, botId(p), staged) : sent.map((file) => ({ name: file.name, path: paths!.get(file.stage)! }))
+        // A send's file is this computer's own (`held`): the bot's copy is linked to it, not copied byte by byte.
+        const files = staged.length ? takeStaged(context.caller.node, botId(p), staged) : sent.map((file) => ({ name: file.name, path: paths!.get(file.stage)!, held: true as const }))
         // A retry with the same `clientRequestId` returns the first message and adds no second one. Each file is copied
         // into the bot's files folder before this answers.
         ;({ message } = await port.chatAccept({

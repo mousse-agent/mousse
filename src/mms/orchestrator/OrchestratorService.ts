@@ -1650,6 +1650,8 @@ export class OrchestratorService extends EventEmitter {
     this.bugReports = service
   }
   private secretMaskerFor?: (threadId: string) => SecretMasker | undefined
+  /** `secretMaskerFor` without the running turn's shown secrets (`shownSecrets`): for what is kept past the turn. */
+  private keptSecretMaskerFor?: (threadId: string) => SecretMasker | undefined
   /**
    * Masks every secret in the profile's store (a terminal's output, which may show any of them), and the values the
    * thread had that were removed or changed while it ran.
@@ -1660,9 +1662,40 @@ export class OrchestratorService extends EventEmitter {
    * (`SecretVault.strictMasker`): it throws where they would read an unreadable file as empty.
    */
   private strictSecretMasker?: (threadIds: readonly string[]) => SecretMasker | undefined
-  setSecrets(secrets: { tools: SecretToolHost; masker(threadId: string): SecretMasker | undefined; storeMasker?(threadId: string): SecretMasker | undefined; strictMasker?(threadIds: readonly string[]): SecretMasker | undefined; copies?: SecretCopyControl } | undefined): void {
+  /**
+   * Saved secrets the person allowed `secret_read` to show in a run: the run's own messages keep them unmasked, so its
+   * reply can show the value; every other message of the thread, and every later run, masks them.
+   */
+  private readonly shownSecrets = new Map<string, { runId: string; names: Set<string> }>()
+  /** The secret tools as agents reach them: a read the person allowed is noted for its run (`shownSecrets`). */
+  private agentSecretTools(): SecretToolHost | undefined {
+    const tools = this.secretTools
+    if (!tools?.reveal) return tools
+    return {
+      ...tools,
+      reveal: (name, threadId, runId) => {
+        const current = this.shownSecrets.get(threadId)
+        const names = current?.runId === runId ? current.names : new Set<string>()
+        names.add(name)
+        this.shownSecrets.set(threadId, { runId, names })
+        const value = tools.reveal!(name, threadId, runId)
+        if (value === undefined) names.delete(name)
+        return value
+      }
+    }
+  }
+  /** The names `threadId`'s running turn may show unmasked (`shownSecrets`), while that run is still the active one. */
+  private shownInRun(threadId: string): ReadonlySet<string> | undefined {
+    const shown = this.shownSecrets.get(threadId)
+    if (!shown) return undefined
+    if (this.runEngine?.getActiveRun(threadId)?.runId === shown.runId) return shown.names
+    this.shownSecrets.delete(threadId)
+    return undefined
+  }
+  setSecrets(secrets: { tools: SecretToolHost; masker(threadId: string, except?: ReadonlySet<string>): SecretMasker | undefined; storeMasker?(threadId: string): SecretMasker | undefined; strictMasker?(threadIds: readonly string[]): SecretMasker | undefined; copies?: SecretCopyControl } | undefined): void {
     this.secretTools = secrets?.tools
     this.secretMaskerFor = secrets ? (threadId) => this.threadSecretMasker(secrets, threadId) : undefined
+    this.keptSecretMaskerFor = secrets ? (threadId) => this.threadSecretMasker(secrets, threadId, false) : undefined
     this.storeMasker = secrets?.storeMasker ? (threadId) => secrets.storeMasker!(threadId) : undefined
     this.strictSecretMasker = secrets?.strictMasker ? (threadIds) => secrets.strictMasker!(threadIds) : undefined
     this.secretCopies = secrets?.copies
@@ -1702,8 +1735,8 @@ export class OrchestratorService extends EventEmitter {
    * Every secret the thread may use, masked: its own, and on a personal bot's thread (its work, a subagent, a consult) the
    * bot's too, which its owner gave it under its chat thread (`homeOf`) and its commands use from any of its threads.
    */
-  private threadSecretMasker(secrets: { masker(threadId: string): SecretMasker | undefined }, threadId: string): SecretMasker | undefined {
-    const own = secrets.masker(threadId)
+  private threadSecretMasker(secrets: { masker(threadId: string, except?: ReadonlySet<string>): SecretMasker | undefined }, threadId: string, showRun = true): SecretMasker | undefined {
+    const own = secrets.masker(threadId, showRun ? this.shownInRun(threadId) : undefined)
     let home: string | undefined
     try {
       home = this.botThreads?.homeOf?.(threadId)
@@ -1818,8 +1851,8 @@ export class OrchestratorService extends EventEmitter {
   }
 
   /** Masks every secret the thread may use in the messages, in place (their objects stay the same). */
-  private maskThreadSecrets(threadId: string, messages: readonly ChatMessage[]): void {
-    const mask = this.secretMaskerFor?.(threadId)
+  private maskThreadSecrets(threadId: string, messages: readonly ChatMessage[], kept = false): void {
+    const mask = (kept ? this.keptSecretMaskerFor : this.secretMaskerFor)?.(threadId)
     if (!mask) return
     let changed = false
     for (const message of messages) if (maskInPlace(message, mask)) changed = true
@@ -2121,7 +2154,7 @@ export class OrchestratorService extends EventEmitter {
       // As a turn's result: each applet fence a line naming it (`redactAppletFences`), never its source, read with the
       // rows before it when it is the turn's last row.
       const named = resultText ? redactAppletTail(record.allText(), resultText) : resultText
-      const mask = named ? this.secretMaskerFor?.(threadId) : undefined
+      const mask = named ? this.keptSecretMaskerFor?.(threadId) : undefined
       this.markRun(runId, (runs, id) => runs.markTerminal(id, status, outcome, { resultText: mask && named ? mask(named) : named }))
       this.harness.runSettled?.(runId)
     }
@@ -5878,7 +5911,7 @@ export class OrchestratorService extends EventEmitter {
       askWithoutWaiting: (threadId, questions, runId) => this.questions.ask(questions, threadId, runId),
       withdrawQuestion: (threadId, requestId) => this.questions.withdraw(requestId, threadId),
       dismissQuestions: (threadId) => this.questions.dismissAllForThread(threadId),
-      secrets: () => this.secretTools,
+      secrets: () => this.agentSecretTools(),
       bugReports: () => this.bugReports,
       threadName: (threadId) => this.threadStore?.getThread(threadId)?.name ?? undefined,
       // The thread's terminals, read from memory: no lease, nothing written to them (`terminal_read`).
@@ -5953,7 +5986,12 @@ export class OrchestratorService extends EventEmitter {
       threadModels: () => this.harness.listedLlmProviders({ kind: 'device' }).flatMap((provider) =>
         provider.instanceId ? provider.models.map((model) => ({ instanceId: provider.instanceId!, entry: provider.label, model: model.id, name: model.label })) : []),
       searchThreads: async (query, limit, options) => (await this.threadStore?.searchThreadsAsync(query, limit, { hideSubagents: true, ...options })) ?? [],
-      threadMessages: (threadId) => this.visibleMessagesWithoutLoading(threadId),
+      // Another thread's agent reads a copy that keeps no secret this thread's running turn showed its person.
+      threadMessages: (threadId) => {
+        const messages = this.visibleMessagesWithoutLoading(threadId)
+        const mask = this.keptSecretMaskerFor?.(threadId)
+        return mask ? maskedCopy(messages, mask) : messages
+      },
       selfNode: () => this.remoteComputers?.self?.(),
       runSentFrom: (threadId, runId) => this.runSentFromNodes(threadId, runId),
       threadActivity: (threadId) => this.threadActivity(threadId),
@@ -6227,9 +6265,6 @@ export class OrchestratorService extends EventEmitter {
     }
     const relayable = this.questions.ownerRelayable(requestId)
     if (!relayable || relayable.threadId !== threadId) return { ok: false, reason: 'not_relayable', message: OWNER_RELAY_NOT_RELAYABLE }
-    // Words that hold a value saved as a secret are never forwarded: the asking agent would read it in the clear.
-    if (binding.answer.kind === 'typed' && this.holdsProtectedValue(binding.answer.text, [threadId, actor.threadId]))
-      return { ok: false, reason: 'protected_value', message: 'Your owner\'s answer holds a value saved as a secret, so it is not passed on as their words. Ask them to answer without it, or use the secret through secret_run. Nothing was sent.' }
     // The thread's row is named before anything is written: the reservation keeps where it will be, so a Forget after a
     // crash between writing it and recording the delivery still finds it.
     const rowId = uuidv4()
@@ -6264,40 +6299,6 @@ export class OrchestratorService extends EventEmitter {
       console.warn('a relayed owner answer was delivered but could not be recorded', { threadId, error: error instanceof Error ? error.message : String(error) })
     }
     return { ok: true, threadId, requestId, replayed: false }
-  }
-
-  /**
-   * Whether `text` holds a value the secrets of `threadIds` (and of the bots they belong to) or the profile's secret store
-   * would mask. Read once and strictly (`strictSecretMasker`): secret files that can't be read, a bot home that can't be
-   * found, or a masker that fails, say yes: forwarding fails closed.
-   */
-  private holdsProtectedValue(text: string, threadIds: readonly string[]): boolean {
-    if (this.strictSecretMasker) {
-      try {
-        // A bot's secrets are its home thread's.
-        const homes = threadIds.flatMap((threadId) => this.botThreads?.homeOf?.(threadId) ?? [])
-        const mask = this.strictSecretMasker([...new Set([...threadIds, ...homes])])
-        return mask ? mask(text) !== text : false
-      } catch {
-        return true
-      }
-    }
-    const maskers = threadIds.flatMap((threadId) => {
-      try {
-        return [this.secretMaskerFor?.(threadId), this.storeMasker?.(threadId)]
-      } catch {
-        return [() => '']
-      }
-    })
-    for (const mask of maskers) {
-      if (!mask) continue
-      try {
-        if (mask(text) !== text) return true
-      } catch {
-        return true
-      }
-    }
-    return false
   }
 
   /** What a binding reserved before says to a call: its delivery replayed, already used, uncertain, or closed. */
@@ -13064,7 +13065,8 @@ export class OrchestratorService extends EventEmitter {
    */
   liveMessagesForSave(threadId: string): readonly ChatMessage[] {
     const messages = threadId === this.boundSession.threadId ? this.boundSession.messages : this.getOrCreateSession(threadId).messages
-    this.maskThreadSecrets(threadId, messages)
+    // What is saved never keeps a secret the running turn showed the person (`shownSecrets`).
+    this.maskThreadSecrets(threadId, messages, true)
     return messages
   }
 
@@ -13453,6 +13455,7 @@ export class OrchestratorService extends EventEmitter {
     let item: QueuedMessage
     let promotedRunId: string | undefined
     let steerRunId: string | undefined
+    let joinsOnStart: string | undefined
     // A steer joins the active run, so the promoted item no longer owns a run of its own.
     const promote = (items: QueuedMessage[]): QueuedMessage[] => {
       assertQueueRevision(items, opts?.expectedRevision)
@@ -13463,6 +13466,11 @@ export class OrchestratorService extends EventEmitter {
       // the engine has now, and written on the item: nothing else can make the text join another run.
       const queued = items.find((entry) => entry.id === itemId)
       this.assertAnsweredAsSteer(threadId, queued)
+      // The turn runs but has not bound its mode yet (it is still being set up), so a message with a mode limit cannot be
+      // checked against it: the message goes first and joins the turn once its mode is known (`deliverSteersOnStart`
+      // after the bind), as a message sent while the turn is set up does.
+      joinsOnStart = this.runAwaitingBinding(threadId, queued, opts)
+      if (joinsOnStart) return this.placedToJoinOnStart(session, items, itemId, joinsOnStart, strictestMode(queued?.permissionMode, opts?.permissionCeiling))
       const bind = this.checkPromotion(threadId, queued, opts)
       steerRunId = bind.steerRunId
       const result = promoteQueuedMessageToSteer(items, itemId, bind)
@@ -13479,6 +13487,10 @@ export class OrchestratorService extends EventEmitter {
       session.queue = mutateDurableQueue(this.threadStore, threadId, promote)
     } else {
       session.queue = promote(session.queue)
+    }
+    if (joinsOnStart) {
+      this.emitQueueUpdated(threadId, session.queue)
+      return { ok: true }
     }
     this.cancelQueuedRuns([promotedRunId])
     if (
@@ -13537,23 +13549,67 @@ export class OrchestratorService extends EventEmitter {
   private steerWhenStarted(session: ThreadSession, itemId: string, expectedRevision?: string): SendNowOutcome {
     const order = (items: QueuedMessage[]): QueuedMessage[] => {
       assertQueueRevision(items, expectedRevision)
-      const pending = listPendingQueue(items).filter((entry) => !entry.internal)
-      const item = pending.find((entry) => entry.id === itemId)
-      if (!item || item.state !== 'pending') throw new QueueConflictError('queue_item_not_found', 'That message is not in the queue.')
-      // A message already targeted at this run keeps its place while it waits for the Stop hold to lift.
-      const first = new Set(pending.filter((entry) => runId
-        ? entry.steerOnStart?.runId === runId
-        : session.steerOnStart.includes(entry.id)).map((entry) => entry.id))
-      if (first.has(itemId)) return items
-      first.add(itemId)
-      // Saved with the item: the run it joins. Another run that meets it never takes it as a steer.
-      return markSteerOnStart(reorderQueuedMessages(items, [...first, ...pending.filter((entry) => !first.has(entry.id)).map((entry) => entry.id)]), itemId, runId)
+      return this.placedToJoinOnStart(session, items, itemId, runId)
     }
     const runId = this.steerTarget(session)
     session.queue = this.threadStore ? mutateDurableQueue(this.threadStore, session.threadId, order) : order(session.queue)
     session.steerOnStart.push(itemId)
     this.emitQueueUpdated(session.threadId, session.queue)
     return { ok: true }
+  }
+
+  /**
+   * `items` with the message first, after the others already waiting to join run `runId` as it starts, and saved with
+   * that run (`steerOnStart`). `limit`: the mode limit the message keeps from here on, narrowed as a promotion narrows it.
+   */
+  private placedToJoinOnStart(session: ThreadSession, items: QueuedMessage[], itemId: string, runId: string | undefined, limit?: PermissionMode): QueuedMessage[] {
+    const pending = listPendingQueue(items).filter((entry) => !entry.internal)
+    const item = pending.find((entry) => entry.id === itemId)
+    if (!item || item.state !== 'pending') throw new QueueConflictError('queue_item_not_found', 'That message is not in the queue.')
+    const narrowed = limit && item.permissionMode !== limit ? items.map((entry) => (entry.id === itemId ? { ...entry, permissionMode: limit } : entry)) : items
+    // A message already targeted at this run keeps its place while it waits for the Stop hold to lift.
+    const first = new Set(pending.filter((entry) => runId
+      ? entry.steerOnStart?.runId === runId
+      : session.steerOnStart.includes(entry.id)).map((entry) => entry.id))
+    if (first.has(itemId)) return narrowed
+    first.add(itemId)
+    // Saved with the item: the run it joins. Another run that meets it never takes it as a steer.
+    return markSteerOnStart(reorderQueuedMessages(narrowed, [...first, ...pending.filter((entry) => !first.has(entry.id)).map((entry) => entry.id)]), itemId, runId)
+  }
+
+  /** Whether the session's turn is not set up far enough to have bound its mode: it does not run yet, or has no binding. */
+  private turnAwaitsBinding(session: ThreadSession): boolean {
+    const runId = session.activeTurn?.runId
+    if (!session.activeTurn) return true
+    return Boolean(runId && this.runEngine && !this.runEngine.bindingForRun(runId))
+  }
+
+  /**
+   * Whether a message with a mode limit waits to join run `runId` once its mode is known, in the saved queue (another
+   * process may have placed it there).
+   */
+  private limitedSteerWaits(session: ThreadSession, runId: string): boolean {
+    let items: QueuedMessage[]
+    try {
+      items = this.threadStore ? readDurableQueue(this.threadStore, session.threadId) : session.queue
+    } catch (error) {
+      logDebug('OrchestratorService', 'could not read the queue for messages waiting for the turn\'s mode', error, { threadId: session.threadId })
+      return false
+    }
+    return items.some((item) => item.state === 'pending' && !item.heldAfterStop && Boolean(item.permissionMode) && item.steerOnStart?.runId === runId)
+  }
+
+  /**
+   * The run a promotion waits for: the thread's active run, when the message carries a mode limit (its own, or the
+   * caller's) and that run has not bound its turn yet, so its mode is not known. Undefined when the promotion can be
+   * checked now (`checkPromotion`), including when the caller named another run.
+   */
+  private runAwaitingBinding(threadId: string, item: QueuedMessage | undefined, opts?: { expectedRunId?: string; permissionCeiling?: PermissionMode }): string | undefined {
+    const engine = this.runEngine
+    if (!item || !engine || !strictestMode(item.permissionMode, opts?.permissionCeiling)) return undefined
+    const active = engine.getActiveRun(threadId)
+    if (!active || (opts?.expectedRunId !== undefined && opts.expectedRunId !== active.runId)) return undefined
+    return engine.bindingForRun(active.runId) ? undefined : active.runId
   }
 
   /**
@@ -13735,7 +13791,10 @@ export class OrchestratorService extends EventEmitter {
     if (!stopped && missed.some((item) => !item.heldAfterStop)) session.drainAfterSettle = true
   }
 
-  /** The turn now runs: the messages sent now while it was set up join it, in the order they were sent. */
+  /**
+   * The turn now runs: the messages sent now while it was set up join it, in the order they were sent. Called again once
+   * the turn has bound its mode: a message with a mode limit waits for that, and the ones sent after it wait with it.
+   */
   private deliverSteersOnStart(session: ThreadSession): void {
     const legacyIds = session.steerOnStart.splice(0)
     // A Stop reached the turn while it was set up: nothing joins it, and nothing runs them after it, as after a Stop of
@@ -13753,7 +13812,9 @@ export class OrchestratorService extends EventEmitter {
     const pending = items.filter((item) => item.state === 'pending' && !item.heldAfterStop && (item.steerOnStart
       ? item.steerOnStart.runId === runId
       : legacyIds.includes(item.id)))
-    for (const { id: itemId } of pending) {
+    const unbound = this.turnAwaitsBinding(session)
+    for (const { id: itemId, permissionMode } of pending) {
+      if (unbound && permissionMode) break
       try {
         this.promoteQueueItem(session.threadId, itemId, { expectedRunId: this.runEngine ? runId : undefined })
       } catch (error) {
@@ -15188,7 +15249,7 @@ export class OrchestratorService extends EventEmitter {
     const context = !threadId || threadId === this.boundSession.threadId
       ? structuredClone(this.boundSession.nativeContext)
       : structuredClone(this.getOrCreateSession(threadId).nativeContext)
-    const mask = this.secretMaskerFor?.(id)
+    const mask = this.keptSecretMaskerFor?.(id)
     if (mask) maskInPlace(context, mask)
     return context
   }
@@ -16435,15 +16496,18 @@ export class OrchestratorService extends EventEmitter {
     this.assertAnsweredAsSteer(threadId, opts)
     // A person's steer while a turn of this thread runs here is a queue item sent now: it is taken once, by its id,
     // and a turn that never reads it (a Stop, the turn ending as it lands) puts it back first in the queue and takes
-    // its copy out of the turn, as for a queued message. A device's limit keeps the steer of its own below.
+    // its copy out of the turn, as for a queued message. A device's limit keeps the steer of its own below once the turn
+    // has bound its mode; until then (it is still set up) the text waits in the queue with the limit, after anything sent
+    // now before it, and joins the turn once its mode is known.
     const session = this.boundSession.threadId === threadId ? this.boundSession : this.sessions.get(threadId)
-    if (text.trim() && !opts?.permissionMode && session?.isTurnRunning() && !session.stopping && !session.abortRequested && !this.isThreadLeaseHeldExternally(threadId, session.executionLease?.owner.token)) {
+    if (text.trim() && (!opts?.permissionMode || !session || this.turnAwaitsBinding(session)) && session?.isTurnRunning() && !session.stopping && !session.abortRequested && !this.isThreadLeaseHeldExternally(threadId, session.executionLease?.owner.token)) {
       // The answer is complete and the turn only saves it: the text is the next turn, first in the queue, and says so.
       const followUp = Boolean(session.activeTurn?.inputClosed)
       const item = this.enqueueForThread(threadId, { content: text.trim(), ...(opts?.spoken ? { spoken: true } : {}) }, {
         source: opts?.source ?? 'steer',
         sentFrom: opts?.sentFrom,
-        localSender: opts?.localSender
+        localSender: opts?.localSender,
+        ...(opts?.permissionMode ? { permissionMode: opts.permissionMode } : {})
       })
       try {
         if (this.promoteQueueItem(threadId, item.id).ok) return followUp ? { steered: false, queued: true, item } : { steered: true, queued: false, item }
@@ -18136,7 +18200,7 @@ export class OrchestratorService extends EventEmitter {
       // The reply is kept as the run's result (`thread_wait`, a parent's delegation): masked like the thread's messages,
       // with each applet as a line, also one a stopped turn streamed whole but never published.
       const named = resultText ? redactAppletFences(resultText) : resultText
-      const mask = named ? this.secretMaskerFor?.(session.threadId) : undefined
+      const mask = named ? this.keptSecretMaskerFor?.(session.threadId) : undefined
       const kept = mask && named ? mask(named) : named
       this.markRun(engineRunId, (engine, id) => engine.markTerminal(id, status, outcome, { resultText: kept }))
       // The run's count record goes with it: no later attempt starts from fresh counts.
@@ -18491,6 +18555,9 @@ export class OrchestratorService extends EventEmitter {
         ...this.turnApprovals(session.threadId, engineRunId, opts)
       }, botNow?.policy ?? opts?.bot?.policy)
       turnTimingMark(session.threadId, 'bind')
+      // Its mode is known now: the messages with a mode limit sent now while it was set up join it (with the ones sent
+      // after them).
+      if (engineRunId && session.activeTurn === turn && this.limitedSteerWaits(session, engineRunId)) this.deliverSteersOnStart(session)
       // Every runtime owns its loop, context and tools and receives prior turns as a prompt preamble.
       const contextSettings = normalizeContextSettings(this.settingsStore.get().context)
       // Every thread turn is admitted to its task tree's browser grant, so a subagent on another runtime still finds the

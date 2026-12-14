@@ -246,6 +246,8 @@ it('draws the theme’s wallpaper behind the bot’s chat, as a thread’s chat 
 beforeEach(() => {
   // Bot chat navigation here exercises the pane mode. Side-panel navigation is covered in sideChatsPanel.test.ts.
   setSidePanelSettings({ openBotThreadsInSidePanel: false, openSubagentsInSidePanel: true })
+  // A chat's "Send as is" choice is kept per device; each test starts without one.
+  for (const key of Object.keys(window.localStorage)) if (key.startsWith('mousse.keyHint.')) window.localStorage.removeItem(key)
   vi.spyOn(document, 'hasFocus').mockReturnValue(true)
   vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
   fake = fakeBots()
@@ -4646,48 +4648,44 @@ describe('keeping a pasted key private', () => {
   it.each([key, 'ghp_'+ 'A'.repeat(40), 'https://me:password@example.com'
   ])('offers to keep an unmistakable key: %s', async value => {
     await open(); await type(field(), value)
-    expect(button('Keep as secret')).toBeTruthy()
+    expect(button('Save as secret')).toBeTruthy()
     expect(fake.client.send).not.toHaveBeenCalled()
     expect(JSON.stringify(useBotsStore.getState())).not.toContain(value)
     expect(transcript().textContent).not.toContain(value)
   })
   it.each(['a'.repeat(64), '4fad019e-422c-4a1b-8f54-284951a51f37', 'a'.repeat(40), 'Please check the release'])('does not warn for IDs or prose: %s', async value => {
     await open(); await type(field(), value)
-    expect(button('Keep as secret')).toBeUndefined()
+    expect(button('Save as secret')).toBeUndefined()
   })
-  it('replaces only the matched span before sending and uses the shared keep picker', async () => {
+  it('replaces only the matched span before sending', async () => {
     const request = vi.fn(async () => ({ name: 'OPENAI_API_KEY_2' }))
     window.mousse.platformRequest = { request } as never
     await open(); await type(field(), `Use ${key} please`)
-    await click(button('This thread only'))
-    await click(button('Keep as secret'))
-    expect(request).toHaveBeenCalledWith('secrets.keepPasted', { botId: 'inbox', value: key, keep: 'thread' })
+    await click(button('Save as secret'))
+    expect(request).toHaveBeenCalledWith('secrets.keepPasted', { botId: 'inbox', value: key, keep: 'day' })
     expect(field().value).toBe('Use the secret OPENAI_API_KEY_2 please')
     expect(fake.client.send).not.toHaveBeenCalled()
     await click(button('Send message'))
     expect(fake.client.send).toHaveBeenCalledWith('inbox', 'Use the secret OPENAI_API_KEY_2 please', expect.any(String), [], undefined)
   })
-  it.each(['explicit', 'second send'])('sends unchanged only after %s consent', async choice => {
+  it.each(['Send as is', 'Send message'])('sends the key unchanged at the first %s, and the hint stays away in that chat', async choice => {
     await open(); await type(field(), key)
-    if (choice === 'explicit') await click(button('Send as text'))
-    else {
-      await click(button('Send message'))
-      expect(fake.client.send).not.toHaveBeenCalled()
-      expect(host.querySelector('[role="alert"]')?.textContent).toContain('looks like a key')
-    }
-    await click(button('Send message'))
+    expect(host.querySelector('.composer-key-hint')?.textContent).toContain('Looks like a key.')
+    expect(host.querySelector('[role="alert"]')).toBeNull()
+    await click(button(choice))
+    expect(fake.client.send).toHaveBeenCalledTimes(1)
     expect(vi.mocked(fake.client.send).mock.calls[0]?.[1]).toBe(key)
+    await type(field(), `Another ${key}`)
+    expect(button('Save as secret')).toBeUndefined()
   })
   it('a forbidden save explains it without sending; removing the key cancels the offer', async () => {
     window.mousse.platformRequest = { request: vi.fn(async () => { throw Object.assign(new Error("This bot is not set up yet, so it can't keep a key."), {code:'forbidden'}) }) } as never
-    await open(); await type(field(), key); await click(button('Keep as secret'))
+    await open(); await type(field(), key); await click(button('Save as secret'))
     expect(host.textContent).toContain("Inbox helper can't keep secrets")
     expect(host.querySelector('[role="status"]')?.textContent).not.toContain(key)
     expect(transcript().textContent).not.toContain(key)
-    await click(button('Send message'))
-    expect(fake.client.send).not.toHaveBeenCalled()
     await type(field(), '')
-    expect(button('Keep as secret')).toBeUndefined()
+    expect(button('Save as secret')).toBeUndefined()
     expect(JSON.stringify(useBotsStore.getState())).not.toContain(key)
   })
 })
@@ -4698,7 +4696,7 @@ it('holds Send while a key is being kept and does not overwrite edits with a lat
   await open()
   const field = host.querySelector<HTMLTextAreaElement>('.bot-input-area textarea')!
   await type(field, 'sk-E5SyntheticKeyForTestsOnly123456AAAAAAAAAAAAAAAA')
-  await click(button('Keep as secret'))
+  await click(button('Save as secret'))
   await click(button('Send message'))
   expect(fake.client.send).not.toHaveBeenCalled()
   await type(field, 'Changed my mind')
@@ -4722,7 +4720,7 @@ it.each([
   await open()
   const field=host.querySelector<HTMLTextAreaElement>('.bot-input-area textarea')!
   await type(field, format.replace(/(?<!_)SECRET(?!_)/,secret))
-  await click(button('Keep as secret'))
+  await click(button('Save as secret'))
   expect(field.value).toContain('AKIAIOSFODNN7EXAMPLE')
   expect(field.value).toContain('the secret AWS_SECRET_ACCESS_KEY')
   expect(field.value).not.toContain(secret)
@@ -4739,7 +4737,7 @@ it.each(['edit', 'switch'])('announces a late save after an %s and replaces a re
   await open()
   const field=()=>host.querySelector<HTMLTextAreaElement>('.bot-input-area textarea')!
   await type(field(), `Use ${key} please`)
-  await click(button('Keep as secret'))
+  await click(button('Save as secret'))
   if(action==='edit') await type(field(), `Actually use ${key} tomorrow`)
   else {
     fake.bots.push(summary('other'))
@@ -4751,7 +4749,7 @@ it.each(['edit', 'switch'])('announces a late save after an %s and replaces a re
   expect(host.textContent).toContain('Kept as OPENAI_API_KEY')
   expect(field().value).toContain('the secret OPENAI_API_KEY')
   expect(field().value).not.toContain(key)
-  expect(button('Keep as secret')).toBeUndefined()
+  expect(button('Save as secret')).toBeUndefined()
   await type(field(), `Again ${key}`)
   expect(field().value).not.toContain(key)
   expect(request.mock.calls.filter(([method])=>method==='secrets.keepPasted')).toHaveLength(1)
@@ -4774,7 +4772,7 @@ it('keeps a private draft across bot switches and merges applet text and memory 
   expect(field().value).toContain('Add the report')
   expect(JSON.stringify(useBotsStore.getState())).not.toContain(key)
   window.mousse.platformRequest={request:vi.fn(async()=>({name:'OPENAI_API_KEY'}))} as never
-  await click(button('Keep as secret'));await click(button('Send message'))
+  await click(button('Save as secret'));await click(button('Send message'))
   const sent=vi.mocked(fake.client.send).mock.calls[0]![1]
   expect(sent).toContain('Add the report');expect(sent).toContain('A remembered preference');expect(sent).not.toContain(key)
 })
@@ -4782,7 +4780,7 @@ it('keeps a late successful save visible even when the key was removed', async()
   let answer!:(v:{name:string})=>void
   window.mousse.platformRequest={request:vi.fn(()=>new Promise(r=>{answer=r}))} as never
   await open();const field=host.querySelector<HTMLTextAreaElement>('.bot-input-area textarea')!
-  await type(field,'sk-'+'N'.repeat(48));await click(button('Keep as secret'));await type(field,'Changed my mind')
+  await type(field,'sk-'+'N'.repeat(48));await click(button('Save as secret'));await type(field,'Changed my mind')
   await act(async()=>answer({name:'OPENAI_API_KEY'}))
   expect(field.value).toBe('Changed my mind');expect(host.textContent).toContain('Kept as OPENAI_API_KEY')
 })
@@ -4794,7 +4792,7 @@ it.each([
 ])('shows the value-free %s failure instead of a permission instruction',async(code,message)=>{
   window.mousse.platformRequest={request:vi.fn(async()=>{throw Object.assign(new Error(message),{code})})} as never
   await open();const field=host.querySelector<HTMLTextAreaElement>('.bot-input-area textarea')!
-  await type(field,'sk-'+'F'.repeat(48));await click(button('Keep as secret'))
+  await type(field,'sk-'+'F'.repeat(48));await click(button('Save as secret'))
   expect(host.textContent).toContain(message);expect(host.textContent).not.toContain("can't keep secrets")
   expect(fake.client.send).not.toHaveBeenCalled()
 })
@@ -4802,17 +4800,9 @@ it('uses a fixed message for an error that echoes the secret',async()=>{
   const key='sk-'+'E'.repeat(48)
   window.mousse.platformRequest={request:vi.fn(async()=>{throw new Error(key)})} as never
   await open();const field=host.querySelector<HTMLTextAreaElement>('.bot-input-area textarea')!
-  await type(field,key);await click(button('Keep as secret'))
+  await type(field,key);await click(button('Save as secret'))
   expect(host.textContent).toContain("Couldn't keep it. Nothing was saved.")
   expect(host.querySelector('[role="status"]')?.textContent).not.toContain(key)
-})
-
-it('explains the selected keep time beside the private paste offer',async()=>{
-  const {secretKeepLine}=await import('../../src/shared/secretRequests')
-  await open();await type(host.querySelector<HTMLTextAreaElement>('.bot-input-area textarea')!,'sk-'+'K'.repeat(48))
-  expect(host.textContent).toContain(secretKeepLine('day'))
-  await click(button('This thread only'))
-  expect(host.textContent).toContain(secretKeepLine('thread'))
 })
 
 it('keeps two different keys one at a time before the message is sent',async()=>{
@@ -4821,39 +4811,39 @@ it('keeps two different keys one at a time before the message is sent',async()=>
   window.mousse.platformRequest={request:vi.fn(async(method:string)=>method==='secrets.keepPasted'?{name:++n===1?'OPENAI_API_KEY':'GITHUB_TOKEN'}:{requests:[]})} as never
   await open();const field=host.querySelector<HTMLTextAreaElement>('.bot-input-area textarea')!
   await type(field,first+' and '+second)
-  await click(button('Keep as secret'))
+  await click(button('Save as secret'))
   expect(field.value).toContain(second);expect(field.value).not.toContain(first)
-  expect(button('Keep as secret')).toBeTruthy()
-  await click(button('Keep as secret'))
+  expect(button('Save as secret')).toBeTruthy()
+  await click(button('Save as secret'))
   expect(field.value).toBe('the secret OPENAI_API_KEY and the secret GITHUB_TOKEN')
   await click(button('Send message'))
   expect(JSON.stringify(fake.client.send.mock.calls)).not.toContain(first)
   expect(JSON.stringify(fake.client.send.mock.calls)).not.toContain(second)
 })
 
-it('checks a key added directly to the store before Send in the same event',async()=>{
+it('keeps a key added directly to the store out of it until Send',async()=>{
   await open();const field=host.querySelector<HTMLTextAreaElement>('.bot-input-area textarea')!
   await type(field,'Hello')
   const key='sk-'+'S'.repeat(48)
-  await act(async()=>{useBotsStore.getState().setDraft('inbox',key);button('Send message')!.click()})
-  expect(fake.client.send).not.toHaveBeenCalled()
+  await act(async()=>{useBotsStore.getState().setDraft('inbox',key)})
   expect(JSON.stringify(useBotsStore.getState())).not.toContain(key)
+  expect(button('Save as secret')).toBeTruthy()
 })
 
 it('asks for the AWS secret half without offering to keep a public ID',async()=>{
  await open();await type(host.querySelector<HTMLTextAreaElement>('.bot-input-area textarea')!,'AKIAIOSFODNN7EXAMPLE')
- expect(button('Keep as secret')).toBeUndefined();expect(host.textContent).toContain('paste its secret access key too')
+ expect(button('Save as secret')).toBeUndefined();expect(host.textContent).toContain('paste its secret access key too')
 })
 it.each(['edit','send'])('clears the kept notice on the next %s',async action=>{
  const key='sk-'+'T'.repeat(48)
  window.mousse.platformRequest={request:vi.fn(async()=>({name:'OPENAI_API_KEY'}))} as never
  await open();const field=host.querySelector<HTMLTextAreaElement>('.bot-input-area textarea')!
- await type(field,key);await click(button('Keep as secret'))
+ await type(field,key);await click(button('Save as secret'))
  expect(host.textContent).toContain('Kept as OPENAI_API_KEY')
  if(action==='edit') await type(field,'A different message')
  else await click(button('Send message'))
  expect(host.textContent).not.toContain('Kept as OPENAI_API_KEY')
- if(action==='send') {await type(field,key);expect(button('Keep as secret')).toBeTruthy()}
+ if(action==='send') {await type(field,key);expect(button('Save as secret')).toBeTruthy()}
 })
 it('forgets the kept value after its day expires',async()=>{
  const key='sk-'+'V'.repeat(48)
@@ -4861,9 +4851,9 @@ it('forgets the kept value after its day expires',async()=>{
  try {
  window.mousse.platformRequest={request:vi.fn(async()=>({name:'OPENAI_API_KEY'}))} as never
  await open();const field=host.querySelector<HTMLTextAreaElement>('.bot-input-area textarea')!
- await type(field,key);await click(button('Keep as secret'))
+ await type(field,key);await click(button('Save as secret'))
  clock.mockReturnValue(start+24*60*60*1000+1)
- await type(field,key);expect(field.value).toBe(key);expect(button('Keep as secret')).toBeTruthy()
+ await type(field,key);expect(field.value).toBe(key);expect(button('Save as secret')).toBeTruthy()
  } finally {clock.mockRestore()}
 })
 

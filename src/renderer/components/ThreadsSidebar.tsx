@@ -15,7 +15,7 @@ import { isDefaultThreadName, isThreadStarted } from '../../shared/threadTitle'
 import { arrangeThreadFeed, sortArchivedThreads, sortSidebarThreads, sortThreadFeed } from '../../shared/threadSidebarSort'
 import { openSubagentParentRow, rollUpActivities, visibleThreads } from '../../shared/threadLineage'
 import { needsMeLabel, threadAttention, threadStatus, worstOf, type ThreadAttention, type ThreadLinkStatus } from '../../shared/threadAttention'
-import { needsMeThreads, standingActivity, useOpenQuestionThreads, useSupervisedWaits } from '../lib/needsMe'
+import { needsMeThreads, standingActivity, useOpenQuestionThreads, useSupervisedWaits, useWithOpenSecrets } from '../lib/needsMe'
 import { hasMoreBelow, revealDelta } from '../lib/sidebarScroll'
 import { SIDEBAR_REVEAL_TIMEOUT_MS, useSidebarRevealStore } from '../lib/sidebarReveal'
 import { useSidebarOpenStore } from '../lib/sidebarOpen'
@@ -342,7 +342,7 @@ export function ThreadCardBody({
   unsent = false,
   folderMissing = false
 }: {
-  thread: Pick<Thread, 'name' | 'projectId' | 'updatedAt' | 'pinnedAt' | 'node' | 'offline' | 'notShared' | 'localOnly' | 'expiresAt' | 'expiryStopsRun' | 'setupFailure' | 'archiveKept' | 'worktreeEnabled' | 'modelOverride' | 'answeredAs'> & { titleSource?: Thread['titleSource'] }
+  thread: Pick<Thread, 'name' | 'projectId' | 'updatedAt' | 'pinnedAt' | 'node' | 'offline' | 'notShared' | 'localOnly' | 'expiresAt' | 'expiryStopsRun' | 'setupFailure' | 'archiveKept' | 'worktreeEnabled' | 'modelOverride' | 'answeredAs' | 'openSecretRequests'> & { titleSource?: Thread['titleSource'] }
   projectName?: string
   /** The thread's project, for its own icon in the mark. */
   project?: Project
@@ -406,7 +406,7 @@ export function ThreadCardBody({
           {unsent ? (
             <ThreadRowStatusIcon threadId={threadId} live={false} awaitsApproval={false} draft />
           ) : (
-            <ThreadCardStatus threadId={threadId} activity={activity} live={liveActivity} awaitsApproval={awaitsApproval} updatedAt={thread.updatedAt} withAge={statusWithAge} setupFailed={thread.setupFailure?.reason} archiveKept={thread.archiveKept} linkStatus={linkStatus} terse={terseStatus} />
+            <ThreadCardStatus threadId={threadId} activity={activity} live={liveActivity} awaitsApproval={awaitsApproval} updatedAt={thread.updatedAt} withAge={statusWithAge} setupFailed={thread.setupFailure?.reason} archiveKept={thread.archiveKept} secretWaiting={Boolean(thread.openSecretRequests)} linkStatus={linkStatus} terse={terseStatus} />
           )}
           <ThreadModelIcon thread={thread} />
         </span>
@@ -531,7 +531,7 @@ const SidebarThreadRow = memo(function SidebarThreadRow({
   // A tree row's time (5m, until 3:40 PM), with a word only for what needs the person; its icon is in the gap. A chat
   // not sent yet has no status or age.
   const statusNode = layout === 'row' && !unsentChat ? (
-    <ThreadCardStatus threadId={thread.id} activity={activity} live={live} awaitsApproval={awaitsApproval} updatedAt={thread.updatedAt} setupFailed={thread.setupFailure?.reason} archiveKept={thread.archiveKept} terse icon={false} />
+    <ThreadCardStatus threadId={thread.id} activity={activity} live={live} awaitsApproval={awaitsApproval} updatedAt={thread.updatedAt} setupFailed={thread.setupFailure?.reason} archiveKept={thread.archiveKept} secretWaiting={Boolean(thread.openSecretRequests)} terse icon={false} />
   ) : null
   // A tree row's status has words (Approval, Input, until 3:40 PM, Didn't start, Not archived · npm test running), so its
   // row keeps a second line for them.
@@ -708,7 +708,7 @@ const SidebarThreadRow = memo(function SidebarThreadRow({
           with its time and model after the title (ThreadBranchLine's data-single). The gap shows that it is read
           aloud, else its status, else its unsent draft. */}
       <span className="threads-sidebar-thread-gutter">{speaking ? <ThreadSpeechMark /> : (
-        <TreeRowStatusIcon threadId={thread.id} activity={activity} live={live} awaitsApproval={awaitsApproval} setupFailed={thread.setupFailure?.reason} archiveKept={thread.archiveKept} />
+        <TreeRowStatusIcon threadId={thread.id} activity={activity} live={live} awaitsApproval={awaitsApproval} setupFailed={thread.setupFailure?.reason} archiveKept={thread.archiveKept} secretWaiting={Boolean(thread.openSecretRequests)} />
       )}</span>
       <span className="threads-sidebar-thread-text">
         <span className="threads-sidebar-thread-line">
@@ -1095,7 +1095,8 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
   // What each thread is doing as the list shows it: a wait the bot that started it answers is work, and a question
   // asked without waiting that is still open for the person waits on them, though its turn runs on (`standingActivity`).
   const supervisedWaits = useSupervisedWaits()
-  const openQuestionThreads = useOpenQuestionThreads()
+  // A thread with a secret card open waits on the person too, after its agent stopped waiting on it.
+  const openQuestionThreads = useWithOpenSecrets(threads, useOpenQuestionThreads())
   const listedActivity = useMemo(
     () => standingActivity(threadActivity, supervisedWaits, openQuestionThreads),
     [threadActivity, supervisedWaits, openQuestionThreads]

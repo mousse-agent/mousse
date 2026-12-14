@@ -455,8 +455,8 @@
     "security": "926c4af141d1208d"
   },
   "orchestrator.send": {
-    "version": 13,
-    "digest": "cfde7b8fba9ce5f6",
+    "version": 14,
+    "digest": "933ae9b29cda56a7",
     "security": "3c57741c7d7e24e3"
   },
   "orchestrator.sendAccepted": {
@@ -860,8 +860,8 @@
     "security": "b4dd46cdf246cfd1"
   },
   "queue.enqueue": {
-    "version": 6,
-    "digest": "aed7e592d78595bd",
+    "version": 7,
+    "digest": "1317d168a42c0e6a",
     "security": "be5412b6059d3319"
   },
   "queue.list": {
@@ -1003,6 +1003,26 @@
     "version": 2,
     "digest": "d0c80e301dd9220b",
     "security": "72e89bafebed915a"
+  },
+  "secrets.requests.answer": {
+    "version": 1,
+    "digest": "1a1afb3f83f30807",
+    "security": "f08db5bfb7498147"
+  },
+  "secrets.requests.decline": {
+    "version": 1,
+    "digest": "561d0ba0df9fd5f7",
+    "security": "f08db5bfb7498147"
+  },
+  "secrets.requests.list": {
+    "version": 1,
+    "digest": "2a27f073e7829290",
+    "security": "60219ce49c8ee245"
+  },
+  "secrets.requests.useSaved": {
+    "version": 1,
+    "digest": "561d0ba0df9fd5f7",
+    "security": "f08db5bfb7498147"
   },
   "secrets.share": {
     "version": 1,

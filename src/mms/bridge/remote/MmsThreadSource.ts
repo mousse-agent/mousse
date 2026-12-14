@@ -135,6 +135,16 @@ export class MmsThreadSource implements ThreadSourcePort {
       this.services.questions.on(event, questions)
       disposers.push(() => this.services.questions.off(event, questions))
     }
+    // A secret request appeared or ended: a note only, the reader asks `secrets.requests.list`.
+    const secretRequests = this.services.secretRequests
+    if (secretRequests) {
+      // `opened`: a new request, which another computer's window announces as it does a question; never its label or value.
+      const secrets = (data: { threadId?: string; opened?: unknown }): void => {
+        if (data?.threadId === threadId) deliver('secrets.requests.changed', { threadId, ...(data.opened ? { opened: true } : {}) }, true)
+      }
+      secretRequests.on('changed', secrets)
+      disposers.push(() => secretRequests.off('changed', secrets))
+    }
     let lastMetadata: string | undefined
     const metadata = (thread: { id: string }): void => {
       if (thread.id !== threadId) return

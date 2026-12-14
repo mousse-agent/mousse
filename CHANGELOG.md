@@ -7,7 +7,19 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - A thread you opened before in a side panel, like a bot's thread beside its chat, shows its messages at once instead of "Connecting" again.
+- A key pasted in a chat now gets one quiet hint to save it as a secret and never holds up Send
+- A secret an agent asks for can be answered from any of your computers, and its card clears on all of them
+- Agents can show you a saved key or share it with another thread, after you allow it on a card
+- When you paste a key in chat and say to use it, agents give one short heads up at most, then use it
+
+- A bot that hits its provider's rate limit through a gateway now pauses with one note, not an error on every try.
+- An agent waits 10 minutes for a secret, then carries on. The request stays open a day, and a late answer reaches it.
+- A full-size picture from a bot on another computer opens faster on the phone.
+- A paired phone can answer a thread's request for a secret.
+- A message sent from your phone or another computer while a reply is starting now joins it instead of failing.
 - In the browser, an agent waits for a scroll to stop before clicking, and says so when a box it ticks does not change.
+- From your phone you can now send a thread videos and files up to 2 GB.
+- From your phone you can now send a bot videos and files up to 2 GB.
 - You can now close a browser a bot's thread left open, and a bot can close its own old tabs.
 - Pictures and files from another computer load faster: each comes in one stream instead of many small pieces.
 - A bot only says it closed a tab once it is really closed, and can close a browser its thread's subagents left open.

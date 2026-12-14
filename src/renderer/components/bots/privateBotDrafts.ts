@@ -6,8 +6,6 @@ interface Saved { value: string; name: string; expiresAt: number }
 export interface PrivateBotDraft {
   text?: string
   busy: boolean
-  dismissed: boolean
-  highlighted: boolean
   keep: SecretKeep
   error?: string
   notice?: string
@@ -22,7 +20,7 @@ const notify = () => { for (const listener of listeners) listener() }
 export const subscribePrivateBotDrafts = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener) } }
 export function privateBotDraft(botId: string): PrivateBotDraft {
   let entry=drafts.get(botId)
-  if (!entry) { entry={ busy:false, dismissed:false, highlighted:false, keep:DEFAULT_SECRET_KEEP, error:undefined, saved:[] };drafts.set(botId,entry) }
+  if (!entry) { entry={ busy:false, keep:DEFAULT_SECRET_KEEP, error:undefined, saved:[] };drafts.set(botId,entry) }
   const saved=entry.saved.filter(item=>item.expiresAt>Date.now())
   if(saved.length!==entry.saved.length) {entry={...entry,saved};drafts.set(botId,entry)}
   return entry
@@ -43,7 +41,7 @@ export function changePrivateBotDraft(botId:string,text:string):void {
   const entry=privateBotDraft(botId)
   text=replaceKnown(text,entry.saved)
   const privateText=pastedSecretShape(text)!==undefined
-  updatePrivateBotDraft(botId,{text:privateText?text:undefined,dismissed:false,highlighted:false,error:undefined,notice:undefined})
+  updatePrivateBotDraft(botId,{text:privateText?text:undefined,error:undefined,notice:undefined})
   useBotsStore.getState().setDraft(botId,privateText?'':text)
 }
 // `keep`: how long it was granted for, which a bot of another computer may narrow from the picked one.

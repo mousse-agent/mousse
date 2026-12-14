@@ -384,7 +384,8 @@ describe('a message with images to a thread on another computer', () => {
     const { f, client, node, bulk, thread } = await routedPair({ staging: { caller: 100 * 1024 } })
     const t = thread()
     const send = vi.spyOn(f.mms.orchestrator, 'send')
-    await expect(client.call(node, 'orchestrator.send', { threadId: t.id, content: 'look', images: IMAGES }, { idem: 'req-1' })).rejects.toMatchObject({ code: 'stage_full' })
+    // More than it may hold at once even with nothing else held: too large, never "try again".
+    await expect(client.call(node, 'orchestrator.send', { threadId: t.id, content: 'look', images: IMAGES }, { idem: 'req-1' })).rejects.toMatchObject({ code: 'stage_too_large' })
     expect(bulk.bytes).toBe(0)
     expect(send).not.toHaveBeenCalled()
   }, 120_000)

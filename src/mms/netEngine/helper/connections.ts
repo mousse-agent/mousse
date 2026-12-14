@@ -151,6 +151,13 @@ class HelperStream implements EngineStream {
   private wakeBound(): void {
     for (const wake of this.boundWaiters.splice(0)) wake()
   }
+  /** Its reader takes no more for now: the helper gets no more credit for it until `resume`. */
+  pause(): void {
+    if (this.handle !== undefined) this.channel.pauseReceiving(this.handle)
+  }
+  resume(): void {
+    if (this.handle !== undefined) this.channel.resumeReceiving(this.handle)
+  }
   end(): void {
     if (!this.writable) return
     this.writable = false

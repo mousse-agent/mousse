@@ -118,6 +118,7 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
   { title: 'At least', section: 'guardrails', anchor: 'guardrails-automations-interval', keywords: ['automations', 'limits', 'minutes apart', 'interval', 'fewest minutes between runs'] },
   { title: 'Commands & watchers', section: 'guardrails', anchor: 'guardrails-commands', keywords: ['background commands', 'watchers', 'limits'] },
   { title: 'Max background command time', section: 'guardrails', anchor: 'guardrails-command-time', keywords: ['background_run', 'watch_start', 'watcher', 'timeout', 'hours', 'days', 'time limit'] },
+  { title: 'Secret request wait', section: 'guardrails', anchor: 'guardrails-secret-wait', keywords: ['secret_request', 'secret', 'token', 'password', 'wait', 'minutes', 'timeout'] },
 
   { title: 'Skills', section: 'integrations', anchor: 'integrations-skills' },
   { title: 'MCP servers', section: 'integrations', anchor: 'integrations-mcp', keywords: ['tools'] },

@@ -24,8 +24,14 @@ export const SECRET_DAY_MS = 24 * 60 * 60 * 1000
 /** The shortest value Mousse keeps: shorter text would be masked wherever it appears in a thread. */
 export const MIN_SECRET_VALUE_LENGTH = 4
 
-/** A request waits at most this long for the person (or until the agent's turn ends). */
-export const SECRET_REQUEST_TIMEOUT_MS = 60 * 60 * 1000
+/** How long an agent's turn waits on a request by default before carrying on (`guardrails.secretWaitMinutes`). */
+export const SECRET_REQUEST_WAIT_MS = 10 * 60 * 1000
+
+/** A request the agent stopped waiting on stays answerable this long, then is dropped. */
+export const SECRET_REQUEST_DETACHED_MS = 24 * 60 * 60 * 1000
+
+/** What the agent is told when its wait runs out; the transcript row reads it to say the card is still open. */
+export const SECRET_REQUEST_WAITING_TEXT = "Not answered yet. The request stays open in the thread, and you'll get a message here when the person answers or declines it. Carry on with other work, or end your turn."
 
 /** One pending request, as a card shows it. Never holds a value. */
 export interface SecretRequestView {
@@ -45,6 +51,8 @@ export interface SecretRequestView {
   /** A saved secret already has this name: the card offers to use it instead of typing a new one. */
   savedExists: boolean
   createdAt: string
+  /** The agent stopped waiting and carried on; the card stays answerable and the answer reaches the thread later. */
+  detached?: boolean
 }
 
 /** One secret in the store, as Settings lists it. Never holds a value. */
@@ -129,16 +137,20 @@ export function secretNameInResult(text: string): string | undefined {
   return /(?:Mousse keeps it as|kept by Mousse as) ([A-Z][A-Z0-9_]{0,63})\b/.exec(text)?.[1]
 }
 
-/** The card's one line on where the value is kept and for how long. */
-export function secretKeepLine(keep: SecretKeep, options: { bound?: string } = {}): string {
+/**
+ * The card's one line on where the value is kept and for how long. `on`: the computer that runs the thread, when that is
+ * another computer than the one showing the card.
+ */
+export function secretKeepLine(keep: SecretKeep, options: { bound?: string; on?: string } = {}): string {
   const access = options.bound ? `${options.bound} never sees it.` : 'The agent can use it but never shows it in the chat.'
+  const where = options.on ? `on ${options.on}` : 'on this computer'
   switch (keep) {
     case 'thread':
-      return `Kept in Mousse's secret store on this computer for this thread only, and deleted with the thread. ${access}`
+      return `Kept in Mousse's secret store ${where} for this thread only, and deleted with the thread. ${access}`
     case 'day':
-      return `Kept in Mousse's secret store on this computer for 24 hours, then deleted. ${access}`
+      return `Kept in Mousse's secret store ${where} for 24 hours, then deleted. ${access}`
     case 'saved':
-      return `Kept in Mousse's secret store on this computer until you remove it in Settings → Agents → Secrets. ${access}`
+      return `Kept in Mousse's secret store ${where} until you remove it in Settings → Agents → Secrets. ${access}`
   }
 }
 

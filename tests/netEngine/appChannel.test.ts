@@ -939,3 +939,51 @@ describe('the helper, as the app sees it', () => {
     }
   })
 })
+
+describe('a value sent with a message, read slower than it comes', () => {
+  it('gives the helper no more credit for its stream while the disk is behind, and its share again once it caught up', async () => {
+    const p = pipe()
+    // A disk that is behind once the first bytes come: they wait in memory until `caughtUp`.
+    let backlog = 0
+    let caughtUp!: () => void
+    const write = {
+      write: (bytes: Uint8Array) => void (backlog += bytes.byteLength + 8 * 1024 * 1024),
+      backlog: () => backlog,
+      drained: () => new Promise<void>((resolve) => (caughtUp = () => ((backlog = 0), resolve()))),
+      commit: async () => 0,
+      abort: () => undefined
+    }
+    new EngineHelper(new AppChannel(p.app), {
+      peers: { byIdentity: () => ({ node: 'node' as NodeId, grant: '1', endpoint: 'ab' }) },
+      attach: async (connection) =>
+        void new EngineHost(connection, {
+          caller: () => ({ node: 'node' as NodeId, grant: '1' }),
+          revoked: () => new AbortController().signal,
+          now: () => Date.now(),
+          name: () => 'Owner',
+          stagedWrite: () => write
+        } as never),
+      name: () => 'Desk'
+    })
+    const credit = () =>
+      p.written.filter((frame) => frame.type === FRAME_CREDIT && frame.body.readUInt32BE(0) === 5).reduce((sum, frame) => sum + frame.body.readUInt32BE(4), 0)
+    p.push(jsonFrame({ ev: 'conn.up', conn: 1, identity: 'ab', dir: 'in', grant: 1 }))
+    p.push(jsonFrame({ ev: 'stream.incoming', conn: 1, handle: 5, label: 'mousse.put', class: 'bulk' }))
+    await new Promise((resolve) => setImmediate(resolve))
+    const share = credit()
+    expect(share).toBeGreaterThan(0)
+    const part = new Uint8Array(32 * 1024)
+    const head = encodeMessage({ t: 'stage.put', stage: `stg_${'a'.repeat(32)}`, offset: 0, bytes: 3 * part.length }, [])
+    p.push(dataFrame(5, head, false))
+    // What the header used is given back: nothing waits for the disk yet.
+    expect(credit()).toBe(share + head.byteLength)
+    const given = credit()
+    p.push(dataFrame(5, encodeMessage({ t: 'bytes' }, [part]), false))
+    p.push(dataFrame(5, encodeMessage({ t: 'bytes' }, [part]), false))
+    // Behind: what the helper had credit for still came, and it got none back.
+    expect(credit()).toBe(given)
+    caughtUp()
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(credit()).toBeGreaterThan(given)
+  })
+})

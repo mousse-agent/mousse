@@ -31,7 +31,7 @@ info(key, value)
 - `ord` orders a collection. Rows are spaced 1,024 apart, so a message inserted between two others takes a number between theirs and nothing else moves. Only when there is no room left is the collection renumbered, and `epoch` goes up.
 - Every save is one transaction that raises `seq` by one and stamps the rows it changed with it (`changed_seq`). "What changed since N" is an index range: the changed rows, plus the `removed` records (kept back to a horizon; a reader older than that starts over).
 
-What stays a file: `meta.json` (the thread's identity, read by lifecycle code without opening a database), `queue.json` and its journal (the queue's own lock and durability contract), the operation `journal/`, `workspace.json`, `actions.json`, `conversation-branches.json` and terminal scrollback.
+What stays a file: `meta.json` (the thread's identity, read by lifecycle code without opening a database), `queue.json` and its journal (the queue's own lock and durability contract), the operation `journal/`, `workspace.json`, `actions.json`, `conversation-branches.json`, terminal scrollback, and `sent-files/`: large files and videos another device sent with a message (`sentFiles`, see `docs/net/engine-desktop-builds.md`), each as it arrived, named in the message's `[Attached files: …]` line.
 
 ## Images and large outputs
 

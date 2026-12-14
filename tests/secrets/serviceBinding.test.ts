@@ -107,14 +107,21 @@ it('accepts bindings through the bot tool only, while threads keep their origina
   requests.dispose()
 })
 
-it('never advertises local secret cards as remote methods; only /secform routes, and its values stay out of the ledger match', async () => {
+it('offers the request cards to phones and other computers, routes /secform, and keeps values out of the ledger match', async () => {
   const { METHOD_ACCESS } = await import('../../src/shared/net/accessClasses')
   const { ROUTED_METHODS, ROUTED_SECRET_KEYS } = await import('../../src/shared/bridge/routed')
   const { SECRET_METHODS } = await import('../../src/shared/secretRequests')
+  const { BRIDGE_REMOTE_METHODS, remoteLedgerMatch } = await import('../../src/mms/bridge/remote/capabilities')
   const secform = ['secrets.share', 'secrets.shares.list', 'secrets.shares.revoke']
-  for (const method of secform) expect(ROUTED_METHODS[method]).toMatchObject({ target: 'thread', via: 'domain' })
+  // A phone answers a thread's request cards as its person (`MmsBackend`), and so does another computer's window (routed).
+  const cards = ['secrets.requests.list', 'secrets.requests.answer', 'secrets.requests.decline', 'secrets.requests.useSaved']
+  for (const method of [...secform, ...cards]) expect(ROUTED_METHODS[method]).toMatchObject({ target: 'thread', via: 'domain' })
   expect(ROUTED_SECRET_KEYS['secrets.share']).toEqual(['values'])
-  for (const method of SECRET_METHODS.filter((name) => !secform.includes(name))) {
+  expect(ROUTED_SECRET_KEYS['secrets.requests.answer']).toEqual(['value'])
+  for (const method of cards) expect(Object.hasOwn(BRIDGE_REMOTE_METHODS, method)).toBe(true)
+  expect(remoteLedgerMatch('secrets.requests.answer')!({ threadId: 't', requestId: 'r', value: VALUE, keep: 'thread' })).toEqual({ threadId: 't', requestId: 'r', keep: 'thread' })
+  // Saved secrets themselves (Settings → Secrets) stay on their computer.
+  for (const method of SECRET_METHODS.filter((name) => !secform.includes(name) && !cards.includes(name))) {
     expect(METHOD_ACCESS[method]).toBeUndefined()
     expect(METHOD_ACCESS[`routed.${method}`]).toBeUndefined()
     expect(ROUTED_METHODS[method]).toBeUndefined()

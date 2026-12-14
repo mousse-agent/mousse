@@ -290,6 +290,72 @@ export function devicePictureFiles(folder: string, botId: string, infos: Picture
 export const NO_PICTURE_FILES: PictureFiles = { file: async () => undefined, known: () => undefined }
 
 /**
+ * The checks every read of an opened bot file passes, a page (`readBotFilePage`) or the whole file (`openBotFileWhole`):
+ * at most `ask.limit`, never SVG by content (`looksLikeSvg`), only a picture when `ask.pictureOnly`. Answers what its
+ * bytes say it is: `image` for PNG, JPEG, GIF and WebP, and the type a device is told.
+ */
+async function checkOpenedFile(
+  opened: { handle: FileHandle; size: number; name: string },
+  ask: Pick<BotFilePageAsk, 'limit' | 'pictureOnly'>
+): Promise<{ image?: string; mime: string }> {
+  const { handle, size, name } = opened
+  if (size > (ask.limit ?? REMOTE_BOT_FILE_BYTES)) throw new NetError('too_large', `${name} is too large to open here. Open it on the computer.`)
+  const head = Buffer.alloc(Math.min(SVG_SNIFF_BYTES, size))
+  if (head.length) await handle.read(head, 0, head.length, 0)
+  if (looksLikeSvg(head, head.length === size)) svgRefused()
+  const image = sniffImage(head)
+  if (ask.pictureOnly && !image) throw new NetError('conflict', `${name} is not a picture.`, { details: { reason: 'not_picture' } })
+  // A name that says picture on bytes that are not one is no picture.
+  const named = remoteFileType(name)
+  return { ...(image ? { image } : {}), mime: image ?? (named.image ? 'application/octet-stream' : named.mime) }
+}
+
+/** A bot file opened whole for one stream on the bulk lane (`openBotFileWhole`). The caller reads it, then closes it. */
+export interface WholeBotFile {
+  name: string
+  mime: string
+  size: number
+  /** Exactly `length` bytes from `at`: a file cut short since it was opened is refused, never sent short. */
+  read(at: number, length: number): Promise<Buffer>
+  close(): Promise<void>
+}
+
+/**
+ * The whole file at `ref` inside `folder`, opened for one stream (`mousse.blob` `{ t: 'botFile' }`) with exactly the
+ * checks of `readBotFilePage` (`openBotFile`, `checkOpenedFile`): only inside the folder, never SVG, at most `ask.limit`.
+ * Read from the one file opened, so a file swapped in meanwhile is never what is sent.
+ */
+export async function openBotFileWhole(folder: string, ref: string, ask: Pick<BotFilePageAsk, 'limit' | 'pictureOnly'> = {}): Promise<WholeBotFile> {
+  const opened = await openBotFile(folder, ref)
+  if (!opened) return gone()
+  const { handle, size, name } = opened
+  try {
+    const { mime } = await checkOpenedFile(opened, ask)
+    return {
+      name,
+      mime,
+      size,
+      read: async (at, length) => {
+        const part = Buffer.alloc(length)
+        const { bytesRead } = length ? await handle.read(part, 0, length, at) : { bytesRead: 0 }
+        if (bytesRead !== length) throw new NetError('conflict', `${name} changed on the computer while it was being read.`, { details: { reason: 'changed' } })
+        return part
+      },
+      close: () => handle.close().catch(() => undefined)
+    }
+  } catch (error) {
+    await handle.close().catch(() => undefined)
+    throw error
+  }
+}
+
+/** A picture a message of the bot shows by its full path (`shownFileRef`), opened whole as `readShownPicture` reads it. */
+export async function openShownPictureWhole(path: string): Promise<WholeBotFile> {
+  if (!isAbsolute(path)) return gone()
+  return openBotFileWhole(dirname(path), basename(path), { limit: REPLY_IMAGE_MAX_BYTES, pictureOnly: true })
+}
+
+/**
  * A page of the file at `ref` inside `folder` (a bot's files folder), for another device, opened only through
  * `openBotFile`. Never SVG, by name or by content (`looksLikeSvg`); at most `ask.limit`; read in pages of
  * `REMOTE_BOT_FILE_PAGE_BYTES` from `offset`. Its description and its drawing smaller are read from the same open file.
@@ -303,15 +369,8 @@ export async function readBotFilePage(folder: string, ref: string, offset = 0, a
   const { handle, size, name } = opened
   const version = ask.version ? { version: opened.version } : {}
   try {
-    if (size > (ask.limit ?? REMOTE_BOT_FILE_BYTES)) throw new NetError('too_large', `${name} is too large to open here. Open it on the computer.`)
-    if (offset > size) throw new NetError('bad_request')
-    const head = Buffer.alloc(Math.min(SVG_SNIFF_BYTES, size))
-    if (head.length) await handle.read(head, 0, head.length, 0)
-    if (looksLikeSvg(head, head.length === size)) svgRefused()
-    const image = sniffImage(head)
-    if (ask.pictureOnly && !image) throw new NetError('conflict', `${name} is not a picture.`, { details: { reason: 'not_picture' } })
-    // A name that says picture on bytes that are not one is no picture.
-    const named = remoteFileType(name)
+    if (offset > size && size <= (ask.limit ?? REMOTE_BOT_FILE_BYTES)) throw new NetError('bad_request')
+    const { image, mime } = await checkOpenedFile(opened, ask)
     const key = botFileKey(folder, ref)
     const info = image && offset === 0 && (ask.describe || ask.width) ? await ask.infos?.ofOpened(key, handle) : undefined
     // Drawn as wide as the box that shows it: a few pages instead of the whole file.
@@ -334,7 +393,7 @@ export async function readBotFilePage(folder: string, ref: string, offset = 0, a
     const { bytesRead } = part.length ? await handle.read(part, 0, part.length, offset) : { bytesRead: 0 }
     return {
       name,
-      mime: image ?? (named.image ? 'application/octet-stream' : named.mime),
+      mime,
       size,
       offset,
       dataB64: part.subarray(0, bytesRead).toString('base64'),

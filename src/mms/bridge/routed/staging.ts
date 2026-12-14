@@ -1,7 +1,8 @@
 import { createHash, randomUUID, type Hash } from 'node:crypto'
-import { closeSync, fstatSync, ftruncateSync, mkdirSync, openSync, rmSync } from 'node:fs'
+import { closeSync, fstatSync, ftruncateSync, mkdirSync, openSync, rmSync, statfsSync } from 'node:fs'
 import { open, readdir, rm, stat, type FileHandle } from 'node:fs/promises'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
+import { shownBytes, stageNoRoomText } from '../../../shared/net/errors'
 import {
   BLOB_CHUNK_BYTES,
   NetError,
@@ -12,6 +13,7 @@ import {
 import {
   ROUTED_SEND_ACCEPTED_TTL_MS,
   ROUTED_STAGE_CALLER_BYTES,
+  ROUTED_STAGE_DISK_RESERVE_BYTES,
   ROUTED_STAGE_ITEM_BYTES,
   ROUTED_STAGE_PART_BYTES,
   ROUTED_STAGE_TOTAL_BYTES,
@@ -41,6 +43,8 @@ export interface RoutedStagingOptions {
    * background after the start.
    */
   folder: string
+  /** Bytes free on the disk `folder` is on; undefined when that can't be read. Default: the disk's own count. */
+  freeBytes?: () => number | undefined
   limits?: {
     item?: number
     caller?: number
@@ -52,6 +56,8 @@ export interface RoutedStagingOptions {
     acceptedTtlMs?: number
     /** How often a bulk write saves what it holds. Default the engine's `uploadSaveBytes`. */
     saveBytes?: number
+    /** Free disk a send never takes. Default `ROUTED_STAGE_DISK_RESERVE_BYTES`. */
+    diskReserve?: number
   }
 }
 
@@ -185,6 +191,9 @@ const writeRefused = (reason: 'stage_not_found' | 'stage_offset' | 'stage_corrup
 /** What a running digest says once fed every byte of a value: its digest as the value names it. */
 const digestOf = (hash: Hash): string => `blb_${hash.copy().digest('hex')}`
 
+/** How often bytes coming in for a send keep it, and its other values, another `ROUTED_STAGE_TTL_MS`. */
+const SEND_KEPT_EVERY_MS = 60_000
+
 /** How much of a file one read takes, when a value is read back (its saved start after a restart, or for its call). */
 const READ_CHUNK_BYTES = 1024 * 1024
 
@@ -282,7 +291,10 @@ interface Row {
   created_at: number
 }
 
-const refusal = (code: string, message: string): RoutedReply => ({ ok: false, error: { code, message } })
+const refusal = (code: string, message: string, details?: Record<string, unknown>): RoutedReply => ({
+  ok: false,
+  error: { code, message, ...(details ? { details } : {}) }
+})
 const notHeld = (stage: string): DomainRpcError =>
   new DomainRpcError('stage_not_found', 'That staged value is no longer held. Send it again.', { stage })
 
@@ -293,8 +305,9 @@ const notHeld = (stage: string): DomainRpcError =>
  * artifact of `routed.stage` (kept in the blob store); the owner checks it against its limits and
  * answers an id that the call names in `stagedValues`.
  *
- * Limits: one value 25 MiB at most, 64 MiB per computer and 256 MiB in all, kept for an hour after
- * it was last opened or added to. A value is used by one call per send. A whole upload stays in the
+ * Limits: one value 25 MiB at most (a bot's file of a send larger: `openSend`'s `item`), 4 GiB per computer and 8 GiB
+ * in all, and never so much that the disk would be left with less than 1 GiB free; kept for an hour after it was last
+ * opened or added to. A value is used by one call per send. A whole upload stays in the
  * blob store until the stream that carried it is emptied (when the value is used or expires) and the
  * blob store collects it.
  */
@@ -453,8 +466,8 @@ export class RoutedStaging {
    * Refuses what `claimFiles` would refuse, without claiming anything, so the refusal can be given before the call is
    * taken (a message to a bot's check for a new call).
    */
-  checkFiles(caller: NodeId, ids: readonly string[], method: string): void {
-    this.sendFiles(caller, ids, method)
+  checkFiles(caller: NodeId, ids: readonly string[], method: string, alongside: readonly string[] = []): void {
+    this.sendFiles(caller, ids, method, alongside)
   }
 
   /**
@@ -463,10 +476,11 @@ export class RoutedStaging {
    * for `method`, the send names no other, and each value is complete and not in use. Each is claimed as `resolve`
    * claims it, so the call gives the claims back with `release` when it is refused and uses the values up with
    * `consume` once it has gone through. Nothing is read: each byte was checked against its digest as it arrived, and the
-   * file is only looked at to be there at its size.
+   * file is only looked at to be there at its size. `alongside`: the other values of the same send the call names, read
+   * whole (`resolve` with these ids as its own `alongside`), so together they name the send whole.
    */
-  async claimFiles(caller: NodeId, ids: readonly string[], method: string): Promise<Map<string, string>> {
-    const rows = this.sendFiles(caller, ids, method)
+  async claimFiles(caller: NodeId, ids: readonly string[], method: string, alongside: readonly string[] = []): Promise<Map<string, string>> {
+    const rows = this.sendFiles(caller, ids, method, alongside)
     for (const row of rows) this.claimed.set(row.id, (this.claimed.get(row.id) ?? 0) + 1)
     try {
       const paths = new Map<string, string>()
@@ -483,11 +497,11 @@ export class RoutedStaging {
   }
 
   /** The complete values `ids` name, each of a send of `caller` for `method` that they name whole, and none in use. */
-  private sendFiles(caller: NodeId, ids: readonly string[], method: string): Parted[] {
+  private sendFiles(caller: NodeId, ids: readonly string[], method: string, alongside: readonly string[] = []): Parted[] {
     this.sweep()
     // A value of no send, or another computer's, is reported as missing, not as someone else's.
     for (const id of ids) if (!isStageId(id) || this.sendOf(id)?.caller !== caller) throw notHeld(id)
-    this.assertWholeSends(caller, ids, method)
+    this.assertWholeSends(caller, [...ids, ...alongside], method)
     const wanted = new Map<string, number>()
     return ids.map((id) => {
       const row = this.getParted(id)
@@ -599,6 +613,9 @@ export class RoutedStaging {
           if (received > saved && (received === size || received - saved >= this.saveBytes)) await save(received)
         })
       },
+      backlog: () => queued - written,
+      // Its writes still queued, and the one under way, are done (or dropped, once it ended).
+      drained: () => live.queue.then(() => undefined),
       commit: async () => {
         if (broken !== undefined) throw broken
         current()
@@ -771,11 +788,13 @@ export class RoutedStaging {
    * The bytes of each staged value `caller` names, by id, and a claim on each: a value is used by one
    * call per send, so a call that names it while the sends it was opened for are all in use is refused
    * (`stage_in_use`). Nothing is used up here. The call gives the claims back with `release` when it is
-   * refused, and `consume` uses the values up once it has gone through.
+   * refused, and `consume` uses the values up once it has gone through. A value is read whole, so one over
+   * `ROUTED_STAGE_ITEM_BYTES` (a file of a send, which goes by its path: `claimFiles`) is refused unread. `alongside`: the
+   * files of the same send the call names (`claimFiles`), so together they name the send whole.
    */
-  async resolve(caller: NodeId, ids: readonly string[], method?: string): Promise<Map<string, Buffer>> {
+  async resolve(caller: NodeId, ids: readonly string[], method?: string, alongside: readonly string[] = []): Promise<Map<string, Buffer>> {
     this.sweep()
-    this.assertWholeSends(caller, ids, method)
+    this.assertWholeSends(caller, [...ids, ...alongside], method)
     const rows: Array<{ id: string; read: () => Buffer | Promise<Buffer> }> = []
     const wanted = new Map<string, number>()
     for (const id of ids) {
@@ -783,7 +802,9 @@ export class RoutedStaging {
       if (isStageId(id)) {
         const row = this.getParted(id)
         const parted = row && row.caller === caller ? this.look(row) : undefined
-        // Only a complete value can be used.
+        // Only a complete value can be used, and only one small enough to read whole.
+        if (parted?.state.kind === 'complete' && parted.size > ROUTED_STAGE_ITEM_BYTES)
+          throw new DomainRpcError('stage_too_large', 'That value is too large to read whole. Send it as a file.', { stage: id })
         if (parted?.state.kind === 'complete')
           held = { id, caller: parted.caller, uses: parted.opens, read: () => this.readParted(parted) }
         else if (!row) {
@@ -1058,7 +1079,10 @@ export class RoutedStaging {
 
   /** Refuses new values of `size` in all, the largest `largest`, that would go over a limit (one value's: `item`). */
   private admit(size: number, caller: NodeId, largest = size, item = this.item): RoutedReply | undefined {
-    if (largest > item) return refusal('stage_too_large', `That value is larger than the ${item / 1024 / 1024} MiB a computer may stage.`)
+    if (largest > item) return refusal('stage_too_large', `That is larger than the ${shownBytes(item)} this computer takes from another device.`, { limitBytes: item })
+    // More than one device may hold at once even with nothing else held: waiting would never let it in.
+    if (size > this.perCaller)
+      return refusal('stage_too_large', `Together these are larger than the ${shownBytes(this.perCaller)} this computer takes from another device at once.`, { limitBytes: this.perCaller })
     if (this.used(caller) + size > this.perCaller)
       return refusal(
         'stage_full',
@@ -1069,7 +1093,33 @@ export class RoutedStaging {
         'stage_full',
         'The computer that runs the thread is holding as much staged data as it may. Try again shortly.'
       )
+    // The disk must hold this value, and the rest of every value still arriving, with room to spare.
+    const free = this.freeBytes()
+    const reserve = this.options.limits?.diskReserve ?? ROUTED_STAGE_DISK_RESERVE_BYTES
+    if (free !== undefined && free - this.arriving() - size < reserve)
+      return refusal('stage_no_room', stageNoRoomText(free), { freeBytes: Math.max(0, Math.floor(free)) })
     return undefined
+  }
+
+  /** Bytes free on the disk the values are kept on, from the nearest folder that is there; undefined when unreadable. */
+  private freeBytes(): number | undefined {
+    if (this.options.freeBytes) return this.options.freeBytes()
+    for (let folder = this.options.folder; ; folder = dirname(folder)) {
+      try {
+        const disk = statfsSync(folder)
+        return disk.bavail * disk.bsize
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || dirname(folder) === folder) return undefined
+      }
+    }
+  }
+
+  /** Bytes the values still arriving will take on disk: each one's size less what it holds now. */
+  private arriving(): number {
+    const row = this.options.db.database
+      .prepare("SELECT coalesce(sum(size-received),0) AS bytes FROM routed_stage_part WHERE state='receiving'")
+      .get() as { bytes: number | bigint }
+    return Number(row.bytes)
   }
 
   private unavailable(): RoutedReply {
@@ -1107,10 +1157,20 @@ export class RoutedStaging {
       this.removeFile(entry.id)
     }
     this.save(entry)
-    // The send a value belongs to moves with it.
+    // The send a value belongs to moves with it, and bytes coming in keep it and all its values another hour (at most a
+    // write a minute): an upload that takes longer than the hour is never swept while it moves.
     const of = this.sendOf(entry.id)
     const send = of && this.getSend(of.caller, of.send)
-    if (send) this.refreshSend(send)
+    if (!send) return
+    if (send.state !== 'accepted' && entry.touched_at - send.touched_at >= SEND_KEPT_EVERY_MS) {
+      send.touched_at = entry.touched_at
+      this.touch(this.itemsOf(send.caller, send.send), send.touched_at)
+      this.options.db.transaction(() => {
+        this.options.db.charge(1)
+        this.options.db.database.prepare('UPDATE routed_send SET touched_at=? WHERE caller=? AND send=?').run(send.touched_at, send.caller, send.send)
+      })
+    }
+    this.refreshSend(send)
   }
 
   private pathOf(id: string): string {
@@ -1137,8 +1197,10 @@ export class RoutedStaging {
     })
     try {
       mkdirSync(this.options.folder, { recursive: true, mode: 0o700 })
-      // A value of a send keeps its id: a file an earlier run left under it is cut back to nothing.
-      closeSync(openSync(this.pathOf(entry.id), id ? 'w' : 'wx', 0o600))
+      // A value of a send keeps its id: a file an earlier run left under it goes, and a new one is made. It is removed,
+      // never cut back in place, as a file a message used may share its bytes with the copy that message kept (a link).
+      if (id) rmSync(this.pathOf(entry.id), { force: true })
+      closeSync(openSync(this.pathOf(entry.id), 'wx', 0o600))
     } catch {
       this.removeParted([entry])
       return undefined
@@ -1167,13 +1229,23 @@ export class RoutedStaging {
       return entry
     }
     try {
-      const size = fstatSync(fd).size
+      const stat = fstatSync(fd)
+      if (stat.nlink > 1) {
+        // A message already took this file as a link to it: its bytes are that message's now and never change here.
+        // The staging name goes, and the value is not held, so the sender sends it again.
+        closeSync(fd)
+        fd = -1
+        this.removeFile(entry.id)
+        this.advance(entry, { kind: 'found', size: undefined })
+        return entry
+      }
+      const size = stat.size
       this.advance(entry, { kind: 'found', size })
       if (size > heldOf(entry)) ftruncateSync(fd, heldOf(entry))
     } catch {
       // Cutting the file back is best effort: bytes past what is held are never read, and the next part overwrites them.
     } finally {
-      closeSync(fd)
+      if (fd >= 0) closeSync(fd)
     }
     return entry
   }
