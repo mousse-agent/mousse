@@ -219,6 +219,28 @@ describe('when the reaper deletes an incognito chat', () => {
     expect(h.reaper.pending()).toEqual({})
   })
 
+  it('waits, when it stops, for a delete on its way, which then goes no further', async () => {
+    const h = reaperHarness(family())
+    h.reaper.start()
+    let release = () => {}
+    h.deps.stop.mockImplementationOnce(async (id: string) => {
+      h.steps.push(`stop ${id}`)
+      await new Promise<void>((resolve) => { release = resolve })
+    })
+    const reaping = h.reaper.reap('chat')
+    await vi.waitFor(() => expect(h.steps).toContain('stop chat'))
+    let stopped = false
+    const stopping = h.reaper.stop().then(() => { stopped = true })
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(stopped).toBe(false)
+    release()
+    await stopping
+    await reaping
+    expect(h.deps.deleteForGood).not.toHaveBeenCalled()
+    expect(h.deps.log).not.toHaveBeenCalled()
+    expect(h.reaper.pending()).toEqual({})
+  })
+
   it('lets only the newest wait delete: shown and left again while its work stops, it gets a fresh 6 s', async () => {
     const h = reaperHarness(family())
     h.reaper.start()
@@ -372,6 +394,39 @@ describe('incognito chats in the service', () => {
     await mms.incognitoReaper.reap(chat.id)
     expect(mms.threads.getThread(chat.id)).toBeUndefined()
     expect(mms.threads.lifecycleStore.get(chat.id)?.state).toBe('purged')
+  }, 60_000)
+
+  it('closes the thread databases only after a delete on its way ended, when the service stops', async () => {
+    const chat = incognito()
+    const folder = mms.threads.getThreadDir(chat.id)
+    const order: string[] = []
+    let storageClosed = () => {}
+    const closed = new Promise<void>((resolve) => { storageClosed = resolve })
+    const closeThreadStorage = mms.threads.closeThreadStorage.bind(mms.threads)
+    vi.spyOn(mms.threads, 'closeThreadStorage').mockImplementation(() => {
+      order.push('storage closed')
+      storageClosed()
+      closeThreadStorage()
+    })
+    const deleteThreadForGood = mms.deleteThreadForGood.bind(mms)
+    vi.spyOn(mms, 'deleteThreadForGood').mockImplementationOnce(async (taskId, options) => {
+      order.push('delete on its way')
+      // Held until the databases close, or 3 s: a stop that does not wait for it closes them meanwhile.
+      await Promise.race([closed, new Promise((resolve) => setTimeout(resolve, 3_000))])
+      try {
+        return await deleteThreadForGood(taskId, options)
+      } finally {
+        order.push('delete ended')
+      }
+    })
+    const reaping = mms.incognitoReaper.reap(chat.id)
+    await vi.waitFor(() => expect(order).toContain('delete on its way'), { timeout: 20_000 })
+    await mms.stop()
+    await reaping
+    expect(order.indexOf('delete ended')).toBeGreaterThan(-1)
+    expect(order.indexOf('delete ended')).toBeLessThan(order.indexOf('storage closed'))
+    // Stopped before the trash: the chat is still on disk for the next start's sweep.
+    expect(existsSync(join(folder, 'meta.json'))).toBe(true)
   }, 60_000)
 
   it('is deleted with its subagents, side chats and workflow agents, not archived, and nothing else goes (rules 4, 5, 8)', async () => {

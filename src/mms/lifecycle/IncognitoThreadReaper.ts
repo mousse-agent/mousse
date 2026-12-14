@@ -64,7 +64,8 @@ export class IncognitoThreadReaper {
   private readonly generations = new Map<string, number>()
   /** Until when a chat is owed a wait: a window whose connection closed may still show it again by then. */
   private readonly owedUntil = new Map<string, number>()
-  private readonly deleting = new Set<string>()
+  /** The deletes on their way, by chat: `stop` waits for them, so none outlives the profile's storage. */
+  private readonly active = new Map<string, Promise<void>>()
   /** Chats whose last refusal was logged, so a delete refused every minute is logged once. */
   private readonly reported = new Set<string>()
   private stopped = true
@@ -88,10 +89,15 @@ export class IncognitoThreadReaper {
     }
   }
 
+  /**
+   * No new delete starts; one already on its way stops at its next look (`current`, also asked right before the trash)
+   * and is waited for, so the profile closes its storage after it (`MmsProfileServices.finishStop`).
+   */
   async stop(): Promise<void> {
     this.stopped = true
     for (const { handle } of this.timers.values()) this.clock.clearTimeout(handle)
     this.timers.clear()
+    await Promise.allSettled([...this.active.values()])
   }
 
   /** The chats a delete waits for, by id, each with the wait it was given in ms (tests, diagnostics). */
@@ -110,7 +116,7 @@ export class IncognitoThreadReaper {
    * shows is deleted again, never left listed or in Archived.
    */
   listedAgain(threadId: string): void {
-    if (this.stopped || this.deleting.has(threadId) || this.timers.has(threadId)) return
+    if (this.stopped || this.active.has(threadId) || this.timers.has(threadId)) return
     const thread = this.safeThread(threadId)
     if (thread?.incognito !== true || thread.lineage || this.familyViewed(threadId)) return
     this.schedule(threadId, INCOGNITO_RECONNECT_MS)
@@ -204,14 +210,23 @@ export class IncognitoThreadReaper {
     }
   }
 
-  /** Deletes the chat now (tests call it through the timer). Resolves once the delete ended, was refused, or was kept. */
-  async reap(rootId: string): Promise<void> {
-    if (this.deleting.has(rootId)) return
+  /**
+   * Deletes the chat now (tests call it through the timer). Resolves once the delete ended, was refused, or was kept; a
+   * second call while one is on its way gets that one.
+   */
+  reap(rootId: string): Promise<void> {
+    const onItsWay = this.active.get(rootId)
+    if (onItsWay) return onItsWay
     // Only the newest wait deletes: a window showing the chat again, or a newer leave, keeps this delete from going ahead.
     const generation = this.generationOf(rootId)
     const current = (): boolean => this.generationOf(rootId) === generation && this.stillDue(rootId)
-    if (!current()) return
-    this.deleting.add(rootId)
+    if (!current()) return Promise.resolve()
+    const deleting = this.deleteNow(rootId, current).finally(() => this.active.delete(rootId))
+    this.active.set(rootId, deleting)
+    return deleting
+  }
+
+  private async deleteNow(rootId: string, current: () => boolean): Promise<void> {
     try {
       await this.deps.quiesce(rootId)
       await this.deps.stop(rootId)
@@ -230,8 +245,6 @@ export class IncognitoThreadReaper {
         this.deps.log?.('an incognito chat could not be deleted yet; it is tried again', { threadId: rootId, error: error instanceof Error ? error.message : String(error) })
       }
       if (!this.timers.has(rootId)) this.schedule(rootId, INCOGNITO_RETRY_MS)
-    } finally {
-      this.deleting.delete(rootId)
     }
   }
 }

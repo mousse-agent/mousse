@@ -4196,6 +4196,8 @@ export class MmsProfileServices {
       () => this.extensions?.ready,
       () => this.deferredStartupWork,
       () => this.undoRetention.stop(),
+      // An incognito chat's delete on its way reads and writes the thread databases: it ends before they close.
+      () => this.incognitoReaper.stop(),
       () => this.pullRequestWatch.stop(),
       () => this.stopProjectFolderWatch?.(),
       () => this.storageCleanup.stop(),
