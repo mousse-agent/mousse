@@ -125,6 +125,22 @@
       "expiresAt": "2026-12-13T20:37:34.433Z"
     },
     {
+      "task": "issue-3033-bot-file-roots",
+      "session": "animatrix-k-b8127d",
+      "machine": "animatrix-k",
+      "branch": "issue-3033-bot-file-roots",
+      "paths": [
+        "src/mms/protocol/handlers.ts",
+        "src/mms/MmsProfileServices.ts",
+        "src/mms/protocol/types.ts",
+        "src/main/ipc/registerGuiIpc.ts",
+        "src/preload/index.ts",
+        "src/shared/files"
+      ],
+      "claimedAt": "2026-12-14T20:28:36.321Z",
+      "expiresAt": "2026-12-14T22:28:36.321Z"
+    },
+    {
       "task": "issue-3033-shared-side-panel",
       "session": "animatrix-k-f792e2",
       "machine": "animatrix-k",
