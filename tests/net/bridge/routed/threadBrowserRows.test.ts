@@ -15,6 +15,7 @@ afterEach(cleanup)
 function browsers() {
   const calls: string[] = []
   const callers: RpcCaller[] = []
+  const requests: unknown[] = []
   const port = {
     view: async (caller: RpcCaller, threadId: string, viewId?: string) => {
       callers.push(caller)
@@ -27,6 +28,7 @@ function browsers() {
     },
     tab: async (caller: RpcCaller, threadId: string, viewId: string, request: { op: string; tabId?: string; url?: string }) => {
       calls.push(`tab ${threadId} ${viewId} ${request.op} ${request.tabId ?? request.url ?? ''}`)
+      requests.push(request)
       return { browser: { open: true, control: 'bot' as const } }
     },
     send: async (caller: RpcCaller, threadId: string, viewId: string, holdId: string, inputs: Array<{ seq: number }>) => {
@@ -34,7 +36,7 @@ function browsers() {
       return { acks: [], lastSeq: 0 }
     }
   }
-  return { port, calls, callers }
+  return { port, calls, callers, requests }
 }
 
 describe('the rows of a thread agent\'s browser', () => {
@@ -88,6 +90,11 @@ describe('the rows of a thread agent\'s browser', () => {
     await t.ok('browser.view.tab', { threadId: thread.id, viewId: 'view-1', request: { op: 'show', tabId: 'tab_2' } })
     await t.ok('browser.view.tab', { threadId: thread.id, viewId: 'view-1', request: { op: 'new', url: 'https://example.test/' } })
     expect(owned.calls).toEqual([`tab ${thread.id} view-1 close tab_1`, `tab ${thread.id} view-1 show tab_2`, `tab ${thread.id} view-1 new https://example.test/`])
+    // A close that answers the page's question goes through whole; a malformed answer never reaches the browser.
+    await t.ok('browser.view.tab', { threadId: thread.id, viewId: 'view-1', request: { op: 'close', tabId: 'tab_1', answer: { promptId: 'prompt_1', leave: false } } })
+    expect(owned.requests.at(-1)).toEqual({ op: 'close', tabId: 'tab_1', answer: { promptId: 'prompt_1', leave: false } })
+    expect(await t.call('browser.view.tab', { threadId: thread.id, viewId: 'view-1', request: { op: 'close', tabId: 'tab_1', answer: { promptId: 'prompt_1', leave: false, force: true } } })).toMatchObject({ ok: false })
+    owned.calls.pop()
     for (const params of [
       { threadId: thread.id, viewId: 'view-1', request: { op: 'steal', tabId: 'tab_1' } },
       { threadId: thread.id, viewId: 'view-1', request: { op: 'close' } },

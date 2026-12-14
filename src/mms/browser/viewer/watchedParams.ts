@@ -6,6 +6,7 @@ import {
   type WatchedBrowserHoldRequest,
   type WatchedBrowserPageSize,
   type WatchedBrowserSent,
+  type ThreadBrowserTabRequest,
   type WatchedBrowserTabRequest,
   type WatchedBrowserView
 } from '../../../shared/browser/watched'
@@ -81,6 +82,33 @@ export function tabRequest(value: unknown): WatchedBrowserTabRequest {
     return { op, ...(url ? { url } : {}), ...(os ? { platform: os } : {}) }
   }
   throw new DomainRpcError('invalid_params', 'request must show, open or close a tab')
+}
+
+/**
+ * A thread browser's tab operation (`browser.view.tab`): as `tabRequest`, and a close may answer the page's leave question
+ * (`answer`). A bot's route (`bots.browser.tab`) keeps `tabRequest`.
+ */
+export function threadTabRequest(value: unknown): ThreadBrowserTabRequest {
+  const answer = (value as { answer?: unknown } | null)?.answer
+  if (answer === undefined) return tabRequest(value)
+  const r = domainObject(value, ['op', 'tabId', 'answer'])
+  if (r.op !== 'close') throw new DomainRpcError('invalid_params', 'Only a close answers a page')
+  if (!isTabId(r.tabId)) throw new DomainRpcError('invalid_params', 'A tab id is required')
+  const a = domainObject(answer, ['promptId', 'leave'])
+  if (typeof a.promptId !== 'string' || !/^[A-Za-z0-9:_-]{1,160}$/.test(a.promptId)) throw new DomainRpcError('invalid_params', 'A prompt id is required')
+  if (typeof a.leave !== 'boolean') throw new DomainRpcError('invalid_params', 'leave must be true or false')
+  return { op: 'close', tabId: r.tabId, answer: { promptId: a.promptId, leave: a.leave } }
+}
+
+/**
+ * Throws unless a close's answer names the question this view was asked now, for that tab: a stale or foreign answer is
+ * refused, and never becomes an ordinary close.
+ */
+export function requireCloseAnswer(view: Pick<WatchedBrowserView, 'closePrompt'>, request: ThreadBrowserTabRequest): void {
+  if (!('answer' in request)) return
+  const prompt = view.closePrompt
+  if (prompt?.reason !== 'beforeunload' || prompt.promptId !== request.answer.promptId || prompt.tabId !== request.tabId)
+    throw new DomainRpcError('stale_prompt', 'That page no longer asks. Close it again.')
 }
 
 export function sentInputs(value: unknown): WatchedBrowserSent[] {

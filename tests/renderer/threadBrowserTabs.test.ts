@@ -53,7 +53,10 @@ beforeEach(() => {
       }
       const request = params.request as { op: string; tabId?: string }
       if (request.op === 'show') view = { ...view, tabId: request.tabId! }
-      if (request.op === 'close') {
+      if (request.op === 'close' && (request as { answer?: { leave: boolean } }).answer?.leave === false) {
+        const { closePrompt: _stay, ...rest } = view
+        view = rest
+      } else if (request.op === 'close') {
         const tabs = view.tabs!.filter((entry) => entry.id !== request.tabId)
         view = { ...view, tabs, ...(view.tabId === request.tabId ? { tabId: tabs[0]?.id } : {}) }
       }
@@ -392,5 +395,121 @@ describe('watching a thread\'s browser at a size', () => {
     act(() => root.render(createElement(Watcher, { size: true })))
     await vi.waitFor(() => expect(watchParams()).toHaveLength(1))
     expect(watchParams()[0]).toMatchObject({ page: { width: 800, height: 600, scale: 1 } })
+  })
+})
+
+describe('tab switches that come back or never answer', () => {
+  it('shows a fresh picture after going A to B and back to an unchanged A, and keeps same-tab navigation', async () => {
+    const doc = (id: string, nav = 'doc') => ({ url: 'https://example.test/same', title: id, pageKey: JSON.stringify([id, 'https://example.test/same', `${nav}_${id}`]) })
+    view = { ...view, tab: doc('tab_1'), tabs: ['tab_1', 'tab_2'].map((id) => ({ id, ...doc(id) })) }
+    await openView()
+    const watchId = calls.find((call) => call.method === 'browser.view.watch')!.params.watchId as string
+    const show = (tabId: string, data: string, at: number, nav?: string) => act(() => pushFrame!({ threadId: 'thread_a', watchId, tab: doc(tabId, nav), tabId, frame: { data, mimeType: 'image/jpeg', width: 1, height: 1, at, pageKey: doc(tabId, nav).pageKey } }))
+    const image = () => host.querySelector('.watched-browser-frame img')?.getAttribute('src') ?? ''
+    show('tab_1', 'QUFB', 1)
+    expect(image()).toContain('QUFB')
+    await act(async () => tabButtons()[1]!.click())
+    // A late picture of A, before any of B: not shown, and A is not selected again.
+    show('tab_1', 'TEFU', 2)
+    expect(image()).not.toContain('TEFU')
+    expect(tabButtons()[1]!.getAttribute('aria-selected')).toBe('true')
+    show('tab_2', 'QkJC', 3)
+    expect(image()).toContain('QkJC')
+    await act(async () => tabButtons()[0]!.click())
+    expect(tabButtons()[0]!.getAttribute('aria-selected')).toBe('true')
+    show('tab_1', 'Q0ND', 4)
+    expect(image()).toContain('Q0ND')
+    // The same tab navigating: its new picture shows.
+    show('tab_1', 'RERE', 5, 'next')
+    expect(image()).toContain('RERE')
+  })
+
+  it('a Show that never answers frees the strip once the connection drops; real clicks work after it comes back, and nothing is sent again', async () => {
+    await openView()
+    let release!: () => void
+    delay = new Promise((resolve) => { release = resolve })
+    act(() => tabButtons()[1]!.click())
+    await vi.waitFor(() => expect(tabCalls()).toHaveLength(1))
+    expect(useThreadBrowserStore.getState().busy).toBe(true)
+    const watchId = calls.find((call) => call.method === 'browser.view.watch')!.params.watchId as string
+    act(() => pushFrame!({ threadId: 'thread_a', watchId, stalled: 'offline' }))
+    act(() => pushFrame!({ threadId: 'thread_a', watchId, live: true, tabOperations: ['show', 'new', 'close'] }))
+    await settle()
+    expect(useThreadBrowserStore.getState().busy).toBe(false)
+    expect((button('New tab on This computer') as HTMLButtonElement).disabled).toBe(false)
+    delay = undefined
+    act(() => button('New tab on This computer')!.click())
+    await vi.waitFor(() => expect(tabButtons()).toHaveLength(3))
+    // The old Show answers at last: it undoes nothing, ends no wait, and is not sent again.
+    const selected = () => tabButtons().find((entry) => entry.getAttribute('aria-selected') === 'true')!.textContent
+    expect(selected()).toBe('Page tab_new')
+    await act(async () => { release() })
+    await settle()
+    expect(selected()).toBe('Page tab_new')
+    expect(tabCalls()).toEqual([{ op: 'show', tabId: 'tab_2' }, expect.objectContaining({ op: 'new' })])
+    expect(useThreadBrowserStore.getState().busy).toBe(false)
+  })
+
+  it('an older Show answering after a newer one undoes nothing and does not end its wait', async () => {
+    await openView()
+    let releaseOld!: () => void
+    delay = new Promise((resolve) => { releaseOld = resolve })
+    const older = useThreadBrowserStore.getState().tab('thread_a', { op: 'show', tabId: 'tab_2' })
+    await vi.waitFor(() => expect(tabCalls()).toHaveLength(1))
+    let releaseNew!: () => void
+    delay = new Promise((resolve) => { releaseNew = resolve })
+    const newer = useThreadBrowserStore.getState().tab('thread_a', { op: 'show', tabId: 'tab_1' })
+    await vi.waitFor(() => expect(tabCalls()).toHaveLength(2))
+    // The fake host answers in order of its own state: the older answer says tab_1 now, as the host has it.
+    await act(async () => { releaseOld(); await older })
+    expect(useThreadBrowserStore.getState().busy).toBe(true)
+    await act(async () => { releaseNew(); await newer })
+    expect(useThreadBrowserStore.getState().busy).toBe(false)
+    expect(useThreadBrowserStore.getState().views.thread_a?.tabId).toBe('tab_1')
+  })
+})
+
+describe('a close that does not finish', () => {
+  const answerCalls = () => tabCalls().filter((request) => (request as { answer?: unknown }).answer)
+
+  it('asks Stay or Leave for a background tab, keeps the selection, sends the exact answer, and shows the page\'s question once', async () => {
+    view = { ...view, closePrompt: { tabId: 'tab_2', reason: 'beforeunload', promptId: 'prompt_1' }, dialog: { type: 'beforeunload', message: 'Leave site?' } }
+    await openView()
+    await vi.waitFor(() => expect(host.querySelector('.thread-browser-close-prompt')?.textContent).toContain('Page tab_2 asks before it closes'))
+    expect(tabButtons()[0]!.getAttribute('aria-selected')).toBe('true')
+    expect([...host.querySelectorAll('button')].filter((entry) => entry.textContent === 'Leave')).toHaveLength(1)
+    expect([...host.querySelectorAll('button')].filter((entry) => entry.textContent === 'Stay')).toHaveLength(1)
+    act(() => button('Stay')!.click())
+    await vi.waitFor(() => expect(answerCalls()).toEqual([{ op: 'close', tabId: 'tab_2', answer: { promptId: 'prompt_1', leave: false } }]))
+    expect(tabButtons()).toHaveLength(2)
+    view = { ...view, closePrompt: { tabId: 'tab_2', reason: 'beforeunload', promptId: 'prompt_1' } }
+    await act(async () => { await useThreadBrowserStore.getState().load('thread_a', false) })
+    act(() => button('Leave')!.click())
+    await vi.waitFor(() => expect(answerCalls()).toHaveLength(2))
+    expect(answerCalls()[1]).toEqual({ op: 'close', tabId: 'tab_2', answer: { promptId: 'prompt_1', leave: true } })
+  })
+
+  it('says honestly that a stalled or cancelled close did not close, and Try again sends a plain close', async () => {
+    view = { ...view, closePrompt: { tabId: 'tab_2', reason: 'stalled' } }
+    await openView()
+    await vi.waitFor(() => expect(host.querySelector('.thread-browser-close-prompt')?.textContent).toContain('did not close'))
+    expect(button('Stay')).toBeUndefined()
+    expect(tabButtons()).toHaveLength(2)
+    act(() => button('Try again')!.click())
+    await vi.waitFor(() => expect(tabCalls()).toEqual([{ op: 'close', tabId: 'tab_2' }]))
+    const watchId = calls.find((call) => call.method === 'browser.view.watch')!.params.watchId as string
+    refuseNextTab = undefined
+    act(() => pushFrame!({ threadId: 'thread_a', watchId, closePrompt: { tabId: 'tab_1', reason: 'cancelled' } }))
+    await vi.waitFor(() => expect(host.querySelector('.thread-browser-close-prompt')?.textContent).toBe('Page tab_1 did not close.Try again'))
+    act(() => pushFrame!({ threadId: 'thread_a', watchId, closePrompt: null }))
+    await vi.waitFor(() => expect(host.querySelector('.thread-browser-close-prompt')).toBeNull())
+  })
+
+  it('a leave question for another view shows no controls here', async () => {
+    view = { ...view, closePrompt: { tabId: 'tab_2', reason: 'beforeunload' } }
+    await openView()
+    await vi.waitFor(() => expect(host.querySelector('.thread-browser-close-prompt')).not.toBeNull())
+    expect(button('Stay')).toBeUndefined()
+    expect(button('Leave')).toBeUndefined()
   })
 })

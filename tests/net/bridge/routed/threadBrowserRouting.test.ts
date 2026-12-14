@@ -73,8 +73,10 @@ describe('the browser of a thread on another computer', () => {
   it('sends a tab operation as a row there, under the thread\'s own id', async () => {
     const { routed, call } = router({ 'browser.view.get': 1, 'browser.view.tab': 1 })
     await routed.dispatch(window, 'browser.view.tab', { threadId: qualifyId(NODE, 't1'), viewId: 'view-1', request: { op: 'close', tabId: 'tab_1' } })
+    await routed.dispatch(window, 'browser.view.tab', { threadId: qualifyId(NODE, 't1'), viewId: 'view-1', request: { op: 'close', tabId: 'tab_1', answer: { promptId: 'prompt_1', leave: true } } })
     expect(call.mock.calls.map(([node, method, params]) => [node, method, params])).toEqual([
-      [NODE, 'browser.view.tab', { threadId: 't1', viewId: 'view-1', request: { op: 'close', tabId: 'tab_1' } }]
+      [NODE, 'browser.view.tab', { threadId: 't1', viewId: 'view-1', request: { op: 'close', tabId: 'tab_1' } }],
+      [NODE, 'browser.view.tab', { threadId: 't1', viewId: 'view-1', request: { op: 'close', tabId: 'tab_1', answer: { promptId: 'prompt_1', leave: true } } }]
     ])
   })
 

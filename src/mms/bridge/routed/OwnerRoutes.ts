@@ -81,7 +81,7 @@ import { parseRoutedAgentBot, parseRoutedAgentMark, RemoteAgentCalls, type Remot
 import { DevicesHost, devicesHostPorts } from './devicesHost'
 import { isBotId } from '../../bots/definitions/BotDefinitionStore'
 import { botTerminalOwner } from '../../../shared/bots/personal/terminal'
-import { asDomainError, holdRequest, isHoldId, isWatchId, sentInputs, tabRequest } from '../../browser/viewer/watchedParams'
+import { asDomainError, holdRequest, isHoldId, isWatchId, sentInputs, threadTabRequest } from '../../browser/viewer/watchedParams'
 import type { RemoteThreadBrowsers } from '../remote/RemoteThreadBrowsers'
 import { checkSentThreadFiles, checkThreadFiles, keepSentThreadFiles, keepThreadFiles, withAttachedFiles, type KeptThreadFiles, type SentThreadFile } from './threadFiles'
 import { ROUTED_FILES_KEY, ROUTED_SENT_FILES_KEY, THREAD_FILES_MAX, THREAD_SENT_FILE_BYTES } from '../../../shared/bridge/threadFiles'
@@ -1233,7 +1233,7 @@ export class OwnerRoutes {
           return await browsers.hold(caller, threadId, params.viewId, holdRequest(params.request))
         case 'browser.view.tab':
           if (!isWatchId(params.viewId)) throw new DomainRpcError('invalid_params', 'A view id is required')
-          return await browsers.tab(caller, threadId, params.viewId, tabRequest(params.request))
+          return await browsers.tab(caller, threadId, params.viewId, threadTabRequest(params.request))
         case 'browser.view.send':
           if (!isWatchId(params.viewId)) throw new DomainRpcError('invalid_params', 'A view id is required')
           if (!isHoldId(params.holdId)) throw new DomainRpcError('invalid_params', 'A hold id is required')

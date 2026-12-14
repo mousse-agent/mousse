@@ -152,6 +152,23 @@ export type WatchedBrowserTabRequest =
   | { op: 'new'; url?: string; platform?: 'mac' | 'other' }
   | { op: 'close'; tabId: string }
 
+/**
+ * A close that did not finish, as the view that asked is told it: the page asks to leave (`beforeunload`, with the
+ * prompt's id only for the closing view's own outstanding question), did not answer in time (`stalled`), or the close
+ * was given up (`cancelled`). A tab is closed only once the host lists it gone; none of these is a close.
+ */
+export interface WatchedBrowserClosePrompt {
+  tabId: string
+  reason: 'beforeunload' | 'stalled' | 'cancelled'
+  promptId?: string
+}
+
+/**
+ * A thread browser's close (`browser.view.tab`) that answers the page's leave question: `promptId` must be the one the
+ * view was told (`closePrompt`), for that tab. Never a force close, and never sent to a bot's browser.
+ */
+export type ThreadBrowserTabRequest = WatchedBrowserTabRequest | { op: 'close'; tabId: string; answer: { promptId: string; leave: boolean } }
+
 /** A tab operation a view may ask for (`WatchedBrowserTabRequest.op`). */
 export type WatchedBrowserTabOperation = WatchedBrowserTabRequest['op']
 export const WATCHED_BROWSER_TAB_OPERATIONS: readonly WatchedBrowserTabOperation[] = ['show', 'new', 'close']
@@ -186,6 +203,8 @@ export interface WatchedBrowserView {
    * The tab operations this host carries out for this view (`browser.view.tab`, `bots.browser.tab`). Only an operation
    * named here is offered (`offeredTabOperations`); a host without the field offers none, and its tabs are read-only.
    */
+  /** A close this view asked for that has not finished (`WatchedBrowserClosePrompt`). */
+  closePrompt?: WatchedBrowserClosePrompt
   tabOperations?: WatchedBrowserTabOperation[]
   /** The latest picture, when asked for (`frame: true`), or the last one once it closed. */
   frame?: WatchedBrowserFrame
@@ -241,6 +260,8 @@ export interface WatchedBrowserUpdate {
   /** Every open tab, when the list changed (a tab opened, closed, or one's address or title changed). */
   tabs?: WatchedBrowserTab[]
   /** The tab operations this view may use now, when they changed: `[]` once it may use none (its access was lowered). */
+  /** The close this view asked for, when that changed; `null`: none waits now. */
+  closePrompt?: WatchedBrowserClosePrompt | null
   tabOperations?: WatchedBrowserTabOperation[]
   /** Where the agent acts; null clears it. */
   cursor?: BrowserAgentCursor | null

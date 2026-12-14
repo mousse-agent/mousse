@@ -139,8 +139,41 @@ export function ThreadBrowserTabs({ threadId }: { threadId: string }) {
   // The route to the host is checked where the call goes (`ThreadRouter`): a host without it is told here as `[]`.
   const operations = offeredTabOperations(view, true)
   const tab = (request: Parameters<ReturnType<typeof useThreadBrowserStore.getState>['tab']>[1]) => { void useThreadBrowserStore.getState().tab(threadId, request) }
-  return <WatchedBrowserTabStrip host={host} tabs={view.open ? view.tabs ?? [] : []} activeId={view.tabId} operations={operations} busy={busy}
-    onShow={(tabId) => tab({ op: 'show', tabId })} onNew={() => tab({ op: 'new' })} onClose={(tabId) => tab({ op: 'close', tabId })} />
+  const tabs = view.open ? view.tabs ?? [] : []
+  return <>
+    <WatchedBrowserTabStrip host={host} tabs={tabs} activeId={view.tabId} operations={operations} busy={busy}
+      onShow={(tabId) => tab({ op: 'show', tabId })} onNew={() => tab({ op: 'new' })} onClose={(tabId) => tab({ op: 'close', tabId })} />
+    {view.closePrompt && <ThreadBrowserClosePrompt prompt={view.closePrompt} tabs={tabs} busy={busy} canClose={operations.has('close')}
+      answer={(promptId, leave) => tab({ op: 'close', tabId: view.closePrompt!.tabId, answer: { promptId, leave } })}
+      retry={() => tab({ op: 'close', tabId: view.closePrompt!.tabId })} />}
+  </>
+}
+
+/**
+ * A close the person asked for that has not finished, for that tab (shown or not; the selection stays): the page's
+ * leave question with Stay and Leave, or why it did not close. The tab stays listed until the host says it closed.
+ */
+function ThreadBrowserClosePrompt({ prompt, tabs, busy, canClose, answer, retry }: {
+  prompt: NonNullable<View['closePrompt']>
+  tabs: readonly { id: string; title: string; url: string }[]
+  busy: boolean
+  canClose: boolean
+  answer(promptId: string, leave: boolean): void
+  retry(): void
+}) {
+  const entry = tabs.find((tab) => tab.id === prompt.tabId)
+  const name = entry?.title || entry?.url || 'This tab'
+  const text = prompt.reason === 'beforeunload'
+    ? `${name} asks before it closes. Changes may not be saved.`
+    : prompt.reason === 'stalled' ? `${name} did not close: the page is not answering.` : `${name} did not close.`
+  return <div className="thread-browser-close-prompt" role="alert">
+    <span title={entry?.url}>{text}</span>
+    {prompt.reason === 'beforeunload' && prompt.promptId && <>
+      <button type="button" disabled={busy} onClick={() => answer(prompt.promptId!, false)}>Stay</button>
+      <button type="button" disabled={busy} onClick={() => answer(prompt.promptId!, true)}>Leave</button>
+    </>}
+    {prompt.reason !== 'beforeunload' && canClose && <button type="button" disabled={busy} onClick={retry}>Try again</button>}
+  </div>
 }
 
 // A dismissed preview stays dismissed, for that profile's thread, while its browser stays open and until the panel is

@@ -19,3 +19,10 @@
    clicks itself, so the transcript under it scrolls and selects as before. */
 .thread-browser-preview-area { position: absolute; top: 0; left: 0; right: 0; z-index: 3; pointer-events: none; }
 .thread-browser-preview-area > * { pointer-events: auto; }
+
+/* A close that has not finished: the page's leave question, or why it did not close. */
+.thread-browser-close-prompt { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 4px 12px; font-size: 12px; color: var(--text-primary); }
+.thread-browser-close-prompt > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.thread-browser-close-prompt > button { height: 28px; padding: 0 10px; border-radius: 6px; font-size: 12px; color: var(--text-primary); background: color-mix(in srgb, var(--text-secondary) 12%, transparent); }
+.thread-browser-close-prompt > button:hover { background: color-mix(in srgb, var(--text-secondary) 20%, transparent); }
+.thread-browser-close-prompt > button:disabled { opacity: .5; }

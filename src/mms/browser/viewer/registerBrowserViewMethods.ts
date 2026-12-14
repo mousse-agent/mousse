@@ -8,11 +8,11 @@ import {
   type BrowserViewMethod,
   type ThreadBrowserFrameEvent
 } from '../../../shared/browser/threadView'
-import type { WatchedBrowserPageSize, WatchedBrowserSent, WatchedBrowserTabRequest } from '../../../shared/browser/watched'
+import type { ThreadBrowserTabRequest, WatchedBrowserPageSize, WatchedBrowserSent, WatchedBrowserTabRequest } from '../../../shared/browser/watched'
 import { DomainHandlerRegistry, DomainRpcError, domainObject } from '../../protocol/domainRegistry'
 import type { HandlerContext } from '../../protocol/handlers'
 import type { MmsBrowserService } from '../MmsBrowserService'
-import { appWindowConnection, asDomainError, chosenPaths, holdRequest, isCount, isHoldId, isWatchId, pageSize, requireTabOperation, sentInputs, tabRequest } from './watchedParams'
+import { appWindowConnection, asDomainError, chosenPaths, holdRequest, isCount, isHoldId, isWatchId, pageSize, requireCloseAnswer, requireTabOperation, sentInputs, threadTabRequest } from './watchedParams'
 
 /**
  * The person's view of a thread agent's browser without a window (`browser.view.*`), in that thread's
@@ -54,7 +54,7 @@ function validate(method: BrowserViewMethod, value: unknown): Record<string, unk
       break
     case 'browser.view.tab':
       if (!isWatchId(p.viewId)) throw new DomainRpcError('invalid_params', 'A view id is required')
-      p.request = tabRequest(p.request)
+      p.request = threadTabRequest(p.request)
       break
     case 'browser.view.send':
       if (!isWatchId(p.viewId)) throw new DomainRpcError('invalid_params', 'A view id is required')
@@ -103,10 +103,12 @@ function handle(context: HandlerContext, method: BrowserViewMethod, p: Record<st
     case 'browser.view.tab': {
       // Only what this view is offered now: a host that offers no tab operations changes nothing (the bot's own route,
       // `bots.browser.tab`, keeps its own rules).
-      const request = p.request as WatchedBrowserTabRequest
+      const request = p.request as ThreadBrowserTabRequest
       return views.view(threadId, { connectionId: connection.id, viewId: p.viewId as string }).then((view) => {
         requireTabOperation(view, request.op)
-        return views.tab(threadId, p.viewId as string, request, connection.id)
+        requireCloseAnswer(view, request)
+        // The host's `ThreadBrowsers.tab` takes the answer once it asks (`closePrompt`); until then none matches above.
+        return views.tab(threadId, p.viewId as string, request as WatchedBrowserTabRequest, connection.id)
       })
     }
   }

@@ -119,7 +119,7 @@ export interface WatchedBrowserState<V extends WatchedBrowserView> {
    * The person's tabs (a bot's only): show one, open a new one of theirs (this window's hold), or close one (the last
    * closes the browser). Resolves once the service answered; a refusal is the store's error.
    */
-  tab(key: string, request: { op: 'show' | 'close'; tabId: string } | { op: 'new'; url?: string }): Promise<void>
+  tab(key: string, request: { op: 'show' | 'close'; tabId: string } | { op: 'new'; url?: string } | { op: 'close'; tabId: string; answer: { promptId: string; leave: boolean } }): Promise<void>
   /**
    * The person closes the browser (a thread's only): this window's hold and larger view go with it, and its agent opens
    * a new one when it next needs a browser. Resolves once the service answered; a refusal is the store's error.
@@ -319,8 +319,13 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
   /** Per browser, the tab operation on its way (its number): the person's input waits it out, refused, never sent to the wrong tab. */
   const switching = new Map<string, number>()
   let nextSwitch = 1
-  /** Per browser, pictures of tabs the views left (their page keys): one arriving late is never shown. */
-  const leftPages = new Map<string, Set<string>>()
+  /**
+   * Per browser, the tab this view last moved away from (and its picture's page key) until a picture of another tab
+   * arrives: the stream is in order, so only what comes before that can be late. One entry per browser.
+   */
+  const leftPage = new Map<string, { tabId: string; pageKey?: string }>()
+  /** The tab operation the store's `busy` waits for now, and its browser: only that one's end (or loss) clears it. */
+  let busyFor: { key: string; turn: number } | undefined
 
   const call: WatchedBrowserCall = (method, params) => (transport ?? ((m, p) => window.mousse.platformRequest.request(m as never, p)))(method, params)
   const subscribeFrames: WatchedBrowserFrames<E> = (listener) => (frameSource ?? config.frames)(listener)
@@ -455,31 +460,35 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
         }
         const turn = nextSwitch++
         switching.set(key, turn)
+        busyFor = { key, turn }
         set({ busy: true, error: null, errorDetail: null })
+        const mine = () => busyFor?.key === key && busyFor.turn === turn
         try {
           // What the person did on the tab they leave reaches it first; what they do from now waits for the answer.
           await channels.get(key)?.drain(1_500)
           const at = generation(key)
           const answer = await call(config.methods.tab, params(key, { viewId: viewId(), request: request.op === 'new' ? { ...request, platform: viewerPlatform() } : request })) as { browser: V; hold?: WatchedBrowserHold }
           const offered = useStore.getState().views[key]?.tabOperations
-          // An answer to a call made before this window's rights or connection changed is not used: a hold it brings is
-          // given back once (unless it is the one this window holds now), and the view is read again instead.
-          if (generation(key) !== at || (offered !== undefined && !offered.includes(request.op))) {
+          // An answer to a call made before this window's rights or connection changed, or overtaken by a later
+          // operation, is not used: a hold it brings is given back once (unless it is the one this window holds now).
+          if (generation(key) !== at || switching.get(key) !== turn || (offered !== undefined && !offered.includes(request.op))) {
             if (answer.hold && answer.hold.id !== useStore.getState().holds[key]?.id && !givenBack.has(answer.hold.id)) {
               givenBack.add(answer.hold.id)
               void call(config.methods.hold, params(key, { viewId: viewId(), request: { op: 'release', holdId: answer.hold.id } })).catch(() => undefined)
             }
-            void get().load(key, false)
+            if (switching.get(key) === turn) void get().load(key, false)
           } else {
             if (answer.hold) adoptHold(key, answer.hold)
             put(key, answer.browser)
             // Opening, showing or closing a tab is using the browser: while it is theirs, it goes back that long from now.
             if (get().holds[key]) armIdle(key)
           }
-          set({ busy: false })
+          if (mine()) set({ busy: false })
         } catch (cause) {
-          set({ busy: false, error: errorText(cause), errorDetail: null })
+          // An older operation's failure says nothing about the one waited for now.
+          if (mine()) set({ busy: false, error: errorText(cause), errorDetail: null })
         } finally {
+          if (mine()) busyFor = undefined
           // A later operation's wait is its own: an earlier answer never ends it.
           if (switching.get(key) === turn) switching.delete(key)
         }
@@ -675,11 +684,9 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
 
   /** Whether the view moved to another tab than its picture's (a host that offers tab operations): that picture is left. */
   function leftTab(key: string, previous: V | undefined, next: Pick<V, 'tabId' | 'tabOperations'>): boolean {
-    if (!previous?.frame || next.tabOperations === undefined || !previous.tabId || !next.tabId || previous.tabId === next.tabId) return false
-    const left = leftPages.get(key) ?? new Set<string>()
-    if (previous.frame.pageKey) left.add(previous.frame.pageKey)
-    leftPages.set(key, left)
-    return true
+    if (!previous || next.tabOperations === undefined || !previous.tabId || !next.tabId || previous.tabId === next.tabId) return false
+    leftPage.set(key, { tabId: previous.tabId, ...(previous.frame?.pageKey ? { pageKey: previous.frame.pageKey } : {}) })
+    return Boolean(previous.frame)
   }
 
   function setStream(key: string, stream: WatchedBrowserStream): void {
@@ -703,12 +710,19 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
     const wasLive = useStore.getState().streams[key]?.live
     if ((event.tabOperations && JSON.stringify(event.tabOperations) !== JSON.stringify(before?.tabOperations)) || event.stalled || event.holdEnded || (event.live && wasLive === false)) bump(key)
     // Lost: a tab operation on its way no longer holds the person's input back (its answer, if any, is not used).
-    if (event.stalled || event.holdEnded) switching.delete(key)
-    // A picture of a tab the view left, arriving late, is never shown.
-    if (event.frame?.pageKey && leftPages.get(key)?.has(event.frame.pageKey)) {
-      const { frame: _late, ...rest } = event
-      event = rest as E
+    if (event.stalled || event.holdEnded) {
+      switching.delete(key)
+      if (busyFor?.key === key) {
+        busyFor = undefined
+        useStore.setState({ busy: false })
+      }
     }
+    // A picture (and what it says of its tab) of the tab the view left, arriving before any of another tab, is late.
+    const left = leftPage.get(key)
+    if (left && (event.tabId === left.tabId || (event.tabId === undefined && event.frame?.pageKey !== undefined && event.frame.pageKey === left.pageKey))) {
+      const { frame: _late, tab: _tab, tabId: _tabId, ...rest } = event
+      event = rest as E
+    } else if (event.frame) leftPage.delete(key)
     useStore.setState((state) => {
       const previous = state.views[key]
       if (!previous) return state
@@ -722,6 +736,8 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
       else if (event.dialog) next.dialog = event.dialog
       if (event.chooser === null) delete next.chooser
       else if (event.chooser) next.chooser = event.chooser
+      if (event.closePrompt === null) delete next.closePrompt
+      else if (event.closePrompt) next.closePrompt = event.closePrompt
       if (event.tab) next.tab = event.tab
       if (event.tabId) next.tabId = event.tabId
       // `[]` too: the view may use no tab operation now.

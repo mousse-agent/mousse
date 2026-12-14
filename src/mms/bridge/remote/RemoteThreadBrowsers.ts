@@ -1,11 +1,11 @@
 import { NetError } from '../../../shared/net'
 import type { ThreadBrowserFrameEvent, ThreadBrowserView } from '../../../shared/browser/threadView'
 export { THREAD_VIEW_STREAM_METHOD } from '../../../shared/browser/threadView'
-import type { WatchedBrowserAck, WatchedBrowserHold, WatchedBrowserHoldRequest, WatchedBrowserPageSize, WatchedBrowserSent, WatchedBrowserTabRequest } from '../../../shared/browser/watched'
+import type { WatchedBrowserAck, WatchedBrowserHold, WatchedBrowserHoldRequest, WatchedBrowserPageSize, ThreadBrowserTabRequest, WatchedBrowserSent, WatchedBrowserTabRequest } from '../../../shared/browser/watched'
 import type { RpcCaller } from '../../net/contracts'
 import type { ThreadBrowsers } from '../../browser/viewer/ThreadBrowsers'
 import { REMOTE_VIEW_CONNECTION_PREFIX } from '../../../shared/browser/threadView'
-import { isCount, isWatchId, pageSize, requireTabOperation } from '../../browser/viewer/watchedParams'
+import { isCount, isWatchId, pageSize, requireCloseAnswer, requireTabOperation } from '../../browser/viewer/watchedParams'
 import { toWireError, type Channel } from '../../netEngine/session/transport'
 import { engineLimits } from '../../netEngine/limits'
 import type { EngineMessage } from '../../netEngine/session/frame'
@@ -128,12 +128,15 @@ export class RemoteThreadBrowsers {
    * The device's tab operation (`browser.view.tab`), as this device's view: another view's hold is refused there. A new
    * tab is the device's hold, so the device is noted as a holder first: losing its access ends it as any other hold.
    */
-  async tab(caller: RpcCaller, threadId: string, viewId: string, request: WatchedBrowserTabRequest): Promise<{ browser: ThreadBrowserView; hold?: WatchedBrowserHold }> {
+  async tab(caller: RpcCaller, threadId: string, viewId: string, request: ThreadBrowserTabRequest): Promise<{ browser: ThreadBrowserView; hold?: WatchedBrowserHold }> {
     const connectionId = RemoteThreadBrowsers.connectionOf(caller.node)
     // Only what this device's view is offered now, checked before anything changes.
-    requireTabOperation(await this.browsers().view(threadId, { connectionId, viewId }), request.op)
+    const current = await this.browsers().view(threadId, { connectionId, viewId })
+    requireTabOperation(current, request.op)
+    requireCloseAnswer(current, request)
     if (request.op === 'new') this.noteHolder(caller, threadId)
-    const answer = await this.browsers().tab(threadId, viewId, request, connectionId)
+    // The host's `ThreadBrowsers.tab` takes the answer once it asks (`closePrompt`); until then none matches above.
+    const answer = await this.browsers().tab(threadId, viewId, request as WatchedBrowserTabRequest, connectionId)
     return { ...answer, browser: this.forDevice(caller, answer.browser) }
   }
 
