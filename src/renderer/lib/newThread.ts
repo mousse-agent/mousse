@@ -22,12 +22,17 @@ export interface ComposerWorkspace {
   localProjectId?: string
   /** A private thread (`Thread.localOnly`): it runs on this computer only, so `node` is never set with it. */
   localOnly?: boolean
+  /**
+   * An incognito chat (`Thread.incognito`), turned on in the composer: private (`localOnly`), with no project, worktree,
+   * branch, computer or expiry. It is deleted once no window shows it.
+   */
+  incognito?: boolean
+  /** With `incognito`: the draft before Incognito was turned on, shown again when it is turned off. */
+  beforeIncognito?: ComposerWorkspace
   /** The new chat archives itself this long after it is created (`Thread.expiresAt`); absent: never. */
   expiryMs?: number
   /** With `expiryMs`: a run still going at expiry is stopped (`Thread.expiryStopsRun`). */
   expiryStopsRun?: boolean
-  /** `expiryMs` came from the private-chat default in Settings, so turning Private off drops it. */
-  expiryFromPrivateDefault?: boolean
   /**
    * With `worktreeEnabled`: the branch the new worktree starts from, set only when it is not the project folder's own
    * branch (`threads.create`'s `baseBranch`). Absent: the folder's HEAD, as a daemon without the field does anyway.
@@ -96,7 +101,7 @@ export function newThreadWorktree(projects: ProjectChoices, projectId: string | 
  */
 export function composerWorkspaceFor(
   draft: ComposerWorkspace | undefined,
-  thread: { projectId?: string; worktreeEnabled?: boolean; node?: string; localOnly?: boolean } | undefined,
+  thread: { projectId?: string; worktreeEnabled?: boolean; node?: string; localOnly?: boolean; incognito?: boolean } | undefined,
   projects: ProjectChoices
 ): ComposerWorkspace {
   return draft ?? {
@@ -104,7 +109,8 @@ export function composerWorkspaceFor(
     worktreeEnabled: thread?.worktreeEnabled ?? newThreadWorktree(projects, thread?.projectId),
     // An empty thread that was created on another computer is a chat for it.
     ...(thread?.node ? { node: thread.node as NodeId } : {}),
-    ...(thread?.localOnly ? { localOnly: true } : {})
+    ...(thread?.localOnly ? { localOnly: true } : {}),
+    ...(thread?.incognito ? { incognito: true } : {})
   }
 }
 
@@ -159,34 +165,29 @@ export function workspaceOnOtherComputer(
 }
 
 /**
- * The draft with Private turned on or off. A private thread runs on this computer only, so turning it on
- * brings a draft that named another computer back here.
+ * The draft with Incognito turned on or off. On, the new chat is an incognito chat on this computer, in no project,
+ * with no worktree, branch or expiry; the model and permission mode picked for it stay. Off, the draft from before it
+ * was turned on comes back, with the model and mode picked meanwhile when it runs on this computer.
  */
-export function workspaceWithPrivate(
-  workspace: ComposerWorkspace,
-  localOnly: boolean,
-  localProjects: readonly Pick<Project, 'id'>[],
-  /** Settings → Runs: when a new private chat archives itself. Applied only when no expiry was picked. */
-  privateDefaultMs?: number
-): ComposerWorkspace {
-  if (!localOnly) {
-    const { localOnly: _off, expiryFromPrivateDefault, ...shared } = workspace
-    if (!expiryFromPrivateDefault) return shared
-    const { expiryMs: _ms, expiryStopsRun: _stop, ...kept } = shared
-    return kept
+export function workspaceWithIncognito(workspace: ComposerWorkspace, on: boolean): ComposerWorkspace {
+  if (on) {
+    if (workspace.incognito) return workspace
+    const { model, permissionMode } = workspace
+    return {
+      worktreeEnabled: false,
+      localOnly: true,
+      incognito: true,
+      ...(model ? { model } : {}),
+      ...(permissionMode ? { permissionMode } : {}),
+      beforeIncognito: workspace
+    }
   }
-  const here = workspace.node ? { ...workspaceOnThisComputer(workspace, localProjects), ...withExpiryOf(workspace) } : workspace
-  const withDefault = here.expiryMs === undefined && privateDefaultMs !== undefined ? { expiryMs: privateDefaultMs, expiryFromPrivateDefault: true } : {}
-  return { ...here, ...withDefault, localOnly: true }
-}
-
-/** The draft's expiry fields alone. */
-function withExpiryOf(workspace: ComposerWorkspace): Pick<ComposerWorkspace, 'expiryMs' | 'expiryStopsRun' | 'expiryFromPrivateDefault'> {
-  return {
-    ...(workspace.expiryMs !== undefined ? { expiryMs: workspace.expiryMs } : {}),
-    ...(workspace.expiryStopsRun ? { expiryStopsRun: true } : {}),
-    ...(workspace.expiryFromPrivateDefault ? { expiryFromPrivateDefault: true } : {})
-  }
+  if (!workspace.incognito) return workspace
+  const before = workspace.beforeIncognito ?? { worktreeEnabled: false }
+  // Another computer lists its own models and modes: what was picked here does not carry over there.
+  if (before.node) return before
+  const { model, permissionMode } = workspace
+  return { ...before, ...(model ? { model } : {}), ...(permissionMode ? { permissionMode } : {}) }
 }
 
 /**
@@ -202,7 +203,7 @@ export function workspaceWithProject(workspace: ComposerWorkspace, projectId: st
 
 /** The draft with an expiry picked by hand (`ms` from creation, or null for never). */
 export function workspaceWithExpiry(workspace: ComposerWorkspace, ms: number | null, stopsRun: boolean): ComposerWorkspace {
-  const { expiryMs: _ms, expiryStopsRun: _stop, expiryFromPrivateDefault: _default, ...rest } = workspace
+  const { expiryMs: _ms, expiryStopsRun: _stop, ...rest } = workspace
   return ms === null ? rest : { ...rest, expiryMs: ms, ...(stopsRun ? { expiryStopsRun: true } : {}) }
 }
 

@@ -79,7 +79,11 @@ describe('subscribed window presentation bootstrap', () => {
       ['opens the first thread when it was archived since', [{ id: 'newest' }, { id: 'last-shown', archivedAt: '2026-11-20T00:00:00Z' }], undefined, 'newest'],
       ['opens the first thread when it was deleted since', [{ id: 'newest' }], undefined, 'newest'],
       ['opens the first thread rather than a subagent', [{ id: 'newest' }, { id: 'parent' }, subagent('last-shown', 'parent')], undefined, 'newest'],
-      ['keeps the selection the window restored itself', [{ id: 'newest' }, { id: 'last-shown' }, { id: 'restored' }], 'restored', 'restored']
+      ['keeps the selection the window restored itself', [{ id: 'newest' }, { id: 'last-shown' }, { id: 'restored' }], 'restored', 'restored'],
+      // An incognito chat left over from a crash waits for the service's startup pass to delete it: never reopened.
+      ['opens the first thread that is not incognito, never an incognito chat', [{ id: 'newest', incognito: true }, { id: 'next' }, { id: 'last-shown', incognito: true }], undefined, 'next'],
+      // A window that still shows one (the service restarted under it) keeps it.
+      ['keeps an incognito chat the window still shows', [{ id: 'newest' }, { id: 'shown', incognito: true }], 'shown', 'shown']
     ])('the thread shown last time: %s', async (_case, threads, saved, expected) => {
       expect(await selectFrom(threads, saved, 'last-shown')).toBe(expected)
     })

@@ -54,6 +54,7 @@ export interface PendingRowWorkspace {
   projectId?: string
   node?: string
   localOnly?: boolean
+  incognito?: boolean
   worktreeEnabled?: boolean
   expiryMs?: number
   expiryStopsRun?: boolean
@@ -112,7 +113,7 @@ export function pendingThreadRow(input: {
       startedAt: iso,
       order,
       ...(projectId ? { projectId } : {}),
-      ...(workspace.localOnly ? { localOnly: true } : workspace.node ? { node: workspace.node } : {}),
+      ...(workspace.incognito ? { localOnly: true, incognito: true } : workspace.localOnly ? { localOnly: true } : workspace.node ? { node: workspace.node } : {}),
       ...(projectId && workspace.worktreeEnabled ? { worktreeEnabled: true } : {}),
       ...(workspace.expiryMs !== undefined
         ? { expiresAt: new Date(at + workspace.expiryMs).toISOString(), ...(workspace.expiryStopsRun ? { expiryStopsRun: true } : {}) }
@@ -129,7 +130,8 @@ function samePlace(thread: Thread, row: Thread): boolean {
   return (
     (thread.projectId ?? undefined) === (row.projectId ?? undefined) &&
     (thread.node ?? undefined) === (row.node ?? undefined) &&
-    Boolean(thread.localOnly) === Boolean(row.localOnly)
+    Boolean(thread.localOnly) === Boolean(row.localOnly) &&
+    Boolean(thread.incognito) === Boolean(row.incognito)
   )
 }
 

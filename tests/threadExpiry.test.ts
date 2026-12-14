@@ -155,8 +155,8 @@ describe('thread expiry', () => {
     await expect(mms.orchestrator.send({ content: 'hello' } as never, false, { threadId: thread.id } as never)).rejects.toMatchObject({ code: 'thread_expired' })
   }, 60_000)
 
-  it('saves the Runs settings, the worktree default and the private chat expiry included', () => {
-    expect(asSettingsPartial({ runs: { resumeAfterUsageLimit: false, usageLimitPauseCap: 3, privateThreadExpiry: '24h' } })).toBeTruthy()
-    expect(() => asSettingsPartial({ runs: { privateThreadExpiry: '2h' } })).toThrow(/privateThreadExpiry/)
+  it('saves the Runs settings, and no longer takes the removed private chat expiry', () => {
+    expect(asSettingsPartial({ runs: { resumeAfterUsageLimit: false, usageLimitPauseCap: 3, newThreadWorktree: true } })).toBeTruthy()
+    expect(() => asSettingsPartial({ runs: { privateThreadExpiry: '24h' } })).toThrow(/privateThreadExpiry is not allowed/)
   })
 })

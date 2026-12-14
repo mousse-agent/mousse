@@ -1,0 +1,134 @@
+// @vitest-environment jsdom
+/**
+ * Leaving an incognito chat (issue #3164): the sidebar lists it only while the window shows it, so its row goes the
+ * moment another thread is clicked, while the service still waits about 6 s before deleting it. A toast says it was
+ * deleted, with Undo, which shows it again (and so cancels the delete). Back and forward forget it. The toast goes when
+ * the service has deleted it. Private threads made before Incognito keep their row and lock.
+ */
+import { act, createElement } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { Thread } from '../../src/shared/types'
+
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+vi.mock('../../src/renderer/components/profiles/ProfileSwitcher', () => ({ ProfileSwitcher: () => null }))
+vi.mock('../../src/renderer/components/chats/ChatsSidebar', () => ({ ChatsSidebar: () => null }))
+
+const { ThreadsSidebar } = await import('../../src/renderer/components/ThreadsSidebar')
+const { ToastHost, dismissToast } = await import('../../src/renderer/components/ui/Toast')
+const { useAppStore } = await import('../../src/renderer/stores/appStore')
+const { useThreadHistoryStore, trackThreadHistory } = await import('../../src/renderer/lib/threadHistory')
+const { watchIncognitoLeaves } = await import('../../src/renderer/lib/incognitoChats')
+
+const at = '2026-12-14T10:00:00.000Z'
+const thread = (id: string, name: string, over: Partial<Thread> = {}): Thread =>
+  ({ id, name, createdAt: at, updatedAt: at, order: 0, startedAt: at, ...over })
+const incognito = thread('inc', 'Quick question', { localOnly: true, incognito: true })
+const other = thread('other', 'Fix the build')
+const oldPrivate = thread('priv', 'Kept private', { localOnly: true })
+
+const appKeys = ['projects', 'threads', 'threadActivity', 'activeThreadId', 'openingThreadId', 'threadsSidebarView', 'sidebarMode', 'messages', 'transcriptPending', 'composerWorkspaceDrafts'] as const
+const appOriginal = Object.fromEntries(appKeys.map((key) => [key, useAppStore.getInitialState()[key]]))
+
+let root: Root
+let host: HTMLElement
+let select: ReturnType<typeof vi.fn>
+const stops: Array<() => void> = []
+
+beforeEach(() => {
+  select = vi.fn(async () => undefined)
+  const call = (name: string) => (name.startsWith('on') ? () => () => {} : async () => undefined)
+  const group = (own: Record<string, unknown> = {}) => new Proxy(own, { get: (target, key: string) => target[key] ?? call(key) })
+  ;(window as unknown as { mousse: unknown }).mousse = new Proxy({ platform: 'linux', threads: group({ select }) } as Record<string, unknown>, {
+    get: (target, key: string) => target[key] ?? group()
+  })
+  ;(globalThis as { ResizeObserver?: unknown }).ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} }
+  useAppStore.setState({
+    projects: [], threads: [incognito, other, oldPrivate], threadActivity: {}, activeThreadId: 'inc', openingThreadId: null,
+    threadsSidebarView: 'threads', sidebarMode: 'projects', messages: [], transcriptPending: false
+  })
+  useThreadHistoryStore.getState().reset()
+  stops.push(trackThreadHistory(), watchIncognitoLeaves())
+  host = document.createElement('div')
+  document.body.append(host)
+  root = createRoot(host)
+  act(() => root.render(createElement('div', null, createElement(ThreadsSidebar), createElement(ToastHost))))
+})
+
+afterEach(() => {
+  for (const stop of stops.splice(0)) stop()
+  act(() => dismissToast())
+  act(() => root.unmount())
+  host.remove()
+  useAppStore.setState(appOriginal)
+})
+
+const row = (id: string) => host.querySelector<HTMLButtonElement>(`.threads-sidebar-section:not([hidden]) button[data-thread-id="${id}"]`)
+// A toast on its way out stays drawn a moment, hidden from assistive technology: only the live one counts.
+const toast = () => [...document.querySelectorAll<HTMLElement>('[role="status"]')].find((element) => element.textContent?.includes('Incognito chat deleted'))
+const undo = () => [...(toast()?.querySelectorAll<HTMLButtonElement>('button') ?? [])].find((button) => button.textContent?.trim() === 'Undo')
+/** The other thread's view arrives: the window shows it (it was held, `openingThreadId`, until then). */
+const viewArrives = (id: string) => act(() => useAppStore.setState({ activeThreadId: id, openingThreadId: null }))
+const click = async (element: HTMLElement | null | undefined) => {
+  if (!element) throw new Error('nothing to click')
+  await act(async () => { element.click() })
+}
+
+describe('an incognito chat in the sidebar', () => {
+  it('is one row with the glasses while it is open; a private thread keeps its lock', () => {
+    expect(row('inc')!.querySelector('[aria-label="Incognito"]')).not.toBeNull()
+    expect(row('inc')!.querySelector('[aria-label="Private"]')).toBeNull()
+    expect(row('priv')!.querySelector('[aria-label="Private"]')).not.toBeNull()
+  })
+
+  it('loses its row the moment another thread is clicked, and the toast offers Undo', async () => {
+    await click(row('other'))
+    expect(row('inc')).toBeNull()
+    // The service has not deleted it yet: it is still listed, only not shown.
+    expect(useAppStore.getState().threads.some((entry) => entry.id === 'inc')).toBe(true)
+    expect(toast()).toBeDefined()
+    expect(undo()).toBeDefined()
+    // An old private thread left the same way is not incognito: it stays.
+    await click(row('priv'))
+    await click(row('other'))
+    expect(row('priv')).not.toBeNull()
+  })
+
+  it('comes back with Undo, which shows it again in this window', async () => {
+    await click(row('other'))
+    select.mockClear()
+    await click(undo())
+    expect(select).toHaveBeenCalledWith('inc')
+    expect(useAppStore.getState().openingThreadId ?? useAppStore.getState().activeThreadId).toBe('inc')
+    expect(row('inc')).not.toBeNull()
+    expect(toast()).toBeUndefined()
+  })
+
+  it('loses its row when the blank new chat is shown, too', async () => {
+    await act(async () => { useAppStore.setState({ activeThreadId: null }) })
+    expect(row('inc')).toBeNull()
+    expect(toast()).toBeDefined()
+  })
+
+  it('is gone from back and forward once left, and its toast once the service deleted it', async () => {
+    await click(row('other'))
+    viewArrives('other')
+    const { entries } = useThreadHistoryStore.getState()
+    expect(entries).not.toContain('inc')
+    expect(entries.at(-1)).toBe('other')
+    await act(async () => { useAppStore.getState().setThreads([other, oldPrivate]) })
+    expect(toast()).toBeUndefined()
+  })
+})
+
+describe('a new chat left with Incognito on and nothing sent', () => {
+  it('starts without it next time', async () => {
+    const { workspaceWithIncognito } = await import('../../src/renderer/lib/newThread')
+    const blank = { projectId: 'p1', worktreeEnabled: true }
+    await act(async () => { useAppStore.setState({ activeThreadId: null, composerWorkspaceDrafts: { __blank__: workspaceWithIncognito(blank, true) } }) })
+    await click(row('other'))
+    expect(useAppStore.getState().composerWorkspaceDrafts.__blank__).toEqual(blank)
+  })
+})
+

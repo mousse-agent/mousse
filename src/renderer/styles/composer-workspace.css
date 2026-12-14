@@ -1,5 +1,5 @@
 /* A new thread's settings sit outside the composer card: the project above its top-left edge, where it runs
-   and Private / Archive after below it. The rows span the composer's width (both live in .chat-input-area),
+   and Incognito / Archive after below it. The rows span the composer's width (both live in .chat-input-area),
    keep a fixed height so the empty-thread layout does not jump, and leave once the thread starts. */
 .new-thread-row {
   display: flex;
@@ -43,6 +43,9 @@ button.new-thread-chip:hover:not(:disabled),
 .new-thread-chip.active { background: color-mix(in srgb, var(--private-tint, var(--accent)) 16%, transparent); color: var(--private-tint, var(--accent)); }
 .new-thread-chip.active:hover:not(:disabled) { background: color-mix(in srgb, var(--private-tint, var(--accent)) 24%, transparent); color: var(--private-tint, var(--accent)); }
 .new-thread-chip:disabled { opacity: 0.5; cursor: default; }
+/* A started incognito chat's toggle: pressed, and nothing to do yet. */
+.new-thread-chip[aria-disabled='true'] { cursor: default; }
+.new-thread-chip.active[aria-disabled='true']:hover { background: color-mix(in srgb, var(--private-tint, var(--accent)) 16%, transparent); }
 .new-thread-chip:focus-visible,
 .composer-workspace-menu-item:focus-visible { outline: none; background-image: var(--ui-focus-layer); }
 .new-thread-expiry-label { font-size: 11px; font-variant-numeric: tabular-nums; }

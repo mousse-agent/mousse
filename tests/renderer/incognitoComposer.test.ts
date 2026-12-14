@@ -1,0 +1,203 @@
+// @vitest-environment jsdom
+/**
+ * Incognito in the new chat's composer (issue #3164): the toggle makes the chat an incognito chat. On, the project,
+ * computer, branch and Archive after pickers go, the placeholder and heading say it is incognito, and Send makes the
+ * chat with `incognito` and nothing of a project. Off again, the project comes back. A started incognito chat keeps
+ * the toggle pressed, and it does nothing yet.
+ */
+import { act, createElement } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { Project, Thread } from '../../src/shared/types'
+
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+vi.mock('../../src/renderer/chat/components/MousseAgentChatShell', () => ({
+  MousseAgentChatShell: ({ composer }: { composer: unknown }) => composer
+}))
+vi.mock('../../src/renderer/dictation/microphone', () => ({}))
+
+const { useAppStore } = await import('../../src/renderer/stores/appStore')
+const { usePendingThreadRows } = await import('../../src/renderer/lib/pendingThreadRows')
+const { useGitStatusStore } = await import('../../src/renderer/stores/gitStatusStore')
+
+let root: Root
+let host: HTMLElement
+let frames: FrameRequestCallback[]
+let create: ReturnType<typeof vi.fn>
+
+const at = new Date().toISOString()
+const project: Project = { id: 'p1', name: 'Mousse', path: '/work/mousse', createdAt: '', order: 0 }
+const madeThread = (id: string, over: Partial<Thread> = {}): Thread => ({
+  id, name: 'New Thread', createdAt: at, updatedAt: at, startedAt: at, order: -1, settingsRevision: 0, firstSendPending: true, ...over
+})
+
+function stubBridge(): void {
+  const pending = () => new Promise(() => undefined)
+  const section = (overrides: Record<string, unknown>): unknown =>
+    new Proxy(overrides, {
+      get: (target, key) => {
+        if (typeof key !== 'string') return undefined
+        if (key in target) return target[key]
+        return key.startsWith('on') ? () => () => undefined : (..._args: unknown[]) => pending()
+      }
+    })
+  const sections: Record<string, unknown> = {
+    settings: section({
+      get: async () => ({ provider: { llmProvider: 'claude-subscription', model: 'opus' }, permissions: { defaultMode: 'accept_edits' }, integrations: { skills: { enabledSkills: [] } } }),
+      getOptions: async () => ({ themes: [], accentColors: [], llmProviders: [], agentTypes: [] })
+    }),
+    skills: section({ list: async () => ({ skills: [] }) }),
+    git: section({ status: async () => ({ isRepo: true, branch: 'master' }), branches: async () => ({ current: 'master', branches: ['master'] }) }),
+    threads: section({
+      create, select: async () => undefined, get: async (id: string) => madeThread(id, { localOnly: true, incognito: true }),
+      applySettings: async (id: string, _setup: unknown, revision: number) => ({ ok: true, thread: { ...madeThread(id), settingsRevision: revision + 1 } })
+    }),
+    orchestrator: section({ sendToThread: () => new Promise(() => undefined), isTurnActive: async () => false })
+  }
+  ;(window as unknown as { mousse: unknown }).mousse = new Proxy(sections, {
+    get: (target, key) => {
+      if (typeof key !== 'string') return undefined
+      if (!(key in target)) target[key] = section({})
+      return target[key]
+    }
+  })
+}
+
+async function settle(rounds = 20): Promise<void> {
+  for (let i = 0; i < rounds; i++) await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) })
+}
+
+async function drawFrame(): Promise<void> {
+  const queued = frames.splice(0)
+  for (const callback of queued) callback(performance.now())
+  await settle(2)
+}
+
+const input = () => host.querySelector<HTMLTextAreaElement>('.composer-input')!
+const toggle = () => host.querySelector<HTMLButtonElement>('button[aria-label="Incognito"]')
+const projectPicker = () => host.querySelector('button[aria-label="Project"]')
+const archiveAfter = () => host.querySelector('button[aria-label="Archive this thread after a while"]')
+
+function type(text: string): void {
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(input(), text)
+    input().dispatchEvent(new Event('input', { bubbles: true }))
+  })
+}
+
+async function showChat(state: Partial<ReturnType<typeof useAppStore.getState>>): Promise<void> {
+  stubBridge()
+  useAppStore.setState({
+    profileId: 'prf_test', profileReady: true, workspaceReady: true, loading: false,
+    projects: [project], threads: [], activeThreadId: null, messages: [], workspacePending: {}, composerDrafts: {},
+    composerWorkspaceDrafts: { __blank__: { projectId: 'p1', worktreeEnabled: false } },
+    ...state
+  })
+  const { OrchestratorChat } = await import('../../src/renderer/components/OrchestratorChat')
+  await act(async () => root.render(createElement(OrchestratorChat)))
+  await settle()
+}
+
+beforeEach(() => {
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+  frames = []
+  vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => { frames.push(callback); return frames.length })
+  create = vi.fn(async () => madeThread('t1', { localOnly: true, incognito: true }))
+  usePendingThreadRows.setState({ rows: [], rowKeys: new Map() })
+  useGitStatusStore.setState({ entries: {} })
+  host = document.createElement('div')
+  document.body.append(host)
+  root = createRoot(host)
+})
+
+afterEach(async () => {
+  act(() => root.unmount())
+  host.remove()
+  document.body.innerHTML = ''
+  vi.unstubAllGlobals()
+  await drawFrame()
+})
+
+describe('Incognito in a new chat', () => {
+  it('hides the project, computer, branch and Archive after pickers, and says the chat is deleted when left', async () => {
+    await showChat({})
+    expect(projectPicker()).not.toBeNull()
+    expect(archiveAfter()).not.toBeNull()
+    expect(toggle()!.getAttribute('aria-pressed')).toBe('false')
+
+    await act(async () => toggle()!.click())
+    expect(toggle()!.getAttribute('aria-pressed')).toBe('true')
+    expect(projectPicker()).toBeNull()
+    expect(archiveAfter()).toBeNull()
+    expect(host.querySelector('[aria-label="Runs on this computer"], [aria-label="Run on"]')).toBeNull()
+    expect(host.querySelector('button[aria-label^="Where to work"]')).toBeNull()
+    expect(input().placeholder).toBe('Ask anything. Deleted when you leave.')
+    expect(host.querySelector('[aria-label="Mousse, incognito"]')).not.toBeNull()
+
+    // Off again, the chat is in its project as before.
+    await act(async () => toggle()!.click())
+    expect(projectPicker()?.getAttribute('data-project-id')).toBe('p1')
+    expect(input().placeholder).not.toBe('Ask anything. Deleted when you leave.')
+  })
+
+  it('makes an incognito chat with no project, worktree, branch or expiry when its first message is sent', async () => {
+    await showChat({ composerWorkspaceDrafts: { __blank__: { projectId: 'p1', worktreeEnabled: true, baseBranch: 'feat/x', expiryMs: 3_600_000 } } })
+    await act(async () => toggle()!.click())
+    type('What is a monad?')
+    act(() => { input().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })) })
+    await drawFrame()
+    await settle()
+    expect(create).toHaveBeenCalledTimes(1)
+    const [name, projectId, opts] = create.mock.calls[0] as [unknown, unknown, Record<string, unknown>]
+    expect(name).toBeUndefined()
+    expect(projectId).toBeUndefined()
+    expect(opts).toMatchObject({ incognito: true, worktreeEnabled: false })
+    for (const key of ['localOnly', 'node', 'baseBranch', 'expiresAt']) expect(opts).not.toHaveProperty(key)
+  })
+})
+
+describe('a started incognito chat', () => {
+  it('keeps the toggle pressed; it does nothing yet, and its tooltip says why', async () => {
+    const chat = madeThread('inc', { name: 'A question', localOnly: true, incognito: true, firstSendPending: undefined })
+    await showChat({
+      threads: [chat], activeThreadId: 'inc',
+      messages: [{ id: 'm1', role: 'user', content: 'What is a monad?', timestamp: at } as never]
+    })
+    expect(projectPicker()).toBeNull()
+    expect(toggle()!.getAttribute('aria-pressed')).toBe('true')
+    expect(toggle()!.getAttribute('aria-disabled')).toBe('true')
+    expect(toggle()!.title).toMatch(/deleted when you leave/)
+    const drafts = useAppStore.getState().composerWorkspaceDrafts
+    await act(async () => toggle()!.click())
+    expect(useAppStore.getState().composerWorkspaceDrafts).toBe(drafts)
+    expect(toggle()!.getAttribute('aria-pressed')).toBe('true')
+    expect(input().placeholder).toBe('Ask anything. Deleted when you leave.')
+  })
+
+  it('shows no toggle in an ordinary started thread', async () => {
+    await showChat({
+      threads: [madeThread('t', { name: 'Fix it', projectId: 'p1', firstSendPending: undefined })], activeThreadId: 't',
+      messages: [{ id: 'm1', role: 'user', content: 'Fix it', timestamp: at } as never]
+    })
+    expect(toggle()).toBeNull()
+  })
+})
+
+describe('New incognito chat (Mod+Shift+N)', () => {
+  it('opens New chat with Incognito on, from a started thread', async () => {
+    const started = madeThread('t', { name: 'Fix it', projectId: 'p1', firstSendPending: undefined })
+    create.mockImplementation(async () => madeThread('empty', { startedAt: undefined, firstSendPending: undefined }))
+    await showChat({ threads: [started], activeThreadId: 't', messages: [{ id: 'm1', role: 'user', content: 'Fix it', timestamp: at } as never] })
+    const { createAndSelectIncognitoChat } = await import('../../src/renderer/lib/threadActions')
+    await act(async () => { await createAndSelectIncognitoChat() })
+    await settle()
+    expect(useAppStore.getState().activeThreadId).toBe('empty')
+    expect(toggle()!.getAttribute('aria-pressed')).toBe('true')
+    expect(toggle()!.getAttribute('aria-disabled')).toBeNull()
+    expect(projectPicker()).toBeNull()
+    // The empty thread is only the composer's: Send makes the incognito chat.
+    expect(create).toHaveBeenCalledWith()
+  })
+})
+

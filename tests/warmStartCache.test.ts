@@ -70,6 +70,32 @@ describe('the warm start file', () => {
     expect(next.lastActiveThread('prf_a')).toBe('t1')
   })
 
+  it('never keeps an incognito chat: not its row, not its messages, and not as the thread to open at launch', async () => {
+    const incognito = { ...thread('inc'), localOnly: true, incognito: true }
+    const subagent = { ...thread('inc-sub'), localOnly: true, incognito: true, lineage: { rootThreadId: 'inc', parentThreadId: 'inc' } }
+    const secret = message('s1', 'the incognito question')
+    // Listed first, then shown, as a chat made by a send is; and shown before its list arrives, in the other order.
+    for (const listedFirst of [true, false]) {
+      const cache = new WarmStartCache(join(dir, `warm-${listedFirst}.json`), { fs, log })
+      showWindow(cache)
+      const list = () => cache.observe('prf_a', 'threads:updated', { threads: [thread('t1'), thread('t2'), incognito, subagent] })
+      if (listedFirst) list()
+      cache.observe('prf_a', 'thread:selected', { id: 'inc' })
+      cache.observe('prf_a', 'thread:view', { threadId: 'inc', messages: [secret], agents: [], tasks: [] })
+      cache.observe('prf_a', 'orchestrator:thread-message', { threadId: 'inc', message: secret })
+      if (!listedFirst) list()
+      expect(cache.lastActiveThread('prf_a')).toBeNull()
+      await cache.flush()
+      const text = await readFile(join(dir, `warm-${listedFirst}.json`), 'utf8')
+      expect(text).not.toContain('"inc"')
+      expect(text).not.toContain('inc-sub')
+      expect(text).not.toContain('the incognito question')
+      const next = new WarmStartCache(join(dir, `warm-${listedFirst}.json`), { fs, log })
+      expect(await next.view()).toMatchObject({ threads: [thread('t1'), thread('t2')], activeThreadId: null, messages: [] })
+      expect(next.lastActiveThread('prf_a')).toBeNull()
+    }
+  })
+
   it("keeps the transcript it holds when a turn's end sends only the rows that turn changed", async () => {
     const cache = new WarmStartCache(file, { fs, log })
     showWindow(cache)

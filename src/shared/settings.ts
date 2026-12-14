@@ -4,7 +4,6 @@ import { normalizeDriverPath } from './computerUse'
 import type { PillSettings } from './pill'
 import { SPEECH_SPEEDS } from './speechRelay'
 import type { MousseIntegrationsSettings, SkillModelSettings } from './integrations'
-import { isExpiryPreset, type ExpiryPreset } from './threadExpiry'
 import type { LocalModelFacts } from './localServers'
 import { normalizeGoalTurnLimit } from './threadGoal'
 import { MOUSSE_BUILTIN_TOOL_IDS } from './integrations'
@@ -380,8 +379,6 @@ export interface RunSettings {
   resumeAfterUsageLimit: boolean
   usageLimitPauseCap: number
   newThreadWorktree: boolean
-  /** When a new private thread archives itself (`Thread.expiresAt`); `never`: it does not. Each new chat can change it. */
-  privateThreadExpiry: ExpiryPreset | 'never'
   /** How many turns Mousse starts for a thread's goal (`/goal`) before it stops; Continue allows as many again. */
   goalTurnLimit: number
   /**
@@ -422,7 +419,6 @@ export function normalizeRunSettings(raw?: Partial<RunSettings> | null): RunSett
         ? cap
         : DEFAULT_USAGE_LIMIT_PAUSE_CAP,
     newThreadWorktree: raw?.newThreadWorktree !== false,
-    privateThreadExpiry: isExpiryPreset(raw?.privateThreadExpiry) ? raw.privateThreadExpiry : 'never',
     goalTurnLimit: normalizeGoalTurnLimit(raw?.goalTurnLimit),
     keepAwake: raw?.keepAwake !== false
   }

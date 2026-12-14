@@ -15,6 +15,9 @@ import { withArchivedAt } from '../shared/archivedAt'
  * `WARM_START_MAX_WRITE_DELAY_MS` while they keep coming; a change to the threads' settled states at most
  * `WARM_START_WRITE_DELAY_MS`), goes to a temporary file that then replaces the old one, and is skipped rather than
  * grown past `WARM_START_MAX_BYTES`.
+ *
+ * An incognito chat (`Thread.incognito`) is never noted: not its row, not its messages, and not as the thread to open
+ * at launch.
  */
 
 const FILE_VERSION = 1
@@ -90,6 +93,11 @@ function sameSettled(a: ThreadActivitySnapshot | undefined, b: ThreadActivitySna
   return ids.length === Object.keys(a).length && ids.every((id) => a[id] === b[id])
 }
 
+/** Whether a thread row is of an incognito chat (`Thread.incognito`; its subagents and side chats carry it too). */
+function isIncognitoRow(row: unknown): boolean {
+  return isRecord(row) && row.incognito === true
+}
+
 /** The rows of a list as a channel carries it: a bare array, or `{ threads }` / `{ projects }` (a versioned list). */
 function rowsOf(data: unknown, key: 'threads' | 'projects'): unknown[] | undefined {
   if (Array.isArray(data)) return data
@@ -109,6 +117,8 @@ export class WarmStartCache {
   private readonly entries = new Map<string, ProfileEntry>()
   /** Profiles forgotten before the file was read: the file's copy is not taken back. */
   private readonly forgotten = new Set<string>()
+  /** Per profile, the incognito chats its last thread list named: never the thread to open, nor its messages kept. */
+  private readonly incognito = new Map<string, ReadonlySet<string>>()
   private lastProfileId: string | null = null
   private loading: Promise<void> | null = null
   private timer: unknown = null
@@ -196,10 +206,10 @@ export class WarmStartCache {
     this.schedule()
   }
 
-  /** The thread a profile's window showed last, to open again at launch. */
+  /** The thread a profile's window showed last, to open again at launch. Never an incognito chat. */
   lastActiveThread(profileId: string): string | null {
     const id = this.entries.get(profileId)?.activeThreadId
-    return typeof id === 'string' ? id : null
+    return typeof id === 'string' && !this.incognito.get(profileId)?.has(id) ? id : null
   }
 
   /** A window was bound to `profileId`; `profile` is its public entry when known. */
@@ -226,7 +236,15 @@ export class WarmStartCache {
       case 'threads:updated': {
         const rows = rowsOf(data, 'threads')
         if (!rows) return
-        this.entry(profileId).threads = rows
+        const entry = this.entry(profileId)
+        const incognito = new Set(rows.flatMap((row) => (isIncognitoRow(row) && typeof (row as { id?: unknown }).id === 'string' ? [(row as { id: string }).id] : [])))
+        this.incognito.set(profileId, incognito)
+        entry.threads = incognito.size ? rows.filter((row) => !isIncognitoRow(row)) : rows
+        // Shown before the list said it was incognito: what was noted of it goes.
+        if (typeof entry.activeThreadId === 'string' && incognito.has(entry.activeThreadId)) {
+          entry.activeThreadId = null
+          entry.transcript = null
+        }
         break
       }
       case 'projects:updated': {
@@ -251,8 +269,9 @@ export class WarmStartCache {
         const id = isRecord(data) ? data.id : undefined
         if (typeof id !== 'string' && id !== null) return
         const entry = this.entry(profileId)
-        entry.activeThreadId = id
-        if (entry.transcript?.threadId !== id) entry.transcript = null
+        // An incognito chat is shown as no thread: the launch opens another, and its messages are never kept.
+        entry.activeThreadId = typeof id === 'string' && this.incognito.get(profileId)?.has(id) ? null : id
+        if (entry.transcript?.threadId !== entry.activeThreadId) entry.transcript = null
         break
       }
       case 'thread:view':
@@ -287,6 +306,7 @@ export class WarmStartCache {
   forget(profileId: string): void {
     this.forgotten.add(profileId)
     this.entries.delete(profileId)
+    this.incognito.delete(profileId)
     if (this.lastProfileId === profileId) this.lastProfileId = null
     this.schedule()
   }

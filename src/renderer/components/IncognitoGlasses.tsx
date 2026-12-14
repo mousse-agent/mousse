@@ -49,12 +49,3 @@ export function IncognitoGlasses({ on }: { on: boolean }) {
     </svg>
   )
 }
-
-/** The same sunglasses as a small inline icon, for a private thread's header. */
-export function SunglassesIcon({ width = 22 }: { width?: number }) {
-  return (
-    <svg className="incognito-icon" viewBox="104 238 305 104" width={width} height={Math.round((width * 104) / 305)} fill="none" aria-hidden="true">
-      <Frame />
-    </svg>
-  )
-}

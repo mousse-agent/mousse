@@ -8,7 +8,6 @@ import { useVoiceChat } from '../voice/useVoiceChat'
 import type { VoiceSendOptions } from '../voice/voiceTarget'
 import { stopThreadNow } from '../lib/stopThread'
 import type { UIMessage } from 'ai'
-import { expiryPresetMs } from '../../shared/threadExpiry'
 import { ChevronDown, ChevronUp } from '../lib/icons'
 import { EmptyThreadAddProject, offersAddProject } from './EmptyThreadAddProject'
 import { ChatWallpaper } from './ChatWallpaper'
@@ -150,8 +149,9 @@ import { CommandInfoNotice, GoalNotice } from '../chat/components/GoalNotice'
 import { composerThreadActions } from '../lib/composerThreadActions'
 import { addPendingThreadRow, afterNextPaint, claimPendingThreadRow, dropPendingThreadRows, holdNewChat, isPendingRowId, pendingThreadRow, typedAfterSend, type PendingThreadRow } from '../lib/pendingThreadRows'
 import { newThreadPickFor } from '../lib/newThreadPicks'
-import { type ComposerWorkspace, composerWorkspaceFor, isComposerWorkspaceLocked, workspaceOnOtherComputer, isNewEmptyThread, isOtherComputersThread, isWorkspacePending, newThreadWorktree, rememberedChoiceOf, withoutPicks, workspaceWithExpiry, workspaceWithProject, workspaceWithPrivate } from '../lib/newThread'
-import { AddRemoteProjectDialog, ComposerProjectPicker, ComposerThreadSettings, type ComposerDeviceProps } from './ComposerWorkspaceToolbar'
+import { type ComposerWorkspace, composerWorkspaceFor, isComposerWorkspaceLocked, workspaceOnOtherComputer, isNewEmptyThread, isOtherComputersThread, isWorkspacePending, newThreadWorktree, rememberedChoiceOf, withoutPicks, workspaceWithExpiry, workspaceWithIncognito, workspaceWithProject } from '../lib/newThread'
+import { AddRemoteProjectDialog, ComposerProjectPicker, ComposerThreadSettings, IncognitoToggle, type ComposerDeviceProps } from './ComposerWorkspaceToolbar'
+import { INCOGNITO_COMPOSER_PLACEHOLDER } from '../lib/incognitoList'
 import { addTargets, draftProjectPlaces, HERE } from '../lib/addToMachine'
 import { groupProjects, newThreadCheckout, withProjectReplyOrigin } from '../lib/projectGroups'
 import { AddToMachineDialog } from './AddToMachineDialog'
@@ -376,8 +376,6 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   const projects = usePane((s) => s.projects)
   const workspaceDraft = usePane((s) => s.composerWorkspaceDrafts[s.activeThreadId ?? '__blank__'])
   const setComposerWorkspaceDraft = usePane((s) => s.setComposerWorkspaceDraft)
-  const privateThreadExpiry = usePane((s) => s.privateThreadExpiry)
-  const privateDefaultMs = privateThreadExpiry === 'never' ? undefined : expiryPresetMs(privateThreadExpiry)
   const workspace = composerWorkspaceFor(workspaceDraft, activeThread, projects)
   // What was picked for this new chat, kept with its draft (so quick actions see it too) until a send applies it.
   const pickedMode = workspace.permissionMode
@@ -397,6 +395,8 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   const firstSendMode = firstSendMessage ? firstSendIds.get(firstSendMessage.id) : undefined
   const hasAdmittedTurn = isTurnStoppable(turnState)
   const newChat = !sidePanel && !hasAdmittedTurn && !firstSendShown && !ownSubagent && isNewEmptyThread(activeThreadId, activeThread, messages.length)
+  // An incognito chat (`Thread.incognito`), or a new chat with Incognito on: deleted once no window shows it.
+  const chatIncognito = !sidePanel && (activeThread?.incognito === true || workspace.incognito === true)
   // A new chat whose thread a send still has to make (none yet, or the empty one shown is of another project or
   // computer): it shows what its project remembers from the last pick there, and a pick waits with the draft.
   const createsThread = newChat && composerCreatesThread(activeThread, workspace)
@@ -2876,7 +2876,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
         ref={inputAreaRef}
         className={`chat-input-area${showQuestions ? ' has-questions' : ''}`}
       >
-        {emptyThread && <EmptyThreadHeading headline={emptyHeadline} animate={newChatAnimations} continued={continuesWarmEmpty} />}
+        {emptyThread && <EmptyThreadHeading headline={emptyHeadline} incognito={chatIncognito || undefined} animate={newChatAnimations} continued={continuesWarmEmpty} />}
         <ComposerNoticeProvider>
         {sendError && (sendChanges?.line === sendError && activeThreadId
           ? <PendingChangesNotice threadId={activeThreadId} message={sendChanges.message} details={sendChanges.details}
@@ -2996,7 +2996,9 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
             onClose={() => setAddingToMachine(null)}
           />
         )}
-        {newThreadSettings && (
+        {/* An incognito chat has no project: its row keeps its room, so the composer does not move. */}
+        {newThreadSettings && workspace.incognito && <div className="new-thread-row new-thread-row-above" aria-hidden="true" />}
+        {newThreadSettings && !workspace.incognito && (
           <ComposerProjectPicker
             key={`${newThreadKey}:project`}
             projects={toolbarProjects}
@@ -3061,7 +3063,9 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
               stopping={stopping}
               placeholder={!workspaceReady ? ''
                 : questionsTakeMessage ? QUESTION_COMPOSER_PLACEHOLDER
-                  : approvalWaiting ? APPROVAL_COMPOSER_PLACEHOLDER : undefined}
+                  : approvalWaiting ? APPROVAL_COMPOSER_PLACEHOLDER
+                    // While a reply runs, the composer's own words say how a message steers or queues.
+                    : chatIncognito && !composerWorking ? INCOGNITO_COMPOSER_PLACEHOLDER : undefined}
               sendLabel={questionsTakeMessage
                 ? questionComposerSendLabel(questionAnswerSubmits)
                 : approvalWaiting ? DENY_AND_SEND_LABEL : undefined}
@@ -3100,13 +3104,18 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
             device={composerDevice}
             checkouts={checkoutChoices}
             onChange={pickDraftProject}
-            onPrivateChange={(localOnly) =>
-              setComposerWorkspaceDraft(activeThreadId, workspaceWithPrivate(workspace, localOnly, projects.filter((entry) => !entry.node), privateDefaultMs))}
+            onIncognitoChange={(on) => setComposerWorkspaceDraft(activeThreadId, workspaceWithIncognito(workspace, on))}
             onExpiryChange={(ms, stopsRun) => setComposerWorkspaceDraft(activeThreadId, workspaceWithExpiry(workspace, ms, stopsRun))}
           />
         )}
+        {/* A started incognito chat keeps its toggle, pressed. Keeping the chat by turning it off is not here yet. */}
+        {!newThreadSettings && chatIncognito && !isSubagent && (
+          <div className="new-thread-row new-thread-row-below" role="group" aria-label="Chat settings">
+            <div className="new-thread-row-group new-thread-row-end"><IncognitoToggle on locked /></div>
+          </div>
+        )}
         </ComposerNoticeProvider>
-        {emptyThread && newChat && offersAddProject(projects.length) && (
+        {emptyThread && newChat && !workspace.incognito && offersAddProject(projects.length) && (
           <EmptyThreadAddProject onAdd={() => workspace.node
             ? setAddingRemoteProject(true)
             : void openProjectForDraft().catch((error) => setSendError(errorText(error)))} />

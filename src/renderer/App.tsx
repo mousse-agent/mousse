@@ -39,6 +39,7 @@ import { BugReportDialogHost } from './components/bugReports/BugReportDialog'
 import { useBugReportStore } from './stores/bugReportStore'
 import { ThreadRenameDialog } from './components/ThreadRenameDialog'
 import { showThreadToast, watchOpenedThreadToasts } from './lib/threadToasts'
+import { watchIncognitoLeaves } from './lib/incognitoChats'
 import { showLocalOnlyRefusal } from './lib/actionToast'
 import { watchDeletedShownThread } from './lib/leaveDeletedThread'
 
@@ -550,6 +551,8 @@ export default function App() {
       // A call of this window that named a thread of another computer reached something that happens only there.
       window.mousse.app.onLocalOnlyRefusal(applyIfCurrent(showLocalOnlyRefusal)),
       watchOpenedThreadToasts(),
+      // Leaving an incognito chat: its row goes, and a toast offers Undo while the service waits to delete it.
+      watchIncognitoLeaves(),
       // The shown thread deleted anywhere (here, another window, the CLI, its expiry, its parent's delete): leave it.
       watchDeletedShownThread()
     ]

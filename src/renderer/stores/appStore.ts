@@ -1,7 +1,6 @@
 import { create } from 'zustand'
 import type { WarmStartView } from '../../shared/warmStart'
 import type { ProfilePublicDto } from '../../shared/profiles/types'
-import type { ExpiryPreset } from '../../shared/threadExpiry'
 import type { RunSettings } from '../../shared/settings'
 import type { ComposerWorkspace } from '../lib/newThread'
 import { createJSONStorage, persist } from 'zustand/middleware'
@@ -635,14 +634,12 @@ export interface AppState {
   /** The model and permission mode last picked per computer, for new chats with nothing more specific (`newThreadPicks.ts`). */
   newThreadPicks: NewThreadPicks
   rememberNewThreadPick: (node: string | undefined, pick: NewThreadPick) => void
-  /** Settings → Runs: when a new private chat archives itself; `never`: it does not. */
-  privateThreadExpiry: ExpiryPreset | 'never'
   /** Where a new thread in a project with no remembered checkout starts (`runs.newThreadWorktree`). */
   newThreadWorktree: boolean
   /** Whether the title bar's New thread asks for the project first (`runs.newThreadPicker`, absent counts as on). */
   newThreadPicker: boolean
   /** The new-chat defaults from Settings → Runs. */
-  setRunDefaults: (runs: Pick<RunSettings, 'privateThreadExpiry' | 'newThreadWorktree' | 'newThreadPicker'>) => void
+  setRunDefaults: (runs: Pick<RunSettings, 'newThreadWorktree' | 'newThreadPicker'>) => void
   setComposerWorkspaceDraft: (threadId: string | null, workspace?: ComposerWorkspace) => void
   /**
    * New threads or blank drafts whose workspace a send is preparing, keyed by
@@ -1420,10 +1417,9 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
   setLastNewThreadNode: (lastNewThreadNode) => set({ lastNewThreadNode }),
   newThreadPicks: EMPTY_NEW_THREAD_PICKS,
   rememberNewThreadPick: (node, pick) => set((state) => ({ newThreadPicks: withNewThreadPick(state.newThreadPicks, node, pick) })),
-  privateThreadExpiry: 'never',
   newThreadWorktree: true,
   newThreadPicker: true,
-  setRunDefaults: ({ privateThreadExpiry, newThreadWorktree, newThreadPicker }) => set({ privateThreadExpiry, newThreadWorktree, newThreadPicker: newThreadPicker !== false }),
+  setRunDefaults: ({ newThreadWorktree, newThreadPicker }) => set({ newThreadWorktree, newThreadPicker: newThreadPicker !== false }),
   workspacePending: {},
   setWorkspacePending: (profileId, threadId, pending) => set((state) => {
     const key = workspacePendingKey(profileId, threadId)

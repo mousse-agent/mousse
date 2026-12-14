@@ -81,9 +81,12 @@ export function eligibleCommands(ctx: CommandContext, isRegistered: (id: Command
   }))
 }
 
-/** Threads a search finds by title: started, and not a subagent shown under its parent. Archived ones too. */
+/**
+ * Threads a search finds by title: started, and not a subagent shown under its parent. Archived ones too. Never an
+ * incognito chat (`Thread.incognito`): it is the one on screen, or one being deleted.
+ */
 function searchableThreads(threads: readonly Thread[]): Thread[] {
-  return visibleThreads(threads).filter((thread) => isThreadStarted(thread))
+  return visibleThreads(threads).filter((thread) => isThreadStarted(thread) && !thread.incognito)
 }
 
 /** Threads the sidebar lists outside Archived. */

@@ -192,9 +192,9 @@ export const COMMANDS: readonly CommandDefinition[] = [
   },
   {
     id: 'thread.newPrivate',
-    title: 'New private thread',
+    title: 'New incognito chat',
     category: 'Threads',
-    searchTerms: ['chat', 'create', 'start', 'private', 'local', 'incognito', 'this computer'],
+    searchTerms: ['chat', 'thread', 'create', 'start', 'private', 'incognito', 'throwaway', 'temporary'],
     defaultBinding: `${MOD}+Shift+N`,
     scope: 'app',
     textInput: 'allow',
