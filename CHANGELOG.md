@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- A private or expiring thread's lock and clock now sit before its title in its card, not on lines of their own.
 - Files you send in a thread show as tiles in one scrolling row: a PDF shows its first page, a sound plays in place.
 - A picture a bot of another computer saves again under the same name now shows its new version in the chat.
 - Picking a second account of a provider now runs the chat on it, and the model button names the account.

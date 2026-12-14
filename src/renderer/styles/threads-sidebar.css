@@ -864,6 +864,13 @@ html[data-theme='high-contrast'] .threads-sidebar-thread.threads-sidebar-card.pr
   font-size: 13px;
 }
 
+/* A private thread's lock and the clock of one that archives itself: inline before the title's first word. */
+.threads-sidebar-card-title :is(.thread-private-icon, .thread-expiry-icon > svg) {
+  display: inline-block;
+  margin-right: 4px;
+  vertical-align: -0.1em;
+}
+
 /* Pinned: a glyph after the project name, so a pinned card is as tall as any other. */
 .threads-sidebar-card-pin {
   flex-shrink: 0;
