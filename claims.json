@@ -134,6 +134,28 @@
       "expiresAt": "2026-12-13T20:37:34.433Z"
     },
     {
+      "task": "issue-3164-incognito-service",
+      "session": "animatrix-k-c7c76b",
+      "machine": "animatrix-k",
+      "branch": "issue-3164-incognito-service",
+      "paths": [
+        "src/shared/types.ts",
+        "src/shared/threadLineage.ts",
+        "src/mms/data/ThreadDataStore.ts",
+        "src/mms/protocol/handlers.ts",
+        "src/mms/orchestrator/ThreadResidency.ts",
+        "src/mms/orchestrator/OrchestratorService.ts",
+        "src/mms/MmsProfileServices.ts",
+        "src/mms/lifecycle",
+        "src/main/ipc/registerGuiIpc.ts",
+        "src/main/mms/GuiMmsController.ts",
+        "src/preload/index.ts",
+        "src/mms/run/mcp/appTools"
+      ],
+      "claimedAt": "2026-12-14T13:01:38.162Z",
+      "expiresAt": "2026-12-14T15:01:38.162Z"
+    },
+    {
       "task": "mousse/browser-unify-cross-device-thread-interaction",
       "session": "animatrix-k-e0bc6b",
       "machine": "animatrix-k",
