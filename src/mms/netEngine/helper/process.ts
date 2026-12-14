@@ -176,12 +176,12 @@ export interface LaunchedHelper {
  * and opens no UDP socket.
  *
  * Mousse Plus is on: the helper gets `MOUSSE_NET_PLUS_URL`, the default Plus address unless the app's environment
- * names another one, or `off` ({@link plusUrl}).
+ * names another one or `off`, or the profile's Labs setting (`plusSetting`) names another one ({@link plusUrl}).
  */
-export function helperEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+export function helperEnv(env: NodeJS.ProcessEnv = process.env, plusSetting?: string): NodeJS.ProcessEnv {
   const out = { ...env }
   for (const name of ['MOUSSE_NET_QA_OPT_IN', 'MOUSSE_NET_REPO']) delete out[name]
-  const plus = plusUrl(env, { localHttp: !packagedBuild() })
+  const plus = plusUrl(env, { localHttp: !packagedBuild(), setting: plusSetting })
   if (plus) out[PLUS_URL_VARIABLE] = plus
   else delete out[PLUS_URL_VARIABLE]
   if (directQuicOff(env)) {
@@ -260,12 +260,13 @@ export function initEndpoint(
   state: string,
   profile: string,
   insecureFileKey: boolean,
-  settingsFrom?: string
+  settingsFrom?: string,
+  env: NodeJS.ProcessEnv = helperEnv()
 ): Promise<void> {
   return new Promise((resolvePromise, reject) => {
     const child = spawn(binary, initArgs(state, profile, insecureFileKey, settingsFrom), {
       stdio: [...INIT_STDIO],
-      env: helperEnv(),
+      env,
       windowsHide: true
     })
     child.stdin.on('error', () => undefined)
@@ -328,7 +329,8 @@ export function launchHelper(
   binary: string,
   state: string,
   insecureFileKey: boolean,
-  port?: number
+  port?: number,
+  env: NodeJS.ProcessEnv = helperEnv()
 ): LaunchedHelper {
   const child = spawn(
     binary,
@@ -346,7 +348,7 @@ export function launchHelper(
     ),
     {
       stdio: ['pipe', 'pipe', 'pipe'],
-      env: helperEnv(),
+      env,
       windowsHide: true
     }
   )

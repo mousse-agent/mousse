@@ -7,10 +7,12 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - Files you send in a thread show as tiles in one scrolling row: a PDF shows its first page, a sound plays in place.
+- A picture a bot of another computer saves again under the same name now shows its new version in the chat.
 - Picking a second account of a provider now runs the chat on it, and the model button names the account.
 - Typing from a phone into a bot's page is refused once the focused field changes, as in a thread's browser.
-- A link to a thread in the chat of a bot on another computer now opens that thread, and a link that can't open says which computer it looked on.
-- Sign in to Mousse Plus from Settings, Devices with your email or Google, and see how much of your free allowance is used.
+- A thread link in the chat of a bot on another computer opens that thread, or says which computer it looked on.
+- Sign in to Mousse Plus in Settings, Devices with email or Google, and see how much of your free allowance is used.
+- Settings, Labs, Advanced has a Mousse Plus address field, for testing another Plus server.
 - Stop shows progress immediately and clears when the thread stops, even if its activity updates late.
 - A direct link to a phone stays up through short pauses, and reconnects at once after a quick switch back.
 - Closing a bot's browser tab or dismissing its floating preview now closes it at once, even from another computer.

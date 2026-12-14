@@ -167,6 +167,25 @@ describe('an image file written again at the same path', () => {
   })
 })
 
+describe('a picture a bot of this computer writes again at the same path and shows in a newer reply', () => {
+  it.each([
+    ['written again', { size: 4, mtimeMs: 2000 }, ['blob:image-2', 'blob:image-2'], 2],
+    ['unchanged', { size: 3, mtimeMs: 1000 }, ['blob:image-1', 'blob:image-1'], 1]
+  ])('shows the file as it is now when it was %s', async (_case, after, pictures, reads) => {
+    let file = { size: 3, mtimeMs: 1000 }
+    readAsset.mockImplementation(async () => ({ data: new Uint8Array([1, 2, 3]), mimeType: 'image/png', ...file }))
+    installPreload(fake, { fs: { readAsset, assetStamp: vi.fn(async () => file) } })
+    const reply = (seq: number) => message(seq, { text: `The mock:\n\n![Mock](/home/me/.mousse/bots/files/trip/mocks/chip.png)` })
+    fake.chats.trip = [reply(1)]
+    await open()
+    file = after
+    await act(async () => fake.emit.message('trip', reply(2)))
+    await settle()
+    expect(readAsset).toHaveBeenCalledTimes(reads)
+    expect([...transcript().querySelectorAll('.bot-reply-media img')].map((img) => img.getAttribute('src'))).toEqual(pictures)
+  })
+})
+
 describe('an image file that could not be read yet', () => {
   it('is read again a moment later, and shows once it can be', async () => {
     readAsset.mockRejectedValueOnce(new Error('busy'))
