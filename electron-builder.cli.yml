@@ -84,3 +84,4 @@ mac:
   target:
     - zip
   category: public.app-category.developer-tools
+  minimumSystemVersion: "13.0"
