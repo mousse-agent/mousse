@@ -61,7 +61,8 @@ export function watchIncognitoLeaves(): () => void {
       left.delete(nextChat)
       dismissToastByKey(incognitoLeftToastKey(nextChat))
     }
-    if (!previousChat || previousChat === nextChat) return
+    // Only showing another thread, or the blank new chat, leaves it. The same thread no longer incognito (kept) is not.
+    if (!previousChat || previousChat === nextChat || nextShown === previous) return
     forgetInHistory(familyIds(previousChat, state.threads))
     if (!state.threads.some((thread) => thread.id === previousChat)) return
     left.add(previousChat)

@@ -122,6 +122,15 @@ describe('an incognito chat in the sidebar', () => {
   })
 })
 
+describe('an incognito chat that stops being incognito while shown (kept)', () => {
+  it('is not taken for a left chat: no toast, and it stays in back and forward', async () => {
+    await act(async () => { useAppStore.getState().setThreads([{ ...incognito, localOnly: undefined, incognito: undefined }, other, oldPrivate]) })
+    expect(toast()).toBeUndefined()
+    expect(row('inc')).not.toBeNull()
+    expect(useThreadHistoryStore.getState().entries).toContain('inc')
+  })
+})
+
 describe('a new chat left with Incognito on and nothing sent', () => {
   it('starts without it next time', async () => {
     const { workspaceWithIncognito } = await import('../../src/renderer/lib/newThread')
