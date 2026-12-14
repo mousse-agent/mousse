@@ -178,6 +178,53 @@ describe('files and Git reads by thread, through the daemon', () => {
     })
   })
 
+  describe('a bot home on this computer', () => {
+    const fixtures: Array<{ close(): void }> = []
+    afterEach(() => { for (const fixture of fixtures.splice(0)) fixture.close() })
+    const localBot = async () => {
+      const { botFixture, createBot } = await import('./bots/botFixture')
+      const fixture = botFixture()
+      const { botId } = await createBot(fixture)
+      fixtures.push(fixture)
+      const services = await mms.getProfileServices(mms.profileId)
+      services.personalBots!.createBot(fixture.bots.definitionOf(botId))
+      const home = services.personalBots!.ensureHome(botId, 'Helper')
+      return { botId, home, services, folder: services.botFilesFolder(botId) }
+    }
+
+    it('browses, reads, searches and greps the bot files folder, made on first use, for a window only', async () => {
+      const bot = await localBot()
+      rmSync(bot.folder, { recursive: true, force: true })
+      expect(await rootOf({ threadId: bot.home })).toBe(bot.folder)
+      expect(existsSync(bot.folder)).toBe(true)
+      writeFileSync(join(bot.folder, 'week.md'), 'needle in the week\n')
+      const listed = await window.request<{ entries: Array<{ name: string }> }>('files.list', { threadId: bot.home, path: '' })
+      expect(listed.entries.map((entry) => entry.name)).toContain('week.md')
+      expect((await window.request<{ content: string }>('files.read', { threadId: bot.home, path: 'week.md' })).content).toBe('needle in the week\n')
+      expect((await window.request<{ stat: { size: number } }>('files.stat', { threadId: bot.home, path: 'week.md' })).stat.size).toBeGreaterThan(0)
+      const grep = await window.request<{ matches?: Array<{ path: string }>; files?: Array<{ path: string }> }>('files.grep', { threadId: bot.home, query: 'needle' })
+      expect(JSON.stringify(grep)).toContain('week.md')
+      const search = await window.request<{ root: string }>('files.search', { threadId: bot.home, query: 'week' })
+      expect(search.root).toBe(bot.folder)
+      // The folder holds every path: nothing of the profile around it is reachable.
+      await expect(window.request('files.read', { threadId: bot.home, path: '../../bots.db' })).rejects.toThrow()
+      // Not a window of this computer: the thread's ordinary answer, never the bot's folder.
+      await expect(script.request('files.root', { threadId: bot.home })).rejects.toThrow()
+      await expect(script.request('files.grep', { threadId: bot.home, query: 'needle' })).rejects.toThrow()
+      await expect(script.request('files.list', { threadId: bot.home, path: '' })).rejects.toThrow()
+    })
+
+    it('keeps ordinary threads, a named project and a deleted bot home on their usual folders', async () => {
+      const bot = await localBot()
+      const p = project()
+      expect(await rootOf({ threadId: bot.home, projectId: p.id })).not.toBe(bot.folder)
+      const standalone = mms.threads.createThread('No project')
+      expect(await rootOf({ threadId: standalone.id })).toBe(homedir())
+      vi.spyOn(bot.services, 'botOfHomeThread').mockReturnValue(undefined)
+      expect(await rootOf({ threadId: bot.home })).not.toBe(bot.folder)
+    })
+  })
+
   describe('a save from the editor', () => {
     it('lets an older window read thread files and refuses its unbound save', async () => {
       const t = await threadWorktree(project().id)

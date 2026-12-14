@@ -573,6 +573,10 @@ export class MmsProfileServices {
   isBotHomeThread(threadId: string): boolean {
     try { return this.botStore?.isHomeThread(threadId) ?? false } catch { return false }
   }
+  /** The live (not deleted) bot whose home thread this is, kept on this computer: its Files panel shows the bot's files folder. */
+  botOfHomeThread(threadId: string): string | undefined {
+    try { return this.botStore?.botOfHomeThread(threadId) ?? undefined } catch { return undefined }
+  }
   private readonly botStore: BotStore | null
   /** The daily purge of deleted bots past their 30 days, also while the schedulers are off. */
   private botSweepTimer: ReturnType<typeof setInterval> | null = null

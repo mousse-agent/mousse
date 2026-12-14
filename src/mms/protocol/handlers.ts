@@ -1082,6 +1082,8 @@ async function fileCall<T>(ctx: HandlerContext, run: () => Promise<T>): Promise<
  * Never provisions or restores a worktree itself; the calls that use the folder restore a retired one first.
  */
 async function localFilesRoot(ctx: HandlerContext, params: Record<string, unknown>): Promise<string> {
+  const botFolder = localBotHomeFolder(ctx, params)
+  if (botFolder) return botFolder
   const threadId = asOptionalString(params.threadId, 256)
   const projectId = asOptionalString(params.projectId, 256)
   // A thread or project that is named but unknown is refused, never answered with the home folder.
@@ -1103,6 +1105,28 @@ async function localFilesRoot(ctx: HandlerContext, params: Record<string, unknow
   }
   if (projectId) return ctx.mms.projects.getProject(projectId)!.path
   return threadProject ?? homedir()
+}
+
+/**
+ * A local bot's files folder, when a window of this computer names that bot's home thread (and no project): its Files
+ * panel, search and grep show `<profile>/bots/files/<botId>`, made on first use. Membership comes from the bot store's
+ * own record of the home thread, never from the caller. Another computer, a phone, the CLI or an agent gets the thread's
+ * ordinary answer, and a deleted bot's home gets none of this.
+ */
+function localBotHomeFolder(ctx: HandlerContext, params: Record<string, unknown>): string | undefined {
+  if (!isLocalWindow(ctx) || ctx.connection?.bridgeCaller) return undefined
+  const threadId = asOptionalString(params.threadId, 256)
+  if (!threadId || params.projectId !== undefined) return undefined
+  const botId = ctx.mms.botOfHomeThread(threadId)
+  if (!botId) return undefined
+  const folder = ctx.mms.botFilesFolder(botId)
+  mkdirSync(folder, { recursive: true })
+  return folder
+}
+
+/** The folder `files.stat`, `files.search` and `files.grep` work in: a local bot's files folder, else the thread's or project's. */
+function filesQueryRoot(ctx: HandlerContext, params: Record<string, unknown>): string {
+  return localBotHomeFolder(ctx, params) ?? projectRootContext(ctx, params)
 }
 
 /**
@@ -6129,13 +6153,13 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
     case 'files.stat': {
       const p = isObject(params) ? params : {}
       await materializeRequestedWorkspace(ctx, p)
-      const root = projectRootContext(ctx, p)
+      const root = filesQueryRoot(ctx, p)
       return { stat: await ctx.mms.fileService.stat(root, requiredContainedPath(ctx, root, p.path), guardFor(ctx)) }
     }
     case 'files.search': {
       const p = isObject(params) ? params : {}
       await materializeRequestedWorkspace(ctx, p)
-      const root = projectRootContext(ctx, p)
+      const root = filesQueryRoot(ctx, p)
       const query = asOptionalString(p.query, 512) ?? ''
       const limit = asOptionalBoundedInt(p.limit, 'limit', { min: 1, max: 200 }) ?? 50
       const kinds = p.kinds === undefined || p.kinds === null
@@ -6166,7 +6190,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
     case 'files.grep': {
       const p = isObject(params) ? params : {}
       await materializeRequestedWorkspace(ctx, p)
-      const root = projectRootContext(ctx, p)
+      const root = filesQueryRoot(ctx, p)
       // Not `asString`: a query of spaces is a legitimate search, an empty one is not.
       const query = asOptionalString(p.query, 512)
       if (!query) throw new DomainRpcError('invalid_params', 'query must be a non-empty string')
