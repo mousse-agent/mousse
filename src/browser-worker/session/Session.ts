@@ -63,6 +63,22 @@ export interface SessionConfig {
   browserVersion: string
   chromeExtraArgs?: string[]
   clock?: () => Date
+  /** Set for one tab's lane of a browser with independent tabs (`IndependentSession`): the browser is the owner's. */
+  lane?: SessionLane
+}
+
+/**
+ * What a lane takes from the owner of a browser with independent tabs: the owner's session id (refs and requests name
+ * it), its Chromium seen through a view that hears only this lane's targets (`stop` closes those targets, never the
+ * browser), its profile and quarantine folders, and `claim`, which tells the owner a page Chromium opened is this lane's.
+ */
+export interface SessionLane {
+  id: string
+  chrome: LaunchedChrome
+  userDataDir: string
+  downloadDir: string
+  generation: number
+  claim(targetId: string): void
 }
 
 interface TabState {
@@ -300,7 +316,7 @@ export class ManagedSession {
   private clipboardGuarded = false
 
   constructor(private readonly config: SessionConfig, options: { persistent: boolean; workspaceId?: string; runId?: string; threadId?: string }) {
-    this.id = 'sess_' + randomUUID()
+    this.id = config.lane?.id ?? 'sess_' + randomUUID()
     this.profileId = config.profileId
     this.persistent = options.persistent
     this.workspaceId = options.workspaceId
@@ -342,7 +358,16 @@ export class ManagedSession {
 
   private async startOwned(initialUrl: string | undefined, signal: AbortSignal): Promise<BrowserSessionRecord> {
     this.throwIfUnavailable(signal)
-    if (this.persistent) {
+    const lane = this.config.lane
+    if (lane) {
+      // A lane of a browser with independent tabs: the owner holds the profile, its lock and Chromium.
+      this.generation = lane.generation
+      this.refs = new BrowserReferenceStore({ profileId: this.profileId, sessionId: this.id, generation: this.generation })
+      this.userDataDir = lane.userDataDir
+      this.downloadDir = lane.downloadDir
+      this.chrome = lane.chrome
+      this.wire(lane.chrome)
+    } else if (this.persistent) {
       if (!this.workspaceId) fail('invalid_action', 'Persistent sessions require a workspaceId')
       const lockPath = workspaceLockPath(this.config.browserRoot, this.profileId, this.workspaceId)
       const previous = readWorkspaceLock(lockPath)
@@ -354,14 +379,16 @@ export class ManagedSession {
     } else {
       this.userDataDir = ephemeralUserDataDir(this.config.browserRoot, this.profileId, this.id)
     }
-    this.downloadDir = join(this.userDataDir, 'quarantine-downloads')
-    mkdirSync(this.downloadDir, { recursive: true })
-    this.clearDownloadQuarantine()
-    const chrome = await this.launch(signal)
-    this.chrome = chrome
-    this.throwIfUnavailable(signal)
-    this.wire(chrome)
-    await this.prepare(chrome, signal)
+    if (!lane) {
+      this.downloadDir = join(this.userDataDir, 'quarantine-downloads')
+      mkdirSync(this.downloadDir, { recursive: true })
+      this.clearDownloadQuarantine()
+      const chrome = await this.launch(signal)
+      this.chrome = chrome
+      this.throwIfUnavailable(signal)
+      this.wire(chrome)
+      await this.prepare(chrome, signal)
+    }
     const created = await this.openPage(signal)
     const tabId = 'tab_' + randomUUID()
     const tab: TabState = {
@@ -648,6 +675,22 @@ export class ManagedSession {
       if (chrome) await chrome.stop()
     } catch (error) {
       throw error instanceof Error ? error : new Error(String(error))
+    }
+    // A lane closed its own pages: the browser, its profile and its quarantine stay the owner's.
+    if (this.config.lane) {
+      this.chrome = null
+      this.frames.clear()
+      this.marked.clear()
+      this.agentPages.clear()
+      this.attachWork.clear()
+      this.attachWaiters.clear()
+      this.frameLoaders.clear()
+      this.tabs.clear()
+      this.refs.clear()
+      this.closed = true
+      this.lifecycle = 'closed'
+      this.touch()
+      return
     }
     if (chrome && chrome.process.exitCode === null && chrome.process.signalCode === null) {
       throw new Error(`Managed Chromium still alive after stop (pid ${chrome.pid})`)
@@ -2013,7 +2056,10 @@ export class ManagedSession {
    */
   private async openPage(signal: AbortSignal, created?: (page: { targetId: string; sessionId?: string }) => void): Promise<{ targetId: string; sessionId: string }> {
     const cdp = this.requireChrome().cdp
-    const { targetId } = await cdp.send<{ targetId: string }>('Target.createTarget', { url: 'about:blank' }, { signal })
+    // A lane's first page is a window of its own, painted and laid out apart from every other lane's.
+    const newWindow = !!this.config.lane && this.tabs.size === 0
+    const { targetId } = await cdp.send<{ targetId: string }>('Target.createTarget', { url: 'about:blank', ...(newWindow ? { newWindow: true } : {}) }, { signal })
+    this.config.lane?.claim(targetId)
     // Chromium puts a new tab in front.
     this.setFront(targetId)
     created?.({ targetId })
