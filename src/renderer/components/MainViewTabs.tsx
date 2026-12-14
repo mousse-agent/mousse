@@ -39,8 +39,9 @@ const TAB_ICONS = {
 } as const
 
 /** The panel's tab strip: the active thread's surfaces. */
-export function MainViewTabs() {
-  return <ThreadViewTabs />
+export function MainViewTabs({ botTarget = null }: { botTarget?: string | null } = {}) {
+  // A bot target draws its own strip into the panel's slot (`BotSidePanel`), with the same tab classes.
+  return botTarget ? null : <ThreadViewTabs />
 }
 
 function ThreadViewTabs() {

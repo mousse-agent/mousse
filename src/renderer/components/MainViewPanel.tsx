@@ -9,6 +9,7 @@ import '../styles/chat-markdown.css'
 import { KeepMounted, KeepMountedStack } from './KeepMounted'
 import { documentTabsForThread, useAppStore } from '../stores/appStore'
 import { useOpenSubagent } from '../stores/sideThreadStore'
+import { BotPanelSlot } from './bots/BotPanelSlot'
 import { onFileLinkHeld } from '../services/fileLinks'
 import { surfaceTabItems } from '../lib/surfaces'
 import { OpenSurfacePicker } from './OpenSurfaceMenu'
@@ -45,7 +46,12 @@ function useHeldFileLinks() {
  * and browser guests, so every other tab draws nothing until it opens again. `closing`: it slides out; the browser
  * (laid over its slot from the workspace, `BrowserPanelDock`) leaves at once rather than float over the slide.
  */
-export function MainViewPanel({ open = true, closing = false }: { open?: boolean; closing?: boolean }) {
+export function MainViewPanel({ open = true, closing = false, botTarget = null }: {
+  open?: boolean
+  closing?: boolean
+  /** The bot the panel serves now (App decides: its chat on screen in Chats), else null for the thread. */
+  botTarget?: string | null
+}) {
   const selectedView = useAppStore((s) => s.mainView)
   const mainAreaOpen = useAppStore((s) => s.mainAreaOpen) && open
   // The Automations page covers the panel, except while it shows a run's thread (the panel then serves that thread).
@@ -78,7 +84,8 @@ export function MainViewPanel({ open = true, closing = false }: { open?: boolean
   // A thread without surfaces shows the picker, but every thread's terminals and
   // browser guests stay mounted: an agent's tab must load and attach while hidden.
   const empty = items.length === 0
-  const mainView = empty ? null : selectedView
+  // A bot target (its chat on screen in Chats) shows its own tabs in the slot below; the thread's stay mounted, hidden.
+  const mainView = empty || botTarget ? null : selectedView
 
   // Files and Terminal stay mounted once mounted. Each mounts the first time it shows, has tabs to keep (restored or
   // opened by an agent while hidden), or the idle warm-up after the first paint reaches it. The Browser panel lives in
@@ -100,7 +107,7 @@ export function MainViewPanel({ open = true, closing = false }: { open?: boolean
   }, [])
 
   const transientPanel = (() => {
-    if (!mainAreaOpen || overlayOpen) return null
+    if (!mainAreaOpen || overlayOpen || botTarget) return null
     if (empty) return <OpenSurfacePicker />
     switch (mainView) {
       case 'git': return <ChangesPanel />
@@ -135,10 +142,11 @@ export function MainViewPanel({ open = true, closing = false }: { open?: boolean
           </KeepMounted>
         )
       })}
-      {mainView !== 'files' && mainView !== 'terminal' && mainView !== 'browser' && mainView !== 'extensionPanel' && (
+      {!botTarget && mainView !== 'files' && mainView !== 'terminal' && mainView !== 'browser' && mainView !== 'extensionPanel' && (
         <div key={activeThreadId} className="keep-mounted-pane"><Suspense fallback={null}>{transientPanel}</Suspense></div>
       )}
-      {!empty && <ComputerSurfaceNote />}
+      {!empty && !botTarget && <ComputerSurfaceNote />}
+      {botTarget && <BotPanelSlot />}
     </KeepMountedStack>
   )
 }

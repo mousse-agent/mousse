@@ -5,10 +5,11 @@
  * panel's body (`BrowserDockSlot`). There is no second panel beside the chat. Leaving Browser (another tab, a started
  * thread's browser, the panel closed) releases the dock without unmounting the Browser panel, so no page reloads.
  */
-import { act, createElement, useEffect } from 'react'
+import { act, createElement, Fragment, useEffect } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { BotSidePanel, useBotSidePanel } from '../../src/renderer/components/bots/BotSidePanel'
+import { BotPanelSlot } from '../../src/renderer/components/bots/BotPanelSlot'
 import { BrowserPanelDock } from '../../src/renderer/components/BrowserDock'
 import { useBrowserDock } from '../../src/renderer/lib/browserDock'
 import { useAppStore } from '../../src/renderer/stores/appStore'
@@ -49,7 +50,7 @@ function Harness({ bot }: { bot: BotSummary }) {
   useEffect(() => { side.show('browser') }, [])
   // The workspace as App.tsx lays it out: the chat (with its side panel), then the one Browser panel.
   return createElement('div', { className: 'app-workspace' },
-    createElement(BotSidePanel, { bot, state: side, browser, folder: null, file: null, onFile: () => undefined }),
+    createElement(Fragment, null, createElement(BotSidePanel, { bot, state: side, browser, folder: null, file: null, onFile: () => undefined }), createElement(BotPanelSlot)),
     createElement(BrowserPanelDock))
 }
 
@@ -268,9 +269,9 @@ describe('a bot of this computer, its browser in its side panel', () => {
     act(() => root.render(createElement(Harness, { bot: quiet })))
     await settle()
     await act(async () => button('Full screen')!.click())
-    expect(host.querySelector('.bot-side-slide.is-fullscreen')).not.toBeNull()
+    expect(host.querySelector('.bot-side.is-fullscreen')).not.toBeNull()
     await act(async () => useAppStore.getState().closeBrowserTab(mail))
-    expect(host.querySelector('.bot-side-slide.is-fullscreen')).toBeNull()
+    expect(host.querySelector('.bot-side.is-fullscreen')).toBeNull()
   })
 
   it('keeps the Browser tab when its last tab closes while a started thread\'s browser is still being looked up', async () => {
@@ -307,8 +308,8 @@ describe('a bot of this computer, its browser in its side panel', () => {
     act(() => root.render(createElement(Harness, { bot: quiet })))
     await settle()
     await act(async () => button('Full screen')!.click())
-    expect(host.querySelector('.bot-side-slide.is-fullscreen')).not.toBeNull()
+    expect(host.querySelector('.bot-side.is-fullscreen')).not.toBeNull()
     await act(async () => button('Exit full screen')!.click())
-    expect(host.querySelector('.bot-side-slide.is-fullscreen')).toBeNull()
+    expect(host.querySelector('.bot-side.is-fullscreen')).toBeNull()
   })
 })

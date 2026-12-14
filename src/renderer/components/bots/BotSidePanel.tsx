@@ -1,4 +1,5 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import { Bot, FolderOpen, Globe, MessageSquare, Plus, Settings, Terminal, X } from '../../lib/icons'
 import { BotTerminalView, botTerminalTabLabel, useBotTerminalComputers } from './BotTerminal'
 import { botTerminalHome, botTerminalsOf, useBotTerminals } from '../../stores/botTerminalsStore'
@@ -13,8 +14,7 @@ import { useBotsStore } from '../../stores/botsStore'
 import { useAppStore } from '../../stores/appStore'
 import { useOpenBotSideThread, useSideThreadStore } from '../../stores/sideThreadStore'
 import { openLinkedThread } from '../../utils/chatLinks'
-import { profilePreferenceKey } from '../../lib/profilePreferences'
-import { motionOff, scaleMotionMs } from '../../lib/motion'
+import { usePanelTargetStore } from '../../stores/panelTargetStore'
 import { joinFolder } from '../../utils/filesBrowse'
 import { FileTree } from '../FileTree'
 import { PanelPicker, PanelPickerRow } from '../OpenSurfaceMenu'
@@ -40,13 +40,12 @@ import './botSidePanel.css'
 const SideThreadColumn = lazy(() => import('../sideChats/SideThreadColumn').then((module) => ({ default: module.SideThreadColumn })))
 
 /**
- * A bot's side panel: its own column docked right of the chat pane, as the app panel docks beside a thread. It opens
+ * A bot's tabs in the app panel (`MainViewPanel`), which serves the bot while its chat shows. It opens
  * on the app panel's empty picker (`PanelPicker`): the bot's Browser, its Files folder and Agent settings (the About
  * content). Each picked opens as a tab in the app panel's tab strip (`.main-view-tabs`), whose + opens the picker again
  * as a new tab. As in a thread's panel, each page of the bot's browser is a tab of its own in that strip, named by its
  * page, and Browser in the picker opens another (the owner's own); a thread the bot started whose agent has a browser
- * has a tab there too. The panel slides in from the right edge as it fades in; the chat pane gives it room as it
- * opens. The browser can go full screen: the panel then takes the chat pane's place, the browser alone, until it leaves.
+ * has a tab there too. The browser can go full screen: the panel then takes the chat pane's place, the browser alone, until it leaves.
  */
 
 export type BotSideView = 'browser' | 'terminal' | 'files' | 'settings' | 'thread' | 'extensionPanel'
@@ -372,36 +371,6 @@ function addToBotDraft(botId: string, text: string) {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// Width, kept per profile like the sidebars' widths (the key About used, so a width set there carries over).
-
-const WIDTH_KEY = 'mousse:bot-about-width'
-const DEFAULT_WIDTH = 380
-const MIN_WIDTH = 300
-/**
- * The chat keeps at least this much beside the panel; the panel takes the rest, as the app's side panel does (a browser
- * there is used at nearly the window's width). Full screen is for the whole pane.
- */
-const MIN_CHAT_WIDTH = 240
-
-function usePanelWidth(profileId: string) {
-  const key = profileId ? profilePreferenceKey(profileId, WIDTH_KEY) : WIDTH_KEY
-  const [width, setWidth] = useState(() => {
-    const stored = Number.parseInt(window.localStorage.getItem(key) ?? '', 10)
-    return Number.isFinite(stored) ? Math.max(MIN_WIDTH, stored) : DEFAULT_WIDTH
-  })
-  const update = useCallback((next: number, rowWidth?: number) => {
-    const max = rowWidth ? Math.max(MIN_WIDTH, rowWidth - MIN_CHAT_WIDTH) : Infinity
-    const value = Math.round(Math.min(max, Math.max(MIN_WIDTH, next)))
-    setWidth(value)
-    window.localStorage.setItem(key, String(value))
-  }, [key])
-  return [width, update] as const
-}
-
-/** The width of the row the panel shares with the chat pane, which bounds its width. */
-const rowWidthOf = (handle: HTMLElement) => handle.closest('.bot-side-slide')?.parentElement?.getBoundingClientRect().width
-
-// ---------------------------------------------------------------------------------------------------------------
 
 /**
  * The bot's files folder (`…/bots/files/<botId>`), from a path its chat named: an attachment, else a path in a
@@ -533,8 +502,9 @@ function BotNativeBrowserSlot({ bot, homeThreadId, fullScreen }: { bot: BotSumma
 }
 
 /**
- * The panel itself: the tab strip, the view (each switch fades and slides in from the side of its tab), and the left
- * edge that drags the width. It mounts while open and for the slide out.
+ * The bot's tabs in the one app panel: the tab strip and the view (each switch fades and slides in from the side of its
+ * tab), drawn into the panel area's slot while this bot is the panel's target. The panel area itself (its width, the
+ * divider that drags it, opening and closing) is the app's, as for a thread.
  */
 export function BotSidePanel({ bot, state, browser, folder, file, opened = 0, onFile, views }: {
   bot: BotSummary
@@ -553,27 +523,7 @@ export function BotSidePanel({ bot, state, browser, folder, file, opened = 0, on
 }) {
   const { open, view } = state
   const profileId = useAppStore((s) => s.profileId)
-  const [width, setWidth] = usePanelWidth(profileId)
-  const [mounted, setMounted] = useState(open)
-  const [shown, setShown] = useState(open)
-  const [settled, setSettled] = useState(open)
-  useEffect(() => {
-    if (open) {
-      setMounted(true)
-      if (motionOff()) { setShown(true); setSettled(true); return }
-      // Two frames: the closed state is laid out first, so the change to open is a transition.
-      let inner = 0
-      const outer = requestAnimationFrame(() => { inner = requestAnimationFrame(() => setShown(true)) })
-      return () => { cancelAnimationFrame(outer); cancelAnimationFrame(inner) }
-    }
-    setShown(false)
-    setSettled(false)
-    if (motionOff()) { setMounted(false); return }
-    // transitionend, or this backstop when it never comes (a tab hidden mid-slide).
-    const timer = window.setTimeout(() => setMounted(false), scaleMotionMs(200) + 80)
-    return () => window.clearTimeout(timer)
-  }, [open])
-
+  const slot = usePanelTargetStore((s) => s.slot)
   // The browsers the Browser tab shows: the bot's own (each of its pages a tab of the strip), and one per thread it
   // started whose agent has a browser. The threads' state is read only while the view is in front.
   const browserFront = open && view === 'browser'
@@ -626,32 +576,6 @@ export function BotSidePanel({ bot, state, browser, folder, file, opened = 0, on
     previous.current = order
   }
 
-  const startResize = (event: PointerEvent<HTMLDivElement>) => {
-    event.preventDefault()
-    const startX = event.clientX
-    const startWidth = width
-    const rowWidth = rowWidthOf(event.currentTarget)
-    event.currentTarget.setPointerCapture(event.pointerId)
-    const before = [document.body.style.cursor, document.body.style.userSelect] as const
-    document.body.style.cursor = 'col-resize'
-    document.body.style.userSelect = 'none'
-    const move = (moveEvent: globalThis.PointerEvent) => setWidth(startWidth - (moveEvent.clientX - startX), rowWidth)
-    const stop = () => {
-      ;[document.body.style.cursor, document.body.style.userSelect] = before
-      window.removeEventListener('pointermove', move)
-      window.removeEventListener('pointerup', stop)
-      window.removeEventListener('pointercancel', stop)
-    }
-    window.addEventListener('pointermove', move)
-    window.addEventListener('pointerup', stop)
-    window.addEventListener('pointercancel', stop)
-  }
-  const resizeKey = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
-    event.preventDefault()
-    setWidth(width + (event.key === 'ArrowLeft' ? 16 : -16), rowWidthOf(event.currentTarget))
-  }
-
   const extensionTabs = useBotPanelTabs(bot.id)
   const installedExtensions = useExtensionsStore((s) => s.installed)
   // Extensions connected to this bot offer their panels in the picker; a bot of another computer has none here.
@@ -660,7 +584,15 @@ export function BotSidePanel({ bot, state, browser, folder, file, opened = 0, on
   const threadTitle = useAppStore((s) => s.threads.find((thread) => thread.id === sideThreadId)?.name)
     ?? bot.threads?.find((thread) => thread.threadId === sideThreadId)?.title
     ?? 'Thread'
-  if (!mounted) return null
+
+  // The one app panel serves this bot while its chat shows: it opens and closes with this panel's state, and its
+  // browser's full screen takes the chat's place there.
+  const binding = { botId: bot.id, homeThreadId: bot.homeThreadId ?? null, remote: Boolean(bot.lives), open, fullScreen }
+  const bind = usePanelTargetStore((s) => s.bind)
+  useLayoutEffect(() => { bind(binding) })
+  const boundBot = useRef(bot.id)
+  boundBot.current = bot.id
+  useLayoutEffect(() => () => usePanelTargetStore.getState().unbind(boundBot.current), [])
 
   const browsers = useBotBrowserStore.getState
   // Browser in the picker, as a thread panel's: shows the browser the first time; once the Browser tab is there, it opens
@@ -806,15 +738,10 @@ export function BotSidePanel({ bot, state, browser, folder, file, opened = 0, on
   // The picker alone has no tab: as the app panel's, it shows by itself.
   const strip = stripItems(state.tabs.length === 1 && view === null ? [] : state.tabs)
 
-  return <div className={`bot-side-slide${shown ? ' is-open' : ''}${settled ? ' is-settled' : ''}${fullScreen ? ' is-fullscreen' : ''}`} inert={!open || undefined}
-    onTransitionEnd={(event) => {
-      if (event.target !== event.currentTarget || event.propertyName !== 'width') return
-      if (open) setSettled(true)
-      else setMounted(false)
-    }}>
-    <aside className="bot-side" style={fullScreen ? undefined : { width }} aria-label={`${bot.name}'s side panel`} data-view={view ?? 'picker'}>
-      <div className="panel-sidebar-resize-handle bot-side-resize" role="separator" aria-orientation="vertical" aria-label="Resize side panel" tabIndex={0}
-        onPointerDown={startResize} onKeyDown={resizeKey} />
+  // Drawn into the app panel's slot (a portal keeps the chat's file and gallery contexts); kept there while closed, so
+  // settings and files come back as they were, while the browser and a thread are watched only while open.
+  if (!slot) return null
+  return createPortal(<aside className={`bot-side${fullScreen ? ' is-fullscreen' : ''}`} aria-label={`${bot.name}'s side panel`} data-view={view ?? 'picker'} inert={!open || undefined}>
       <div className="header bot-side-header">
         <nav className="main-view-tabs bot-side-tabs" aria-label={`${bot.name}'s side panel view`}>
           {strip.map((item) => {
@@ -838,6 +765,5 @@ export function BotSidePanel({ bot, state, browser, folder, file, opened = 0, on
         <button type="button" className="main-view-tab-add bot-side-close" aria-label="Close side panel" title="Close" onClick={state.close}><X size={14} strokeWidth={2} /></button>
       </div>
       <div key={state.active} className={`bot-side-view${from.current ? ` from-${from.current}` : ''}`}>{body}</div>
-    </aside>
-  </div>
+    </aside>, slot)
 }

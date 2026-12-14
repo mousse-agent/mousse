@@ -5,10 +5,11 @@
  * toolbar's handover shares a tab with the bot or takes it back (and tells the bot's runs so, `setBotTab`), and the
  * preview shows the tab in front once it has a page, or any tab while the bot's browser works. Expand opens that tab.
  */
-import { act, createElement, useEffect, useRef } from 'react'
+import { act, createElement, Fragment, useEffect, useRef } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { BotSidePanel, useBotSidePanel } from '../../src/renderer/components/bots/BotSidePanel'
+import { BotPanelSlot } from '../../src/renderer/components/bots/BotPanelSlot'
 import { BotBrowserPreview } from '../../src/renderer/components/bots/BotBrowser'
 import { BrowserPanelDock } from '../../src/renderer/components/BrowserDock'
 import { useBrowserDock } from '../../src/renderer/lib/browserDock'
@@ -45,7 +46,7 @@ function SidePanel({ bot }: { bot: BotSummary }) {
   const browser = useBotBrowser(bot.id)
   useEffect(() => { side.show('browser') }, [])
   return createElement('div', { className: 'app-workspace' },
-    createElement(BotSidePanel, { bot, state: side, browser, folder: null, file: null, onFile: () => undefined }),
+    createElement(Fragment, null, createElement(BotSidePanel, { bot, state: side, browser, folder: null, file: null, onFile: () => undefined }), createElement(BotPanelSlot)),
     createElement(BrowserPanelDock))
 }
 
@@ -222,14 +223,21 @@ describe("the preview of a bot's browser above its chat", () => {
     await vi.waitFor(() => expect(status()).toBe('You have this tab'))
   })
 
-  it('dismissing the preview closes that tab: no preview is left without its side panel tab', async () => {
+  it('dismissing the preview only hides it here: the tab stays open, and the next open and collapse of the side panel shows it again', async () => {
     const mail = opened('Mail', 'bot')
     await render()
     await vi.waitFor(() => expect(preview()).not.toBeNull())
-    const dismiss = [...document.querySelectorAll<HTMLButtonElement>('button')].find((button) => button.getAttribute('aria-label') === 'Dismiss browser preview')!
-    await act(async () => dismiss.click())
-    expect(useAppStore.getState().browserTabs.some((tab) => tab.id === mail)).toBe(false)
-    await vi.waitFor(() => expect(preview()).toBeNull())
+    const labelled = (label: string) => [...document.querySelectorAll<HTMLButtonElement>('button')].find((button) => button.getAttribute('aria-label') === label)
+    await act(async () => labelled('Dismiss browser preview')!.click())
+    // Never a Close: the page stays open, for the bot and in the side panel's tab.
+    expect(useAppStore.getState().browserTabs.some((tab) => tab.id === mail)).toBe(true)
+    expect(labelled('Show browser preview')).toBeDefined()
+    expect(labelled('Dismiss browser preview')).toBeUndefined()
+    // The side panel's browser opens, then collapses: the preview follows the tab again.
+    act(() => useBotBrowserStore.getState().openPane('quiet'))
+    act(() => useBotBrowserStore.getState().closePane())
+    await vi.waitFor(() => expect(labelled('Dismiss browser preview')).toBeDefined())
+    expect(useAppStore.getState().browserTabs.some((tab) => tab.id === mail)).toBe(true)
   })
 
   it('takes its picture while the side panel shows the tab, and keeps the last one once the tab is out of sight', async () => {

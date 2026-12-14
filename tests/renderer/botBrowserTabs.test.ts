@@ -6,10 +6,11 @@
  * labelled with the thread's title: choosing it shows that thread's browser, and Take over there takes that thread's
  * browser. A started thread with no browser has no tab.
  */
-import { act, createElement, useEffect } from 'react'
+import { act, createElement, Fragment, useEffect } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { BotSidePanel, useBotSidePanel } from '../../src/renderer/components/bots/BotSidePanel'
+import { BotPanelSlot } from '../../src/renderer/components/bots/BotPanelSlot'
 import { setBotBrowserTransport, useBotBrowser, useBotBrowserStore } from '../../src/renderer/stores/botBrowserStore'
 import { setThreadBrowserTransport, useThreadBrowserStore } from '../../src/renderer/stores/threadBrowserStore'
 import type { BotBrowserView } from '../../src/shared/bots/personal/browser'
@@ -35,7 +36,7 @@ function Harness() {
   const side = useBotSidePanel(bot.id)
   const browser = useBotBrowser(bot.id)
   useEffect(() => { side.show('browser') }, [])
-  return createElement(BotSidePanel, { bot, state: side, browser, folder: null, file: null, onFile: () => undefined })
+  return createElement(Fragment, null, createElement(BotSidePanel, { bot, state: side, browser, folder: null, file: null, onFile: () => undefined }), createElement(BotPanelSlot))
 }
 
 beforeEach(() => {
@@ -214,5 +215,27 @@ describe('a bot\'s Browser in its side panel', () => {
     act(() => (tab('Example')!.querySelector('button[aria-label="Close Example"]') as HTMLButtonElement).click())
     await vi.waitFor(() => expect(tabCalls()).toEqual([{ op: 'close', tabId: 'tab_1' }]))
     await vi.waitFor(() => expect(host.querySelector('.bot-side-tabs .main-view-tab')).toBeNull())
+  })
+})
+
+describe('the bot target in the app panel', () => {
+  it('binds the panel once and changes it only when what it shows changes: chat renders that change nothing reach no panel subscriber', async () => {
+    const { usePanelTargetStore } = await import('../../src/renderer/stores/panelTargetStore')
+    act(() => root.render(createElement(Harness)))
+    await vi.waitFor(() => expect(names()).toEqual(['Example', 'GitHub App setup']))
+    expect(usePanelTargetStore.getState().bot).toMatchObject({ botId: bot.id, open: true, fullScreen: false })
+    // The strip and the view are drawn inside the panel's slot, not beside the chat.
+    expect(host.querySelector('.bot-panel-slot > aside.bot-side')).not.toBeNull()
+    let changes = 0
+    const stop = usePanelTargetStore.subscribe(() => { changes += 1 })
+    for (let index = 0; index < 20; index += 1) act(() => root.render(createElement(Harness)))
+    expect(changes).toBe(0)
+    // Closing the bot's panel is one change; unmounting the chat hands the panel back.
+    act(() => (button('Close side panel') as HTMLButtonElement).click())
+    expect(changes).toBe(1)
+    expect(usePanelTargetStore.getState().bot?.open).toBe(false)
+    stop()
+    act(() => root.render(null))
+    expect(usePanelTargetStore.getState().bot).toBeNull()
   })
 })

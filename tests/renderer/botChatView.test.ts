@@ -85,7 +85,9 @@ vi.mock('../../src/renderer/lib/threadActions', async (importOriginal) => {
 
 const { ChatDialogsHost, ChatWorkspace: ChatPane } = await import('../../src/renderer/components/chats/ChatWorkspace')
 // The chat pane with the dialogs App keeps beside it.
-const ChatWorkspace = () => createElement(Fragment, null, createElement(ChatPane), createElement(ChatDialogsHost))
+const { BotPanelSlot } = await import('../../src/renderer/components/bots/BotPanelSlot')
+// The chat, its dialogs, and the app panel's slot a bot's tabs draw into (as `MainViewPanel` mounts it).
+const ChatWorkspace = () => createElement(Fragment, null, createElement(ChatPane), createElement(ChatDialogsHost), createElement(BotPanelSlot))
 const { useChatsStore, OPEN_BOT_HOLD_MS } = await import('../../src/renderer/stores/chatsStore')
 const { ChatsSidebar } = await import('../../src/renderer/components/chats/ChatsSidebar')
 const { useAppStore } = await import('../../src/renderer/stores/appStore')
@@ -568,7 +570,7 @@ describe('the transcript', () => {
     const readFile = vi.fn(async () => '# Plan')
     installPreload(fake, { app: { setViewedBot }, fs: { listDir, readFile, readAsset: vi.fn(async () => { throw new Error('none') }) }, localFiles: { open: vi.fn(async () => 'file' as const) } })
     await open()
-    const panel = () => host.querySelector<HTMLElement>('aside.bot-side')
+    const panel = () => host.querySelector<HTMLElement>('aside.bot-side:not([inert])')
     const tabs = () => [...panel()!.querySelectorAll<HTMLButtonElement>('.main-view-tab-select')].map((element) => element.textContent)
     const tab = (label: string) => [...panel()!.querySelectorAll<HTMLButtonElement>('.main-view-tab-select')].find((element) => element.textContent === label)
     const pick = (label: string) => [...panel()!.querySelectorAll<HTMLButtonElement>('.surface-picker .surface-menu-row')].find((element) => element.textContent === label)
@@ -2463,7 +2465,7 @@ describe('the menu', () => {
     act(() => setAnimationSpeed('off'))
     try {
       await open()
-      const panel = () => host.querySelector<HTMLElement>('aside.bot-side')
+      const panel = () => host.querySelector<HTMLElement>('aside.bot-side:not([inert])')
       expect(button('Show side panel')?.getAttribute('aria-expanded')).toBe('false')
       await click(button('About Inbox helper'))
       expect(panel()?.getAttribute('data-view')).toBe('settings')
@@ -4976,7 +4978,7 @@ describe('the Terminal view of the side panel', () => {
     useComputersStore.setState(NO_COMPUTERS)
   })
 
-  const panel = () => host.querySelector<HTMLElement>('aside.bot-side')!
+  const panel = () => host.querySelector<HTMLElement>('aside.bot-side:not([inert])')!
   const tabs = () => [...panel().querySelectorAll<HTMLButtonElement>('.main-view-tab-select')].map((element) => element.textContent)
   const tab = (label: string, index = 0) => [...panel().querySelectorAll<HTMLButtonElement>('.main-view-tab-select')].filter((element) => element.textContent === label)[index]
   const pick = (label: string) => [...panel().querySelectorAll<HTMLButtonElement>('.surface-picker .surface-menu-row')].find((element) => element.textContent === label)
