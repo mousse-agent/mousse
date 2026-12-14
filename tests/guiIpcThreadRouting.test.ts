@@ -16,6 +16,8 @@ const windows = vi.hoisted(() => [] as Array<{ isDestroyed: () => boolean; webCo
 const userData = vi.hoisted(() => ({ path: '' }))
 /** Where the save dialog says to save; empty, it is closed without a choice. */
 const saveDialog = vi.hoisted(() => ({ filePath: '' }))
+/** What main listens to on `app`: a test announces a new window through `browser-window-created`. */
+const appListeners = vi.hoisted(() => new Map<string, (...args: unknown[]) => void>())
 /** What answers `mousse-media://` requests: a video player's reads arrive there, outside any window's call. */
 const mediaProtocol = vi.hoisted(() => ({ handle: undefined as undefined | ((request: Request) => Promise<Response>) }))
 
@@ -23,7 +25,7 @@ vi.mock('electron', () => ({
   ipcMain: { handle: (channel: string, handler: Handler) => { handlers.set(channel, handler) }, removeHandler: () => undefined, removeAllListeners: () => undefined, on: () => undefined },
   BrowserWindow: { getAllWindows: () => windows, fromWebContents: () => null },
   Notification: class {},
-  app: { getPath: (name: string) => (name === 'userData' ? userData.path : ''), getVersion: () => '0.0.0', on: () => undefined },
+  app: { getPath: (name: string) => (name === 'userData' ? userData.path : ''), getVersion: () => '0.0.0', on: (event: string, listener: (...args: unknown[]) => void) => { appListeners.set(event, listener) } },
   shell: {},
   dialog: { showSaveDialog: async () => ({ canceled: !saveDialog.filePath, filePath: saveDialog.filePath }) },
   clipboard: {},
@@ -320,6 +322,63 @@ describe('selecting a thread on another computer', () => {
     await invoke('threads:showNone')
     expect(sent('threads.focus')).toEqual([])
     presentation.setSideThreadFocused('local-b', false)
+  })
+
+  /** Calls made from here on come from the window whose page is `senderId` (`getCurrentSenderId`). */
+  const fromWindow = (senderId: number | null) => { (guiMms as { getCurrentSenderId: () => number | null }).getCurrentSenderId = () => senderId }
+
+  it('leaves the selection another window is still opening alone when it shows the blank new chat', async () => {
+    const received: Array<{ channel: string; data: unknown }> = []
+    windows.push({ isDestroyed: () => false, webContents: { id: 7, send: (channel, data) => { received.push({ channel, data }) } } })
+    let answer: ((snapshot: unknown) => void) | undefined
+    snapshotThread.mockImplementationOnce(() => new Promise((resolve) => { answer = resolve }) as ReturnType<typeof snapshotThread>)
+    try {
+      fromWindow(41)
+      const selecting = invoke('threads:select', 'local-a')
+      await vi.waitFor(() => expect(answer).toBeDefined())
+      // Window 42 shows the blank new chat while window 41 waits for its thread.
+      fromWindow(42)
+      await invoke('threads:showNone')
+      fromWindow(41)
+      answer!({ messages: [], queue: [], claimed: [], activeTurn: { active: true, running: false }, connectionFailed: false, pendingQuestions: [{ requestId: 'req-41', questions: [{ id: 'q', prompt: 'Which?', options: [] }] }] })
+      await selecting
+      // Window 41 still takes in the thread it opened (its waiting question reaches the windows).
+      expect(received.filter((entry) => entry.channel === 'orchestrator:questionsPending').map((entry) => (entry.data as { requestId: string }).requestId)).toEqual(['req-41'])
+    } finally {
+      fromWindow(null)
+    }
+  })
+
+  // An incognito chat is deleted once no window shows it: a page that reloads with one in its side panel lets go of it.
+  it('lets go of the threads a window showed, side panel included, when its page reloads', async () => {
+    const contents = Object.assign(new EventEmitter(), { id: 43, send: () => undefined })
+    const win = Object.assign(new EventEmitter(), { webContents: contents, isDestroyed: () => false })
+    appListeners.get('browser-window-created')?.({}, win)
+    try {
+      fromWindow(43)
+      await invoke('threads:select', 'local-a')
+      await invoke('threads:focus', 'side-b', true)
+      calls.length = 0
+      // A move within the page keeps what it shows.
+      contents.emit('did-start-navigation', { isMainFrame: true, isSameDocument: true })
+      contents.emit('did-start-navigation', { isMainFrame: false, isSameDocument: false })
+      expect(sent('threads.focus')).toEqual([])
+      contents.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false })
+      await vi.waitFor(() => expect(sent('threads.focus').map((call) => call.params)).toEqual([
+        { threadId: 'local-a', focused: false },
+        { threadId: 'side-b', focused: false }
+      ]))
+      // The new page starts from nothing: the thread it selects lets go of no other.
+      calls.length = 0
+      await invoke('threads:select', 'local-c')
+      expect(sent('threads.focus').map((call) => call.params)).toEqual([{ threadId: 'local-c', focused: true }])
+      // A crashed page lets go too.
+      calls.length = 0
+      contents.emit('render-process-gone', {}, { reason: 'crashed', exitCode: 1 })
+      await vi.waitFor(() => expect(sent('threads.focus').map((call) => call.params)).toEqual([{ threadId: 'local-c', focused: false }]))
+    } finally {
+      fromWindow(null)
+    }
   })
 
   it('names the thread its waiting questions belong to, so a window showing another thread drops them', async () => {

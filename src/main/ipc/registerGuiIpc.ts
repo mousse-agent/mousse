@@ -2414,9 +2414,31 @@ export function registerGuiIpc(
       linkLog.write('window.responsive', { window: senderId })
       requestCheck(senderId, 'responsive-again')
     })
+    // A new page (a reload, a navigation) or a crashed one shows no thread until it selects one: the threads the old page
+    // showed, selected or in its side panel, are let go as a selection of another thread lets go. An incognito chat is
+    // deleted once no window shows it.
+    const forgetShownThreads = (): void => {
+      const presentation = presentationForSender(senderId)
+      const shown = presentation.getShownThreadIds()
+      if (!shown.length) return
+      presentation.setActiveThreadId(null)
+      for (const threadId of shown) presentation.setSideThreadFocused(threadId, false)
+      for (const threadId of shown) {
+        try {
+          // Through this window's own connection, which holds what it shows.
+          void guiMms.runWithSender(win.webContents, () => guiMms.request('threads.focus', { threadId, focused: false })).catch(() => undefined)
+        } catch {
+          // The window is gone: its connection closing lets go of the rest.
+        }
+      }
+    }
+    win.webContents.on('did-start-navigation', (details: { isMainFrame: boolean; isSameDocument: boolean }) => {
+      if (details.isMainFrame && !details.isSameDocument) forgetShownThreads()
+    })
     win.webContents.on('render-process-gone', (_event, details) => {
       rendererGone = true
       linkLog.write('renderer.gone', { window: senderId, reason: details?.reason, exitCode: details?.exitCode })
+      forgetShownThreads()
     })
     win.webContents.on('did-finish-load', () => {
       refreshSoftwareRendering(
@@ -3308,8 +3330,8 @@ export function registerGuiIpc(
   // another thread lets it go, unless the side panel still shows it. An incognito chat is deleted once no window shows it.
   registerHandler('threads:showNone', async (event) => {
     assertCanSelectThread(event.sender.id)
-    // A reply still on its way for the thread selected before is dropped (`selectThread`).
-    ++selectGeneration
+    // A reply still on its way for the thread this window selected before is dropped, since the window no longer shows
+    // that thread (`selectThread`); other windows' selections are left alone.
     const presentation = currentPresentation()
     const previous = presentation.getActiveThreadId()
     presentation.setActiveThreadId(null)

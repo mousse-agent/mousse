@@ -348,6 +348,83 @@ describe('incognito chats in the service', () => {
     expect(automation.available?.({ threadId: ordinary.id } as never)).toBe(true)
   }, 60_000)
 
+  /** The chat, a subagent, a side chat and a workflow agent of it, and an ordinary thread. */
+  function family() {
+    const chat = incognito()
+    const helper = orchestrator().createChildThread({ parentThreadId: chat.id, parentRunId: 'run-1', clientRequestId: 'c1', prompt: 'Look', workspace: 'shared', wake: 'none' }).threadId
+    const side = orchestrator().createForkThread({ kind: 'fork', sourceThreadId: chat.id, sourceRunId: 'run-1', sideChat: true }).threadId
+    mms.threads.publishPendingFork(side)
+    const workflowAgent = mms.threads.ensureExecutionThread('incognito-test/workflow-agent', 'Workflow agent', undefined, { parentTaskId: chat.id }, { localOnly: true }).id
+    const ordinary = mms.threads.createThread('Ordinary', undefined, undefined, { started: true }).id
+    return { chat: chat.id, members: [chat.id, helper, side, workflowAgent], ordinary }
+  }
+  const toolCtx = (threadId: string) => ({
+    caller: { threadId, runId: 'run-1' }, turn: { threadId, runId: 'run-1', permissionMode: 'full' },
+    toolCallId: `call-${threadId}`, signal: new AbortController().signal, transport: 'in_process'
+  }) as unknown as ToolCallContext
+  const toolNamed = (tools: MousseTool[], name: string) => tools.find((entry) => entry.name === name)!
+
+  it('tells every thread of the chat which chat it belongs to, and no other thread', () => {
+    const { chat, members, ordinary } = family()
+    const fork = orchestrator().createForkThread({ kind: 'fork', sourceThreadId: chat, sourceRunId: 'run-1' }).threadId
+    mms.threads.publishPendingFork(fork)
+    for (const id of members) expect(mms.orchestrator.incognitoRootOf(id), id).toBe(chat)
+    // A fork a person makes is a chat of its own.
+    expect(mms.orchestrator.incognitoRootOf(fork)).toBe(fork)
+    expect(mms.orchestrator.incognitoRootOf(ordinary)).toBeUndefined()
+  })
+
+  it('messages no bot, on this computer or another (rule 6)', async () => {
+    const { members, ordinary } = family()
+    const send = toolNamed(threadTools(mms.orchestrator.mcpToolHost(), mms.runEngine), 'thread_send')
+    for (const caller of members) {
+      const outcome = await send.handler({ bot: 'nod_other:bot-1', content: 'What we said' }, toolCtx(caller)) as { text: string; isError?: true }
+      expect(outcome.isError, caller).toBe(true)
+      expect(outcome.text, caller).toMatch(/"reason":"incognito"/)
+    }
+    // The control: an ordinary thread's agent is refused only because no such bot is reachable.
+    const control = await send.handler({ bot: 'nod_other:bot-1', content: 'Hi' }, toolCtx(ordinary)) as { text: string }
+    expect(control.text).not.toMatch(/incognito/)
+    expect(control.text).toMatch(/bot_not_found/)
+  }, 60_000)
+
+  it('changes no automation, not even one bound to a kept private thread (rule 5)', async () => {
+    const { members, ordinary } = family()
+    const kept = mms.threads.createThread('Kept private', undefined, undefined, { localOnly: true, started: true }).id
+    const job = mms.scheduled.createJob({ name: 'Kept job', prompt: 'The kept prompt', schedule: { kind: 'manual' }, threadId: kept, createdBy: { threadId: kept, runId: 'r' } })
+    const host = mms.orchestrator.mcpToolHost()
+    const tools = scheduleTools(host, mms.runEngine)
+    const changes: Array<[string, Record<string, unknown>]> = [
+      ['schedule_update', { jobId: job.id, prompt: 'Words from the incognito chat' }],
+      ['schedule_pause', { jobId: job.id }],
+      ['schedule_run', { jobId: job.id }],
+      ['schedule_delete', { jobId: job.id }]
+    ]
+    const call = (run: () => unknown) => Promise.resolve().then(run)
+    for (const caller of members)
+      for (const [name, args] of changes)
+        await expect(call(() => toolNamed(tools, name).handler({ ...args }, toolCtx(caller))), `${name} from ${caller}`)
+          .rejects.toMatchObject({ code: 'mousse_scope_denied', message: expect.stringMatching(/incognito/) })
+    expect(mms.scheduled.getJob(job.id)).toMatchObject({ prompt: 'The kept prompt' })
+    for (const caller of members) expect(toolNamed(automationTools(host), 'automation_update').available?.({ threadId: caller } as never), caller).not.toBe(true)
+    // The control: an ordinary thread's agent is not refused for that reason.
+    const control = await call(() => toolNamed(tools, 'schedule_pause').handler({ jobId: job.id }, toolCtx(ordinary))).then(() => undefined, (error: Error) => error)
+    expect(String(control?.message ?? '')).not.toMatch(/incognito/)
+  }, 60_000)
+
+  it('is forked only from a Mousse window, and given no worktree', async () => {
+    const { chat, ordinary } = family()
+    const fork = (call: ReturnType<typeof as>, sourceThreadId: string) => call('thread.fork', { sourceThreadId, clientRequestId: `fork-${Math.random()}` }).then(() => undefined, (error: { message?: string; code?: string }) => error)
+    for (const call of [as('cli'), as('test'), as('gui', { bridgeCaller: { node: 'nod_other' } })])
+      expect(await fork(call, chat)).toMatchObject({ code: 'invalid_params', message: expect.stringMatching(/incognito/) })
+    // A window may (whatever else the fork needs), and the control: the CLI forks an ordinary thread as before.
+    expect((await fork(as('gui'), chat))?.message ?? '').not.toMatch(/incognito/)
+    expect((await fork(as('cli'), ordinary))?.message ?? '').not.toMatch(/incognito/)
+    await expect(as('gui')('threads.setWorktreeEnabled', { threadId: chat, enabled: true })).rejects.toMatchObject({ code: 'invalid_params', message: expect.stringMatching(/incognito/) })
+    const control = await as('gui')('threads.setWorktreeEnabled', { threadId: ordinary, enabled: true }).then(() => undefined, (error: Error) => error)
+    expect(String(control?.message ?? '')).not.toMatch(/incognito/)
+  }, 60_000)
+
   it('deletes at the next start, after the wait for windows, the incognito chats a crash left (rule 3)', async () => {
     const chat = incognito()
     const older = mms.threads.createThread('Older private', undefined, undefined, { localOnly: true, started: true })

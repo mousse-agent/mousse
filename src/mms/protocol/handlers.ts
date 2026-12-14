@@ -2367,6 +2367,14 @@ function botMarksMethod(ctx: HandlerContext, method: 'bots.marks.list' | 'bots.m
   return { marks }
 }
 
+/**
+ * A Mousse window on this computer, the only caller that starts or forks an incognito chat (`Thread.incognito`). The
+ * client type is the one its hello named, as for private threads: an owner-authenticated local client is the owner.
+ */
+function fromLocalWindow(ctx: HandlerContext): boolean {
+  return ctx.connection?.clientType === 'gui' && !ctx.connection.bridgeCaller
+}
+
 /** A reservation comes from a server-owned local operation and is never read from RPC parameters. */
 async function createThread(ctx: HandlerContext, params: unknown, reservation?: { id: string; check: () => void }) {
   const p = isObject(params) ? params : {}
@@ -2383,7 +2391,7 @@ async function createThread(ctx: HandlerContext, params: unknown, reservation?: 
   // An incognito chat (`Thread.incognito`) is started by a Mousse window on this computer only: never the CLI, an agent,
   // another computer or a phone. It is private, in no project, and never named for a bot or given an expiry.
   const incognito = asOptionalBoolean(p.incognito, 'incognito') === true
-  if (incognito && (ctx.connection?.clientType !== 'gui' || ctx.connection.bridgeCaller || reservation))
+  if (incognito && (!fromLocalWindow(ctx) || reservation))
     throw new DomainRpcError('invalid_params', 'An incognito chat can only be started from a Mousse window on its own computer')
   if (incognito && (projectId || answer || p.expiresAt !== undefined || p.baseBranch !== undefined || p.worktreeEnabled === true))
     throw new DomainRpcError('invalid_params', 'An incognito chat has no project, worktree, bot or expiry')
@@ -3573,6 +3581,8 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       // A checkout the person picked is remembered for the project; one a send records as it was shown is not.
       const pickedCheckout = asOptionalBoolean(p.picked, 'picked') === true
       if (!ctx.mms.threads.getThread(threadId)) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
+      // An incognito chat is in no project and has no worktree (`Thread.incognito`).
+      if (enabled && ctx.mms.orchestrator.isIncognito(threadId)) throw new DomainRpcError('invalid_params', 'An incognito chat has no worktree')
       const directory = ctx.mms.threads.getThreadDir(threadId)
       const thread = await setDraftCheckout(directory, { enabled, picked: pickedCheckout }, async ({ enabled, picked }, latest) => {
         await settledPreparation(directory)
@@ -4014,6 +4024,9 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const sideChat = p.sideChat === true
       const source = ctx.mms.threads.getThread(sourceThreadId)
       if (!source) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId: sourceThreadId })
+      // An incognito chat is forked only from a Mousse window, as one is started: the fork carries its conversation.
+      if (!fromLocalWindow(ctx) && ctx.mms.orchestrator.isIncognito(sourceThreadId))
+        throw new DomainRpcError('invalid_params', 'An incognito chat can only be forked from a Mousse window on its own computer')
       // A side chat lives in its parent's panel; a side chat has no panel of its own to hold one.
       if (sideChat && isSideChatThread(source)) throw new DomainRpcError('invalid_params', 'A side chat cannot have side chats of its own.')
       const forked = await asRpcRejection(() => ctx.mms.runEngine.forkThread({ sourceThreadId, atRunOrdinal, title, clientRequestId, seedFrom, ...(sideChat ? { sideChat } : {}) }))

@@ -5982,6 +5982,7 @@ export class OrchestratorService extends EventEmitter {
       }),
       threadMeta: (threadId) => this.threadStore?.getThread(threadId),
       incognitoThread: (threadId) => this.isIncognito(threadId),
+      incognitoRootOf: (threadId) => this.incognitoRootOf(threadId),
       waitForSetup: (threadId, runId) => this.waitForSetup(threadId, runId),
       listThreads: () => this.threadStore?.listAllThreads() ?? [],
       listProjects: () => (this.threadStore?.listProjects() ?? []).map(({ id, name }) => ({ id, name })),
@@ -9839,28 +9840,39 @@ export class OrchestratorService extends EventEmitter {
   }
 
   /**
-   * Whether `threadId` is an incognito chat or a thread it owns (`Thread.incognito`): a subagent or side chat (by its
-   * lineage's root), or a thread a workflow runs an agent in, which has no lineage and is owned through the lifecycle
-   * store (`ensureExecutionThread`). Those are deleted with the chat, so they start nothing that would outlive it.
+   * The incognito chat (`Thread.incognito`) `threadId` is, or belongs to: a subagent or side chat (by its lineage's root),
+   * or a thread a workflow runs an agent in, which has no lineage and is owned through the lifecycle store
+   * (`ensureExecutionThread`). Those are deleted with the chat, so they start nothing that would outlive it and send
+   * nothing outside it. A fork a person makes of one is a chat of its own. Undefined for every other thread.
    */
-  isIncognito(threadId: string): boolean {
+  incognitoRootOf(threadId: string): string | undefined {
     const store = this.threadStore
-    if (!store) return false
+    if (!store) return undefined
     const seen = new Set<string>()
+    // A flagged thread whose chat is gone still counts as incognito, as a chat of its own.
+    let flagged: string | undefined
     for (let id: string | undefined = threadId; id && !seen.has(id) && seen.size < 32;) {
       seen.add(id)
       const thread = store.getThread(id)
-      if (!thread) return false
-      if (isIncognitoThread(thread)) return true
+      if (!thread) break
+      if (isIncognitoThread(thread)) {
+        if (!thread.lineage) return id
+        flagged ??= id
+      }
       const root = thread.lineage?.rootThreadId
       if (root && !seen.has(root)) { id = root; continue }
       try {
         id = store.lifecycleStore.get(id)?.parentTaskId
       } catch {
-        return false
+        break
       }
     }
-    return false
+    return flagged
+  }
+
+  /** Whether `threadId` is an incognito chat or a thread it owns (`incognitoRootOf`). */
+  isIncognito(threadId: string): boolean {
+    return this.incognitoRootOf(threadId) !== undefined
   }
 
   /** Whether `threadId` is a private thread or below one (`Thread.localOnly`). */

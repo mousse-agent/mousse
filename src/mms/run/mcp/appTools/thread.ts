@@ -17,7 +17,7 @@ import { heldResult, JOINED_NOTE, noteDelivery, noteFrom, noteInboxId, postNote,
 import { isAgentMessageHeld } from '../../AgentChains'
 import type { AgentArchiveResult, AgentCreatedThread, AgentQueueCommand, AgentQueueResult, AgentRunCommandResult, AgentThreadRequest, AppToolHost, ApprovalRequestInfo } from './host'
 import { archiveBlockersForAgent } from '../../../../shared/archiveBlockers'
-import { INCOGNITO_LAUNCH_REFUSAL } from '../../../lifecycle/IncognitoThreadReaper'
+import { INCOGNITO_LAUNCH_REFUSAL, INCOGNITO_SEND_REFUSAL } from '../../../lifecycle/IncognitoThreadReaper'
 import type { BotAppToolDeps } from './bots'
 import { THREAD_TAG_GUIDANCE, threadLink } from '../../../../shared/threadLink'
 import { jobStopCauseOf, PARENT_MESSAGE_MAX_CHARS } from '../../../../shared/bots/personal/jobs'
@@ -1409,6 +1409,9 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
    */
   const sendTaggedBot = async (args: Record<string, unknown>, ctx: ToolCallContext): Promise<ToolOutcome> => {
     if (ctx.turn.bot) throw new McpToolError('mousse_scope_denied', 'Message another bot with thread_send to bot:<name>.')
+    // A bot keeps what it is sent in its own chat, on this computer or another: an incognito chat's words stay in it.
+    if (incognitoThreadOf(host, ctx.caller.threadId))
+      return refused('scope_denied', INCOGNITO_SEND_REFUSAL, { retry: 'never', data: { reason: 'incognito' } })
     const botId = typeof args.bot === 'string' ? args.bot.trim() : ''
     // By where it lives, so a tag of the starter qualified with this computer's node is the starter too.
     if (isBotHere(botId, ownBotOf(host.threadMeta?.(ctx.caller.threadId))?.botId, host.selfNode?.()))

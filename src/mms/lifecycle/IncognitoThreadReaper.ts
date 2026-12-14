@@ -44,7 +44,9 @@ export const INCOGNITO_RETRY_MS = 60_000
 /** What an agent in an incognito chat is told when it asks to start a thread that is not a subagent. */
 export const INCOGNITO_LAUNCH_REFUSAL = 'This is an incognito chat: it is deleted when the person leaves it, so it cannot start threads that would outlive it. Use a subagent (thread_create with kind "subagent") instead.'
 /** What an agent in an incognito chat is told when it asks for a scheduled job or an automation. */
-export const INCOGNITO_AUTOMATION_REFUSAL = 'This is an incognito chat: it is deleted when the person leaves it, so it cannot create scheduled jobs or automations.'
+export const INCOGNITO_AUTOMATION_REFUSAL = 'This is an incognito chat: it is deleted when the person leaves it, so it cannot create or change scheduled jobs or automations.'
+/** What an agent in an incognito chat is told when it asks to message a bot or a thread outside its own chat. */
+export const INCOGNITO_SEND_REFUSAL = 'This is an incognito chat: what is said in it stays in it, so it cannot message bots or change threads outside this chat. Tell the person instead.'
 
 /** Why a window stopped showing a thread (`ThreadResidency.onViewChange`). */
 export type ViewEndCause = 'left' | 'connection-closed'

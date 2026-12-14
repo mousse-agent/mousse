@@ -553,6 +553,8 @@ export interface AppToolHost extends DelegationToolsHost {
   threadMeta?(threadId: string): Thread | undefined
   /** Whether the thread is an incognito chat or one it owns, deleted with it (`OrchestratorService.isIncognito`). */
   incognitoThread?(threadId: string): boolean
+  /** The incognito chat the thread is or belongs to, or undefined (`OrchestratorService.incognitoRootOf`). */
+  incognitoRootOf?(threadId: string): string | undefined
   /**
    * Waits until the run got past setting up its thread's folder (`ready`), setting up its worktree failed (`failed`,
    * with why), or a short while passed (`pending`). Never waits for the model's reply.
