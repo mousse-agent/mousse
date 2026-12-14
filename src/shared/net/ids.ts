@@ -30,7 +30,8 @@ export type OfferId = Prefixed<'offer'>
 /** `blb_` + lowercase hex SHA-256 of the stored (possibly encrypted) bytes. */
 export type BlobId = `blb_${string}`
 
-const ALPHABET = '0123456789abcdefghjkmnpqrstvwxyz'
+/** The 32 lowercase Crockford base32 characters an id's body is written in. */
+export const ID_ALPHABET = '0123456789abcdefghjkmnpqrstvwxyz'
 const BODY_LENGTH = 26
 const ID_PATTERN = /^[a-z]{3}_[0-9a-hjkmnp-tv-z]{26}$/
 const BLOB_PATTERN = /^blb_[0-9a-f]{64}$/
@@ -43,7 +44,7 @@ export function newId<K extends IdKind>(kind: K): Prefixed<K> {
   for (const byte of bytes) value = (value << 8n) | BigInt(byte)
   let body = ''
   for (let index = 0; index < BODY_LENGTH; index++) {
-    body = ALPHABET[Number(value & 31n)] + body
+    body = ID_ALPHABET[Number(value & 31n)] + body
     value >>= 5n
   }
   return `${ID_PREFIXES[kind]}_${body}` as Prefixed<K>
