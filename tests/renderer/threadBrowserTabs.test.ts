@@ -714,6 +714,47 @@ describe('the last tab closing, and opening again', () => {
     expect(state().views.thread_a?.frame?.data).toBe('TkVX')
   })
 
+  it('the last tab\'s Close answered after the stream already said it stopped: closed, no hold, no picture, no refresh needed', async () => {
+    view = { ...view, tabs: [tab('tab_1')] }
+    await openView()
+    await act(async () => { await state().takeOver('thread_a') })
+    push({ frame: picture('T0xE'), tabId: 'tab_1' })
+    let release!: () => void
+    delay = new Promise((resolve) => { release = resolve })
+    const close = state().tab('thread_a', { op: 'close', tabId: 'tab_1' })
+    await vi.waitFor(() => expect(tabCalls()).toHaveLength(1))
+    view = { open: false, control: 'bot', holder: 'bot', tabs: [], tabOperations: ['show', 'new'] }
+    push({ tabs: [], tabOperations: ['show', 'new'] })
+    push({ stalled: 'The browser closed.', tabOperations: ['show', 'new'] })
+    const reads = calls.filter((call) => call.method === 'browser.view.get').length
+    await act(async () => { release(); await close })
+    await vi.waitFor(() => expect(state().views.thread_a?.open).toBe(false))
+    expect(state().holds.thread_a).toBeUndefined()
+    expect(state().views.thread_a?.frame).toBeUndefined()
+    // The current state was read once, not left to a later refresh.
+    expect(calls.filter((call) => call.method === 'browser.view.get').length).toBe(reads + 1)
+  })
+
+  it('a New overtaking an old Close answer is not undone by it', async () => {
+    view = { ...view, tabs: [tab('tab_1')] }
+    await openView()
+    let releaseClose!: () => void
+    delay = new Promise((resolve) => { releaseClose = resolve })
+    const close = state().tab('thread_a', { op: 'close', tabId: 'tab_1' })
+    await vi.waitFor(() => expect(tabCalls()).toHaveLength(1))
+    view = { open: false, control: 'bot', holder: 'bot', tabs: [], tabOperations: ['show', 'new'] }
+    push({ stalled: 'The browser closed.', tabOperations: ['show', 'new'] })
+    delay = undefined
+    await act(async () => { await state().tab('thread_a', { op: 'new' }) })
+    expect(state().holds.thread_a?.id).toBe('hold_new')
+    const reads = calls.filter((call) => call.method === 'browser.view.get').length
+    await act(async () => { releaseClose(); await close })
+    await settle()
+    expect(state().views.thread_a).toMatchObject({ open: true, tabId: 'tab_new' })
+    expect(state().holds.thread_a?.id).toBe('hold_new')
+    expect(calls.filter((call) => call.method === 'browser.view.get').length).toBe(reads)
+  })
+
   it('a New sent while the closed browser\'s pictures stop (as it closed) keeps its hold; a lost connection still drops it', async () => {
     view = { ...view, tabs: [tab('tab_1')] }
     await openView()

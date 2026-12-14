@@ -319,6 +319,8 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
   /** Per browser, the tab operation on its way (its number): the person's input waits it out, refused, never sent to the wrong tab. */
   const switching = new Map<string, number>()
   let nextSwitch = 1
+  /** Per browser, the last tab operation started: an older one's answer never asks for a read over a newer one's. */
+  const latestTurn = new Map<string, number>()
   /**
    * A host that offers tab operations, per browser: the tab the person last chose (Show, New) until the host's stream
    * names it or pictures it, while what the stream says of other tabs is older than the choice and not used; the page key
@@ -466,6 +468,7 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
         }
         const turn = nextSwitch++
         switching.set(key, turn)
+        latestTurn.set(key, turn)
         busyFor = { key, turn }
         set({ busy: true, error: null, errorDetail: null })
         const mine = () => busyFor?.key === key && busyFor.turn === turn
@@ -488,7 +491,9 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
               givenBack.add(answer.hold.id)
               void call(config.methods.hold, params(key, { viewId: viewId(), request: { op: 'release', holdId: answer.hold.id } })).catch(() => undefined)
             }
-            if (switching.get(key) === turn) void get().load(key, false)
+            // What the browser is now is read again (the answer may say it closed), unless a later operation is on its
+            // way: its own answer says that.
+            if (latestTurn.get(key) === turn) void get().load(key, false)
           } else {
             if (answer.hold) adoptHold(key, answer.hold)
             // The tab the person chose: what the stream says of another tab before it names this one is older.
