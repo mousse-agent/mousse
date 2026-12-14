@@ -1,4 +1,4 @@
-import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, randomUUID, type KeyObject } from 'node:crypto'
+import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, randomUUID, sign as cryptoSign, type KeyObject } from 'node:crypto'
 import { closeSync, existsSync, fsyncSync, linkSync, lstatSync, openSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -63,6 +63,8 @@ export class ComputerIdentity {
   private readonly file: string
   private readonly record: ComputerRecord
   private current?: ComputerIdentityState
+  /** The key behind a ready state. The private half never leaves this object: `sign` uses it. */
+  private key?: { publicKey: Buffer; privateKey: KeyObject }
 
   constructor(options: { profileDir: string; record?: ComputerRecord }) {
     this.directory = join(options.profileDir, COMPUTER_IDENTITY_DIRECTORY)
@@ -100,6 +102,7 @@ export class ComputerIdentity {
       return (this.current = { state: 'missing', recorded, reason: 'mismatch' })
     // A net database set aside (Start over, a lost keyring) comes back without the record: write it again.
     if (!recorded) this.record.write(computer)
+    this.key = { publicKey: loaded.publicKey, privateKey: loaded.privateKey }
     return (this.current = { state: 'ready', computer })
   }
 
@@ -107,6 +110,17 @@ export class ComputerIdentity {
   id(): ComputerId | null {
     const state = this.load()
     return state.state === 'ready' ? state.computer : null
+  }
+
+  /** The raw 32-byte public key behind the id, for a peer to check that it hashes to it; null in the `missing` state. */
+  publicKey(): Buffer | null {
+    return this.load().state === 'ready' && this.key ? Buffer.from(this.key.publicKey) : null
+  }
+
+  /** An Ed25519 signature of `data` with this computer's key. Throws in the `missing` state: there is no key to sign with. */
+  sign(data: Uint8Array): Buffer {
+    if (this.load().state !== 'ready' || !this.key) throw new Error('This computer has no usable identity key.')
+    return cryptoSign(null, data, this.key.privateKey)
   }
 
   /** Makes a new key over whatever is there and records its id: "Start as a new computer". */
@@ -132,6 +146,7 @@ export class ComputerIdentity {
     else if (!createExclusive(this.file, `${JSON.stringify(stored, null, 2)}\n`)) return null
     const computer = computerIdOf(raw)
     this.record.write(computer)
+    this.key = { publicKey: raw, privateKey }
     const ready = { state: 'ready' as const, computer }
     this.current = ready
     return ready
