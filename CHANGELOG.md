@@ -6,7 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
-- A PDF you send in a thread shows its first page, a sound gets a Play button, and other files show their size.
+- Files you send in a thread show as tiles in one scrolling row: a PDF shows its first page, a sound plays in place.
 - Typing from a phone into a bot's page is refused once the focused field changes, as in a thread's browser.
 - Sign in to Mousse Plus from Settings, Devices with your email or Google, and see how much of your free allowance is used.
 - A direct link to a phone stays up through short pauses, and reconnects at once after a quick switch back.

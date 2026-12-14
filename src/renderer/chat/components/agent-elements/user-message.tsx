@@ -2,13 +2,11 @@ import { memo, useCallback, useContext, useEffect, useRef, useState, type CSSPro
 import type { UIMessage } from "ai";
 import { useRevealFoldOnFind, useTallEnoughToFold } from "./message-fold";
 import { cn } from "./utils/cn";
-import { FileAttachment } from "./input/file-attachment";
 import { ImageLightbox } from "./image-lightbox";
 import { MessageVideoModal, MessageVideoTile, promptVideos, type MessageVideoSource } from "./message-video";
 import { isRemoteAttachment } from "./remote-attachments";
 import { AttachedFileViewer } from "../../../components/handedFiles/HandedFileViewer";
-import { SentFilePreview, showsInPlace, useFileStamp } from "../../../components/bots/BotFilePreviews";
-import { useNearViewport } from "../../../lib/nearViewport";
+import { MessageFileTile } from "./message-file-tile";
 import { fileNameOf } from "../../../components/bots/imageSources";
 import { TranscriptThread } from "./thread-images";
 import { useImageGallery } from "./image-gallery";
@@ -305,19 +303,6 @@ function PromptText({ text, chips }: { text: string; chips: SentChipResolver }) 
   );
 }
 
-/** A file chip that reads its file's size once near the view when the message did not keep it (a file of this computer). */
-function SizedFileAttachment({ localPath, size, ...props }: React.ComponentProps<typeof FileAttachment> & { localPath?: string }) {
-  const [box, setBox] = useState<HTMLElement | null>(null);
-  const near = useNearViewport(box);
-  const stamp = useFileStamp(localPath ?? "", near && size === undefined && Boolean(localPath));
-  const known = size ?? (typeof stamp === "object" ? stamp.size : undefined);
-  return (
-    <div ref={setBox} className="flex max-w-full">
-      <FileAttachment {...props} size={known} className="chat-user-file-chip" />
-    </div>
-  );
-}
-
 export const UserMessage = memo(function UserMessage({
   message,
   className,
@@ -444,8 +429,8 @@ export const UserMessage = memo(function UserMessage({
           initialIndex={lightboxIndex ?? 0}
         />
       )}
-      {videos.size > 0 && (
-        <div className="chat-user-image-carousel" role="region" aria-label="Attached videos">
+      {(videos.size > 0 || otherFiles.length > 0) && (
+        <div className="chat-user-image-carousel" role="region" aria-label="Attached files" tabIndex={0}>
           {[...videos.values()].map((video) => {
             const attached = files.some(({ path }) => path === video.path);
             const opened = selectedVideo?.path === video.path;
@@ -458,6 +443,20 @@ export const UserMessage = memo(function UserMessage({
                 thumbnailScope={thumbnailScope}
                 onOpen={() => setVideoPath(video.path)}
                 onDragStart={attached ? (event) => dragFile(event, video.path, video.filename) : undefined}
+              />
+            );
+          })}
+          {otherFiles.map((file, i) => {
+            const path = file.path;
+            return (
+              <MessageFileTile
+                key={`${file.filename}-${i}`}
+                name={file.filename}
+                path={path}
+                // Only a thread of this computer names files here: another computer's paths are read there, never here.
+                local={Boolean(path) && !parseQualifiedId(threadId)}
+                onOpen={path ? () => openFile(path) : undefined}
+                onDragStart={path ? (event) => dragFile(event, path, file.filename) : undefined}
               />
             );
           })}
@@ -483,36 +482,6 @@ export const UserMessage = memo(function UserMessage({
       {references.length > 0 && (
         <div className="flex flex-wrap justify-end gap-2">
           {references.map((reference) => <ChatReferencePill key={reference.id} reference={reference} />)}
-        </div>
-      )}
-      {otherFiles.length > 0 && (
-        <div className="chat-user-files flex flex-col items-end gap-2">
-          {otherFiles.map((file, i) => {
-            const path = file.path;
-            // Only a thread of this computer names files here: another computer's paths are read there, never here.
-            const local = path && !parseQualifiedId(threadId) ? path : undefined;
-            // A PDF of this computer shows its first page, a sound its player; anything else is a chip with its size.
-            if (local && showsInPlace(local)) {
-              return (
-                <div key={`${file.filename}-${i}`} className="max-w-full" draggable onDragStart={(event) => dragFile(event, local, file.filename)}>
-                  <SentFilePreview path={local} name={file.filename} onOpen={() => openFile(local)} />
-                </div>
-              );
-            }
-            return (
-              <SizedFileAttachment
-                key={`${file.filename}-${i}`}
-                id={`${file.filename}-${i}`}
-                filename={file.filename}
-                size={file.size}
-                localPath={local}
-                isImage={file.isImage}
-                title={path}
-                onOpen={path ? () => openFile(path) : undefined}
-                onDragStart={path ? (event) => dragFile(event, path, file.filename) : undefined}
-              />
-            );
-          })}
         </div>
       )}
       {text && (

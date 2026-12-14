@@ -92,3 +92,54 @@
 .chat-video-status > p {
   margin-bottom: 12px;
 }
+
+/* A file's tile (message-file-tile.tsx): a video tile's size, with a PDF's first page, a Play button or the file's icon. */
+.chat-file-frame > img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: top;
+  background: #fff;
+}
+
+.chat-file-frame > audio {
+  width: calc(100% - 12px);
+  height: 32px;
+}
+
+.chat-file-icon {
+  width: 28px;
+  height: 28px;
+}
+
+.chat-file-caption {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+
+.chat-file-caption > .chat-video-filename {
+  flex: 1 1 auto;
+}
+
+.chat-file-details {
+  flex: none;
+  color: var(--text-secondary);
+  font-size: 11px;
+  opacity: 0.8;
+  white-space: nowrap;
+}
+
+.chat-file-failed {
+  padding: 0 8px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  text-align: center;
+}
+
+.chat-file-tile:disabled {
+  cursor: default;
+}

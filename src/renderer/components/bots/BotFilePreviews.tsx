@@ -8,9 +8,8 @@ import { readRemoteFile } from '../../stores/botsStore'
 import { knownRemoteCopy, onRemoteFileCopied, remoteFileToOpen } from '../../stores/remoteBotFiles'
 import { reason, useBotFiles } from './botFilesHost'
 import { useBotFileMenu, type BotFileMenuTarget } from './botFileMenu'
-import { botFileKey, botFileKind, changedSince, shownFileKind, type FirstPreview, LARGE_PREVIEW_BYTES, PDF_READ_MAX_BYTES, type BotFileKind, type BotShownFile } from './botFileKinds'
+import { botFileKey, changedSince, shownFileKind, type FirstPreview, LARGE_PREVIEW_BYTES, PDF_READ_MAX_BYTES, type BotFileKind, type BotShownFile } from './botFileKinds'
 import { drawPdfPreview, drawVideoPreview, filePreview, keptPreview, PREVIEW_WIDTH, type DrawnPreview, type FileStamp } from './filePreviewCache'
-import '../../styles/bots.css'
 
 /**
  * A bot chat's files that are not pictures, in place in their message: a video plays in the bubble (its first frame
@@ -49,7 +48,7 @@ export function useFileStamp(path: string, near: boolean): Stamp {
 }
 
 /** A file's drawn preview (a PDF's first page, a video's first frame) once `wanted`; `failed` when it can't be drawn. */
-function useDrawnPreview(kind: 'pdf' | 'video', path: string, stamp: Stamp, wanted: boolean): DrawnPreview | 'failed' | undefined {
+export function useDrawnPreview(kind: 'pdf' | 'video', path: string, stamp: Stamp, wanted: boolean): DrawnPreview | 'failed' | undefined {
   const host = useBotFiles()
   const folder = host?.filesFolder
   const ready = typeof stamp === 'object' ? stamp : undefined
@@ -72,7 +71,7 @@ function useDrawnPreview(kind: 'pdf' | 'video', path: string, stamp: Stamp, want
  * A streaming address of the file (`mousse-media://`) while `path` is set: undefined while it opens, null when it can't.
  * A new `attempt` opens it again (Play pressed after it could not).
  */
-function useMediaStream(path: string | null, attempt = 0): string | null | undefined {
+export function useMediaStream(path: string | null, attempt = 0): string | null | undefined {
   const [opened, setOpened] = useState<{ path: string; attempt: number; url: string | null }>()
   useEffect(() => {
     if (!path) return
@@ -330,17 +329,4 @@ function RemoteOtherChip({ file, messageId }: { file: BotShownFile; messageId?: 
       .then((copy) => host.open(copy), (error: unknown) => host.failed?.(reason(error)))
   } : undefined
   return <FileChip file={file} kind="other" {...(open ? { onOpen: open } : {})} />
-}
-
-/** Whether a thread's message shows this file in place (`SentFilePreview`) rather than as a chip: a PDF or a sound. */
-export const showsInPlace = (path: string): boolean => isAbsolutePath(path) && ['pdf', 'audio'].includes(botFileKind(path))
-
-/**
- * A file of this computer sent with a thread's message, shown in place as a bot chat shows it: a PDF as a card with its
- * first page and page count, a sound in a small player, with the same file menu. `onOpen` opens it in the Files pane.
- */
-export function SentFilePreview({ path, name, onOpen }: { path: string; name: string; onOpen?: () => void }) {
-  const file = { name, path }
-  const opens = onOpen ? { onOpen } : {}
-  return botFileKind(path) === 'audio' ? <AudioInline file={file} {...opens} /> : <PdfCard file={file} {...opens} />
 }

@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 /**
- * Files sent with a thread's message show in place as a bot chat shows them (user-message.tsx, SentFilePreview): a PDF
- * of this computer is a card with its first page, a sound has a Play button, and any other file is a chip that shows
- * its size. A file in another computer's thread stays a plain chip: it is not on this computer to read.
+ * Files sent with a thread's message show as tiles in one scrolling row, all one size (message-file-tile.tsx): a PDF of
+ * this computer shows its first page, a sound a Play button, any other file its icon, each with its size. A file of
+ * another computer's thread shows its icon and name only: it is not on this computer to read.
  */
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -47,27 +47,21 @@ async function show(message: UIMessage, threadId = 't1') {
   await act(async () => { await Promise.resolve() })
 }
 
-it('shows a sent PDF as a card with its size that opens it in Files', async () => {
-  await show(messageWith(file('ECC-report.pdf', `${DIR}/ECC-report.pdf`)))
-  const card = host.querySelector<HTMLButtonElement>('.bot-file-pdf-open')
-  expect(card?.getAttribute('aria-label')).toBe('Open ECC-report.pdf')
-  expect(host.querySelector('.bot-file-pdf-details')?.textContent).toBe('PDF · 2.0 MB')
-  act(() => card!.click())
+it('shows sent files as tiles of one size in one row, each with its size, a PDF opening in Files', async () => {
+  await show(messageWith(file('ECC-report.pdf', `${DIR}/ECC-report.pdf`), file('memo.mp3', `${DIR}/memo.mp3`), file('notes.docx', `${DIR}/notes.docx`)))
+  const row = host.querySelector('[role="region"][aria-label="Attached files"]')
+  const tiles = [...row!.querySelectorAll<HTMLElement>('.chat-file-tile')]
+  expect(tiles.map((tile) => tile.getAttribute('aria-label'))).toEqual(['Open ECC-report.pdf', 'Play memo.mp3', 'Open notes.docx'])
+  expect(tiles.map((tile) => tile.querySelector('.chat-file-details')?.textContent)).toEqual(['2.0 MB', '4.0 KB', '4.0 KB'])
+  act(() => tiles[0]!.click())
   expect(openFileInPanel).toHaveBeenCalledWith({ path: `${DIR}/ECC-report.pdf`, threadId: 't1' })
 })
 
-it('gives a sent sound a Play button and any other file a chip with its size', async () => {
-  await show(messageWith(file('memo.mp3', `${DIR}/memo.mp3`), file('notes.docx', `${DIR}/notes.docx`)))
-  expect(host.querySelector('[aria-label="Play memo.mp3"]')).not.toBeNull()
-  expect(host.querySelector('[aria-label="Open notes.docx"]')).not.toBeNull()
-  expect(host.textContent).toContain('4.0 KB')
-})
-
-it('keeps the files of another computer’s thread as chips, without reading them here', async () => {
+it('keeps the files of another computer’s thread as plain tiles, without reading them here', async () => {
   // One in that thread's attachment folder, and one sent from its project folder, at a path this computer may also have.
   await show(messageWith(file('far.pdf', `${DIR.replace('t1', 'remote1')}/far.pdf`), file('report.pdf', '/home/me/project/report.pdf'), file('notes.docx', '/home/me/project/notes.docx')), `nod_${'0'.repeat(26)}:remote1`)
-  expect(host.querySelector('.bot-file-pdf-open')).toBeNull()
-  expect(host.querySelector('[aria-label="Open far.pdf"]')).not.toBeNull()
-  expect(host.querySelector('[aria-label="Open report.pdf"]')).not.toBeNull()
+  const tiles = [...host.querySelectorAll<HTMLElement>('.chat-file-tile')]
+  expect(tiles.map((tile) => tile.getAttribute('aria-label'))).toEqual(['Open far.pdf', 'Open report.pdf', 'Open notes.docx'])
+  expect(host.querySelector('.chat-file-details')).toBeNull()
   expect(stamp).not.toHaveBeenCalled()
 })
