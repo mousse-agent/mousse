@@ -35,10 +35,21 @@ export function useRemoteBotPicture(botId: string, ref: string, near = true, wid
   // A box that drew before its message was described keeps its picture when the description comes; one whose message
   // names other bytes than it was read for is read again.
   const readAs = useRef(hash)
-  if (hash !== readAs.current && !(readAs.current === undefined && pictureState(remoteBotPictureKey(botId, ref)).step === 'ready')) readAs.current = hash
+  if (hash !== readAs.current) {
+    const kept = readAs.current === undefined && pictureState(remoteBotPictureKey(botId, ref)).step === 'ready'
+    // The preview finds it by the bytes its message now names (`remoteBotPictureUrl`).
+    if (kept && hash) adopted.set(remoteBotPictureKey(botId, ref, hash), remoteBotPictureKey(botId, ref))
+    else readAs.current = hash
+  }
   const shown = readAs.current
   return usePicture(remoteBotPictureKey(botId, ref, shown), () => remoteBotPicture(botId, ref, readRemoteFile, drawn, shown), near)
 }
+
+/**
+ * A picture drawn before its message was described, kept when the description came (`useRemoteBotPicture`): by the key
+ * that names the bytes the description gives, the key it was read under.
+ */
+const adopted = new Map<string, string>()
 
 /** How the chat's preview names such a picture: by its place there and the bytes its message names. */
 export const remoteBotPictureId = (ref: string, hash?: string): string => `remote:${ref}${hash ? `#${hash}` : ''}`
@@ -66,7 +77,9 @@ export function remoteBotOriginalUrl(botId: string, ref: string, hash?: string):
 
 /** Its address once shown, as the message naming `hash` shows it. */
 export function remoteBotPictureUrl(botId: string, ref: string, hash?: string): string | undefined {
-  return pictureUrl(remoteBotPictureKey(botId, ref, hash))
+  const key = remoteBotPictureKey(botId, ref, hash)
+  const kept = adopted.get(key)
+  return pictureUrl(key) ?? (kept ? pictureUrl(kept) : undefined)
 }
 
 /**

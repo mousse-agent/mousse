@@ -9,6 +9,7 @@ import { fileLocation } from '../utils/filesBrowse'
 import { adoptFilePreview, recheckFileImage } from '../components/bots/fileImageCache'
 import { isImageFile } from '../components/bots/imageSources'
 import { pictureFailure, type PictureFailure } from '../lib/pictureLoad'
+import { pictureUnsure } from '../lib/remotePictures'
 
 /**
  * The files of a bot of another computer, as its chat in this window shows them. Its messages name each file by its
@@ -23,7 +24,7 @@ import { pictureFailure, type PictureFailure } from '../lib/pictureLoad'
  * copy here with those bytes is answered without asking the bot's computer. `messageId`: the message the file is opened
  * from; a copy read for another message is read again unless the bot's computer says its bytes are the same.
  */
-export type RemoteFileRead = (botId: string, ref: string, hash?: string, width?: number, messageId?: string) => Promise<{ path: string }>
+export type RemoteFileRead = (botId: string, ref: string, hash?: string, width?: number, messageId?: string) => Promise<{ path: string; kept?: true }>
 
 /** Each file's copy here, once read, by `botId` and place. */
 const copies = new Map<string, string>()
@@ -32,8 +33,9 @@ const loading = new Map<string, Promise<string>>()
 const failed = new Set<string>()
 /** The composer's pictures of files just sent, shown until their copy is read. */
 const previews = new Map<string, string>()
-/** Each picture's content hash as the newest message that shows it gives (`BotChatMessage.pictures`). */
+/** Each picture's content hash as the newest message that shows it gives (`BotChatMessage.pictures`), and that message's `seq`. */
 const hashes = new Map<string, string>()
+const hashSeqs = new Map<string, number>()
 const listeners = new Set<(botId: string) => void>()
 let generation = 0
 /** Bumped for a bot whose copies were forgotten (`forgetRemoteBot`): a read under way for it keeps nothing. */
@@ -92,15 +94,23 @@ export function placeRemoteFiles(botId: string, messages: BotChatMessage[]): Bot
   return changed ? placed : messages
 }
 
-/** Keeps the content hash each message gives its pictures in the bot's files folder, for reading their copies. */
+/**
+ * Keeps the content hash each message gives its pictures in the bot's files folder, for reading their copies: the
+ * newest message's, whichever page of the chat comes last.
+ */
 function notePictureHashes(botId: string, messages: readonly BotChatMessage[]): void {
+  const note = (key: string, hash: string, seq: number) => {
+    if ((hashSeqs.get(key) ?? -Infinity) > seq) return
+    hashes.set(key, hash)
+    hashSeqs.set(key, seq)
+  }
   for (const message of messages) {
     for (const [ref, value] of Object.entries(message.pictures ?? {})) {
       const hash = asPictureInfo(value)?.hash
       if (!hash) continue
-      if (isBotFileRef(ref)) hashes.set(keyOf(botId, ref), hash)
+      if (isBotFileRef(ref)) note(keyOf(botId, ref), hash, message.seq)
       // A picture from the web, by its address: its copy here is found by this hash (`bots.remote.webPicture`).
-      else if (webImageAddress(ref) === ref) hashes.set(keyOf(botId, webKey(ref)), hash)
+      else if (webImageAddress(ref) === ref) note(keyOf(botId, webKey(ref)), hash, message.seq)
     }
   }
 }
@@ -159,12 +169,13 @@ function copyOf(botId: string, ref: string, read: RemoteFileRead, again = false,
   const work = asked.then((copy) => {
     if (owner !== generation || ownerBot !== (forgotten.get(botId) ?? 0)) return copy.path
     const was = copies.get(key)
-    const before = copiedAs.get(key)
     copies.set(key, copy.path)
-    if (hash === undefined) copiedAs.delete(key)
+    // A copy answered while that computer could not be asked may be older than the bytes asked for: the next look asks
+    // again, once that computer can say.
+    if (hash === undefined || copy.kept) copiedAs.delete(key)
     else copiedAs.set(key, hash)
-    // Other bytes at the same path here: a picture already shown from it is checked again.
-    if (was === copy.path && hash !== before) recheckFileImage(copy.path)
+    // Read again at the same path here: a picture already shown from it is checked again (the bytes may be others).
+    if (was === copy.path && !copy.kept) recheckFileImage(copy.path)
     if (messageId === undefined) readFor.delete(key)
     else readFor.set(key, messageId)
     failed.delete(key)
@@ -207,7 +218,12 @@ export async function remoteBotPicture(botId: string, ref: string, read: RemoteF
   // Drawn as wide as its box by the bot's computer when it can (or the file itself when it can't), kept apart from the
   // file's own copy, which Save, Show in folder and the preview read. `hash`: the bytes the message that shows it names.
   if (width) {
-    const drawn = () => read(botId, ref, hash ?? hashes.get(keyOf(botId, ref)), width)
+    const drawn = async () => {
+      const copy = await read(botId, ref, hash ?? hashes.get(keyOf(botId, ref)), width)
+      // Kept here while that computer could not be asked: shown, and read again once its chat is read again.
+      if (copy.kept) pictureUnsure(remoteBotPictureKey(botId, ref, hash))
+      return copy
+    }
     // This computer keeps its copies within limits and may have let this one go: asked for again, it is read again.
     return readCopy((await drawn()).path).catch(async () => readCopy((await drawn()).path))
   }
@@ -335,6 +351,7 @@ export function forgetRemoteBot(botId: string): void {
   for (const key of [...loadingFor.keys()]) if (mine(key)) loadingFor.delete(key)
   for (const key of [...failed]) if (mine(key)) failed.delete(key)
   for (const key of [...hashes.keys()]) if (mine(key)) hashes.delete(key)
+  for (const key of [...hashSeqs.keys()]) if (mine(key)) hashSeqs.delete(key)
   for (const key of [...readFor.keys()]) if (mine(key)) readFor.delete(key)
   for (const key of [...copiedAs.keys()]) if (mine(key)) copiedAs.delete(key)
   for (const key of [...loadingAs.keys()]) if (mine(key)) loadingAs.delete(key)
@@ -362,6 +379,7 @@ export function resetRemoteBotFiles(): void {
   failed.clear()
   previews.clear()
   hashes.clear()
+  hashSeqs.clear()
   readFor.clear()
   copiedAs.clear()
   loadingAs.clear()

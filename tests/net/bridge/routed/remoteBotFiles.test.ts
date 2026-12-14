@@ -17,8 +17,8 @@ const PAGE = 40 * 1024
 
 const sha = (data: Buffer): string => createHash('sha256').update(data).digest('hex')
 /** A WebP drawing of `size` bytes, as a newer bot's computer sends one. */
-const webp = (size: number): Buffer => {
-  const data = Buffer.alloc(size, 5)
+const webp = (size: number, fill = 5): Buffer => {
+  const data = Buffer.alloc(size, fill)
   Buffer.concat([Buffer.from('RIFF'), Buffer.alloc(4), Buffer.from('WEBPVP8X'), Buffer.from([10, 0, 0, 0, 0, 0, 0, 0, 0xbf, 0x03, 0, 0x7f, 0x02, 0])]).copy(data)
   return data
 }
@@ -322,6 +322,31 @@ describe('the copies of another computer’s bots’ files', () => {
     expect(reads).toEqual(['clip.mp4@0', `clip.mp4@${PAGE}`, `clip.mp4@${2 * PAGE}`, 'clip.mp4@0', `clip.mp4@${PAGE}`, `clip.mp4@${2 * PAGE}`])
   })
 
+  it.each([
+    ['drawn as wide as its box', 900],
+    ['as the file is', undefined]
+  ] as const)('never answers a read for other bytes (the file written again there) with the one under way, %s', async (_how, width) => {
+    describes = true
+    const cache = files()
+    const before = png(3 * PAGE, 1)
+    const after = png(3 * PAGE, 2)
+    there.set('photo.png', { name: 'photo.png', data: before })
+    drawings.set('photo.png', webp(PAGE + 100, 1))
+    let rest!: () => void
+    later = new Promise((resolve) => { rest = resolve })
+    const older = cache.fetch(NODE, BOT, 'photo.png', undefined, sha(before), width).catch(() => undefined)
+    await vi.waitFor(() => expect(reads.length).toBeGreaterThan(1))
+    // Written again there, and a newer message names its bytes while the older read waits for its next page.
+    there.set('photo.png', { name: 'photo.png', data: after })
+    drawings.set('photo.png', webp(PAGE + 100, 2))
+    const newer = cache.fetch(NODE, BOT, 'photo.png', undefined, sha(after), width)
+    rest()
+    later = undefined
+    await older
+    const copy = await newer
+    expect(readFileSync(copy.path).equals(width ? drawings.get('photo.png')! : after)).toBe(true)
+  })
+
   it('reads a picture drawn as wide as its box from a newer computer, apart from the file’s copy, and shows it again by its message’s hash without asking', async () => {
     describes = true
     const cache = files()
@@ -335,8 +360,8 @@ describe('the copies of another computer’s bots’ files', () => {
     expect(readFileSync(drawn.path).equals(drawings.get('photo.png')!)).toBe(true)
     expect(drawn.path).toMatch(new RegExp(`thumb-960-${sha(data).slice(0, 16)}\\.webp$`))
     reads = []
-    // After a restart, by the hash its message gives: nothing asked.
-    expect((await files().fetch(NODE, BOT, 'photo.png', undefined, sha(data), 900)).path).toBe(drawn.path)
+    // After a restart, by the hash its message gives: nothing asked, and those are the bytes asked for.
+    expect(await files().fetch(NODE, BOT, 'photo.png', undefined, sha(data), 900)).toEqual({ path: drawn.path, name: basename(drawn.path), size: drawn.size })
     expect(reads).toEqual([])
     // With that computer away (whether it draws can't be read then) and no copy of the file itself, the drawing still shows.
     online = false
@@ -359,7 +384,7 @@ describe('the copies of another computer’s bots’ files', () => {
     online = false
     reads = []
     const again = await files().fetch(NODE, BOT, 'photo.png', undefined, undefined, 900)
-    expect(again.path).toBe(drawn.path)
+    expect([again.path, drawn.kept, again.kept]).toEqual([drawn.path, undefined, true])
     expect(readFileSync(again.path).equals(drawings.get('photo.png')!)).toBe(true)
     expect(reads).toEqual([])
     // A message that names other bytes does not get it.
@@ -437,8 +462,10 @@ describe('the copies of another computer’s bots’ files', () => {
     const cache = files()
     there.set('photo.png', { name: 'photo.png', data: png(100) })
     const first = await cache.fetch(NODE, BOT, 'photo.png')
+    expect(first.kept).toBeUndefined()
     refusal = new DomainRpcError(code, 'refused', { node: NODE, name: 'Laptop' })
-    if (copied) expect((await cache.fetch(NODE, BOT, 'photo.png')).path).toBe(first.path)
+    // Said to be the copy kept here, which may be older than the file there.
+    if (copied) expect(await cache.fetch(NODE, BOT, 'photo.png')).toMatchObject({ path: first.path, kept: true })
     else await expect(cache.fetch(NODE, BOT, 'photo.png')).rejects.toMatchObject({ code })
   })
 })

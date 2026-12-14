@@ -1500,6 +1500,21 @@ describe('a picture a bot of another computer names in its words by its full pat
       expect(asked().at(-1)?.slice(2, 4)).toEqual([second, undefined])
     })
 
+    it('reads the picture again when its chat is read again, when it showed a copy kept while that computer was away', async () => {
+      vi.mocked(fake.client.remoteFile).mockImplementation(async (_botId, path, _hash, width) => ({ path: `/home/me/.mousse/bots/remote-files/${width ? 'thumb-' : ''}${path.split('/').pop()}`, name: 'panel.png', size: 4, kept: true as const }))
+      await open(maker(), [say(1, first)])
+      await settle()
+      await act(async () => fake.emit.message(BOT, say(2, second)))
+      await settle()
+      expect(shown()).toEqual(['blob:drawn-1', 'blob:drawn-2'])
+      vi.mocked(fake.client.remoteFile).mockImplementation(async (_botId, path, _hash, width) => ({ path: `/home/me/.mousse/bots/remote-files/${width ? 'thumb-' : ''}${path.split('/').pop()}`, name: 'panel.png', size: 4 }))
+      await act(async () => useBotsStore.getState().loadChat(BOT))
+      await settle()
+      // Each picture asked for again by its message's bytes, and shown anew.
+      expect(asked().slice(-2).map(([, , hash]) => hash).sort()).toEqual([first, second])
+      expect(shown()).toEqual(['blob:drawn-3', 'blob:drawn-4'])
+    })
+
     it('reads nothing again when the newer message names the same bytes', async () => {
       await open(maker(), [say(1, first)])
       await settle()
@@ -1581,6 +1596,10 @@ describe('a picture a bot of another computer names in its words by its full pat
     // The same boxes, the same size: nothing moves.
     expect(frame()).toEqual(before)
     expect([vi.mocked(fake.client.remoteFile).mock.calls.length, vi.mocked(fake.client.remoteWebPicture).mock.calls.length]).toEqual(reads)
+    // The picture it kept still opens from its menu.
+    await act(async () => { panel().dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 20, clientY: 20 })) })
+    await click([...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((item) => item.textContent === 'Open'))
+    expect(document.querySelector('.image-preview-overlay')?.getAttribute('aria-label')).toContain('System instructions')
   })
 
   it('reads a picture far down a long chat only once the chat is scrolled near it', async () => {
