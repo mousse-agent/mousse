@@ -38,6 +38,7 @@ beforeAll(async () => {
     exited = new Promise<number | null>((done, reject) => { child!.once('error', reject); child!.once('exit', done) })
     expect(await exited, output).toBe(0)
     evidence = JSON.parse(readFileSync(join(directory, 'evidence.json'), 'utf8')) as Evidence
+    console.log('WHEEL-EVIDENCE', JSON.stringify(evidence.wheel))
   } finally {
     if (child?.pid && child.exitCode === null && child.signalCode === null) {
       child.kill('SIGTERM')
