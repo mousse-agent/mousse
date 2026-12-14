@@ -120,11 +120,13 @@
         "src/mms/MmsProfileServices.ts",
         "src/mms/protocol/types.ts",
         "src/main/ipc/registerGuiIpc.ts",
+        "src/main/ipc/botFilesScope.ts",
+        "src/main/mms/GuiMmsController.ts",
         "src/preload/index.ts",
-        "src/shared/files"
+        "src/shared/botFilesScope.ts"
       ],
       "claimedAt": "2026-12-14T20:28:36.321Z",
-      "expiresAt": "2026-12-14T22:55:50.327Z"
+      "expiresAt": "2026-12-14T23:04:46.386Z"
     },
     {
       "task": "issue-3033-shared-side-panel",
