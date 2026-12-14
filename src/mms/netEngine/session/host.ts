@@ -263,6 +263,17 @@ export class EngineHost {
     return this.gate === 'open'
   }
 
+  /** Whether the connection's caller is served now (`EngineHostPort.caller`). */
+  private callerNow(): boolean {
+    if (this.closed) return false
+    try {
+      this.port.caller(this.connection)
+      return true
+    } catch {
+      return false
+    }
+  }
+
   private whenOpen(open: () => void, fail: () => void): void {
     if (this.gate === 'open') open()
     else if (this.gate === 'failed' || this.closed) fail()
@@ -302,6 +313,8 @@ export class EngineHost {
       if (this.closed) throw new NetError('peer_offline')
       caller = this.port.caller(this.connection)
     } catch (error) {
+      // A refused caller's hello opens nothing: what waited for it is refused.
+      this.settleGate('failed')
       try {
         channel.send({ t: 'error', error: toWireError(error) })
         channel.end()
@@ -413,11 +426,14 @@ export class EngineHost {
   }
 
   private accept(stream: EngineStream): void {
-    if ((stream.label === 'mousse.tunnel' || stream.label === 'mousse.botview') && this.gate !== 'open')
+    if ((stream.label === 'mousse.tunnel' || stream.label === 'mousse.botview') && this.gate !== 'open') {
+      // A caller refused now (a stale grant, a removed pairing) is refused at once, not held for a hello.
+      if (!this.callerNow()) return stream.reset('forbidden')
       return this.whenOpen(
         () => this.accept(stream),
         () => stream.reset('forbidden')
       )
+    }
     if (stream.label === 'mousse.tunnel' || stream.label === 'mousse.botview') {
       // The tunnels and the browser views read their own stream; the caller is checked here first, and each one's own
       // refusal as it opens (the editor's; the bot level and the bot's Devices).
@@ -456,6 +472,8 @@ export class EngineHost {
       if (held) return void held.push(message)
       if (this.gate === 'open') return handle(message)
       if (stream.label === 'mousse.hello') return this.beforeGate(stream, channel, message, (error) => refuse(error))
+      // A caller refused now is refused at once, not held for a hello.
+      if (!this.callerNow()) return refuse(new NetError('forbidden'))
       held = [message]
       this.whenOpen(
         () => {

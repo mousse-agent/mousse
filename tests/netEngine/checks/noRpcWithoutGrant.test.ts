@@ -15,6 +15,8 @@
  * checks/phase1b.toml says: the app's `tunnel-ignores-editor` with `probe_reached_app`, and the helper's with the
  * reason the probe gives. `scripts/net-engine-check.mjs phase1b.no-rpc-without-grant --route tcp|ws|ssh` runs it.
  */
+import { EngineClient } from '../../../src/mms/netEngine/session/client'
+import type { HelloProofPort } from '../../../src/mms/netEngine/computerProof'
 import { execFile } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
@@ -85,12 +87,15 @@ describe('phase1b.no-rpc-without-grant (app)', () => {
   let caller: Computer
   let onOwner: NodeId
   let authorized: () => number
+  let callerEnrollment: string
   beforeAll(async () => {
     owner = await fabric.computer('owner', (mms) => {
       mms.netEngine.editorTest = { endpoint }
     })
     caller = await fabric.computer('caller')
     ;({ callerOnOwner: onOwner } = await fabric.pair(owner, caller))
+    // What the caller's hello signs for this pairing, read while its engine still runs.
+    callerEnrollment = rowFor(caller, owner)!.ownEnrollment
     // The caller goes quiet: what reaches the owner from now on is only what the cases send.
     await caller.mms.netEngine.stop()
     // The owner's own reaction to it going away (its bots' feed checks the device's grant again) settles first.
@@ -150,7 +155,7 @@ describe('phase1b.no-rpc-without-grant (app)', () => {
   /** A connection to the owner as the helper would report one up for `node`, under `grant`. */
   function link(node: NodeId, grant: string) {
     const row = owner.mms.netEngine.peerRows().find((entry) => entry.localId === node)!
-    const pair = fakeLink({ ownerOnCaller: newId('node') as NodeId, callerOnOwner: node, grant, endpoint: row.endpoint })
+    const pair = fakeLink({ ownerOnCaller: newId('node') as NodeId, callerOnOwner: node, grant, endpoint: row.endpoint, ownerEndpoint: owner.endpoint })
     return { ...pair, attached: owner.mms.netEngine.attach(pair.inbound) }
   }
   /** Sends `header` on a new stream and resolves with the first message back, or how the stream ended. */
@@ -163,6 +168,19 @@ describe('phase1b.no-rpc-without-grant (app)', () => {
     channel.send(header)
     return answer
   }
+  /** The hello the caller's own engine says on its connections, proven with the caller's computer key. */
+  async function provenHello(outbound: ReturnType<typeof link>['outbound']): Promise<void> {
+    const services = await caller.mms.getProfileServices(caller.mms.getInstallationHost()!.getDefaultProfileId())
+    const identity = services.computer
+    const proof: HelloProofPort = {
+      self: () => ({ computer: identity.id()!, computerKey: identity.publicKey()!, sign: (data) => identity.sign(data) }),
+      endpoint: () => caller.endpoint,
+      row: () => ({ ownEnrollment: callerEnrollment }),
+      proven: () => undefined,
+      refused: () => undefined
+    }
+    await new EngineClient(outbound, { store: {} as never, verify: () => undefined, proof }).hello('probe')
+  }
   const tunnelOpen = () => ({ t: 'tunnel.open', tunnel: randomBytes(16).toString('hex'), kind: 'ssh' })
 
   it('a granted device with its editor switch off is refused at the tunnels, and no endpoint session starts', async () => {
@@ -171,6 +189,8 @@ describe('phase1b.no-rpc-without-grant (app)', () => {
     const before = authorized()
     const { outbound, attached } = link(onOwner, row.grant)
     await attached
+    // The caller's proven hello first: the owner serves nothing else before it, and this pairing was proven already.
+    await provenHello(outbound)
     const answer = await step('wire_accepted', async () => {
       const heard = await probe(outbound, 'mousse.tunnel', tunnelOpen())
       return heard
