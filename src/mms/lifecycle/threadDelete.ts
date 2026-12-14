@@ -152,8 +152,9 @@ export interface DeleteOptions {
    */
   expiry?: boolean
   /**
-   * Asked right before each member goes to the trash, after every wait: true means the thread is wanted again (a window
-   * shows an incognito chat again), and the delete stops there and puts back what it moved (`thread_in_use`).
+   * Asked right before a member goes to the trash, after every wait, until any member is there: true means the thread is
+   * wanted again (a window shows an incognito chat again), and the delete stops (`thread_in_use`). Once any part of it is
+   * in the trash the delete is committed: it is not asked again, and nothing comes back for it.
    */
   keep?: () => boolean
 }
@@ -418,8 +419,8 @@ export class ThreadDeleter {
             // Unarchived while the delete waited: the thread is in use again, and stays.
             if (id === threadId && listed && !options.expiry && !this.isArchived(this.deps.getThread(threadId) ?? { id: threadId }))
               throw new DomainRpcError('thread_not_archived', ARCHIVE_BEFORE_DELETE, { threadId })
-            // Wanted again while the delete waited (a window shows it): nothing more goes, and what went comes back.
-            if (options.keep?.()) throw new DomainRpcError('thread_in_use', 'The thread is in use again; it stays.', { threadId })
+            // Wanted again while the delete waited (a window shows it), before any part of it is in the trash: it stays.
+            if (!continuing && !trashedHere.length && options.keep?.()) throw new DomainRpcError('thread_in_use', 'The thread is in use again; it stays.', { threadId })
             return this.deps.trash(id, id === threadId && attempt === 0 ? options.operationId : undefined, id === threadId ? options.expectedGeneration : undefined, keepsWork(intent))
           })
           trashedHere.push(id)

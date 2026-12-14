@@ -2653,6 +2653,9 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const focused = asOptionalBoolean(p.focused, 'focused') !== false
       // A thread of this computer a window shows stays loaded in memory (`ThreadResidency`).
       if (!parseQualifiedId(threadId)) {
+        // An incognito chat whose delete began is gone for good (rule 2): a window that shows it late is told so, and
+        // keeps nothing of it in view.
+        if (focused && ctx.mms.incognitoChatDeleted?.(threadId)) return { routed: false, focused: false, deleted: true }
         if (ctx.connection?.clientType === 'gui') ctx.mms.orchestrator.setThreadViewed(ctx.connection.id, threadId, focused, ctx.connection.lifetime)
         // A window opened a new thread: its worktree is prepared while the first message is typed.
         if (focused && ctx.connection?.clientType === 'gui' && !ctx.connection.bridgeCaller) prepareShownNewThread(ctx, threadId)
