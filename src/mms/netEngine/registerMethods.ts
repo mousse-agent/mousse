@@ -124,6 +124,8 @@ function validate(method: NetEngineLocalMethod, params: unknown): Record<string,
   }
   if (method === 'netEngine.loginStart' && typeof fields.start !== 'boolean')
     throw new DomainRpcError('bad_request', `${method} needs start`)
+  if (method === 'netEngine.plusAddress' && (typeof fields.address !== 'string' || fields.address.length > 2048))
+    throw new DomainRpcError('bad_request', `${method} takes address as text (empty clears it)`)
   if (method === 'netEngine.workOnThreads' && typeof fields.enabled !== 'boolean')
     throw new DomainRpcError('bad_request', `${method} needs enabled`)
   if (method === 'netEngine.invite' && fields.kind !== undefined && fields.kind !== 'link' && fields.kind !== 'direct')
@@ -324,6 +326,9 @@ export function registerNetEngineMethods(
               return engine.status()
             case 'netEngine.workOnThreads':
               engine.setWorkOnThreads(p.enabled)
+              return engine.status()
+            case 'netEngine.plusAddress':
+              await engine.setPlusAddress(p.address)
               return engine.status()
             case 'netEngine.address.remove':
               await engine.removeAddress(p.node, p.address)

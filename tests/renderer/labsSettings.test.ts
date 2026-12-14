@@ -10,11 +10,14 @@ import { readWindowCounters, registerWindowCache } from '../../src/renderer/lib/
 import { MousseConfigStore } from '../../src/mms/config/MousseConfigStore'
 import { SettingsStore } from '../../src/mms/settings/SettingsStore'
 import { SETTINGS_SEARCH_INDEX } from '../../src/renderer/lib/settingsSearch'
+import { PLUS_ADDRESS_DESCRIPTION } from '../../src/renderer/components/settings/PlusAddressRow'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
 /** The rows Labs always shows, in order. */
 const LABS_TOP = ['Mousse ID (legacy)', 'Performance', 'Sidebar animations', 'New chat animations', 'Shimmer animations', 'Profiler']
+/** With the Mousse Plus address, always under Advanced. */
+const LABS_ROWS = [...LABS_TOP, 'Mousse Plus address']
 
 describe('Settings → Labs', () => {
   let root: Root
@@ -54,7 +57,7 @@ describe('Settings → Labs', () => {
 
   it('shows Mousse ID (legacy) on and the Profiler switch off, and asks the service nothing', () => {
     show()
-    expect(titles()).toEqual(LABS_TOP)
+    expect(titles()).toEqual(LABS_ROWS)
     expect(toggle('Mousse ID (legacy)')!.getAttribute('aria-checked')).toBe('true')
     expect(toggle('Profiler')!.getAttribute('aria-checked')).toBe('false')
     expect(memoryStatus).not.toHaveBeenCalled()
@@ -65,7 +68,7 @@ describe('Settings → Labs', () => {
     show()
     act(() => toggle('Profiler')!.click())
     expect(store.get().experimental.profiler.enabled).toBe(true)
-    expect(titles()).toEqual([...LABS_TOP, 'Memory', 'Memory notices', 'Heap snapshot'])
+    expect(titles()).toEqual([...LABS_TOP, 'Memory', 'Mousse Plus address', 'Memory notices', 'Heap snapshot'])
     expect(memoryStatus).toHaveBeenCalled()
     // Memory sits under the switch; the rest is in a closed Advanced disclosure.
     expect(host.querySelector('[data-settings-anchor="labs-profiler-memory"]')!.closest('details')).toBeNull()
@@ -81,10 +84,10 @@ describe('Settings → Labs', () => {
     act(() => toggle('Memory notices')!.click())
     expect(store.get().notifications.memoryNotices).toBe(false)
 
-    // Off hides everything again.
+    // Off hides everything again; Advanced keeps the Plus address.
     act(() => toggle('Profiler')!.click())
-    expect(titles()).toEqual(LABS_TOP)
-    expect(host.querySelector('details.settings-advanced')).toBeNull()
+    expect(titles()).toEqual(LABS_ROWS)
+    expect(host.querySelector('details.settings-advanced [data-settings-anchor="labs-memory-notices"]')).toBeNull()
     expect(store.get().experimental.profiler).toEqual({ enabled: false })
   })
 
@@ -142,12 +145,115 @@ describe('Settings → Labs', () => {
     expect(heapSnapshot).toHaveBeenCalledTimes(1)
   })
 
-  it('the settings search finds Mousse ID (legacy) and the profiler on Labs, and the rows under the profiler once it is on', () => {
+  it('the settings search finds Mousse ID (legacy), the profiler and the Plus address on Labs, and the rows under the profiler once it is on', () => {
     const labs = SETTINGS_SEARCH_INDEX.filter((entry) => entry.section === 'labs')
-    expect(labs.map((entry) => entry.anchor)).toEqual(['labs-plus-legacy', 'labs-hybrid-bot-faces', 'labs-sidebar-animations', 'labs-new-chat-animations', 'labs-shimmer-animations', 'labs-profiler', 'labs-profiler-memory', 'labs-memory-notices', 'labs-heap-snapshot'])
-    for (const entry of labs.slice(0, 6)) expect(entry.needs).toBeUndefined()
-    for (const entry of labs.slice(6)) expect(entry.needs?.anchor).toBe('labs-profiler')
+    expect(labs.map((entry) => entry.anchor)).toEqual(['labs-plus-legacy', 'labs-hybrid-bot-faces', 'labs-sidebar-animations', 'labs-new-chat-animations', 'labs-shimmer-animations', 'labs-profiler', 'labs-profiler-memory', 'labs-memory-notices', 'labs-heap-snapshot', 'labs-plus-address'])
+    for (const entry of [...labs.slice(0, 6), ...labs.slice(9)]) expect(entry.needs).toBeUndefined()
+    for (const entry of labs.slice(6, 9)) expect(entry.needs?.anchor).toBe('labs-profiler')
     expect(SETTINGS_SEARCH_INDEX.some((entry) => entry.anchor.startsWith('general-memory'))).toBe(false)
+  })
+})
+
+describe('Settings → Labs → Advanced → Mousse Plus address', () => {
+  let root: Root
+  let host: HTMLElement
+  /** What the service holds: the saved address, and the environment's when it sets one. */
+  let plusAddress: { setting?: string; environment?: string }
+  const request = vi.fn()
+
+  beforeEach(() => {
+    host = document.createElement('div')
+    document.body.append(host)
+    root = createRoot(host)
+    plusAddress = {}
+    request.mockReset()
+    request.mockImplementation(async (method: string, params: { address?: string }) => {
+      if (method === 'netEngine.plusAddress') {
+        const address = params.address!.trim()
+        if (address && !address.startsWith('https://')) throw new Error('Use an address like https://plus.example.com, with no path.')
+        plusAddress = address ? { setting: address } : {}
+      }
+      return { enabled: true, on: true, helper: { state: 'running' }, devices: [], approvals: [], plusAddress }
+    })
+    ;(window as unknown as { mousse: unknown }).mousse = { platformRequest: { request } }
+  })
+
+  afterEach(() => {
+    act(() => root.unmount())
+    host.remove()
+  })
+
+  const show = async () => {
+    const home = mkdtempSync(join(tmpdir(), 'mousse-labs-plus-'))
+    const settings = new SettingsStore(MousseConfigStore.load(home)).get()
+    rmSync(home, { recursive: true, force: true })
+    await act(async () => root.render(createElement(LabsSettings, { settings, onUpdate: async () => undefined })))
+  }
+  const field = () => host.querySelector<HTMLInputElement>('#labs-plus-address')!
+  const row = () => host.querySelector('[data-settings-anchor="labs-plus-address"]')!
+  const type = async (text: string) => {
+    await act(async () => {
+      const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+      setValue.call(field(), text)
+      field().dispatchEvent(new Event('input', { bubbles: true }))
+    })
+  }
+  const enter = () => act(async () => {
+    field().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    field().dispatchEvent(new FocusEvent('focusout', { bubbles: true }))
+  })
+  const saves = () => request.mock.calls.filter(([method]) => method === 'netEngine.plusAddress').map(([, params]) => params)
+
+  it('is one empty field under Advanced, saying what empty means', async () => {
+    await show()
+    expect(row().closest('details.settings-advanced')).not.toBeNull()
+    expect(field().value).toBe('')
+    expect(field().placeholder).toBe('https://…')
+    expect(field().readOnly).toBe(false)
+    expect(row().querySelector('.settings-item-desc')!.textContent).toBe(PLUS_ADDRESS_DESCRIPTION)
+  })
+
+  it('saves the address for the service to restart the helper with, and clears it', async () => {
+    await show()
+    await type('https://mousse.avarnic.com')
+    await enter()
+    expect(saves()).toEqual([{ address: 'https://mousse.avarnic.com' }])
+    expect(field().value).toBe('https://mousse.avarnic.com')
+
+    // Leaving the field unchanged saves nothing.
+    await enter()
+    expect(saves()).toHaveLength(1)
+
+    await type('')
+    await enter()
+    expect(saves()).toEqual([{ address: 'https://mousse.avarnic.com' }, { address: '' }])
+    expect(plusAddress).toEqual({})
+  })
+
+  it('shows why an address is refused, inline, and keeps what was saved', async () => {
+    plusAddress = { setting: 'https://mousse.avarnic.com' }
+    await show()
+    expect(field().value).toBe('https://mousse.avarnic.com')
+    await type('mousse.example')
+    await enter()
+    expect(row().querySelector('[role="alert"]')!.textContent).toBe('Use an address like https://plus.example.com, with no path.')
+    expect(field().getAttribute('aria-invalid')).toBe('true')
+    expect(plusAddress).toEqual({ setting: 'https://mousse.avarnic.com' })
+
+    // Escape puts the saved address back.
+    await act(async () => { field().dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
+    expect(field().value).toBe('https://mousse.avarnic.com')
+    expect(row().querySelector('[role="alert"]')).toBeNull()
+  })
+
+  it("shows the environment's address read-only while it is set, and saves nothing", async () => {
+    plusAddress = { setting: 'https://mousse.avarnic.com', environment: 'https://plus.example' }
+    await show()
+    expect(field().value).toBe('https://plus.example')
+    expect(field().readOnly).toBe(true)
+    expect(row().querySelector('.settings-item-desc')!.textContent).toBe('Set by MOUSSE_NET_PLUS_URL.')
+    await enter()
+    expect(saves()).toEqual([])
   })
 })
 

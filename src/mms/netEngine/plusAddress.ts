@@ -1,6 +1,7 @@
 /**
  * Where Mousse Plus lives for the networking helper. The helper is Plus's only client and reads its address from
- * `MOUSSE_NET_PLUS_URL` once at start; this build fills it in so Plus works out of the box.
+ * `MOUSSE_NET_PLUS_URL` once at start; this build fills it in so Plus works out of the box. Labs → Advanced can name
+ * another address for a profile, for testing a Plus server.
  */
 
 /** The variable the helper reads (mousse-net `limits.rs`, "Settings"). */
@@ -13,24 +14,35 @@ export const DEFAULT_PLUS_URL = 'https://mousse.work'
 export const DEFAULT_PLUS_WEB_ORIGIN = 'https://dash.mousse.work'
 
 /**
- * The Plus address the helper gets: `MOUSSE_NET_PLUS_URL` in the app's environment when it is an origin the helper
- * takes (`https://host[:port]`, or, with `localHttp`, `http://` on loopback for a local stand-in: only a debug helper
- * takes that, so a packaged app does not pass it), else the default. `off` (or `0`) starts the helper with no Plus
+ * The Plus address the helper gets: `MOUSSE_NET_PLUS_URL` in the app's environment when it is set (it wins), else
+ * this profile's Labs setting (`setting`), else the default. An address counts when it is an origin the helper takes
+ * (`https://host[:port]`, or, with `localHttp`, `http://` on loopback for a local stand-in: only a debug helper takes
+ * that, so a packaged app does not pass it). `off` (or `0`) in the environment starts the helper with no Plus
  * (undefined). A value the helper would refuse is not passed on, so a typo can't stop the helper from starting.
  *
  * A helper named by `MOUSSE_NET_HELPER` may predate Plus and refuse to start on the variable, so it gets the default
- * only when the variable is set; nothing is added for it otherwise.
+ * only when the variable or the setting names an address; nothing is added for it otherwise.
  */
 export function plusUrl(
   env: NodeJS.ProcessEnv = process.env,
-  { localHttp = true }: { localHttp?: boolean } = {}
+  { localHttp = true, setting }: { localHttp?: boolean; setting?: string } = {}
 ): string | undefined {
-  const raw = env[PLUS_URL_VARIABLE]?.trim()
+  const raw = plusUrlFromEnvironment(env)
   if (raw === 'off' || raw === '0') return undefined
-  if (!raw && env.MOUSSE_NET_HELPER?.trim()) return undefined
-  const origin = raw ? plusOrigin(raw) : undefined
-  if (origin && (localHttp || origin.startsWith('https:'))) return origin
-  return DEFAULT_PLUS_URL
+  const named = raw ?? setting?.trim()
+  if (!named && env.MOUSSE_NET_HELPER?.trim()) return undefined
+  return (named && checkPlusAddress(named, { localHttp })) || DEFAULT_PLUS_URL
+}
+
+/** `MOUSSE_NET_PLUS_URL` as the app's environment sets it (trimmed), or undefined when it is unset or empty. */
+export function plusUrlFromEnvironment(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  return env[PLUS_URL_VARIABLE]?.trim() || undefined
+}
+
+/** A Plus address as the helper would take it: its origin, or undefined (http on loopback only with `localHttp`). */
+export function checkPlusAddress(text: string, { localHttp = true }: { localHttp?: boolean } = {}): string | undefined {
+  const origin = plusOrigin(text.trim())
+  return origin && (localHttp || origin.startsWith('https:')) ? origin : undefined
 }
 
 /** `text` as a bare Plus origin, or undefined. */

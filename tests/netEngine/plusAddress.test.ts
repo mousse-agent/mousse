@@ -1,9 +1,15 @@
 import { describe, expect, it } from 'vitest'
 import { helperEnv } from '../../src/mms/netEngine/helper/process'
-import { DEFAULT_PLUS_URL, PLUS_URL_VARIABLE, plusUrl } from '../../src/mms/netEngine/plusAddress'
+import {
+  checkPlusAddress,
+  DEFAULT_PLUS_URL,
+  PLUS_URL_VARIABLE,
+  plusUrl,
+  plusUrlFromEnvironment
+} from '../../src/mms/netEngine/plusAddress'
 
 // The helper starts with Mousse Plus on: `MOUSSE_NET_PLUS_URL` is the default Plus address unless the app's
-// environment names another one (dev, staging) or `off`.
+// environment names another one (dev, staging) or `off`, or the profile's Labs setting names one.
 
 describe('the Plus address the helper gets', () => {
   it('is the default Plus address when nothing names one', () => {
@@ -53,5 +59,54 @@ describe('the Plus address the helper gets', () => {
     ]) {
       expect(plusUrl({ [PLUS_URL_VARIABLE]: bad }), bad).toBe(DEFAULT_PLUS_URL)
     }
+  })
+
+  it("is the profile's Labs setting when the environment names none", () => {
+    const setting = 'https://mousse.avarnic.com'
+    expect(helperEnv({ PATH: '/bin' }, setting)[PLUS_URL_VARIABLE]).toBe(setting)
+    expect(helperEnv({ [PLUS_URL_VARIABLE]: ' ' }, setting)[PLUS_URL_VARIABLE]).toBe(setting)
+    // Asked for by the setting, a helper named by MOUSSE_NET_HELPER gets it too.
+    expect(helperEnv({ MOUSSE_NET_HELPER: '/opt/helper' }, setting)[PLUS_URL_VARIABLE]).toBe(setting)
+    // A setting the helper would refuse (a file edited by hand) is not passed on.
+    expect(plusUrl({}, { setting: 'https://mousse.avarnic.com/x' })).toBe(DEFAULT_PLUS_URL)
+    expect(plusUrl({}, { setting: 'http://127.0.0.1:8787', localHttp: false })).toBe(DEFAULT_PLUS_URL)
+  })
+
+  it('lets the environment win over the setting, off included', () => {
+    const setting = 'https://mousse.avarnic.com'
+    expect(plusUrl({ [PLUS_URL_VARIABLE]: 'https://staging.mousse.work' }, { setting })).toBe('https://staging.mousse.work')
+    expect(PLUS_URL_VARIABLE in helperEnv({ [PLUS_URL_VARIABLE]: 'off' }, setting)).toBe(false)
+    expect(plusUrlFromEnvironment({ [PLUS_URL_VARIABLE]: ' https://plus.example ' })).toBe('https://plus.example')
+    expect(plusUrlFromEnvironment({ [PLUS_URL_VARIABLE]: ' ' })).toBeUndefined()
+    expect(plusUrlFromEnvironment({})).toBeUndefined()
+  })
+})
+
+describe('a Plus address typed in Labs', () => {
+  it('is taken as the origin the helper takes', () => {
+    expect(checkPlusAddress(' https://mousse.avarnic.com ')).toBe('https://mousse.avarnic.com')
+    expect(checkPlusAddress('https://mousse.avarnic.com/')).toBe('https://mousse.avarnic.com')
+    expect(checkPlusAddress('HTTPS://Plus.Example:8443')).toBe('https://plus.example:8443')
+  })
+
+  it('is refused with a path, query, fragment, user, another scheme or no scheme', () => {
+    for (const bad of [
+      '',
+      'mousse.avarnic.com',
+      'https://mousse.avarnic.com/v1',
+      'https://mousse.avarnic.com/?',
+      'https://mousse.avarnic.com#x',
+      'https://user@mousse.avarnic.com',
+      'ftp://mousse.avarnic.com',
+      'http://mousse.avarnic.com'
+    ])
+      expect(checkPlusAddress(bad), bad).toBeUndefined()
+  })
+
+  it('takes http only on loopback, and only for a debug helper', () => {
+    expect(checkPlusAddress('http://127.0.0.1:8787')).toBe('http://127.0.0.1:8787')
+    expect(checkPlusAddress('http://localhost:8787')).toBe('http://localhost:8787')
+    expect(checkPlusAddress('http://127.0.0.1:8787', { localHttp: false })).toBeUndefined()
+    expect(checkPlusAddress('https://mousse.avarnic.com', { localHttp: false })).toBe('https://mousse.avarnic.com')
   })
 })

@@ -24,6 +24,7 @@ import {
   type NetEngineJoinPreview,
   type NetEngineJoinProbe,
   type NetEngineReach,
+  type NetEnginePlusAddress,
   type NetEngineStatus,
   type NetEngineWayReadiness
 } from '../../shared/netEngine/local'
@@ -78,6 +79,7 @@ import { readFront } from './helper/front'
 import { WorkerLanFront } from './helper/frontWorker'
 import {
   findNetHelper,
+  helperEnv,
   helperProfileId,
   initEndpoint,
   insecureFileKey,
@@ -95,6 +97,7 @@ import {
 } from './helper/supervisor'
 import { ManagedCloudflare } from './cloudflare/service'
 import { EnginePlus } from './plus'
+import { checkPlusAddress, plusUrlFromEnvironment } from './plusAddress'
 import type { LoginStartQuestion } from './loginStart'
 import { EnginePairing, fingerprintOf, shortDeviceId, type PairingStep } from './pairing'
 import { EngineAccess } from './access'
@@ -235,8 +238,11 @@ export class NetEngineService implements EngineDirectoryPort {
   private problem?: string
   /** The engine commit an installed app's helper must be built from, read at its launch. */
   private packagedCommit?: string
-  /** Starts a helper; tests put a fake one here. By default, the binary of this build (design §1). */
-  launcher?: () => Promise<LaunchedHelper>
+  /**
+   * Starts a helper with the environment it would get (`helperEnvironment`); tests put a fake one here. By default,
+   * the binary of this build (design §1).
+   */
+  launcher?: (env: NodeJS.ProcessEnv) => Promise<LaunchedHelper>
   /** Tests stop this computer at a pairing step, as a crash would (until the engine starts again). */
   pairingCrash?: (step: PairingStep) => boolean
   /** Tests give the engine's editor tunnels an echo far end, a folder of host keys or an endpoint host of their own. */
@@ -398,6 +404,10 @@ export class NetEngineService implements EngineDirectoryPort {
   private get settingsPath(): string {
     return join(this.directory, 'settings.json')
   }
+  /** The Plus address set in Labs → Advanced for this profile (`{ "address": "https://…" }`). */
+  private get plusAddressPath(): string {
+    return join(this.directory, 'plus-address.json')
+  }
   /** The helper's state folder: its endpoint (key reference, grants, peers, log). */
   private get endpointPath(): string {
     return join(this.directory, 'endpoint')
@@ -461,6 +471,55 @@ export class NetEngineService implements EngineDirectoryPort {
     } catch {
       return undefined
     }
+  }
+
+  /** The Plus address saved in Labs for this profile, or undefined when none is. */
+  plusSetting(): string | undefined {
+    try {
+      const value = JSON.parse(readFileSync(this.plusAddressPath, 'utf8')) as { address?: unknown }
+      return typeof value?.address === 'string' && value.address ? value.address : undefined
+    } catch {
+      return undefined
+    }
+  }
+
+  /** What Labs shows: the saved address, and `MOUSSE_NET_PLUS_URL` when the service's environment sets it (it wins). */
+  plusAddress(): NetEnginePlusAddress {
+    const setting = this.plusSetting(),
+      environment = plusUrlFromEnvironment()
+    return { ...(setting ? { setting } : {}), ...(environment ? { environment } : {}) }
+  }
+
+  /**
+   * Labs → Advanced → Mousse Plus address: saves `text` for this profile (empty clears it) and restarts the helper,
+   * which reads the address only at start, the way a Reach change that needs new listeners does. An address the
+   * helper would refuse is refused here and nothing changes; so is any change while the environment sets one.
+   */
+  async setPlusAddress(text: string): Promise<void> {
+    if (plusUrlFromEnvironment())
+      throw new NetError('bad_request', 'MOUSSE_NET_PLUS_URL sets the Plus address on this computer.', {
+        details: { reason: 'plus_address_from_environment' }
+      })
+    const typed = text.trim()
+    const address = typed ? checkPlusAddress(typed, { localHttp: !packagedBuild() }) : undefined
+    if (typed && !address)
+      throw new NetError('bad_request', 'Use an address like https://plus.example.com, with no path.', {
+        details: { reason: 'bad_plus_address' }
+      })
+    if (address === this.plusSetting()) return
+    if (address) {
+      mkdirSync(this.directory, { recursive: true })
+      writeFileSync(this.plusAddressPath, JSON.stringify({ address }))
+    } else {
+      rmSync(this.plusAddressPath, { force: true })
+    }
+    this.changed()
+    await this.restartHelper()
+  }
+
+  /** The environment this profile's helper starts with: the service's, with its Plus address (`helperEnv`). */
+  helperEnvironment(): NodeJS.ProcessEnv {
+    return helperEnv(process.env, this.plusSetting())
   }
 
   /** Whether the engine is on and serving for this profile now. */
@@ -561,7 +620,8 @@ export class NetEngineService implements EngineDirectoryPort {
       ...(this.options.net.v1On()
         ? {}
         : { workOnThreads: this.options.net.nodePolicyConfig().workOnThreads !== false }),
-      ...(this.helper ? this.plus.view((identity) => this.peerName(identity)) : {})
+      ...(this.helper ? this.plus.view((identity) => this.peerName(identity)) : {}),
+      plusAddress: this.plusAddress()
     }
   }
 
@@ -2609,7 +2669,7 @@ export class NetEngineService implements EngineDirectoryPort {
     this.keyRetries = 0
     this.problem = undefined
     this.supervisor ??= new HelperSupervisor({
-      launch: () => (this.launcher ?? (() => this.launchBuilt()))(),
+      launch: () => (this.launcher ? this.launcher(this.helperEnvironment()) : this.launchBuilt()),
       use: (pipe, pid) => this.useHelper(pipe, pid),
       // An installed app runs only the helper it was packaged with (`launchBuilt` reads which).
       expectedBuild: () => (this.launcher ? undefined : this.packagedCommit),
@@ -2693,6 +2753,7 @@ export class NetEngineService implements EngineDirectoryPort {
       this.writeSettings(settings.enabled)
     }
     const insecure = insecureFileKey()
+    const env = this.helperEnvironment()
     if (!existsSync(join(this.endpointPath, 'identity.json'))) {
       mkdirSync(this.directory, { recursive: true })
       // A replacement for a lost key keeps the owner's listener settings from the endpoint set aside.
@@ -2706,10 +2767,11 @@ export class NetEngineService implements EngineDirectoryPort {
         this.endpointPath,
         helperProfileId(this.options.profileId),
         insecure,
-        settingsFrom
+        settingsFrom,
+        env
       )
     }
-    return launchHelper(binary, this.endpointPath, insecure, options.port)
+    return launchHelper(binary, this.endpointPath, insecure, options.port, env)
   }
 
   private writeSettings(enabled: boolean): void {
