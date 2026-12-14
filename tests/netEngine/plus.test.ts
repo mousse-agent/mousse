@@ -56,9 +56,19 @@ afterEach(() => {
   delete process.env[ENGINE_PLUS_VARIABLE]
 })
 
-describe('Mousse Plus over the engine, off by default', () => {
-  it('sends the helper no Plus request, ignores its Plus events and shows no Plus state', async () => {
+describe('Mousse Plus over the engine: on by default, 0 turns it off', () => {
+  it('reads the Plus state with no switch set', async () => {
     delete process.env[ENGINE_PLUS_VARIABLE]
+    const h = helper({ 'plus.status': LINKED, 'removal.list': {} })
+    const plus = new EnginePlus(() => undefined)
+    plus.attach(h.stub)
+    await settle()
+    expect(h.requests.map(([op]) => op)).toContain('plus.status')
+    expect(plus.view(() => undefined).plus).toMatchObject({ configured: true, linked: true })
+  })
+
+  it('sends the helper no Plus request, ignores its Plus events and shows no Plus state with 0', async () => {
+    process.env[ENGINE_PLUS_VARIABLE] = '0'
     const h = helper({ 'plus.status': LINKED, 'removal.list': {} })
     const plus = new EnginePlus(() => undefined)
     plus.attach(h.stub)
@@ -74,6 +84,30 @@ describe('Mousse Plus over the engine, off by default', () => {
 })
 
 describe('EnginePlus', () => {
+  it('reads what is used of each allowance and when the allowances reset', async () => {
+    const h = helper({
+      'plus.status': {
+        ...LINKED,
+        account: { plan: 'none' },
+        usage: {
+          period_ends_at: 1_800_000_000,
+          bulk: { allowance: 100, used: 85, available: 15 },
+          interactive: { allowance: 50, used: 10, available: 40 }
+        }
+      },
+      'removal.list': {}
+    })
+    const plus = new EnginePlus(() => undefined)
+    plus.attach(h.stub)
+    await settle()
+    expect(plus.view().plus).toMatchObject({
+      plan: 'none',
+      usageResetsAt: 1_800_000_000,
+      bulk: { allowance: 100, used: 85, available: 15 },
+      interactive: { allowance: 50, used: 10, available: 40 }
+    })
+  })
+
   it('reads the account and removals when the helper says hello', async () => {
     const h = helper({
       'plus.status': LINKED,
@@ -87,6 +121,7 @@ describe('EnginePlus', () => {
     await settle()
     const view = plus.view((id) => (id === 'h1' ? 'Studio' : undefined))
     expect(view.plus).toMatchObject({ linked: true, plan: 'active', bulk: { allowance: 100, available: 40 } })
+    expect(view.plus?.usageResetsAt).toBeUndefined()
     expect(view.removals).toEqual([expect.objectContaining({ id: 'r1', state: 'sent', hostName: 'Studio' })])
     expect(view.removalAsks).toEqual([expect.objectContaining({ host: 'h2', grant: 9 })])
     expect(view.removalAsks![0]!.hostName).toBeUndefined()
@@ -268,6 +303,15 @@ describe('the netEngine.* handlers for Plus and removals', () => {
     const listed = await signInAt('https://account.plusweb.test/link', 'https://other.test, https://account.plusweb.test/')
     expect(listed.link?.verifyUrl).toBe('https://account.plusweb.test/link')
     expect(listed.sent).not.toContain('plus.link.cancel')
+  })
+
+  it('takes the default Plus website (dash.mousse.work) when no website is listed, and only over https', async () => {
+    const page = await signInAt('https://dash.mousse.work/link')
+    expect(page.link?.verifyUrl).toBe('https://dash.mousse.work/link')
+    expect(page.sent).not.toContain('plus.link.cancel')
+    expect((await signInAt('http://dash.mousse.work/link')).error?.message).toBe(PLUS_WRONG_PAGE)
+    // A list replaces the default.
+    expect((await signInAt('https://dash.mousse.work/link', 'https://other.test')).error?.message).toBe(PLUS_WRONG_PAGE)
   })
 
   it.each([

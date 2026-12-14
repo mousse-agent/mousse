@@ -631,6 +631,8 @@ export interface NetEngineRelayClass {
 /** A Plus balance (bytes). */
 export interface NetEnginePlusPool {
   allowance?: number
+  /** Used this period, in bytes. */
+  used?: number
   available?: number
   debt?: number
 }
@@ -648,6 +650,8 @@ export interface NetEnginePlus {
   /** `active`, `past_due`, `cancelled` or `none`. */
   plan?: string
   periodEndsAt?: number
+  /** When the allowances start again (Unix seconds). */
+  usageResetsAt?: number
   bulk?: NetEnginePlusPool
   interactive?: NetEnginePlusPool
   /** Plus can't be reached since this time (Unix seconds). */
