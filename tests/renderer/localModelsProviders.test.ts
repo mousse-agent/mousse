@@ -302,8 +302,10 @@ describe('Settings → Providers: local model servers', () => {
       expect(local.checkTools).toHaveBeenCalledExactlyOnceWith({ providerId: 'local-ollama', modelId: 'qwen3:8b' })
       // The server's own reason, not a fixed line about an app a hosted API does not have; hover says the check never loads.
       const note = modelRow('qwen3:8b')?.querySelector('[role="status"]')
-      expect(note?.textContent).toBe('Load it in Ollama first')
+      expect(note?.firstChild?.textContent).toBe('Load it in Ollama first')
       expect(note?.getAttribute('title')).toMatch(/never loads a model/)
+      // A screen reader hears why too, not only a mouse's hover.
+      expect(note?.querySelector('.sr-only')?.textContent).toMatch(/never loads a model/)
       const refreshes = instances.refreshModels.mock.calls.length
       await click(modelButton('qwen3:8b', 'Check tools'))
       // A finished check reads the list again, so the row shows what it found.

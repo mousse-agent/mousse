@@ -171,6 +171,8 @@ export function LocalModelChips({
       {note && (
         <span className="prov-local-note" role="status" title={note.title}>
           {note.text}
+          {/* The hover text is read out too: a title alone reaches no keyboard or screen reader user. */}
+          {note.title && <span className="sr-only">. {note.title}</span>}
         </span>
       )}
       {(tools === 'reported' || tools === 'unknown') && (
