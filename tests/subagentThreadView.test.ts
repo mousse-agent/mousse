@@ -77,7 +77,7 @@ describe('ThreadsSidebar with subagents', () => {
     setStore({ threadsSidebarView: 'threads', threadFeedGroupByStatus: false })
     return renderToStaticMarkup(createElement(ThreadsSidebar))
   }
-  const cardTitles = (html: string) => [...html.matchAll(/threads-sidebar-card-title">([^<]*)</g)].map((match) => match[1])
+  const cardTitles = (html: string) => [...html.matchAll(/threads-sidebar-card-title-run">([^<]*)</g)].map((match) => match[1])
 
   it('lists threads people started and leaves subagents under their parent, keeping an orphan', () => {
     setStore({ threads, activeThreadId: 'lone', threadActivity: {} })
