@@ -43,6 +43,7 @@ describe("a message with links, matched to the copy another computer saves", () 
   // with the computer of the bot.
   const rows: Array<[string, string, string, boolean]> = [
     ['a thread link saved with its computer', 'mousse://thread/fc1ce9e2 see this', 'mousse://thread/nod_2wmvrmhvgmw5tqwqe179j61qj9:fc1ce9e2 see this', true],
+    ['a thread link in capitals saved with its computer', 'MOUSSE://thread/fc1ce9e2 see this', 'MOUSSE://thread/nod_2wmvrmhvgmw5tqwqe179j61qj9:fc1ce9e2 see this', true],
     ['a bot tag saved with its computer', 'Ask [@Helm](mousse://bot/bot_1)', 'Ask [@Helm](mousse://bot/nod_2wmvrmhvgmw5tqwqe179j61qj9:bot_1)', true],
     ['a link to another thread', 'mousse://thread/fc1ce9e2 see this', 'mousse://thread/nod_2wmvrmhvgmw5tqwqe179j61qj9:0000aaaa see this', false],
     ['other words around the same link', 'mousse://thread/fc1ce9e2 see this', 'mousse://thread/nod_2wmvrmhvgmw5tqwqe179j61qj9:fc1ce9e2 see that', false],

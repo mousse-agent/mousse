@@ -38,12 +38,13 @@ function appendedMarker(content: string): { text: string; entries: AttachedFileE
  */
 export function sameSentMessage(shown: string, saved: string): boolean {
   if (shown === saved) return true
-  if (shown.includes('mousse://') || saved.includes('mousse://')) return sameSentFiles(withPlainLinks(shown), withPlainLinks(saved))
+  if (HAS_MOUSSE_LINK.test(shown) || HAS_MOUSSE_LINK.test(saved)) return sameSentFiles(withPlainLinks(shown), withPlainLinks(saved))
   return sameSentFiles(shown, saved)
 }
 
 /** A thread link or bot tag in a message's text: `mousse://thread/<id>` or `mousse://bot/<id>`, `<id>` qualified or not. */
 const MOUSSE_LINKS = /(mousse:\/\/(?:thread|bot)\/)([A-Za-z0-9_-]+(?::[A-Za-z0-9_-]+)?)/gi
+const HAS_MOUSSE_LINK = /mousse:\/\/(?:thread|bot)\//i
 
 /**
  * The text with each thread link and bot tag naming its thread or bot without its computer. A message sent to a thread
