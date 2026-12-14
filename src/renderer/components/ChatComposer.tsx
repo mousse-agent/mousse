@@ -273,6 +273,7 @@ export interface ChatComposerProps {
   loading?: boolean
   /** A run Stop can end, including one waiting on an approval or an answer; defaults to `loading`. */
   stoppable?: boolean
+  stopping?: boolean
   disabled?: boolean
   placeholder?: string
   /**
@@ -441,6 +442,7 @@ export function ChatComposer({
   commandSuggestions,
   loading = false,
   stoppable = loading,
+  stopping = false,
   disabled = false,
   placeholder,
   onSend,
@@ -2218,6 +2220,7 @@ export function ChatComposer({
         onAttachClick={() => fileInputRef.current?.click()}
         loading={loading}
         stoppable={stoppable}
+        stopping={stopping}
         disabled={disabled}
         canSend={canSend}
         sendBlocked={sendBlocked}

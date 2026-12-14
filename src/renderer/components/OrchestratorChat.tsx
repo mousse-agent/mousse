@@ -1,7 +1,7 @@
 import type { ComposerKeyHint } from './PastedKeyHint'
 import { DEFAULT_SECRET_KEEP } from '../../shared/secretRequests'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { useStore } from 'zustand'
+import { create, useStore } from 'zustand'
 import type { ReactNode } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { useVoiceChat } from '../voice/useVoiceChat'
@@ -303,6 +303,9 @@ function continueUnready(busy: boolean): string | undefined {
   return undefined
 }
 
+// With no live turn, Stop can still end background work. Keep it pending across pane switches.
+const useActivityStops = create<readonly string[]>(() => [])
+
 export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   sideThreadId?: string
   fork?: boolean
@@ -526,9 +529,13 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     }),
     [profileId, mentionThreadId, mentionProjectId]
   )
-  /** The selection a picker entry stores: its instance and the provider name that instance reports. */
-  const selectionFor = (pickerId: string): { instanceId?: string; llmProvider: string } => {
-    const provider = providers.find((entry) => entry.id === pickerId)
+  /**
+   * The selection a picker entry stores: its instance and the provider name that instance reports. Found by its
+   * instance first: another computer lists two accounts of one provider under one picker id.
+   */
+  const selectionFor = (pickerId: string, instanceId?: string): { instanceId?: string; llmProvider: string } => {
+    const provider = (instanceId ? providers.find((entry) => entry.instanceId === instanceId) : undefined) ??
+      providers.find((entry) => entry.id === pickerId)
     return provider ? { ...(provider.instanceId ? { instanceId: provider.instanceId } : {}), llmProvider: provider.llmProvider } : { llmProvider: pickerId }
   }
   // A thread with a model shows it from the first paint, before settings are read.
@@ -1675,18 +1682,32 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   const subagentsRunning = threadSubagents.some(isRunningSubagent)
   // What else it runs in the background (monitors, commands, holds, the provider's own work).
   const backgroundWork = useBackgroundWork(newChat ? null : activeThreadId)
+  const stoppingTurn = usePane((s) => Boolean(s.activeThreadId && s.stopRequests[s.activeThreadId]))
+  const activityKey = JSON.stringify([profileId, activeThreadId])
+  const stoppingActivity = useActivityStops((ids) => ids.includes(activityKey))
+  const stopping = stoppingTurn || (!turnStoppable && stoppingActivity)
   const handleStop = useCallback(async () => {
-    // A thread whose own turn has ended but that waits for its subagents only: Stop stops them, as Lineage's Stop all.
-    // With background work as well, the thread's Stop ends all of it, its subagents included.
-    if (activeThreadId && !turnStoppable && !turnActive && !loading && subagentsRunning && !hasStoppableWork(backgroundWork)) {
-      await stopAllSubagents({ stopAll: window.mousse.subagents.stopAll, abort: window.mousse.orchestrator.abort }, activeThreadId, threadSubagents)
-      return
+    if (stopping) return
+    const activityRequest = turnActivityRequestRef.current
+    if (!turnStoppable) useActivityStops.setState((ids) => [...ids, activityKey], true)
+    try {
+      // A thread waiting only for subagents stops them. With other work, Stop ends all of it.
+      if (activeThreadId && !turnStoppable && !turnActive && !loading && subagentsRunning && !hasStoppableWork(backgroundWork)) {
+        await stopAllSubagents({ stopAll: window.mousse.subagents.stopAll, abort: window.mousse.orchestrator.abort }, activeThreadId, threadSubagents)
+        return
+      }
+      if (activeThreadId) await stopThreadNow(activeThreadId)
+      else await window.mousse.orchestrator.abort()
+      // Only legacy threads need a probe. A newer activity push or thread switch already refreshed it.
+      if (!turnState && activeThreadActivity !== 'processing' && activityRequest === turnActivityRequestRef.current) {
+        void refreshTurnActive()
+      }
+    } catch (error) {
+      showToast({ tone: 'error', message: readableError(error, 'Couldn’t stop the thread. Try again.') })
+    } finally {
+      if (!turnStoppable) useActivityStops.setState((ids) => ids.filter((id) => id !== activityKey), true)
     }
-    // The thread shows stopped at the click; the daemon confirms it.
-    if (activeThreadId) await stopThreadNow(activeThreadId)
-    else await window.mousse.orchestrator.abort()
-    await refreshTurnActive()
-  }, [activeThreadId, refreshTurnActive, turnStoppable, turnActive, loading, subagentsRunning, threadSubagents, backgroundWork])
+  }, [stopping, activityKey, activeThreadId, activeThreadActivity, refreshTurnActive, turnState, turnStoppable, turnActive, loading, subagentsRunning, threadSubagents, backgroundWork])
   // Stop run is bound to a key; the command's own rule limits it to a thread with a run going.
   useCommand('run.stop', () => void handleStop(), keysInPane)
 
@@ -1815,7 +1836,9 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   // started elsewhere), it offers Queue and Steer and a send follows them, even when this window has no running turn.
   // A prompt sent here counts from the send: its turn may not be reported running for a moment yet.
   const promptOnTheWay = activeThreadId !== null && promptThreadsOnTheWay.has(activeThreadId)
-  const composerWorking = turnActive || loading || promptOnTheWay || isThreadActivityActive(activeThreadActivity) || subagentsRunning
+  // Activity is a separate push and may still describe the turn we just stopped.
+  const activityWorking = turnPhase === 'stopped' ? hasStoppableWork(backgroundWork) : isThreadActivityActive(activeThreadActivity)
+  const composerWorking = turnActive || loading || promptOnTheWay || activityWorking || subagentsRunning
   const [compactingThread, setCompactingThread] = useState<string | null>(null)
   const handleCompactNow = useCallback(() => {
     const threadId = activeThreadId
@@ -2236,7 +2259,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     if (newChat && !retrySteer) {
       // What the composer shows at this click, read before anything below awaits.
       const wanted = selectedProviderId && selectedModelId
-        ? { ...selectionFor(selectedProviderId), ...pickedSelection(selectedModelId) }
+        ? { ...selectionFor(selectedProviderId, selectedInstanceId), ...pickedSelection(selectedModelId) }
         : undefined
       const shownMode = shownPermissionMode
       const lastPickedModeShownAtClick = lastPickedModeShown
@@ -2363,7 +2386,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     // it is sent unbound and queued, as any other.
     if (!bound && !newChat && !retrySteer && activeThreadId && activeThread && sendIsFirst(activeThread, turnState?.phase, activeThreadActivity)) {
       const shownModel = autoModel ?? (selectedProviderId && selectedModelId
-        ? { ...selectionFor(selectedProviderId), ...pickedSelection(selectedModelId) }
+        ? { ...selectionFor(selectedProviderId, selectedInstanceId), ...pickedSelection(selectedModelId) }
         : undefined)
       const revision = autoModelRevision ?? activeThread.settingsRevision
       bound = {
@@ -2459,10 +2482,10 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   }
 
   // The picker stays open on a model click; a level or speed in it closes it (`modelPickerRunSettings`).
-  const handleModelSelect = async (providerId: string, modelId: string) => {
+  const handleModelSelect = async (providerId: string, modelId: string, instanceId?: string) => {
     // A read of the shown model that began before this pick must not put the previous model back.
     selectionRequestRef.current += 1
-    const instance = selectionFor(providerId)
+    const instance = selectionFor(providerId, instanceId)
     setSelectedLlmProvider(instance.llmProvider)
     setSelectedInstanceId(instance.instanceId)
     setSelectedModelId(modelId)
@@ -3021,7 +3044,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
                 selectedModelId,
                 modelMenuOpen,
                 onModelMenuOpenChange: setModelMenuOpen,
-                onModelSelect: (providerId, modelId) => void handleModelSelect(providerId, modelId),
+                onModelSelect: (providerId, modelId, instanceId) => void handleModelSelect(providerId, modelId, instanceId),
                 // The models of a chat that runs on another computer are set up there, as is where it compacts.
                 onOpenSettings: () => (remoteNode ? openProvidersOf(remoteNode) : openSettingsSection('providers')),
                 contextUsage,
@@ -3034,7 +3057,8 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
                 ...(activeThread?.botOwned ? { contextHidden: true } : {})
               }}
               loading={composerWorking}
-              stoppable={composerWorking || turnStoppable}
+              stoppable={composerWorking || turnStoppable || stopping}
+              stopping={stopping}
               placeholder={!workspaceReady ? ''
                 : questionsTakeMessage ? QUESTION_COMPOSER_PLACEHOLDER
                   : approvalWaiting ? APPROVAL_COMPOSER_PLACEHOLDER : undefined}
