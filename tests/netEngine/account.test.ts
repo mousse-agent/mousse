@@ -3,8 +3,8 @@
  * `account.status`, `account.devices` and `grants.list` becomes `netEngine.status.account`, and a phone joining the
  * account is kept for the "a phone joined" notice. The helper is stubbed at its app channel.
  */
-import { describe, expect, it } from 'vitest'
-import { EngineAccount, fileSeen, memorySeen } from '../../src/mms/netEngine/account'
+import { describe, expect, it, vi } from 'vitest'
+import { ACCOUNT_REREAD_MS, EngineAccount, fileSeen, memorySeen } from '../../src/mms/netEngine/account'
 import type { EngineHelper } from '../../src/mms/netEngine/helper/connections'
 
 type Json = Record<string, unknown>
@@ -68,8 +68,9 @@ describe('EngineAccount', () => {
       state: 'active',
       notAfter: 1_900_000_000,
       phones: [
-        { identity: PHONE, platform: 'android', name: 'Pixel', connected: true, paired: false },
-        { identity: TABLET, platform: 'ios', name: 'iPad', connected: false, paired: true }
+        // Both are new to this computer: the first list in force announces them.
+        { identity: PHONE, platform: 'android', name: 'Pixel', connected: true, paired: false, joinedAt: expect.any(Number) },
+        { identity: TABLET, platform: 'ios', name: 'iPad', connected: false, paired: true, joinedAt: expect.any(Number) }
       ]
     })
   })
@@ -117,46 +118,102 @@ describe('EngineAccount', () => {
     expect(account.view()?.phones[0]).toMatchObject({ identity: PHONE, connected: false })
   })
 
-  it('keeps each phone that joins for the notice, once, and marks it on its row', async () => {
+  it('announces each phone on a current list once, from the list itself, and marks it on its row', async () => {
     const h = helper({ 'account.status': ACTIVE, 'account.devices': { members: [] } })
     const account = new EngineAccount(() => undefined)
     account.attach(h.stub)
     await settle()
+    expect(account.joins()).toEqual([])
+    // The phone joined while the window was not listening: no `account.joined` reached it, the list says so.
     h.replies['account.devices'] = MEMBERS
-    h.emit({ ev: 'account.joined', identity: PHONE, platform: 'android' })
-    h.emit({ ev: 'account.joined', identity: PHONE, platform: 'android' })
     h.emit({ ev: 'account' })
     await settle()
-    const joins = account.joins()
-    expect(joins).toHaveLength(1)
-    expect(joins[0]).toMatchObject({ identity: PHONE, platform: 'android' })
-    expect(typeof joins[0]!.id).toBe('string')
+    h.emit({ ev: 'account.joined', identity: PHONE, platform: 'android' })
+    await settle()
+    expect(account.joins().map((join) => [join.identity, join.platform])).toEqual([
+      [PHONE, 'android'],
+      [TABLET, 'ios']
+    ])
+    expect(new Set(account.joins().map((join) => join.id)).size).toBe(2)
     expect(account.view()?.phones.find((phone) => phone.identity === PHONE)?.joinedAt).toBeGreaterThan(0)
   })
 
-  it('does not announce a phone again when the helper restarts, but does when it left and joins again', async () => {
+  it('announces nothing from a list that is not in force', async () => {
+    const h = helper({ 'account.status': { ...ACTIVE, state: 'error', why: 'unreachable' }, 'account.devices': MEMBERS })
+    const account = new EngineAccount(() => undefined)
+    account.attach(h.stub)
+    await settle()
+    expect(account.joins()).toEqual([])
+  })
+
+  it('does not announce a phone again after a restart, or after a list read with no members, but does when it links again', async () => {
     const seen = memorySeen()
     const first = helper({ 'account.status': ACTIVE, 'account.devices': MEMBERS })
     new EngineAccount(() => undefined, seen).attach(first.stub)
     await settle()
-    first.emit({ ev: 'account.joined', identity: PHONE, platform: 'android' })
-    await settle()
-    // A new run (the app or the helper restarted): the helper says every phone on the list joined.
+    // A new run (the app or the helper restarted): the same list.
     const again = helper({ 'account.status': ACTIVE, 'account.devices': MEMBERS })
     const later = new EngineAccount(() => undefined, seen)
     later.attach(again.stub)
     await settle()
-    again.emit({ ev: 'account.joined', identity: PHONE, platform: 'android' })
-    await settle()
     expect(later.joins()).toEqual([])
-    // It left the account, then joined again.
+    // A list that expired between two answers reads empty once: nothing is forgotten, so nothing repeats.
     again.replies['account.devices'] = { members: [] }
     again.emit({ ev: 'account' })
     await settle()
     again.replies['account.devices'] = MEMBERS
-    again.emit({ ev: 'account.joined', identity: PHONE, platform: 'android' })
+    again.emit({ ev: 'account' })
+    await settle()
+    expect(later.joins()).toEqual([])
+    // The phone unlinked and linked again: same identity, a new endpoint on the account.
+    again.replies['account.devices'] = {
+      members: [{ identity: PHONE, kind: 'client', platform: 'android', endpoint: '09'.repeat(16) }]
+    }
+    again.emit({ ev: 'account' })
     await settle()
     expect(later.joins().map((join) => join.identity)).toEqual([PHONE])
+  })
+
+  it('reads the new helper at once when it replaces one whose read is still under way', async () => {
+    let release = (): void => undefined
+    const slow = helper({ 'account.status': ACTIVE, 'account.devices': MEMBERS })
+    const stalled = slow.stub as unknown as { request: (op: string) => Promise<Json> }
+    const original = stalled.request
+    stalled.request = async (op: string) => {
+      await new Promise<void>((resolve) => (release = resolve))
+      return original(op)
+    }
+    const account = new EngineAccount(() => undefined)
+    account.attach(slow.stub)
+    const next = helper({ 'account.status': ACTIVE, 'account.devices': { members: [MEMBERS.members[0]] } })
+    account.attach(next.stub)
+    await settle()
+    expect(next.requests).toContain('account.status')
+    expect(account.view()?.phones.map((phone) => phone.identity)).toEqual([PHONE])
+    release()
+    await settle()
+    // The old helper's late answer changes nothing.
+    expect(account.view()?.phones.map((phone) => phone.identity)).toEqual([PHONE])
+  })
+
+  it('reads again on its own, since the helper says nothing when a round with Plus fails', async () => {
+    vi.useFakeTimers()
+    try {
+      const h = helper({ 'account.status': ACTIVE, 'account.devices': MEMBERS })
+      const account = new EngineAccount(() => undefined)
+      account.attach(h.stub)
+      await vi.advanceTimersByTimeAsync(0)
+      h.replies['account.status'] = { ...ACTIVE, state: 'error', why: 'unreachable' }
+      await vi.advanceTimersByTimeAsync(ACCOUNT_REREAD_MS)
+      expect(account.view()?.state).toBe('error')
+      account.detach()
+      const before = h.requests.length
+      await vi.advanceTimersByTimeAsync(ACCOUNT_REREAD_MS * 2)
+      expect(h.requests.length).toBe(before)
+      expect(account.view()).toBeUndefined()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('forgets what the last helper said when a new one says hello', async () => {
@@ -164,19 +221,19 @@ describe('EngineAccount', () => {
     const account = new EngineAccount(() => undefined)
     account.attach(first.stub)
     await settle()
-    first.emit({ ev: 'account.joined', identity: PHONE, platform: 'android' })
     const second = helper({ 'account.status': { state: 'off' } }, ['account-access'])
     account.attach(second.stub)
     await settle()
     // The old helper's events no longer count.
-    first.emit({ ev: 'account.joined', identity: TABLET, platform: 'ios' })
+    first.emit({ ev: 'account' })
+    await settle()
     expect(account.view()).toBeUndefined()
-    expect(account.joins().map((join) => join.identity)).toEqual([PHONE])
+    expect(account.joins().map((join) => join.identity)).toEqual([PHONE, TABLET])
   })
 })
 
 describe('the phones already announced, in a file', () => {
-  it('keeps them across runs, starts empty on a missing or broken file, and saves only on a change', () => {
+  it('keeps them across runs, starts empty on a missing or broken file, and writes only what is new', () => {
     const files = new Map<string, string>()
     let writes = 0
     const io = {
@@ -191,17 +248,15 @@ describe('the phones already announced, in a file', () => {
       }
     }
     const one = fileSeen(() => 'seen.json', io)
-    expect(one.has(PHONE)).toBe(false)
-    one.add(PHONE)
-    one.add(TABLET)
+    expect(one.has('a:1')).toBe(false)
+    one.add('a:1')
+    one.add('b:2')
     const two = fileSeen(() => 'seen.json', io)
-    expect(two.has(PHONE)).toBe(true)
+    expect(two.has('a:1')).toBe(true)
     const before = writes
-    two.keepOnly([PHONE, TABLET])
+    two.add('a:1')
     expect(writes).toBe(before)
-    two.keepOnly([PHONE])
-    expect(fileSeen(() => 'seen.json', io).has(TABLET)).toBe(false)
     files.set('broken.json', '{')
-    expect(fileSeen(() => 'broken.json', io).has(PHONE)).toBe(false)
+    expect(fileSeen(() => 'broken.json', io).has('a:1')).toBe(false)
   })
 })

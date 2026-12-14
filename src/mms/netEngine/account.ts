@@ -20,70 +20,72 @@ export interface AccountJoin {
 }
 
 /**
- * The phones already announced, kept across restarts: the helper keeps account grants in memory only, so after it
- * restarts every phone on the list "joins" again, and that is not news.
+ * The phone memberships already announced, kept across restarts: the helper keeps account grants in memory only, so
+ * after it restarts every phone on the list "joins" again, and that is not news. A membership is a phone's identity
+ * and its endpoint on the account: a phone that leaves and links again gets a new endpoint, so it is news again.
  */
 export interface AccountSeen {
-  has(identity: string): boolean
-  add(identity: string): void
-  /** Forget the phones not in `identities` (they left the account: joining again is news again). */
-  keepOnly(identities: readonly string[]): void
+  has(key: string): boolean
+  add(key: string): void
 }
+
+/** At most this many memberships are remembered; the oldest go first. */
+const SEEN_MAX = 1024
 
 /** An in-memory {@link AccountSeen}, for a run with nowhere to keep it. */
 export function memorySeen(): AccountSeen {
   const seen = new Set<string>()
   return {
-    has: (identity) => seen.has(identity),
-    add: (identity) => void seen.add(identity),
-    keepOnly: (identities) => {
-      for (const identity of [...seen]) if (!identities.includes(identity)) seen.delete(identity)
+    has: (key) => seen.has(key),
+    add: (key) => {
+      seen.add(key)
+      for (const old of seen) {
+        if (seen.size <= SEEN_MAX) break
+        seen.delete(old)
+      }
     }
   }
 }
 
 /**
- * An {@link AccountSeen} kept in a JSON file (`{ seen: [identity…] }`), read once when first asked. A file that can't
- * be read starts empty; one that can't be written keeps the set for this run.
+ * An {@link AccountSeen} kept in a JSON file (`{ seen: [key…] }`), read once when first asked. A file that can't be
+ * read starts empty; one that can't be written keeps the set for this run.
  */
 export function fileSeen(
   path: () => string,
   io: { read: (path: string) => string; write: (path: string, value: unknown) => void }
 ): AccountSeen {
-  let seen: Set<string> | undefined
-  const load = (): Set<string> => {
+  let seen: AccountSeen | undefined
+  let keys: string[] = []
+  const load = (): AccountSeen => {
     if (seen) return seen
-    seen = new Set()
+    seen = memorySeen()
     try {
       const value = JSON.parse(io.read(path())) as { seen?: unknown }
-      for (const identity of Array.isArray(value?.seen) ? value.seen : [])
-        if (typeof identity === 'string') seen.add(identity)
+      for (const key of Array.isArray(value?.seen) ? value.seen : []) if (typeof key === 'string') seen.add(key)
+      keys = (Array.isArray(value?.seen) ? value.seen : []).filter((key): key is string => typeof key === 'string')
     } catch {
       // None yet.
     }
     return seen
   }
-  const save = () => {
-    try {
-      io.write(path(), { seen: [...load()] })
-    } catch {
-      // Kept for this run.
-    }
-  }
   return {
-    has: (identity) => load().has(identity),
-    add: (identity) => {
-      load().add(identity)
-      save()
-    },
-    keepOnly: (identities) => {
-      const set = load()
-      const before = set.size
-      for (const identity of [...set]) if (!identities.includes(identity)) set.delete(identity)
-      if (set.size !== before) save()
+    has: (key) => load().has(key),
+    add: (key) => {
+      if (load().has(key)) return
+      load().add(key)
+      keys = [...keys, key].slice(-SEEN_MAX)
+      try {
+        io.write(path(), { seen: keys })
+      } catch {
+        // Kept for this run.
+      }
     }
   }
 }
+
+/** How often the lists are read again while attached: the helper says nothing when a round with Plus fails. */
+export const ACCOUNT_REREAD_MS = 60_000
 
 const str = (value: unknown): string | undefined => (typeof value === 'string' ? value : undefined)
 const obj = (value: unknown): Json | undefined =>
@@ -99,11 +101,12 @@ export class EngineAccount {
   private helper?: EngineHelper
   private off?: () => void
   private state?: { state: NetEngineAccount['state']; notAfter?: number; why?: string }
-  private members: Array<{ identity: string; platform: string }> = []
+  private members: Array<{ identity: string; platform: string; endpoint: string }> = []
   private grants = new Map<string, { name?: string; connected: boolean; paired: boolean }>()
   private joined: AccountJoin[] = []
-  private reading?: Promise<void>
-  private again = false
+  /** The read under way and the helper it reads, with whether another was asked for meanwhile. */
+  private reading?: { helper: EngineHelper; again: boolean; done: Promise<void> }
+  private timer?: ReturnType<typeof setInterval>
 
   constructor(
     private readonly changed: () => void,
@@ -114,13 +117,29 @@ export class EngineAccount {
   attach(helper: EngineHelper): void {
     this.off?.()
     this.off = undefined
+    if (this.timer) clearInterval(this.timer)
+    this.timer = undefined
     this.helper = helper
     this.state = undefined
     this.members = []
     this.grants = new Map()
     if (!helper.has('account-access')) return
     this.off = helper.onEvent((event) => this.event(helper, event))
+    this.timer = setInterval(() => void this.read(helper), ACCOUNT_REREAD_MS)
+    this.timer.unref?.()
     void this.read(helper)
+  }
+
+  /** The helper is gone: stop reading. */
+  detach(): void {
+    this.off?.()
+    this.off = undefined
+    if (this.timer) clearInterval(this.timer)
+    this.timer = undefined
+    this.helper = undefined
+    this.state = undefined
+    this.members = []
+    this.grants = new Map()
   }
 
   /** What `netEngine.status.account` carries; nothing while account access is off or unknown. */
@@ -156,35 +175,54 @@ export class EngineAccount {
   private event(helper: EngineHelper, event: Json): void {
     if (this.helper !== helper) return
     const ev = str(event.ev)
-    if (ev === 'account.joined') {
-      const identity = str(event.identity)
-      // One notice per phone: a repeat (a list read twice, the helper restarting) is not a new phone.
-      if (identity && !this.seen.has(identity)) {
-        this.seen.add(identity)
-        this.joined.push({ id: randomUUID(), identity, platform: str(event.platform) ?? '', at: Date.now() })
-        this.changed()
-      }
-      void this.read(helper)
-      return
-    }
-    if (ev && READ_AGAIN.has(ev)) void this.read(helper)
+    // `account.joined` only starts a read: a join is found in the list itself (`announce`), so one the helper said
+    // before this window listened is not missed.
+    if (ev && (ev === 'account.joined' || READ_AGAIN.has(ev))) void this.read(helper)
   }
 
-  /** Reads the three lists; one read at a time, and one more after it when asked again meanwhile. */
+  /**
+   * Reads the three lists: one read at a time per helper, and one more after it when asked again meanwhile. A read
+   * for a helper that replaced the one being read starts at once; the old one's result is dropped.
+   */
   private read(helper: EngineHelper): Promise<void> {
-    if (this.reading) {
-      this.again = true
-      return this.reading
+    if (this.helper !== helper) return Promise.resolve()
+    if (this.reading?.helper === helper) {
+      this.reading.again = true
+      return this.reading.done
     }
-    this.reading = (async () => {
+    const reading: { helper: EngineHelper; again: boolean; done: Promise<void> } = {
+      helper,
+      again: false,
+      done: Promise.resolve()
+    }
+    reading.done = (async () => {
       do {
-        this.again = false
+        reading.again = false
         await this.readOnce(helper)
-      } while (this.again && this.helper === helper)
+      } while (reading.again && this.helper === helper)
     })().finally(() => {
-      this.reading = undefined
+      if (this.reading === reading) this.reading = undefined
     })
-    return this.reading
+    this.reading = reading
+    return reading.done
+  }
+
+  /**
+   * A phone membership on a current list that was never announced joined: one notice each. Only a list the helper
+   * says is in force counts, and nothing is ever forgotten here, so a list read between two answers can't repeat one.
+   */
+  private announce(): void {
+    if (this.state?.state !== 'active') return
+    let joined = false
+    for (const member of this.members) {
+      const key = `${member.identity}:${member.endpoint}`
+      if (this.seen.has(key)) continue
+      this.seen.add(key)
+      this.joined.push({ id: randomUUID(), identity: member.identity, platform: member.platform, at: Date.now() })
+      joined = true
+    }
+    // At most a few per account; the newest are enough for the notice and the rows' "New".
+    if (joined && this.joined.length > 64) this.joined = this.joined.slice(-64)
   }
 
   private async readOnce(helper: EngineHelper): Promise<void> {
@@ -210,10 +248,9 @@ export class EngineAccount {
         const identity = str(member?.identity)
         // Other computers on the account stay on pairing (P6): only client apps get in this way.
         if (!member || !identity || member.kind !== 'client') return []
-        return [{ identity, platform: str(member.platform) ?? '' }]
+        return [{ identity, platform: str(member.platform) ?? '', endpoint: str(member.endpoint) ?? '' }]
       })
-      // A phone gone from a current list left the account: if it joins again, that is news again.
-      if (this.state?.state === 'active') this.seen.keepOnly(this.members.map((member) => member.identity))
+      this.announce()
     }
     if (grants) {
       const byIdentity = new Map<string, { name?: string; connected: boolean; paired: boolean }>()
