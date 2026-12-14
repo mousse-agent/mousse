@@ -678,6 +678,22 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
 
   /** Puts a view read from the service: a view without a picture keeps the last one, and nothing new re-renders nothing. */
   function put(key: string, view: V): void {
+    // A host that offers tab operations says the browser closed (its last tab): this window holds nothing, and keeps no
+    // picture or choice of the pages that closed.
+    if (view.tabOperations !== undefined && !view.open) {
+      if (useStore.getState().holds[key]) dropHold(key)
+      chosen.delete(key)
+      tabPages.delete(key)
+      pictured.delete(key)
+      const { frame: _gone, hold: _held, ...closed } = view
+      view = closed as V
+      useStore.setState((state) => {
+        const previous = state.views[key]
+        if (!previous?.frame) return state
+        const { frame: _old, ...rest } = previous
+        return { views: { ...state.views, [key]: rest as V } }
+      })
+    }
     // This window holds it (a window that reloaded picks its hold up again, at the service's last number).
     if (view.holder === 'this-view' && view.hold && !legacyService) adoptHold(key, view.hold)
     useStore.setState((state) => {
@@ -772,7 +788,10 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
     // What this window may do there changed (its tab operations, its connection, its hold): answers on their way are old.
     const before = useStore.getState().views[key]
     const wasLive = useStore.getState().streams[key]?.live
-    if ((event.tabOperations && JSON.stringify(event.tabOperations) !== JSON.stringify(before?.tabOperations)) || event.stalled || event.holdEnded || (event.live && wasLive === false)) bump(key)
+    // Only a loss counts: Close added to what was offered leaves a New on its way valid; one taken away (even if given
+    // back before the answer) does not.
+    const lost = Boolean(event.tabOperations && before?.tabOperations?.some((op) => !event.tabOperations!.includes(op)))
+    if (lost || event.stalled || event.holdEnded || (event.live && wasLive === false)) bump(key)
     // Lost: a tab operation on its way no longer holds the person's input back (its answer, if any, is not used).
     // The connection went: what was known of its pictures and the person's choice starts again.
     if (event.stalled || (event.live && wasLive === false)) {
@@ -796,7 +815,11 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
       learnPage(key, event.tabId, event.tab?.pageKey)
       learnPage(key, event.tabId, event.frame?.pageKey)
       const want = chosen.get(key)?.tabId
-      if (want !== undefined && event.tabId !== undefined && event.tabId !== want) {
+      // Closed (its last tab closed, as the host answered): what the stream still says of its pages is late.
+      if (before.open === false) {
+        const { frame: _late, tab: _tab, tabId: _tabId, ...rest } = event
+        event = rest as E
+      } else if (want !== undefined && event.tabId !== undefined && event.tabId !== want) {
         const { frame: _late, tab: _tab, tabId: _tabId, ...rest } = event
         event = rest as E
       } else if (event.frame) {

@@ -677,3 +677,63 @@ describe('a tab operation waiting for earlier input', () => {
     expect(useThreadBrowserStore.getState().busy).toBe(false)
   })
 })
+
+describe('the last tab closing, and opening again', () => {
+  const watchId = () => calls.find((call) => call.method === 'browser.view.watch')!.params.watchId as string
+  const push = (event: Partial<ThreadBrowserFrameEvent>) => act(() => pushFrame!({ threadId: 'thread_a', watchId: watchId(), ...event }))
+  const picture = (data: string) => ({ data, mimeType: 'image/jpeg' as const, width: 1, height: 1, at: Date.now() })
+  const state = () => useThreadBrowserStore.getState()
+
+  it('keeps no hold, picture or late event after the host says it closed, and New then holds the new page', async () => {
+    view = { ...view, tabs: [tab('tab_1')] }
+    await openView()
+    await act(async () => { await state().takeOver('thread_a') })
+    push({ frame: picture('T0xE'), tabId: 'tab_1' })
+    expect(state().views.thread_a?.frame?.data).toBe('T0xE')
+    // The fake host closes its last tab: closed, nothing listed, nobody holds it.
+    const close = state().tab('thread_a', { op: 'close', tabId: 'tab_1' })
+    view = { open: false, control: 'bot', holder: 'bot', tabs: [], tabOperations: ['show', 'new'] }
+    await act(async () => { await close })
+    expect(state().holds.thread_a).toBeUndefined()
+    expect(state().views.thread_a?.open).toBe(false)
+    expect(state().views.thread_a?.frame).toBeUndefined()
+    // A picture still on its way from the closed page is not shown.
+    push({ frame: picture('TEFURQ'), tabId: 'tab_1' })
+    expect(state().views.thread_a?.frame).toBeUndefined()
+    // New: the host adds Close back to what it offers while New is on its way; the new hold stays.
+    let release!: () => void
+    delay = new Promise((resolve) => { release = resolve })
+    const reopen = state().tab('thread_a', { op: 'new' })
+    await vi.waitFor(() => expect(tabCalls().at(-1)).toMatchObject({ op: 'new' }))
+    push({ tabOperations: ['show', 'new', 'close'] })
+    await act(async () => { release(); await reopen })
+    expect(state().holds.thread_a?.id).toBe('hold_new')
+    expect(state().views.thread_a).toMatchObject({ open: true, tabId: 'tab_new' })
+    expect(calls.filter((call) => call.method === 'browser.view.hold' && (call.params.request as { op: string }).op === 'release')).toEqual([])
+    push({ frame: picture('TkVX'), tabId: 'tab_new' })
+    expect(state().views.thread_a?.frame?.data).toBe('TkVX')
+  })
+
+  it('still drops a New whose operation was taken away while it was on its way, even if given back before the answer', async () => {
+    await openView()
+    let release!: () => void
+    delay = new Promise((resolve) => { release = resolve })
+    const reopen = state().tab('thread_a', { op: 'new' })
+    await vi.waitFor(() => expect(tabCalls()).toHaveLength(1))
+    push({ tabOperations: ['show', 'close'] })
+    push({ tabOperations: ['show', 'new', 'close'] })
+    await act(async () => { release(); await reopen })
+    expect(state().holds.thread_a).toBeUndefined()
+    expect(calls.filter((call) => call.method === 'browser.view.hold').map((call) => call.params.request)).toEqual([{ op: 'release', holdId: 'hold_new' }])
+  })
+
+  it('a host that offers no tab operations keeps its last picture when it closes, as before', async () => {
+    const { tabOperations: _none, ...plain } = view
+    view = plain
+    await openView()
+    push({ frame: picture('T0xE') })
+    view = { open: false, control: 'bot' }
+    await act(async () => { await state().load('thread_a', false) })
+    expect(state().views.thread_a?.frame?.data).toBe('T0xE')
+  })
+})
