@@ -344,6 +344,45 @@ describe('the pictures of a watched tab', () => {
     captures.dispose()
   })
 
+  // Seen on real Chromium (fast A -> B -> A tab switches): a view asked for tab B's next picture, its screencast was still
+  // starting, and the view stopped watching B meanwhile. The request then waited on a capture nobody watched until its
+  // own timeout, so the view never asked for A's picture again. Inputs: stopped while the screencast starts (slowly) or
+  // while waiting (control), and the same key reused at once for another tab.
+  it.each(['while its screencast starts', 'while it waits'] as const)('a watcher stopped %s is answered at once, without a picture, and its key serves a new watcher', async (when) => {
+    const fake = fakeCdp({ sendsOnStart: false })
+    const slowStart = when === 'while its screencast starts'
+    const cdp: CdpTransport = {
+      ...fake.cdp,
+      async send<T>(method: string, params?: Record<string, unknown>, options?: { sessionId?: string; timeoutMs?: number }): Promise<T> {
+        // A screencast that takes a while to start, as on a loaded machine.
+        if (method === 'Page.startScreencast' && options?.sessionId === 'cdp-b' && slowStart) await new Promise((resolve) => setTimeout(resolve, 500))
+        return fake.cdp.send<T>(method, params, options)
+      }
+    }
+    const captures = new ViewerCaptures(cdp, { behind: () => false })
+    const seen = when === 'while it waits' ? await join(captures, TAB_B, 'w1') : undefined
+    let answered: ViewerUpdate | undefined
+    const pending = ask(captures, TAB_B, 'w1', seen).then((update) => { answered = update; return update })
+    await vi.advanceTimersByTimeAsync(when === 'while it waits' ? 0 : 100)
+    expect(answered).toBeUndefined()
+    captures.stop('w1')
+    // The same key, at once, on the other tab: a new watcher, answered for that tab.
+    const replacement = join(captures, TAB_A, 'w1')
+    await vi.advanceTimersByTimeAsync(600)
+    expect(answered).toMatchObject({ tabId: 'tab_b' })
+    expect(answered!.picture).toBeUndefined()
+    expect((await replacement).tabId).toBe('tab_a')
+    // The replacement goes on watching tab A: its next picture comes.
+    const next = ask(captures, TAB_A, 'w1', await replacement)
+    fake.paint('cdp-a', 'AAA')
+    expect((await after(next)).picture).toMatchObject({ data: 'AAA@70' })
+    await pending
+    captures.dispose()
+    // Nothing of the stopped request is left to fire.
+    await vi.advanceTimersByTimeAsync(25_000)
+    expect(answered!.tabId).toBe('tab_b')
+  })
+
   // Seen on real Chromium (tests/botBrowserInput.test.ts): a new page commits while its tab's still is under way, or just
   // after it, and the page paints nothing new (or the same pixels). The still of the page before was published as the
   // page, and no other came, so the view kept showing about:blank. Inputs: when the commit lands (while the layout is

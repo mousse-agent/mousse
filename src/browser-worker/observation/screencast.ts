@@ -328,6 +328,11 @@ export class ViewerCaptures {
     if (watcher.waiting) watcher.waiting.resolve(this.update(capture, watcher.waiting, false, true))
     this.describe(capture, info)
     await this.start(capture)
+    // Stopped while its screencast started (the view moved to another tab, or stopped asking), or the viewer closed:
+    // answered now with nothing new, never left waiting on a capture nobody watches. A new watcher under the same key
+    // is another watcher and is left alone.
+    if (this.disposed || this.watchers.get(request.watchKey) !== watcher || !capture.watchers.has(watcher))
+      return this.update(capture, { afterFrame: request.afterFrame, afterState: request.afterState, timers: [], resolve: () => undefined, cancel: () => undefined }, false, true)
     this.refreshBehind(capture)
     return new Promise<ViewerUpdate>((resolve) => {
       const waiting: Waiting = {
