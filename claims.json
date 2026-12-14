@@ -104,6 +104,18 @@
       "expiresAt": "2026-12-13T20:37:34.433Z"
     },
     {
+      "task": "fix/interactive-terminal-close",
+      "session": "animatrix-k-ff5e7d",
+      "machine": "animatrix-k",
+      "branch": "fix/interactive-terminal-close",
+      "paths": [
+        "src/mms/terminals/PtyManager.ts",
+        "tests/platformProcessLifecycle.test.ts"
+      ],
+      "claimedAt": "2026-12-14T07:28:31.799Z",
+      "expiresAt": "2026-12-14T09:28:31.799Z"
+    },
+    {
       "task": "mousse/browser-unify-cross-device-thread-interaction",
       "session": "animatrix-k-e0bc6b",
       "machine": "animatrix-k",
