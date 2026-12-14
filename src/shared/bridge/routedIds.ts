@@ -6,124 +6,38 @@
  * `threadRef.ts`). Everything the owner sends back names its threads and projects by their own ids, so
  * the router qualifies them before anything reaches a window, and unqualifies them in what a window
  * sends. The lists below are the whole rule: an id field that is not named here comes through as the
- * owner wrote it. `tests/net/bridge/routed/ids.test.ts` walks real results and events and fails when
+ * owner wrote it. Which fields those are is declared, not listed here: a routed row's result on its row
+ * (`RoutedRow.refs`), an event in `ROUTED_EVENT_REFS`, and the fields found by name in `ROUTED_KEY_RULE`
+ * (`refDeclarations.ts`). `tests/net/bridge/routed/ids.test.ts` walks real results and events and fails when
  * an owner id is left unqualified.
  */
 import { ensureQualified, parseQualifiedId, qualifyId } from '../threadRef'
 import { BOT_TAG } from '../botLink'
 import { withArchivedAt } from '../archivedAt'
+import { ROUTED_METHODS } from './routed'
+import {
+  ROUTED_EVENT_REFS,
+  ROUTED_KEY_RULE,
+  ROUTED_OTHER_RESULT_REFS,
+  type EventRefs,
+  type MethodRefs,
+  type RefPath,
+  type RefPaths,
+  type RoutedEventType
+} from './refDeclarations'
 
-/** Fields that hold a thread id, wherever they are in a result or an event. */
-export const ROUTED_THREAD_ID_KEYS: readonly string[] = [
-  'threadId',
-  'parentThreadId',
-  'rootThreadId',
-  'childThreadId',
-  'originThreadId',
-  'sourceThreadId',
-  'forkThreadId',
-  'forkedFromThreadId',
-  'ownerThreadId',
-  'workspaceThreadId',
-  'createdByThreadId',
-  'liveThreadId',
-  'mousseThreadId',
-  // A lifecycle record calls the thread that owns a resource its owner task.
-  'ownerTaskId'
-]
+/** Fields that hold a thread id, wherever they are in a result or an event (`ROUTED_KEY_RULE`). */
+export const ROUTED_THREAD_ID_KEYS: readonly string[] = ROUTED_KEY_RULE.threads
 
-/** Fields that hold a project id, wherever they are in a result or an event. */
-export const ROUTED_PROJECT_ID_KEYS: readonly string[] = ['projectId', 'createdByProjectId']
+/** Fields that hold a project id, wherever they are in a result or an event (`ROUTED_KEY_RULE`). */
+export const ROUTED_PROJECT_ID_KEYS: readonly string[] = ROUTED_KEY_RULE.projects
 
-/**
- * A place in a value: dot-separated keys, `[]` after a key for every item of an array, and `{}` after
- * the last key when the keys of that map are the ids. The value found there is an id, not a field named
- * like one.
- */
-export type IdPath = string
-
-export interface RoutedIdPaths {
-  /** Paths whose value is a thread id. */
-  threads?: readonly IdPath[]
-  /** Paths whose value is a project id. */
-  projects?: readonly IdPath[]
-}
-
-/** The thread and project objects (`id`) that results and events carry. */
-const THREAD_AND_PROJECT: RoutedIdPaths = { threads: ['thread.id'], projects: ['project.id', 'projects[].id'] }
-
-/**
- * Results with an `id` that is a thread or project id (the fields named `…ThreadId` / `projectId`
- * are rewritten for every result and need no entry). A result that is not here has none.
- */
-export const ROUTED_RESULT_ID_PATHS: Readonly<Record<string, RoutedIdPaths>> = {
-  'threads.get': THREAD_AND_PROJECT,
-  'thread.snapshot': { threads: ['thread.id'] },
-  'threads.create': THREAD_AND_PROJECT,
-  'threads.rename': THREAD_AND_PROJECT,
-  'threads.pin': THREAD_AND_PROJECT,
-  'threads.archive': THREAD_AND_PROJECT,
-  'threads.settle': THREAD_AND_PROJECT,
-  'threads.dismissArchiveKept': THREAD_AND_PROJECT,
-  'threads.regenerateTitle': THREAD_AND_PROJECT,
-  'threads.setWorktreeEnabled': THREAD_AND_PROJECT,
-  'threads.setExpiry': THREAD_AND_PROJECT,
-  'threads.setHidden': THREAD_AND_PROJECT,
-  'threads.setModel': THREAD_AND_PROJECT,
-  'threads.setPermissionMode': THREAD_AND_PROJECT,
-  // A lifecycle record names its thread `taskId`, and what the thread owns names it `ownerTaskId`.
-  'threads.delete': { threads: ['taskId', 'thread.id', 'lifecycle.taskId', 'lifecycle.ownerTaskId'] },
-  'threads.inventory': {
-    threads: [
-      'taskId',
-      'thread.id',
-      'threads[].id',
-      'resources[].ownerTaskId',
-      'lifecycles[].taskId',
-      'lifecycles[].ownerTaskId',
-      'lifecycles[].resources[].ownerTaskId',
-      'lifecycle.taskId',
-      'lifecycle.ownerTaskId',
-      'inventory.taskId',
-      'taskNames{}'
-    ]
-  },
-  'thread.fork': { threads: ['thread.id', 'fork.id'] },
-  'thread.mergeBack': { threads: ['thread.id'] },
-  'projects.open': THREAD_AND_PROJECT,
-  'sourceControl.clone': THREAD_AND_PROJECT,
-  'projects.rename': THREAD_AND_PROJECT,
-  'projects.setSettings': THREAD_AND_PROJECT,
-  'projects.quickActions': THREAD_AND_PROJECT,
-  'projects.pin': THREAD_AND_PROJECT,
-  'projects.remove': { projects: ['projects[].id'] },
-  'projects.list': { projects: ['projects[].id'] },
-  'projects.match': { projects: ['projectId'] },
-  'pullRequests.startThread': { threads: ['thread.id', 'threadId', 'existing[].id'] },
-  'composer.options': {},
-  'subagents.list': { threads: ['subagents[].threadId'] },
-  // The status of every thread that is not idle, by thread id.
-  'activity.snapshot': { threads: ['activity{}'] },
-  // The snapshot of the private lists stream (not a method): another computer's projects, threads, statuses and marks.
-  'lists.snapshot': { threads: ['threads[].id', 'status{}', 'marks{}'], projects: ['projects[].id'] }
-}
-
-/** Events with an `id` that is a thread or project id; the same rule as for results. */
-export const ROUTED_EVENT_ID_PATHS: Readonly<Record<string, RoutedIdPaths>> = {
-  'thread.metadata': { threads: ['thread.id'] },
-  'threads.updated': { threads: ['threads[].id'] },
-  'threads.row': { threads: ['thread.id', 'removed'] },
-  'projects.updated': { projects: ['projects[].id'] }
-}
+/** A place in a value (`RefPath`). */
+export type IdPath = RefPath
 
 /** Params of a call that name a thread or project, which the router rewrites to the owner's own ids. */
-export const ROUTED_PARAM_THREAD_KEYS: readonly string[] = [
-  'threadId',
-  'originThreadId',
-  'sourceThreadId',
-  'forkThreadId'
-]
-export const ROUTED_PARAM_PROJECT_KEYS: readonly string[] = ['projectId']
+export const ROUTED_PARAM_THREAD_KEYS: readonly string[] = ROUTED_KEY_RULE.params.threads
+export const ROUTED_PARAM_PROJECT_KEYS: readonly string[] = ROUTED_KEY_RULE.params.projects
 
 /** Where a reference to a thread or project hides in a value that is not an id field: a message's text. */
 const REFERENCE_BLOCK = /(\[Mousse references data=")([^"]+)("\])/g
@@ -133,42 +47,8 @@ const THREAD_LINKS = /(mousse:\/\/thread\/)([A-Za-z0-9_-]+(?::[A-Za-z0-9_-]+)?)/
 /** Whether text holds a thread's link at all, read without copying it (every streamed message passes here). */
 const HAS_THREAD_LINK = /mousse:\/\/thread\//i
 
-/**
- * Results and events that carry a thread's transcript: its messages, its queue and a steer, which the agent and the
- * person wrote. The thread links in their text are named the way this computer names threads, so a link the agent
- * there wrote opens that thread here. Any other text keeps its links as written: a file read from that computer (its
- * `content`) is saved back as it is, and so is what a tool read or wrote (`toolCall`, `activity`).
- */
-const TRANSCRIPT_RESULTS: ReadonlySet<string> = new Set([
-  'thread.snapshot',
-  'thread.messages',
-  'thread.changesSince',
-  'queue.list',
-  'queue.enqueue',
-  'queue.edit',
-  'queue.remove',
-  'queue.reorder',
-  'queue.promoteToSteer'
-])
-const TRANSCRIPT_EVENTS: ReadonlySet<string> = new Set([
-  'thread.message',
-  'thread.message-updated',
-  'thread.messages',
-  'queue.updated',
-  'turn.steered'
-])
 /** The parts of a transcript message that hold what a tool read or wrote, not what anyone wrote to a person. */
-const TOOL_KEYS: ReadonlySet<string> = new Set(['toolCall', 'activity'])
-/**
- * Where a run's final reply is in a result that is not a transcript: `runs.wait`'s `resultText` (`thread_wait`, and the
- * notice of work an agent here asked to hear about), and a `run.result` event's text and a subagent task's result among
- * `runs.events` (`thread_read`). An agent here reads it and may send its links back, so its thread links are named as
- * in a transcript.
- */
-const RUN_TEXT_PATHS: Readonly<Record<string, readonly IdPath[]>> = {
-  'runs.wait': ['resultText'],
-  'runs.events': ['events[].payload.text', 'events[].payload.result.text']
-}
+const TOOL_KEYS: ReadonlySet<string> = new Set(ROUTED_KEY_RULE.transcriptSkips)
 
 export interface QualifyContext {
   /** The computer that runs the thread. */
@@ -330,20 +210,15 @@ function qualifyStartedFrom(value: Record<string, unknown>, context: QualifyCont
  * exist), so the walk does not enter `from`.
  */
 function isRemoteAgentFrom(parent: Record<string, unknown>, key: string, inner: unknown): boolean {
-  return key === 'from' && parent.kind === 'agent' && isRecord(inner) && typeof inner.node === 'string'
+  return key === ROUTED_KEY_RULE.pointers.agentFrom && parent.kind === 'agent' && isRecord(inner) && typeof inner.node === 'string'
 }
 
 /** Keys whose objects are threads or projects, so that their `id` is an id of one. */
-const ID_OBJECT_KEYS: Readonly<Record<string, 'thread' | 'project'>> = {
-  thread: 'thread',
-  threads: 'thread',
-  project: 'project',
-  projects: 'project'
-}
+const ID_OBJECT_KEYS = ROUTED_KEY_RULE.objects
 
 /**
  * `value` with the owner's ids qualified. `transcript`: `value` is (or holds) a thread's transcript, whose text also names
- * threads by their links (`TRANSCRIPT_RESULTS`).
+ * threads by their links (`RefPaths.transcript`).
  */
 function walk(value: unknown, context: QualifyContext, depth: number, transcript = false): unknown {
   if (depth > 64) return value
@@ -371,10 +246,10 @@ function walk(value: unknown, context: QualifyContext, depth: number, transcript
       if (next !== inner) set(key, next)
       continue
     }
-    if (key === 'startedFrom') continue
+    if (key === ROUTED_KEY_RULE.pointers.startedFrom) continue
     if (isRemoteAgentFrom(value, key, inner)) continue
     // A reference to a thread or project is identified `thread:<id>` / `project:<id>`.
-    if (key === 'reference' && isRecord(inner) && typeof inner.id === 'string') {
+    if (key === ROUTED_KEY_RULE.reference && isRecord(inner) && typeof inner.id === 'string') {
       const found = /^(thread|project):(.+)$/.exec(inner.id)
       const renamed = found ? { ...inner, id: `${found[1]}:${ensureQualified(context.node, found[2])}` } : inner
       const next = walk(renamed, context, depth + 1, transcript)
@@ -393,7 +268,7 @@ function walk(value: unknown, context: QualifyContext, depth: number, transcript
       continue
     }
     // A steer's words, and a reply's words beside an applet (`presentationParts`), come as `text`.
-    if ((key === 'content' || (transcript && key === 'text')) && typeof inner === 'string') {
+    if ((key === ROUTED_KEY_RULE.text || (transcript && key === ROUTED_KEY_RULE.transcriptText)) && typeof inner === 'string') {
       const next = qualifyReferenceText(inner, context, transcript)
       if (next !== inner) set(key, next)
       continue
@@ -402,14 +277,10 @@ function walk(value: unknown, context: QualifyContext, depth: number, transcript
     if (next !== inner) set(key, next)
   }
   const result = out ?? value
-  return 'startedFrom' in result ? qualifyStartedFrom(result, context) : result
+  return ROUTED_KEY_RULE.pointers.startedFrom in result ? qualifyStartedFrom(result, context) : result
 }
 
-function rewritePaths(
-  value: unknown,
-  paths: RoutedIdPaths | undefined,
-  context: QualifyContext
-): unknown {
+function rewritePaths(value: unknown, paths: RefPaths | undefined, context: QualifyContext): unknown {
   let out = value
   for (const path of paths?.threads ?? [])
     out = rewriteAt(out, path.split('.'), (id) => ensureQualified(context.node, id))
@@ -418,17 +289,38 @@ function rewritePaths(
   return out
 }
 
-/** A result of the routed `method`, with every thread and project of the owner named by a qualified id. */
-export function qualifyRoutedResult(method: string, value: unknown, context: QualifyContext): unknown {
-  let out = walk(rewritePaths(value, ROUTED_RESULT_ID_PATHS[method], context), context, 0, TRANSCRIPT_RESULTS.has(method))
-  for (const path of RUN_TEXT_PATHS[method] ?? [])
+/** A value whose reference fields are `paths`, and the fields of `ROUTED_KEY_RULE` when `keys` names it. */
+function qualifyDeclared(value: unknown, keys: boolean, paths: RefPaths | undefined, context: QualifyContext): unknown {
+  let out = rewritePaths(value, paths, context)
+  if (keys) out = walk(out, context, 0, paths?.transcript === true)
+  for (const path of paths?.text ?? [])
     out = rewriteAt(out, path.split('.'), (text) => qualifyReferenceText(text, context, true))
   return out
 }
 
+/** What the result of `method` declares: its routed row's `refs`, or the declaration of a result that is not a row's. */
+function resultRefs(method: string): MethodRefs | undefined {
+  if (Object.hasOwn(ROUTED_METHODS, method)) return ROUTED_METHODS[method].refs
+  return Object.hasOwn(ROUTED_OTHER_RESULT_REFS, method)
+    ? ROUTED_OTHER_RESULT_REFS[method as keyof typeof ROUTED_OTHER_RESULT_REFS]
+    : undefined
+}
+
+/**
+ * A result of the routed `method`, with every thread and project of the owner named by a qualified id. A result with no
+ * declaration is read by the key rule alone.
+ */
+export function qualifyRoutedResult(method: string, value: unknown, context: QualifyContext): unknown {
+  const refs = resultRefs(method)
+  if (refs === 'none') return value
+  return qualifyDeclared(value, !refs || refs.keys === 'routed', refs?.result, context)
+}
+
 /** An event of the owner (by its local name), qualified like a result. */
-export function qualifyRoutedEvent(type: string, data: unknown, context: QualifyContext): unknown {
-  return walk(rewritePaths(data, ROUTED_EVENT_ID_PATHS[type], context), context, 0, TRANSCRIPT_EVENTS.has(type))
+export function qualifyRoutedEvent(type: RoutedEventType, data: unknown, context: QualifyContext): unknown {
+  const refs: EventRefs = ROUTED_EVENT_REFS[type]
+  if (refs === 'none') return data
+  return qualifyDeclared(data, refs.keys === 'routed', refs, context)
 }
 
 /** The qualified ids a call names, unqualified, and the computers they belong to. */
@@ -441,28 +333,11 @@ export interface UnqualifiedParams {
 }
 
 /** A key that holds an id or a list of ids (`threadId`, `orderedIds`, `sourceThreadId`...). */
-const ID_KEY = /Ids?$/
+const ID_KEY = ROUTED_KEY_RULE.params.idKey
 /** A key that names a thread or a project, so a plain id there is one of this computer's. */
-const THREAD_OR_PROJECT_KEY = /(Thread|Project)Ids?$|^(threadIds?|projectIds?)$/
+const THREAD_OR_PROJECT_KEY = ROUTED_KEY_RULE.params.localKey
 /** Free text is never read for ids: a message that happens to hold one is only text. */
-const TEXT_KEYS = new Set([
-  'content',
-  'text',
-  'message',
-  'title',
-  'name',
-  'query',
-  'summary',
-  'reason',
-  'comment',
-  'description',
-  'body',
-  'data',
-  'answers',
-  'state',
-  'draftInput',
-  'feedback'
-])
+const TEXT_KEYS: ReadonlySet<string> = new Set(ROUTED_KEY_RULE.params.plain)
 const MAX_DEPTH = 6
 
 /**

@@ -1,15 +1,22 @@
 import { isQualifiedId, parseQualifiedId, qualifyId } from '../../../shared/threadRef'
 import { qualifyThreadLinks } from '../../../shared/bridge/routedIds'
 import { botMessageFrom } from '../../../shared/bots/personal/botMessages'
+import { BOT_KEY_RULE } from '../../../shared/bridge/refDeclarations'
 
 const isRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value)
 
 /** Keys that hold a thread of the bot's computer (a thread its bot started, its chat's thread). */
-const THREAD_KEYS = new Set(['threadId', 'homeThreadId'])
+const THREAD_KEYS: ReadonlySet<string> = new Set(BOT_KEY_RULE.threads)
+/** Keys that hold the bot's id. */
+const BOT_KEYS: ReadonlySet<string> = new Set(BOT_KEY_RULE.bots)
 /** Objects whose `id` is a bot's: a summary (`bot`, `summary`) in a result or a stream record. */
-const BOT_OBJECTS = new Set(['bot', 'summary'])
+const BOT_OBJECTS: ReadonlySet<string> = new Set(BOT_KEY_RULE.objects)
 /** Free text is never read for ids. */
-const TEXT_KEYS = new Set(['text', 'name', 'description', 'stateText', 'title', 'prompt', 'label'])
+const TEXT_KEYS: ReadonlySet<string> = new Set(BOT_KEY_RULE.plain)
+/** A thread beside this key runs on a further computer, named by it (`BotLaunchedThread.computerKey`). */
+const POINTER = BOT_KEY_RULE.pointer
+/** The field of a message the bot wrote whose thread links are named with its computer. */
+const WORDS = BOT_KEY_RULE.text
 const MAX_DEPTH = 8
 
 /** How this computer names the computers a bot's computer names. */
@@ -43,7 +50,7 @@ type Context = BotIdsHere & { node: string }
 function qualify(at: Context, value: unknown, key: string, depth: number): unknown {
   if (depth > MAX_DEPTH) return value
   if (typeof value === 'string') {
-    if (!value || !(key === 'botId' || THREAD_KEYS.has(key))) return value
+    if (!value || !(BOT_KEYS.has(key) || THREAD_KEYS.has(key))) return value
     const qualified = parseQualifiedId(value)
     if (!qualified) return qualifyId(at.node, value)
     return THREAD_KEYS.has(key) && at.self && qualified.node === at.self ? qualified.id : value
@@ -53,11 +60,11 @@ function qualify(at: Context, value: unknown, key: string, depth: number): unkno
   const out: Record<string, unknown> = {}
   const written = botWords(at, value)
   for (const [name, inner] of Object.entries(value)) {
-    if (written && (name === 'text' || name === 'plainFrom')) out[name] = written[name]
+    if (written && (name === WORDS || name === 'plainFrom')) out[name] = written[name as 'text' | 'plainFrom']
     else if (TEXT_KEYS.has(name)) out[name] = inner
-    else if (name === 'computerKey' && typeof inner === 'string') continue
-    else if (name === 'threadId' && typeof value.computerKey === 'string') {
-      const named = furtherThread(at, inner, value.computerKey)
+    else if (name === POINTER && typeof inner === 'string') continue
+    else if (name === 'threadId' && typeof value[POINTER] === 'string') {
+      const named = furtherThread(at, inner, value[POINTER])
       out[name] = named ?? inner
       if (named === undefined) out.unreached = true
     }
