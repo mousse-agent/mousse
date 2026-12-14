@@ -256,12 +256,13 @@ export class HostViewSessions {
   }
 
   /** The person takes the tab they see (`human`), or gives back every tab the views hold (`agent`). */
-  async control(_context: BrowserToolContext, _sessionId: string, owner: 'agent' | 'human', options: { tabId?: string } = {}): Promise<BrowserToolOutput> {
+  async control(_context: BrowserToolContext, _sessionId: string, owner: 'agent' | 'human', options: { tabId?: string; chooser?: boolean } = {}): Promise<BrowserToolOutput> {
     if (owner === 'human') {
       const tabId = options.tabId ?? this.firstTab()
       // One hold per view: moving it to another tab lets go of the one it had.
       const before = this.heldTab()
-      await this.tabs.takeControl(this.controller, tabId)
+      // The view answers the page's file picker when it asks (`chooser`), as for any held browser.
+      await this.tabs.takeControl(this.controller, tabId, undefined, options.chooser ? { chooser: true } : {})
       const token = before && before !== tabId ? this.tabs.holdOf(this.controller, before) : undefined
       if (before && token) await this.tabs.releaseControl(this.controller, before, token).catch(() => undefined)
       return {}

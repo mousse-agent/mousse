@@ -355,7 +355,11 @@ export class HostBrowserTabs {
    * A person takes one tab. The latest intentional taker wins (a run there is refused until they let go). Answers a new
    * hold token: input and release need it, and taking again (even from the same view) replaces it.
    */
-  async takeControl(client: HostTabClient, tabId: string, signal?: AbortSignal): Promise<{ tab: HostTabRow; holdToken: string }> {
+  /**
+   * `chooser`: the page's file picker is answered through the person's view while they hold it (the worker intercepts it
+   * for this tab); without it the page's picker stays the page's own, as for a hold that takes no files.
+   */
+  async takeControl(client: HostTabClient, tabId: string, signal?: AbortSignal, options: { chooser?: boolean } = {}): Promise<{ tab: HostTabRow; holdToken: string }> {
     const state = this.clientOwner(client, 'control')
     const tab = this.tabOf(state, tabId)
     const still = this.clientStill(state, client)
@@ -365,7 +369,7 @@ export class HostBrowserTabs {
       if (!state.independentTabs && [...state.tabs.values()].some((other) => other !== tab && other.holder?.kind === 'person' && other.holder.clientKey !== client.clientKey)) {
         throw refusal('browser_busy', 'This browser holds control for all its tabs at once; a person uses another tab')
       }
-      const result = await this.call(state, 'control.take', { sessionId: live.sessionId, owner: 'human', tabId: live.workerTabId }, signal) as { controlLeaseId?: unknown }
+      const result = await this.call(state, 'control.take', { sessionId: live.sessionId, owner: 'human', tabId: live.workerTabId, ...(options.chooser ? { chooser: true } : {}) }, signal) as { controlLeaseId?: unknown }
       if (typeof result?.controlLeaseId !== 'string') throw refusal('worker_disconnected', 'The browser did not hand over control')
       // Revoked while the browser handed over: the hold is given straight back.
       try { still() } catch (error) {
