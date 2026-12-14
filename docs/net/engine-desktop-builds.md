@@ -105,6 +105,13 @@ the default so the helper still starts. A helper named by `MOUSSE_NET_HELPER` ge
 since an older helper refuses to start on it. Sign-in pages on `https://dash.mousse.work` are accepted; with another Plus
 address, list its website in `MOUSSE_NET_ENGINE_PLUS_WEB_ORIGINS`. `MOUSSE_NET_ENGINE_PLUS=0` hides Plus in the app.
 
+Account access (mousse-net `docs/account-trust-design.md`) goes with Plus: a helper with a Plus address also gets
+`MOUSSE_NET_ACCOUNT_ACCESS=1`, so it links as a computer from the first sign-in and lets in the phones on the same Plus
+account with no pairing. `MOUSSE_NET_ACCOUNT_ACCESS=0` in the app's environment turns it off; a helper named by
+`MOUSSE_NET_HELPER` gets it only when the variable is set. Settings → Devices lists those phones under Phones on your
+Plus account (`account.status`, `account.devices`), and a phone that joins is announced once in a notification.
+Their grants (`source: "account"`) get no pairing row, so nothing offers Remove for them.
+
 Direct QUIC (Phase 7) is on: from engine v1.4.2 the helper runs it by default, and the service starts the helper with
 no `MOUSSE_NET_QUIC`. A session that starts through a relay can then move to a UDP path punched through both routers,
 over IPv4 or IPv6, and the device's row then reads "over Direct QUIC". It stays wire minor 4, so older peers keep
