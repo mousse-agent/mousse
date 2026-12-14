@@ -1863,6 +1863,7 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
             key={bot.id}
             input={draft}
             onInputChange={pasted.change}
+            keyHint={pasted.keyHint}
             attachedFiles={files}
             onAttachedFilesChange={(next) => store().setAttachments(bot.id, next)}
             mentionBots={mentionBots}

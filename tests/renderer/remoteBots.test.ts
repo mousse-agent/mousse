@@ -82,6 +82,7 @@ async function open(bot: BotSummary, chat: BotChatMessage[] = [message(1, { text
 }
 
 beforeEach(() => {
+  for (const key of Object.keys(window.localStorage)) if (key.startsWith('mousse.keyHint.')) window.localStorage.removeItem(key)
   vi.spyOn(document, 'hasFocus').mockReturnValue(true)
   vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
   fake = fakeBots()
@@ -545,16 +546,12 @@ describe('the chat of a bot of another computer', () => {
     expect(useBotsStore.getState().attachments['n_laptop:b_inbox']?.map((file) => file.file.name)).toEqual(['drawing.svg'])
   })
 
-  it('offers to keep a pasted key in its computer’s secret store, sends nothing meanwhile, and then sends the key’s name', async () => {
+  it('offers to keep a pasted key in its computer’s secret store, then sends the key’s name', async () => {
     const key = 'sk-E5SyntheticKeyForTestsOnly123456AAAAAAAAAAAAAAAA'
     await open(remote())
     await type(box()!, `Use ${key} please`)
-    // The first Send holds it and points at the offer; the key never goes as text without a choice.
-    await click(button('Send message'))
-    expect(fake.calls.some(([name]) => name === 'send')).toBe(false)
-    expect(host.querySelector('[role="alert"]')?.textContent).toContain('looks like a key')
-    expect(host.textContent).toContain('on Laptop for Inbox helper only')
-    await click(button('Keep as secret'))
+    expect(host.querySelector('.composer-key-hint')?.textContent).toContain('Looks like a key.')
+    await click(button('Save as secret'))
     await settle()
     const shared = fake.calls.find(([name]) => name === 'shareSecrets')!
     expect(shared[1]).toBe('n_laptop:b_inbox')
@@ -572,7 +569,7 @@ describe('the chat of a bot of another computer', () => {
     vi.mocked(fake.client.shareSecrets).mockImplementationOnce(() => new Promise((resolve) => { answer = resolve as never }))
     await open(remote())
     await type(box()!, `Use ${key} please`)
-    await click(button('Keep as secret'))
+    await click(button('Save as secret'))
     await act(async () => useBotsStore.getState().activate('p2'))
     await act(async () => answer({ shareId: 'share-1', threadId: 't', names: ['OPENAI_API_KEY'], createdAt: AT, botId: 'n_laptop:b_inbox', state: 'saved' }))
     await settle()
@@ -585,8 +582,7 @@ describe('the chat of a bot of another computer', () => {
     const key = 'ghp_' + 'A'.repeat(40)
     await open(remote())
     await type(box()!, key)
-    await click(button('Send as text'))
-    await click(button('Send message'))
+    await click(button('Send as is'))
     await settle()
     expect(fake.calls.find(([name]) => name === 'send')?.[2]).toBe(key)
     expect(fake.calls.some(([name]) => name === 'shareSecrets')).toBe(false)

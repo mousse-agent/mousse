@@ -325,6 +325,16 @@ export function validateRemoteParams(
       if (Object.hasOwn(p, 'value') && typeof p.value !== 'string') throw new NetError('bad_request')
       if (!(SECRET_KEEPS as readonly unknown[]).includes(p.keep)) throw new NetError('bad_request')
       break
+    case 'secrets.keepPasted':
+      // The key's own checks run in `MmsBackend`, answered as `{ ok: false, code: 'invalid' }` in words that never
+      // repeat it. Here only the shape of the call: one thread or one bot, a known keep.
+      keys(['keep'], ['threadId', 'botId', 'value'])
+      if (Object.hasOwn(p, 'threadId') === Object.hasOwn(p, 'botId')) throw new NetError('bad_request')
+      if (Object.hasOwn(p, 'threadId')) text('threadId')
+      else text('botId')
+      if (Object.hasOwn(p, 'value') && typeof p.value !== 'string') throw new NetError('bad_request')
+      if (!(SECRET_KEEPS as readonly unknown[]).includes(p.keep)) throw new NetError('bad_request')
+      break
     case 'secrets.requests.decline':
     case 'secrets.requests.useSaved':
     case 'orchestrator.dismissQuestions':

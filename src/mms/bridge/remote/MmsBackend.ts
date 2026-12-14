@@ -1,3 +1,4 @@
+import { PastedKeyError, checkPastedKey, keepPastedKey } from '../../secrets/keepPasted'
 import { checkoutLinkWithinPermission, readCheckoutLink } from '../../../shared/projectCheckoutLink'
 import { realpathSync, statSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
@@ -242,6 +243,8 @@ export class MmsRemoteBackend implements RemoteBackendPort {
     // `usage.history` uses `agent` for its provider filter, validated by `dto.ts` against `USAGE_AGENT_LABELS`.
     if (method === 'usage.history') validateRemoteParams('usage.history', params)
     else if (Object.hasOwn(params, 'agent')) throw new NetError('bad_request', `${method} does not take agent.`)
+    // A thread outside what this device may see is refused like any unknown thread, in words, as `not_found`.
+    if (method === 'secrets.keepPasted') return this.keepPasted(params, caller)
     if (typeof params.threadId === 'string' && !this.remoteThread(params.threadId))
       throw new NetError('stream_unknown', 'Thread is outside this profile inventory.')
     if (
@@ -315,6 +318,36 @@ export class MmsRemoteBackend implements RemoteBackendPort {
       if (error instanceof SecretRequestError) return { ok: false, code: error.code, error: error.message }
       if (error instanceof NetError) throw error
       // Anything else (a disk error while saving) is reported by kind only.
+      throw new NetError('internal', 'The secret could not be saved. Nothing was stored.')
+    }
+  }
+  /**
+   * A key pasted on the device, kept as at a window here: granted to the thread named, or to the bot's home. Every
+   * refusal is `{ ok: false, code, error }` in words that never repeat the key; nothing of it is logged.
+   */
+  private keepPasted(params: Record<string, unknown>, caller?: { node: NodeId }): unknown {
+    try {
+      const checked = checkPastedKey(params)
+      // A bot takes a key only from a device that may reach its bots and this bot, as the bot API checks.
+      if (typeof checked.botId === 'string') {
+        const reach = this.services.botReach
+        let level: string
+        try { level = caller && reach ? reach.level(caller.node) : 'off' } catch { level = 'off' }
+        if (level === 'off') return { ok: false, code: 'forbidden', error: "This computer doesn't let this device reach its bots." }
+        if (!reach!.canReach(checked.botId, caller!.node)) return { ok: false, code: 'not_found', error: 'This bot is no longer here.' }
+      }
+      const bots = this.services.personalBots
+      return { ok: true, name: keepPastedKey({
+        vault: this.services.secretVault,
+        homeFor: (botId) => {
+          if (!bots) throw new PastedKeyError('not_found', 'Bots are not available here.')
+          try { return bots.service.secretHome(botId) }
+          catch { throw new PastedKeyError('not_found', 'This bot is no longer here.') }
+        },
+        threadExists: (threadId) => Boolean(this.remoteThread(threadId))
+      }, checked).name }
+    } catch (error) {
+      if (error instanceof PastedKeyError) return { ok: false, code: error.code, error: error.message }
       throw new NetError('internal', 'The secret could not be saved. Nothing was stored.')
     }
   }
