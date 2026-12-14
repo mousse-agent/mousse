@@ -15680,7 +15680,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * its bots, when the owner sends it there (`BotRouter.offerSend`). Nothing is sent from here: the owner's computer
    * reads the offer on the chat stream it opened. Refused, in words for the bot: any other turn (work, a schedule, a
    * wake, another bot's message, a message written on this computer), a device that takes no offers (a phone, an older
-   * Mousse) or no longer reaches the bot, an empty or too long message, or more than `MAX_OFFERS_PER_TURN` in one turn.
+   * Mousse) or no longer reaches the bot, an empty or too long message, more than `MAX_OFFERS_PER_TURN` in one turn, or
+   * `to` naming a bot the owner tagged on another computer (`taggedElsewhere`), whose message goes there by itself.
    *
    * `requestKey` (the call's key): a retry under it is the same offer (`replayed`), never a second row.
    */
@@ -15712,6 +15713,11 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         if (kept.botId !== botId) throw new BotEngineError('client_request_id_conflict', 'This clientRequestId was used for another offer. Nothing was offered.')
         return { offerId, computer, replayed: true as const }
       }
+      // A bot the owner tagged with a chip for another computer (no bot here by its id) is on neither this computer nor
+      // the one they wrote from, whose window offers no chip of its own bots here: an offer would show the bots of the
+      // wrong computer. Their message goes to it through the outbox (`queueOwnerTags`), unless it was not kept there.
+      const tagged = to ? this.taggedElsewhere(botId, row.id).find((tag) => tag.name.toLowerCase() === to.toLowerCase()) : undefined
+      if (tagged) throw new BotEngineError('offer_tagged_elsewhere', this.taggedElsewhereWords(botId, tagged))
       if (this.store.countMessagesWithPrefix(row.id, OFFER_ROW_PREFIX) >= MAX_OFFERS_PER_TURN)
         throw new BotEngineError('invalid_params', `You offered ${MAX_OFFERS_PER_TURN} messages in this turn already. Nothing more was offered: put what is left in one of them next time.`)
       // Stamped from the turn, never from the bot: the run token of the message that started it (a grant's, on the device
@@ -15725,6 +15731,34 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       this.chat.post({ id, botId, author: 'bot', kind: 'notice', text: offerRowText(computer), cards: [card], activationId: row.id, lane: 'chat' })
       return { offerId, computer }
     })
+  }
+
+  /**
+   * The bots the owner's messages in turn `activationId` of bot `botId` tag with a chip of a bot of another computer: the
+   * name, spaces folded, and whether that message waits in the outbox for its computer (`queueOwnerTags` keeps none while
+   * the bot's switch is off or its outbox is full).
+   */
+  private taggedElsewhere(botId: string, activationId: string): Array<{ name: string; queued: boolean }> {
+    const rows = this.store.all("SELECT id, text FROM bot_messages WHERE activation_id = ? AND author = 'owner'", activationId) as Array<{ id: string; text: unknown }>
+    return rows.flatMap((row) => {
+      const queued = Boolean(this.outboxEntry(botId, uuidFrom(`owner-tag:${botId}:${row.id}`)))
+      return taggedBots(String(row.text ?? '')).flatMap((tag) => {
+        const ref = parseQualifiedId(tag.id)
+        return ref && !this.store.registry(ref.id) ? [{ name: tag.name.replace(/\s+/g, ' ').trim(), queued }] : []
+      })
+    })
+  }
+
+  /**
+   * Why `bot_offer` offers nothing for `tagged`: their message goes there by itself, with `thread_send` to add to it
+   * unless a bot of this computer's list has that name (it would take the send); or, when it was not kept, it can't go.
+   */
+  private taggedElsewhereWords(botId: string, tagged: { name: string; queued: boolean }): string {
+    const { name } = tagged
+    if (!tagged.queued) return `Your owner tagged ${name} on another computer, and this computer can't pass a message to it now. Nothing was offered: tell your owner plainly that ${name} can't be reached from here.`
+    const listed = this.otherBots(botId).some((bot) => bot.name.replace(/\s+/g, ' ').trim().toLowerCase() === name.toLowerCase())
+    const more = listed ? 'Nothing was offered: tell your owner their message went to it.' : `To add something, use thread_send to bot:${name}: it waits until that computer picks it up. Nothing was offered.`
+    return `Your owner tagged ${name} on another computer, and their message goes to ${name} there by itself, so there is nothing to offer. ${more}`
   }
 
   /**

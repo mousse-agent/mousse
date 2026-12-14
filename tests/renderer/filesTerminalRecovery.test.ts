@@ -313,18 +313,7 @@ describe('Documents', () => {
     expect(host.querySelector('[role="alert"]')?.textContent).toBe('Couldn’t copy the Markdown')
   })
 
-  it('switches and closes the exact document from the keyboard', async () => {
-    useAppStore.setState({ documentTabs: [...docs, { id: 'd3', title: 'Spec', markdown: 'spec' }] as never, activeThreadId: null, activeDocumentTabByThread: { __standalone__: 'd1' } })
-    await act(async () => root.render(createElement(DocumentPanel)))
-    tabButtons()[0].focus()
-    await press(tabButtons()[0], 'ArrowRight')
-    expect(useAppStore.getState().activeDocumentTabByThread.__standalone__).toBe('d2')
-    await press(tabButtons()[1], 'Delete')
-    await flush()
-    expect(useAppStore.getState().documentTabs.map((tab) => tab.id)).toEqual(['d1', 'd3'])
-    expect(document.activeElement?.textContent).toBe('Spec')
-    expect(host.querySelector('.document-preview-body')?.textContent).toBe('spec')
-  })
+  // Switching and closing documents from the keyboard is the panel's tab strip's now (#3162): tests/renderer/panelMenuLoading.test.ts.
 })
 
 describe('terminal held on another computer', () => {
