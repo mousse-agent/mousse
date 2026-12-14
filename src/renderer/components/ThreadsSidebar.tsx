@@ -416,16 +416,20 @@ export function ThreadCardBody({
           <span className="threads-sidebar-skeleton" aria-label="Generating title" />
         ) : (
           <span className="threads-sidebar-card-title" onDoubleClick={onStartRename} onMouseEnter={unsent ? undefined : tooltipIfTruncated(fullTitle)}>
-            {isRegeneratingTitle && <TitleRegenerationStatus />}
-            {thread.localOnly && <Lock size={11} strokeWidth={2} className="thread-private-icon" aria-label="Private" />}
-            {thread.expiresAt && <ThreadExpiryIcon expiresAt={thread.expiresAt} size={11} />}
-            {titlePending ? (
-              <span ref={pause} className={shimmerAnimations ? 'threads-sidebar-card-title-text provisional an-text-shimmer an-text-shimmer--active' : 'threads-sidebar-card-title-text provisional'}>{thread.name}</span>
-            ) : unsent ? (
-              <UnsentChatText threadId={threadId} />
-            ) : (
-              thread.name
-            )}
+            {/* One inline run: a link's card cuts the title at three lines, and there every child of the title would
+                stack on a line of its own, so the lock and clock flow before the text inside this one. */}
+            <span className="threads-sidebar-card-title-run">
+              {isRegeneratingTitle && <TitleRegenerationStatus />}
+              {thread.localOnly && <Lock size={11} strokeWidth={2} className="thread-private-icon" aria-label="Private" />}
+              {thread.expiresAt && <ThreadExpiryIcon expiresAt={thread.expiresAt} size={11} />}
+              {titlePending ? (
+                <span ref={pause} className={shimmerAnimations ? 'threads-sidebar-card-title-text provisional an-text-shimmer an-text-shimmer--active' : 'threads-sidebar-card-title-text provisional'}>{thread.name}</span>
+              ) : unsent ? (
+                <UnsentChatText threadId={threadId} />
+              ) : (
+                thread.name
+              )}
+            </span>
           </span>
         )}
         {preview && !isRenaming && !isGeneratingTitle && <ThreadReplyPreview text={preview} className="threads-sidebar-card-preview" />}

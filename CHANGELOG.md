@@ -7,6 +7,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - A document or applet in the side panel shows one tab, not a second row of the same tab, and its tab icon says what it is.
+- A private or expiring thread's lock and clock now sit before its title in its card, not on lines of their own.
 - Settings, Speech picks which computer to set up from a dropdown instead of a row of tabs.
 - A bot can ask you to step in on its browser page, such as to type a code, and your phone shows it.
 - Files you send in a thread show as tiles in one scrolling row: a PDF shows its first page, a sound plays in place.
