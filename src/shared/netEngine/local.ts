@@ -539,7 +539,10 @@ export const ENGINE_FEATURES = [
   // An in-person link pairs with its host's short device id confirmed (`join {arrival: "link", confirmed}`).
   'confirmed-link',
   // Why a relayed path stays relayed (`path.direct`), and a connection's round trip (`conn.rtt {conn}` → `{ms}`).
-  'direct-status'
+  'direct-status',
+  // Phones on this computer's Mousse Plus account get in with no pairing (`account.status`, `account.devices`,
+  // `source` on grant rows); mousse-net docs/account-trust-design.md §8.2.
+  'account-access'
 ] as const
 export type EngineFeature = (typeof ENGINE_FEATURES)[number]
 
@@ -636,6 +639,36 @@ export interface NetEnginePlusPool {
   used?: number
   available?: number
   debt?: number
+}
+
+/** A phone (client app) on this computer's Mousse Plus account, which gets in with no pairing. */
+export interface NetEngineAccountPhone {
+  /** Its endpoint identity (hex). */
+  identity: string
+  /** What it runs on, as Plus lists it (`android`, `ios`, …). */
+  platform: string
+  /** The name its grant carries here, when it has one. */
+  name?: string
+  /** A connection from it is up now. */
+  connected: boolean
+  /** It is also paired with this computer, so that pairing's grant serves it. */
+  paired: boolean
+  /** When it joined the account while this computer watched (Unix ms); absent for one on the list from the start. */
+  joinedAt?: number
+}
+
+/**
+ * Account access as the helper says it (`account.status`): `active`, the list is current; `error`, the last round with
+ * Plus failed and the list counts until `notAfter`; `signed_out`; `unsupported`, the Plus server has no account
+ * access; `key_changed`, sign in again; `off`.
+ */
+export interface NetEngineAccount {
+  state: 'off' | 'signed_out' | 'unsupported' | 'active' | 'key_changed' | 'error'
+  /** Until when the list in force lets phones in (Unix seconds). */
+  notAfter?: number
+  /** Why, with `error`. */
+  why?: string
+  phones: NetEngineAccountPhone[]
 }
 
 /** Mousse Plus as this computer's helper sees it (Phase 4, M16). */
@@ -780,6 +813,8 @@ export interface NetEngineStatus {
   scanIntervalMs?: number
   /** Mousse Plus, once the helper said. */
   plus?: NetEnginePlus
+  /** Phones on this computer's Mousse Plus account, when the helper lets them in (`account-access`). */
+  account?: NetEngineAccount
   /** The Plus address Labs → Advanced shows and sets (`netEngine.plusAddress {address}`). */
   plusAddress?: NetEnginePlusAddress
   /** "Remove on all my hosts": what was sent, and the questions waiting. */
