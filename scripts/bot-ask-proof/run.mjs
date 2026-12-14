@@ -158,7 +158,10 @@ try {
   bot = (await must('bots.create', { look: { colour: 'blue', accessory: 'none' }, name: 'Askbot', description: 'Asks you to step in on its page.', clientRequestId: randomUUID(), slots: { talk: pick, light: pick, medium: pick, hard: pick } }, 90_000)).bot
   note(`bot ${bot.id} home ${bot.homeThreadId}`)
   await sleep(2000)
-  await page.getByText('Askbot', { exact: true }).first().click({ timeout: 30_000 })
+  // The bot's chat, as the owner opens it: the sidebar's Chats, then its row.
+  const chatsTab = page.getByText('Chats', { exact: true }).first()
+  if (await chatsTab.isVisible({ timeout: 10_000 }).catch(() => false)) { await chatsTab.click(); note('opened Chats'); await sleep(1500) }
+  let inChat = await page.getByText('Askbot', { exact: true }).first().click({ timeout: 30_000 }).then(() => true, (error) => { note(`no Askbot row: ${error.message.split('\n')[0]}`); return false })
   await sleep(2000)
   await probe('1. before: no tab')
   await shot('before')
@@ -167,10 +170,12 @@ try {
   const before = (await chat()).length
   const text = `Open https://example.com/ and ask me: ${REASON}`
   const box = page.getByRole('textbox').last()
-  await box.click()
-  await box.fill(text)
-  await shot('typed')
-  await page.keyboard.press('Enter')
+  if (inChat) inChat = await (async () => { await box.click({ timeout: 10_000 }); await box.fill(text); await shot('typed'); await page.keyboard.press('Enter'); return true })().catch((error) => { note(`typing failed: ${error.message.split('\n')[0]}`); return false })
+  await sleep(3000)
+  if (!inChat || (await chat()).length === before) {
+    await must('bots.chat.send', { botId: bot.id, text, clientRequestId: randomUUID() })
+    note('sent through the service (bots.chat.send): the composer path did not')
+  }
   note(`asked: ${text}`)
   const reply = await waitFor(async () => (await chat()).slice(before).find((message) => /I need you on the page|xdev/.test(JSON.stringify(message))), 180_000, 1000)
   note(`reply: ${reply ? JSON.stringify(reply).slice(0, 1200) : '(none in 180 s)'}`)
