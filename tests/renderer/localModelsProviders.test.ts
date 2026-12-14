@@ -269,6 +269,24 @@ describe('Settings → Providers: local model servers', () => {
       expect(dialogOpen()).toBe(false)
     })
 
+    it('keeps the key for another path at the same address, and never sends it to another address', async () => {
+      local.connect.mockResolvedValue({ ok: false, problem: 'not_a_model_server', message: 'Not a model list.' })
+      await openEndpoint()
+      await type('Base URL', 'https://api.example.com')
+      await type('API key', 'sk-hosted')
+      await click(button('Connect'))
+      // The base needed its /v1: the same API, so its key stays.
+      await type('Base URL', 'https://api.example.com/v1')
+      await click(button('Connect'))
+      expect(local.connect).toHaveBeenLastCalledWith({ address: 'https://api.example.com/v1', apiKey: 'sk-hosted', hosted: true })
+      // Another host is another API: the key is cleared, not sent there.
+      await type('Base URL', 'https://other.example.net/v1')
+      expect(document.body.querySelector<HTMLInputElement>('input[aria-label="API key"]')?.value).toBe('')
+      await click(button('Connect'))
+      expect(local.connect).toHaveBeenLastCalledWith({ address: 'https://other.example.net/v1', hosted: true })
+      expect(instances.add).not.toHaveBeenCalled()
+    })
+
     it('an API that answers 401 to a blank key says it needs its key, and nothing is added', async () => {
       local.connect.mockResolvedValueOnce({ ok: false, problem: 'needs_key', message: 'This API needs its key.' })
       await openEndpoint()
