@@ -16,6 +16,8 @@ export type PanelTarget =
 
 /** What a bot's chat tells the panel: who, whether its panel is open, and whether its browser is full screen. */
 export interface BotPanelBinding {
+  /** The profile the chat shows in: a bot's panel and its preview's dismissal are that profile's own. */
+  profileId: string
   botId: string
   homeThreadId: string | null
   remote: boolean
@@ -36,12 +38,16 @@ interface PanelTargetState {
   bind(binding: BotPanelBinding): void
   unbind(botId: string): void
   setSlot(slot: HTMLElement | null): void
-  dismissPreview(botId: string): void
-  showPreview(botId: string): void
+  /** By profile and bot (`previewKey`): another profile's dismissal of the same bot is its own. */
+  dismissPreview(profileId: string, botId: string): void
+  showPreview(profileId: string, botId: string): void
 }
 
 const same = (a: BotPanelBinding | null, b: BotPanelBinding) =>
-  a !== null && a.botId === b.botId && a.homeThreadId === b.homeThreadId && a.remote === b.remote && a.open === b.open && a.fullScreen === b.fullScreen
+  a !== null && a.profileId === b.profileId && a.botId === b.botId && a.homeThreadId === b.homeThreadId && a.remote === b.remote && a.open === b.open && a.fullScreen === b.fullScreen
+
+/** A dismissal's key: the profile and the bot. */
+export const previewKey = (profileId: string, botId: string) => `${profileId}\n${botId}`
 
 const without = (record: Readonly<Record<string, true>>, key: string) => {
   if (!record[key]) return record
@@ -58,13 +64,17 @@ export const usePanelTargetStore = create<PanelTargetState>((set, get) => ({
     const before = get().bot
     if (same(before, binding)) return
     // The panel closing after it was open ends the bot's dismissal: the preview follows the bot again.
-    const cycled = before?.botId === binding.botId && before.open && !binding.open
-    set({ bot: binding, ...(cycled ? { previewDismissed: without(get().previewDismissed, binding.botId) } : {}) })
+    // Only that profile's own panel cycle counts: a switch of profile or bot is not one.
+    const cycled = before?.botId === binding.botId && before.profileId === binding.profileId && before.open && !binding.open
+    set({ bot: binding, ...(cycled ? { previewDismissed: without(get().previewDismissed, previewKey(binding.profileId, binding.botId)) } : {}) })
   },
   unbind: (botId) => { if (get().bot?.botId === botId) set({ bot: null }) },
   setSlot: (slot) => { if (get().slot !== slot) set({ slot }) },
-  dismissPreview: (botId) => { if (!get().previewDismissed[botId]) set({ previewDismissed: { ...get().previewDismissed, [botId]: true } }) },
-  showPreview: (botId) => { const next = without(get().previewDismissed, botId); if (next !== get().previewDismissed) set({ previewDismissed: next }) }
+  dismissPreview: (profileId, botId) => {
+    const key = previewKey(profileId, botId)
+    if (!get().previewDismissed[key]) set({ previewDismissed: { ...get().previewDismissed, [key]: true } })
+  },
+  showPreview: (profileId, botId) => { const next = without(get().previewDismissed, previewKey(profileId, botId)); if (next !== get().previewDismissed) set({ previewDismissed: next }) }
 }))
 
 /**

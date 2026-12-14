@@ -2,7 +2,7 @@ import { useEffect, useState, type RefObject } from 'react'
 import type { InAppBrowserThumbnail } from '../../../shared/browser/inApp'
 import { botHasNativeBrowser, botPreviewTab, botTabHolderLabel } from '../../lib/botNativeBrowser'
 import { useAppStore } from '../../stores/appStore'
-import { usePanelTargetStore } from '../../stores/panelTargetStore'
+import { previewKey, usePanelTargetStore } from '../../stores/panelTargetStore'
 import type { BotSummary } from '../../../shared/bots/personal/chat'
 import { BOT_BROWSER_PREVIEW_WATCH, type BotBrowserView } from '../../../shared/bots/personal/browser'
 import { botBrowserKit, useBotBrowserStore, useBotBrowserStream, useBotBrowserWatch, type BotBrowserStream } from '../../stores/botBrowserStore'
@@ -34,8 +34,22 @@ function pageAddress(url: string | undefined): URL | undefined {
 // (panelTargetStore), or the owner shows the preview again.
 
 /** The bot's side panel is open (any of its tabs): the preview gives way to it, and takes no pictures meanwhile. */
-const usePanelOpen = (botId: string) => usePanelTargetStore((s) => s.bot?.botId === botId && s.bot.open)
-const usePreviewDismissed = (botId: string) => usePanelTargetStore((s) => Boolean(s.previewDismissed[botId]))
+// Both are this window's profile's: another profile's panel or dismissal of the same bot never counts here.
+const usePanelOpen = (botId: string) => {
+  const profileId = useAppStore((s) => s.profileId)
+  return usePanelTargetStore((s) => s.bot?.botId === botId && s.bot.profileId === profileId && s.bot.open)
+}
+const usePreviewDismissed = (botId: string) => {
+  const profileId = useAppStore((s) => s.profileId)
+  return usePanelTargetStore((s) => Boolean(s.previewDismissed[previewKey(profileId, botId)]))
+}
+/** Dismisses or shows the preview for the profile on screen now. */
+const setPreviewDismissed = (botId: string, dismissed: boolean) => {
+  const profileId = useAppStore.getState().profileId
+  const store = usePanelTargetStore.getState()
+  if (dismissed) store.dismissPreview(profileId, botId)
+  else store.showPreview(profileId, botId)
+}
 
 const POSITION_KEY = 'mousse.botBrowserPreviewPosition'
 
@@ -90,8 +104,8 @@ function BotTabPreview({ bot, homeThreadId }: { bot: BotSummary; homeThreadId: s
     }}
     // Dismissing only hides the preview on this desktop: the page stays open, in the side panel's tab and for the bot.
     // Closing a page is the tab's Close alone.
-    onDismiss={() => usePanelTargetStore.getState().dismissPreview(bot.id)}
-    onShow={() => usePanelTargetStore.getState().showPreview(bot.id)} />
+    onDismiss={() => setPreviewDismissed(bot.id, true)}
+    onShow={() => setPreviewDismissed(bot.id, false)} />
 }
 
 type TabPicture = InAppBrowserThumbnail & { at: number; pageKey: string; tabId: string }
@@ -177,8 +191,8 @@ function WatchedBotPreview({ bot, anchor }: {
     onExpand={() => useBotBrowserStore.getState().openPane(bot.id)}
     // Dismissing only hides the preview on this desktop: the page stays open, in the side panel's tab and for the bot.
     // Closing a page is the tab's Close alone.
-    onDismiss={() => usePanelTargetStore.getState().dismissPreview(bot.id)}
-    onShow={() => usePanelTargetStore.getState().showPreview(bot.id)} />
+    onDismiss={() => setPreviewDismissed(bot.id, true)}
+    onShow={() => setPreviewDismissed(bot.id, false)} />
 }
 
 /**

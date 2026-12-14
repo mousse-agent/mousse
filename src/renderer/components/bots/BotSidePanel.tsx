@@ -594,7 +594,7 @@ export function BotSidePanel({ bot, state, browser, folder, file, opened = 0, on
 
   // The one app panel serves this bot while its chat shows: it opens and closes with this panel's state, and its
   // browser's full screen takes the chat's place there.
-  const binding = { botId: bot.id, homeThreadId: bot.homeThreadId ?? null, remote: Boolean(bot.lives), open, fullScreen }
+  const binding = { profileId, botId: bot.id, homeThreadId: bot.homeThreadId ?? null, remote: Boolean(bot.lives), open, fullScreen }
   const bind = usePanelTargetStore((s) => s.bind)
   useLayoutEffect(() => { bind(binding) })
   const boundBot = useRef(bot.id)

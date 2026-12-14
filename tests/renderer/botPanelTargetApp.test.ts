@@ -95,7 +95,7 @@ const panel = () => host.querySelectorAll<HTMLElement>('main.main-area')
 const panelOpen = () => !panel()[0]!.classList.contains('keep-mounted-layout-inactive')
 const divider = () => host.querySelector<HTMLElement>('.resizer[aria-label="Resize panels"]')
 const chats = () => host.querySelector<HTMLElement>('[data-testid="chats"]')!.closest<HTMLElement>('.keep-mounted-pane')!
-const bot = (changes: Partial<{ open: boolean; fullScreen: boolean }> = {}) => ({ botId: 'noobesh', homeThreadId: 'home_1', remote: false, open: true, fullScreen: false, ...changes })
+const bot = (changes: Partial<{ open: boolean; fullScreen: boolean }> = {}) => ({ profileId: 'p1', botId: 'noobesh', homeThreadId: 'home_1', remote: false, open: true, fullScreen: false, ...changes })
 
 beforeEach(() => {
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })

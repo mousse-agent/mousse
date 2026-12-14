@@ -333,4 +333,30 @@ describe("a bot's tabs in the one app panel", () => {
     await settle()
     expect(current()).toBe('Files')
   })
+
+  it('keeps a dismissed preview of the same bot to its own profile, until that profile\'s panel opens and closes', async () => {
+    await open()
+    await click(button('Dismiss browser preview'))
+    expect(button('Show browser preview')).toBeDefined()
+    // Profile 2, the same bot: its preview shows, and its own panel cycle leaves profile 1's dismissal alone.
+    await act(async () => useAppStore.setState({ profileId: 'p2' }))
+    await settle()
+    expect(button('Dismiss browser preview')).toBeDefined()
+    await click(button('Show side panel'))
+    await click(button('Hide side panel'))
+    await click(button('Dismiss browser preview'))
+    // Back in profile 1 (remounted as on a profile switch): still dismissed there.
+    await act(async () => root.render(null))
+    await act(async () => useAppStore.setState({ profileId: 'p1' }))
+    await act(async () => root.render(createElement(Workspace)))
+    await settle()
+    expect(button('Show browser preview')).toBeDefined()
+    // Profile 1's own open and close ends its dismissal; profile 2's stays.
+    await click(button('Show side panel'))
+    await click(button('Hide side panel'))
+    expect(button('Dismiss browser preview')).toBeDefined()
+    await act(async () => useAppStore.setState({ profileId: 'p2' }))
+    await settle()
+    expect(button('Show browser preview')).toBeDefined()
+  })
 })

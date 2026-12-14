@@ -246,7 +246,7 @@ describe("the preview of a bot's browser above its chat", () => {
     await flush()
     expect(labelled('Dismiss browser preview')).toBeUndefined()
     // The bot's side panel opens (on any tab: here Agent settings) and closes: the preview follows the tab again.
-    const binding = { botId: 'quiet', homeThreadId: HOME, remote: false, fullScreen: false }
+    const binding = { profileId: useAppStore.getState().profileId, botId: 'quiet', homeThreadId: HOME, remote: false, fullScreen: false }
     act(() => usePanelTargetStore.getState().bind({ ...binding, open: true }))
     expect(labelled('Show browser preview')).toBeUndefined()
     expect(labelled('Dismiss browser preview')).toBeUndefined()
