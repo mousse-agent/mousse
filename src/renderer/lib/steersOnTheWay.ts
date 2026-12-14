@@ -1,4 +1,5 @@
 import type { ChatImageAttachment, ChatMessage, TurnState } from '../../shared/types'
+import { sameSentMessage } from './routedSendContent'
 
 /**
  * A steer sent here that the transcript does not show yet: painted in the reply at the click, so the message never
@@ -30,10 +31,13 @@ export function turnTakesSteer(state: Pick<TurnState, 'phase' | 'turnId'> | unde
   return state.phase === 'thinking' || state.phase === 'streaming' || state.phase === 'tool_running' || (state.phase === 'awaiting_input' && Boolean(state.turnId))
 }
 
-/** User messages with these words, shown or not (a copy a Stop withdrew still counts: it landed once). */
+/**
+ * User messages with these words, shown or not (a copy a Stop withdrew still counts: it landed once). The copy a thread on
+ * another computer saves names the computer of each thread link in it (`sameSentMessage`).
+ */
 export function countUserMessages(messages: readonly ChatMessage[], text: string): number {
   let count = 0
-  for (const message of messages) if (message.role === 'user' && message.content.trim() === text) count++
+  for (const message of messages) if (message.role === 'user' && sameSentMessage(text, message.content.trim())) count++
   return count
 }
 
