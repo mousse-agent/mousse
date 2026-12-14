@@ -1,4 +1,5 @@
 import { isQualifiedId, parseQualifiedId, qualifyId } from '../../../shared/threadRef'
+import { qualifyThreadLinks } from '../../../shared/bridge/routedIds'
 
 const isRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value)
 
@@ -50,7 +51,9 @@ function qualify(at: Context, value: unknown, key: string, depth: number): unkno
   if (!isRecord(value)) return value
   const out: Record<string, unknown> = {}
   for (const [name, inner] of Object.entries(value)) {
-    if (TEXT_KEYS.has(name)) out[name] = inner
+    // What the bot wrote names its computer's threads by their plain links: named with that computer, they open there.
+    if (name === 'text' && typeof inner === 'string' && isBotWritten(value)) out[name] = qualifyThreadLinks(inner, at.node)
+    else if (TEXT_KEYS.has(name)) out[name] = inner
     else if (name === 'computerKey' && typeof inner === 'string') continue
     else if (name === 'threadId' && typeof value.computerKey === 'string') {
       const named = furtherThread(at, inner, value.computerKey)
@@ -61,6 +64,14 @@ function qualify(at: Context, value: unknown, key: string, depth: number): unkno
     else out[name] = qualify(at, inner, name, depth + 1)
   }
   return out
+}
+
+/**
+ * A message of the bot's chat that the bot wrote. The owner's own messages keep their links: a link the person here
+ * wrote names a thread of this computer.
+ */
+function isBotWritten(value: Record<string, unknown>): boolean {
+  return typeof value.seq === 'number' && value.author === 'bot'
 }
 
 /**

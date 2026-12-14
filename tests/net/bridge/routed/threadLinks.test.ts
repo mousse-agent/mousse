@@ -1,7 +1,7 @@
 /**
  * Thread links in the transcript of a thread that runs on another computer. That computer's agent links its own threads
  * by their own ids (`mousse://thread/<id>`); read here they are qualified with that computer, so the link opens the
- * thread instead of saying "That thread is no longer here". A link a person here wrote to a thread of this computer
+ * thread instead of saying it can't be found on this computer. A link a person here wrote to a thread of this computer
  * reaches the owner qualified with this computer, so the owner's agent does not take it for one of its own. A link that
  * names its computer keeps it both ways, this computer's and the owner's too: it is read on that computer or not at all,
  * never as a plain id another computer might list. A run's final reply, which agents here read and may send back, is named the same way.

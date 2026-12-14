@@ -164,12 +164,12 @@ describe('a thread link in a bot\'s message', () => {
     await show('See <mousse://thread/t-gone>.')
     await act(async () => {})
     const [link] = links()
-    expect(said(link!)).toEqual(['A thread', 'That thread is no longer here.'])
+    expect(said(link!)).toEqual(['A thread', 'Couldn’t find that thread on this computer. It may have been deleted.'])
     expect(link!.getAttribute('aria-label')).toBe('Thread, Deleted')
     expect(link!.getAttribute('aria-disabled')).toBe('true')
     await click(link!)
     expect(select).not.toHaveBeenCalled()
-    expect(document.body.textContent).toContain('That thread is no longer here.')
+    expect(document.body.textContent).toContain('Couldn’t find that thread on this computer. It may have been deleted.')
   })
 
   it.each([false, true])('opens a hidden worker with an engine-only profile (early click: %s)', async (earlyClick) => {
@@ -319,7 +319,7 @@ describe('a thread link to a thread the window does not list', () => {
     expect(link!.getAttribute('title')).toBe('This thread can’t be reached now. Click to try again.')
     await click(link!)
     expect(select).not.toHaveBeenCalled()
-    expect(document.body.textContent).toContain('This thread can’t be reached now. Try again in a moment.')
+    expect(document.body.textContent).toContain('Couldn’t reach that thread on this computer. Try again in a moment.')
   })
 
   /** Each `threads.get` waits until the test answers it. */
@@ -375,18 +375,22 @@ describe('a live thread link whose thread then fails to open', () => {
   const render = (content: string) => act(() => root.render(createElement('div', null, createElement(Markdown, { content }), createElement(ToastHost))))
   const refused = vi.fn(async () => { throw new Error('Desk did not answer') })
 
+  // The toast names the computer the thread was looked for on: by its name when this computer knows it.
+  const GONE = 'Couldn’t find that thread on Desk. It may have been deleted.'
   it.each([
-    ['its service could not be asked', async () => { throw new Error('offline') }, 'This thread can’t be reached now. Try again in a moment.'],
-    ['its service says it no longer has it', async () => null, 'That thread is no longer here.']
-  ])('says gone only when its service says so: %s', async (_case, get, said) => {
+    ['its service could not be asked', async () => { throw new Error('offline') }, 'Couldn’t reach that thread on Desk. Try again in a moment.', true],
+    ['its service says it no longer has it', async () => null, GONE, true],
+    ['its service says it no longer has it, its computer unnamed here', async () => null, 'Couldn’t find that thread on another computer. It may have been deleted.', false]
+  ])('says gone only when its service says so: %s', async (_case, get, said, named) => {
     installPreload(fake, { threads: { select: refused, get: vi.fn(get) } })
     useAppStore.setState({ threads: [{ ...thread(`${DESK}:t-plan`, 'Plan the trip'), node: DESK }] })
+    useComputersStore.setState({ loaded: true, byNode: named ? { [DESK]: { name: 'Desk' } } as never : {} })
     render(`mousse://thread/${DESK}:t-plan`)
     await click(links()[0]!)
     await act(async () => {})
     expect(refused).toHaveBeenCalledWith(`${DESK}:t-plan`)
     expect(document.body.textContent).toContain(said)
-    if (said !== 'That thread is no longer here.') expect(document.body.textContent).not.toContain('That thread is no longer here.')
+    if (said !== GONE) expect(document.body.textContent).not.toContain(GONE)
   })
 })
 
