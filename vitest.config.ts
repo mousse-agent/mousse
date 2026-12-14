@@ -4,11 +4,13 @@ import { defineConfig } from 'vitest/config'
 // Resource membership is an audited inventory, not a search over test source text.
 // Resource groups run sequentially so different worker budgets cannot overlap.
 const lanes = JSON.parse(readFileSync(new URL('./tests/test-lanes.json', import.meta.url), 'utf8')) as {
-  process: string[]; serviceTls: string[]; daemon: string[]; browser: string[]
+  process: string[]; serviceTls: string[]; daemon: string[]; browser: string[]; clipboard: string[]
 }
 const processTests = lanes.process
 const heavyTests = [...lanes.serviceTls, ...lanes.daemon, ...lanes.browser]
-const budgetedTests = [...processTests, ...heavyTests]
+// They share one OS clipboard, so one runs at a time.
+const clipboardTests = lanes.clipboard
+const budgetedTests = [...processTests, ...heavyTests, ...clipboardTests]
 
 const shared = {
   environment: 'node',
@@ -65,6 +67,15 @@ export default defineConfig({
           include: heavyTests,
           maxWorkers: 2,
           sequence: { groupOrder: 2 }
+        }
+      },
+      {
+        test: {
+          ...shared,
+          name: 'clipboard',
+          include: clipboardTests,
+          maxWorkers: 1,
+          sequence: { groupOrder: 3 }
         }
       }
     ]

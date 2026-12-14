@@ -78,7 +78,7 @@ describe('Report', () => {
   it('opens a complete link without touching the clipboard', async () => {
     const opened: string[] = []
     const copied: string[] = []
-    const result = await openMemoryIssue(issue, { open: async (url) => { opened.push(url) }, copy: (text) => copied.push(text) })
+    const result = await openMemoryIssue(issue, { open: async (url) => { opened.push(url) }, copy: async (text) => { copied.push(text) } })
     expect(result).toEqual({ ok: true, url: issue.url, copied: false, complete: true })
     expect(opened).toEqual([issue.url])
     expect(copied).toEqual([])
@@ -86,11 +86,17 @@ describe('Report', () => {
 
   it('copies a report too long for the link, and one the browser would not open', async () => {
     const copied: string[] = []
-    const long = await openMemoryIssue({ ...issue, complete: false }, { open: async () => {}, copy: (text) => copied.push(text) })
+    const long = await openMemoryIssue({ ...issue, complete: false }, { open: async () => {}, copy: async (text) => { copied.push(text) } })
     expect(long).toMatchObject({ ok: true, copied: true, complete: false })
-    const failed = await openMemoryIssue(issue, { open: async () => { throw new Error('no browser') }, copy: (text) => copied.push(text) })
+    const failed = await openMemoryIssue(issue, { open: async () => { throw new Error('no browser') }, copy: async (text) => { copied.push(text) } })
     expect(failed).toMatchObject({ ok: false, copied: true })
     expect(copied).toEqual(['Service 150 MB', 'Service 150 MB'])
+  })
+
+  it('counts a copy that fails later as not copied', async () => {
+    const copy = () => new Promise<void>((_resolve, reject) => setImmediate(() => reject(new Error('clipboard locked'))))
+    expect(await openMemoryIssue({ ...issue, complete: false }, { open: async () => {}, copy })).toMatchObject({ ok: true, copied: false })
+    expect(await openMemoryIssue(issue, { open: async () => { throw new Error('no browser') }, copy })).toMatchObject({ ok: false, copied: false })
   })
 
   it('says so when the browser did not open, or the text went to the clipboard', async () => {

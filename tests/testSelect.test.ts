@@ -166,7 +166,7 @@ describe('change-based test selection plan', () => {
   it('keeps explicit resource lanes disjoint and names only existing tests', async () => {
     const { readFileSync, globSync } = await import('node:fs')
     const lanes = JSON.parse(readFileSync(new URL('./test-lanes.json', import.meta.url), 'utf8'))
-    const entries = ['process', 'serviceTls', 'daemon', 'browser'].flatMap((lane) => lanes[lane] as string[])
+    const entries = ['process', 'serviceTls', 'daemon', 'browser', 'clipboard'].flatMap((lane) => lanes[lane] as string[])
     expect(new Set(entries).size).toBe(entries.length)
     const files = new Set(globSync('tests/**/*.test.ts').map((file) => file.replaceAll('\\', '/')))
     for (const file of entries) expect(files.has(file), file).toBe(true)

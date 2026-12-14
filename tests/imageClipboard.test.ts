@@ -1,6 +1,6 @@
 /**
  * A picture the window draws reaches the clipboard through the window's `clipboard:writeImage` handler
- * (registerGuiIpc → writePngToClipboard in src/main/contextMenu.ts). Only PNG bytes the system can read are written;
+ * (registerGuiIpc → writePngToClipboard in src/main/contextMenu.ts → src/main/clipboard/systemClipboard.ts). Only PNG bytes the system can read are written;
  * anything else is refused and the clipboard is left alone. The real clipboard round trip, for every format and
  * address, is tests/renderer/image-clipboard-electron.test.ts.
  */
@@ -31,6 +31,7 @@ vi.mock('electron', () => ({
 }))
 
 import { registerGuiIpc, type GuiIpcServices } from '../src/main/ipc/registerGuiIpc'
+import { setSystemClipboardForTests, systemClipboard } from '../src/main/clipboard/systemClipboard'
 import { WindowRoles } from '../src/main/windows/windowRoles'
 import { PresentationState } from '../src/main/mms/PresentationState'
 
@@ -70,5 +71,16 @@ describe('clipboard:writeImage', () => {
   it.each(refused)('refuses %s', async (_what, bytes) => {
     await expect(writeImage(bytes)).rejects.toThrow("This picture can't be copied.")
     expect(electron.writeImage).not.toHaveBeenCalled()
+  })
+})
+
+describe('clipboard:writeImage when the clipboard fails', () => {
+  it('passes the failure on to the window, even when it comes later', async () => {
+    setSystemClipboardForTests({ ...systemClipboard(), writePng: () => new Promise((_resolve, reject) => setImmediate(() => reject(new Error('clipboard locked')))) })
+    try {
+      await expect(writeImage(png(1, 2, 3))).rejects.toThrow('clipboard locked')
+    } finally {
+      setSystemClipboardForTests()
+    }
   })
 })
