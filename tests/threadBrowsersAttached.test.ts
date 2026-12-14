@@ -36,7 +36,8 @@ function fake(backend: BrowserSessionRecord['backend'] = 'electron-attached') {
       lifecycle = owner === 'human' ? 'human-controlled' : 'agent-controlled'
       return { session: record() }
     },
-    humanInputs: async () => { calls.push('humanInputs'); return [{ applied: true }] }
+    humanInputs: async () => { calls.push('humanInputs'); return [{ applied: true }] },
+    ownerCloseTab: async (_context: unknown, sessionId: string, tabId: string) => { calls.push(`ownerCloseTab:${sessionId}:${tabId}`); return { tabs: [] } }
   }
   const views = new ThreadBrowsers({ profileId, browser: () => ({ sessions } as unknown as ThreadBrowserService), threadExists: (threadId) => threadId === THREAD, computerName: 'Test' })
   return { views, calls }
@@ -65,6 +66,16 @@ describe('a thread\'s in-app tab, seen from elsewhere', () => {
     const held = await views.hold(THREAD, 'view_phone', { op: 'take', platform: 'other' }, REMOTE)
     expect(held.hold).toBeDefined()
     expect(calls).toContain('control:human:tab_1')
+    views.dispose()
+  })
+
+  // A bot's tab seen from the owner's other computer: its side panel lists the tabs, and Close (or dismissing the
+  // floating preview) closes the tab as the owner, while nobody holds it.
+  it('a view on another computer lists the in-app tabs and closes one as the owner', async () => {
+    const { views, calls } = fake()
+    expect((await views.view(THREAD, { connectionId: REMOTE, viewId: 'view_laptop' })).tabs).toEqual([{ id: 'tab_1', url: 'https://example.test/', title: 'Example' }])
+    await views.tab(THREAD, 'view_laptop', { op: 'close', tabId: 'tab_1' }, REMOTE)
+    expect(calls).toContain('ownerCloseTab:sess_a:tab_1')
     views.dispose()
   })
 

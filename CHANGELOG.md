@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Closing a bot's browser tab from another of your computers now closes it there, from its tab or its floating preview.
 - A private or expiring thread's lock and clock now sit before its title in its card, not on lines of their own.
 - Settings, Speech picks which computer to set up from a dropdown instead of a row of tabs.
 - A bot can ask you to step in on its browser page, such as to type a code, and your phone shows it.
