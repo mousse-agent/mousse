@@ -8,7 +8,9 @@ import { join, resolve } from 'node:path'
 import ts from 'typescript'
 import { afterAll, describe, expect, it } from 'vitest'
 import { ROUTED_METHODS } from '../../../../src/shared/bridge/routed'
-import { ROUTED_EVENT_REFS, ROUTED_KEY_RULE } from '../../../../src/shared/bridge/refDeclarations'
+import { EVENTS_READ_ELSEWHERE, ROUTED_EVENT_REFS, ROUTED_KEY_RULE, type EventRefs } from '../../../../src/shared/bridge/refDeclarations'
+import { qualifyRoutedEvent } from '../../../../src/shared/bridge/routedIds'
+import { qualifyBotResult } from '../../../../src/mms/bridge/routed/botIds'
 import { BOT_STREAM_EVENT_TYPES, BRIDGE_ROUTED_EVENT_TYPES, BRIDGE_THREAD_EVENT_TYPES } from '../../../../src/shared/net/envelope'
 
 const root = resolve(__dirname, '../../../..')
@@ -49,6 +51,26 @@ describe('reference declarations', () => {
     expect(ROUTED_KEY_RULE.threads).toContain('threadId')
   })
 
+  it('every event the router qualifies is read by the key rule, as every event was before declarations', () => {
+    const elsewhere: readonly string[] = EVENTS_READ_ELSEWHERE
+    for (const [type, refs] of Object.entries(ROUTED_EVENT_REFS)) {
+      if (elsewhere.includes(type)) continue
+      const declared = refs as EventRefs
+      expect(declared === 'none' ? declared : declared.keys, type).toBe('routed')
+    }
+    // A thread's events keep naming the thread as the owner's.
+    expect(qualifyRoutedEvent('turn.started', { threadId: 't' }, { node: 'own' })).toEqual({ threadId: 'own:t' })
+  })
+
+  // What a bot's stream record says is read by the bot rule (`botIds.ts`), never by `qualifyRoutedEvent`: the thread
+  // a message came from is named as the owner's, as the router named it before.
+  it.each([
+    ['bots.message', { message: { seq: 1, author: 'owner', text: 'hi', fromThread: { threadId: 't' } } }, { message: { seq: 1, author: 'owner', text: 'hi', fromThread: { threadId: 'own:t' } } }],
+    ['bots.changed', { bot: { id: 'b', homeThreadId: 'h', threads: [{ threadId: 't' }] } }, { bot: { id: 'own:b', homeThreadId: 'own:h', threads: [{ threadId: 'own:t' }] } }]
+  ])('%s names the threads it carries as the owner\'s', (_type, data, named) => {
+    expect(qualifyBotResult('own', data)).toEqual(named)
+  })
+
   it('a row or an event without a declaration does not compile', () => {
     const from = (path: string): string => JSON.stringify(join(root, path).replace(/\.ts$/, ''))
     const errors = typeErrors(`
@@ -64,8 +86,12 @@ export const undeclared: RoutedRow = { capability: 'read', durable: false, versi
 qualifyRoutedEvent('thread.message', {}, { node: 'n' })
 // @ts-expect-error an event must be declared in ROUTED_EVENT_REFS before it is qualified
 qualifyRoutedEvent('thread.undeclared', {}, { node: 'n' })
+// @ts-expect-error a bot's stream record is read by the bot rule, not by the router
+qualifyRoutedEvent('bots.message', {}, { node: 'n' })
+// @ts-expect-error a terminal's output names only its terminal
+qualifyRoutedEvent('pty.data', {}, { node: 'n' })
 `)
-    // An unused @ts-expect-error is itself an error, so none at all means both lines are refused and nothing else is.
+    // An unused @ts-expect-error is itself an error, so none at all means every marked line is refused and nothing else is.
     expect(errors).toEqual([])
   }, 120_000)
 })

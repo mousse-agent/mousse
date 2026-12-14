@@ -23,7 +23,7 @@ import {
   type MethodRefs,
   type RefPath,
   type RefPaths,
-  type RoutedEventType
+  type QualifiedEventType
 } from './refDeclarations'
 
 /** Fields that hold a thread id, wherever they are in a result or an event (`ROUTED_KEY_RULE`). */
@@ -317,8 +317,8 @@ export function qualifyRoutedResult(method: string, value: unknown, context: Qua
 }
 
 /** An event of the owner (by its local name), qualified like a result. */
-export function qualifyRoutedEvent(type: RoutedEventType, data: unknown, context: QualifyContext): unknown {
-  const refs: EventRefs = ROUTED_EVENT_REFS[type]
+export function qualifyRoutedEvent(type: QualifiedEventType, data: unknown, context: QualifyContext): unknown {
+  const refs = ROUTED_EVENT_REFS[type] as EventRefs
   if (refs === 'none') return data
   return qualifyDeclared(data, refs.keys === 'routed', refs, context)
 }

@@ -199,6 +199,23 @@ export type RoutedEventType =
   | (typeof BOT_STREAM_EVENT_TYPES)[number]
   | (typeof STREAM_EVENTS)[number]
 
+/**
+ * Events whose references are not rewritten by the router (`qualifyRoutedEvent`): a Git action's progress and a
+ * terminal's output and end name only their own ids, a bot's stream records are read by the bot rule (`botIds.ts`),
+ * and a thread's secret cards are given to a window with an id the router named already. Their declarations say what
+ * they carry; `qualifyRoutedEvent` does not take them, so none is ever qualified by a rule it was not declared with.
+ */
+export const EVENTS_READ_ELSEWHERE = [
+  'git.operation',
+  'pty.data',
+  'pty.exit',
+  'bots.message',
+  'bots.changed',
+  'secrets.requests.changed'
+] as const satisfies readonly RoutedEventType[]
+/** The events the router qualifies: each is read by the thread-and-project key rule (`keys: 'routed'`). */
+export type QualifiedEventType = Exclude<RoutedEventType, (typeof EVENTS_READ_ELSEWHERE)[number]>
+
 /** The reference fields of every event that crosses computers. */
 export const ROUTED_EVENT_REFS = Object.freeze({
   'thread.message': { keys: 'routed', transcript: true },
