@@ -28,6 +28,7 @@ function browsers(options: { paintsFirst?: boolean } = {}) {
   const unwatched: string[] = []
   const holds: string[] = []
   const sent: string[] = []
+  const tabs: string[] = []
   const ended: string[] = []
   /** What `WatchedBrowser` does for each view: one update on its way, and only the newest waiting. */
   const slot = { busy: false, next: undefined as ThreadBrowserFrameEvent | undefined }
@@ -61,13 +62,18 @@ function browsers(options: { paintsFirst?: boolean } = {}) {
       holds.push(`${threadId} ${request.op} ${connectionId}`)
       return { browser: { ...VIEW, control: 'owner', holder: 'this-view' }, hold: { id: 'hold_1', lastSeq: 0, computer: 'Owner' } }
     },
+    tab: async (threadId, _viewId, request, connectionId) => {
+      tabs.push(`${threadId} ${request.op} ${connectionId}`)
+      const browser: ThreadBrowserView = { ...VIEW, tabOperations: ['show', 'close'], frame: { data: 'AAAA', mimeType: 'image/jpeg', width: 1, height: 1, viewport: { width: 1, height: 1 }, at: 1 } }
+      return request.op === 'new' ? { browser: { ...browser, control: 'owner', holder: 'this-view' }, hold: { id: 'hold_2', lastSeq: 0, computer: 'Owner' } } : { browser }
+    },
     send: async (threadId, _viewId, holdId, inputs, connectionId) => {
       sent.push(`${threadId} ${holdId} ${inputs.map((input) => input.seq).join(',')} ${connectionId}`)
       return { acks: inputs.map((input) => ({ seq: input.seq, status: 'applied' as const })), lastSeq: inputs.at(-1)?.seq ?? 0 }
     },
     endHoldsOf: async (connectionId, threadIds) => void ended.push(threadIds ? `${connectionId} ${[...threadIds].join(',')}` : connectionId)
   }
-  return { port, watches, unwatched, holds, sent, ended, push }
+  return { port, watches, unwatched, holds, sent, tabs, ended, push }
 }
 
 /** A picture of `bytes` bytes, numbered `at`. */
@@ -241,5 +247,26 @@ describe('a thread agent\'s browser watched from another computer', () => {
     // Ended once: the thread is no longer counted as held.
     host.reconcile()
     expect(owner.ended).toHaveLength(1)
+  })
+
+  it('carries a device\'s tab operation as the device, without a picture; a new tab is its hold, which its lost access ends', async () => {
+    const { host, owner, caller, access } = setup()
+    const device = `remote:${caller.node}`
+    const shown = await host.tab(caller, THREAD, 'view-1', { op: 'show', tabId: 'tab_2' })
+    expect(shown.browser.frame).toBeUndefined()
+    expect(shown.browser.tabOperations).toEqual(['show', 'close'])
+    await host.tab(caller, THREAD, 'view-1', { op: 'close', tabId: 'tab_2' })
+    // Show and Close take nothing: losing access has no hold to end.
+    access.use = false
+    host.reconcile()
+    expect(owner.ended).toEqual([])
+    access.use = true
+    await expect(host.tab(caller, THREAD, 'view-1', { op: 'new', url: 'https://example.test/' })).resolves.toMatchObject({ hold: { id: 'hold_2' } })
+    expect(owner.tabs).toEqual([`${THREAD} show ${device}`, `${THREAD} close ${device}`, `${THREAD} new ${device}`])
+    host.reconcile()
+    expect(owner.ended).toEqual([])
+    access.use = false
+    host.reconcile()
+    expect(owner.ended).toEqual([device])
   })
 })

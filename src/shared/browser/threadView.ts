@@ -4,6 +4,7 @@ import type {
   WatchedBrowserHoldRequest,
   WatchedBrowserPageSize,
   WatchedBrowserSent,
+  WatchedBrowserTabRequest,
   WatchedBrowserUpdate,
   WatchedBrowserView
 } from './watched'
@@ -57,7 +58,7 @@ export function browserAskOf(record: Pick<BrowserSessionRecord, 'lifecycle' | 'h
 }
 
 /** The thread-browser methods a window's renderer calls. */
-export const BROWSER_VIEW_METHODS = ['browser.view.get', 'browser.view.watch', 'browser.view.unwatch', 'browser.view.hold', 'browser.view.send'] as const
+export const BROWSER_VIEW_METHODS = ['browser.view.get', 'browser.view.watch', 'browser.view.unwatch', 'browser.view.hold', 'browser.view.send', 'browser.view.tab'] as const
 export type BrowserViewMethod = (typeof BROWSER_VIEW_METHODS)[number]
 
 /**
@@ -106,6 +107,11 @@ export interface BrowserViewApi {
   'browser.view.hold': { params: { threadId: string; viewId: string; request: BrowserViewHoldRequest }; result: { browser: ThreadBrowserView; hold?: WatchedBrowserHold } }
   /** Numbered inputs of a hold, in order, each applied once and answered. */
   'browser.view.send': { params: { threadId: string; viewId: string; holdId: string; inputs: WatchedBrowserSent[] }; result: { acks: WatchedBrowserAck[]; lastSeq: number } }
+  /**
+   * A view's tab operation: show or close a tab by its id, or open a new one. Under the hold's rules (another view's
+   * hold is refused); a new tab is this view's, held. Offered only for the operations the view's `tabOperations` names.
+   */
+  'browser.view.tab': { params: { threadId: string; viewId: string; request: WatchedBrowserTabRequest }; result: { browser: ThreadBrowserView; hold?: WatchedBrowserHold } }
 }
 
 /** The connection ids of thread browser views on another computer or a phone (`RemoteThreadBrowsers.connectionOf`). */

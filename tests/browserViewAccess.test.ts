@@ -17,7 +17,7 @@ const profileId = '55555555-5555-4555-8555-555555555555'
 function fakeBrowser() {
   const reached: string[] = []
   const answer = (name: string) => async () => { reached.push(name); return name === 'send' ? { acks: [], lastSeq: 0 } : name === 'files' ? { token: 'files_00000000', count: 1 } : { open: false, control: 'bot' } }
-  const views = { view: answer('get'), watch: answer('watch'), unwatch: () => { reached.push('unwatch') }, hold: async () => { reached.push('hold'); return { browser: { open: false, control: 'bot' } } }, send: answer('send'), chooseFiles: answer('files'), close: answer('close') }
+  const views = { view: answer('get'), watch: answer('watch'), unwatch: () => { reached.push('unwatch') }, hold: async () => { reached.push('hold'); return { browser: { open: false, control: 'bot' } } }, send: answer('send'), tab: async () => { reached.push('tab'); return { browser: { open: false, control: 'bot' } } }, chooseFiles: answer('files'), close: answer('close') }
   return { browser: { views } as unknown as MmsBrowserService, reached }
 }
 
@@ -27,6 +27,7 @@ const PARAMS: Record<string, Record<string, unknown>> = {
   'browser.view.unwatch': { threadId: 'thread-1', watchId: 'watch-1' },
   'browser.view.hold': { threadId: 'thread-1', viewId: 'view-1', request: { op: 'take' } },
   'browser.view.send': { threadId: 'thread-1', viewId: 'view-1', holdId: 'hold_1', inputs: [{ seq: 1, input: { kind: 'type', text: 'hi' } }] },
+  'browser.view.tab': { threadId: 'thread-1', viewId: 'view-1', request: { op: 'close', tabId: 'tab_1' } },
   [BROWSER_VIEW_CLOSE_METHOD]: { threadId: 'thread-1' },
   [BROWSER_VIEW_FILES_METHOD]: { threadId: 'thread-1', viewId: 'view-1', holdId: 'hold_1', paths: ['/tmp/a.txt'] }
 }

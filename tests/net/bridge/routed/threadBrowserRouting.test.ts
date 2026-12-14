@@ -70,6 +70,14 @@ describe('the browser of a thread on another computer', () => {
     ])
   })
 
+  it('sends a tab operation as a row there, under the thread\'s own id', async () => {
+    const { routed, call } = router({ 'browser.view.get': 1, 'browser.view.tab': 1 })
+    await routed.dispatch(window, 'browser.view.tab', { threadId: qualifyId(NODE, 't1'), viewId: 'view-1', request: { op: 'close', tabId: 'tab_1' } })
+    expect(call.mock.calls.map(([node, method, params]) => [node, method, params])).toEqual([
+      [NODE, 'browser.view.tab', { threadId: 't1', viewId: 'view-1', request: { op: 'close', tabId: 'tab_1' } }]
+    ])
+  })
+
   it('sends files for a page there as a row, and to a computer with an older Mousse says to update it, uploading nothing', async () => {
     const files = { threadId: qualifyId(NODE, 't1'), viewId: 'view-1', holdId: 'hold_1', files: [{ name: 'note.txt', data: 'aGk=' }] }
     const older = router({ 'browser.view.get': 1 })

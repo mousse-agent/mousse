@@ -1,7 +1,7 @@
 import { NetError } from '../../../shared/net'
 import type { ThreadBrowserFrameEvent, ThreadBrowserView } from '../../../shared/browser/threadView'
 export { THREAD_VIEW_STREAM_METHOD } from '../../../shared/browser/threadView'
-import type { WatchedBrowserAck, WatchedBrowserHold, WatchedBrowserHoldRequest, WatchedBrowserPageSize, WatchedBrowserSent } from '../../../shared/browser/watched'
+import type { WatchedBrowserAck, WatchedBrowserHold, WatchedBrowserHoldRequest, WatchedBrowserPageSize, WatchedBrowserSent, WatchedBrowserTabRequest } from '../../../shared/browser/watched'
 import type { RpcCaller } from '../../net/contracts'
 import type { ThreadBrowsers } from '../../browser/viewer/ThreadBrowsers'
 import { REMOTE_VIEW_CONNECTION_PREFIX } from '../../../shared/browser/threadView'
@@ -48,7 +48,7 @@ export interface ThreadViewWatch {
 }
 
 /** What another computer's calls and views use of the threads' browsers. */
-export type RemoteThreadBrowsersPort = Pick<ThreadBrowsers, 'view' | 'watch' | 'unwatch' | 'hold' | 'send' | 'chooseFiles' | 'checkFiles' | 'endHoldsOf'>
+export type RemoteThreadBrowsersPort = Pick<ThreadBrowsers, 'view' | 'watch' | 'unwatch' | 'hold' | 'send' | 'tab' | 'chooseFiles' | 'checkFiles' | 'endHoldsOf'>
 
 const isThreadId = (value: unknown): value is string => typeof value === 'string' && /^[a-zA-Z0-9:_-]{1,160}$/.test(value)
 
@@ -114,14 +114,26 @@ export class RemoteThreadBrowsers {
   }
 
   async hold(caller: RpcCaller, threadId: string, viewId: string, request: WatchedBrowserHoldRequest): Promise<{ browser: ThreadBrowserView; hold?: WatchedBrowserHold }> {
-    if (request.op === 'take') {
-      const held = this.holders.get(caller.node) ?? { caller, threads: new Set<string>() }
-      held.caller = caller
-      held.threads.add(threadId)
-      this.holders.set(caller.node, held)
-    }
+    if (request.op === 'take') this.noteHolder(caller, threadId)
     const answer = await this.browsers().hold(threadId, viewId, request, RemoteThreadBrowsers.connectionOf(caller.node))
     return { ...answer, browser: withoutFrame(answer.browser) }
+  }
+
+  /**
+   * The device's tab operation (`browser.view.tab`), as this device's view: another view's hold is refused there. A new
+   * tab is the device's hold, so the device is noted as a holder first: losing its access ends it as any other hold.
+   */
+  async tab(caller: RpcCaller, threadId: string, viewId: string, request: WatchedBrowserTabRequest): Promise<{ browser: ThreadBrowserView; hold?: WatchedBrowserHold }> {
+    if (request.op === 'new') this.noteHolder(caller, threadId)
+    const answer = await this.browsers().tab(threadId, viewId, request, RemoteThreadBrowsers.connectionOf(caller.node))
+    return { ...answer, browser: withoutFrame(answer.browser) }
+  }
+
+  private noteHolder(caller: RpcCaller, threadId: string): void {
+    const held = this.holders.get(caller.node) ?? { caller, threads: new Set<string>() }
+    held.caller = caller
+    held.threads.add(threadId)
+    this.holders.set(caller.node, held)
   }
 
   send(caller: RpcCaller, threadId: string, viewId: string, holdId: string, inputs: WatchedBrowserSent[]): Promise<{ acks: WatchedBrowserAck[]; lastSeq: number }> {

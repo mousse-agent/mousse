@@ -81,7 +81,7 @@ import { parseRoutedAgentBot, parseRoutedAgentMark, RemoteAgentCalls, type Remot
 import { DevicesHost, devicesHostPorts } from './devicesHost'
 import { isBotId } from '../../bots/definitions/BotDefinitionStore'
 import { botTerminalOwner } from '../../../shared/bots/personal/terminal'
-import { asDomainError, holdRequest, isHoldId, isWatchId, sentInputs } from '../../browser/viewer/watchedParams'
+import { asDomainError, holdRequest, isHoldId, isWatchId, sentInputs, tabRequest } from '../../browser/viewer/watchedParams'
 import type { RemoteThreadBrowsers } from '../remote/RemoteThreadBrowsers'
 import { checkSentThreadFiles, checkThreadFiles, keepSentThreadFiles, keepThreadFiles, withAttachedFiles, type KeptThreadFiles, type SentThreadFile } from './threadFiles'
 import { ROUTED_FILES_KEY, ROUTED_SENT_FILES_KEY, THREAD_FILES_MAX, THREAD_SENT_FILE_BYTES } from '../../../shared/bridge/threadFiles'
@@ -177,7 +177,7 @@ export interface OwnerRoutesOptions {
   terminalAwayMs?: number
   terminalSweepMs?: number
   /** The threads' browsers as other computers watch and use them (`browser.view.*`); without it those rows are refused. */
-  threadBrowsers?: Pick<RemoteThreadBrowsers, 'view' | 'hold' | 'send' | 'checkFiles' | 'chooseFiles'>
+  threadBrowsers?: Pick<RemoteThreadBrowsers, 'view' | 'hold' | 'send' | 'tab' | 'checkFiles' | 'chooseFiles'>
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -1218,7 +1218,7 @@ export class OwnerRoutes {
     this.options.rpc.authorizedMethod(routedNetMethod('browser.view.hold'), caller)
   }
 
-  /** `browser.view.get`, `hold`, `send` and `files`, after the row's checks: the params' shapes, then the thread's browser. */
+  /** `browser.view.get`, `hold`, `tab`, `send` and `files`, after the row's checks: the params' shapes, then the thread's browser. */
   private async threadBrowser(method: string, params: Record<string, unknown>, caller: RpcContext['caller']): Promise<unknown> {
     const browsers = this.options.threadBrowsers
     if (!browsers) throw new DomainRpcError('not_supported', "This computer can't show its threads' browsers.")
@@ -1231,6 +1231,9 @@ export class OwnerRoutes {
         case 'browser.view.hold':
           if (!isWatchId(params.viewId)) throw new DomainRpcError('invalid_params', 'A view id is required')
           return await browsers.hold(caller, threadId, params.viewId, holdRequest(params.request))
+        case 'browser.view.tab':
+          if (!isWatchId(params.viewId)) throw new DomainRpcError('invalid_params', 'A view id is required')
+          return await browsers.tab(caller, threadId, params.viewId, tabRequest(params.request))
         case 'browser.view.send':
           if (!isWatchId(params.viewId)) throw new DomainRpcError('invalid_params', 'A view id is required')
           if (!isHoldId(params.holdId)) throw new DomainRpcError('invalid_params', 'A hold id is required')

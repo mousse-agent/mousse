@@ -8,11 +8,11 @@ import {
   type BrowserViewMethod,
   type ThreadBrowserFrameEvent
 } from '../../../shared/browser/threadView'
-import type { WatchedBrowserPageSize, WatchedBrowserSent } from '../../../shared/browser/watched'
+import type { WatchedBrowserPageSize, WatchedBrowserSent, WatchedBrowserTabRequest } from '../../../shared/browser/watched'
 import { DomainHandlerRegistry, DomainRpcError, domainObject } from '../../protocol/domainRegistry'
 import type { HandlerContext } from '../../protocol/handlers'
 import type { MmsBrowserService } from '../MmsBrowserService'
-import { appWindowConnection, asDomainError, chosenPaths, holdRequest, isCount, isHoldId, isWatchId, pageSize, sentInputs } from './watchedParams'
+import { appWindowConnection, asDomainError, chosenPaths, holdRequest, isCount, isHoldId, isWatchId, pageSize, sentInputs, tabRequest } from './watchedParams'
 
 /**
  * The person's view of a thread agent's browser without a window (`browser.view.*`), in that thread's
@@ -28,7 +28,8 @@ const KEYS: Record<BrowserViewMethod, readonly string[]> = {
   'browser.view.watch': ['threadId', 'watchId', 'width', 'fps', 'viewId', 'page'],
   'browser.view.unwatch': ['threadId', 'watchId'],
   'browser.view.hold': ['threadId', 'viewId', 'request'],
-  'browser.view.send': ['threadId', 'viewId', 'holdId', 'inputs']
+  'browser.view.send': ['threadId', 'viewId', 'holdId', 'inputs'],
+  'browser.view.tab': ['threadId', 'viewId', 'request']
 }
 
 const isThreadId = (value: unknown): value is string => typeof value === 'string' && /^[a-zA-Z0-9:_-]{1,160}$/.test(value)
@@ -50,6 +51,10 @@ function validate(method: BrowserViewMethod, value: unknown): Record<string, unk
     case 'browser.view.hold':
       if (!isWatchId(p.viewId)) throw new DomainRpcError('invalid_params', 'A view id is required')
       p.request = holdRequest(p.request)
+      break
+    case 'browser.view.tab':
+      if (!isWatchId(p.viewId)) throw new DomainRpcError('invalid_params', 'A view id is required')
+      p.request = tabRequest(p.request)
       break
     case 'browser.view.send':
       if (!isWatchId(p.viewId)) throw new DomainRpcError('invalid_params', 'A view id is required')
@@ -95,6 +100,8 @@ function handle(context: HandlerContext, method: BrowserViewMethod, p: Record<st
       return views.hold(threadId, p.viewId as string, p.request as BrowserViewHoldRequest, connection.id)
     case 'browser.view.send':
       return views.send(threadId, p.viewId as string, p.holdId as string, p.inputs as WatchedBrowserSent[], connection.id)
+    case 'browser.view.tab':
+      return views.tab(threadId, p.viewId as string, p.request as WatchedBrowserTabRequest, connection.id)
   }
 }
 

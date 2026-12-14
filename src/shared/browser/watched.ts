@@ -152,6 +152,21 @@ export type WatchedBrowserTabRequest =
   | { op: 'new'; url?: string; platform?: 'mac' | 'other' }
   | { op: 'close'; tabId: string }
 
+/** A tab operation a view may ask for (`WatchedBrowserTabRequest.op`). */
+export type WatchedBrowserTabOperation = WatchedBrowserTabRequest['op']
+export const WATCHED_BROWSER_TAB_OPERATIONS: readonly WatchedBrowserTabOperation[] = ['show', 'new', 'close']
+
+/**
+ * The tab operations a view may offer for `view`: those the host says it carries out (`tabOperations`), and none when
+ * the route for them is missing (`routed`: the computer that runs the thread has no `browser.view.tab` or
+ * `bots.browser.tab`). A host that does not say offers none: its tabs stay a read-only list. Unknown names are dropped.
+ */
+export function offeredTabOperations(view: Pick<WatchedBrowserView, 'tabOperations'> | undefined, routed: boolean): ReadonlySet<WatchedBrowserTabOperation> {
+  const said = view?.tabOperations
+  if (!routed || !Array.isArray(said)) return new Set()
+  return new Set(WATCHED_BROWSER_TAB_OPERATIONS.filter((op) => said.includes(op)))
+}
+
 /** The most tabs a view is told of; a browser with more lists its first ones. */
 export const MAX_WATCHED_BROWSER_TABS = 64
 
@@ -167,6 +182,11 @@ export interface WatchedBrowserView {
   tabId?: string
   /** Every open tab, in the order they opened, while the browser lists them (a bot's). */
   tabs?: WatchedBrowserTab[]
+  /**
+   * The tab operations this host carries out for this view (`browser.view.tab`, `bots.browser.tab`). Only an operation
+   * named here is offered (`offeredTabOperations`); a host without the field offers none, and its tabs are read-only.
+   */
+  tabOperations?: WatchedBrowserTabOperation[]
   /** The latest picture, when asked for (`frame: true`), or the last one once it closed. */
   frame?: WatchedBrowserFrame
   /** Where the agent acted last, while it is recent: drawn over the picture, never in the page. */
