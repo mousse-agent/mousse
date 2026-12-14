@@ -55,6 +55,8 @@ let blocked: Set<string>
 let copy: () => unknown[]
 let router: BotRouter
 const macCalls: string[] = []
+/** The Mac's bots whose "Messages from other computers' bots" switch is on: the owner's tags of other computers' bots wait in their outbox. */
+const macOpen = new Set<string>()
 
 function computer(options: Parameters<typeof botFixture>[0] = {}): Computer {
   const c = { node: newId('node') as NodeId } as Computer
@@ -91,7 +93,8 @@ beforeEach(async () => {
   blocked = new Set()
   copy = streamCopy
   macCalls.length = 0
-  mac = computer({ deviceLimit: () => pcLimitOnMac, deviceName: (node) => (node === pc?.node ? 'ANIMATRIX' : undefined) })
+  macOpen.clear()
+  mac = computer({ deviceLimit: () => pcLimitOnMac, deviceName: (node) => (node === pc?.node ? 'ANIMATRIX' : undefined), offerAccess: { open: (botId: string) => macOpen.has(botId) } as never })
   pc = { node: newId('node') as NodeId } as Computer
   offers = new BotOfferAccessStore(join(mac.f.base, 'pc-bots'))
   pc.f = botFixture({ offerAccess: offers })
@@ -227,20 +230,44 @@ describe('a bot of the Mac offers a message for a bot of the PC', () => {
   })
 
   // The owner, on the PC, tagged a bot of a third computer with the `@` list's chip (`<node>:<botId>`, no bot of the Mac):
-  // that message already goes to that bot's computer through the Mac's outbox, so an offer to the PC's bots is never
-  // made for it. Rows: the chip's name as given, in another case and spacing; a bot of the PC the message names without
-  // a chip, and a typed `@Name` with no chip, are offered as before.
-  it('never for a bot the owner tagged on a third computer: the bot is told to use thread_send, and nothing is kept', async () => {
-    const third = newId('node')
-    const text = `ask [@Ops](mousse://bot/${third}:bot-0123456789ab) about the SSD, and tell Alpha. Also @Gamma.`
+  // an offer to the PC's bots is never made for it. Rows:
+  // - Loki's switch on, so the tag waits in its outbox: the chip's name as given, and in another case and spacing, is
+  //   told to add to it with thread_send
+  // - the switch off, so the tag was not kept: told plainly it can't be reached, with no thread_send
+  // - a bot of the Mac with that name (thread_send would reach it, not the tagged one): no thread_send
+  // - a bot of the PC the message names without a chip, and a typed `@Name` with no chip: offered as before
+  // - a retry of an offer made before a chip of that name joined the turn: the same offer
+  const tagText = (third: string) => `ask [@Ops](mousse://bot/${third}:bot-0123456789ab) about the SSD, and tell Alpha. Also @Gamma.`
+  const offerFor = async (text: string, id: string, to: string) => {
+    const turn = await ownerFromPc(text, id)
+    const answer = await tool(turn.prepared, turn.payload.threadId, 'bot_offer', { message: 'Check the main SSD.', to })
+    await finish(mac.f, turn.payload, 'completed', { text: 'ok' })
+    return answer
+  }
+
+  it('never for a bot the owner tagged on a third computer: thread_send when the tag waits for it, plain words when it can\'t go', async () => {
+    const text = tagText(newId('node'))
+    macOpen.add(loki)
     for (const to of ['Ops', '  ops  ']) {
-      const turn = await ownerFromPc(text, `tag-${to.trim()}-${to.length}`)
-      const answer = await tool(turn.prepared, turn.payload.threadId, 'bot_offer', { message: 'Check the main SSD.', to })
+      const answer = await offerFor(text, `tag-${to.length}`, to)
       expect(answer.isError).toBe(true)
+      expect(answer.text).toContain('goes to Ops there by itself')
       expect(answer.text).toContain('thread_send to bot:Ops')
       expect(answer.text).toContain('Nothing was offered')
-      await finish(mac.f, turn.payload, 'completed', { text: 'ok' })
     }
+
+    macOpen.delete(loki)
+    const closed = await offerFor(text, 'tag-closed', 'Ops')
+    expect(closed.isError).toBe(true)
+    expect(closed.text).toContain("Ops can't be reached from here")
+    expect(closed.text).not.toContain('thread_send')
+
+    macOpen.add(loki)
+    await createBot(mac.f, { name: 'Ops', description: 'Runs the Mac.', reply: 'Hello.' })
+    const sameName = await offerFor(text, 'tag-same-name', 'Ops')
+    expect(sameName.isError).toBe(true)
+    expect(sameName.text).toContain('goes to Ops there by itself')
+    expect(sameName.text).not.toContain('thread_send')
     expect(offerRows()).toEqual([])
 
     const turn = await ownerFromPc(text, 'tag-alpha')
@@ -249,6 +276,20 @@ describe('a bot of the Mac offers a message for a bot of the PC', () => {
       expect(answer.isError, answer.text).toBeFalsy()
     }
     expect(offerRows().map((row) => offerOf(row).to)).toEqual(['Alpha', 'Gamma'])
+  })
+
+  it('a retry of an offer made before the owner tagged that name on a third computer is the same offer', async () => {
+    macOpen.add(loki)
+    const turn = await ownerFromPc('Tell Ops about the SSD.', 'retry-1')
+    const first = await tool(turn.prepared, turn.payload.threadId, 'bot_offer', { message: 'Check the main SSD.', to: 'Ops' }, 'call-retry')
+    expect(first.isError, first.text).toBeFalsy()
+    // The owner writes again while the turn runs: the message joins it, with a chip of Ops on a third computer.
+    await router.dispatch(window, 'bots.chat.send', { botId: qualifyId(mac.node, loki), text: tagText(newId('node')), clientRequestId: 'retry-2' })
+    await flush()
+    expect((await tool(turn.prepared, turn.payload.threadId, 'bot_offer', { message: 'Another note.', to: 'Ops' })).text).toContain('goes to Ops there by itself')
+    const again = await tool(turn.prepared, turn.payload.threadId, 'bot_offer', { message: 'Check the main SSD.', to: 'Ops' }, 'call-retry')
+    expect(JSON.parse(again.text)).toMatchObject({ status: 'offered', replayed: true })
+    expect(offerRows()).toHaveLength(1)
   })
 
   it('a bot moved to another computer takes its offers with no device: there they wait for no Send', async () => {
