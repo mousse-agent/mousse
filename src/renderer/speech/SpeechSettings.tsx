@@ -116,7 +116,17 @@ export function SpeechSettings() {
 
   // One dropdown of computers: this one first, then each other computer with its online dot.
   const options: Array<SelectOption> = [
-    { value: SELF, label: 'This computer', textValue: 'This computer' },
+    {
+      value: SELF,
+      textValue: 'This computer',
+      // An empty dot keeps its name in line with the other computers' names.
+      label: (
+        <span className="speech-computer-option">
+          <span className="speech-computer-dot" aria-hidden="true" />
+          <span className="speech-computer-option-label">This computer</span>
+        </span>
+      )
+    },
     ...computers.map((computer) => ({
       value: computer.node,
       textValue: computer.name,

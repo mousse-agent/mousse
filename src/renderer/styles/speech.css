@@ -218,8 +218,8 @@
 }
 
 .speech-computer-dot.offline {
-  background: var(--ui-faint);
-  opacity: 0.5;
+  background: var(--text-secondary);
+  opacity: 0.6;
 }
 
 .speech-remote-loading {
