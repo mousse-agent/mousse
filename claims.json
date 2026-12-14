@@ -219,10 +219,10 @@
       "machine": "animatrix-k",
       "branch": "issue-3182-host-tab-inventory",
       "paths": [
-        "src/main/ipc/browserViewFiles.ts"
+        "src/browser-worker/session/humanInput.ts"
       ],
       "claimedAt": "2026-12-14T19:32:58.488Z",
-      "expiresAt": "2026-12-15T00:35:49.479Z"
+      "expiresAt": "2026-12-15T01:07:28.260Z"
     },
     {
       "task": "issue-3182-independent-browser-tabs",
