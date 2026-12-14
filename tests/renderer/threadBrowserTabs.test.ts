@@ -1025,3 +1025,70 @@ describe('Show while the stream and the answer cross', () => {
     expect(state().holds.thread_a).toBeUndefined()
   })
 })
+
+describe('an answer that arrives after the stream already showed the new page', () => {
+  const state = () => useThreadBrowserStore.getState()
+  const B = 'tab_2'
+  const url = 'https://example.test/tab_2'
+  const placeholder = { url, title: 'Page tab_2', pageKey: JSON.stringify([B, url, null]) }
+  const loaded = { url, title: 'B loaded', pageKey: JSON.stringify([B, url, 'document-B']) }
+  const offer = ['show', 'new', 'close'] as const
+  const watchId = () => calls.find((call) => call.method === 'browser.view.watch')!.params.watchId as string
+  const push = (event: Partial<ThreadBrowserFrameEvent>) => act(() => pushFrame!({ threadId: 'thread_a', watchId: watchId(), ...event }))
+  const picture = { data: 'QkJC', mimeType: 'image/jpeg' as const, width: 1, height: 1, at: Date.now(), pageKey: loaded.pageKey }
+  const streamB = () => {
+    push({ tabId: B, tab: placeholder, tabOperations: [...offer] })
+    push({ tab: loaded, tabOperations: [...offer] })
+    push({ frame: picture })
+    push({ dialog: { type: 'alert', message: 'B only' }, tabOperations: [...offer] })
+  }
+  const image = () => host.querySelector('.watched-browser-frame img')?.getAttribute('src') ?? ''
+
+  it.each(['immediate', 'delayed'] as const)('a %s Show answer keeps B\'s document, picture and alert', async (order) => {
+    await openView()
+    view = { ...view, tab: placeholder }
+    let release!: () => void
+    delay = new Promise<void>((resolve) => { release = resolve })
+    const pending = state().tab('thread_a', { op: 'show', tabId: B })
+    await vi.waitFor(() => expect(tabCalls()).toContainEqual({ op: 'show', tabId: B }))
+    if (order === 'immediate') await act(async () => { release(); await pending })
+    streamB()
+    if (order === 'delayed') await act(async () => { release(); await pending })
+    await settle()
+    expect(state().views.thread_a).toMatchObject({ tabId: B, tab: loaded, dialog: { message: 'B only' } })
+    expect(image()).toContain('QkJC')
+    expect(host.querySelector('[role=alertdialog]')?.textContent).toContain('B only')
+    // What follows on B still applies, and the answer's browser-wide news (tabs, offer) was taken.
+    push({ dialog: null })
+    expect(state().views.thread_a?.dialog).toBeUndefined()
+    expect(state().views.thread_a?.tabs?.map((entry) => entry.id)).toEqual(['tab_1', 'tab_2'])
+  })
+
+  it('a read sent before the stream showed B\'s page does not erase it', async () => {
+    await openView()
+    view = { ...view, tabId: B, tab: placeholder }
+    let finish!: () => void
+    blockNextRead = new Promise<void>((resolve) => { finish = resolve })
+    const stale = state().load('thread_a', false)
+    streamB()
+    await act(async () => { finish(); await stale })
+    expect(state().views.thread_a).toMatchObject({ tabId: B, tab: loaded, dialog: { message: 'B only' } })
+    expect(state().views.thread_a?.frame?.data).toBe('QkJC')
+  })
+
+  it('a quick A, B and back to A answered late keeps no B page over A (control)', async () => {
+    await openView()
+    push({ tabId: 'tab_1', tabOperations: [...offer] })
+    await act(async () => { await state().tab('thread_a', { op: 'show', tabId: B }) })
+    let release!: () => void
+    delay = new Promise<void>((resolve) => { release = resolve })
+    const back = state().tab('thread_a', { op: 'show', tabId: 'tab_1' })
+    await vi.waitFor(() => expect(tabCalls()).toHaveLength(2))
+    // The stream catches up with the first Show only: B's page.
+    streamB()
+    await act(async () => { release(); await back })
+    expect(state().views.thread_a?.tabId).toBe('tab_1')
+    expect(state().views.thread_a?.dialog).toBeUndefined()
+    expect(state().views.thread_a?.frame?.data).not.toBe('QkJC')
+  })
+})

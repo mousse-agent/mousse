@@ -351,6 +351,8 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
   const pictured = new Map<string, string>()
   /** Per browser, the tab the ordered stream last named (`tabId`): an event that names none is about it. */
   const streamTab = new Map<string, string>()
+  /** Per browser, when the ordered stream last said something of its page (numbered as reads are). */
+  const pageAt = new Map<string, number>()
   /** The tab operation the store's `busy` waits for now, and its browser: only that one's end (or loss) clears it. */
   let busyFor: { key: string; turn: number } | undefined
 
@@ -503,6 +505,7 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
             if (mine()) set({ busy: false, error: 'The browser changed before that went. Try again.', errorDetail: null })
             return
           }
+          const sentAt = ++clock
           const answer = await call(config.methods.tab, params(key, { viewId: viewId(), request: request.op === 'new' ? { ...request, platform: viewerPlatform() } : request })) as { browser: V; hold?: WatchedBrowserHold }
           const offered = useStore.getState().views[key]?.tabOperations
           // An answer to a call made before this window's rights or connection changed, or overtaken by a later
@@ -520,8 +523,13 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
             // The tab the person chose: what the stream says of another tab before it names this one is older.
             const target = request.op === 'show' ? request.tabId : request.op === 'new' ? answer.browser.tabId : undefined
             const leftKey = useStore.getState().views[key]?.frame?.pageKey
-            if (target && answer.browser.tabOperations !== undefined) chosen.set(key, { tabId: target, ...(leftKey ? { leftKey } : {}) })
-            put(key, answer.browser)
+            // Unless the ordered stream already reached that tab since the call went: what it says next is that tab's.
+            const reached = streamTab.get(key) === target && (pageAt.get(key) ?? 0) > sentAt
+            if (target && answer.browser.tabOperations !== undefined) {
+              if (reached) chosen.delete(key)
+              else chosen.set(key, { tabId: target, ...(leftKey ? { leftKey } : {}) })
+            }
+            put(key, answer.browser, undefined, sentAt)
             // Opening, showing or closing a tab is using the browser: while it is theirs, it goes back that long from now.
             if (get().holds[key]) armIdle(key)
           }
@@ -707,7 +715,11 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
 
   /** Puts a view read from the service: a view without a picture keeps the last one, and nothing new re-renders nothing. */
   /** Takes a view the service answered; `stamp`: a read's number, taken only if no newer state was taken since. */
-  function put(key: string, view: V, stamp?: number): boolean {
+  /**
+   * `stamp`: a read's number, taken only if no newer state was taken since. `sentAt`: when the call it answers was sent
+   * (a read's own number by default): page news the ordered stream gave since, of the same tab, outlives the answer.
+   */
+  function put(key: string, view: V, stamp?: number, sentAt: number | undefined = stamp): boolean {
     if (stamp !== undefined) {
       if (!fresh(key, stamp)) return false
       decided.set(key, stamp)
@@ -752,6 +764,17 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
       } else if (frame !== old) pictured.delete(key)
       // The answer's own picture goes only as decided above.
       const { frame: _given, ...rest } = view
+      // The stream already said more of this same tab's page after this call went: the page as it is now (address,
+      // picture, dialog, file request...) stays; the rest (tabs, holder, offer) is the answer's.
+      const streamNewer = sentAt !== undefined && previous !== undefined && view.tabOperations !== undefined && view.tabId !== undefined
+        && previous.tabId === view.tabId && streamTab.get(key) === view.tabId && (pageAt.get(key) ?? 0) > sentAt
+      if (streamNewer) {
+        frame = old
+        for (const field of [...PAGE_STATE, 'tab'] as const) {
+          if (previous[field] !== undefined) (rest as Record<string, unknown>)[field] = previous[field]
+          else delete (rest as Record<string, unknown>)[field]
+        }
+      }
       const next = { ...rest, ...(frame ? { frame } : {}) } as V
       if (previous && sameView(previous, next)) return state
       return { views: { ...state.views, [key]: next } }
@@ -838,6 +861,7 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
       chosen.delete(key)
       tabPages.delete(key)
       streamTab.delete(key)
+      pageAt.delete(key)
     }
     // A stall or a lost hold is the newest word on this browser: a read sent before it is not taken after it.
     if (stalled || event.holdEnded) decided.set(key, ++clock)
@@ -894,6 +918,7 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
         }
       }
       if (want !== undefined && (event.tabId === want || framesTab === want)) chosen.delete(key)
+      if (event.tabId !== undefined || event.frame || PAGE_FIELDS.some((field) => event[field] !== undefined)) pageAt.set(key, ++clock)
     }
     useStore.setState((state) => {
       const previous = state.views[key]
@@ -984,6 +1009,7 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
       watches.set(key, watch)
       // A new stream: which tab its events are about is learned from it again.
       streamTab.delete(key)
+      pageAt.delete(key)
       unsubscribeFrames ??= subscribeFrames(onFrame)
     }
     watch.width = need.width
@@ -1073,6 +1099,9 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
     if (!watch) return
     watch.stopped = true
     watches.delete(key)
+    // Its stream ended: which tab it was on, and when it last spoke, go with it.
+    streamTab.delete(key)
+    pageAt.delete(key)
     if (watch.renew) clearTimeout(watch.renew)
     if (watch.poll) clearTimeout(watch.poll)
     if (watch.stopping) clearTimeout(watch.stopping)
