@@ -31,7 +31,8 @@ export interface TerminalViewOptions {
   /** Keys typed into the xterm, for its shell. */
   onInput(data: string): void
   /** The size the xterm fits to, for its shell. */
-  onResize(cols: number, rows: number): void
+  /** Answers false when no shell took the size (none runs yet): it is told again on the next fit. */
+  onResize(cols: number, rows: number): boolean | void
   /** The panel's own surface shows through the xterm, whatever the theme's terminal colour. */
   transparent?: boolean
   /** Whether a font change should refit it now (a hidden view has no size and refits when shown). */
@@ -95,8 +96,7 @@ export function createTerminalView(options: TerminalViewOptions): TerminalView {
       fitAddon.fit()
       // The shell already has this size: telling it again is needless work on both ends.
       if (sent && sent.cols === dims.cols && sent.rows === dims.rows) return
-      sent = { cols: dims.cols, rows: dims.rows }
-      options.onResize(dims.cols, dims.rows)
+      sent = options.onResize(dims.cols, dims.rows) === false ? undefined : { cols: dims.cols, rows: dims.rows }
     },
     newShell() {
       sent = undefined

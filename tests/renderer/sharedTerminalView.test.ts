@@ -290,6 +290,83 @@ describe('the shared terminal view', () => {
     }
   })
 
+  describe('a bot shell that takes a while to start', () => {
+    /** The next `pty.bot.create` waits until the test answers it. */
+    function deferCreate() {
+      let answer!: (ok: boolean) => void
+      bot.create.mockImplementationOnce((ref) => new Promise((resolve, reject) => {
+        answer = (ok) => ok ? resolve({ ptyId: `bot-pty-${++botPty}`, folder: `/bots/files/${ref.botId}` }) : reject(new Error('refused'))
+      }))
+      return (ok = true) => act(async () => { answer(ok); await new Promise((r) => setTimeout(r, 30)) })
+    }
+    const shown = () => { const el = document.createElement('div'); document.body.appendChild(el); return el }
+    const sizesFor = (ptyId: string) => bot.resize.mock.calls.filter((call) => (call as unknown[])[1] === ptyId).map((call) => (call as unknown[]).slice(2))
+
+    it('sizes the first shell once it starts, after the view was fitted with none', async () => {
+      fitSize.current = { cols: 124, rows: 37 }
+      const finish = deferCreate()
+      const id = useBotTerminals.getState().open('bot-1', null)
+      attachBotTerminal(id, shown())
+      await flush()
+      expect(bot.resize).not.toHaveBeenCalled()
+      await finish()
+      expect(sizesFor('bot-pty-1')).toEqual([[124, 37]])
+      // The same size again is not sent twice.
+      attachBotTerminal(id, shown())
+      await flush()
+      expect(sizesFor('bot-pty-1')).toEqual([[124, 37]])
+    })
+
+    it('sizes a restarted shell and one moved to another computer, at the same size', async () => {
+      fitSize.current = { cols: 124, rows: 37 }
+      const id = useBotTerminals.getState().open('bot-1', null)
+      attachBotTerminal(id, shown())
+      await flush()
+      expect(sizesFor('bot-pty-1')).toEqual([[124, 37]])
+
+      await exit('bot-pty-1', 'x')
+      const restarted = deferCreate()
+      useBotTerminals.getState().restart(id)
+      await flush()
+      await restarted()
+      expect(sizesFor('bot-pty-2')).toEqual([[124, 37]])
+
+      await exit('bot-pty-2', 'x')
+      const failed = deferCreate()
+      useBotTerminals.getState().restart(id)
+      await failed(false)
+      const moved = deferCreate()
+      useBotTerminals.getState().move(id, 'mac-mini')
+      await flush()
+      await moved()
+      expect(useBotTerminals.getState().terminals[id]).toMatchObject({ state: 'live', node: 'mac-mini', ptyId: 'bot-pty-3' })
+      expect(sizesFor('bot-pty-3')).toEqual([[124, 37]])
+    })
+
+    it('never sizes a shell whose start was given up', async () => {
+      const late = deferCreate()
+      const id = useBotTerminals.getState().open('bot-1', 'mac-mini')
+      attachBotTerminal(id, shown())
+      useBotTerminals.getState().close(id)
+      await late()
+      expect(sizesFor('bot-pty-1')).toEqual([])
+      expect(bot.kill).toHaveBeenCalled()
+    })
+
+    it('sizes nothing while hidden at start, and sizes the shell once shown', async () => {
+      const finish = deferCreate()
+      const id = useBotTerminals.getState().open('bot-1', null)
+      const pane = shown()
+      pane.setAttribute('inert', '')
+      attachBotTerminal(id, pane)()
+      await finish()
+      expect(bot.resize).not.toHaveBeenCalled()
+      attachBotTerminal(id, shown())
+      await flush()
+      expect(sizesFor('bot-pty-1')).toEqual([[80, 24]])
+    })
+  })
+
   it('tells a shell its size once per change, and a restarted bot shell again; a picked tab gets focus', async () => {
     await mountPanel([
       { id: 'a', ownerThreadId: 't1', ptyId: 'pty-a', cwd: '/work/app', title: 'Terminal', exited: false },

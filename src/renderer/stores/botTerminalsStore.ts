@@ -123,7 +123,8 @@ function viewOf(id: string): TerminalView {
     },
     onResize: (cols, rows) => {
       const shell = liveShell(id)
-      if (shell) void window.mousse.pty.bot.resize(shell.ref, shell.ptyId, cols, rows).catch(() => {})
+      if (!shell) return false
+      void window.mousse.pty.bot.resize(shell.ref, shell.ptyId, cols, rows).catch(() => {})
     }
   })
   views.set(id, view)
@@ -255,7 +256,6 @@ async function start(id: string): Promise<void> {
   attempts.set(id, attempt)
   // A shell started again starts on a clear screen.
   views.get(id)?.terminal.reset()
-  views.get(id)?.newShell()
   patch(id, { state: 'starting', ptyId: undefined, failure: undefined, error: undefined })
   const stale = () => attempts.get(id) !== attempt || !useBotTerminals.getState().terminals[id]
   try {
@@ -265,6 +265,8 @@ async function start(id: string): Promise<void> {
       askToStop(refOf(terminal), created.ptyId)
       return
     }
+    // The new shell has no size yet, whatever an earlier one (or a fit before it ran) was told.
+    views.get(id)?.newShell()
     route(id, created.ptyId)
     patch(id, { state: 'live', ptyId: created.ptyId, folder: created.folder })
     views.get(id)?.fit()
