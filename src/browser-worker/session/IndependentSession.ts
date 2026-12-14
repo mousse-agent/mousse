@@ -16,6 +16,8 @@ import { ManagedSession, type SessionConfig } from './Session'
 
 /** How long a page Chromium attached waits to be claimed by a lane before it is closed (Chromium's own first page). */
 const UNCLAIMED_PAGE_MS = 10_000
+/** How many confirmed closes are remembered. */
+const CONFIRMED_CLOSES = 256
 
 /** What one session of the worker answers: a browser whose tabs share one control (`ManagedSession`), or this one. */
 export interface WorkerSession {
@@ -103,10 +105,12 @@ export class IndependentSession implements WorkerSession {
   private closed = false
   private closeWork: Promise<void> | null = null
   private readonly createdAt = new Date().toISOString()
-  /** Tabs whose page Chromium destroyed on a close: closing one again answers the same. */
-  private readonly closedTabs = new Set<string>()
-  /** Every tab id this session has shown: one gone since (a Leave answered on its page) closes as already closed. */
-  private readonly knownTabs = new Set<string>()
+  /** Each tab's lane and target, by tab id; rebuilt from the lanes only when a tab is not found in it. */
+  private readonly tabIndex = new Map<string, { lane: Lane; targetId: string }>()
+  /** Tabs whose page Chromium confirmed destroyed, the latest `CONFIRMED_CLOSES` (closing one again answers the same). */
+  private readonly confirmedClosed = new Set<string>()
+  /** Lanes a person holds: Chromium's clipboard refusal is the browser's, kept while any of them is held. */
+  private readonly heldLanes = new Set<Lane>()
   /** Startup, aborted and joined by `close` so a browser that finishes launching late is still stopped. */
   private readonly startAbort = new AbortController()
   private startWork: Promise<unknown> | null = null
@@ -207,9 +211,7 @@ export class IndependentSession implements WorkerSession {
   }
 
   listTabs(): BrowserTab[] {
-    const tabs = [...this.lanes].flatMap((lane) => lane.session.listTabs())
-    for (const tab of tabs) this.knownTabs.add(tab.id)
-    return tabs
+    return [...this.lanes].flatMap((lane) => lane.session.listTabs())
   }
 
   observe(params: Record<string, unknown>): Promise<BrowserObservation> {
@@ -223,6 +225,7 @@ export class IndependentSession implements WorkerSession {
     this.reapEmptyLanes()
     switch (method) {
       case 'tabs.list': {
+        for (const lane of this.lanes) this.indexLane(lane)
         const lists = await Promise.all([...this.lanes].map(async (lane) => {
           const listed = await lane.session.handle('tabs.list', params, signal) as { tabs: BrowserTab[] }
           const record = lane.session.record()
@@ -246,15 +249,22 @@ export class IndependentSession implements WorkerSession {
       case 'tabs.close': {
         // Closed as a person would close it, its leave-page check included (`requestTabClose`); never forced.
         const tabId = requiredId(params.tabId)
-        if (this.closedTabs.has(tabId)) return { closed: true }
+        if (this.confirmedClosed.has(tabId)) return { closed: true }
         const lane = this.laneOfTab(tabId)
-        if (!lane && this.knownTabs.has(tabId)) return { closed: true }
-        if (!lane) fail('stale_ref', 'Unknown tab')
+        if (!lane) {
+          // Its lane lost it (detached) without Chromium destroying it: closed only once Chromium no longer lists it.
+          const entry = this.tabIndex.get(tabId)
+          if (!entry) fail('stale_ref', 'Unknown tab')
+          const listed = await entry.lane.session.targetListed(entry.targetId)
+          if (listed !== false) return { closed: false, reason: 'stalled' }
+          this.confirmClosed(tabId)
+          return { closed: true }
+        }
         const result = await lane.session.requestTabClose(tabId, signal)
         if (!result.closed) return result
-        this.closedTabs.add(tabId)
+        this.confirmClosed(tabId)
         // The lane's last page: the lane goes with it; the browser stays, even with no tab left.
-        if (lane.session.listTabs().every((tab) => tab.id === tabId)) await this.closeLane(lane).catch(() => undefined)
+        if (lane.session.tabCount === 0 && !this.laneHasTargets(lane)) await this.closeLane(lane).catch(() => undefined)
         return result
       }
       case 'tabs.switch': {
@@ -348,7 +358,8 @@ export class IndependentSession implements WorkerSession {
         userDataDir: this.userDataDir,
         downloadDir: this.downloadDir,
         generation: this.generation,
-        claim: (targetId) => this.claim(lane, targetId)
+        claim: (targetId) => this.claim(lane, targetId),
+        guardClipboard: (held) => this.guardClipboard(lane, held)
       }
     }, { persistent: this.persistent, workspaceId: this.workspaceId, runId: this.runId, threadId: this.threadId })
     this.lanes.add(lane)
@@ -364,7 +375,12 @@ export class IndependentSession implements WorkerSession {
       fail('cancelled', 'Session open cancelled')
     }
     this.activeLane = lane
+    this.indexLane(lane)
     return lane
+  }
+
+  private indexLane(lane: Lane): void {
+    for (const tab of lane.session.tabTargets()) this.tabIndex.set(tab.id, { lane, targetId: tab.targetId })
   }
 
   private async closeLane(lane: Lane): Promise<void> {
@@ -378,14 +394,46 @@ export class IndependentSession implements WorkerSession {
     for (const [key, entry] of this.targetLane) if (entry === lane) this.targetLane.delete(key)
     for (const [key, entry] of this.sessionLane) if (entry === lane) this.sessionLane.delete(key)
     for (const [key, entry] of this.downloadLane) if (entry === lane) this.downloadLane.delete(key)
+    for (const [key, entry] of this.tabIndex) if (entry.lane === lane && !this.lanes.has(lane)) this.tabIndex.delete(key)
     lane.cdp.removeAllListeners()
+    if (this.heldLanes.delete(lane) && this.heldLanes.size === 0) void this.resetClipboard()
   }
 
-  /** A lane whose pages all closed (its site closed its window) is let go of. */
+  /**
+   * A lane whose pages Chromium all destroyed (its site closed its window) is let go of. A lane that only lost its
+   * tabs (a detach) keeps them: closing it would close a live page.
+   */
   private reapEmptyLanes(): void {
-    for (const lane of [...this.lanes]) {
-      if (lane.session.listTabs().length === 0 && lane.session.record().lifecycle !== 'starting') void this.closeLane(lane).catch(() => undefined)
+    for (const lane of this.lanes) {
+      if (lane.session.tabCount === 0 && !this.laneHasTargets(lane) && lane.session.record().lifecycle !== 'starting') void this.closeLane(lane).catch(() => undefined)
     }
+  }
+
+  private laneHasTargets(lane: Lane): boolean {
+    for (const entry of this.targetLane.values()) if (entry === lane) return true
+    return false
+  }
+
+  private confirmClosed(tabId: string): void {
+    this.tabIndex.delete(tabId)
+    this.confirmedClosed.delete(tabId)
+    this.confirmedClosed.add(tabId)
+    if (this.confirmedClosed.size > CONFIRMED_CLOSES) this.confirmedClosed.delete(this.confirmedClosed.values().next().value!)
+  }
+
+  /** Refuses pages the clipboard while the first lane is held, and gives it back when the last one is not. */
+  private async guardClipboard(lane: Lane, held: boolean): Promise<void> {
+    const cdp = this.chrome?.cdp
+    if (!cdp) return
+    if (held) {
+      const first = this.heldLanes.size === 0
+      this.heldLanes.add(lane)
+      if (first) for (const name of ['clipboard-read', 'clipboard-write']) await cdp.send('Browser.setPermission', { permission: { name }, setting: 'denied' }, { timeoutMs: 2_000 }).catch(() => undefined)
+    } else if (this.heldLanes.delete(lane) && this.heldLanes.size === 0) await this.resetClipboard()
+  }
+
+  private async resetClipboard(): Promise<void> {
+    await this.chrome?.cdp.send('Browser.resetPermissions', {}, { timeoutMs: 2_000 }).catch(() => undefined)
   }
 
   private liveActive(): Lane | null {
@@ -393,9 +441,13 @@ export class IndependentSession implements WorkerSession {
     return [...this.lanes].at(-1) ?? null
   }
 
+  /** The lane that has a tab now: from the index, rebuilt from the lanes only on a miss. */
   private laneOfTab(tabId: string): Lane | undefined {
-    this.listTabs()
-    return [...this.lanes].find((lane) => lane.session.listTabs().some((tab) => tab.id === tabId))
+    const known = this.tabIndex.get(tabId)
+    if (known && this.lanes.has(known.lane) && known.lane.session.hasTab(tabId)) return known.lane
+    for (const lane of this.lanes) this.indexLane(lane)
+    const found = this.tabIndex.get(tabId)
+    return found && this.lanes.has(found.lane) && found.lane.session.hasTab(tabId) ? found.lane : undefined
   }
 
   private laneFor(params: Record<string, unknown>): Lane {
@@ -493,7 +545,11 @@ export class IndependentSession implements WorkerSession {
       const lane = this.targetLane.get(targetId)
       if (lane) this.deliver(lane, method, params, sessionId)
       else this.pendingTargets.get(targetId)?.events.push([method, params, sessionId])
-      if (method === 'Target.targetDestroyed') this.targetLane.delete(targetId)
+      if (method === 'Target.targetDestroyed') {
+        this.targetLane.delete(targetId)
+        // A tab's page destroyed by any route (a Leave answered on it, its own window.close): confirmed closed.
+        for (const [tabId, entry] of this.tabIndex) if (entry.targetId === targetId) this.confirmClosed(tabId)
+      }
       return
     }
     if (method === 'Browser.downloadWillBegin' || method === 'Browser.downloadProgress') {

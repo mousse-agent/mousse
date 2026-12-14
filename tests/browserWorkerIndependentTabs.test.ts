@@ -28,7 +28,11 @@ const f = document.getElementById('f')
 f.addEventListener('keydown', () => { keys += 1 })
 // A draft in Alpha asks before the page goes (when the page had a person's input, as Chromium requires).
 addEventListener('beforeunload', (event) => { if ('${name}' === 'Alpha' && f.value) { event.preventDefault(); event.returnValue = '' } })
-setInterval(() => { document.getElementById('s').textContent = '${name}|value=' + f.value + '|keys=' + keys + '|width=' + innerWidth }, 50)
+let clip = 'unknown'
+setInterval(() => {
+  navigator.permissions.query({ name: 'clipboard-read' }).then((status) => { clip = status.state }, () => { clip = 'error' })
+  document.getElementById('s').textContent = '${name}|value=' + f.value + '|keys=' + keys + '|width=' + innerWidth + '|clip=' + clip
+}, 50)
 </script></body>`
 
 type Tab = { id: string; controlLeaseId: string; generation: number; lifecycle: string }
@@ -42,6 +46,8 @@ describe.skipIf(!chrome.ok)('a browser with independent tabs, on real Chromium',
   beforeAll(async () => {
     server = createServer((req, res) => {
       res.setHeader('content-type', 'text/html; charset=utf-8')
+      // A page whose leave-page handler keeps it busy: a close neither finishes nor asks for a while.
+      if (req.url === '/hang') return res.end(`<!doctype html><title>Hang</title><p>Hang</p><script>addEventListener('beforeunload', () => { const t = Date.now(); while (Date.now() - t < 12000) {} })</script>`)
       res.end(PAGE(req.url?.includes('b') ? 'Bravo' : 'Alpha'))
     })
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
@@ -210,10 +216,13 @@ describe.skipIf(!chrome.ok)('a browser with independent tabs, on real Chromium',
     await call('session.close', { sessionId })
   }, 120_000)
 
+  /** Processes whose command line names `marker`. A failed listing fails the test: it never reads as none left. */
   const browserProcesses = (marker: string) => {
-    try {
-      return execFileSync('ps', ['-eo', 'pid=,args='], { encoding: 'utf8' }).split('\n').filter((line) => line.includes(marker) && !line.includes(' ps '))
-    } catch { return [] }
+    const listing = process.platform === 'win32'
+      ? execFileSync('powershell', ['-NoProfile', '-Command', 'Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId) $($_.CommandLine)" }'], { encoding: 'utf8' })
+      : execFileSync('ps', ['-eo', 'pid=,args='], { encoding: 'utf8' })
+    expect(listing.trim().length).toBeGreaterThan(0)
+    return listing.split(/\r?\n/).filter((line) => line.includes(marker) && !line.includes(' ps ') && !line.includes('Get-CimInstance'))
   }
 
   it('closing while the browser is still starting stops the browser it was launching', async () => {
@@ -244,6 +253,107 @@ describe.skipIf(!chrome.ok)('a browser with independent tabs, on real Chromium',
     expect(session.browserGone).toBe(true)
     expect(browserProcesses(profileId)).toEqual([])
     await expect(Promise.resolve().then(() => session.handle('tabs.list', {}))).rejects.toMatchObject({ code: 'session_closed' })
+  }, 120_000)
+
+  const person = async (sessionId: string, tabId: string, lease: string, text: string) => {
+    const { spot } = await call<{ spot?: unknown }>('frame', { sessionId, tabId })
+    await call('human.input', { sessionId, tabId, controlLeaseId: lease, inputs: [{ input: { kind: 'click', x: 220, y: 100 }, spot }, { input: { kind: 'key', key: 'End' } }, { input: { kind: 'type', text } }] })
+  }
+  const agentAct = (sessionId: string, tabId: string, lease: string) => call('act', {
+    requestId: 'req_' + Math.random().toString(36).slice(2), sessionId, tabId, generation: 1, observationId: 'obs_none',
+    controlLeaseId: lease, timeoutMs: 5_000, action: { type: 'key', key: 'Tab' }
+  })
+
+  it('a leave-page prompt survives giving the browser back: no mark closes it, the agent waits, the person stays, types and leaves', async () => {
+    const opened = await call<{ session: BrowserSessionRecord; observation: BrowserObservation }>('session.open', { url: `${origin}/a`, independentTabs: true })
+    const sessionId = opened.session.id
+    const a = opened.observation.tabId
+    let held = await call<{ controlLeaseId: string }>('control.take', { sessionId, owner: 'human', tabId: a })
+    await person(sessionId, a, held.controlLeaseId, 'draft')
+    await read(sessionId, a, /Alpha\|value=draft\|/)
+    expect(await call('tabs.close', { sessionId, tabId: a })).toEqual({ closed: false, reason: 'beforeunload' })
+
+    // Given back while the prompt is open (a release, as on a disconnect): longer than every mark wait, nothing closes.
+    const released = await call<{ lifecycle: string }>('control.release', { sessionId, controlLeaseId: held.controlLeaseId })
+    expect(released.lifecycle).toBe('agent-controlled')
+    await new Promise((resolve) => setTimeout(resolve, 7_000))
+    expect(await ids(sessionId)).toEqual([a])
+    const agentLease = (await call<{ tabs: Tab[] }>('tabs.list', { sessionId })).tabs[0]!.controlLeaseId
+    await expect(agentAct(sessionId, a, agentLease)).rejects.toMatchObject({ code: 'human_controlled' })
+
+    // Taken again without waiting on the page's mark; Stay keeps the tab and its draft, and it takes more typing.
+    const taking = Date.now()
+    held = await call<{ controlLeaseId: string }>('control.take', { sessionId, owner: 'human', tabId: a })
+    expect(Date.now() - taking).toBeLessThan(1_500)
+    expect(await call('tabs.close', { sessionId, tabId: a })).toEqual({ closed: false, reason: 'beforeunload' })
+    await call('human.input', { sessionId, tabId: a, controlLeaseId: held.controlLeaseId, input: { kind: 'dialog', accept: false } })
+    await person(sessionId, a, held.controlLeaseId, ' more')
+    await read(sessionId, a, /Alpha\|value=draft more\|/)
+
+    // Leave: only now is it closed.
+    expect(await call('tabs.close', { sessionId, tabId: a })).toEqual({ closed: false, reason: 'beforeunload' })
+    await call('human.input', { sessionId, tabId: a, controlLeaseId: held.controlLeaseId, input: { kind: 'dialog', accept: true } })
+    await until(() => ids(sessionId), (value) => value.length === 0)
+    expect(await call('tabs.close', { sessionId, tabId: a })).toEqual({ closed: true })
+    await call('session.close', { sessionId })
+  }, 120_000)
+
+  it('a close that neither finishes nor asks reads as stalled or cancelled, and the tab stays', async () => {
+    const opened = await call<{ session: BrowserSessionRecord; observation: BrowserObservation }>('session.open', { url: `${origin}/hang`, independentTabs: true })
+    const sessionId = opened.session.id
+    const tabId = opened.observation.tabId
+    const abort = new AbortController()
+    const cancelled = manager.handle(workerRequest(PROFILE, 'tabs.close', { sessionId, tabId }), abort.signal)
+    setTimeout(() => abort.abort('cancelled'), 200)
+    expect(await cancelled).toEqual({ closed: false, reason: 'cancelled' })
+    expect(await call('tabs.close', { sessionId, tabId })).toEqual({ closed: false, reason: 'stalled' })
+    expect(await ids(sessionId)).toEqual([tabId])
+    await call('session.close', { sessionId })
+  }, 120_000)
+
+  it('a tab detached but alive is never read as closed, nor closed by tidying', async () => {
+    const roots = await createBrokerHome()
+    const resolution = resolveCertifiedBrowser(MANAGED_BROWSER_ROOT)
+    const session = new IndependentSession({ profileId: `profile_detach_${Date.now()}`, browserRoot: roots.browserRoot, artifactRoot: roots.artifactRoot, executablePath: resolution.executablePath!, browserVersion: '' }, { persistent: false })
+    try {
+      await session.start(`${origin}/a`)
+      const tabId = session.listTabs()[0]!.id
+      // Reaching inside on purpose: Chromium detaching a live tab is what is under test.
+      const internals = session as unknown as { chrome: { cdp: { send: <T>(method: string, params?: Record<string, unknown>) => Promise<T> } }; lanes: Set<{ session: { tabs: Map<string, { cdpSessionId: string; targetId: string }>; hasTab(id: string): boolean } }> }
+      const lane = [...internals.lanes][0]!
+      const { cdpSessionId, targetId } = lane.session.tabs.get(tabId)!
+      await internals.chrome.cdp.send('Target.detachFromTarget', { sessionId: cdpSessionId })
+      await until(async () => lane.session.hasTab(tabId), (has) => !has)
+      expect(await session.handle('tabs.close', { tabId })).toEqual({ closed: false, reason: 'stalled' })
+      await session.handle('tabs.list', {})
+      await new Promise((resolve) => setTimeout(resolve, 300))
+      const { targetInfos } = await internals.chrome.cdp.send<{ targetInfos: Array<{ targetId: string }> }>('Target.getTargets')
+      expect(targetInfos.some((info) => info.targetId === targetId)).toBe(true)
+    } finally {
+      await session.close()
+    }
+  }, 120_000)
+
+  it('the clipboard stays refused while any tab is held, through overlapping holds and a held tab closing', async () => {
+    const opened = await call<{ session: BrowserSessionRecord; observation: BrowserObservation }>('session.open', { url: `${origin}/a`, independentTabs: true })
+    const sessionId = opened.session.id
+    const a = opened.observation.tabId
+    const b = (await call<Tab>('tabs.new', { sessionId, url: `${origin}/b` })).id
+    await read(sessionId, b, /clip=(prompt|granted)/)
+    const heldA = await call<{ controlLeaseId: string }>('control.take', { sessionId, owner: 'human', tabId: a })
+    const heldB = await call<{ controlLeaseId: string }>('control.take', { sessionId, owner: 'human', tabId: b })
+    await call('control.release', { sessionId, controlLeaseId: heldA.controlLeaseId })
+    await read(sessionId, b, /clip=denied/)
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    await read(sessionId, b, /clip=denied/)
+    await call('control.release', { sessionId, controlLeaseId: heldB.controlLeaseId })
+    await read(sessionId, b, /clip=(prompt|granted)/)
+    // A held tab that closes gives the clipboard back with it.
+    await call('control.take', { sessionId, owner: 'human', tabId: a })
+    await read(sessionId, b, /clip=denied/)
+    expect(await call('tabs.close', { sessionId, tabId: a })).toEqual({ closed: true })
+    await read(sessionId, b, /clip=(prompt|granted)/)
+    await call('session.close', { sessionId })
   }, 120_000)
 
   it('without independentTabs a person taking the browser still fences the agent everywhere', async () => {

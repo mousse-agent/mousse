@@ -79,6 +79,8 @@ export interface SessionLane {
   downloadDir: string
   generation: number
   claim(targetId: string): void
+  /** Clipboard permissions are the whole browser's: the owner refuses them while any lane is held (`guardClipboard`). */
+  guardClipboard(held: boolean): Promise<void>
 }
 
 interface TabState {
@@ -282,6 +284,12 @@ export class ManagedSession {
   firstNavigation: BrowserNavigation | undefined
   /** Pages and frames carrying the automation mark (`markAutomation`), by CDP session. */
   private readonly marked = new Map<string, MarkedTarget>()
+  /**
+   * Pages whose mark waits on their open dialog (by page session; browsers with independent tabs only): a page showing a dialog cannot take a mark, and
+   * must not be closed for that (a leave-page prompt guards a draft). The agent may not act on such a page until the
+   * dialog is answered and the page confirmed its mark (`markDeferredPage`).
+   */
+  private readonly markDeferred = new Set<string>()
   /**
    * Pages that read as automated whoever holds the browser: a tab the agent was still opening when a
    * person took over, until it closes. Keyed by page session.
@@ -575,6 +583,7 @@ export class ManagedSession {
     })
     cdp.on('Page.javascriptDialogClosed', (_params: unknown, sessionId?: string) => {
       if (sessionId && live() && this.human.dialog(sessionId)) this.human.pageDialog(sessionId, undefined)
+      if (sessionId && live() && this.markDeferred.has(sessionId)) void this.markDeferredPage(sessionId).catch(() => undefined)
     })
     // The page asks for files while a person holds the browser (`interceptChooser`): their view answers
     // it, and names the site that asks (the frame's own, which may be another site's inside the page).
@@ -596,6 +605,7 @@ export class ManagedSession {
       if (sessionId) {
         const target = this.marked.get(sessionId)
         this.marked.delete(sessionId)
+        this.markDeferred.delete(sessionId)
         this.agentPages.delete(sessionId)
         this.loadingTabs.delete(sessionId)
         if (target && this.attachWork.get(target.targetId)?.sessionId === sessionId) this.attachWork.delete(target.targetId)
@@ -911,29 +921,47 @@ export class ManagedSession {
         settled = true
         clearTimeout(timer)
         cdp.off('Target.targetDestroyed', destroyed)
-        cdp.off('Target.detachedFromTarget', detached)
         cdp.off('Page.javascriptDialogOpening', asked)
         signal?.removeEventListener('abort', aborted)
         resolve(result)
       }
       const destroyed = (params: unknown) => { if ((params as { targetId?: string })?.targetId === tab.targetId) finish({ closed: true }) }
-      const detached = (params: unknown) => {
-        const record = params as { sessionId?: string; targetId?: string }
-        if (record?.sessionId === tab.cdpSessionId || record?.targetId === tab.targetId) finish({ closed: true })
+      // A page that neither closed nor asked: closed only if Chromium no longer lists it. A detach alone proves nothing.
+      const verify = () => {
+        if (settled) return
+        void this.targetListed(tab.targetId).then((listed) => finish(listed === false ? { closed: true } : { closed: false, reason: 'stalled' }))
       }
       const asked = (params: unknown, sessionId?: string) => {
         if (sessionId === tab.cdpSessionId) finish({ closed: false, reason: pageDialogOf(params).type === 'beforeunload' ? 'beforeunload' : 'stalled' })
       }
       const aborted = () => finish({ closed: false, reason: 'cancelled' })
-      const timer = setTimeout(() => finish({ closed: false, reason: 'stalled' }), CLOSE_WAIT_MS)
+      const timer = setTimeout(verify, CLOSE_WAIT_MS)
       cdp.on('Target.targetDestroyed', destroyed)
-      cdp.on('Target.detachedFromTarget', detached)
       cdp.on('Page.javascriptDialogOpening', asked)
       signal?.addEventListener('abort', aborted, { once: true })
       if (signal?.aborted) return aborted()
       // An answer of the call itself proves nothing: only the page's destruction counts.
-      cdp.send('Page.close', {}, { sessionId: tab.cdpSessionId, timeoutMs: CLOSE_WAIT_MS }).catch(() => undefined)
+      cdp.send('Page.close', {}, { sessionId: tab.cdpSessionId, timeoutMs: CLOSE_WAIT_MS }).catch(() => verify())
     })
+  }
+
+  /** Whether Chromium lists a target now: undefined when it could not be asked. */
+  async targetListed(targetId: string): Promise<boolean | undefined> {
+    const infos = await this.chrome?.cdp.send<{ targetInfos?: Array<{ targetId?: string }> }>('Target.getTargets', {}, { timeoutMs: 5_000 }).catch(() => undefined)
+    return infos?.targetInfos ? infos.targetInfos.some((info) => info.targetId === targetId) : undefined
+  }
+
+  hasTab(tabId: string): boolean {
+    return this.tabs.has(tabId)
+  }
+
+  get tabCount(): number {
+    return this.tabs.size
+  }
+
+  /** The target of each tab, for the owner's index of tabs (`IndependentSession`). */
+  tabTargets(): Array<{ id: string; targetId: string }> {
+    return [...this.tabs.values()].map((tab) => ({ id: tab.publicId, targetId: tab.targetId }))
   }
 
   switchTab(tabId: string): BrowserTab {
@@ -1193,6 +1221,8 @@ export class ManagedSession {
 
   async act(params: Record<string, unknown>, signal?: AbortSignal, humanLease = false): Promise<BrowserActionResult> {
     if (this.lifecycle === 'human-controlled' && !humanLease) fail('human_controlled', 'A human control lease is active')
+    const acting = this.tabs.get(String(params.tabId ?? this.activeTabId))
+    if (!humanLease && acting && this.markDeferred.has(acting.cdpSessionId)) fail('human_controlled', 'The page shows a dialog a person must answer first')
     // An upload's staged copies come only from the MMS broker, which checked and staged them (`BrowserBroker.call`).
     const request = validateBrowserActionRequest({
       requestId: params.requestId ?? 'req_' + randomUUID(),
@@ -1651,6 +1681,7 @@ export class ManagedSession {
     const cdp = this.chrome?.cdp
     if (!cdp || this.clipboardGuarded === held) return
     this.clipboardGuarded = held
+    if (this.config.lane) return this.config.lane.guardClipboard(held)
     if (held) {
       for (const name of ['clipboard-read', 'clipboard-write']) await cdp.send('Browser.setPermission', { permission: { name }, setting: 'denied' }, { timeoutMs: MARK_ANSWER_MS }).catch(() => undefined)
     } else await cdp.send('Browser.resetPermissions', {}, { timeoutMs: MARK_ANSWER_MS }).catch(() => undefined)
@@ -1949,9 +1980,25 @@ export class ManagedSession {
     await Promise.all(still.map((target) => this.closePageOf(target, 'its page did not take the automation mark when the agent got the browser back')))
   }
 
+  /** A page's dialog was answered while its mark waited (`markDeferred`): it takes the mark now, or closes as before. */
+  private async markDeferredPage(pageSessionId: string): Promise<void> {
+    if (!this.chrome || this.closed || this.closing) return
+    const targets = [...this.marked.values()].filter((target) => target.pageSessionId === pageSessionId)
+    const unmarked = await this.markEach(targets)
+    const still = unmarked.length ? await this.markEach(unmarked) : []
+    await Promise.all(still.map((target) => this.closePageOf(target, 'its page did not take the automation mark after its dialog was answered')))
+    if (!this.human.dialog(pageSessionId)) this.markDeferred.delete(pageSessionId)
+  }
+
   /** Marks each target, answering with those that should read as automated and did not confirm it. */
   private async markEach(targets: MarkedTarget[]): Promise<MarkedTarget[]> {
     const results = await Promise.all(targets.map(async (target) => {
+      // Its page shows a dialog: in a browser with independent tabs it is marked once that is answered, without
+      // waiting on it now. Otherwise, as before, such a page that cannot take the agent's mark is closed.
+      if (this.config.lane && this.human.dialog(target.pageSessionId)) {
+        this.markDeferred.add(target.pageSessionId)
+        return undefined
+      }
       const marked = await settle(this.markAutomation(target, MARK_ANSWER_MS))
       if (marked.ok || !this.marked.has(target.sessionId)) return undefined
       if (!this.automated(target)) {
@@ -1966,6 +2013,11 @@ export class ManagedSession {
   /** Closes the page (a tab, or a page a site opened) a target is or is in: the way it fails closed. */
   private async closePageOf(target: MarkedTarget, reason: string): Promise<void> {
     if (!this.marked.has(target.sessionId) || !this.automated(target)) return
+    // A dialog opened meanwhile (independent tabs): the page waits for its answer, then for its mark, instead of closing.
+    if (this.config.lane && this.human.dialog(target.pageSessionId)) {
+      this.markDeferred.add(target.pageSessionId)
+      return
+    }
     const page = this.marked.get(target.pageSessionId)
     workerWarning(`closed a page: ${reason}`, { session: this.id, type: target.type })
     await this.chrome?.cdp.send('Target.closeTarget', { targetId: page?.targetId ?? target.targetId }, { timeoutMs: 5_000 }).catch(() => undefined)
