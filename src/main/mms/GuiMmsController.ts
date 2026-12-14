@@ -1,4 +1,5 @@
 import { BOT_TELLING_CAPABILITY } from '../../shared/bots/personal/telling'
+import { assertBotFilesClient } from '../ipc/botFilesScope'
 import { KEEP_AWAKE_CAPABILITY } from '../../shared/keepAwake'
 import { ERROR_INFO_CAPABILITY } from '../../shared/errors'
 import { connectGuiClient, daemonSupports, readThreadEditorFile, writeThreadEditorFile } from './guiDaemonCompatibility'
@@ -723,11 +724,15 @@ export class GuiMmsController extends EventEmitter {
   }
 
   async readThreadEditorFile(params: Record<string, unknown>, expectedRoot?: string): Promise<{ content: string; canonicalPath?: string; workspaceRoot?: string }> {
-    return readThreadEditorFile(await this.clientForCurrentSender(), params, expectedRoot)
+    const client = await this.clientForCurrentSender()
+    assertBotFilesClient(client.hello, params)
+    return readThreadEditorFile(client, params, expectedRoot)
   }
 
   async writeThreadEditorFile(params: Record<string, unknown>, expectedRoot?: string): Promise<void> {
-    return writeThreadEditorFile(await this.clientForCurrentSender(), params, expectedRoot)
+    const client = await this.clientForCurrentSender()
+    assertBotFilesClient(client.hello, params)
+    return writeThreadEditorFile(client, params, expectedRoot)
   }
 
   /** `timeoutMs` overrides the client's per-method default for this call. */
@@ -744,6 +749,8 @@ export class GuiMmsController extends EventEmitter {
     let rebound = false
     try {
       const client = await this.clientForCurrentSender()
+      // A bot's files only from a service that answers for that bot, checked on the connection this call goes out on.
+      assertBotFilesClient(client.hello, params)
       if (transition) await this.attachedBrowserHost?.releaseWindow(sender)
       result = await client.request<T>(method, params, timeoutMs, options)
       if (transition) {

@@ -4273,7 +4273,8 @@ export function registerGuiIpc(
         readPiece: async (offset, length) => {
           if (caller.away()) throw callerGone()
           const piece = await guiMms.runWithSender(caller.sender, () =>
-            guiMms.request<AssetPiece>('files.readAsset', { ...scope, ...browsed, path: filePath, offset, length }))
+            // The scope again for every range: a bot's folder is read only while the service still answers for it.
+            guiMms.request<AssetPiece>('files.readAsset', { ...filesScope(projectId, threadId), ...browsed, path: filePath, offset, length }))
           if (caller.away()) throw callerGone()
           return piece
         }
@@ -4457,7 +4458,7 @@ export function registerGuiIpc(
   ): Promise<T> => {
     if (!projectId && !threadId) throw new Error('Search needs a project')
     // A bot's folder is searched alone: never the project instead.
-    if (threadId && typeof threadId === 'object') return guiMms.request<T>(method, { ...params, ...filesScope(undefined, threadId) })
+    if (threadId && typeof threadId === 'object') return guiMms.request<T>(method, { ...params, ...filesScope(projectId, threadId) })
     if (threadId) {
       try {
         return await guiMms.request<T>(method, { ...params, threadId })

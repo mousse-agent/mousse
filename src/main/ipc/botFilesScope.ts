@@ -28,3 +28,13 @@ export function checkedFilesRoot(reply: { root?: unknown; bot?: { botId?: unknow
   if (isBotFilesScope(threadRef) && reply?.bot?.botId !== threadRef.botId) throw new Error(BOT_FILES_UNAVAILABLE)
   return root
 }
+
+/**
+ * The last check of a bot files call, made on the connection that sends it (a window's own, opened again after a
+ * reconnect): a call naming `botId` goes only to a service whose hello names `FILES_BOT_HOME_CAPABILITY`. An older
+ * service would answer it for the thread's other folder.
+ */
+export function assertBotFilesClient(hello: { capabilities?: readonly string[] } | null | undefined, params: unknown): void {
+  if (!params || typeof params !== 'object' || (params as { botId?: unknown }).botId === undefined) return
+  if (!hello?.capabilities?.includes(FILES_BOT_HOME_CAPABILITY)) throw new Error(BOT_FILES_UNAVAILABLE)
+}

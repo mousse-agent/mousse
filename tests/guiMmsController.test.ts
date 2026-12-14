@@ -14,10 +14,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MousseMainService } from '../src/mms/MousseMainService'
 import { MmsProtocolServer } from '../src/mms/protocol/server'
 import { GuiMmsController } from '../src/main/mms/GuiMmsController'
+import { BOT_FILES_UNAVAILABLE } from '../src/main/ipc/botFilesScope'
+import type { LocalMmsClient } from '../src/mms/protocol/client'
 import { publishOwnRuntimeRecord } from '../src/cli/mmsRuntime'
 import { PresentationState } from '../src/main/mms/PresentationState'
 import { bridgeProtocolEvent, broadcastThreadSnapshot } from '../src/main/mms/protocolEventBridge'
-import { MMS_PROTOCOL_VERSION, type ProtocolEvent } from '../src/mms/protocol/types'
+import { FILES_BOT_HOME_CAPABILITY, MMS_PROTOCOL_VERSION, type ProtocolEvent } from '../src/mms/protocol/types'
 import { bootstrapPresentation } from '../src/main/ipc/registerGuiIpc'
 import { scriptTurns } from './net/bridge/hub/fixture'
 
@@ -49,6 +51,34 @@ describe('GuiMmsController lifecycle', () => {
     await mms.stop()
     rmSync(home, { recursive: true, force: true })
     delete process.env.MOUSSE_HOME
+  })
+
+  it("checks a bot files call on the window's own connection, and again on the one that replaces it", async () => {
+    const gui = new GuiMmsController({homeDir:home,disableAutoStart:true,endpointOverride:endpoint,ownerTokenOverride:ownerToken})
+    const sender = Object.assign(new EventEmitter(), {id:988,isDestroyed:()=>false}) as unknown as WebContents
+    await gui.start()
+    try {
+      await gui.prepareWindow(sender)
+      const internals = gui as unknown as {windowSessions:Map<number,{client:LocalMmsClient}>}
+      const older = internals.windowSessions.get(sender.id)!.client
+      // The base connection still names the capability; the window's own connection is to a service without it.
+      expect(gui.hello?.capabilities).toContain(FILES_BOT_HOME_CAPABILITY)
+      vi.spyOn(older, 'hello', 'get').mockReturnValue({ ...older.hello!, capabilities: older.hello!.capabilities.filter(c => c !== FILES_BOT_HOME_CAPABILITY) })
+      const sent = vi.spyOn(older, 'request')
+      const scope = { threadId: 'home-1', botId: 'bot-1' }
+      const asWindow = <T,>(run: () => Promise<T>) => gui.runWithSender(sender, run)
+      await expect(asWindow(() => gui.request('files.root', scope))).rejects.toThrow(BOT_FILES_UNAVAILABLE)
+      await expect(asWindow(() => gui.readThreadEditorFile({ ...scope, path: 'a.md' }, '/x'))).rejects.toThrow(BOT_FILES_UNAVAILABLE)
+      await expect(asWindow(() => gui.writeThreadEditorFile({ ...scope, path: 'a.md', content: 'x' }, '/x'))).rejects.toThrow(BOT_FILES_UNAVAILABLE)
+      expect(sent).not.toHaveBeenCalled()
+      // A legacy call on the same connection is unchanged.
+      await expect(asWindow(() => gui.request('profiles.status'))).resolves.toBeTruthy()
+      // The connection is lost; the one opened in its place has its own hello, and only that is asked.
+      vi.restoreAllMocks()
+      await older.close()
+      await expect(asWindow(() => gui.request('files.root', scope))).rejects.toMatchObject({ code: 'bot_files_unavailable' })
+      expect(internals.windowSessions.get(sender.id)!.client).not.toBe(older)
+    } finally { await gui.stop() }
   })
 
   it('hides applet owner bindings throughout overlapping profile transitions', async () => {

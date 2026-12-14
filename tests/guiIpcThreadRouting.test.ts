@@ -42,7 +42,7 @@ import { WindowRoles } from '../src/main/windows/windowRoles'
 import { PresentationState } from '../src/main/mms/PresentationState'
 import { MmsProtocolError, type LocalMmsClient } from '../src/mms/protocol/client'
 import { GUI_REQUIRED_METHODS, connectGuiClient, daemonSupports, readThreadEditorFile, writeThreadEditorFile } from '../src/main/mms/guiDaemonCompatibility'
-import { FILE_WORKSPACE_BINDING_CAPABILITY, MMS_PROTOCOL_VERSION } from '../src/mms/protocol/types'
+import { FILE_WORKSPACE_BINDING_CAPABILITY, FILES_BOT_HOME_CAPABILITY, MMS_PROTOCOL_VERSION } from '../src/mms/protocol/types'
 import { isQualifiedId, qualifyId } from '../src/shared/threadRef'
 import type { TurnState } from '../src/shared/types'
 import { useAppStore } from '../src/renderer/stores/appStore'
@@ -1335,6 +1335,54 @@ describe('a video streamed over mousse-media', () => {
     binding.mockReturnValue({ profileId: 'home', epoch: 3 } as never)
     answer!()
     await expect(body).rejects.toThrow()
+  })
+
+  describe("a bot's files", () => {
+    const botRef = { threadId: 'home-A', botId: 'bot-A' }
+    const withCapability = (capabilities: string[]) => Object.assign(guiMms, { hello: { capabilities } })
+    beforeEach(() => withCapability([FILES_BOT_HOME_CAPABILITY]))
+    afterEach(() => { delete (guiMms as { hello?: unknown }).hello })
+
+    it('streams every range with the bot scope', async () => {
+      const { url } = await Promise.resolve(handlers.get('fs:openMediaUrl')!({ sender: windowOf(202) }, 'clip.mp4', undefined, botRef)).then(ipcResult) as { url: string }
+      expect(Buffer.from(await (await play(url)).arrayBuffer())).toEqual(work)
+      expect(reads()).toBeGreaterThan(1)
+      for (const call of sent('files.readAsset')) expect(call.params).toMatchObject({ ...botRef, path: 'clip.mp4' })
+    })
+
+    it('reads no later range once the service no longer answers for bots', async () => {
+      const { url } = await Promise.resolve(handlers.get('fs:openMediaUrl')!({ sender: windowOf(203) }, 'clip.mp4', undefined, botRef)).then(ipcResult) as { url: string }
+      expect(reads()).toBe(1)
+      withCapability([])
+      const response = await play(url)
+      const bytes = await response.arrayBuffer().catch(() => null)
+      expect(reads()).toBe(1)
+      expect(!response.ok || bytes === null).toBe(true)
+    })
+
+    it('keeps the bot scope on bound editor reads and saves', async () => {
+      request.mockImplementation(async (method: string, params?: unknown) => {
+        calls.push({ method, params })
+        return { content: 'draft', workspaceRoot: '/bots/a' }
+      })
+      await invoke('fs:readFile', 'n.txt', undefined, botRef, undefined, { expectedRoot: '/bots/a' })
+      await invoke('fs:writeFile', 'n.txt', 'updated', undefined, botRef, undefined, '/bots/a')
+      expect(sent('files.read')[0].params).toMatchObject({ ...botRef, bindRoot: true, expectedRoot: '/bots/a' })
+      expect(sent('files.writeDirect')[0].params).toMatchObject({ ...botRef, expectedRoot: '/bots/a' })
+    })
+
+    for (const op of ['search', 'grep']) {
+      it(`refuses a project beside a bot on ${op}, and a bot to a service without bots`, async () => {
+        await expect(invoke(`fs:${op}`, 'term', {}, 'project-A', botRef)).rejects.toThrow()
+        withCapability([])
+        await expect(invoke(`fs:${op}`, 'term', {}, undefined, botRef)).rejects.toThrow()
+        expect(sent(`files.${op}`)).toHaveLength(0)
+        withCapability([FILES_BOT_HOME_CAPABILITY])
+        await invoke(`fs:${op}`, 'term', {}, undefined, botRef)
+        expect(sent(`files.${op}`)[0].params).toMatchObject(botRef)
+        expect(sent(`files.${op}`)[0].params).not.toHaveProperty('projectId')
+      })
+    }
   })
 
   it('pushes no playing video out for a window that closed while its own was opening', async () => {

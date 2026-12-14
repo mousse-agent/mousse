@@ -769,7 +769,7 @@ const api = {
       invoke('fs:listDir', dirPath, projectId, threadId, root),
     readFile: (filePath: string, projectId?: string, threadId?: FilesThreadRef | null, root?: string): Promise<string> =>
       invoke('fs:readFile', filePath, projectId, threadId, root),
-    readFileInWorkspace: (filePath: string, threadId: string, expectedRoot?: string): Promise<FileText & { workspaceRoot?: string }> =>
+    readFileInWorkspace: (filePath: string, threadId: FilesThreadRef, expectedRoot?: string): Promise<FileText & { workspaceRoot?: string }> =>
       invoke('fs:readFile', filePath, undefined, threadId, undefined, { expectedRoot }),
     readFileDetails: (filePath: string, projectId?: string, threadId?: FilesThreadRef | null, root?: string): Promise<FileText> =>
       invoke('fs:readFile', filePath, projectId, threadId, root, true),
