@@ -120,8 +120,13 @@ it('offers the request cards to phones and other computers, routes /secform, and
   expect(ROUTED_SECRET_KEYS['secrets.requests.answer']).toEqual(['value'])
   for (const method of cards) expect(Object.hasOwn(BRIDGE_REMOTE_METHODS, method)).toBe(true)
   expect(remoteLedgerMatch('secrets.requests.answer')!({ threadId: 't', requestId: 'r', value: VALUE, keep: 'thread' })).toEqual({ threadId: 't', requestId: 'r', keep: 'thread' })
+  // A phone may keep a key pasted into its chat (bridge only); another computer's window never sends it here.
+  expect(METHOD_ACCESS['secrets.keepPasted']).toBe('work')
+  expect(Object.hasOwn(BRIDGE_REMOTE_METHODS, 'secrets.keepPasted')).toBe(true)
+  expect(METHOD_ACCESS['routed.secrets.keepPasted']).toBeUndefined()
+  expect(ROUTED_METHODS['secrets.keepPasted']).toBeUndefined()
   // Saved secrets themselves (Settings → Secrets) stay on their computer.
-  for (const method of SECRET_METHODS.filter((name) => !secform.includes(name) && !cards.includes(name))) {
+  for (const method of SECRET_METHODS.filter((name) => !secform.includes(name) && !cards.includes(name) && name !== 'secrets.keepPasted')) {
     expect(METHOD_ACCESS[method]).toBeUndefined()
     expect(METHOD_ACCESS[`routed.${method}`]).toBeUndefined()
     expect(ROUTED_METHODS[method]).toBeUndefined()
