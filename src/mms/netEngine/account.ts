@@ -19,6 +19,72 @@ export interface AccountJoin {
   at: number
 }
 
+/**
+ * The phones already announced, kept across restarts: the helper keeps account grants in memory only, so after it
+ * restarts every phone on the list "joins" again, and that is not news.
+ */
+export interface AccountSeen {
+  has(identity: string): boolean
+  add(identity: string): void
+  /** Forget the phones not in `identities` (they left the account: joining again is news again). */
+  keepOnly(identities: readonly string[]): void
+}
+
+/** An in-memory {@link AccountSeen}, for a run with nowhere to keep it. */
+export function memorySeen(): AccountSeen {
+  const seen = new Set<string>()
+  return {
+    has: (identity) => seen.has(identity),
+    add: (identity) => void seen.add(identity),
+    keepOnly: (identities) => {
+      for (const identity of [...seen]) if (!identities.includes(identity)) seen.delete(identity)
+    }
+  }
+}
+
+/**
+ * An {@link AccountSeen} kept in a JSON file (`{ seen: [identity…] }`), read once when first asked. A file that can't
+ * be read starts empty; one that can't be written keeps the set for this run.
+ */
+export function fileSeen(
+  path: () => string,
+  io: { read: (path: string) => string; write: (path: string, value: unknown) => void }
+): AccountSeen {
+  let seen: Set<string> | undefined
+  const load = (): Set<string> => {
+    if (seen) return seen
+    seen = new Set()
+    try {
+      const value = JSON.parse(io.read(path())) as { seen?: unknown }
+      for (const identity of Array.isArray(value?.seen) ? value.seen : [])
+        if (typeof identity === 'string') seen.add(identity)
+    } catch {
+      // None yet.
+    }
+    return seen
+  }
+  const save = () => {
+    try {
+      io.write(path(), { seen: [...load()] })
+    } catch {
+      // Kept for this run.
+    }
+  }
+  return {
+    has: (identity) => load().has(identity),
+    add: (identity) => {
+      load().add(identity)
+      save()
+    },
+    keepOnly: (identities) => {
+      const set = load()
+      const before = set.size
+      for (const identity of [...set]) if (!identities.includes(identity)) set.delete(identity)
+      if (set.size !== before) save()
+    }
+  }
+}
+
 const str = (value: unknown): string | undefined => (typeof value === 'string' ? value : undefined)
 const obj = (value: unknown): Json | undefined =>
   value && typeof value === 'object' && !Array.isArray(value) ? (value as Json) : undefined
@@ -39,7 +105,10 @@ export class EngineAccount {
   private reading?: Promise<void>
   private again = false
 
-  constructor(private readonly changed: () => void) {}
+  constructor(
+    private readonly changed: () => void,
+    private readonly seen: AccountSeen = memorySeen()
+  ) {}
 
   /** A helper said hello: nothing the last one said stands. A helper without account access is asked nothing. */
   attach(helper: EngineHelper): void {
@@ -89,8 +158,9 @@ export class EngineAccount {
     const ev = str(event.ev)
     if (ev === 'account.joined') {
       const identity = str(event.identity)
-      // One notice per phone per run: a repeat of the same join (a list read twice) is not a new phone.
-      if (identity && !this.joined.some((join) => join.identity === identity)) {
+      // One notice per phone: a repeat (a list read twice, the helper restarting) is not a new phone.
+      if (identity && !this.seen.has(identity)) {
+        this.seen.add(identity)
         this.joined.push({ id: randomUUID(), identity, platform: str(event.platform) ?? '', at: Date.now() })
         this.changed()
       }
@@ -142,6 +212,8 @@ export class EngineAccount {
         if (!member || !identity || member.kind !== 'client') return []
         return [{ identity, platform: str(member.platform) ?? '' }]
       })
+      // A phone gone from a current list left the account: if it joins again, that is news again.
+      if (this.state?.state === 'active') this.seen.keepOnly(this.members.map((member) => member.identity))
     }
     if (grants) {
       const byIdentity = new Map<string, { name?: string; connected: boolean; paired: boolean }>()

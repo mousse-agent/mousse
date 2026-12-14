@@ -4,7 +4,7 @@
  * account is kept for the "a phone joined" notice. The helper is stubbed at its app channel.
  */
 import { describe, expect, it } from 'vitest'
-import { EngineAccount } from '../../src/mms/netEngine/account'
+import { EngineAccount, fileSeen, memorySeen } from '../../src/mms/netEngine/account'
 import type { EngineHelper } from '../../src/mms/netEngine/helper/connections'
 
 type Json = Record<string, unknown>
@@ -134,6 +134,31 @@ describe('EngineAccount', () => {
     expect(account.view()?.phones.find((phone) => phone.identity === PHONE)?.joinedAt).toBeGreaterThan(0)
   })
 
+  it('does not announce a phone again when the helper restarts, but does when it left and joins again', async () => {
+    const seen = memorySeen()
+    const first = helper({ 'account.status': ACTIVE, 'account.devices': MEMBERS })
+    new EngineAccount(() => undefined, seen).attach(first.stub)
+    await settle()
+    first.emit({ ev: 'account.joined', identity: PHONE, platform: 'android' })
+    await settle()
+    // A new run (the app or the helper restarted): the helper says every phone on the list joined.
+    const again = helper({ 'account.status': ACTIVE, 'account.devices': MEMBERS })
+    const later = new EngineAccount(() => undefined, seen)
+    later.attach(again.stub)
+    await settle()
+    again.emit({ ev: 'account.joined', identity: PHONE, platform: 'android' })
+    await settle()
+    expect(later.joins()).toEqual([])
+    // It left the account, then joined again.
+    again.replies['account.devices'] = { members: [] }
+    again.emit({ ev: 'account' })
+    await settle()
+    again.replies['account.devices'] = MEMBERS
+    again.emit({ ev: 'account.joined', identity: PHONE, platform: 'android' })
+    await settle()
+    expect(later.joins().map((join) => join.identity)).toEqual([PHONE])
+  })
+
   it('forgets what the last helper said when a new one says hello', async () => {
     const first = helper({ 'account.status': ACTIVE, 'account.devices': MEMBERS })
     const account = new EngineAccount(() => undefined)
@@ -147,5 +172,36 @@ describe('EngineAccount', () => {
     first.emit({ ev: 'account.joined', identity: TABLET, platform: 'ios' })
     expect(account.view()).toBeUndefined()
     expect(account.joins().map((join) => join.identity)).toEqual([PHONE])
+  })
+})
+
+describe('the phones already announced, in a file', () => {
+  it('keeps them across runs, starts empty on a missing or broken file, and saves only on a change', () => {
+    const files = new Map<string, string>()
+    let writes = 0
+    const io = {
+      read: (path: string) => {
+        const text = files.get(path)
+        if (text === undefined) throw new Error('ENOENT')
+        return text
+      },
+      write: (path: string, value: unknown) => {
+        writes++
+        files.set(path, JSON.stringify(value))
+      }
+    }
+    const one = fileSeen(() => 'seen.json', io)
+    expect(one.has(PHONE)).toBe(false)
+    one.add(PHONE)
+    one.add(TABLET)
+    const two = fileSeen(() => 'seen.json', io)
+    expect(two.has(PHONE)).toBe(true)
+    const before = writes
+    two.keepOnly([PHONE, TABLET])
+    expect(writes).toBe(before)
+    two.keepOnly([PHONE])
+    expect(fileSeen(() => 'seen.json', io).has(TABLET)).toBe(false)
+    files.set('broken.json', '{')
+    expect(fileSeen(() => 'broken.json', io).has(PHONE)).toBe(false)
   })
 })
