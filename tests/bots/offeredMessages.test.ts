@@ -226,6 +226,31 @@ describe('a bot of the Mac offers a message for a bot of the PC', () => {
     expect(offerRows()).toHaveLength(MAX_OFFERS_PER_TURN)
   })
 
+  // The owner, on the PC, tagged a bot of a third computer with the `@` list's chip (`<node>:<botId>`, no bot of the Mac):
+  // that message already goes to that bot's computer through the Mac's outbox, so an offer to the PC's bots is never
+  // made for it. Rows: the chip's name as given, in another case and spacing; a bot of the PC the message names without
+  // a chip, and a typed `@Name` with no chip, are offered as before.
+  it('never for a bot the owner tagged on a third computer: the bot is told to use thread_send, and nothing is kept', async () => {
+    const third = newId('node')
+    const text = `ask [@Ops](mousse://bot/${third}:bot-0123456789ab) about the SSD, and tell Alpha. Also @Gamma.`
+    for (const to of ['Ops', '  ops  ']) {
+      const turn = await ownerFromPc(text, `tag-${to.trim()}-${to.length}`)
+      const answer = await tool(turn.prepared, turn.payload.threadId, 'bot_offer', { message: 'Check the main SSD.', to })
+      expect(answer.isError).toBe(true)
+      expect(answer.text).toContain('thread_send to bot:Ops')
+      expect(answer.text).toContain('Nothing was offered')
+      await finish(mac.f, turn.payload, 'completed', { text: 'ok' })
+    }
+    expect(offerRows()).toEqual([])
+
+    const turn = await ownerFromPc(text, 'tag-alpha')
+    for (const to of ['Alpha', 'Gamma']) {
+      const answer = await tool(turn.prepared, turn.payload.threadId, 'bot_offer', { message: 'Bug 12 again.', to })
+      expect(answer.isError, answer.text).toBeFalsy()
+    }
+    expect(offerRows().map((row) => offerOf(row).to)).toEqual(['Alpha', 'Gamma'])
+  })
+
   it('a bot moved to another computer takes its offers with no device: there they wait for no Send', async () => {
     const { turn, card } = await offered()
     await finish(mac.f, turn.payload, 'completed', { text: 'Offered.' })

@@ -15680,7 +15680,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * its bots, when the owner sends it there (`BotRouter.offerSend`). Nothing is sent from here: the owner's computer
    * reads the offer on the chat stream it opened. Refused, in words for the bot: any other turn (work, a schedule, a
    * wake, another bot's message, a message written on this computer), a device that takes no offers (a phone, an older
-   * Mousse) or no longer reaches the bot, an empty or too long message, or more than `MAX_OFFERS_PER_TURN` in one turn.
+   * Mousse) or no longer reaches the bot, an empty or too long message, more than `MAX_OFFERS_PER_TURN` in one turn, or
+   * `to` naming a bot the owner tagged on another computer (`taggedElsewhere`), whose message goes there by itself.
    *
    * `requestKey` (the call's key): a retry under it is the same offer (`replayed`), never a second row.
    */
@@ -15704,6 +15705,12 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (problem) throw new BotEngineError('invalid_params', problem)
     const to = input.to?.replace(/\s+/g, ' ').trim()
     if (to !== undefined && to.length > MAX_OFFER_TO_CHARS) throw new BotEngineError('invalid_params', `Name the bot in at most ${MAX_OFFER_TO_CHARS} characters. Nothing was offered.`)
+    // A bot the owner tagged with a chip for another computer (no bot here by its id) is on neither this computer nor the
+    // one they wrote from, whose window offers no chip of its own bots here: their message goes to that bot through the
+    // outbox (`queueOwnerTags`), and an offer would show the bots of the wrong computer.
+    const tagged = to ? this.taggedElsewhere(row.id).find((name) => name.toLowerCase() === to.toLowerCase()) : undefined
+    if (tagged)
+      throw new BotEngineError('offer_tagged_elsewhere', `Your owner tagged ${tagged} on another computer, and their message goes to ${tagged} there by itself, so there is nothing to offer. To add something, use thread_send to bot:${tagged}: it waits until that computer picks it up. Nothing was offered.`)
     const offerId = input.requestKey ? requestedMessageId(`offer:${botId}:${row.id}`, input.requestKey) : randomUUID()
     const id = `${OFFER_ROW_PREFIX}${offerId}`
     return this.store.db.transaction(() => {
@@ -15725,6 +15732,15 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       this.chat.post({ id, botId, author: 'bot', kind: 'notice', text: offerRowText(computer), cards: [card], activationId: row.id, lane: 'chat' })
       return { offerId, computer }
     })
+  }
+
+  /** The names the owner's messages in turn `activationId` tag with a chip of a bot of another computer, spaces folded. */
+  private taggedElsewhere(activationId: string): string[] {
+    const rows = this.store.all("SELECT text FROM bot_messages WHERE activation_id = ? AND author = 'owner'", activationId) as Array<{ text: unknown }>
+    return rows.flatMap((row) => taggedBots(String(row.text ?? '')).flatMap((tag) => {
+      const ref = parseQualifiedId(tag.id)
+      return ref && !this.store.registry(ref.id) ? [tag.name.replace(/\s+/g, ' ').trim()] : []
+    }))
   }
 
   /**
