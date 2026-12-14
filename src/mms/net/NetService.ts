@@ -122,6 +122,11 @@ import { SqliteBridgeAudit } from './store/audit'
 import { SqliteRemoteLists } from './store/remoteLists'
 import { FileBlobStore } from './store/blobs'
 import { FileKeyStore, NetIdentityService, setAsideKeychainNetwork } from './identity'
+import {
+  ComputerIdentity,
+  netComputerRecord,
+  type ComputerIdentityState
+} from '../identity/computer'
 import { ProfileTransports } from './transports/manager'
 import { DirectTransport } from './transports/direct'
 import { inboundPrincipal } from './transports/admission'
@@ -411,6 +416,8 @@ const defaults = (): NetConfiguration => ({
 export class NetService {
   private readonly clock: Clock
   private state?: NetRuntime
+  /** This computer's key and id, opened with the runtime's `net.db` (`src/mms/identity/computer.ts`). Nothing uses it yet. */
+  private computer?: ComputerIdentity
   private config = defaults()
   private transport?: ProfileTransports
   private routes?: RouteManagerImpl
@@ -903,6 +910,10 @@ export class NetService {
         // An engine pairing reaches it only through `authorizeEngine` (a live owner grant, the allowlist, the policy).
         handle: async (_params, context) => this.accessMine(context.caller)
       })
+      this.computer = new ComputerIdentity({
+        profileDir: this.options.profileDir,
+        record: netComputerRecord(db)
+      })
       this.state = {
         db,
         keys,
@@ -1038,6 +1049,7 @@ export class NetService {
       void this.domain?.close?.()
       this.domain = undefined
       this.state = undefined
+      this.computer = undefined
       db.close()
       throw error
     }
@@ -2009,6 +2021,7 @@ export class NetService {
     this.state?.blobs.close()
     this.state?.db.close()
     this.state = undefined
+    this.computer = undefined
     this.domain = undefined
     this.domainClosing = undefined
     this.domainClosed = false
@@ -4564,6 +4577,7 @@ export class NetService {
               rosterState: rt.identity.rosterState(self.user)
             }
           : this.unfinishedJoin(rt)),
+        ...this.computerStatus(),
         routes: this.transport?.routes() ?? [],
         transports: this.transport?.statuses() ?? [],
         peers: [...peers.values()],
@@ -4578,6 +4592,21 @@ export class NetService {
         error: error instanceof NetError ? error.code : 'internal'
       }
     }
+  }
+  /**
+   * `computer` and `computerIdentity` of `net.status`. A key that can't be loaded or recorded is left out of the status
+   * rather than failing it: nothing depends on the id yet.
+   */
+  private computerStatus(): Pick<NetStatus, 'computer' | 'computerIdentity'> {
+    let state: ComputerIdentityState | undefined
+    try {
+      state = this.computer?.load()
+    } catch {
+      return {}
+    }
+    if (!state) return {}
+    if (state.state === 'ready') return { computer: state.computer }
+    return { ...(state.recorded ? { computer: state.recorded } : {}), computerIdentity: 'missing' }
   }
   private assertInstanceOpen(): void {
     if (this.stopped) throw new NetError('cancelled')
