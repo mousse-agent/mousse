@@ -12,7 +12,7 @@ const profileId = 'prof_1'
 const THREAD = 'thread_1'
 const REMOTE = `${REMOTE_VIEW_CONNECTION_PREFIX}phone`
 
-function fake(backend: BrowserSessionRecord['backend'] = 'electron-attached') {
+function fake(backend: BrowserSessionRecord['backend'] = 'electron-attached', options: { tabs?: string[]; left?: string[] } = {}) {
   const calls: string[] = []
   let lifecycle: BrowserSessionRecord['lifecycle'] = 'agent-controlled'
   const record = (): BrowserSessionRecord => ({ id: 'sess_a', profileId, threadId: THREAD, persistent: false, backend, browserVersion: 'x', generation: 1, lifecycle, controlLeaseId: 'lease_1', createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z' })
@@ -29,7 +29,7 @@ function fake(backend: BrowserSessionRecord['backend'] = 'electron-attached') {
       return polls === 1 ? update : { ...update, picture: undefined, idle: true as const }
     },
     viewerStop: async () => { calls.push('viewerStop') },
-    viewerTabs: async () => [{ id: 'tab_1', url: 'https://example.test/', title: 'Example' }],
+    viewerTabs: async () => (options.tabs ?? ['tab_1']).map((id) => ({ id, url: 'https://example.test/', title: 'Example' })),
     resizePage: async () => { calls.push('resizePage'); return { width: 800, height: 600, scale: 1 } },
     control: async (_context: unknown, _sessionId: string, owner: 'agent' | 'human', options: { tabId?: string } = {}) => {
       calls.push(`control:${owner}:${options.tabId ?? ''}`)
@@ -37,7 +37,7 @@ function fake(backend: BrowserSessionRecord['backend'] = 'electron-attached') {
       return { session: record() }
     },
     humanInputs: async () => { calls.push('humanInputs'); return [{ applied: true }] },
-    ownerCloseTab: async (_context: unknown, sessionId: string, tabId: string) => { calls.push(`ownerCloseTab:${sessionId}:${tabId}`); return { tabs: [] } }
+    ownerCloseTab: async (_context: unknown, sessionId: string, tabId: string) => { calls.push(`ownerCloseTab:${sessionId}:${tabId}`); return { tabs: (options.left ?? []).map((id) => ({ id, url: 'https://example.test/', title: 'Example' })) } }
   }
   const views = new ThreadBrowsers({ profileId, browser: () => ({ sessions } as unknown as ThreadBrowserService), threadExists: (threadId) => threadId === THREAD, computerName: 'Test' })
   return { views, calls }
@@ -76,6 +76,36 @@ describe('a thread\'s in-app tab, seen from elsewhere', () => {
     expect((await views.view(THREAD, { connectionId: REMOTE, viewId: 'view_laptop' })).tabs).toEqual([{ id: 'tab_1', url: 'https://example.test/', title: 'Example' }])
     await views.tab(THREAD, 'view_laptop', { op: 'close', tabId: 'tab_1' }, REMOTE)
     expect(calls).toContain('ownerCloseTab:sess_a:tab_1')
+    views.dispose()
+  })
+
+  it('closing the held tab moves the hold to the tab beside it while the session stays open', async () => {
+    const { views, calls } = fake('electron-attached', { tabs: ['tab_1', 'tab_2'], left: ['tab_2'] })
+    await views.view(THREAD, { connectionId: REMOTE, viewId: 'view_laptop' })
+    expect((await views.hold(THREAD, 'view_laptop', { op: 'take', platform: 'other' }, REMOTE)).hold).toBeDefined()
+    await views.tab(THREAD, 'view_laptop', { op: 'close', tabId: 'tab_1' }, REMOTE)
+    expect(calls).toContain('control:human:tab_2')
+    expect((await views.view(THREAD, { connectionId: REMOTE, viewId: 'view_laptop' })).holder).toBe('this-view')
+    views.dispose()
+  })
+
+  it('closing the held tab that ends the session ends the hold, never moving it to a tab the session no longer has', async () => {
+    const { views, calls } = fake('electron-attached', { tabs: ['tab_1', 'tab_2'], left: [] })
+    await views.view(THREAD, { connectionId: REMOTE, viewId: 'view_laptop' })
+    await views.hold(THREAD, 'view_laptop', { op: 'take', platform: 'other' }, REMOTE)
+    await views.tab(THREAD, 'view_laptop', { op: 'close', tabId: 'tab_1' }, REMOTE)
+    expect(calls).not.toContain('control:human:tab_2')
+    expect((await views.view(THREAD, { connectionId: REMOTE, viewId: 'view_laptop' })).holder).not.toBe('this-view')
+    views.dispose()
+  })
+
+  it('closing the held tab with no tab of the session beside it gives the browser back', async () => {
+    const { views, calls } = fake('electron-attached', { tabs: ['tab_1'], left: ['tab_other'] })
+    await views.view(THREAD, { connectionId: REMOTE, viewId: 'view_laptop' })
+    await views.hold(THREAD, 'view_laptop', { op: 'take', platform: 'other' }, REMOTE)
+    await views.tab(THREAD, 'view_laptop', { op: 'close', tabId: 'tab_1' }, REMOTE)
+    expect(calls).toContain('control:agent:')
+    expect((await views.view(THREAD, { connectionId: REMOTE, viewId: 'view_laptop' })).holder).not.toBe('this-view')
     views.dispose()
   })
 

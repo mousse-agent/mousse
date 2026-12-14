@@ -1102,8 +1102,9 @@ export class WatchedBrowser {
     // A tab the page opened for the person closed (a sign-in pop-up, once done): they are back on the tab that opened it.
     const hold = this.hold
     if (!opener || !hold || hold.tabId !== undefined) return
-    // A browser that lists its tabs knows whether the opener is still open; one that does not finds out from the worker.
-    if (this.options.tabs && !this.tabList?.some((tab) => tab.id === opener)) return
+    // A browser that lists its tabs knows whether the opener is still open; one that does not (or has not read its list
+    // yet) finds out from the worker.
+    if (this.options.tabs && this.tabList && !this.tabList.some((tab) => tab.id === opener)) return
     hold.tabId = opener
     this.followTab(opener)
     const sessionId = this.liveSession()
@@ -1267,16 +1268,21 @@ export class WatchedBrowser {
       if (at < 0) throw new BrowserAutomationError({ code: 'stale_ref', message: 'That tab has closed.' })
       const next = tabs[at + 1] ?? tabs[at - 1]
       const close = (context: BrowserToolContext) => this.sessions().ownerCloseTab(context, sessionId, tabId)
-      if (hold) await this.options.input(close, tabId)
-      else if (this.options.person) await this.options.person(close)
-      else await this.options.call(close)
+      const closed = hold ? await this.options.input(close, tabId) : this.options.person ? await this.options.person(close) : await this.options.call(close)
+      // No tab left in the session: the close ended it.
+      const ended = Array.isArray(closed?.tabs) && closed.tabs.length === 0
       this.tabClosed(tabId)
-      if (hold && next && hold.tabId === undefined) {
-        await this.options.input((context) => this.sessions().control(context, sessionId, 'human', { tabId: next.id, chooser: true }), next.id)
-        hold.tabId = next.id
-        this.followTab(next.id)
+      if (hold && this.hold === hold && hold.tabId === undefined) {
+        // The held tab closed: the hold moves to the tab beside it. With the session ended, or no tab of it to move to,
+        // the hold ends, and what waited for the person goes on.
+        if (ended) this.dropHold()
+        else if (next) {
+          await this.options.input((context) => this.sessions().control(context, sessionId, 'human', { tabId: next.id, chooser: true }), next.id)
+          hold.tabId = next.id
+          this.followTab(next.id)
+        } else await this.endHold(hold, 'given-back')
       }
-      return next ? { next: next.id } : {}
+      return next && !ended ? { next: next.id } : {}
     })
   }
 
