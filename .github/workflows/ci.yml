@@ -1,274 +1,209 @@
 name: CI
 
+# Temporary proof workflow for the Electron 44 PR, on a branch of its own. Never merged.
 on:
-  pull_request:
-  push:
-    branches: [master]
   workflow_dispatch:
-  # Nightly and stable builds run the same checks plus the full suite before publishing.
-  workflow_call:
     inputs:
-      full-suite:
-        type: boolean
-        default: false
+      package-run:
+        description: Run id whose package artifacts to reuse; empty builds them in this run
+        type: string
+        default: ''
+      only:
+        description: all, smoke, storage or flows
+        type: string
+        default: all
 
 permissions:
   contents: read
-
-# github.workflow is the caller's name when called, so a nightly run is never
-# cancelled by a push to master.
-concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  actions: read
 
 env:
-  # onnxruntime-node, which transformers.js installs for the tests, would download the CUDA provider on Linux x64.
-  ONNXRUNTIME_NODE_INSTALL_CUDA: skip
+  BEFORE_TAG: v0.2.1-nightly.20261214.296
 
 jobs:
-  workflow-tools:
-    name: Workflow tools
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
-        with:
-          node-version: '24.20.0'
-          package-manager-cache: false
-      - run: node --test scripts/team-status.test.mjs scripts/team-cleanup.test.mjs scripts/release-version.test.mjs
+  package:
+    name: Package
+    if: inputs.package-run == ''
+    uses: ./.github/workflows/package.yml
+    with:
+      version: 0.2.1-e44.${{ github.run_number }}
 
-  static:
-    name: Static checks
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
-        with:
-          node-version: '24.20.0'
-          cache: npm
-      - run: npm ci
-      - run: npx vitest run tests/netEngine/appSessionVectors.test.ts
-      - run: npm run typecheck
-      - run: npm run lint
-        env:
-          # Type-aware ESLint loads both tsconfig.node.json and tsconfig.web.json in one process,
-          # which exceeds Node's default 4 GB heap ceiling on ubuntu-24.04 runners.
-          NODE_OPTIONS: --max-old-space-size=8192
-
-  build:
-    name: Build
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
-        with:
-          node-version: '24.20.0'
-          cache: npm
-      - run: npm ci
-      - name: Build application, CLI, and browser worker
-        run: npm run build
-
-  # PRs are gated on the relevant tests run locally (docs/team-workflow.md,
-  # "Testing scope"). This job runs the full suite on a hosted runner, started by hand
-  # or by the nightly and stable release workflows. The suite is split across five
-  # runners so it finishes in about a fifth of the time.
-  application:
-    name: Full test suite
-    if: github.event_name == 'workflow_dispatch' || inputs.full-suite
-    runs-on: ubuntu-24.04
+  smoke:
+    name: Smoke start (${{ matrix.name }})
+    needs: package
+    if: ${{ !cancelled() && (needs.package.result == 'success' || needs.package.result == 'skipped') && (inputs.only == 'all' || inputs.only == 'smoke') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-x64, runner: ubuntu-24.04, artifact: mousse-linux }
+          - { name: linux-arm64, runner: ubuntu-24.04-arm, artifact: mousse-linux-arm64 }
+          - { name: windows-x64, runner: windows-latest, artifact: mousse-windows-app }
+          - { name: windows-arm64, runner: windows-11-arm, artifact: mousse-windows-arm64-app }
+          - { name: mac-arm64, runner: macos-15, artifact: mousse-mac-arm64 }
+          - { name: mac-x64, runner: macos-15-intel, artifact: mousse-mac-x64 }
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
-    strategy:
-      # Let every part finish so one run reports all failing tests.
-      fail-fast: false
-      matrix:
-        shard: [1, 2, 3, 4, 5]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
-        with:
-          node-version: '24.20.0'
-          cache: npm
-      - run: npm ci
-      - name: Build application, CLI, and browser worker
-        run: npm run build
-      - name: Install browser test prerequisites
-        run: |
-          # Ubuntu's mirrors fail now and then (a 503, a mirror mid-sync).
-          # Try each apt step a few times before failing the job. --error-on=any makes apt-get update
-          # fail when an index does not download; otherwise it exits 0 and installs from stale indexes.
-          retry() {
-            for attempt in 1 2 3 4; do
-              "$@" && return 0
-              [ "$attempt" = 4 ] && return 1
-              echo "::warning::$1 $2 failed (attempt $attempt of 4); retrying in $((attempt * 30))s"
-              sleep $((attempt * 30))
-            done
-          }
-          retry sudo apt-get update --error-on=any
-          retry sudo apt-get install --yes --no-install-recommends xvfb xauth dbus-x11 unzip bubblewrap socat libnss3 libgbm1 libgtk-3-0t64 libasound2t64
-          node scripts/check-browser-worker-install.mjs
-      - name: Configure Claude Code subprocess isolation
-        run: |
-          # Ubuntu 24.04 requires a per-program namespace permission. Keep the
-          # host restriction enabled; only the runner's bubblewrap gets this rule.
-          printf '%s\n' 'abi <abi/4.0>,' 'include <tunables/global>' 'profile mousse-ci-bwrap /usr/bin/bwrap flags=(unconfined) {' '  userns,' '}' | sudo tee /etc/apparmor.d/mousse-ci-bwrap >/dev/null
-          sudo apparmor_parser -r /etc/apparmor.d/mousse-ci-bwrap
-          bwrap --unshare-user --unshare-pid --ro-bind / / --dev /dev --proc /proc -- /bin/true
-      - name: Configure Linux browser sandboxes
-        run: |
-          # Use Chromium's supported SUID helper, including for fixture copies of
-          # Chrome. Do not disable the runtime sandbox or host userns restrictions.
-          sudo chown root:root node_modules/electron/dist/chrome-sandbox
-          sudo chmod 4755 node_modules/electron/dist/chrome-sandbox
-          sudo install -d -o root -g root -m 755 /opt/mousse-ci
-          sudo install -o root -g root -m 4755 .mousse-dev/browser-binaries/binaries/certified/chrome-linux64/chrome_sandbox /opt/mousse-ci/chrome-sandbox
-          echo 'CHROME_DEVEL_SANDBOX=/opt/mousse-ci/chrome-sandbox' >> "$GITHUB_ENV"
-      - name: Run the full test suite with a real display
-        env:
-          # Release builds give a failed test two more tries: timing-sensitive process tests
-          # occasionally fail on shared runners. A test that fails every try still blocks.
-          RETRY: ${{ inputs.full-suite && '--retry=2' || '' }}
-          # The managed-Codex wire gate needs the pinned Codex download; it runs locally before merge.
-          MOUSSE_CODEX_WIRE: skip
-        run: xvfb-run --auto-servernum --server-args='-screen 0 1280x900x24' dbus-run-session -- npm test -- --maxWorkers=2 --shard=${{ matrix.shard }}/5 $RETRY
-
-  voice-engine:
-    # Read aloud's voice engine (native/voice-engine) ships in the Linux and macOS packages too;
-    # this builds and tests it there so a broken build shows up before a nightly does.
-    name: Voice engine (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, macos-15]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
+          sparse-checkout: scripts/e44-proof
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: '24.20.0'
           package-manager-cache: false
-      - name: Install the Rust toolchain
+      - name: Install the driver
+        shell: bash
+        run: npm install --prefix "$RUNNER_TEMP/tools" --no-audit --no-fund playwright-core@1.66.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ matrix.artifact }}
+          path: pkg
+          run-id: ${{ inputs.package-run || github.run_id }}
+          github-token: ${{ github.token }}
+      - name: Install and smoke start (Linux)
+        if: runner.os == 'Linux'
+        env:
+          PROOF_TOOLS: ${{ runner.temp }}/tools
         run: |
-          rustup toolchain install 1.96.0 --profile minimal
-          rustup default 1.96.0
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends xvfb xauth dbus-x11 libnss3 libgbm1 libgtk-3-0t64 libasound2t64
+          ls -la pkg
+          image=$(ls pkg/Mousse-*.AppImage | head -n 1)
+          chmod +x "$image"
+          mkdir app
+          cd app
+          "../$image" --appimage-extract > /dev/null
+          cd ..
+          sudo chown root:root app/squashfs-root/chrome-sandbox
+          sudo chmod 4755 app/squashfs-root/chrome-sandbox
+          xvfb-run --auto-servernum --server-args='-screen 0 1280x900x24' dbus-run-session -- node scripts/e44-proof/drive.mjs smoke "$PWD/app/squashfs-root/mousse" out
+      - name: Install and smoke start (Windows)
+        if: runner.os == 'Windows'
+        env:
+          PROOF_TOOLS: ${{ runner.temp }}/tools
+        run: |
+          Get-ChildItem pkg
+          $installer = Get-ChildItem pkg -Filter 'Mousse.Setup.*.exe' | Select-Object -First 1
+          $dir = Join-Path $env:RUNNER_TEMP 'mousse-install'
+          $p = Start-Process -FilePath $installer.FullName -ArgumentList '/S', "/D=$dir" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "The installer exited with $($p.ExitCode)" }
+          node scripts/e44-proof/drive.mjs smoke (Join-Path $dir 'Mousse.exe') out
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Install and smoke start (macOS)
+        if: runner.os == 'macOS'
+        env:
+          PROOF_TOOLS: ${{ runner.temp }}/tools
+        run: |
+          ls -la pkg
+          dmg=$(ls pkg/Mousse-*.dmg | head -n 1)
+          hdiutil attach "$dmg" -nobrowse -mountpoint "$RUNNER_TEMP/dmg"
+          cp -R "$RUNNER_TEMP/dmg/Mousse.app" "$RUNNER_TEMP/Mousse.app"
+          hdiutil detach "$RUNNER_TEMP/dmg"
+          node scripts/e44-proof/drive.mjs smoke "$RUNNER_TEMP/Mousse.app/Contents/MacOS/Mousse" out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
         with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            native/voice-engine/target
-          key: voice-engine-${{ runner.os }}-${{ runner.arch }}-rust-1.96.0-${{ hashFiles('native/voice-engine/Cargo.lock', 'native/voice-engine/Cargo.toml', 'native/voice-engine/build.rs', 'native/voice-engine/src/**') }}
-          restore-keys: voice-engine-${{ runner.os }}-${{ runner.arch }}-rust-1.96.0-
-      - run: node scripts/build-voice-engine.mjs --require
-      - run: cargo test --release --locked
-        working-directory: native/voice-engine
+          name: proof-smoke-${{ matrix.name }}
+          path: out/
 
-  macos:
-    # The checks whose code differs on macOS and has no other macOS run here: listing a bot's folder through its handle,
-    # and the real system clipboard.
-    name: macOS focused checks
-    runs-on: macos-15
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
-        with:
-          node-version: '24.20.0'
-          cache: npm
-      # Only the test runner and Electron are needed: no native builds.
-      - run: npm ci --ignore-scripts
-      - run: node node_modules/electron/install.js
-      - run: npx vitest run tests/net/bridge/remote/botFolderListing.test.ts
-      # The real clipboard tests, one at a time (tests/test-lanes.json).
-      - run: npx vitest run --project clipboard
-
-  windows:
-    name: Windows focused checks
+  # The rollback case: a profile Electron 44 wrote, opened again with the Electron 43 nightly.
+  storage:
+    name: Browser profile rollback (Windows)
+    needs: package
+    if: ${{ !cancelled() && (needs.package.result == 'success' || needs.package.result == 'skipped') && (inputs.only == 'all' || inputs.only == 'storage') }}
     runs-on: windows-latest
     timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          sparse-checkout: scripts/e44-proof
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: '24.20.0'
-          cache: npm
-      - run: npm ci
-      - run: npm run typecheck
-      # Test fixtures create their own repositories and compare checked-out bytes;
-      # the runner's default core.autocrlf=true would rewrite LF to CRLF.
-      - run: git config --global core.autocrlf false
-      # The SSH endpoint's helper (native/sshd-helper), which its Windows tests run.
-      - name: Install the Rust toolchain for the SSH helper
+          package-manager-cache: false
+      - run: npm install --prefix "$env:RUNNER_TEMP/tools" --no-audit --no-fund playwright-core@1.66.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: mousse-windows-app
+          path: pkg
+          run-id: ${{ inputs.package-run || github.run_id }}
+          github-token: ${{ github.token }}
+      - name: Unpack Electron 43 (nightly) and Electron 44 (this PR)
         run: |
-          rustup toolchain install 1.96.0 --profile minimal --target x86_64-pc-windows-msvc
-          rustup default 1.96.0
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+          gh release download $env:BEFORE_TAG --repo $env:GITHUB_REPOSITORY --pattern 'Mousse.Setup.*.exe' --dir before-pkg
+          Get-ChildItem before-pkg
+          $before = Get-ChildItem before-pkg -Filter 'Mousse.Setup.*.exe' | Where-Object { $_.Name -notlike '*arm64*' } | Select-Object -First 1
+          $after = Get-ChildItem pkg -Filter 'Mousse.Setup.*.exe' | Select-Object -First 1
+          foreach ($pair in @(@($before.FullName, 'e43'), @($after.FullName, 'e44'))) {
+            7z x $pair[0] "-o$($pair[1])-setup" -y | Out-Null
+            7z x "$($pair[1])-setup\`$PLUGINSDIR\app-64.7z" "-o$($pair[1])" -y | Out-Null
+            if (-not (Test-Path "$($pair[1])\Mousse.exe")) { throw "No Mousse.exe in $($pair[1])" }
+          }
+      - name: Write with 43, then 44, then open with 43 again
+        run: |
+          $data = Join-Path $env:RUNNER_TEMP 'rollback-data'
+          node scripts/e44-proof/drive.mjs storage "$PWD\e43\Mousse.exe" out $data first43
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/e44-proof/drive.mjs storage "$PWD\e44\Mousse.exe" out $data then44
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/e44-proof/drive.mjs storage "$PWD\e43\Mousse.exe" out $data back43
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
         with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            native/sshd-helper/target
-          key: sshd-helper-${{ runner.os }}-rust-1.96.0-${{ hashFiles('native/sshd-helper/Cargo.lock', 'native/sshd-helper/Cargo.toml', 'native/sshd-helper/src/**') }}
-          restore-keys: sshd-helper-${{ runner.os }}-rust-1.96.0-
-      - run: node scripts/build-sshd-helper.mjs --require
-      # Bots' command runner's helper (native/bot-runner), which its Windows tests run.
-      - run: node scripts/build-bot-runner.mjs --require
-      # Read aloud's voice engine (native/voice-engine): its build, and its own tests.
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+          name: proof-storage
+          path: out/
+
+  flows:
+    name: Clipboard flows recorded (Windows, before and after)
+    needs: package
+    if: ${{ !cancelled() && (needs.package.result == 'success' || needs.package.result == 'skipped') && (inputs.only == 'all' || inputs.only == 'flows') }}
+    runs-on: windows-latest
+    timeout-minutes: 40
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          path: native/voice-engine/target
-          key: voice-engine-${{ runner.os }}-rust-1.96.0-${{ hashFiles('native/voice-engine/Cargo.lock', 'native/voice-engine/Cargo.toml', 'native/voice-engine/build.rs', 'native/voice-engine/src/**') }}
-          restore-keys: voice-engine-${{ runner.os }}-rust-1.96.0-
-      - run: node scripts/build-voice-engine.mjs --require
-      - run: cargo test --release --locked
-        working-directory: native/voice-engine
-      # The real clipboard tests, one at a time (tests/test-lanes.json).
-      - run: npx vitest run --project clipboard
-      - name: Run Windows-relevant tests
-        env:
-          # The runner's default TEMP is an 8.3 short path (C:\Users\RUNNER~1\...), which
-          # owned-root containment checks do not yet canonicalize (#27). Use the
-          # long-path runner temp until short-path normalization lands.
-          TEMP: ${{ runner.temp }}
-          TMP: ${{ runner.temp }}
-        run: >-
-          npx vitest run
-          tests/bots/sandbox/commandRunner.test.ts
-          tests/bots/botWatchers.test.ts
-          tests/browserWindowsSandboxPermissions.test.ts
-          tests/cliWindowsConsoleTty.test.ts
-          tests/gitSpawnWorker.test.ts
-          tests/claudeSubscriptionProvider.test.ts
-          tests/net/editor/endpointWindows.test.ts
-          tests/net/editor/windowsShell.test.ts
-          tests/net/transports/ssh.test.ts
-          tests/net/bridge/remote/botFolderListing.test.ts
-          tests/net/ssh/bootstrap.test.ts
-          tests/net/ssh/knownHosts.test.ts
-          tests/net/ssh/shellQuote.test.ts
-          tests/platformWindowsPackageQualification.test.ts
-          tests/resourcePurgeWindows.test.ts
-          tests/restoreCommands.test.ts
-          tests/selectiveWorktree.test.ts
-          tests/threadWorkspace.test.ts
-          tests/threadWorktreeToggle.test.ts
-          tests/worktreeCompletion.test.ts
-          tests/worktreeRetirement.test.ts
+          persist-credentials: false
+          sparse-checkout: scripts/e44-proof
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '24.20.0'
+          package-manager-cache: false
+      - run: npm install --prefix "$env:RUNNER_TEMP/tools" --no-audit --no-fund playwright-core@1.66.0 ffmpeg-static@5.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: mousse-windows-app
+          path: pkg
+          run-id: ${{ inputs.package-run || github.run_id }}
+          github-token: ${{ github.token }}
+      - name: Unpack Electron 43 (nightly) and Electron 44 (this PR)
+        run: |
+          gh release download $env:BEFORE_TAG --repo $env:GITHUB_REPOSITORY --pattern 'Mousse.Setup.*.exe' --dir before-pkg
+          $before = Get-ChildItem before-pkg -Filter 'Mousse.Setup.*.exe' | Where-Object { $_.Name -notlike '*arm64*' } | Select-Object -First 1
+          $after = Get-ChildItem pkg -Filter 'Mousse.Setup.*.exe' | Select-Object -First 1
+          foreach ($pair in @(@($before.FullName, 'e43'), @($after.FullName, 'e44'))) {
+            7z x $pair[0] "-o$($pair[1])-setup" -y | Out-Null
+            7z x "$($pair[1])-setup\`$PLUGINSDIR\app-64.7z" "-o$($pair[1])" -y | Out-Null
+            if (-not (Test-Path "$($pair[1])\Mousse.exe")) { throw "No Mousse.exe in $($pair[1])" }
+          }
+      - name: Before (Electron 43 nightly)
+        continue-on-error: true
+        run: |
+          node scripts/e44-proof/drive.mjs flows "$PWD\e43\Mousse.exe" out\before before
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: After (Electron 44, this PR)
+        run: |
+          node scripts/e44-proof/drive.mjs flows "$PWD\e44\Mousse.exe" out\after after
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: proof-flows
+          path: out/
