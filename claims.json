@@ -111,20 +111,6 @@
       "expiresAt": "2026-12-14T09:16:17.491Z"
     },
     {
-      "task": "fix-steer-while-turn-starts",
-      "session": "animatrix-k-c063c6",
-      "machine": "animatrix-k",
-      "branch": "fix-steer-while-turn-starts",
-      "paths": [
-        "src/mms/orchestrator/OrchestratorService.ts",
-        "src/mms/protocol/handlers.ts",
-        "src/mms/bridge/remote/MmsBackend.ts",
-        "src/mms/queue/ThreadMessageQueue.ts"
-      ],
-      "claimedAt": "2026-12-13T17:31:53.983Z",
-      "expiresAt": "2026-12-13T20:37:34.433Z"
-    },
-    {
       "task": "issue-3033-bot-file-roots",
       "session": "animatrix-k-b8127d",
       "machine": "animatrix-k",
@@ -234,7 +220,7 @@
         "src/shared/browser/watched.ts"
       ],
       "claimedAt": "2026-12-14T19:44:14.665Z",
-      "expiresAt": "2026-12-14T22:28:15.883Z"
+      "expiresAt": "2026-12-14T22:45:07.071Z"
     },
     {
       "task": "mousse/browser-unify-cross-device-thread-interaction",
