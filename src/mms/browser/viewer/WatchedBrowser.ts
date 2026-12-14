@@ -1280,9 +1280,14 @@ export class WatchedBrowser {
         // the hold ends, and what waited for the person goes on.
         if (ended) this.dropHold()
         else if (next) {
-          await this.options.input((context) => this.sessions().control(context, sessionId, 'human', { tabId: next.id, chooser: true }), next.id)
-          hold.tabId = next.id
-          this.followTab(next.id)
+          try {
+            await this.options.input((context) => this.sessions().control(context, sessionId, 'human', { tabId: next.id, chooser: true }), next.id)
+            hold.tabId = next.id
+            this.followTab(next.id)
+          } catch {
+            // The tab beside it cannot be held (another session's): the close still went through, and the hold ends.
+            await this.endHold(hold, 'given-back')
+          }
         } else await this.endHold(hold, 'given-back')
       }
       return next && !ended ? { next: next.id } : {}

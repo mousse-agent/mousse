@@ -12,8 +12,9 @@ const profileId = 'prof_1'
 const THREAD = 'thread_1'
 const REMOTE = `${REMOTE_VIEW_CONNECTION_PREFIX}phone`
 
-function fake(backend: BrowserSessionRecord['backend'] = 'electron-attached', options: { tabs?: string[]; left?: string[]; ends?: boolean } = {}) {
+function fake(backend: BrowserSessionRecord['backend'] = 'electron-attached', options: { tabs?: string[]; left?: string[]; ends?: boolean; refuse?: string } = {}) {
   const calls: string[] = []
+  const refused = options.refuse
   let lifecycle: BrowserSessionRecord['lifecycle'] = 'agent-controlled'
   const record = (): BrowserSessionRecord => ({ id: 'sess_a', profileId, threadId: THREAD, persistent: false, backend, browserVersion: 'x', generation: 1, lifecycle, controlLeaseId: 'lease_1', createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z' })
   const update: BrowserViewerUpdate = { tabId: 'tab_1', url: 'https://example.test/', title: 'Example', page: 'doc_1', viewport: { width: 800, height: 600 }, behind: false, frameSeq: 1, stateSeq: 1,
@@ -33,6 +34,7 @@ function fake(backend: BrowserSessionRecord['backend'] = 'electron-attached', op
     resizePage: async () => { calls.push('resizePage'); return { width: 800, height: 600, scale: 1 } },
     control: async (_context: unknown, _sessionId: string, owner: 'agent' | 'human', options: { tabId?: string } = {}) => {
       calls.push(`control:${owner}:${options.tabId ?? ''}`)
+      if (refused && options.tabId === refused) throw Object.assign(new Error('That tab is not this session\'s'), { code: 'stale_ref' })
       lifecycle = owner === 'human' ? 'human-controlled' : 'agent-controlled'
       return { session: record() }
     },
@@ -117,6 +119,17 @@ describe('a thread\'s in-app tab, seen from elsewhere', () => {
     await views.tab(THREAD, 'view_laptop', { op: 'close', tabId: 'tab_1' }, REMOTE)
     expect(calls).toContain('control:human:tab_2')
     expect((await views.view(THREAD, { connectionId: REMOTE, viewId: 'view_laptop' })).holder).toBe('this-view')
+    views.dispose()
+  })
+
+  it('closing the held tab next to a tab the session cannot hold ends the hold, and the close still answers', async () => {
+    const { views, calls } = fake('electron-attached', { tabs: ['tab_1', 'tab_2'], left: ['tab_2'], refuse: 'tab_2' })
+    await views.view(THREAD, { connectionId: REMOTE, viewId: 'view_laptop' })
+    await views.hold(THREAD, 'view_laptop', { op: 'take', platform: 'other' }, REMOTE)
+    await views.tab(THREAD, 'view_laptop', { op: 'close', tabId: 'tab_1' }, REMOTE)
+    expect(calls).toContain('ownerCloseTab:sess_a:tab_1')
+    expect(calls).toContain('control:agent:')
+    expect((await views.view(THREAD, { connectionId: REMOTE, viewId: 'view_laptop' })).holder).not.toBe('this-view')
     views.dispose()
   })
 
