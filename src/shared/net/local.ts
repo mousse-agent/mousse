@@ -1,6 +1,7 @@
 import type { NodeCapability } from './capabilities'
 import type { PermissionMode } from '../permissionMode'
 import type { NodeId, UserId } from './ids'
+import type { ComputerId } from '../ref'
 import type { Route } from './identity'
 import type { KeystoreState, RosterState } from './identity'
 import type { NetErrorCode } from './errors'
@@ -297,6 +298,14 @@ export interface NetStatus {
    * identity. Signing in to Mousse ID sets it aside and adds the computer back as a new one.
    */
   self?: { node: NodeId; user: UserId; isAuthority: boolean; removed?: true }
+  /**
+   * This computer's id (`cmp_…`, `src/mms/identity/computer.ts`), the same on every device, unlike `self.node`. With
+   * `computerIdentity: 'missing'` it is the id the net database recorded, whose key file is gone or unusable; then it is
+   * absent when nothing was recorded. Present only while networking's storage is open.
+   */
+  computer?: ComputerId
+  /** The key file behind `computer` is gone, unreadable or holds another key; none was made in its place. */
+  computerIdentity?: 'missing'
   rosterState?: RosterState
   /**
    * A join sent to another computer whose answer never came back (no identity yet). `name` is that

@@ -13,9 +13,9 @@ import {
 
 describe('the Plus address the helper gets', () => {
   it('is the default Plus address when nothing names one', () => {
-    expect(DEFAULT_PLUS_URL).toBe('https://mousse.work')
-    expect(helperEnv({ PATH: '/bin' })[PLUS_URL_VARIABLE]).toBe('https://mousse.work')
-    expect(helperEnv({ [PLUS_URL_VARIABLE]: '  ' })[PLUS_URL_VARIABLE]).toBe('https://mousse.work')
+    expect(DEFAULT_PLUS_URL).toBe('https://api.mousse.work')
+    expect(helperEnv({ PATH: '/bin' })[PLUS_URL_VARIABLE]).toBe('https://api.mousse.work')
+    expect(helperEnv({ [PLUS_URL_VARIABLE]: '  ' })[PLUS_URL_VARIABLE]).toBe('https://api.mousse.work')
   })
 
   it('is the one the environment names, for staging or a local stand-in', () => {
