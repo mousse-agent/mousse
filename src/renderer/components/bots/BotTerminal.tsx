@@ -1,5 +1,4 @@
 import { useEffect, useRef, type ReactNode } from 'react'
-import '@xterm/xterm/css/xterm.css'
 import { computerFailureLine } from '../../../shared/bridge/computerErrors'
 import { Laptop, Monitor } from '../../lib/icons'
 import { UNKNOWN_COMPUTER_NAME, isOtherComputer, useComputers } from '../../lib/computers'

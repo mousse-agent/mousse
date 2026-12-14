@@ -1,0 +1,115 @@
+import { Terminal } from '@xterm/xterm'
+import { FitAddon } from '@xterm/addon-fit'
+import '@xterm/xterm/css/xterm.css'
+import { followXtermAppearance, getXtermTheme, xtermFont } from './xtermTheme'
+
+/**
+ * The one xterm a terminal tab shows, for a thread's terminals and a bot's alike: it is made with the app's font and
+ * colours, follows them as they change, opens once in its own wrapper, fits to where it is shown and tells its shell
+ * the size, and is disposed with its tab. Who owns the shell (a thread's `pty.*` or a bot's `pty.bot.*`) is the
+ * caller's: it passes how keys and sizes reach the shell.
+ */
+export interface TerminalView {
+  readonly terminal: Terminal
+  /** The element the xterm draws in; callers place it (and show or hide it), never the xterm itself. */
+  readonly wrapper: HTMLDivElement
+  /** Puts the view in `host` and opens the xterm the first time; later moves only redraw it. */
+  mount(host: HTMLElement): void
+  /** Fits the xterm to its wrapper and tells the shell the new size; a no-op while it is not on the page. */
+  fit(): void
+  write(data: string): void
+  /** Ends the xterm and takes its wrapper off the page. */
+  dispose(): void
+  readonly disposed: boolean
+}
+
+export interface TerminalViewOptions {
+  /** Keys typed into the xterm, for its shell. */
+  onInput(data: string): void
+  /** The size the xterm fits to, for its shell. */
+  onResize(cols: number, rows: number): void
+  /** The panel's own surface shows through the xterm, whatever the theme's terminal colour. */
+  transparent?: boolean
+  /** Whether a font change should refit it now (a hidden view has no size and refits when shown). */
+  refitOnAppearance?(): boolean
+}
+
+const transparentTheme = () => ({ ...getXtermTheme(), background: '#00000000' })
+
+/** How many views are open now: the resource count mounted tests read. */
+let live = 0
+export const liveTerminalViews = (): number => live
+
+export function createTerminalView(options: TerminalViewOptions): TerminalView {
+  const themeOf = options.transparent ? transparentTheme : getXtermTheme
+  const terminal = new Terminal({ allowTransparency: true, cursorBlink: true, fontSize: 13, fontFamily: xtermFont(), theme: themeOf() })
+  const fitAddon = new FitAddon()
+  terminal.loadAddon(fitAddon)
+  const wrapper = document.createElement('div')
+  wrapper.className = 'xterm-wrapper'
+  terminal.onData((data) => options.onInput(data))
+  let opened = false
+  let disposed = false
+  live++
+
+  const view: TerminalView = {
+    terminal,
+    wrapper,
+    get disposed() { return disposed },
+    mount(host) {
+      if (disposed) return
+      if (wrapper.parentElement !== host) host.appendChild(wrapper)
+      if (!opened) {
+        terminal.open(wrapper)
+        opened = true
+        followXtermAppearance(terminal, () => { if (options.refitOnAppearance?.() ?? true) view.fit() }, themeOf)
+      } else terminal.refresh(0, terminal.rows - 1)
+    },
+    fit() {
+      if (disposed || !opened || !wrapper.isConnected) return
+      fitAddon.fit()
+      const dims = fitAddon.proposeDimensions()
+      if (dims) options.onResize(dims.cols, dims.rows)
+    },
+    write(data) {
+      if (!disposed) terminal.write(data)
+    },
+    dispose() {
+      if (disposed) return
+      disposed = true
+      live--
+      terminal.dispose()
+      wrapper.remove()
+    }
+  }
+  return view
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// One listener for every terminal's output and end: each view names the shell it shows, by shell id.
+
+export interface PtySink {
+  data(data: string): void
+  exit(agentId: string): void
+}
+
+const sinks = new Map<string, PtySink>()
+let unlisten: (() => void) | undefined
+
+/** Sends shell `ptyId`'s output and end to `sink` until the returned function is called. */
+export function routePty(ptyId: string, sink: PtySink): () => void {
+  sinks.set(ptyId, sink)
+  if (!unlisten) {
+    const offData = window.mousse.pty.onData(({ ptyId: id, data }) => sinks.get(id)?.data(data))
+    const offExit = window.mousse.pty.onExit(({ ptyId: id, agentId }) => sinks.get(id)?.exit(agentId))
+    unlisten = () => { offData(); offExit(); unlisten = undefined }
+  }
+  return () => {
+    if (sinks.get(ptyId) !== sink) return
+    sinks.delete(ptyId)
+    if (!sinks.size) unlisten?.()
+  }
+}
+
+/** How many shells are routed and whether the shared listener is on: the resource counts mounted tests read. */
+export const ptyRoutes = (): { routes: number; listening: boolean } => ({ routes: sinks.size, listening: Boolean(unlisten) })

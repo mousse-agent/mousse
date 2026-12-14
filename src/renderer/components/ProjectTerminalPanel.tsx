@@ -1,11 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Terminal } from '@xterm/xterm'
-import { FitAddon } from '@xterm/addon-fit'
-import '@xterm/xterm/css/xterm.css'
 import { PROJECT_SHELL_AGENT_ID, isProjectShellAgentId } from '../../shared/types'
 import { isQualifiedId } from '../../shared/threadRef'
 import { useFilesRoot } from '../hooks/useActiveProjectPath'
-import { xtermFont, getXtermTheme, followXtermAppearance } from '../lib/xtermTheme'
+import { createTerminalView, routePty, type TerminalView } from '../lib/terminalView'
 import { threadForSend } from '../lib/executeQuickAction'
 import { composerWorkspaceFor, isNewEmptyThread } from '../lib/newThread'
 import { useAppStore } from '../stores/appStore'
@@ -35,8 +32,9 @@ function opensWithComposerPick(threadId: string): boolean {
 interface TerminalInstance {
   tabId: string
   ptyId: string
-  terminal: Terminal
-  fitAddon: FitAddon
+  view: TerminalView
+  /** Stops this terminal's output and end reaching it. */
+  unroute(): void
   /** The terminal's thread, which a terminal on another computer is reached by; none for a shell on this computer. */
   threadId?: string
   /** Found running on the thread's computer (`ProjectTerminalTab.attached`): its tab closing does not stop it. */
@@ -199,12 +197,13 @@ export function ProjectTerminalPanel() {
     const inst = instancesRef.current.get(ptyId)
     if (!inst) return
 
-    inst.terminal.dispose()
+    inst.unroute()
+    inst.view.dispose()
     instancesRef.current.delete(ptyId)
-
-    const wrapper = containerRef.current?.querySelector(`[data-pty-id="${ptyId}"]`)
-    wrapper?.remove()
   }, [])
+
+  const unmountRef = useRef(unmountTerminal)
+  unmountRef.current = unmountTerminal
 
   const fitTerminal = useCallback((ptyId: string, focus = true) => {
     const inst = instancesRef.current.get(ptyId)
@@ -216,14 +215,9 @@ export function ProjectTerminalPanel() {
 
     fitFrameRef.current = requestAnimationFrame(() => {
       fitFrameRef.current = null
-      inst.fitAddon.fit()
-      const dims = inst.fitAddon.proposeDimensions()
-      if (dims) {
-        // The terminal may already have exited; a failed resize needs no report.
-        void window.mousse.pty.resize(ptyId, dims.cols, dims.rows, inst.threadId).catch(() => {})
-      }
+      inst.view.fit()
       if (focus) {
-        inst.terminal.focus()
+        inst.view.terminal.focus()
       }
     })
   }, [])
@@ -236,46 +230,39 @@ export function ProjectTerminalPanel() {
     (tabId: string, ptyId: string) => {
       if (!containerRef.current || instancesRef.current.has(ptyId)) return
 
-      const terminal = new Terminal({
-        allowTransparency: true,
-        cursorBlink: true,
-        fontSize: 13,
-        fontFamily: xtermFont(),
-        theme: getXtermTheme()
+      const tab = useAppStore.getState().projectTerminalTabs.find((entry) => entry.id === tabId)
+      const threadId = tab ? terminalRoute(tab) : undefined
+      const view = createTerminalView({
+        // Typing into a terminal that has exited fails on every key; that is expected, not an error.
+        onInput: (data) => void window.mousse.pty.write(ptyId, data, threadId).catch(() => {}),
+        // The terminal may already have exited; a failed resize needs no report.
+        onResize: (cols, rows) => void window.mousse.pty.resize(ptyId, cols, rows, threadId).catch(() => {}),
+        // Only the shown terminal refits; a hidden one has no size and refits when it is shown.
+        refitOnAppearance: () => view.wrapper.style.display !== 'none'
       })
-
-      const fitAddon = new FitAddon()
-      terminal.loadAddon(fitAddon)
-
-      const wrapper = document.createElement('div')
-      wrapper.className = 'xterm-wrapper'
       // A terminal reattached after the panel remounts (a reload, a profile switch) may already be the active one:
       // the effect that shows the active terminal has run by then, so it is shown here or it stays blank.
       const shown = activePtyRef.current === ptyId
-      wrapper.style.display = shown ? 'block' : 'none'
-      wrapper.dataset.ptyId = ptyId
-      wrapper.dataset.tabId = tabId
-      containerRef.current.appendChild(wrapper)
+      view.wrapper.style.display = shown ? 'block' : 'none'
+      view.wrapper.dataset.ptyId = ptyId
+      view.wrapper.dataset.tabId = tabId
+      view.mount(containerRef.current)
+      view.fit()
 
-      terminal.open(wrapper)
-      fitAddon.fit()
-      // Only the shown terminal refits; a hidden one has no size and refits when it is shown.
-      followXtermAppearance(terminal, () => {
-        if (wrapper.style.display !== 'none') fitTerminal(ptyId, false)
-      })
-
-      const tab = useAppStore.getState().projectTerminalTabs.find((entry) => entry.id === tabId)
-      const threadId = tab ? terminalRoute(tab) : undefined
-      terminal.onData((data) => {
-        // Typing into a terminal that has exited fails on every key; that is expected, not an error.
-        void window.mousse.pty.write(ptyId, data, threadId).catch(() => {})
+      const unroute = routePty(ptyId, {
+        data: (data) => view.write(data),
+        exit: (agentId) => {
+          if (!agentId.startsWith(PROJECT_SHELL_AGENT_ID)) return
+          useAppStore.getState().updateProjectTerminalTab(tabId, { ptyId: null, exited: true })
+          unmountRef.current(ptyId)
+        }
       })
 
       instancesRef.current.set(ptyId, {
         tabId,
         ptyId,
-        terminal,
-        fitAddon,
+        view,
+        unroute,
         threadId,
         attached: tab?.attached === true
       })
@@ -432,13 +419,6 @@ export function ProjectTerminalPanel() {
   }, [addProjectTerminalTab, activeThreadId, ready, spawnShellForTab])
 
   useEffect(() => {
-    const unsub = window.mousse.pty.onData(({ ptyId, data }) => {
-      instancesRef.current.get(ptyId)?.terminal.write(data)
-    })
-    return unsub
-  }, [])
-
-  useEffect(() => {
     const live = new Set(tabs.flatMap((tab) => (tab.ptyId ? [tab.ptyId] : [])))
     for (const ptyId of instancesRef.current.keys()) {
       if (live.has(ptyId)) continue
@@ -448,17 +428,6 @@ export function ProjectTerminalPanel() {
       if (!instance?.attached) void window.mousse.pty.kill(ptyId, instance?.threadId).catch(() => {})
     }
   }, [tabs, unmountTerminal])
-
-  useEffect(() => {
-    const unsub = window.mousse.pty.onExit(({ ptyId, agentId }) => {
-      if (!agentId.startsWith(PROJECT_SHELL_AGENT_ID)) return
-      const inst = instancesRef.current.get(ptyId)
-      if (!inst) return
-      updateProjectTerminalTab(inst.tabId, { ptyId: null, exited: true })
-      unmountTerminal(ptyId)
-    })
-    return unsub
-  }, [updateProjectTerminalTab, unmountTerminal])
 
   useEffect(() => {
     if (activeTab && requestedActiveId !== activeTab.id) {
@@ -515,6 +484,12 @@ export function ProjectTerminalPanel() {
       if (fitFrameRef.current !== null) {
         cancelAnimationFrame(fitFrameRef.current)
       }
+      // The panel going away ends only what shows the terminals: their shells go on, and a remount shows them again.
+      for (const inst of instancesRef.current.values()) {
+        inst.unroute()
+        inst.view.dispose()
+      }
+      instancesRef.current.clear()
     }
   }, [])
 
