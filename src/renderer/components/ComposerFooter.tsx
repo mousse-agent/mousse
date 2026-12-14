@@ -5,7 +5,7 @@ import { SpeechHistoryWave } from '../speech/SpeechHistoryWave'
 import { SpeechWave } from '../speech/SpeechWave'
 import { useReadAloudStore } from '../readAloud/readAloudStore'
 import type { VoiceSessionState } from '../voice/VoiceSession'
-import { providerInstanceBadges, showsContextGauge, type ProviderWithStatus } from '../lib/providerSnapshots'
+import { providerAccountName, providerInstanceBadges, showsContextGauge, type ProviderWithStatus } from '../lib/providerSnapshots'
 import { listingKey, listingServes } from '../../shared/providerInstances'
 import type { PermissionMode } from '../../shared/permissionMode'
 import type { ContextUsageSnapshot } from '../../shared/types'
@@ -76,7 +76,8 @@ export interface ComposerRunProps {
   selectedModelId: string
   modelMenuOpen: boolean
   onModelMenuOpenChange: (open: boolean) => void
-  onModelSelect: (providerId: string, modelId: string) => void
+  /** The instance names which account was picked when a provider has several (they share `providerId` on another computer). */
+  onModelSelect: (providerId: string, modelId: string, instanceId?: string) => void
   modelReadOnly?: boolean
   onOpenSettings: () => void
   contextUsage: ContextUsageSnapshot
@@ -294,6 +295,8 @@ function ComposerRunControls({ run, permission, nextTurn }: { run: ComposerRunPr
   const namedParts = getGroupedModelButtonParts(selectedProviderId, selectedModelId, providers, false, selectedInstanceId)
   const selectedProvider = providers.find((entry) => listingServes(entry, { instanceId: selectedInstanceId, llmProvider: selectedProviderId }))
   const selectedBadge = selectedProvider ? providerInstanceBadges(providers).get(listingKey(selectedProvider)) : undefined
+  // With two accounts of the selected provider listed, the button names the one picked ("Antigravity 2").
+  const selectedAccount = selectedProvider ? providerAccountName(selectedProvider, providers) : undefined
   const providerModels = selectedProvider?.models ?? []
   // A selected instance that needs a step (signed out, not found) says so on the model button.
   const providerAttention = selectedProvider?.status && selectedProvider.status.tone !== 'ready' ? selectedProvider.status : null
@@ -310,7 +313,7 @@ function ComposerRunControls({ run, permission, nextTurn }: { run: ComposerRunPr
   const modelButtonLabel = modelButtonParts.join(' · ')
   const buttonText = [modelButtonLabel, fasterSpeed, levelText].filter(Boolean).join(' ')
   const buttonLabelBase = `${modelReadOnly ? 'Assigned model' : 'Model'}: ${buttonText}`
-  const buttonLabel = selectedBadge && selectedProvider?.label ? `${buttonLabelBase} · ${selectedProvider.label}` : buttonLabelBase
+  const buttonLabel = selectedAccount ? `${buttonLabelBase} · ${selectedAccount}` : buttonLabelBase
   const modelButtonTitle = providerAttention ? `${buttonLabelBase} · ${selectedProvider?.label}: ${providerAttention.headline}` : buttonLabel
   // An assigned model (a subagent's) cannot change: the button only names it. Its permission mode still can, on the chip.
   const pickerDisabled = modelReadOnly
@@ -434,6 +437,7 @@ function ComposerRunControls({ run, permission, nextTurn }: { run: ComposerRunPr
             {modelButtonParts.length > 1 ? ` · ${modelButtonParts.slice(1).join(' · ')}` : null}
             {fasterSpeed ? <Zap size={12} aria-hidden="true" className="composer-model-btn-speed" /> : null}
             {levelText ? <span className="composer-model-btn-level">{levelText}</span> : null}
+            {selectedAccount ? <span className="composer-model-btn-account">{` · ${selectedAccount}`}</span> : null}
           </span>
           {providerAttention && (providerAttention.tone === 'warning' || providerAttention.tone === 'error') ? (
             <span className={`composer-model-btn-dot is-${providerAttention.tone}`} aria-label={providerAttention.headline} />
