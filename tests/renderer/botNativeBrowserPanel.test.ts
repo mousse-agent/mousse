@@ -260,6 +260,8 @@ describe('the docked Browser panel', () => {
     expect(rule).toMatch(/opacity:\s*0\.01 !important/)
     expect(rule).toMatch(/z-index:\s*-1 !important/)
     expect(rule).not.toMatch(/display|visibility/)
+    const nested = /\.keep-mounted-layout-inactive:has\(\.browser-viewport-parked\)\s+\.keep-mounted-layout-inactive:is\(\.browser-viewport-parked, :has\(\.browser-viewport-parked\)\)\s*\{([^}]*)\}/.exec(css)?.[1] ?? ''
+    expect(nested).toMatch(/opacity:\s*1 !important/)
   })
 
   it('a full screen claim gives the toolbar its full screen button', async () => {

@@ -644,4 +644,39 @@ describe('the pictures of a watched tab', () => {
     expect(acks()).toContain(f1)
     captures.dispose()
   })
+
+  it('falls back to fromSurface: false and retries initial still capture when a parked tab has not painted yet', async () => {
+    const fake = fakeCdp({ sendsOnStart: false })
+    let attempts = 0
+    const seenFromSurface: boolean[] = []
+    const started: string[] = []
+    const cdp: CdpTransport = {
+      ...fake.cdp,
+      async send<T>(method: string, params?: Record<string, unknown>, options?: { sessionId?: string; timeoutMs?: number }) {
+        if (method === 'Page.captureScreenshot') {
+          attempts += 1
+          seenFromSurface.push(Boolean(params?.fromSurface))
+          // First still: both fromSurface:true and fromSurface:false fail (tab not painted yet).
+          if (attempts <= 2) throw new Error('timed out waiting for frame')
+          // Second still: fromSurface:true fails, fromSurface:false succeeds.
+          if (attempts === 3) throw new Error('surface not ready')
+          return { data: 'FIRST_FRAME' } as T
+        }
+        return fake.cdp.send<T>(method, params, options)
+      }
+    }
+    const captures = new ViewerCaptures(cdp, {
+      behind: () => false,
+      onStart: (sessionId) => started.push(sessionId),
+      firstFrameRetryMs: 100
+    })
+    const state = await join(captures, TAB_A, 'w1')
+    const waiting = ask(captures, TAB_A, 'w1', state)
+    // Initial settle fires at 150ms (attempts 1 & 2 fail), retry fires 100ms later (attempt 3 fails, attempt 4 succeeds).
+    const first = await after(waiting, SETTLE_MS + 150)
+    expect(first.picture?.data).toBe('FIRST_FRAME')
+    expect(seenFromSurface).toEqual([true, false, true, false])
+    expect(started.length).toBeGreaterThanOrEqual(2)
+    captures.dispose()
+  })
 })

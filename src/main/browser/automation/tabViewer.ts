@@ -98,6 +98,10 @@ export interface AttachedTabViewerHost {
   held(): boolean
   /** Where the agent last acted, while it is recent. */
   cursor?(): BrowserViewerUpdate['cursor']
+  /** Keeps the guest painting while watched out of sight; returns its release callback. */
+  holdBackgroundPainting?(): () => void
+  /** Requests a fresh paint from the guest when starting or resuming capture. */
+  invalidate?(): void
   now?(): number
 }
 
@@ -120,6 +124,8 @@ export class AttachedTabViewer {
   private readonly polls = new Map<string, AbortController>()
   /** The newest poll of each watch: a stopped poll unwinding late leaves a newer poll's watch alone. */
   private readonly latestPoll = new Map<string, AbortController>()
+  /** Keeps background painting unthrottled while at least one viewer is watching this tab. */
+  private releaseBackgroundPainting: (() => void) | undefined
 
   constructor(readonly transport: ElectronDebuggerTransport, private readonly host: AttachedTabViewerHost) {
     const key = host.key
@@ -144,6 +150,10 @@ export class AttachedTabViewer {
       hits: () => this.human.readHits(this.tab()),
       // Each picture is marked with the resize it was taken after; the tab keeps its window's size and scale.
       page: () => ({ width: 0, height: 0, scale: 1, seq: this.sizeSeq }),
+      onStart: () => {
+        this.syncBackgroundPainting()
+        this.host.invalidate?.()
+      },
       maxPictureChars: ATTACHED_MAX_PICTURE_CHARS,
       ...(host.now ? { now: host.now } : {})
     })
@@ -210,6 +220,7 @@ export class AttachedTabViewer {
     this.polls.set(watchKey, poll)
     this.latestPoll.set(watchKey, poll)
     const signal = AbortSignal.any([outer, poll.signal])
+    this.syncBackgroundPainting()
     try {
       const update = await this.nextOf(watchKey, params, signal)
       // Stopped while it started the capture: the watch it registered goes again.
@@ -219,6 +230,7 @@ export class AttachedTabViewer {
     } finally {
       if (this.polls.get(watchKey) === poll) this.polls.delete(watchKey)
       if (poll.signal.aborted && this.latestPoll.get(watchKey) === poll) this.latestPoll.delete(watchKey)
+      this.syncBackgroundPainting()
     }
   }
 
@@ -236,6 +248,7 @@ export class AttachedTabViewer {
     if (this.paused) {
       // Back on screen: Chromium may have dropped the screencast meanwhile, so it starts again.
       this.paused = false
+      this.host.invalidate?.()
       this.captures.committed(this.host.key, this.host.url(), this.host.documentId())
     }
     const update = await this.captures.next(this.info(), {
@@ -298,6 +311,18 @@ export class AttachedTabViewer {
     this.polls.get(watchKey)?.abort()
     this.polls.delete(watchKey)
     this.captures.stop(watchKey)
+    this.syncBackgroundPainting()
+  }
+
+  private syncBackgroundPainting(): void {
+    const active = this.captures.active > 0 || this.polls.size > 0
+    if (active) {
+      this.releaseBackgroundPainting ??= this.host.holdBackgroundPainting?.()
+      return
+    }
+    const release = this.releaseBackgroundPainting
+    this.releaseBackgroundPainting = undefined
+    release?.()
   }
 
   /** A new document in the tab: its screencast starts again, and a file picker of the page before is no longer waiting. */
@@ -347,6 +372,7 @@ export class AttachedTabViewer {
     this.latestPoll.clear()
     this.stopEvents()
     this.captures.dispose()
+    this.syncBackgroundPainting()
     this.human.clear()
     this.cdp.dispose()
   }

@@ -85,3 +85,19 @@ it('cancels a queued guest before it can focus and releases its reservation for 
   await last.release(true)
   expect(f.document.activeElement).toBe(f.composer)
 })
+
+it('allows keyboard focus for a parked webview inside an inert container without stealing embedder focus', async () => {
+  const f = fixture()
+  ;(f.first as unknown as { closest?: (selector: string) => unknown }).closest = (selector: string) => selector === '[inert]' ? {} : null
+  f.first.focus = () => undefined // inert webviews ignore focus() in browsers
+  const scope = await f.a.acquireKeyboardFocus(new AbortController().signal)
+  await expect(scope.focus()).resolves.toBeUndefined()
+  expect(f.document.activeElement).toBe(f.composer)
+  await scope.release(true)
+  expect(f.document.activeElement).toBe(f.composer)
+  // A rebound guest inside an inert container is still rejected.
+  const scope2 = await f.a.acquireKeyboardFocus(new AbortController().signal)
+  f.first.id = 99
+  await expect(scope2.focus()).rejects.toThrow('scope expired')
+  await scope2.release(true)
+})

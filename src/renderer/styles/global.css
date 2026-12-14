@@ -598,6 +598,12 @@ html.platform-darwin .overlay-titlebar {
   z-index: -1 !important;
 }
 
+/* Nested inactive wrappers keep opacity 1 so the product stays 0.01 instead of rounding to 0 in the compositor. */
+.keep-mounted-layout-inactive:has(.browser-viewport-parked) .keep-mounted-layout-inactive:is(.browser-viewport-parked, :has(.browser-viewport-parked)) {
+  opacity: 1 !important;
+  z-index: auto !important;
+}
+
 /* A split-out page or panel whose chunk did not load (lib/lazyComponent.tsx). */
 .lazy-load-failed {
   padding: 12px 14px;
