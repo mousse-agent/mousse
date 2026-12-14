@@ -424,14 +424,31 @@ it.runIf(process.platform !== 'win32' && existsSync('/bin/bash'))('closes intera
   vi.stubEnv('SHELL', '/bin/bash')
   try {
     const id = manager.create('shell', root, undefined, {
-      shellArgs: ['--noprofile', '--norc', '-i'],
-      env: { PS1: 'ready> ', HISTFILE: '/dev/null' }
+      env: { HOME: root, PS1: 'ready> ', HISTFILE: '/dev/null' }
     })
     await prompt
     await manager.killAndWait(id)
     expect(manager.isAlive(id)).toBe(false)
     expect(manager.getActiveCount()).toBe(0)
     expect((await exit)[0].signal).not.toBe(String(constants.signals.SIGKILL))
+  } finally {
+    vi.unstubAllEnvs()
+  }
+}, 20_000)
+
+it.runIf(process.platform !== 'win32' && existsSync('/bin/bash'))('lets command terminal cleanup finish on SIGTERM', async () => {
+  const root = trackRoot(makeLifecycleTempRoot())
+  const manager = trackRunner(new PtyManager())
+  const ready = once(manager, 'data')
+  vi.stubEnv('SHELL', '/bin/bash')
+  try {
+    const id = manager.create(
+      'command', root,
+      "trap 'read -t 0.1; echo done > cleaned; exit 0' TERM; echo ready; read -r"
+    )
+    await ready
+    await manager.killAndWait(id)
+    expect(existsSync(join(root, 'cleaned'))).toBe(true)
   } finally {
     vi.unstubAllEnvs()
   }
