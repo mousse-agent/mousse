@@ -15,6 +15,9 @@ export function parseWindow(text: string): number | undefined {
   return Number.isSafeInteger(value) && value > 0 ? value : undefined
 }
 
+/** Why a check refused a model it could not see in memory: the hover text of the row's note. */
+const COLD_HINT = 'Check tools never loads a model, so it runs only on one the server says is in memory.'
+
 /**
  * A local model's chips on its row: reasoning, its window (`32K`, or `Window unknown · Set`), `Images`, `Chat only`
  * when it runs without tools, `Cloud` when the server runs it elsewhere, and `Check tools` while its tool calling is
@@ -36,7 +39,8 @@ export function LocalModelChips({
   const [editing, setEditing] = useState(false)
   const [text, setText] = useState('')
   const [busy, setBusy] = useState(false)
-  const [note, setNote] = useState<string | null>(null)
+  /** The one line the row shows after an action; `title` explains it on hover. */
+  const [note, setNote] = useState<{ text: string; title?: string } | null>(null)
   const effective = localEffectiveWindow(local)
   const efforts = model.capabilities.efforts
 
@@ -49,14 +53,14 @@ export function LocalModelChips({
       setEditing(false)
       await onChanged()
     } catch (error) {
-      setNote(errorText(error))
+      setNote({ text: errorText(error) })
     } finally {
       setBusy(false)
     }
   }
   const save = () => {
     const tokens = parseWindow(text)
-    if (tokens === undefined) return setNote('Enter the window in tokens, like 32768 or 32K.')
+    if (tokens === undefined) return setNote({ text: 'Enter the window in tokens, like 32768 or 32K.' })
     void setWindow(tokens)
   }
   const checkTools = async () => {
@@ -65,10 +69,10 @@ export function LocalModelChips({
     setNote(null)
     try {
       const result = await api.local.checkTools({ providerId, modelId: model.id })
-      if (!result.ok) setNote(result.problem === 'cold' ? 'Load it in its app first' : result.message)
+      if (!result.ok) setNote({ text: result.message, ...(result.problem === 'cold' ? { title: COLD_HINT } : {}) })
       else await onChanged()
     } catch (error) {
-      setNote(errorText(error))
+      setNote({ text: errorText(error) })
     } finally {
       setBusy(false)
     }
@@ -110,7 +114,7 @@ export function LocalModelChips({
             Clear
           </button>
         )}
-        {note && <span className="prov-local-note is-error">{note}</span>}
+        {note && <span className="prov-local-note is-error">{note.text}</span>}
       </span>
     )
   }
@@ -165,8 +169,10 @@ export function LocalModelChips({
         </span>
       )}
       {note && (
-        <span className="prov-local-note" role="status">
-          {note}
+        <span className="prov-local-note" role="status" title={note.title}>
+          {note.text}
+          {/* The hover text is read out too: a title alone reaches no keyboard or screen reader user. */}
+          {note.title && <span className="sr-only">. {note.title}</span>}
         </span>
       )}
       {(tools === 'reported' || tools === 'unknown') && (
@@ -174,7 +180,7 @@ export function LocalModelChips({
             type="button"
             className="prov-text-btn"
             disabled={busy}
-            title="Run one short tool call on this model, already loaded in its app"
+            title="Runs one short tool call on this model. The server must already have it loaded."
             aria-label={`Check tools of ${model.label}`}
             onClick={() => void checkTools()}
           >

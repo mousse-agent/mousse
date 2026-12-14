@@ -294,13 +294,18 @@ describe('Settings → Providers: local model servers', () => {
       expect(local.setModel).toHaveBeenLastCalledWith({ providerId: 'local-ollama', modelId: 'phi3:medium', window: null })
     })
 
-    it('Check tools is offered only while tools are reported or unknown, and a cold model says to load it first', async () => {
+    it('Check tools is offered only while tools are reported or unknown, and a cold model shows why from its server', async () => {
       expect(modelButton('llama3.2:1b', 'Check tools')).toBeUndefined()
       expect(modelButton('gpt-oss:120b-cloud', 'Check tools')).toBeUndefined()
-      local.checkTools.mockResolvedValueOnce({ ok: false, problem: 'cold', message: 'Not loaded.' })
+      local.checkTools.mockResolvedValueOnce({ ok: false, problem: 'cold', message: 'Load it in Ollama first' })
       await click(modelButton('qwen3:8b', 'Check tools'))
       expect(local.checkTools).toHaveBeenCalledExactlyOnceWith({ providerId: 'local-ollama', modelId: 'qwen3:8b' })
-      expect(modelRow('qwen3:8b')?.textContent).toContain('Load it in its app first')
+      // The server's own reason, not a fixed line about an app a hosted API does not have; hover says the check never loads.
+      const note = modelRow('qwen3:8b')?.querySelector('[role="status"]')
+      expect(note?.firstChild?.textContent).toBe('Load it in Ollama first')
+      expect(note?.getAttribute('title')).toMatch(/never loads a model/)
+      // A screen reader hears why too, not only a mouse's hover.
+      expect(note?.querySelector('.sr-only')?.textContent).toMatch(/never loads a model/)
       const refreshes = instances.refreshModels.mock.calls.length
       await click(modelButton('qwen3:8b', 'Check tools'))
       // A finished check reads the list again, so the row shows what it found.
