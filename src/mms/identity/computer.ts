@@ -1,8 +1,10 @@
-import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, type KeyObject } from 'node:crypto'
-import { existsSync, lstatSync, readFileSync } from 'node:fs'
+import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, randomUUID, type KeyObject } from 'node:crypto'
+import { closeSync, existsSync, fsyncSync, linkSync, lstatSync, openSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { atomicWriteJsonSync } from '../data/AtomicFs'
+import { atomicWriteJsonSync, fsyncDirectorySync } from '../data/AtomicFs'
+import { ensurePrivateDirectory } from '../data/privateAcl'
+import { netDirectory } from '../net/store/database'
 import { idBody } from '../../shared/net/ids'
 import type { ComputerId } from '../../shared/ref'
 
@@ -14,7 +16,12 @@ import type { ComputerId } from '../../shared/ref'
  * networking is on: links and references need this id with networking off too.
  */
 
-export const COMPUTER_IDENTITY_FILE = 'computer-identity.json'
+/**
+ * The key's folder in the profile. Private to this account (`ensurePrivateDirectory`): on Windows the mode bits mean
+ * nothing, and the folder's access list is what keeps the key file, and its temporary file, from other accounts.
+ */
+export const COMPUTER_IDENTITY_DIRECTORY = 'computer-identity'
+export const COMPUTER_IDENTITY_FILE = join(COMPUTER_IDENTITY_DIRECTORY, 'key.json')
 const FORMAT_VERSION = 1
 
 /** `cmp_` + the first 130 bits of SHA-256 of the raw 32-byte public key, in the base32 of other ids. */
@@ -52,37 +59,39 @@ interface StoredIdentity {
 type Loaded = { kind: 'ok'; publicKey: Buffer; privateKey: KeyObject } | { kind: 'absent' } | { kind: 'unreadable' }
 
 export class ComputerIdentity {
+  private readonly directory: string
   private readonly file: string
+  private readonly record: ComputerRecord
   private current?: ComputerIdentityState
 
-  private readonly record: ComputerRecord
-  /** The current id is in the record (or nothing can be recorded until `net.db` exists). */
-  private recorded = false
-
   constructor(options: { profileDir: string; record?: ComputerRecord }) {
+    this.directory = join(options.profileDir, COMPUTER_IDENTITY_DIRECTORY)
     this.file = join(options.profileDir, COMPUTER_IDENTITY_FILE)
     this.record = options.record ?? netComputerRecord(options.profileDir)
   }
 
   /**
-   * Records a ready id that is not recorded yet: called when the network storage opens, since a profile that never
-   * turned networking on has no `net.db` to record it in at startup.
+   * Records a ready id in the `net.db` the network storage has just opened, when that database has none. Called each
+   * time it opens, and read from the database every time: a profile that never turned networking on had no `net.db` at
+   * startup, and keychain recovery may have set the startup's `net/` aside for a new one.
    */
   syncRecord(): void {
     const state = this.load()
-    if (state.state !== 'ready' || this.recorded) return
-    if (this.record.read() === null) this.recorded = this.record.write(state.computer)
-    else this.recorded = true
+    if (state.state === 'ready' && this.record.read() === null) this.record.write(state.computer)
   }
 
   /** Loads the key, or makes one when neither a key file nor a recorded id exists. Never replaces an existing key. */
   load(): ComputerIdentityState {
     if (this.current) return this.current
     const recorded = this.record.read()
-    const loaded = this.read()
+    let loaded = this.read()
     if (loaded.kind === 'absent') {
       if (recorded) return (this.current = { state: 'missing', recorded, reason: 'absent' })
-      return this.make()
+      const made = this.make(false)
+      if (made) return made
+      // Another start made the key first: its key is this computer's.
+      loaded = this.read()
+      if (loaded.kind === 'absent') loaded = { kind: 'unreadable' }
     }
     if (loaded.kind === 'unreadable')
       return (this.current = { state: 'missing', recorded, reason: 'unreadable' })
@@ -90,7 +99,7 @@ export class ComputerIdentity {
     if (recorded && recorded !== computer)
       return (this.current = { state: 'missing', recorded, reason: 'mismatch' })
     // A net database set aside (Start over, a lost keyring) comes back without the record: write it again.
-    this.recorded = recorded ? true : this.record.write(computer)
+    if (!recorded) this.record.write(computer)
     return (this.current = { state: 'ready', computer })
   }
 
@@ -102,10 +111,14 @@ export class ComputerIdentity {
 
   /** Makes a new key over whatever is there and records its id: "Start as a new computer". */
   reset(): ComputerIdentityState & { state: 'ready' } {
-    return this.make()
+    return this.make(true)!
   }
 
-  private make(): ComputerIdentityState & { state: 'ready' } {
+  /**
+   * Writes a new key and records its id. `replace: false` creates the file only where none exists, and returns null
+   * when one appeared since it was read: a key is never written over another.
+   */
+  private make(replace: boolean): (ComputerIdentityState & { state: 'ready' }) | null {
     const { publicKey, privateKey } = generateKeyPairSync('ed25519')
     const raw = rawPublicKey(publicKey)
     const stored: StoredIdentity = {
@@ -114,9 +127,11 @@ export class ComputerIdentity {
       privateKey: privateKey.export({ format: 'der', type: 'pkcs8' }).toString('base64url')
     }
     // The file first: a stop before the record leaves a key the next load records, never a record with no key.
-    atomicWriteJsonSync(this.file, stored, { mode: 0o600 })
+    ensurePrivateDirectory(this.directory)
+    if (replace) atomicWriteJsonSync(this.file, stored, { mode: 0o600 })
+    else if (!createExclusive(this.file, `${JSON.stringify(stored, null, 2)}\n`)) return null
     const computer = computerIdOf(raw)
-    this.recorded = this.record.write(computer)
+    this.record.write(computer)
     const ready = { state: 'ready' as const, computer }
     this.current = ready
     return ready
@@ -151,6 +166,37 @@ export class ComputerIdentity {
   }
 }
 
+/**
+ * Creates `file` with `text` only if it does not exist, complete or not at all: a temporary file is written and synced,
+ * then hard-linked to the name, which fails when the name is taken. False when it was.
+ */
+function createExclusive(file: string, text: string): boolean {
+  const temporary = `${file}.${process.pid}.${randomUUID()}.tmp`
+  const fd = openSync(temporary, 'wx', 0o600)
+  try {
+    try {
+      writeFileSync(fd, text)
+      fsyncSync(fd)
+    } finally {
+      closeSync(fd)
+    }
+    try {
+      linkSync(temporary, file)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'EEXIST') return false
+      throw error
+    }
+    fsyncDirectorySync(join(file, '..'))
+    return true
+  } finally {
+    try {
+      unlinkSync(temporary)
+    } catch {
+      // Left behind only if removing it failed; it is never read.
+    }
+  }
+}
+
 function rawPublicKey(key: KeyObject): Buffer {
   const jwk = key.export({ format: 'jwk' })
   return Buffer.from(String(jwk.x), 'base64url')
@@ -162,8 +208,11 @@ function rawPublicKey(key: KeyObject): Buffer {
  * and nowhere to write; `ComputerIdentity.syncRecord` writes it once the network storage exists.
  */
 export function netComputerRecord(profileDir: string): ComputerRecord {
-  const path = join(profileDir, 'net', 'net.db')
   const withDatabase = <T>(work: (db: DatabaseSync) => T): T | undefined => {
+    // The network storage's own check: a `net/` that links elsewhere (another profile's) is refused, never written.
+    const directory = netDirectory(profileDir, false)
+    if (!directory) return undefined
+    const path = join(directory, 'net.db')
     if (!existsSync(path)) return undefined
     if (!lstatSync(path).isFile()) throw new Error('Net database is not a regular file.')
     const db = new DatabaseSync(path)

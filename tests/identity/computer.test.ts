@@ -1,8 +1,49 @@
 import { createPrivateKey, createPublicKey } from 'node:crypto'
-import { existsSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync
+} from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { dirname, join } from 'node:path'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+// `beforeKeyMade` runs once, inside the next key generation: a second start racing this one (R2).
+// `madePrivate` lists each folder made private, and whether the key file was already there (R3).
+const hooks = vi.hoisted(() => ({
+  beforeKeyMade: undefined as (() => void) | undefined,
+  madePrivate: [] as Array<{ directory: string; keyThere: boolean }>
+}))
+vi.mock('node:crypto', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:crypto')>()
+  const generateKeyPairSync = ((...args: Parameters<typeof actual.generateKeyPairSync>) => {
+    const hook = hooks.beforeKeyMade
+    hooks.beforeKeyMade = undefined
+    hook?.()
+    return actual.generateKeyPairSync(...args)
+  }) as typeof actual.generateKeyPairSync
+  return { ...actual, default: { ...actual, generateKeyPairSync }, generateKeyPairSync }
+})
+vi.mock('../../src/mms/data/privateAcl', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../src/mms/data/privateAcl')>()
+  return {
+    ...actual,
+    ensurePrivateDirectory: (directory: string) => {
+      hooks.madePrivate.push({ directory, keyThere: existsSync(join(directory, 'key.json')) })
+      actual.ensurePrivateDirectory(directory)
+    }
+  }
+})
+
 import {
   COMPUTER_IDENTITY_FILE,
   ComputerIdentity,
@@ -29,6 +70,11 @@ function open(profileDir: string): { identity: ComputerIdentity; db: NetDatabase
   const db = new NetDatabase({ profileDir })
   cleanup.push(() => db.close())
   return { identity: new ComputerIdentity({ profileDir }), db }
+}
+
+function writeKey(dir: string, bytes: string): void {
+  mkdirSync(dirname(join(dir, COMPUTER_IDENTITY_FILE)), { recursive: true })
+  writeFileSync(join(dir, COMPUTER_IDENTITY_FILE), bytes)
 }
 
 function recorded(db: NetDatabase): unknown {
@@ -75,7 +121,7 @@ describe('computer id derivation', () => {
   it('loads a stored fixed key under its vector id and records it', () => {
     const dir = profile()
     const vector = vectors.cases[0]!
-    writeFileSync(join(dir, COMPUTER_IDENTITY_FILE), keyFile(vector.seed!))
+    writeKey(dir, keyFile(vector.seed!))
     const { identity, db } = open(dir)
     expect(identity.load()).toEqual({ state: 'ready', computer: vector.computer })
     expect(recorded(db)).toBe(vector.computer)
@@ -157,9 +203,9 @@ describe('a key file that cannot be used', () => {
 
   it.each(rows)('$name: missing with the recorded id, file untouched', ({ bytes, reason }) => {
     const dir = profile()
-    writeFileSync(join(dir, COMPUTER_IDENTITY_FILE), keyFile(vector.seed!))
+    writeKey(dir, keyFile(vector.seed!))
     expect(open(dir).identity.load()).toMatchObject({ state: 'ready', computer: vector.computer })
-    writeFileSync(join(dir, COMPUTER_IDENTITY_FILE), bytes)
+    writeKey(dir, bytes)
     const { identity, db } = open(dir)
     expect(identity.load()).toEqual({ state: 'missing', recorded: vector.computer, reason })
     expect(readFileSync(join(dir, COMPUTER_IDENTITY_FILE), 'utf8')).toBe(bytes)
@@ -168,7 +214,7 @@ describe('a key file that cannot be used', () => {
 
   it('a corrupt file with nothing recorded is still never replaced', () => {
     const dir = profile()
-    writeFileSync(join(dir, COMPUTER_IDENTITY_FILE), '{')
+    writeKey(dir, '{')
     const { identity, db } = open(dir)
     expect(identity.load()).toEqual({ state: 'missing', recorded: null, reason: 'unreadable' })
     expect(readFileSync(join(dir, COMPUTER_IDENTITY_FILE), 'utf8')).toBe('{')
@@ -190,5 +236,59 @@ describe('reset', () => {
     expect(open(dir).identity.load()).toEqual(fresh)
     if (process.platform !== 'win32')
       expect(statSync(join(dir, COMPUTER_IDENTITY_FILE)).mode & 0o777).toBe(0o600)
+  })
+})
+
+describe('review fixes', () => {
+  it('records the id in the database that replaced the startup one after keychain recovery (R1)', async () => {
+    const dir = profile()
+    await initialised(dir)
+    // Startup loads the key while the old `net.db` still records its id.
+    const identity = new ComputerIdentity({ profileDir: dir })
+    const id = identity.id()
+    expect(id).not.toBeNull()
+    // Then the network storage opens after keychain recovery set `net/` aside, with a new database.
+    renameSync(join(dir, 'net'), join(dir, `net.keychain-${Date.now()}`))
+    const net = new NetService({ profileDir: dir, computer: identity })
+    await net.request('net.init', { name: 'after recovery' })
+    await net.shutdown()
+    const { db } = open(dir)
+    expect(recorded(db)).toBe(id)
+    // So a later start with the key file gone refuses instead of making a different id.
+    unlinkSync(join(dir, COMPUTER_IDENTITY_FILE))
+    expect(new ComputerIdentity({ profileDir: dir }).load()).toEqual({ state: 'missing', recorded: id, reason: 'absent' })
+    expect(existsSync(join(dir, COMPUTER_IDENTITY_FILE))).toBe(false)
+  })
+
+  it('two starts that both find no key end with one key and one id (R2)', () => {
+    const dir = profile()
+    const first = new ComputerIdentity({ profileDir: dir })
+    const second = new ComputerIdentity({ profileDir: dir })
+    let firstId: string | null = null
+    // The second start has read "no key" and is making one when the first start writes its own.
+    hooks.beforeKeyMade = () => {
+      firstId = first.id()
+    }
+    const secondId = second.id()
+    expect(firstId).toMatch(/^cmp_/)
+    expect(secondId).toBe(firstId)
+    expect(new ComputerIdentity({ profileDir: dir }).id()).toBe(firstId)
+    expect(readdirSync(dirname(join(dir, COMPUTER_IDENTITY_FILE)))).toEqual(['key.json'])
+  })
+
+  it('makes the key folder private before the key is written in it (R3)', () => {
+    const dir = profile()
+    hooks.madePrivate.length = 0
+    new ComputerIdentity({ profileDir: dir }).load()
+    expect(hooks.madePrivate).toEqual([{ directory: dirname(join(dir, COMPUTER_IDENTITY_FILE)), keyThere: false }])
+  })
+
+  it('never writes its id through a net folder that links to another profile (R4)', () => {
+    const other = profile()
+    const { db } = open(other)
+    const dir = profile()
+    symlinkSync(join(other, 'net'), join(dir, 'net'), 'dir')
+    expect(() => new ComputerIdentity({ profileDir: dir }).load()).toThrow(/symlink/)
+    expect(recorded(db)).toBeUndefined()
   })
 })
