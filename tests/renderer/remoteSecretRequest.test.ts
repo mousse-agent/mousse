@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 /**
- * An agent of a thread that runs on another computer asks for a secret: the card is on that computer, and the value is
- * never typed or sent here. Where this computer's own card would be, at the end of the turn, the chat says where to
- * answer it, and the turn says it waits for a secret. Driven through the chat with the transcript list it renders.
+ * An agent of a thread that runs on another computer whose Mousse is too old to take an answer from here asks for a
+ * secret: the card is on that computer, and the value is never typed or sent here. Where this computer's own card would
+ * be, at the end of the turn, the chat says where to answer it, and the turn says it waits for a secret. Driven through
+ * the chat with the transcript list it renders. (A computer that takes answers from here: `secretRequestCard.test.ts`.)
  */
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -42,11 +43,19 @@ const ask = (answered?: string): ChatMessage => ({
 let root: Root
 let host: HTMLElement
 
-/** `window.mousse` where every read stays pending and every `on…` returns an unsubscribe. */
+/**
+ * `window.mousse` where every read stays pending and every `on…` returns an unsubscribe; the thread's computer answers a
+ * read of its cards as too old for them.
+ */
 function stubBridge(): void {
   const pending = () => new Promise(() => undefined)
   const section = (): unknown => new Proxy({}, { get: (_target, key) => typeof key !== 'string' ? undefined : key.startsWith('on') ? () => () => undefined : () => pending() })
-  ;(window as unknown as { mousse: unknown }).mousse = new Proxy({}, { get: (_target, key) => (typeof key === 'string' ? section() : undefined) })
+  const platformRequest = {
+    request: (method: string) => method === 'secrets.requests.list'
+      ? Promise.reject(Object.assign(new Error('Update Mousse on Laptop to do this.'), { code: 'computer_outdated' }))
+      : pending()
+  }
+  ;(window as unknown as { mousse: unknown }).mousse = new Proxy({}, { get: (_target, key) => (key === 'platformRequest' ? platformRequest : typeof key === 'string' ? section() : undefined) })
 }
 
 async function settle(): Promise<void> {
@@ -90,7 +99,7 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-describe('a secret request of a thread on another computer', () => {
+describe('a secret request of a thread on a computer too old to answer it from here', () => {
   it('says where to answer it at the end of the turn, with no field to type it into', async () => {
     await show(REMOTE, NODE, [prompt, ask()])
     expect(elsewhere()?.textContent).toBe('Asked for npm tokenAnswer it on Laptop.')

@@ -306,7 +306,8 @@ export const ROUTED_DISPLAY_ONLY_KEYS: Readonly<Record<string, readonly string[]
  * that keeps them; the ledger keeps the reply, which names the secrets only.
  */
 export const ROUTED_SECRET_KEYS: Readonly<Record<string, readonly string[]>> = Object.freeze({
-  'secrets.share': ['values']
+  'secrets.share': ['values'],
+  'secrets.requests.answer': ['value']
 })
 
 /**
@@ -530,6 +531,13 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   'secrets.share': write('thread', ['threadId', 'fields', 'values', 'expiry', 'singleUse'], { via: 'domain', required: ['fields', 'values', 'expiry'] }),
   'secrets.shares.list': read('thread', ['threadId'], { via: 'domain' }),
   'secrets.shares.revoke': write('thread', ['threadId', 'shareId'], { via: 'domain', required: ['shareId'] }),
+  // A card an agent opened with `secret_request` on a thread this computer runs, answered at a window of another of the
+  // user's computers: the value goes once, over the encrypted link, to this computer's secret store and stays here. The
+  // service finds a request only in the thread the call names; replies name the secret only.
+  'secrets.requests.list': read('thread', ['threadId'], { via: 'domain' }),
+  'secrets.requests.answer': chat('thread', ['threadId', 'requestId', 'value', 'keep'], { via: 'domain', required: ['requestId', 'value'] }),
+  'secrets.requests.useSaved': chat('thread', ['threadId', 'requestId'], { via: 'domain', required: ['requestId'] }),
+  'secrets.requests.decline': chat('thread', ['threadId', 'requestId'], { via: 'domain', required: ['requestId'] }),
   'workflowRuns.list': read('thread', ['threadId', 'definitionId', 'before', 'limit'], {
     via: 'domain'
   }),
@@ -1662,8 +1670,8 @@ export const ROUTED_LOCAL_METHODS: readonly RoutedLocalRule[] = [
     reason: 'Cua Driver is found and installed on the computer itself; only a person at a window of that computer installs software.'
   },
   {
-    methods: ['secrets.requests.list', 'secrets.requests.answer', 'secrets.requests.useSaved', 'secrets.requests.decline', 'secrets.list', 'secrets.delete', 'secrets.keepPasted'],
-    reason: 'A secret an agent asks for is typed and kept on the computer that runs the thread; only /secform sends one there (secrets.share).'
+    methods: ['secrets.list', 'secrets.delete', 'secrets.keepPasted'],
+    reason: 'Saved secrets are listed and removed on the computer that keeps them; other computers only send one there (secrets.share, secrets.requests.answer).'
   },
   {
     methods: ['bugReports.draft','bugReports.file', 'bugReports.list', 'bugReports.revoke', 'bugReports.pending', 'bugReports.answer'],

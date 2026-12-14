@@ -1,3 +1,4 @@
+import { createContext, useContext } from 'react'
 import type { CustomToolRendererProps } from '../../chat/components/agent-elements/types'
 import { useAppStore } from '../../stores/appStore'
 import { UNKNOWN_COMPUTER_NAME, useComputer } from '../../lib/computers'
@@ -17,11 +18,18 @@ function resultText(output: unknown): string {
 export const SECRET_ELSEWHERE_HINT = 'The secret is typed and kept on the computer that runs this thread.'
 export const answerSecretOn = (computer: string): string => `Answer it on ${computer}.`
 
-/** The computer that runs the open thread, by name; null for a thread of this computer. */
+/**
+ * Whether another computer's thread on screen has its cards answered there: its Mousse is too old to answer them from
+ * here. Without a chat that says (a read-only view), they are.
+ */
+export const SecretCardsElsewhereContext = createContext(true)
+
+/** The computer that runs the open thread, by name, when its cards are answered there; null otherwise. */
 function useOpenThreadComputerName(): string | null {
   const node = useAppStore((state) => state.threads.find((thread) => thread.id === state.activeThreadId)?.node)
   const computer = useComputer(node)
-  return node ? computer?.name ?? UNKNOWN_COMPUTER_NAME : null
+  const elsewhere = useContext(SecretCardsElsewhereContext)
+  return node && elsewhere ? computer?.name ?? UNKNOWN_COMPUTER_NAME : null
 }
 
 /**

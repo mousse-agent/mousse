@@ -21,7 +21,7 @@ export interface TurnMarksServices {
     stoppedByPerson(threadId: string): boolean
     waitSupervised(threadId: string, secretWaiting?: boolean): boolean
   }
-  secretRequests?: { waiting(threadId: string): boolean } | null
+  secretRequests?: { waiting(threadId: string): boolean; openCount?(threadId: string): number } | null
 }
 
 function read(check: () => boolean): boolean {

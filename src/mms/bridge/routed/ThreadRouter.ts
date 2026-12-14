@@ -104,6 +104,9 @@ const MESSAGE_TEXT_PARAMS: Readonly<Record<string, string>> = {
   'pullRequests.startThread': 'message'
 }
 
+/** A secret card's answers (`secrets.requests.*`): a person at a window only, as on the computer that runs the thread. */
+const SECRET_CARD_ANSWERS: ReadonlySet<string> = new Set(['secrets.requests.answer', 'secrets.requests.useSaved', 'secrets.requests.decline'])
+
 /** Keys a window sends that name this computer's own binding; the owner supplies its own. */
 const LOCAL_BINDING_KEYS = ['profileId', 'expectedProfileId']
 
@@ -304,6 +307,8 @@ export class ThreadRouter implements ThreadRouterPort {
     // The owner holds a window's send to the rule for a chat's first message, as for its own.
     if (method === 'orchestrator.send' && fromWindow)
       owner[ROUTED_SEND_WINDOW_KEY] = ctx.connection.capabilities.has(FIRST_SEND_BINDING_CAPABILITY) ? 'binds' : 'older'
+    // A secret card is answered by a person at a window, as on the computer that runs the thread; never the command line.
+    if (SECRET_CARD_ANSWERS.has(method) && !fromWindow) throw new DomainRpcError('forbidden', 'Answer it in a Mousse window.')
     // A held chain's answer is a person's at a window only: the owner takes a routed one only with this mark.
     if (method === 'threads.chainHold' && fromWindow) owner[ROUTED_SEND_WINDOW_KEY] = 'person'
     // Files for a page of the thread's browser there: an older computer, which takes none, is said to need an update
