@@ -341,7 +341,7 @@ export class BotTabs implements BotBrowserHost {
   private sweepWaiting(state: BotState): void {
     for (const run of [...state.waiting]) {
       if (this.stillAsking(state, run)) continue
-      this.endWaiting(state, run)
+      void this.endWaiting(state, run)
     }
   }
 
