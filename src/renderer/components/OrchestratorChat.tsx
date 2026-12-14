@@ -1,7 +1,7 @@
 import type { ComposerKeyHint } from './PastedKeyHint'
 import { DEFAULT_SECRET_KEEP } from '../../shared/secretRequests'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { useStore } from 'zustand'
+import { create, useStore } from 'zustand'
 import type { ReactNode } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { useVoiceChat } from '../voice/useVoiceChat'
@@ -302,6 +302,9 @@ function continueUnready(busy: boolean): string | undefined {
   if (!useAppStore.getState().workspaceReady) return 'Mousse is still starting. Try again in a moment.'
   return undefined
 }
+
+// With no live turn, Stop can still end background work. Keep it pending across pane switches.
+const useActivityStops = create<readonly string[]>(() => [])
 
 export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   sideThreadId?: string
@@ -1676,13 +1679,13 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   // What else it runs in the background (monitors, commands, holds, the provider's own work).
   const backgroundWork = useBackgroundWork(newChat ? null : activeThreadId)
   const stoppingTurn = usePane((s) => Boolean(s.activeThreadId && s.stopRequests[s.activeThreadId]))
-  // Activity-only threads and subagents have no turn for markStopRequested to track.
-  const [otherStops, setOtherStops] = useState<(string | null)[]>([])
-  const stopping = stoppingTurn || (!turnStoppable && otherStops.includes(activeThreadId))
+  const activityKey = JSON.stringify([profileId, activeThreadId])
+  const stoppingActivity = useActivityStops((ids) => ids.includes(activityKey))
+  const stopping = stoppingTurn || (!turnStoppable && stoppingActivity)
   const handleStop = useCallback(async () => {
     if (stopping) return
     const activityRequest = turnActivityRequestRef.current
-    if (!turnStoppable) setOtherStops((ids) => [...ids, activeThreadId])
+    if (!turnStoppable) useActivityStops.setState((ids) => [...ids, activityKey], true)
     try {
       // A thread waiting only for subagents stops them. With other work, Stop ends all of it.
       if (activeThreadId && !turnStoppable && !turnActive && !loading && subagentsRunning && !hasStoppableWork(backgroundWork)) {
@@ -1698,9 +1701,9 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     } catch (error) {
       showToast({ tone: 'error', message: readableError(error, 'Couldn’t stop the thread. Try again.') })
     } finally {
-      if (!turnStoppable) setOtherStops((ids) => ids.filter((id) => id !== activeThreadId))
+      if (!turnStoppable) useActivityStops.setState((ids) => ids.filter((id) => id !== activityKey), true)
     }
-  }, [stopping, activeThreadId, activeThreadActivity, refreshTurnActive, turnState, turnStoppable, turnActive, loading, subagentsRunning, threadSubagents, backgroundWork])
+  }, [stopping, activityKey, activeThreadId, activeThreadActivity, refreshTurnActive, turnState, turnStoppable, turnActive, loading, subagentsRunning, threadSubagents, backgroundWork])
   // Stop run is bound to a key; the command's own rule limits it to a thread with a run going.
   useCommand('run.stop', () => void handleStop(), keysInPane)
 
@@ -1830,7 +1833,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   // A prompt sent here counts from the send: its turn may not be reported running for a moment yet.
   const promptOnTheWay = activeThreadId !== null && promptThreadsOnTheWay.has(activeThreadId)
   // Activity is a separate push and may still describe the turn we just stopped.
-  const activityWorking = turnPhase !== 'stopped' && isThreadActivityActive(activeThreadActivity)
+  const activityWorking = turnPhase === 'stopped' ? hasStoppableWork(backgroundWork) : isThreadActivityActive(activeThreadActivity)
   const composerWorking = turnActive || loading || promptOnTheWay || activityWorking || subagentsRunning
   const [compactingThread, setCompactingThread] = useState<string | null>(null)
   const handleCompactNow = useCallback(() => {
