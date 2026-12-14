@@ -8,6 +8,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 - Mousse now runs on Electron 44 (Chromium 152), so the in-app browser keeps up with current Chrome.
 - Mousse now needs macOS 13 or later. Macs on macOS 12 stay on the version they have.
+- Files you send in a thread show as tiles in one scrolling row: a PDF shows its first page, a sound plays in place.
 - A picture a bot of another computer saves again under the same name now shows its new version in the chat.
 - Picking a second account of a provider now runs the chat on it, and the model button names the account.
 - Typing from a phone into a bot's page is refused once the focused field changes, as in a thread's browser.

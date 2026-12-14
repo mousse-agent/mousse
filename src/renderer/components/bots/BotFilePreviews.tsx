@@ -34,7 +34,7 @@ const PDF_AUTO_BYTES = 30 * 1024 * 1024
 type Stamp = FileStamp | 'failed' | undefined
 
 /** The size and write time of a file of this computer, read once it is `near`. */
-function useFileStamp(path: string, near: boolean): Stamp {
+export function useFileStamp(path: string, near: boolean): Stamp {
   const [stamp, setStamp] = useState<{ path: string; value: Stamp }>()
   useEffect(() => {
     if (!near || !path || !isAbsolutePath(path)) return
@@ -48,7 +48,7 @@ function useFileStamp(path: string, near: boolean): Stamp {
 }
 
 /** A file's drawn preview (a PDF's first page, a video's first frame) once `wanted`; `failed` when it can't be drawn. */
-function useDrawnPreview(kind: 'pdf' | 'video', path: string, stamp: Stamp, wanted: boolean): DrawnPreview | 'failed' | undefined {
+export function useDrawnPreview(kind: 'pdf' | 'video', path: string, stamp: Stamp, wanted: boolean): DrawnPreview | 'failed' | undefined {
   const host = useBotFiles()
   const folder = host?.filesFolder
   const ready = typeof stamp === 'object' ? stamp : undefined
@@ -71,7 +71,7 @@ function useDrawnPreview(kind: 'pdf' | 'video', path: string, stamp: Stamp, want
  * A streaming address of the file (`mousse-media://`) while `path` is set: undefined while it opens, null when it can't.
  * A new `attempt` opens it again (Play pressed after it could not).
  */
-function useMediaStream(path: string | null, attempt = 0): string | null | undefined {
+export function useMediaStream(path: string | null, attempt = 0): string | null | undefined {
   const [opened, setOpened] = useState<{ path: string; attempt: number; url: string | null }>()
   useEffect(() => {
     if (!path) return
