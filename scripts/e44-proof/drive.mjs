@@ -280,7 +280,7 @@ async function flows(label) {
   win('keys', '^v')
   const after = win('clip-get-text')
   notes.push({ flow: 'dictation', delivered, clipboardAfter: after, restored: after === original })
-  await sleep(1500)
+  await sleep(3000)
   await stopRecording()
 
   // 2. A copied photo pastes as its own file (Explorer's Copy), and a photo app's Copy pastes its JPEG bytes.
@@ -305,7 +305,7 @@ async function flows(label) {
   log('attachments after photo paste', fromJpeg)
   await shot(page, `${label}-2-paste-photo`)
   notes.push({ flow: 'paste photo', fromFile, fromJpeg })
-  await sleep(1000)
+  await sleep(3000)
   await stopRecording()
 
   // 3. Right-click Copy (selected text) and Copy link.
@@ -355,7 +355,7 @@ async function flows(label) {
   win('keys', '^v')
   notes.push({ flow: 'right-click copy', copiedText, ok: copiedText === 'Text copied with right-click Copy' })
   notes.push({ flow: 'copy link', copiedLink, ok: copiedLink === 'https://example.com/electron-44-proof' })
-  await sleep(1500)
+  await sleep(3000)
   await stopRecording()
 
   // 4. Copy picture: right-click Copy image, and the app's own Copy image (PNG bytes from the window), each pasted back.
@@ -391,7 +391,7 @@ async function flows(label) {
   const afterWritten = await attachments()
   await shot(page, `${label}-4-copy-picture`)
   notes.push({ flow: 'copy picture', menuImage, afterMenuImage, written, writtenImage, afterWritten })
-  await sleep(1000)
+  await sleep(3000)
   await stopRecording()
 
   report.notes = notes
