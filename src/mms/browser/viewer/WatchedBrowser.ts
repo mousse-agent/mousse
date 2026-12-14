@@ -1268,9 +1268,12 @@ export class WatchedBrowser {
       if (at < 0) throw new BrowserAutomationError({ code: 'stale_ref', message: 'That tab has closed.' })
       const next = tabs[at + 1] ?? tabs[at - 1]
       const close = (context: BrowserToolContext) => this.sessions().ownerCloseTab(context, sessionId, tabId)
-      const closed = hold ? await this.options.input(close, tabId) : this.options.person ? await this.options.person(close) : await this.options.call(close)
-      // No tab left in the session: the close ended it.
-      const ended = Array.isArray(closed?.tabs) && closed.tabs.length === 0
+      if (hold) await this.options.input(close, tabId)
+      else if (this.options.person) await this.options.person(close)
+      else await this.options.call(close)
+      // The session's record says whether the close ended it (its last tab): a close's answer does not, as a managed
+      // browser answers no tab list.
+      const ended = this.liveSession() !== sessionId
       this.tabClosed(tabId)
       if (hold && this.hold === hold && hold.tabId === undefined) {
         // The held tab closed: the hold moves to the tab beside it. With the session ended, or no tab of it to move to,
