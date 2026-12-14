@@ -10,6 +10,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A direct link to a phone stays up through short pauses, and reconnects at once after a quick switch back.
 - Closing a bot's browser tab or dismissing its floating preview now closes it at once, even from another computer.
 - A bot and its helpers can close any tab in the bot's own browser.
+- A message with a thread link sent to a thread on another computer no longer shows twice in the reply.
 - In-app browser pages get only a few safe permissions, and give the same answer when they ask and when they check.
 - Typing into a thread's browser from another device stops if the focused field changes, so passwords stay put.
 - A thread you opened before in a side panel shows its messages at once, not "Connecting" again.
