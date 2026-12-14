@@ -229,6 +229,16 @@ describe('a pasted picture\'s original', () => {
   })
 })
 
+describe('a clipboard listing more than one item', () => {
+  it('is not kept, not taken for our text, and gives no original', async () => {
+    resetBoard({ 'text/plain': 'dictated', [os('JFIF')]: blob(jpeg, '') })
+    board.secondItem = { 'text/html': '<b>another item</b>' }
+    expect(await systemClipboard().snapshot()).toBeUndefined()
+    expect(await systemClipboard().stillOurText('dictated')).toBe(false)
+    expect(await systemClipboard().readOriginalImage()).toBeNull()
+  })
+})
+
 describe('copying a picture', () => {
   it('writes the PNG bytes as one image/png item', async () => {
     const view = new Uint8Array([1, 2, ...pngBytes, 3]).subarray(2, 2 + pngBytes.length)

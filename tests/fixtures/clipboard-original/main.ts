@@ -42,8 +42,8 @@ async function main() {
       const found = await systemClipboard().readOriginalImage()
       return found ? { name: found.name, type: found.type, sha256: sha256(found.data) } : null
     }
-    // A file the clipboard names, as a file manager copies it: Electron 44 lists Windows' and macOS' file formats as
-    // the standard file list.
+    // A file the clipboard names as the standard file list, written by Electron itself. That Explorer's and Finder's
+    // own copies arrive as this list rests on the Electron 44 spikes (docs/plans/electron-44.md, section 5).
     await writeTypes({ 'text/uri-list': `${pathToFileURL(path).href}\r\n` })
     evidence.file = await read()
     // The picture's JPEG bytes, as an image app copies them.

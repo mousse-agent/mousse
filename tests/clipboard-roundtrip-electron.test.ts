@@ -13,7 +13,17 @@ import { build } from 'esbuild'
 import electron from 'electron'
 import { expect, it } from 'vitest'
 
-type Case = { snapshot: boolean; ours: boolean; before: unknown; after: unknown }
+type Formats = { types: string[] } & Record<string, unknown>
+type Case = { snapshot: boolean; ours: boolean; before: Formats; after: Formats }
+
+/**
+ * The OS formats a restore adds that the person's copy lacked. macOS makes HTML from RTF when asked for it; the
+ * snapshot keeps that HTML and the restore writes it, so macOS lists its own HTML type beside it (Electron 43's restore
+ * wrote the same HTML; its list of formats just never showed OS types). Every value still comes back the same.
+ */
+const restoreAdds: Partial<Record<NodeJS.Platform, Record<string, string[]>>> = {
+  darwin: { rtf: ['electron application/osclipboard;format="Apple HTML pasteboard type"'] },
+}
 
 it('keeps, replaces and puts back the real clipboard whole, and never keeps a private one', async () => {
   const directory = mkdtempSync(join(realpathSync(tmpdir()), 'mousse-clipboard-roundtrip-'))
@@ -37,7 +47,9 @@ it('keeps, replaces and puts back the real clipboard whole, and never keeps a pr
       expect({ name, snapshot, ours }).toEqual({ name, snapshot: true, ours: true })
       expect(before, `${name} was written`).not.toMatchObject({ types: [] })
     }
-    expect(Object.fromEntries(names.map((name) => [name, found[name]!.after]))).toEqual(Object.fromEntries(names.map((name) => [name, found[name]!.before])))
+    const added = (name: string) => restoreAdds[process.platform]?.[name] ?? []
+    const after = (name: string) => ({ ...found[name]!.after, types: found[name]!.after.types.filter((type) => !added(name).includes(type)) })
+    expect(Object.fromEntries(names.map((name) => [name, after(name)]))).toEqual(Object.fromEntries(names.map((name) => [name, found[name]!.before])))
     if (process.platform === 'win32') expect(evidence.private).toEqual({ marked: true, snapshot: false })
   } finally {
     if (child && child.exitCode === null) child.kill()

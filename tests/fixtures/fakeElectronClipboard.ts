@@ -22,6 +22,8 @@ export const board = {
   readValues: [] as ClipboardValue[],
   /** Types whose `getType` rejects, as a busy clipboard does. */
   failing: new Set<string>(),
+  /** A second item `read()` lists after the clipboard's own, as no system did in the spikes. */
+  secondItem: undefined as Record<string, ClipboardValue> | undefined,
   /** Makes the next writes reject. */
   writeError: undefined as Error | undefined,
   writes: 0,
@@ -30,7 +32,7 @@ export const board = {
 
 /** Empties the clipboard and forgets what earlier tests did. */
 export function resetBoard(data: Record<string, ClipboardValue> = {}): void {
-  Object.assign(board, { data: { ...data }, beforeRead: undefined, reads: 0, readTypes: [], readValues: [], failing: new Set(), writeError: undefined, writes: 0, clears: 0 })
+  Object.assign(board, { data: { ...data }, beforeRead: undefined, secondItem: undefined, reads: 0, readTypes: [], readValues: [], failing: new Set(), writeError: undefined, writes: 0, clears: 0 })
 }
 
 /** The companions each system's clipboard listed beside plain text written by `writeText` (spike 4). */
@@ -66,7 +68,8 @@ export class FakeClipboardItem {
 export const fakeClipboard = {
   async read(): Promise<FakeClipboardItem[]> {
     board.beforeRead?.(++board.reads)
-    return Object.keys(board.data).length ? [new FakeClipboardItem(board.data, true)] : []
+    const items = Object.keys(board.data).length ? [new FakeClipboardItem(board.data, true)] : []
+    return board.secondItem ? [...items, new FakeClipboardItem(board.secondItem)] : items
   },
   async readText(): Promise<string> {
     board.readTypes.push('text/plain')
