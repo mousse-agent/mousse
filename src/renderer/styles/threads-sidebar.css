@@ -815,6 +815,38 @@ html[data-theme='high-contrast'] .threads-sidebar-thread.threads-sidebar-card.pr
   .threads-sidebar-working-chevron { transition: none; }
 }
 
+/* The open Working section and the list share the height (threadsSidebarSectionFocus.ts): the one in use, pointed at
+   or holding the open thread, takes most of it, and the other shrinks to a faded peek of about one row, since it is not
+   what the person is working with. Only the Working section's cap moves; the list takes what is left. */
+.threads-sidebar[data-section-focus] .threads-sidebar-working {
+  transition: max-height 0.28s ease;
+}
+
+.threads-sidebar[data-section-focus='working'] .threads-sidebar-working {
+  max-height: 78%;
+}
+
+.threads-sidebar[data-section-focus='list'] .threads-sidebar-working {
+  max-height: 108px;
+}
+
+.threads-sidebar[data-section-focus] .threads-sidebar-working-scroll,
+.threads-sidebar[data-section-focus] .threads-sidebar-scroll {
+  transition: opacity 0.28s ease;
+}
+
+.threads-sidebar[data-section-focus='list'] .threads-sidebar-working-scroll,
+.threads-sidebar[data-section-focus='working'] .threads-sidebar-scroll {
+  opacity: 0.6;
+  mask-image: linear-gradient(#000 45%, transparent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .threads-sidebar[data-section-focus] .threads-sidebar-working,
+  .threads-sidebar[data-section-focus] .threads-sidebar-working-scroll,
+  .threads-sidebar[data-section-focus] .threads-sidebar-scroll { transition: none; }
+}
+
 .threads-sidebar-card-status,
 .threads-sidebar-card-age {
   display: inline-flex;

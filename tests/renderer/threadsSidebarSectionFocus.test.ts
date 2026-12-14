@@ -1,0 +1,126 @@
+// @vitest-environment jsdom
+/**
+ * The Threads list and its Working section share the sidebar's height (threadsSidebarSectionFocus.ts): the section of
+ * the thread the pointer rests on takes most of it, and with the pointer away the open thread's section does. Only a
+ * thread row counts, nothing switches near the Working heading, nor while a resize still slides or a button is held.
+ */
+import { act, createElement, useRef } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { HOVER_REST_MS, KEEP_OUT_PX, SETTLE_MS, sectionAt, useSectionFocus, type SidebarSection } from '../../src/renderer/components/threadsSidebarSectionFocus'
+
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+let root: Root
+let host: HTMLElement
+let pointAt: Element | null = null
+
+function Sidebar({ enabled = true, opened = null }: { enabled?: boolean; opened?: SidebarSection | null }) {
+  const aside = useRef<HTMLElement>(null)
+  const focus = useSectionFocus(aside, enabled, opened)
+  return createElement('aside', { ref: aside, 'data-section-focus': focus ?? undefined },
+    createElement('div', { className: 'threads-sidebar-scroll' },
+      createElement('div', { className: 'threads-sidebar-thread', 'data-thread-id': 'a', id: 'list-row' }, 'house stuff'),
+      createElement('div', { id: 'list-gap' }, '')),
+    createElement('section', { className: 'threads-sidebar-working' },
+      createElement('div', { className: 'threads-sidebar-heading', id: 'heading' }, 'Working · 1'),
+      createElement('div', { className: 'threads-sidebar-thread', 'data-thread-id': 'b', id: 'work-row' }, 'UI Thread')))
+}
+
+const $ = (id: string) => host.querySelector<HTMLElement>(`#${id}`)!
+const aside = () => host.querySelector('aside')!
+const focus = () => aside().getAttribute('data-section-focus')
+const pointer = (type: string, target: Element, y = 300) => act(() => {
+  pointAt = target
+  target.dispatchEvent(Object.assign(new Event(type, { bubbles: true }), { clientX: 10, clientY: y }))
+})
+const wait = (ms: number) => act(() => { vi.advanceTimersByTime(ms) })
+
+beforeEach(() => {
+  vi.useFakeTimers()
+  pointAt = null
+  document.elementFromPoint = () => pointAt
+  host = document.createElement('div')
+  document.body.append(host)
+  root = createRoot(host)
+})
+
+afterEach(() => {
+  act(() => root.unmount())
+  host.remove()
+  vi.useRealTimers()
+})
+
+function show(props: { enabled?: boolean; opened?: SidebarSection | null } = {}) {
+  act(() => root.render(createElement(Sidebar, props)))
+  // The heading sits at 200–228px; rows are far from it unless a test moves the pointer there.
+  $('heading').getBoundingClientRect = () => ({ top: 200, bottom: 228, left: 0, right: 300, width: 300, height: 28, x: 0, y: 200, toJSON: () => ({}) })
+}
+
+it('grows the section of the thread the pointer rests on, after a short rest', () => {
+  show()
+  expect(focus()).toBeNull()
+  pointer('pointermove', $('work-row'))
+  wait(HOVER_REST_MS - 10)
+  expect(focus()).toBeNull()
+  wait(20)
+  expect(focus()).toBe('working')
+})
+
+it('ignores empty space and the band around the Working heading', () => {
+  show()
+  pointer('pointermove', $('list-gap'))
+  wait(HOVER_REST_MS + 10)
+  expect(focus()).toBeNull()
+  // A row just under the heading, inside the keep-out band.
+  pointer('pointermove', $('work-row'), 228 + KEEP_OUT_PX - 4)
+  wait(HOVER_REST_MS + 10)
+  expect(focus()).toBeNull()
+})
+
+it('does not switch again while the last resize still slides, then follows the pointer', () => {
+  show()
+  pointer('pointermove', $('work-row'))
+  wait(HOVER_REST_MS + 10)
+  expect(focus()).toBe('working')
+  pointer('pointermove', $('list-row'))
+  wait(HOVER_REST_MS + 10)
+  expect(focus()).toBe('working')
+  wait(SETTLE_MS)
+  expect(focus()).toBe('list')
+})
+
+it('does not switch while a button is held, so a press never lands on a row that moved', () => {
+  show()
+  pointer('pointerdown', $('work-row'))
+  pointer('pointermove', $('work-row'))
+  wait(HOVER_REST_MS + SETTLE_MS)
+  expect(focus()).toBeNull()
+  act(() => { window.dispatchEvent(new Event('pointerup')) })
+  wait(HOVER_REST_MS + 10)
+  expect(focus()).toBe('working')
+})
+
+it('settles on the open thread’s section once the pointer leaves', () => {
+  show({ opened: 'list' })
+  expect(focus()).toBe('list')
+  pointer('pointermove', $('work-row'))
+  wait(HOVER_REST_MS + 10)
+  expect(focus()).toBe('working')
+  pointer('pointerleave', aside())
+  expect(focus()).toBe('list')
+})
+
+it('chooses nothing without an open Working section beside the list', () => {
+  show({ enabled: false, opened: 'working' })
+  pointer('pointermove', $('work-row'))
+  wait(HOVER_REST_MS + SETTLE_MS)
+  expect(focus()).toBeNull()
+})
+
+it('reads a row’s section only on a thread row', () => {
+  show()
+  expect(sectionAt($('list-row'), 500, null)).toBe('list')
+  expect(sectionAt($('work-row'), 500, null)).toBe('working')
+  expect(sectionAt($('list-gap'), 500, null)).toBeNull()
+})
