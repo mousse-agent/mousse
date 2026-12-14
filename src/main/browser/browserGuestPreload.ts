@@ -33,6 +33,37 @@ export function registerBrowserGuestPreload(
   target.registerPreloadScript({ id: BROWSER_GUEST_PRELOAD_ID, type: 'frame', filePath })
 }
 
+/**
+ * The permissions an in-app browser page gets. Every other one is refused, the same way when a page only asks
+ * (`navigator.permissions.query`, `Notification.permission`) as when it requests it, so the two answers always agree.
+ * `local-network-access`, `local-network` and `loopback-network` are the names Chromium gives a page's access to this
+ * computer or its network: sign-in widgets that work with local helpers check it first.
+ */
+export const BROWSER_GUEST_ALLOWED_PERMISSIONS: ReadonlySet<string> = new Set([
+  'clipboard-sanitized-write',
+  'fullscreen',
+  'pointerLock',
+  'local-network-access',
+  'local-network',
+  'loopback-network'
+])
+
+/** Whether an in-app browser page gets `permission`. */
+export function browserGuestPermissionAllowed(permission: string): boolean {
+  return BROWSER_GUEST_ALLOWED_PERMISSIONS.has(permission)
+}
+
+/** The sessions whose permission handlers are set. */
+const sessionsWithPermissionHandlers = new WeakSet<object>()
+
+/** Sets the in-app browser's permission answers on `target` (see `BROWSER_GUEST_ALLOWED_PERMISSIONS`), once. */
+export function setBrowserGuestPermissions(target: Pick<Session, 'setPermissionRequestHandler' | 'setPermissionCheckHandler'>): void {
+  if (sessionsWithPermissionHandlers.has(target)) return
+  sessionsWithPermissionHandlers.add(target)
+  target.setPermissionRequestHandler((_contents, permission, callback) => callback(browserGuestPermissionAllowed(permission)))
+  target.setPermissionCheckHandler((_contents, permission) => browserGuestPermissionAllowed(permission))
+}
+
 /** The sessions whose requests already carry the client hints. */
 const sessionsWithClientHints = new WeakSet<object>()
 
@@ -49,10 +80,14 @@ export interface BrowserGuestSessionOptions {
  * Readies an in-app browser session (a profile's, a bot's, a remote computer's, the fallback one) before its first page:
  * Chrome's reduced User-Agent with no `Electron/...` or app product, set on the session so the pages, their frames
  * and their dedicated, shared and service workers all report it; the low-entropy client hints added to the requests
- * Electron sends without them (see `withClientHints`); and the browser preload. Safe to call again on the same session.
+ * Electron sends without them (see `withClientHints`); the permissions its pages get (`setBrowserGuestPermissions`);
+ * and the browser preload. Safe to call again on the same session.
  */
 export function prepareBrowserGuestSession(
-  target: Pick<Session, 'getUserAgent' | 'setUserAgent' | 'getPreloadScripts' | 'registerPreloadScript' | 'webRequest'>,
+  target: Pick<
+    Session,
+    'getUserAgent' | 'setUserAgent' | 'getPreloadScripts' | 'registerPreloadScript' | 'webRequest' | 'setPermissionRequestHandler' | 'setPermissionCheckHandler'
+  >,
   options: BrowserGuestSessionOptions = {}
 ): void {
   const platform = options.platform ?? process.platform
@@ -64,5 +99,6 @@ export function prepareBrowserGuestSession(
     sessionsWithClientHints.add(target)
     addRequestHeaderRewrite(target, (details, headers) => withClientHints(details.url, headers, hints))
   }
+  setBrowserGuestPermissions(target)
   registerBrowserGuestPreload(target, options.filePath ?? browserGuestPreloadPath(), platform)
 }
