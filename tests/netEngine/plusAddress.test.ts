@@ -1,5 +1,8 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { helperEnv } from '../../src/mms/netEngine/helper/process'
+import { envForBinary, helperEnv } from '../../src/mms/netEngine/helper/process'
 import {
   ACCOUNT_ACCESS_VARIABLE,
   checkPlusAddress,
@@ -146,5 +149,40 @@ describe('account access for the helper', () => {
     const named = { MOUSSE_NET_HELPER: '/opt/helper', [PLUS_URL_VARIABLE]: 'https://staging.mousse.work' }
     expect(ACCOUNT_ACCESS_VARIABLE in helperEnv(named)).toBe(false)
     expect(helperEnv({ ...named, [ACCOUNT_ACCESS_VARIABLE]: '1' })[ACCOUNT_ACCESS_VARIABLE]).toBe('1')
+  })
+})
+
+describe('account access for a development helper', () => {
+  const PIN = 'ab'.repeat(20)
+  const env = { [ACCOUNT_ACCESS_VARIABLE]: '1', PATH: '/bin' }
+
+  it('is kept for an installed app, or when the app environment asks for it', () => {
+    expect(envForBinary('/nowhere/mousse-helper', env, { packaged: true, appEnv: {} })[ACCOUNT_ACCESS_VARIABLE]).toBe('1')
+    expect(
+      envForBinary('/nowhere/mousse-helper', env, { packaged: false, appEnv: { [ACCOUNT_ACCESS_VARIABLE]: '1' }, pinned: PIN })[
+        ACCOUNT_ACCESS_VARIABLE
+      ]
+    ).toBe('1')
+  })
+
+  it('is left out for a checkout helper with no stamp of this pin, which may refuse to start on it', () => {
+    const out = envForBinary('/nowhere/mousse-helper', env, { packaged: false, appEnv: {}, pinned: PIN })
+    expect(ACCOUNT_ACCESS_VARIABLE in out).toBe(false)
+    expect(out.PATH).toBe('/bin')
+  })
+})
+
+describe('account access for a development helper built from this pin', () => {
+  it('is kept when the ENGINE_COMMIT beside the helper is the checkout pin', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'helper-pin-'))
+    try {
+      const pin = 'cd'.repeat(20)
+      writeFileSync(join(dir, 'ENGINE_COMMIT'), `${pin}\n`)
+      const env = { [ACCOUNT_ACCESS_VARIABLE]: '1' }
+      expect(envForBinary(join(dir, 'mousse-helper'), env, { packaged: false, appEnv: {}, pinned: pin })[ACCOUNT_ACCESS_VARIABLE]).toBe('1')
+      expect(ACCOUNT_ACCESS_VARIABLE in envForBinary(join(dir, 'mousse-helper'), env, { packaged: false, appEnv: {}, pinned: 'ef'.repeat(20) })).toBe(false)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 })

@@ -196,6 +196,40 @@ export function helperEnv(env: NodeJS.ProcessEnv = process.env, plusSetting?: st
   return out
 }
 
+/**
+ * The environment for one helper binary. A development checkout may still hold a helper built from an older pin, and
+ * a helper refuses to start on a `MOUSSE_NET_*` setting it does not know: so outside an installed app, account access
+ * goes only to a helper whose `ENGINE_COMMIT` stamp is the checkout's own pin, or when the app's environment sets it.
+ * An installed app's helper is always its own pin (`HelperMismatch` stops any other).
+ */
+export function envForBinary(
+  binary: string,
+  env: NodeJS.ProcessEnv,
+  options: { packaged?: boolean; appEnv?: NodeJS.ProcessEnv; pinned?: string } = {}
+): NodeJS.ProcessEnv {
+  const packaged = options.packaged ?? packagedBuild()
+  const appEnv = options.appEnv ?? process.env
+  if (packaged || env[ACCOUNT_ACCESS_VARIABLE] === undefined || appEnv[ACCOUNT_ACCESS_VARIABLE]?.trim()) return env
+  const pinned = options.pinned ?? checkoutPin()
+  const built = packagedHelperCommit(binary)
+  if (pinned && built && pinned === built) return env
+  const out = { ...env }
+  delete out[ACCOUNT_ACCESS_VARIABLE]
+  return out
+}
+
+/** This checkout's pinned engine commit (`native/net-helper/ENGINE_COMMIT`), or undefined. */
+function checkoutPin(): string | undefined {
+  const root = checkoutRoot(dirname(fileURLToPath(import.meta.url)))
+  if (!root) return undefined
+  try {
+    const commit = readFileSync(join(root, 'native', 'net-helper', 'ENGINE_COMMIT'), 'utf8').trim().toLowerCase()
+    return /^[0-9a-f]{40}$/.test(commit) ? commit : undefined
+  } catch {
+    return undefined
+  }
+}
+
 /** Whether Direct QUIC is turned off for this service (`MOUSSE_NET_QUIC=0`, the kill switch). */
 export function directQuicOff(env: NodeJS.ProcessEnv = process.env): boolean {
   return env.MOUSSE_NET_QUIC?.trim() === '0'

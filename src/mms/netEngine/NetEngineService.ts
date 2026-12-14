@@ -86,6 +86,7 @@ import {
   insecureFileKeyProblems,
   launchHelper,
   packagedHelperCommit,
+  envForBinary,
   type LaunchedHelper
 } from './helper/process'
 import {
@@ -2787,7 +2788,7 @@ export class NetEngineService implements EngineDirectoryPort {
       this.writeSettings(settings.enabled)
     }
     const insecure = insecureFileKey()
-    const env = this.helperEnvironment()
+    const env = envForBinary(binary, this.helperEnvironment())
     if (!existsSync(join(this.endpointPath, 'identity.json'))) {
       mkdirSync(this.directory, { recursive: true })
       // A replacement for a lost key keeps the owner's listener settings from the endpoint set aside.
@@ -2864,6 +2865,7 @@ export class NetEngineService implements EngineDirectoryPort {
     this.statuses.clear()
     this.helper?.close()
     this.helper = undefined
+    this.account.detach()
     this.relayView = undefined
     if (this.relayTimer) clearTimeout(this.relayTimer)
     this.relayTimer = undefined
@@ -3004,6 +3006,7 @@ export class NetEngineService implements EngineDirectoryPort {
     helper.channel.onClose(() => {
       if (this.helper !== helper) return
       this.helper = undefined
+      this.account.detach()
       this.relayView = undefined
       this.direct.clear()
       this.dropRefusals()
