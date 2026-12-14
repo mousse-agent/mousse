@@ -128,7 +128,7 @@ export interface ListsSnapshot {
       settledAt?: string
     } &
       /** Out of the sidebar, and the bot that started it ("a bot" for a reader that may not see that bot). */
-      Partial<Pick<Thread, 'hidden' | 'startedByBot' | 'answeredAs'>> &
+      Partial<Pick<Thread, 'hidden' | 'startedByBot' | 'answeredAs' | 'openSecretRequests'>> &
       /**
        * Only in a private lists stream: the subagent rows' place in the tree, what the thread runs with, and who started
        * it, so another computer lists, nests and links it as this one does.
@@ -178,6 +178,16 @@ export interface ListsBotsPort {
 }
 
 /** The profile services the lists read and watch. */
+/** `{ openSecretRequests }` for a thread with open secret cards; nothing otherwise, or when the profile cannot say. */
+function openSecrets(s: Pick<ListsServices, 'secretRequests'>, threadId: string): { openSecretRequests?: number } {
+  try {
+    const count = s.secretRequests?.openCount?.(threadId) ?? 0
+    return count > 0 ? { openSecretRequests: count } : {}
+  } catch {
+    return {}
+  }
+}
+
 export type ListsServices = Pick<
   MmsProfileServices,
   'projects' | 'threads' | 'orchestrator' | 'questions' | 'events' | 'threadRuntimes'
@@ -500,6 +510,8 @@ export class MmsListsSource {
           // A bot of another computer (`node`) goes as "a bot" (`withHiddenBots`).
           ...(thread.startedByBot ? { startedByBot: { botId: thread.startedByBot.botId, name: thread.startedByBot.name, ...(thread.startedByBot.node ? { node: thread.startedByBot.node } : {}) } } : {}),
           ...(thread.answeredAs ? { answeredAs: thread.answeredAs } : {}),
+          // Secret cards still open, one the agent stopped waiting on included: the thread waits for the person there.
+          ...openSecrets(s, thread.id),
           ...(own
             ? {
                 lineage: thread.lineage,
@@ -621,6 +633,7 @@ export class MmsListsSource {
     disposers.push(() => runtimes.off('activity', noteTurn))
     on(s.questions as unknown as Emitter, 'pending')
     on(s.questions as unknown as Emitter, 'cleared')
+    if (s.secretRequests && typeof (s.secretRequests as unknown as Emitter).on === 'function') on(s.secretRequests as unknown as Emitter, 'changed')
     const chatsChanged = (): void => {
       this.chatsStale = true
       poke()

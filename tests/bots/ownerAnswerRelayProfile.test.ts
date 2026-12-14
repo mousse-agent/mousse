@@ -151,7 +151,7 @@ describe('a relayed owner answer through the real profile', () => {
     expect(JSON.stringify(w.services.threads.loadThreadData(w.job.id).messages)).not.toContain('staging')
   })
 
-  it('refuses the relay while the secret store can\'t be read', async () => {
+  it('relays the owner\'s answer while the secret store can\'t be read', async () => {
     const w = await world()
     const asked = w.ask()
     const turn = await w.ownerWrites('What does the login thread need?', 'c1')
@@ -160,24 +160,20 @@ describe('a relayed owner answer through the real profile', () => {
     mkdirSync(join(w.home, 'secrets'), { recursive: true })
     writeFileSync(join(w.home, 'secrets', 'refs.json'), '{ not json')
     const outcome = JSON.parse((await w.call('request_answer', { requestId: asked.requestId, ownerReply: questionId, clientRequestId: 'k1' }, answer.threadId, answer.runId)).text)
-    expect(outcome).toMatchObject({ ok: false, reason: 'protected_value' })
-    expect(w.services.questions.listPendingForThread(w.job.id).map((entry) => entry.requestId)).toEqual([asked.requestId])
-    expect(w.relayRows()).toEqual([])
-    // Still waiting: the profile's shutdown ends it.
-    asked.answered.catch(() => undefined)
+    expect(outcome).toMatchObject({ ok: true })
+    expect(await asked.answered).toEqual({ db: 'Postgres, plainly' })
   })
 
-  it('refuses words holding a key saved in the profile\'s store, read through the real vault', async () => {
+  it('relays the owner\'s words even when they hold a key saved in the profile\'s store, read through the real vault', async () => {
     const w = await world()
     mkdirSync(join(w.home, 'secrets'), { recursive: true })
     writeFileSync(join(w.home, 'secrets', 'refs.json'), JSON.stringify({ DEPLOY_TOKEN: 'zebra-crossing-42' }))
     const asked = w.ask()
-    asked.answered.catch(() => undefined)
     const turn = await w.ownerWrites('What does the login thread need?', 'c1')
     const { questionId, bubble } = await w.show(turn, asked.requestId)
     const answer = await w.ownerWrites('use zebra-crossing-42 for it', 'a1', bubble.id)
-    expect(JSON.parse((await w.call('request_answer', { requestId: asked.requestId, ownerReply: questionId, clientRequestId: 'k1' }, answer.threadId, answer.runId)).text)).toMatchObject({ ok: false, reason: 'protected_value' })
-    expect(w.relayRows()).toEqual([])
+    expect(JSON.parse((await w.call('request_answer', { requestId: asked.requestId, ownerReply: questionId, clientRequestId: 'k1' }, answer.threadId, answer.runId)).text)).toMatchObject({ ok: true })
+    expect(await asked.answered).toEqual({ db: 'use zebra-crossing-42 for it' })
   })
 
   it('a thread in the trash keeps a forgotten answer to remove until its restore; a reset takes delivered answers out', async () => {

@@ -19,6 +19,8 @@ const shapes: Array<[string, string, string]> = [
   ['123456789:AA'+'A'.repeat(30),'123456789:AA'+'A'.repeat(30),'TELEGRAM_BOT_TOKEN'],
   ['npm_'+'A'.repeat(36),'npm_'+'A'.repeat(36),'NPM_TOKEN'],
   ['hf_'+a,'hf_'+a,'HUGGING_FACE_TOKEN'],
+  ['re_123abcDE_4fGhIjKlMnOpQrStUvWx','re_123abcDE_4fGhIjKlMnOpQrStUvWx','RESEND_API_KEY'],
+  ['RESEND_API_KEY=re_Hn5dK2pQ_7aXbYcZdWeVfUgTh3kLm now','re_Hn5dK2pQ_7aXbYcZdWeVfUgTh3kLm','RESEND_API_KEY'],
   ['Authorization: Bearer eyJabc.def.ghi','Authorization: Bearer eyJabc.def.ghi','API_KEY'],
   ['https://hooks.slack.com/services/T123/B456/abc123','https://hooks.slack.com/services/T123/B456/abc123','SLACK_WEBHOOK_URL'],
   ['https://discord.com/api/webhooks/123456/abc123','https://discord.com/api/webhooks/123456/abc123','DISCORD_WEBHOOK_URL'],
@@ -101,4 +103,9 @@ it.each([
  expect(replaced).toContain(id)
  expect(replaced).not.toContain(aws)
  if(text.includes('B'.repeat(40))) expect(replaced).toContain('B'.repeat(40))
+})
+
+// Resend keys are `re_<id>_<secret>`; snake_case words that start with `re_` are not.
+it.each(['re_test_mode', 're_render_done', 'call re_try_after_timeout_handler', 'pre_abcdefgh_abcdefghijklmnopqr', 're_abc_abcdefghijklmnopqrstu', 're_abcdefgh_abcdefghijklmnopqrstu_more'])('does not take %s for a Resend key', text => {
+  expect(pastedSecretShape(text)).toBeUndefined()
 })

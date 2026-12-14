@@ -1,6 +1,7 @@
 /**
- * A long video another device sends a bot: its bytes go from the sender's disk to the owner's on the bulk lane
- * (`stage.put` on `mousse.put`), a bounded range at a time, and the bot's copy is linked to the file that arrived. So
+ * A long video another device sends a bot or a thread: its bytes go from the sender's disk to the owner's on the bulk
+ * lane (`stage.put` on `mousse.put`), a bounded range at a time, and the bot's copy (or the thread's, its type checked
+ * from its start) is linked to the file that arrived. So
  * neither side holds the file in memory, the owner never reads it back, and the memory it uses stays the same however
  * large the file is.
  *
@@ -29,6 +30,8 @@ import { SEND_READ_BYTES, sendWithValues, valueOfFile, type SendDeps } from '../
 import { botSendMethod } from '../../src/mms/bridge/remote/RemoteBots'
 import { copyBotAttachments } from '../../src/mms/bots/chat/attachments'
 import { REMOTE_BOT_SENT_FILE_BYTES } from '../../src/shared/bots/personal/remoteFiles'
+import { keepSentThreadFiles } from '../../src/mms/bridge/routed/threadFiles'
+import { THREAD_SENT_FILE_BYTES } from '../../src/shared/bridge/threadFiles'
 
 const MiB = 1024 * 1024
 /** Over the 64 MiB one device could hold staged on a computer before. */
@@ -60,13 +63,23 @@ afterEach(() => {
   while (cleanups.length) cleanups.pop()!()
 })
 
-/** A file of `size` bytes, each mebibyte its own, written a mebibyte at a time. */
+/**
+ * An MP4 of `size` bytes, written a mebibyte at a time: its `ftyp` box, then one media box to its end (a 64-bit size, as
+ * a file this large has), each mebibyte of media its own.
+ */
 function makeFile(path: string, size: number): void {
   const block = Buffer.alloc(MiB)
   const out = openSync(path, 'w')
   try {
     for (let at = 0, n = 0; at < size; at += MiB, n += 1) {
       for (let i = 0; i < block.length; i += 4) block.writeUInt32LE((i * 2654435761 + n) >>> 0, i)
+      if (at === 0) {
+        block.writeUInt32BE(20, 0)
+        block.write('ftypisom\0\0\0\0isom', 4, 'latin1')
+        block.writeUInt32BE(1, 20)
+        block.write('mdat', 24, 'latin1')
+        block.writeBigUInt64BE(BigInt(size - 20), 28)
+      }
       writeSync(out, block, 0, Math.min(MiB, size - at), at)
     }
   } finally {
@@ -248,74 +261,91 @@ function owner(dir: string) {
   return { staging, client, caller }
 }
 
-describe('a long video sent to a bot from another device', () => {
-  for (const mib of SIZES_MIB) {
-    it(`arrives whole at ${mib} MiB and is linked into the bot's files, with memory that does not grow with the file`, async () => {
-      const dir = mkdtempSync(join(process.env.MOUSSE_LARGE_SEND_DIR ?? tmpdir(), 'large-send-'))
-      cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
-      const path = join(dir, 'clip.mp4')
-      const size = mib * MiB + 4321
-      makeFile(path, size)
-      const { staging, client, caller } = owner(dir)
-      const botFolder = join(dir, 'bot-files')
-      const method = botSendMethod('bot-1')
-
-      const value = await valueOfFile(path, () => new Error('changed'))
-      const range = value.range!
-      let largestRead = 0
-      const observed = { ...value, range: (start: number, end: number) => ((largestRead = Math.max(largestRead, end - start)), range(start, end)), read: () => Promise.reject(new Error('read whole')) }
-      const before = held()
-      const seen: number[] = []
-      let nextLook = 0
-      let copy: string | undefined
-      const deps: SendDeps = {
-        open: async (manifest) => staging.openSend({ ...manifest, item: REMOTE_BOT_SENT_FILE_BYTES }, caller),
-        put: (stage, offset, bytes, onHeld, signal) =>
-          client.putStaged(stage, offset, bytes, {
-            signal,
-            onHeld: (received) => {
-              // What is still held, looked at as the owner saves.
-              if (received >= nextLook) {
-                nextLook = received + LOOK_EVERY
-                seen.push(held() - before)
-              }
-              onHeld(received)
-            }
-          }),
-        reconnected: async () => undefined,
-        call: async (stages) => {
-          // As `bots.chat.send` takes a send's files: claimed where they are, linked into the bot's files, used up.
-          const paths = await staging.claimFiles(caller, stages, method)
-          const [saved] = await copyBotAttachments(botFolder, [{ name: 'clip.mp4', path: paths.get(stages[0]!)!, held: true }], Date.now())
-          copy = saved!.path
-          staging.consume(stages)
-          return { ok: true, result: { message: 'kept' } }
-        },
-        stallMs: 60_000,
-        stalled: () => new Error('stalled'),
-        explain: (error) => error
-      }
-      const started = Date.now()
-      await expect(sendWithValues([observed], { send: `snd_${'c'.repeat(32)}`, method }, deps, new AbortController().signal, { item: REMOTE_BOT_SENT_FILE_BYTES })).resolves.toEqual({
-        ok: true,
-        result: { message: 'kept' }
-      })
-      seen.push(held() - before)
-      const typical = [...seen].sort((a, b) => a - b)[Math.floor(seen.length / 2)]!
-      const peak = Math.max(...seen)
-      const shown = (bytes: number) => `${(bytes / MiB).toFixed(1)} MiB`
-      console.log(`large send: ${mib} MiB in ${Date.now() - started} ms; memory held over the start: typically ${shown(typical)}, at most ${shown(peak)} (${seen.length} looks)`)
-
-      // Whole, and the bot's copy is the file that arrived: the owner never read it back to check or copy it.
-      expect(statSync(copy!).size).toBe(size)
-      expect(digestOfFile(copy!)).toBe(value.blob)
-      expect(staging.prefixReads).toBe(0)
-      expect(staging.used(caller)).toBe(0)
-      // The sender read it a bounded range at a time, never whole.
-      expect(largestRead).toBeLessThanOrEqual(SEND_READ_BYTES)
-      // What both sides held at once stayed the same however far the file had come, far under its size.
-      expect(typical).toBeLessThan(TYPICAL_BOUND)
-      expect(peak).toBeLessThan(PEAK_BOUND)
-    }, 30 * 60_000)
+/** Where a send's files go once they are all in: a bot's chat (`bots.chat.send`) or a thread (`sentFiles`). */
+const TARGETS = {
+  bot: {
+    method: botSendMethod('bot-1'),
+    item: REMOTE_BOT_SENT_FILE_BYTES,
+    // As `bots.chat.send` takes a send's files: claimed where they are, linked into the bot's files.
+    take: async (dir: string, path: string): Promise<string> => (await copyBotAttachments(join(dir, 'bot-files'), [{ name: 'clip.mp4', path, held: true }], Date.now()))[0]!.path
+  },
+  thread: {
+    method: 'orchestrator.send',
+    item: THREAD_SENT_FILE_BYTES,
+    // As a thread message's `sentFiles`: its type checked from its start, linked into the thread's own folder.
+    take: async (dir: string, path: string): Promise<string> => (await keepSentThreadFiles('thread-1', join(dir, 'thread'), [{ name: 'clip.mp4', path }])).entries[0]!.path
   }
+} as const
+
+describe('a long video sent from another device', () => {
+  for (const target of ['bot', 'thread'] as const)
+    for (const mib of SIZES_MIB) {
+      it(`arrives whole at ${mib} MiB for a ${target} and is linked where it goes, with memory that does not grow with the file`, async () => {
+        const dir = mkdtempSync(join(process.env.MOUSSE_LARGE_SEND_DIR ?? tmpdir(), 'large-send-'))
+        cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
+        const path = join(dir, 'clip.mp4')
+        const size = mib * MiB + 4321
+        makeFile(path, size)
+        const { staging, client, caller } = owner(dir)
+        const { method, item, take } = TARGETS[target]
+
+        const value = await valueOfFile(path, () => new Error('changed'))
+        const range = value.range!
+        let largestRead = 0
+        const observed = { ...value, range: (start: number, end: number) => ((largestRead = Math.max(largestRead, end - start)), range(start, end)), read: () => Promise.reject(new Error('read whole')) }
+        const before = held()
+        const seen: number[] = []
+        let nextLook = 0
+        let copy: string | undefined
+        let arrived: number | undefined
+        const deps: SendDeps = {
+          open: async (manifest) => staging.openSend({ ...manifest, item }, caller),
+          put: (stage, offset, bytes, onHeld, signal) =>
+            client.putStaged(stage, offset, bytes, {
+              signal,
+              onHeld: (received) => {
+                // What is still held, looked at as the owner saves.
+                if (received >= nextLook) {
+                  nextLook = received + LOOK_EVERY
+                  seen.push(held() - before)
+                }
+                onHeld(received)
+              }
+            }),
+          reconnected: async () => undefined,
+          call: async (stages) => {
+            const paths = await staging.claimFiles(caller, stages, method)
+            arrived = statSync(paths.get(stages[0]!)!).ino
+            copy = await take(dir, paths.get(stages[0]!)!)
+            staging.consume(stages)
+            return { ok: true, result: { message: 'kept' } }
+          },
+          stallMs: 60_000,
+          stalled: () => new Error('stalled'),
+          explain: (error) => error
+        }
+        const started = Date.now()
+        await expect(sendWithValues([observed], { send: `snd_${'c'.repeat(32)}`, method }, deps, new AbortController().signal, { item })).resolves.toEqual({
+          ok: true,
+          result: { message: 'kept' }
+        })
+        seen.push(held() - before)
+        const typical = [...seen].sort((a, b) => a - b)[Math.floor(seen.length / 2)]!
+        const peak = Math.max(...seen)
+        const shown = (bytes: number) => `${(bytes / MiB).toFixed(1)} MiB`
+        console.log(`large send to a ${target}: ${mib} MiB in ${Date.now() - started} ms; memory held over the start: typically ${shown(typical)}, at most ${shown(peak)} (${seen.length} looks)`)
+
+        // Whole, and where it went is the file that arrived: the owner never read it back to check or copy it.
+        expect(statSync(copy!).size).toBe(size)
+        expect(statSync(copy!).ino).toBe(arrived)
+        expect(digestOfFile(copy!)).toBe(value.blob)
+        expect(staging.prefixReads).toBe(0)
+        expect(staging.used(caller)).toBe(0)
+        // The sender read it a bounded range at a time, never whole.
+        expect(largestRead).toBeLessThanOrEqual(SEND_READ_BYTES)
+        // What both sides held at once stayed the same however far the file had come, far under its size.
+        expect(typical).toBeLessThan(TYPICAL_BOUND)
+        expect(peak).toBeLessThan(PEAK_BOUND)
+      }, 30 * 60_000)
+    }
 })

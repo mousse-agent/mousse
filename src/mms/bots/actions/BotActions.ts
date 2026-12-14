@@ -136,7 +136,10 @@ function reviewArguments(value: unknown, schema: unknown): { args: unknown; hasH
     const { nodes, unresolved } = expand(schemas, inheritedUnknown)
     if (Array.isArray(item)) return item.map((entry, i) => visit(entry, nodes.map(node => Array.isArray(node.prefixItems) && i < node.prefixItems.length ? node.prefixItems[i] : Array.isArray(node.items) ? node.items[i] : node.items), unresolved))
     if (item && typeof item === 'object') {
-      const entries = Object.entries(item).map(([key, entry]) => {
+      const entries = Object.entries(item).map(([rawKey, entry], index) => {
+        // A key-shaped name is hidden with its value; the sent arguments keep both as they are.
+        if (unmistakableCredential(rawKey)) { hiddenValues.push(entry); return [`hidden ${index + 1}`, ACTION_HIDDEN_VALUE] }
+        const key = rawKey
         const declarations = nodes.map(node => record(node.properties)).filter(properties => properties && Object.hasOwn(properties, key))
         if ((declarations.length || unresolved) && hiddenKey(key)) { hiddenValues.push(entry); return [key, ACTION_HIDDEN_VALUE] }
         return [key, visit(entry, declarations.map(properties => properties![key]), unresolved)]
@@ -145,6 +148,9 @@ function reviewArguments(value: unknown, schema: unknown): { args: unknown; hasH
       // Escape every object in the reserved namespace, including an attempted literal wrapper.
       return Object.hasOwn(item, '$mousse') ? { $mousse: 'literal', value } : value
     }
+    // A key the owner pasted is hidden in every review copy (the card, its chat row and journal, args_json);
+    // exec_args keeps it exact for the send.
+    if (typeof item === 'string' && unmistakableCredential(item)) { hiddenValues.push(item); return ACTION_HIDDEN_VALUE }
     return item
   }
   const args = visit(value, [schema])
@@ -408,14 +414,14 @@ export class BotActions {
       return this.refuse(row, refused, refused.status === 'expired' ? 'This expired, so nothing was sent. Carry on without it; do not ask for it again unless your owner writes.' : 'Your owner chose Not now; nothing was sent. Do not ask again unless they write; carry on without it and say in your report what you skipped.')
     const binding = this.host.binding(row, tool)
     if (!binding) return { text: 'This tool changed. Carry on without it.', isError: true }
-    if (containsCredential(args)) return { text: 'This contains something that looks like a secret. It is never sent through a tool this way. Send it without that value.', isError: true }
     const exact = JSON.stringify(args)
     const review = reviewArguments(args, this.host.schema(tool))
     if (exact.length > ACTION_MAX_ARGUMENT_CHARS)
       return { text: 'These arguments exceed the 256,000-character limit for a complete review. Nothing was held or sent. Send less.', isError: true }
     const place = actionPlace(this.host.schema(tool), args)
     const uncertain = history.some(a => a.activation_id === row.id && a.status === 'uncertain')
-    const exception = !uncertain && this.host.alone?.(row, tool, place, args, dispatch)
+    // Arguments that hold something like a key always wait for the owner's OK: with it, their own words go through.
+    const exception = !uncertain && !containsCredential(args) && this.host.alone?.(row, tool, place, args, dispatch)
     const now = Date.parse(this.host.store.now())
     const counts = exception ? this.host.store.get(`SELECT
       SUM(CASE WHEN target_json = ? AND ran_at >= ? THEN 1 ELSE 0 END) AS hour,
@@ -486,7 +492,7 @@ export class BotActions {
     if (!row || !action.exec_args || action.exec_args.length > ACTION_MAX_ARGUMENT_CHARS) return undefined
     try {
       const args: unknown = JSON.parse(action.exec_args)
-      if (containsCredential(args) || actionDigest(args) !== action.args_digest) return undefined
+      if ((action.card_json === null && containsCredential(args)) || actionDigest(args) !== action.args_digest) return undefined
       const target = JSON.parse(action.target_json)
       if (action.card_json === null && (!action.answered_device?.startsWith('alone:') || this.host.alone?.(row, target, actionPlace(this.host.schema(target), args as Record<string, unknown>), args as Record<string, unknown>, JSON.parse(action.call_key)[1]) !== action.answered_device)) return undefined
       const binding = this.host.binding(row, target)
@@ -600,7 +606,7 @@ export class BotActions {
     if (!row) {
       const current = this.host.store.activation(action.activation_id)
       let intact = false
-      try { intact = Boolean(action.exec_args && action.exec_args.length <= ACTION_MAX_ARGUMENT_CHARS && !containsCredential(JSON.parse(action.exec_args)) && actionDigest(JSON.parse(action.exec_args)) === action.args_digest) } catch { /* Corrupt arguments are never recoverable. */ }
+      try { intact = Boolean(action.exec_args && action.exec_args.length <= ACTION_MAX_ARGUMENT_CHARS && !(action.card_json === null && containsCredential(JSON.parse(action.exec_args))) && actionDigest(JSON.parse(action.exec_args)) === action.args_digest) } catch { /* Corrupt arguments are never recoverable. */ }
       if (intact && current && !this.host.binding(current, JSON.parse(action.target_json)) && !this.host.obsolete(action)) return
       this.transition(id, 'approved', 'withdrawn', { text: 'This changed since you saw it. Nothing was sent. Carry on without it.' }, 'bot_action_binding_changed')
       this.finish(action)

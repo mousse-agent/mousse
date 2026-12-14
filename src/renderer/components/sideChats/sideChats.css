@@ -278,6 +278,11 @@
   max-width: 280px;
 }
 
+/* A copy that could not be read again: the computer bar's quiet line, lined up with the header's title. */
+.side-thread-stale {
+  padding: 6px 8px 6px 14px;
+}
+
 /* Inside the bot side panel, give the side thread the same lifted surface as the bot chat and terminal panes. */
 .bot-side .side-chat {
   flex: 1 1 0;

@@ -1650,6 +1650,8 @@ export class OrchestratorService extends EventEmitter {
     this.bugReports = service
   }
   private secretMaskerFor?: (threadId: string) => SecretMasker | undefined
+  /** `secretMaskerFor` without the running turn's shown secrets (`shownSecrets`): for what is kept past the turn. */
+  private keptSecretMaskerFor?: (threadId: string) => SecretMasker | undefined
   /**
    * Masks every secret in the profile's store (a terminal's output, which may show any of them), and the values the
    * thread had that were removed or changed while it ran.
@@ -1660,9 +1662,40 @@ export class OrchestratorService extends EventEmitter {
    * (`SecretVault.strictMasker`): it throws where they would read an unreadable file as empty.
    */
   private strictSecretMasker?: (threadIds: readonly string[]) => SecretMasker | undefined
-  setSecrets(secrets: { tools: SecretToolHost; masker(threadId: string): SecretMasker | undefined; storeMasker?(threadId: string): SecretMasker | undefined; strictMasker?(threadIds: readonly string[]): SecretMasker | undefined; copies?: SecretCopyControl } | undefined): void {
+  /**
+   * Saved secrets the person allowed `secret_read` to show in a run: the run's own messages keep them unmasked, so its
+   * reply can show the value; every other message of the thread, and every later run, masks them.
+   */
+  private readonly shownSecrets = new Map<string, { runId: string; names: Set<string> }>()
+  /** The secret tools as agents reach them: a read the person allowed is noted for its run (`shownSecrets`). */
+  private agentSecretTools(): SecretToolHost | undefined {
+    const tools = this.secretTools
+    if (!tools?.reveal) return tools
+    return {
+      ...tools,
+      reveal: (name, threadId, runId) => {
+        const current = this.shownSecrets.get(threadId)
+        const names = current?.runId === runId ? current.names : new Set<string>()
+        names.add(name)
+        this.shownSecrets.set(threadId, { runId, names })
+        const value = tools.reveal!(name, threadId, runId)
+        if (value === undefined) names.delete(name)
+        return value
+      }
+    }
+  }
+  /** The names `threadId`'s running turn may show unmasked (`shownSecrets`), while that run is still the active one. */
+  private shownInRun(threadId: string): ReadonlySet<string> | undefined {
+    const shown = this.shownSecrets.get(threadId)
+    if (!shown) return undefined
+    if (this.runEngine?.getActiveRun(threadId)?.runId === shown.runId) return shown.names
+    this.shownSecrets.delete(threadId)
+    return undefined
+  }
+  setSecrets(secrets: { tools: SecretToolHost; masker(threadId: string, except?: ReadonlySet<string>): SecretMasker | undefined; storeMasker?(threadId: string): SecretMasker | undefined; strictMasker?(threadIds: readonly string[]): SecretMasker | undefined; copies?: SecretCopyControl } | undefined): void {
     this.secretTools = secrets?.tools
     this.secretMaskerFor = secrets ? (threadId) => this.threadSecretMasker(secrets, threadId) : undefined
+    this.keptSecretMaskerFor = secrets ? (threadId) => this.threadSecretMasker(secrets, threadId, false) : undefined
     this.storeMasker = secrets?.storeMasker ? (threadId) => secrets.storeMasker!(threadId) : undefined
     this.strictSecretMasker = secrets?.strictMasker ? (threadIds) => secrets.strictMasker!(threadIds) : undefined
     this.secretCopies = secrets?.copies
@@ -1702,8 +1735,8 @@ export class OrchestratorService extends EventEmitter {
    * Every secret the thread may use, masked: its own, and on a personal bot's thread (its work, a subagent, a consult) the
    * bot's too, which its owner gave it under its chat thread (`homeOf`) and its commands use from any of its threads.
    */
-  private threadSecretMasker(secrets: { masker(threadId: string): SecretMasker | undefined }, threadId: string): SecretMasker | undefined {
-    const own = secrets.masker(threadId)
+  private threadSecretMasker(secrets: { masker(threadId: string, except?: ReadonlySet<string>): SecretMasker | undefined }, threadId: string, showRun = true): SecretMasker | undefined {
+    const own = secrets.masker(threadId, showRun ? this.shownInRun(threadId) : undefined)
     let home: string | undefined
     try {
       home = this.botThreads?.homeOf?.(threadId)
@@ -1818,8 +1851,8 @@ export class OrchestratorService extends EventEmitter {
   }
 
   /** Masks every secret the thread may use in the messages, in place (their objects stay the same). */
-  private maskThreadSecrets(threadId: string, messages: readonly ChatMessage[]): void {
-    const mask = this.secretMaskerFor?.(threadId)
+  private maskThreadSecrets(threadId: string, messages: readonly ChatMessage[], kept = false): void {
+    const mask = (kept ? this.keptSecretMaskerFor : this.secretMaskerFor)?.(threadId)
     if (!mask) return
     let changed = false
     for (const message of messages) if (maskInPlace(message, mask)) changed = true
@@ -2121,7 +2154,7 @@ export class OrchestratorService extends EventEmitter {
       // As a turn's result: each applet fence a line naming it (`redactAppletFences`), never its source, read with the
       // rows before it when it is the turn's last row.
       const named = resultText ? redactAppletTail(record.allText(), resultText) : resultText
-      const mask = named ? this.secretMaskerFor?.(threadId) : undefined
+      const mask = named ? this.keptSecretMaskerFor?.(threadId) : undefined
       this.markRun(runId, (runs, id) => runs.markTerminal(id, status, outcome, { resultText: mask && named ? mask(named) : named }))
       this.harness.runSettled?.(runId)
     }
@@ -5878,7 +5911,7 @@ export class OrchestratorService extends EventEmitter {
       askWithoutWaiting: (threadId, questions, runId) => this.questions.ask(questions, threadId, runId),
       withdrawQuestion: (threadId, requestId) => this.questions.withdraw(requestId, threadId),
       dismissQuestions: (threadId) => this.questions.dismissAllForThread(threadId),
-      secrets: () => this.secretTools,
+      secrets: () => this.agentSecretTools(),
       bugReports: () => this.bugReports,
       threadName: (threadId) => this.threadStore?.getThread(threadId)?.name ?? undefined,
       // The thread's terminals, read from memory: no lease, nothing written to them (`terminal_read`).
@@ -5953,7 +5986,12 @@ export class OrchestratorService extends EventEmitter {
       threadModels: () => this.harness.listedLlmProviders({ kind: 'device' }).flatMap((provider) =>
         provider.instanceId ? provider.models.map((model) => ({ instanceId: provider.instanceId!, entry: provider.label, model: model.id, name: model.label })) : []),
       searchThreads: async (query, limit, options) => (await this.threadStore?.searchThreadsAsync(query, limit, { hideSubagents: true, ...options })) ?? [],
-      threadMessages: (threadId) => this.visibleMessagesWithoutLoading(threadId),
+      // Another thread's agent reads a copy that keeps no secret this thread's running turn showed its person.
+      threadMessages: (threadId) => {
+        const messages = this.visibleMessagesWithoutLoading(threadId)
+        const mask = this.keptSecretMaskerFor?.(threadId)
+        return mask ? maskedCopy(messages, mask) : messages
+      },
       selfNode: () => this.remoteComputers?.self?.(),
       runSentFrom: (threadId, runId) => this.runSentFromNodes(threadId, runId),
       threadActivity: (threadId) => this.threadActivity(threadId),
@@ -6227,9 +6265,6 @@ export class OrchestratorService extends EventEmitter {
     }
     const relayable = this.questions.ownerRelayable(requestId)
     if (!relayable || relayable.threadId !== threadId) return { ok: false, reason: 'not_relayable', message: OWNER_RELAY_NOT_RELAYABLE }
-    // Words that hold a value saved as a secret are never forwarded: the asking agent would read it in the clear.
-    if (binding.answer.kind === 'typed' && this.holdsProtectedValue(binding.answer.text, [threadId, actor.threadId]))
-      return { ok: false, reason: 'protected_value', message: 'Your owner\'s answer holds a value saved as a secret, so it is not passed on as their words. Ask them to answer without it, or use the secret through secret_run. Nothing was sent.' }
     // The thread's row is named before anything is written: the reservation keeps where it will be, so a Forget after a
     // crash between writing it and recording the delivery still finds it.
     const rowId = uuidv4()
@@ -6264,40 +6299,6 @@ export class OrchestratorService extends EventEmitter {
       console.warn('a relayed owner answer was delivered but could not be recorded', { threadId, error: error instanceof Error ? error.message : String(error) })
     }
     return { ok: true, threadId, requestId, replayed: false }
-  }
-
-  /**
-   * Whether `text` holds a value the secrets of `threadIds` (and of the bots they belong to) or the profile's secret store
-   * would mask. Read once and strictly (`strictSecretMasker`): secret files that can't be read, a bot home that can't be
-   * found, or a masker that fails, say yes: forwarding fails closed.
-   */
-  private holdsProtectedValue(text: string, threadIds: readonly string[]): boolean {
-    if (this.strictSecretMasker) {
-      try {
-        // A bot's secrets are its home thread's.
-        const homes = threadIds.flatMap((threadId) => this.botThreads?.homeOf?.(threadId) ?? [])
-        const mask = this.strictSecretMasker([...new Set([...threadIds, ...homes])])
-        return mask ? mask(text) !== text : false
-      } catch {
-        return true
-      }
-    }
-    const maskers = threadIds.flatMap((threadId) => {
-      try {
-        return [this.secretMaskerFor?.(threadId), this.storeMasker?.(threadId)]
-      } catch {
-        return [() => '']
-      }
-    })
-    for (const mask of maskers) {
-      if (!mask) continue
-      try {
-        if (mask(text) !== text) return true
-      } catch {
-        return true
-      }
-    }
-    return false
   }
 
   /** What a binding reserved before says to a call: its delivery replayed, already used, uncertain, or closed. */
@@ -13064,7 +13065,8 @@ export class OrchestratorService extends EventEmitter {
    */
   liveMessagesForSave(threadId: string): readonly ChatMessage[] {
     const messages = threadId === this.boundSession.threadId ? this.boundSession.messages : this.getOrCreateSession(threadId).messages
-    this.maskThreadSecrets(threadId, messages)
+    // What is saved never keeps a secret the running turn showed the person (`shownSecrets`).
+    this.maskThreadSecrets(threadId, messages, true)
     return messages
   }
 
@@ -15247,7 +15249,7 @@ export class OrchestratorService extends EventEmitter {
     const context = !threadId || threadId === this.boundSession.threadId
       ? structuredClone(this.boundSession.nativeContext)
       : structuredClone(this.getOrCreateSession(threadId).nativeContext)
-    const mask = this.secretMaskerFor?.(id)
+    const mask = this.keptSecretMaskerFor?.(id)
     if (mask) maskInPlace(context, mask)
     return context
   }
@@ -18198,7 +18200,7 @@ export class OrchestratorService extends EventEmitter {
       // The reply is kept as the run's result (`thread_wait`, a parent's delegation): masked like the thread's messages,
       // with each applet as a line, also one a stopped turn streamed whole but never published.
       const named = resultText ? redactAppletFences(resultText) : resultText
-      const mask = named ? this.secretMaskerFor?.(session.threadId) : undefined
+      const mask = named ? this.keptSecretMaskerFor?.(session.threadId) : undefined
       const kept = mask && named ? mask(named) : named
       this.markRun(engineRunId, (engine, id) => engine.markTerminal(id, status, outcome, { resultText: kept }))
       // The run's count record goes with it: no later attempt starts from fresh counts.

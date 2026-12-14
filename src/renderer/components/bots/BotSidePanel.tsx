@@ -744,6 +744,7 @@ export function BotSidePanel({ bot, state, browser, folder, file, opened = 0, on
               if (error) {
                 // Showing the browser opens its pane, which clears the line: it is put back.
                 state.select(tab.id)
+                setChosen(OWN_BROWSER)
                 useBotBrowserStore.setState({ error, errorDetail })
                 return
               }

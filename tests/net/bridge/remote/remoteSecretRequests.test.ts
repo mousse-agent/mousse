@@ -259,6 +259,60 @@ describe('secret requests answered from a phone', () => {
     const stop = source.onThread(thread.id, (event: ThreadSourceEvent) => void seen.push(event))
     resources.push(() => stop())
     void p.mms.secretRequests.request(thread.id, { label: 'Key', reason: 'r' })
-    expect(seen).toContainEqual(expect.objectContaining({ type: 'secrets.requests.changed', data: { threadId: thread.id } }))
+    expect(seen).toContainEqual(expect.objectContaining({ type: 'secrets.requests.changed', data: { threadId: thread.id, opened: true } }))
+  })
+})
+
+describe('a key pasted on a phone (secrets.keepPasted)', () => {
+  const KEY = 'sk-E5SyntheticKeyForTestsOnly123456AAAAAAAAAAAAAAAA'
+
+  it('is listed for phones and matched on retry without its value', async () => {
+    const { bridgeRemoteMethodNames, remoteLedgerMatch } = await import('../../../../src/mms/bridge/remote/capabilities')
+    expect(bridgeRemoteMethodNames()).toContain('secrets.keepPasted')
+    expect(remoteLedgerMatch('secrets.keepPasted')!({ threadId: 't', value: KEY, keep: 'day' })).toEqual({ threadId: 't', keep: 'day' })
+  })
+
+  it('keeps it for the thread named, answers its name, and leaves no trace of it in net.db, logs or refusals', async () => {
+    const p = await setup(),
+      { b } = await p.connect(),
+      thread = p.mms.threads.createThread('Got a key'),
+      other = p.mms.threads.createThread('Other')
+    const logged: string[] = []
+    for (const level of ['log', 'info', 'warn', 'error', 'debug'] as const)
+      vi.spyOn(console, level).mockImplementation((...args: unknown[]) => void logged.push(args.map(String).join(' ')))
+    const params = { threadId: thread.id, value: KEY, keep: 'day' }
+    const first = await b.rpc('secrets.keepPasted', params, rpc('keep-once'))
+    expect(first).toEqual({ ok: true, name: 'OPENAI_API_KEY' })
+    expect(p.mms.secretVault.value('OPENAI_API_KEY')).toBe(KEY)
+    expect(p.mms.secretVault.usableIn('OPENAI_API_KEY', thread.id)).toBe(true)
+    expect(p.mms.secretVault.usableIn('OPENAI_API_KEY', other.id)).toBe(false)
+    // A retry, with or without the value, is the first call: nothing kept twice.
+    expect(await b.rpc('secrets.keepPasted', { threadId: thread.id, keep: 'day' }, rpc('keep-once'))).toEqual(first)
+    expect(p.mms.secretVault.list().map((entry) => entry.name)).toEqual(['OPENAI_API_KEY'])
+
+    const refusals = [
+      await b.rpc('secrets.keepPasted', { threadId: thread.id, value: `use ${KEY}`, keep: 'day' }, rpc('not-only-key')),
+      await b.rpc('secrets.keepPasted', { threadId: 'thread-gone', value: KEY, keep: 'day' }, rpc('no-thread')),
+      await b.rpc('secrets.keepPasted', { botId: 'bot-gone', value: KEY, keep: 'day' }, rpc('no-bot')), // This device may not reach the bots here.
+      await b.rpc('secrets.keepPasted', { threadId: thread.id, keep: 'day' }, rpc('no-value'))
+    ]
+    expect(refusals.map((reply) => (reply as { code: string }).code)).toEqual(['invalid', 'not_found', 'forbidden', 'invalid'])
+    for (const reply of refusals) expect(reply).toMatchObject({ ok: false, error: expect.any(String) })
+    await expect(b.rpc('secrets.keepPasted', { threadId: thread.id, botId: 'b', value: KEY, keep: 'day' }, rpc('both'))).rejects.toMatchObject({ code: 'bad_request' })
+    await expect(b.rpc('secrets.keepPasted', { threadId: thread.id, value: KEY, keep: 'forever' }, rpc('bad-keep'))).rejects.toMatchObject({ code: 'bad_request' })
+
+    const stored = ledgerText(p.aDb)
+    expect(stored).toContain('secrets.keepPasted')
+    expect(stored).not.toContain(KEY)
+    expect(JSON.stringify(refusals)).not.toContain(KEY)
+    expect(logged.join('\n')).not.toContain(KEY)
+  })
+
+  it('is refused to a device that may not send messages', async () => {
+    const p = await setup(['read']),
+      { b } = await p.connect(),
+      thread = p.mms.threads.createThread('Got a key')
+    await expect(b.rpc('secrets.keepPasted', { threadId: thread.id, value: KEY, keep: 'day' }, rpc('read-only'))).rejects.toMatchObject({ code: 'forbidden' })
+    expect(p.mms.secretVault.list()).toEqual([])
   })
 })

@@ -12,7 +12,7 @@
  */
 import type { NodeCapability } from '../net/capabilities'
 import type { BotLook } from '../bots/personal/look'
-import { ROUTED_FILES_KEY, ROUTED_FILES_SINCE, ROUTED_VIDEO_FILES_SINCE } from './threadFiles'
+import { ROUTED_FILES_KEY, ROUTED_FILES_SINCE, ROUTED_SENT_FILES_KEY, ROUTED_SENT_FILES_SINCE, ROUTED_VIDEO_FILES_SINCE } from './threadFiles'
 import { REPLY_IMAGE_MARKUP_SINCE } from '../replyImages'
 
 /** What a row acts on. */
@@ -306,7 +306,8 @@ export const ROUTED_DISPLAY_ONLY_KEYS: Readonly<Record<string, readonly string[]
  * that keeps them; the ledger keeps the reply, which names the secrets only.
  */
 export const ROUTED_SECRET_KEYS: Readonly<Record<string, readonly string[]>> = Object.freeze({
-  'secrets.share': ['values']
+  'secrets.share': ['values'],
+  'secrets.requests.answer': ['value']
 })
 
 /**
@@ -530,6 +531,13 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   'secrets.share': write('thread', ['threadId', 'fields', 'values', 'expiry', 'singleUse'], { via: 'domain', required: ['fields', 'values', 'expiry'] }),
   'secrets.shares.list': read('thread', ['threadId'], { via: 'domain' }),
   'secrets.shares.revoke': write('thread', ['threadId', 'shareId'], { via: 'domain', required: ['shareId'] }),
+  // A card an agent opened with `secret_request` on a thread this computer runs, answered at a window of another of the
+  // user's computers: the value goes once, over the encrypted link, to this computer's secret store and stays here. The
+  // service finds a request only in the thread the call names; replies name the secret only.
+  'secrets.requests.list': read('thread', ['threadId'], { via: 'domain' }),
+  'secrets.requests.answer': chat('thread', ['threadId', 'requestId', 'value', 'keep'], { via: 'domain', required: ['requestId', 'value'] }),
+  'secrets.requests.useSaved': chat('thread', ['threadId', 'requestId'], { via: 'domain', required: ['requestId'] }),
+  'secrets.requests.decline': chat('thread', ['threadId', 'requestId'], { via: 'domain', required: ['requestId'] }),
   'workflowRuns.list': read('thread', ['threadId', 'definitionId', 'before', 'limit'], {
     via: 'domain'
   }),
@@ -607,7 +615,8 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
       ROUTED_FILES_KEY,
       'steer',
       'steerRunId',
-      'spoken'
+      'spoken',
+      ROUTED_SENT_FILES_KEY
     ],
     // Version 3: `refuseWhilePaused`, a parent's follow-up to a subagent, which a thread paused by a usage limit refuses.
     // Version 4: `conversationBranchId`, the branch an edited prompt must land on.
@@ -622,7 +631,8 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
     // Version 13: a person's Steer goes with the message (`steer`, `steerRunId`: it joins the running turn, or the one being
     // set up, as a window's send there does), and `spoken`, a voice chat's message whose reply is read aloud. A window's
     // keys only: never with `agent` (`ROUTED_SEND_PERSON_KEYS`).
-    { required: ['content'], owned: { steerRunId: 'run' }, ...staging(['content', 'images', ROUTED_FILES_KEY]), version: ROUTED_SEND_STEER_SINCE, since: { [ROUTED_STAGED_KEY]: 2, refuseWhilePaused: 3, conversationBranchId: 4, expect: 5, [ROUTED_SEND_WINDOW_KEY]: 6, [ROUTED_AGENT_KEY]: 7, [ROUTED_DEADLINE_KEY]: ROUTED_DEADLINE_SINCE, [ROUTED_AGENT_BOT_KEY]: ROUTED_AGENT_BOT_SINCE, [ROUTED_AGENT_CHAIN_KEY]: ROUTED_AGENT_CHAIN_SINCE, [ROUTED_FILES_KEY]: ROUTED_FILES_SINCE['orchestrator.send'], steer: ROUTED_SEND_STEER_SINCE, steerRunId: ROUTED_SEND_STEER_SINCE, spoken: ROUTED_SEND_STEER_SINCE } }
+    // Version 14: `sentFiles`, files sent raw with the message, each a value of its send (`ROUTED_SENT_FILES_KEY`).
+    { required: ['content'], owned: { steerRunId: 'run' }, ...staging(['content', 'images', ROUTED_FILES_KEY]), version: ROUTED_SENT_FILES_SINCE['orchestrator.send'], since: { [ROUTED_SENT_FILES_KEY]: ROUTED_SENT_FILES_SINCE['orchestrator.send'], [ROUTED_STAGED_KEY]: 2, refuseWhilePaused: 3, conversationBranchId: 4, expect: 5, [ROUTED_SEND_WINDOW_KEY]: 6, [ROUTED_AGENT_KEY]: 7, [ROUTED_DEADLINE_KEY]: ROUTED_DEADLINE_SINCE, [ROUTED_AGENT_BOT_KEY]: ROUTED_AGENT_BOT_SINCE, [ROUTED_AGENT_CHAIN_KEY]: ROUTED_AGENT_CHAIN_SINCE, [ROUTED_FILES_KEY]: ROUTED_FILES_SINCE['orchestrator.send'], steer: ROUTED_SEND_STEER_SINCE, steerRunId: ROUTED_SEND_STEER_SINCE, spoken: ROUTED_SEND_STEER_SINCE } }
   ),
   // Version 3 (both): `agent`, an agent's steer or Stop (`ROUTED_AGENT_KEY`).
   // Version 4 (steer): `spoken`, a voice chat's steer whose reply is read aloud (person only, never with `agent`).
@@ -675,10 +685,11 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   // Version 4: `files`, as `orchestrator.send` version 11.
   // Version 5: `files` may hold short videos, as `orchestrator.send` version 12; same keys.
   // Version 6: `spoken`, a voice chat's queued message whose reply is read aloud (person only, never with `agent`).
+  // Version 7: `sentFiles`, as `orchestrator.send` version 14.
   'queue.enqueue': chat(
     'thread',
-    ['threadId', 'content', 'mode', 'images', 'requestId', ROUTED_STAGED_KEY, ROUTED_AGENT_KEY, ROUTED_FILES_KEY, 'spoken'],
-    { required: ['content'], ...staging(['content', 'images', ROUTED_FILES_KEY]), version: ROUTED_QUEUE_SPOKEN_SINCE, since: { [ROUTED_STAGED_KEY]: 2, [ROUTED_AGENT_KEY]: 3, [ROUTED_FILES_KEY]: ROUTED_FILES_SINCE['queue.enqueue'], spoken: ROUTED_QUEUE_SPOKEN_SINCE } }
+    ['threadId', 'content', 'mode', 'images', 'requestId', ROUTED_STAGED_KEY, ROUTED_AGENT_KEY, ROUTED_FILES_KEY, 'spoken', ROUTED_SENT_FILES_KEY],
+    { required: ['content'], ...staging(['content', 'images', ROUTED_FILES_KEY]), version: ROUTED_SENT_FILES_SINCE['queue.enqueue'], since: { [ROUTED_SENT_FILES_KEY]: ROUTED_SENT_FILES_SINCE['queue.enqueue'], [ROUTED_STAGED_KEY]: 2, [ROUTED_AGENT_KEY]: 3, [ROUTED_FILES_KEY]: ROUTED_FILES_SINCE['queue.enqueue'], spoken: ROUTED_QUEUE_SPOKEN_SINCE } }
   ),
   'queue.edit': chat(
     'thread',
@@ -1659,8 +1670,8 @@ export const ROUTED_LOCAL_METHODS: readonly RoutedLocalRule[] = [
     reason: 'Cua Driver is found and installed on the computer itself; only a person at a window of that computer installs software.'
   },
   {
-    methods: ['secrets.requests.list', 'secrets.requests.answer', 'secrets.requests.useSaved', 'secrets.requests.decline', 'secrets.list', 'secrets.delete', 'secrets.keepPasted'],
-    reason: 'A secret an agent asks for is typed and kept on the computer that runs the thread; only /secform sends one there (secrets.share).'
+    methods: ['secrets.list', 'secrets.delete', 'secrets.keepPasted'],
+    reason: 'Saved secrets are listed and removed on the computer that keeps them; other computers only send one there (secrets.share, secrets.requests.answer).'
   },
   {
     methods: ['bugReports.draft','bugReports.file', 'bugReports.list', 'bugReports.revoke', 'bugReports.pending', 'bugReports.answer'],

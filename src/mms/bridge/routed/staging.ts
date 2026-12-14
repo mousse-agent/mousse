@@ -466,8 +466,8 @@ export class RoutedStaging {
    * Refuses what `claimFiles` would refuse, without claiming anything, so the refusal can be given before the call is
    * taken (a message to a bot's check for a new call).
    */
-  checkFiles(caller: NodeId, ids: readonly string[], method: string): void {
-    this.sendFiles(caller, ids, method)
+  checkFiles(caller: NodeId, ids: readonly string[], method: string, alongside: readonly string[] = []): void {
+    this.sendFiles(caller, ids, method, alongside)
   }
 
   /**
@@ -476,10 +476,11 @@ export class RoutedStaging {
    * for `method`, the send names no other, and each value is complete and not in use. Each is claimed as `resolve`
    * claims it, so the call gives the claims back with `release` when it is refused and uses the values up with
    * `consume` once it has gone through. Nothing is read: each byte was checked against its digest as it arrived, and the
-   * file is only looked at to be there at its size.
+   * file is only looked at to be there at its size. `alongside`: the other values of the same send the call names, read
+   * whole (`resolve` with these ids as its own `alongside`), so together they name the send whole.
    */
-  async claimFiles(caller: NodeId, ids: readonly string[], method: string): Promise<Map<string, string>> {
-    const rows = this.sendFiles(caller, ids, method)
+  async claimFiles(caller: NodeId, ids: readonly string[], method: string, alongside: readonly string[] = []): Promise<Map<string, string>> {
+    const rows = this.sendFiles(caller, ids, method, alongside)
     for (const row of rows) this.claimed.set(row.id, (this.claimed.get(row.id) ?? 0) + 1)
     try {
       const paths = new Map<string, string>()
@@ -496,11 +497,11 @@ export class RoutedStaging {
   }
 
   /** The complete values `ids` name, each of a send of `caller` for `method` that they name whole, and none in use. */
-  private sendFiles(caller: NodeId, ids: readonly string[], method: string): Parted[] {
+  private sendFiles(caller: NodeId, ids: readonly string[], method: string, alongside: readonly string[] = []): Parted[] {
     this.sweep()
     // A value of no send, or another computer's, is reported as missing, not as someone else's.
     for (const id of ids) if (!isStageId(id) || this.sendOf(id)?.caller !== caller) throw notHeld(id)
-    this.assertWholeSends(caller, ids, method)
+    this.assertWholeSends(caller, [...ids, ...alongside], method)
     const wanted = new Map<string, number>()
     return ids.map((id) => {
       const row = this.getParted(id)
@@ -787,11 +788,13 @@ export class RoutedStaging {
    * The bytes of each staged value `caller` names, by id, and a claim on each: a value is used by one
    * call per send, so a call that names it while the sends it was opened for are all in use is refused
    * (`stage_in_use`). Nothing is used up here. The call gives the claims back with `release` when it is
-   * refused, and `consume` uses the values up once it has gone through.
+   * refused, and `consume` uses the values up once it has gone through. A value is read whole, so one over
+   * `ROUTED_STAGE_ITEM_BYTES` (a file of a send, which goes by its path: `claimFiles`) is refused unread. `alongside`: the
+   * files of the same send the call names (`claimFiles`), so together they name the send whole.
    */
-  async resolve(caller: NodeId, ids: readonly string[], method?: string): Promise<Map<string, Buffer>> {
+  async resolve(caller: NodeId, ids: readonly string[], method?: string, alongside: readonly string[] = []): Promise<Map<string, Buffer>> {
     this.sweep()
-    this.assertWholeSends(caller, ids, method)
+    this.assertWholeSends(caller, [...ids, ...alongside], method)
     const rows: Array<{ id: string; read: () => Buffer | Promise<Buffer> }> = []
     const wanted = new Map<string, number>()
     for (const id of ids) {
@@ -799,7 +802,9 @@ export class RoutedStaging {
       if (isStageId(id)) {
         const row = this.getParted(id)
         const parted = row && row.caller === caller ? this.look(row) : undefined
-        // Only a complete value can be used.
+        // Only a complete value can be used, and only one small enough to read whole.
+        if (parted?.state.kind === 'complete' && parted.size > ROUTED_STAGE_ITEM_BYTES)
+          throw new DomainRpcError('stage_too_large', 'That value is too large to read whole. Send it as a file.', { stage: id })
         if (parted?.state.kind === 'complete')
           held = { id, caller: parted.caller, uses: parted.opens, read: () => this.readParted(parted) }
         else if (!row) {
@@ -1075,6 +1080,9 @@ export class RoutedStaging {
   /** Refuses new values of `size` in all, the largest `largest`, that would go over a limit (one value's: `item`). */
   private admit(size: number, caller: NodeId, largest = size, item = this.item): RoutedReply | undefined {
     if (largest > item) return refusal('stage_too_large', `That is larger than the ${shownBytes(item)} this computer takes from another device.`, { limitBytes: item })
+    // More than one device may hold at once even with nothing else held: waiting would never let it in.
+    if (size > this.perCaller)
+      return refusal('stage_too_large', `Together these are larger than the ${shownBytes(this.perCaller)} this computer takes from another device at once.`, { limitBytes: this.perCaller })
     if (this.used(caller) + size > this.perCaller)
       return refusal(
         'stage_full',

@@ -53,7 +53,7 @@ vi.mock('node:fs/promises', async (actual) => {
   }) as typeof real.lstat
   return { ...real, default: { ...real, lstat }, lstat }
 })
-import { checkThreadFiles, keepThreadFiles, readThreadFilePage, withAttachedFiles } from '../../../../src/mms/bridge/routed/threadFiles'
+import { checkThreadFiles, keepThreadFiles, readThreadFilePage, sentThreadFilesRoot, withAttachedFiles } from '../../../../src/mms/bridge/routed/threadFiles'
 import { THREAD_FILES_MAX, THREAD_FILES_MAX_BYTES, isThreadAttachmentPath, threadFilesInfo } from '../../../../src/shared/bridge/threadFiles'
 import { attachedFilesIn } from '../../../../src/shared/attachedFilesMarker'
 import { REMOTE_BOT_FILE_PAGE_BYTES } from '../../../../src/shared/bots/personal/remoteFiles'
@@ -223,7 +223,8 @@ describe('which files a thread takes from another device', () => {
 
   it('advertises what it takes', () => {
     const info = threadFilesInfo()
-    expect(info).toMatchObject({ v: 1, maxFiles: THREAD_FILES_MAX, maxBytes: THREAD_FILES_MAX_BYTES })
+    // `maxBytes` stays the limit of `files` (base64), which older phones read; files sent raw have their own.
+    expect(info).toMatchObject({ v: 1, maxFiles: THREAD_FILES_MAX, maxBytes: THREAD_FILES_MAX_BYTES, sentFiles: { maxFileBytes: 2 * 1024 ** 3, maxBytes: 4 * 1024 ** 3 } })
     expect(info.extensions).toEqual(expect.arrayContaining(['pdf', 'txt', 'md', 'docx', 'xlsx', 'csv', 'json', 'zip', 'mp4', 'm4v', 'mov', 'webm', 'ogv']))
     for (const never of ['exe', 'bat', 'cmd', 'msi', 'svg', 'docm', 'lnk', 'dmg', 'app', 'jar']) expect(info.extensions).not.toContain(never)
   })
@@ -358,6 +359,26 @@ describe('which a device may read back', () => {
       duringRead.run = undefined
     }
     expect(Buffer.from((await readThreadFilePage('t1', entry!.path, 0, at)).dataB64, 'base64').toString()).toBe('mine')
+  })
+
+  it("reads a file sent raw from the thread's own folder too, never another thread's, and a large one not at all", async () => {
+    const temp = root()
+    const threadDir = root()
+    const sent = join(sentThreadFilesRoot(threadDir), 't1')
+    mkdirSync(sent, { recursive: true })
+    const path = join(sent, '0123abcd-notes.md')
+    writeFileSync(path, 'notes')
+    const roots = [temp, sentThreadFilesRoot(threadDir)]
+    expect(await readThreadFilePage('t1', path, 0, roots)).toMatchObject({ name: 'notes.md', size: 5 })
+    // Another thread's sent files, or the thread's folder above them: not this thread's attachments.
+    await expect(readThreadFilePage('t2', path, 0, roots)).rejects.toMatchObject({ code: 'file_not_found' })
+    writeFileSync(join(threadDir, 'meta.json'), '{}')
+    await expect(readThreadFilePage('t1', join(threadDir, 'meta.json'), 0, roots)).rejects.toMatchObject({ code: 'file_not_found' })
+    // A long video there is refused before any of it is read.
+    const video = join(sent, '0123abcd-clip.mp4')
+    writeFileSync(video, '')
+    truncateSync(video, 2 * 1024 ** 3)
+    await expect(readThreadFilePage('t1', video, 0, roots)).rejects.toMatchObject({ code: 'file_too_large' })
   })
 
   it('reads nothing outside the thread’s own folder', async () => {

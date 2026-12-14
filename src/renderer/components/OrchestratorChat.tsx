@@ -1,3 +1,5 @@
+import type { ComposerKeyHint } from './PastedKeyHint'
+import { DEFAULT_SECRET_KEEP } from '../../shared/secretRequests'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useStore } from 'zustand'
 import type { ReactNode } from 'react'
@@ -161,7 +163,7 @@ import { pickedSelection, pickerModelId } from '../../shared/modelSelection'
 import '../styles/compact-composer.css'
 import { CHAT_TOOL_RENDERERS } from './automations/inbox/ChatDraftCard'
 import { SecretRequestActionsContext, useSecretRequestsElsewhere, withSecretRequests, type SecretRequestActions } from './secrets/secretRequestPart'
-import { SecretRequestRow } from './secrets/SecretRequestRow'
+import { SecretCardsElsewhereContext, SecretRequestRow } from './secrets/SecretRequestRow'
 import { usePendingSecretRequests } from '../hooks/usePendingSecretRequests'
 import { createSecretsClient } from '../services/secretsClient'
 import { SecformCard, type SecformAudienceOption } from './secrets/SecformCard'
@@ -667,7 +669,9 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   const [questionSending, setQuestionSending] = useState<{ requestId: string; sending: boolean; error: { text: string; tone: 'status' | 'alert' } | null } | null>(null)
   // The open thread's secret cards (#595): an agent asked for a secret; the value goes only to this computer's daemon.
   const secretsClient = useMemo(() => createSecretsClient(window.mousse?.platformRequest), [])
-  const { requests: secretRequests, refresh: refreshSecretRequests } = usePendingSecretRequests(activeThreadId, secretsClient)
+  // The open cards its row counts: a change reads the cards again (another computer's thread back in reach).
+  const listedSecretCards = useAppStore((state) => state.threads.find((thread) => thread.id === state.activeThreadId)?.openSecretRequests ?? 0)
+  const { requests: secretRequests, outdated: secretCardsOutdated, refresh: refreshSecretRequests } = usePendingSecretRequests(activeThreadId, secretsClient, listedSecretCards)
   // `/secform`: the open form (its thread and the fields it opened with), and the chips of the forms given here.
   const [secform, setSecform] = useState<{ threadId: string; fields: SecformField[] } | null>(null)
   const secretShares = useSecretShares(activeThreadId, secretsClient)
@@ -842,14 +846,21 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   // Placed in a separate pass, so a permission request arriving or being answered does not convert the transcript again.
   // Messages a delta did not change stay the same objects, so only the turn that changed renders again.
   const shownMessagesRef = useRef<UIMessage[]>([])
-  // A thread of another computer has its cards there: its open requests say where to answer them instead.
-  const secretRequestsElsewhere = useSecretRequestsElsewhere(activeThread?.node, uiMessages, turnPhase)
+  // A key in this computer's thread is saved here, for that thread only (`secrets.keepPasted`).
+  const threadKeyHint = useMemo<ComposerKeyHint | undefined>(() => (activeThreadId && !activeThread?.node ? {
+    chat: `thread:${activeThreadId}`,
+    save: async (value) => (await window.mousse.platformRequest.request<{ name: string }>('secrets.keepPasted', { threadId: activeThreadId, value, keep: DEFAULT_SECRET_KEEP })).name
+  } : undefined), [activeThreadId, activeThread?.node])
+  // A thread of another computer answers its cards from here too; one whose computer is too old for that says where to
+  // answer them instead.
+  const secretCardsThere = Boolean(activeThread?.node) && secretCardsOutdated
+  const secretRequestsElsewhere = useSecretRequestsElsewhere(secretCardsThere ? activeThread?.node : undefined, uiMessages, turnPhase)
   const shownMessages = useMemo(() => {
     // An open secret request is the form at the end of the turn that asked for it.
-    const next = reuseUIMessages(shownMessagesRef.current, placePermissionRequests(withSecretRequests(uiMessages, activeThread?.node ? secretRequestsElsewhere : secretRequests)))
+    const next = reuseUIMessages(shownMessagesRef.current, placePermissionRequests(withSecretRequests(uiMessages, secretCardsThere ? secretRequestsElsewhere : secretRequests)))
     shownMessagesRef.current = next
     return next
-  }, [uiMessages, placePermissionRequests, secretRequests, secretRequestsElsewhere, activeThread?.node])
+  }, [uiMessages, placePermissionRequests, secretRequests, secretRequestsElsewhere, secretCardsThere])
   const secretActions = useMemo((): SecretRequestActions => ({
     save: async (request, value, keep) => { await secretsClient.answer(request.threadId, request.requestId, value, keep); refreshSecretRequests() },
     useSaved: async (request) => { await secretsClient.useSaved(request.threadId, request.requestId); refreshSecretRequests() },
@@ -2819,6 +2830,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       </>}
       <ThreadMoveBanner instanceId={selectedInstanceId ?? providers.find((entry) => entry.id === selectedProviderId)?.instanceId} snapshots={providerSnapshots} />
       <SecretRequestActionsContext.Provider value={secretActions}>
+      <SecretCardsElsewhereContext.Provider value={secretCardsThere}>
       <SecretSharesContext.Provider value={secretShares}>
       <MousseAgentChatShell
         key={activeThreadId ?? 'no-thread'}
@@ -2979,6 +2991,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
               input={composerHeld ? '' : input}
               onInputChange={takeComposerDraft}
               draftKey={activeThreadId ?? '__blank__'}
+              {...(threadKeyHint ? { keyHint: threadKeyHint } : {})}
               draftFlushRef={composerDraftFlushRef}
               attachedFiles={composerHeld ? NO_ATTACHED_FILES : attachedFiles}
               onAttachedFilesChange={setAttachedFiles}
@@ -3081,6 +3094,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
         )}
       />
       </SecretSharesContext.Provider>
+      </SecretCardsElsewhereContext.Provider>
       </SecretRequestActionsContext.Provider>
       {/* The agent's browser, live over the transcript while it has one open: here, or on the thread's computer. */}
       {!sidePanel && activeThreadId && !emptyThread && <ThreadBrowserPreview key={activeThreadId} threadId={activeThreadId} remote={isQualifiedId(activeThreadId)} area={chatRef} composer={inputAreaRef} />}

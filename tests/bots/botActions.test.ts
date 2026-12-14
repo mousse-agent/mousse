@@ -4,7 +4,7 @@ import { BOT_CHAT_INSTRUCTIONS, botInstructions } from '../../src/mms/bots/instr
 import { askProblem } from '../../src/shared/bots/personal/escalation'
 import masterGrant from './fixtures/asksFirstMasterGrant.json'
 import { MmsProfileServices } from '../../src/mms/MmsProfileServices'
-import { actionContinuation, actionDigest } from '../../src/mms/bots/actions/BotActions'
+import { ACTION_HIDDEN_VALUE, actionContinuation, actionDigest } from '../../src/mms/bots/actions/BotActions'
 import { foldChatSummary } from '../../src/mms/bots/memory/chatSummary'
 import { createBotContextProvider } from '../../src/mms/bots/memory/contextPack'
 import { BOT_SCHEDULE_ACT_TOOLS, botMayBeOffered } from '../../src/shared/bots/personal/manifest'
@@ -1107,12 +1107,16 @@ it('R5-time transports the sent instant instead of a UTC clock string', async ()
   expect(message.text).toBe('Sent')
   expect((message as unknown as { actionSentAt: string }).actionSentAt).toBe(f.store.now())
 })
-it.each([{ body: `sk-proj-${'A'.repeat(70)}` }])('S1 refuses arguments the owner would not see: %j', async hidden => {
+it.each([{ body: `sk-proj-${'A'.repeat(70)}` }])('S1 holds a key in the arguments for the owner, and sends it on their OK: %j', async hidden => {
   const t = await setup(true)
   Object.assign(t.args, hidden)
-  expect(await t.call()).toMatchObject({ isError: true, text: expect.stringMatching(/hidden|secret/i) })
-  expect(f.store.all('SELECT id FROM bot_actions')).toEqual([])
+  expect(await t.call()).toMatchObject({ text: expect.stringContaining('held for your owner') })
+  const a = f.bots.actions.forWork(t.workId)!
+  expect(a.status).toBe('open')
   expect(t.calls).toEqual([])
+  // The owner's OK sends their own words as they are.
+  await f.bots.actions.answer({ actionId: a.id, digest: a.args_digest, answer: 'send' })
+  expect(t.calls).toEqual([t.args])
 })
 it('S2 refuses arguments that would be cut from the review', async () => {
   const t = await setup(true)
@@ -1200,12 +1204,16 @@ it('R3-binding tells the work why the pre-dispatch fence refused the call', asyn
   expect(t.calls).toEqual([])
 })
 
-it.each([`sk-${'Z'.repeat(30)}`, '-----BEGIN PRIVATE KEY-----\nexample\n-----END PRIVATE KEY-----'])('B1-shape refuses credential shapes anywhere in arguments', async value => {
+it.each([`sk-${'Z'.repeat(30)}`, '-----BEGIN PRIVATE KEY-----\nexample\n-----END PRIVATE KEY-----'])('B1-shape holds credential shapes anywhere in arguments for the owner\'s OK', async value => {
   const t = await setup(true)
   Object.assign(t.args, { headers: { authorization: { nested: [value] } } })
-  expect(await t.call()).toMatchObject({ isError: true, text: expect.stringContaining('never sent through a tool this way') })
-  expect(f.store.all('SELECT id FROM bot_actions')).toEqual([])
+  expect(await t.call()).toMatchObject({ text: expect.stringContaining('held for your owner') })
+  const a = f.bots.actions.forWork(t.workId)!
+  expect(a.status).toBe('open')
   expect(t.calls).toEqual([])
+  // The owner's OK sends their own words as they are.
+  await f.bots.actions.answer({ actionId: a.id, digest: a.args_digest, answer: 'send' })
+  expect(t.calls).toEqual([t.args])
 })
 it.each(['password', 'token', 'access_token', 'client_secret', 'authorization', 'api_key'])('B1-key marks hidden %s as a value that will be sent', async key => {
   const t = await setup(true)
@@ -1358,12 +1366,16 @@ it.each([
   expect(f.store.message(a.message_id)?.text).toContain(JSON.stringify(value).slice(1, -1))
   expect(t.calls).toEqual([])
 })
-it.each(['https://bob:hunter2@example.test/x', 'https://example.test/?api_key=abc123', 'https://example.test/?access_token=x'])('B-unmistakable refuses URL credentials: %s', async value => {
+it.each(['https://bob:hunter2@example.test/x', 'https://example.test/?api_key=abc123', 'https://example.test/?access_token=x'])('B-unmistakable holds URL credentials for the owner\'s OK: %s', async value => {
   const t = await setup(true)
   t.args.body = value
-  expect(await t.call()).toMatchObject({ isError: true })
-  expect(f.bots.actions.forWork(t.workId)).toBeUndefined()
+  expect(await t.call()).toMatchObject({ text: expect.stringContaining('held for your owner') })
+  const a = f.bots.actions.forWork(t.workId)!
+  expect(a.status).toBe('open')
   expect(t.calls).toEqual([])
+  // The owner's OK sends their own words as they are.
+  await f.bots.actions.answer({ actionId: a.id, digest: a.args_digest, answer: 'send' })
+  expect(t.calls).toEqual([t.args])
 })
 
 
@@ -4566,6 +4578,35 @@ it('E1 Allow lets only the same schedule destination run on the action ledger wi
   expect(next.action).toMatchObject({ status: 'done', card_json: null, exec_args: null })
   expect(t.calls).toHaveLength(2)
   expect(f.store.message(next.action.message_id)).toBeUndefined()
+})
+/** Every stored text that holds `raw`, outside the exact arguments a held action sends (exec_args). */
+function rawCopies(raw: string): string[] {
+  const tables = f.store.all("SELECT name FROM sqlite_master WHERE type = 'table'").map(row => String(row.name))
+  return tables.flatMap(table => f.store.all(`SELECT * FROM "${table}"`).flatMap(row =>
+    Object.entries(row).filter(([column, value]) => !(table === 'bot_actions' && column === 'exec_args') && typeof value === 'string' && value.includes(raw)).map(([column]) => `${table}.${column}`)))
+}
+it.each(['send', 'not_now', 'expire'] as const)('a held action with a key keeps it only in what it sends; %s leaves no raw key behind', async outcome => {
+  const key = `sk-proj-${'K'.repeat(70)}`
+  const t = await setup(true)
+  Object.assign(t.args, { body: key, nested: { list: [key] } })
+  await t.call()
+  const a = f.bots.actions.forWork(t.workId)!
+  expect(rawCopies(key)).toEqual([])
+  expect(JSON.parse(a.args_json).body).toEqual(ACTION_HIDDEN_VALUE)
+  expect(f.store.message(a.message_id)?.text).toContain('Hidden values will be sent')
+  if (outcome === 'send') {
+    await f.bots.actions.answer({ actionId: a.id, digest: a.args_digest, answer: 'send' })
+    expect(t.calls).toEqual([t.args])
+  } else if (outcome === 'not_now') await f.bots.actions.answer({ actionId: a.id, digest: a.args_digest, answer: 'not_now' })
+  else f.bots.actions.transition(a.id, 'open', 'expired', { text: 'This expired.' })
+  expect(rawCopies(key)).toEqual([])
+  expect(f.bots.actions.get(a.id)!.exec_args).toBeNull()
+})
+it('E1 a key in the arguments still waits for the owner\'s OK, even where the schedule may send alone', async () => {
+  const t = await aloneAsk()
+  const next = await aloneNext(t, { ...t.args, body: `sk-proj-${'A'.repeat(70)}` })
+  expect(next.action).toMatchObject({ status: 'open' })
+  expect(t.calls).toHaveLength(1)
 })
 it('E1 Not now saves no exception', async () => {
   const t = await aloneAsk('not_now')

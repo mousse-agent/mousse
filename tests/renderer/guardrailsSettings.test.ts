@@ -121,9 +121,10 @@ it('saves each choice through the page to disk, the goal turn limit under its ol
   await pick('Bot-to-bot exchange limit', 'No limit')
   await pick('Bot message length', '32,000 characters')
   await pick('Max background command time', 'No limit')
+  await pick('Secret request wait', '30 minutes')
   await pick('Goal turn limit', '50 turns')
   await vi.waitFor(() => expect(saved().runs.goalTurnLimit).toBe(50))
-  expect(saved().guardrails).toEqual({ chainNudgeAt: 0, chainPauseAt: 25, botExchangeLimit: 0, botMessageMaxChars: 32_000, commandMaxHours: 0 })
+  expect(saved().guardrails).toEqual({ chainNudgeAt: 0, chainPauseAt: 25, botExchangeLimit: 0, botMessageMaxChars: 32_000, commandMaxHours: 0, secretWaitMinutes: 30 })
   expect(control('Agent chain pause')!.textContent).toContain('25 messages')
 })
 

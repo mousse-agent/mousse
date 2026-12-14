@@ -468,6 +468,11 @@ function stoppedByPerson(data: unknown): boolean {
   return (data as { stoppedByPerson?: unknown } | null)?.stoppedByPerson === true
 }
 
+/** A secret request that just opened in a thread (`secrets.requests.changed` with `opened`). */
+export function isSecretRequestOpened(event: { type: string; data?: unknown }): boolean {
+  return event.type === 'secrets.requests.changed' && (event.data as { opened?: unknown } | null)?.opened === true
+}
+
 /**
  * An activity or question event the service marked as a wait the bot that started the thread answers: no one is
  * pinged for it (the card still shows in the thread).
@@ -1480,7 +1485,8 @@ export function registerGuiIpc(
         }
       }
     }
-    if (event.type === 'questions.pending' && event.threadId) {
+    // A secret request that just opened asks the person as a question does (only the thread id travels, never its value).
+    if ((event.type === 'questions.pending' || isSecretRequestOpened(event)) && event.threadId) {
       // A question can arrive without (or before) the awaiting_input activity
       // event. If the thread is still tracked as working, flip it and ding;
       // if the activity event already landed, that path already notified.
@@ -1758,7 +1764,7 @@ export function registerGuiIpc(
     if ((event.type === 'questions.pending' || event.type === 'questions.cleared') && event.threadId) {
       target('orchestrator:openQuestionsChanged', { threadId: event.threadId })
     }
-    if (event.type === 'questions.pending' && event.threadId && isThreadActivityActive(tracker.getState(event.threadId))) {
+    if ((event.type === 'questions.pending' || isSecretRequestOpened(event)) && event.threadId && isThreadActivityActive(tracker.getState(event.threadId))) {
       // A question asked without waiting leaves the thread working: the person is told, and the agent carries on.
       if ((event.data as { wait?: unknown } | null)?.wait !== false) {
         tracker.setState(event.threadId, 'awaiting_input')

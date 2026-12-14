@@ -330,6 +330,12 @@ export interface MousseTool {
    * access; every other mode asks).
    */
   runsWithoutAsking?(args: Record<string, unknown>, turn: AppToolTurn): 'edit' | 'full'
+  /**
+   * Every call asks the person first, in every permission mode, Full access included, and only a person may answer it
+   * (`secret_read`): text an agent read can steer it, and a call the person did not ask for must show as a card they
+   * can decline. A definition run's grants do not answer it either.
+   */
+  asksEveryCall?: true
   class: ToolClass
   /**
    * A read-only (`shared`) delegated child may call this although it is not a `reads` tool: it

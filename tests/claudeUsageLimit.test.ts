@@ -167,3 +167,17 @@ describe('the hold watchdog clock', () => {
     expect(seen.held(NOW + 10 * USAGE_LIMIT_HOLD_MS)).toBe(false)
   })
 })
+
+describe('a gateway 503 whose cause is Claude rate limit', () => {
+  const GATEWAY = "[provider_api_error] 503 · auth_unavailable: no auth available (providers=claude, model=claude-opus-5-5; last upstream error: rate_limit_error: This request would exceed your account's rate limit. Please try again later.); check Claude auth/key session and cooldown state via /v0/management/auth-files. This is a server-side issue, usually temporary — try again in a moment. If it persists, check your inference gateway (100.89.27.27:8317)."
+
+  it('is an estimated usage limit', () => {
+    const result = errorResult({ result: GATEWAY, api_error_status: 503 })
+    expect(readUsageLimit(usageLimitFromResult(result, new RejectedWindows(), NOW))).toEqual({ provider: 'claude', estimated: true, resetsAt: new Date(NOW + 5 * HOUR).toISOString() })
+  })
+
+  it('a plain auth_unavailable 503 is not a usage limit', () => {
+    const result = errorResult({ result: '503 auth_unavailable: no auth available (providers=claude)', api_error_status: 503 })
+    expect(usageLimitFromResult(result, new RejectedWindows(), NOW)).toBeUndefined()
+  })
+})

@@ -159,8 +159,8 @@ export const THREAD_CATALOGUE: readonly CatalogueGroup[] = [
   },
   {
     id: 'secrets',
-    line: 'an API key, token or password you need from the user',
-    tools: ['secret_request', 'secret_run'],
+    line: 'an API key, token or password you need from the user, or a saved one the user asks for',
+    tools: ['secret_request', 'secret_run', 'secret_list', 'secret_read'],
     guidance: SECRETS_SENTENCES.how
   },
   {

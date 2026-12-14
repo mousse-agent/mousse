@@ -3,7 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { DatabaseSync } from 'node:sqlite'
-import { RelayServer } from '../../../src/mms/net/relay/server'
+import { RELAY_DEFAULT_BYTES_PER_HOUR, RelayServer } from '../../../src/mms/net/relay/server'
 import { FakeClock } from '../harness/FakeClock'
 import { endpoint, identity } from './endpoints'
 
@@ -146,4 +146,8 @@ it('flushes byte usage when an endpoint disconnects without stopping the relay',
   } finally {
     db.close()
   }
+})
+
+it('lets a principal move 20 GiB an hour by default, unless --bytes-per-hour says otherwise', () => {
+  expect(RELAY_DEFAULT_BYTES_PER_HOUR).toBe(20 * 1024 ** 3)
 })
