@@ -1683,6 +1683,11 @@ export class BotStore {
     return this.get('SELECT 1 AS found FROM bot_registry WHERE home_thread_id = ? LIMIT 1', threadId) !== undefined
   }
 
+  /** The bot whose home thread this is, unless it is deleted. */
+  botOfHomeThread(threadId: string): string | undefined {
+    return this.get('SELECT bot_id FROM bot_registry WHERE home_thread_id = ? AND deleted_at IS NULL LIMIT 1', threadId)?.bot_id as string | undefined
+  }
+
   listRegistry(): BotRegistryRow[] {
     return this.all('SELECT bot_id FROM bot_registry WHERE deleted_at IS NULL ORDER BY created_at, bot_id').map((row) => this.registry(row.bot_id as string)!)
   }
