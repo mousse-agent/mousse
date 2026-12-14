@@ -148,7 +148,7 @@ export class HelloGate {
     try {
       caller = this.port.caller()
     } catch (error) {
-      return this.fail(channel, 'caller_refused', error)
+      return this.refuseCaller(channel, error)
     }
     const proof = readHelloProof(h)
     if (proof === 'malformed') return this.refuseProof(channel, 'malformed')
@@ -220,7 +220,7 @@ export class HelloGate {
     try {
       caller = this.port.caller()
     } catch (error) {
-      return this.fail(channel, 'caller_refused', error)
+      return this.refuseCaller(channel, error)
     }
     const proof = readHelloProof(h)
     if (proof === 'malformed') return this.refuseProof(channel, 'malformed')
@@ -251,7 +251,7 @@ export class HelloGate {
     try {
       caller = this.port.caller()
     } catch (error) {
-      return this.fail(channel, 'caller_refused', error)
+      return this.refuseCaller(channel, error)
     }
     // The pin, against the row as it is now; a store that fails here closes this connection alone.
     let refusal: ProofRefusal | undefined
@@ -299,6 +299,24 @@ export class HelloGate {
       return true
     } catch {
       return false
+    }
+  }
+
+  /**
+   * A hello from a caller not served now (its grant not the row's yet, during an SSH add; a removed pairing): that hello
+   * alone is refused, and the gate waits for another until its deadline, since the row may still catch up.
+   */
+  private refuseCaller(channel: Channel, error: unknown): void {
+    this.proving.delete(channel)
+    if (this.handshake === channel && this.state !== 'open') {
+      this.handshake = undefined
+      this.state = 'waiting'
+    }
+    try {
+      channel.send({ t: 'error', error: toWireError(error) })
+      channel.end()
+    } catch {
+      /* Closed already. */
     }
   }
 
