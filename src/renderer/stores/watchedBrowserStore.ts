@@ -320,10 +320,14 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
   const switching = new Map<string, number>()
   let nextSwitch = 1
   /**
-   * Per browser, the tab this view last moved away from (and its picture's page key) until a picture of another tab
-   * arrives: the stream is in order, so only what comes before that can be late. One entry per browser.
+   * A host that offers tab operations, per browser: the tab the person last chose (Show, New) until the host's stream
+   * names it or pictures it, while what the stream says of other tabs is older than the choice and not used; the page key
+   * each open tab was last pictured with, to tell which tab a picture without a tab id is of; and the tab the kept
+   * picture is of. All bounded by the open tabs, and forgotten when the connection is lost.
    */
-  const leftPage = new Map<string, { tabId: string; pageKey?: string }>()
+  const chosen = new Map<string, { tabId: string; leftKey?: string }>()
+  const tabPages = new Map<string, Map<string, string>>()
+  const pictured = new Map<string, string>()
   /** The tab operation the store's `busy` waits for now, and its browser: only that one's end (or loss) clears it. */
   let busyFor: { key: string; turn: number } | undefined
 
@@ -465,8 +469,14 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
         const mine = () => busyFor?.key === key && busyFor.turn === turn
         try {
           // What the person did on the tab they leave reaches it first; what they do from now waits for the answer.
-          await channels.get(key)?.drain(1_500)
           const at = generation(key)
+          await channels.get(key)?.drain(1_500)
+          // Still the same connection and rights, still this operation, still offered: else it is not sent at all.
+          const offeredNow = useStore.getState().views[key]?.tabOperations
+          if (generation(key) !== at || switching.get(key) !== turn || (offeredNow !== undefined && !offeredNow.includes(request.op))) {
+            if (mine()) set({ busy: false, error: 'The browser changed before that went. Try again.', errorDetail: null })
+            return
+          }
           const answer = await call(config.methods.tab, params(key, { viewId: viewId(), request: request.op === 'new' ? { ...request, platform: viewerPlatform() } : request })) as { browser: V; hold?: WatchedBrowserHold }
           const offered = useStore.getState().views[key]?.tabOperations
           // An answer to a call made before this window's rights or connection changed, or overtaken by a later
@@ -479,6 +489,10 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
             if (switching.get(key) === turn) void get().load(key, false)
           } else {
             if (answer.hold) adoptHold(key, answer.hold)
+            // The tab the person chose: what the stream says of another tab before it names this one is older.
+            const target = request.op === 'show' ? request.tabId : request.op === 'new' ? answer.browser.tabId : undefined
+            const leftKey = useStore.getState().views[key]?.frame?.pageKey
+            if (target && answer.browser.tabOperations !== undefined) chosen.set(key, { tabId: target, ...(leftKey ? { leftKey } : {}) })
             put(key, answer.browser)
             // Opening, showing or closing a tab is using the browser: while it is theirs, it goes back that long from now.
             if (get().holds[key]) armIdle(key)
@@ -673,20 +687,70 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
       const same = incoming && old && samePicture(incoming, old) && (incoming.pageKey === undefined || incoming.pageKey === old.pageKey)
       const pageKey = watchedPageKey(view)
       const obsolete = incoming?.pageKey !== undefined && incoming.pageKey !== pageKey && old?.pageKey === pageKey
-      // A host that offers tab operations: a picture of another tab than the one now shown is not kept.
-      const left = !incoming && old && leftTab(key, previous, view)
-      const frame = left ? undefined : same || obsolete || !incoming ? old : { ...incoming, pageKey: incoming.pageKey ?? pageKey }
-      const next = { ...view, ...(frame ? { frame } : {}) }
+      let frame = same || obsolete || !incoming ? old : { ...incoming, pageKey: incoming.pageKey ?? pageKey }
+      // A host that offers tab operations: only a picture of the tab shown now is kept (an answer may bring the last
+      // picture of the tab left behind).
+      if (view.tabOperations !== undefined) {
+        forgetClosed(key, view)
+        if (incoming && frame !== old) {
+          const of = pictureTab(key, undefined, incoming.pageKey)
+          const fits = of !== undefined ? of === view.tabId : fitsChoice(key, view, undefined, incoming.pageKey)
+          if (fits) setPictured(key, view.tabId)
+          else frame = old
+        }
+        if (frame && view.tabId && pictured.get(key) !== undefined && pictured.get(key) !== view.tabId) frame = undefined
+      } else if (frame !== old) pictured.delete(key)
+      // The answer's own picture goes only as decided above.
+      const { frame: _given, ...rest } = view
+      const next = { ...rest, ...(frame ? { frame } : {}) } as V
       if (previous && sameView(previous, next)) return state
       return { views: { ...state.views, [key]: next } }
     })
   }
 
-  /** Whether the view moved to another tab than its picture's (a host that offers tab operations): that picture is left. */
-  function leftTab(key: string, previous: V | undefined, next: Pick<V, 'tabId' | 'tabOperations'>): boolean {
-    if (!previous || next.tabOperations === undefined || !previous.tabId || !next.tabId || previous.tabId === next.tabId) return false
-    leftPage.set(key, { tabId: previous.tabId, ...(previous.frame?.pageKey ? { pageKey: previous.frame.pageKey } : {}) })
-    return Boolean(previous.frame)
+  /** The tab a picture is of: the event's tab id, else the open tab last pictured with its page key. */
+  function pictureTab(key: string, tabId: string | undefined, pageKey: string | undefined): string | undefined {
+    if (tabId) return tabId
+    if (!pageKey) return undefined
+    for (const [tab, page] of tabPages.get(key) ?? []) if (page === pageKey) return tab
+    return undefined
+  }
+
+  /** While the person's choice waits: a picture of no known tab fits it only by the chosen tab's own page key. */
+  function fitsChoice(key: string, view: Pick<V, 'tabId' | 'tab'>, tabId: string | undefined, pageKey: string | undefined): boolean {
+    const choice = chosen.get(key)
+    if (choice === undefined) return true
+    const want = choice.tabId
+    if (tabId !== undefined) return tabId === want
+    if (pageKey === undefined) return false
+    const expected = tabPages.get(key)?.get(want) ?? (view.tabId === want ? view.tab?.pageKey : undefined)
+    if (expected !== undefined) return pageKey === expected
+    // The chosen tab's page key is not known yet: a page key that is not the left picture's, nor another tab's, is its.
+    return pageKey !== choice.leftKey && pictureTab(key, undefined, pageKey) === undefined
+  }
+
+  /** Forgets what is known of tabs no longer open, and a choice of a tab that closed. */
+  function forgetClosed(key: string, view: Pick<V, 'tabs'>): void {
+    if (!view.tabs) return
+    const open = new Set(view.tabs.map((tab) => tab.id))
+    const want = chosen.get(key)?.tabId
+    if (want !== undefined && !open.has(want)) chosen.delete(key)
+    const pages = tabPages.get(key)
+    if (pages) for (const tab of [...pages.keys()]) if (!open.has(tab)) pages.delete(tab)
+  }
+
+  function setPictured(key: string, tabId: string | undefined): void {
+    if (tabId) pictured.set(key, tabId)
+    else pictured.delete(key)
+  }
+
+  function learnPage(key: string, tabId: string | undefined, pageKey: string | undefined): void {
+    if (!tabId || !pageKey) return
+    const pages = tabPages.get(key) ?? new Map<string, string>()
+    // One page key names one tab.
+    for (const [tab, page] of pages) if (page === pageKey && tab !== tabId) pages.delete(tab)
+    pages.set(tabId, pageKey)
+    tabPages.set(key, pages)
   }
 
   function setStream(key: string, stream: WatchedBrowserStream): void {
@@ -710,6 +774,11 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
     const wasLive = useStore.getState().streams[key]?.live
     if ((event.tabOperations && JSON.stringify(event.tabOperations) !== JSON.stringify(before?.tabOperations)) || event.stalled || event.holdEnded || (event.live && wasLive === false)) bump(key)
     // Lost: a tab operation on its way no longer holds the person's input back (its answer, if any, is not used).
+    // The connection went: what was known of its pictures and the person's choice starts again.
+    if (event.stalled || (event.live && wasLive === false)) {
+      chosen.delete(key)
+      tabPages.delete(key)
+    }
     if (event.stalled || event.holdEnded) {
       switching.delete(key)
       if (busyFor?.key === key) {
@@ -717,12 +786,33 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
         useStore.setState({ busy: false })
       }
     }
-    // A picture (and what it says of its tab) of the tab the view left, arriving before any of another tab, is late.
-    const left = leftPage.get(key)
-    if (left && (event.tabId === left.tabId || (event.tabId === undefined && event.frame?.pageKey !== undefined && event.frame.pageKey === left.pageKey))) {
-      const { frame: _late, tab: _tab, tabId: _tabId, ...rest } = event
-      event = rest as E
-    } else if (event.frame) leftPage.delete(key)
+    // A host that offers tab operations: what the stream says of another tab than the person's choice, before it names
+    // or pictures that choice, is older than the choice and not used. A picture of another tab than the shown one is not
+    // shown.
+    const pilot = (event.tabOperations ?? before?.tabOperations) !== undefined
+    let framesTab: string | undefined
+    if (pilot && before) {
+      if (event.tabs) forgetClosed(key, { tabs: event.tabs } as Pick<V, 'tabs'>)
+      learnPage(key, event.tabId, event.tab?.pageKey)
+      learnPage(key, event.tabId, event.frame?.pageKey)
+      const want = chosen.get(key)?.tabId
+      if (want !== undefined && event.tabId !== undefined && event.tabId !== want) {
+        const { frame: _late, tab: _tab, tabId: _tabId, ...rest } = event
+        event = rest as E
+      } else if (event.frame) {
+        const of = pictureTab(key, event.tabId, event.frame.pageKey)
+        const shown = event.tabId ?? before.tabId
+        const fits = want !== undefined ? fitsChoice(key, before, of, event.frame.pageKey) : of === undefined || of === shown
+        if (!fits) {
+          const { frame: _late, ...rest } = event
+          event = rest as E
+        } else {
+          framesTab = of ?? shown
+          learnPage(key, framesTab, event.frame.pageKey)
+        }
+      }
+      if (want !== undefined && (event.tabId === want || framesTab === want)) chosen.delete(key)
+    }
     useStore.setState((state) => {
       const previous = state.views[key]
       if (!previous) return state
@@ -742,7 +832,10 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
       if (event.tabId) next.tabId = event.tabId
       // `[]` too: the view may use no tab operation now.
       if (event.tabOperations) next.tabOperations = event.tabOperations
-      if (!event.frame && leftTab(key, previous, next)) delete next.frame
+      if (pilot) {
+        if (!event.frame && next.frame && next.tabId && pictured.get(key) !== undefined && pictured.get(key) !== next.tabId) delete next.frame
+        if (event.frame) setPictured(key, framesTab ?? next.tabId)
+      }
       if (event.frame) {
         const { sharp: _sharp, ...frame } = event.frame
         const pageKey = watchedPageKey(next)

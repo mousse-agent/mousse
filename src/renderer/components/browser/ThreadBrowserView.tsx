@@ -132,6 +132,7 @@ export function ThreadBrowserPane({ threadId, view, label, fullScreen }: { threa
 export function ThreadBrowserTabs({ threadId }: { threadId: string }) {
   const view = useThreadBrowserStore((state) => state.views[threadId])
   const busy = useThreadBrowserStore((state) => state.busy)
+  const stream = useThreadBrowserStream(threadId)
   const node = parseQualifiedId(threadId)?.node
   const computer = useComputer(node)
   if (view?.tabOperations === undefined) return null
@@ -143,7 +144,9 @@ export function ThreadBrowserTabs({ threadId }: { threadId: string }) {
   return <>
     <WatchedBrowserTabStrip host={host} tabs={tabs} activeId={view.tabId} operations={operations} busy={busy}
       onShow={(tabId) => tab({ op: 'show', tabId })} onNew={() => tab({ op: 'new' })} onClose={(tabId) => tab({ op: 'close', tabId })} />
-    {view.closePrompt && <ThreadBrowserClosePrompt prompt={view.closePrompt} tabs={tabs} busy={busy} canClose={operations.has('close')}
+    {view.closePrompt && <ThreadBrowserClosePrompt prompt={view.closePrompt} tabs={tabs} busy={busy}
+      // Answering or closing again needs Close offered now, the connection, and the browser not taken in another window.
+      canClose={operations.has('close') && stream?.live !== false && view.holder !== 'another-view'}
       answer={(promptId, leave) => tab({ op: 'close', tabId: view.closePrompt!.tabId, answer: { promptId, leave } })}
       retry={() => tab({ op: 'close', tabId: view.closePrompt!.tabId })} />}
   </>
@@ -168,7 +171,7 @@ function ThreadBrowserClosePrompt({ prompt, tabs, busy, canClose, answer, retry 
     : prompt.reason === 'stalled' ? `${name} did not close: the page is not answering.` : `${name} did not close.`
   return <div className="thread-browser-close-prompt" role="alert">
     <span title={entry?.url}>{text}</span>
-    {prompt.reason === 'beforeunload' && prompt.promptId && <>
+    {prompt.reason === 'beforeunload' && prompt.promptId && canClose && <>
       <button type="button" disabled={busy} onClick={() => answer(prompt.promptId!, false)}>Stay</button>
       <button type="button" disabled={busy} onClick={() => answer(prompt.promptId!, true)}>Leave</button>
     </>}

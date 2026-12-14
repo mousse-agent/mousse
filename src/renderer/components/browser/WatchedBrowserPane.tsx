@@ -558,7 +558,7 @@ export function WatchedBrowserPane<V extends WatchedBrowserView & { setup?: { pe
           // While the page has the keyboard, the zoom keys are its (this view's zoom), not the app's.
           onFocus={() => pageKeyboard(true)}
           onBlur={() => { pageKeyboard(false); input.keyHandlers.onBlur() }} />}
-        {view.open && view.dialog && !(view.dialog.type === 'beforeunload' && view.closePrompt?.reason === 'beforeunload') && <PageDialog key={`${view.dialog.type}:${view.dialog.message}`} dialog={view.dialog} canAnswer={usable}
+        {view.open && view.dialog && !(view.dialog.type === 'beforeunload' && view.closePrompt?.reason === 'beforeunload' && view.closePrompt.promptId && view.closePrompt.tabId === view.tabId && view.tabOperations?.includes('close')) && <PageDialog key={`${view.dialog.type}:${view.dialog.message}`} dialog={view.dialog} canAnswer={usable}
           {...(blocked !== undefined ? { hint: blocked } : {})}
           answer={(accept, text) => act({ kind: 'dialog', accept, ...(text !== undefined ? { text } : {}) })} />}
         {drives && !view.dialog && dropdown && view.frame && <PageDropdown picker={dropdown} viewport={view.frame.viewport} frame={frame} label={`${label}: choose an option`}
