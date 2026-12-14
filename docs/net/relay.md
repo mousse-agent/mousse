@@ -81,7 +81,7 @@ escalating shutdown. Stop the process before moving its database.
 
 ## Quotas and durability
 
-`relay serve --help` lists all quota flags. Defaults are 1 GiB of admitted bytes
+`relay serve --help` lists all quota flags. Defaults are 20 GiB of admitted bytes
 per principal per UTC hour, 120 admissions per principal per hour, 32 concurrent
 connections, eight connections per principal, and 256 KiB of queued bytes per
 endpoint. Authentication bytes count toward usage. Nodes admitted through one

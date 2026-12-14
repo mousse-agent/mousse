@@ -13,6 +13,10 @@ import { parseProtocolJson } from '../sync/codec'
 import { systemClock } from '../clock'
 import { relayProofBytes, ticketHash, type RelayAuth } from './protocol'
 
+/** Bytes one principal may move through the relay per UTC hour, unless `--bytes-per-hour` says otherwise: 20 GiB, room for
+ * several large videos an hour (a 2 GB file each). */
+export const RELAY_DEFAULT_BYTES_PER_HOUR = 20 * 1024 * 1024 * 1024
+
 export interface RelayServerOptions {
   databasePath: string
   host?: string
@@ -167,7 +171,7 @@ export class RelayServer {
     const totalBytes = usage.bytes + bytes
     const totalConnections = usage.connections + connections
     if (
-      totalBytes > (this.options.bytesPerHour ?? 1024 * 1024 * 1024) ||
+      totalBytes > (this.options.bytesPerHour ?? RELAY_DEFAULT_BYTES_PER_HOUR) ||
       totalConnections > (this.options.connectionsPerHour ?? 120)
     ) {
       throw new NetError('quota_exceeded')
