@@ -196,9 +196,21 @@ export class HostViewSessions {
     return this.tabs.closeTab(this.controller, tabId)
   }
 
-  /** Stay or Leave on a page that asked when it was closed. */
-  answerClosePrompt(tabId: string, leave: boolean): Promise<HostCloseAnswer> {
-    return this.tabs.answerClosePrompt(this.controller, tabId, leave)
+  /** Stay or Leave on a page that asked this view when it closed it (`promptId` as it was told). */
+  answerClosePrompt(tabId: string, promptId: string, leave: boolean): Promise<HostCloseAnswer> {
+    return this.tabs.answerClosePrompt(this.controller, tabId, promptId, leave)
+  }
+
+  /** This view's pilot client key. */
+  get clientKey(): string {
+    return this.controller.clientKey
+  }
+
+  /** The page this view closed that is still open, and why (`promptId` only while its leave check waits for this view). */
+  closePrompt(): { tabId: string; reason: 'beforeunload' | 'stalled' | 'cancelled'; promptId?: string } | undefined {
+    const tab = this.tabs.inventory(this.reader).tabs.find((row) => row.closePrompt?.clientKey === this.controller.clientKey)
+    if (!tab?.closePrompt) return undefined
+    return { tabId: tab.id, reason: tab.closePrompt.reason, ...(tab.closePrompt.promptId ? { promptId: tab.closePrompt.promptId } : {}) }
   }
 
   /** The worker session the views follow now; undefined while the owner's browser is not running. */

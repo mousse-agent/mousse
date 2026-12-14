@@ -221,6 +221,11 @@ export class MmsBrowserService {
           const threadId = this.hostOwners.get(ownerId)
           if (threadId) this.views?.hostChanged(threadId)
           pilot.onChanged?.(ownerId, revision)
+        },
+        // Another view took over a page a view held: that view hears its hold ended at once.
+        onHoldTaken: (ownerId, _tabId, clientKey) => {
+          const threadId = this.hostOwners.get(ownerId)
+          if (threadId) void this.views?.hostHoldTaken(threadId, clientKey)
         } })
       const agents = new HostAgentSessions(this.hostTabs, (threadId) => this.hostOwnerOf(threadId), (key, threadId) => {
         if (!key.startsWith('turn_')) return

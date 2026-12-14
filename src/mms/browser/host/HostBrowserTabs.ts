@@ -50,15 +50,22 @@ export interface HostTabRow {
   defaultFor?: string
   holder?: { kind: 'run'; runId: string } | { kind: 'person'; clientKey: string }
   /** The page answered the last close with its leave-page check (`beforeunload`), or the close stalled or was cancelled: it is still open, for Stay or Leave. */
-  closePrompt?: { reason: HostCloseRefusal }
+  closePrompt?: HostClosePrompt
 }
+
+/**
+ * A page still open after a close asked for it. `clientKey`: the view that closed it, the only one that may answer it.
+ * `promptId`: only while the page's own leave check (`beforeunload`) waits for that answer; a stalled or cancelled
+ * close has none (nothing to answer).
+ */
+export interface HostClosePrompt { reason: HostCloseRefusal; promptId?: string; clientKey?: string }
 
 /** Why a page is still open after a close asked for it (the worker's `tabs.close` answer). */
 export type HostCloseRefusal = 'beforeunload' | 'cancelled' | 'stalled'
 const CLOSE_REFUSALS: ReadonlySet<string> = new Set(['beforeunload', 'cancelled', 'stalled'])
 
 /** A close's answer: closed only once the worker confirmed the page is gone; otherwise why it is still open. */
-export type HostCloseAnswer = { closed: true; revision: number } | { closed: false; reason: HostCloseRefusal; revision: number }
+export type HostCloseAnswer = { closed: true; revision: number } | { closed: false; reason: HostCloseRefusal; promptId?: string; revision: number }
 
 export interface HostTabInventory {
   ownerId: string
@@ -81,7 +88,7 @@ interface Tab {
   title: string
   url: string
   openerId?: string
-  closePrompt?: { reason: HostCloseRefusal }
+  closePrompt?: HostClosePrompt
   /** The run that opened it (only it may close it, and no other run uses it); none: a person's or a shared page. */
   runOwner?: string
   holder?: Holder
@@ -129,6 +136,8 @@ export interface HostBrowserTabsOptions {
   policy?: BrowserAutomationPolicy
   /** Told after every change to an owner's tab list (revision moved), and only then. */
   onChanged?: (ownerId: string, revision: number) => void
+  /** Told when a person's hold on a tab was taken over by another view (`clientKey`: the view that lost it). */
+  onHoldTaken?: (ownerId: string, tabId: string, clientKey: string) => void
   /** Told when a tab a run could use was closed by a person, another run or the page itself. */
   onRunTabClosed?: (runId: string, tabId: string) => void
 }
@@ -294,35 +303,44 @@ export class HostBrowserTabs {
    */
   async closeTab(client: HostTabClient, tabId: string, signal?: AbortSignal): Promise<HostCloseAnswer> {
     const state = this.clientOwner(client, 'control')
-    return this.close(state, tabId, signal, undefined, this.clientStill(state, client))
+    return this.close(state, tabId, signal, undefined, this.clientStill(state, client), client.clientKey)
   }
 
   /**
-   * The person answers a page's leave-page check: Leave (`leave`) or Stay. It needs no hold: the host takes the page for
-   * that one answer and gives it back. Leave closes the page once the worker confirms it.
+   * The view that closed a page answers its leave-page check: Leave (`leave`) or Stay, naming the prompt it was told
+   * (`promptId`). Anything else (another view, an older prompt, a stalled or cancelled close, a prompt the page no longer
+   * shows) is refused as `stale_prompt`, never taken as an ordinary close and never forced. It needs no hold: the host
+   * takes the page for that one answer and gives it back. Leave closes the page once the worker confirms it.
    */
-  async answerClosePrompt(client: HostTabClient, tabId: string, leave: boolean, signal?: AbortSignal): Promise<HostCloseAnswer> {
+  async answerClosePrompt(client: HostTabClient, tabId: string, promptId: string, leave: boolean, signal?: AbortSignal): Promise<HostCloseAnswer> {
     const state = this.clientOwner(client, 'control')
     const still = this.clientStill(state, client)
     const tab = this.tabOf(state, tabId)
     await this.onTab(tab, async () => {
       still()
       const live = this.live(state, tab)
-      if (!tab.closePrompt) throw refusal('invalid_action', 'This page is not asking whether to leave')
+      const prompt = tab.closePrompt
+      if (!prompt?.promptId || prompt.promptId !== promptId || prompt.clientKey !== client.clientKey) throw refusal('stale_prompt', 'This page is no longer asking this view whether to leave')
       const held = tab.holder?.kind === 'person' ? tab.holder : undefined
       const lease = held?.leaseId ?? (await this.call(state, 'control.take', { sessionId: live.sessionId, owner: 'human', tabId: live.workerTabId }, signal) as { controlLeaseId?: unknown }).controlLeaseId
       if (typeof lease !== 'string') throw refusal('worker_disconnected', 'The browser did not hand over the page')
       try {
         await this.call(state, 'human.input', { sessionId: live.sessionId, tabId: live.workerTabId, controlLeaseId: lease, input: { kind: 'dialog', accept: leave } }, signal)
+      } catch (error) {
+        // The page no longer shows the question (answered in the page, or gone): the prompt is stale.
+        if (state.tabs.has(tab.id) && tab.closePrompt === prompt) { tab.closePrompt = undefined; this.bump(state) }
+        if (error instanceof BrowserAutomationError && error.code !== 'worker_disconnected') throw refusal('stale_prompt', 'This page is no longer asking whether to leave')
+        throw error
       } finally {
         if (!held && state.tabs.has(tab.id)) await this.call(state, 'control.release', { sessionId: live.sessionId, controlLeaseId: lease, tabId: live.workerTabId }).catch(() => undefined)
       }
       if (!leave) { tab.closePrompt = undefined; this.bump(state) }
     })
     if (!leave) return { closed: false, reason: 'beforeunload', revision: state.revision }
+    if (state.tabs.get(tabId)?.closePrompt?.promptId === promptId) tab.closePrompt = undefined
     // Leave: the page goes once Chromium destroyed it; the list learns it from the worker.
     await this.reconcile(state.owner.ownerId, signal)
-    return state.tabs.has(tabId) ? { closed: false, reason: tab.closePrompt?.reason ?? 'stalled', revision: state.revision } : { closed: true, revision: state.revision }
+    return state.tabs.has(tabId) ? { closed: false, reason: 'stalled', revision: state.revision } : { closed: true, revision: state.revision }
   }
 
   /** Watching a tab: pictures only, never layout or control. */
@@ -344,7 +362,7 @@ export class HostBrowserTabs {
     return this.onTab(tab, async () => {
       still()
       const live = this.live(state, tab)
-      if (!state.independentTabs && [...state.tabs.values()].some((other) => other !== tab && other.holder?.kind === 'person')) {
+      if (!state.independentTabs && [...state.tabs.values()].some((other) => other !== tab && other.holder?.kind === 'person' && other.holder.clientKey !== client.clientKey)) {
         throw refusal('browser_busy', 'This browser holds control for all its tabs at once; a person uses another tab')
       }
       const result = await this.call(state, 'control.take', { sessionId: live.sessionId, owner: 'human', tabId: live.workerTabId }, signal) as { controlLeaseId?: unknown }
@@ -355,7 +373,12 @@ export class HostBrowserTabs {
         throw error
       }
       const holdToken = `hold_${randomUUID()}`
+      const before = tab.holder
       tab.holder = { kind: 'person', clientKey: client.clientKey, leaseId: result.controlLeaseId, holdToken }
+      // One control for the whole browser: the worker's new lease replaced this view's hold on any other tab.
+      if (!state.independentTabs) for (const other of state.tabs.values()) if (other !== tab && other.holder?.kind === 'person' && other.holder.clientKey === client.clientKey) other.holder = undefined
+      // Another view held this page: it is told at once that its hold is gone (the latest intentional taker wins).
+      if (before?.kind === 'person' && before.clientKey !== client.clientKey) this.options.onHoldTaken?.(state.owner.ownerId, tab.id, before.clientKey)
       this.bump(state)
       return { tab: this.row(state, tab), holdToken }
     })
@@ -645,10 +668,10 @@ export class HostBrowserTabs {
    * and confirms each close (`safeTabClose`), and only a positive `closed: true` (or a page already gone) removes it.
    * An interrupted page (no page left in the worker) is removed at once.
    */
-  private async close(state: Owner, tabId: string, signal: AbortSignal | undefined, byRun: string | undefined, stillAllowed: () => void): Promise<HostCloseAnswer> {
+  private async close(state: Owner, tabId: string, signal: AbortSignal | undefined, byRun: string | undefined, stillAllowed: () => void, byClient?: string): Promise<HostCloseAnswer> {
     if (state.closed.includes(tabId)) return { closed: true, revision: state.revision }
     const tab = this.tabOf(state, tabId)
-    let refused: HostCloseRefusal | undefined
+    let refused: HostClosePrompt | undefined
     await this.onTab(tab, async () => {
       if (!state.tabs.has(tab.id)) return
       // A close that waited its turn behind an action is refused once its run ended or its view lost access.
@@ -664,15 +687,15 @@ export class HostBrowserTabs {
           const reason = typeof reply?.reason === 'string' && CLOSE_REFUSALS.has(reply.reason) ? reply.reason as HostCloseRefusal : undefined
           if (reply?.closed !== false || !reason) throw refusal('worker_disconnected', 'The browser did not confirm the page closed; it is still open')
           // The page is still open and asks (or the close stalled or was cancelled): it stays, for Stay or Leave.
-          refused = reason
-          tab.closePrompt = { reason }
+          refused = { reason, ...(byClient ? { clientKey: byClient } : {}), ...(reason === 'beforeunload' ? { promptId: `prompt_${randomUUID()}` } : {}) }
+          tab.closePrompt = refused
           this.bump(state)
           return
         }
       }
       if (state.tabs.has(tab.id)) this.forgetTab(state, tab.id, byRun)
     })
-    if (refused) return { closed: false, reason: refused, revision: state.revision }
+    if (refused) return { closed: false, reason: refused.reason, ...(refused.promptId ? { promptId: refused.promptId } : {}), revision: state.revision }
     await this.serial(state, () => this.stopIfIdle(state))
     return { closed: true, revision: state.revision }
   }

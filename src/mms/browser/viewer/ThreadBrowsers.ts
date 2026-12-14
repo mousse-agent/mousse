@@ -12,7 +12,6 @@ import { BrowserTurns } from './BrowserTurns'
 import { WatchedBrowser, actsOrLoads } from './WatchedBrowser'
 import { createHash } from 'node:crypto'
 import type { HostViewSessions } from '../host/hostAdapters'
-import type { HostCloseRefusal } from '../host/HostBrowserTabs'
 
 /**
  * A thread agent's browser without a window, as the person sees it from that thread (`browser.view.*`).
@@ -102,6 +101,20 @@ function failure(error: unknown): BrowserToolResult {
   throw error
 }
 
+/**
+ * A pilot view's tab request: the route's `WatchedBrowserTabRequest`, whose close may answer the leave prompt this view
+ * was told (`answer`, matched to `closePrompt.promptId`). Local until the shared type carries it.
+ */
+type HostTabRequest = Exclude<WatchedBrowserTabRequest, { op: 'close' }> | { op: 'close'; tabId: string; answer?: { promptId: string; leave: boolean } }
+
+/**
+ * The device a pilot view belongs to. Another computer's live stream adds `:v<n>` to its device's connection
+ * (`RemoteThreadBrowsers.accept`) so each stream ends on its own; its views are still that device's, as its actions are.
+ */
+function hostDevice(connectionId: string): string {
+  return remoteConnection(connectionId) ? connectionId.replace(/:v\d+$/, '') : connectionId
+}
+
 /** A tab operation a pilot view may send (the route's `WatchedBrowserTabOperation`). */
 export type HostTabOperation = 'show' | 'new' | 'close'
 
@@ -149,7 +162,7 @@ export class ThreadBrowsers {
   }
 
   unwatch(threadId: string, watchId: string, connectionId: string): void {
-    for (const state of [this.threads.get(threadId), ...this.hostedOf(threadId).filter((view) => view.connectionId === connectionId), remoteConnection(connectionId) ? this.attached.get(threadId) : undefined]) {
+    for (const state of [this.threads.get(threadId), ...this.hostedOf(threadId).filter((view) => view.connectionId === hostDevice(connectionId)), remoteConnection(connectionId) ? this.attached.get(threadId) : undefined]) {
       if (!state) continue
       state.viewer.unwatch(watchId, connectionId)
       this.prune(state)
@@ -169,7 +182,7 @@ export class ThreadBrowsers {
    */
   async tab(threadId: string, viewId: string, request: WatchedBrowserTabRequest, connectionId: string): Promise<{ browser: ThreadBrowserView; hold?: WatchedBrowserHold }> {
     const state = this.stateFor(threadId, connectionId, viewId)
-    if (this.isHosted(state)) return this.hostTab(state, viewId, request, connectionId)
+    if (this.isHosted(state)) return this.hostTab(state, viewId, request as HostTabRequest, connectionId)
     if (request.op === 'new') throw new BrowserAutomationError({ code: 'unsupported', message: 'Open a new tab from the Mousse window\'s Browser panel.' })
     if (request.op === 'show') await state.viewer.showTab(viewId, connectionId, request.tabId)
     else await state.viewer.closeTab(viewId, connectionId, request.tabId)
@@ -229,7 +242,7 @@ export class ThreadBrowsers {
       ? [...threadIds].flatMap((threadId) => [this.threads.get(threadId), this.attached.get(threadId)].filter((state): state is ThreadBrowserState => !!state))
       : [...this.threads.values(), ...this.attached.values()]
     // A pilot view of that connection: its hold ends and the pilot forgets its access, so a take or open still under way gets nothing.
-    const hosted = (threadIds ? [...threadIds] : [...this.hosted.keys()]).flatMap((threadId) => this.hostedOf(threadId)).filter((view) => view.connectionId === connectionId)
+    const hosted = (threadIds ? [...threadIds] : [...this.hosted.keys()]).flatMap((threadId) => this.hostedOf(threadId)).filter((view) => view.connectionId === hostDevice(connectionId))
     await Promise.all([...states.map((state) => state.viewer.endHoldOf(connectionId)), ...hosted.map(async (view) => {
       await view.viewer.endHoldOf(connectionId)
       await view.host.revoke()
@@ -360,7 +373,8 @@ export class ThreadBrowsers {
   private threadView(state: ThreadBrowserState, view: WatchedBrowserView): ThreadBrowserView {
     const asks = view.open ? browserAskOf(state.viewer.record(), state.viewer.held) : undefined
     // A pilot view's answers say which tab operations it may send (`tabOperations`, the route's field on the view).
-    const operations = this.isHosted(state) ? { tabOperations: this.tabOperations(state.threadId) } : {}
+    const prompt = this.isHosted(state) ? state.host.closePrompt() : undefined
+    const operations = this.isHosted(state) ? { tabOperations: this.tabOperations(state.threadId), ...(prompt ? { closePrompt: prompt } : {}) } : {}
     return { ...view, ...(asks !== undefined ? { asks } : {}), ...operations } as ThreadBrowserView
   }
 
@@ -427,7 +441,7 @@ export class ThreadBrowsers {
    */
   private stateFor(threadId: string, connectionId?: string, viewId?: string): ThreadBrowserState {
     if (!this.options.threadExists(threadId)) throw new BrowserAutomationError({ code: 'invalid_action', message: 'Thread does not belong to this profile' })
-    if (this.options.browser()?.hostOwnerOf?.(threadId)) return this.hostState(threadId, connectionId ?? 'local', viewId ?? 'default')
+    if (this.options.browser()?.hostOwnerOf?.(threadId)) return this.hostState(threadId, hostDevice(connectionId ?? 'local'), viewId ?? 'default')
     // The in-app tab a view elsewhere holds stays the one its views use while it is held.
     const heldInApp = remoteConnection(connectionId) ? this.attached.get(threadId) : undefined
     if (heldInApp?.viewer.held) return heldInApp
@@ -518,48 +532,50 @@ export class ThreadBrowsers {
     }
   }
 
-  /**
-   * The person answers a page that asked whether to leave when they closed it (`closePrompt`): Stay or Leave, from any
-   * view with control, held or not. Host-side; the route decides who may.
-   */
-  async answerClosePrompt(threadId: string, viewId: string, tabId: string, leave: boolean, connectionId: string): Promise<{ browser: ThreadBrowserView; closed: boolean }> {
-    const state = this.stateFor(threadId, connectionId, viewId)
-    if (!this.isHosted(state)) throw new BrowserAutomationError({ code: 'unsupported', message: 'This browser does not ask before closing a page here.' })
-    const answer = await state.host.answerClosePrompt(tabId, leave)
-    if (answer.closed) await this.hostTabGone(state, tabId, connectionId)
-    return { browser: this.threadView(state, await state.viewer.viewAfterChange(viewId, connectionId)), closed: answer.closed }
+  /** Another view took over the page this view (`clientKey`) held: its hold ends now and its view is told. */
+  async hostHoldTaken(threadId: string, clientKey: string): Promise<void> {
+    const view = this.hostedOf(threadId).find((state) => state.host.clientKey === clientKey)
+    if (view?.viewer.held) await view.viewer.endHoldOf(view.connectionId).catch(() => undefined)
   }
 
-  private async hostTab(state: HostedState, viewId: string, request: WatchedBrowserTabRequest, connectionId: string): Promise<{ browser: ThreadBrowserView & { closePrompt?: { tabId: string; reason: HostCloseRefusal } }; hold?: WatchedBrowserHold }> {
-    let prompt: { tabId: string; reason: HostCloseRefusal } | undefined
+  /**
+   * A pilot view's tab operation. `new` opens the page and holds it for this view (a hold this view had on another page
+   * ends first, so no other page is handed over); `show` moves only this view; `close` asks the page and moves nothing
+   * unless the worker confirmed it closed. A close carrying `answer` is Stay or Leave on the prompt this view was told
+   * (`closePrompt.promptId`): it must match exactly, and is never taken as an ordinary close.
+   */
+  private async hostTab(state: HostedState, viewId: string, request: HostTabRequest, connectionId: string): Promise<{ browser: ThreadBrowserView; hold?: WatchedBrowserHold }> {
+    let hold: WatchedBrowserHold | undefined
     if (request.op === 'new') {
-      // Opening a tab is the person's own action: it may start the browser, and only this view moves to it.
+      // Opening a tab is the person's own action: it may start the browser, and only this view moves to it, holding it.
       const opened = await state.host.openTab(request.url)
       this.hostSync(state)
+      if (state.viewer.held) await state.viewer.endHoldOf(state.connectionId)
       state.viewer.tabsChanged()
       state.viewer.followTab(opened)
+      hold = (await state.viewer.holdRequest(viewId, { op: 'take', platform: request.platform ?? 'other' }, connectionId)).hold
     } else if (request.op === 'show') {
       // This view alone follows the tab; while it holds a tab its hold moves there (its own, never another view's).
       await state.viewer.showTab(viewId, connectionId, request.tabId)
     } else {
       if (!this.tabOperations(state.threadId)?.includes('close')) throw new BrowserAutomationError({ code: 'unsupported', message: 'This browser cannot close a page safely from here yet; close it in the page.' })
-      const answer = await state.host.closeTab(request.tabId)
+      const answer = request.answer
+        ? await state.host.answerClosePrompt(request.tabId, request.answer.promptId, request.answer.leave)
+        : await state.host.closeTab(request.tabId)
       // Only a confirmed close moves anything; a page that asks to stay stays, followed and held as it was.
-      if (answer.closed) await this.hostTabGone(state, request.tabId, connectionId)
-      else prompt = { tabId: request.tabId, reason: answer.reason }
+      if (answer.closed) await this.hostTabGone(state, request.tabId)
     }
     const browser = this.threadView(state, await state.viewer.viewAfterChange(viewId, connectionId))
-    return { browser: { ...browser, ...(prompt ? { closePrompt: prompt } : {}) } }
+    return { browser, ...(hold ? { hold } : {}) }
   }
 
   /** A page closed for good: every view forgets it, and a hold on it ends (it never moves to another tab). */
-  private async hostTabGone(state: HostedState, tabId: string, connectionId: string): Promise<void> {
+  private async hostTabGone(state: HostedState, tabId: string): Promise<void> {
     for (const view of this.hostedOf(state.threadId)) {
       if (view.viewer.heldTab === tabId) await view.viewer.endHoldOf(view.connectionId)
       view.viewer.tabClosed(tabId)
       this.hostSync(view)
     }
-    void connectionId
   }
 
   private hostState(threadId: string, connectionId: string, viewId: string): HostedState {
@@ -598,10 +614,11 @@ export class ThreadBrowsers {
       ...(this.options.leaseTimer ? { leaseTimer: this.options.leaseTimer } : {}),
       computer: this.computer
     })
-    // Views that neither watch nor hold are dropped first once a thread has many.
+    // Views that neither watch nor hold are dropped first once a thread has many; with every one busy, a new view waits.
     if (views.size >= MAX_HOSTED_VIEWS) {
       const idle = [...views.values()].find((view) => !view.viewer.held && !view.viewer.watched())
-      if (idle) { idle.viewer.dropViewers(); idle.viewer.closed(); views.delete(idle.viewKey) }
+      if (!idle) throw new BrowserAutomationError({ code: 'browser_busy', message: 'Too many windows are watching this browser. Close one, then try again.' })
+      idle.viewer.dropViewers(); idle.viewer.closed(); views.delete(idle.viewKey)
     }
     views.set(key, state)
     this.hosted.set(threadId, views)

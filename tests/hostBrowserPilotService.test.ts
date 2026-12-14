@@ -80,6 +80,9 @@ describe.skipIf(!chrome.ok)('host browser pilot through the service entry points
     const opened = await views.tab(THREAD, VIEW, { op: 'new', url: A }, CONNECTION)
     const pageA = opened.browser.tabId!
     expect(opened.browser.tabs?.map((tab) => tab.id)).toEqual([pageA])
+    // New holds the new page for this view; the person lets go before an agent uses it.
+    expect(opened.hold).toBeDefined()
+    await views.hold(THREAD, VIEW, { op: 'release', holdId: opened.hold!.id }, CONNECTION)
     // Each view follows its own tab (show) and opens tabs; it closes them only on a browser that confirms each close.
     const safe = browser.hostTabs!.inventory({ owner: browser.hostOwnerOf(THREAD)!, clientKey: 'check', access: 'read' }).safeTabClose
     const offered = safe ? ['show', 'new', 'close'] : ['show', 'new']
@@ -144,33 +147,41 @@ describe.skipIf(!chrome.ok)('host browser pilot through the service entry points
     expect(tabs).toEqual(expect.arrayContaining([pageA, ownTab, second.observation!.tabId]))
     if (safe) expect(tabs).not.toContain(pageB)
 
-    // 8. Another device's view opens and shows its own tab: the first view stays on A. Each holds only its own tab.
+    // 8. Another device's view opens its own page, held: the first view stays on A. Show moves only that view, and its
+    // one hold with it.
     const OTHER_CONNECTION = 'remote-phone'
+    const holders = () => Object.fromEntries(browser.hostTabs!.inventory({ owner: browser.hostOwnerOf(THREAD)!, clientKey: 'check', access: 'read' }).tabs.map((tab) => [tab.id, tab.holder?.kind ?? 'none']))
     const otherOpened = await views.tab(THREAD, 'view-phone', { op: 'new', url: `${site.origin}/form.html?phone=1` }, OTHER_CONNECTION)
     const pagePhone = otherOpened.browser.tabId!
     expect(pagePhone).not.toBe(pageA)
+    expect(otherOpened.hold).toBeDefined()
+    expect(holders()[pagePhone]).toBe('person')
     expect((await views.view(THREAD, { viewId: VIEW, connectionId: CONNECTION })).tabId).toBe(pageA)
     await views.tab(THREAD, 'view-phone', { op: 'show', tabId: ownTab }, OTHER_CONNECTION)
+    expect(holders()).toMatchObject({ [ownTab]: 'person', [pagePhone]: 'none' })
     expect((await views.view(THREAD, { viewId: VIEW, connectionId: CONNECTION })).tabId).toBe(pageA)
     expect((await views.view(THREAD, { viewId: 'view-phone', connectionId: OTHER_CONNECTION })).tabId).toBe(ownTab)
     await views.tab(THREAD, 'view-phone', { op: 'show', tabId: pagePhone }, OTHER_CONNECTION)
-    const deskHold = (await views.hold(THREAD, VIEW, { op: 'take', platform: 'other' }, CONNECTION)).hold!
-    const holders = () => Object.fromEntries(browser.hostTabs!.inventory({ owner: browser.hostOwnerOf(THREAD)!, clientKey: 'check', access: 'read' }).tabs.map((tab) => [tab.id, tab.holder?.kind ?? 'none']))
+    const phoneHold = otherOpened.hold!
     if (safe) {
-      const phoneHold = (await views.hold(THREAD, 'view-phone', { op: 'take', platform: 'other' }, OTHER_CONNECTION)).hold!
+      const deskHold = (await views.hold(THREAD, VIEW, { op: 'take', platform: 'other' }, CONNECTION)).hold!
       expect(holders()).toMatchObject({ [pageA]: 'person', [pagePhone]: 'person' })
-      // The phone loses access: its hold ends, the desk's does not.
-      await views.endHoldsOf(OTHER_CONNECTION, [THREAD])
+      // The phone shows A while holding: it takes A over, and the desk hears at once that its hold ended.
+      await views.tab(THREAD, 'view-phone', { op: 'show', tabId: pageA }, OTHER_CONNECTION)
+      await expect.poll(() => views.hold(THREAD, VIEW, { op: 'renew', holdId: deskHold.id }, CONNECTION).then(() => 'held', () => 'ended'), { timeout: 5_000 }).toBe('ended')
       expect(holders()).toMatchObject({ [pageA]: 'person', [pagePhone]: 'none' })
+      // The phone loses access: its hold ends.
+      await views.endHoldsOf(OTHER_CONNECTION, [THREAD])
+      expect(holders()[pageA]).toBe('none')
       // A late input of the ended hold is never applied.
       const late = await views.send(THREAD, 'view-phone', phoneHold.id, [{ seq: 1, input: { kind: 'navigate', url: `${A}?late=1` } }], OTHER_CONNECTION).then((answer) => answer.acks.map((ack) => ack.status), () => ['refused'])
       expect(late).not.toContain('applied')
     } else {
-      // One control for the whole browser: the second take is refused while the desk holds A.
-      await expect(views.hold(THREAD, 'view-phone', { op: 'take', platform: 'other' }, OTHER_CONNECTION)).rejects.toMatchObject({ code: 'browser_busy' })
+      // One control for the whole browser: the desk's take is refused while the phone holds its page.
+      await expect(views.hold(THREAD, VIEW, { op: 'take', platform: 'other' }, CONNECTION)).rejects.toMatchObject({ code: 'browser_busy' })
+      // Releasing is the phone's alone.
+      await views.hold(THREAD, 'view-phone', { op: 'release', holdId: phoneHold.id }, OTHER_CONNECTION)
+      expect(holders()[pagePhone]).toBe('none')
     }
-    // Releasing the desk's hold is the desk's alone.
-    await views.hold(THREAD, VIEW, { op: 'release', holdId: deskHold.id }, CONNECTION)
-    expect(holders()[pageA]).toBe('none')
   }, 120_000)
 })

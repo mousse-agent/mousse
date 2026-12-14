@@ -106,7 +106,7 @@ class ScriptedWorker implements BrowserBackendPort {
   count(method: string): number { return this.calls.filter((call) => call.method === method).length }
 }
 
-async function service(backend: BrowserBackendPort, pilot: ((ownerId: string) => boolean) | null = (id) => id === OWNER.ownerId) {
+async function service(backend: BrowserBackendPort, pilot: ((ownerId: string) => boolean) | null = (id) => id === OWNER.ownerId || id === `thread_${OWNER.threadId}`) {
   const root = await mkdtemp(join(tmpdir(), 'mousse-host-tabs-'))
   const workerArtifactRoot = join(root, 'worker-artifacts')
   await mkdir(workerArtifactRoot)
@@ -453,20 +453,28 @@ describe('host browser tabs: closes only what the page confirms', () => {
     const other = await tabs.openTab(desk, { url: 'http://127.0.0.1/other' })
     const { holdToken } = await tabs.takeControl(desk, page.id)
     worker.closeAnswer = () => ({ closed: false, reason: 'beforeunload' })
-    await expect(tabs.closeTab(desk, page.id)).resolves.toMatchObject({ closed: false, reason: 'beforeunload' })
+    const first = await tabs.closeTab(desk, page.id) as { closed: false; promptId: string }
+    expect(first).toMatchObject({ closed: false, reason: 'beforeunload', promptId: expect.any(String) })
     expect(tabs.inventory(desk).tabs.find((tab) => tab.id === page.id)).toMatchObject({ closePrompt: { reason: 'beforeunload' }, holder: { kind: 'person', clientKey: desk.clientKey } })
     expect(tabs.inventory(desk).tabs.find((tab) => tab.id === other.id)?.holder).toBeUndefined()
     await tabs.releaseControl(desk, page.id, holdToken)
     // Stay, with no hold: the page stays, asked no more.
-    await expect(tabs.answerClosePrompt(desk, page.id, false)).resolves.toMatchObject({ closed: false })
+    // Only the closing view, with the prompt it was told: another view, or a made-up prompt, is refused and nothing is sent.
+    await expect(tabs.answerClosePrompt(desk2, page.id, first.promptId, false)).rejects.toMatchObject({ code: 'stale_prompt' })
+    await expect(tabs.answerClosePrompt(desk, page.id, 'prompt_other', false)).rejects.toMatchObject({ code: 'stale_prompt' })
+    expect(worker.count('human.input')).toBe(0)
+    await expect(tabs.answerClosePrompt(desk, page.id, first.promptId, false)).resolves.toMatchObject({ closed: false })
+    // The answered prompt is stale now.
+    await expect(tabs.answerClosePrompt(desk, page.id, first.promptId, true)).rejects.toMatchObject({ code: 'stale_prompt' })
     expect(tabs.inventory(desk).tabs.find((tab) => tab.id === page.id)?.closePrompt).toBeUndefined()
     expect(worker.calls.filter((call) => call.method === 'human.input').map((call) => (call.params as { input: unknown }).input)).toEqual([{ kind: 'dialog', accept: false }])
     // Asked again, Leave: the page goes once the worker no longer has it.
-    await tabs.closeTab(desk, page.id)
+    const second = await tabs.closeTab(desk, page.id) as { promptId: string }
+    expect(second.promptId).not.toBe(first.promptId)
     worker.pageClosed(worker.workerTabOf('http://127.0.0.1/draft'))
-    await expect(tabs.answerClosePrompt(phone, page.id, true)).rejects.toMatchObject({ code: 'policy_denied' })
+    await expect(tabs.answerClosePrompt(phone, page.id, second.promptId, true)).rejects.toMatchObject({ code: 'policy_denied' })
     worker.calls.length = 0
-    await expect(tabs.answerClosePrompt(desk, page.id, true)).rejects.toBeDefined()
+    await expect(tabs.answerClosePrompt(desk, page.id, second.promptId, true)).rejects.toBeDefined()
     expect(tabs.inventory(desk).tabs.map((tab) => tab.id)).toEqual([other.id])
   })
 
@@ -477,7 +485,12 @@ describe('host browser tabs: closes only what the page confirms', () => {
       const page = await tabs.openTab(desk)
       worker.closeAnswer = () => answer
       const result = tabs.closeTab(desk, page.id)
-      if ('reason' in answer && answer.reason !== 'weird') await expect(result).resolves.toMatchObject({ closed: false, reason: answer.reason })
+      if ('reason' in answer && answer.reason !== 'weird') {
+        const got = await result
+        expect(got).toMatchObject({ closed: false, reason: answer.reason })
+        // Nothing to answer: no prompt id.
+        expect('promptId' in got).toBe(false)
+      }
       else await expect(result).rejects.toMatchObject({ code: 'worker_disconnected' })
       expect(tabs.inventory(desk)).toMatchObject({ running: true, tabs: [{ id: page.id, status: 'live' }] })
     }
@@ -493,6 +506,42 @@ describe('host browser tabs: closes only what the page confirms', () => {
     expect(worker.count('tabs.close')).toBe(0)
     await tabs.releaseControl(desk, own.id, holdToken)
     await expect(tabs.agentCloseTab(ctx('run-a'), own.id)).resolves.toMatchObject({ closed: true })
+  })
+})
+
+describe('host browser tabs: the views of a pilot thread', () => {
+  it('a close prompt is told to the closing view only, on its reads; Stay and Leave need its exact prompt', async () => {
+    const worker = new ScriptedWorker()
+    const { browser } = await service(worker)
+    const views = browser.views
+    const opened = await views.tab(OWNER.threadId, 'v1', { op: 'new', url: 'http://127.0.0.1/draft' }, 'conn-1')
+    const page = opened.browser.tabId!
+    worker.closeAnswer = () => ({ closed: false, reason: 'beforeunload' })
+    const closing = await views.tab(OWNER.threadId, 'v1', { op: 'close', tabId: page }, 'conn-1')
+    const prompt = (closing.browser as { closePrompt?: { tabId: string; reason: string; promptId?: string } }).closePrompt!
+    expect(prompt).toMatchObject({ tabId: page, reason: 'beforeunload', promptId: expect.any(String) })
+    // Its later reads say so too; another view's do not.
+    expect((await views.view(OWNER.threadId, { viewId: 'v1', connectionId: 'conn-1' }) as { closePrompt?: unknown }).closePrompt).toEqual(prompt)
+    expect((await views.view(OWNER.threadId, { viewId: 'v2', connectionId: 'conn-2' }) as { closePrompt?: unknown }).closePrompt).toBeUndefined()
+    const answer = (promptId: string, leave: boolean, viewId = 'v1', connection = 'conn-1') => views.tab(OWNER.threadId, viewId, { op: 'close', tabId: page, answer: { promptId, leave } } as never, connection)
+    await expect(answer('prompt_wrong', true)).rejects.toMatchObject({ code: 'stale_prompt' })
+    await expect(answer(prompt.promptId!, true, 'v2', 'conn-2')).rejects.toMatchObject({ code: 'stale_prompt' })
+    // A wrong answer never turned into an ordinary close.
+    expect(worker.count('tabs.close')).toBe(1)
+    const stayed = await answer(prompt.promptId!, false)
+    expect((stayed.browser as { closePrompt?: unknown }).closePrompt).toBeUndefined()
+    // A stalled close has nothing to answer.
+    worker.closeAnswer = () => ({ closed: false, reason: 'stalled' })
+    const stalled = await views.tab(OWNER.threadId, 'v1', { op: 'close', tabId: page }, 'conn-1')
+    expect((stalled.browser as { closePrompt?: unknown }).closePrompt).toEqual({ tabId: page, reason: 'stalled' })
+  })
+
+  it('keeps at most 32 views of a thread: with all of them busy, a new view is refused', async () => {
+    const worker = new ScriptedWorker()
+    const { browser } = await service(worker)
+    const views = browser.views
+    for (let i = 0; i < 32; i++) await views.tab(OWNER.threadId, `v${i}`, { op: 'new' }, `conn-${i}`)
+    await expect(views.view(OWNER.threadId, { viewId: 'v-extra', connectionId: 'conn-extra' })).rejects.toMatchObject({ code: 'browser_busy' })
   })
 })
 
@@ -550,17 +599,19 @@ describe.skipIf(!chrome.ok)('host browser tabs on the real managed worker', () =
     await expect(tabs.agentCloseTab(ctx('run-b'), own.id)).resolves.toMatchObject({ closed: true })
     await tabs.endRun('run-b')
     // The last page has a draft: the close is refused by the page, the browser keeps running, the page stays.
-    await expect(tabs.closeTab(desk, draft.id)).resolves.toMatchObject({ closed: false, reason: 'beforeunload' })
+    const asked = await tabs.closeTab(desk, draft.id) as { promptId: string }
+    expect(asked).toMatchObject({ closed: false, reason: 'beforeunload' })
     expect(tabs.inventory(desk)).toMatchObject({ running: true, tabs: [{ id: draft.id, closePrompt: { reason: 'beforeunload' } }] })
     // Stay, unheld: the page is still there and takes typing.
-    await expect(tabs.answerClosePrompt(desk, draft.id, false)).resolves.toMatchObject({ closed: false })
+    await expect(tabs.answerClosePrompt(desk, draft.id, asked.promptId, false)).resolves.toMatchObject({ closed: false })
     const again = await tabs.takeControl(desk, draft.id)
     await tabs.personInput(desk, draft.id, { holdToken: again.holdToken, generation: again.tab.generation, params: { input: { kind: 'type', text: 'X' } } })
     await expect.poll(() => site.typed.get('draft'), { timeout: 5_000 }).toBe('personX')
     await tabs.releaseControl(desk, draft.id, again.holdToken)
     // Leave: the page goes, and with it the browser.
-    await expect(tabs.closeTab(desk, draft.id)).resolves.toMatchObject({ closed: false, reason: 'beforeunload' })
-    await tabs.answerClosePrompt(desk, draft.id, true).catch(() => undefined)
+    const leave = await tabs.closeTab(desk, draft.id) as { promptId: string }
+    expect(leave).toMatchObject({ closed: false, reason: 'beforeunload' })
+    await tabs.answerClosePrompt(desk, draft.id, leave.promptId, true).catch(() => undefined)
     await expect.poll(async () => { await tabs.reconcile(OWNER.ownerId); return tabs.inventory(desk).tabs.length }, { timeout: 10_000 }).toBe(0)
     expect(tabs.inventory(desk).running).toBe(false)
   }, 90_000)
