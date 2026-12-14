@@ -110,6 +110,8 @@ interface Owner {
   revision: number
   tabs: Map<string, Tab>
   closed: string[]
+  /** Moves each time a tab joins or leaves the list (a read made meanwhile cannot say which tabs are open). */
+  structure: number
   /** Moves when a client's access is revoked: its calls still under way then get nothing. */
   clientEpochs: Map<string, number>
   queue: Promise<unknown>
@@ -371,11 +373,31 @@ export class HostBrowserTabs {
     const state = this.clientOwner(client, 'read')
     let reading = this.listings.get(state)
     if (!reading) {
-      reading = this.reconcile(state.owner.ownerId).catch(() => undefined).finally(() => this.listings.delete(state))
+      reading = this.readForViews(state).catch(() => undefined).finally(() => this.listings.delete(state))
       this.listings.set(state, reading)
     }
     await reading
     return this.inventory(client)
+  }
+
+  /**
+   * One read of the browser's viewer list (each page's address and the title a person sees), outside the owner's order so
+   * a page asking whether to leave never holds up opening or closing, given up after a short wait. Tabs open or close by
+   * it only when nothing opened or closed while it was read (the read could not have seen that).
+   */
+  private async readForViews(state: Owner): Promise<void> {
+    const sessionId = state.sessionId
+    if (!sessionId) return
+    const changes = state.structure
+    const listed = await this.call(state, 'tabs.list', { sessionId, viewer: true }, AbortSignal.timeout(2_000)).catch(() => undefined) as Listed | undefined
+    if (!listed || state.sessionId !== sessionId) return
+    // Applied in the owner's order: an open or close under way when it was read has finished, and is seen to have moved.
+    await this.serial(state, async () => {
+      if (state.sessionId !== sessionId) return
+      const whole = state.structure === changes
+      this.applyListing(state, listed, true, whole)
+      if (whole) await this.stopIfIdle(state)
+    })
   }
 
   /** A tab's committed address and title changed: the list says so (a new revision, only when something changed). */
@@ -480,29 +502,38 @@ export class HostBrowserTabs {
     await this.serial(state, async () => {
       const sessionId = state.sessionId
       if (!sessionId) return
-      // The viewer's list: each page's title as a person sees it, read once for all tabs (never per picture or per tab).
-      const listed = await this.call(state, 'tabs.list', { sessionId, viewer: true }, signal).catch(() => undefined) as { tabs?: Array<{ id: string; title?: string; url?: string }> } | undefined
+      const listed = await this.call(state, 'tabs.list', { sessionId }, signal).catch(() => undefined) as Listed | undefined
       if (!listed || state.sessionId !== sessionId) return
-      const live = new Map((listed.tabs ?? []).map((tab) => [tab.id, tab]))
-      let changed = false
-      for (const tab of [...state.tabs.values()]) {
-        if (tab.status !== 'live' || !tab.workerTabId) continue
-        const seen = live.get(tab.workerTabId)
-        if (!seen) { this.forgetTab(state, tab.id); continue }
-        const title = seen.title ?? tab.viewerTitle
-        const url = seen.url ?? tab.url
-        if (title !== tab.viewerTitle || url !== tab.url) { tab.viewerTitle = title; tab.url = url; changed = true }
-      }
+      this.applyListing(state, listed, false, true)
+      await this.stopIfIdle(state)
+    })
+  }
+
+  /**
+   * What the browser listed, applied: each tab's address (and, from the viewer's list, `titled`, the title a person
+   * sees); with `structure`, tabs it no longer has leave and ones it has that are not listed here join.
+   */
+  private applyListing(state: Owner, listed: Listed, titled: boolean, structure: boolean): void {
+    const live = new Map((listed.tabs ?? []).map((tab) => [tab.id, tab]))
+    let changed = false
+    for (const tab of [...state.tabs.values()]) {
+      if (tab.status !== 'live' || !tab.workerTabId) continue
+      const seen = live.get(tab.workerTabId)
+      if (!seen) { if (structure) this.forgetTab(state, tab.id); continue }
+      const url = seen.url ?? tab.url
+      if (url !== tab.url) { tab.url = url; changed = true }
+      if (titled && typeof seen.title === 'string' && seen.title !== tab.viewerTitle) { tab.viewerTitle = seen.title; changed = true }
+    }
+    if (structure) {
       const known = new Set([...state.tabs.values()].map((tab) => tab.workerTabId))
       for (const [workerTabId, seen] of live) {
         if (known.has(workerTabId)) continue
         const id = `htab_${randomUUID()}`
-        state.tabs.set(id, { id, workerTabId, generation: 1, status: 'live', title: '', ...(seen.title !== undefined ? { viewerTitle: seen.title } : {}), url: seen.url ?? '', queue: Promise.resolve() })
+        state.tabs.set(id, { id, workerTabId, generation: 1, status: 'live', title: seen.title ?? '', ...(titled && seen.title !== undefined ? { viewerTitle: seen.title } : {}), url: seen.url ?? '', queue: Promise.resolve() })
         changed = true
       }
-      if (changed) this.bump(state)
-      await this.stopIfIdle(state)
-    })
+    }
+    if (changed) this.bump(state)
   }
 
   /** The owner's browser now, for adapters: its worker session (while running) and whether a person holds a tab. */
@@ -589,7 +620,7 @@ export class HostBrowserTabs {
       if (existing.owner.threadId !== owner.threadId) throw refusal('profile_mismatch', 'This browser belongs to another home thread')
       return existing
     }
-    const state: Owner = { owner: { ...owner }, independentTabs: false, safeTabClose: false, revision: 0, tabs: new Map(), closed: [], clientEpochs: new Map(), queue: Promise.resolve() }
+    const state: Owner = { owner: { ...owner }, independentTabs: false, safeTabClose: false, revision: 0, tabs: new Map(), closed: [], structure: 0, clientEpochs: new Map(), queue: Promise.resolve() }
     this.owners.set(owner.ownerId, state)
     return state
   }
@@ -653,6 +684,7 @@ export class HostBrowserTabs {
     const opened = await this.launchOrNew(state, url, signal, stillWanted)
     if (openerId !== undefined && !state.tabs.has(openerId)) openerId = undefined
     const tab: Tab = { id: `htab_${randomUUID()}`, workerTabId: opened.id, generation: 1, status: 'live', title: opened.title, viewerTitle: opened.title, url: url ?? opened.url, ...(openerId ? { openerId } : {}), queue: Promise.resolve() }
+    state.structure += 1
     state.tabs.set(tab.id, tab)
     adopt?.(tab)
     this.bump(state)
@@ -754,6 +786,7 @@ export class HostBrowserTabs {
 
   /** The page is gone: it leaves the list, and every other run that could use it is told (its default is not reopened). */
   private forgetTab(state: Owner, tabId: string, byRun?: string): void {
+    state.structure += 1
     state.tabs.delete(tabId)
     state.closed.push(tabId)
     if (state.closed.length > MAX_CLOSED) state.closed.shift()
@@ -852,6 +885,8 @@ export function hostGrantKey(execution: { runId?: string; turnId?: string }): st
   if (execution.runId) return execution.runId
   return execution.turnId && /^[a-zA-Z0-9:_-]{1,150}$/.test(execution.turnId) ? `turn_${execution.turnId}` : undefined
 }
+
+type Listed = { tabs?: Array<{ id: string; title?: string; url?: string }> }
 
 function refusal(code: string, message: string): BrowserAutomationError {
   return new BrowserAutomationError({ code, message })

@@ -565,6 +565,29 @@ describe('host browser tabs: the views of a pilot thread', () => {
     await expect.poll(() => views.hold(OWNER.threadId, 'v1', { op: 'renew', holdId: first.hold!.id }, 'conn-1').then(() => 'held', () => 'ended')).toBe('ended')
   })
 
+  it('a view\'s list read while a page opens never doubles or drops that page', async () => {
+    const worker = new ScriptedWorker()
+    const { tabs } = await service(worker)
+    const first = await tabs.openTab(desk, { url: 'http://127.0.0.1/a' })
+    // The browser reads its list before the next page opens, and its answer arrives after.
+    const release = deferred(); const reached = deferred()
+    const answer = worker.call.bind(worker)
+    worker.call = async (request) => {
+      const result = await answer(request)
+      if (request.method === 'tabs.list') { reached.resolve(); await release.promise }
+      return result
+    }
+    const listing = tabs.freshInventory(phone)
+    await reached.promise
+    const second = await tabs.openTab(desk, { url: 'http://127.0.0.1/b' })
+    release.resolve()
+    const listed = await listing
+    expect(listed.tabs.map((tab) => tab.id).sort()).toEqual([first.id, second.id].sort())
+    expect(tabs.inventory(desk).tabs).toHaveLength(2)
+    // The list read once, for the viewer's titles.
+    expect(worker.calls.filter((call) => call.method === 'tabs.list' && (call.params as { viewer?: boolean }).viewer === true)).toHaveLength(1)
+  })
+
   it('keeps at most 32 views of a thread: with all of them busy, a new view is refused', async () => {
     const worker = new ScriptedWorker()
     const { browser } = await service(worker)
