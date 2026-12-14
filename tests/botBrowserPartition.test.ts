@@ -66,7 +66,7 @@ describe('a bot\'s browser partition name', () => {
     const scripts: Array<{ id: string }> = []
     const botSession = { getUserAgent: () => ua, setUserAgent: (next: string) => { ua = next }, getPreloadScripts: () => scripts,
       registerPreloadScript: (script: { id: string }) => { scripts.push(script); return script.id },
-      webRequest: { onBeforeSendHeaders: vi.fn() } }
+      webRequest: { onBeforeSendHeaders: vi.fn() }, setPermissionRequestHandler: vi.fn(), setPermissionCheckHandler: vi.fn() }
     prepareBrowserGuestSession(botSession as never, { filePath: '/app/out/preload/browserGuest.cjs', platform: 'linux', chromeVersion: '140.0.7339.5' })
     expect(ua).toBe('Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36')
     expect(botSession.webRequest.onBeforeSendHeaders).toHaveBeenCalledTimes(1)

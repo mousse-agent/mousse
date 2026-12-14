@@ -25,6 +25,8 @@ vi.mock('electron', () => {
       setUserAgent: (next: string) => { s.userAgent = next },
       getPreloadScripts: () => [],
       registerPreloadScript: () => 'id',
+      setPermissionRequestHandler: () => undefined,
+      setPermissionCheckHandler: () => undefined,
       webRequest: { onBeforeSendHeaders: s.onBeforeSendHeaders }
     }
   }
