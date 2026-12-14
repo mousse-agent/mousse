@@ -124,7 +124,7 @@
         "src/shared/files"
       ],
       "claimedAt": "2026-12-14T20:28:36.321Z",
-      "expiresAt": "2026-12-14T22:28:36.321Z"
+      "expiresAt": "2026-12-14T22:55:50.327Z"
     },
     {
       "task": "issue-3033-shared-side-panel",
@@ -239,43 +239,6 @@
       ],
       "claimedAt": "2026-12-14T07:19:44.290Z",
       "expiresAt": "2026-12-14T09:37:28.894Z"
-    },
-    {
-      "task": "mousse/fix-secret-request-no-timeout",
-      "session": "animatrix-k-1744b3",
-      "machine": "animatrix-k",
-      "branch": "mousse/fix-secret-request-no-timeout",
-      "paths": [
-        "src/mms/secrets/SecretRequests.ts",
-        "src/shared/secretRequests.ts",
-        "src/mms/run/mcp/appTools/secrets.ts",
-        "src/renderer/components/secrets/SecretRequestRow.tsx",
-        "src/shared/settings.ts",
-        "src/renderer/components/settings/GuardrailsSettings.tsx"
-      ],
-      "claimedAt": "2026-12-13T18:47:17.227Z",
-      "expiresAt": "2026-12-13T20:47:17.227Z"
-    },
-    {
-      "task": "secret-requests-remote-answer",
-      "session": "animatrix-k-e07908",
-      "machine": "animatrix-k",
-      "branch": "secret-requests-remote-answer",
-      "paths": [
-        "src/mms/bridge/remote/capabilities.ts",
-        "src/mms/bridge/remote/MmsBackend.ts",
-        "src/mms/bridge/remote/dto.ts",
-        "src/mms/bridge/remote/RemoteApi.ts",
-        "src/mms/secrets/registerMethods.ts",
-        "src/shared/bridge/routed.ts",
-        "src/shared/net/accessClasses.ts",
-        "src/shared/bridge/deviceActivity.ts",
-        "src/mms/bridge/routed/ThreadRouter.ts",
-        "src/renderer/hooks/usePendingSecretRequests.ts",
-        "src/renderer/components/secrets"
-      ],
-      "claimedAt": "2026-12-13T18:48:55.740Z",
-      "expiresAt": "2026-12-13T20:48:55.740Z"
     }
   ]
 }
