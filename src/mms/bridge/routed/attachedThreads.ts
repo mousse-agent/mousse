@@ -1,5 +1,6 @@
 import { computerFailureKindOfCode, isUnreachedCode } from '../../../shared/bridge/computerErrors'
 import { qualifyRoutedEvent, qualifyRoutedResult, type QualifyContext } from '../../../shared/bridge/routedIds'
+import type { QualifiedEventType } from '../../../shared/bridge/refDeclarations'
 import { NetError, type NodeId, type StreamDescriptor } from '../../../shared/net'
 import { qualifyId } from '../../../shared/threadRef'
 import type { MmsProfileServices } from '../../MmsProfileServices'
@@ -646,7 +647,7 @@ export class AttachedThreads {
   ): LocalEvent[] {
     const context = this.context(attachment.node)
     const owner = attachment.threadId
-    const qualified = (eventType: string, value: unknown): unknown =>
+    const qualified = (eventType: QualifiedEventType, value: unknown): unknown =>
       qualifyRoutedEvent(eventType, value, context)
     switch (type) {
       case 'thread.message':
