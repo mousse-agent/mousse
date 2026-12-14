@@ -58,8 +58,7 @@ describe('who is using the tab, in the browser toolbar', () => {
   it.each([
     ['agent-busy', 'Agent is acting in this tab — click the page to take over', Bot],
     ['agent-waiting', 'Agent waiting to use this tab', Bot],
-    ['user-active', 'You’re using this tab', User],
-    ['waiting-human', 'The agent handed this tab to you', User]
+    ['user-active', 'You’re using this tab', User]
   ] as const)('%s: says so in its tooltip with the agent\'s or the person\'s icon, and asks nothing', (activity, text, icon) => {
     render(createElement(BrowserActivityIndicator, { activity, busy: false, onResume: vi.fn() }))
     const indicator = host.querySelector('.browser-activity')!
@@ -72,16 +71,23 @@ describe('who is using the tab, in the browser toolbar', () => {
     // No switch, and no question to answer.
     expect(host.querySelector('[role="switch"]')).toBeNull()
     expect(host.querySelector('[data-mousse-decision]')).toBeNull()
-    expect(buttonByText('Resume agent') !== undefined).toBe(activity === 'waiting-human')
+    expect(indicator.querySelector('button')).toBeNull()
   })
 
   it('hands a tab the agent gave the person back with Resume agent', () => {
     const onResume = vi.fn()
     render(createElement(BrowserActivityIndicator, { activity: 'waiting-human', busy: false, onResume }))
-    click(buttonByText('Resume agent'))
+    const resume = () => host.querySelector<HTMLButtonElement>('button[aria-label="Resume agent"]')
+    expect(host.querySelector('[role="status"]')?.textContent).toBe('The agent handed this tab to you')
+    expect(resume()?.title).toBe('Resume agent')
+    expect(resume()?.textContent).toBe('')
+    expect(host.querySelectorAll('svg')).toHaveLength(1)
+    click(resume())
     expect(onResume).toHaveBeenCalledOnce()
     render(createElement(BrowserActivityIndicator, { activity: 'waiting-human', busy: true, onResume }))
-    expect(buttonByText('Resume agent')?.disabled).toBe(true)
+    expect(resume()?.disabled).toBe(true)
+    click(resume())
+    expect(onResume).toHaveBeenCalledOnce()
   })
 })
 

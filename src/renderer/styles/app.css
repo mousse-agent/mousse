@@ -4468,9 +4468,8 @@ html[data-theme='high-contrast'] {
   .browser-activity-agent-waiting .browser-activity-icon { animation: none; }
 }
 [data-motion='off'] .browser-activity-agent-waiting .browser-activity-icon { animation: none; }
-.browser-activity-resume { padding: 2px 8px; border: 1px solid var(--ui-line); border-radius: 6px; background: transparent; color: var(--text-primary); font-size: 12px; cursor: pointer; }
-.browser-activity-resume:hover:not(:disabled) { background: var(--ui-hover); }
-.browser-activity-resume:disabled { opacity: .5; cursor: default; }
+.browser-activity-waiting-human { padding: 0; }
+.browser-activity-waiting-human .browser-toolbar-btn { width: 28px; height: 28px; color: var(--accent); }
 
 /* The last browser action's result or error, directly under the toolbar. */
 .browser-notice {

@@ -1,4 +1,4 @@
-import { Bot, CircleAlert, CircleCheck, User, X } from '../../lib/icons'
+import { Bot, CircleAlert, CircleCheck, Play, User, X } from '../../lib/icons'
 import { UNKNOWN_COMPUTER_NAME, useComputer } from '../../lib/computers'
 import { useAppStore } from '../../stores/appStore'
 import type { AttachedTabActivity } from '../../../shared/browser/attached'
@@ -49,10 +49,13 @@ export function BrowserActivityIndicator({ activity, busy, onResume }: {
   const text = ACTIVITY_TEXT[activity]
   return (
     <div className={`browser-activity browser-activity-${activity}`} title={text} data-state={activity}>
-      <Icon size={14} className="browser-activity-icon" aria-hidden="true" />
       <span className="sr-only" role="status">{text}</span>
-      {activity === 'waiting-human' && (
-        <button type="button" className="browser-activity-resume" disabled={busy} onClick={onResume}>Resume agent</button>
+      {activity === 'waiting-human' ? (
+        <button type="button" className="browser-toolbar-btn" aria-label="Resume agent" title="Resume agent" disabled={busy} onClick={onResume}>
+          <Play size={16} aria-hidden="true" />
+        </button>
+      ) : (
+        <Icon size={14} className="browser-activity-icon" aria-hidden="true" />
       )}
     </div>
   )

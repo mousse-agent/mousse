@@ -200,7 +200,7 @@ describe('who is using the tab', () => {
     await show()
     act(() => emit(state('waiting-human', 'human')))
     expect(host.querySelector('.browser-activity')?.getAttribute('data-state')).toBe('waiting-human')
-    await act(async () => [...host.querySelectorAll('button')].find((button) => button.textContent === 'Resume agent')!.click())
+    await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="Resume agent"]')!.click())
     expect(resumeAgent).toHaveBeenCalledWith(tabId)
     // Take control is gone: the person takes over by using the page.
     await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Browser menu"]')!.click())
