@@ -571,7 +571,7 @@ export class RemoteSubagents {
         }
       }, {
         computerName: name,
-        context: this.context(record.node),
+        context: await this.sendContext(record.node),
         call: (method, params, idem) => this.call(record, method, params, idem),
         created: (id) => {
           remoteThreadId = id
@@ -784,7 +784,15 @@ export class RemoteSubagents {
   /** The task's computer and this one, which name the threads in what is sent there and read from there. */
   private context(node: string): QualifyContext {
     const self = this.deps.port()?.self?.()
-    return { node, ...(self ? { self } : {}) }
+    const names = this.deps.port()?.names?.(node)
+    return { node, ...(self ? { self } : {}), ...(names ? { names } : {}) }
+  }
+
+  /** `context`, with how that computer names computers read first, for what is sent there before any call. */
+  private async sendContext(node: string): Promise<QualifyContext> {
+    const names = await this.deps.port()?.namesFor?.(node)
+    const context = this.context(node)
+    return names ? { ...context, names } : context
   }
 
   /** The far run's final message, with where its work is when it had a worktree there. */

@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { isUnreachedCode } from '../../../shared/bridge/computerErrors'
-import { qualifyRoutedEvent, qualifyRoutedResult } from '../../../shared/bridge/routedIds'
+import { qualifyRoutedEvent, qualifyRoutedResult, type QualifyContext } from '../../../shared/bridge/routedIds'
 import { NetError, type NodeId, type StreamDescriptor } from '../../../shared/net'
 import { parseQualifiedId, qualifyId } from '../../../shared/threadRef'
 import { isSubagentThread } from '../../../shared/threadLineage'
@@ -172,7 +172,7 @@ interface Computer {
 export interface MergedListsOptions {
   services: MmsProfileServices
   hub: Pick<BridgeHub, 'attach' | 'threads' | 'projects' | 'dropCopy'>
-  client: Pick<RoutedClient, 'openStream' | 'closeStream' | 'call'>
+  client: Pick<RoutedClient, 'openStream' | 'closeStream' | 'call'> & Partial<Pick<RoutedClient, 'names'>>
   store: SqliteRemoteLists
   /** This computer's node. */
   self(): NodeId | undefined
@@ -952,10 +952,7 @@ export class MergedLists implements RemoteListsPort {
     }
     if (live) c.refused = false
     const context = { node: c.node, offline: !live, notShared: !live && c.refused, self }
-    const qualified = qualifyRoutedResult('lists.snapshot', snapshot, {
-      node: c.node,
-      self
-    }) as ListsSnapshot
+    const qualified = qualifyRoutedResult('lists.snapshot', snapshot, this.context(c.node)) as ListsSnapshot
     this.loadPositions(c)
 
     // Projects first: a thread's group depends on which project of this computer its project matches.
@@ -1307,13 +1304,20 @@ export class MergedLists implements RemoteListsPort {
    * A thread in view changed its own row on its computer (the stream of that thread says so before the lists do):
    * the row of the merged lists takes it now, keeping its place. A thread not listed yet comes with the lists.
    */
+  /** That computer and this one, with how that computer names computers (`RoutedClient.names`). */
+  private context(node: NodeId): QualifyContext {
+    const self = this.options.self()
+    const names = this.options.client.names?.(node)
+    return { node, ...(self ? { self } : {}), ...(names ? { names } : {}) }
+  }
+
   applyMetadata(node: NodeId, thread: Json): void {
     const c = this.computersByNode.get(node)
     if (!c || !this.options.enabled()) return
     const found = qualifyRoutedEvent(
       'thread.metadata',
       { thread },
-      { node, self: this.options.self() }
+      this.context(node)
     )
     const qualified = isRecord(found) && isRecord(found.thread) ? found.thread : undefined
     const known =
@@ -1566,10 +1570,7 @@ export class MergedLists implements RemoteListsPort {
           { query, limit, ...(perThread ? { perThread } : {}), ...(titlesOnly ? { titlesOnly } : {}) },
           { signal }
         )
-        const found = qualifyRoutedResult('threads.search', raw, {
-          node: c.node,
-          self: this.options.self()
-        })
+        const found = qualifyRoutedResult('threads.search', raw, this.context(c.node))
         const results = isRecord(found) && Array.isArray(found.results) ? found.results : []
         return results
           .filter(isRecord)
@@ -1778,7 +1779,7 @@ export class MergedLists implements RemoteListsPort {
         { roots: identity.roots, remotes: identity.remotes },
         { signal: AbortSignal.timeout(30_000) }
       )
-      const found = qualifyRoutedResult('projects.match', raw, { node: c.node, self: this.options.self() })
+      const found = qualifyRoutedResult('projects.match', raw, this.context(c.node))
       return {
         remote: isRecord(found) && typeof found.projectId === 'string' ? found.projectId : null,
         weak: isRecord(found) && found.weak === true,

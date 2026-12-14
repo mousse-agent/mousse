@@ -202,8 +202,14 @@ export class AttachedThreads {
     return false
   }
 
-  private context(node: NodeId): QualifyContext {
-    return { node, self: this.options.self() }
+  private context(node: NodeId, names = this.options.client.names?.(node)): QualifyContext {
+    return { node, self: this.options.self(), ...(names ? { names } : {}) }
+  }
+
+  /** What `qualify` makes of a read, named again when the names it used lacked a computer (`RoutedClient.withNames`). */
+  private named<T>(node: NodeId, qualify: (context: QualifyContext) => T): Promise<T> | T {
+    const client = this.options.client
+    return client.withNames ? client.withNames(node, (names) => qualify(this.context(node, names))) : qualify(this.context(node))
   }
 
   // ------------------------------------------------------------------ leases
@@ -872,7 +878,7 @@ export class AttachedThreads {
       // Events with a higher number than this are not in the snapshot; the ones up to it are.
       revision: attachment.revision || this.sequence()
     }
-    const result = qualifyRoutedResult('thread.snapshot', body, this.context(node)) as Json
+    const result = (await this.named(node, (context) => qualifyRoutedResult('thread.snapshot', body, context))) as Json
     // A window that reads the thread is told whether what it shows may be out of date, a current copy too: it may hold
     // a cached one from before this daemon started, or have missed the event that cleared it.
     this.tellFreshness(attachment, attachment.stale === true || (online && !!attachment.handle && !attachment.replica))
@@ -931,7 +937,7 @@ export class AttachedThreads {
       }
     }
     return {
-      ...(qualifyRoutedResult('thread.snapshot', whole, this.context(node)) as Json),
+      ...((await this.named(node, (context) => qualifyRoutedResult('thread.snapshot', whole, context))) as Json),
       revision: this.sequence()
     }
   }

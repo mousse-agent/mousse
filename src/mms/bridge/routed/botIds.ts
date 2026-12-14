@@ -1,6 +1,7 @@
 import { isQualifiedId, parseQualifiedId, qualifyId } from '../../../shared/threadRef'
 import { qualifyThreadLinks } from '../../../shared/bridge/routedIds'
 import { botMessageFrom } from '../../../shared/bots/personal/botMessages'
+import type { NodeNames } from '../../../shared/bridge/nodeNames'
 
 const isRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value)
 
@@ -21,6 +22,11 @@ export interface BotIdsHere {
    * node of one of its pairings, else undefined.
    */
   computerOf?(key: string): string | 'self' | undefined
+  /**
+   * How the bot's computer's node ids map to this computer's (`nodeNames.ts`, the new networking): a thread id or link
+   * that names a computer is translated. Absent: node ids are the same on both.
+   */
+  names?: NodeNames
 }
 
 /**
@@ -46,7 +52,12 @@ function qualify(at: Context, value: unknown, key: string, depth: number): unkno
     if (!value || !(key === 'botId' || THREAD_KEYS.has(key))) return value
     const qualified = parseQualifiedId(value)
     if (!qualified) return qualifyId(at.node, value)
-    return THREAD_KEYS.has(key) && at.self && qualified.node === at.self ? qualified.id : value
+    if (!THREAD_KEYS.has(key)) return value
+    if (at.names) {
+      const here = at.names.incoming(qualified.node)
+      return here === null ? qualified.id : here === undefined ? value : qualifyId(here, qualified.id)
+    }
+    return at.self && qualified.node === at.self ? qualified.id : value
   }
   if (Array.isArray(value)) return value.map((item) => qualify(at, item, key, depth + 1))
   if (!isRecord(value)) return value
@@ -80,9 +91,9 @@ function botWords(at: Context, value: Record<string, unknown>): { text: string; 
   // Another bot's message, quoted in this bot's chat: that bot may run on another computer, whose threads its links name.
   if (typeof value.id === 'string' && botMessageFrom({ id: value.id, text: value.text })) return undefined
   const { text, plainFrom } = value
-  if (typeof plainFrom !== 'number') return { text: qualifyThreadLinks(text, at.node) }
-  const said = qualifyThreadLinks(text.slice(0, plainFrom), at.node)
-  return { text: said + qualifyThreadLinks(text.slice(plainFrom), at.node), plainFrom: said.length }
+  if (typeof plainFrom !== 'number') return { text: qualifyThreadLinks(text, at.node, at.names) }
+  const said = qualifyThreadLinks(text.slice(0, plainFrom), at.node, at.names)
+  return { text: said + qualifyThreadLinks(text.slice(plainFrom), at.node, at.names), plainFrom: said.length }
 }
 
 /**

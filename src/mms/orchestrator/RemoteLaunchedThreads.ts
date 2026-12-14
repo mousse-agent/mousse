@@ -1,6 +1,6 @@
 import { ROUTED_AGENT_ARCHIVE_SINCE, ROUTED_AGENT_FORK_SINCE, ROUTED_AGENT_BOT_KEY, ROUTED_AGENT_CHAIN_KEY, ROUTED_AGENT_KEY, ROUTED_HELD_SEND_METHOD, ROUTED_AGENT_READ, ROUTED_RUN_WAIT_MAX_MS, type RoutedAgentBot, type RoutedAgentMark } from '../../shared/bridge/routed'
 import type { ComputerStatusKind } from '../../shared/netEngine/computerStatus'
-import { outgoingMessageText, qualifyRoutedResult, ROUTED_THREAD_ID_KEYS } from '../../shared/bridge/routedIds'
+import { outgoingMessageText, qualifyRoutedResult, ROUTED_THREAD_ID_KEYS, type QualifyContext } from '../../shared/bridge/routedIds'
 import { ensureQualified, parseQualifiedId, qualifyId } from '../../shared/threadRef'
 import { DomainRpcError } from '../protocol/domainRegistry'
 import type { RemoteComputersPort } from '../protocol/remoteComputersPort'
@@ -392,7 +392,16 @@ export class RemoteLaunchedThreads {
   /** A result named as this computer names things: that computer's threads qualified, this computer's own plain. */
   private named(node: string, method: string, value: unknown): unknown {
     const self = this.deps.port()?.self?.()
-    return localized(qualifyRoutedResult(method, value, { node, ...(self ? { self } : {}) }), self)
+    const names = this.deps.port()?.names?.(node)
+    return localized(qualifyRoutedResult(method, value, { node, ...(self ? { self } : {}), ...(names ? { names } : {}) }), self)
+  }
+
+  /** This computer and `node`, for a message sent there: how `node` names computers is read first (`outgoingMessageText`). */
+  private async sendContext(node: string): Promise<QualifyContext> {
+    const port = this.deps.port()
+    const self = port?.self?.()
+    const names = await port?.namesFor?.(node)
+    return { node, ...(self ? { self } : {}), ...(names ? { names } : {}) }
   }
 
   private async read(target: Pick<RemoteTarget, 'node' | 'computer' | 'remoteThreadId' | 'record'>, method: string, params: Record<string, unknown>, what: string, options: { signal?: AbortSignal; known?: boolean } = {}): Promise<{ value: unknown }> {
@@ -638,14 +647,13 @@ export class RemoteLaunchedThreads {
    * `chain`, a message past the limit is held there for a person (`held`, issue #2045); without it, it is refused.
    */
   async send(target: RemoteTarget, input: { content: string }, options: { clientRequestId: string; mark: RoutedAgentMark; bot?: RoutedAgentBot; chain?: string }): Promise<RemoteSent | RemoteHeld | RemoteUncertain> {
-    const self = this.deps.port()?.self?.()
     // A later message from here is new work: a Stop still on its way there from before must not end it.
     if (target.record?.stop?.state === 'pending') this.deps.records.settleStop(target.record.creationKey, target.record.stop.key, 'expired', 'A later message from this computer superseded it.')
     let result: unknown
     try {
       result = await this.call(target, 'orchestrator.send', {
         threadId: target.remoteThreadId,
-        content: outgoingMessageText(input.content, { node: target.node, ...(self ? { self } : {}) }),
+        content: outgoingMessageText(input.content, await this.sendContext(target.node)),
         clientRequestId: options.clientRequestId,
         // A personal bot's message: that computer shows its name and face (one from before it, the agent label).
         ...(options.bot ? { [ROUTED_AGENT_BOT_KEY]: options.bot } : {}),
@@ -699,12 +707,11 @@ export class RemoteLaunchedThreads {
 
   /** A note (`thread_send` intent note): a marked `orchestrator.steer` there. What the owner refuses is thrown with its code. */
   async steer(target: RemoteTarget, runId: string, text: string, options: { clientRequestId: string; mark: RoutedAgentMark }): Promise<{ status: 'accepted'; runId: string } | { status: 'ignored'; reason: string; runId?: string } | RemoteUncertain> {
-    const self = this.deps.port()?.self?.()
     let result: unknown
     try {
       result = await this.call(target, 'orchestrator.steer', {
         threadId: target.remoteThreadId,
-        text: outgoingMessageText(text, { node: target.node, ...(self ? { self } : {}) }),
+        text: outgoingMessageText(text, await this.sendContext(target.node)),
         runId,
         clientRequestId: options.clientRequestId,
         [ROUTED_AGENT_KEY]: options.mark
@@ -870,7 +877,10 @@ export class RemoteLaunchedThreads {
       const plain = parseQualifiedId(thread.id)?.id ?? thread.id
       const lineage = isRecord(thread.lineage) ? thread.lineage : undefined
       const startedFrom = isRecord(thread.startedFrom) ? thread.startedFrom : undefined
-      const startedByAgentHere = Boolean(self && startedFrom?.node === self && isRecord(startedFrom.agent))
+      // `node` is that computer's name for the one that started it: this one when it translates to a plain id.
+      const names = this.deps.port()?.names?.(target.node)
+      const startedHere = typeof startedFrom?.node === 'string' && (names ? names.incoming(startedFrom.node) === null : !!self && startedFrom.node === self)
+      const startedByAgentHere = Boolean(startedHere && isRecord(startedFrom?.agent))
       threads.push({
         id: qualifyId(target.node, plain),
         name: typeof thread.name === 'string' ? thread.name : '',

@@ -820,6 +820,11 @@ export class BridgeProfileService {
       enabled: () => this.bridgeThreadsOn(),
       hub: this.hub,
       signal: this.routerStop.signal,
+      // The engine's pairings, to translate the node ids in links between this computer's names and another's.
+      endpoints: {
+        endpointOf: (node) => services.netEngine?.endpointOf(node as NodeId),
+        nodeOfEndpoint: (endpoint) => services.netEngine?.nodeOfEndpoint(endpoint)
+      },
       resolveArtifact: (node, session, value, rpc, method, signal) =>
         this.artifacts.resolveRouted(
           value,

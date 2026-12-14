@@ -19,7 +19,7 @@ export interface AttachedBotsOptions {
   /** Tells this computer's windows. */
   emit(type: AttachedBotEvent, data: Record<string, unknown>): void
   /** How this computer names the computers the bot's computer names (`qualifyBotResult`). */
-  here?(): BotIdsHere
+  here?(node: string): BotIdsHere
 }
 
 interface Held {
@@ -170,8 +170,8 @@ export class AttachedBots {
         held.rows = told?.rows
         this.emitUsage(held)
       },
-      message: (message) => this.options.emit('bots.message', { botId: qualified, message: qualifyBotResult(node, message, this.options.here?.()) as Record<string, unknown> }),
-      row: (bot) => this.options.emit('bots.changed', { botId: qualified, bot: qualifyBotResult(node, { ...bot, id: qualified }, this.options.here?.()) as Record<string, unknown> }),
+      message: (message) => this.options.emit('bots.message', { botId: qualified, message: qualifyBotResult(node, message, this.options.here?.(node)) as Record<string, unknown> }),
+      row: (bot) => this.options.emit('bots.changed', { botId: qualified, bot: qualifyBotResult(node, { ...bot, id: qualified }, this.options.here?.(node)) as Record<string, unknown> }),
       // The stream opened, or opened again: a window that shows the chat reads it again, for what came while it was shut.
       snapshot: () => this.options.emit('bots.changed', { botId: qualified, reread: true }),
       delta: (type, data) => {
@@ -186,7 +186,7 @@ export class AttachedBots {
             role: data.role,
             ...(typeof data.kind === 'string' ? { kind: data.kind } : {}),
             // The bot's words as they are written: its plain thread links name threads of its computer (`botIds.ts`).
-            ...(typeof data.text === 'string' ? { text: qualifyThreadLinks(data.text, node) } : {}),
+            ...(typeof data.text === 'string' ? { text: qualifyThreadLinks(data.text, node, this.options.here?.(node).names) } : {}),
             added: data.added,
             ...(typeof data.timestamp === 'string' ? { timestamp: data.timestamp } : {})
           })

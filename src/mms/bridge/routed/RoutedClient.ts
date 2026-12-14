@@ -23,6 +23,7 @@ import {
   type RoutedStreamOpened
 } from '../../../shared/bridge/routed'
 import { qualifyRoutedResult } from '../../../shared/bridge/routedIds'
+import { nodeNames, parseComputerNames, type ComputerNames, type EndpointsHere, type NodeNames } from '../../../shared/bridge/nodeNames'
 import { ROUTED_FILES_KEY, ROUTED_VIDEO_FILES_SINCE, threadFilesHaveVideo } from '../../../shared/bridge/threadFiles'
 import { isBotFileAccessRefusalReason } from '../../../shared/bots/personal/fileAccess'
 import { REMOTE_BOT_LARGE_FILE_BYTES } from '../../../shared/bots/personal/remoteFiles'
@@ -111,7 +112,14 @@ export interface RoutedClientDeps {
   /** Ends every wait when the profile closes. */
   signal: AbortSignal
   delay?: (ms: number, signal: AbortSignal) => Promise<void>
+  /** This computer's own node id. */
+  self?(): string | undefined
+  /** This computer's endpoints of its pairings (`NetEngineService`), to translate node ids (`names`). Absent: none are. */
+  endpoints?: EndpointsHere
 }
+
+/** The shortest time between two reads of a computer's names because a link named a computer they lack. */
+const NAMES_REREAD_MS = 10_000
 
 export interface RoutedCallOptions {
   /** The request id of the caller: a retry of the same request reaches the same execution. */
@@ -208,6 +216,10 @@ export class RoutedClient {
   /** The last message call to each thread of each computer (`ORDERED_SENDS`): the next one waits for it. */
   private readonly lastSend = new Map<string, Promise<void>>()
   private readonly sleep: (ms: number, signal: AbortSignal) => Promise<void>
+  /** What each computer last said of how it names computers (`net.info`'s `names`), with the session it said it on. */
+  private readonly computerNames = new Map<NodeId, { names: ComputerNames; session: BridgeClient }>()
+  /** When each computer's names were last read again for an id they lacked (`NAMES_REREAD_MS`). */
+  private readonly namesReread = new Map<NodeId, number>()
 
   constructor(private readonly deps: RoutedClientDeps) {
     this.sleep = deps.delay ?? delay
@@ -249,6 +261,9 @@ export class RoutedClient {
             deadlineMs: 10_000,
             signal: this.deps.signal
           })) as { routed?: unknown; bots?: unknown; replyBlob?: unknown } | null
+          const names = parseComputerNames((info as { names?: unknown } | null)?.names)
+          if (names) this.computerNames.set(node, { names, session })
+          else if (this.computerNames.get(node)?.session === session) this.computerNames.delete(node)
           const routed = versionsIn(info?.routed)
           return routed
             ? {
@@ -267,6 +282,52 @@ export class RoutedClient {
       held.catch(() => this.infoCache.delete(session))
     }
     return held
+  }
+
+  /**
+   * How `node`'s node ids map to this computer's (`nodeNames.ts`), from what it last said in `net.info`, which every
+   * call reads first. Undefined for a computer that says none (the first networking, whose ids are the same everywhere,
+   * or an older Mousse): its ids pass as written. An id it lacks reads its names again (`missed` instead, when given).
+   */
+  names(node: NodeId, missed?: () => void): NodeNames | undefined {
+    const held = this.computerNames.get(node)
+    const here = this.deps.endpoints
+    if (!held || !here) return undefined
+    return nodeNames(node, held.names, this.deps.self?.(), here, missed ?? (() => void this.rereadNames(node)))
+  }
+
+  /**
+   * `qualify` run with `node`'s names, read first when no call has read them yet; when they lack an id it met (a
+   * computer it paired since this session read them), they are read again and it runs once more, so what is read or
+   * sent now is named right.
+   */
+  async withNames<T>(node: NodeId, qualify: (names: NodeNames | undefined) => T): Promise<T> {
+    if (!this.computerNames.has(node)) await this.namesFor(node)
+    let missed = false
+    const first = qualify(this.names(node, () => (missed = true)))
+    if (!missed || !(await this.rereadNames(node))) return first
+    return qualify(this.names(node))
+  }
+
+  /** `names`, read first when no call to `node` has read them on its session yet (a message that is sent first). */
+  async namesFor(node: NodeId): Promise<NodeNames | undefined> {
+    try {
+      await this.versions(node)
+    } catch {
+      // Unreachable: the call that follows says why.
+    }
+    return this.names(node)
+  }
+
+  /** Reads `node`'s names again, at most once in `NAMES_REREAD_MS`; whether they were read. */
+  private async rereadNames(node: NodeId): Promise<boolean> {
+    const held = this.computerNames.get(node)
+    const now = Date.now()
+    const last = this.namesReread.get(node)
+    if (!held || (last !== undefined && now - last < NAMES_REREAD_MS)) return false
+    this.namesReread.set(node, now)
+    this.infoCache.delete(held.session)
+    return this.info(node, held.session).then(() => true, () => false)
   }
 
   /** The keys of a call that the owner's version of the row accepts; the first it does not know, or undefined. */

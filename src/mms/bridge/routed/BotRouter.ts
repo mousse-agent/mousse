@@ -48,6 +48,7 @@ import type { RemoteBotMessage } from '../remote/RemoteBots'
 import { AttachedBots, type AttachedBotEvent } from './attachedBots'
 import { qualifyBotResult, type BotIdsHere } from './botIds'
 import { outgoingMessageText } from '../../../shared/bridge/routedIds'
+import type { NodeNames } from '../../../shared/bridge/nodeNames'
 import { computerOffline, computerOutdated, notAvailableRemotely, onlyThisComputer, routesForPerson, translateNetError, type ComputerRef } from './computerErrors'
 import type { RemoteBotRegistry, RemoteBotRow } from './RemoteBotRegistry'
 import type { BotSummary } from '../../../shared/bots/personal/chat'
@@ -232,7 +233,7 @@ export interface BotRouterOptions {
    */
   carried?(node: string, botId: string): BotTagDelivery[]
   /** Calls to other computers, on the transport their threads use (`ThreadRouter.client`). */
-  client: Pick<RoutedClient, 'callBot' | 'botVersions' | 'takesBotSends' | 'sendToBot'>
+  client: Pick<RoutedClient, 'callBot' | 'botVersions' | 'takesBotSends' | 'sendToBot'> & Partial<Pick<RoutedClient, 'names' | 'withNames'>>
   /** The other computers' bots as this one lists them, with the copies of their chats. */
   registry: Pick<RemoteBotRegistry, 'row' | 'rows' | 'onChange'> &
     Partial<Pick<RemoteBotRegistry, 'computers' | 'levelOn' | 'levelProblemOn' | 'levelRefused'>> & {
@@ -334,7 +335,7 @@ export class BotRouter implements BotRouterPort {
       },
       onChange: (listener) => options.registry.onChange(listener),
       emit: options.emit,
-      here: () => this.here()
+      here: (node) => this.here(node)
     })
     this.grants = new ChatGrants({
       now: () => this.now(),
@@ -371,8 +372,7 @@ export class BotRouter implements BotRouterPort {
   list(ctx: HandlerContext): BotSummary[] {
     if (!routesForPerson(ctx.connection)) throw onlyThisComputer()
     const registry = this.options.registry
-    const here = this.here()
-    return registry.rows().map((row) => windowRow(row, registry.levelOn?.(row.node), registry.levelProblemOn?.(row.node), here))
+    return registry.rows().map((row) => windowRow(row, registry.levelOn?.(row.node), registry.levelProblemOn?.(row.node), this.here(row.node)))
   }
 
   /**
@@ -595,7 +595,7 @@ export class BotRouter implements BotRouterPort {
       resolvedTarget === 'this_computer'
         ? imported.bot
         : {
-            ...(qualifyBotResult(resolvedTarget, imported.bot, this.here()) as BotSummary),
+            ...(qualifyBotResult(resolvedTarget, imported.bot, this.here(resolvedTarget)) as BotSummary),
             id: qualifyId(resolvedTarget, rawBotId),
             lives: { node: resolvedTarget, name: this.options.name(resolvedTarget), level: 'full' }
           }
@@ -684,7 +684,9 @@ export class BotRouter implements BotRouterPort {
     // reply, read back here) never takes them for threads of its own (`outgoingMessageText`, as for a thread's message).
     if (sending && typeof owner.text === 'string') {
       const self = this.selfNode()
-      owner.text = outgoingMessageText(owner.text, { node, ...(self ? { self } : {}) })
+      const text = owner.text
+      const sent = (names: NodeNames | undefined) => outgoingMessageText(text, { node, ...(self ? { self } : {}), ...(names ? { names } : {}) })
+      owner.text = this.options.client.withNames ? await this.options.client.withNames(node, sent) : sent(undefined)
     }
     // This computer takes offered messages (issue #2490): said with the owner's message to a bot's computer that takes the
     // word (`bots.chat.send` version 3), so a chat turn it starts may offer one here; from version 4 it also hears what
@@ -750,7 +752,7 @@ export class BotRouter implements BotRouterPort {
         throw new DomainRpcError('invalid_params', BOT_SETUP_REFUSALS[reason](params), (error as { details?: unknown }).details)
       throw error
     }
-    return { result: qualifyBotResult(node, raw, this.here()) }
+    return { result: await this.named(node, raw) }
   }
 
   /**
@@ -1242,7 +1244,7 @@ export class BotRouter implements BotRouterPort {
       const file = files[index]
       if (file && typeof copy.path === 'string') void this.options.files?.seed(node, botId, copy.path, file.name, file.path).catch(() => undefined)
     })
-    return qualifyBotResult(node, raw, this.here())
+    return this.named(node, raw)
   }
 
   /** A message's files to a computer from before sends: each goes up ahead of it (`bots.stage`), then the message names them. */
@@ -1432,7 +1434,7 @@ export class BotRouter implements BotRouterPort {
         write: false,
         signal: lifetime ? AbortSignal.any([lifetime, wait]) : wait
       })
-      return qualifyBotResult(node, raw, this.here())
+      return this.named(node, raw)
     } catch (error) {
       const code = error instanceof DomainRpcError ? error.code : undefined
       const away = isUnreachedCode(code) || code === 'deadline_exceeded' || (code === 'cancelled' && wait.aborted)
@@ -1448,7 +1450,7 @@ export class BotRouter implements BotRouterPort {
     let messages: RemoteBotMessage[] = this.options.registry.chats.messages(node, botId)
     if (typeof owner.beforeSeq === 'number') messages = messages.filter((message) => message.seq < (owner.beforeSeq as number))
     if (typeof owner.limit === 'number') messages = messages.slice(-owner.limit)
-    return { messages: qualifyBotResult(node, messages, this.here()), stale: true }
+    return { messages: qualifyBotResult(node, messages, this.here(node)), stale: true }
   }
 
   async focus(ctx: HandlerContext, botId: string, focused: boolean): Promise<{ routed: boolean; focused: boolean }> {
@@ -1477,12 +1479,20 @@ export class BotRouter implements BotRouterPort {
     return { routed: true, focused: true }
   }
 
-  /** How this computer names the computers a bot's computer names (`qualifyBotResult`). */
-  private here(): BotIdsHere {
+  /** A bot call's result as this computer names it, named again when the names lacked a computer (`RoutedClient.withNames`). */
+  private async named(node: string, value: unknown): Promise<unknown> {
+    const client = this.options.client
+    if (!client.withNames) return qualifyBotResult(node, value, this.here(node))
+    return client.withNames(node as NodeId, (names) => qualifyBotResult(node, value, this.here(node, names)))
+  }
+
+  /** How this computer names the computers the bot's computer `node` names (`qualifyBotResult`). */
+  private here(node: string, names = this.options.client.names?.(node as NodeId)): BotIdsHere {
     const computerOf = this.options.computerOf
     return {
       self: this.selfNode(),
-      ...(computerOf ? { computerOf: (key: string) => { try { return computerOf(key) } catch { return undefined } } } : {})
+      ...(computerOf ? { computerOf: (key: string) => { try { return computerOf(key) } catch { return undefined } } } : {}),
+      ...(names ? { names } : {})
     }
   }
 

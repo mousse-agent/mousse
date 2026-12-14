@@ -101,6 +101,7 @@ import type {
   TunnelLink
 } from './contracts'
 import { isEngineCaller, v1Caller, type RpcCaller } from './contracts'
+import type { ComputerNames } from '../../shared/bridge/nodeNames'
 import { checkNodePolicy } from './checkNodePolicy'
 import type { SpaceJoinAdmissionPort } from './enrollment/quarantine'
 import { systemClock } from './clock'
@@ -855,7 +856,10 @@ export class NetService {
           botFileBlob: BOT_FILE_BLOB_VERSION,
           // Its channel and whether it updates itself, so another computer can say how to update it. Absent: an
           // older computer, which is never assumed either way, and a caller this computer blocks.
-          ...(this.options.selfUpdate && !policy.isBlocked(context.caller.node) ? { update: this.selfUpdateNow() } : {})
+          ...(this.options.selfUpdate && !policy.isBlocked(context.caller.node) ? { update: this.selfUpdateNow() } : {}),
+          // To one of its engine pairings, how it names computers (`ComputerNames`): each computer names the others its
+          // own way, so the caller translates the node ids in the links it reads from here and sends here.
+          ...this.computerNamesFor(context.caller, identity.self()?.node)
         })
       })
       this.registerUpdateMethods(rpc)
@@ -1820,6 +1824,16 @@ export class NetService {
   /** The engine service's policy for its callers on this runtime's dispatcher; unset, engine callers are refused. */
   setEngineAuthorizer(authorize: NetService['engineAuthorizer']): void {
     this.engineAuthorizer = authorize
+  }
+  /** The engine's serving pairings, by this computer's node id for each, with their helper identity; unset, none. */
+  private engineEndpoints?: () => Record<string, string>
+  setEngineEndpoints(endpoints: NetService['engineEndpoints']): void {
+    this.engineEndpoints = endpoints
+  }
+  /** `net.info`'s `names` (`ComputerNames`), for an engine caller only: the owner's own devices. */
+  private computerNamesFor(caller: RpcCaller, self: string | undefined): { names?: ComputerNames } {
+    if (!self || !this.engineEndpoints || !isEngineCaller(caller)) return {}
+    return { names: { self, you: caller.node, peers: this.engineEndpoints() } }
   }
   /**
    * The engine's editor tunnels (Phase 1b §9.2), while its service runs: an editor connection to one of its pairings

@@ -17,6 +17,7 @@ import {
   unqualifyRoutedParams,
   type QualifyContext
 } from '../../../shared/bridge/routedIds'
+import type { NodeNames } from '../../../shared/bridge/nodeNames'
 import type { NodeDelegation, NodeId, Roster } from '../../../shared/net'
 import { isId } from '../../../shared/net'
 import { routedFilesSupport, type RoutedFilesSupport } from '../../../shared/bridge/threadFiles'
@@ -127,6 +128,8 @@ export interface ThreadRouterOptions {
   resolveArtifact?: RoutedClientDeps['resolveArtifact']
   /** Tests inject a client with other timings. */
   client?: RoutedClient
+  /** This computer's endpoints of its pairings, to translate the node ids in links (`RoutedClientDeps.endpoints`). */
+  endpoints?: RoutedClientDeps['endpoints']
   /** How long a thread nobody has in view stays attached (default 10 minutes). */
   idleMs?: number
   /** Threads attached at once per computer (default 16) and in all (default 32). */
@@ -164,6 +167,8 @@ export class ThreadRouter implements ThreadRouterPort {
         computer: (node) => this.computer(node),
         signal: options.signal,
         resolveArtifact: options.resolveArtifact,
+        self: () => this.selfNode(),
+        ...(options.endpoints ? { endpoints: options.endpoints } : {}),
         stager: new RoutedStager({
           identity: net.runtime().identity,
           keys: net.runtime().keys,
@@ -298,7 +303,10 @@ export class ThreadRouter implements ThreadRouterPort {
     }
     if (!row) throw notAvailableRemotely(computer, method)
     const context: QualifyContext = { node, self: this.selfNode() }
-    const owner = this.ownerParams(method, row, split.params, context)
+    // A message's text names computers as the owner names them (`outgoingMessageText`, `RoutedClient.withNames`). A
+    // client a test stands in may not have them.
+    const shaped = (names: NodeNames | undefined) => this.ownerParams(method, row, split.params, names ? { ...context, names } : context)
+    const owner = MESSAGE_TEXT_PARAMS[method] && this.client.withNames ? await this.client.withNames(node, shaped) : shaped(undefined)
     // The command line routes as it works here: no discarding on a delete, a first message sent unbound, and no answer to a
     // held chain. Only a window's call carries what a window adds.
     const fromWindow = ctx.connection.clientType === 'gui'
@@ -373,7 +381,8 @@ export class ThreadRouter implements ThreadRouterPort {
     if (method.startsWith('pty.')) this.readTerminals(node, method, row, owner, raw, fence)
     // A person's send from here moves the thread to the front of its group, as it does on its own computer.
     if (SENDS.has(method) && typeof params.threadId === 'string') this.lists?.noteSent(params.threadId)
-    let result = qualifyRoutedResult(method, raw, context)
+    const named = (names: NodeNames | undefined) => qualifyRoutedResult(method, raw, names ? { ...context, names } : context)
+    let result = this.client.withNames ? await this.client.withNames(node, named) : named(undefined)
     if (isRecord(result)) result = this.withListedThreads(node, this.withLocalLists(ctx, method, result))
     // The automation a change answers with is named the way this computer names it.
     if (method.startsWith('scheduled.') && isRecord(result) && isRecord(result.job) && typeof result.job.id === 'string')

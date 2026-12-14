@@ -12,6 +12,7 @@
 import { ensureQualified, parseQualifiedId, qualifyId } from '../threadRef'
 import { BOT_TAG } from '../botLink'
 import { withArchivedAt } from '../archivedAt'
+import type { NodeNames } from './nodeNames'
 
 /** Fields that hold a thread id, wherever they are in a result or an event. */
 export const ROUTED_THREAD_ID_KEYS: readonly string[] = [
@@ -175,6 +176,11 @@ export interface QualifyContext {
   node: string
   /** This computer, whose own project ids stay as they are. */
   self?: string
+  /**
+   * How the owner's node ids and this computer's map to each other (`nodeNames.ts`), on the new networking, where each
+   * computer names the others its own way. Absent: node ids are the same on both, and the ids pass as they are.
+   */
+  names?: NodeNames
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -187,15 +193,31 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  */
 function incomingReferenceId(id: string, context: QualifyContext): string {
   const parsed = parseQualifiedId(id)
-  if (parsed) return parsed.node === context.self ? parsed.id : id
-  return qualifyId(context.node, id)
+  if (!parsed) return qualifyId(context.node, id)
+  if (!context.names) return parsed.node === context.self ? parsed.id : id
+  return renamed(parsed, context.names.incoming(parsed.node), id)
+}
+
+/** A qualified id with its node translated (`NodeNames`): plain for `null`, as written when it can't be told. */
+function renamed(parsed: { node: string; id: string }, node: string | null | undefined, written: string): string {
+  if (node === null) return parsed.id
+  return node === undefined ? written : qualifyId(node, parsed.id)
+}
+
+/** An id field of the owner's, as this computer names it: its own ids qualified, one that names a computer translated. */
+function incomingId(id: string, context: QualifyContext): string {
+  return context.names && parseQualifiedId(id) ? incomingReferenceId(id, context) : ensureQualified(context.node, id)
 }
 
 /** The id a reference carries to the owner: its own ids are plain, and this computer's are qualified with it. */
 function outgoingReferenceId(id: string, context: QualifyContext): string {
   const parsed = parseQualifiedId(id)
-  if (parsed) return parsed.node === context.node ? parsed.id : id
-  return context.self ? qualifyId(context.self, id) : id
+  if (parsed) {
+    if (!context.names) return parsed.node === context.node ? parsed.id : id
+    return renamed(parsed, context.names.outgoing(parsed.node), id)
+  }
+  if (!context.self) return id
+  return qualifyId((context.names && context.names.outgoing(context.self)) || context.self, id)
 }
 
 /**
@@ -206,6 +228,19 @@ function outgoingReferenceId(id: string, context: QualifyContext): string {
  */
 function linkId(id: string, writer: string | undefined): string {
   return parseQualifiedId(id) || !writer ? id : qualifyId(writer, id)
+}
+
+/**
+ * A thread link from the owner: with `names` (each computer names the others its own way) its computer is translated as a
+ * reference's is, so a link to a thread here comes plain; without, `linkId`.
+ */
+function incomingLinkId(id: string, context: QualifyContext): string {
+  return context.names ? incomingReferenceId(id, context) : linkId(id, context.node)
+}
+
+/** A thread link to the owner, the other way round. */
+function outgoingLinkId(id: string, context: QualifyContext): string {
+  return context.names ? outgoingReferenceId(id, context) : linkId(id, context.self)
 }
 
 function mapReferenceText(
@@ -246,12 +281,15 @@ function mapThreadLinks(content: string, map: (id: string) => string): string {
  * computer that wrote it (`writer`), so the chat here draws that computer's bot. A tag that names its computer keeps it;
  * any other bot link stays as written.
  */
-function qualifyBotTags(content: string, writer: string): string {
+function qualifyBotTags(content: string, writer: string, names?: NodeNames): string {
   if (!content.includes('mousse://bot/')) return content
   return content.replace(BOT_TAG, (whole, _name: string, id: string) => {
-    if (parseQualifiedId(id)) return whole
+    const parsed = parseQualifiedId(id)
+    // With `names`, a tag that names a computer is translated like a thread link (`incomingReferenceId`).
+    const next = !parsed ? qualifyId(writer, id) : names ? renamed(parsed, names.incoming(parsed.node), id) : id
+    if (next === id) return whole
     const at = whole.lastIndexOf(`mousse://bot/${id}`)
-    return `${whole.slice(0, at)}mousse://bot/${qualifyId(writer, id)}${whole.slice(at + 'mousse://bot/'.length + id.length)}`
+    return `${whole.slice(0, at)}mousse://bot/${next}${whole.slice(at + 'mousse://bot/'.length + id.length)}`
   })
 }
 
@@ -261,15 +299,15 @@ function qualifyBotTags(content: string, writer: string): string {
  */
 function qualifyReferenceText(content: string, context: QualifyContext, links: boolean): string {
   const named = mapReferenceText(content, (id) => incomingReferenceId(id, context))
-  return links ? qualifyBotTags(mapThreadLinks(named, (id) => linkId(id, context.node)), context.node) : named
+  return links ? qualifyBotTags(mapThreadLinks(named, (id) => incomingLinkId(id, context)), context.node, context.names) : named
 }
 
 /**
  * Text a bot of another computer wrote (`botIds.ts`): its plain thread links named with that computer (`writer`), as in a
  * transcript, so a link to a thread the bot started opens that thread here. A link that names its computer keeps it.
  */
-export function qualifyThreadLinks(content: string, writer: string): string {
-  return mapThreadLinks(content, (id) => linkId(id, writer))
+export function qualifyThreadLinks(content: string, writer: string, names?: NodeNames): string {
+  return mapThreadLinks(content, (id) => incomingLinkId(id, { node: writer, ...(names ? { names } : {}) }))
 }
 
 /**
@@ -279,7 +317,7 @@ export function qualifyThreadLinks(content: string, writer: string): string {
  * thread that is not there, and the owner's agent would take it for one of its own.
  */
 export function outgoingMessageText(content: string, context: QualifyContext): string {
-  return mapThreadLinks(mapReferenceText(content, (id) => outgoingReferenceId(id, context)), (id) => linkId(id, context.self))
+  return mapThreadLinks(mapReferenceText(content, (id) => outgoingReferenceId(id, context)), (id) => outgoingLinkId(id, context))
 }
 
 /** The value at `path`, rewritten in place of a copy; every other part is shared with `value`. */
@@ -317,7 +355,9 @@ function rewriteAt(
 function qualifyStartedFrom(value: Record<string, unknown>, context: QualifyContext): unknown {
   const startedFrom = value.startedFrom
   if (!isRecord(startedFrom) || typeof startedFrom.projectId !== 'string') return value
-  const origin = typeof startedFrom.node === 'string' ? startedFrom.node : undefined
+  const written = typeof startedFrom.node === 'string' ? startedFrom.node : undefined
+  // `node` is the owner's id for that computer: with `names`, as this computer names it (`null`: this one).
+  const origin = written && context.names ? context.names.incoming(written) : written
   if (!origin || origin === context.self || parseQualifiedId(startedFrom.projectId)) return value
   return { ...value, startedFrom: { ...startedFrom, projectId: qualifyId(origin, startedFrom.projectId) } }
 }
@@ -367,7 +407,7 @@ function walk(value: unknown, context: QualifyContext, depth: number, transcript
       typeof inner === 'string' &&
       (ROUTED_THREAD_ID_KEYS.includes(key) || ROUTED_PROJECT_ID_KEYS.includes(key))
     ) {
-      const next = ensureQualified(context.node, inner)
+      const next = incomingId(inner, context)
       if (next !== inner) set(key, next)
       continue
     }
@@ -376,8 +416,8 @@ function walk(value: unknown, context: QualifyContext, depth: number, transcript
     // A reference to a thread or project is identified `thread:<id>` / `project:<id>`.
     if (key === 'reference' && isRecord(inner) && typeof inner.id === 'string') {
       const found = /^(thread|project):(.+)$/.exec(inner.id)
-      const renamed = found ? { ...inner, id: `${found[1]}:${ensureQualified(context.node, found[2])}` } : inner
-      const next = walk(renamed, context, depth + 1, transcript)
+      const named = found ? { ...inner, id: `${found[1]}:${incomingId(found[2], context)}` } : inner
+      const next = walk(named, context, depth + 1, transcript)
       if (next !== inner) set(key, next)
       continue
     }
@@ -386,7 +426,7 @@ function walk(value: unknown, context: QualifyContext, depth: number, transcript
       // A thread from a computer that runs an older Mousse carries its archive time as `settledAt`.
       const named = (item: unknown): unknown =>
         isRecord(item) && typeof item.id === 'string'
-          ? { ...(ID_OBJECT_KEYS[key] === 'thread' ? withArchivedAt(item) : item), id: ensureQualified(context.node, item.id) }
+          ? { ...(ID_OBJECT_KEYS[key] === 'thread' ? withArchivedAt(item) : item), id: incomingId(item.id, context) }
           : item
       const next = walk(Array.isArray(inner) ? inner.map(named) : named(inner), context, depth + 1, transcript)
       if (next !== inner) set(key, next)
@@ -411,6 +451,7 @@ function rewritePaths(
   context: QualifyContext
 ): unknown {
   let out = value
+  // Only qualified here: the walk that follows translates an id that names a computer (`incomingId`), once.
   for (const path of paths?.threads ?? [])
     out = rewriteAt(out, path.split('.'), (id) => ensureQualified(context.node, id))
   for (const path of paths?.projects ?? [])

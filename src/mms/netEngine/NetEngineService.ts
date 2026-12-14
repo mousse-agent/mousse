@@ -2610,6 +2610,11 @@ export class NetEngineService implements EngineDirectoryPort {
     net.setEngineAuthorizer((method, caller, capability) =>
       this.authorizeEngine(method, caller, capability)
     )
+    net.setEngineEndpoints(() => {
+      const named: Record<string, string> = {}
+      for (const row of peers.all()) if (row.endpoint && peers.serving(row.localId)) named[row.localId] = row.endpoint
+      return named
+    })
     net.setEngineEditor({
       owns: (node) => this.started?.editor === editor && !!peers.get(node),
       computers: () => (this.started?.editor === editor ? this.editorComputers() : []),
@@ -2854,6 +2859,7 @@ export class NetEngineService implements EngineDirectoryPort {
     this.dropRefusals()
     clearInterval(started.timer)
     this.options.net.setEngineAuthorizer(undefined)
+    this.options.net.setEngineEndpoints(undefined)
     started.sessions.closeAll('stopped')
   }
 

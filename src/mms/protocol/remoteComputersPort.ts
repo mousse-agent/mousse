@@ -1,4 +1,5 @@
 import type { ComputerStatusKind } from '../../shared/netEngine/computerStatus'
+import type { NodeNames } from '../../shared/bridge/nodeNames'
 /**
  * What remote subagents (issue #469) need from Bridge: the user's other computers and the routed calls
  * that create, drive and read a thread on one of them (`bridge/routed/remoteComputers.ts`). Composed
@@ -31,6 +32,12 @@ export interface RemoteComputersPort {
   computers(): RemoteComputer[] | undefined
   /** This computer's own Net node id, when it has one: an id another computer qualifies with it is one of this computer's. */
   self?(): string | undefined
+  /**
+   * How `node`'s node ids map to this computer's (`RoutedClient.names`), as its last answer said; undefined when ids are
+   * the same on both. `namesFor` reads them first when no call has yet.
+   */
+  names?(node: string): NodeNames | undefined
+  namesFor?(node: string): Promise<NodeNames | undefined>
   /**
    * The qualified ids of the other computers' threads whose id there is `id`, from the lists they share with this one
    * (`RemoteListsPort.locate`): where a plain link written on one of them points. Nothing is asked of any computer.
