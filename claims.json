@@ -211,6 +211,19 @@
       "expiresAt": "2026-12-13T20:47:17.227Z"
     },
     {
+      "task": "pi-tool-catalogue-default-on",
+      "session": "animatrix-k-5fe432",
+      "machine": "animatrix-k",
+      "branch": "pi-tool-catalogue-default-on",
+      "paths": [
+        "src/mms/run/mcp/appTools/threadCatalogue.ts",
+        "tests/run/threadCatalogueCoverage.test.ts",
+        "docs/plans/local-tool-catalogue.md"
+      ],
+      "claimedAt": "2026-12-14T17:25:21.542Z",
+      "expiresAt": "2026-12-14T19:25:21.542Z"
+    },
+    {
       "task": "raise-desktop-file-size-limits",
       "session": "animatrix-k-7c96b6",
       "machine": "animatrix-k",
