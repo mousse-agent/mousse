@@ -374,9 +374,10 @@ export class LocalConnections {
     const model = this.models.getModel(providerId, modelId)
     if (!record || !model) return { ok: false, problem: 'unknown_model', message: 'This model is no longer listed. Refresh, then try again.' }
     const resident = await this.resident(providerId, modelId, signal ? { signal } : {})
-    if (resident === false) return { ok: false, problem: 'cold', message: 'Load this model in its app first; the check never loads one.' }
+    // Short: the row shows it on one line, beside the model's chips.
+    if (resident === false) return { ok: false, problem: 'cold', message: `Load it in ${record.label} first` }
     // A server that cannot say may load the model to answer, and the check never loads one.
-    if (resident !== true) return { ok: false, problem: 'cold', message: `${record.label} does not say whether this model is loaded, so the check cannot run without risking a load.` }
+    if (resident !== true) return { ok: false, problem: 'cold', message: `${record.label} does not say if it is loaded` }
     const bounded = signal ? AbortSignal.any([signal, AbortSignal.timeout(TOOL_CHECK_TIMEOUT_MS)]) : AbortSignal.timeout(TOOL_CHECK_TIMEOUT_MS)
     let outcome: 'passed' | 'failed' | 'cut_off'
     try {

@@ -17,8 +17,12 @@ export interface ClipboardOriginalImage {
   data: Uint8Array
 }
 
-/** Formats that name a copied file: Windows (Explorer and most apps), macOS, Linux desktops. */
-const FILE_FORMATS = ['FileNameW', 'public.file-url', 'text/uri-list', 'x-special/gnome-copied-files'] as const
+/**
+ * Formats that name a copied file: the standard file list (Windows, macOS, and Linux apps that offer it), and the
+ * GNOME list Linux file managers add. Windows' `FileNameW` and macOS' `public.file-url` arrive folded into the
+ * standard list.
+ */
+const FILE_FORMATS = ['text/uri-list', 'x-special/gnome-copied-files'] as const
 /** Formats that carry a picture's JPEG bytes: Windows apps register `JFIF`; macOS and Linux use the type's name. */
 const JPEG_FORMATS = ['JFIF', 'public.jpeg', 'image/jpeg'] as const
 
@@ -33,13 +37,8 @@ export function sniffImageType(bytes: Uint8Array): string | null {
   return null
 }
 
-/** The paths a file format's bytes name: a UTF-16 path (`FileNameW`), or `file://` URLs one per line. */
-export function pathsOf(format: string, raw: Buffer): string[] {
-  if (raw.length === 0) return []
-  if (format === 'FileNameW') {
-    const path = raw.toString('utf16le').split('\0')[0]?.trim() ?? ''
-    return path ? [path] : []
-  }
+/** The local paths a file format's bytes name: `file://` URLs one per line (other lines are skipped). */
+export function pathsOf(raw: Buffer): string[] {
   const paths: string[] = []
   for (const line of raw.toString('utf8').split(/\r?\n/)) {
     const entry = line.replace(/\0/g, '').trim()
@@ -53,10 +52,14 @@ export function pathsOf(format: string, raw: Buffer): string[] {
   return paths
 }
 
-/** The copied picture's own file, when the clipboard names exactly one image file. */
-async function fromFile(formats: ReadonlyMap<string, Buffer>): Promise<ClipboardOriginalImage | null> {
-  for (const format of FILE_FORMATS) {
-    const paths = pathsOf(format, formats.get(format) ?? Buffer.alloc(0))
+/**
+ * The copied picture's own file, when the clipboard names exactly one image file; 'several' when any format names more
+ * than one file, so a picture among them is not taken for the copy.
+ */
+async function fromFile(formats: ReadonlyMap<string, Buffer>): Promise<ClipboardOriginalImage | null | 'several'> {
+  const named = FILE_FORMATS.map((format) => pathsOf(formats.get(format) ?? Buffer.alloc(0)))
+  if (named.some((paths) => paths.length > 1)) return 'several'
+  for (const paths of named) {
     if (paths.length !== 1) continue
     const path = paths[0]!
     try {
@@ -82,13 +85,18 @@ function fromJpeg(formats: ReadonlyMap<string, Buffer>): ClipboardOriginalImage 
   return null
 }
 
-/** Every format the original can come from; src/main/clipboard/systemClipboard.ts reads them all at once. */
+/**
+ * Every format the original can come from, by its OS name; src/main/clipboard/systemClipboard.ts reads them all at
+ * once (`text/uri-list` as the standard type, the others as raw OS formats).
+ */
 export const ORIGINAL_IMAGE_FORMATS: readonly string[] = [...FILE_FORMATS, ...JPEG_FORMATS]
 
 /**
  * The original of the picture in `formats` (each format's raw bytes from one read of the clipboard, empty when it
- * lacks it): its file, else its JPEG bytes; null when only a bitmap is there.
+ * lacks it): its file, else its JPEG bytes; null when only a bitmap is there or several files are named.
  */
 export async function originalImageOf(formats: ReadonlyMap<string, Buffer>): Promise<ClipboardOriginalImage | null> {
-  return (await fromFile(formats)) ?? fromJpeg(formats)
+  const file = await fromFile(formats)
+  if (file === 'several') return null
+  return file ?? fromJpeg(formats)
 }

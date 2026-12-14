@@ -155,7 +155,9 @@ jobs:
           sudo chmod 4755 "$CLI_UNPACKED/chrome-sandbox"
           out=$(xvfb-run --auto-servernum "$CLI_UNPACKED/mousse-cli" --version)
           echo "$out"
-          test "$out" = "mousse-cli $VERSION"
+          # Electron 44's fontconfig prints "Unable to revert mtime: <font folder>" on stdout when the runner's font
+          # folders have no cache id; the version is the last line.
+          test "$(printf '%s\n' "$out" | tail -n 1)" = "mousse-cli $VERSION"
       - name: Scan the packaged apps for secrets and private files
         run: |
           # docs/DEPLOYMENT_GUIDE.md, "Secret and package-content gate".
