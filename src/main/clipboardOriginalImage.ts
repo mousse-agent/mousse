@@ -17,11 +17,6 @@ export interface ClipboardOriginalImage {
   data: Uint8Array
 }
 
-/** What this reads from the system clipboard: one format's raw bytes, empty when the clipboard lacks it. */
-export interface ClipboardFormats {
-  readBuffer(format: string): Buffer
-}
-
 /** Formats that name a copied file: Windows (Explorer and most apps), macOS, Linux desktops. */
 const FILE_FORMATS = ['FileNameW', 'public.file-url', 'text/uri-list', 'x-special/gnome-copied-files'] as const
 /** Formats that carry a picture's JPEG bytes: Windows apps register `JFIF`; macOS and Linux use the type's name. */
@@ -58,14 +53,6 @@ export function pathsOf(format: string, raw: Buffer): string[] {
   return paths
 }
 
-function read(clipboard: ClipboardFormats, format: string): Buffer {
-  try {
-    return clipboard.readBuffer(format)
-  } catch {
-    return Buffer.alloc(0)
-  }
-}
-
 /** The copied picture's own file, when the clipboard names exactly one image file. */
 async function fromFile(formats: ReadonlyMap<string, Buffer>): Promise<ClipboardOriginalImage | null> {
   for (const format of FILE_FORMATS) {
@@ -95,11 +82,13 @@ function fromJpeg(formats: ReadonlyMap<string, Buffer>): ClipboardOriginalImage 
   return null
 }
 
+/** Every format the original can come from; src/main/clipboard/systemClipboard.ts reads them all at once. */
+export const ORIGINAL_IMAGE_FORMATS: readonly string[] = [...FILE_FORMATS, ...JPEG_FORMATS]
+
 /**
- * The original of the picture on the clipboard: its file, else its JPEG bytes; null when only a bitmap is there. Every
- * format is read at once, before any file is opened, so a copy made meanwhile can't mix into the answer.
+ * The original of the picture in `formats` (each format's raw bytes from one read of the clipboard, empty when it
+ * lacks it): its file, else its JPEG bytes; null when only a bitmap is there.
  */
-export async function readClipboardOriginalImage(clipboard: ClipboardFormats): Promise<ClipboardOriginalImage | null> {
-  const formats = new Map([...FILE_FORMATS, ...JPEG_FORMATS].map((format) => [format, read(clipboard, format)] as const))
+export async function originalImageOf(formats: ReadonlyMap<string, Buffer>): Promise<ClipboardOriginalImage | null> {
   return (await fromFile(formats)) ?? fromJpeg(formats)
 }

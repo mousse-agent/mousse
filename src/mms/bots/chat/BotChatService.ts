@@ -358,14 +358,16 @@ export class BotChatService {
 
   /**
    * The summary with which devices reach the bot, for the menu's Make private (this computer alone, or other devices
-   * too), and the key its face picture was drawn from, so the app draws it again only when that changes
-   * (`bots.facePicture.save`).
+   * too), the key its face picture was drawn from, so the app draws it again only when that changes
+   * (`bots.facePicture.save`), and its open browser tab (`browser`).
    */
   private withReach(summary: BotSummary): BotSummary {
     const access = this.options.deviceAccess?.get(summary.id).access
     const alone = access && (access.mode === 'this_computer' || (access.mode === 'chosen' && access.nodes.length === 0))
     const key = this.engine.facePictureKey(summary.id)
-    return { ...summary, ...(access ? { reach: alone ? 'this_computer' as const : 'chosen' as const } : {}), facePicture: key ? { key } : {} }
+    // Its open browser tab: title and host alone (`BotTabs.listed`).
+    const browser = this.engine.browserTab(summary.id)
+    return { ...summary, ...(access ? { reach: alone ? 'this_computer' as const : 'chosen' as const } : {}), facePicture: key ? { key } : {}, ...(browser ? { browser } : {}) }
   }
 
   /**

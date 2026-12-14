@@ -17,6 +17,11 @@
       "projects": ["process", "heavy"]
     },
     {
+      "name": "the clipboard module reaches the real-clipboard fixtures",
+      "when": ["src/main/clipboard/**", "src/main/clipboardOriginalImage.ts", "src/main/contextMenu.ts", "tests/fixtures/clipboardSetup.ts", "tests/fixtures/clipboard-original/**", "tests/fixtures/clipboard-roundtrip/**", "tests/fixtures/image-clipboard/**"],
+      "projects": ["clipboard"]
+    },
+    {
       "name": "daemon composition reaches every spawned or booted daemon",
       "when": ["src/mms/MousseMainService.ts", "src/mms/MmsProfileServices.ts", "src/mms/MmsOptions.ts", "src/mms/installation/**", "src/mms/profiles/**"],
       "projects": ["process", "heavy"]

@@ -976,6 +976,9 @@ export class MmsProfileServices {
       },
       // A deleted bot's too: its browser data is erased after it is marked deleted.
       formerHomeThread: (botId) => this.botStore?.registry(botId)?.homeThreadId ?? undefined,
+      botOfHomeThread: (threadId) => {
+        try { return this.botStore?.botOfHomeThread(threadId) } catch { return undefined }
+      },
       // A bot of this computer that started the thread here, or the thread it is a subagent of (a bot of another
       // computer names its computer, and decides nothing here).
       startedBy: (threadId) => ownBotOfFamily(threadId, (id) => this.threads.getThread(id) ?? undefined)?.botId
@@ -1346,6 +1349,9 @@ export class MmsProfileServices {
     const chat = opened?.engine.chat
     // A bot's reply shows the applets its turn published in its thread, as a thread's reply does.
     chat?.setReplyParts({ published: (threadId) => publishedApplets(this.threads.loadThreadData(threadId).messages) })
+    // A bot's open tab changed (opened, closed, another page or title): its entry in the bots list is sent again.
+    const tabsChanged = opened?.engine
+    if (tabsChanged) botBrowsers.setChanged((botId) => tabsChanged.browserTabChanged(botId))
     if (chat) botBrowsers.setNotice((botId, text) => {
       try {
         // Once in a row: a hold that ends while the chat still shows the same line (another window gone, the app restarted) adds none.
