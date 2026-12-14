@@ -1,34 +1,50 @@
-import { useEffect, useState } from 'react'
-import { AlertTriangle, Cloud } from '../../lib/icons'
+import { useEffect, useState, type FormEvent } from 'react'
+import googleLogo from '../../assets/provider-icons/google-color.svg'
+import { AlertTriangle, Cloud, ExternalLink, Logout, RefreshCw, X } from '../../lib/icons'
+import { formatCountdown, secondsLeft } from '../../lib/plusSignIn'
+import { openSettingsSection } from '../../lib/settingsNavigation'
 import type { NetEngineStatus } from '../../../shared/netEngine/local'
+import { plausibleEmail, plusSignInUrl, type PlusSignInWay } from '../../../shared/netEngine/plusLink'
 import type { PlatformRequestMethod } from '../../../shared/platform'
 import { errorText } from '../devices/useDaemonCall'
-import { RowMenu } from '../integrations/RowMenu'
 import { SettingsGroup, SettingsRow } from '../settings/SettingsRow'
-import { linkResultText, planLine, plusNotices, poolLine, relayClassLine } from './plusRows'
+import { linkResultText, planLine, plusNotices, poolLine, relayClassLine, resetLine } from './plusRows'
+import './plus-sign-in.css'
+
+/** Where "Use a self-hosted relay" goes: Your own relay, under This computer → Reach. */
+export const OWN_RELAY_SECTION = 'this-computer'
+export const OWN_RELAY_ANCHOR = 'devices-own-relay'
+
+/** Ticks once a second while `active`, for the code's countdown. */
+function useNow(active: boolean): number {
+  const [now, setNow] = useState(Date.now())
+  useEffect(() => {
+    if (!active) return
+    setNow(Date.now())
+    const timer = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(timer)
+  }, [active])
+  return now
+}
 
 /**
- * Mousse Plus under Settings → Devices (Phase 4, M16 and M17): sign-in with a code typed on the Plus website,
- * the plan and what is left, the paid relay per class, and status lines for a spent balance, paused copies and
- * an outage. Nothing here prompts; copies over the paid relay pause and resume on their own.
+ * Mousse Plus at the top of Settings → Devices. Signed out, it leads with Continue with email and Continue with
+ * Google: the helper asks Plus for a code, the browser opens the Plus website with the code (and the email, or
+ * Google) in the link's fragment, and the helper waits for the answer. Signed in, it shows the plan, what is used
+ * of each allowance and when it resets, and Sign out of Mousse Plus. A self-hosted relay is the quiet alternative.
  */
 export function EnginePlusGroup({ status, read }: { status: NetEngineStatus; read: () => void }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [email, setEmail] = useState('')
+  // How this sign-in continues in the browser, so Open again lands on the same page.
+  const [way, setWay] = useState<PlusSignInWay>()
   const plus = status.plus
-  // The code stops working at its expiry: the row turns back to Sign in then, without waiting for the helper.
   const expiresAt = plus?.link?.expiresAt ? plus.link.expiresAt * 1000 : undefined
-  const [, setTick] = useState(0)
-  useEffect(() => {
-    if (expiresAt === undefined || expiresAt <= Date.now()) return
-    const timer = setTimeout(
-      () => setTick((n) => n + 1),
-      Math.min(expiresAt - Date.now() + 50, 2 ** 31 - 1)
-    )
-    return () => clearTimeout(timer)
-  }, [expiresAt])
+  const now = useNow(expiresAt !== undefined)
   if (!status.on || !plus?.configured) return null
-  const expired = expiresAt !== undefined && expiresAt <= Date.now()
+  // The code stops working at its expiry: the card turns back to sign-in then, without waiting for the helper.
+  const expired = expiresAt !== undefined && expiresAt <= now
   const link = expired ? undefined : plus.link
 
   const call = async <T,>(method: PlatformRequestMethod): Promise<T | undefined> => {
@@ -44,125 +60,208 @@ export function EnginePlusGroup({ status, read }: { status: NetEngineStatus; rea
       read()
     }
   }
-  const open = (url: string) => void window.mousse.providers?.openLoginUrl?.(url)
-  const signIn = async () => {
-    const link = await call<{ verifyUrl: string }>('netEngine.plus.signIn')
-    if (link?.verifyUrl) open(link.verifyUrl)
+  const open = (verifyUrl: string, code: string, via?: PlusSignInWay) => {
+    const url = plusSignInUrl(verifyUrl, code, via)
+    if (url) void window.mousse.providers?.openLoginUrl?.(url)
+  }
+  const signIn = async (via: PlusSignInWay) => {
+    setWay(via)
+    const started = await call<{ userCode: string; verifyUrl: string }>('netEngine.plus.signIn')
+    if (started?.verifyUrl) open(started.verifyUrl, started.userCode, via)
+  }
+  const submitEmail = (event: FormEvent) => {
+    event.preventDefault()
+    if (!plausibleEmail(email)) {
+      setError('Enter your email address.')
+      return
+    }
+    void signIn({ email: email.trim() })
   }
 
-  const relay = plus.relay
-  const relayParts = [
-    relayClassLine(relay?.interactive) && `Typing: ${relayClassLine(relay?.interactive)}`,
-    relayClassLine(relay?.bulk) && `Copies: ${relayClassLine(relay?.bulk)}`
-  ].filter(Boolean)
+  const errorLine = error && (
+    <p role="alert" className="chat-error devices-error">
+      {error}
+    </p>
+  )
   const notices = plus.linked ? plusNotices(plus) : []
-
-  return (
-    <SettingsGroup
-      anchor="devices-plus"
-      title="Mousse Plus"
-      icon={Cloud}
-      className="devices-group engine-group"
+  const noticeLines = notices.map((notice) => (
+    <p
+      key={notice.line}
+      className="settings-muted devices-note settings-status-warn"
+      role="status"
+      title={notice.detail}
     >
-      {link ? (
+      <AlertTriangle size={12} aria-hidden="true" /> {notice.line}
+    </p>
+  ))
+
+  if (link) {
+    return (
+      <SettingsGroup anchor="account-mousse-plus" className="account-group plus-signin">
         <SettingsRow
-          title="Sign in to Plus"
+          leading={<Cloud size={18} aria-hidden="true" />}
+          title="Finish in your browser"
           description={
             <span className="engine-plus-link">
-              Type <code className="engine-plus-code">{link.userCode}</code> on the Plus
-              website
+              Check that it shows code <code className="engine-plus-code">{link.userCode}</code> ·{' '}
+              {formatCountdown(secondsLeft(link.expiresAt * 1000, now))} left
             </span>
           }
           control={
-            <span className="engine-group-actions">
+            <span className="settings-icon-actions">
               <button
                 type="button"
-                className="settings-btn primary"
-                onClick={() => open(link.verifyUrl)}
+                className="settings-icon-btn primary"
+                title="Open the page again"
+                aria-label="Open the page again"
+                onClick={() => open(link.verifyUrl, link.userCode, way)}
               >
-                Open website
+                <ExternalLink size={14} />
+              </button>
+              <button
+                type="button"
+                className="settings-icon-btn"
+                title="Cancel sign-in"
+                aria-label="Cancel sign-in"
+                disabled={busy}
+                onClick={() => void call('netEngine.plus.cancel')}
+              >
+                <X size={14} />
+              </button>
+            </span>
+          }
+        />
+        {errorLine}
+      </SettingsGroup>
+    )
+  }
+
+  if (plus.linked) {
+    const usage = [
+      { label: 'Typing', pool: poolLine(plus.interactive) },
+      { label: 'Copies', pool: poolLine(plus.bulk) }
+    ].filter((item) => item.pool)
+    const reset = resetLine(plus)
+    const relayParts = [
+      relayClassLine(plus.relay?.interactive) && `Typing: ${relayClassLine(plus.relay?.interactive)}`,
+      relayClassLine(plus.relay?.bulk) && `Copies: ${relayClassLine(plus.relay?.bulk)}`
+    ].filter(Boolean)
+    return (
+      <SettingsGroup anchor="account-mousse-plus" className="account-group plus-signin">
+        <SettingsRow
+          leading={<Cloud size={18} aria-hidden="true" />}
+          title="Mousse Plus"
+          description={
+            <>
+              {planLine(plus)} · <span className="settings-status-ok">Connected</span>
+            </>
+          }
+          control={
+            <span className="settings-icon-actions">
+              <button
+                type="button"
+                className="settings-icon-btn"
+                title="Refresh"
+                aria-label="Refresh"
+                disabled={busy}
+                onClick={() => void call('netEngine.plus.refresh')}
+              >
+                <RefreshCw size={14} />
               </button>
               <button
                 type="button"
                 className="settings-btn"
                 disabled={busy}
-                onClick={() => void call('netEngine.plus.cancel')}
+                onClick={() => void call('netEngine.plus.signOut')}
               >
-                Cancel
+                <Logout size={14} />
+                Sign out of Mousse Plus
               </button>
             </span>
           }
         />
-      ) : !plus.linked ? (
-        <SettingsRow
-          title="Mousse Plus"
-          description={linkResultText(expired ? 'expired' : plus.linkResult) ?? 'Not signed in'}
-          control={
-            <button
-              type="button"
-              className="settings-btn"
-              disabled={busy}
-              onClick={() => void signIn()}
-            >
-              Sign in
-            </button>
-          }
-        />
-      ) : (
-        <>
+        {usage.map(({ label, pool }) => (
           <SettingsRow
-            title={planLine(plus)}
-            description={
-              [
-                poolLine(plus.interactive) && `Typing: ${poolLine(plus.interactive)}`,
-                poolLine(plus.bulk) && `Copies: ${poolLine(plus.bulk)}`
-              ]
-                .filter(Boolean)
-                .join(' · ') || undefined
-            }
+            key={label}
+            indent
+            title={label}
+            description={reset}
             control={
-              <RowMenu
-                label="Plus actions"
-                disabled={busy}
-                items={[
-                  {
-                    label: 'Refresh',
-                    action: 'plus-refresh',
-                    onSelect: () => void call('netEngine.plus.refresh')
-                  },
-                  {
-                    label: 'Sign out',
-                    danger: true,
-                    action: 'plus-sign-out',
-                    onSelect: () => void call('netEngine.plus.signOut')
-                  }
-                ]}
-              />
+              <span
+                data-plus-usage={label.toLowerCase()}
+                className={pool!.warn ? 'settings-status-warn' : 'settings-muted'}
+              >
+                {pool!.line}
+              </span>
             }
           />
-          {relayParts.length > 0 && (
-            <SettingsRow
-              title="Paid relay"
-              description={<span data-plus-relay="">{relayParts.join(' · ')}</span>}
-            />
-          )}
-        </>
-      )}
-      {notices.map((notice) => (
-        <p
-          key={notice.line}
-          className="settings-muted devices-note settings-status-warn"
-          role="status"
-          title={notice.detail}
+        ))}
+        {relayParts.length > 0 && (
+          <SettingsRow
+            indent
+            title="Plus relay"
+            description={<span data-plus-relay="">{relayParts.join(' · ')}</span>}
+          />
+        )}
+        {noticeLines}
+        {errorLine}
+      </SettingsGroup>
+    )
+  }
+
+  const result = linkResultText(expired ? 'expired' : plus.linkResult)
+  return (
+    <SettingsGroup anchor="account-mousse-plus" className="account-group plus-signin">
+      <div className="plus-signin-hero">
+        <h3 className="plus-signin-title">Sign in to Mousse Plus</h3>
+        <p className="settings-muted plus-signin-lead">
+          Reach your devices from anywhere and add your phone. Free to start.
+        </p>
+        <form className="plus-signin-email" onSubmit={submitEmail} noValidate>
+          <input
+            className="settings-input plus-signin-input"
+            type="email"
+            autoComplete="email"
+            inputMode="email"
+            placeholder="you@example.com"
+            aria-label="Email"
+            value={email}
+            disabled={busy}
+            onChange={(event) => {
+              setEmail(event.target.value)
+              if (error) setError('')
+            }}
+          />
+          <button type="submit" className="settings-btn primary plus-signin-btn" disabled={busy}>
+            Continue with email
+          </button>
+        </form>
+        <div className="plus-signin-or" aria-hidden="true">
+          or
+        </div>
+        <button
+          type="button"
+          className="settings-btn plus-signin-btn plus-signin-google"
+          disabled={busy}
+          onClick={() => void signIn({ provider: 'google' })}
         >
-          <AlertTriangle size={12} aria-hidden="true" /> {notice.line}
-        </p>
-      ))}
-      {error && (
-        <p role="alert" className="chat-error devices-error">
-          {error}
-        </p>
-      )}
+          <img src={googleLogo} alt="" width={14} height={14} />
+          Continue with Google
+        </button>
+        {result && (
+          <p role="status" className="settings-muted plus-signin-result">
+            {result}
+          </p>
+        )}
+        {errorLine}
+        <button
+          type="button"
+          className="plus-signin-alt"
+          onClick={() => openSettingsSection(OWN_RELAY_SECTION, OWN_RELAY_ANCHOR)}
+        >
+          Use a self-hosted relay
+        </button>
+      </div>
     </SettingsGroup>
   )
 }
