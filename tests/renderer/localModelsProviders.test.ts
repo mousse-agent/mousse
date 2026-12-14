@@ -248,6 +248,39 @@ describe('Settings → Providers: local model servers', () => {
     expect(dialogOpen()).toBe(true)
   })
 
+  describe('OpenAI-compatible API', () => {
+    const openEndpoint = async () => {
+      await click(button('Add provider'))
+      const group = document.body.querySelector('[role="radiogroup"][aria-label="API keys"]')
+      await click([...(group?.querySelectorAll('.prov-choice') ?? [])].find((item) => item.textContent?.includes('OpenAI-compatible API')))
+      await click(button('Next'))
+    }
+
+    it('is a choice under API keys that asks for the base URL and key up front, and connects them as a hosted API', async () => {
+      await openEndpoint()
+      // Nothing looks for servers on this computer: this is not Local models.
+      expect(local.detect).not.toHaveBeenCalled()
+      expect(button('Connect')?.disabled).toBe(true)
+      await type('Base URL', 'https://api.example.com/v1')
+      await type('API key', 'sk-hosted')
+      await click(button('Connect'))
+      expect(local.connect).toHaveBeenCalledExactlyOnceWith({ address: 'https://api.example.com/v1', apiKey: 'sk-hosted', hosted: true })
+      expect(instances.add).toHaveBeenCalledExactlyOnceWith({ driver: 'pi', config: { provider: 'local-server' } })
+      expect(dialogOpen()).toBe(false)
+    })
+
+    it('an API that answers 401 to a blank key says it needs its key, and nothing is added', async () => {
+      local.connect.mockResolvedValueOnce({ ok: false, problem: 'needs_key', message: 'This API needs its key.' })
+      await openEndpoint()
+      await type('Base URL', 'https://api.example.com/v1')
+      await enter('Base URL')
+      expect(local.connect).toHaveBeenCalledExactlyOnceWith({ address: 'https://api.example.com/v1', hosted: true })
+      expect(text()).toContain('This API needs its key.')
+      expect(instances.add).not.toHaveBeenCalled()
+      expect(dialogOpen()).toBe(true)
+    })
+  })
+
   it('a local server listing no models still shows its Server row, not an API key', async () => {
     await click(document.body.querySelector('button[aria-label="Select box.lan"]'))
     const setup = [...document.body.querySelectorAll('.settings-item')].find((item) => item.textContent?.startsWith('Server'))

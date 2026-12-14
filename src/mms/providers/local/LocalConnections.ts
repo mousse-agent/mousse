@@ -18,7 +18,7 @@ import { atomicWriteJsonSync } from '../../data/AtomicFs'
 import type { FileCredentialStore } from '../FileCredentialStore'
 import { detectLocalServers, type DetectOptions } from './detect'
 import { isLoopbackHost, pinnedFetch, type LocalFetch, type LocalPin } from './http'
-import { identifyServer, readResidency, readServer, type LocalModelRead } from './servers'
+import { identifyServer, readResidency, readServer, type IdentifyOutcome, type LocalModelRead } from './servers'
 
 /**
  * The profile's local connections (`pi:local-<slug>`): one record per server, kept beside `auth.json` so every
@@ -46,6 +46,8 @@ export interface LocalConnectionRecord {
   keyed: boolean
   /** The person agreed to plain http to this address (another machine). */
   cleartext?: true
+  /** A hosted API (Add provider → OpenAI-compatible API): named after its host, always ready, nothing to load. */
+  hosted?: true
   models: LocalModelRead[]
   /** The person's window per model (`Window unknown · Set`). */
   windows?: Record<string, number>
@@ -67,6 +69,8 @@ const REFRESH_TIMEOUT_MS = 4_000
 const CONNECT_TIMEOUT_MS = 6_000
 /** How long the tool check's two requests may take together. */
 const TOOL_CHECK_TIMEOUT_MS = 60_000
+/** Each tool-check reply's room: a model that thinks first spends a few hundred tokens before each step; one that answers stops there. */
+const CHECK_REPLY_TOKENS = 1024
 
 const CHECK_TOOL = {
   name: 'mousse_tool_check',
@@ -89,6 +93,12 @@ export function normalizeLocalAddress(address: string): { root: string; host: st
   if (url.hostname === 'localhost') url.hostname = '127.0.0.1'
   const path = url.pathname.replace(/\/+$/, '').replace(/\/v1$/, '')
   return { root: `${url.origin}${path}`, host: url.hostname, secure: url.protocol === 'https:' }
+}
+
+/** A hosted API's name: its host without a leading `www.` or `api.` (`api.groq.com` → `groq.com`). */
+export function hostLabel(host: string): string {
+  const bare = host.replace(/^(?:www|api)\./i, '')
+  return bare.includes('.') ? bare : host
 }
 
 function maxTokensFor(window: number): number {
@@ -208,7 +218,7 @@ export class LocalConnections {
     if (!record || !model) return undefined
     const window = record.windows?.[modelId]
     const check = record.toolChecks?.[modelId]
-    return { ...model.facts, ...(window ? { windowOverride: window } : {}), ...(check ? { tools: check } : {}) }
+    return { ...model.facts, ...(window ? { windowOverride: window } : {}), ...(check ? { tools: check } : {}), ...(record.hosted ? { hosted: true as const } : {}) }
   }
 
   views(providerId: string): LocalModelView[] {
@@ -226,14 +236,19 @@ export class LocalConnections {
   /** Connects the server at `input.address`: recognises it, reads its models, saves it and registers its provider. */
   async connect(input: LocalConnectInput, signal?: AbortSignal): Promise<LocalConnectResult> {
     this.load()
+    const hosted = input.hosted === true
     const address = normalizeLocalAddress(input.address)
-    if (!address) return { ok: false, problem: 'invalid_address', message: 'Enter an http or https address, such as 127.0.0.1:11434.' }
+    if (!address) {
+      const example = hosted ? 'https://api.example.com/v1' : '127.0.0.1:11434'
+      return { ok: false, problem: 'invalid_address', message: `Enter an http or https address, such as ${example}.` }
+    }
     const existing = [...this.records.values()].find((record) => record.root === address.root)
     if (!address.secure && !isLoopbackHost(address.host) && !input.allowCleartext && !existing?.cleartext)
       return { ok: false, problem: 'cleartext_consent', message: `Messages to ${address.host} travel unencrypted over your network.` }
     const apiKey = input.apiKey?.trim() || undefined
     const read = { timeoutMs: CONNECT_TIMEOUT_MS, ...(signal ? { signal } : {}), ...(apiKey ? { apiKey } : {}), ...(this.fetchImpl ? { fetchImpl: this.fetchImpl } : {}) }
-    const identified = await identifyServer(address.root, read).catch(() => undefined)
+    // A hosted API is asked for its OpenAI model list only: none of the local servers' own endpoints.
+    const identified: IdentifyOutcome | undefined = hosted ? { ok: true, kind: 'openai' } : await identifyServer(address.root, read).catch(() => undefined)
     if (!identified) return { ok: false, problem: 'unreachable', message: `Nothing answers at ${address.root}. Start the server, then try again.` }
     if (!identified.ok) {
       return identified.problem === 'needs_key'
@@ -241,17 +256,22 @@ export class LocalConnections {
         : { ok: false, problem: 'not_a_model_server', message: `${address.root} is not a model server Mousse can use.` }
     }
     const listed = await readServer(address.root, identified.kind, read).catch(() => undefined)
-    if (!listed) return { ok: false, problem: 'unreachable', message: `${address.root} stopped answering. Try again.`, kind: identified.kind }
+    if (!listed) {
+      const message = hosted ? `Nothing answers at ${address.root}. Check the address.` : `${address.root} stopped answering. Try again.`
+      return { ok: false, problem: 'unreachable', message, kind: identified.kind }
+    }
     if (!listed.ok) {
-      return listed.problem === 'needs_key'
-        ? { ok: false, problem: 'needs_key', message: 'This server needs its API key.', kind: identified.kind }
-        : { ok: false, problem: 'not_a_model_server', message: `${address.root} lists no models Mousse can use.`, kind: identified.kind }
+      if (listed.problem === 'needs_key') return { ok: false, problem: 'needs_key', message: hosted ? 'This API needs its key.' : 'This server needs its API key.', kind: identified.kind }
+      const message = hosted ? `${address.root}/v1/models is not a model list. Check the base URL.` : `${address.root} lists no models Mousse can use.`
+      return { ok: false, problem: 'not_a_model_server', message, kind: identified.kind }
     }
     // Read again after the awaits: a connect to the same address that finished meanwhile is this one's record. The id is
     // taken and the record saved with no await in between, so two connects at once never share an id.
     const current = [...this.records.values()].find((record) => record.root === address.root)
-    const id = current?.id ?? this.freeId(identified.kind)
-    const label = current?.label ?? this.freeLabel(LOCAL_RUNTIME_LABELS[identified.kind])
+    // Once a hosted API, always one. A server's address added again as a hosted API becomes one, named after its host.
+    const isHosted = hosted || current?.hosted === true
+    const id = current?.id ?? this.freeId(isHosted ? 'endpoint' : identified.kind === 'openai' ? 'server' : identified.kind)
+    const label = current && (current.hosted || !hosted) ? current.label : this.freeLabel(isHosted ? hostLabel(address.host) : LOCAL_RUNTIME_LABELS[identified.kind])
     const record: LocalConnectionRecord = {
       ...(current ?? {}),
       id,
@@ -260,6 +280,7 @@ export class LocalConnections {
       root: address.root,
       keyed: Boolean(apiKey) || (current?.keyed ?? false),
       ...(input.allowCleartext || current?.cleartext ? { cleartext: true as const } : {}),
+      ...(isHosted ? { hosted: true as const } : {}),
       models: keepThinking(listed.models, current?.models ?? []),
       refreshedAt: Date.now()
     }
@@ -318,6 +339,8 @@ export class LocalConnections {
   async resident(providerId: string, modelId: string, options: { signal?: AbortSignal; timeoutMs?: number } = {}): Promise<boolean | undefined> {
     const record = this.get(providerId)
     if (!record) return undefined
+    // A hosted API has nothing to load: every model it lists is ready, and nothing is asked.
+    if (record.hosted) return true
     const apiKey = this.savedKey(providerId)
     return readResidency(record.root, record.kind, modelId, {
       timeoutMs: options.timeoutMs ?? 600,
@@ -340,13 +363,15 @@ export class LocalConnections {
     // A server that cannot say may load the model to answer, and the check never loads one.
     if (resident !== true) return { ok: false, problem: 'cold', message: `${record.label} does not say whether this model is loaded, so the check cannot run without risking a load.` }
     const bounded = signal ? AbortSignal.any([signal, AbortSignal.timeout(TOOL_CHECK_TIMEOUT_MS)]) : AbortSignal.timeout(TOOL_CHECK_TIMEOUT_MS)
-    let outcome: 'passed' | 'failed'
+    let outcome: 'passed' | 'failed' | 'cut_off'
     try {
       outcome = await this.roundTrip(model, bounded)
     } catch {
       if (signal?.aborted) return { ok: false, problem: 'unreachable', message: 'The check was stopped.' }
       return { ok: false, problem: 'unreachable', message: `${record.label} did not answer the check.` }
     }
+    // A reply that ran out of room says nothing about tools (a model that thinks first can), so it is not recorded.
+    if (outcome === 'cut_off') return { ok: false, problem: 'cut_off', message: 'Its reply was cut short, so nothing was recorded' }
     const current = this.records.get(providerId)
     if (current) {
       this.records.set(providerId, { ...current, toolChecks: { ...(current.toolChecks ?? {}), [modelId]: outcome } })
@@ -355,17 +380,22 @@ export class LocalConnections {
     return { ok: true, tools: outcome }
   }
 
-  private async roundTrip(model: Model<Api>, signal: AbortSignal): Promise<'passed' | 'failed'> {
+  private async roundTrip(model: Model<Api>, signal: AbortSignal): Promise<'passed' | 'failed' | 'cut_off'> {
     const word = `ok${Math.floor(Math.random() * 9000 + 1000)}`
     const context: Context = {
       systemPrompt: 'You are checking that function calls work. Follow the instruction exactly.',
       messages: [{ role: 'user', content: `Call ${CHECK_TOOL.name} with word "${word}". Do not answer in text.`, timestamp: Date.now() }],
       tools: [CHECK_TOOL as never]
     }
-    const first = await this.models.streamSimple(model, context, { signal, maxTokens: 256 }).result()
+    // No window: pi-ai keeps 4,096 tokens free below a model's window, which leaves a model with none stated (planned
+    // at 4,096) one token to answer in. The check is small and fits any real window, so it asks its own budget.
+    const probe: Model<Api> = { ...model, contextWindow: 0 }
+    const first = await this.models.streamSimple(probe, context, { signal, maxTokens: CHECK_REPLY_TOKENS }).result()
     const call = first.content.find((block) => block.type === 'toolCall')
     if (first.stopReason === 'error' || first.stopReason === 'aborted') throw new Error(first.errorMessage ?? 'request failed')
-    if (!call || call.type !== 'toolCall' || call.name !== CHECK_TOOL.name || (call.arguments as { word?: unknown })?.word !== word) return 'failed'
+    const called = call?.type === 'toolCall' && call.name === CHECK_TOOL.name && (call.arguments as { word?: unknown })?.word === word
+    if (!called && first.stopReason === 'length') return 'cut_off'
+    if (!call || call.type !== 'toolCall' || !called) return 'failed'
     context.messages.push(first, {
       role: 'toolResult',
       toolCallId: call.id,
@@ -374,10 +404,11 @@ export class LocalConnections {
       isError: false,
       timestamp: Date.now()
     })
-    const second = await this.models.streamSimple(model, context, { signal, maxTokens: 64 }).result()
+    const second = await this.models.streamSimple(probe, context, { signal, maxTokens: CHECK_REPLY_TOKENS }).result()
     if (second.stopReason === 'error' || second.stopReason === 'aborted') throw new Error(second.errorMessage ?? 'request failed')
     const reply = second.content.flatMap((block) => (block.type === 'text' ? [block.text] : [])).join('')
-    return reply.includes(word) ? 'passed' : 'failed'
+    if (reply.includes(word)) return 'passed'
+    return second.stopReason === 'length' ? 'cut_off' : 'failed'
   }
 
   /** The pi-ai definition of one listed model, as Pi's own llama.cpp provider sets it. */
@@ -443,8 +474,8 @@ export class LocalConnections {
     if (record) this.models.setProvider(this.provider(record))
   }
 
-  private freeId(kind: LocalRuntimeKind): string {
-    const base = `local-${kind === 'openai' ? 'server' : kind}`
+  private freeId(slug: string): string {
+    const base = `local-${slug}`
     const taken = (id: string) => this.records.has(id) || this.retired.has(id)
     if (!taken(base)) return base
     for (let n = 2; ; n += 1) if (!taken(`${base}-${n}`)) return `${base}-${n}`

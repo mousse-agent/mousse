@@ -174,7 +174,7 @@ export function LocalModelChips({
             type="button"
             className="prov-text-btn"
             disabled={busy}
-            title="Run one short tool call on this model, already loaded in its app"
+            title={local.hosted ? 'Runs one short tool call on this model: two small requests, which may count toward the API’s usage.' : 'Run one short tool call on this model, already loaded in its app'}
             aria-label={`Check tools of ${model.label}`}
             onClick={() => void checkTools()}
           >

@@ -313,3 +313,70 @@ function AddressRow({
     />
   )
 }
+
+/**
+ * Add provider → OpenAI-compatible API: a hosted API at its base URL, its key asked up front (blank for one that needs
+ * none). It connects as a hosted API: named after its host, asked only for its model list, and always ready.
+ */
+export function EndpointStep({ disabled, onConnected }: { disabled: boolean; onConnected: (providerId: string) => Promise<void> }) {
+  const { api } = useProvidersComputer()
+  const { state, setState, run } = useConnect((input) => api.local.connect(input), onConnected)
+  const [address, setAddress] = useState('')
+  const [key, setKey] = useState('')
+  const entered = address.trim()
+  const submit = () => {
+    if (disabled || state.busy || !entered) return
+    void run({ address: entered, hosted: true, ...(key.trim() ? { apiKey: key.trim() } : {}), ...(state.consent || state.cleartextAgreed ? { allowCleartext: true } : {}) })
+  }
+  // A 401 with no key asked is shown here too: the key field is already open.
+  const problem = state.message ?? (state.needsKey && !key.trim() ? 'This API needs its key.' : null)
+  return (
+    <SettingsGroup>
+      <SettingsRow
+        title="Base URL"
+        control={
+          <input
+            className="settings-input prov-mono"
+            value={address}
+            autoFocus
+            disabled={disabled || state.busy}
+            placeholder="https://api.example.com/v1"
+            aria-label="Base URL"
+            spellCheck={false}
+            onChange={(event) => {
+              setAddress(event.target.value)
+              // Another address is another API: its consent is asked again.
+              setState(IDLE)
+            }}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter') submit()
+            }}
+          />
+        }
+      />
+      <SettingsRow
+        title="API key"
+        description={problem ? <span className="prov-error">{problem}</span> : undefined}
+        control={
+          <>
+            <input
+              className="settings-input"
+              type="password"
+              value={key}
+              disabled={disabled || state.busy}
+              placeholder="Blank if none"
+              aria-label="API key"
+              onChange={(event) => setKey(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') submit()
+              }}
+            />
+            <button type="button" className="settings-btn" disabled={disabled || state.busy || !entered} onClick={submit}>
+              {state.busy ? 'Connecting…' : state.consent ? 'Connect anyway' : 'Connect'}
+            </button>
+          </>
+        }
+      />
+    </SettingsGroup>
+  )
+}

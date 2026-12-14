@@ -5274,7 +5274,8 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const result = await ctx.mms.providerAuth.local.connect({
         address: asString(p.address, 'address', 2048),
         ...(apiKey ? { apiKey } : {}),
-        ...(p.allowCleartext === true ? { allowCleartext: true } : {})
+        ...(p.allowCleartext === true ? { allowCleartext: true } : {}),
+        ...(p.hosted === true ? { hosted: true } : {})
       })
       if (result.ok) ctx.mms.providerAuth.localChanged()
       return result

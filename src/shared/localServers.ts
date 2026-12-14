@@ -42,6 +42,11 @@ export interface LocalModelFacts {
   images: boolean
   /** The server runs this model elsewhere (an Ollama cloud model): never treated as local. */
   cloud?: true
+  /**
+   * Served by a hosted API added as one (Add provider → OpenAI-compatible API): always ready, so nothing is loaded and
+   * nothing about memory is asked, and a request may count toward the API's usage.
+   */
+  hosted?: true
   /** In memory on the server now, when the server says. Absent: unknown. */
   loaded?: boolean
   /**
@@ -103,6 +108,11 @@ export interface LocalConnectInput {
   apiKey?: string
   /** The person agreed to plain http to another machine on the network (asked once per connection). */
   allowCleartext?: boolean
+  /**
+   * A hosted API (Add provider → OpenAI-compatible API), not a server that loads models: read as a plain OpenAI model
+   * list, named after its host, and always ready.
+   */
+  hosted?: boolean
 }
 
 /** Why a connect did not finish, for the one line and one action the dialog shows. */
@@ -137,8 +147,8 @@ export interface LocalCheckToolsInput {
 
 export type LocalCheckToolsResult =
   | { ok: true; tools: LocalToolSupport }
-  /** `cold`: the model is not in memory, and the check never loads one. */
-  | { ok: false; problem: 'cold' | 'unreachable' | 'unknown_model'; message: string }
+  /** `cold`: the model is not in memory, and the check never loads one. `cut_off`: a reply ran out of room; not recorded. */
+  | { ok: false; problem: 'cold' | 'unreachable' | 'unknown_model' | 'cut_off'; message: string }
 
 /** The smallest window an agent turn (tools on) may plan with. Below it, Mousse's prompt and tools do not fit. */
 export const LOCAL_AGENT_MIN_WINDOW = 16_384
