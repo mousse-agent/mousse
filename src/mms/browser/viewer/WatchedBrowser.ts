@@ -1074,6 +1074,8 @@ export class WatchedBrowser {
       return
     }
     this.follow = tabId
+    // Another tab's focus says nothing of this one: its first update tells it.
+    this.focus = undefined
     // Its address and title as listed, until its first picture says them.
     const listed = tabId ? this.tabList?.find((tab) => tab.id === tabId) : undefined
     if (listed) this.tab = { url: listed.url, title: listed.title, pageKey: pageKey(listed.id, listed.url) }

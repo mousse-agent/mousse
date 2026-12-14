@@ -10,6 +10,11 @@ import type { BrowserFocus, BrowserFocusKind } from '../../shared/browser/types'
  * its kind ever leaves the page: never its value, name or label.
  */
 
+/** A result's `focus` field, when the tab is watched. */
+export function focusOf(focus: BrowserFocus | undefined): { focus?: BrowserFocus } {
+  return focus ? { focus } : {}
+}
+
 export const FOCUS_BINDING = '__mousseFocus'
 export const FOCUS_WORLD = 'mousse-focus'
 
@@ -73,13 +78,21 @@ export class FocusWatch {
     if (!cdp) return
     if (sessionId !== pageSessionId) this.pages.set(sessionId, pageSessionId)
     if (!this.tabs.has(pageSessionId)) this.tabs.set(pageSessionId, { kind: 'none', generation: 0 })
-    await cdp.send('Runtime.addBinding', { name: FOCUS_BINDING, executionContextName: FOCUS_WORLD }, { sessionId, signal, timeoutMs: 5_000 })
-    await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: FOCUS_SCRIPT, worldName: FOCUS_WORLD, runImmediately: true }, { sessionId, signal, timeoutMs: 5_000 })
+    try {
+      await cdp.send('Runtime.addBinding', { name: FOCUS_BINDING, executionContextName: FOCUS_WORLD }, { sessionId, signal, timeoutMs: 5_000 })
+      await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: FOCUS_SCRIPT, worldName: FOCUS_WORLD, runImmediately: true }, { sessionId, signal, timeoutMs: 5_000 })
+    } catch (error) {
+      // Not watched: no focus is reported for the tab, and typing sent for any focus is refused (a frame's failure counts too).
+      this.tabs.delete(pageSessionId)
+      this.pages.delete(sessionId)
+      throw error
+    }
   }
 
-  focus(pageSessionId: string): BrowserFocus {
+  /** The tab's focus, or undefined when it is not watched (typing sent for a focus is then refused). */
+  focus(pageSessionId: string): BrowserFocus | undefined {
     const tab = this.tabs.get(pageSessionId)
-    return { kind: tab?.kind ?? 'none', generation: tab?.generation ?? 0 }
+    return tab ? { kind: tab.kind, generation: tab.generation } : undefined
   }
 
   /** A frame world reported its field (`Runtime.bindingCalled`). Anything else is ignored. */

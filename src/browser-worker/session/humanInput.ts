@@ -301,7 +301,7 @@ export class HumanInputDriver {
    */
   async one(tab: HumanInputTab, input: BrowserHumanInput, spot: BrowserPictureSpot | undefined, signal?: AbortSignal, focus?: number): Promise<BrowserHumanInputResult> {
     const cdp = this.requireCdp()
-    if (focus !== undefined && (input.kind === 'type' || input.kind === 'compose' || input.kind === 'paste') && this.focusWatch.focus(tab.cdpSessionId).generation !== focus)
+    if (focus !== undefined && (input.kind === 'type' || input.kind === 'compose' || input.kind === 'paste') && this.focusWatch.focus(tab.cdpSessionId)?.generation !== focus)
       return { applied: false, code: 'focus_changed', message: BROWSER_FOCUS_CHANGED }
     const pressed = this.pressed
     const dialog = this.dialogs.get(tab.cdpSessionId)

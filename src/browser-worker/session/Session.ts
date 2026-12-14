@@ -48,6 +48,7 @@ import { dispatchAction, dispatchHumanInput, isFileInputTarget, navigateHistory,
 import { BROWSER_PROBLEM_CODES, browserNoteForPerson, browserProblemMessage, classifyOpenedPage, hostOf, type BrowserNavigation, type BrowserProblem } from '../../shared/browser/navigation'
 import { ScopedActionJournal } from '../action/journal'
 import { HumanInputDriver, pageDialogOf, pictureSpot } from './humanInput'
+import { focusOf } from './focusWatch'
 import { CdpDisconnectedError, isCdpTargetGoneError } from '../cdp/connection'
 import { boundText, nowIso, optionalBoolean, optionalString, requiredId, sanitizeUrl, sleep, workerWarning } from '../util'
 import { BrowserWorkerError, isBrowserWorkerError } from '../errors'
@@ -1534,7 +1535,7 @@ export class ManagedSession {
     // A tab in the back takes no input in a browser without a window (the event never completes): it comes forward first.
     await this.toFront(tab)
     const results: BrowserHumanInputResult[] = []
-    for (const entry of entries) results.push({ ...await this.human.one(tab, entry.input, entry.spot, signal, entry.focus), focus: this.human.focusWatch.focus(tab.cdpSessionId) })
+    for (const entry of entries) results.push({ ...await this.human.one(tab, entry.input, entry.spot, signal, entry.focus), ...focusOf(this.human.focusWatch.focus(tab.cdpSessionId)) })
     // What the person did may change the page under any ref the agent holds, and what it needs of them.
     this.refs.invalidateTab(tab.publicId)
     if (!results.some((result) => result.applied && result.navigation)) this.recheckPage(tab)

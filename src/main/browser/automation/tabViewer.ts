@@ -1,6 +1,7 @@
 import type { CdpCommandOptions, CdpEventListener, CdpTransport } from '../../../browser-worker/cdp/transport'
 import { navigateHistory, navigateTab } from '../../../browser-worker/action/dispatch'
 import { MAX_WAIT_MS, ViewerCaptures } from '../../../browser-worker/observation/screencast'
+import { focusOf } from '../../../browser-worker/session/focusWatch'
 import { HumanInputDriver, pageDialogOf, type HumanInputTab } from '../../../browser-worker/session/humanInput'
 import { fail } from '../../../browser-worker/errors'
 import type { BrowserNavigation } from '../../../shared/browser/navigation'
@@ -311,7 +312,7 @@ export class AttachedTabViewer {
   async input(entries: Array<{ input: BrowserHumanInput; spot?: BrowserPictureSpot; focus?: number }>, signal?: AbortSignal): Promise<BrowserHumanInputResult[]> {
     this.captures.acted(this.host.key)
     const results: BrowserHumanInputResult[] = []
-    for (const entry of entries) results.push({ ...await this.human.one(this.tab(), entry.input, entry.spot, signal, entry.focus), focus: this.human.focusWatch.focus(this.host.key) })
+    for (const entry of entries) results.push({ ...await this.human.one(this.tab(), entry.input, entry.spot, signal, entry.focus), ...focusOf(this.human.focusWatch.focus(this.host.key)) })
     return results
   }
 
