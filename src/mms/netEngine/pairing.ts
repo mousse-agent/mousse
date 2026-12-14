@@ -2289,7 +2289,14 @@ export class EnginePairing {
         row.source === 'ssh' && row.grant === '' && engineControl('removal-skips-unsaved-grant')
       const listed = unsavedStays ? { grants: [] } : await helper.request('grants.list')
       for (const grant of Array.isArray(listed.grants) ? listed.grants : [])
-        if (grant && grant.identity === row.endpoint && Number.isSafeInteger(Number(grant.grant)))
+        if (
+          grant &&
+          grant.identity === row.endpoint &&
+          // The Plus account's grant for the same phone is the account's to end (the helper refuses with
+          // `managed_by_account`): removing the pairing leaves it, and the row still goes.
+          grant.source !== 'account' &&
+          Number.isSafeInteger(Number(grant.grant))
+        )
           grants.add(Number(grant.grant))
       for (const grant of grants) await helper.request('grant.remove', { grant })
     } catch (error) {

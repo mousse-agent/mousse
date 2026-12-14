@@ -378,6 +378,54 @@ describe('grants from the Mousse Plus account (account-trust-design §5.2)', () 
   })
 })
 
+describe('removing a pairing whose phone is also on the Plus account', () => {
+  it('removes only the pairing\'s grant, leaves the account\'s, and the row goes', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'engine-account-remove-'))
+    const db = new NetDatabase({ profileDir: dir })
+    cleanups.push(
+      () => rmSync(dir, { recursive: true, force: true }),
+      () => db.close()
+    )
+    const peers = new EnginePeerStore(db)
+    const endpoint = '34'.repeat(32)
+    const row = peers.add({ endpoint, fingerprint: 'sha256:x', grant: '5', name: 'Phone', state: 'connected', pairedAt: Date.now() })
+    const removed: number[] = []
+    const helper = {
+      info: {},
+      has: () => false,
+      claim: () => undefined,
+      dial: async () => undefined,
+      request: async (op: string, fields: Record<string, unknown> = {}) => {
+        if (op === 'grants.list')
+          return {
+            grants: [
+              { grant: 5, source: 'paired', identity: endpoint, role: 'owner' },
+              { grant: 9, source: 'account', identity: endpoint, role: 'owner' }
+            ]
+          }
+        if (op === 'grant.remove') {
+          if (Number(fields.grant) === 9) throw Object.assign(new Error('managed_by_account'), { code: 'managed_by_account' })
+          removed.push(Number(fields.grant))
+          return { removed: true }
+        }
+        return {}
+      }
+    }
+    const pairing = new EnginePairing({
+      peers,
+      sessions: { online: () => false } as never,
+      helper: () => helper as never,
+      teardown: () => undefined,
+      changed: () => undefined
+    })
+    cleanups.push(() => pairing.stop())
+    await pairing.remove(row.localId)
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(removed).toEqual([5])
+    expect(peers.get(row.localId)?.state ?? 'gone').not.toBe('removing')
+  })
+})
+
 describe('an SSH login only the owner can fix (1b §1.4)', () => {
   it('parks the pairing on dial.failed with no retry, and only the owner unparks it', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'engine-park-'))
