@@ -251,8 +251,8 @@ export class MmsBrowserService {
       const target = this.resolveTarget(context)
       const signal = context.signal
       const invoke = (held?: AbortSignal): Promise<BrowserToolResult> => this.tools.invoke(name, args, { ...context, target, signal: held ? (signal ? AbortSignal.any([signal, held]) : held) : signal })
-      // A thread agent's browser without a window: the person's view of it follows the call, and a hold refuses what acts.
-      return await (target.backend === 'managed-chromium' ? this.views.agentCall({ ...context, target }, name, args, invoke) : invoke())
+      // Every thread browser (managed or in-app): views follow the call, and a hold coordinates with agent steps.
+      return await this.views.agentCall({ ...context, target }, name, args, invoke)
     } catch (error) {
       if (error instanceof BrowserAutomationError) {
         return { ok: false, error: { code: error.code, message: error.message, ...(error.details ? { details: error.details } : {}) } }
@@ -509,6 +509,17 @@ export class MmsBrowserService {
       return undefined
     }
     return { backend: 'electron-attached', uiTabId }
+  }
+
+  /** The thread's own in-app tabs registered now (never a bot's or a shared tab), selected tab first. */
+  threadOwnedTabs(threadId: string): string[] {
+    if (this.isBotHome(threadId)) return []
+    const owned = [...this.live.values()]
+      .filter((tab) => tab.threadId === threadId && tab.botHomeThreadId === undefined)
+      .map((tab) => tab.uiTabId)
+    const front = this.selectedByThread.get(threadId)
+    if (front && owned.includes(front)) return [front, ...owned.filter((id) => id !== front)]
+    return owned
   }
 
   /** A bot's thread is one with the bot's own tab registered, or one the profile names a bot's home. */

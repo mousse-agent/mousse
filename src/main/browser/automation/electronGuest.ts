@@ -41,8 +41,10 @@ async function acquireKeyboardFocus(contents: WebContents, signal: AbortSignal) 
       await evaluate(`
         const state = window[key];
         if (state?.token !== token || !state.target.isConnected || state.target.getWebContentsId() !== ${guestId}) throw new Error('Owned keyboard focus scope expired');
-        state.target.focus({ preventScroll: true });
-        if (document.activeElement !== state.target) throw new Error('Owned webview cannot receive keyboard input');
+        if (!state.target.closest?.('[inert]')) {
+          state.target.focus({ preventScroll: true });
+          if (document.activeElement !== state.target) throw new Error('Owned webview cannot receive keyboard input');
+        }
       `)
       check()
     },

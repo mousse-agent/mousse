@@ -908,6 +908,8 @@ export class AttachedPageSession {
       frameId: () => tab.state.frameId,
       visible: () => tab.guest.guest.windowVisible?.() ?? true,
       held: () => this.controlOwner === 'human' && this.heldTab === tab,
+      ...(tab.guest.guest.holdBackgroundPainting ? { holdBackgroundPainting: () => tab.guest.guest.holdBackgroundPainting!() } : {}),
+      ...(tab.guest.guest.invalidate ? { invalidate: () => tab.guest.guest.invalidate!() } : {}),
       now: () => this.clock().getTime()
     })
     return tab.viewer

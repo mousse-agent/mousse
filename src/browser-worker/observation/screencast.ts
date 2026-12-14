@@ -56,6 +56,9 @@ const RECENT_PICTURES = 4
 /** The first wait before a repeat of a recent picture is sent; it doubles up to `MAX_REPEAT_GAP_MS`. */
 export const REPEAT_GAP_MS = 5_000
 export const MAX_REPEAT_GAP_MS = 60_000
+/** The first wait before retrying an initial still when no picture has arrived yet; doubles up to `MAX_FIRST_FRAME_RETRY_MS`. */
+export const FIRST_FRAME_RETRY_MS = 500
+export const MAX_FIRST_FRAME_RETRY_MS = 4_000
 /** An action of the agent or the person on a tab counts this long: what it brings back is sent at once. */
 const ACTED_MS = 2_000
 /**
@@ -158,8 +161,11 @@ export interface ViewerCapturesOptions {
   page?(): { width: number; height: number; scale: number; seq: number }
   /** Lays the tab's page out at the session's size again (nothing for a browser with a window of its own). */
   resize?(cdpSessionId: string): Promise<unknown>
+  /** Called when capture starts or restarts for a tab (e.g. to request a fresh paint from an off-screen guest). */
+  onStart?(cdpSessionId: string): void
   now?: () => number
   settleMs?: number
+  firstFrameRetryMs?: number
   leaseMs?: number
   /** The largest picture handed out, in base64 characters (default `MAX_PICTURE_CHARS`). */
   maxPictureChars?: number
@@ -254,6 +260,8 @@ interface TabCapture {
   stillAgain?: boolean
   /** How long after a new picture the still is taken now. */
   settleMs: number
+  /** Consecutive failed initial still attempts before any picture arrived (bounded backoff). */
+  firstFrameRetries: number
   /** When the still now shown was taken (until a picture replaces it). */
   stillAt?: number
   /** Until when a screencast picture is the echo of a screenshot. */
@@ -279,6 +287,7 @@ export class ViewerCaptures {
   private readonly watchers = new Map<string, Watcher>()
   private readonly now: () => number
   private readonly settleMs: number
+  private readonly firstFrameRetryMs: number
   private readonly leaseMs: number
   private readonly maxChars: number
   private sweep: ReturnType<typeof setInterval> | undefined
@@ -298,6 +307,7 @@ export class ViewerCaptures {
   constructor(private readonly cdp: CdpTransport, private readonly options: ViewerCapturesOptions) {
     this.now = options.now ?? Date.now
     this.settleMs = options.settleMs ?? SETTLE_MS
+    this.firstFrameRetryMs = options.firstFrameRetryMs ?? FIRST_FRAME_RETRY_MS
     this.leaseMs = options.leaseMs ?? WATCHER_LEASE_MS
     this.maxChars = Math.min(MAX_PICTURE_CHARS, options.maxPictureChars ?? MAX_PICTURE_CHARS)
     cdp.on('Page.screencastFrame', this.onFrame)
@@ -403,6 +413,7 @@ export class ViewerCaptures {
     // A new page: what the last one showed says nothing about it, and its still comes as soon as it settles.
     this.forgetRecent(capture)
     capture.settleMs = this.settleMs
+    capture.firstFrameRetries = 0
     if (capture.width) {
       capture.width = 0
       void this.start(capture)
@@ -561,7 +572,7 @@ export class ViewerCaptures {
         capture = {
           info, viewport: { width: 1280, height: 720 }, viewportRead: false, shapeUnsure: true, width: 0, recent: [], frameSeq: 0, stateSeq: this.bump(),
           handedSeq: 0, quietSeq: -1, held: [], behind: false, loading: this.options.loading?.(info.cdpSessionId) ?? false,
-          settleMs: this.settleMs, echoUntil: 0, echoChecks: 0, repeatGapMs: 0, actedAt: 0, watchers: new Set(), scroll: { x: 0, y: 0 }, latestSize: 0,
+          settleMs: this.settleMs, firstFrameRetries: 0, echoUntil: 0, echoChecks: 0, repeatGapMs: 0, actedAt: 0, watchers: new Set(), scroll: { x: 0, y: 0 }, latestSize: 0,
           // Watched first while the page is being laid out at a new size: what it paints meanwhile places nothing.
           ...(this.resizing ? { resizedUnseen: true } : {})
         }
@@ -609,7 +620,10 @@ export class ViewerCaptures {
         capture.viewportRead = true
         await this.readViewport(capture)
       }
-      if (capture.castRun === castRun) await this.cast(capture, castRun)
+      if (capture.castRun === castRun) {
+        this.options.onStart?.(capture.info.cdpSessionId)
+        await this.cast(capture, castRun)
+      }
     })().catch(() => {
       // A tab that cannot screencast is still pictured once it is still (`settle`).
     })
@@ -789,6 +803,7 @@ export class ViewerCaptures {
     const scale = Math.min(1, capture.width / (width * ratio), SCREENCAST_MAX_HEIGHT / (height * ratio)) * ratio
     const { url, page: navigationPage } = capture.info
     capture.latest = { data, navigation: { url, page: navigationPage }, width: Math.round(width * scale), height: Math.round(height * scale), viewport: { width, height }, at: now, sharp: false, ...this.spot(capture) }
+    capture.firstFrameRetries = 0
     capture.shownCast = data
     capture.frameSeq = this.bump()
     capture.echoPending = undefined
@@ -937,9 +952,19 @@ export class ViewerCaptures {
         if (capture.frameSeq !== before || this.captures.get(sessionId) !== capture) break
         // The clip is in page coordinates: the visible viewport starts at the scroll offset.
         const params = { format: 'jpeg', quality, fromSurface: true, captureBeyondViewport: false, clip: { x: visual.pageX ?? 0, y: visual.pageY ?? 0, width, height, scale: scale * shrink } }
-        const data = await this.screenshot(capture, params)
+        let usedParams: Record<string, unknown> = params
+        let data: string
+        try {
+          data = await this.screenshot(capture, params)
+        } catch (error) {
+          // Before the first frame arrives (e.g. a parked guest whose surface is not yet composited), try the
+          // non-surface fallback once before retrying later.
+          if (capture.latest !== undefined || capture.frameSeq !== before || this.captures.get(sessionId) !== capture) throw error
+          usedParams = { ...params, fromSurface: false }
+          data = await this.screenshot(capture, usedParams)
+        }
         if (data.length <= this.maxChars) {
-          shot = { data, params }
+          shot = { data, params: usedParams }
           scale *= shrink
           break
         }
@@ -963,6 +988,7 @@ export class ViewerCaptures {
       }
       // One that places nothing is not the page's settled picture: another still follows it.
       capture.latest = { data: shot.data, navigation: { url, page }, width: Math.round(width * scale * ratio), height: Math.round(height * scale * ratio), viewport: { width, height }, at: this.now(), sharp: kept, ...this.spot(capture) }
+      capture.firstFrameRetries = 0
       capture.lastStill = shot
       capture.shownCast = over
       capture.stillAt = capture.behind ? undefined : this.now()
@@ -971,7 +997,14 @@ export class ViewerCaptures {
       // An echo never seen came while it was taken: is it a change?
       while (capture.echoPending && capture.echoChecks < 3) await this.checkEcho(capture)
     } catch {
-      // The tab closed or its renderer is busy: the last picture stands.
+      // If no picture has ever arrived yet while watchers remain, retry with bounded backoff so a guest that was
+      // not yet painted when capture started still delivers its first frame once painted.
+      if (capture.latest === undefined && capture.watchers.size > 0 && this.captures.get(sessionId) === capture && !this.disposed) {
+        capture.firstFrameRetries += 1
+        const retryMs = Math.min(MAX_FIRST_FRAME_RETRY_MS, this.firstFrameRetryMs * 2 ** (capture.firstFrameRetries - 1))
+        this.options.onStart?.(sessionId)
+        this.armSettle(capture, retryMs)
+      }
     }
   }
 

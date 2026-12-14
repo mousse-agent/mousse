@@ -32,7 +32,14 @@ import { WatchedBrowser, actsOrLoads } from './WatchedBrowser'
  *   watches.
  */
 
-export type ThreadBrowserService = Pick<MmsBrowserService, 'sessions'>
+export type ThreadBrowserService = Pick<MmsBrowserService, 'sessions'> &
+  Partial<Pick<MmsBrowserService, 'dispatch' | 'windowPresent' | 'threadOwnedTabs'>>
+
+const VIEWER_IDLE_MS = 60_000
+
+function viewerRunId(threadId: string): string {
+  return `thread-viewer-${threadId}`
+}
 
 function remoteConnection(connectionId: string | undefined): boolean {
   return connectionId?.startsWith(REMOTE_VIEW_CONNECTION_PREFIX) === true
@@ -52,6 +59,8 @@ export interface ThreadBrowsersOptions {
   computerName?: string
   /** How long an agent's action waits for the person to finish with the browser (default `WATCHED_BROWSER_AGENT_WAIT_MS`; tests). */
   personWaitMs?: number
+  /** How long a remote viewer's on-demand session on a thread's in-app tab stays with no remote watchers (default a minute). */
+  viewerIdleMs?: number
 }
 
 /** One view that watches a thread's browser, on one connection. */
@@ -75,6 +84,12 @@ interface ThreadBrowserState {
   viewer: WatchedBrowser
   /** The turn whose agent asked for a person (`browser_request_human`) last: a later turn's action ends the ask. */
   askedIn?: string
+  /** On-demand session opened on a thread's owned in-app tab so remote views see it with no active agent session. */
+  viewerSession?: { sessionId: string; uiTabId: string }
+  following?: Promise<void>
+  closing?: Promise<void>
+  remoteWatches: Set<string>
+  idle?: ReturnType<typeof setTimeout>
 }
 
 const LIVE: ReadonlySet<BrowserSessionRecord['lifecycle']> = new Set(['ready', 'agent-controlled', 'human-controlled', 'waiting-approval'])
@@ -118,6 +133,7 @@ export class ThreadBrowsers {
   // -- the person's view (`browser.view.*`)
 
   async view(threadId: string, options: { viewId?: string; connectionId?: string } = {}): Promise<ThreadBrowserView> {
+    if (remoteConnection(options.connectionId)) await this.maybeFollowInApp(threadId, { touch: true })
     const state = this.stateFor(threadId, options.connectionId)
     const view = this.threadView(state, await state.viewer.view(options))
     this.prune(state)
@@ -125,21 +141,37 @@ export class ThreadBrowsers {
   }
 
   async watch(threadId: string, watchId: string, input: { width: number; fps: number; connectionId: string; viewId?: string; page?: WatchedBrowserPageSize } & ThreadBrowserViewer): Promise<ThreadBrowserView> {
+    const remote = remoteConnection(input.connectionId)
+    if (remote) await this.maybeFollowInApp(threadId, { touch: true })
     const state = this.stateFor(threadId, input.connectionId)
+    const watchKey = `${input.connectionId}|${watchId}`
+    if (remote && state.kind === 'attached') {
+      state.remoteWatches.add(watchKey)
+      input.lifetime?.addEventListener('abort', () => this.watchEnded(state, watchKey), { once: true })
+    }
     const { emit, ...watcher } = input
-    return this.threadView(state, await state.viewer.watch(watchId, { ...watcher, emit: (update) => emit({ threadId, ...update }) }))
+    try {
+      return this.threadView(state, await state.viewer.watch(watchId, { ...watcher, emit: (update) => emit({ threadId, ...update }) }))
+    } catch (error) {
+      if (remote && state.kind === 'attached') this.watchEnded(state, watchKey)
+      throw error
+    }
   }
 
   unwatch(threadId: string, watchId: string, connectionId: string): void {
-    for (const state of [this.threads.get(threadId), remoteConnection(connectionId) ? this.attached.get(threadId) : undefined]) {
+    const remote = remoteConnection(connectionId)
+    const watchKey = `${connectionId}|${watchId}`
+    for (const state of [this.threads.get(threadId), remote ? this.attached.get(threadId) : undefined]) {
       if (!state) continue
       state.viewer.unwatch(watchId, connectionId)
+      if (remote && state.kind === 'attached') this.watchEnded(state, watchKey)
       this.prune(state)
     }
   }
 
   /** `inApp`: the thread's in-app tab, even while a browser without a window is open too (a bot's sign-in). */
   async hold(threadId: string, viewId: string, request: WatchedBrowserHoldRequest, connectionId: string, options: { inApp?: boolean } = {}): Promise<{ browser: ThreadBrowserView; hold?: WatchedBrowserHold }> {
+    if (request.op === 'take' && remoteConnection(connectionId)) await this.maybeFollowInApp(threadId, { touch: true, forceInApp: options.inApp })
     const state = options.inApp && remoteConnection(connectionId) ? this.inAppState(threadId) : this.stateFor(threadId, connectionId)
     const { browser, hold } = await state.viewer.holdRequest(viewId, request, connectionId)
     return { browser: this.threadView(state, browser), ...(hold ? { hold } : {}) }
@@ -150,6 +182,7 @@ export class ThreadBrowsers {
    * browser is shown (the desktop app's Browser panel).
    */
   async tab(threadId: string, viewId: string, request: WatchedBrowserTabRequest, connectionId: string): Promise<{ browser: ThreadBrowserView; hold?: WatchedBrowserHold }> {
+    if (remoteConnection(connectionId)) await this.maybeFollowInApp(threadId, { touch: true })
     const state = this.stateFor(threadId, connectionId)
     if (request.op === 'new') throw new BrowserAutomationError({ code: 'unsupported', message: 'Open a new tab from the Mousse window\'s Browser panel.' })
     if (request.op === 'show') await state.viewer.showTab(viewId, connectionId, request.tabId)
@@ -214,6 +247,10 @@ export class ThreadBrowsers {
   /** Every view stops watching and every hold ends with the browser (the profile is stopping). */
   dispose(): void {
     for (const state of [...this.threads.values(), ...this.attached.values()]) {
+      if (state.idle) clearTimeout(state.idle)
+      state.idle = undefined
+      state.remoteWatches.clear()
+      state.viewerSession = undefined
       state.viewer.dropViewers()
       state.viewer.closed()
     }
@@ -236,12 +273,18 @@ export class ThreadBrowsers {
     if (!this.options.threadExists(threadId)) return invoke()
     const params = args && typeof args === 'object' && !Array.isArray(args) ? args as Record<string, unknown> : {}
     const sessionId = typeof params.sessionId === 'string' ? params.sessionId : undefined
+    const isAttached = context.target?.backend === 'electron-attached'
+    const isOwnViewer = context.execution.turnId === viewerRunId(threadId)
+    if (isAttached && name === 'browser_open' && !isOwnViewer && context.target?.backend === 'electron-attached') {
+      const yielded = await this.yieldInAppViewer(threadId, context.target.uiTabId, context.signal)
+      if (yielded === 'held') return failure(userHolds())
+    }
     const managed = this.threads.get(threadId)
     if (managed) this.sync(managed)
     const inApp = this.attached.get(threadId)
     if (inApp) this.sync(inApp)
-    // A call on the in-app tab a view on another computer or a phone follows goes in that view's turn; any other, the managed one's.
-    const known = inApp?.sessionId && sessionId === inApp.sessionId ? inApp : managed
+    // An in-app target coordinates with the in-app view; a managed target coordinates with the managed view.
+    const known = isAttached ? inApp : (inApp?.sessionId && sessionId === inApp.sessionId ? inApp : managed)
     const followed = Boolean(known?.sessionId && sessionId === known.sessionId)
     // The person is using the browser: the action waits for them to finish (they stop for a while, reply or close it),
     // then goes; one that would wait too long is refused in plain words. Reads go on meanwhile.
@@ -429,7 +472,7 @@ export class ThreadBrowsers {
     const map = kind === 'attached' ? this.attached : this.threads
     const known = map.get(threadId)
     if (known) return known
-    const state = { threadId, kind, turns: new BrowserTurns(AGENT_TEXT) } as Omit<ThreadBrowserState, 'viewer'> as ThreadBrowserState
+    const state = { threadId, kind, turns: new BrowserTurns(AGENT_TEXT), remoteWatches: new Set<string>() } as Omit<ThreadBrowserState, 'viewer'> as ThreadBrowserState
     state.viewer = new WatchedBrowser({
       profileId: this.options.profileId,
       threadId,
@@ -437,6 +480,8 @@ export class ThreadBrowsers {
       browser: () => this.options.browser(),
       call: (call, signal) => this.personCall(state, call, signal),
       input: (call, tabId) => state.turns.personInput((held) => this.personCall(state, call, held), { holds: userHolds, busy: inputBusy, ...(tabId ? { tab: tabId } : {}) }),
+      tabs: true,
+      person: <T>(call: (context: BrowserToolContext) => Promise<T>) => state.turns.personCall((held) => this.personCall(state, call, held), { busy: inputBusy }),
       // The view's size: in the person's turn, after the agent's call under way (never stopping it). An in-app tab
       // keeps the size its window gives it.
       ...(kind === 'managed' ? { resize: <T>(call: (context: BrowserToolContext) => Promise<T>) => state.turns.personCall((held) => this.personCall(state, call, held), { busy: inputBusy }) } : {}),
@@ -454,9 +499,152 @@ export class ThreadBrowsers {
     return state
   }
 
+  // -- on-demand remote viewer session for a thread's owned in-app tab
+
+  /**
+   * Opens a viewer-owned session on one of the thread's own in-app tabs when a remote device asks and no managed or
+   * attached session is live yet. Never touches a bot's home thread (`threadOwnedTabs` returns none) or shared tabs.
+   */
+  private async maybeFollowInApp(threadId: string, options: { touch?: boolean; forceInApp?: boolean } = {}): Promise<void> {
+    if (!this.options.threadExists(threadId)) return
+    const browser = this.options.browser()
+    if (!browser?.dispatch || !browser.threadOwnedTabs || !browser.windowPresent?.()) return
+    if (!options.forceInApp) {
+      const managed = this.threads.get(threadId)
+      if (managed) {
+        this.sync(managed)
+        if (managed.sessionId) return
+      }
+    }
+    const owned = browser.threadOwnedTabs(threadId)
+    if (!owned.length) return
+    const state = this.state(threadId, 'attached')
+    if (options.touch) this.touchViewer(state)
+    const pending = state.following
+    if (pending) {
+      await pending.catch(() => undefined)
+      return
+    }
+    const work = this.openInAppViewer(state)
+    state.following = work
+    try {
+      await work.catch(() => undefined)
+    } finally {
+      if (state.following === work) state.following = undefined
+    }
+  }
+
+  private async openInAppViewer(state: ThreadBrowserState): Promise<void> {
+    const browser = this.options.browser()
+    if (!browser?.dispatch || !browser.threadOwnedTabs || !browser.windowPresent?.()) return
+    const live = browser.sessions.listThreadSessions({ profileId: this.options.profileId, threadId: state.threadId })
+      .filter((record) => record.backend === 'electron-attached' && LIVE.has(record.lifecycle))
+    if (state.viewerSession && !live.some((record) => record.id === state.viewerSession!.sessionId)) state.viewerSession = undefined
+    if (live.length) return
+    const uiTabId = browser.threadOwnedTabs(state.threadId)[0]
+    if (!uiTabId) return
+    const policy = this.policy()
+    const run = viewerRunId(state.threadId)
+    const opened = await browser.dispatch({
+      execution: {
+        profileId: this.options.profileId,
+        threadId: state.threadId,
+        runId: run,
+        turnId: run,
+        actor: { kind: 'main' },
+        policySnapshotId: policy.id,
+        source: 'schedule',
+        cancellationId: run
+      },
+      policy,
+      target: { backend: 'electron-attached', uiTabId }
+    }, 'browser_open', {})
+    if (opened.ok && opened.value.session) {
+      state.viewerSession = { sessionId: opened.value.session.id, uiTabId }
+      this.sync(state)
+    }
+  }
+
+  /** Yields an on-demand viewer session on `uiTabId` when a thread agent calls `browser_open` on it. */
+  private async yieldInAppViewer(threadId: string, uiTabId: string, signal?: AbortSignal): Promise<'ok' | 'held'> {
+    const state = this.attached.get(threadId)
+    if (!state) return 'ok'
+    if (state.following) await state.following.catch(() => undefined)
+    if (state.closing) await state.closing
+    const viewer = state.viewerSession
+    if (!viewer || viewer.uiTabId !== uiTabId) return 'ok'
+    if (state.viewer.personHas && !await state.viewer.whenFree(this.options.personWaitMs ?? WATCHED_BROWSER_AGENT_WAIT_MS, signal)) {
+      return 'held'
+    }
+    if (state.viewerSession?.sessionId !== viewer.sessionId) return 'ok'
+    state.viewerSession = undefined
+    await this.closeInAppViewer(state, viewer)
+    this.sync(state)
+    return 'ok'
+  }
+
+  private watchEnded(state: ThreadBrowserState, key: string): void {
+    if (!state.remoteWatches.delete(key) || state.remoteWatches.size) return
+    void this.releaseInAppViewer(state)
+  }
+
+  private touchViewer(state: ThreadBrowserState): void {
+    if (state.idle) clearTimeout(state.idle)
+    state.idle = setTimeout(() => {
+      state.idle = undefined
+      if (!state.remoteWatches.size) void this.releaseInAppViewer(state)
+    }, this.options.viewerIdleMs ?? VIEWER_IDLE_MS)
+    state.idle.unref?.()
+  }
+
+  private async releaseInAppViewer(state: ThreadBrowserState): Promise<void> {
+    if (state.following) await state.following.catch(() => undefined)
+    const viewer = state.viewerSession
+    if (!viewer || state.remoteWatches.size) return
+    if (state.viewer.held) {
+      this.touchViewer(state)
+      return
+    }
+    state.viewerSession = undefined
+    await this.closeInAppViewer(state, viewer)
+    this.sync(state)
+    this.prune(state)
+  }
+
+  private closeInAppViewer(state: ThreadBrowserState, viewer: { sessionId: string }): Promise<void> {
+    const before = state.closing
+    const work: Promise<void> = (async () => {
+      await before
+      const browser = this.options.browser()
+      if (!browser) return
+      const policy = this.policy()
+      const run = viewerRunId(state.threadId)
+      await browser.sessions.close({
+        execution: {
+          profileId: this.options.profileId,
+          threadId: state.threadId,
+          runId: run,
+          turnId: run,
+          actor: { kind: 'main' },
+          policySnapshotId: policy.id,
+          source: 'schedule',
+          cancellationId: run
+        },
+        policy,
+        signal: AbortSignal.timeout(10_000)
+      }, viewer.sessionId).catch(() => undefined)
+    })().finally(() => {
+      if (state.closing === work) state.closing = undefined
+    })
+    state.closing = work
+    return work
+  }
+
   /** A thread with no open session, no view and no hold keeps nothing here. */
   private prune(state: ThreadBrowserState): void {
-    if (state.sessionId || state.viewer.held || state.viewer.watched()) return
+    if (state.sessionId || state.viewer.held || state.viewer.watched() || state.viewerSession || state.following) return
+    if (state.idle) clearTimeout(state.idle)
+    state.idle = undefined
     const map = state.kind === 'attached' ? this.attached : this.threads
     if (map.get(state.threadId) === state) map.delete(state.threadId)
   }

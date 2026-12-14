@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Bot and thread browsers now show up and take typing from your other devices without expanding the window on the host PC first, and steering an active turn lets it use the browser right away.
 - Sign in to Mousse Plus from Settings, Devices with your email or Google, and see how much of your free allowance is used.
 - A direct link to a phone stays up through short pauses, and reconnects at once after a quick switch back.
 - Closing a bot's browser tab or dismissing its floating preview now closes it at once, even from another computer.
