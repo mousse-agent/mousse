@@ -200,7 +200,7 @@ export const OUTBOUND: readonly OutboundEntry[] = [
   {
     label: 'Mousse Plus',
     kind: 'contacted',
-    hosts: ['mousse.work'],
+    hosts: ['api.mousse.work'],
     when: 'When you sign in to Mousse Plus under Settings, Devices, and while you stay signed in: the networking helper asks Plus for your plan and hosted relay access. MOUSSE_NET_PLUS_URL=off turns it off.',
     sends: 'your Plus sign-in and requests for your plan and hosted relay access; never your threads, messages or files.',
     sources: ['src/mms/netEngine/plusAddress.ts']
