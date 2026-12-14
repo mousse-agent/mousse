@@ -1,6 +1,6 @@
 # Electron 43 to 44
 
-Status: revised after two reviews (GPT 6.3 Astra, Gemini 4 Neon), waiting for the owner's OK. Level 1: a dependency move a revert undoes.
+Status: Approved by the owner. PR 1 (the adapter) in progress.
 
 ## 1. Problem
 
