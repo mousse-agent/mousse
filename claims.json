@@ -236,6 +236,17 @@
       "expiresAt": "2026-12-14T21:32:11.467Z"
     },
     {
+      "task": "issue-3182-still-echo-window",
+      "session": "animatrix-k-442030",
+      "machine": "animatrix-k",
+      "branch": "issue-3182-still-echo-window",
+      "paths": [
+        "src/browser-worker/observation/screencast.ts"
+      ],
+      "claimedAt": "2026-12-14T21:45:07.085Z",
+      "expiresAt": "2026-12-14T23:45:07.085Z"
+    },
+    {
       "task": "issue-3182-thread-tab-route",
       "session": "animatrix-k-8665aa",
       "machine": "animatrix-k",
