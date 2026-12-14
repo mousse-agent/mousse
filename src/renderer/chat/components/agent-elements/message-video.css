@@ -114,22 +114,17 @@
   height: 28px;
 }
 
-.chat-file-caption {
-  display: flex;
-  align-items: baseline;
-  gap: 6px;
-  min-width: 0;
-}
-
-.chat-file-caption > .chat-video-filename {
-  flex: 1 1 auto;
-}
-
 .chat-file-details {
-  flex: none;
-  color: var(--text-secondary);
+  position: absolute;
+  right: 6px;
+  bottom: 6px;
+  z-index: 1;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: rgb(0 0 0 / 62%);
+  color: white;
   font-size: 11px;
-  opacity: 0.8;
+  line-height: 16px;
   white-space: nowrap;
 }
 

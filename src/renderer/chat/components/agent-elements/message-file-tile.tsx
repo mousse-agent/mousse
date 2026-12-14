@@ -11,7 +11,7 @@ import "./message-video.css";
 
 /**
  * A file sent with a thread's message, as a tile in the message's row of videos and files: the same size as a video's
- * tile (`MessageVideoTile`), its preview on top and its name and size below. A PDF shows its first page, a sound a Play
+ * tile (`MessageVideoTile`), its preview on top with its size on a corner, and its name below. A PDF shows its first page, a sound a Play
  * button that plays it in the tile, any other file its type's icon. A click opens the file (a sound: plays it). Only a
  * file of this computer (`local`) is read, for its size and preview, and has the file menu (right-click); a file of
  * another computer's thread shows its icon and name and opens as `onOpen` routes it.
@@ -48,6 +48,7 @@ export function MessageFileTile({ name, path, local, onOpen, onDragStart }: {
     .filter(Boolean)
     .join(" · ");
 
+  const badge = details ? <span className="chat-file-details">{details}</span> : null;
   const frame = (
     <span className={cn("chat-video-frame chat-file-frame rounded-an-message-inner", page && "has-page")} aria-hidden="true">
       {page ? (
@@ -57,14 +58,11 @@ export function MessageFileTile({ name, path, local, onOpen, onDragStart }: {
       ) : (
         <FileExtIcon filename={name} className="chat-file-icon" />
       )}
+      {badge}
     </span>
   );
-  const caption = (
-    <span className="chat-file-caption">
-      <span className="chat-video-filename">{name}</span>
-      {details && <span className="chat-file-details">{details}</span>}
-    </span>
-  );
+  // The name has the caption to itself; the page count and size sit on the preview's corner.
+  const caption = <span className="chat-video-filename">{name}</span>;
 
   // A sound that plays: the player's own controls in the tile, which stays put.
   if (sound && playing) {
