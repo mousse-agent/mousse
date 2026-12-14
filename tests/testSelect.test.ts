@@ -199,7 +199,7 @@ describe('change-based test selection plan', () => {
     const root = resolve(import.meta.dirname, '..')
     for (const rule of manifest.rules as Array<{ name: string; run?: string[]; projects?: string[] }>) {
       if (rule.projects?.length) {
-        for (const project of rule.projects) expect(['unit', 'process', 'heavy'], rule.name).toContain(project)
+        for (const project of rule.projects) expect(['unit', 'process', 'heavy', 'clipboard'], rule.name).toContain(project)
         continue
       }
       const matches = rule.run!.flatMap((glob) => globSync(glob, { cwd: root }))
