@@ -110,18 +110,6 @@
       "expiresAt": "2026-12-14T09:16:17.491Z"
     },
     {
-      "task": "fix-scroll-settles-and-check-confirms",
-      "session": "animatrix-k-574501",
-      "machine": "animatrix-k",
-      "branch": "fix-scroll-settles-and-check-confirms",
-      "paths": [
-        "src/browser-worker/action",
-        "tests/fixtures/agent-platform/electron-attached-browser"
-      ],
-      "claimedAt": "2026-12-13T16:42:02.922Z",
-      "expiresAt": "2026-12-13T19:17:11.864Z"
-    },
-    {
       "task": "fix-steer-while-turn-starts",
       "session": "animatrix-k-c063c6",
       "machine": "animatrix-k",
@@ -175,6 +163,17 @@
       ],
       "claimedAt": "2026-12-14T13:01:38.162Z",
       "expiresAt": "2026-12-14T15:34:47.046Z"
+    },
+    {
+      "task": "issue-3182-independent-browser-tabs",
+      "session": "animatrix-k-142b6c",
+      "machine": "animatrix-k",
+      "branch": "issue-3182-independent-browser-tabs",
+      "paths": [
+        "src/browser-worker"
+      ],
+      "claimedAt": "2026-12-14T19:32:11.467Z",
+      "expiresAt": "2026-12-14T21:32:11.467Z"
     },
     {
       "task": "mousse/browser-unify-cross-device-thread-interaction",
@@ -247,21 +246,6 @@
       ],
       "claimedAt": "2026-12-13T18:48:55.740Z",
       "expiresAt": "2026-12-13T20:48:55.740Z"
-    },
-    {
-      "task": "side-panel-keeps-thread-copy",
-      "session": "animatrix-k-c735c5",
-      "machine": "animatrix-k",
-      "branch": "side-panel-keeps-thread-copy",
-      "paths": [
-        "src/renderer/stores/sideChatsStore.ts",
-        "src/renderer/stores/threadPaneStore.ts",
-        "src/renderer/stores/appStore.ts",
-        "src/main/ipc/registerGuiIpc.ts",
-        "src/preload/index.ts"
-      ],
-      "claimedAt": "2026-12-13T15:58:07.389Z",
-      "expiresAt": "2026-12-13T19:06:11.258Z"
     }
   ]
 }
