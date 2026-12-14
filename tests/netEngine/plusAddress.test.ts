@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { helperEnv } from '../../src/mms/netEngine/helper/process'
 import {
+  ACCOUNT_ACCESS_VARIABLE,
   checkPlusAddress,
   DEFAULT_PLUS_URL,
   PLUS_URL_VARIABLE,
@@ -120,5 +121,30 @@ describe('a Plus address typed in Labs', () => {
     expect(checkPlusAddress('http://localhost:8787')).toBe('http://localhost:8787')
     expect(checkPlusAddress('http://127.0.0.1:8787', { localHttp: false })).toBeUndefined()
     expect(checkPlusAddress('https://mousse.avarnic.com', { localHttp: false })).toBe('https://mousse.avarnic.com')
+  })
+})
+
+// Account access (mousse-net docs/account-trust-design.md): phones on this computer's Plus account get in with no
+// pairing. It is on with Plus, so this computer links as a computer from its first sign-in.
+describe('account access for the helper', () => {
+  it('is on whenever the helper has Plus', () => {
+    expect(helperEnv({ PATH: '/bin' })[ACCOUNT_ACCESS_VARIABLE]).toBe('1')
+    expect(helperEnv({ [PLUS_URL_VARIABLE]: 'https://staging.mousse.work' })[ACCOUNT_ACCESS_VARIABLE]).toBe('1')
+  })
+
+  it('is left out without Plus', () => {
+    expect(ACCOUNT_ACCESS_VARIABLE in helperEnv({ [PLUS_URL_VARIABLE]: 'off' })).toBe(false)
+    expect(ACCOUNT_ACCESS_VARIABLE in helperEnv({ [PLUS_URL_VARIABLE]: 'off', [ACCOUNT_ACCESS_VARIABLE]: '1' })).toBe(false)
+  })
+
+  it('can be turned off with 0, and any other value reads as on (the helper refuses one out of range)', () => {
+    expect(helperEnv({ [ACCOUNT_ACCESS_VARIABLE]: '0' })[ACCOUNT_ACCESS_VARIABLE]).toBe('0')
+    expect(helperEnv({ [ACCOUNT_ACCESS_VARIABLE]: 'yes' })[ACCOUNT_ACCESS_VARIABLE]).toBe('1')
+  })
+
+  it('adds nothing for a helper named by MOUSSE_NET_HELPER, which may predate it, unless the variable is set', () => {
+    const named = { MOUSSE_NET_HELPER: '/opt/helper', [PLUS_URL_VARIABLE]: 'https://staging.mousse.work' }
+    expect(ACCOUNT_ACCESS_VARIABLE in helperEnv(named)).toBe(false)
+    expect(helperEnv({ ...named, [ACCOUNT_ACCESS_VARIABLE]: '1' })[ACCOUNT_ACCESS_VARIABLE]).toBe('1')
   })
 })

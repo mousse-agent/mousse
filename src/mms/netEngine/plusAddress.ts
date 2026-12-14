@@ -36,6 +36,24 @@ export function plusUrl(
   return env.MOUSSE_NET_HELPER?.trim() ? undefined : DEFAULT_PLUS_URL
 }
 
+/** The helper's switch for account access (mousse-net `limits.rs`, `ACCOUNT_ACCESS`, 0 or 1). */
+export const ACCOUNT_ACCESS_VARIABLE = 'MOUSSE_NET_ACCOUNT_ACCESS'
+
+/**
+ * Account access for a helper with Plus at `plus` (mousse-net docs/account-trust-design.md): phones signed in to this
+ * computer's Plus account get in with no pairing. It goes with Plus, not with a sign-in: with it on, the helper links
+ * as a computer from the first sign-in and starts serving the account the moment the link is made, with no restart.
+ * `0` in the app's environment turns it off; any other value reads as on, since the helper refuses one out of range.
+ * Without Plus it is left out. A helper named by `MOUSSE_NET_HELPER` may predate it and refuse to start on it, so it
+ * gets it only when the variable is set.
+ */
+export function accountAccess(env: NodeJS.ProcessEnv, plus: string | undefined): '0' | '1' | undefined {
+  if (!plus) return undefined
+  const raw = env[ACCOUNT_ACCESS_VARIABLE]?.trim()
+  if (raw) return raw === '0' ? '0' : '1'
+  return env.MOUSSE_NET_HELPER?.trim() ? undefined : '1'
+}
+
 /** `MOUSSE_NET_PLUS_URL` as the app's environment sets it (trimmed), or undefined when it is unset or empty. */
 export function plusUrlFromEnvironment(env: NodeJS.ProcessEnv = process.env): string | undefined {
   return env[PLUS_URL_VARIABLE]?.trim() || undefined

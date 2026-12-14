@@ -4,7 +4,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { engineLimits, packagedBuild } from '../limits'
-import { PLUS_URL_VARIABLE, plusUrl } from '../plusAddress'
+import { ACCOUNT_ACCESS_VARIABLE, accountAccess, PLUS_URL_VARIABLE, plusUrl } from '../plusAddress'
 import type { AppPipe } from './appChannel'
 
 const BINARY = process.platform === 'win32' ? 'mousse-helper.exe' : 'mousse-helper'
@@ -184,6 +184,9 @@ export function helperEnv(env: NodeJS.ProcessEnv = process.env, plusSetting?: st
   const plus = plusUrl(env, { localHttp: !packagedBuild(), setting: plusSetting })
   if (plus) out[PLUS_URL_VARIABLE] = plus
   else delete out[PLUS_URL_VARIABLE]
+  const account = accountAccess(env, plus)
+  if (account) out[ACCOUNT_ACCESS_VARIABLE] = account
+  else delete out[ACCOUNT_ACCESS_VARIABLE]
   if (directQuicOff(env)) {
     for (const name of Object.keys(out)) if (name.startsWith('MOUSSE_NET_QUIC_')) delete out[name]
     out.MOUSSE_NET_QUIC = '0'
