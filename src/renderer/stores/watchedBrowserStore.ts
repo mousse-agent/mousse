@@ -319,6 +319,20 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
   /** Per browser, the tab operation on its way (its number): the person's input waits it out, refused, never sent to the wrong tab. */
   const switching = new Map<string, number>()
   let nextSwitch = 1
+  /**
+   * Reads (`load`, a watch's renewal) are numbered as they are sent; per browser, the number of the newest state taken: a
+   * read sent before it (an older read, a tab operation's answer, a stall) is not taken, nor its stream flag or error.
+   */
+  let clock = 0
+  const decided = new Map<string, number>()
+  const fresh = (key: string, stamp: number) => stamp > (decided.get(key) ?? 0)
+  /** The same for whether pictures arrive: a stall, or a read that said, newer than this one wins. */
+  const streamDecided = new Map<string, number>()
+  const streamFresh = (key: string, stamp: number) => {
+    if (stamp <= (streamDecided.get(key) ?? 0)) return false
+    streamDecided.set(key, stamp)
+    return true
+  }
   /** Per browser, the last tab operation started: an older one's answer never asks for a read over a newer one's. */
   const latestTurn = new Map<string, number>()
   /**
@@ -376,6 +390,7 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
         if (get().unavailable) return
         const read = () => call(config.methods.get, params(key, { ...(frame ? { frame: true } : {}), ...(legacyService ? {} : { viewId: viewId() }) }))
         const at = generation(key)
+        const stamp = ++clock
         try {
           const answer = (await read().catch((cause: unknown) => {
             // An older service knows no views: asked again without.
@@ -384,11 +399,12 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
             return read()
           })).browser
           // An answer read before what this window may do there changed says nothing now; the next read does.
-          if (generation(key) === at) put(key, answer)
-          if (frame) setStream(key, { live: true })
+          // A read sent before a newer state was taken here says nothing now either (nor whether pictures arrive).
+          const taken = generation(key) === at && put(key, answer, stamp)
+          if (frame && taken && streamFresh(key, stamp)) setStream(key, { live: true })
         } catch (cause) {
           if (missingMethod(cause)) set({ unavailable: true })
-          else if (frame || watches.has(key)) setStream(key, { live: false, since: lastGood.get(key) ?? Date.now() })
+          else if ((frame || watches.has(key)) && streamFresh(key, stamp)) setStream(key, { live: false, since: lastGood.get(key) ?? Date.now() })
         }
       },
       openPane: (key) => set({ pane: key, error: null, errorDetail: null }),
@@ -683,7 +699,12 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
   }
 
   /** Puts a view read from the service: a view without a picture keeps the last one, and nothing new re-renders nothing. */
-  function put(key: string, view: V): void {
+  /** Takes a view the service answered; `stamp`: a read's number, taken only if no newer state was taken since. */
+  function put(key: string, view: V, stamp?: number): boolean {
+    if (stamp !== undefined) {
+      if (!fresh(key, stamp)) return false
+      decided.set(key, stamp)
+    } else decided.set(key, ++clock)
     // A host that offers tab operations says the browser closed (its last tab): this window holds nothing, and keeps no
     // picture or choice of the pages that closed.
     if (view.tabOperations !== undefined && !view.open) {
@@ -728,6 +749,7 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
       if (previous && sameView(previous, next)) return state
       return { views: { ...state.views, [key]: next } }
     })
+    return true
   }
 
   /** The tab a picture is of: the event's tab id, else the open tab last pictured with its page key. */
@@ -809,6 +831,9 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
       chosen.delete(key)
       tabPages.delete(key)
     }
+    // A stall or a lost hold is the newest word on this browser: a read sent before it is not taken after it.
+    if (stalled || event.holdEnded) decided.set(key, ++clock)
+    if (event.stalled) streamDecided.set(key, ++clock)
     if (stalled || event.holdEnded) {
       switching.delete(key)
       if (busyFor?.key === key) {
@@ -948,6 +973,7 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
     const unanswered = setTimeout(() => {
       if (!watch.stopped) setStream(key, { live: false, since: lastGood.get(key) ?? Date.now() })
     }, RENEW_ANSWER_MS)
+    const stamp = ++clock
     try {
       // A host that offers tab operations (`tabOperations`) keeps each page at its own size: watching never lays it out
       // again at this view's.
@@ -969,16 +995,17 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
       }) as { browser: V }
       clearTimeout(unanswered)
       if (watch.stopped) return
-      if (generation(key) === at) put(key, browser)
+      // Renewed either way; only a renewal sent after the newest state taken here says what the browser and stream are.
+      if (generation(key) === at) put(key, browser, stamp)
       // A host that offers no tab operations lays the page out at this view's size, as before, once that is known.
       const sizeNow = passive && watch.page && !fixedPage && browser.tabOperations === undefined && !legacyService && useStore.getState().views[key] !== undefined && useStore.getState().views[key]!.tabOperations === undefined
       if (sizeNow) {
         watch.renew = setTimeout(() => { void renew(key, watch) }, 0)
-        setStream(key, browser.stalled ? { live: false, since: lastGood.get(key) ?? Date.now() } : { live: true })
+        if (generation(key) === at && streamFresh(key, stamp)) setStream(key, browser.stalled ? { live: false, since: lastGood.get(key) ?? Date.now() } : { live: true })
         return
       }
       // The service answers whether pictures can reach this view now: a renewal never makes it live by itself.
-      setStream(key, browser.stalled ? { live: false, since: lastGood.get(key) ?? Date.now() } : { live: true })
+      if (generation(key) === at && streamFresh(key, stamp)) setStream(key, browser.stalled ? { live: false, since: lastGood.get(key) ?? Date.now() } : { live: true })
       watch.retryMs = RETRY_MS
       watch.renew = setTimeout(() => { void renew(key, watch) }, WATCHED_BROWSER_RENEW_MS)
     } catch (cause) {
@@ -995,7 +1022,7 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
         startPolling(key, watch)
         return
       }
-      setStream(key, { live: false, since: lastGood.get(key) ?? Date.now() })
+      if (streamFresh(key, stamp)) setStream(key, { live: false, since: lastGood.get(key) ?? Date.now() })
       watch.renew = setTimeout(() => { void renew(key, watch) }, watch.retryMs)
       watch.retryMs = Math.min(WATCHED_BROWSER_RENEW_MS, watch.retryMs * 2)
     }

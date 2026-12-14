@@ -27,6 +27,9 @@ let calls: Array<{ method: string; params: Record<string, unknown> }>
 let refuseNextTab: string | undefined
 /** Holds the host's answer to tab calls until released. */
 let delay: Promise<void> | undefined
+/** Holds the answer to the next read (`get`) or watch until released; the answer is the host's state when it was asked. */
+let blockNextRead: Promise<void> | undefined
+let blockNextWatch: Promise<void> | undefined
 let pushFrame: ((event: ThreadBrowserFrameEvent) => void) | undefined
 const initial = useThreadBrowserStore.getInitialState()
 
@@ -37,6 +40,8 @@ beforeEach(() => {
   calls = []
   refuseNextTab = undefined
   delay = undefined
+  blockNextRead = undefined
+  blockNextWatch = undefined
   pushFrame = undefined
   ;(window as unknown as { mousse: unknown }).mousse = {
     platformRequest: { request: vi.fn(async () => ({ allowed: true, pending: [] })) },
@@ -45,6 +50,20 @@ beforeEach(() => {
   }
   setThreadBrowserTransport((async (method: string, params: Record<string, unknown>) => {
     calls.push({ method, params })
+    if (method === 'browser.view.watch' && blockNextWatch) {
+      const browser = view
+      const delayed = blockNextWatch
+      blockNextWatch = undefined
+      await delayed
+      return { browser }
+    }
+    if (method === 'browser.view.get' && blockNextRead) {
+      const browser = view
+      const delayed = blockNextRead
+      blockNextRead = undefined
+      await delayed
+      return { browser }
+    }
     if (method === 'browser.view.tab') {
       if (refuseNextTab) {
         const message = refuseNextTab
@@ -844,5 +863,89 @@ describe('the last tab closing, and opening again', () => {
     view = { open: false, control: 'bot' }
     await act(async () => { await state().load('thread_a', false) })
     expect(state().views.thread_a?.frame?.data).toBe('T0xE')
+  })
+})
+
+describe('a read answered after a newer state', () => {
+  const state = () => useThreadBrowserStore.getState()
+
+  it.each(['show', 'new', 'close', 'refresh'] as const)('keeps what %s decided when an older read answers after it', async (kind) => {
+    await openView()
+    if (kind === 'new') {
+      view = { open: false, control: 'bot', holder: 'bot', tabs: [], tabOperations: ['show', 'new'] }
+      await act(async () => { await state().load('thread_a', false) })
+    }
+    let finish!: () => void
+    blockNextRead = new Promise<void>((resolve) => { finish = resolve })
+    const stale = state().load('thread_a', false)
+    if (kind === 'refresh') {
+      view = { ...view, tabId: 'tab_2' }
+      await act(async () => { await state().load('thread_a', false) })
+    } else await act(async () => { await state().tab('thread_a', kind === 'show' ? { op: 'show', tabId: 'tab_2' } : kind === 'new' ? { op: 'new' } : { op: 'close', tabId: 'tab_1' }) })
+    const next = kind === 'new' ? 'tab_new' : 'tab_2'
+    expect(state().views.thread_a?.tabId).toBe(next)
+    await act(async () => { finish(); await stale })
+    await settle()
+    expect(state().views.thread_a?.tabId).toBe(next)
+    if (kind === 'new') expect(state().holds.thread_a?.id).toBe('hold_new')
+    if (kind === 'close') expect(state().views.thread_a?.tabs?.map((entry) => entry.id)).toEqual(['tab_2'])
+  })
+
+  it('takes a read answered before the next decision, and a newer read after it (controls)', async () => {
+    await openView()
+    view = { ...view, tabId: 'tab_2' }
+    await act(async () => { await state().load('thread_a', false) })
+    expect(state().views.thread_a?.tabId).toBe('tab_2')
+    await act(async () => { await state().tab('thread_a', { op: 'show', tabId: 'tab_1' }) })
+    view = { ...view, tabId: 'tab_2' }
+    await act(async () => { await state().load('thread_a', false) })
+    expect(state().views.thread_a?.tabId).toBe('tab_2')
+  })
+
+  function Watch() {
+    const ref = useRef(null)
+    useThreadBrowserWatch('thread_a', ref, { width: 800, fps: 15 })
+    return createElement('div', { ref })
+  }
+
+  it.each(['answered before New', 'answered after New', 'answered after a disconnect'] as const)('a watch %s never undoes New nor makes a lost connection live', async (kind) => {
+    let release!: () => void
+    blockNextWatch = new Promise<void>((resolve) => { release = resolve })
+    await act(async () => { await state().load('thread_a', false) })
+    await act(async () => { root.render(createElement(Watch)) })
+    expect(calls.filter((call) => call.method === 'browser.view.watch')).toHaveLength(1)
+    if (kind === 'answered before New') await act(async () => { release() })
+    await act(async () => { await state().tab('thread_a', { op: 'new' }) })
+    expect(state().holds.thread_a?.id).toBe('hold_new')
+    if (kind === 'answered after a disconnect') {
+      const watchId = calls.find((call) => call.method === 'browser.view.watch')!.params.watchId as string
+      act(() => pushFrame!({ threadId: 'thread_a', watchId, stalled: 'offline' }))
+      expect(state().streams.thread_a?.live).toBe(false)
+    }
+    if (kind !== 'answered before New') await act(async () => { release() })
+    await settle()
+    expect(state().views.thread_a?.tabId).toBe('tab_new')
+    if (kind === 'answered after a disconnect') {
+      expect(state().streams.thread_a?.live).toBe(false)
+      expect(state().holds.thread_a).toBeUndefined()
+    } else expect(state().holds.thread_a?.id).toBe('hold_new')
+  })
+
+  it('a watch renewed after a disconnect makes it live again, and renewals go on', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      await act(async () => { await state().load('thread_a', false) })
+      await act(async () => { root.render(createElement(Watch)) })
+      await vi.waitFor(() => expect(state().streams.thread_a?.live).toBe(true))
+      const watchId = calls.find((call) => call.method === 'browser.view.watch')!.params.watchId as string
+      act(() => pushFrame!({ threadId: 'thread_a', watchId, stalled: 'offline' }))
+      expect(state().streams.thread_a?.live).toBe(false)
+      const before = calls.filter((call) => call.method === 'browser.view.watch').length
+      await act(async () => { await vi.advanceTimersByTimeAsync(5_000) })
+      expect(calls.filter((call) => call.method === 'browser.view.watch').length).toBeGreaterThan(before)
+      await vi.waitFor(() => expect(state().streams.thread_a?.live).toBe(true))
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
