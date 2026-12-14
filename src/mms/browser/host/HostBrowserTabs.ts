@@ -89,6 +89,11 @@ interface Tab {
   url: string
   openerId?: string
   closePrompt?: HostClosePrompt
+  /**
+   * The title a person watching sees (the browser's viewer list and pictures), kept apart from `title`, which is what an
+   * agent's own list says (`Session` keeps the two apart on purpose).
+   */
+  viewerTitle?: string
   /** The run that opened it (only it may close it, and no other run uses it); none: a person's or a shared page. */
   runOwner?: string
   holder?: Holder
@@ -286,7 +291,7 @@ export class HostBrowserTabs {
 
   /** The owner's whole tab list. */
   inventory(client: HostTabClient): HostTabInventory {
-    return this.inventoryOf(this.clientOwner(client, 'read'), () => true)
+    return this.inventoryOf(this.clientOwner(client, 'read'), () => true, true)
   }
 
   /** A new tab opened from a window or phone with control access; the browser starts if it is not running. No run needed. */
@@ -375,11 +380,11 @@ export class HostBrowserTabs {
 
   /** A tab's committed address and title changed: the list says so (a new revision, only when something changed). */
   private noteAddress(state: Owner, tab: Tab, url: unknown, title: unknown): void {
-    const nextUrl = typeof url === 'string' && url ? url : tab.url
-    const nextTitle = typeof title === 'string' ? title : tab.title
-    if (nextUrl === tab.url && nextTitle === tab.title) return
-    tab.url = nextUrl
-    tab.title = nextTitle
+    // Only a page that moved to another address is news here: a picture's title alone can lag the page's (the list read
+    // says the newer one), so it never changes the list by itself, and nothing is read again for it.
+    if (typeof url !== 'string' || !url || url === tab.url) return
+    tab.url = url
+    if (typeof title === 'string') tab.viewerTitle = title
     this.bump(state)
   }
 
@@ -459,7 +464,7 @@ export class HostBrowserTabs {
       const url = tab.url && tab.url !== 'about:blank' ? tab.url : undefined
       const opened = await this.launchOrNew(state, url, signal, still)
       if (!state.tabs.has(tab.id)) { await this.dropWorkerTab(state, opened.id); throw refusal('session_closed', 'That tab is closed') }
-      Object.assign(tab, { workerTabId: opened.id, generation: tab.generation + 1, status: 'live' as const, title: opened.title, holder: undefined })
+      Object.assign(tab, { workerTabId: opened.id, generation: tab.generation + 1, status: 'live' as const, title: opened.title, viewerTitle: opened.title, holder: undefined })
       this.bump(state)
       return this.row(state, tab)
     })
@@ -475,7 +480,8 @@ export class HostBrowserTabs {
     await this.serial(state, async () => {
       const sessionId = state.sessionId
       if (!sessionId) return
-      const listed = await this.call(state, 'tabs.list', { sessionId }, signal).catch(() => undefined) as { tabs?: Array<{ id: string; title?: string; url?: string }> } | undefined
+      // The viewer's list: each page's title as a person sees it, read once for all tabs (never per picture or per tab).
+      const listed = await this.call(state, 'tabs.list', { sessionId, viewer: true }, signal).catch(() => undefined) as { tabs?: Array<{ id: string; title?: string; url?: string }> } | undefined
       if (!listed || state.sessionId !== sessionId) return
       const live = new Map((listed.tabs ?? []).map((tab) => [tab.id, tab]))
       let changed = false
@@ -483,15 +489,15 @@ export class HostBrowserTabs {
         if (tab.status !== 'live' || !tab.workerTabId) continue
         const seen = live.get(tab.workerTabId)
         if (!seen) { this.forgetTab(state, tab.id); continue }
-        const title = seen.title ?? tab.title
+        const title = seen.title ?? tab.viewerTitle
         const url = seen.url ?? tab.url
-        if (title !== tab.title || url !== tab.url) { tab.title = title; tab.url = url; changed = true }
+        if (title !== tab.viewerTitle || url !== tab.url) { tab.viewerTitle = title; tab.url = url; changed = true }
       }
       const known = new Set([...state.tabs.values()].map((tab) => tab.workerTabId))
       for (const [workerTabId, seen] of live) {
         if (known.has(workerTabId)) continue
         const id = `htab_${randomUUID()}`
-        state.tabs.set(id, { id, workerTabId, generation: 1, status: 'live', title: seen.title ?? '', url: seen.url ?? '', queue: Promise.resolve() })
+        state.tabs.set(id, { id, workerTabId, generation: 1, status: 'live', title: '', ...(seen.title !== undefined ? { viewerTitle: seen.title } : {}), url: seen.url ?? '', queue: Promise.resolve() })
         changed = true
       }
       if (changed) this.bump(state)
@@ -646,7 +652,7 @@ export class HostBrowserTabs {
   private async openLocked(state: Owner, url: string | undefined, openerId: string | undefined, signal: AbortSignal | undefined, stillWanted: () => void, adopt?: (tab: Tab) => void): Promise<Tab> {
     const opened = await this.launchOrNew(state, url, signal, stillWanted)
     if (openerId !== undefined && !state.tabs.has(openerId)) openerId = undefined
-    const tab: Tab = { id: `htab_${randomUUID()}`, workerTabId: opened.id, generation: 1, status: 'live', title: opened.title, url: url ?? opened.url, ...(openerId ? { openerId } : {}), queue: Promise.resolve() }
+    const tab: Tab = { id: `htab_${randomUUID()}`, workerTabId: opened.id, generation: 1, status: 'live', title: opened.title, viewerTitle: opened.title, url: url ?? opened.url, ...(openerId ? { openerId } : {}), queue: Promise.resolve() }
     state.tabs.set(tab.id, tab)
     adopt?.(tab)
     this.bump(state)
@@ -810,21 +816,22 @@ export class HostBrowserTabs {
     this.options.onChanged?.(state.owner.ownerId, state.revision)
   }
 
-  private inventoryOf(state: Owner, include: (tab: Tab) => boolean): HostTabInventory {
+  /** `viewer`: titles as a person sees them (a view's list); otherwise as an agent's list says them. */
+  private inventoryOf(state: Owner, include: (tab: Tab) => boolean, viewer = false): HostTabInventory {
     return {
       ownerId: state.owner.ownerId,
       revision: state.revision,
       independentTabs: state.independentTabs,
       safeTabClose: state.safeTabClose,
       running: state.sessionId !== undefined,
-      tabs: [...state.tabs.values()].filter(include).map((tab) => this.row(state, tab))
+      tabs: [...state.tabs.values()].filter(include).map((tab) => this.row(state, tab, viewer))
     }
   }
 
-  private row(state: Owner, tab: Tab): HostTabRow {
+  private row(state: Owner, tab: Tab, viewer = false): HostTabRow {
     const defaultFor = [...this.grants.values()].find((grant) => grant.ownerId === state.owner.ownerId && grant.defaultTab === tab.id)?.runId
     return {
-      id: tab.id, title: tab.title, url: tab.url, status: tab.status, generation: tab.generation,
+      id: tab.id, title: viewer ? tab.viewerTitle ?? tab.title : tab.title, url: tab.url, status: tab.status, generation: tab.generation,
       ...(tab.openerId ? { openerId: tab.openerId } : {}),
       ...(tab.closePrompt ? { closePrompt: { ...tab.closePrompt } } : {}),
       ...(defaultFor ? { defaultFor } : {}),

@@ -9,11 +9,16 @@
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { afterEach, describe, expect, it } from 'vitest'
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { BrowserBroker } from '../src/mms/browser/BrowserBroker'
 import { MmsBrowserService } from '../src/mms/browser/MmsBrowserService'
 import { BrowserArtifactService } from '../src/mms/browser/BrowserArtifactService'
 import { createAllowHttpPolicy } from '../src/mms/browser/defaultPorts'
+import { ExecutionPolicyService } from '../src/mms/execution/ExecutionPolicyService'
+import { browserToolCapability } from '../src/mms/orchestrator/browser/tools'
+import { BROWSER_AUTOMATION_TOOLS, type BrowserToolContext } from '../src/shared/browser/automation'
 import { hostBrowserPilotFromEnv } from '../src/mms/platform/MmsProfilePlatform'
 import type { ThreadBrowserFrameEvent } from '../src/shared/browser/threadView'
 import { MANAGED_BROWSER_ROOT, ensureManagedChrome, startFixtureSite } from './fixtures/browser/harness'
@@ -68,5 +73,79 @@ describe.skipIf(!chrome.ok)('a pilot browser\'s tab addresses', () => {
     const renewed = await watch()
     expect(renewed.tabs?.map((tab) => tab.url)).toEqual(expect.arrayContaining([A, B]))
     expect(renewed.tabs?.some((tab) => tab.url === 'about:blank')).toBe(false)
+  }, 60_000)
+
+  it.each(['fixed', 'changed'] as const)('a redirect and a %s title are listed as the page shows them, with no list read per picture', async (mode) => {
+    const root = await mkdtemp(join(tmpdir(), 'mousse-host-titles-'))
+    const workerArtifactRoot = join(root, 'worker-artifacts')
+    await mkdir(workerArtifactRoot)
+    const broker = new BrowserBroker({ profileRoot: root, browserRoot: MANAGED_BROWSER_ROOT, artifactRoot: workerArtifactRoot, policy: createAllowHttpPolicy(), transport: 'in-process' })
+    await broker.start()
+    const browser = new MmsBrowserService({ profileId, profileRoot: root, workerArtifactRoot, artifacts: new BrowserArtifactService({ profileId, profileRoot: root, workerArtifactRoot }),
+      installationBrowserRoot: MANAGED_BROWSER_ROOT, threadExists: (threadId) => threadId === THREAD, createManagedBackend: () => broker,
+      views: { computerName: 'Studio' }, ...hostBrowserPilotFromEnv({ MOUSSE_HOST_BROWSER_PILOT_THREADS: THREAD }) })
+    cleanups.push(async () => { await browser.dispose(); await broker.close(); await rm(root, { force: true, recursive: true }) })
+    // A redirect to a page that paints all the time, titled Alpha (and, changed, Beta half a second later).
+    const server = createServer((req, res) => {
+      if (req.url === '/begin') { res.writeHead(302, { location: '/committed' }); res.end(); return }
+      if (req.url !== '/committed') { res.writeHead(404); res.end(); return }
+      res.setHeader('Content-Type', 'text/html')
+      res.end(`<!DOCTYPE html><title>Alpha</title><body style="font-size:55px"><div id="n">0</div><script>let i=0;setInterval(()=>{n.textContent=++i;document.body.style.background=i%2?"#dff":"#fed"},40);${mode === 'changed' ? 'setTimeout(()=>document.title="Beta",500)' : ''}</script>`)
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    cleanups.push(() => new Promise<void>((resolve) => { server.closeAllConnections(); server.close(() => resolve()) }))
+    const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+    const committed = `${origin}/committed`
+    const title = mode === 'fixed' ? 'Alpha' : 'Beta'
+    const views = browser.views
+    const start = await views.tab(THREAD, VIEW, { op: 'new' }, CONNECTION)
+    const counts: Record<string, number> = {}
+    const call = broker.call.bind(broker)
+    vi.spyOn(broker, 'call').mockImplementation(async (request, ...rest) => {
+      counts[request.method] = (counts[request.method] ?? 0) + 1
+      return call(request, ...rest)
+    })
+    const reads = () => counts['tabs.list'] ?? 0
+    const events: ThreadBrowserFrameEvent[] = []
+    const watch = () => views.watch(THREAD, 'w1', { width: 720, fps: 24, viewId: VIEW, connectionId: CONNECTION, emit: async (event) => void events.push(event) })
+    await watch()
+    expect((await views.send(THREAD, VIEW, start.hold!.id, [{ seq: 1, input: { kind: 'navigate', url: `${origin}/begin` } }], CONNECTION)).acks[0]!.status).toBe('applied')
+    const pictures = () => events.filter((event) => event.frame?.pageKey && JSON.parse(event.frame.pageKey)[1] === committed).length
+    await expect.poll(pictures, { timeout: 12_000 }).toBeGreaterThan(1)
+    await new Promise((resolve) => setTimeout(resolve, 900))
+    /** Pictures and list reads over a steady second: many pictures, no list read for them. */
+    const steady = async () => {
+      const [shown, read] = [pictures(), reads()]
+      await new Promise((resolve) => setTimeout(resolve, 1_200))
+      return { pictures: pictures() - shown, reads: reads() - read }
+    }
+    const first = await steady()
+    expect(first.pictures).toBeGreaterThan(5)
+    expect(first.reads).toBe(0)
+    // Another window lists the page at its redirected address and title; ten lists at once share one read.
+    const other = browser.hostView(THREAD, 'other-window')!
+    const before = reads()
+    const rows = await Promise.all(Array.from({ length: 10 }, () => other.viewerTabs()))
+    expect(reads() - before).toBe(1)
+    for (const row of rows) expect(row).toEqual([{ id: start.browser.tabId, url: committed, title }])
+    // The watch goes on after that list: still no reads, and its renewal lists the same title (no flicker back).
+    const later = await steady()
+    expect(later.pictures).toBeGreaterThan(5)
+    expect(later.reads).toBe(0)
+    const renewed = await watch()
+    expect(renewed.tabs?.find((tab) => tab.id === start.browser.tabId)).toMatchObject({ url: committed, title })
+    // Once the page's title is listed, the watch never flips it back to an older one.
+    const titles = events.filter((event) => event.tabs).map((event) => event.tabs!.find((tab) => tab.id === start.browser.tabId)?.title)
+    const from = titles.indexOf(title)
+    expect(from).toBeGreaterThanOrEqual(0)
+    expect(titles.slice(from).every((seen) => seen === title)).toBe(true)
+    // An agent's list keeps its own titles (the person's titles are a view's): it reads no viewer list.
+    const tools = [...BROWSER_AUTOMATION_TOOLS]
+    const policy = new ExecutionPolicyService().snapshot(profileId, { allowedTools: tools, allowedCapabilities: [...new Set(tools.map(browserToolCapability))], allowedEffects: ['read', 'external'], maxToolCalls: 50, maxElapsedMs: 60_000 })
+    const agent: BrowserToolContext = { execution: { profileId, threadId: THREAD, runId: 'run-a', turnId: 't', actor: { kind: 'main' }, source: 'cli', policySnapshotId: policy.id, cancellationId: 'run-a' }, policy, target: { backend: 'managed-chromium' } }
+    browser.hostTabs!.beginRun(browser.hostOwnerOf(THREAD)!, { runId: 'run-a', threadId: THREAD })
+    const listedForAgent = browser.hostTabs!.agentInventory(agent).tabs.find((tab) => tab.id === start.browser.tabId)
+    expect(listedForAgent?.url).toBe(committed)
+    expect(listedForAgent?.title).not.toBe(title)
   }, 60_000)
 })

@@ -1606,8 +1606,10 @@ export class WatchedBrowser {
     const focus = update.focus ? JSON.stringify(update.focus) : undefined
     this.tab = { url: update.url, title: update.title, pageKey: key }
     // The followed tab's address and title as its page sets them: its entry in the views' list follows at once.
+    // Its title as the list read it stays while the address does: a picture's title can lag the page's (a page that
+    // retitles itself without navigating), and taking it would flip the entry back and forth with each list read.
     const listed = this.tabList?.findIndex((tab) => tab.id === update.tabId) ?? -1
-    if (this.tabList && listed >= 0 && (this.tabList[listed]!.url !== update.url || this.tabList[listed]!.title !== update.title))
+    if (this.tabList && listed >= 0 && this.tabList[listed]!.url !== update.url)
       this.setTabs(this.tabList.map((tab, index) => (index === listed ? { id: tab.id, url: update.url, title: update.title } : tab)))
     this.page = update.page
     this.cursor = update.cursor
