@@ -85,7 +85,7 @@ const devices = (keys: readonly string[]): LocalBy<'devices'> => ({ by: 'devices
 const reads = (required: readonly string[], optional?: readonly string[], version?: number): BotMethodRemote => ({ capability: 'read', mutating: false, required, ...(optional ? { optional } : {}), ...(version ? { version } : {}) })
 const chats = (required: readonly string[], optional?: readonly string[], version?: number): BotMethodRemote => ({ capability: 'chat', mutating: true, required, ...(optional ? { optional } : {}), ...(version ? { version } : {}) })
 /** A Full action that changes nothing kept: its result is never saved, and a retry runs it again (the bot's browser). */
-const acts = (required: readonly string[], optional?: readonly string[]): BotMethodRemote => ({ capability: 'write', mutating: false, required, ...(optional ? { optional } : {}) })
+const acts = (required: readonly string[], optional?: readonly string[], version?: number): BotMethodRemote => ({ capability: 'write', mutating: false, required, ...(optional ? { optional } : {}), ...(version ? { version } : {}) })
 /**
  * The key a device's router adds to a person's answer from a Mousse window (`bots.chainHold.answer`), always `person`. The
  * bot's computer takes the answer only with it; a window never sets it itself. A phone sets it on its own calls: it
@@ -330,7 +330,9 @@ export const BOT_METHODS = {
   'bots.browser.watch': { level: 'use', local: browser(['botId', 'watchId', 'width', 'fps', 'viewId', 'page'], BOTS_BROWSER_STREAM_CAPABILITY) },
   'bots.browser.unwatch': { level: 'use', local: browser(['botId', 'watchId'], BOTS_BROWSER_STREAM_CAPABILITY) },
   'bots.browser.hold': { level: 'full', local: browser(['botId', 'viewId', 'request'], BOTS_BROWSER_HOLD_CAPABILITY), remote: acts(['botId', 'viewId', 'request']) },
-  'bots.browser.send': { level: 'full', local: browser(['botId', 'viewId', 'holdId', 'inputs'], BOTS_BROWSER_HOLD_CAPABILITY), remote: acts(['botId', 'viewId', 'holdId', 'inputs']) },
+  // Version 2: an input may carry `focus` (typing for one focus generation, refused as `focus-changed` once it moved on),
+  // and each ack carries `focus`, as `browser.view.send` version 2 (the bot's views are its home thread's watched browser).
+  'bots.browser.send': { level: 'full', local: browser(['botId', 'viewId', 'holdId', 'inputs'], BOTS_BROWSER_HOLD_CAPABILITY), remote: acts(['botId', 'viewId', 'holdId', 'inputs'], undefined, 2) },
   // The owner's tabs: show, open and close them, as their view's hold for a new one.
   'bots.browser.tab': { level: 'full', local: browser(['botId', 'viewId', 'request'], BOTS_BROWSER_HOLD_CAPABILITY), remote: acts(['botId', 'viewId', 'request']) },
   // The app's main process's alone: the renderer's request bridge does not offer it.

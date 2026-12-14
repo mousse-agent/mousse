@@ -12,14 +12,14 @@ export interface MemoryReportResult {
 }
 
 /** Opens the issue link; puts the text on the clipboard when the link cannot carry it or the browser did not open. */
-export async function openMemoryIssue(issue: MemoryIssue, io: { open: (url: string) => Promise<void>; copy: (text: string) => void }): Promise<MemoryReportResult> {
+export async function openMemoryIssue(issue: MemoryIssue, io: { open: (url: string) => Promise<void>; copy: (text: string) => Promise<void> }): Promise<MemoryReportResult> {
   let copied = false
-  const copy = () => {
+  const copy = async () => {
     if (copied) return
-    try { io.copy(issue.body); copied = true } catch { /* no clipboard */ }
+    try { await io.copy(issue.body); copied = true } catch { /* no clipboard */ }
   }
-  if (!issue.complete) copy()
+  if (!issue.complete) await copy()
   const ok = await openExternalSafely(io.open, issue.url, 'diagnostics:memoryReport')
-  if (!ok) copy()
+  if (!ok) await copy()
   return { ok, url: issue.url, copied, complete: issue.complete }
 }

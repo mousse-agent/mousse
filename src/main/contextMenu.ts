@@ -1,4 +1,10 @@
-import { clipboard, Menu, nativeImage, type BrowserWindow, type WebContents } from 'electron'
+import { Menu, type BrowserWindow, type WebContents } from 'electron'
+import { systemClipboard } from './clipboard/systemClipboard'
+
+/** A menu click's copy: a failure is logged, never left as an unhandled rejection. */
+function copyText(text: string): void {
+  systemClipboard().writeText(text).catch((error: unknown) => console.warn('[contextMenu] copy failed', error))
+}
 
 /**
  * The window's right-click menu. A picture under the pointer (a thread's attachment, screenshot or markdown image, a
@@ -24,7 +30,7 @@ export function attachContextMenu(
     const link = params.linkURL
     if (link) {
       if (template.length > 0) template.push({ type: 'separator' })
-      template.push({ label: 'Copy link', click: () => clipboard.writeText(link) })
+      template.push({ label: 'Copy link', click: () => copyText(link) })
     }
 
     const text: Electron.MenuItemConstructorOptions[] = []
@@ -52,20 +58,12 @@ export function attachContextMenu(
   })
 }
 
-/** The largest picture the window may hand the clipboard: 64 MiB of PNG. */
-const MAX_PNG_BYTES = 64 * 1024 * 1024
-const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
-
 /**
  * Puts a picture the window has drawn as PNG bytes on the clipboard as an image, so other apps paste the picture
  * itself. Anything but PNG bytes, or a PNG that can't be read, is refused and the clipboard is left as it was.
  */
-export function writePngToClipboard(png: unknown): void {
-  if (!(png instanceof Uint8Array) || png.byteLength === 0 || png.byteLength > MAX_PNG_BYTES ||
-    !PNG_SIGNATURE.every((byte, index) => png[index] === byte)) throw new Error("This picture can't be copied.")
-  const image = nativeImage.createFromBuffer(Buffer.from(png.buffer, png.byteOffset, png.byteLength))
-  if (image.isEmpty()) throw new Error("This picture can't be copied.")
-  clipboard.writeImage(image)
+export async function writePngToClipboard(png: unknown): Promise<void> {
+  if (!(await systemClipboard().writePng(png))) throw new Error("This picture can't be copied.")
 }
 
 export function showCopyMenu(
@@ -78,7 +76,7 @@ export function showCopyMenu(
     {
       label: 'Copy',
       click: () => {
-        clipboard.writeText(text)
+        copyText(text)
       }
     }
   ]).popup({ window: getWindow() ?? undefined, x: Math.round(x), y: Math.round(y) })
