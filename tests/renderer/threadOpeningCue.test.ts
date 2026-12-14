@@ -189,7 +189,7 @@ beforeEach(async () => {
     threads: [started('thread-a'), started('thread-local'), started('thread-quick'), started(REMOTE, { node: NODE, name: 'Remote work' }), started(UNREACHABLE, { node: NODE, name: 'Far work' }), started(BUSY, { node: NODE, name: 'Busy work' }),
       started('thread-between'),
       ...[REOPENED, FAILED_FIRST, OPENED_AFTER, WITH_MEDIA, FROM_REFERENCE, AS_CARD, EMPTY_BEFORE, EMPTY_VIEW, BY_STATUS].map((id) => started(id, { node: NODE }))] as never,
-    turnStates: {},
+    turnStates: {}, stopRequests: {}, threadActivity: {}, subagentsByParent: {}, backgroundWorkByThread: {},
     messages: [message('a-1', 'First thread')] as never
   })
   host = document.createElement('div')
@@ -203,6 +203,94 @@ afterEach(() => {
   host.remove()
   document.body.innerHTML = ''
   vi.unstubAllGlobals()
+})
+
+describe('stopping the open thread', () => {
+  it('acknowledges Stop while activity lags and lets a new turn stop before the old reply arrives', async () => {
+    const app = await store()
+    const turn = { threadId: 'thread-a', turnId: 'run-a', phase: 'streaming' as const, updatedAt: now }
+    app.getState().setTurnState(turn)
+    app.getState().setThreadActivityEntry(turn.threadId, 'processing')
+    await mount()
+    let finish!: (ok: boolean) => void
+    const abort = vi.fn(() => new Promise<boolean>((resolve) => { finish = resolve }))
+    window.mousse.orchestrator.abort = abort
+    const stop = () => host.querySelector<HTMLButtonElement>('.chat [aria-label="Stop run"]')
+    const pending = () => host.querySelector<HTMLButtonElement>('.chat button[aria-label="Stopping run"]')
+    await act(async () => stop()!.click())
+    expect(pending()?.disabled).toBe(true)
+    await act(async () => pending()!.click())
+    expect(abort).toHaveBeenCalledTimes(1)
+    const firstReply = finish
+    await act(async () => app.getState().setTurnState({ ...turn, turnId: 'run-b' }))
+    expect(stop()?.disabled).toBe(false)
+    await act(async () => stop()!.click())
+    expect(abort).toHaveBeenCalledTimes(2)
+    await act(async () => firstReply(true))
+    expect(pending()?.disabled).toBe(true)
+    await act(async () => finish(false))
+    expect(stop()?.disabled).toBe(false)
+  })
+
+  it('keeps an activity-only stop pending across a remount and restores Stop on refusal', async () => {
+    const app = await store()
+    app.getState().setThreadActivityEntry('thread-a', 'processing')
+    await mount()
+    let refuse!: () => void
+    window.mousse.orchestrator.abort = () => new Promise<boolean>((resolve) => { refuse = () => resolve(false) })
+    const stop = () => host.querySelector<HTMLButtonElement>('.chat [aria-label="Stop run"]')
+    await act(async () => stop()!.click())
+    expect(host.querySelector<HTMLButtonElement>('.chat [aria-label="Stopping run"]')?.disabled).toBe(true)
+    observer?.disconnect()
+    await act(async () => root.render(null))
+    await mount()
+    expect(host.querySelector<HTMLButtonElement>('.chat [aria-label="Stopping run"]')?.disabled).toBe(true)
+    await act(async () => refuse())
+    expect(stop()?.disabled).toBe(false)
+  })
+
+  it('still offers Stop for running subagents after the parent turn stops', async () => {
+    const app = await store()
+    app.getState().setTurnState({ threadId: 'thread-a', turnId: 'run-a', phase: 'stopped', updatedAt: now })
+    app.getState().setSubagents('thread-a', [{
+      childThreadId: 'child', title: 'Reviewer', activity: 'working', state: 'working', latestDelegationId: 'task',
+      unread: false, provider: null, model: null, workspace: null, role: null, createdAt: now, updatedAt: now,
+      waitingOn: [], tasks: []
+    }])
+    await mount()
+    let finish!: () => void
+    const stopAll = vi.fn(() => new Promise<boolean>((resolve) => { finish = () => resolve(true) }))
+    window.mousse.subagents.stopAll = stopAll
+    await act(async () => host.querySelector<HTMLButtonElement>('.chat [aria-label="Stop run"]')!.click())
+    expect(stopAll).toHaveBeenCalledWith('thread-a')
+    expect(host.querySelector<HTMLButtonElement>('.chat [aria-label="Stopping run"]')?.disabled).toBe(true)
+    await act(async () => finish())
+  })
+
+  it('keeps Stop for provider work after the turn stops, until that work ends', async () => {
+    const app = await store()
+    const threadId = 'thread-a'
+    app.getState().setTurnState({ threadId, turnId: 'run-a', phase: 'stopped', updatedAt: now })
+    app.getState().setThreadActivityEntry(threadId, 'waiting')
+    app.getState().setBackgroundWork({ threadId, items: [], providerWork: true })
+    await mount()
+    const stop = () => host.querySelector<HTMLButtonElement>('.chat [aria-label="Stop run"]')
+    expect(stop()?.disabled).toBe(false)
+    await act(async () => app.getState().setBackgroundWork({ threadId, items: [], providerWork: false }))
+    expect(stop()).toBeNull()
+  })
+
+  it('drops stale working controls when the stop is confirmed before the activity update', async () => {
+    const app = await store()
+    const turn = { threadId: 'thread-a', turnId: 'run-a', phase: 'streaming' as const, updatedAt: now }
+    app.getState().setTurnState(turn)
+    app.getState().setThreadActivityEntry(turn.threadId, 'waiting')
+    await mount()
+    window.mousse.orchestrator.abort = vi.fn(async () => true)
+    await act(async () => host.querySelector<HTMLButtonElement>('.chat [aria-label="Stop run"]')!.click())
+    await act(async () => app.getState().setTurnState({ ...turn, phase: 'stopped' }))
+    expect(host.querySelector('.chat [aria-label="Stop run"], .chat [aria-label="Stopping run"]')).toBeNull()
+  })
 })
 
 describe('opening a thread that is slow to show', () => {

@@ -782,6 +782,23 @@ html[data-theme='light'] .app .chat--empty .chat-input-area .composer {
   border-radius: 50%;
 }
 
+.chat-input-area :is(.composer-action-btn-stop, .composer-stop-btn)[aria-busy="true"] {
+  position: relative;
+  opacity: 1;
+  cursor: progress;
+}
+
+.composer-stop-ring {
+  position: absolute;
+  inset: 0;
+  width: auto;
+  height: auto;
+  border-radius: inherit;
+  border: 2px solid color-mix(in srgb, var(--accent) 24%, transparent);
+  border-top-color: var(--accent);
+  pointer-events: none;
+}
+
 /* The send mode's fill (Steer, hover, focus) is a 26px circle inside the 30px button, so it never touches the
    send circle beside it. Steer gets a soft fill so the mode reads at a glance; Queue is a plain icon. */
 .app .chat-input-area .composer-send-mode-btn {

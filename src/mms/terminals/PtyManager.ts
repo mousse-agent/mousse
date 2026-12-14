@@ -215,6 +215,9 @@ export class PtyManager extends EventEmitter {
           ? ['-c', `cd "${resolvedCwd}" && ${command}; exec $SHELL`]
           : [])
 
+    // Interactive Bash ignores SIGTERM. Hang up plain shells, but let commands
+    // and custom shell invocations finish their SIGTERM cleanup.
+    const closeSignal = shellArgs.length === 0 ? 'SIGHUP' : 'SIGTERM'
     const instance = this.spawnPty(shell, shellArgs, {
       name: 'xterm-256color',
       cols: 120,
@@ -258,7 +261,7 @@ export class PtyManager extends EventEmitter {
         if (isRecordablePid(instance.pid) && !isOwnedPidAlive(instance.pid)) return
         try {
           if (process.platform === 'win32') instance.kill()
-          else instance.kill(force ? 'SIGKILL' : 'SIGTERM')
+          else instance.kill(force ? 'SIGKILL' : closeSignal)
         } catch {
           /* already exited */
         }

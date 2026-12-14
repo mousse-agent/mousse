@@ -4,6 +4,7 @@ import type { MousseSettings, MousseSettingsUpdate } from '../../../shared/setti
 import { Cloud, Cpu, Gauge } from '../../lib/icons'
 import { showToast } from '../ui/Toast'
 import { MemoryRows } from './MemoryRows'
+import { PlusAddressRow } from './PlusAddressRow'
 import { SettingsAdvanced, SettingsGroup, SettingsRow, Switch } from './SettingsRow'
 import { errorMessage } from '../../lib/errorText'
 
@@ -14,7 +15,7 @@ export const HEAP_SNAPSHOT_WARNING = 'Holds thread text, prompts, paths and toke
  * Settings → Labs. Mousse ID (legacy): one switch, on by default; off, this profile's networking leaves Mousse Plus
  * alone (no sign-in, hosted relay or phone requests through it). The profiler: one switch, off by default; everything else shows only while it is on. The
  * Memory row stays in view; notices and the heap snapshot fold under Advanced. While it is on, every agent may read it
- * with the profiler tools.
+ * with the profiler tools. Advanced also holds the Mousse Plus address, for testing a Plus server.
  */
 export function LabsSettings({ settings, onUpdate }: { settings: MousseSettings; onUpdate: (partial: MousseSettingsUpdate) => Promise<void> }) {
   const profiler = settings.experimental.profiler
@@ -114,16 +115,17 @@ export function LabsSettings({ settings, onUpdate }: { settings: MousseSettings;
         />
         {profiler.enabled && <MemoryRows />}
       </SettingsGroup>
-      {profiler.enabled && (
-        <SettingsAdvanced>
-          <SettingsGroup>
+      <SettingsAdvanced>
+        <SettingsGroup>
+          <PlusAddressRow />
+          {profiler.enabled && (
             <ProfilerAdvancedRows
               notices={settings.notifications.memoryNotices !== false}
               setNotices={(memoryNotices) => onUpdate({ notifications: { ...settings.notifications, memoryNotices } })}
             />
-          </SettingsGroup>
-        </SettingsAdvanced>
-      )}
+          )}
+        </SettingsGroup>
+      </SettingsAdvanced>
     </section>
   )
 }

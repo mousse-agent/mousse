@@ -231,6 +231,37 @@ describe('a window’s calls about a bot of another computer', () => {
     expect(viewer.events.slice(after).filter((event) => event.type === 'bots.message')).toEqual([])
   }, 60_000)
 
+  it('names a thread the bot links in its chat by the bot’s computer, read and streamed; the owner’s own link stays', async () => {
+    // The bot links a thread it started there by its plain id: here that id names the thread on the bot's computer.
+    const before = viewer.events.length
+    await viewer.dispatch('bots.focus', { botId: q, focused: true })
+    try {
+      owner.mms.personalBots!.chat.post({ botId: keeper, author: 'bot', kind: 'text', text: 'Started mousse://thread/t-plan.' })
+      owner.mms.personalBots!.chat.post({ botId: keeper, author: 'owner', kind: 'text', text: 'And mousse://thread/t-mine?' })
+      const qualified = `Started mousse://thread/${ownerOnViewer}:t-plan.`
+      await vi.waitFor(
+        () => expect(viewer.events.slice(before).some((event) => event.type === 'bots.message' && event.data.message.text === qualified)).toBe(true),
+        { timeout: 20_000 }
+      )
+      const texts = (await viewer.dispatch('bots.chat.list', { botId: q })).messages.map((message: { text: string }) => message.text)
+      expect(texts).toContain(qualified)
+      expect(texts).toContain('And mousse://thread/t-mine?')
+    } finally {
+      await viewer.dispatch('bots.focus', { botId: q, focused: false })
+    }
+  }, 60_000)
+
+  it('sends the owner’s links to threads here named with this computer, so the bot repeating one still names a thread here', async () => {
+    const here = viewer.mms.net.runtime().identity.self()!.node
+    // A thread of this computer, by its plain link (the owner tagged it in the chat).
+    await viewer.dispatch('bots.chat.send', { botId: q, text: 'Look at mousse://thread/t-fix', clientRequestId: 'router-links-1' })
+    expect(ownerChat()).toContain(`Look at mousse://thread/${here}:t-fix`)
+    // The bot repeats the link: read here it still names this computer's thread, not one of the bot's computer.
+    owner.mms.personalBots!.chat.post({ botId: keeper, author: 'bot', kind: 'text', text: `Repeating mousse://thread/${here}:t-fix` })
+    const texts = (await viewer.dispatch('bots.chat.list', { botId: q })).messages.map((message: { text: string }) => message.text)
+    expect(texts).toContain(`Repeating mousse://thread/${here}:t-fix`)
+  }, 60_000)
+
   it('lists the other computers’ bots to a window under their qualified ids, with the computer each lives on, and to the command line; a call from another computer is refused', async () => {
     const home = owner.mms.personalBots!.service.get(keeper).summary.homeThreadId
     expect(home).toEqual(expect.any(String))

@@ -9,7 +9,7 @@ import { parseBotMessageLink } from '../../shared/ownerRelay'
 import { openBotMessage } from '../lib/botMessageLink'
 import { useChatsStore } from '../stores/chatsStore'
 import { UNKNOWN_COMPUTER_NAME, refreshComputers, threadIdOfHere, useComputersStore } from '../lib/computers'
-import { isQualifiedId } from '../../shared/threadRef'
+import { isQualifiedId, parseQualifiedId } from '../../shared/threadRef'
 import { readUnlistedThread } from '../lib/unlistedThreads'
 import { selectOrSettle, selectThread } from '../lib/threadActions'
 import { showToast } from '../components/ui/Toast'
@@ -202,12 +202,17 @@ export function openLinkedThread(linked: string): void {
   const profileId = useAppStore.getState().profileId
   const shown = navigationMark()
   const sameProfile = (): boolean => useAppStore.getState().profileId === profileId
-  const missing = (): void => { if (sameProfile()) showToast({ key: 'thread-link-missing', message: 'That thread is no longer here.' }) }
-  const unreachable = (): void => { if (sameProfile()) showToast({ key: 'thread-link-missing', message: UNREACHABLE }) }
+  // Both say which computer the thread was looked for on: a link names a thread there or here.
+  const missing = (threadId: string): void => {
+    if (sameProfile()) showToast({ key: 'thread-link-missing', message: threadMissingText(threadId) })
+  }
+  const unreachable = (threadId: string): void => {
+    if (sameProfile()) showToast({ key: 'thread-link-missing', message: `${threadUnreachableText(threadId)} Try again in a moment.` })
+  }
   const failed = (threadId: string): void => {
     // Opening failed: gone only when its service says it no longer has it; any other failure is said as one.
     if (!sameProfile()) return
-    void readUnlistedThread(threadId).then((thread) => (thread === null ? missing() : unreachable()), unreachable)
+    void readUnlistedThread(threadId).then((thread) => (thread === null ? missing(threadId) : unreachable(threadId)), () => unreachable(threadId))
   }
   const open = (threadId: string): void => {
     // The sidebar lands on Projects. Only the list tab is set here: the switch out of Chats is selectThread's, after the
@@ -224,11 +229,11 @@ export function openLinkedThread(linked: string): void {
     void readUnlistedThread(threadId).then(
       (thread) => {
         if (!current()) return
-        if (!thread) return missing()
+        if (!thread) return missing(threadId)
         if (!listed()) useAppStore.getState().upsertThread(thread)
         open(threadId)
       },
-      () => { if (current()) unreachable() }
+      () => { if (current()) unreachable(threadId) }
     )
   }
   const threadId = threadIdOfHere(linked)
@@ -239,7 +244,22 @@ export function openLinkedThread(linked: string): void {
   resolve(threadId)
 }
 
-const UNREACHABLE = 'This thread can’t be reached now. Try again in a moment.'
+/** What a link to a thread its service no longer has says, naming the computer it was looked for on. */
+export function threadMissingText(threadId: string): string {
+  return `Couldn’t find that thread on ${lookedOn(threadId)}. It may have been deleted.`
+}
+
+/** What a link to a thread its service could not be asked about says, naming the computer it was looked for on. */
+export function threadUnreachableText(threadId: string): string {
+  return `Couldn’t reach that thread on ${lookedOn(threadId)}.`
+}
+
+/** The computer a linked thread is looked for on, in words: the one its id names (by its name), or this one. */
+function lookedOn(threadId: string): string {
+  const qualified = parseQualifiedId(threadId)
+  if (!qualified) return 'this computer'
+  return useComputersStore.getState().byNode[qualified.node]?.name ?? 'another computer'
+}
 
 /** Link clicks so far: a read for an older click opens nothing. */
 let linkClicks = 0

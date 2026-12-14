@@ -861,6 +861,9 @@ export function pickerOffers(selection: { instanceId?: string; llmProvider: stri
  */
 export function pickerListsModel(selection: { instanceId?: string; llmProvider: string; model: string }, providers: readonly PickerProvider[]): boolean {
   if (!selection.model) return false
+  // By its instance when the picker lists it: two accounts of one provider can share a picker id.
+  const own = selection.instanceId ? providers.find((provider) => provider.instanceId === selection.instanceId) : undefined
+  if (own) return own.models.some((model) => model.id === selection.model)
   const id = pickerIdFor(selection, providers)
   return providers.some((provider) => provider.id === id && provider.models.some((model) => model.id === selection.model))
 }
@@ -964,6 +967,21 @@ export function providerInstanceBadges(
     if (!unique.has(key)) unique.set(key, { key, iconKey: providerIconKey(provider.id), label: provider.label })
   }
   return instanceBadges([...unique.values()])
+}
+
+/**
+ * The name of a picker listing's account when the picker lists another account of the same provider (by its logo, as
+ * the badges group them): "Antigravity 2" beside "Antigravity". Undefined when it is the provider's only listing.
+ */
+export function providerAccountName(
+  listing: { id: string; instanceId?: string; label: string },
+  providers: ReadonlyArray<{ id: string; instanceId?: string; label: string; models?: readonly unknown[] }>
+): string | undefined {
+  const key = listingKey(listing)
+  const icon = providerIconKey(listing.id)
+  const other = providers.some((provider) =>
+    listingKey(provider) !== key && (!provider.models || provider.models.length > 0) && providerIconKey(provider.id) === icon)
+  return other && listing.label.trim() ? listing.label.trim() : undefined
 }
 
 /** Label and optional logo-corner badge for an instance, as sidebar rows and hover cards show it. */
