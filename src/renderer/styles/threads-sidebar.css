@@ -827,7 +827,7 @@ html[data-theme='high-contrast'] .threads-sidebar-thread.threads-sidebar-card.pr
 }
 
 .threads-sidebar[data-section-focus='list'] .threads-sidebar-working {
-  max-height: 108px;
+  max-height: 116px;
 }
 
 .threads-sidebar[data-section-focus] .threads-sidebar-working-scroll,
@@ -837,8 +837,8 @@ html[data-theme='high-contrast'] .threads-sidebar-thread.threads-sidebar-card.pr
 
 .threads-sidebar[data-section-focus='list'] .threads-sidebar-working-scroll,
 .threads-sidebar[data-section-focus='working'] .threads-sidebar-scroll {
-  opacity: 0.6;
-  mask-image: linear-gradient(#000 45%, transparent);
+  opacity: 0.65;
+  mask-image: linear-gradient(#000 70%, transparent);
 }
 
 @media (prefers-reduced-motion: reduce) {
