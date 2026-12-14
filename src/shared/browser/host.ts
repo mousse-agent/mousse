@@ -68,12 +68,35 @@ export interface BrowserAttachmentOwnerParams {
 
 /**
  * What a bot's in-app tab shows and who has it, as its window says: `blank`, no page yet; `kept`, its owner took it back
- * from the bot (the bot's runs leave it alone until it is shared again).
+ * from the bot (the bot's runs leave it alone until it is shared again); `page`, its page's title and host (never its
+ * address), for the bot's entry in the bots list (`BotSummary.browser`).
  */
 export interface BrowserAttachmentBotTabParams {
   uiTabId: string
   blank?: boolean
   kept?: boolean
+  page?: BrowserAttachmentBotPage
+}
+
+/** A bot tab's page as the window tells the daemon: its title (at most `MAX_BOT_TAB_TITLE` characters) and its host alone. */
+export interface BrowserAttachmentBotPage {
+  title: string
+  site: string
+}
+
+/** The longest page title a bot tab's report carries. */
+export const MAX_BOT_TAB_TITLE = 200
+/** The longest host a bot tab's report carries. */
+export const MAX_BOT_TAB_SITE = 255
+
+/** The host of a page's address, and nothing else of it: `''` for an address with none (about:blank) or not an address. */
+export function botBrowserSite(url: string | undefined): string {
+  if (!url) return ''
+  try {
+    return new URL(url).hostname
+  } catch {
+    return ''
+  }
 }
 
 export interface BrowserAttachmentRegisterResult {
@@ -116,3 +139,16 @@ export interface BrowserArtifactReadResult {
 }
 
 export type { BrowserViewerHumanAction, BrowserViewerSnapshot }
+
+/**
+ * A bot tab's page as the bots list names it: its host alone (never its address), and its title, except a title that is
+ * only its address (a page with no title of its own), which would name the address.
+ */
+export function botTabPage(url: string | undefined, title: string | undefined): BrowserAttachmentBotPage {
+  const site = botBrowserSite(url).slice(0, MAX_BOT_TAB_SITE)
+  const named = (title ?? '').trim()
+  // Chromium titles a page with none of its own by its address, with or without the scheme.
+  const bare = (url ?? '').replace(/^[a-z][a-z0-9+.-]*:(\/\/)?/i, '')
+  const address = !named || /^(https?|file|about|data|blob|chrome|view-source):/i.test(named) || (bare.startsWith(named) && (!site || named.startsWith(site)))
+  return { title: address ? '' : named.slice(0, MAX_BOT_TAB_TITLE), site }
+}

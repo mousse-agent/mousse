@@ -5,7 +5,7 @@ import { SpeechHistoryWave } from '../speech/SpeechHistoryWave'
 import { SpeechWave } from '../speech/SpeechWave'
 import { useReadAloudStore } from '../readAloud/readAloudStore'
 import type { VoiceSessionState } from '../voice/VoiceSession'
-import { providerInstanceBadges, showsContextGauge, type ProviderWithStatus } from '../lib/providerSnapshots'
+import { providerAccountName, providerInstanceBadges, showsContextGauge, type ProviderWithStatus } from '../lib/providerSnapshots'
 import { listingKey, listingServes } from '../../shared/providerInstances'
 import type { PermissionMode } from '../../shared/permissionMode'
 import type { ContextUsageSnapshot } from '../../shared/types'
@@ -23,6 +23,7 @@ import type { ContextSettings } from '../../shared/settings'
 import { formatBinding } from '../../shared/commands'
 import { shortcutTitle, useCommandBindings } from '../commands/commandRegistry'
 import { useAppStore } from '../stores/appStore'
+import { Turning } from '../lib/turning'
 
 import { STEER_BINDING, type SendMode } from '../lib/steerKey'
 
@@ -76,7 +77,8 @@ export interface ComposerRunProps {
   selectedModelId: string
   modelMenuOpen: boolean
   onModelMenuOpenChange: (open: boolean) => void
-  onModelSelect: (providerId: string, modelId: string) => void
+  /** The instance names which account was picked when a provider has several (they share `providerId` on another computer). */
+  onModelSelect: (providerId: string, modelId: string, instanceId?: string) => void
   modelReadOnly?: boolean
   onOpenSettings: () => void
   contextUsage: ContextUsageSnapshot
@@ -116,6 +118,7 @@ export interface ComposerFooterProps {
   loading?: boolean
   /** A run Stop can end, including one waiting on an approval or an answer; defaults to `loading`. */
   stoppable?: boolean
+  stopping?: boolean
   disabled?: boolean
   canSend?: boolean
   isRecording?: boolean
@@ -294,6 +297,8 @@ function ComposerRunControls({ run, permission, nextTurn }: { run: ComposerRunPr
   const namedParts = getGroupedModelButtonParts(selectedProviderId, selectedModelId, providers, false, selectedInstanceId)
   const selectedProvider = providers.find((entry) => listingServes(entry, { instanceId: selectedInstanceId, llmProvider: selectedProviderId }))
   const selectedBadge = selectedProvider ? providerInstanceBadges(providers).get(listingKey(selectedProvider)) : undefined
+  // With two accounts of the selected provider listed, the button names the one picked ("Antigravity 2").
+  const selectedAccount = selectedProvider ? providerAccountName(selectedProvider, providers) : undefined
   const providerModels = selectedProvider?.models ?? []
   // A selected instance that needs a step (signed out, not found) says so on the model button.
   const providerAttention = selectedProvider?.status && selectedProvider.status.tone !== 'ready' ? selectedProvider.status : null
@@ -310,7 +315,7 @@ function ComposerRunControls({ run, permission, nextTurn }: { run: ComposerRunPr
   const modelButtonLabel = modelButtonParts.join(' · ')
   const buttonText = [modelButtonLabel, fasterSpeed, levelText].filter(Boolean).join(' ')
   const buttonLabelBase = `${modelReadOnly ? 'Assigned model' : 'Model'}: ${buttonText}`
-  const buttonLabel = selectedBadge && selectedProvider?.label ? `${buttonLabelBase} · ${selectedProvider.label}` : buttonLabelBase
+  const buttonLabel = selectedAccount ? `${buttonLabelBase} · ${selectedAccount}` : buttonLabelBase
   const modelButtonTitle = providerAttention ? `${buttonLabelBase} · ${selectedProvider?.label}: ${providerAttention.headline}` : buttonLabel
   // An assigned model (a subagent's) cannot change: the button only names it. Its permission mode still can, on the chip.
   const pickerDisabled = modelReadOnly
@@ -434,6 +439,7 @@ function ComposerRunControls({ run, permission, nextTurn }: { run: ComposerRunPr
             {modelButtonParts.length > 1 ? ` · ${modelButtonParts.slice(1).join(' · ')}` : null}
             {fasterSpeed ? <Zap size={12} aria-hidden="true" className="composer-model-btn-speed" /> : null}
             {levelText ? <span className="composer-model-btn-level">{levelText}</span> : null}
+            {selectedAccount ? <span className="composer-model-btn-account">{` · ${selectedAccount}`}</span> : null}
           </span>
           {providerAttention && (providerAttention.tone === 'warning' || providerAttention.tone === 'error') ? (
             <span className={`composer-model-btn-dot is-${providerAttention.tone}`} aria-label={providerAttention.headline} />
@@ -518,6 +524,7 @@ export function ComposerFooter({
   onAttachClick,
   loading = false,
   stoppable = loading,
+  stopping = false,
   disabled = false,
   canSend = false,
   isRecording = false,
@@ -567,8 +574,17 @@ export function ComposerFooter({
   // With nothing to send and no run, Voice chat takes the disabled Send's place. Typing brings Send back.
   const voiceInSlot = Boolean(onStartVoiceChat) && !canSend && !loading && !stoppable && !sendBlocked
   const stopButton = (className: string) => (
-    <button type="button" className={className} title={stopTitle} aria-label="Stop run" onClick={onStop} disabled={disabled}>
+    <button
+      type="button"
+      className={className}
+      title={stopping ? 'Stopping…' : stopTitle}
+      aria-label={stopping ? 'Stopping run' : 'Stop run'}
+      aria-busy={stopping}
+      onClick={onStop}
+      disabled={disabled || stopping}
+    >
       <Square size={14} strokeWidth={2} fill="currentColor" />
+      {stopping && <Turning className="composer-stop-ring icon-spin" />}
     </button>
   )
 

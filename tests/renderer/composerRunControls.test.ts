@@ -533,7 +533,9 @@ describe('composer model picker', () => {
     render({ providers, providerId: 'antigravity', instanceId: 'antigravity', modelId: 'gemini-4-neon:high', open: false })
     expect(modelButton().querySelector('[data-provider-icon="antigravity"]')).not.toBeNull()
     expect(modelButton().querySelector('.provider-icon-badge')).toBeNull()
-    expect(modelButton().getAttribute('title')).toBe('Model: Gemini 4 Neon High')
+    // The first account has no badge, but its name tells it from the other one.
+    expect(modelButton().getAttribute('title')).toBe('Model: Gemini 4 Neon High · Antigravity')
+    expect(modelButton().querySelector('.composer-model-btn-label')?.textContent).toMatch(/^Gemini 4 Neon.* · Antigravity$/)
   })
 
   it('has no footer for a model without speeds, and never a permission control inside the picker', () => {
