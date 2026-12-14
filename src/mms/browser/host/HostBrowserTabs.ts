@@ -145,6 +145,8 @@ export interface HostBrowserTabsOptions {
 export class HostBrowserTabs {
   private readonly owners = new Map<string, Owner>()
   private readonly grants = new Map<string, Grant>()
+  /** Reads of the browser's tab list under way, by owner: callers asking at once share one. */
+  private readonly listings = new WeakMap<Owner, Promise<void>>()
   /** Runs that ended (bounded): a late call of theirs never admits them again. */
   private readonly ended = new Set<string>()
   private disposed = false
@@ -347,8 +349,38 @@ export class HostBrowserTabs {
   async viewCall(client: HostTabClient, tabId: string, method: HostViewMethod, params: Record<string, unknown> = {}, signal?: AbortSignal): Promise<unknown> {
     if (!VIEW_METHODS.has(method)) throw refusal('unsupported', 'Not a view method')
     const state = this.clientOwner(client, 'read')
-    const live = this.live(state, this.tabOf(state, tabId))
-    return this.call(state, method, { ...params, sessionId: live.sessionId, tabId: live.workerTabId }, signal)
+    const tab = this.tabOf(state, tabId)
+    const live = this.live(state, tab)
+    const result = await this.call(state, method, { ...params, sessionId: live.sessionId, tabId: live.workerTabId }, signal)
+    // A picture's answer says the tab's address and title as its page committed them: the list follows, for this tab only.
+    const said = result as { tabId?: unknown; url?: unknown; title?: unknown } | undefined
+    if (said && said.tabId === live.workerTabId && tab.workerTabId === live.workerTabId && state.tabs.get(tab.id) === tab) this.noteAddress(state, tab, said.url, said.title)
+    return result
+  }
+
+  /**
+   * The owner's tab list with each page's address and title as the browser has them now: one read of the browser's list
+   * (shared by callers asking at once), for a view that lists tabs (on a tab change, never per picture).
+   */
+  async freshInventory(client: HostTabClient): Promise<HostTabInventory> {
+    const state = this.clientOwner(client, 'read')
+    let reading = this.listings.get(state)
+    if (!reading) {
+      reading = this.reconcile(state.owner.ownerId).catch(() => undefined).finally(() => this.listings.delete(state))
+      this.listings.set(state, reading)
+    }
+    await reading
+    return this.inventory(client)
+  }
+
+  /** A tab's committed address and title changed: the list says so (a new revision, only when something changed). */
+  private noteAddress(state: Owner, tab: Tab, url: unknown, title: unknown): void {
+    const nextUrl = typeof url === 'string' && url ? url : tab.url
+    const nextTitle = typeof title === 'string' ? title : tab.title
+    if (nextUrl === tab.url && nextTitle === tab.title) return
+    tab.url = nextUrl
+    tab.title = nextTitle
+    this.bump(state)
   }
 
   /**

@@ -232,7 +232,8 @@ export class HostViewSessions {
   }
 
   async viewerTabs(): Promise<BrowserTab[]> {
-    return this.tabs.inventory(this.reader).tabs.filter((tab) => tab.status === 'live').map((tab) => ({ id: tab.id, title: tab.title, url: tab.url }))
+    // As the browser has them now: a page that navigated since it opened (blank, then an address) is listed at its address.
+    return (await this.tabs.freshInventory(this.reader)).tabs.filter((tab) => tab.status === 'live').map((tab) => ({ id: tab.id, title: tab.title, url: tab.url }))
   }
 
   async frame(_context: BrowserToolContext, input: { tabId?: string; maxWidth?: number }): Promise<BrowserViewerFrame> {
