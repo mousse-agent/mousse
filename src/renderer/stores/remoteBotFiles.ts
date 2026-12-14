@@ -101,6 +101,11 @@ export function placeRemoteFiles(botId: string, messages: BotChatMessage[]): Bot
 function notePictureHashes(botId: string, messages: readonly BotChatMessage[]): void {
   const note = (key: string, hash: string, seq: number) => {
     if ((hashSeqs.get(key) ?? -Infinity) > seq) return
+    // Other bytes there now: a read of the earlier ones that failed does not stop this one's.
+    if (hashes.has(key) && hashes.get(key) !== hash && failed.delete(key)) {
+      failures.delete(key)
+      failuresChanged()
+    }
     hashes.set(key, hash)
     hashSeqs.set(key, seq)
   }

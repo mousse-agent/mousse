@@ -2,7 +2,7 @@ import { useRef, useSyncExternalStore } from 'react'
 import { BOT_FILE_MAX_WIDTH, BOT_FILE_MIN_WIDTH, botFileRef, shownFileRef } from '../../../shared/bots/personal/remoteFiles'
 import { parseQualifiedId } from '../../../shared/threadRef'
 import type { PictureFailure, PictureLoad } from '../../lib/pictureLoad'
-import { originalUrl, pictureState, pictureUrl, usePicture } from '../../lib/remotePictures'
+import { isPictureUnsure, originalUrl, pictureState, pictureUrl, usePicture } from '../../lib/remotePictures'
 import { readBotWebPicture, readRemoteFile } from '../../stores/botsStore'
 import { webPictureKey } from '../../lib/webPictures'
 import { remoteBotPicture, remoteBotPictureKey, remoteCopyFailure, remoteCopyFailuresVersion, retryRemoteCopy, subscribeRemoteCopyFailures } from '../../stores/remoteBotFiles'
@@ -38,9 +38,11 @@ export function useRemoteBotPicture(botId: string, ref: string, near = true, wid
   const readAs = useRef({ read: hash, named: hash })
   if (hash !== readAs.current.named) {
     const was = readAs.current
-    const kept = !!hash && was.read === undefined && was.named === undefined && pictureState(remoteBotPictureKey(botId, ref)).step === 'ready'
+    // Not one shown from a copy that may be older than asked for (`isPictureUnsure`): that one is read by the bytes named.
+    const before = remoteBotPictureKey(botId, ref)
+    const kept = !!hash && was.read === undefined && was.named === undefined && pictureState(before).step === 'ready' && !isPictureUnsure(before)
     // The preview finds it by the bytes its message now names (`remoteBotPictureUrl`).
-    if (kept) adopted.set(remoteBotPictureKey(botId, ref, hash), remoteBotPictureKey(botId, ref))
+    if (kept) adopted.set(remoteBotPictureKey(botId, ref, hash), before)
     readAs.current = { read: kept ? undefined : hash, named: hash }
   }
   const shown = readAs.current.read

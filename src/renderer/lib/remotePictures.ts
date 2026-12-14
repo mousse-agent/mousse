@@ -39,6 +39,8 @@ export const isWebPictureKey = (key: string): boolean => key.includes('\nweb\n')
  * the picture shown staying until the new one is read, when their chat or computer is back (`againPictures`).
  */
 const unsure = new Set<string>()
+/** Unsure pictures being read again (`readAgain`): one read at a time per picture, so an older one never lands last. */
+const rereading = new Set<string>()
 /** Bumped by `resetRemotePictures`: a read begun before keeps nothing. */
 let generation = 0
 
@@ -131,11 +133,15 @@ export function pictureUnsure(key: string): void {
   unsure.add(key)
 }
 
+/** Whether the picture of `key` was shown from such a copy and not read again since. */
+export const isPictureUnsure = (key: string): boolean => unsure.has(key)
+
 /** Reads a picture shown from an unsure copy again, keeping it shown until the new one is read. */
 async function readAgain(key: string): Promise<void> {
   const reader = readers.get(key)
-  if (!reader) return
+  if (!reader || rereading.has(key)) return
   unsure.delete(key)
+  rereading.add(key)
   const owner = generation
   try {
     const asset = await turn(key, reader)
@@ -147,6 +153,8 @@ async function readAgain(key: string): Promise<void> {
   } catch {
     // Still not read: the picture shown stays, and is tried again on the next look back.
     if (owner === generation) unsure.add(key)
+  } finally {
+    if (owner === generation) rereading.delete(key)
   }
 }
 
@@ -219,6 +227,7 @@ export function resetRemotePictures(): void {
   states.clear()
   readers.clear()
   unsure.clear()
+  rereading.clear()
   timers.clear()
   for (const url of originals.values()) void url.then((gone) => { if (gone) URL.revokeObjectURL(gone) })
   originals.clear()

@@ -937,6 +937,19 @@ describe('what it keeps on its own computer, done from here', () => {
     expect([...host.querySelectorAll('.bot-reply-media img')].map((img) => img.getAttribute('src'))).toEqual(pictures)
   })
 
+  it('reads a picture sent at the same place again for a newer version, though reading the one before failed', async () => {
+    const sent = (seq: number, hash: string) => message(seq, { text: 'The chart.', attachments: [{ name: 'chart.png', path: 'images/chart.png' }], pictures: { 'images/chart.png': { width: 800, height: 600, hash } } })
+    const asked = () => vi.mocked(fake.client.remoteFile).mock.calls.filter(([, ref]) => ref === 'images/chart.png').map(([, , hash]) => hash)
+    await open(remote(), [sent(1, 'a'.repeat(64))])
+    await settle()
+    vi.mocked(fake.client.remoteFile).mockImplementationOnce(async () => { throw { code: 'stream_unknown', message: 'This file is no longer on the computer.' } })
+    await act(async () => fake.emit.message('n_laptop:b_inbox', sent(2, 'b'.repeat(64))))
+    await settle()
+    await act(async () => fake.emit.message('n_laptop:b_inbox', sent(3, 'c'.repeat(64))))
+    await settle()
+    expect(asked()).toEqual(['a'.repeat(64), 'b'.repeat(64), 'c'.repeat(64)])
+  })
+
   it('reads no file here for a full path or a file link its reply names, and offers none to open', async () => {
     const readAsset = vi.fn(async () => { throw new Error('not here') })
     const assetStamp = vi.fn(async () => { throw new Error('not here') })
@@ -1513,6 +1526,16 @@ describe('a picture a bot of another computer names in its words by its full pat
       // Each picture asked for again by its message's bytes, and shown anew.
       expect(asked().slice(-2).map(([, , hash]) => hash).sort()).toEqual([first, second])
       expect(shown()).toEqual(['blob:drawn-3', 'blob:drawn-4'])
+    })
+
+    it('reads a picture shown from a copy kept while that computer was away by the bytes its message names once described', async () => {
+      vi.mocked(fake.client.remoteFile).mockImplementation(async (_botId, path, _hash, width) => ({ path: `/home/me/.mousse/bots/remote-files/${width ? 'thumb-' : ''}${path.split('/').pop()}`, name: 'panel.png', size: 4, kept: true as const }))
+      const text = `The mock:\n\n![System instructions](${FOLDER}\\mocks\\panel.png)`
+      await open(maker(), [message(1, { text })])
+      await settle()
+      await act(async () => fake.emit.message(BOT, say(1, first)))
+      await settle()
+      expect(asked().map(([, , hash]) => hash)).toEqual([undefined, first])
     })
 
     it('reads nothing again when the newer message names the same bytes', async () => {

@@ -209,7 +209,9 @@ export class RemoteBotFiles {
       const known = this.loading.get(place)
       // A read under way for other bytes (the file written again since) is not this one's answer: this one follows it.
       const same = known && this.loadingAs.get(place) === hash
-      const load = () => this.loadThumb(node, botId, ref, place, signal, hash, drawn)
+      // Its bot or computer dropped while it waited its turn: nothing is read, so nothing comes back.
+      const asked = this.stamp(node, botId)
+      const load = () => this.stamp(node, botId) !== asked ? Promise.reject(dropped()) : this.loadThumb(node, botId, ref, place, signal, hash, drawn)
       const work = same ? known : (known ? known.then(load, load) : load()).finally(() => {
         if (this.loading.get(place) !== work) return
         this.loading.delete(place)

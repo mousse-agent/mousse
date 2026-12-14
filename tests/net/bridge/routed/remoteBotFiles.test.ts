@@ -347,6 +347,25 @@ describe('the copies of another computer’s bots’ files', () => {
     expect(readFileSync(copy.path).equals(width ? drawings.get('photo.png')! : after)).toBe(true)
   })
 
+  it('draws nothing for a read for other bytes that waited its turn when its bot is dropped meanwhile', async () => {
+    describes = true
+    const cache = files()
+    const before = png(3 * PAGE, 1)
+    there.set('photo.png', { name: 'photo.png', data: before })
+    drawings.set('photo.png', webp(PAGE + 100, 1))
+    let open!: () => void
+    gate = new Promise((resolve) => { open = resolve })
+    const running = cache.fetch(NODE, BOT, 'photo.png', undefined, sha(before), 900)
+    await vi.waitFor(() => expect(reads).toEqual(['photo.png@0']))
+    const waiting = cache.fetch(NODE, BOT, 'photo.png', undefined, sha(png(3 * PAGE, 2)), 900)
+    cache.dropBots(NODE, [BOT])
+    open()
+    await expect(running).rejects.toThrow()
+    await expect(waiting).rejects.toMatchObject({ code: 'bot_not_found' })
+    expect(reads).toEqual(['photo.png@0'])
+    expect(existsSync(join(folder, NODE, BOT))).toBe(false)
+  })
+
   it('reads a picture drawn as wide as its box from a newer computer, apart from the file’s copy, and shows it again by its message’s hash without asking', async () => {
     describes = true
     const cache = files()
