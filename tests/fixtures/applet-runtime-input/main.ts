@@ -14,6 +14,9 @@ import { hostAppletWebviews } from '../appletWebviews'
 const directory = process.env.MOUSSE_APPLET_INPUT_DIRECTORY!
 app.setPath('userData', join(directory, 'electron-user-data'))
 runWithoutGpu({ app, BrowserWindow })
+// Chromium 152 animates wheel scrolls on Linux, and an off-screen window draws few frames, so a turn's scroll would
+// still be moving (into the next turn) when it is read. Where a turn goes is the claim, not how it animates.
+app.commandLine.appendSwitch('disable-smooth-scrolling')
 keepWindowsOffScreen()
 exitWithParent()
 app.on('window-all-closed', () => {})
