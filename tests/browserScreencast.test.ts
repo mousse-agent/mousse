@@ -344,6 +344,49 @@ describe('the pictures of a watched tab', () => {
     captures.dispose()
   })
 
+  // Seen on real Chromium (#2239): a screenshot taken as the page navigates, or right after input, may not answer until
+  // its 10 s timeout. Its echo window held back every picture the page painted meanwhile, so the view stood still.
+  it.each(['fails at its timeout', 'answers late'] as const)('a still that does not answer (%s) holds back none of the page\'s moving pictures, and never replaces a newer one', async (ending) => {
+    const fake = fakeCdp()
+    let hang = true
+    const cdp: CdpTransport = {
+      ...fake.cdp,
+      async send<T>(method: string, params?: Record<string, unknown>, options?: { sessionId?: string; timeoutMs?: number }): Promise<T> {
+        if (method === 'Page.captureScreenshot' && hang) {
+          hang = false
+          await new Promise((resolve) => setTimeout(resolve, 10_000))
+          if (ending === 'fails at its timeout') throw new Error('CDP timeout: Page.captureScreenshot')
+          return { data: 'LATE-STILL' } as T
+        }
+        return fake.cdp.send<T>(method, params, options)
+      }
+    }
+    const captures = new ViewerCaptures(cdp, { behind: () => false })
+    let seen: ViewerUpdate = await join(captures, TAB_A, 'w1')
+    const first = ask(captures, TAB_A, 'w1', seen)
+    fake.paint('cdp-a', 'STILL-PAGE')
+    seen = await after(first)
+    // The page stops changing: its still is asked for, and does not answer.
+    await vi.advanceTimersByTimeAsync(SETTLE_MS + 10)
+    expect(fake.count('Page.getLayoutMetrics')).toBeGreaterThan(0)
+    // The page moves on (it navigated, or the person's click changed it): each picture it paints reaches the view.
+    const shown: Array<{ at: number; data: string }> = []
+    for (let index = 0; index < 120; index += 1) {
+      const read = ask(captures, TAB_A, 'w1', seen, { waitMs: 95 })
+      fake.paint('cdp-a', `MOVING-${index}`)
+      const update = await after(read, 100)
+      if (update.picture) shown.push({ at: index * 100, data: update.picture.data })
+      seen = update.picture ? update : { ...update, frameSeq: seen.frameSeq }
+    }
+    // Within the echo window and a picture: not after the screenshot's 10 s.
+    expect(shown[0]!.at).toBeLessThan(1_000)
+    expect(shown.length).toBeGreaterThan(100)
+    // The late still came after newer pictures: it is never shown over them.
+    expect(shown.map((picture) => picture.data)).not.toContain('LATE-STILL')
+    expect(shown.at(-1)!.data).toMatch(/^MOVING-/)
+    captures.dispose()
+  })
+
   it('a page that changes a little every second costs its changes: no restart, and stills stop once each is replaced at once', async () => {
     let clock = ''
     const { cdp, paint: paintPage, count } = fakeCdp({ screenshotRepaints: 'variant', shot: () => `SHOT-${clock}` })

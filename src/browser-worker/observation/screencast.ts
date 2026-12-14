@@ -975,9 +975,14 @@ export class ViewerCaptures {
     }
   }
 
-  /** One screenshot; the screencast pictures it makes Chromium send meanwhile and just after are its echo. */
+  /**
+   * One screenshot; the screencast pictures it makes Chromium send as it is asked for and just after are its echo.
+   * The echo comes within `ECHO_MS` of each: a screenshot that takes longer (one that does not answer until its timeout,
+   * as the page navigates or right after input) does not hold back the page's own pictures meanwhile. A late answer
+   * never replaces a newer picture (`takeStill`).
+   */
   private async screenshot(capture: TabCapture, params: Record<string, unknown>): Promise<string> {
-    capture.echoUntil = Number.POSITIVE_INFINITY
+    capture.echoUntil = this.now() + ECHO_MS
     try {
       return (await this.cdp.send<{ data: string }>('Page.captureScreenshot', params, { sessionId: capture.info.cdpSessionId, timeoutMs: 10_000 })).data
     } finally {
