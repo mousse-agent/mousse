@@ -34,6 +34,13 @@ const lines: Record<'computer' | 'web', Line> = {
 }
 /** A picture from the web: its key names it so (`webPictureKey`). */
 export const isWebPictureKey = (key: string): boolean => key.includes('\nweb\n')
+/**
+ * Pictures shown from a copy that may be older than the bytes asked for (its computer could not be asked): read again,
+ * the picture shown staying until the new one is read, when their chat or computer is back (`againPictures`).
+ */
+const unsure = new Set<string>()
+/** Unsure pictures being read again (`readAgain`): one read at a time per picture, so an older one never lands last. */
+const rereading = new Set<string>()
 /** Bumped by `resetRemotePictures`: a read begun before keeps nothing. */
 let generation = 0
 
@@ -121,8 +128,42 @@ export function loadPicture(key: string, reader: () => Promise<FileAsset>): void
   step(key, { type: 'start' })
 }
 
-/** The pictures whose keys start with `prefix` that could not be shown are read again now. */
+/** Marks the picture of `key` as shown from a copy that may be older than asked for (`unsure`). */
+export function pictureUnsure(key: string): void {
+  unsure.add(key)
+}
+
+/** Whether the picture of `key` was shown from such a copy and not read again since. */
+export const isPictureUnsure = (key: string): boolean => unsure.has(key)
+
+/** Reads a picture shown from an unsure copy again, keeping it shown until the new one is read. */
+async function readAgain(key: string): Promise<void> {
+  const reader = readers.get(key)
+  if (!reader || rereading.has(key)) return
+  unsure.delete(key)
+  rereading.add(key)
+  const owner = generation
+  try {
+    const asset = await turn(key, reader)
+    const was = states.get(key)
+    if (owner !== generation || was?.step !== 'ready' || !SHOWN_IMAGE_TYPES.has(asset.mimeType)) return
+    states.set(key, { step: 'ready', url: URL.createObjectURL(new Blob([Uint8Array.from(asset.data).buffer], { type: asset.mimeType })) })
+    for (const listener of listeners) listener()
+    URL.revokeObjectURL(was.url)
+  } catch {
+    // Still not read: the picture shown stays, and is tried again on the next look back.
+    if (owner === generation) unsure.add(key)
+  } finally {
+    if (owner === generation) rereading.delete(key)
+  }
+}
+
+/**
+ * The pictures whose keys start with `prefix` that could not be shown are read again now, and those shown from a copy
+ * that may be older than asked for (`pictureUnsure`).
+ */
 export function againPictures(prefix: string): void {
+  for (const key of [...unsure]) if (key.startsWith(prefix) && states.get(key)?.step === 'ready') void readAgain(key)
   for (const [key, state] of [...states]) {
     if (!key.startsWith(prefix) || (state.step !== 'failed' && state.step !== 'waiting')) continue
     const timer = timers.get(key)
@@ -185,6 +226,8 @@ export function resetRemotePictures(): void {
   for (const timer of timers.values()) clearTimeout(timer)
   states.clear()
   readers.clear()
+  unsure.clear()
+  rereading.clear()
   timers.clear()
   for (const url of originals.values()) void url.then((gone) => { if (gone) URL.revokeObjectURL(gone) })
   originals.clear()

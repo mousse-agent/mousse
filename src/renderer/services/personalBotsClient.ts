@@ -37,7 +37,7 @@ export interface PersonalBotsClient {
    * is opened from; a copy read for another message is read again unless that computer says its bytes are the same.
    * An older service, which refuses it, is asked without it.
    */
-  remoteFile(botId: string, path: string, hash?: string, width?: number, messageId?: string): Promise<{ path: string; name: string; size: number; info?: PictureInfo }>
+  remoteFile(botId: string, path: string, hash?: string, width?: number, messageId?: string): Promise<{ path: string; name: string; size: number; info?: PictureInfo; kept?: true }>
   /**
    * One folder of the files folder of a bot of another computer (`bots.remote.files`), read there: `path` is its place in
    * that folder, '' for the folder itself. Its files open with `remoteFile`. An older service lacks it and rejects.

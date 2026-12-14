@@ -63,8 +63,8 @@ export function botChatImages(
   fileUrl: (path: string) => string | undefined,
   remote = false,
   /** A bot of another computer: a picture its words name there, once read from there, as its tile opens it. */
-  /** `messageId`: a bot's message, which names its pictures anywhere on its computer. */
-  remoteImage?: (path: string, messageId?: string) => { id: string; url: string; original?: () => Promise<string | undefined> } | undefined,
+  /** `messageId`: a bot's message, which names its pictures anywhere on its computer; `pictures`: what the message says they are. */
+  remoteImage?: (path: string, messageId?: string, pictures?: BotChatMessage['pictures']) => { id: string; url: string; original?: () => Promise<string | undefined> } | undefined,
   /** A picture from the web a bot's message shows, once its computer handed it over, as its tile opens it. */
   webImage?: (messageId: string, src: string) => { id: string; url: string; original?: () => Promise<string | undefined> } | undefined
 ): LightboxImage[] {
@@ -86,7 +86,7 @@ export function botChatImages(
       }
       // A bot of another computer names files there, never here: they show as read from there.
       else if (source.kind === 'file' && remote) {
-        const shown = remoteImage?.(source.path, message.author === 'bot' ? message.id : undefined)
+        const shown = remoteImage?.(source.path, message.author === 'bot' ? message.id : undefined, message.pictures)
         if (shown) images.push({ ...shown, filename: alt ?? fileNameOf(source.path) })
       } else if (source.kind === 'file') {
         const url = fileUrl(source.path)

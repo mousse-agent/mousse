@@ -51,6 +51,11 @@ export interface RemoteBotFile {
   size: number
   /** A picture read from its computer just now: what that computer says it is. Absent for a copy answered from here. */
   info?: PictureInfo
+  /**
+   * The copy kept here, answered while that computer could not be asked (away, too slow, or Bridge off): it may be older
+   * than the file there, and than the bytes a message names.
+   */
+  kept?: true
 }
 
 /** Pages of one file asked for at once: the next ones are on their way while one is written. */
@@ -140,6 +145,8 @@ interface Kept {
  */
 export class RemoteBotFiles {
   private readonly loading = new Map<string, Promise<RemoteBotFile>>()
+  /** The content hash each read under way was asked for (`fetch`), by place; absent for one that named none. */
+  private readonly loadingAs = new Map<string, string>()
   /** The reads of each file's place, one after another (`fetch`): the last one asked, settled either way. */
   private readonly turns = new Map<string, Promise<void>>()
   /** Reads for a message under way or waiting their turn, by place and message, so two for one message are one. */
@@ -200,10 +207,21 @@ export class RemoteBotFiles {
       const drawn = thumbnailWidth(width)
       const place = this.placeOf(node, botId, `${ref}\n@${drawn}`)
       const known = this.loading.get(place)
-      const work = known ?? this.loadThumb(node, botId, ref, place, signal, hash, drawn).finally(() => {
-        if (this.loading.get(place) === work) this.loading.delete(place)
+      // A read under way for other bytes (the file written again since) is not this one's answer: this one follows it.
+      const same = known && this.loadingAs.get(place) === hash
+      // Its bot or computer dropped while it waited its turn: nothing is read, so nothing comes back.
+      const asked = this.stamp(node, botId)
+      const load = () => this.stamp(node, botId) !== asked ? Promise.reject(dropped()) : this.loadThumb(node, botId, ref, place, signal, hash, drawn)
+      const work = same ? known : (known ? known.then(load, load) : load()).finally(() => {
+        if (this.loading.get(place) !== work) return
+        this.loading.delete(place)
+        this.loadingAs.delete(place)
       }) as Promise<RemoteBotFile | undefined>
-      if (!known) this.loading.set(place, work as Promise<RemoteBotFile>)
+      if (!same) {
+        this.loading.set(place, work as Promise<RemoteBotFile>)
+        if (hash === undefined) this.loadingAs.delete(place)
+        else this.loadingAs.set(place, hash)
+      }
       const thumb = await work
       if (thumb) return thumb
     }
@@ -213,7 +231,8 @@ export class RemoteBotFiles {
     // A read that names no message joins the one running, as it always did; one for a message joins one for the same
     // message, and otherwise takes its turn after the reads of this place asked before it.
     const active = this.loading.get(place)
-    if (messageId === undefined && active) return active
+    // Joined only when it was asked for the same bytes: one for others (the file written again since) takes its turn.
+    if (messageId === undefined && active && this.loadingAs.get(place) === hash) return active
     const forMessages = this.forMessages.get(place)
     const same = messageId === undefined ? undefined : forMessages?.get(messageId)
     if (same) return same
@@ -222,9 +241,13 @@ export class RemoteBotFiles {
       // Its bot or computer was dropped while it waited: nothing is read, so nothing comes back.
       if (this.stamp(node, botId) !== stamp) return Promise.reject(dropped())
       const run = this.load(node, botId, ref, place, signal, hash, messageId).finally(() => {
-        if (this.loading.get(place) === run) this.loading.delete(place)
+        if (this.loading.get(place) !== run) return
+        this.loading.delete(place)
+        this.loadingAs.delete(place)
       })
       this.loading.set(place, run)
+      if (hash === undefined) this.loadingAs.delete(place)
+      else this.loadingAs.set(place, hash)
       return run
     }
     const queued = this.turns.get(place)
@@ -385,7 +408,7 @@ export class RemoteBotFiles {
     const signal = given ? AbortSignal.any([given, run.stop.signal]) : run.stop.signal
     try {
       const kept = await this.copyAt(place)
-      if (kept && !this.options.enabled()) return await this.shown(place, kept, (await stat(kept)).size)
+      if (kept && !this.options.enabled()) return { ...(await this.shown(place, kept, (await stat(kept)).size)), kept: true }
       // The message names these bytes, and the copy here has them: nothing to ask.
       if (kept && expected && (await this.hashOf(kept)) === expected) {
         await this.attribute(node, botId, stamp, place, messageId)
@@ -403,7 +426,7 @@ export class RemoteBotFiles {
           // The computer can't be reached or did not answer: the copy here still shows. A refusal (the bot lost, the file
           // gone) does not.
           const code = error instanceof DomainRpcError ? error.code : undefined
-          if (kept && (isUnreachedCode(code) || code === 'deadline_exceeded')) return await this.shown(place, kept, (await stat(kept)).size)
+          if (kept && (isUnreachedCode(code) || code === 'deadline_exceeded')) return { ...(await this.shown(place, kept, (await stat(kept)).size)), kept: true }
           throw error
         }
         const head = Buffer.from(first.dataB64, 'base64')
@@ -534,7 +557,8 @@ export class RemoteBotFiles {
       const keptOf = drawnFrom(kept)
       // Drawn from the bytes the message names, or Bridge off: nothing to ask, not even whether that computer draws
       // (it may be away).
-      if (kept && (!this.options.enabled() || (expected && keptOf === expected.slice(0, 16)))) return await this.shown(place, kept, (await stat(kept)).size)
+      if (kept && expected && keptOf === expected.slice(0, 16)) return await this.shown(place, kept, (await stat(kept)).size)
+      if (kept && !this.options.enabled()) return { ...(await this.shown(place, kept, (await stat(kept)).size)), kept: true }
       let draws: boolean
       try {
         draws = (await this.options.pictures?.(node)) === true
@@ -542,7 +566,7 @@ export class RemoteBotFiles {
         // That computer can't be reached to say whether it draws: a drawing kept here shows, unless the message names other
         // bytes. Any other failure reads the file itself, which says what went wrong.
         const code = (error as { code?: unknown } | null)?.code
-        if (kept && !expected && (isUnreachedCode(code) || code === 'deadline_exceeded')) return await this.shown(place, kept, (await stat(kept)).size)
+        if (kept && !expected && (isUnreachedCode(code) || code === 'deadline_exceeded')) return { ...(await this.shown(place, kept, (await stat(kept)).size)), kept: true }
         draws = false
       }
       if (!draws) return undefined
@@ -555,7 +579,7 @@ export class RemoteBotFiles {
         } catch (error) {
           if (this.stamp(node, botId) !== stamp) throw dropped()
           const code = error instanceof DomainRpcError ? error.code : undefined
-          if (kept && (isUnreachedCode(code) || code === 'deadline_exceeded')) return await this.shown(place, kept, (await stat(kept)).size)
+          if (kept && (isUnreachedCode(code) || code === 'deadline_exceeded')) return { ...(await this.shown(place, kept, (await stat(kept)).size)), kept: true }
           throw error
         }
         const thumb = first.thumb as { width?: unknown; height?: unknown; of?: unknown } | undefined
@@ -824,6 +848,7 @@ export class RemoteBotFiles {
   private stop(matches: (node: string, botId: string) => boolean, under: string): void {
     for (const run of this.running) if (matches(run.node, run.botId)) run.stop.abort(dropped())
     for (const place of this.loading.keys()) if (place.startsWith(under)) this.loading.delete(place)
+    for (const place of this.loadingAs.keys()) if (place.startsWith(under)) this.loadingAs.delete(place)
     for (const place of this.turns.keys()) if (place.startsWith(under)) this.turns.delete(place)
     for (const place of this.forMessages.keys()) if (place.startsWith(under)) this.forMessages.delete(place)
     for (const path of this.records.keys()) if (path.startsWith(under)) this.records.delete(path)

@@ -198,11 +198,19 @@ export const OUTBOUND: readonly OutboundEntry[] = [
     sources: ['src/shared/computerUse.ts', 'src/mms/computerUse/ComputerUseDriver.ts']
   },
   {
+    label: 'Mousse Plus',
+    kind: 'contacted',
+    hosts: ['mousse.work'],
+    when: 'When you sign in to Mousse Plus under Settings, Devices, and while you stay signed in: the networking helper asks Plus for your plan and hosted relay access. MOUSSE_NET_PLUS_URL=off turns it off.',
+    sends: 'your Plus sign-in and requests for your plan and hosted relay access; never your threads, messages or files.',
+    sources: ['src/mms/netEngine/plusAddress.ts']
+  },
+  {
     label: 'Links and names Mousse never connects to',
     kind: 'link',
     hosts: [
       'accounts.google.com', 'agentclientprotocol.com', 'antigravity.google', 'api.example.com', 'auth.x.ai', 'chatgpt.com', 'code.claude.com',
-      'dash.cloudflare.com', 'example.com', 'example.invalid', 'host', 'login.cloudflareaccess.org', 'name.example.com',
+      'dash.cloudflare.com', 'dash.mousse.work', 'example.com', 'example.invalid', 'host', 'login.cloudflareaccess.org', 'name.example.com', 'plus.example.com',
       'unavailable.invalid', 'www.apple.com', 'www.w3.org'
     ]
   },
