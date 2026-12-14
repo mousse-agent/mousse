@@ -52,6 +52,20 @@
       "expiresAt": "2026-12-14T08:19:04.223Z"
     },
     {
+      "task": "feat/labs-plus-address",
+      "session": "animatrix-k-d4406c",
+      "machine": "animatrix-k",
+      "branch": "feat/labs-plus-address",
+      "paths": [
+        "src/mms/netEngine/plusAddress.ts",
+        "src/mms/netEngine/helper/process.ts",
+        "src/mms/netEngine/NetEngineService.ts",
+        "src/renderer/components/settings/LabsSettings.tsx"
+      ],
+      "claimedAt": "2026-12-14T07:28:41.285Z",
+      "expiresAt": "2026-12-14T09:28:41.285Z"
+    },
+    {
       "task": "fix-model-picker-instance",
       "session": "animatrix-k-2e8982",
       "machine": "animatrix-k",
