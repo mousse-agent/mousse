@@ -219,6 +219,11 @@ export class ManagedSession {
   private lock: WorkspaceLock | null = null
   private refs: BrowserReferenceStore
   private tabs = new Map<string, TabState>()
+  /**
+   * Tabs whose page Chromium detached from the session while the page lives on (independent tabs only): still listed,
+   * temporarily unavailable, and attached again (`recoverTab`). Gone only once Chromium destroyed the page.
+   */
+  private readonly detachedTabs = new Map<string, TabState>()
   private frames = new Map<string, AttachedFrameState>()
   private frameLoaders = new Map<string, string>()
   private activeTabId = ''
@@ -490,6 +495,7 @@ export class ManagedSession {
     cdp.on('Target.targetDestroyed', (params: unknown) => {
       const targetId = (params as { targetId?: string })?.targetId
       if (!targetId || !live()) return
+      for (const [tabId, tab] of this.detachedTabs) if (tab.targetId === targetId) this.detachedTabs.delete(tabId)
       this.frontGone(targetId)
     })
     // Which kind of field has the keyboard, as each frame's isolated world reports it (`FocusWatch`).
@@ -624,6 +630,13 @@ export class ManagedSession {
         this.viewers?.forget(detached.cdpSessionId)
         this.refs.invalidateTab(detached.publicId)
         this.tabs.delete(detached.publicId)
+        // A detach is not a close: the page may live on. It stays listed until Chromium confirms it destroyed.
+        if (this.config.lane) {
+          detached.cdpSessionId = ''
+          this.detachedTabs.set(detached.publicId, detached)
+          void this.recoverTab(detached).catch(() => undefined)
+          return
+        }
         this.openedBy.delete(detached.publicId)
         if (this.activeTabId === detached.publicId) this.activeTabId = this.tabs.keys().next().value ?? ''
         this.frontGone(detached.targetId)
@@ -699,6 +712,7 @@ export class ManagedSession {
       this.attachWaiters.clear()
       this.frameLoaders.clear()
       this.tabs.clear()
+      this.detachedTabs.clear()
       this.refs.clear()
       this.closed = true
       this.lifecycle = 'closed'
@@ -719,6 +733,7 @@ export class ManagedSession {
     this.attachWaiters.clear()
     this.frameLoaders.clear()
     this.tabs.clear()
+    this.detachedTabs.clear()
     if (this.downloadDir) this.clearDownloadQuarantine()
     this.lock?.release()
     this.lock = null
@@ -741,7 +756,7 @@ export class ManagedSession {
   }
 
   listTabs(): BrowserTab[] {
-    return [...this.tabs.values()].map((tab) => ({ id: tab.publicId, title: tab.title, url: tab.url }))
+    return [...this.tabs.values(), ...this.detachedTabs.values()].map((tab) => ({ id: tab.publicId, title: tab.title, url: tab.url }))
   }
 
   /**
@@ -754,7 +769,7 @@ export class ManagedSession {
     const infos = await this.requireChrome().cdp.send<{ targetInfos?: Array<{ targetId?: string; title?: string }> }>('Target.getTargets', {}, { timeoutMs: 5_000 }).catch(() => undefined)
     for (const info of infos?.targetInfos ?? []) if (info.targetId && typeof info.title === 'string') titles.set(info.targetId, boundText(info.title, 512))
     return {
-      tabs: [...this.tabs.values()].map((tab) => ({
+      tabs: [...this.tabs.values(), ...this.detachedTabs.values()].map((tab) => ({
         id: tab.publicId,
         title: titles.get(tab.targetId) ?? this.viewerTitles.get(tab.targetId) ?? boundText(tab.title, 512),
         url: tab.url
@@ -910,6 +925,8 @@ export class ManagedSession {
    * neither closes nor asks within `CLOSE_WAIT_MS` answers `stalled`, and is never forced shut.
    */
   async requestTabClose(tabId: string, signal?: AbortSignal): Promise<{ closed: true } | { closed: false; reason: 'beforeunload' | 'cancelled' | 'stalled' }> {
+    // Detached: nothing can ask its page to close until it is attached again; it is never forced shut.
+    if (this.detachedTabs.has(tabId)) return { closed: false, reason: 'stalled' }
     const tab = this.requireTab(tabId)
     const cdp = this.requireChrome().cdp
     const pending = this.human.dialog(tab.cdpSessionId)
@@ -952,16 +969,62 @@ export class ManagedSession {
   }
 
   hasTab(tabId: string): boolean {
+    return this.tabs.has(tabId) || this.detachedTabs.has(tabId)
+  }
+
+  /** Whether a tab can be used now (false while it is detached and being attached again). */
+  tabAvailable(tabId: string): boolean {
     return this.tabs.has(tabId)
   }
 
   get tabCount(): number {
-    return this.tabs.size
+    return this.tabs.size + this.detachedTabs.size
   }
 
   /** The target of each tab, for the owner's index of tabs (`IndependentSession`). */
   tabTargets(): Array<{ id: string; targetId: string }> {
-    return [...this.tabs.values()].map((tab) => ({ id: tab.publicId, targetId: tab.targetId }))
+    return [...this.tabs.values(), ...this.detachedTabs.values()].map((tab) => ({ id: tab.publicId, targetId: tab.targetId }))
+  }
+
+  /**
+   * Attaches a detached tab's live page again, as a new page session: it takes its mark (`onAttached`) and is enabled
+   * like a new tab. What was meant for the page before (refs, pictures and the spots on them, keys held down) does not
+   * carry over: its document reads as new, so a person's input on an older picture is refused. Retried a few times;
+   * a page Chromium no longer lists is gone, one it still lists stays listed as unavailable.
+   */
+  private async recoverTab(tab: TabState): Promise<void> {
+    const delayMs = process.env.MOUSSE_BROWSER_TEST_DELAY_REATTACH_MS
+      ? Math.min(30_000, Math.max(0, Number(process.env.MOUSSE_BROWSER_TEST_DELAY_REATTACH_MS) || 0))
+      : 0
+    if (delayMs) await sleep(delayMs, this.sessionAbort.signal).catch(() => undefined)
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      if (this.closed || this.closing || this.detachedTabs.get(tab.publicId) !== tab) return
+      try {
+        const cdp = this.requireChrome().cdp
+        const { sessionId } = await cdp.send<{ sessionId: string }>('Target.attachToTarget', { targetId: tab.targetId, flatten: true }, { timeoutMs: 5_000 })
+        const attached = this.attachWork.get(tab.targetId)
+        if (attached?.sessionId === sessionId && !await attached.work) throw new Error('the page could not take its mark')
+        if (this.detachedTabs.get(tab.publicId) !== tab) return
+        tab.cdpSessionId = sessionId
+        tab.page = 'doc_' + randomUUID()
+        tab.documentId = 'doc_' + randomUUID()
+        tab.routeSeq += 1
+        await this.enableTab(tab)
+        if (this.detachedTabs.get(tab.publicId) !== tab) return
+        this.detachedTabs.delete(tab.publicId)
+        this.tabs.set(tab.publicId, tab)
+        if (this.controlOwner === 'human') await this.interceptChooser(tab, true).catch(() => undefined)
+        this.viewers?.frontChanged()
+        this.touch()
+        return
+      } catch {
+        if (await this.targetListed(tab.targetId) === false) {
+          this.detachedTabs.delete(tab.publicId)
+          return
+        }
+        await sleep(250 * 2 ** attempt, this.sessionAbort.signal).catch(() => undefined)
+      }
+    }
   }
 
   switchTab(tabId: string): BrowserTab {
@@ -2717,6 +2780,7 @@ export class ManagedSession {
 
   private requireTab(tabId: string): TabState {
     const tab = this.tabs.get(tabId)
+    if (!tab && this.detachedTabs.has(tabId)) fail('timeout', 'tab_unavailable: the tab is being reconnected; try again shortly')
     if (!tab) fail('stale_ref', 'Unknown tab')
     return tab
   }

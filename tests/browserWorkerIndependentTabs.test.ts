@@ -311,27 +311,53 @@ describe.skipIf(!chrome.ok)('a browser with independent tabs, on real Chromium',
     await call('session.close', { sessionId })
   }, 120_000)
 
-  it('a tab detached but alive is never read as closed, nor closed by tidying', async () => {
-    const roots = await createBrokerHome()
-    const resolution = resolveCertifiedBrowser(MANAGED_BROWSER_ROOT)
-    const session = new IndependentSession({ profileId: `profile_detach_${Date.now()}`, browserRoot: roots.browserRoot, artifactRoot: roots.artifactRoot, executablePath: resolution.executablePath!, browserVersion: '' }, { persistent: false })
+  it('a tab detached but alive stays listed and unavailable, comes back with its draft, refuses stale input, and closes only when destroyed', async () => {
+    const opened = await call<{ session: BrowserSessionRecord; observation: BrowserObservation }>('session.open', { url: `${origin}/a`, independentTabs: true })
+    const sessionId = opened.session.id
+    const a = opened.observation.tabId
+    const b = (await call<Tab>('tabs.new', { sessionId, url: `${origin}/b` })).id
+    const heldA = await call<{ controlLeaseId: string }>('control.take', { sessionId, owner: 'human', tabId: a })
+    await person(sessionId, a, heldA.controlLeaseId, 'draft')
+    await read(sessionId, a, /Alpha\|value=draft\|/)
+    const { spot: oldSpot } = await call<{ spot?: unknown }>('frame', { sessionId, tabId: a })
+
+    // Reaching inside on purpose: Chromium detaching a live tab is what is under test. Reattaching waits a while here.
+    const owner = (manager as unknown as { sessions: Map<string, unknown> }).sessions.get(sessionId) as { chrome: { cdp: { send: <T>(method: string, params?: Record<string, unknown>) => Promise<T> } }; lanes: Set<{ session: { tabs: Map<string, { cdpSessionId: string; targetId: string }> } }> }
+    const laneA = [...owner.lanes].find((lane) => lane.session.tabs.has(a))!
+    const { cdpSessionId, targetId } = laneA.session.tabs.get(a)!
+    process.env.MOUSSE_BROWSER_TEST_DELAY_REATTACH_MS = '3000'
     try {
-      await session.start(`${origin}/a`)
-      const tabId = session.listTabs()[0]!.id
-      // Reaching inside on purpose: Chromium detaching a live tab is what is under test.
-      const internals = session as unknown as { chrome: { cdp: { send: <T>(method: string, params?: Record<string, unknown>) => Promise<T> } }; lanes: Set<{ session: { tabs: Map<string, { cdpSessionId: string; targetId: string }>; hasTab(id: string): boolean } }> }
-      const lane = [...internals.lanes][0]!
-      const { cdpSessionId, targetId } = lane.session.tabs.get(tabId)!
-      await internals.chrome.cdp.send('Target.detachFromTarget', { sessionId: cdpSessionId })
-      await until(async () => lane.session.hasTab(tabId), (has) => !has)
-      expect(await session.handle('tabs.close', { tabId })).toEqual({ closed: false, reason: 'stalled' })
-      await session.handle('tabs.list', {})
-      await new Promise((resolve) => setTimeout(resolve, 300))
-      const { targetInfos } = await internals.chrome.cdp.send<{ targetInfos: Array<{ targetId: string }> }>('Target.getTargets')
+      await owner.chrome.cdp.send('Target.detachFromTarget', { sessionId: cdpSessionId })
+      const during = await until(() => call<{ tabs: Array<Tab & { available: boolean }> }>('tabs.list', { sessionId }), (value) => value.tabs.some((tab) => tab.id === a && !tab.available))
+      expect(during.tabs.map((tab) => [tab.id, tab.available])).toEqual([[a, false], [b, true]])
+      await expect(call('observe', { sessionId, tabId: a })).rejects.toMatchObject({ code: 'timeout', message: expect.stringContaining('tab_unavailable') })
+      await expect(call('human.input', { sessionId, tabId: a, controlLeaseId: heldA.controlLeaseId, input: { kind: 'type', text: 'lost' } })).rejects.toMatchObject({ code: 'timeout' })
+      expect(await call('tabs.close', { sessionId, tabId: a })).toEqual({ closed: false, reason: 'stalled' })
+      // The other tab carries on: a person takes it and types there.
+      const heldB = await call<{ controlLeaseId: string }>('control.take', { sessionId, owner: 'human', tabId: b })
+      await person(sessionId, b, heldB.controlLeaseId, 'other')
+      await read(sessionId, b, /Bravo\|value=other\|/)
+      const { targetInfos } = await owner.chrome.cdp.send<{ targetInfos: Array<{ targetId: string }> }>('Target.getTargets')
       expect(targetInfos.some((info) => info.targetId === targetId)).toBe(true)
     } finally {
-      await session.close()
+      delete process.env.MOUSSE_BROWSER_TEST_DELAY_REATTACH_MS
     }
+
+    // Back, with its draft. Input made on a picture from before is refused; on a new one it lands.
+    await until(() => call<{ tabs: Array<Tab & { available: boolean }> }>('tabs.list', { sessionId }), (value) => value.tabs.find((tab) => tab.id === a)?.available === true)
+    await read(sessionId, a, /Alpha\|value=draft\|/)
+    const stale = await call<{ results: Array<{ applied: boolean }> }>('human.input', { sessionId, tabId: a, controlLeaseId: heldA.controlLeaseId, inputs: [{ input: { kind: 'click', x: 220, y: 100 }, spot: oldSpot }] }).then((value) => value.results[0]!.applied, () => false)
+    expect(stale).toBe(false)
+    await person(sessionId, a, heldA.controlLeaseId, ' more')
+    await read(sessionId, a, /Alpha\|value=draft more\|/)
+
+    // Closed only when Chromium destroys it: the person leaves.
+    expect(await call('tabs.close', { sessionId, tabId: a })).toEqual({ closed: false, reason: 'beforeunload' })
+    await call('human.input', { sessionId, tabId: a, controlLeaseId: heldA.controlLeaseId, input: { kind: 'dialog', accept: true } })
+    await until(() => ids(sessionId), (value) => value.length === 1)
+    expect(await ids(sessionId)).toEqual([b])
+    expect(await call('tabs.close', { sessionId, tabId: a })).toEqual({ closed: true })
+    await call('session.close', { sessionId })
   }, 120_000)
 
   it('the clipboard stays refused while any tab is held, through overlapping holds and a held tab closing', async () => {

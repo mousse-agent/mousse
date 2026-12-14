@@ -230,7 +230,7 @@ export class IndependentSession implements WorkerSession {
           const listed = await lane.session.handle('tabs.list', params, signal) as { tabs: BrowserTab[] }
           const record = lane.session.record()
           // Each tab says who holds it now, and the lease and generation its requests must carry.
-          return listed.tabs.map((tab) => ({ ...tab, lifecycle: record.lifecycle, controlLeaseId: record.controlLeaseId, generation: record.generation }))
+          return listed.tabs.map((tab) => ({ ...tab, available: lane.session.tabAvailable(tab.id), lifecycle: record.lifecycle, controlLeaseId: record.controlLeaseId, generation: record.generation }))
         }))
         const active = this.liveActive()?.session.listTabs()[0]?.id ?? ''
         return params.viewer === true ? { tabs: lists.flat() } : { tabs: lists.flat(), activeTabId: active }
