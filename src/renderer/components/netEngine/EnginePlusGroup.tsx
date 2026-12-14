@@ -153,7 +153,8 @@ export function EnginePlusGroup({ status, read }: { status: NetEngineStatus; rea
           title="Mousse Plus"
           description={
             <>
-              {planLine(plus)} · <span className="settings-status-ok">Connected</span>
+              {[planLine(plus), reset].filter(Boolean).join(' · ')} ·{' '}
+              <span className="settings-status-ok">Connected</span>
             </>
           }
           control={
@@ -185,7 +186,6 @@ export function EnginePlusGroup({ status, read }: { status: NetEngineStatus; rea
             key={label}
             indent
             title={label}
-            description={reset}
             control={
               <span
                 data-plus-usage={label.toLowerCase()}

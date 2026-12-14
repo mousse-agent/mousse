@@ -270,15 +270,14 @@ describe('Mousse Plus in Settings → Devices', () => {
       }
     })
     await mount()
-    expect(text()).toContain('Free · Connected')
+    const reset = `Allowance resets ${new Date(Date.UTC(2027, 0, 1, 12)).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}`
+    expect(text()).toContain(`Free · ${reset} · Connected`)
     const typing = host.querySelector('[data-plus-usage="typing"]')!
     const copies = host.querySelector('[data-plus-usage="copies"]')!
     expect(typing.textContent).toBe('512.0 MB of 1.00 GB used')
     expect(typing.classList.contains('settings-status-warn')).toBe(false)
     expect(copies.textContent).toBe('8.00 GB of 10.00 GB used')
     expect(copies.classList.contains('settings-status-warn')).toBe(true)
-    const reset = `Resets ${new Date(Date.UTC(2027, 0, 1, 12)).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}`
-    expect(text()).toContain(reset)
   })
 
   it('shows the plan, and the Plus relay per class with its remaining time', async () => {

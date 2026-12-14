@@ -97,9 +97,9 @@ export function poolLine(
   return { line: `${formatBytes(pool.available)} left`, warn: false }
 }
 
-/** "Resets 1 Jan": when the allowances start again. */
+/** "Allowance resets 1 Jan": when the allowances start again. */
 export function resetLine(plus: NetEnginePlus): string | undefined {
-  return plus.usageResetsAt ? `Resets ${shortDate(plus.usageResetsAt)}` : undefined
+  return plus.usageResetsAt ? `Allowance resets ${shortDate(plus.usageResetsAt)}` : undefined
 }
 
 /** One class on the Plus relay: "about 2h left", "paused", "used up". */
