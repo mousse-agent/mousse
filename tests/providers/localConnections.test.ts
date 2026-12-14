@@ -6,6 +6,8 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { ProviderAuthService } from '../../src/mms/providers/ProviderAuthService'
 import { runPiOneShot } from '../../src/mms/harness/drivers/pi/oneShot'
+import { piRpcProfileOptions } from '../../src/mms/harness/drivers/pi/profile'
+import { piRuntimePaths } from '../../src/mms/harness/pi/launch'
 import { hostLabel, LOCAL_PLACEHOLDER_KEY } from '../../src/mms/providers/local/LocalConnections'
 
 // Local model servers against fake servers on 127.0.0.1 only. Every request each server receives is recorded, so a
@@ -348,7 +350,7 @@ describe('local model servers', () => {
     it('has every model ready: titles and Check tools ask nothing about memory, and the check runs', async () => {
       const api = await server(hostedRoutes())
       const { service } = await auth()
-      await service.local.connect({ address: api.root, apiKey: 'sk-hosted', hosted: true })
+      await service.local.connect({ address: `${api.root}/v1`, apiKey: 'sk-hosted', hosted: true })
       const asked = api.seen.length
       // What a local thread's title waits on: ready, with no request.
       expect(await service.local.resident('local-endpoint', 'auto/coding:free')).toBe(true)
@@ -364,7 +366,7 @@ describe('local model servers', () => {
     it('records nothing when a reply runs out of room before the call', async () => {
       const api = await server(hostedRoutes())
       const { service } = await auth()
-      await service.local.connect({ address: api.root, apiKey: 'sk-hosted', hosted: true })
+      await service.local.connect({ address: `${api.root}/v1`, apiKey: 'sk-hosted', hosted: true })
       // A model that thinks first and is stopped for length before it calls anything.
       api.route('/v1/chat/completions', (_r, res) => {
         res.writeHead(200, { 'content-type': 'text/event-stream' })
@@ -381,11 +383,36 @@ describe('local model servers', () => {
       api.route('/api/version', (_r, res) => json(res, 404, {}))
       expect(await service.local.connect({ address: api.root, apiKey: 'sk-hosted' })).toMatchObject({ ok: true, providerId: 'local-server', label: 'Local server' })
       expect(await service.local.resident('local-server', 'auto/coding:free')).toBeUndefined()
-      expect(await service.local.connect({ address: api.root, apiKey: 'sk-hosted', hosted: true })).toMatchObject({ ok: true, providerId: 'local-server', label: '127.0.0.1' })
+      expect(await service.local.connect({ address: `${api.root}/v1`, apiKey: 'sk-hosted', hosted: true })).toMatchObject({ ok: true, providerId: 'local-server', label: '127.0.0.1' })
       expect(await service.local.resident('local-server', 'auto/coding:free')).toBe(true)
       // Connected again from Local models, it stays a hosted API.
       expect(await service.local.connect({ address: api.root, apiKey: 'sk-hosted' })).toMatchObject({ ok: true, providerId: 'local-server', label: '127.0.0.1' })
       expect(service.local.facts('local-server', 'auto/coding:free')?.hosted).toBe(true)
+    })
+
+    it('keeps a base URL that does not end in /v1: its list, Check tools, turns and the Pi child all use it', async () => {
+      const api = await server({
+        '/api/paas/v4/models': (_r, res) => json(res, 200, { object: 'list', data: [{ id: 'glm-5', object: 'model' }] }),
+        '/api/paas/v4/chat/completions': toolCheckRoute()
+      })
+      const home = mkdtempSync(join(tmpdir(), 'mousse-local-'))
+      cleanups.push(() => rmSync(home, { recursive: true, force: true }))
+      const { service } = await auth(home)
+      expect(await service.local.connect({ address: `${api.root}/api/paas/v4/`, hosted: true })).toMatchObject({ ok: true, providerId: 'local-endpoint', count: 1 })
+      expect(await service.local.refresh('local-endpoint')).toBe(true)
+      expect(await service.local.checkTools('local-endpoint', 'glm-5')).toEqual({ ok: true, tools: 'passed' })
+      api.route('/api/paas/v4/chat/completions', (_r, res) => chatStream(res, 'hello from the API'))
+      expect((await runPiOneShot(service.models, 'local-endpoint', oneShot('glm-5'), signal())).text).toBe('hello from the API')
+      expect([...new Set(api.seen.map((request) => request.path))]).toEqual(['/api/paas/v4/models', '/api/paas/v4/chat/completions'])
+      // The Pi child's turns go to the same base.
+      const pi = piRpcProfileOptions({ auth: () => service, runtime: piRuntimePaths(home), env: {} })!
+      expect(pi.catalog!('local-endpoint').provider.baseUrl).toBe(`${api.root}/api/paas/v4`)
+    })
+
+    it('names the base URL to check when it lists nothing there', async () => {
+      const api = await server({ '/v1/models': (_r, res) => json(res, 200, { object: 'list', data: [{ id: 'm', object: 'model' }] }) })
+      const { service } = await auth()
+      expect(await service.local.connect({ address: api.root, hosted: true })).toMatchObject({ ok: false, problem: 'not_a_model_server', message: `${api.root}/models is not a model list. Check the base URL; most end in /v1.` })
     })
 
     it.each([

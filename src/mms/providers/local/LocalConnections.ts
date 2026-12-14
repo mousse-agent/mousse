@@ -40,7 +40,10 @@ export interface LocalConnectionRecord {
   id: string
   kind: LocalRuntimeKind
   label: string
-  /** The server's address without `/v1` (`http://127.0.0.1:11434`, or with a reverse-proxy prefix). */
+  /**
+   * The server's address without `/v1` (`http://127.0.0.1:11434`, or with a reverse-proxy prefix). A hosted API's is
+   * its base URL as entered (`https://api.example.com/v1`, `https://api.example.com/api/paas/v4`).
+   */
   root: string
   /** A key is saved in the credential store. */
   keyed: boolean
@@ -79,7 +82,7 @@ const CHECK_TOOL = {
 }
 
 /** The address as Mousse keeps it, or why it cannot be used. */
-export function normalizeLocalAddress(address: string): { root: string; host: string; secure: boolean } | undefined {
+export function normalizeLocalAddress(address: string, hosted = false): { root: string; host: string; secure: boolean } | undefined {
   const trimmed = address.trim()
   if (!trimmed) return undefined
   let url: URL
@@ -91,8 +94,14 @@ export function normalizeLocalAddress(address: string): { root: string; host: st
   if ((url.protocol !== 'http:' && url.protocol !== 'https:') || url.username || url.password || url.search || url.hash) return undefined
   // `localhost` may resolve to IPv6 first while the server listens on IPv4.
   if (url.hostname === 'localhost') url.hostname = '127.0.0.1'
-  const path = url.pathname.replace(/\/+$/, '').replace(/\/v1$/, '')
+  // A hosted API's base URL is kept as entered: not every one ends in `/v1`.
+  const path = hosted ? url.pathname.replace(/\/+$/, '') : url.pathname.replace(/\/+$/, '').replace(/\/v1$/, '')
   return { root: `${url.origin}${path}`, host: url.hostname, secure: url.protocol === 'https:' }
+}
+
+/** Where a connection's OpenAI endpoints are: a server's `/v1`, or a hosted API's base URL itself. */
+export function localApiBase(entry: { root: string; hosted?: boolean }): string {
+  return entry.hosted ? entry.root : `${entry.root}/v1`
 }
 
 /** A hosted API's name: its host without a leading `www.` or `api.` (`api.groq.com` → `groq.com`). */
@@ -237,39 +246,44 @@ export class LocalConnections {
   async connect(input: LocalConnectInput, signal?: AbortSignal): Promise<LocalConnectResult> {
     this.load()
     const hosted = input.hosted === true
-    const address = normalizeLocalAddress(input.address)
+    const address = normalizeLocalAddress(input.address, hosted)
     if (!address) {
       const example = hosted ? 'https://api.example.com/v1' : '127.0.0.1:11434'
       return { ok: false, problem: 'invalid_address', message: `Enter an http or https address, such as ${example}.` }
     }
-    const existing = [...this.records.values()].find((record) => record.root === address.root)
+    // The same API is the same entry, however it was added: a server's `/v1` is a hosted API's base URL.
+    const base = localApiBase({ root: address.root, hosted })
+    const existing = [...this.records.values()].find((record) => localApiBase(record) === base)
+    // Once a hosted API, always one: added again from Local models, it is still read as one.
+    const asHosted = hosted || existing?.hosted === true
+    const root = asHosted ? base : address.root
     if (!address.secure && !isLoopbackHost(address.host) && !input.allowCleartext && !existing?.cleartext)
       return { ok: false, problem: 'cleartext_consent', message: `Messages to ${address.host} travel unencrypted over your network.` }
     const apiKey = input.apiKey?.trim() || undefined
     const read = { timeoutMs: CONNECT_TIMEOUT_MS, ...(signal ? { signal } : {}), ...(apiKey ? { apiKey } : {}), ...(this.fetchImpl ? { fetchImpl: this.fetchImpl } : {}) }
     // A hosted API is asked for its OpenAI model list only: none of the local servers' own endpoints.
-    const identified: IdentifyOutcome | undefined = hosted ? { ok: true, kind: 'openai' } : await identifyServer(address.root, read).catch(() => undefined)
-    if (!identified) return { ok: false, problem: 'unreachable', message: `Nothing answers at ${address.root}. Start the server, then try again.` }
+    const identified: IdentifyOutcome | undefined = asHosted ? { ok: true, kind: 'openai' } : await identifyServer(root, read).catch(() => undefined)
+    if (!identified) return { ok: false, problem: 'unreachable', message: `Nothing answers at ${root}. Start the server, then try again.` }
     if (!identified.ok) {
       return identified.problem === 'needs_key'
         ? { ok: false, problem: 'needs_key', message: 'This server needs its API key.', ...(identified.kind ? { kind: identified.kind } : {}) }
-        : { ok: false, problem: 'not_a_model_server', message: `${address.root} is not a model server Mousse can use.` }
+        : { ok: false, problem: 'not_a_model_server', message: `${root} is not a model server Mousse can use.` }
     }
-    const listed = await readServer(address.root, identified.kind, read).catch(() => undefined)
+    const listed = await readServer(root, identified.kind, asHosted ? { ...read, listPath: '/models' } : read).catch(() => undefined)
     if (!listed) {
-      const message = hosted ? `Nothing answers at ${address.root}. Check the address.` : `${address.root} stopped answering. Try again.`
+      const message = asHosted ? `Nothing answers at ${root}. Check the address.` : `${root} stopped answering. Try again.`
       return { ok: false, problem: 'unreachable', message, kind: identified.kind }
     }
     if (!listed.ok) {
-      if (listed.problem === 'needs_key') return { ok: false, problem: 'needs_key', message: hosted ? 'This API needs its key.' : 'This server needs its API key.', kind: identified.kind }
-      const message = hosted ? `${address.root}/v1/models is not a model list. Check the base URL.` : `${address.root} lists no models Mousse can use.`
+      if (listed.problem === 'needs_key') return { ok: false, problem: 'needs_key', message: asHosted ? 'This API needs its key.' : 'This server needs its API key.', kind: identified.kind }
+      const message = asHosted ? `${root}/models is not a model list. Check the base URL; most end in /v1.` : `${root} lists no models Mousse can use.`
       return { ok: false, problem: 'not_a_model_server', message, kind: identified.kind }
     }
     // Read again after the awaits: a connect to the same address that finished meanwhile is this one's record. The id is
     // taken and the record saved with no await in between, so two connects at once never share an id.
-    const current = [...this.records.values()].find((record) => record.root === address.root)
-    // Once a hosted API, always one. A server's address added again as a hosted API becomes one, named after its host.
-    const isHosted = hosted || current?.hosted === true
+    const current = [...this.records.values()].find((record) => localApiBase(record) === base)
+    // A server's address added again as a hosted API becomes one, named after its host.
+    const isHosted = asHosted || current?.hosted === true
     const id = current?.id ?? this.freeId(isHosted ? 'endpoint' : identified.kind === 'openai' ? 'server' : identified.kind)
     const label = current && (current.hosted || !hosted) ? current.label : this.freeLabel(isHosted ? hostLabel(address.host) : LOCAL_RUNTIME_LABELS[identified.kind])
     const record: LocalConnectionRecord = {
@@ -277,7 +291,7 @@ export class LocalConnections {
       id,
       kind: identified.kind,
       label,
-      root: address.root,
+      root: isHosted ? base : address.root,
       keyed: Boolean(apiKey) || (current?.keyed ?? false),
       ...(input.allowCleartext || current?.cleartext ? { cleartext: true as const } : {}),
       ...(isHosted ? { hosted: true as const } : {}),
@@ -298,6 +312,7 @@ export class LocalConnections {
     const apiKey = this.savedKey(providerId)
     const listed = await readServer(record.root, record.kind, {
       timeoutMs: options.timeoutMs ?? REFRESH_TIMEOUT_MS,
+      ...(record.hosted ? { listPath: '/models' } : {}),
       ...(options.signal ? { signal: options.signal } : {}),
       ...(apiKey ? { apiKey } : {}),
       ...(this.fetchImpl ? { fetchImpl: this.fetchImpl } : {})
@@ -421,7 +436,7 @@ export class LocalConnections {
       name: model.label,
       api: 'openai-completions',
       provider: record.id,
-      baseUrl: `${record.root}/v1`,
+      baseUrl: localApiBase(record),
       reasoning: thinks,
       ...(thinks ? { thinkingLevelMap: { ...LLAMACPP_THINKING_LEVELS } } : {}),
       // Off also ends thinking at once: a template that always thinks ignores `enable_thinking`, but not a zero budget.
@@ -462,7 +477,7 @@ export class LocalConnections {
     return createProvider({
       id,
       name: record.label,
-      baseUrl: `${record.root}/v1`,
+      baseUrl: localApiBase(record),
       auth: { apiKey: { name: `${record.label} key`, resolve: async () => ({ auth: { apiKey: this.apiKey(id) ?? LOCAL_PLACEHOLDER_KEY }, source: 'Mousse' }) } },
       models: record.models.map((model) => this.modelDefinition(record, model)),
       api: { 'openai-completions': pinned }

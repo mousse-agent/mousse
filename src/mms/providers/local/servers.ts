@@ -16,6 +16,8 @@ export interface ReadOptions {
   fetchImpl?: LocalFetch
   /** A JSON body: the request is a POST (Ollama's read-only `/api/show`). */
   body?: unknown
+  /** The OpenAI model list's path under `root`: `/v1/models`, or `/models` under a hosted API's base URL. */
+  listPath?: string
 }
 
 /** One model a server lists. */
@@ -154,7 +156,7 @@ async function readGeneric(
   facts: (row: Record<string, unknown>) => LocalModelFacts,
   label: (row: Record<string, unknown>) => string | undefined = () => undefined
 ): Promise<ReadOutcome> {
-  const reply = await get(root, '/v1/models', options)
+  const reply = await get(root, options.listPath ?? '/v1/models', options)
   if (locked(reply)) return { ok: false, problem: 'needs_key' }
   if (reply.status < 200 || reply.status >= 300 || !Array.isArray(record(reply.json)?.data)) return { ok: false, problem: 'not_a_model_server' }
   return { ok: true, models: openAiRows(reply.json).map((row) => ({ id: row.id, label: label(row) ?? row.id, facts: facts(row) })) }
