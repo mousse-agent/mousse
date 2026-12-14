@@ -112,7 +112,9 @@ const transportRows = (): Record<string, RoutedRow> =>
         target: 'computer',
         keys: row.keys,
         required: row.required,
-        via: 'protocol'
+        via: 'protocol',
+        // The record reads only keys and security columns; transport methods declare their references in 7b.
+        refs: 'none'
       } satisfies RoutedRow
     ])
   )

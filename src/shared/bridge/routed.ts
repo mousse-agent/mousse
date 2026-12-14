@@ -14,6 +14,7 @@ import type { NodeCapability } from '../net/capabilities'
 import type { BotLook } from '../bots/personal/look'
 import { ROUTED_FILES_KEY, ROUTED_FILES_SINCE, ROUTED_SENT_FILES_KEY, ROUTED_SENT_FILES_SINCE, ROUTED_VIDEO_FILES_SINCE } from './threadFiles'
 import { REPLY_IMAGE_MARKUP_SINCE } from '../replyImages'
+import { KEYS, THREAD_AND_PROJECT, TRANSCRIPT, routedTargetRef, type MethodRefs } from './refDeclarations'
 
 /** What a row acts on. */
 export type RoutedTarget =
@@ -99,9 +100,37 @@ export interface RoutedRow {
    * the call, so a staged call is held to the row's keys exactly like an inline one.
    */
   stageable?: readonly string[]
+  /**
+   * The fields of the call and its result that carry references to threads, projects, bots or jobs
+   * (`refDeclarations.ts`). The router reads only these; the param that picks the computer (`target`) is filled in
+   * from `target` and `threadIds`.
+   */
+  refs: MethodRefs
 }
 
 const FOLDER = ['threadId', 'projectId'] as const
+/** A call that names one scheduled job of the owner, by `id` or by `jobId`. */
+const JOB_BY_ID: MethodRefs = { keys: 'routed', params: { jobs: ['id'] } }
+const JOB_BY_JOB_ID: MethodRefs = { keys: 'routed', params: { jobs: ['jobId'] } }
+/** A thread's lifecycle record names its thread `taskId`, and what the thread owns names it `ownerTaskId`. */
+const INVENTORY: MethodRefs = {
+  keys: 'routed',
+  result: {
+    threads: [
+      'taskId',
+      'thread.id',
+      'threads[].id',
+      'resources[].ownerTaskId',
+      'lifecycles[].taskId',
+      'lifecycles[].ownerTaskId',
+      'lifecycles[].resources[].ownerTaskId',
+      'lifecycle.taskId',
+      'lifecycle.ownerTaskId',
+      'inventory.taskId',
+      'taskNames{}'
+    ]
+  }
+}
 const GEN = 'expectedJournalGeneration'
 const GIT_READ = ['workspaceGeneration', 'attempt'] as const
 const gitReadV2 = { version: 2, since: { workspaceGeneration: 2, attempt: 2 } }
@@ -119,8 +148,10 @@ function row(
   capability: RoutedRow['capability'],
   target: RoutedTarget,
   keys: readonly string[],
-  extra: Partial<Omit<RoutedRow, 'capability' | 'target' | 'keys'>> = {}
+  refs: MethodRefs,
+  extra: Partial<Omit<RoutedRow, 'capability' | 'target' | 'keys' | 'refs'>> = {}
 ): RoutedRow {
+  const picks = routedTargetRef(target, extra.threadIds)
   return {
     capability,
     durable: capability !== 'read',
@@ -128,15 +159,17 @@ function row(
     target,
     keys,
     via: 'protocol',
-    ...extra
+    ...extra,
+    refs: refs === 'none' || !picks ? refs : Object.freeze({ ...refs, target: picks })
   }
 }
-const read = (target: RoutedTarget, keys: readonly string[], extra?: Partial<RoutedRow>) =>
-  row('read', target, keys, extra)
-const chat = (target: RoutedTarget, keys: readonly string[], extra?: Partial<RoutedRow>) =>
-  row('chat', target, keys, extra)
-const write = (target: RoutedTarget, keys: readonly string[], extra?: Partial<RoutedRow>) =>
-  row('write', target, keys, extra)
+type RowExtra = Partial<Omit<RoutedRow, 'refs'>>
+const read = (target: RoutedTarget, keys: readonly string[], refs: MethodRefs, extra?: RowExtra) =>
+  row('read', target, keys, refs, extra)
+const chat = (target: RoutedTarget, keys: readonly string[], refs: MethodRefs, extra?: RowExtra) =>
+  row('chat', target, keys, refs, extra)
+const write = (target: RoutedTarget, keys: readonly string[], refs: MethodRefs, extra?: RowExtra) =>
+  row('write', target, keys, refs, extra)
 
 /**
  * On a routed send, set by the calling computer's router (never by a window): a window sent it, and whether that window
@@ -387,13 +420,13 @@ export function routedKeyForbidden(row: Pick<RoutedRow, 'terminal' | 'keys'>, ke
 
 export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze({
   // ---------------------------------------------------------------- thread reads
-  'threads.get': read('thread', ['threadId']),
+  'threads.get': read('thread', ['threadId'], THREAD_AND_PROJECT),
   // A window of the caller opened the thread: its Done clears on the owner, and so in every window. Anyone who may
   // read the thread may see it.
-  'threads.markSeen': read('thread', ['threadId']),
+  'threads.markSeen': read('thread', ['threadId'], KEYS),
   // `transcript: false` leaves out what a computer that reads the thread's stream already has (the
   // messages and the queue), so a snapshot of a long thread is not sent a second time.
-  'thread.snapshot': read('thread', ['threadId', 'transcript'], {
+  'thread.snapshot': read('thread', ['threadId', 'transcript'], { keys: 'routed', result: { threads: ['thread.id'], transcript: true } }, {
     version: 2,
     since: { transcript: 2 }
   }),
@@ -401,153 +434,153 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   // Version 3: `index`, `textOffset` and `textMax`, the page an agent's `thread_read` reads on another computer: from
   // the message at `index`, each message's text cut to `textMax` characters (the first one from `textOffset`), so only
   // what the tool returns crosses (`ROUTED_AGENT_READ`).
-  'thread.messages': read('thread', ['threadId', 'before', 'after', 'limit', 'index', 'textOffset', 'textMax'], {
+  'thread.messages': read('thread', ['threadId', 'before', 'after', 'limit', 'index', 'textOffset', 'textMax'], TRANSCRIPT, {
     version: 3,
     since: { after: 2, index: 3, textOffset: 3, textMax: 3 }
   }),
-  'thread.changesSince': read('thread', ['threadId', 'seq', 'epoch']),
+  'thread.changesSince': read('thread', ['threadId', 'seq', 'epoch'], TRANSCRIPT),
   // The image of one message or queued message, by its place in it (the stream carries only the newest images' data).
-  'thread.messageImage': read('thread', ['threadId', 'messageId', 'queueItemId', 'index'], {
+  'thread.messageImage': read('thread', ['threadId', 'messageId', 'queueItemId', 'index'], KEYS, {
     required: ['index']
   }),
   // A picture file a reply shows by its path (`![…](C:\…\shot.png)`, and from `REPLY_IMAGE_MARKUP_SINCE` an HTML or
   // reference-style picture too), in pieces: only one the named reply's own text shows, of a picture type, and only
   // bytes that read as that picture (`handlers.ts`, `thread.replyImage`).
-  'thread.replyImage': read('thread', ['threadId', 'messageId', 'src', 'offset', 'length'], {
+  'thread.replyImage': read('thread', ['threadId', 'messageId', 'src', 'offset', 'length'], KEYS, {
     required: ['messageId', 'src'],
     version: REPLY_IMAGE_MARKUP_SINCE
   }),
   // A file in the thread's attachment folder (pasted here, or sent with a message from another device), in pages:
   // only a file directly in that folder, never through a link, never SVG (`bridge/routed/threadFiles.ts`).
-  'thread.attachedFile': read('thread', ['threadId', 'path', 'offset'], { required: ['path'], absolutePath: true }),
+  'thread.attachedFile': read('thread', ['threadId', 'path', 'offset'], KEYS, { required: ['path'], absolutePath: true }),
   // A file a reply hands the person (`files_attach`), in pieces: found only by the stored reply and the file's id, never
   // by a path, and read only while its path still leads to that file (`handedFiles/read.ts`).
-  'thread.handedFile': read('thread', ['threadId', 'messageId', 'fileId', 'offset', 'length'], {
+  'thread.handedFile': read('thread', ['threadId', 'messageId', 'fileId', 'offset', 'length'], KEYS, {
     required: ['messageId', 'fileId']
   }),
   // Whether each file a reply hands is as handed, changed since, or no longer there, for its chips.
-  'thread.handedFileStates': read('thread', ['threadId', 'messageId'], { required: ['messageId'] }),
-  'orchestrator.isTurnActive': read('thread', ['threadId']),
-  'orchestrator.contextUsage': read('thread', ['threadId', 'draftInput', 'mode']),
-  'orchestrator.pendingQuestions': read('thread', ['threadId']),
+  'thread.handedFileStates': read('thread', ['threadId', 'messageId'], KEYS, { required: ['messageId'] }),
+  'orchestrator.isTurnActive': read('thread', ['threadId'], KEYS),
+  'orchestrator.contextUsage': read('thread', ['threadId', 'draftInput', 'mode'], KEYS),
+  'orchestrator.pendingQuestions': read('thread', ['threadId'], KEYS),
   // Whether the owner accepted a send or steer with this request id: a window asks after a steer whose answer was lost.
-  'orchestrator.sendAccepted': read('thread', ['threadId', 'clientRequestId'], {
+  'orchestrator.sendAccepted': read('thread', ['threadId', 'clientRequestId'], KEYS, {
     required: ['clientRequestId']
   }),
-  'queue.list': read('thread', ['threadId']),
-  'runs.list': read('thread', ['threadId', 'limit']),
-  'runs.get': read('thread', ['threadId', 'runId'], {
+  'queue.list': read('thread', ['threadId'], TRANSCRIPT),
+  'runs.list': read('thread', ['threadId', 'limit'], KEYS),
+  'runs.get': read('thread', ['threadId', 'runId'], KEYS, {
     required: ['runId'],
     owned: { runId: 'run' }
   }),
-  'runs.events': read('thread', ['threadId', 'afterSeq', 'limit']),
+  'runs.events': read('thread', ['threadId', 'afterSeq', 'limit'], { keys: 'routed', result: { text: ['events[].payload.text', 'events[].payload.result.text'] } }),
   // Waits up to `timeoutMs` (at most `ROUTED_RUN_WAIT_MAX_MS`) for a run of the thread to end or to wait on a person,
   // answered from the owner's run events: `thread_wait` on a thread of another computer (issue #1160). Without `runId`,
   // the run that is active or paused now; a thread with a run that is preparing or a message waiting in its queue is
   // never answered idle.
-  'runs.wait': read('thread', ['threadId', 'runId', 'timeoutMs'], { owned: { runId: 'run' } }),
-  'activity.get': read('thread', ['threadId']),
-  'subagents.list': read('thread', ['threadId']),
-  'threads.backgroundWork': read('thread', ['threadId']),
-  'agents.list': read('thread', ['threadId']),
-  'tasks.list': read('thread', ['threadId']),
-  'workspace.getStatus': read('thread', ['threadId', GEN]),
+  'runs.wait': read('thread', ['threadId', 'runId', 'timeoutMs'], { keys: 'routed', result: { text: ['resultText'] } }, { owned: { runId: 'run' } }),
+  'activity.get': read('thread', ['threadId'], KEYS),
+  'subagents.list': read('thread', ['threadId'], { keys: 'routed', result: { threads: ['subagents[].threadId'] } }),
+  'threads.backgroundWork': read('thread', ['threadId'], KEYS),
+  'agents.list': read('thread', ['threadId'], KEYS),
+  'tasks.list': read('thread', ['threadId'], KEYS),
+  'workspace.getStatus': read('thread', ['threadId', GEN], KEYS),
   // The folder an editor on the calling computer opens for the thread: its ready worktree, else its project's
   // folder, resolved here from the thread. The call carries no path, and the reply names this computer's system
   // so the caller can build a Remote-SSH address (`editorFolder.ts`).
-  'editor.folder': read('thread', ['threadId']),
+  'editor.folder': read('thread', ['threadId'], KEYS),
   // Asks a person on the computer (named by `node`, which only routes the call) to allow editor connections from the
   // calling computer. It takes nothing and changes no setting there: the switch is turned on by a person on that
   // computer, never by this call (`shared/bridge/editorAsk.ts`). It is not a ledger row; the computer keeps one pending
   // ask per device and the audit row of each ask that reached a person.
-  'editor.ask': read('computer', []),
-  'threads.approvalRules': read('thread', ['threadId']),
+  'editor.ask': read('computer', [], KEYS),
+  'threads.approvalRules': read('thread', ['threadId'], KEYS),
   // The thread's saved approval requests and their answers, which its transcript shows where they were asked.
-  'threads.approvalRequests': read('thread', ['threadId']),
+  'threads.approvalRequests': read('thread', ['threadId'], KEYS),
   // Version 2: `view: 'prompts'` answers only what the thread's prompts show (`PromptHistory`), not every action and receipt.
-  'actions.list': read('thread', ['threadId', GEN, 'view'], { version: 2, since: { view: 2 } }),
-  'actions.getAffectedFiles': read('thread', ['threadId', 'actionId', GEN], {
+  'actions.list': read('thread', ['threadId', GEN, 'view'], KEYS, { version: 2, since: { view: 2 } }),
+  'actions.getAffectedFiles': read('thread', ['threadId', 'actionId', GEN], KEYS, {
     required: ['actionId']
   }),
-  'operations.get': read('thread', ['threadId', 'operationId', GEN], { required: ['operationId'] }),
-  'publish.status': read('thread', ['threadId', GEN]),
-  'review.files': read('folder', [...FOLDER, 'scope'], { required: ['scope'] }),
-  'review.file': read('folder', [...FOLDER, 'scope', 'path', 'oldPath'], {
+  'operations.get': read('thread', ['threadId', 'operationId', GEN], KEYS, { required: ['operationId'] }),
+  'publish.status': read('thread', ['threadId', GEN], KEYS),
+  'review.files': read('folder', [...FOLDER, 'scope'], KEYS, { required: ['scope'] }),
+  'review.file': read('folder', [...FOLDER, 'scope', 'path', 'oldPath'], KEYS, {
     required: ['scope', 'path']
   }),
   // A file the thread's agent wrote, wherever it is on the owner (the changed-files summary under a turn opens it), so
   // `path` may be absolute: only a path the thread's own Edit and Write calls name, never one on a network share, in a
   // folder of sign-ins and keys, or in Mousse's data folders outside the thread's own folder (`handlers.ts`). `read`
   // asks for less (`kind`: no diff) or a plain file's content (`file`) (`TurnFileRead`).
-  'review.turnFile': read('thread', ['threadId', 'path', 'read'], { required: ['path'], absolutePath: true, version: 2, since: { read: 2 } }),
-  'git.status': read('folder', [...FOLDER, ...GIT_READ], gitReadV2),
+  'review.turnFile': read('thread', ['threadId', 'path', 'read'], KEYS, { required: ['path'], absolutePath: true, version: 2, since: { read: 2 } }),
+  'git.status': read('folder', [...FOLDER, ...GIT_READ], KEYS, gitReadV2),
   // How far the branch and its upstream are apart on the remote now, read on the computer that has the folder.
-  'git.checkUpstream': read('folder', [...FOLDER]),
+  'git.checkUpstream': read('folder', [...FOLDER], KEYS),
   // HEAD → working tree as hunks, with what the next commit takes. A large answer is paged.
-  'git.changes': read('folder', [...FOLDER, 'paths']),
+  'git.changes': read('folder', [...FOLDER, 'paths'], KEYS),
   // The reverts of the folder its copies still let the person restore.
-  'git.revertedList': read('folder', [...FOLDER]),
-  'git.diff': read('folder', [...FOLDER, 'path', 'staged', ...GIT_READ], { ...gitReadV2, required: ['path'] }),
-  'git.log': read('folder', [...FOLDER, 'limit', ...GIT_READ], gitReadV2),
-  'git.branches': read('folder', [...FOLDER, ...GIT_READ], gitReadV2),
-  'git.diffStats': read('folder', [...FOLDER, ...GIT_READ], gitReadV2),
-  'git.lastCommitMessage': read('folder', [...FOLDER]),
-  'files.list': read('folder', [...FOLDER, 'path']),
-  'files.read': read('folder', [...FOLDER, 'path'], { required: ['path'] }),
-  'files.readAsset': read('folder', [...FOLDER, 'path', 'offset', 'length'], {
+  'git.revertedList': read('folder', [...FOLDER], KEYS),
+  'git.diff': read('folder', [...FOLDER, 'path', 'staged', ...GIT_READ], KEYS, { ...gitReadV2, required: ['path'] }),
+  'git.log': read('folder', [...FOLDER, 'limit', ...GIT_READ], KEYS, gitReadV2),
+  'git.branches': read('folder', [...FOLDER, ...GIT_READ], KEYS, gitReadV2),
+  'git.diffStats': read('folder', [...FOLDER, ...GIT_READ], KEYS, gitReadV2),
+  'git.lastCommitMessage': read('folder', [...FOLDER], KEYS),
+  'files.list': read('folder', [...FOLDER, 'path'], KEYS),
+  'files.read': read('folder', [...FOLDER, 'path'], KEYS, { required: ['path'] }),
+  'files.readAsset': read('folder', [...FOLDER, 'path', 'offset', 'length'], KEYS, {
     required: ['path']
   }),
-  'files.stat': read('folder', [...FOLDER, 'path'], { required: ['path'] }),
-  'files.search': read('folder', [...FOLDER, 'query', 'limit', 'kinds']),
+  'files.stat': read('folder', [...FOLDER, 'path'], KEYS, { required: ['path'] }),
+  'files.search': read('folder', [...FOLDER, 'query', 'limit', 'kinds'], KEYS),
   'files.grep': read(
     'folder',
-    [...FOLDER, 'query', 'regex', 'caseSensitive', 'wholeWord', 'limit', 'timeoutMs'],
+    [...FOLDER, 'query', 'regex', 'caseSensitive', 'wholeWord', 'limit', 'timeoutMs'], KEYS,
     {
       required: ['query']
     }
   ),
-  'pullRequests.get': read('folder', [...FOLDER, 'branch', 'force']),
-  'pullRequests.detail': read('folder', [...FOLDER, 'number', 'force'], { required: ['number'] }),
+  'pullRequests.get': read('folder', [...FOLDER, 'branch', 'force'], KEYS),
+  'pullRequests.detail': read('folder', [...FOLDER, 'number', 'force'], KEYS, { required: ['number'] }),
   // A GitHub pull request a message of the thread links (a chat link), read with this computer's GitHub login, so a
   // private one the person's own login there can read opens on another computer too. Only one the thread's own messages
   // link: a window of another computer reads no other pull request through this login (`handlers.ts`).
-  'pullRequests.view': read('thread', ['threadId', 'host', 'nameWithOwner', 'number', 'force'], {
+  'pullRequests.view': read('thread', ['threadId', 'host', 'nameWithOwner', 'number', 'force'], KEYS, {
     required: ['host', 'nameWithOwner', 'number']
   }),
-  'pullRequests.baseBranches': read('folder', [...FOLDER]),
-  'pullRequests.mergeMethod': read('folder', [...FOLDER]),
-  'pullRequests.watchStatus': read('thread', ['threadId']),
-  'applets.get': read('thread', ['threadId', 'appletId', 'revisionId'], {
+  'pullRequests.baseBranches': read('folder', [...FOLDER], KEYS),
+  'pullRequests.mergeMethod': read('folder', [...FOLDER], KEYS),
+  'pullRequests.watchStatus': read('thread', ['threadId'], KEYS),
+  'applets.get': read('thread', ['threadId', 'appletId', 'revisionId'], KEYS, {
     required: ['appletId', 'revisionId']
   }),
-  'applets.state.get': read('thread', ['threadId', 'appletId', 'revisionId'], {
+  'applets.state.get': read('thread', ['threadId', 'appletId', 'revisionId'], KEYS, {
     required: ['appletId', 'revisionId']
   }),
-  'applets.export': read('thread', ['threadId', 'appletId', 'revisionId', 'format', 'appearance'], {
+  'applets.export': read('thread', ['threadId', 'appletId', 'revisionId', 'format', 'appearance'], KEYS, {
     required: ['appletId', 'revisionId', 'format']
   }),
   // `/secform` on a thread this computer runs, filled in at a window of another of the user's computers: the values go
   // to this computer's secret store and stay here; the reply and the chips name the secrets only.
-  'secrets.share': write('thread', ['threadId', 'fields', 'values', 'expiry', 'singleUse'], { via: 'domain', required: ['fields', 'values', 'expiry'] }),
-  'secrets.shares.list': read('thread', ['threadId'], { via: 'domain' }),
-  'secrets.shares.revoke': write('thread', ['threadId', 'shareId'], { via: 'domain', required: ['shareId'] }),
+  'secrets.share': write('thread', ['threadId', 'fields', 'values', 'expiry', 'singleUse'], KEYS, { via: 'domain', required: ['fields', 'values', 'expiry'] }),
+  'secrets.shares.list': read('thread', ['threadId'], KEYS, { via: 'domain' }),
+  'secrets.shares.revoke': write('thread', ['threadId', 'shareId'], KEYS, { via: 'domain', required: ['shareId'] }),
   // A card an agent opened with `secret_request` on a thread this computer runs, answered at a window of another of the
   // user's computers: the value goes once, over the encrypted link, to this computer's secret store and stays here. The
   // service finds a request only in the thread the call names; replies name the secret only.
-  'secrets.requests.list': read('thread', ['threadId'], { via: 'domain' }),
-  'secrets.requests.answer': chat('thread', ['threadId', 'requestId', 'value', 'keep'], { via: 'domain', required: ['requestId', 'value'] }),
-  'secrets.requests.useSaved': chat('thread', ['threadId', 'requestId'], { via: 'domain', required: ['requestId'] }),
-  'secrets.requests.decline': chat('thread', ['threadId', 'requestId'], { via: 'domain', required: ['requestId'] }),
-  'workflowRuns.list': read('thread', ['threadId', 'definitionId', 'before', 'limit'], {
+  'secrets.requests.list': read('thread', ['threadId'], KEYS, { via: 'domain' }),
+  'secrets.requests.answer': chat('thread', ['threadId', 'requestId', 'value', 'keep'], KEYS, { via: 'domain', required: ['requestId', 'value'] }),
+  'secrets.requests.useSaved': chat('thread', ['threadId', 'requestId'], KEYS, { via: 'domain', required: ['requestId'] }),
+  'secrets.requests.decline': chat('thread', ['threadId', 'requestId'], KEYS, { via: 'domain', required: ['requestId'] }),
+  'workflowRuns.list': read('thread', ['threadId', 'definitionId', 'before', 'limit'], KEYS, {
     via: 'domain'
   }),
-  'workflowRuns.get': read('thread', ['threadId', 'runId'], {
+  'workflowRuns.get': read('thread', ['threadId', 'runId'], KEYS, {
     via: 'domain',
     required: ['runId'],
     owned: { runId: 'workflowRun' },
     routeOnly: ['threadId']
   }),
-  'workflowRuns.trace': read('thread', ['threadId', 'runId', 'afterSequence', 'limit'], {
+  'workflowRuns.trace': read('thread', ['threadId', 'runId', 'afterSequence', 'limit'], KEYS, {
     via: 'domain',
     required: ['runId'],
     owned: { runId: 'workflowRun' },
@@ -555,34 +588,34 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   }),
   // A thread agent's browser without a window (`shared/browser/threadView.ts`): its state as view `viewId` sees it.
   // Its pictures are not here: they travel on a view stream of their own (`RemoteThreadBrowsers`), held to this row.
-  'browser.view.get': read('thread', ['threadId', 'viewId'], { via: 'domain' }),
+  'browser.view.get': read('thread', ['threadId', 'viewId'], KEYS, { via: 'domain' }),
   // Terminals: all of them are also behind the device's terminal switch on the owner. Output is not here: it travels
   // on the terminal's own stream (`routed.stream.open { kind: 'terminal' }`), one record per chunk.
-  'pty.list': read('thread', ['threadId'], { terminal: true }),
-  'pty.lookup': read('thread', ['threadId', 'ptyId'], {
+  'pty.list': read('thread', ['threadId'], KEYS, { terminal: true }),
+  'pty.lookup': read('thread', ['threadId', 'ptyId'], KEYS, {
     terminal: true,
     required: ['ptyId'],
     owned: { ptyId: 'pty' }
   }),
-  'pty.scrollback': read('thread', ['threadId', 'ptyId'], {
+  'pty.scrollback': read('thread', ['threadId', 'ptyId'], KEYS, {
     terminal: true,
     owned: { ptyId: 'pty' }
   }),
-  'pty.isAlive': read('thread', ['threadId', 'ptyId'], {
+  'pty.isAlive': read('thread', ['threadId', 'ptyId'], KEYS, {
     terminal: true,
     required: ['ptyId'],
     owned: { ptyId: 'pty' }
   }),
-  'pty.outputSince': read('thread', ['threadId', 'ptyId', 'afterSequence'], {
+  'pty.outputSince': read('thread', ['threadId', 'ptyId', 'afterSequence'], KEYS, {
     terminal: true,
     required: ['ptyId'],
     owned: { ptyId: 'pty' }
   }),
   // An agent's `terminal_read` of a thread there: the owner lists the thread's terminals and cuts one's page as its own
   // tool does, with its own secrets hidden, so only that page crosses. Behind the terminal switch, as every output read.
-  'pty.agentRead': read('thread', ['threadId', 'terminalId', 'lines', 'before'], { terminal: true }),
-  'pty.bot.isAlive': read('bot', ['botId', 'ptyId'], { terminal: true, required: ['botId', 'ptyId'], owned: { ptyId: 'pty' } }),
-  'pty.bot.outputSince': read('bot', ['botId', 'ptyId', 'afterSequence'], {
+  'pty.agentRead': read('thread', ['threadId', 'terminalId', 'lines', 'before'], KEYS, { terminal: true }),
+  'pty.bot.isAlive': read('bot', ['botId', 'ptyId'], KEYS, { terminal: true, required: ['botId', 'ptyId'], owned: { ptyId: 'pty' } }),
+  'pty.bot.outputSince': read('bot', ['botId', 'ptyId', 'afterSequence'], KEYS, {
     terminal: true,
     required: ['botId', 'ptyId'],
     owned: { ptyId: 'pty' }
@@ -617,7 +650,7 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
       'steerRunId',
       'spoken',
       ROUTED_SENT_FILES_KEY
-    ],
+    ], KEYS,
     // Version 3: `refuseWhilePaused`, a parent's follow-up to a subagent, which a thread paused by a usage limit refuses.
     // Version 4: `conversationBranchId`, the branch an edited prompt must land on.
     // Version 5: `expect`, the model, mode and settings revision the sender saw; the owner runs nothing on other ones.
@@ -638,7 +671,7 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   // Version 4 (steer): `spoken`, a voice chat's steer whose reply is read aloud (person only, never with `agent`).
   'orchestrator.steer': chat(
     'thread',
-    ['threadId', 'text', 'runId', 'clientRequestId', ROUTED_STAGED_KEY, ROUTED_AGENT_KEY, 'spoken'],
+    ['threadId', 'text', 'runId', 'clientRequestId', ROUTED_STAGED_KEY, ROUTED_AGENT_KEY, 'spoken'], KEYS,
     {
       required: ['text'],
       owned: { runId: 'run' },
@@ -647,37 +680,37 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
       since: { [ROUTED_STAGED_KEY]: 2, [ROUTED_AGENT_KEY]: 3, spoken: ROUTED_STEER_SPOKEN_SINCE }
     }
   ),
-  [ROUTED_HELD_SEND_METHOD]: read('thread', ['threadId', 'clientRequestId', ROUTED_AGENT_KEY], { required: ['clientRequestId', ROUTED_AGENT_KEY] }),
-  'orchestrator.abort': chat('thread', ['threadId', 'clearQueue', 'runId', 'clientRequestId', ROUTED_AGENT_KEY], {
+  [ROUTED_HELD_SEND_METHOD]: read('thread', ['threadId', 'clientRequestId', ROUTED_AGENT_KEY], KEYS, { required: ['clientRequestId', ROUTED_AGENT_KEY] }),
+  'orchestrator.abort': chat('thread', ['threadId', 'clearQueue', 'runId', 'clientRequestId', ROUTED_AGENT_KEY], KEYS, {
     owned: { runId: 'run' },
     version: 2,
     since: { [ROUTED_AGENT_KEY]: 2 }
   }),
   // Send now on a held steer: the run and hold the click was shown for, and the held queue items.
-  'orchestrator.steerNow': chat('thread', ['threadId', 'runId', 'holdGeneration', 'itemIds', 'clientRequestId'], {
+  'orchestrator.steerNow': chat('thread', ['threadId', 'runId', 'holdGeneration', 'itemIds', 'clientRequestId'], KEYS, {
     required: ['runId', 'holdGeneration', 'itemIds'],
     owned: { runId: 'run' }
   }),
-  'orchestrator.retry': chat('thread', ['threadId']),
+  'orchestrator.retry': chat('thread', ['threadId'], KEYS),
   // Retry on a thread whose worktree could not be set up: sends the message it kept again.
-  'orchestrator.retrySetup': chat('thread', ['threadId']),
+  'orchestrator.retrySetup': chat('thread', ['threadId'], KEYS),
   // Trust this folder: adds the folder Git refused to the person's global Git config there, as much as a terminal, so the
   // owner also needs terminal access for the caller (`OwnerRoutes`).
-  'orchestrator.trustSetupFolder': write('thread', ['threadId', 'at']),
-  'threads.clearContext': chat('thread', ['threadId']),
-  'threads.compact': chat('thread', ['threadId', 'focus']),
-  'threads.stopCompaction': chat('thread', ['threadId']),
+  'orchestrator.trustSetupFolder': write('thread', ['threadId', 'at'], KEYS),
+  'threads.clearContext': chat('thread', ['threadId'], KEYS),
+  'threads.compact': chat('thread', ['threadId', 'focus'], KEYS),
+  'threads.stopCompaction': chat('thread', ['threadId'], KEYS),
   // The thread's goal (`/goal`): show, set, adopt, clear, continue or stop it. A goal the device sets, adopts or continues
   // starts every turn of it at no more than the device's limit on the owner (`ThreadGoal.permissionLimit`).
-  'threads.goal': chat('thread', ['threadId', 'action', 'text'], { required: ['action'] }),
+  'threads.goal': chat('thread', ['threadId', 'action', 'text'], KEYS, { required: ['action'] }),
   // Version 2: `attachments`, images sent with the answers by question id, which may be staged.
-  'orchestrator.answerQuestions': chat('thread', ['threadId', 'requestId', 'answers', 'attachments', ROUTED_STAGED_KEY], {
+  'orchestrator.answerQuestions': chat('thread', ['threadId', 'requestId', 'answers', 'attachments', ROUTED_STAGED_KEY], KEYS, {
     required: ['requestId', 'answers'],
     owned: { requestId: 'question' },
     ...staging(['attachments']),
     since: { attachments: 2, [ROUTED_STAGED_KEY]: 2 }
   }),
-  'orchestrator.dismissQuestions': chat('thread', ['threadId', 'requestId'], {
+  'orchestrator.dismissQuestions': chat('thread', ['threadId', 'requestId'], KEYS, {
     required: ['requestId'],
     owned: { requestId: 'question' }
   }),
@@ -688,23 +721,23 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   // Version 7: `sentFiles`, as `orchestrator.send` version 14.
   'queue.enqueue': chat(
     'thread',
-    ['threadId', 'content', 'mode', 'images', 'requestId', ROUTED_STAGED_KEY, ROUTED_AGENT_KEY, ROUTED_FILES_KEY, 'spoken', ROUTED_SENT_FILES_KEY],
+    ['threadId', 'content', 'mode', 'images', 'requestId', ROUTED_STAGED_KEY, ROUTED_AGENT_KEY, ROUTED_FILES_KEY, 'spoken', ROUTED_SENT_FILES_KEY], TRANSCRIPT,
     { required: ['content'], ...staging(['content', 'images', ROUTED_FILES_KEY]), version: ROUTED_SENT_FILES_SINCE['queue.enqueue'], since: { [ROUTED_SENT_FILES_KEY]: ROUTED_SENT_FILES_SINCE['queue.enqueue'], [ROUTED_STAGED_KEY]: 2, [ROUTED_AGENT_KEY]: 3, [ROUTED_FILES_KEY]: ROUTED_FILES_SINCE['queue.enqueue'], spoken: ROUTED_QUEUE_SPOKEN_SINCE } }
   ),
   'queue.edit': chat(
     'thread',
-    ['threadId', 'itemId', 'content', 'mode', 'expectedRevision', ROUTED_STAGED_KEY],
+    ['threadId', 'itemId', 'content', 'mode', 'expectedRevision', ROUTED_STAGED_KEY], TRANSCRIPT,
     { required: ['itemId'], ...staging(['content']) }
   ),
-  'queue.reorder': chat('thread', ['threadId', 'orderedIds', 'expectedRevision'], {
+  'queue.reorder': chat('thread', ['threadId', 'orderedIds', 'expectedRevision'], TRANSCRIPT, {
     required: ['orderedIds']
   }),
-  'queue.remove': chat('thread', ['threadId', 'itemId', 'expectedRevision'], {
+  'queue.remove': chat('thread', ['threadId', 'itemId', 'expectedRevision'], TRANSCRIPT, {
     required: ['itemId']
   }),
   'queue.promoteToSteer': chat(
     'thread',
-    ['threadId', 'itemId', 'expectedRevision', 'expectedRunId'],
+    ['threadId', 'itemId', 'expectedRevision', 'expectedRunId'], TRANSCRIPT,
     {
       required: ['itemId']
     }
@@ -712,50 +745,50 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   // `ifRevision` (version 2): applied only while the thread's settings revision is that one. An owner from before it is
   // never sent the call without it: the caller refuses it as outdated (`RoutedClient.unsupportedKey`).
   // Version 3: `agent` (`ROUTED_AGENT_KEY`). Version 4 keeps the profile default on a marked call.
-  'threads.setModel': chat('thread', ['threadId', 'model', 'ifRevision', ROUTED_AGENT_KEY], { version: ROUTED_AGENT_THREAD_MODEL_SINCE, since: { ifRevision: 2, [ROUTED_AGENT_KEY]: 3 } }),
+  'threads.setModel': chat('thread', ['threadId', 'model', 'ifRevision', ROUTED_AGENT_KEY], THREAD_AND_PROJECT, { version: ROUTED_AGENT_THREAD_MODEL_SINCE, since: { ifRevision: 2, [ROUTED_AGENT_KEY]: 3 } }),
   // Version 2 accepts `mode: 'auto'` (issue #419); a caller sends an older owner `accept_edits` instead
   // (`routedParamsForOwner`).
   // Version 4: `agent` (`ROUTED_AGENT_KEY`); a marked call never sets a mode above the one the thread was held to.
-  'threads.setPermissionMode': chat('thread', ['threadId', 'mode', 'ifRevision', ROUTED_AGENT_KEY], { required: ['mode'], version: 4, since: { ifRevision: 3, [ROUTED_AGENT_KEY]: 4 } }),
-  'threads.clearApprovalRules': chat('thread', ['threadId', 'ruleId']),
+  'threads.setPermissionMode': chat('thread', ['threadId', 'mode', 'ifRevision', ROUTED_AGENT_KEY], THREAD_AND_PROJECT, { required: ['mode'], version: 4, since: { ifRevision: 3, [ROUTED_AGENT_KEY]: 4 } }),
+  'threads.clearApprovalRules': chat('thread', ['threadId', 'ruleId'], KEYS),
   // Continue or Stop on a held chain of agent messages (issue #1443), on the computer whose thread it started in.
   // `window` is set by the calling computer's router, never by a window: a person at a window answers (`'person'`).
-  'threads.chainHold': chat('thread', ['threadId', 'chainId', 'holdId', 'answer', ROUTED_SEND_WINDOW_KEY], { required: ['chainId', 'holdId', 'answer'] }),
-  'runs.resumeNow': chat('thread', ['threadId', 'runId'], {
+  'threads.chainHold': chat('thread', ['threadId', 'chainId', 'holdId', 'answer', ROUTED_SEND_WINDOW_KEY], KEYS, { required: ['chainId', 'holdId', 'answer'] }),
+  'runs.resumeNow': chat('thread', ['threadId', 'runId'], KEYS, {
     required: ['runId'],
     owned: { runId: 'run' }
   }),
-  'runs.cancelPause': chat('thread', ['threadId', 'runId'], {
+  'runs.cancelPause': chat('thread', ['threadId', 'runId'], KEYS, {
     required: ['runId'],
     owned: { runId: 'run' }
   }),
-  'subagents.stopAll': chat('thread', ['threadId']),
-  'threads.stopBackground': chat('thread', ['threadId', 'id'], { required: ['id'] }),
-  'agents.stop': chat('thread', ['threadId', 'agentId', 'merge'], { required: ['agentId'] }),
-  'tasks.create': chat('thread', ['threadId', 'description', 'agentId', 'status'], {
+  'subagents.stopAll': chat('thread', ['threadId'], KEYS),
+  'threads.stopBackground': chat('thread', ['threadId', 'id'], KEYS, { required: ['id'] }),
+  'agents.stop': chat('thread', ['threadId', 'agentId', 'merge'], KEYS, { required: ['agentId'] }),
+  'tasks.create': chat('thread', ['threadId', 'description', 'agentId', 'status'], KEYS, {
     required: ['description']
   }),
   'tasks.update': chat(
     'thread',
-    ['threadId', 'id', 'status', 'progress', 'description', 'message', 'summary', 'agentId'],
+    ['threadId', 'id', 'status', 'progress', 'description', 'message', 'summary', 'agentId'], KEYS,
     { required: ['id'] }
   ),
-  'applets.state.save': chat('thread', ['threadId', 'appletId', 'revisionId', 'state'], {
+  'applets.state.save': chat('thread', ['threadId', 'appletId', 'revisionId', 'state'], KEYS, {
     required: ['appletId', 'revisionId', 'state']
   }),
-  'workflowRuns.pause': chat('thread', ['threadId', 'runId'], {
+  'workflowRuns.pause': chat('thread', ['threadId', 'runId'], KEYS, {
     via: 'domain',
     required: ['runId'],
     owned: { runId: 'workflowRun' },
     routeOnly: ['threadId']
   }),
-  'workflowRuns.resume': chat('thread', ['threadId', 'runId'], {
+  'workflowRuns.resume': chat('thread', ['threadId', 'runId'], KEYS, {
     via: 'domain',
     required: ['runId'],
     owned: { runId: 'workflowRun' },
     routeOnly: ['threadId']
   }),
-  'workflowRuns.cancel': chat('thread', ['threadId', 'runId', 'reason'], {
+  'workflowRuns.cancel': chat('thread', ['threadId', 'runId', 'reason'], KEYS, {
     via: 'domain',
     required: ['runId'],
     owned: { runId: 'workflowRun' },
@@ -763,7 +796,7 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   }),
   'workflowRuns.approve': chat(
     'thread',
-    ['threadId', 'runId', 'approvalId', 'nodeId', 'instanceKey', 'attempt', 'approved'],
+    ['threadId', 'runId', 'approvalId', 'nodeId', 'instanceKey', 'attempt', 'approved'], KEYS,
     {
       via: 'domain',
       required: ['runId', 'approvalId', 'nodeId', 'instanceKey', 'attempt', 'approved'],
@@ -771,7 +804,7 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
       routeOnly: ['threadId']
     }
   ),
-  'workflowRuns.answer': chat('thread', ['threadId', 'runId', 'nodeId', 'instanceKey', 'data'], {
+  'workflowRuns.answer': chat('thread', ['threadId', 'runId', 'nodeId', 'instanceKey', 'data'], KEYS, {
     via: 'domain',
     required: ['runId', 'nodeId', 'instanceKey', 'data'],
     owned: { runId: 'workflowRun' },
@@ -781,145 +814,145 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   // Version 2: `allowWorktreeConfig`. A version 1 caller never sends it, so a repository with the setting off is refused.
   'pullRequests.startThread': chat(
     'project',
-    ['projectId', 'number', 'reference', 'send', 'message', 'allowClosed', 'allowDuplicate', 'allowWorktreeConfig'],
+    ['projectId', 'number', 'reference', 'send', 'message', 'allowClosed', 'allowDuplicate', 'allowWorktreeConfig'], { keys: 'routed', result: { threads: ['thread.id', 'threadId', 'existing[].id'] } },
     { version: 2, since: { allowWorktreeConfig: 2 } }
   ),
 
   // ---------------------------------------------------------------- thread writes
-  'threads.rename': write('thread', ['threadId', 'name'], { required: ['name'] }),
-  'threads.pin': write('thread', ['threadId', 'pinned']),
+  'threads.rename': write('thread', ['threadId', 'name'], THREAD_AND_PROJECT, { required: ['name'] }),
+  'threads.pin': write('thread', ['threadId', 'pinned'], THREAD_AND_PROJECT),
   // Version 2: `agent`, an agent's archive (`ROUTED_AGENT_ARCHIVE_SINCE`): a remote subagent's thread when its stand-in is
   // archived, and `thread_archive` of a thread there. An owner from before it is never sent one (the caller checks).
   // Version 3: `force`, Stop and archive: the person's Archive is refused while it would stop something (`thread_busy`),
   // unless it says so. An owner from before it archives anyway, so it is sent the call without it (`ROUTED_DROPPABLE_KEYS`).
-  'threads.archive': write('thread', ['threadId', 'archived', ROUTED_AGENT_KEY, 'force'], { version: 3, since: { [ROUTED_AGENT_KEY]: 2, force: 3 } }),
+  'threads.archive': write('thread', ['threadId', 'archived', ROUTED_AGENT_KEY, 'force'], THREAD_AND_PROJECT, { version: 3, since: { [ROUTED_AGENT_KEY]: 2, force: 3 } }),
   // Legacy: `threads.archive` under its old name. An owner keeps it for a caller that runs an older Mousse; a caller
   // sends it only to an owner that does not advertise `threads.archive` (`ROUTED_RENAMED_METHODS`).
-  'threads.settle': write('thread', ['threadId', 'settled']),
+  'threads.settle': write('thread', ['threadId', 'settled'], THREAD_AND_PROJECT),
   // The person dismissed the notice of an archive the thread's agent asked for that was kept (`Thread.archiveKept`).
-  'threads.dismissArchiveKept': write('thread', ['threadId']),
+  'threads.dismissArchiveKept': write('thread', ['threadId'], THREAD_AND_PROJECT),
   // Version 2: `discard`, the person confirmed the delete in a window, so files that may be the only copy go with it. An
   // owner from before it refuses every delete from another computer, so the call is sent without it there.
-  'threads.delete': write('thread', ['threadId', 'operationId', 'expectedGeneration', 'discard'], { version: 2, since: { discard: 2 } }),
-  'threads.regenerateTitle': write('thread', ['threadId']),
+  'threads.delete': write('thread', ['threadId', 'operationId', 'expectedGeneration', 'discard'], { keys: 'routed', result: { threads: ['taskId', 'thread.id', 'lifecycle.taskId', 'lifecycle.ownerTaskId'] } }, { version: 2, since: { discard: 2 } }),
+  'threads.regenerateTitle': write('thread', ['threadId'], THREAD_AND_PROJECT),
   // Show in sidebar, and hiding again, of a thread an agent or a bot started there (`Thread.hidden`). The owner refuses to
   // hide a thread a person started, from anywhere.
-  'threads.setHidden': write('thread', ['threadId', 'hidden']),
-  'threads.setWorktreeEnabled': write('thread', ['threadId', 'enabled']),
+  'threads.setHidden': write('thread', ['threadId', 'hidden'], THREAD_AND_PROJECT),
+  'threads.setWorktreeEnabled': write('thread', ['threadId', 'enabled'], THREAD_AND_PROJECT),
   // When the thread archives itself, or null for never; the owner's daemon archives it.
-  'threads.setExpiry': write('thread', ['threadId', 'expiresAt', 'stopsRun']),
+  'threads.setExpiry': write('thread', ['threadId', 'expiresAt', 'stopsRun'], THREAD_AND_PROJECT),
   // Version 2: `sideChat`, a side chat of the thread. An owner from before it would fork a plain thread, so a side chat
   // is refused there as needing an update (`RoutedClient.unsupportedKey`), never sent without the key.
   // Version 3: `agent`, an agent's fork (`ROUTED_AGENT_FORK_SINCE`): the fork is that agent's there. Never a side chat.
   'thread.fork': write(
     'thread',
-    ['sourceThreadId', 'atRunOrdinal', 'title', 'clientRequestId', 'seedFrom', 'sideChat', ROUTED_AGENT_KEY],
+    ['sourceThreadId', 'atRunOrdinal', 'title', 'clientRequestId', 'seedFrom', 'sideChat', ROUTED_AGENT_KEY], { keys: 'routed', result: { threads: ['thread.id', 'fork.id'] } },
     { threadIds: ['sourceThreadId'], version: 3, since: { sideChat: 2, [ROUTED_AGENT_KEY]: 3 } }
   ),
-  'thread.mergeBack': write('thread', ['forkThreadId', 'clientRequestId'], {
+  'thread.mergeBack': write('thread', ['forkThreadId', 'clientRequestId'], { keys: 'routed', result: { threads: ['thread.id'] } }, {
     threadIds: ['forkThreadId']
   }),
-  'actions.undoLatest': write('thread', ['threadId', 'expectedTurnId', 'reviewedDiffSha', GEN]),
-  'actions.redo': write('thread', ['threadId', 'conversationBranchId', GEN]),
-  'actions.revertCode': write('thread', ['threadId', 'actionId', 'reviewedDiffSha', GEN], {
+  'actions.undoLatest': write('thread', ['threadId', 'expectedTurnId', 'reviewedDiffSha', GEN], KEYS),
+  'actions.redo': write('thread', ['threadId', 'conversationBranchId', GEN], KEYS),
+  'actions.revertCode': write('thread', ['threadId', 'actionId', 'reviewedDiffSha', GEN], KEYS, {
     required: ['actionId']
   }),
-  'actions.activateBranch': write('thread', ['threadId', 'conversationBranchId', GEN], {
+  'actions.activateBranch': write('thread', ['threadId', 'conversationBranchId', GEN], KEYS, {
     required: ['conversationBranchId']
   }),
   'actions.fork': write(
     'thread',
-    ['threadId', 'conversationBranchId', 'actionId', 'name', 'codeMode', 'at', 'activate', GEN],
+    ['threadId', 'conversationBranchId', 'actionId', 'name', 'codeMode', 'at', 'activate', GEN], KEYS,
     {
       required: ['actionId'],
       version: 2,
       since: { at: 2, activate: 2 }
     }
   ),
-  'actions.pin': write('thread', ['threadId', 'actionId', 'pinned', 'reason', GEN], {
+  'actions.pin': write('thread', ['threadId', 'actionId', 'pinned', 'reason', GEN], KEYS, {
     required: ['actionId', 'pinned']
   }),
-  'actions.configureRetention': write('thread', ['threadId', 'policy', 'acknowledgeClock', GEN]),
-  'actions.sweepRetention': write('thread', ['threadId', GEN]),
-  'workspace.restore': write('thread', ['threadId', 'conversationBranchId', GEN]),
+  'actions.configureRetention': write('thread', ['threadId', 'policy', 'acknowledgeClock', GEN], KEYS),
+  'actions.sweepRetention': write('thread', ['threadId', GEN], KEYS),
+  'workspace.restore': write('thread', ['threadId', 'conversationBranchId', GEN], KEYS),
   // Discard on a conflict in the thread worktree; it keeps a copy and needs `confirmed`.
-  'workspace.discardPendingChanges': write('thread', ['threadId', 'confirmed'], {
+  'workspace.discardPendingChanges': write('thread', ['threadId', 'confirmed'], KEYS, {
     required: ['confirmed']
   }),
-  'operations.abort': write('thread', ['threadId', 'operationId', GEN], {
+  'operations.abort': write('thread', ['threadId', 'operationId', GEN], KEYS, {
     required: ['operationId']
   }),
-  'operations.recover': write('thread', ['threadId', GEN]),
+  'operations.recover': write('thread', ['threadId', GEN], KEYS),
   // A save from another computer is an action the owner can Undo; it names the thread, never a folder.
-  'files.write': write('thread', ['threadId', 'path', 'content', ROUTED_STAGED_KEY], {
+  'files.write': write('thread', ['threadId', 'path', 'content', ROUTED_STAGED_KEY], KEYS, {
     required: ['path', 'content'],
     ...staging(['content'])
   }),
   // The Files panel's save from another computer, the counterpart of a window's `files.writeDirect` there: the file as
   // typed, into the folder `files.read` reads the thread's files from. It records no action and waits for no turn.
-  'files.save': write('thread', ['threadId', 'path', 'content', ROUTED_STAGED_KEY], {
+  'files.save': write('thread', ['threadId', 'path', 'content', ROUTED_STAGED_KEY], KEYS, {
     required: ['path', 'content'],
     ...staging(['content'])
   }),
   'publish.start': write(
     'thread',
-    ['threadId', 'targetBranch', 'expectedSourceSha', 'expectedTargetSha', GEN, 'operationId'],
+    ['threadId', 'targetBranch', 'expectedSourceSha', 'expectedTargetSha', GEN, 'operationId'], KEYS,
     { required: ['targetBranch'] }
   ),
-  'git.checkout': write('folder', [...FOLDER, 'operationId', 'dirty', 'branch'], {
+  'git.checkout': write('folder', [...FOLDER, 'operationId', 'dirty', 'branch'], KEYS, {
     required: ['branch']
   }),
   // `selection` (version 2): an owner from before it refuses the key (`computerOutdated`), so a chosen commit never
   // becomes a commit of everything there.
-  'git.commit': write('folder', [...FOLDER, 'operationId', 'message', 'amend', 'expectedBranch', 'selection'], {
+  'git.commit': write('folder', [...FOLDER, 'operationId', 'message', 'amend', 'expectedBranch', 'selection'], KEYS, {
     required: ['message'],
     version: 2,
     since: { selection: 2 }
   }),
-  'git.push': write('folder', [...FOLDER, 'operationId', 'expectedBranch']),
-  'git.suggestCommitMessage': write('folder', [...FOLDER, 'expectedBranch', 'selection'], { version: 2, since: { selection: 2 } }),
-  'git.include': write('folder', [...FOLDER, 'path', 'version', 'include', 'hunks', 'lines', 'all'], { required: ['include'] }),
-  'git.undoLastCommit': write('folder', [...FOLDER, 'expectedHead'], { required: ['expectedHead'] }),
+  'git.push': write('folder', [...FOLDER, 'operationId', 'expectedBranch'], KEYS),
+  'git.suggestCommitMessage': write('folder', [...FOLDER, 'expectedBranch', 'selection'], KEYS, { version: 2, since: { selection: 2 } }),
+  'git.include': write('folder', [...FOLDER, 'path', 'version', 'include', 'hunks', 'lines', 'all'], KEYS, { required: ['include'] }),
+  'git.undoLastCommit': write('folder', [...FOLDER, 'expectedHead'], KEYS, { required: ['expectedHead'] }),
   // Small answers: the tab reads the file again with `git.changes`; a restore that finds changes names blob ids, never contents.
-  'git.revert': write('folder', [...FOLDER, 'path', 'version', 'hunks', 'lines'], { required: ['path', 'version'] }),
-  'git.restoreReverted': write('folder', [...FOLDER, 'revertId'], { required: ['revertId'] }),
-  'git.stage': write('folder', [...FOLDER, 'all', 'paths']),
-  'git.unstage': write('folder', [...FOLDER, 'all', 'paths']),
-  'git.discard': write('folder', [...FOLDER, 'paths'], { required: ['paths'] }),
-  'git.fetch': write('folder', [...FOLDER, 'operationId']),
-  'git.pull': write('folder', [...FOLDER, 'operationId', 'strategy']),
-  'git.abortInProgress': write('folder', [...FOLDER, 'kind'], { required: ['kind'] }),
-  'git.continueInProgress': write('folder', [...FOLDER, 'kind', 'operationId'], { required: ['kind'] }),
-  'git.createBranch': write('folder', [...FOLDER, 'name', 'from', 'checkout'], {
+  'git.revert': write('folder', [...FOLDER, 'path', 'version', 'hunks', 'lines'], KEYS, { required: ['path', 'version'] }),
+  'git.restoreReverted': write('folder', [...FOLDER, 'revertId'], KEYS, { required: ['revertId'] }),
+  'git.stage': write('folder', [...FOLDER, 'all', 'paths'], KEYS),
+  'git.unstage': write('folder', [...FOLDER, 'all', 'paths'], KEYS),
+  'git.discard': write('folder', [...FOLDER, 'paths'], KEYS, { required: ['paths'] }),
+  'git.fetch': write('folder', [...FOLDER, 'operationId'], KEYS),
+  'git.pull': write('folder', [...FOLDER, 'operationId', 'strategy'], KEYS),
+  'git.abortInProgress': write('folder', [...FOLDER, 'kind'], KEYS, { required: ['kind'] }),
+  'git.continueInProgress': write('folder', [...FOLDER, 'kind', 'operationId'], KEYS, { required: ['kind'] }),
+  'git.createBranch': write('folder', [...FOLDER, 'name', 'from', 'checkout'], KEYS, {
     required: ['name']
   }),
-  'git.renameBranch': write('folder', [...FOLDER, 'name', 'newName'], {
+  'git.renameBranch': write('folder', [...FOLDER, 'name', 'newName'], KEYS, {
     required: ['name', 'newName']
   }),
-  'git.deleteBranch': write('folder', [...FOLDER, 'name', 'force'], { required: ['name'] }),
+  'git.deleteBranch': write('folder', [...FOLDER, 'name', 'force'], KEYS, { required: ['name'] }),
   // Stops a Git action the same connection started; another connection is told it is not running.
   // A Git action on a project's folder is stopped by naming the project; one on a thread's, by the thread.
-  'git.cancelOperation': write('folder', [...FOLDER, 'operationId'], {
+  'git.cancelOperation': write('folder', [...FOLDER, 'operationId'], KEYS, {
     required: ['operationId'],
     version: 2,
     since: { projectId: 2 }
   }),
-  'git.init': write('project', ['projectId']),
+  'git.init': write('project', ['projectId'], KEYS),
   'pullRequests.create': write(
     'folder',
-    [...FOLDER, 'originThreadId', 'expectedBranch', 'title', 'body', 'base', 'draft'],
+    [...FOLDER, 'originThreadId', 'expectedBranch', 'title', 'body', 'base', 'draft'], KEYS,
     { owned: { originThreadId: 'thread' } }
   ),
-  'pullRequests.draft': write('folder', [...FOLDER, 'originThreadId', 'expectedBranch', 'base'], {
+  'pullRequests.draft': write('folder', [...FOLDER, 'originThreadId', 'expectedBranch', 'base'], KEYS, {
     owned: { originThreadId: 'thread' }
   }),
   // `method` is the one the person confirmed; an owner from before version 2 picks its own.
-  'pullRequests.merge': write('folder', [...FOLDER, 'number', 'headSha', 'method'], { required: ['number'], version: 2, since: { method: 2 } }),
-  'pullRequests.close': write('folder', [...FOLDER, 'number'], { required: ['number'] }),
-  'pullRequests.link': write('thread', ['threadId', 'number'], { required: ['number'] }),
-  'pullRequests.unlink': write('thread', ['threadId']),
-  'pullRequests.pushTarget': write('thread', ['threadId']),
-  'pullRequests.watch': write('thread', ['threadId', 'watch', 'number']),
+  'pullRequests.merge': write('folder', [...FOLDER, 'number', 'headSha', 'method'], KEYS, { required: ['number'], version: 2, since: { method: 2 } }),
+  'pullRequests.close': write('folder', [...FOLDER, 'number'], KEYS, { required: ['number'] }),
+  'pullRequests.link': write('thread', ['threadId', 'number'], KEYS, { required: ['number'] }),
+  'pullRequests.unlink': write('thread', ['threadId'], KEYS),
+  'pullRequests.pushTarget': write('thread', ['threadId'], KEYS),
+  'pullRequests.watch': write('thread', ['threadId', 'watch', 'number'], KEYS),
 
   // ---------------------------------------------------------------- terminals
   // A terminal starts in the thread's own folder (or the thread's terminal workspace when it has none), in the
@@ -928,26 +961,26 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   // switch, which already gives it a shell there as the owner.
   // Version 3 (version 2 is `label`'s, #2202): `cwd`, `command`, `shellArgs` and `env`. An owner from before it opens
   // the terminal in the thread's folder, so `cwd` is dropped for it (`ROUTED_DROPPABLE_KEYS`); the rest need an update.
-  'pty.create': write('thread', ['threadId', 'agentId', 'cwd', 'command', 'shellArgs', 'env'], {
+  'pty.create': write('thread', ['threadId', 'agentId', 'cwd', 'command', 'shellArgs', 'env'], KEYS, {
     terminal: true,
     required: ['agentId'],
     version: 3,
     since: { cwd: 3, command: 3, shellArgs: 3, env: 3 }
   }),
-  'pty.kill': write('thread', ['threadId', 'ptyId'], {
+  'pty.kill': write('thread', ['threadId', 'ptyId'], KEYS, {
     terminal: true,
     required: ['ptyId'],
     owned: { ptyId: 'pty' }
   }),
   // Input and resizes are numbered and kept out of the ledger: a resend of the same number is not applied twice.
-  'pty.write': write('thread', ['threadId', 'ptyId', 'seq', 'data'], {
+  'pty.write': write('thread', ['threadId', 'ptyId', 'seq', 'data'], KEYS, {
     terminal: true,
     sequenced: true,
     durable: false,
     required: ['ptyId', 'seq', 'data'],
     owned: { ptyId: 'pty' }
   }),
-  'pty.resize': write('thread', ['threadId', 'ptyId', 'seq', 'cols', 'rows'], {
+  'pty.resize': write('thread', ['threadId', 'ptyId', 'seq', 'cols', 'rows'], KEYS, {
     terminal: true,
     sequenced: true,
     durable: false,
@@ -957,18 +990,18 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   // A thread agent's browser: the device's hold of it, and the numbered input of that hold. Neither is kept in the ledger:
   // a hold is renewed every few seconds and answered with where it is, and each input carries its own number, which the
   // browser applies once (`WatchedBrowser.send`).
-  'browser.view.hold': write('thread', ['threadId', 'viewId', 'request'], { via: 'domain', durable: false, live: true, required: ['viewId', 'request'] }),
+  'browser.view.hold': write('thread', ['threadId', 'viewId', 'request'], KEYS, { via: 'domain', durable: false, live: true, required: ['viewId', 'request'] }),
   // Version 2: an input in `inputs` may carry `focus` (typing for one focus generation, refused as `focus-changed` once
   // it moved on), and each ack carries `focus` (the kind of field that has the keyboard). A caller sends `focus` only
   // to an owner at version 2 or later.
-  'browser.view.send': write('thread', ['threadId', 'viewId', 'holdId', 'inputs'], { via: 'domain', durable: false, live: true, required: ['viewId', 'holdId', 'inputs'], version: 2 }),
+  'browser.view.send': write('thread', ['threadId', 'viewId', 'holdId', 'inputs'], KEYS, { via: 'domain', durable: false, live: true, required: ['viewId', 'holdId', 'inputs'], version: 2 }),
   // The files a person chose in the calling computer's own file dialog for the page's file picker, under the device's
   // hold: sent as a message's `files` are (staged when large, the same limits and types), kept in the thread's attachment
   // folder, and answered with a one-time token for that hold. It writes files, so it goes through the ledger. It starts
   // at version 2 so that, like every staged row, an owner at version 1 is never sent `stagedValues`.
   // Version 3: `chooserId`, the picker the person saw when their file dialog opened. An owner before it has not got it,
   // so a caller refuses to send it there (asked to update) and never sends the files without it.
-  'browser.view.files': write('thread', ['threadId', 'viewId', 'holdId', ROUTED_FILES_KEY, ROUTED_STAGED_KEY, 'chooserId'], {
+  'browser.view.files': write('thread', ['threadId', 'viewId', 'holdId', ROUTED_FILES_KEY, ROUTED_STAGED_KEY, 'chooserId'], KEYS, {
     via: 'domain',
     required: ['viewId', 'holdId', ROUTED_FILES_KEY],
     ...staging([ROUTED_FILES_KEY]),
@@ -979,16 +1012,16 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   // resolves and makes itself. The caller names the bot and nothing else about where or how it runs: no folder,
   // command, shell arguments or variables. The rest is a thread's terminal's, held to the bot's terminals instead of a
   // thread's (`owned` checks the terminal is that bot's), behind the same terminal switch.
-  'pty.bot.create': write('bot', ['botId', 'agentId'], { terminal: true, required: ['botId', 'agentId'] }),
-  'pty.bot.kill': write('bot', ['botId', 'ptyId'], { terminal: true, required: ['botId', 'ptyId'], owned: { ptyId: 'pty' } }),
-  'pty.bot.write': write('bot', ['botId', 'ptyId', 'seq', 'data'], {
+  'pty.bot.create': write('bot', ['botId', 'agentId'], KEYS, { terminal: true, required: ['botId', 'agentId'] }),
+  'pty.bot.kill': write('bot', ['botId', 'ptyId'], KEYS, { terminal: true, required: ['botId', 'ptyId'], owned: { ptyId: 'pty' } }),
+  'pty.bot.write': write('bot', ['botId', 'ptyId', 'seq', 'data'], KEYS, {
     terminal: true,
     sequenced: true,
     durable: false,
     required: ['botId', 'ptyId', 'seq', 'data'],
     owned: { ptyId: 'pty' }
   }),
-  'pty.bot.resize': write('bot', ['botId', 'ptyId', 'seq', 'cols', 'rows'], {
+  'pty.bot.resize': write('bot', ['botId', 'ptyId', 'seq', 'cols', 'rows'], KEYS, {
     terminal: true,
     sequenced: true,
     durable: false,
@@ -1012,7 +1045,7 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   // chat is made at Send as before.
   'threads.create': write(
     'computer',
-    ['name', 'projectId', 'worktreeEnabled', 'startedFromProjectId', ROUTED_AGENT_KEY, 'hidden', 'subagent', 'inheritDefault', 'baseBranch', 'readOnly', 'prepare'],
+    ['name', 'projectId', 'worktreeEnabled', 'startedFromProjectId', ROUTED_AGENT_KEY, 'hidden', 'subagent', 'inheritDefault', 'baseBranch', 'readOnly', 'prepare'], THREAD_AND_PROJECT,
     {
       via: 'backend',
       required: ['name'],
@@ -1020,52 +1053,52 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
       since: { [ROUTED_AGENT_KEY]: 2, hidden: 3, subagent: 4, inheritDefault: 5, baseBranch: 6, readOnly: 7, prepare: 8 }
     }
   ),
-  'projects.rename': write('project', ['projectId', 'name'], { required: ['name'] }),
-  'projects.setSettings': write('project', ['projectId', 'model', 'worktreeEnabled', 'repositories', 'permissionMode', 'quickAction'], { version: 2, since: { permissionMode: 2, quickAction: 2 } }),
-  'projects.quickActions': read('project', ['projectId']),
+  'projects.rename': write('project', ['projectId', 'name'], THREAD_AND_PROJECT, { required: ['name'] }),
+  'projects.setSettings': write('project', ['projectId', 'model', 'worktreeEnabled', 'repositories', 'permissionMode', 'quickAction'], THREAD_AND_PROJECT, { version: 2, since: { permissionMode: 2, quickAction: 2 } }),
+  'projects.quickActions': read('project', ['projectId'], THREAD_AND_PROJECT),
   // The actions a thread's side card shows: the profile's actions for every project (the built-in ones among them) and
   // its project group's. A thread with no project has those for every project alone, so this is a thread row.
-  'quickActions.list': read('thread', ['threadId']),
-  'projects.pin': write('project', ['projectId', 'pinned']),
-  'projects.remove': write('project', ['projectId']),
+  'quickActions.list': read('thread', ['threadId'], KEYS),
+  'projects.pin': write('project', ['projectId', 'pinned'], THREAD_AND_PROJECT),
+  'projects.remove': write('project', ['projectId'], { keys: 'routed', result: { projects: ['projects[].id'] } }),
   // Trust this repository's Git settings: its own filters (git-crypt, a local Git LFS) as they are now are the person's, and
   // Mousse runs them. That is as much as a terminal there, so the owner also needs terminal access for the caller (`OwnerRoutes`).
-  'projects.trustGitSettings': write('project', ['projectId']),
+  'projects.trustGitSettings': write('project', ['projectId'], KEYS),
   // The project's icon as the owner reads it (a checked image), and the icon choice: the folder's own or none. A file of
   // the owner is picked as the icon only there, so `custom` and its path are not taken.
-  'projects.icon': read('project', ['projectId']),
-  'projects.setIcon': write('project', ['projectId', 'mode'], { required: ['mode'] }),
+  'projects.icon': read('project', ['projectId'], KEYS),
+  'projects.setIcon': write('project', ['projectId', 'mode'], KEYS, { required: ['mode'] }),
   // The project's folder, picked by browsing the owner's folders (`folders.browse`); the backend refuses what
   // `projects.open` refuses.
-  'projects.setPath': write('project', ['projectId', 'path'], { via: 'backend', required: ['path'], absolutePath: true }),
+  'projects.setPath': write('project', ['projectId', 'path'], KEYS, { via: 'backend', required: ['path'], absolutePath: true }),
   // A call that names a path of the owner; the backend refuses what a device may not open.
-  'projects.open': write('computer', ['path', 'checkoutLink'], {
+  'projects.open': write('computer', ['path', 'checkoutLink'], THREAD_AND_PROJECT, {
     via: 'backend',
     required: ['path'],
     absolutePath: true,
     version: 2,
     since: { checkoutLink: 2 }
   }),
-  'projects.match': read('computer', ['roots', 'remotes'], { via: 'backend', required: ['roots'] }),
+  'projects.match': read('computer', ['roots', 'remotes'], { keys: 'routed', result: { projects: ['projectId'] } }, { via: 'backend', required: ['roots'] }),
   // Version 2: `projectId`, the project a new chat there is drafted in, whose skills it then offers too. An owner from
   // before it is asked without it and offers its personal skills only (`ROUTED_DROPPABLE_KEYS`).
-  'composer.options': read('computer', ['threadId', 'projectId'], { via: 'backend', version: 2, since: { projectId: 2 } }),
+  'composer.options': read('computer', ['threadId', 'projectId'], KEYS, { via: 'backend', version: 2, since: { projectId: 2 } }),
   // `provider` filters the agent logs (`agent` on the Hub/phone API) so it does not collide with `ROUTED_AGENT_KEY`.
-  'usage.history': read('computer', ['range', 'timeZone', 'provider'], { via: 'backend', required: ['range'] }),
+  'usage.history': read('computer', ['range', 'timeZone', 'provider'], KEYS, { via: 'backend', required: ['range'] }),
   // The Usage page's current limits of another computer, by account, as `usage.limits` answers a phone.
-  'usage.limits': read('computer', [], { via: 'backend' }),
+  'usage.limits': read('computer', [], KEYS, { via: 'backend' }),
   // The Usage page's Limit trends of another computer: the 5-hour and weekly readings it kept, as its own page draws them.
-  'providers.limitTrends': read('computer', ['range'], { required: ['range'] }),
-  'projects.list': read('computer', []),
-  'threads.list': read('computer', ['projectId']),
+  'providers.limitTrends': read('computer', ['range'], KEYS, { required: ['range'] }),
+  'projects.list': read('computer', [], { keys: 'routed', result: { projects: ['projects[].id'] } }),
+  'threads.list': read('computer', ['projectId'], KEYS),
   // Version 2: `perThread`, one message hit per thread (the sidebar's filter on another computer). Version 3:
   // `titlesOnly`, thread titles only, archived ones too (the composer's `#` list); an owner from before it answers with
   // every hit, of which the caller keeps the title matches.
-  'threads.search': read('computer', ['query', 'limit', 'perThread', 'titlesOnly'], { required: ['query'], version: 3, since: { perThread: 2, titlesOnly: 3 } }),
-  'threads.inventory': read('computer', ['threadId']),
-  'activity.snapshot': read('computer', []),
-  'chatReferences.resolve': read('computer', ['reference'], { required: ['reference'] }),
-  'providers.snapshots': read('computer', ['scope']),
+  'threads.search': read('computer', ['query', 'limit', 'perThread', 'titlesOnly'], KEYS, { required: ['query'], version: 3, since: { perThread: 2, titlesOnly: 3 } }),
+  'threads.inventory': read('computer', ['threadId'], INVENTORY),
+  'activity.snapshot': read('computer', [], { keys: 'routed', result: { threads: ['activity{}'] } }),
+  'chatReferences.resolve': read('computer', ['reference'], KEYS, { required: ['reference'] }),
+  'providers.snapshots': read('computer', ['scope'], KEYS),
 
   // ---------------------------------------------------------------- providers of the computer
   // Settings → Providers of another computer: its entries, switches, models, installs and sign-ins, kept and run
@@ -1076,51 +1109,51 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   // entry again keeps nothing in the ledger but starts its agent, so it needs the work grant (`METHOD_ACCESS`); what
   // picks the program an agent runs, or removes its install, needs terminal access too (`choosesProgram`).
   // `ack` (version 2): what the window that started an operation has applied of it, so its events go for every window.
-  'providers.events': read('computer', ['after', 'ack'], { version: 2, since: { ack: 2 } }),
-  'providers.catalog.addOptions': read('computer', []),
-  'providers.registry.search': read('computer', ['query']),
-  'providers.instances.recheck': read('computer', ['instanceId'], { required: ['instanceId'] }),
-  'providers.instances.add': write('computer', ['driver', 'config', 'slug', 'signIn'], { required: ['driver'] }),
-  'providers.instances.setSecret': write('computer', ['instanceId', 'value'], { required: ['instanceId', 'value'] }),
-  'providers.instances.remove': write('computer', ['instanceId'], { required: ['instanceId'] }),
-  'providers.instances.configure': write('computer', ['instanceId', 'patch'], { required: ['instanceId', 'patch'] }),
-  'providers.instances.setEnabled': write('computer', ['instanceId', 'enabled'], { required: ['instanceId', 'enabled'] }),
-  'providers.instances.install': write('computer', ['instanceId'], { required: ['instanceId'] }),
-  'providers.instances.removeInstall': write('computer', ['instanceId', 'force'], { required: ['instanceId'] }),
-  'providers.instances.cancelInstall': write('computer', ['operationId'], { required: ['operationId'] }),
+  'providers.events': read('computer', ['after', 'ack'], KEYS, { version: 2, since: { ack: 2 } }),
+  'providers.catalog.addOptions': read('computer', [], KEYS),
+  'providers.registry.search': read('computer', ['query'], KEYS),
+  'providers.instances.recheck': read('computer', ['instanceId'], KEYS, { required: ['instanceId'] }),
+  'providers.instances.add': write('computer', ['driver', 'config', 'slug', 'signIn'], KEYS, { required: ['driver'] }),
+  'providers.instances.setSecret': write('computer', ['instanceId', 'value'], KEYS, { required: ['instanceId', 'value'] }),
+  'providers.instances.remove': write('computer', ['instanceId'], KEYS, { required: ['instanceId'] }),
+  'providers.instances.configure': write('computer', ['instanceId', 'patch'], KEYS, { required: ['instanceId', 'patch'] }),
+  'providers.instances.setEnabled': write('computer', ['instanceId', 'enabled'], KEYS, { required: ['instanceId', 'enabled'] }),
+  'providers.instances.install': write('computer', ['instanceId'], KEYS, { required: ['instanceId'] }),
+  'providers.instances.removeInstall': write('computer', ['instanceId', 'force'], KEYS, { required: ['instanceId'] }),
+  'providers.instances.cancelInstall': write('computer', ['operationId'], KEYS, { required: ['operationId'] }),
   // `version` (2): go back to that earlier version instead of updating.
-  'providers.instances.update': write('computer', ['instanceId', 'version'], { required: ['instanceId'], version: 2, since: { version: 2 } }),
-  'providers.instances.signIn': write('computer', ['instanceId', 'method'], { required: ['instanceId'] }),
-  'providers.instances.respondSignIn': write('computer', ['operationId', 'response'], { required: ['operationId', 'response'] }),
-  'providers.instances.signOut': write('computer', ['instanceId'], { required: ['instanceId'] }),
-  'providers.instances.refreshModels': write('computer', ['instanceId'], { required: ['instanceId'] }),
-  'providers.instances.refreshAllModels': write('computer', []),
-  'providers.instances.setModelPrefs': write('computer', ['instanceId', 'patch'], { required: ['instanceId', 'patch'] }),
+  'providers.instances.update': write('computer', ['instanceId', 'version'], KEYS, { required: ['instanceId'], version: 2, since: { version: 2 } }),
+  'providers.instances.signIn': write('computer', ['instanceId', 'method'], KEYS, { required: ['instanceId'] }),
+  'providers.instances.respondSignIn': write('computer', ['operationId', 'response'], KEYS, { required: ['operationId', 'response'] }),
+  'providers.instances.signOut': write('computer', ['instanceId'], KEYS, { required: ['instanceId'] }),
+  'providers.instances.refreshModels': write('computer', ['instanceId'], KEYS, { required: ['instanceId'] }),
+  'providers.instances.refreshAllModels': write('computer', [], KEYS),
+  'providers.instances.setModelPrefs': write('computer', ['instanceId', 'patch'], KEYS, { required: ['instanceId', 'patch'] }),
   // A Codex entry's model provider, read from that computer's own config.toml: the owner answers a summary (the table,
   // its name and host) and never the key, not even masked. Agreeing names the offer exactly as that computer read it
   // (its table and base URL), or `null` for ChatGPT; the key stays in that computer's file.
-  'providers.instances.modelRoute': read('computer', ['instanceId'], { required: ['instanceId'] }),
-  'providers.instances.setModelRoute': write('computer', ['instanceId', 'route'], { required: ['instanceId'] }),
+  'providers.instances.modelRoute': read('computer', ['instanceId'], KEYS, { required: ['instanceId'] }),
+  'providers.instances.setModelRoute': write('computer', ['instanceId', 'route'], KEYS, { required: ['instanceId'] }),
   // The settings file a new entry would read there, before Add: the Codex setup choice names it.
-  'providers.instances.addPreview': read('computer', ['driver', 'config'], { required: ['driver'] }),
+  'providers.instances.addPreview': read('computer', ['driver', 'config'], KEYS, { required: ['driver'] }),
   // Local model servers of that computer, found on its own loopback; a server's key travels in `connect` only.
-  'providers.local.detect': read('computer', []),
+  'providers.local.detect': read('computer', [], KEYS),
   // `hosted` (2): a hosted OpenAI-compatible API (Add provider → OpenAI-compatible API), not a server that loads models.
-  'providers.local.connect': write('computer', ['address', 'apiKey', 'allowCleartext', 'hosted'], { required: ['address'], version: 2, since: { hosted: 2 } }),
-  'providers.local.setModel': write('computer', ['providerId', 'modelId', 'window'], { required: ['providerId', 'modelId', 'window'] }),
-  'providers.local.checkTools': write('computer', ['providerId', 'modelId'], { required: ['providerId', 'modelId'] }),
-  'skills.list': read('computer', []),
-  'skills.read': read('computer', ['skillId'], { required: ['skillId'] }),
-  'github.status': read('computer', []),
+  'providers.local.connect': write('computer', ['address', 'apiKey', 'allowCleartext', 'hosted'], KEYS, { required: ['address'], version: 2, since: { hosted: 2 } }),
+  'providers.local.setModel': write('computer', ['providerId', 'modelId', 'window'], KEYS, { required: ['providerId', 'modelId', 'window'] }),
+  'providers.local.checkTools': write('computer', ['providerId', 'modelId'], KEYS, { required: ['providerId', 'modelId'] }),
+  'skills.list': read('computer', [], KEYS),
+  'skills.read': read('computer', ['skillId'], KEYS, { required: ['skillId'] }),
+  'github.status': read('computer', [], KEYS),
   // Settings → Source control of the owner, and New project's Clone on it: its GitHub account, the account's
   // repositories, Connect (install GitHub CLI when it is missing and sign it in; the owner also needs terminal access
   // for the caller, `OwnerRoutes`) with the one-time code relayed by `sourceControl.status`, and a clone into a folder
   // there that becomes a project there. The owner checks the folder as it checks `projects.open`.
-  'sourceControl.status': read('computer', ['refresh'], { via: 'domain' }),
-  'sourceControl.repositories': read('computer', ['provider', 'refresh'], { via: 'domain', required: ['provider'] }),
-  'sourceControl.connect': write('computer', ['provider'], { via: 'domain', required: ['provider'] }),
-  'sourceControl.cancel': write('computer', ['provider'], { via: 'domain', required: ['provider'] }),
-  'sourceControl.clone': write('computer', ['provider', 'repository', 'path', 'branch', 'checkoutLink'], {
+  'sourceControl.status': read('computer', ['refresh'], KEYS, { via: 'domain' }),
+  'sourceControl.repositories': read('computer', ['provider', 'refresh'], KEYS, { via: 'domain', required: ['provider'] }),
+  'sourceControl.connect': write('computer', ['provider'], KEYS, { via: 'domain', required: ['provider'] }),
+  'sourceControl.cancel': write('computer', ['provider'], KEYS, { via: 'domain', required: ['provider'] }),
+  'sourceControl.clone': write('computer', ['provider', 'repository', 'path', 'branch', 'checkoutLink'], THREAD_AND_PROJECT, {
     via: 'domain',
     required: ['provider', 'repository', 'path'],
     absolutePath: true,
@@ -1129,29 +1162,29 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   }),
   // The folders of the owner by name, to pick where a clone goes by browsing: never files, hidden folders, the Mousse
   // data folder or folders that hold credentials (`folderBrowse.ts`).
-  'folders.browse': read('computer', ['path'], { via: 'domain', absolutePath: true }),
+  'folders.browse': read('computer', ['path'], KEYS, { via: 'domain', absolutePath: true }),
   // A project's GitHub repository and the branch checked out, so Add to machine on any computer can clone it elsewhere
   // (on the caller too): read on the computer that has the project.
-  'sourceControl.projectSource': read('project', ['projectId'], { via: 'domain' }),
-  'pullRequests.list': read('project', ['projectId', 'limit', 'force']),
-  'pullRequests.resolve': read('project', ['projectId', 'reference'], { required: ['reference'] }),
+  'sourceControl.projectSource': read('project', ['projectId'], KEYS, { via: 'domain' }),
+  'pullRequests.list': read('project', ['projectId', 'limit', 'force'], KEYS),
+  'pullRequests.resolve': read('project', ['projectId', 'reference'], KEYS, { required: ['reference'] }),
 
   // ---------------------------------------------------------------- Settings → Devices of the owner
   // Its devices and what each may do there, without keys, addresses, routes, SSH records or invitations, and the
   // caller's own level there. Each change is one owner operation with the row revision it saw and, for a change that
   // ends the caller's own Full control there, `confirmed`. The owner decides who may (`DevicesHost`): Full control to
   // change, any other row to view. Never an agent's (not in `ROUTED_AGENT_METHODS`).
-  'devices.read': read('computer', []),
-  'devices.policy': write('computer', ['device', 'change', 'revision', 'confirmed', 'clientRequestId'], {
+  'devices.read': read('computer', [], KEYS),
+  'devices.policy': write('computer', ['device', 'change', 'revision', 'confirmed', 'clientRequestId'], KEYS, {
     required: ['device', 'change', 'revision']
   }),
-  'devices.block': write('computer', ['device', 'blocked', 'revision', 'confirmed', 'clientRequestId'], {
+  'devices.block': write('computer', ['device', 'blocked', 'revision', 'confirmed', 'clientRequestId'], KEYS, {
     required: ['device', 'blocked', 'revision']
   }),
-  'devices.remove': write('computer', ['device', 'revision', 'confirmed', 'clientRequestId'], {
+  'devices.remove': write('computer', ['device', 'revision', 'confirmed', 'clientRequestId'], KEYS, {
     required: ['device', 'revision']
   }),
-  'devices.workOnThreads': write('computer', ['enabled', 'revision', 'confirmed', 'clientRequestId'], {
+  'devices.workOnThreads': write('computer', ['enabled', 'revision', 'confirmed', 'clientRequestId'], KEYS, {
     required: ['enabled', 'revision']
   }),
 
@@ -1160,46 +1193,46 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   // there, never in its own store. The list answers only automations another computer may see: no bot's, and none
   // bound to (or added by) a private thread. Adding or editing one starts turns on the owner, so it is chat, like a
   // send; the owner holds the job's ceiling to the limit it set for the calling computer.
-  'automations.list': read('computer', [], { via: 'domain' }),
+  'automations.list': read('computer', [], KEYS, { via: 'domain' }),
   // Version 2 of create, update, run, pause and delete: `agent`, an agent's schedule tool (`ROUTED_AGENT_SCHEDULE_METHODS`).
   // A marked create takes the tool's arguments as `input`, and a marked update as `patch`. An owner from before it is
   // never sent one (`RoutedClient.unsupportedKey`): an agent's change is never made as a person's.
-  'scheduled.list': read('computer', [ROUTED_AGENT_KEY], { required: [ROUTED_AGENT_KEY] }),
-  'scheduled.create': chat('computer', ['input', ROUTED_AGENT_KEY], { required: ['input'], version: 2, since: { [ROUTED_AGENT_KEY]: 2 } }),
-  'scheduled.update': chat('computer', ['id', 'patch', ROUTED_AGENT_KEY], { required: ['id', 'patch'], version: 2, since: { [ROUTED_AGENT_KEY]: 2 } }),
-  'scheduled.run': chat('computer', ['id', ROUTED_AGENT_KEY], { required: ['id'], version: 2, since: { [ROUTED_AGENT_KEY]: 2 } }),
-  'scheduled.pause': write('computer', ['id', 'reason', 'until', ROUTED_AGENT_KEY], { required: ['id'], version: 2, since: { [ROUTED_AGENT_KEY]: 2 } }),
-  'scheduled.resume': write('computer', ['id'], { required: ['id'] }),
-  'scheduled.delete': write('computer', ['id', ROUTED_AGENT_KEY], { required: ['id'], version: 2, since: { [ROUTED_AGENT_KEY]: 2 } }),
+  'scheduled.list': read('computer', [ROUTED_AGENT_KEY], KEYS, { required: [ROUTED_AGENT_KEY] }),
+  'scheduled.create': chat('computer', ['input', ROUTED_AGENT_KEY], KEYS, { required: ['input'], version: 2, since: { [ROUTED_AGENT_KEY]: 2 } }),
+  'scheduled.update': chat('computer', ['id', 'patch', ROUTED_AGENT_KEY], JOB_BY_ID, { required: ['id', 'patch'], version: 2, since: { [ROUTED_AGENT_KEY]: 2 } }),
+  'scheduled.run': chat('computer', ['id', ROUTED_AGENT_KEY], JOB_BY_ID, { required: ['id'], version: 2, since: { [ROUTED_AGENT_KEY]: 2 } }),
+  'scheduled.pause': write('computer', ['id', 'reason', 'until', ROUTED_AGENT_KEY], JOB_BY_ID, { required: ['id'], version: 2, since: { [ROUTED_AGENT_KEY]: 2 } }),
+  'scheduled.resume': write('computer', ['id'], JOB_BY_ID, { required: ['id'] }),
+  'scheduled.delete': write('computer', ['id', ROUTED_AGENT_KEY], JOB_BY_ID, { required: ['id'], version: 2, since: { [ROUTED_AGENT_KEY]: 2 } }),
   // Keep and Resend are answered by the owner: Keep removes the end there, and Resend replays a request whose stored
   // body never leaves it (the caller names the delivery only). Resend starts a run, so it is chat, like Run now.
-  'automations.keep': write('computer', ['jobId'], { via: 'domain', required: ['jobId'] }),
-  'automations.request.resend': chat('computer', ['jobId', 'occurrenceId'], { via: 'domain', required: ['jobId', 'occurrenceId'] }),
+  'automations.keep': write('computer', ['jobId'], JOB_BY_JOB_ID, { via: 'domain', required: ['jobId'] }),
+  'automations.request.resend': chat('computer', ['jobId', 'occurrenceId'], JOB_BY_JOB_ID, { via: 'domain', required: ['jobId', 'occurrenceId'] }),
   // The inbox stays with the computer that ran the runs: another computer reads its runs, Needs you and Tuning notes
   // (only those of automations it may see, `automationInboxForComputer`) and resolves, calibrates and undoes there, by
   // the run's or note's qualified id. Undo names the run whose Resolve the window offered: the owner takes back its last
   // Resolve only when it is that run's, and one the caller may see.
-  'automations.inbox.list': read('computer', [], { via: 'domain' }),
-  'automations.inbox.counts': read('computer', [], { via: 'domain' }),
-  'automations.inbox.resolve': write('computer', ['runId'], { via: 'domain', required: ['runId'] }),
-  'automations.inbox.undo': write('computer', ['runId'], { via: 'domain' }),
-  'automations.inbox.calibrate': write('computer', ['runId', 'kind'], { via: 'domain', required: ['runId', 'kind'] }),
-  'automations.tuning.remove': write('computer', ['noteId'], { via: 'domain', required: ['noteId'] })
+  'automations.inbox.list': read('computer', [], KEYS, { via: 'domain' }),
+  'automations.inbox.counts': read('computer', [], KEYS, { via: 'domain' }),
+  'automations.inbox.resolve': write('computer', ['runId'], KEYS, { via: 'domain', required: ['runId'] }),
+  'automations.inbox.undo': write('computer', ['runId'], KEYS, { via: 'domain' }),
+  'automations.inbox.calibrate': write('computer', ['runId', 'kind'], KEYS, { via: 'domain', required: ['runId', 'kind'] }),
+  'automations.tuning.remove': write('computer', ['noteId'], KEYS, { via: 'domain', required: ['noteId'] })
 } as Record<string, RoutedRow>)
 
 /**
  * The routed rows that name one automation (a scheduled job) of the owner, and the key that holds its id. The owner
- * answers each only for an automation it lets another computer see (`OwnerRoutes.assertAutomation`).
+ * answers each only for an automation it lets another computer see (`OwnerRoutes.assertAutomation`). Read from the
+ * rows' declarations (`refs.params.jobs`).
  */
-export const ROUTED_JOB_ID_KEYS: Readonly<Record<string, 'id' | 'jobId'>> = {
-  'scheduled.update': 'id',
-  'scheduled.run': 'id',
-  'scheduled.pause': 'id',
-  'scheduled.resume': 'id',
-  'scheduled.delete': 'id',
-  'automations.keep': 'jobId',
-  'automations.request.resend': 'jobId'
-}
+export const ROUTED_JOB_ID_KEYS: Readonly<Record<string, 'id' | 'jobId'>> = Object.freeze(
+  Object.fromEntries(
+    Object.entries(ROUTED_METHODS).flatMap(([method, { refs }]) => {
+      const key = refs === 'none' ? undefined : refs.params?.jobs?.[0]
+      return key === 'id' || key === 'jobId' ? [[method, key] as const] : []
+    })
+  )
+)
 
 /**
  * Those that name it by `id`. A `jobId` is an id key the router unqualifies with every other (`unqualifyRoutedParams`);
