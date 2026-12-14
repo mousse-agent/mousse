@@ -190,6 +190,18 @@
       "expiresAt": "2026-12-13T20:47:17.227Z"
     },
     {
+      "task": "openai-compatible-model-facts",
+      "session": "Avarnics-Mac-mini.local-15bbd7",
+      "machine": "Avarnics-Mac-mini.local",
+      "branch": "openai-compatible-model-facts",
+      "paths": [
+        "src/mms/providers/local",
+        "src/renderer/components/providers/LocalModelChips.tsx"
+      ],
+      "claimedAt": "2026-12-14T13:05:41.611Z",
+      "expiresAt": "2026-12-14T15:05:41.611Z"
+    },
+    {
       "task": "raise-desktop-file-size-limits",
       "session": "animatrix-k-7c96b6",
       "machine": "animatrix-k",
