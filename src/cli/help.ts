@@ -634,7 +634,7 @@ Options:
   --public-address <ws/wss URL>        Advertised URL ending in /mousse-relay
   --allow-users <JSON file>            Array of { "user": "usr_...", "rootKey": "..." }
   --allow-nodes <JSON file>            Array of { "node": "nod_...", "signKey": "..." }
-  --bytes-per-hour <integer>           Per-principal byte quota (default: 1073741824)
+  --bytes-per-hour <integer>           Per-principal byte quota (default: 21474836480, 20 GiB)
   --connections-per-hour <integer>     Per-principal admissions (default: 120)
   --max-connections <integer>          Concurrent connections (default: 32)
   --max-connections-per-principal <n>   Per-principal connections (default: 8)
