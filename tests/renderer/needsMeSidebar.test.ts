@@ -38,7 +38,7 @@ afterEach(() => {
 const sidebar = () => renderToStaticMarkup(createElement(ThreadsSidebar))
 const titleBar = () => renderToStaticMarkup(createElement(TitleBar))
 const needsMeSection = (html: string) => html.match(/<section class="threads-sidebar-needs-me"[\s\S]*?<\/section>/)?.[0] ?? ''
-const titlesIn = (html: string) => [...html.matchAll(/class="threads-sidebar-card-title">(?:<svg[\s\S]*?<\/svg>)?([^<]*)</g)].map((match) => match[1])
+const titlesIn = (html: string) => [...html.matchAll(/class="threads-sidebar-card-title-run">(?:<svg[\s\S]*?<\/svg>)?([^<]*)</g)].map((match) => match[1])
 
 const projects = [project('p1', 'Mousse'), project('p2', 'Website')]
 const threads = [
