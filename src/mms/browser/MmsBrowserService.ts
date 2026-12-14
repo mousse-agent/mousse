@@ -22,7 +22,7 @@ import { createAllowHttpPolicy } from './defaultPorts'
 import { BrowserAutomationError, BrowserSessionManager, type BrowserSignInSecrets } from './automation/BrowserSessionManager'
 import { BrowserToolDispatcher } from './automation/BrowserToolDispatcher'
 import { ManagedBrowserWorkflowAdapter } from './automation/BrowserWorkflowAdapter'
-import { HostBrowserTabs } from './host/HostBrowserTabs'
+import { HostBrowserTabs, type HostBrowserTabsOptions } from './host/HostBrowserTabs'
 import { ThreadBrowsers, type ThreadBrowsersOptions } from './viewer/ThreadBrowsers'
 import {
   AttachedBrowserConnectionBackend,
@@ -108,7 +108,7 @@ export interface MmsBrowserServiceOptions {
    * Host browser tabs pilot (#3182, `HostBrowserTabs`): off unless given. Only the owners it admits get a host-kept tab
    * list; every other browser path is unchanged.
    */
-  hostBrowserPilot?: { isPilotOwner: (ownerId: string) => boolean; onChanged?: (ownerId: string, revision: number) => void }
+  hostBrowserPilot?: Pick<HostBrowserTabsOptions, 'isPilotOwner' | 'onChanged' | 'onRunTabClosed'>
 }
 
 function requireUuid(value: string, label: string): string {

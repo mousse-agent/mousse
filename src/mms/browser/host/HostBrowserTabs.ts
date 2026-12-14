@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto'
+import type { BrowserAutomationTool, BrowserToolContext } from '../../../shared/browser/automation'
 import type { BrowserWorkerRequest, BrowserWorkerResponse } from '../../../shared/browser/types'
-import { BrowserAutomationError } from '../automation/BrowserSessionManager'
+import { browserNavigationUrl } from '../../../shared/browser/validation'
+import { authorizeBrowserCall, BrowserAutomationError, type BrowserAutomationPolicy } from '../automation/BrowserSessionManager'
 import type { BrowserBackendPort } from '../BrowserBackendRouter'
 
 /**
@@ -8,18 +10,23 @@ import type { BrowserBackendPort } from '../BrowserBackendRouter'
  *
  * - An owner is named by trusted host code (`HostBrowserOwner`): this module never guesses membership from a thread's
  *   display flags or creator. Only owners the pilot admits (`isPilotOwner`) get one; nothing else changes.
- * - Each tab has a stable logical id. It maps to the worker's current tab (`workerTabId`) and a generation that moves when
- *   the page is recreated, so a reference from before cannot reach the new page.
- * - The tab list has a revision that moves on every change.
+ * - Each tab has a stable logical id. It maps to the worker's current tab and a generation that moves when the page is
+ *   recreated, so a reference or input from before cannot reach the new page.
+ * - The tab list has a revision that moves on every change, and only then (`onChanged`).
  * - A run gets a grant (`beginRun`) with its own default tab, opened on first use. Ending the run (`endRun`) drops the
- *   grant and lets go of what it held; its pages stay open.
- * - Control is per tab: a person who takes a tab holds that tab only. Each client keeps its own selection.
+ *   grant and lets go of what it held; its pages stay open. A default tab a person or the page closed is not reopened
+ *   for the run: it is told (`onRunTabClosed`) and opens another itself.
+ * - Agent calls pass the same checks as every browser call (`authorizeBrowserCall`). Clients (windows and phones) are
+ *   authorized by the caller for one owner, with read or control access; control access is needed for anything but pictures.
+ * - Control is per tab: a person who takes a tab holds it with a hold token; input and release need that token, so a
+ *   stale view (or the same view's earlier hold) cannot act. Selection is not kept here: each client keeps its own.
+ * - Work on one tab (actions, input, control, close) is ordered per tab, so a long action never blocks another tab.
  * - Pilot browsers are disposable: never persistent, so no sign-in is kept (real sign-in persistence is not verified yet).
  *
- * Worker contract (optional, see `docs` in the PR): `session.open` with `independentTabs: true`; a worker that supports it
- * answers `independentTabs: true` in its result and then holds control per tab (`control.take` with `tabId`,
- * `control.release` by lease). A worker that does not answer so keeps one control for the whole browser: then a person
- * may take a tab only while no other tab is held by someone else, and runs share that one control.
+ * Worker contract (optional): `session.open` with `independentTabs: true`; a worker that supports it answers
+ * `independentTabs: true` in its result and then holds control per tab (`control.take` with `tabId`, `control.release` by
+ * lease). A worker that does not keeps one control for the whole browser: a person may then take a tab only while no
+ * other tab is held, and a run's action is refused while a person holds any tab.
  */
 
 export interface HostBrowserOwner {
@@ -29,10 +36,8 @@ export interface HostBrowserOwner {
   threadId: string
 }
 
-export type HostTabPrincipal =
-  | { kind: 'run'; runId: string }
-  /** A desktop window or phone the trusted caller already authorized for this owner, with its access. */
-  | { kind: 'client'; ownerId: string; clientKey: string; access: 'read' | 'control' }
+/** A desktop window or phone the trusted caller already authorized for this owner, with its access. */
+export interface HostTabClient { owner: HostBrowserOwner; clientKey: string; access: 'read' | 'control' }
 
 export interface HostTabRow {
   id: string
@@ -49,11 +54,13 @@ export interface HostTabRow {
 export interface HostTabInventory {
   ownerId: string
   revision: number
-  /** The browser holds control per tab (worker answered `independentTabs`); false when it is not known or not running. */
+  /** The browser holds control per tab (worker answered `independentTabs`); false when not known or not running. */
   independentTabs: boolean
   running: boolean
   tabs: HostTabRow[]
 }
+
+type Holder = { kind: 'run'; runId: string } | { kind: 'person'; clientKey: string; leaseId: string; holdToken: string }
 
 interface Tab {
   id: string
@@ -63,10 +70,11 @@ interface Tab {
   title: string
   url: string
   openerId?: string
-  holder?: { kind: 'run'; runId: string } | { kind: 'person'; clientKey: string; leaseId: string }
+  holder?: Holder
+  queue: Promise<unknown>
 }
 
-interface Grant { runId: string; ownerId: string; defaultTab?: string; tabs: Set<string> }
+interface Grant { runId: string; threadId: string; ownerId: string; defaultTab?: string; defaultClosed?: boolean; tabs: Set<string> }
 
 interface Owner {
   owner: HostBrowserOwner
@@ -75,18 +83,24 @@ interface Owner {
   revision: number
   tabs: Map<string, Tab>
   closed: string[]
-  selections: Map<string, string>
   queue: Promise<unknown>
 }
 
 const MAX_CLOSED = 256
 const ID = /^[a-zA-Z0-9:_-]{1,160}$/
-/** Worker methods a run may send to one of its tabs. */
-const AGENT_METHODS = new Set(['observe', 'find', 'extract', 'wait', 'act', 'frame'] as const)
-type AgentMethod = 'observe' | 'find' | 'extract' | 'wait' | 'act' | 'frame'
-/** Worker methods a watching client may send (watching never changes layout or control). */
-const VIEW_METHODS = new Set(['frame', 'frame.next', 'frame.stop'] as const)
-type ViewMethod = 'frame' | 'frame.next' | 'frame.stop'
+
+/** The tool, capability and effect each agent method is checked as (as `BrowserSessionManager` checks it). */
+const AGENT_METHODS = {
+  observe: { tool: 'browser_observe', capability: 'browser.observe', effect: 'read' },
+  find: { tool: 'browser_find', capability: 'browser.observe', effect: 'read' },
+  extract: { tool: 'browser_extract', capability: 'browser.extract', effect: 'read' },
+  wait: { tool: 'browser_wait', capability: 'browser.observe', effect: 'read' },
+  act: { tool: 'browser_act', capability: 'browser.action', effect: 'external' },
+  frame: { tool: undefined, capability: 'browser.observe', effect: 'read' }
+} as const satisfies Record<string, { tool: BrowserAutomationTool | undefined; capability: string; effect: 'read' | 'external' }>
+export type HostAgentMethod = keyof typeof AGENT_METHODS
+export type HostViewMethod = 'frame' | 'frame.next' | 'frame.stop'
+const VIEW_METHODS = new Set<string>(['frame', 'frame.next', 'frame.stop'])
 
 export interface HostBrowserTabsOptions {
   profileId: string
@@ -94,8 +108,12 @@ export interface HostBrowserTabsOptions {
   broker: Pick<BrowserBackendPort, 'call'>
   /** Owners admitted to the pilot. Default: none. */
   isPilotOwner: (ownerId: string) => boolean
-  /** Told after every change to an owner's tab list (revision moved). */
+  /** The host's own browser policy, as `BrowserSessionManager` takes it. */
+  policy?: BrowserAutomationPolicy
+  /** Told after every change to an owner's tab list (revision moved), and only then. */
   onChanged?: (ownerId: string, revision: number) => void
+  /** Told when a tab a run could use was closed by a person, another run or the page itself. */
+  onRunTabClosed?: (runId: string, tabId: string) => void
 }
 
 export class HostBrowserTabs {
@@ -106,217 +124,272 @@ export class HostBrowserTabs {
   constructor(private readonly options: HostBrowserTabsOptions) {}
 
   /** Admits a run to an owner's browser. The browser itself starts only when a tab is first needed. */
-  beginRun(owner: HostBrowserOwner, runId: string): void {
-    this.requireId(runId, 'runId')
+  beginRun(owner: HostBrowserOwner, run: { runId: string; threadId: string }): void {
+    this.requireId(run.runId, 'runId')
+    this.requireId(run.threadId, 'threadId')
     const state = this.ownerState(owner)
-    const existing = this.grants.get(runId)
-    if (existing && existing.ownerId !== owner.ownerId) throw refusal('profile_mismatch', 'This run already uses another browser')
-    if (!existing) this.grants.set(runId, { runId, ownerId: state.owner.ownerId, tabs: new Set() })
+    const existing = this.grants.get(run.runId)
+    if (existing && (existing.ownerId !== state.owner.ownerId || existing.threadId !== run.threadId)) throw refusal('profile_mismatch', 'This run already uses another browser')
+    if (!existing) this.grants.set(run.runId, { runId: run.runId, threadId: run.threadId, ownerId: state.owner.ownerId, tabs: new Set() })
   }
 
-  /** Ends a run's access: its grant goes and what it held is let go of. Its pages stay open. */
+  /** Ends a run's access: its grant goes and what it held is let go of. Its pages stay open. Queued opens of it are refused. */
   async endRun(runId: string): Promise<void> {
     const grant = this.grants.get(runId)
     if (!grant) return
     this.grants.delete(runId)
     const state = this.owners.get(grant.ownerId)
     if (!state) return
-    await this.serial(state, async () => {
-      let changed = false
-      for (const tab of state.tabs.values()) {
-        if (tab.holder?.kind === 'run' && tab.holder.runId === runId) { tab.holder = undefined; changed = true }
-      }
-      if (changed) this.bump(state)
-      await this.stopIfIdle(state)
-    })
+    let changed = grant.defaultTab !== undefined
+    for (const tab of state.tabs.values()) {
+      if (tab.holder?.kind === 'run' && tab.holder.runId === runId) { tab.holder = undefined; changed = true }
+    }
+    if (changed) this.bump(state)
+    await this.serial(state, () => this.stopIfIdle(state))
   }
 
-  /** The run's own default tab, opened (and the browser started) on first use. Two runs never share one. */
-  async agentTab(runId: string, input: { url?: string; signal?: AbortSignal } = {}): Promise<HostTabRow> {
-    const grant = this.requireGrant(runId)
+  /** Lets go of everything a client held (its access was revoked or it disconnected). */
+  async revokeClient(ownerId: string, clientKey: string): Promise<void> {
+    const state = this.owners.get(ownerId)
+    if (!state) return
+    await Promise.all([...state.tabs.values()].map((tab) => tab.holder?.kind === 'person' && tab.holder.clientKey === clientKey
+      ? this.onTab(tab, () => this.dropHold(state, tab, clientKey)) : undefined))
+  }
+
+  // ---- Agent adapter: every call names the run's turn (`context`), checked as any browser call is. ----
+
+  /**
+   * The run's own default tab, opened (and the browser started) on first use. Two runs never share one. Once a person or
+   * the page closed it, it is refused (`tab_closed`): the run opens another with `openTab`.
+   */
+  async agentTab(context: BrowserToolContext, input: { url?: string } = {}): Promise<HostTabRow> {
+    this.authorize(context, 'browser_open', 'browser.session', 'external', input)
+    const url = input.url === undefined ? undefined : browserNavigationUrl(input.url)
+    const grant = this.grantOf(context)
     const state = this.requireOwner(grant.ownerId)
+    const signal = this.signal(context)
     return this.serial(state, async () => {
+      this.assertGrant(grant)
       const current = grant.defaultTab ? state.tabs.get(grant.defaultTab) : undefined
       if (current) return this.row(state, current)
-      const tab = await this.openTabLocked(state, input.url, undefined, input.signal)
-      grant.defaultTab = tab.id
-      grant.tabs.add(tab.id)
+      if (grant.defaultClosed) throw refusal('tab_closed', 'Your tab was closed; open a new one with browser_tabs')
+      const tab = await this.openLocked(state, url, undefined, signal, () => this.assertGrant(grant), (opened) => {
+        grant.defaultTab = opened.id
+        grant.tabs.add(opened.id)
+      })
       return this.row(state, tab)
     })
   }
 
-  /** A new tab: a run's joins its grant; a client's needs control access. `openerId` names the tab it came from. */
-  async openTab(principal: HostTabPrincipal, input: { url?: string; openerId?: string; signal?: AbortSignal } = {}): Promise<HostTabRow> {
-    const state = this.ownerFor(principal)
-    if (principal.kind === 'client' && principal.access !== 'control') throw refusal('policy_denied', 'Watching does not open tabs')
-    return this.serial(state, async () => {
-      if (input.openerId !== undefined) this.requireAllowed(state, principal, input.openerId)
-      const tab = await this.openTabLocked(state, input.url, input.openerId, input.signal)
-      if (principal.kind === 'run') this.requireGrant(principal.runId).tabs.add(tab.id)
-      return this.row(state, tab)
-    })
-  }
-
-  /** Shares an existing tab of the owner with a run (a person's explicit choice). */
-  shareTab(runId: string, tabId: string): void {
-    const grant = this.requireGrant(runId)
+  /** A new tab for the run (it joins its grant). `openerId` names one of its tabs it came from. */
+  async agentOpenTab(context: BrowserToolContext, input: { url?: string; openerId?: string } = {}): Promise<HostTabRow> {
+    this.authorize(context, 'browser_tabs', 'browser.session', 'external', input)
+    const url = input.url === undefined ? undefined : browserNavigationUrl(input.url)
+    const grant = this.grantOf(context)
     const state = this.requireOwner(grant.ownerId)
-    if (!state.tabs.has(tabId)) throw refusal('session_closed', 'That tab is closed')
-    grant.tabs.add(tabId)
+    if (input.openerId !== undefined && !grant.tabs.has(input.openerId)) throw refusal('policy_denied', 'This run has no access to that tab')
+    return this.serial(state, async () => {
+      this.assertGrant(grant)
+      const tab = await this.openLocked(state, url, input.openerId, this.signal(context), () => this.assertGrant(grant), (opened) => { grant.tabs.add(opened.id) })
+      return this.row(state, tab)
+    })
+  }
+
+  /** The run's tabs (its grant), with the owner's revision. */
+  agentInventory(context: BrowserToolContext): HostTabInventory {
+    this.authorize(context, 'browser_tabs', 'browser.session', 'read')
+    const grant = this.grantOf(context)
+    return this.inventoryOf(this.requireOwner(grant.ownerId), (tab) => grant.tabs.has(tab.id))
+  }
+
+  /** The run closes one of its tabs (the actual page, everywhere). */
+  async agentCloseTab(context: BrowserToolContext, tabId: string): Promise<{ closed: true; revision: number }> {
+    this.authorize(context, 'browser_tabs', 'browser.session', 'external', { tabId })
+    const grant = this.grantOf(context)
+    const state = this.requireOwner(grant.ownerId)
+    if (!grant.tabs.has(tabId) && !state.closed.includes(tabId)) throw refusal('policy_denied', 'This run has no access to that tab')
+    return this.close(state, tabId, this.signal(context), grant.runId)
   }
 
   /**
-   * Closes the actual tab everywhere. Only a confirmed close removes it; a retry of a close that already happened answers
-   * the same. The last tab leaves an empty list, and the browser stops once no run still holds a grant.
+   * A run's call on one of its tabs. A tab a person holds refuses the run until they let go. `generation`, when given,
+   * must be the tab's current one. Actions on one tab are ordered; reads and other tabs never wait on them.
    */
-  async closeTab(principal: HostTabPrincipal, tabId: string, signal?: AbortSignal): Promise<{ closed: true; revision: number }> {
-    const state = this.ownerFor(principal)
-    if (principal.kind === 'client' && principal.access !== 'control') throw refusal('policy_denied', 'Watching does not close tabs')
-    return this.serial(state, async () => {
-      if (state.closed.includes(tabId)) return { closed: true as const, revision: state.revision }
-      const tab = this.requireAllowed(state, principal, tabId)
-      if (tab.status === 'live' && tab.workerTabId && state.sessionId) {
-        await this.call(state, 'tabs.close', { sessionId: state.sessionId, tabId: tab.workerTabId }, signal)
-      }
-      this.forgetTab(state, tab.id)
-      await this.stopIfIdle(state)
-      return { closed: true as const, revision: state.revision }
-    })
-  }
-
-  /** A run's call on one of its tabs. A tab a person holds refuses the run until they let go. */
-  async agentCall(runId: string, tabId: string, method: AgentMethod, params: Record<string, unknown> = {}, input: { generation?: number; signal?: AbortSignal } = {}): Promise<unknown> {
-    if (!AGENT_METHODS.has(method)) throw refusal('unsupported', 'Not a tab method')
-    const grant = this.requireGrant(runId)
+  async agentCall(context: BrowserToolContext, tabId: string, method: HostAgentMethod, params: Record<string, unknown> = {}, input: { generation?: number } = {}): Promise<unknown> {
+    const check = AGENT_METHODS[method]
+    if (!check) throw refusal('unsupported', 'Not a tab method')
+    this.authorize(context, check.tool, check.capability, check.effect, { tabId, ...params })
+    const grant = this.grantOf(context)
     const state = this.requireOwner(grant.ownerId)
-    const tab = this.liveTab(state, { kind: 'run', runId }, tabId, input.generation)
-    if (tab.holder?.kind === 'person') throw refusal('human_controlled', 'A person is using this tab')
-    if (!state.independentTabs && method === 'act' && [...state.tabs.values()].some((other) => other.holder?.kind === 'person')) {
-      throw refusal('human_controlled', 'A person is using this browser')
+    const tab = this.tabOf(state, tabId)
+    if (!grant.tabs.has(tab.id)) throw refusal('policy_denied', 'This run has no access to that tab')
+    const signal = this.signal(context)
+    const send = (): Promise<unknown> => {
+      this.assertGrant(grant)
+      const live = this.live(state, tab, input.generation)
+      if (tab.holder?.kind === 'person') throw refusal('human_controlled', 'A person is using this tab')
+      if (method === 'act' && !state.independentTabs && [...state.tabs.values()].some((other) => other.holder?.kind === 'person')) {
+        throw refusal('human_controlled', 'A person is using this browser')
+      }
+      if (method === 'act' && !(tab.holder?.kind === 'run' && tab.holder.runId === grant.runId)) {
+        tab.holder = { kind: 'run', runId: grant.runId }
+        this.bump(state)
+      }
+      return this.call(state, method, { ...params, sessionId: live.sessionId, tabId: live.workerTabId }, signal)
     }
-    if (method === 'act' && !(tab.holder?.kind === 'run' && tab.holder.runId === runId)) {
-      tab.holder = { kind: 'run', runId }
-      this.bump(state)
-    }
-    return this.call(state, method, { ...params, sessionId: state.sessionId, tabId: tab.workerTabId }, input.signal)
+    return method === 'act' ? this.onTab(tab, send) : send()
   }
 
-  /** A client watching a tab: pictures only, never layout or control. */
-  async viewCall(principal: Extract<HostTabPrincipal, { kind: 'client' }>, tabId: string, method: ViewMethod, params: Record<string, unknown> = {}, signal?: AbortSignal): Promise<unknown> {
+  // ---- Viewer adapter: a client the caller authorized for this owner. ----
+
+  /** The owner's whole tab list. */
+  inventory(client: HostTabClient): HostTabInventory {
+    return this.inventoryOf(this.clientOwner(client, 'read'), () => true)
+  }
+
+  /** A new tab opened from a window or phone with control access; the browser starts if it is not running. No run needed. */
+  async openTab(client: HostTabClient, input: { url?: string; openerId?: string; signal?: AbortSignal } = {}): Promise<HostTabRow> {
+    const state = this.clientOwner(client, 'control')
+    const url = input.url === undefined ? undefined : browserNavigationUrl(input.url)
+    if (input.openerId !== undefined) this.tabOf(state, input.openerId)
+    return this.serial(state, async () => this.row(state, await this.openLocked(state, url, input.openerId, input.signal, () => this.clientOwner(client, 'control'))))
+  }
+
+  /** Closes the actual tab everywhere. A retry of a close that already happened answers the same. */
+  async closeTab(client: HostTabClient, tabId: string, signal?: AbortSignal): Promise<{ closed: true; revision: number }> {
+    return this.close(this.clientOwner(client, 'control'), tabId, signal)
+  }
+
+  /** Watching a tab: pictures only, never layout or control. */
+  async viewCall(client: HostTabClient, tabId: string, method: HostViewMethod, params: Record<string, unknown> = {}, signal?: AbortSignal): Promise<unknown> {
     if (!VIEW_METHODS.has(method)) throw refusal('unsupported', 'Not a view method')
-    const state = this.ownerFor(principal)
-    const tab = this.liveTab(state, principal, tabId)
-    return this.call(state, method, { ...params, sessionId: state.sessionId, tabId: tab.workerTabId }, signal)
+    const state = this.clientOwner(client, 'read')
+    const live = this.live(state, this.tabOf(state, tabId))
+    return this.call(state, method, { ...params, sessionId: live.sessionId, tabId: live.workerTabId }, signal)
   }
 
-  /** A person takes one tab. The latest intentional taker wins; a run on that tab is refused until they let go. */
-  async takeControl(principal: Extract<HostTabPrincipal, { kind: 'client' }>, tabId: string, signal?: AbortSignal): Promise<HostTabRow> {
-    if (principal.access !== 'control') throw refusal('policy_denied', 'Watching does not take control')
-    const state = this.ownerFor(principal)
-    return this.serial(state, async () => {
-      const tab = this.liveTab(state, principal, tabId)
+  /**
+   * A person takes one tab. The latest intentional taker wins (a run there is refused until they let go). Answers a new
+   * hold token: input and release need it, and taking again (even from the same view) replaces it.
+   */
+  async takeControl(client: HostTabClient, tabId: string, signal?: AbortSignal): Promise<{ tab: HostTabRow; holdToken: string }> {
+    const state = this.clientOwner(client, 'control')
+    const tab = this.tabOf(state, tabId)
+    return this.onTab(tab, async () => {
+      const live = this.live(state, tab)
       if (!state.independentTabs && [...state.tabs.values()].some((other) => other !== tab && other.holder !== undefined)) {
         throw refusal('browser_busy', 'This browser holds control for all its tabs at once; another tab is in use')
       }
-      const result = await this.call(state, 'control.take', { sessionId: state.sessionId, owner: 'human', tabId: tab.workerTabId }, signal) as { controlLeaseId?: unknown }
+      const result = await this.call(state, 'control.take', { sessionId: live.sessionId, owner: 'human', tabId: live.workerTabId }, signal) as { controlLeaseId?: unknown }
       if (typeof result?.controlLeaseId !== 'string') throw refusal('worker_disconnected', 'The browser did not hand over control')
-      tab.holder = { kind: 'person', clientKey: principal.clientKey, leaseId: result.controlLeaseId }
+      const holdToken = `hold_${randomUUID()}`
+      tab.holder = { kind: 'person', clientKey: client.clientKey, leaseId: result.controlLeaseId, holdToken }
       this.bump(state)
-      return this.row(state, tab)
+      return { tab: this.row(state, tab), holdToken }
     })
   }
 
-  /** The person lets go of a tab they hold (by its lease); a run may use it again. */
-  async releaseControl(principal: Extract<HostTabPrincipal, { kind: 'client' }>, tabId: string, signal?: AbortSignal): Promise<HostTabRow> {
-    const state = this.ownerFor(principal)
-    return this.serial(state, async () => {
-      const tab = this.liveTab(state, principal, tabId)
-      const holder = tab.holder
-      if (holder?.kind !== 'person') return this.row(state, tab)
-      await this.call(state, 'control.release', { sessionId: state.sessionId, controlLeaseId: holder.leaseId, tabId: tab.workerTabId }, signal)
+  /** The person lets go of the tab they hold, by their current hold token. */
+  async releaseControl(client: HostTabClient, tabId: string, holdToken: string, signal?: AbortSignal): Promise<HostTabRow> {
+    const state = this.clientOwner(client, 'control')
+    const tab = this.tabOf(state, tabId)
+    return this.onTab(tab, async () => {
+      const holder = this.requireHold(tab, client, holdToken)
+      if (tab.status === 'live' && state.sessionId) {
+        await this.call(state, 'control.release', { sessionId: state.sessionId, controlLeaseId: holder.leaseId, tabId: tab.workerTabId }, signal)
+      }
       tab.holder = undefined
       this.bump(state)
       return this.row(state, tab)
     })
   }
 
-  /** A person's input on a tab they hold. */
-  async personInput(principal: Extract<HostTabPrincipal, { kind: 'client' }>, tabId: string, params: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
-    const state = this.ownerFor(principal)
-    const tab = this.liveTab(state, principal, tabId)
-    if (tab.holder?.kind !== 'person' || tab.holder.clientKey !== principal.clientKey) throw refusal('human_controlled', 'Take control of this tab first')
-    return this.call(state, 'human.input', { ...params, sessionId: state.sessionId, tabId: tab.workerTabId, controlLeaseId: tab.holder.leaseId }, signal)
+  /** A person's input on the tab they hold, by their current hold token and the generation of the page they saw. */
+  async personInput(client: HostTabClient, tabId: string, input: { holdToken: string; generation: number; params: Record<string, unknown> }, signal?: AbortSignal): Promise<unknown> {
+    const state = this.clientOwner(client, 'control')
+    const tab = this.tabOf(state, tabId)
+    return this.onTab(tab, () => {
+      const holder = this.requireHold(tab, client, input.holdToken)
+      const live = this.live(state, tab, input.generation)
+      return this.call(state, 'human.input', { ...input.params, sessionId: live.sessionId, tabId: live.workerTabId, controlLeaseId: holder.leaseId }, signal)
+    })
   }
 
   /**
    * Opens an interrupted tab again on its last address (an explicit action; nothing is replayed): a new page under the same
    * logical id with the next generation.
    */
-  async reopenTab(principal: HostTabPrincipal, tabId: string, signal?: AbortSignal): Promise<HostTabRow> {
-    const state = this.ownerFor(principal)
+  async reopenTab(client: HostTabClient, tabId: string, signal?: AbortSignal): Promise<HostTabRow> {
+    const state = this.clientOwner(client, 'control')
     return this.serial(state, async () => {
-      const tab = this.requireAllowed(state, principal, tabId)
+      const tab = this.tabOf(state, tabId)
       if (tab.status === 'live') return this.row(state, tab)
       const url = tab.url && tab.url !== 'about:blank' ? tab.url : undefined
-      const opened = await this.ensureBrowser(state, url, signal) ?? await this.newWorkerTab(state, url, signal)
+      const opened = await this.launchOrNew(state, url, signal, () => this.clientOwner(client, 'control'))
+      if (!state.tabs.has(tab.id)) { await this.dropWorkerTab(state, opened.id); throw refusal('session_closed', 'That tab is closed') }
       Object.assign(tab, { workerTabId: opened.id, generation: tab.generation + 1, status: 'live' as const, title: opened.title, holder: undefined })
       this.bump(state)
       return this.row(state, tab)
     })
   }
 
-  /** Each client keeps its own selection; it never moves the agent or another client. */
-  select(principal: Extract<HostTabPrincipal, { kind: 'client' }>, tabId: string): void {
-    const state = this.ownerFor(principal)
-    if (!state.tabs.has(tabId)) throw refusal('session_closed', 'That tab is closed')
-    state.selections.set(principal.clientKey, tabId)
-  }
-
-  selection(principal: Extract<HostTabPrincipal, { kind: 'client' }>): string | undefined {
-    const state = this.ownerFor(principal)
-    const selected = state.selections.get(principal.clientKey)
-    return selected && state.tabs.has(selected) ? selected : undefined
-  }
-
-  /** The owner's tab list. A run sees the tabs of its grant; a client sees all of the owner's. */
-  inventory(principal: HostTabPrincipal): HostTabInventory {
-    const state = this.ownerFor(principal)
-    const grant = principal.kind === 'run' ? this.requireGrant(principal.runId) : undefined
-    return {
-      ownerId: state.owner.ownerId,
-      revision: state.revision,
-      independentTabs: state.independentTabs,
-      running: state.sessionId !== undefined,
-      tabs: [...state.tabs.values()].filter((tab) => !grant || grant.tabs.has(tab.id)).map((tab) => this.row(state, tab))
-    }
-  }
-
-  /** Re-reads the worker's tabs: ones the worker no longer has become interrupted (closed elsewhere or recreated). */
-  async reconcile(ownerId: string, signal?: AbortSignal): Promise<HostTabInventory> {
+  /** Re-reads the worker's tabs: a page closed on its own leaves the list (its runs are told). No change, no revision. */
+  async reconcile(ownerId: string, signal?: AbortSignal): Promise<void> {
     const state = this.requireOwner(ownerId)
     await this.serial(state, async () => {
-      if (!state.sessionId) return
-      const listed = await this.call(state, 'tabs.list', { sessionId: state.sessionId }, signal).catch(() => undefined) as { tabs?: Array<{ id: string; title?: string; url?: string }> } | undefined
-      if (!listed) return
+      const sessionId = state.sessionId
+      if (!sessionId) return
+      const listed = await this.call(state, 'tabs.list', { sessionId }, signal).catch(() => undefined) as { tabs?: Array<{ id: string; title?: string; url?: string }> } | undefined
+      if (!listed || state.sessionId !== sessionId) return
       const live = new Map((listed.tabs ?? []).map((tab) => [tab.id, tab]))
-      for (const tab of state.tabs.values()) {
-        const seen = tab.workerTabId ? live.get(tab.workerTabId) : undefined
-        if (seen) { tab.title = seen.title ?? tab.title; tab.url = seen.url ?? tab.url }
-        else if (tab.status === 'live') { tab.status = 'interrupted'; tab.workerTabId = undefined; tab.holder = undefined }
+      let changed = false
+      for (const tab of [...state.tabs.values()]) {
+        if (tab.status !== 'live' || !tab.workerTabId) continue
+        const seen = live.get(tab.workerTabId)
+        if (!seen) { this.forgetTab(state, tab.id); continue }
+        const title = seen.title ?? tab.title
+        const url = seen.url ?? tab.url
+        if (title !== tab.title || url !== tab.url) { tab.title = title; tab.url = url; changed = true }
       }
-      this.bump(state)
+      if (changed) this.bump(state)
     })
-    return this.inventory({ kind: 'client', ownerId, clientKey: 'host', access: 'read' })
   }
 
-  /** Stops every pilot browser (service shutdown). Logical tabs become interrupted. */
+  /** Stops every pilot browser (service shutdown). Queued and late launches are closed. */
   async dispose(): Promise<void> {
     this.disposed = true
     await Promise.all([...this.owners.values()].map(async (state) => {
       const sessionId = state.sessionId
-      this.interrupt(state)
-      if (sessionId) await this.call(state, 'session.close', { sessionId }, AbortSignal.timeout(5_000)).catch(() => undefined)
+      if (sessionId) {
+        this.interrupt(state)
+        await this.call(state, 'session.close', { sessionId }, AbortSignal.timeout(5_000)).catch(() => undefined)
+      }
+      await state.queue
     }))
+  }
+
+  // ---- internals ----
+
+  private authorize(context: BrowserToolContext, tool: BrowserAutomationTool | undefined, capability: string, effect: 'read' | 'write' | 'external', request?: unknown): void {
+    authorizeBrowserCall({ profileId: this.options.profileId, policy: this.options.policy }, context, tool, capability, effect, request)
+  }
+
+  private signal(context: BrowserToolContext): AbortSignal {
+    const deadline = AbortSignal.timeout(Math.min(2_147_483_647, Math.max(1, context.policy.maxElapsedMs)))
+    return context.signal ? AbortSignal.any([context.signal, deadline]) : deadline
+  }
+
+  private grantOf(context: BrowserToolContext): Grant {
+    const runId = context.execution.runId
+    const grant = runId ? this.grants.get(runId) : undefined
+    if (!grant || grant.threadId !== context.execution.threadId) throw refusal('policy_denied', 'This run has no access to the browser')
+    return grant
+  }
+
+  /** The grant is still the run's (not ended) and the service still runs. */
+  private assertGrant(grant: Grant): void {
+    if (this.disposed) throw refusal('session_closed', 'Profile browser services are stopped')
+    if (this.grants.get(grant.runId) !== grant) throw refusal('policy_denied', 'This run has ended')
   }
 
   private ownerState(owner: HostBrowserOwner): Owner {
@@ -329,15 +402,15 @@ export class HostBrowserTabs {
       if (existing.owner.threadId !== owner.threadId) throw refusal('profile_mismatch', 'This browser belongs to another home thread')
       return existing
     }
-    const state: Owner = { owner: { ...owner }, independentTabs: false, revision: 0, tabs: new Map(), closed: [], selections: new Map(), queue: Promise.resolve() }
+    const state: Owner = { owner: { ...owner }, independentTabs: false, revision: 0, tabs: new Map(), closed: [], queue: Promise.resolve() }
     this.owners.set(owner.ownerId, state)
     return state
   }
 
-  private ownerFor(principal: HostTabPrincipal): Owner {
-    if (principal.kind === 'run') return this.requireOwner(this.requireGrant(principal.runId).ownerId)
-    this.requireId(principal.clientKey, 'clientKey')
-    return this.requireOwner(principal.ownerId)
+  private clientOwner(client: HostTabClient, need: 'read' | 'control'): Owner {
+    this.requireId(client.clientKey, 'clientKey')
+    if (need === 'control' && client.access !== 'control') throw refusal('policy_denied', 'Watching gives no control of this browser')
+    return this.ownerState(client.owner)
   }
 
   private requireOwner(ownerId: string): Owner {
@@ -347,46 +420,79 @@ export class HostBrowserTabs {
     return state
   }
 
-  private requireGrant(runId: string): Grant {
-    const grant = this.grants.get(runId)
-    if (!grant) throw refusal('policy_denied', 'This run has no access to the browser')
-    return grant
-  }
-
-  private requireAllowed(state: Owner, principal: HostTabPrincipal, tabId: string): Tab {
+  private tabOf(state: Owner, tabId: string): Tab {
     const tab = state.tabs.get(tabId)
     if (!tab) throw refusal('session_closed', 'That tab is closed')
-    if (principal.kind === 'run' && !this.requireGrant(principal.runId).tabs.has(tabId)) throw refusal('policy_denied', 'This run has no access to that tab')
     return tab
   }
 
-  private liveTab(state: Owner, principal: HostTabPrincipal, tabId: string, generation?: number): Tab & { workerTabId: string } {
-    const tab = this.requireAllowed(state, principal, tabId)
+  private live(state: Owner, tab: Tab, generation?: number): { sessionId: string; workerTabId: string } {
+    if (!state.tabs.has(tab.id)) throw refusal('session_closed', 'That tab is closed')
     if (generation !== undefined && generation !== tab.generation) throw refusal('stale_tab', 'That page was replaced; look at the tab again')
     if (tab.status !== 'live' || !tab.workerTabId || !state.sessionId) throw refusal('session_closed', 'That tab was interrupted; reopen it to use it')
-    return tab as Tab & { workerTabId: string }
+    return { sessionId: state.sessionId, workerTabId: tab.workerTabId }
   }
 
-  private async openTabLocked(state: Owner, url: string | undefined, openerId: string | undefined, signal?: AbortSignal): Promise<Tab> {
-    const opened = await this.ensureBrowser(state, url, signal) ?? await this.newWorkerTab(state, url, signal)
-    const tab: Tab = { id: `htab_${randomUUID()}`, workerTabId: opened.id, generation: 1, status: 'live', title: opened.title, url: url ?? opened.url, ...(openerId ? { openerId } : {}) }
+  private requireHold(tab: Tab, client: HostTabClient, holdToken: string): Extract<Holder, { kind: 'person' }> {
+    const holder = tab.holder
+    if (holder?.kind !== 'person' || holder.clientKey !== client.clientKey || holder.holdToken !== holdToken) throw refusal('human_controlled', 'You no longer hold this tab; take control again')
+    return holder
+  }
+
+  private async dropHold(state: Owner, tab: Tab, clientKey: string): Promise<void> {
+    const holder = tab.holder
+    if (holder?.kind !== 'person' || holder.clientKey !== clientKey) return
+    if (tab.status === 'live' && state.sessionId) {
+      await this.call(state, 'control.release', { sessionId: state.sessionId, controlLeaseId: holder.leaseId, tabId: tab.workerTabId }).catch(() => undefined)
+    }
+    tab.holder = undefined
+    this.bump(state)
+  }
+
+  /**
+   * Opens one page in the owner's queue. `stillWanted` is checked before the launch and after it: a run that ended, a
+   * client that lost access or a shutdown meanwhile gets nothing, and the late page (or browser) is closed again.
+   */
+  private async openLocked(state: Owner, url: string | undefined, openerId: string | undefined, signal: AbortSignal | undefined, stillWanted: () => void, adopt?: (tab: Tab) => void): Promise<Tab> {
+    const opened = await this.launchOrNew(state, url, signal, stillWanted)
+    if (openerId !== undefined && !state.tabs.has(openerId)) openerId = undefined
+    const tab: Tab = { id: `htab_${randomUUID()}`, workerTabId: opened.id, generation: 1, status: 'live', title: opened.title, url: url ?? opened.url, ...(openerId ? { openerId } : {}), queue: Promise.resolve() }
     state.tabs.set(tab.id, tab)
+    adopt?.(tab)
     this.bump(state)
     return tab
   }
 
-  /** Starts the owner's browser when it is not running; answers its first (blank) worker tab, not yet in the list. */
-  private async ensureBrowser(state: Owner, url: string | undefined, signal?: AbortSignal): Promise<{ id: string; title: string; url: string } | undefined> {
-    if (state.sessionId) return undefined
+  private async launchOrNew(state: Owner, url: string | undefined, signal: AbortSignal | undefined, stillWanted: () => void): Promise<{ id: string; title: string; url: string }> {
+    stillWanted()
+    const launched = !state.sessionId
+    const opened = launched ? await this.launch(state, url, signal) : await this.newWorkerTab(state, url, signal)
+    try { stillWanted() }
+    catch (error) {
+      if (launched || this.disposed) await this.stopIfIdle(state, true)
+      else await this.dropWorkerTab(state, opened.id)
+      throw error
+    }
+    return opened
+  }
+
+  /** Starts the owner's browser; answers its first (blank or `url`) worker tab. */
+  private async launch(state: Owner, url: string | undefined, signal?: AbortSignal): Promise<{ id: string; title: string; url: string }> {
     const result = await this.call(state, 'session.open', {
       backend: 'managed-chromium', threadId: state.owner.threadId, persistent: false, independentTabs: true, ...(url ? { url } : {})
-    }, signal) as { session?: { id?: unknown }; independentTabs?: unknown }
-    if (typeof result?.session?.id !== 'string') throw refusal('worker_disconnected', 'The browser did not start')
-    state.sessionId = result.session.id
+    }, signal) as { session?: { id?: unknown; profileId?: unknown; threadId?: unknown; runId?: unknown; backend?: unknown; persistent?: unknown }; independentTabs?: unknown }
+    const session = result?.session
+    if (typeof session?.id !== 'string' || !ID.test(session.id)) throw refusal('worker_disconnected', 'The browser did not start')
+    if (session.profileId !== this.options.profileId || session.threadId !== state.owner.threadId || session.runId !== undefined
+      || session.backend !== 'managed-chromium' || session.persistent !== false) {
+      await this.call(state, 'session.close', { sessionId: session.id }).catch(() => undefined)
+      throw refusal('worker_disconnected', 'Worker returned an invalid session identity')
+    }
+    state.sessionId = session.id
     state.independentTabs = result.independentTabs === true
     const listed = await this.call(state, 'tabs.list', { sessionId: state.sessionId }, signal) as { tabs?: Array<{ id: string; title?: string; url?: string }> }
     const first = listed?.tabs?.[0]
-    if (!first) throw refusal('worker_disconnected', 'The browser started without a page')
+    if (!first) { await this.stopIfIdle(state, true); throw refusal('worker_disconnected', 'The browser started without a page') }
     return { id: first.id, title: first.title ?? '', url: first.url ?? '' }
   }
 
@@ -396,25 +502,46 @@ export class HostBrowserTabs {
     return { id: result.id, title: typeof result.title === 'string' ? result.title : '', url: typeof result.url === 'string' ? result.url : (url ?? '') }
   }
 
-  /** The browser stops after its last page closes and no run still holds a grant on it. */
-  private async stopIfIdle(state: Owner): Promise<void> {
-    if (!state.sessionId || [...state.tabs.values()].some((tab) => tab.status === 'live')) return
-    if ([...this.grants.values()].some((grant) => grant.ownerId === state.owner.ownerId)) return
-    const sessionId = state.sessionId
-    state.sessionId = undefined
-    await this.call(state, 'session.close', { sessionId }).catch(() => undefined)
-    this.bump(state)
+  private async dropWorkerTab(state: Owner, workerTabId: string): Promise<void> {
+    if (state.sessionId) await this.call(state, 'tabs.close', { sessionId: state.sessionId, tabId: workerTabId }).catch(() => undefined)
   }
 
-  private forgetTab(state: Owner, tabId: string): void {
+  /** Close in the tab's own order; only a confirmed close (or a page already gone) removes it. */
+  private async close(state: Owner, tabId: string, signal: AbortSignal | undefined, byRun?: string): Promise<{ closed: true; revision: number }> {
+    if (state.closed.includes(tabId)) return { closed: true, revision: state.revision }
+    const tab = this.tabOf(state, tabId)
+    await this.onTab(tab, async () => {
+      if (!state.tabs.has(tab.id)) return
+      if (tab.status === 'live' && tab.workerTabId && state.sessionId) {
+        try { await this.call(state, 'tabs.close', { sessionId: state.sessionId, tabId: tab.workerTabId }, signal) }
+        catch (error) { if (state.tabs.has(tab.id)) throw error }
+      }
+      if (state.tabs.has(tab.id)) this.forgetTab(state, tab.id, byRun)
+    })
+    await this.serial(state, () => this.stopIfIdle(state))
+    return { closed: true, revision: state.revision }
+  }
+
+  /** The browser stops after its last page closes and no run still holds a grant on it (or at once, `force`). */
+  private async stopIfIdle(state: Owner, force = false): Promise<void> {
+    if (!state.sessionId) return
+    if (!force && ([...state.tabs.values()].some((tab) => tab.status === 'live') || [...this.grants.values()].some((grant) => grant.ownerId === state.owner.ownerId))) return
+    const sessionId = state.sessionId
+    if (force) this.interrupt(state)
+    else { state.sessionId = undefined; state.independentTabs = false; this.bump(state) }
+    await this.call(state, 'session.close', { sessionId }).catch(() => undefined)
+  }
+
+  /** The page is gone: it leaves the list, and every other run that could use it is told (its default is not reopened). */
+  private forgetTab(state: Owner, tabId: string, byRun?: string): void {
     state.tabs.delete(tabId)
     state.closed.push(tabId)
     if (state.closed.length > MAX_CLOSED) state.closed.shift()
     for (const grant of this.grants.values()) {
-      grant.tabs.delete(tabId)
-      if (grant.defaultTab === tabId) grant.defaultTab = undefined
+      if (!grant.tabs.delete(tabId)) continue
+      if (grant.defaultTab === tabId) { grant.defaultTab = undefined; grant.defaultClosed = true }
+      if (grant.runId !== byRun) this.options.onRunTabClosed?.(grant.runId, tabId)
     }
-    for (const [client, selected] of state.selections) if (selected === tabId) state.selections.delete(client)
     this.bump(state)
   }
 
@@ -428,17 +555,24 @@ export class HostBrowserTabs {
 
   private async call(state: Owner, method: string, params: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
     const request = { version: 1, id: `host_${randomUUID()}`, profileId: this.options.profileId, method, params } as BrowserWorkerRequest
+    const sessionId = params.sessionId
     let response: BrowserWorkerResponse
     try { response = await this.options.broker.call(request, signal ? { signal } : {}) }
     catch (error) {
-      if (method !== 'session.close' && !signal?.aborted && state.sessionId === params.sessionId && params.sessionId) this.interrupt(state)
+      if (method !== 'session.close' && !signal?.aborted && sessionId && state.sessionId === sessionId) this.interrupt(state)
       throw refusal('worker_disconnected', error instanceof Error ? error.message : String(error))
     }
     if (response.ok) return response.result
     const error = response.error ?? { code: 'worker_disconnected', message: 'Browser worker request failed' }
-    // The worker no longer has this browser (restart or crash): its pages are interrupted, under a new browser next time.
-    const lost = (error.code === 'worker_disconnected' || (error.code === 'session_closed' && method !== 'tabs.close'))
-    if (lost && method !== 'session.close' && params.sessionId && state.sessionId === params.sessionId) this.interrupt(state)
+    if (method !== 'session.close' && sessionId && state.sessionId === sessionId) {
+      // The worker no longer has this browser (restart or crash): its pages are interrupted, under a new browser next time.
+      if (error.code === 'worker_disconnected' || error.code === 'session_closed') this.interrupt(state)
+      // The page closed on its own (`Unknown tab`): it leaves the list.
+      else if (error.code === 'stale_ref' && error.message === 'Unknown tab' && typeof params.tabId === 'string') {
+        const gone = [...state.tabs.values()].find((tab) => tab.workerTabId === params.tabId)
+        if (gone) this.forgetTab(state, gone.id)
+      }
+    }
     throw new BrowserAutomationError(error)
   }
 
@@ -448,9 +582,25 @@ export class HostBrowserTabs {
     return run
   }
 
+  private onTab<T>(tab: Tab, work: () => T | Promise<T>): Promise<T> {
+    const run = tab.queue.then(work, work)
+    tab.queue = run.catch(() => undefined)
+    return run
+  }
+
   private bump(state: Owner): void {
     state.revision += 1
     this.options.onChanged?.(state.owner.ownerId, state.revision)
+  }
+
+  private inventoryOf(state: Owner, include: (tab: Tab) => boolean): HostTabInventory {
+    return {
+      ownerId: state.owner.ownerId,
+      revision: state.revision,
+      independentTabs: state.independentTabs,
+      running: state.sessionId !== undefined,
+      tabs: [...state.tabs.values()].filter(include).map((tab) => this.row(state, tab))
+    }
   }
 
   private row(state: Owner, tab: Tab): HostTabRow {

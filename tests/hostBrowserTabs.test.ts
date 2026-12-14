@@ -3,9 +3,12 @@
  * router and a worker: a scripted worker that holds control per tab (`independentTabs`), and the real managed worker on
  * Chromium (skipped without it), which does not yet.
  *
- * Inputs listed: an owner outside the pilot; two runs at once; a client that only watches; a person holding a tab; a
- * close retried; the last tab closed; a worker that lost the browser (restart), then an explicit reopen; a reference
- * from before the page was replaced; ending one run while the other works.
+ * Inputs listed: pilot off; an owner outside the pilot; two runs at once; a run whose policy denies the tool; a client
+ * that only watches; a person holding a tab, taking it again from the same view, and a stale token; input for a replaced
+ * page; a client opening the first tab with no run; an open queued behind a launch when its run ends, and at shutdown; a
+ * person closing a run's default tab; a page closing on its own; a close retried; the last tab closed; a reconcile with
+ * no change; a worker that lost the browser, then an explicit reopen; a long action on one tab while another is used;
+ * a worker answering a wrong session identity; an address the browser may not open.
  */
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -16,25 +19,44 @@ import { MmsBrowserService } from '../src/mms/browser/MmsBrowserService'
 import { BrowserArtifactService } from '../src/mms/browser/BrowserArtifactService'
 import { createAllowHttpPolicy } from '../src/mms/browser/defaultPorts'
 import type { BrowserBackendPort } from '../src/mms/browser/BrowserBackendRouter'
-import type { HostTabPrincipal } from '../src/mms/browser/host/HostBrowserTabs'
+import type { HostBrowserTabs, HostTabClient } from '../src/mms/browser/host/HostBrowserTabs'
+import { BROWSER_AUTOMATION_TOOLS, type BrowserToolContext } from '../src/shared/browser/automation'
 import type { BrowserWorkerRequest, BrowserWorkerResponse } from '../src/shared/browser/types'
 import { MANAGED_BROWSER_ROOT, ensureManagedChrome, startFixtureSite } from './fixtures/browser/harness'
 
 const profileId = '77777777-7777-4777-8777-777777777777'
 const OWNER = { ownerId: 'pilot-owner', threadId: 'thread-home' }
-const desk: HostTabPrincipal & { kind: 'client' } = { kind: 'client', ownerId: OWNER.ownerId, clientKey: 'desk-1', access: 'control' }
-const phone: HostTabPrincipal & { kind: 'client' } = { kind: 'client', ownerId: OWNER.ownerId, clientKey: 'phone-1', access: 'read' }
+const desk: HostTabClient = { owner: OWNER, clientKey: 'desk-1', access: 'control' }
+const desk2: HostTabClient = { owner: OWNER, clientKey: 'desk-2', access: 'control' }
+const phone: HostTabClient = { owner: OWNER, clientKey: 'phone-1', access: 'read' }
 const cleanups: Array<() => Promise<void>> = []
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup() })
+
+function ctx(runId: string, options: { threadId?: string; tools?: readonly string[] } = {}): BrowserToolContext {
+  return {
+    execution: { profileId, threadId: options.threadId ?? OWNER.threadId, runId, turnId: 'turn-1', cancellationId: 'c', policySnapshotId: 'policy-1', source: 'gui' },
+    policy: { id: 'policy-1', profileId, allowedTools: options.tools ?? [...BROWSER_AUTOMATION_TOOLS], allowedCapabilities: ['browser.session', 'browser.observe', 'browser.action', 'browser.extract'],
+      allowedEffects: ['read', 'external'], approvalEffects: [], maxElapsedMs: 30_000 }
+  } as unknown as BrowserToolContext
+}
+
+function deferred(): { promise: Promise<void>; resolve: () => void } {
+  let resolve!: () => void
+  return { promise: new Promise<void>((r) => { resolve = r }), resolve }
+}
 
 /** A worker holding control per tab, as the `independentTabs` contract says. */
 class ScriptedWorker implements BrowserBackendPort {
   readonly calls: BrowserWorkerRequest[] = []
   sessions = new Map<string, { tabs: Map<string, { url: string; holder?: string }> }>()
   opened = 0
+  /** Holds the next call of this method until released. */
+  gate?: { method: string; until: Promise<void>; reached: () => void }
+  badIdentity = false
   private next = 0
   async call(request: BrowserWorkerRequest): Promise<BrowserWorkerResponse> {
     this.calls.push(request)
+    if (this.gate?.method === request.method) { const gate = this.gate; this.gate = undefined; gate.reached(); await gate.until }
     const ok = (result?: unknown): BrowserWorkerResponse => ({ version: 1, id: request.id, ok: true, ...(result === undefined ? {} : { result }) })
     const fail = (code: string, message: string): BrowserWorkerResponse => ({ version: 1, id: request.id, ok: false, error: { code, message } as never })
     const p = request.params as Record<string, string | undefined>
@@ -44,28 +66,32 @@ class ScriptedWorker implements BrowserBackendPort {
       const tab = `t${++this.next}`
       this.sessions.set(id, { tabs: new Map([[tab, { url: p.url ?? 'about:blank' }]]) })
       const now = new Date().toISOString()
-      return ok({ session: { id, profileId: request.profileId, backend: 'managed-chromium', threadId: p.threadId, persistent: false, browserVersion: '1', generation: 1, lifecycle: 'ready', createdAt: now, updatedAt: now }, independentTabs: true })
+      return ok({ session: { id, profileId: request.profileId, backend: 'managed-chromium', threadId: p.threadId, persistent: this.badIdentity, browserVersion: '1', generation: 1, lifecycle: 'ready', createdAt: now, updatedAt: now }, independentTabs: true })
     }
     const session = this.sessions.get(p.sessionId ?? '')
     if (!session) return fail('session_closed', 'Unknown browser session')
+    const tab = p.tabId ? session.tabs.get(p.tabId) : undefined
     switch (request.method) {
       case 'session.close': this.sessions.delete(p.sessionId!); return ok({})
-      case 'tabs.list': return ok({ tabs: [...session.tabs].map(([id, tab]) => ({ id, title: id, url: tab.url })) })
+      case 'tabs.list': return ok({ tabs: [...session.tabs].map(([id, t]) => ({ id, title: id, url: t.url })) })
       case 'tabs.new': { const id = `t${++this.next}`; session.tabs.set(id, { url: p.url ?? 'about:blank' }); return ok({ id, title: id, url: p.url ?? 'about:blank' }) }
-      case 'tabs.close': if (!session.tabs.delete(p.tabId!)) return fail('invalid_action', 'Unknown tab'); return ok()
-      case 'control.take': { const tab = session.tabs.get(p.tabId!); if (!tab) return fail('invalid_action', 'Unknown tab'); tab.holder = `lease${++this.next}`; return ok({ controlLeaseId: tab.holder, lifecycle: 'human-controlled' }) }
-      case 'control.release': { const tab = [...session.tabs.values()].find((t) => t.holder === p.controlLeaseId); if (!tab) return fail('human_controlled', 'Control lease was replaced'); tab.holder = undefined; return ok({ ok: true }) }
-      case 'observe': case 'act': case 'human.input': case 'frame': {
-        const tab = session.tabs.get(p.tabId!)
-        if (!tab) return fail('invalid_action', 'Unknown tab')
+      case 'tabs.close': if (!session.tabs.delete(p.tabId!)) return fail('stale_ref', 'Unknown tab'); return ok()
+      case 'control.take': if (!tab) return fail('stale_ref', 'Unknown tab'); tab.holder = `lease${++this.next}`; return ok({ controlLeaseId: tab.holder, lifecycle: 'human-controlled' })
+      case 'control.release': { const held = [...session.tabs.values()].find((t) => t.holder === p.controlLeaseId); if (!held) return fail('human_controlled', 'Control lease was replaced'); held.holder = undefined; return ok({ ok: true }) }
+      case 'observe': case 'act': case 'human.input': case 'frame':
+        if (!tab) return fail('stale_ref', 'Unknown tab')
         if (request.method === 'act' && tab.holder) return fail('human_controlled', 'A person holds this tab')
+        if (request.method === 'human.input' && tab.holder !== p.controlLeaseId) return fail('human_controlled', 'Control lease was replaced')
         return ok({ tabId: p.tabId, url: tab.url })
-      }
       default: return fail('unsupported', 'Unsupported method')
     }
   }
   /** The worker restarted: every browser it had is gone. */
   restart(): void { this.sessions.clear() }
+  /** One page closed on its own (`window.close()`). */
+  pageClosed(workerTabId: string): void { for (const session of this.sessions.values()) session.tabs.delete(workerTabId) }
+  workerTabOf(url: string): string { for (const session of this.sessions.values()) for (const [id, t] of session.tabs) if (t.url === url) return id; throw new Error('no tab') }
+  count(method: string): number { return this.calls.filter((call) => call.method === method).length }
 }
 
 async function service(backend: BrowserBackendPort, pilot: ((ownerId: string) => boolean) | null = (id) => id === OWNER.ownerId) {
@@ -73,98 +99,233 @@ async function service(backend: BrowserBackendPort, pilot: ((ownerId: string) =>
   const workerArtifactRoot = join(root, 'worker-artifacts')
   await mkdir(workerArtifactRoot)
   const artifacts = new BrowserArtifactService({ profileId, profileRoot: root, workerArtifactRoot })
+  const changes: number[] = []
+  const closedForRun: Array<[string, string]> = []
   const browser = new MmsBrowserService({ profileId, profileRoot: root, workerArtifactRoot, artifacts, installationBrowserRoot: MANAGED_BROWSER_ROOT,
-    threadExists: () => true, createManagedBackend: () => backend, ...(pilot ? { hostBrowserPilot: { isPilotOwner: pilot } } : {}) })
+    threadExists: () => true, createManagedBackend: () => backend,
+    ...(pilot ? { hostBrowserPilot: { isPilotOwner: pilot, onChanged: (_owner: string, revision: number) => void changes.push(revision), onRunTabClosed: (runId: string, tabId: string) => void closedForRun.push([runId, tabId]) } } : {}) })
   cleanups.push(async () => { await browser.dispose(); await rm(root, { force: true, recursive: true }) })
-  return browser
+  return { browser, tabs: browser.hostTabs as HostBrowserTabs, changes, closedForRun }
 }
 
 describe('host browser tabs through the browser service', () => {
   it('is off unless the service is given the pilot, and refuses owners the pilot does not admit', async () => {
-    expect((await service(new ScriptedWorker(), null)).hostTabs).toBeUndefined()
+    expect((await service(new ScriptedWorker(), null)).browser.hostTabs).toBeUndefined()
     const worker = new ScriptedWorker()
-    const browser = await service(worker, () => false)
-    expect(() => browser.hostTabs!.beginRun(OWNER, 'run-a')).toThrow(/not in the host browser pilot/)
+    const { tabs } = await service(worker, () => false)
+    expect(() => tabs.beginRun(OWNER, { runId: 'run-a', threadId: OWNER.threadId })).toThrow(/not in the host browser pilot/)
+    await expect(tabs.openTab(desk)).rejects.toMatchObject({ code: 'unsupported' })
     expect(worker.opened).toBe(0)
   })
 
   it('starts one browser lazily, gives two runs distinct default tabs, and keeps the other run going when one ends', async () => {
     const worker = new ScriptedWorker()
-    const tabs = (await service(worker)).hostTabs!
-    tabs.beginRun(OWNER, 'run-a')
-    tabs.beginRun(OWNER, 'run-b')
+    const { tabs, changes } = await service(worker)
+    tabs.beginRun(OWNER, { runId: 'run-a', threadId: OWNER.threadId })
+    tabs.beginRun(OWNER, { runId: 'run-b', threadId: 'thread-work' })
     expect(worker.opened).toBe(0)
-    const [a, b] = await Promise.all([tabs.agentTab('run-a', { url: 'http://127.0.0.1/a' }), tabs.agentTab('run-b', { url: 'http://127.0.0.1/b' })])
+    const [a, b] = await Promise.all([tabs.agentTab(ctx('run-a'), { url: 'http://127.0.0.1/a' }), tabs.agentTab(ctx('run-b', { threadId: 'thread-work' }), { url: 'http://127.0.0.1/b' })])
     expect(worker.opened).toBe(1)
     expect(a.id).not.toBe(b.id)
-    expect(await tabs.agentTab('run-a')).toMatchObject({ id: a.id })
-    expect(tabs.inventory({ kind: 'run', runId: 'run-a' }).tabs.map((tab) => tab.id)).toEqual([a.id])
-    await expect(tabs.agentCall('run-a', b.id, 'observe')).rejects.toMatchObject({ code: 'policy_denied' })
-    expect(await tabs.agentCall('run-a', a.id, 'observe')).toMatchObject({ url: 'http://127.0.0.1/a' })
-    expect(await tabs.agentCall('run-b', b.id, 'act', { action: { type: 'press' } })).toMatchObject({ url: 'http://127.0.0.1/b' })
+    // The change notice already shows whose default tab it is.
+    expect(tabs.inventory(desk).tabs.find((tab) => tab.id === a.id)?.defaultFor).toBe('run-a')
+    await expect(tabs.agentCall(ctx('run-a'), b.id, 'observe')).rejects.toMatchObject({ code: 'policy_denied' })
+    await expect(tabs.agentCall(ctx('run-a', { threadId: 'thread-other' }), a.id, 'observe')).rejects.toMatchObject({ code: 'policy_denied' })
+    await expect(tabs.agentCall(ctx('run-a', { tools: ['browser_observe'] }), a.id, 'act', {})).rejects.toMatchObject({ code: 'policy_denied', message: expect.stringMatching(/browser_act/) })
+    expect(await tabs.agentCall(ctx('run-b', { threadId: 'thread-work' }), b.id, 'act', {})).toMatchObject({ url: 'http://127.0.0.1/b' })
 
+    const before = changes.length
     await tabs.endRun('run-a')
-    await expect(tabs.agentCall('run-a', a.id, 'observe')).rejects.toMatchObject({ code: 'policy_denied' })
-    expect(await tabs.agentCall('run-b', b.id, 'observe')).toMatchObject({ url: 'http://127.0.0.1/b' })
+    expect(changes.length).toBeGreaterThan(before)
+    expect(tabs.inventory(desk).tabs.find((tab) => tab.id === a.id)?.defaultFor).toBeUndefined()
+    await expect(tabs.agentCall(ctx('run-a'), a.id, 'observe')).rejects.toMatchObject({ code: 'policy_denied' })
+    expect(await tabs.agentCall(ctx('run-b', { threadId: 'thread-work' }), b.id, 'observe')).toMatchObject({ url: 'http://127.0.0.1/b' })
     expect(tabs.inventory(desk).tabs.map((tab) => tab.id).sort()).toEqual([a.id, b.id].sort())
     expect(worker.sessions.size).toBe(1)
   })
 
-  it('holds control per tab: a person on A blocks the run on A only; watching takes nothing; selections stay per client', async () => {
+  it('refuses addresses the browser may not open, and a worker answering another session identity', async () => {
     const worker = new ScriptedWorker()
-    const tabs = (await service(worker)).hostTabs!
-    tabs.beginRun(OWNER, 'run-a')
-    const agent = await tabs.agentTab('run-a')
-    const person = await tabs.openTab(desk, { url: 'http://127.0.0.1/a' })
-    tabs.shareTab('run-a', person.id)
-    const before = tabs.inventory(desk).revision
-    await tabs.takeControl(desk, person.id)
-    expect(tabs.inventory(desk).revision).toBeGreaterThan(before)
-    await expect(tabs.agentCall('run-a', person.id, 'act', {})).rejects.toMatchObject({ code: 'human_controlled' })
-    await expect(tabs.agentCall('run-a', agent.id, 'act', {})).resolves.toBeDefined()
-    await expect(tabs.takeControl(phone, person.id)).rejects.toMatchObject({ code: 'policy_denied' })
-    await expect(tabs.personInput(phone, person.id, { input: { kind: 'key' } })).rejects.toMatchObject({ code: 'human_controlled' })
-    await expect(tabs.viewCall(phone, person.id, 'frame')).resolves.toBeDefined()
-    tabs.select(desk, person.id)
-    tabs.select(phone, agent.id)
-    expect([tabs.selection(desk), tabs.selection(phone)]).toEqual([person.id, agent.id])
-    await tabs.releaseControl(desk, person.id)
-    await expect(tabs.agentCall('run-a', person.id, 'act', {})).resolves.toBeDefined()
+    const { tabs } = await service(worker)
+    await expect(tabs.openTab(desk, { url: 'file:///etc/passwd' })).rejects.toThrow()
+    expect(worker.opened).toBe(0)
+    worker.badIdentity = true
+    await expect(tabs.openTab(desk)).rejects.toMatchObject({ code: 'worker_disconnected' })
+    expect(worker.sessions.size).toBe(0)
+  })
+
+  it('lets a window open the first tab with no run, which a run cannot reach', async () => {
+    const worker = new ScriptedWorker()
+    const { tabs } = await service(worker)
+    const tab = await tabs.openTab(desk, { url: 'http://127.0.0.1/a' })
+    expect(tabs.inventory(phone)).toMatchObject({ running: true, tabs: [{ id: tab.id }] })
+    await expect(tabs.openTab(phone)).rejects.toMatchObject({ code: 'policy_denied' })
+    tabs.beginRun(OWNER, { runId: 'run-a', threadId: OWNER.threadId })
+    await expect(tabs.agentCall(ctx('run-a'), tab.id, 'observe')).rejects.toMatchObject({ code: 'policy_denied' })
+  })
+
+  it('holds control per tab with a hold token: only the current holder releases or types, even after the same view takes it again', async () => {
+    const worker = new ScriptedWorker()
+    const { tabs } = await service(worker)
+    tabs.beginRun(OWNER, { runId: 'run-a', threadId: OWNER.threadId })
+    const agent = await tabs.agentTab(ctx('run-a'))
+    const page = await tabs.openTab(desk, { url: 'http://127.0.0.1/a' })
+    const first = await tabs.takeControl(desk, page.id)
+    const second = await tabs.takeControl(desk, page.id)
+    expect(second.holdToken).not.toBe(first.holdToken)
+    await expect(tabs.releaseControl(desk, page.id, first.holdToken)).rejects.toMatchObject({ code: 'human_controlled' })
+    await expect(tabs.personInput(desk, page.id, { holdToken: first.holdToken, generation: 1, params: { input: { kind: 'key' } } })).rejects.toMatchObject({ code: 'human_controlled' })
+    await expect(tabs.releaseControl(desk2, page.id, second.holdToken)).rejects.toMatchObject({ code: 'human_controlled' })
+    await expect(tabs.releaseControl(phone, page.id, second.holdToken)).rejects.toMatchObject({ code: 'policy_denied' })
+    await expect(tabs.personInput(phone, page.id, { holdToken: second.holdToken, generation: 1, params: {} })).rejects.toMatchObject({ code: 'policy_denied' })
+    await expect(tabs.personInput(desk, page.id, { holdToken: second.holdToken, generation: 0, params: {} })).rejects.toMatchObject({ code: 'stale_tab' })
+    await expect(tabs.personInput(desk, page.id, { holdToken: second.holdToken, generation: 1, params: { input: { kind: 'key' } } })).resolves.toBeDefined()
+    // Another tab is not held: the run acts there.
+    await expect(tabs.agentCall(ctx('run-a'), agent.id, 'act', {})).resolves.toBeDefined()
+    await expect(tabs.viewCall(phone, page.id, 'frame')).resolves.toBeDefined()
+    // A second window takes over: the first's token no longer works.
+    const taken = await tabs.takeControl(desk2, page.id)
+    await expect(tabs.releaseControl(desk, page.id, second.holdToken)).rejects.toMatchObject({ code: 'human_controlled' })
+    await tabs.releaseControl(desk2, page.id, taken.holdToken)
+    expect(tabs.inventory(desk).tabs.find((tab) => tab.id === page.id)?.holder).toBeUndefined()
+  })
+
+  it('a long action on one tab does not hold up the person or the run on another tab', async () => {
+    const worker = new ScriptedWorker()
+    const { tabs } = await service(worker)
+    tabs.beginRun(OWNER, { runId: 'run-a', threadId: OWNER.threadId })
+    const agent = await tabs.agentTab(ctx('run-a'))
+    const page = await tabs.openTab(desk)
+    const release = deferred()
+    const reached = deferred()
+    worker.gate = { method: 'act', until: release.promise, reached: reached.resolve }
+    const slow = tabs.agentCall(ctx('run-a'), agent.id, 'act', {})
+    await reached.promise
+    const { holdToken } = await tabs.takeControl(desk, page.id)
+    await tabs.personInput(desk, page.id, { holdToken, generation: 1, params: {} })
+    await tabs.closeTab(desk, page.id)
+    await expect(tabs.agentCall(ctx('run-a'), agent.id, 'observe')).resolves.toBeDefined()
+    release.resolve()
+    await slow
+  })
+
+  it('an open queued behind a launch gets nothing once its run ends, and the late page is closed', async () => {
+    const worker = new ScriptedWorker()
+    const { tabs } = await service(worker)
+    tabs.beginRun(OWNER, { runId: 'run-a', threadId: OWNER.threadId })
+    tabs.beginRun(OWNER, { runId: 'run-b', threadId: OWNER.threadId })
+    const release = deferred()
+    const reached = deferred()
+    worker.gate = { method: 'session.open', until: release.promise, reached: reached.resolve }
+    const firstOpen = tabs.agentTab(ctx('run-a'))
+    await reached.promise
+    const queued = tabs.agentTab(ctx('run-b'))
+    // The grant goes at once; the browser's own stop waits its turn behind the launch.
+    const ending = tabs.endRun('run-b')
+    release.resolve()
+    await ending
+    await firstOpen
+    await expect(queued).rejects.toMatchObject({ code: 'policy_denied' })
+    expect(worker.count('tabs.new')).toBe(0)
+    expect(tabs.inventory(desk).tabs).toHaveLength(1)
+
+    // A launch still under way when its only run ends: the browser it started is closed again.
+    const w2 = new ScriptedWorker()
+    const { tabs: t2 } = await service(w2)
+    t2.beginRun(OWNER, { runId: 'run-c', threadId: OWNER.threadId })
+    const r2 = deferred(); const g2 = deferred()
+    w2.gate = { method: 'session.open', until: r2.promise, reached: g2.resolve }
+    const late = t2.agentTab(ctx('run-c'))
+    await g2.promise
+    const ended = t2.endRun('run-c')
+    r2.resolve()
+    await ended
+    await expect(late).rejects.toMatchObject({ code: 'policy_denied' })
+    expect(w2.sessions.size).toBe(0)
+    expect(t2.inventory(desk)).toMatchObject({ running: false, tabs: [] })
+  })
+
+  it('a launch under way at shutdown is closed and answers nothing', async () => {
+    const worker = new ScriptedWorker()
+    const { browser, tabs } = await service(worker)
+    const release = deferred(); const reached = deferred()
+    worker.gate = { method: 'session.open', until: release.promise, reached: reached.resolve }
+    const open = tabs.openTab(desk)
+    await reached.promise
+    const disposing = browser.dispose()
+    release.resolve()
+    await expect(open).rejects.toThrow()
+    await disposing
+    expect(worker.sessions.size).toBe(0)
+  })
+
+  it('a run whose default tab a person closed is told and gets no new tab by itself', async () => {
+    const worker = new ScriptedWorker()
+    const { tabs, closedForRun } = await service(worker)
+    tabs.beginRun(OWNER, { runId: 'run-a', threadId: OWNER.threadId })
+    const a = await tabs.agentTab(ctx('run-a'))
+    await tabs.closeTab(desk, a.id)
+    expect(closedForRun).toEqual([['run-a', a.id]])
+    const opens = worker.opened + worker.count('tabs.new')
+    await expect(tabs.agentTab(ctx('run-a'))).rejects.toMatchObject({ code: 'tab_closed' })
+    expect(worker.opened + worker.count('tabs.new')).toBe(opens)
+    const own = await tabs.agentOpenTab(ctx('run-a'))
+    expect(tabs.agentInventory(ctx('run-a')).tabs.map((tab) => tab.id)).toEqual([own.id])
+  })
+
+  it('a page that closed on its own leaves the list and its run is told; a reconcile with no change emits nothing', async () => {
+    const worker = new ScriptedWorker()
+    const { tabs, changes, closedForRun } = await service(worker)
+    tabs.beginRun(OWNER, { runId: 'run-a', threadId: OWNER.threadId })
+    const a = await tabs.agentTab(ctx('run-a'), { url: 'http://127.0.0.1/a' })
+    const b = await tabs.openTab(desk, { url: 'http://127.0.0.1/b' })
+    const count = changes.length
+    await tabs.reconcile(OWNER.ownerId)
+    expect(changes.length).toBe(count)
+    worker.pageClosed(worker.workerTabOf('http://127.0.0.1/a'))
+    await expect(tabs.agentCall(ctx('run-a'), a.id, 'observe')).rejects.toMatchObject({ code: 'stale_ref' })
+    expect(tabs.inventory(desk).tabs.map((tab) => tab.id)).toEqual([b.id])
+    expect(closedForRun).toEqual([['run-a', a.id]])
+    worker.pageClosed(worker.workerTabOf('http://127.0.0.1/b'))
+    await tabs.reconcile(OWNER.ownerId)
+    expect(tabs.inventory(desk).tabs).toEqual([])
   })
 
   it('closes the actual tab once, answers a retry the same, and stops the browser after the last tab and run', async () => {
     const worker = new ScriptedWorker()
-    const tabs = (await service(worker)).hostTabs!
-    tabs.beginRun(OWNER, 'run-a')
-    const first = await tabs.agentTab('run-a')
-    const second = await tabs.openTab({ kind: 'run', runId: 'run-a' }, { openerId: first.id })
+    const { tabs } = await service(worker)
+    tabs.beginRun(OWNER, { runId: 'run-a', threadId: OWNER.threadId })
+    const first = await tabs.agentTab(ctx('run-a'))
+    const second = await tabs.agentOpenTab(ctx('run-a'), { openerId: first.id })
     expect(second.openerId).toBe(first.id)
     await expect(tabs.closeTab(phone, first.id)).rejects.toMatchObject({ code: 'policy_denied' })
+    await Promise.all([tabs.closeTab(desk, first.id), tabs.closeTab(desk, first.id)])
     await tabs.closeTab(desk, first.id)
-    await tabs.closeTab(desk, first.id)
-    expect(worker.calls.filter((call) => call.method === 'tabs.close')).toHaveLength(1)
-    await tabs.closeTab({ kind: 'run', runId: 'run-a' }, second.id)
+    expect(worker.count('tabs.close')).toBe(1)
+    await tabs.agentCloseTab(ctx('run-a'), second.id)
     expect(tabs.inventory(desk)).toMatchObject({ tabs: [], running: true })
     await tabs.endRun('run-a')
     expect(tabs.inventory(desk)).toMatchObject({ tabs: [], running: false })
     expect(worker.sessions.size).toBe(0)
   })
 
-  it('marks pages interrupted when the worker loses the browser, never replays them, and reopens one under the next generation', async () => {
+  it('marks pages interrupted when the worker loses the browser, never replays them, and reopens one only by control', async () => {
     const worker = new ScriptedWorker()
-    const tabs = (await service(worker)).hostTabs!
-    tabs.beginRun(OWNER, 'run-a')
-    const tab = await tabs.agentTab('run-a', { url: 'http://127.0.0.1/a' })
+    const { tabs } = await service(worker)
+    tabs.beginRun(OWNER, { runId: 'run-a', threadId: OWNER.threadId })
+    const tab = await tabs.agentTab(ctx('run-a'), { url: 'http://127.0.0.1/a' })
     worker.restart()
-    await expect(tabs.agentCall('run-a', tab.id, 'observe')).rejects.toBeDefined()
+    await expect(tabs.agentCall(ctx('run-a'), tab.id, 'observe')).rejects.toBeDefined()
     expect(tabs.inventory(desk).tabs).toMatchObject([{ id: tab.id, status: 'interrupted', generation: 1 }])
-    await expect(tabs.agentCall('run-a', tab.id, 'observe')).rejects.toMatchObject({ code: 'session_closed' })
+    await expect(tabs.agentCall(ctx('run-a'), tab.id, 'observe')).rejects.toMatchObject({ code: 'session_closed' })
     const opensBefore = worker.opened
+    await expect(tabs.reopenTab(phone, tab.id)).rejects.toMatchObject({ code: 'policy_denied' })
+    expect(worker.opened).toBe(opensBefore)
     const reopened = await tabs.reopenTab(desk, tab.id)
     expect(reopened).toMatchObject({ id: tab.id, status: 'live', generation: 2 })
     expect(worker.opened).toBe(opensBefore + 1)
-    await expect(tabs.agentCall('run-a', tab.id, 'observe', {}, { generation: 1 })).rejects.toMatchObject({ code: 'stale_tab' })
-    expect(await tabs.agentCall('run-a', tab.id, 'observe', {}, { generation: 2 })).toMatchObject({ url: 'http://127.0.0.1/a' })
+    await expect(tabs.agentCall(ctx('run-a'), tab.id, 'observe', {}, { generation: 1 })).rejects.toMatchObject({ code: 'stale_tab' })
+    expect(await tabs.agentCall(ctx('run-a'), tab.id, 'observe', {}, { generation: 2 })).toMatchObject({ url: 'http://127.0.0.1/a' })
   })
 })
 
@@ -178,25 +339,24 @@ describe.skipIf(!chrome.ok)('host browser tabs on the real managed worker', () =
     await broker.start()
     const site = await startFixtureSite()
     cleanups.push(async () => { await broker.close(); await site.close(); await rm(root, { force: true, recursive: true }) })
-    const browser = await service(broker)
-    const tabs = browser.hostTabs!
-    tabs.beginRun(OWNER, 'run-a')
-    tabs.beginRun(OWNER, 'run-b')
-    const a = await tabs.agentTab('run-a', { url: `${site.origin}/form.html` })
-    const b = await tabs.agentTab('run-b', { url: `${site.origin}/login` })
+    const { tabs } = await service(broker)
+    tabs.beginRun(OWNER, { runId: 'run-a', threadId: OWNER.threadId })
+    tabs.beginRun(OWNER, { runId: 'run-b', threadId: OWNER.threadId })
+    const a = await tabs.agentTab(ctx('run-a'), { url: `${site.origin}/form.html` })
+    const b = await tabs.agentTab(ctx('run-b'), { url: `${site.origin}/login` })
     const [seenA, seenB] = await Promise.all([
-      tabs.agentCall('run-a', a.id, 'observe', { includeScreenshot: false }) as Promise<{ url: string }>,
-      tabs.agentCall('run-b', b.id, 'observe', { includeScreenshot: false }) as Promise<{ url: string }>
+      tabs.agentCall(ctx('run-a'), a.id, 'observe', { includeScreenshot: false }) as Promise<{ url: string }>,
+      tabs.agentCall(ctx('run-b'), b.id, 'observe', { includeScreenshot: false }) as Promise<{ url: string }>
     ])
     expect(new URL(seenA.url).pathname).toBe('/form.html')
     expect(new URL(seenB.url).pathname).toBe('/login')
 
     await tabs.endRun('run-a')
     await tabs.closeTab(desk, a.id)
-    const stillB = await tabs.agentCall('run-b', b.id, 'observe', { includeScreenshot: false }) as { url: string }
+    const stillB = await tabs.agentCall(ctx('run-b'), b.id, 'observe', { includeScreenshot: false }) as { url: string }
     expect(new URL(stillB.url).pathname).toBe('/login')
-    expect(tabs.inventory(desk).tabs.map((tab) => tab.id)).toEqual([b.id])
-    expect((await tabs.reconcile(OWNER.ownerId)).tabs).toMatchObject([{ id: b.id, status: 'live' }])
+    await tabs.reconcile(OWNER.ownerId)
+    expect(tabs.inventory(desk).tabs).toMatchObject([{ id: b.id, status: 'live' }])
 
     await tabs.closeTab(desk, b.id)
     await tabs.endRun('run-b')
