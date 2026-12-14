@@ -131,6 +131,20 @@
       "expiresAt": "2026-12-13T20:47:17.227Z"
     },
     {
+      "task": "mousse/fix-slow-ux-and-loading-states",
+      "session": "animatrix-k-545922",
+      "machine": "animatrix-k",
+      "branch": "mousse/fix-slow-ux-and-loading-states",
+      "paths": [
+        "src/renderer/components/OrchestratorChat.tsx",
+        "src/renderer/components/ChatComposer.tsx",
+        "src/renderer/components/ComposerFooter.tsx",
+        "tests/renderer/threadOpeningCue.test.ts"
+      ],
+      "claimedAt": "2026-12-14T07:27:56.286Z",
+      "expiresAt": "2026-12-14T09:27:56.286Z"
+    },
+    {
       "task": "raise-desktop-file-size-limits",
       "session": "animatrix-k-7c96b6",
       "machine": "animatrix-k",
