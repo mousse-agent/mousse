@@ -22,6 +22,7 @@ import { createAllowHttpPolicy } from './defaultPorts'
 import { BrowserAutomationError, BrowserSessionManager, type BrowserSignInSecrets } from './automation/BrowserSessionManager'
 import { BrowserToolDispatcher } from './automation/BrowserToolDispatcher'
 import { ManagedBrowserWorkflowAdapter } from './automation/BrowserWorkflowAdapter'
+import { HostBrowserTabs } from './host/HostBrowserTabs'
 import { ThreadBrowsers, type ThreadBrowsersOptions } from './viewer/ThreadBrowsers'
 import {
   AttachedBrowserConnectionBackend,
@@ -103,6 +104,11 @@ export interface MmsBrowserServiceOptions {
   views?: Pick<ThreadBrowsersOptions, 'holdLeaseMs' | 'leaseTimer' | 'now' | 'computerName' | 'personWaitMs'>
   /** How long a thread agent waits for its window to open an in-app tab, and how often it looks (tests). */
   tabWait?: { timeoutMs?: number; pollMs?: number; now?: () => number; sleep?: (ms: number) => Promise<void> }
+  /**
+   * Host browser tabs pilot (#3182, `HostBrowserTabs`): off unless given. Only the owners it admits get a host-kept tab
+   * list; every other browser path is unchanged.
+   */
+  hostBrowserPilot?: { isPilotOwner: (ownerId: string) => boolean; onChanged?: (ownerId: string, revision: number) => void }
 }
 
 function requireUuid(value: string, label: string): string {
@@ -152,6 +158,8 @@ export class MmsBrowserService {
   readonly router: BrowserBackendRouter
   /** The person's view of each thread agent's browser without a window (`browser.view.*`). */
   readonly views: ThreadBrowsers
+  /** The host browser tabs pilot; undefined unless `hostBrowserPilot` was given. */
+  readonly hostTabs?: HostBrowserTabs
   private readonly live = new Map<string, LiveAttachment>()
   private readonly byUiTab = new Map<string, string>()
   private readonly byConnection = new Map<string, Set<string>>()
@@ -198,6 +206,9 @@ export class MmsBrowserService {
       stageUpload: (scope, file, maxBytes) => this.artifacts.stageUpload(scope, file, maxBytes),
       dropUploads: (scope) => this.artifacts.dropUploads(scope)
     })
+    if (options.hostBrowserPilot) {
+      this.hostTabs = new HostBrowserTabs({ profileId: options.profileId, broker: this.router, ...options.hostBrowserPilot })
+    }
     this.tools = new BrowserToolDispatcher({ sessions: this.sessions,
       requestHuman: ({ context, request }) => this.sessions.requestHuman(context, request) })
     this.views = new ThreadBrowsers({ ...options.views, profileId: options.profileId, browser: () => (this.disposed ? undefined : this), threadExists: options.threadExists })
@@ -234,6 +245,7 @@ export class MmsBrowserService {
   async dispose(): Promise<void> {
     this.beginShutdown()
     this.views.dispose()
+    await this.hostTabs?.dispose()
     await this.sessions.closeAll()
     const results = await Promise.allSettled([
       this.router.shutdown(),
