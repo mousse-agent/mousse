@@ -39,6 +39,17 @@
       "expiresAt": "2026-12-14T08:19:04.223Z"
     },
     {
+      "task": "fix-model-picker-instance",
+      "session": "animatrix-k-2e8982",
+      "machine": "animatrix-k",
+      "branch": "fix-model-picker-instance",
+      "paths": [
+        "src/renderer/components/OrchestratorChat.tsx"
+      ],
+      "claimedAt": "2026-12-14T07:16:17.491Z",
+      "expiresAt": "2026-12-14T09:16:17.491Z"
+    },
+    {
       "task": "fix-owner-and-bot-close-browser-tabs",
       "session": "animatrix-k-df2c95",
       "machine": "animatrix-k",
