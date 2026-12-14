@@ -7,6 +7,7 @@ import { builtinProviders } from '@earendil-works/pi-ai/providers/all'
 import type { CustomModel } from '../../../../shared/harness/types'
 import { piInstanceId } from '../../../../shared/providerInstances'
 import type { ProviderAuthService } from '../../../providers/ProviderAuthService'
+import { localApiBase } from '../../../providers/local/LocalConnections'
 import type { ToolRegistry } from '../../../run/mcp/appTools/registry'
 import { piFacingSchema } from '../../../run/mcp/appTools/threadCatalogue'
 import { customModelDefinition } from '../../catalog'
@@ -147,7 +148,7 @@ export function piRpcProfileOptions(inputs: PiProfileInputs): PiRpcDriverOptions
       const pin = local?.has(providerId) ? local.pin(providerId) : undefined
       if (pin) {
         const record = local!.get(providerId)
-        return { provider: { id: providerId, builtin: false, models, pin, ...(record ? { name: record.label, baseUrl: `${record.root}/v1` } : {}) }, revision }
+        return { provider: { id: providerId, builtin: false, models, pin, ...(record ? { name: record.label, baseUrl: localApiBase(record) } : {}) }, revision }
       }
       return { provider: { id: providerId, builtin: BUILTIN_IDS.has(providerId), models }, revision }
     },

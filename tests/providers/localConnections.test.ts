@@ -6,7 +6,9 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { ProviderAuthService } from '../../src/mms/providers/ProviderAuthService'
 import { runPiOneShot } from '../../src/mms/harness/drivers/pi/oneShot'
-import { LOCAL_PLACEHOLDER_KEY } from '../../src/mms/providers/local/LocalConnections'
+import { piRpcProfileOptions } from '../../src/mms/harness/drivers/pi/profile'
+import { piRuntimePaths } from '../../src/mms/harness/pi/launch'
+import { hostLabel, LOCAL_PLACEHOLDER_KEY } from '../../src/mms/providers/local/LocalConnections'
 
 // Local model servers against fake servers on 127.0.0.1 only. Every request each server receives is recorded, so a
 // test can say exactly what was sent where (headers and body bytes), and that nothing was sent at all.
@@ -92,6 +94,23 @@ function ollamaRoutes(): Record<string, Route> {
       json(res, 200, model === 'phi3:medium' ? { capabilities: ['completion', 'tools'] } : { capabilities: ['completion', 'tools'], remote_host: 'https://ollama.com:443' })
     },
     '/v1/chat/completions': (_r, res) => chatStream(res, 'hello from ollama')
+  }
+}
+
+/** A model that passes the tool check: it calls the check's function with the word asked, then says the word. */
+function toolCheckRoute(): Route {
+  let step = 0
+  return (r, res) => {
+    step += 1
+    const body = JSON.parse(r.body) as { tools?: Array<{ function: { name: string } }> }
+    const word = /ok\d{4}/.exec(r.body)![0]
+    if (step === 1) {
+      const name = body.tools![0]!.function.name
+      res.writeHead(200, { 'content-type': 'text/event-stream' })
+      res.end(`data: ${JSON.stringify({ id: 'c', object: 'chat.completion.chunk', choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: 'call_1', type: 'function', function: { name, arguments: JSON.stringify({ word }) } }] } }] })}\n\ndata: ${JSON.stringify({ id: 'c', object: 'chat.completion.chunk', choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] })}\n\ndata: [DONE]\n\n`)
+      return
+    }
+    chatStream(res, word)
   }
 }
 
@@ -295,19 +314,7 @@ describe('local model servers', () => {
     expect(await service.local.checkTools('local-ollama', 'phi3:medium')).toEqual({ ok: false, problem: 'cold', message: 'Ollama does not say if it is loaded' })
     expect(chats(ollama)).toHaveLength(0)
     ollama.route('/api/ps', ollamaRoutes()['/api/ps']!)
-    let step = 0
-    ollama.route('/v1/chat/completions', (r, res) => {
-      step += 1
-      const body = JSON.parse(r.body) as { tools?: Array<{ function: { name: string } }> }
-      const word = /ok\d{4}/.exec(r.body)![0]
-      if (step === 1) {
-        const name = body.tools![0]!.function.name
-        res.writeHead(200, { 'content-type': 'text/event-stream' })
-        res.end(`data: ${JSON.stringify({ id: 'c', object: 'chat.completion.chunk', choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: 'call_1', type: 'function', function: { name, arguments: JSON.stringify({ word }) } }] } }] })}\n\ndata: ${JSON.stringify({ id: 'c', object: 'chat.completion.chunk', choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] })}\n\ndata: [DONE]\n\n`)
-        return
-      }
-      chatStream(res, word)
-    })
+    ollama.route('/v1/chat/completions', toolCheckRoute())
     expect(await service.local.checkTools('local-ollama', 'phi3:medium')).toEqual({ ok: true, tools: 'passed' })
     expect(service.local.facts('local-ollama', 'phi3:medium')?.tools).toBe('passed')
   })
@@ -320,7 +327,7 @@ describe('local model servers', () => {
         json(res, 200, {
           object: 'list',
           data: [
-            { id: 'auto/coding:free', object: 'model', owned_by: 'FreeAI', name: 'Auto: best free for coding', context_length: 128000 },
+            { id: 'auto/coding', object: 'model', owned_by: 'example', name: 'Auto: best for coding', context_length: 128000 },
             { id: 'served', object: 'model', max_model_len: 32768 },
             { id: 'groq-style', object: 'model', context_window: 131072 },
             { id: 'bare', object: 'model' },
@@ -332,7 +339,7 @@ describe('local model servers', () => {
     const { service } = await auth()
     expect(await service.local.connect({ address: generic.root })).toMatchObject({ ok: true, kind: 'openai', label: 'Local server', count: 5 })
     expect(service.local.views('local-server').map((model) => [model.id, model.label, model.loadedWindow])).toEqual([
-      ['auto/coding:free', 'Auto: best free for coding', 128000],
+      ['auto/coding', 'Auto: best for coding', 128000],
       ['served', 'served', 32768],
       ['groq-style', 'groq-style', 131072],
       ['bare', 'bare', undefined],
@@ -340,10 +347,117 @@ describe('local model servers', () => {
     ])
     // Turns plan with the stated window, not the small one a model with no window gets.
     const listed = service.getConfiguredLlmProviders().find((provider) => provider.id === 'local-server')
-    expect(listed?.models.find((model) => model.id === 'auto/coding:free')?.contextWindow).toBe(128000)
+    expect(listed?.models.find((model) => model.id === 'auto/coding')?.contextWindow).toBe(128000)
     // It cannot say what is in memory, so Check tools sends nothing and names the server that cannot say.
-    expect(await service.local.checkTools('local-server', 'auto/coding:free')).toEqual({ ok: false, problem: 'cold', message: 'Local server does not say if it is loaded' })
+    expect(await service.local.checkTools('local-server', 'auto/coding')).toEqual({ ok: false, problem: 'cold', message: 'Local server does not say if it is loaded' })
     expect(chats(generic)).toHaveLength(0)
+  })
+
+  describe('a hosted OpenAI-compatible API', () => {
+    /** A hosted API: its model list and chat behind its key, and every endpoint a local server would answer too. */
+    const hostedRoutes = (): Record<string, Route> => {
+      const keyed = (handler: Route): Route => (r, res) => (r.headers.authorization === 'Bearer sk-hosted' ? handler(r, res) : json(res, 401, {}))
+      return {
+        '/v1/models': keyed((_r, res) => json(res, 200, { object: 'list', data: [{ id: 'auto/coding', object: 'model' }] })),
+        // An Ollama-like answer it would be mistaken for, were it probed as a local server.
+        '/api/version': (_r, res) => json(res, 200, { version: '1.0' }),
+        '/v1/chat/completions': keyed(toolCheckRoute())
+      }
+    }
+
+    it('connects by its model list alone, named after its host, and asks the key when it has none', async () => {
+      const api = await server(hostedRoutes())
+      const { service } = await auth()
+      expect(await service.local.connect({ address: `${api.root}/v1`, hosted: true })).toMatchObject({ ok: false, problem: 'needs_key', message: 'This API needs its key.' })
+      expect(await service.local.connect({ address: `${api.root}/v1`, apiKey: 'sk-hosted', hosted: true })).toEqual({
+        ok: true,
+        providerId: 'local-endpoint',
+        label: '127.0.0.1',
+        kind: 'openai',
+        count: 1
+      })
+      // None of a local server's own endpoints was asked.
+      expect([...new Set(api.seen.map((request) => request.path))]).toEqual(['/v1/models'])
+      expect(service.local.facts('local-endpoint', 'auto/coding')?.hosted).toBe(true)
+    })
+
+    it('has every model ready: titles and Check tools ask nothing about memory, and the check runs', async () => {
+      const api = await server(hostedRoutes())
+      const { service } = await auth()
+      await service.local.connect({ address: `${api.root}/v1`, apiKey: 'sk-hosted', hosted: true })
+      const asked = api.seen.length
+      // What a local thread's title waits on: ready, with no request.
+      expect(await service.local.resident('local-endpoint', 'auto/coding')).toBe(true)
+      expect(api.seen.length).toBe(asked)
+      expect(await service.local.checkTools('local-endpoint', 'auto/coding')).toEqual({ ok: true, tools: 'passed' })
+      expect(chats(api)).toHaveLength(2)
+      expect(api.seen.slice(asked).map((request) => request.path)).toEqual(['/v1/chat/completions', '/v1/chat/completions'])
+      // It lists no window, and the check still gives each reply its full room rather than pi-ai's one token.
+      expect(service.local.facts('local-endpoint', 'auto/coding')?.loadedWindow).toBeUndefined()
+      expect(chats(api).map((request) => (JSON.parse(request.body) as { max_tokens: number }).max_tokens)).toEqual([1024, 1024])
+    })
+
+    it('records nothing when a reply runs out of room before the call', async () => {
+      const api = await server(hostedRoutes())
+      const { service } = await auth()
+      await service.local.connect({ address: `${api.root}/v1`, apiKey: 'sk-hosted', hosted: true })
+      // A model that thinks first and is stopped for length before it calls anything.
+      api.route('/v1/chat/completions', (_r, res) => {
+        res.writeHead(200, { 'content-type': 'text/event-stream' })
+        res.end(`data: ${JSON.stringify({ id: 'c', object: 'chat.completion.chunk', choices: [{ index: 0, delta: { role: 'assistant', content: 'Let me think' }, finish_reason: 'length' }] })}\n\ndata: [DONE]\n\n`)
+      })
+      expect(await service.local.checkTools('local-endpoint', 'auto/coding')).toEqual({ ok: false, problem: 'cut_off', message: 'Its reply was cut short, so nothing was recorded' })
+      expect(service.local.facts('local-endpoint', 'auto/coding')?.tools).toBe('unknown')
+    })
+
+    it('makes a server added before at the same address a hosted API, renamed after its host, and keeps it one', async () => {
+      const api = await server(hostedRoutes())
+      const { service } = await auth()
+      // Added through Local models first: probed, and named as an unrecognised server.
+      api.route('/api/version', (_r, res) => json(res, 404, {}))
+      expect(await service.local.connect({ address: api.root, apiKey: 'sk-hosted' })).toMatchObject({ ok: true, providerId: 'local-server', label: 'Local server' })
+      expect(await service.local.resident('local-server', 'auto/coding')).toBeUndefined()
+      expect(await service.local.connect({ address: `${api.root}/v1`, apiKey: 'sk-hosted', hosted: true })).toMatchObject({ ok: true, providerId: 'local-server', label: '127.0.0.1' })
+      expect(await service.local.resident('local-server', 'auto/coding')).toBe(true)
+      // Connected again from Local models, it stays a hosted API.
+      expect(await service.local.connect({ address: api.root, apiKey: 'sk-hosted' })).toMatchObject({ ok: true, providerId: 'local-server', label: '127.0.0.1' })
+      expect(service.local.facts('local-server', 'auto/coding')?.hosted).toBe(true)
+    })
+
+    it('keeps a base URL that does not end in /v1: its list, Check tools, turns and the Pi child all use it', async () => {
+      const api = await server({
+        '/api/paas/v4/models': (_r, res) => json(res, 200, { object: 'list', data: [{ id: 'glm-5', object: 'model' }] }),
+        '/api/paas/v4/chat/completions': toolCheckRoute()
+      })
+      const home = mkdtempSync(join(tmpdir(), 'mousse-local-'))
+      cleanups.push(() => rmSync(home, { recursive: true, force: true }))
+      const { service } = await auth(home)
+      expect(await service.local.connect({ address: `${api.root}/api/paas/v4/`, hosted: true })).toMatchObject({ ok: true, providerId: 'local-endpoint', count: 1 })
+      expect(await service.local.refresh('local-endpoint')).toBe(true)
+      expect(await service.local.checkTools('local-endpoint', 'glm-5')).toEqual({ ok: true, tools: 'passed' })
+      api.route('/api/paas/v4/chat/completions', (_r, res) => chatStream(res, 'hello from the API'))
+      expect((await runPiOneShot(service.models, 'local-endpoint', oneShot('glm-5'), signal())).text).toBe('hello from the API')
+      expect([...new Set(api.seen.map((request) => request.path))]).toEqual(['/api/paas/v4/models', '/api/paas/v4/chat/completions'])
+      // The Pi child's turns go to the same base.
+      const pi = piRpcProfileOptions({ auth: () => service, runtime: piRuntimePaths(home), env: {} })!
+      expect(pi.catalog!('local-endpoint').provider.baseUrl).toBe(`${api.root}/api/paas/v4`)
+    })
+
+    it('names the base URL to check when it lists nothing there', async () => {
+      const api = await server({ '/v1/models': (_r, res) => json(res, 200, { object: 'list', data: [{ id: 'm', object: 'model' }] }) })
+      const { service } = await auth()
+      expect(await service.local.connect({ address: api.root, hosted: true })).toMatchObject({ ok: false, problem: 'not_a_model_server', message: `${api.root}/models is not a model list. Check the base URL; most end in /v1.` })
+    })
+
+    it.each([
+      ['www.example.com', 'example.com'],
+      ['api.groq.com', 'groq.com'],
+      ['openrouter.ai', 'openrouter.ai'],
+      ['api.internal', 'api.internal'],
+      ['10.0.0.5', '10.0.0.5']
+    ])('is named %s → %s', (host, label) => {
+      expect(hostLabel(host)).toBe(label)
+    })
   })
 
   describe('thinking on a llama.cpp model', () => {
