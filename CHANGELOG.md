@@ -6,6 +6,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Mousse now runs on Electron 44 (Chromium 152), so the in-app browser keeps up with current Chrome.
+- Mousse now needs macOS 13 or later. Macs on macOS 12 stay on the version they have.
 - Sign in to Mousse Plus from Settings, Devices with your email or Google, and see how much of your free allowance is used.
 - A direct link to a phone stays up through short pauses, and reconnects at once after a quick switch back.
 - Closing a bot's browser tab or dismissing its floating preview now closes it at once, even from another computer.

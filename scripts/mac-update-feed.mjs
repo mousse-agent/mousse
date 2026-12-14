@@ -12,13 +12,22 @@ import { fileURLToPath } from 'node:url'
 
 const ARCHES = ['arm64', 'x64']
 
+/**
+ * The oldest macOS the app runs on (Electron 44 needs macOS 13), as electron-updater compares it: with `os.release()`,
+ * which on a Mac is the Darwin version (macOS 13 is Darwin 22). A Mac on an older system then does not download the
+ * update, instead of installing an app that won't open. package.json's mac.minimumSystemVersion (13.0) is the same
+ * limit, for the app itself.
+ */
+export const MINIMUM_DARWIN_VERSION = '22.0.0'
+
 /** The architecture a feed's zip is for, from its name (`Mousse-<version>-<arch>-mac.zip`). */
 function zipArch(url) {
   return ARCHES.find((arch) => url.endsWith(`-${arch}-mac.zip`))
 }
 
 /**
- * One feed from the per-architecture feeds: every file of each, the version they share and the newest release date.
+ * One feed from the per-architecture feeds: every file of each, the version they share, the newest release date and
+ * the oldest macOS the update runs on.
  * Throws when the versions differ, an architecture is missing or doubled, or an x64 file's name says arm64.
  */
 export function mergeMacFeeds(feeds) {
@@ -48,7 +57,8 @@ export function mergeMacFeeds(feeds) {
     files: ordered.flatMap((feed) => feed.files),
     path: intel.path,
     sha512: intel.sha512,
-    ...(releaseDate ? { releaseDate } : {})
+    ...(releaseDate ? { releaseDate } : {}),
+    minimumSystemVersion: MINIMUM_DARWIN_VERSION
   }
 }
 

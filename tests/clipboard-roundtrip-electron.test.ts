@@ -1,7 +1,8 @@
 /**
  * A dictation paste puts back the person's clipboard as it was (src/main/clipboard/systemClipboard.ts): text, HTML,
  * RTF, a picture and, on Windows and macOS, a bookmark come back the same after the module keeps them, writes the
- * dictated text and restores. A Windows clipboard marked private is never kept. A real Electron app and the real
+ * dictated text and restores: every listed type, OS formats included, and every value. A Windows clipboard marked
+ * private (its text and marker written at once, as a password manager does) is never kept. A real Electron app and the real
  * system clipboard, put back after.
  */
 import { spawn, type ChildProcess } from 'node:child_process'
@@ -27,17 +28,17 @@ it('keeps, replaces and puts back the real clipboard whole, and never keeps a pr
     child.stderr!.on('data', (bytes) => { output = (output + bytes.toString()).slice(-32768) })
     const code = await new Promise<number | null>((done, reject) => { child!.once('error', reject); child!.once('exit', done) })
     expect(code, output).toBe(0)
-    const evidence = JSON.parse(readFileSync(join(directory, 'evidence.json'), 'utf8')) as Record<string, Case> & { private?: { snapshot: boolean } }
+    const evidence = JSON.parse(readFileSync(join(directory, 'evidence.json'), 'utf8')) as Record<string, Case> & { private?: { marked: boolean; snapshot: boolean } }
     const names = ['text', 'html', 'rtf', 'png', ...(process.platform === 'linux' ? [] : ['bookmark'])]
     // Every case at once, so one run shows every difference.
     const found = Object.fromEntries(names.map((name) => [name, evidence[name]]))
     for (const name of names) {
       const { snapshot, ours, before } = found[name]!
       expect({ name, snapshot, ours }).toEqual({ name, snapshot: true, ours: true })
-      expect(before, `${name} was written`).not.toMatchObject({ formats: [] })
+      expect(before, `${name} was written`).not.toMatchObject({ types: [] })
     }
     expect(Object.fromEntries(names.map((name) => [name, found[name]!.after]))).toEqual(Object.fromEntries(names.map((name) => [name, found[name]!.before])))
-    if (process.platform === 'win32') expect(evidence.private).toEqual({ snapshot: false })
+    if (process.platform === 'win32') expect(evidence.private).toEqual({ marked: true, snapshot: false })
   } finally {
     if (child && child.exitCode === null) child.kill()
     rmSync(directory, { recursive: true, force: true })
