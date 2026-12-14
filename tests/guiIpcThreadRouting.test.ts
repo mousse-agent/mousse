@@ -1360,6 +1360,14 @@ describe('a video streamed over mousse-media', () => {
       expect(!response.ok || bytes === null).toBe(true)
     })
 
+    it('stamps a preview with the bot scope, and not once the service no longer answers for bots', async () => {
+      await expect(invoke('fs:assetStamp', 'clip.mp4', undefined, botRef)).resolves.toEqual({ size: work.length, mtimeMs: 5 })
+      expect(sent('files.readAsset')).toEqual([{ method: 'files.readAsset', params: { ...botRef, path: 'clip.mp4', offset: 0, length: 1 } }])
+      withCapability([])
+      await expect(invoke('fs:assetStamp', 'clip.mp4', undefined, botRef)).rejects.toThrow()
+      expect(reads()).toBe(1)
+    })
+
     it('keeps the bot scope on bound editor reads and saves', async () => {
       request.mockImplementation(async (method: string, params?: unknown) => {
         calls.push({ method, params })

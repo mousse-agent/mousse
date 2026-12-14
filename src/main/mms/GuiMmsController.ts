@@ -725,13 +725,13 @@ export class GuiMmsController extends EventEmitter {
 
   async readThreadEditorFile(params: Record<string, unknown>, expectedRoot?: string): Promise<{ content: string; canonicalPath?: string; workspaceRoot?: string }> {
     const client = await this.clientForCurrentSender()
-    assertBotFilesClient(client.hello, params)
+    assertBotFilesClient(client.hello, 'files.read', params)
     return readThreadEditorFile(client, params, expectedRoot)
   }
 
   async writeThreadEditorFile(params: Record<string, unknown>, expectedRoot?: string): Promise<void> {
     const client = await this.clientForCurrentSender()
-    assertBotFilesClient(client.hello, params)
+    assertBotFilesClient(client.hello, 'files.writeDirect', params)
     return writeThreadEditorFile(client, params, expectedRoot)
   }
 
@@ -750,7 +750,7 @@ export class GuiMmsController extends EventEmitter {
     try {
       const client = await this.clientForCurrentSender()
       // A bot's files only from a service that answers for that bot, checked on the connection this call goes out on.
-      assertBotFilesClient(client.hello, params)
+      assertBotFilesClient(client.hello, method, params)
       if (transition) await this.attachedBrowserHost?.releaseWindow(sender)
       result = await client.request<T>(method, params, timeoutMs, options)
       if (transition) {

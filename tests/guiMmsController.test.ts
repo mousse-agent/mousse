@@ -71,6 +71,13 @@ describe('GuiMmsController lifecycle', () => {
       await expect(asWindow(() => gui.readThreadEditorFile({ ...scope, path: 'a.md' }, '/x'))).rejects.toThrow(BOT_FILES_UNAVAILABLE)
       await expect(asWindow(() => gui.writeThreadEditorFile({ ...scope, path: 'a.md', content: 'x' }, '/x'))).rejects.toThrow(BOT_FILES_UNAVAILABLE)
       expect(sent).not.toHaveBeenCalled()
+      // Bot calls that are not the Files panel's still go to this service, whatever it names (only the client call is stubbed).
+      sent.mockImplementation(async () => ({ ok: true }) as never)
+      for (const method of ['bots.get', 'bots.chat.list', 'bots.browser.get', 'bots.files.list', 'pty.bot.create']) {
+        await expect(asWindow(() => gui.request(method, { botId: 'bot-1' })), method).resolves.toEqual({ ok: true })
+        expect(sent.mock.calls.some(([called]) => called === method), method).toBe(true)
+      }
+      sent.mockRestore()
       // A legacy call on the same connection is unchanged.
       await expect(asWindow(() => gui.request('profiles.status'))).resolves.toBeTruthy()
       // The connection is lost; the one opened in its place has its own hello, and only that is asked.

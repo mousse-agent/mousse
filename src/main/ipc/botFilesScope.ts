@@ -34,7 +34,9 @@ export function checkedFilesRoot(reply: { root?: unknown; bot?: { botId?: unknow
  * reconnect): a call naming `botId` goes only to a service whose hello names `FILES_BOT_HOME_CAPABILITY`. An older
  * service would answer it for the thread's other folder.
  */
-export function assertBotFilesClient(hello: { capabilities?: readonly string[] } | null | undefined, params: unknown): void {
+export function assertBotFilesClient(hello: { capabilities?: readonly string[] } | null | undefined, method: string, params: unknown): void {
+  // Only the `files.*` calls: `bots.*`, `pty.bot.*` and the rest name a bot on their own terms, from any service.
+  if (!method.startsWith('files.')) return
   if (!params || typeof params !== 'object' || (params as { botId?: unknown }).botId === undefined) return
   if (!hello?.capabilities?.includes(FILES_BOT_HOME_CAPABILITY)) throw new Error(BOT_FILES_UNAVAILABLE)
 }
