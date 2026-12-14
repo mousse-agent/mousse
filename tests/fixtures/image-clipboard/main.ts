@@ -1,8 +1,9 @@
-import { app, BrowserWindow, clipboard, ipcMain, Menu, nativeImage, protocol, type NativeImage } from 'electron'
+import { app, BrowserWindow, ipcMain, Menu, nativeImage, protocol } from 'electron'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { runWithoutGpu } from '../electronWithoutGpu.mjs'
 import { attachContextMenu, writePngToClipboard } from '../../../src/main/contextMenu'
+import { clearClipboard, keepClipboard, readImage } from '../clipboardSetup'
 
 const directory = process.env.MOUSSE_IMAGE_CLIPBOARD_DIRECTORY!
 app.setPath('userData', join(directory, 'electron-user-data'))
@@ -17,29 +18,12 @@ type Placed = { url: string; width: number; height: number; x: number; y: number
 type Held = { width: number; height: number; red: number; green: number; blue: number } | null
 
 function held(): Held {
-  const image = clipboard.readImage()
+  const image = readImage()
   if (image.isEmpty()) return null
   const { width, height } = image.getSize()
   const bitmap = image.toBitmap()
   const at = (Math.floor(height / 2) * width + Math.floor(width / 2)) * 4
   return { width, height, blue: bitmap[at], green: bitmap[at + 1], red: bitmap[at + 2] }
-}
-
-/** The person's clipboard before the test (text, HTML, RTF, a picture), to put back after it. */
-function keepClipboard(): () => void {
-  const data: Electron.Data = {}
-  const text = clipboard.readText()
-  const html = clipboard.readHTML()
-  const rtf = clipboard.readRTF()
-  const image: NativeImage = clipboard.readImage()
-  if (text) data.text = text
-  if (html) data.html = html
-  if (rtf) data.rtf = rtf
-  if (!image.isEmpty()) data.image = image
-  return () => {
-    clipboard.clear()
-    if (Object.keys(data).length) clipboard.write(data)
-  }
 }
 
 async function main() {
@@ -49,7 +33,7 @@ async function main() {
   const red = nativeImage.createFromBitmap(Buffer.from(Array.from({ length: 5 * 3 }, () => [0, 0, 255, 255]).flat()), { width: 5, height: 3 }).toPNG()
   protocol.handle('mousse-test-asset', () => new Response(red, { headers: { 'content-type': 'image/png' } }))
   // What registerGuiIpc registers for the preload's clipboard.writeImage (tests/imageClipboard.test.ts).
-  ipcMain.handle('clipboard:writeImage', (_event, png: unknown) => { writePngToClipboard(png) })
+  ipcMain.handle('clipboard:writeImage', (_event, png: unknown) => writePngToClipboard(png))
 
   // The window's real right-click menu; the test picks its items instead of a person.
   let shown: Electron.Menu | null = null
@@ -75,7 +59,7 @@ async function main() {
     const saveImage: Record<string, { state: string; bytes: number[] } | null> = {}
     for (const [name, picture] of Object.entries(placed)) {
       // A right-click on the picture, then its menu's Copy image.
-      clipboard.clear()
+      clearClipboard()
       shown = null
       const opened = new Promise<void>(done => window.webContents.once('context-menu', () => setImmediate(done)))
       window.webContents.sendInputEvent({ type: 'mouseDown', x: picture.x, y: picture.y, button: 'right', clickCount: 1 })
@@ -94,7 +78,7 @@ async function main() {
       saveImage[name] = await Promise.race([done, delay(5000).then(() => null)])
 
       // A bot picture's own Copy image: the window draws the picture and hands over PNG bytes.
-      clipboard.clear()
+      clearClipboard()
       const result = await window.webContents.executeJavaScript(`qa.copy(${JSON.stringify(picture.url)})`) as string
       copyImage[name] = { result, held: held() }
     }

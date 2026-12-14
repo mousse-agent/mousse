@@ -1,10 +1,11 @@
-import { app, BrowserWindow, clipboard, nativeImage } from 'electron'
+import { app, BrowserWindow, nativeImage } from 'electron'
 import { createHash } from 'node:crypto'
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { runWithoutGpu } from '../electronWithoutGpu.mjs'
-import { readClipboardOriginalImage } from '../../../src/main/clipboardOriginalImage'
+import { systemClipboard } from '../../../src/main/clipboard/systemClipboard'
+import { clearClipboard, keepClipboard, writeBitmap, writeRaw } from '../clipboardSetup'
 
 const directory = process.env.MOUSSE_CLIPBOARD_ORIGINAL_DIRECTORY!
 app.setPath('userData', join(directory, 'electron-user-data'))
@@ -13,21 +14,6 @@ app.on('window-all-closed', () => {})
 setTimeout(() => app.exit(1), 40000).unref()
 
 const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')
-
-/** The person's clipboard before the test (text, HTML, a picture), to put back after it. */
-function keepClipboard(): () => void {
-  const data: Electron.Data = {}
-  const text = clipboard.readText()
-  const html = clipboard.readHTML()
-  const image = clipboard.readImage()
-  if (text) data.text = text
-  if (html) data.html = html
-  if (!image.isEmpty()) data.image = image
-  return () => {
-    clipboard.clear()
-    if (Object.keys(data).length) clipboard.write(data)
-  }
-}
 
 async function main() {
   await app.whenReady()
@@ -53,21 +39,21 @@ async function main() {
   const window = new BrowserWindow({ show: false, webPreferences: { offscreen: true, contextIsolation: true, sandbox: true } })
   try {
     const read = async () => {
-      const found = await readClipboardOriginalImage(clipboard)
+      const found = await systemClipboard().readOriginalImage()
       return found ? { name: found.name, type: found.type, sha256: sha256(found.data) } : null
     }
     // A file the clipboard names, as a file manager copies it.
-    clipboard.clear()
-    clipboard.writeBuffer(process.platform === 'win32' ? 'FileNameW' : process.platform === 'darwin' ? 'public.file-url' : 'text/uri-list',
+    clearClipboard()
+    writeRaw(process.platform === 'win32' ? 'FileNameW' : process.platform === 'darwin' ? 'public.file-url' : 'text/uri-list',
       process.platform === 'win32' ? Buffer.from(`${path}\0`, 'utf16le') : Buffer.from(`${pathToFileURL(path).href}\r\n`))
     evidence.file = await read()
     // The picture's JPEG bytes, as an image app copies them.
-    clipboard.clear()
-    clipboard.writeBuffer(process.platform === 'win32' ? 'JFIF' : process.platform === 'darwin' ? 'public.jpeg' : 'image/jpeg', Buffer.from(jpeg))
+    clearClipboard()
+    writeRaw(process.platform === 'win32' ? 'JFIF' : process.platform === 'darwin' ? 'public.jpeg' : 'image/jpeg', Buffer.from(jpeg))
     evidence.jpegBytes = await read()
     // Only a bitmap: no original.
-    clipboard.clear()
-    clipboard.writeImage(nativeImage.createFromBuffer(Buffer.from(jpeg)))
+    clearClipboard()
+    writeBitmap(nativeImage.createFromBuffer(Buffer.from(jpeg)))
     evidence.bitmap = await read()
 
     // The window writes the bitmap as WebP at quality 1: every pixel kept, in less space than PNG.
