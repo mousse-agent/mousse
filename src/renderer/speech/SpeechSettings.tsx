@@ -1,4 +1,4 @@
-import { useEffect, useId, useState, type KeyboardEvent } from 'react'
+import { useEffect, useId, useState } from 'react'
 import { COHERE_LANGUAGES, LOCAL_STT_MODELS, RECOMMENDED_STT_MODEL_ID, sttModelsFromProviders } from '../../shared/dictation'
 import {
   LOCAL_TTS_MODELS,
@@ -9,7 +9,7 @@ import {
   type ReadAloudSelection
 } from '../../shared/readAloud'
 import { Segmented, SettingsGroup, SettingsRow, Switch } from '../components/settings/SettingsRow'
-import { Select } from '../components/ui/Select'
+import { Select, type SelectOption } from '../components/ui/Select'
 import {
   dictationLocalApi,
   localSelection as dictationLocalSelection,
@@ -93,12 +93,14 @@ function serviceSelectOptions(
   return options
 }
 
+/** The dropdown's value for this computer (an empty value would read as nothing chosen). */
+const SELF = 'self'
+
 /**
- * Settings, Speech: per-computer sub-tabs (when other computers are connected) to manage read
+ * Settings, Speech: a computer dropdown (when other computers are connected) to manage read
  * aloud, dictation, local model downloads and remote TTS/STT service routing across machines.
  */
 export function SpeechSettings() {
-  const baseId = useId()
   const { devices } = useComputers()
   const computers = speechComputers(devices)
   const selfDevice = devices.find((device) => device.self)
@@ -112,69 +114,44 @@ export function SpeechSettings() {
     return <LocalSpeechSettings computers={computers} onOpenComputer={setChosenNode} />
   }
 
-  const tabs: Array<{ id: string; label: string; online?: boolean; title?: string }> = [
-    { id: '', label: 'This computer', title: selfDevice?.name || undefined },
+  // One dropdown of computers: this one first, then each other computer with its online dot.
+  const options: Array<SelectOption> = [
+    {
+      value: SELF,
+      textValue: 'This computer',
+      // An empty dot keeps its name in line with the other computers' names.
+      label: (
+        <span className="speech-computer-option">
+          <span className="speech-computer-dot" aria-hidden="true" />
+          <span className="speech-computer-option-label">This computer</span>
+        </span>
+      )
+    },
     ...computers.map((computer) => ({
-      id: computer.node,
-      label: computer.name,
-      online: computer.online,
-      title: `${computer.name} (${computer.online ? 'online' : 'offline'})`
+      value: computer.node,
+      textValue: computer.name,
+      label: (
+        <span className="speech-computer-option" title={`${computer.name} (${computer.online ? 'online' : 'offline'})`}>
+          <span className={`speech-computer-dot${computer.online ? ' online' : ' offline'}`} aria-hidden="true" />
+          <span className="speech-computer-option-label">{computer.name}</span>
+        </span>
+      )
     }))
   ]
 
-  const tabId = (id: string): string => `${baseId}-tab-${id || 'self'}`
-  const panelId = `${baseId}-panel`
-
-  const onTabKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
-    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
-    event.preventDefault()
-    const index = tabs.findIndex((tab) => tab.id === activeTab)
-    const nextIndex =
-      event.key === 'Home'
-        ? 0
-        : event.key === 'End'
-          ? tabs.length - 1
-          : (index + (event.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length
-    const nextTab = tabs[nextIndex]
-    setChosenNode(nextTab.id)
-    event.currentTarget.querySelector<HTMLElement>(`[id="${tabId(nextTab.id)}"]`)?.focus()
-  }
-
   return (
     <>
-      <div
-        className="speech-computer-tabs"
-        role="tablist"
-        aria-label="Computers"
-        onKeyDown={onTabKeyDown}
-      >
-        {tabs.map((tab) => {
-          const selected = tab.id === activeTab
-          return (
-            <button
-              key={tab.id || 'self'}
-              id={tabId(tab.id)}
-              type="button"
-              role="tab"
-              aria-selected={selected}
-              aria-controls={panelId}
-              tabIndex={selected ? 0 : -1}
-              title={tab.title}
-              className={`speech-computer-tab${selected ? ' active' : ''}`}
-              onClick={() => setChosenNode(tab.id)}
-            >
-              {tab.online !== undefined && (
-                <span
-                  className={`speech-computer-dot${tab.online ? ' online' : ' offline'}`}
-                  aria-hidden="true"
-                />
-              )}
-              <span className="speech-computer-tab-label">{tab.label}</span>
-            </button>
-          )
-        })}
+      <div className="speech-computer-picker">
+        <Select
+          ariaLabel="Computer"
+          data-testid="speech-computer-select"
+          value={activeTab || SELF}
+          onChange={(value) => setChosenNode(value === SELF ? '' : value)}
+          options={options}
+          title={activeComputer ? undefined : selfDevice?.name || undefined}
+        />
       </div>
-      <div id={panelId} className="speech-computer-panel" role="tabpanel" aria-labelledby={tabId(activeTab)}>
+      <div className="speech-computer-panel">
         {activeComputer ? (
           <RemoteSpeechSettings key={activeComputer.node} computer={activeComputer} />
         ) : (
