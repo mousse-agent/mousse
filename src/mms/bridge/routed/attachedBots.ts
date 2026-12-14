@@ -2,6 +2,7 @@ import type { NodeId } from '../../../shared/net'
 import { qualifyId } from '../../../shared/threadRef'
 import type { RemoteBotChatListener, RemoteBotChats } from './RemoteBotChats'
 import { qualifyBotResult, type BotIdsHere } from './botIds'
+import { qualifyThreadLinks } from '../../../shared/bridge/routedIds'
 import { readBotTalkRow, type BotTalkUsage, type BotTalkUsageEvent } from '../../../shared/bots/personal/talkUsage'
 
 /** The events a window hears of a bot of another computer while it shows its chat, named as this computer names it. */
@@ -184,7 +185,8 @@ export class AttachedBots {
             ...(typeof data.botMessageActivationId === 'string' ? { botMessageActivationId: data.botMessageActivationId } : {}),
             role: data.role,
             ...(typeof data.kind === 'string' ? { kind: data.kind } : {}),
-            ...(typeof data.text === 'string' ? { text: data.text } : {}),
+            // The bot's words as they are written: its plain thread links name threads of its computer (`botIds.ts`).
+            ...(typeof data.text === 'string' ? { text: qualifyThreadLinks(data.text, node) } : {}),
             added: data.added,
             ...(typeof data.timestamp === 'string' ? { timestamp: data.timestamp } : {})
           })

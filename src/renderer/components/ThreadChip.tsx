@@ -8,7 +8,7 @@ import { useReplyPreviews } from '../lib/replyPreviewSetting'
 import { useThreadProjectColors } from '../lib/threadProjectColorsSetting'
 import { useThreadsAwaitingApproval } from '../hooks/useThreadsAwaitingApproval'
 import { useAppStore } from '../stores/appStore'
-import { openLinkedThread } from '../utils/chatLinks'
+import { openLinkedThread, threadMissingText, threadUnreachableText } from '../utils/chatLinks'
 import { isBotStartedThread, isSubagentOfActiveThread, openSubagentThread, showBotSideThread } from '../lib/sideThreadActions'
 import { useUnlistedThread, type UnlistedThread } from '../lib/unlistedThreads'
 import { showToast } from './ui/Toast'
@@ -171,11 +171,11 @@ function ThreadLinkCard({ id, thread, note, anchorRef }: { id: string; thread: T
 }
 
 /** What a click says when the thread cannot be opened. */
-function unreachableText(state: ThreadChipState): string {
+function unreachableText(state: ThreadChipState, threadId: string): string {
   if (state.kind === 'offline') return `${state.computer} is not connected, so this thread cannot be opened now.`
   if (state.kind === 'not-shared') return `${state.computer} no longer shares its threads with this computer.`
-  if (state.kind === 'unknown') return state.checking ? '' : 'This thread can’t be reached now. Click to try again.'
-  return 'That thread is no longer here.'
+  if (state.kind === 'unknown') return state.checking ? '' : `${threadUnreachableText(threadId)} Click to try again.`
+  return threadMissingText(threadId)
 }
 
 /**
@@ -249,7 +249,7 @@ export function ThreadChip({ threadId: linked, label, botId, sender, modelIcon =
     event.preventDefault()
     hideCard()
     if (!openable) {
-      showToast({ key: 'thread-link-missing', message: unreachableText(state) })
+      showToast({ key: 'thread-link-missing', message: unreachableText(state, threadId) })
       return
     }
     if (botId && isBotStartedThread(botId, threadId, thread) && showBotSideThread(botId, threadId, event)) return
@@ -271,7 +271,7 @@ export function ThreadChip({ threadId: linked, label, botId, sender, modelIcon =
       {...(state.kind === 'listed' ? { 'data-status': state.status, ...(state.archived ? { 'data-archived': '' } : {}) } : {})}
       aria-label={openable ? `Open thread ${name}` : name}
       {...(openable ? {} : { 'aria-disabled': true })}
-      {...(card || !unreachableText(state) ? {} : { title: unreachableText(state) })}
+      {...(card || !unreachableText(state, threadId) ? {} : { title: unreachableText(state, threadId) })}
       {...(cardOpen ? { 'aria-describedby': cardId } : {})}
       onPointerEnter={onPointerEnter}
       onPointerLeave={hideCard}

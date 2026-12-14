@@ -47,6 +47,7 @@ import type { BotRouterPort } from '../../protocol/botRouterPort'
 import type { RemoteBotMessage } from '../remote/RemoteBots'
 import { AttachedBots, type AttachedBotEvent } from './attachedBots'
 import { qualifyBotResult, type BotIdsHere } from './botIds'
+import { outgoingMessageText } from '../../../shared/bridge/routedIds'
 import { computerOffline, computerOutdated, notAvailableRemotely, onlyThisComputer, routesForPerson, translateNetError, type ComputerRef } from './computerErrors'
 import type { RemoteBotRegistry, RemoteBotRow } from './RemoteBotRegistry'
 import type { BotSummary } from '../../../shared/bots/personal/chat'
@@ -679,6 +680,12 @@ export class BotRouter implements BotRouterPort {
     const person = PERSON_METHODS.has(method)
     const owner = this.ownerParams(method, row.remote, person ? withoutKey(given, BOT_PERSON_KEY) : given, ref?.id, [...(person ? [BOT_PERSON_KEY] : []), ...(sending ? [BOT_OFFERS_KEY, BOT_OFFER_RUN_KEY] : [])])
     if (person && ctx.connection.clientType === 'gui') owner[BOT_PERSON_KEY] = 'person'
+    // The owner's words name this computer's threads by plain links: named with this computer there, so the bot (and its
+    // reply, read back here) never takes them for threads of its own (`outgoingMessageText`, as for a thread's message).
+    if (sending && typeof owner.text === 'string') {
+      const self = this.selfNode()
+      owner.text = outgoingMessageText(owner.text, { node, ...(self ? { self } : {}) })
+    }
     // This computer takes offered messages (issue #2490): said with the owner's message to a bot's computer that takes the
     // word (`bots.chat.send` version 3), so a chat turn it starts may offer one here; from version 4 it also hears what
     // becomes of them, and a message from the window holding the chat's grant carries a run token the turn's offers
