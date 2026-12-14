@@ -323,6 +323,14 @@ export class MmsBrowserService {
     return () => { this.botTabListeners.delete(listener) }
   }
 
+  /**
+   * Something about a thread's browser that a bot's list entry names changed outside a tab report (the person handed an
+   * in-app tab back to its agent): told as a change of the bot's tabs when the thread is a bot's home thread.
+   */
+  threadBrowserChanged(threadId: string): void {
+    if (this.isBotHome(threadId)) this.botTabsChanged(threadId)
+  }
+
   private botTabsChanged(homeThreadId: string | undefined): void {
     if (homeThreadId === undefined) return
     for (const listener of [...this.botTabListeners]) {

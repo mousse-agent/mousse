@@ -295,6 +295,8 @@ export function registerBrowserMethods(
           if (selected.backend !== 'electron-attached') throw new DomainRpcError('policy_denied', WINDOWLESS_REFUSAL)
           assertAttachedOwner(browser, selected.id, selected.backend, owner.connectionId)
           await browser.sessions.control(viewContext, selected.id, 'agent')
+          // A bot's ask of its owner ended: its entry in the bots list stops naming it.
+          browser.threadBrowserChanged(scope.threadId)
           // A fresh generation fences input made before the agent had the tab again, without needing a screenshot.
           await browser.sessions.observe({ ...viewContext, vision: false }, { sessionId: selected.id, includeScreenshot: false })
           // The session as a window may see it: never its control lease.
