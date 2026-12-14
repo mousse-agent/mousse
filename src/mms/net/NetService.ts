@@ -122,6 +122,7 @@ import { SqliteBridgeAudit } from './store/audit'
 import { SqliteRemoteLists } from './store/remoteLists'
 import { FileBlobStore } from './store/blobs'
 import { FileKeyStore, NetIdentityService, setAsideKeychainNetwork } from './identity'
+import { ComputerIdentity, type ComputerIdentityState } from '../identity/computer'
 import { ProfileTransports } from './transports/manager'
 import { DirectTransport } from './transports/direct'
 import { inboundPrincipal } from './transports/admission'
@@ -411,6 +412,8 @@ const defaults = (): NetConfiguration => ({
 export class NetService {
   private readonly clock: Clock
   private state?: NetRuntime
+  /** This computer's key and id (`src/mms/identity/computer.ts`), loaded at profile startup. Nothing uses it yet. */
+  private readonly computer: ComputerIdentity
   private config = defaults()
   private transport?: ProfileTransports
   private routes?: RouteManagerImpl
@@ -524,9 +527,12 @@ export class NetService {
         gatherMs?: number
         ticketTtlMs?: number
       }
+      /** This computer's key and id, loaded by the profile at startup; a service built alone loads its own. */
+      computer?: ComputerIdentity
     }
   ) {
     this.clock = options.clock ?? systemClock
+    this.computer = options.computer ?? new ComputerIdentity({ profileDir: options.profileDir })
     if (!options.plusLegacyOff) this.hosted = this.createHosted()
   }
   private createHosted(): HostedNet | undefined {
@@ -903,6 +909,12 @@ export class NetService {
         // An engine pairing reaches it only through `authorizeEngine` (a live owner grant, the allowlist, the policy).
         handle: async (_params, context) => this.accessMine(context.caller)
       })
+      // The id was loaded at startup; a `net.db` made just now is where it is recorded.
+      try {
+        this.computer.syncRecord()
+      } catch {
+        // Recorded at the next start; nothing depends on the record yet.
+      }
       this.state = {
         db,
         keys,
@@ -4526,6 +4538,7 @@ export class NetService {
         keystore: existsSync(join(this.options.profileDir, 'net', 'net.db'))
           ? 'unavailable'
           : 'missing',
+        ...this.computerStatus(),
         routes: [],
         peers: [],
         ...(this.lastError ? { error: this.lastError } : {})
@@ -4564,6 +4577,7 @@ export class NetService {
               rosterState: rt.identity.rosterState(self.user)
             }
           : this.unfinishedJoin(rt)),
+        ...this.computerStatus(),
         routes: this.transport?.routes() ?? [],
         transports: this.transport?.statuses() ?? [],
         peers: [...peers.values()],
@@ -4578,6 +4592,20 @@ export class NetService {
         error: error instanceof NetError ? error.code : 'internal'
       }
     }
+  }
+  /**
+   * `computer` and `computerIdentity` of `net.status`. A key that can't be loaded or recorded is left out of the status
+   * rather than failing it: nothing depends on the id yet.
+   */
+  private computerStatus(): Pick<NetStatus, 'computer' | 'computerIdentity'> {
+    let state: ComputerIdentityState
+    try {
+      state = this.computer.load()
+    } catch {
+      return {}
+    }
+    if (state.state === 'ready') return { computer: state.computer }
+    return { ...(state.recorded ? { computer: state.recorded } : {}), computerIdentity: 'missing' }
   }
   private assertInstanceOpen(): void {
     if (this.stopped) throw new NetError('cancelled')

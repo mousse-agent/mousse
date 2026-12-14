@@ -4,6 +4,8 @@ import { parsePrivateKey } from '../bridge/remote/privateStreams'
 import type { NetDatabase } from '../net/store/database'
 import type { AccessPresetFields } from '../../shared/net/accessPresets'
 import { ENGINE_PRESENCE_TABLE } from '../net/presence'
+import type { ComputerId } from '../../shared/ref'
+import { newEnrollment } from './computerProof'
 
 /**
  * Where a pairing is in its life. Only the serving states may call, be served or be read from disk. The `ssh_*`
@@ -57,6 +59,11 @@ export interface EngineSshJournal {
 export interface EnginePeerRow {
   /** This computer's own id for the pairing (`newId('node')`); a re-pair after Remove gets a new one. */
   localId: NodeId
+  /**
+   * This row's own enrollment: random per row (`newEnrollment`), sent and signed in the hello (`computerProof.ts`). A
+   * re-pair makes a new row with a new one, so the other side can tell it from this pairing.
+   */
+  ownEnrollment: string
   endpoint: string
   fingerprint: string
   /** The grant the other computer holds here (its `owner` role on this profile). */
@@ -229,11 +236,15 @@ const ADDED_COLUMNS = [
   'one_way',
   'revoking',
   'stopped_using',
-  'retired'
+  'retired',
+  'own_enrollment',
+  'computer'
 ]
 
 export const isServingState = (state: EnginePeerState): boolean =>
   state !== 'removing' && state !== 'removed' && state !== 'key_replaced'
+/** The states `isServingState` refuses, as an SQL list. */
+const NOT_SERVING = "'removing','removed','key_replaced'"
 
 /** The refusal of a subscribe to a stream another pairing (or v1) already reads. */
 export const streamBoundElsewhere = (): NetError =>
@@ -292,6 +303,21 @@ export class EnginePeerStore {
       for (const column of ADDED_COLUMNS)
         if (!columns.has(column))
           db.database.exec(`ALTER TABLE net_engine_peers ADD COLUMN ${column} TEXT`)
+      // Rows from before enrollments get one each, before any hello signs it.
+      const unenrolled = db.database
+        .prepare('SELECT local_id FROM net_engine_peers WHERE own_enrollment IS NULL')
+        .all()
+      for (const row of unenrolled)
+        db.database
+          .prepare('UPDATE net_engine_peers SET own_enrollment=? WHERE local_id=?')
+          .run(newEnrollment(), String(row.local_id))
+      // At most one serving row per computer (`computers.ts` checks first; this is the backstop).
+      db.database.exec(
+        `CREATE UNIQUE INDEX IF NOT EXISTS net_engine_peers_computer ON net_engine_peers(computer) WHERE computer IS NOT NULL AND state NOT IN (${NOT_SERVING})`
+      )
+      db.database.exec(
+        'CREATE TABLE IF NOT EXISTS legacy_alias(legacy_id TEXT PRIMARY KEY,computer TEXT NOT NULL,source TEXT NOT NULL) STRICT'
+      )
     })
   }
 
@@ -300,8 +326,11 @@ export class EnginePeerStore {
    * takes the id `pendingAccess` reserved for it (and the access saved under it), released in the same transaction,
    * so a stop at any point leaves either the reservation or the row.
    */
-  add(row: Omit<EnginePeerRow, 'localId'> & { localId?: NodeId }, reservedFor?: string): EnginePeerRow {
-    let saved: EnginePeerRow = { ...row, localId: row.localId ?? newId('node') }
+  add(
+    row: Omit<EnginePeerRow, 'localId' | 'ownEnrollment'> & { localId?: NodeId },
+    reservedFor?: string
+  ): EnginePeerRow {
+    let saved: EnginePeerRow = { ...row, localId: row.localId ?? newId('node'), ownEnrollment: newEnrollment() }
     this.db.transaction(() => {
       this.db.charge(1)
       const reserved = reservedFor ? this.reserved(reservedFor) : undefined
@@ -311,7 +340,7 @@ export class EnginePeerStore {
       }
       this.db.database
         .prepare(
-          'INSERT INTO net_engine_peers(local_id,endpoint,fingerprint,grant,name,state,receipt,paired_at,invitation,ticket,arrival,confirmed,addresses,source,approved,share,offered,ssh,link,ways,one_way,revoking,stopped_using) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)'
+          'INSERT INTO net_engine_peers(local_id,endpoint,fingerprint,grant,name,state,receipt,paired_at,invitation,ticket,arrival,confirmed,addresses,source,approved,share,offered,ssh,link,ways,one_way,revoking,stopped_using,own_enrollment) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)'
         )
         .run(
           saved.localId,
@@ -336,7 +365,8 @@ export class EnginePeerStore {
           saved.ways ?? null,
           columnValue('oneWay', saved.oneWay || null),
           saved.revoking ?? null,
-          columnValue('stoppedUsing', saved.stoppedUsing || null)
+          columnValue('stoppedUsing', saved.stoppedUsing || null),
+          saved.ownEnrollment
         )
     })
     return saved
@@ -675,6 +705,56 @@ export class EnginePeerStore {
     return swept
   }
 
+  /**
+   * The computer a row was proven by. Only `computers.ts` reads and writes the `computer` column and `legacy_alias`, so
+   * pairing ids and computer ids are joined in one place.
+   */
+  computerColumn(localId: NodeId): ComputerId | undefined {
+    const row = this.db.database.prepare('SELECT computer FROM net_engine_peers WHERE local_id=?').get(localId)
+    return typeof row?.computer === 'string' ? (row.computer as ComputerId) : undefined
+  }
+
+  /** The computer `legacy_alias` names for an old id (`computers.ts` only). */
+  legacyAlias(legacyId: string): ComputerId | undefined {
+    const row = this.db.database.prepare('SELECT computer FROM legacy_alias WHERE legacy_id=?').get(legacyId)
+    return row ? (row.computer as ComputerId) : undefined
+  }
+
+  /** The serving row proven by `computer` (`computers.ts` only). */
+  servingByComputer(computer: ComputerId): NodeId | undefined {
+    const row = this.db.database
+      .prepare(`SELECT local_id FROM net_engine_peers WHERE computer=? AND state NOT IN (${NOT_SERVING})`)
+      .get(computer)
+    return row ? (row.local_id as NodeId) : undefined
+  }
+
+  /**
+   * Runs `work` in one transaction with the `computer` column and `legacy_alias` (`computers.ts` only): `set` pins a
+   * row's computer, `alias` reads and inserts an alias.
+   */
+  computerTransaction<T>(
+    work: (tx: {
+      set(localId: NodeId, computer: ComputerId): void
+      alias(legacyId: string): { computer: ComputerId; source: string } | undefined
+      addAlias(legacyId: string, computer: ComputerId, source: string): void
+    }) => T
+  ): T {
+    const database = this.db.database
+    return this.db.transaction(() => {
+      this.db.charge(3)
+      return work({
+        set: (localId, computer) =>
+          void database.prepare('UPDATE net_engine_peers SET computer=? WHERE local_id=?').run(computer, localId),
+        alias: (legacyId) => {
+          const row = database.prepare('SELECT computer,source FROM legacy_alias WHERE legacy_id=?').get(legacyId)
+          return row ? { computer: row.computer as ComputerId, source: String(row.source) } : undefined
+        },
+        addAlias: (legacyId, computer, source) =>
+          void database.prepare('INSERT INTO legacy_alias VALUES(?,?,?)').run(legacyId, computer, source)
+      })
+    })
+  }
+
   /** The pairing a stream is read from, if it is bound to one. */
   binding(stream: StreamId): NodeId | undefined {
     return this.db.database
@@ -770,6 +850,7 @@ function toRow(row: Record<string, unknown>): EnginePeerRow {
     retired = readRetired(row.retired)
   return {
     localId: row.local_id as NodeId,
+    ownEnrollment: String(row.own_enrollment ?? ''),
     endpoint: String(row.endpoint),
     fingerprint: String(row.fingerprint),
     grant: String(row.grant),
