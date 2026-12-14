@@ -255,6 +255,7 @@ async function start(id: string): Promise<void> {
   attempts.set(id, attempt)
   // A shell started again starts on a clear screen.
   views.get(id)?.terminal.reset()
+  views.get(id)?.newShell()
   patch(id, { state: 'starting', ptyId: undefined, failure: undefined, error: undefined })
   const stale = () => attempts.get(id) !== attempt || !useBotTerminals.getState().terminals[id]
   try {

@@ -495,8 +495,12 @@ export function ProjectTerminalPanel() {
       ? new ResizeObserver(() => { if (!offScreen(container)) fitTerminal(activePtyId, false) })
       : null
     sizes?.observe(container)
+    // Only the pane and the elements holding it can hide it: each is watched alone, never the page's whole tree, so
+    // work elsewhere (chat, other panes, the xterm's own drawing) costs nothing here.
     const attributes = new MutationObserver(check)
-    attributes.observe(document.body, { attributes: true, attributeFilter: ['hidden', 'inert', 'style', 'class'], subtree: true })
+    for (let node: HTMLElement | null = container; node; node = node.parentElement) {
+      attributes.observe(node, { attributes: true, attributeFilter: ['hidden', 'inert', 'style'] })
+    }
     return () => {
       sizes?.disconnect()
       attributes.disconnect()

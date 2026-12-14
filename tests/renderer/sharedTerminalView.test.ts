@@ -6,21 +6,23 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 // xterm draws on a canvas jsdom lacks: this one records what reaches each xterm and whether it was disposed.
 /** What FitAddon proposes; a view laid out at no size proposes nothing, or nonsense. */
 const fitSize: { current: { cols: number; rows: number } | undefined } = { current: { cols: 80, rows: 24 } }
-const xterms: Array<{ written: string[]; disposed: boolean; input?: (data: string) => void }> = []
+const xterms: Array<{ written: string[]; disposed: boolean; focused: number; input?: (data: string) => void }> = []
 vi.mock('@xterm/xterm', () => ({
   Terminal: class {
     rows = 24
     options = {}
-    record = { written: [] as string[], disposed: false, input: undefined as ((data: string) => void) | undefined }
+    record = { written: [] as string[], disposed: false, focused: 0, input: undefined as ((data: string) => void) | undefined }
     constructor() { xterms.push(this.record) }
-    loadAddon() {}
+    addons: Array<{ activate?(t: unknown): void; dispose?(): void }> = []
+    // As xterm does: an addon starts when loaded and ends with the terminal.
+    loadAddon(addon: { activate?(t: unknown): void; dispose?(): void }) { this.addons.push(addon); addon.activate?.(this) }
     open(parent: HTMLElement) { parent.appendChild(document.createElement('div')).className = 'xterm' }
     onData(cb: (data: string) => void) { this.record.input = cb; return { dispose() {} } }
-    focus() {}
+    focus() { this.record.focused++ }
     refresh() {}
     reset() {}
     write(data: string) { this.record.written.push(data) }
-    dispose() { this.record.disposed = true }
+    dispose() { this.record.disposed = true; for (const addon of this.addons) addon.dispose?.() }
   }
 }))
 vi.mock('@xterm/addon-fit', () => ({ FitAddon: class { fit() {} proposeDimensions() { return fitSize.current } } }))
@@ -243,6 +245,87 @@ describe('the shared terminal view', () => {
     expect(pty.kill).toHaveBeenCalledTimes(1)
     expect(pty.kill).toHaveBeenCalledWith('pty-a', 't1')
     expect(undisposed()).toBe(0)
+  })
+
+  it('does no visibility work for unrelated changes elsewhere in the page, and stops watching when it unmounts', async () => {
+    // Every attribute change a panel's observer is told about, counted outside the module.
+    let notified = 0
+    const Real = globalThis.MutationObserver
+    const live = new Set<MutationObserver>()
+    globalThis.MutationObserver = class extends Real {
+      constructor(cb: MutationCallback) { super((records, observer) => { notified += records.length; cb(records, observer) }); live.add(this) }
+      disconnect() { live.delete(this); super.disconnect() }
+    } as typeof MutationObserver
+    try {
+      const chat = document.createElement('div')
+      document.body.appendChild(chat)
+      oneTab()
+      await keptPanel(true)
+      await flush()
+      const xterm = xterms[0]!
+      pty.resize.mockClear()
+      for (let i = 0; i < 100; i++) {
+        chat.className = `message-${i}`
+        chat.style.opacity = String(i / 100)
+        host.firstElementChild!.querySelector('.xterm')!.setAttribute('style', `width:${i}px`)
+      }
+      await flush()
+      expect(notified).toBe(0)
+      expect(pty.resize).not.toHaveBeenCalled()
+      expect(xterm.written).toEqual([])
+
+      // Its own pane going inert and back is still seen, and refits once.
+      fitSize.current = { cols: 90, rows: 20 }
+      await keptPanel(false)
+      await keptPanel(true)
+      await flush()
+      expect(notified).toBeGreaterThan(0)
+      expect(pty.resize.mock.calls).toEqual([['pty-a', 90, 20, 't1']])
+
+      act(() => root.unmount())
+      root = createRoot(host)
+      expect([...live].length).toBe(0)
+    } finally {
+      globalThis.MutationObserver = Real
+    }
+  })
+
+  it('tells a shell its size once per change, and a restarted bot shell again; a picked tab gets focus', async () => {
+    await mountPanel([
+      { id: 'a', ownerThreadId: 't1', ptyId: 'pty-a', cwd: '/work/app', title: 'Terminal', exited: false },
+      { id: 'b', ownerThreadId: 't1', ptyId: 'pty-b', cwd: '/work/app', title: 'Terminal', exited: false }
+    ], 'a')
+    await flush()
+    pty.resize.mockClear()
+    for (let i = 0; i < 5; i++) {
+      await act(async () => { window.dispatchEvent(new Event('resize')) })
+      await flush()
+    }
+    expect(pty.resize).not.toHaveBeenCalled()
+    fitSize.current = { cols: 81, rows: 24 }
+    await act(async () => { window.dispatchEvent(new Event('resize')) })
+    await flush()
+    expect(pty.resize.mock.calls).toEqual([['pty-a', 81, 24, 't1']])
+
+    const before = xterms[1]!.focused
+    await act(async () => { useAppStore.getState().setActiveProjectTerminalTab('t1', 'b') })
+    await flush()
+    expect(xterms[1]!.focused).toBeGreaterThan(before)
+    expect(document.activeElement).not.toBeNull()
+
+    const id = useBotTerminals.getState().open('bot-1', null)
+    await flush()
+    const botHost = document.createElement('div')
+    document.body.appendChild(botHost)
+    const detach = attachBotTerminal(id, botHost)
+    await flush()
+    expect(bot.resize).toHaveBeenCalledTimes(1)
+    await exit(useBotTerminals.getState().terminals[id]!.ptyId!, 'x')
+    useBotTerminals.getState().restart(id)
+    await flush()
+    expect(bot.resize).toHaveBeenCalledTimes(2)
+    expect((bot.resize.mock.calls[1] as unknown[])[1]).toBe('bot-pty-2')
+    detach()
   })
 
   it('never focuses or sizes a terminal under an inert or hidden ancestor', async () => {

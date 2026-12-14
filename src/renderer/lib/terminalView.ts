@@ -17,6 +17,8 @@ export interface TerminalView {
   mount(host: HTMLElement): void
   /** Fits the xterm to its wrapper and tells the shell the new size; a no-op while it is not on the page. */
   fit(): void
+  /** A new shell runs in this view (a restart): its size is told again on the next fit. */
+  newShell(): void
   /** Focuses the xterm when it is on screen to use; never a hidden, inert or disposed one. */
   focus(): void
   write(data: string): void
@@ -68,6 +70,8 @@ export function createTerminalView(options: TerminalViewOptions): TerminalView {
   terminal.onData((data) => options.onInput(data))
   let opened = false
   let disposed = false
+  /** The size last told to the shell; forgotten when a new shell starts in this view (`newShell`). */
+  let sent: { cols: number; rows: number } | undefined
   live++
 
   const view: TerminalView = {
@@ -89,7 +93,13 @@ export function createTerminalView(options: TerminalViewOptions): TerminalView {
       const dims = fitAddon.proposeDimensions()
       if (!dims || !usable(dims.cols, dims.rows)) return
       fitAddon.fit()
+      // The shell already has this size: telling it again is needless work on both ends.
+      if (sent && sent.cols === dims.cols && sent.rows === dims.rows) return
+      sent = { cols: dims.cols, rows: dims.rows }
       options.onResize(dims.cols, dims.rows)
+    },
+    newShell() {
+      sent = undefined
     },
     focus() {
       if (!disposed && opened && !offScreen(wrapper)) terminal.focus()
