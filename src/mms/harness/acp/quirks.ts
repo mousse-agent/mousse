@@ -38,6 +38,12 @@ export interface AcpQuirks {
    * held back while it streams (`acpVerificationReply`, `mayBeNoticeReply`).
    */
   verificationNotice?: boolean
+  /**
+   * The agent answers a prompt whose model request failed mid-turn with its notice as the reply's last line
+   * ("⚠ NOT_FOUND (code 404): Requested entity was not found.", Antigravity `agy` 1.5) and ends it normally: that
+   * reply is the provider's failure (`acpErrorNoticeReply`).
+   */
+  errorNotice?: boolean
 }
 
 export const NO_QUIRKS: Readonly<AcpQuirks> = Object.freeze({})

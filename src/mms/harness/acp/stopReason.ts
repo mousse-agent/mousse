@@ -1,5 +1,5 @@
 import { AppError, knownAppError } from '../../../shared/errors'
-import { providerReportedError, usageLimitError } from '../../orchestrator/providerErrors'
+import { providerReportedError, providerStatusError, usageLimitError } from '../../orchestrator/providerErrors'
 import { VERIFICATION_REQUIRED_CODE } from '../../../shared/harness/verification'
 
 /**
@@ -86,6 +86,26 @@ export function acpQuotaReply(reply: string, provider: string | undefined, nowMs
   const notice = quotaNotice(reply)
   if (!notice) return undefined
   return quotaLimit(notice, provider, undefined, nowMs) ?? providerReportedError(notice, { status: 429, ...(provider ? { provider } : {}) })
+}
+
+/**
+ * The notice agy writes as its reply's last line when a model request failed mid-turn, then ends the prompt normally
+ * (agy 1.5.30, `\n⚠ NOT_FOUND (code 404): Requested entity was not found.\n`): the sign, Google's status name, its
+ * HTTP code and Google's message. The sign starts its line: an indented one is a quote in a code block.
+ */
+const ERROR_NOTICE = /(?:^|\n)⚠️?[^\S\n]*([A-Z][A-Z_]*) \(code ([45]\d{2})\):[^\S\n]*([^\n]*?)\s*$/
+
+/**
+ * A prompt agy ended normally whose reply ends with its notice that a model request failed: never an answer (a bot would
+ * post it as its reply), the provider's failure, with its status and message. A spent quota in that form pauses the run
+ * as `acpQuotaLimit` reads it. A notice quoted inside a line is an answer. Undefined for any other reply.
+ */
+export function acpErrorNoticeReply(reply: string, provider: string | undefined, nowMs: number = Date.now()): AppError | undefined {
+  const match = ERROR_NOTICE.exec(reply)
+  if (!match) return undefined
+  const [, name, code, message] = match
+  const text = `${name} (code ${code}): ${message}`
+  return acpQuotaLimit(text, provider, undefined, nowMs) ?? providerStatusError(Number(code), message || name!, { ...(provider ? { provider } : {}), cause: new Error(text) })
 }
 
 function quotaLimit(text: string, provider: string | undefined, cause: unknown, nowMs: number): AppError | undefined {
