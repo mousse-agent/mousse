@@ -96,6 +96,23 @@
       "expiresAt": "2026-12-14T09:58:03.012Z"
     },
     {
+      "task": "fix-computer-names-in-thread-links",
+      "session": "animatrix-k-1b1636",
+      "machine": "animatrix-k",
+      "branch": "fix-computer-names-in-thread-links",
+      "paths": [
+        "src/shared/bridge/routedIds.ts",
+        "src/shared/bridge/nodeNames.ts",
+        "src/mms/bridge/routed",
+        "src/mms/net/NetService.ts",
+        "src/mms/netEngine/NetEngineService.ts",
+        "src/mms/orchestrator/RemoteLaunchedThreads.ts",
+        "src/mms/orchestrator/RemoteSubagents.ts"
+      ],
+      "claimedAt": "2026-12-14T13:37:12.567Z",
+      "expiresAt": "2026-12-14T15:37:12.567Z"
+    },
+    {
       "task": "fix-model-picker-instance",
       "session": "animatrix-k-2e8982",
       "machine": "animatrix-k",
