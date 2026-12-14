@@ -273,17 +273,6 @@
       "expiresAt": "2026-12-13T20:18:28.121Z"
     },
     {
-      "task": "ref-parser",
-      "session": "animatrix-k-9f70a6",
-      "machine": "animatrix-k",
-      "branch": "ref-parser",
-      "paths": [
-        "src/shared/ref.ts"
-      ],
-      "claimedAt": "2026-12-14T19:44:37.881Z",
-      "expiresAt": "2026-12-14T21:44:37.881Z"
-    },
-    {
       "task": "secret-requests-remote-answer",
       "session": "animatrix-k-e07908",
       "machine": "animatrix-k",
