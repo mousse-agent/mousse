@@ -949,3 +949,79 @@ describe('a read answered after a newer state', () => {
     }
   })
 })
+
+describe('Show while the stream and the answer cross', () => {
+  const state = () => useThreadBrowserStore.getState()
+  const B = 'tab_2'
+  const url = 'https://example.test/tab_2'
+  // As the host sends them: the new tab named with a placeholder page key, then its document's key and picture unnamed.
+  const placeholder = { url, title: 'Page tab_2', pageKey: JSON.stringify([B, url, null]) }
+  const loaded = { url, title: 'Page tab_2', pageKey: JSON.stringify([B, url, 'document-B']) }
+  const offer = ['show', 'new', 'close'] as const
+  const watchId = () => calls.find((call) => call.method === 'browser.view.watch')!.params.watchId as string
+  const push = (event: Partial<ThreadBrowserFrameEvent>) => act(() => pushFrame!({ threadId: 'thread_a', watchId: watchId(), ...event }))
+  const picture = (data: string, pageKey: string) => ({ data, mimeType: 'image/jpeg' as const, width: 1, height: 1, at: Date.now(), pageKey })
+  const alert = () => host.querySelector('[role=alertdialog]')
+
+  it.each(['before', 'after'] as const)('takes B\'s first picture when the stream names B %s the Show answer', async (order) => {
+    await openView()
+    view = { ...view, tab: placeholder }
+    if (order === 'before') push({ tabId: B, tab: placeholder, tabOperations: [...offer] })
+    await act(async () => { await state().tab('thread_a', { op: 'show', tabId: B }) })
+    if (order === 'after') push({ tabId: B, tab: placeholder, tabOperations: [...offer] })
+    push({ tab: loaded, tabOperations: [...offer] })
+    push({ frame: picture('QkJC', loaded.pageKey) })
+    expect(state().views.thread_a?.tabId).toBe(B)
+    expect(state().views.thread_a?.frame?.data).toBe('QkJC')
+    expect(state().views.thread_a?.tab?.pageKey).toBe(loaded.pageKey)
+  })
+
+  it.each(['before', 'after'] as const)('never shows A\'s alert over B, when it arrives %s the Show answer', async (order) => {
+    await openView()
+    if (order === 'before') {
+      push({ dialog: { type: 'alert', message: 'A only' }, tabOperations: [...offer] })
+      expect(alert()?.textContent).toContain('A only')
+    }
+    view = { ...view, tab: placeholder }
+    await act(async () => { await state().tab('thread_a', { op: 'show', tabId: B }) })
+    if (order === 'after') push({ dialog: { type: 'alert', message: 'A only' }, tabOperations: [...offer] })
+    expect(alert()).toBeNull()
+    push({ tabId: B, tab: placeholder, tabOperations: [...offer] })
+    push({ frame: picture('QkJC', loaded.pageKey) })
+    expect(state().views.thread_a?.frame?.data).toBe('QkJC')
+    expect(alert()).toBeNull()
+    expect(state().views.thread_a?.dialog).toBeUndefined()
+  })
+
+  it('never shows A\'s file request over B, and takes B\'s own once the stream is on B', async () => {
+    await openView()
+    await act(async () => { await state().takeOver('thread_a') })
+    await act(async () => { await state().tab('thread_a', { op: 'show', tabId: B }) })
+    push({ chooser: { multiple: false, site: 'a.example' }, tabOperations: [...offer] })
+    expect(state().views.thread_a?.chooser).toBeUndefined()
+    push({ tabId: B, tab: placeholder, tabOperations: [...offer] })
+    push({ chooser: { multiple: true, site: 'b.example' }, tabOperations: [...offer] })
+    expect(state().views.thread_a?.chooser).toEqual({ multiple: true, site: 'b.example' })
+  })
+
+  it('keeps a prompt of the shown tab, and drops the last tab\'s when the host moves to another (controls)', async () => {
+    await openView()
+    push({ tabId: 'tab_1', tabOperations: [...offer] })
+    push({ dialog: { type: 'confirm', message: 'Still A' }, tabOperations: [...offer] })
+    expect(state().views.thread_a?.dialog?.message).toBe('Still A')
+    // The agent moves the browser to B by itself: A's dialog goes with A.
+    push({ tabId: B, tab: placeholder, tabOperations: [...offer] })
+    expect(state().views.thread_a?.tabId).toBe(B)
+    expect(state().views.thread_a?.dialog).toBeUndefined()
+    push({ dialog: { type: 'alert', message: 'B asks' }, tabOperations: [...offer] })
+    expect(state().views.thread_a?.dialog?.message).toBe('B asks')
+  })
+
+  it('a lost hold still ends at once while the Show is unconfirmed', async () => {
+    await openView()
+    await act(async () => { await state().takeOver('thread_a') })
+    await act(async () => { await state().tab('thread_a', { op: 'show', tabId: B }) })
+    push({ holdEnded: 'expired', holder: 'bot', control: 'bot' })
+    expect(state().holds.thread_a).toBeUndefined()
+  })
+})

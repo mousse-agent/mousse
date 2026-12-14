@@ -187,6 +187,11 @@ const refusesViewId = (cause: unknown) => String((cause as { code?: unknown } | 
 const samePage = (a: WatchedBrowserPageSize | undefined, b: WatchedBrowserPageSize | undefined) =>
   a === b || Boolean(a && b && a.width === b.width && a.height === b.height && a.scale === b.scale)
 
+/** What a pushed update says of one page (of the tab it is about), not of the whole browser. */
+const PAGE_FIELDS = ['dialog', 'chooser', 'cursor', 'focus', 'loading', 'problem', 'behind', 'tab'] as const
+/** What a view keeps of the shown tab's page: it goes when another tab is shown. */
+const PAGE_STATE = ['dialog', 'chooser', 'cursor', 'focus', 'loading', 'problem', 'behind'] as const
+
 /** Older daemons leave the key out. Keep the address and tab known when the picture arrived. */
 export function watchedPageKey(view: Pick<WatchedBrowserView, 'tab' | 'tabId'>): string {
   return view.tab?.pageKey ?? JSON.stringify([view.tabId, view.tab?.url])
@@ -344,6 +349,8 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
   const chosen = new Map<string, { tabId: string; leftKey?: string }>()
   const tabPages = new Map<string, Map<string, string>>()
   const pictured = new Map<string, string>()
+  /** Per browser, the tab the ordered stream last named (`tabId`): an event that names none is about it. */
+  const streamTab = new Map<string, string>()
   /** The tab operation the store's `busy` waits for now, and its browser: only that one's end (or loss) clears it. */
   let busyFor: { key: string; turn: number } | undefined
 
@@ -830,6 +837,7 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
     if (stalled) {
       chosen.delete(key)
       tabPages.delete(key)
+      streamTab.delete(key)
     }
     // A stall or a lost hold is the newest word on this browser: a read sent before it is not taken after it.
     if (stalled || event.holdEnded) decided.set(key, ++clock)
@@ -850,16 +858,31 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
       if (event.tabs) forgetClosed(key, { tabs: event.tabs } as Pick<V, 'tabs'>)
       learnPage(key, event.tabId, event.tab?.pageKey)
       learnPage(key, event.tabId, event.frame?.pageKey)
+      // The ordered stream is on the tab it names, whatever the person chose since.
+      if (event.tabId !== undefined) streamTab.set(key, event.tabId)
+      else learnPage(key, streamTab.get(key), event.tab?.pageKey)
       const want = chosen.get(key)?.tabId
       // Closed (its last tab closed, as the host answered): what the stream still says of its pages is late.
-      if (before.open === false) {
-        const { frame: _late, tab: _tab, tabId: _tabId, ...rest } = event
+      if (before.open === false || (want !== undefined && event.tabId !== undefined && event.tabId !== want)) {
+        const { frame: _late, tabId: _tabId, ...rest } = event
+        for (const field of PAGE_FIELDS) delete rest[field]
         event = rest as E
-      } else if (want !== undefined && event.tabId !== undefined && event.tabId !== want) {
-        const { frame: _late, tab: _tab, tabId: _tabId, ...rest } = event
-        event = rest as E
-      } else if (event.frame) {
-        const of = pictureTab(key, event.tabId, event.frame.pageKey)
+      } else {
+        // The tab this event is about: its own id, else the tab the ordered stream last named (an event without an id is
+        // about that tab), else, before the stream named any, the tab its picture's page key was last seen on.
+        const onTab = event.tabId ?? streamTab.get(key)
+        // What belongs to one page (its dialog, file request, cursor, focus, loading, problem, address) is taken only for
+        // the tab shown, or the one the person chose; while the stream has not reached that choice, it is the old tab's.
+        const target = want ?? before.tabId
+        if (event.tabId === undefined && PAGE_FIELDS.some((field) => event[field] !== undefined) && (want !== undefined ? onTab !== want : onTab !== undefined && onTab !== target)) {
+          const rest = { ...event }
+          for (const field of PAGE_FIELDS) delete rest[field]
+          event = rest
+        }
+      }
+      if (event.frame && before.open !== false && !(want !== undefined && event.tabId !== undefined && event.tabId !== want)) {
+        const known = event.tabId ?? streamTab.get(key)
+        const of = known ?? pictureTab(key, undefined, event.frame.pageKey)
         const shown = event.tabId ?? before.tabId
         const fits = want !== undefined ? fitsChoice(key, before, of, event.frame.pageKey) : of === undefined || of === shown
         if (!fits) {
@@ -892,6 +915,9 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
       // `[]` too: the view may use no tab operation now.
       if (event.tabOperations) next.tabOperations = event.tabOperations
       if (pilot) {
+        // Another tab shown: what belonged to the last tab's page goes with it, unless this event says it of the new one.
+        if (previous.tabId && next.tabId !== previous.tabId)
+          for (const field of PAGE_STATE) if (event[field] === undefined) delete next[field as keyof V]
         if (!event.frame && next.frame && next.tabId && pictured.get(key) !== undefined && pictured.get(key) !== next.tabId) delete next.frame
         if (event.frame) setPictured(key, framesTab ?? next.tabId)
       }
@@ -956,6 +982,8 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
     if (!watch) {
       watch = { watchId: `w${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36)}`, width: need.width, fps: need.fps, retryMs: RETRY_MS, stopped: false }
       watches.set(key, watch)
+      // A new stream: which tab its events are about is learned from it again.
+      streamTab.delete(key)
       unsubscribeFrames ??= subscribeFrames(onFrame)
     }
     watch.width = need.width
