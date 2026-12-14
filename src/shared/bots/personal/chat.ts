@@ -299,6 +299,8 @@ export interface BotSummary {
    * services, which save none.
    */
   facePicture?: { key?: string }
+  /** The bot's open browser tab, while it has one: the page's title, its host only, and `asks` while the bot asked the owner to act in that tab. Absent from older services and while no tab is open. */
+  browser?: BotBrowserTabSummary
   /**
    * The computer it lives on, when that is another of the owner's computers: the viewing computer adds it to the bots
    * it lists from there (`bots.remote.list`), whose ids are qualified (`<node>:<botId>`). `offline`: that computer
@@ -308,6 +310,16 @@ export interface BotSummary {
    * setup stays greyed and says so. Absent for this computer's own bots.
    */
   lives?: { node: string; name: string; level?: 'full'; offline?: true; levelProblem?: ComputerFailureKind | 'unknown' }
+}
+
+/**
+ * A bot's open browser tab as its list entry carries it (`BotSummary.browser`): the page's title and its host alone
+ * (`''` for a page with none, such as about:blank), never its address. `asks` is not sent yet.
+ */
+export interface BotBrowserTabSummary {
+  title: string
+  site: string
+  asks?: string
 }
 
 /** How many of a bot's tasks its summary carries. */
