@@ -145,7 +145,7 @@ function plusError(error: unknown): NetError {
  */
 export class EnginePlus {
   private plus?: NetEnginePlus
-  /** The paid relay as the helper last said; shown once `plus.status` has said whether this computer is signed in. */
+  /** The Plus relay as the helper last said; shown once `plus.status` has said whether this computer is signed in. */
   private relay?: NetEnginePlus['relay']
   /** The Plus address the helper uses (`plus.status`'s `url`): a sign-in page must be on it. */
   private origin?: string
@@ -270,7 +270,7 @@ export class EnginePlus {
         return this.setRelay({ ...(interactive ? { interactive } : {}), ...(bulk ? { bulk } : {}) })
       }
       case 'plus.relay.paused': {
-        // Copies over the paid relay pause and resume on their own; the window shows a line, never a prompt.
+        // Copies over the Plus relay pause and resume on their own; the window shows a line, never a prompt.
         const relay = { ...this.relay }
         const cls =
           event.class === 'bulk'
@@ -305,7 +305,7 @@ export class EnginePlus {
     }
   }
 
-  /** The paid relay's state; it shows with the Plus state, never in place of it (nothing here says signed in). */
+  /** The Plus relay's state; it shows with the Plus state, never in place of it (nothing here says signed in). */
   private setRelay(relay: NonNullable<NetEnginePlus['relay']>): void {
     this.relay = relay
     if (this.plus) this.plus = { ...this.plus, relay }

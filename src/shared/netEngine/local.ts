@@ -617,7 +617,7 @@ export type NetEngineJoinProbe =
   | { reachable: null; reason: string }
   | { reachable: false; reason: string }
 
-/** One class of the paid relay (typing, or copies) as the helper's blocks stand. */
+/** One class of the Plus relay (typing, or copies) as the helper's blocks stand. */
 export interface NetEngineRelayClass {
   /** `funded`: blocks are held; `paused`: its refill failed or is late (copies only); `unfunded`: none held. */
   state: 'funded' | 'paused' | 'unfunded'
@@ -656,7 +656,7 @@ export interface NetEnginePlus {
   interactive?: NetEnginePlusPool
   /** Plus can't be reached since this time (Unix seconds). */
   unreachableSince?: number
-  /** The paid relay, per class, while this computer uses one. */
+  /** The Plus relay, per class, while this computer uses one. */
   relay?: { interactive?: NetEngineRelayClass; bulk?: NetEngineRelayClass }
 }
 
