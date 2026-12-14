@@ -21,6 +21,7 @@ const { EngineDevicesSection, mousseIdPlacement } = await import(
   '../../src/renderer/components/netEngine/EngineDevicesSection'
 )
 const { removalText } = await import('../../src/renderer/components/netEngine/plusRows')
+const { accountLine, phoneName } = await import('../../src/renderer/components/netEngine/AccountPhonesGroup')
 
 const phone: NetEngineDevice = { node: 'n1', name: 'Phone', shortId: 'a1b2c3d4', state: 'connected', online: true }
 const LINKED: NetEnginePlus = {
@@ -385,6 +386,86 @@ describe('Mousse ID (legacy) next to Mousse Plus', () => {
     expect(mousseIdPlacement({ available: true, plusFirst: false, signedIn: false })).toBe('top')
     expect(mousseIdPlacement({ available: false, plusFirst: true, signedIn: true })).toBe('hidden')
     expect(mousseIdPlacement({ available: false, plusFirst: false, signedIn: false })).toBe('hidden')
+  })
+})
+
+describe('Phones on your Plus account', () => {
+  const PIXEL = 'aa'.repeat(32)
+  const IPAD = 'bb'.repeat(32)
+  const ACCOUNT = {
+    state: 'active' as const,
+    notAfter: 1_900_000_000,
+    phones: [
+      { identity: PIXEL, platform: 'android', name: 'Pixel 9', connected: true, paired: false },
+      { identity: IPAD, platform: 'ios', connected: false, paired: true, joinedAt: 1_800_000_000_000 }
+    ]
+  }
+  const group = () => host.querySelector('[data-settings-anchor="devices-account-phones"]')
+
+  it('lists each phone with its name, platform and whether it is connected, after Mousse Plus', async () => {
+    daemon({ plus: LINKED, account: ACCOUNT })
+    await mount()
+    const anchors = [...host.querySelectorAll('[data-settings-anchor]')].map((item) => item.getAttribute('data-settings-anchor'))
+    expect(anchors.indexOf('devices-account-phones')).toBe(anchors.indexOf('account-mousse-plus') + 1)
+    const card = group()!
+    expect(card.textContent).toContain('Phones on your Plus account')
+    expect(card.querySelector('[data-account-status]')?.textContent).toBe('Full access from your Plus account')
+    expect(card.querySelector(`[data-account-phone="${PIXEL}"]`)?.textContent).toBe('Connected')
+    expect(card.textContent).toContain('Pixel 9')
+    expect(card.querySelector(`[data-account-phone="${IPAD}"]`)?.textContent).toBe('Not connected · Also paired · New')
+    expect(card.textContent).toContain('iPhone')
+  })
+
+  it('offers no Remove for a phone the account lets in, only its dashboard', async () => {
+    const d = daemon({ plus: LINKED, account: ACCOUNT })
+    await mount()
+    const labels = [...group()!.querySelectorAll('button')].map((item) => item.getAttribute('aria-label') ?? item.textContent)
+    expect(labels).toEqual(['Manage Pixel 9 in dashboard', 'Manage iPhone in dashboard'])
+    expect(labels.some((label) => /remove|block/i.test(label ?? ''))).toBe(false)
+    await click(group()!.querySelector('button'))
+    expect(d.openLoginUrl).toHaveBeenCalledWith('https://dash.mousse.work')
+  })
+
+  it('says when there are no phones yet', async () => {
+    daemon({ plus: LINKED, account: { state: 'active', phones: [] } })
+    await mount()
+    expect(group()?.textContent).toContain('No phones yet.')
+  })
+
+  it.each([
+    ['off', { state: 'off' as const, phones: [] }],
+    ['signed out', { state: 'signed_out' as const, phones: [] }],
+    ['not offered by the helper', undefined]
+  ])('shows nothing while account access is %s', async (_name, account) => {
+    daemon({ plus: LINKED, ...(account ? { account } : {}) })
+    await mount()
+    expect(group()).toBeNull()
+  })
+
+  it('words each state of account access, with its tone', () => {
+    const now = 1_800_000_000_000
+    expect(accountLine({ state: 'active', phones: [] }, now)).toEqual({ line: 'Full access from your Plus account', tone: 'ok' })
+    const offline = accountLine({ state: 'error', why: 'unreachable', notAfter: now / 1000 + 3600, phones: [] }, now)
+    expect(offline.tone).toBe('warn')
+    expect(offline.line).toMatch(/^Can't reach Mousse Plus\. Phones keep access until .+\.$/)
+    expect(accountLine({ state: 'error', notAfter: now / 1000 - 1, phones: [] }, now)).toEqual({
+      line: "Can't reach Mousse Plus. Phones on your account can't connect.",
+      tone: 'danger'
+    })
+    expect(accountLine({ state: 'error', why: 'account state lost: link Plus again', phones: [] }, now)).toEqual({
+      line: 'Sign in to Mousse Plus again to let your phones in.',
+      tone: 'danger'
+    })
+    expect(accountLine({ state: 'key_changed', phones: [] }, now).tone).toBe('danger')
+    expect(accountLine({ state: 'unsupported', phones: [] }, now).tone).toBe('muted')
+  })
+
+  it('names a phone by its grant name, else by its platform', () => {
+    const phone = { identity: PIXEL, connected: false, paired: false }
+    expect(phoneName({ ...phone, platform: 'android', name: 'Pixel 9' })).toBe('Pixel 9')
+    expect(phoneName({ ...phone, platform: 'android', name: 'android' })).toBe('Android phone')
+    expect(phoneName({ ...phone, platform: 'ios' })).toBe('iPhone')
+    expect(phoneName({ ...phone, platform: '' })).toBe('Phone')
   })
 })
 

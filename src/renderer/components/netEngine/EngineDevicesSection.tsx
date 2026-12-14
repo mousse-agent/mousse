@@ -46,6 +46,7 @@ import { AccessPanel, showsLevel } from './AccessPanel'
 import { aboutLine, DevicesPane, PLATFORM_WORDS, type PaneEntry, type PaneNeed, type PaneStatus } from './DevicesPane'
 import { AllowPrompt } from './AllowPrompt'
 import { EnginePlusGroup } from './EnginePlusGroup'
+import { AccountPhonesGroup } from './AccountPhonesGroup'
 import { ActiveInvites } from './ActiveInvites'
 import { LetDeviceInDialog } from './LetDeviceInDialog'
 import { UseComputerDialog } from './UseComputerDialog'
@@ -1077,6 +1078,7 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
   return (
     <>
       {plusFirst ? <EnginePlusGroup status={status} read={read} /> : mousseIdAccount}
+      {status && <AccountPhonesGroup status={status} />}
 
       <div className="prov-page engine-devices" data-settings-anchor="devices-list">
         <div className="prov-toolbar">

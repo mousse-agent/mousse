@@ -16,6 +16,7 @@ import { EnrollmentRequestHost } from './components/EnrollmentRequestPrompt'
 import { EditorAskHost } from './components/EditorAskPrompt'
 import { AccessAskHost } from './components/netEngine/AccessAskHost'
 import { InviteAskOpener } from './components/netEngine/ActiveInvites'
+import { AccountPhonesOpener } from './components/netEngine/AccountPhonesGroup'
 import { OnboardingHost } from './components/onboarding/Onboarding'
 import { startFaceFrameStore, warmFaceRendererAfterPaint } from './components/bots/face/faceRenderer'
 import { startFacePictures } from './components/bots/face/startFacePictures'
@@ -81,6 +82,8 @@ function Root() {
       {profileReady && <AccessAskHost />}
       {/* A clicked notification about a device asking in (main shows them): Active invites at that request. */}
       {profileReady && <InviteAskOpener />}
+      {/* A clicked "phone joined your Plus account" notification: Phones on your Plus account. */}
+      {profileReady && <AccountPhonesOpener />}
       {profileReady && <OnboardingHost />}
       <AppTooltip />
     </>
