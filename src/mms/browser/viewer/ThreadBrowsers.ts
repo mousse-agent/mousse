@@ -444,8 +444,16 @@ export class ThreadBrowsers {
       // The view's size: in the person's turn, after the agent's call under way (never stopping it). An in-app tab
       // keeps the size its window gives it.
       ...(kind === 'managed' ? { resize: <T>(call: (context: BrowserToolContext) => Promise<T>) => state.turns.personCall((held) => this.personCall(state, call, held), { busy: inputBusy }) } : {}),
+      // The views list the browser's tabs, and the person shows and closes them (`tab`): a bot's side panel on the
+      // owner's other computer closes the bot's tab this way, from its Close or from dismissing the floating preview.
+      tabs: true,
+      // A tab closed while nobody holds the browser: in the person's turn, after the agent's action under way, so a tab
+      // never closes under it.
+      person: <T>(call: (context: BrowserToolContext) => Promise<T>) => state.turns.personCall((held) => this.personCall(state, call, held), { busy: inputBusy }),
       // The agent has its browser again: the view follows the tab it used last.
       givenBack: () => state.viewer.followTab(state.tab),
+      // A tab that closed is never the one the views go back to.
+      tabGone: (tabId) => { if (state.tab === tabId) state.tab = undefined },
       expired: () => this.expired?.(threadId),
       text: { closed: 'No browser is open for this thread.', tooManyViews: 'Too many windows are watching this browser. Close one, then try again.' },
       log: { name: 'thread browser', fields: { threadId } },
