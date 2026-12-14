@@ -309,17 +309,22 @@ describe('a thread link to a thread the window does not list', () => {
     expect(useAppStore.getState().threads.some((entry) => entry.id === 't-new')).toBe(true)
   })
 
-  it('one its service cannot read now is neither deleted nor refused, and a click says it can\'t be reached', async () => {
+  // The link and the toast name the computer the thread was looked for on: this one, or the one its id names.
+  it.each([
+    ['this computer', 't-far', 'this computer'],
+    ['a connected computer', `${DESK}:t-far`, 'Desk']
+  ])('one its service on %s cannot read now is neither deleted nor refused, and a click says it can\'t be reached', async (_case, id, where) => {
     installPreload(fake, { threads: { select, get: vi.fn(async () => { throw new Error('offline') }) } })
-    render('Started [the check](mousse://thread/t-far).')
+    if (id.includes(':')) useComputersStore.setState({ loaded: true, byNode: { [DESK]: { name: 'Desk', online: true } } as never })
+    render(`Started [the check](mousse://thread/${id}).`)
     await act(async () => {})
     const [link] = links()
     expect(link!.getAttribute('aria-label')).toBe('Open thread the check')
     expect(link!.getAttribute('aria-disabled')).toBeNull()
-    expect(link!.getAttribute('title')).toBe('This thread can’t be reached now. Click to try again.')
+    expect(link!.getAttribute('title')).toBe(`Couldn’t reach that thread on ${where}. Click to try again.`)
     await click(link!)
     expect(select).not.toHaveBeenCalled()
-    expect(document.body.textContent).toContain('Couldn’t reach that thread on this computer. Try again in a moment.')
+    expect(document.body.textContent).toContain(`Couldn’t reach that thread on ${where}. Try again in a moment.`)
   })
 
   /** Each `threads.get` waits until the test answers it. */

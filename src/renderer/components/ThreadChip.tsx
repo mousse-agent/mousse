@@ -8,7 +8,7 @@ import { useReplyPreviews } from '../lib/replyPreviewSetting'
 import { useThreadProjectColors } from '../lib/threadProjectColorsSetting'
 import { useThreadsAwaitingApproval } from '../hooks/useThreadsAwaitingApproval'
 import { useAppStore } from '../stores/appStore'
-import { openLinkedThread, threadMissingText } from '../utils/chatLinks'
+import { openLinkedThread, threadMissingText, threadUnreachableText } from '../utils/chatLinks'
 import { isBotStartedThread, isSubagentOfActiveThread, openSubagentThread, showBotSideThread } from '../lib/sideThreadActions'
 import { useUnlistedThread, type UnlistedThread } from '../lib/unlistedThreads'
 import { showToast } from './ui/Toast'
@@ -174,7 +174,7 @@ function ThreadLinkCard({ id, thread, note, anchorRef }: { id: string; thread: T
 function unreachableText(state: ThreadChipState, threadId: string): string {
   if (state.kind === 'offline') return `${state.computer} is not connected, so this thread cannot be opened now.`
   if (state.kind === 'not-shared') return `${state.computer} no longer shares its threads with this computer.`
-  if (state.kind === 'unknown') return state.checking ? '' : 'This thread can’t be reached now. Click to try again.'
+  if (state.kind === 'unknown') return state.checking ? '' : `${threadUnreachableText(threadId)} Click to try again.`
   return threadMissingText(threadId)
 }
 

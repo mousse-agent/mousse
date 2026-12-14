@@ -251,6 +251,17 @@ describe('a window’s calls about a bot of another computer', () => {
     }
   }, 60_000)
 
+  it('sends the owner’s links to threads here named with this computer, so the bot repeating one still names a thread here', async () => {
+    const here = viewer.mms.net.runtime().identity.self()!.node
+    // A thread of this computer, by its plain link (the owner tagged it in the chat).
+    await viewer.dispatch('bots.chat.send', { botId: q, text: 'Look at mousse://thread/t-fix', clientRequestId: 'router-links-1' })
+    expect(ownerChat()).toContain(`Look at mousse://thread/${here}:t-fix`)
+    // The bot repeats the link: read here it still names this computer's thread, not one of the bot's computer.
+    owner.mms.personalBots!.chat.post({ botId: keeper, author: 'bot', kind: 'text', text: `Repeating mousse://thread/${here}:t-fix` })
+    const texts = (await viewer.dispatch('bots.chat.list', { botId: q })).messages.map((message: { text: string }) => message.text)
+    expect(texts).toContain(`Repeating mousse://thread/${here}:t-fix`)
+  }, 60_000)
+
   it('lists the other computers’ bots to a window under their qualified ids, with the computer each lives on, and to the command line; a call from another computer is refused', async () => {
     const home = owner.mms.personalBots!.service.get(keeper).summary.homeThreadId
     expect(home).toEqual(expect.any(String))

@@ -207,7 +207,7 @@ export function openLinkedThread(linked: string): void {
     if (sameProfile()) showToast({ key: 'thread-link-missing', message: threadMissingText(threadId) })
   }
   const unreachable = (threadId: string): void => {
-    if (sameProfile()) showToast({ key: 'thread-link-missing', message: `Couldn’t reach that thread on ${lookedOn(threadId)}. Try again in a moment.` })
+    if (sameProfile()) showToast({ key: 'thread-link-missing', message: `${threadUnreachableText(threadId)} Try again in a moment.` })
   }
   const failed = (threadId: string): void => {
     // Opening failed: gone only when its service says it no longer has it; any other failure is said as one.
@@ -247,6 +247,11 @@ export function openLinkedThread(linked: string): void {
 /** What a link to a thread its service no longer has says, naming the computer it was looked for on. */
 export function threadMissingText(threadId: string): string {
   return `Couldn’t find that thread on ${lookedOn(threadId)}. It may have been deleted.`
+}
+
+/** What a link to a thread its service could not be asked about says, naming the computer it was looked for on. */
+export function threadUnreachableText(threadId: string): string {
+  return `Couldn’t reach that thread on ${lookedOn(threadId)}.`
 }
 
 /** The computer a linked thread is looked for on, in words: the one its id names (by its name), or this one. */
