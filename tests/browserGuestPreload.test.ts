@@ -20,8 +20,12 @@ function browserSession() {
   const scripts: Array<{ id: string; type: string; filePath: string }> = []
   let userAgent = ELECTRON_UA
   let listener: ((details: OnBeforeSendHeadersListenerDetails, callback: (response: { requestHeaders: Record<string, string> }) => void) => void) | undefined
+  const permissions: { request: Array<(...args: unknown[]) => void>; check: Array<(...args: unknown[]) => boolean> } = { request: [], check: [] }
   return {
     scripts,
+    permissions,
+    setPermissionRequestHandler: vi.fn((handler: (...args: unknown[]) => void) => { permissions.request.push(handler) }),
+    setPermissionCheckHandler: vi.fn((handler: (...args: unknown[]) => boolean) => { permissions.check.push(handler) }),
     webRequest: { onBeforeSendHeaders: vi.fn((next: typeof listener) => { listener = next }) },
     /** The headers a request to `url` goes out with. */
     send(url: string, requestHeaders: Record<string, string>): Record<string, string> {
@@ -89,6 +93,37 @@ describe('readying an in-app browser session', () => {
     const sent = target.send('https://example.com/', {})
     expect(sent).toMatchObject({ 'X-Before': '1', 'X-After': '1', 'Sec-CH-UA-Mobile': '?0' })
     expect(target.webRequest.onBeforeSendHeaders).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('the permissions an in-app browser page gets', () => {
+  const options = { filePath: '/app/out/preload/browserGuest.cjs', platform: 'linux', chromeVersion: '140.0.7339.5' }
+  const allowed = ['clipboard-sanitized-write', 'fullscreen', 'pointerLock', 'local-network-access', 'local-network', 'loopback-network']
+  const denied = [
+    'notifications', 'media', 'geolocation', 'clipboard-read', 'display-capture', 'midi', 'midiSysex', 'mediaKeySystem', 'hid', 'serial',
+    'usb', 'idle-detection', 'keyboardLock', 'openExternal', 'speaker-selection', 'storage-access', 'top-level-storage-access',
+    'window-management', 'fileSystem', 'deprecated-sync-clipboard-read', 'unknown'
+  ]
+
+  function answers(target: ReturnType<typeof browserSession>, permission: string) {
+    let requested: boolean | undefined
+    target.permissions.request[0]!(null, permission, (granted: boolean) => { requested = granted }, {})
+    return { requested, checked: target.permissions.check[0]!(null, permission, 'https://accounts.example', {}) }
+  }
+
+  it('allows only the listed permissions, and a request and a query answer the same', () => {
+    const target = browserSession()
+    prepareBrowserGuestSession(target as never, options)
+    for (const permission of allowed) expect(answers(target, permission), permission).toEqual({ requested: true, checked: true })
+    for (const permission of denied) expect(answers(target, permission), permission).toEqual({ requested: false, checked: false })
+  })
+
+  it('sets each handler once when the session is readied again', () => {
+    const target = browserSession()
+    prepareBrowserGuestSession(target as never, options)
+    prepareBrowserGuestSession(target as never, options)
+    expect(target.permissions.request).toHaveLength(1)
+    expect(target.permissions.check).toHaveLength(1)
   })
 })
 
