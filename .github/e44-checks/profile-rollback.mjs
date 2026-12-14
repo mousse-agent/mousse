@@ -21,11 +21,14 @@ async function step(binary, mode, profile, name) {
   const args = [main, ...(process.platform === 'linux' ? ['--no-sandbox'] : []), mode, profile, url, out]
   const env = { ...process.env }
   delete env.ELECTRON_RUN_AS_NODE
-  const child = spawn(binary, args, { env, stdio: ['ignore', 'ignore', 'pipe'] })
+  env.ELECTRON_ENABLE_LOGGING = '1'
+  const child = spawn(binary, args, { env, stdio: ['ignore', 'pipe', 'pipe'] })
   let stderr = ''
+  child.stdout.on('data', (bytes) => { stderr = (stderr + bytes).slice(-20000) })
   child.stderr.on('data', (bytes) => { stderr = (stderr + bytes).slice(-20000) })
+  child.on('error', (error) => { stderr +=  })
   const timer = setTimeout(() => child.kill('SIGKILL'), 90000)
-  const status = await new Promise((done) => child.on('exit', (code) => done(code)))
+  const status = await new Promise((done) => child.on('exit', (code, signal) => done(code ?? signal)))
   clearTimeout(timer)
   const run = { status, stderr }
   let result
