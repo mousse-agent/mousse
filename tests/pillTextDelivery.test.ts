@@ -1,46 +1,32 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { Data, NativeImage } from 'electron'
 import { pasteText, undoPaste } from '../src/main/pill/textDelivery'
 import { setSystemClipboardForTests, type ClipboardSnapshot, type SystemClipboard } from '../src/main/clipboard/systemClipboard'
+import { asText, board, contents, osType, resetBoard } from './fixtures/fakeElectronClipboard'
 
-const { clipboard, execFile, isTrustedAccessibilityClient, settle } = vi.hoisted(() => ({
-  clipboard: {
-    availableFormats: vi.fn(),
-    clear: vi.fn(),
-    has: vi.fn(),
-    readBookmark: vi.fn(),
-    readHTML: vi.fn(),
-    readImage: vi.fn(),
-    readRTF: vi.fn(),
-    readText: vi.fn(),
-    write: vi.fn(),
-    writeText: vi.fn(),
-  },
+const { execFile, isTrustedAccessibilityClient, settle } = vi.hoisted(() => ({
   execFile: vi.fn(),
   isTrustedAccessibilityClient: vi.fn(),
   settle: vi.fn(),
 }))
 
-vi.mock('electron', () => ({
-  app: { isPackaged: false, getAppPath: () => 'checkout' },
-  clipboard,
-  systemPreferences: { isTrustedAccessibilityClient },
-}))
+// Electron 44's clipboard, faked (tests/fixtures/fakeElectronClipboard.ts); `board.data` is what it holds by type.
+vi.mock('electron', async () => {
+  const fake = await import('./fixtures/fakeElectronClipboard')
+  return {
+    app: { isPackaged: false, getAppPath: () => 'checkout' },
+    clipboard: fake.fakeClipboard,
+    ClipboardItem: fake.FakeClipboardItem,
+    systemPreferences: { isTrustedAccessibilityClient },
+  }
+})
 vi.mock('node:child_process', () => ({ execFile }))
 vi.mock('node:timers/promises', () => ({ setTimeout: settle }))
 
 const platform = process.platform
 const dictated = 'dictated text\nsecond line'
-const formatProperties = [
-  ['text/plain', 'text'],
-  ['text/html', 'html'],
-  ['text/rtf', 'rtf'],
-  ['image/png', 'image'],
-  ['text/uri-list', 'bookmark'],
-] as const
-let data: Data
-let extraFormats: string[]
-let hiddenFormats: string[]
+const plainText = () => board.data['text/plain']
+/** Every value a caller read off the clipboard, as text. */
+const readTexts = () => Promise.all(board.readValues.map(asText))
 
 function platformIs(value: NodeJS.Platform): void {
   Object.defineProperty(process, 'platform', { value })
@@ -51,27 +37,7 @@ beforeEach(() => {
   vi.stubEnv('WAYLAND_DISPLAY', undefined)
   vi.stubEnv('XDG_SESSION_TYPE', undefined)
   platformIs('win32')
-  data = { text: 'previous text' }
-  extraFormats = []
-  hiddenFormats = []
-  clipboard.availableFormats.mockImplementation(() => [
-    ...formatProperties.filter(([, property]) => data[property] !== undefined).map(([format]) => format),
-    ...extraFormats,
-  ])
-  clipboard.has.mockImplementation((format) => hiddenFormats.includes(format) ||
-    (data.bookmark !== undefined && ['public.url', 'UniformResourceLocatorW'].includes(format)))
-  clipboard.readBookmark.mockImplementation(() => ({ title: data.bookmark, url: data.text }))
-  clipboard.readHTML.mockImplementation(() => data.html)
-  clipboard.readImage.mockImplementation(() => data.image)
-  clipboard.readRTF.mockImplementation(() => data.rtf)
-  clipboard.readText.mockImplementation(() => data.text ?? '')
-  clipboard.write.mockImplementation((value: Data) => {
-    data = value
-    extraFormats = []
-    hiddenFormats = []
-  })
-  clipboard.clear.mockImplementation(() => clipboard.write({}))
-  clipboard.writeText.mockImplementation((text: string) => clipboard.write({ text }))
+  resetBoard({ 'text/plain': 'previous text' })
   execFile.mockImplementation((_path, _args, _options, done) => done(null, 'sent 42:123:456\n'))
   isTrustedAccessibilityClient.mockReturnValue(true)
   settle.mockResolvedValue(undefined)
@@ -91,6 +57,7 @@ describe('pill text delivery', () => {
     platformIs(os)
     const result = await pasteText(dictated)
     expect(result).toMatchObject({ status: 'sent', clipboard: 'restored' })
+    expect(plainText()).toBe('previous text')
     const [path, args, options] = execFile.mock.calls[0]
     expect(path.split(/[\\/]/).slice(-4)).toEqual(['input-helper', 'target', 'release', helper])
     expect(args).toEqual(['paste'])
@@ -111,7 +78,7 @@ describe('pill text delivery', () => {
     const result = await pasteText(dictated)
     expect(result).toMatchObject({ status: 'copied', reason })
     if (os === 'darwin') expect(result).toHaveProperty('openSettings', expect.stringContaining('Privacy_Accessibility'))
-    expect(data.text).toBe(dictated)
+    expect(plainText()).toBe(dictated)
     expect(execFile).not.toHaveBeenCalled()
   })
 
@@ -124,41 +91,43 @@ describe('pill text delivery', () => {
   ])('keeps dictation available when key delivery returns $reason', async ({ stdout, error, reason }) => {
     execFile.mockImplementation((_path, _args, _options, done) => done(error, stdout))
     expect(await pasteText(dictated)).toEqual({ status: 'copied', reason, text: dictated })
-    expect(data.text).toBe(dictated)
+    expect(plainText()).toBe(dictated)
     expect(settle).not.toHaveBeenCalled()
   })
 
   it('keeps the text available during Paste, waits, and restores a mixed clipboard', async () => {
+    platformIs('darwin')
     const previous = {
-      text: 'https://example.test/',
-      html: '<a href="https://example.test/">Link</a>',
-      rtf: '{\\rtf1 Link}',
-      image: { isEmpty: () => false } as NativeImage,
-      bookmark: 'Link',
+      'text/plain': 'https://example.test/',
+      'text/html': '<a href="https://example.test/">Link</a>',
+      'text/rtf': '{\\rtf1 Link}',
+      'image/png': new Blob([new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1])], { type: 'image/png' }),
+      'electron application/bookmark': { title: 'Link', url: 'https://example.test/' },
     }
-    data = previous
-    execFile.mockImplementation((_path, _args, _options, done) => {
-      expect(data).toEqual({ text: dictated })
+    resetBoard({ ...previous, [osType('public.url')]: 'companion', [osType('NSStringPboardType')]: 'companion' })
+    const onlyDictated = async () => expect(await contents()).toEqual({ 'text/plain': dictated, [osType('NSStringPboardType')]: 'companion' })
+    execFile.mockImplementation(async (_path, _args, _options, done) => {
+      await onlyDictated()
       done(null, 'sent 42:123:456\n')
     })
-    settle.mockImplementation(async () => expect(data).toEqual({ text: dictated }))
+    settle.mockImplementation(onlyDictated)
     expect(await pasteText(dictated)).toMatchObject({ status: 'sent', clipboard: 'restored' })
     expect(settle.mock.calls[0]?.[0]).toBeGreaterThan(0)
-    expect(data).toEqual(previous)
+    expect(await contents()).toEqual(await contents(previous))
   })
 
   it('allows a slow Paste read and returns the transcript even after restoration', async () => {
-    let received: string | undefined
+    let received: unknown
     settle.mockImplementation(async (milliseconds: number) => {
-      if (milliseconds >= 250) received = data.text
+      if (milliseconds >= 250) received = plainText()
     })
     expect(await pasteText(dictated)).toMatchObject({ status: 'sent', clipboard: 'restored', text: dictated })
     expect(received).toBe(dictated)
-    expect(data.text).toBe('previous text')
+    expect(plainText()).toBe('previous text')
   })
 
   it('restores an empty clipboard and serializes successive pastes', async () => {
-    data = {}
+    resetBoard()
     let finishPaste!: () => void
     let startSettling!: () => void
     const settling = new Promise<void>((resolve) => { startSettling = resolve })
@@ -169,29 +138,29 @@ describe('pill text delivery', () => {
     const first = pasteText(dictated)
     await settling
     const second = pasteText('later dictation')
-    expect(data.text).toBe(dictated)
+    expect(plainText()).toBe(dictated)
     finishPaste()
     const firstResult = await first
     expect(firstResult).toMatchObject({ status: 'sent', clipboard: 'restored' })
     expect(await second).toMatchObject({ status: 'sent', clipboard: 'restored' })
-    expect(data).toEqual({})
+    expect(board.data).toEqual({})
     if (firstResult.status === 'sent') {
       expect(await undoPaste(firstResult.undo)).toMatchObject({ status: 'refused', reason: 'expired-undo' })
     }
   })
 
   it('leaves a newer copy alone even if it has the same plain text', async () => {
-    const copied = { text: dictated, html: '<p>Copied later</p>' }
-    settle.mockImplementation(async () => { data = copied })
+    const copied = { 'text/plain': dictated, 'text/html': '<p>Copied later</p>' }
+    settle.mockImplementation(async () => { board.data = { ...copied } })
     expect(await pasteText(dictated)).toMatchObject({ status: 'sent', clipboard: 'changed' })
-    expect(data).toEqual(copied)
+    expect(board.data).toEqual(copied)
   })
 
   it('skips the snapshot when Electron cannot round-trip a format', async () => {
-    extraFormats = ['application/x-other-app']
+    board.data['application/x-other-app'] = 'theirs'
     expect(await pasteText(dictated)).toMatchObject({ status: 'sent', clipboard: 'restore-skipped' })
-    expect(data.text).toBe(dictated)
-    expect(clipboard.readText.mock.results.map(({ value }) => value)).not.toContain('previous text')
+    expect(plainText()).toBe(dictated)
+    expect(await readTexts()).not.toContain('previous text')
   })
 
   it.each([
@@ -199,17 +168,16 @@ describe('pill text delivery', () => {
     'CanIncludeInClipboardHistory',
     'CanUploadToCloudClipboard',
   ])('skips the snapshot when a Windows clipboard has the hidden %s marker', async (marker) => {
-    data = { text: 'private clipboard text' }
-    hiddenFormats = [marker]
+    resetBoard({ 'text/plain': 'private clipboard text', [osType(marker)]: new Blob([new Uint8Array(4)]) })
     expect(await pasteText(dictated)).toMatchObject({ status: 'sent', clipboard: 'restore-skipped' })
-    expect(data.text).toBe(dictated)
-    expect(clipboard.readText.mock.results.map(({ value }) => value)).not.toContain('private clipboard text')
+    expect(plainText()).toBe(dictated)
+    expect(await readTexts()).not.toContain('private clipboard text')
   })
 
   it('reports a clipboard write failure without sending Paste', async () => {
-    clipboard.writeText.mockImplementation(() => { throw new Error('locked') })
+    board.writeError = new Error('locked')
     expect(await pasteText(dictated)).toEqual({ status: 'failed', reason: 'clipboard-write-failed', text: dictated })
-    expect(data.text).toBe('previous text')
+    expect(plainText()).toBe('previous text')
     expect(execFile).not.toHaveBeenCalled()
   })
 
@@ -224,7 +192,7 @@ describe('pill text delivery', () => {
       ['undo', '42:123:456'],
       ['undo', '42:123:456'],
     ])
-    expect(data.text).toBe('previous text')
+    expect(plainText()).toBe('previous text')
   })
 })
 

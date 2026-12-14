@@ -17,8 +17,8 @@ type Placed = { url: string; width: number; height: number; x: number; y: number
 /** What the clipboard held as a picture: its size and the colour of its middle pixel. */
 type Held = { width: number; height: number; red: number; green: number; blue: number } | null
 
-function held(): Held {
-  const image = readImage()
+async function held(): Promise<Held> {
+  const image = await readImage()
   if (image.isEmpty()) return null
   const { width, height } = image.getSize()
   const bitmap = image.toBitmap()
@@ -49,7 +49,7 @@ async function main() {
     item.setSavePath(path)
     item.once('done', (_done, state) => saved?.({ state, bytes: state === 'completed' ? [...readFileSync(path).subarray(0, 8)] : [] }))
   })
-  const restore = keepClipboard()
+  const restore = await keepClipboard()
   try {
     await window.loadFile(join(directory, 'page.html'))
     for (let index = 0; index < 150 && !(await window.webContents.executeJavaScript('Boolean(window.qa)')); index++) await delay(20)
@@ -69,7 +69,7 @@ async function main() {
       const items = menu ? menu.items.filter(item => item.type !== 'separator').map(item => item.label || String(item.role ?? '')) : []
       menu?.items.find(item => item.label === 'Copy image')?.click()
       let after: Held = null
-      for (let index = 0; index < 100 && !(after = held()); index++) await delay(20)
+      for (let index = 0; index < 100 && !(after = await held()); index++) await delay(20)
       contextMenu[name] = { items, held: after }
 
       // The same menu's Save image as… saves the picture's own file.
@@ -80,11 +80,11 @@ async function main() {
       // A bot picture's own Copy image: the window draws the picture and hands over PNG bytes.
       clearClipboard()
       const result = await window.webContents.executeJavaScript(`qa.copy(${JSON.stringify(picture.url)})`) as string
-      copyImage[name] = { result, held: held() }
+      copyImage[name] = { result, held: await held() }
     }
     writeFileSync(join(directory, 'evidence.json'), JSON.stringify({ placed, contextMenu, copyImage, saveImage }))
   } finally {
-    restore()
+    await restore()
     window.destroy()
   }
 }
