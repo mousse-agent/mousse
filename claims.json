@@ -25,6 +25,19 @@
       "expiresAt": "2026-12-14T08:19:04.223Z"
     },
     {
+      "task": "feat/mousse-plus-signin",
+      "session": "Aeonix-c050f7",
+      "machine": "Aeonix",
+      "branch": "feat/mousse-plus-signin",
+      "paths": [
+        "src/mms/netEngine/plus.ts",
+        "src/mms/netEngine/helper/process.ts",
+        "src/renderer/components/netEngine"
+      ],
+      "claimedAt": "2026-12-14T06:19:58.441Z",
+      "expiresAt": "2026-12-14T08:19:58.441Z"
+    },
+    {
       "task": "fix-owner-and-bot-close-browser-tabs",
       "session": "animatrix-k-df2c95",
       "machine": "animatrix-k",
