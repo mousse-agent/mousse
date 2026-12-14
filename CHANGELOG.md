@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Settings, Devices lists the phones on your Mousse Plus account, and you get a notice when a new phone joins.
 - In the threads sidebar, the list or Working section you point at, or the one holding your open thread, takes most of the height.
 - Pi threads now load rarely used tools only when they need them, so every new thread starts with a much smaller prompt.
 - A document or applet in the side panel shows one tab, not a second row of the same tab, and its tab icon says what it is.
