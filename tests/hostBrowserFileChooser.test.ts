@@ -20,6 +20,11 @@ import { browserToolCapability } from '../src/mms/orchestrator/browser/tools'
 import { BROWSER_AUTOMATION_TOOLS, type BrowserToolContext } from '../src/shared/browser/automation'
 import type { ThreadBrowserFrameEvent } from '../src/shared/browser/threadView'
 import type { WatchedBrowserInput } from '../src/shared/browser/watched'
+import { chooseBrowserViewFiles, type BrowserViewFilesDeps } from '../src/main/ipc/browserViewFiles'
+import { registerBrowserViewMethods } from '../src/mms/browser/viewer/registerBrowserViewMethods'
+import { DomainHandlerRegistry } from '../src/mms/protocol/domainRegistry'
+import { BROWSER_VIEW_CAPABILITY } from '../src/shared/browser/threadView'
+import { stat } from 'node:fs/promises'
 import { MANAGED_BROWSER_ROOT, ensureManagedChrome, startFixtureSite } from './fixtures/browser/harness'
 
 const chrome = await ensureManagedChrome()
@@ -167,5 +172,93 @@ describe.skipIf(!chrome.ok)('a pilot page\'s file picker', () => {
     const current = await views.chooseFiles(THREAD, view, holdId, [sample], conn, release, { chooser: picker() })
     expect(await send([{ kind: 'files', token: current.token }])).toEqual(['applied'])
     expect(released).toBe(2)
+  }, 90_000)
+
+  it('main\'s own file dialog, answered late, gives files only to the picker the person saw when it opened', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'mousse-host-files-main-'))
+    const workerArtifactRoot = join(root, 'worker-artifacts')
+    await mkdir(workerArtifactRoot)
+    const sample = join(root, 'sample.txt')
+    await writeFile(sample, 'synthetic sample\n')
+    const broker = new BrowserBroker({ profileRoot: root, browserRoot: MANAGED_BROWSER_ROOT, artifactRoot: workerArtifactRoot, policy: createAllowHttpPolicy(), transport: 'in-process' })
+    await broker.start()
+    const site = await startFixtureSite()
+    const browser = new MmsBrowserService({ profileId, profileRoot: root, workerArtifactRoot, artifacts: new BrowserArtifactService({ profileId, profileRoot: root, workerArtifactRoot }),
+      installationBrowserRoot: MANAGED_BROWSER_ROOT, threadExists: (threadId) => threadId === THREAD, createManagedBackend: () => broker,
+      views: { computerName: 'Studio' }, ...hostBrowserPilotFromEnv({ MOUSSE_HOST_BROWSER_PILOT_THREADS: THREAD }) })
+    cleanups.push(async () => { await browser.dispose(); await broker.close(); await site.close(); await rm(root, { force: true, recursive: true }) })
+    const views = browser.views
+    // The window's own connection, through the registered handlers, as main's request reaches them.
+    const conn = 'gui-window-1'
+    const view = 'view-desk'
+    const domains = new DomainHandlerRegistry()
+    registerBrowserViewMethods(domains, () => browser)
+    domains.seal()
+    const context = { connection: { id: conn, clientType: 'gui', binding: { profileId, epoch: 1 }, capabilities: new Set([BROWSER_VIEW_CAPABILITY]), emitConnectionEvent: async () => undefined } } as never
+    const requests: Array<Record<string, unknown>> = []
+    let dialog: { resolve: (paths: string[] | null) => void } | undefined
+    const deps = {
+      showOpenDialog: () => new Promise<{ canceled: boolean; filePaths: string[] }>((resolve) => { dialog = { resolve: (paths) => resolve(paths ? { canceled: false, filePaths: paths } : { canceled: true, filePaths: [] }) } }),
+      stat: (path: string) => stat(path),
+      readFile: async () => Buffer.alloc(0),
+      request: async (method: string, params: Record<string, unknown>) => { requests.push(params); return await domains.dispatch(context, method, params) }
+    } as unknown as BrowserViewFilesDeps
+
+    const opened = await views.tab(THREAD, view, { op: 'new', url: `${site.origin}/upload.html` }, conn)
+    const holdId = opened.hold!.id
+    const events: ThreadBrowserFrameEvent[] = []
+    await views.watch(THREAD, 'w1', { width: 960, fps: 15, connectionId: conn, viewId: view, emit: async (event) => void events.push(event) })
+    await expect.poll(() => events.some((event) => event.frame), { timeout: 15_000 }).toBe(true)
+    let seq = 0
+    const send = async (inputs: WatchedBrowserInput[]) => {
+      const picture = events.filter((event) => event.frame).at(-1)!.frame!.id
+      return (await views.send(THREAD, view, holdId, inputs.map((input) => ({ seq: ++seq, picture, input })), conn)).acks.map((ack) => ack.status)
+    }
+    const shown = async () => (await views.view(THREAD, { viewId: view, connectionId: conn })).chooser
+    /** What the renderer sends main for the picker it shows: its number taken before the dialog opens. */
+    const ask = async () => {
+      const chooser = (await shown())!
+      return chooseBrowserViewFiles({ threadId: THREAD, viewId: view, holdId, multiple: chooser.multiple, ...(chooser.site ? { site: chooser.site } : {}), chooserId: chooser.id }, 'threadId', deps)
+    }
+
+    await send(press(60, 12))
+    await expect.poll(shown, { timeout: 5_000 }).toBeDefined()
+    const first = (await shown())!
+    expect(first.id).toEqual(expect.any(Number))
+    // The pushed update told the same picker, with its number.
+    await expect.poll(() => events.some((event) => event.chooser && (event.chooser as { id?: number }).id === first.id), { timeout: 5_000 }).toBe(true)
+
+    // Cancelled in the dialog: nothing is asked of the browser.
+    const cancelled = ask()
+    await expect.poll(() => dialog !== undefined).toBe(true)
+    dialog!.resolve(null)
+    expect(await cancelled).toEqual({ cancelled: true })
+    expect(requests).toHaveLength(0)
+
+    // The dialog waits while that picker closes and another opens, alike in site and kind: the late answer is refused.
+    dialog = undefined
+    const late = ask()
+    await expect.poll(() => dialog !== undefined).toBe(true)
+    expect(await send([{ kind: 'files' }])).toEqual(['applied'])
+    await expect.poll(shown, { timeout: 5_000 }).toBeUndefined()
+    await send(press(60, 12))
+    await expect.poll(shown, { timeout: 5_000 }).toBeDefined()
+    const second = (await shown())!
+    expect(second.id).not.toBe(first.id)
+    expect({ multiple: second.multiple, site: second.site }).toEqual({ multiple: first.multiple, site: first.site })
+    dialog!.resolve([sample])
+    expect(await late).toMatchObject({ refused: expect.stringContaining('no longer asking') })
+    expect(requests.at(-1)).toMatchObject({ chooserId: first.id })
+    // The person's view checked the picker before files were kept: a remote device's staged copy would not be made.
+    expect(() => views.checkFiles(THREAD, view, holdId, 1, conn, { chooser: first.id })).toThrow(/no longer asking/)
+
+    // For the picker shown now: the file reaches the page.
+    dialog = undefined
+    const now = ask()
+    await expect.poll(() => dialog !== undefined).toBe(true)
+    dialog!.resolve([sample])
+    const answer = await now as { token: string }
+    expect(answer.token).toEqual(expect.any(String))
+    expect(await send([{ kind: 'files', token: answer.token }])).toEqual(['applied'])
   }, 90_000)
 })

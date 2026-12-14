@@ -70,7 +70,7 @@ export type WatchedBrowserStream = { live: true } | { live: false; since: number
 export interface WatchedBrowserNeed { width: number; fps: number; page?: WatchedBrowserPageSize }
 
 /** The page's file request as a view answers it: this computer's own dialog, by the app. */
-export type ChooseFiles = (request: { key: string; viewId: string; holdId: string; multiple: boolean; site?: string }) => Promise<{ token?: string; count?: number; cancelled?: true; refused?: string }>
+export type ChooseFiles = (request: { key: string; viewId: string; holdId: string; multiple: boolean; site?: string; chooserId?: number }) => Promise<{ token?: string; count?: number; cancelled?: true; refused?: string }>
 
 export interface WatchedBrowserState<V extends WatchedBrowserView> {
   views: Record<string, V>
@@ -129,7 +129,7 @@ export interface WatchedBrowserState<V extends WatchedBrowserView> {
    * The page asks for files: this computer's own file dialog (opened by the app, not the page) picks
    * them, and the page gets only those, by a one-time token; the paths never pass through here.
    */
-  chooseFiles(key: string, chooser: { multiple: boolean; site?: string }): Promise<void>
+  chooseFiles(key: string, chooser: { multiple: boolean; site?: string; id?: number }): Promise<void>
 }
 
 /** One call to the service: method and params as the store names them. */
@@ -452,7 +452,8 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
         const choose = config.chooseFiles()
         if (!hold || hold.id === LEGACY_HOLD || !choose) return
         try {
-          const answer = await choose({ key, viewId: viewId(), holdId: hold.id, multiple: chooser.multiple, ...(chooser.site ? { site: chooser.site } : {}) })
+          // The picker as shown now, taken before the dialog opens: the files go to it alone.
+          const answer = await choose({ key, viewId: viewId(), holdId: hold.id, multiple: chooser.multiple, ...(chooser.site ? { site: chooser.site } : {}), ...(chooser.id !== undefined ? { chooserId: chooser.id } : {}) })
           // Cancelled in the dialog: the card stays, and the page waits.
           if (answer.cancelled) return
           if (answer.refused) {

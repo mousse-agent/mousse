@@ -165,7 +165,7 @@ export interface OwnerHold {
    * Files the person chose for the page's picker, by one-time token (`chooseFiles`), and what to do with files kept only
    * for it when the token goes unused (another computer's, sent here: `release` removes them).
    */
-  files: Map<string, { paths: string[]; release?: () => unknown; tabId?: string; page?: string }>
+  files: Map<string, { paths: string[]; release?: () => unknown; tabId?: string; page?: string; chooser?: number }>
   /** The tab the person took: their input goes to it alone, wherever the agent's runs are. */
   tabId?: string
   /** Whether the view runs on a Mac: its Command is the page's Control when the page is not on one. */
@@ -734,7 +734,8 @@ export class WatchedBrowser {
     // One picker, one answer: a token chosen before no longer counts.
     dropFiles(hold)
     // Bound to the picker it answers: this tab and its page as they are now (`applyOne` checks them again).
-    hold.files.set(token, { paths: [...paths], ...(release ? { release } : {}), ...(tabId ? { tabId } : {}), ...(page ? { page } : {}) })
+    const chooser = options.chooser ?? this.chooserAt
+    hold.files.set(token, { paths: [...paths], ...(release ? { release } : {}), ...(tabId ? { tabId } : {}), ...(page ? { page } : {}), ...(chooser !== undefined ? { chooser } : {}) })
     return { token, count: paths.length }
   }
 
@@ -748,7 +749,8 @@ export class WatchedBrowser {
     return this.chooser ? this.chooserAt : undefined
   }
 
-  checkFiles(viewId: string, holdId: string, count: number, connectionId = 'local'): void {
+  checkFiles(viewId: string, holdId: string, count: number, connectionId = 'local', options: { chooser?: number } = {}): void {
+    if (options.chooser !== undefined && options.chooser !== this.chooserAt) throw new BrowserAutomationError({ code: 'not_actionable', message: 'The page is no longer asking for those files. Choose them again.' })
     this.filesHold(viewId, holdId, count, connectionId)
   }
 
@@ -1031,7 +1033,7 @@ export class WatchedBrowser {
       if (token) hold.files.delete(token)
       if (!paths) return refused('failed', 'Choose the file again')
       // Files go only to the picker they were chosen for: the same tab and page, its picker still open.
-      if (entry && ((entry.tabId !== undefined && entry.tabId !== tabId) || (entry.page !== undefined && this.page !== undefined && entry.page !== this.page) || !this.chooser || this.follow !== tabId)) {
+      if (entry && ((entry.tabId !== undefined && entry.tabId !== tabId) || (entry.page !== undefined && this.page !== undefined && entry.page !== this.page) || (entry.chooser !== undefined && entry.chooser !== this.chooserAt) || !this.chooser || this.follow !== tabId)) {
         try { void Promise.resolve(entry.release?.()).catch(() => undefined) } catch { /* the folder's sweep removes it */ }
         return refused('failed', 'The page is no longer asking for that file. Choose it again.')
       }
@@ -1573,7 +1575,8 @@ export class WatchedBrowser {
     if (this.chooser && !update.chooser && this.hold) dropFiles(this.hold)
     if (update.chooser && (!this.chooser || this.chooserAt === undefined || update.page !== this.page)) this.chooserAt = ++this.chooserSeq
     if (!update.chooser) this.chooserAt = undefined
-    this.chooser = update.chooser
+    // Each picker is told with its number, so two alike (same site and kind) are still told apart.
+    this.chooser = update.chooser ? { ...update.chooser, ...(this.chooserAt !== undefined ? { id: this.chooserAt } : {}) } : undefined
     this.focus = update.focus
     const dialog = JSON.stringify(update.dialog ?? null)
     const focus = update.focus ? JSON.stringify(update.focus) : undefined
@@ -1606,7 +1609,7 @@ export class WatchedBrowser {
       if ((viewer.sent.dialog ?? 'null') !== dialog) next.dialog = update.dialog ?? null
       if (focus && viewer.sent.focus !== focus) next.focus = { ...update.focus! }
       // A file picker is answered by the view that holds the browser alone.
-      const chooser = JSON.stringify(viewer.viewId && this.hold?.viewId === viewer.viewId ? update.chooser ?? null : null)
+      const chooser = JSON.stringify(viewer.viewId && this.hold?.viewId === viewer.viewId ? this.chooser ?? null : null)
       if ((viewer.sent.chooser ?? 'null') !== chooser) next.chooser = JSON.parse(chooser) as WatchedBrowserChooser | null
       // The page's size the picture shows: a view maps the person's pointer on it with that.
       const shows = this.picture?.viewport ?? update.viewport

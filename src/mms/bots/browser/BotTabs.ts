@@ -835,9 +835,9 @@ export class BotTabs implements BotBrowserHost {
     return this.service().views.send(state.homeThreadId, viewId, holdId, inputs, viewConnection(connectionId)!)
   }
 
-  async chooseFiles(botId: string, viewId: string, holdId: string, paths: string[], connectionId = 'local', release?: () => unknown): Promise<{ token: string; count: number }> {
+  async chooseFiles(botId: string, viewId: string, holdId: string, paths: string[], connectionId = 'local', release?: () => unknown, options: { chooser?: number } = {}): Promise<{ token: string; count: number }> {
     const state = this.stateFor(botId)
-    return this.service().views.chooseFiles(state.homeThreadId, viewId, holdId, paths, viewConnection(connectionId)!, release)
+    return this.service().views.chooseFiles(state.homeThreadId, viewId, holdId, paths, viewConnection(connectionId)!, release, options)
   }
 
   /** An older app's Take over and input: it is asked to update. */

@@ -36,6 +36,11 @@ export interface WatchedBrowserDialog {
 export interface WatchedBrowserChooser {
   multiple: boolean
   site?: string
+  /**
+   * Which picker this is: a number the host gives each picker it reports (a newer host). A view asks for files for the
+   * picker it showed by sending this back (`chooserId`), so a late answer never reaches a picker that replaced it.
+   */
+  id?: number
 }
 
 /**

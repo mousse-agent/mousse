@@ -415,7 +415,7 @@ describe('the owner\'s hold of a bot\'s browser', () => {
     await window('one')
     const { hold } = await bots.open('bot-hold', undefined, { viewId: 'one' })
     // The view that holds the browser is told which site asks.
-    await expect.poll(async () => (await bots.view('bot-hold', { viewId: 'one', connectionId: 'local' })).chooser).toEqual({ multiple: false, site: 'a.test' })
+    await expect.poll(async () => (await bots.view('bot-hold', { viewId: 'one', connectionId: 'local' })).chooser).toMatchObject({ multiple: false, site: 'a.test' })
     // Another window, or a connection that is not the hold's, is not this hold.
     await expect(bots.chooseFiles('bot-hold', 'two', hold!.id, [chosen])).rejects.toMatchObject({ code: 'hold_ended' })
     // One file here; never a folder or a path that is not a file.

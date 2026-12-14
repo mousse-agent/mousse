@@ -1063,7 +1063,7 @@ const api = {
      * file dialog, naming the site, and answers a one-time token for what the person chose (never the
      * paths), or that they cancelled, or why it was refused.
      */
-    chooseViewFiles: (request: { threadId: string; viewId: string; holdId: string; multiple: boolean; site?: string }): Promise<{ token?: string; count?: number; cancelled?: true; refused?: string }> =>
+    chooseViewFiles: (request: { threadId: string; viewId: string; holdId: string; multiple: boolean; site?: string; chooserId?: number }): Promise<{ token?: string; count?: number; cancelled?: true; refused?: string }> =>
       invoke('browser:chooseViewFiles', request)
   },
   settings: {
@@ -1179,7 +1179,7 @@ const api = {
      * the site, and answers a one-time token for what the person chose (never the paths), or that they
      * cancelled, or why it was refused.
      */
-    chooseBrowserFiles: (request: { botId: string; viewId: string; holdId: string; multiple: boolean; site?: string }): Promise<{ token?: string; count?: number; cancelled?: true; refused?: string }> =>
+    chooseBrowserFiles: (request: { botId: string; viewId: string; holdId: string; multiple: boolean; site?: string; chooserId?: number }): Promise<{ token?: string; count?: number; cancelled?: true; refused?: string }> =>
       invoke('bots:chooseBrowserFiles', request)
   },
   skills: {

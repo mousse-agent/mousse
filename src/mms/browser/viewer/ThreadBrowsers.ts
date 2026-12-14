@@ -234,8 +234,8 @@ export class ThreadBrowsers {
   }
 
   /** Throws unless `count` files may be chosen for the page's picker under this hold now (`WatchedBrowser.checkFiles`). */
-  checkFiles(threadId: string, viewId: string, holdId: string, count: number, connectionId: string): void {
-    this.stateFor(threadId, connectionId, viewId).viewer.checkFiles(viewId, holdId, count, connectionId)
+  checkFiles(threadId: string, viewId: string, holdId: string, count: number, connectionId: string, options: { chooser?: number } = {}): void {
+    this.stateFor(threadId, connectionId, viewId).viewer.checkFiles(viewId, holdId, count, connectionId, options)
   }
 
   /**
