@@ -80,6 +80,8 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
   'secrets.requests.answer': 'work',
   'secrets.requests.decline': 'work',
   'secrets.requests.useSaved': 'work',
+  // A key the person pasted, kept as a secret from the composer's quiet hint: a change, as a message is.
+  'secrets.keepPasted': 'work',
   'threads.create': 'work',
   'projects.open': 'work',
   'threads.rename': 'work',
@@ -294,6 +296,11 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
     // `/secform` on a thread of this computer from a window of another: keeping and revoking a thread's secrets is work.
     'secrets.share': 'work',
     'secrets.shares.revoke': 'work',
+    // A thread's secret card answered from a window of another computer: reading it is a view, answering is work.
+    'secrets.requests.list': 'view',
+    'secrets.requests.answer': 'work',
+    'secrets.requests.decline': 'work',
+    'secrets.requests.useSaved': 'work',
     'subagents.stopAll': 'work',
     'threads.stopBackground': 'work',
     'agents.stop': 'work',

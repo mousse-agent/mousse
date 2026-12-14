@@ -27,7 +27,8 @@ const CEILING = 8_500
 // The plan's 6,500 was met first; restoring rules a safety review found missing (project threads, permission before
 // hand-off, sign-ins, closing items, files, manual runs) brought the chat lane to about 7,345, and the MCP-only sign-in rule to about 7,405. Rules are not dropped to fit.
 // The live check's fixes (standing wishes saved first, remind against wake, a silent wake-up) brought it to about 7,610.
-const SYSTEM_CEILING = 7_650
+// Raised from 7_650 for the owner-consent secrets sentence (#3133), which is longer on purpose.
+const SYSTEM_CEILING = 7_800
 const TURN_ONE_CEILING = { chat: 15_500, run: 16_500 } as const
 
 const fixtures: DelegationFixture[] = []
