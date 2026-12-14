@@ -27,9 +27,10 @@ export function keyHintSent(hint: ComposerKeyHint | undefined, input: string): v
   if (hint && pastedSecretShape(input)) silenceKeyHint(hint.chat)
 }
 
-export function PastedKeyHint({ hint, input, value, onReplace, onSend }: {
+export function PastedKeyHint({ hint, latest, value, onReplace, onSend }: {
   hint: ComposerKeyHint
-  input: string
+  /** The draft as it is now: a save answers after the owner may have edited it. */
+  latest: () => string
   value: string
   onReplace: (next: string) => void
   onSend: () => void
@@ -42,6 +43,7 @@ export function PastedKeyHint({ hint, input, value, onReplace, onSend }: {
     setError(undefined)
     try {
       const name = await hint.save(value)
+      const input = latest()
       if (name && input.includes(value)) onReplace(input.split(value).join(pastedSecretReplacement(value, name)))
     } catch (failure) {
       const message = failure instanceof Error ? failure.message : ''

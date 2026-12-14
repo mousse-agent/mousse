@@ -2253,7 +2253,7 @@ export function ChatComposer({
       {keyHint && keyShape && (
         <PastedKeyHint
           hint={keyHint}
-          input={input}
+          latest={() => inputValueRef.current}
           value={input.slice(keyShape.start, keyShape.end)}
           onReplace={onInputChange}
           onSend={() => submit(sendMode === 'steer' ? { steer: true } : undefined)}

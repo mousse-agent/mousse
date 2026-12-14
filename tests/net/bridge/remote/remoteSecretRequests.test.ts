@@ -293,10 +293,10 @@ describe('a key pasted on a phone (secrets.keepPasted)', () => {
     const refusals = [
       await b.rpc('secrets.keepPasted', { threadId: thread.id, value: `use ${KEY}`, keep: 'day' }, rpc('not-only-key')),
       await b.rpc('secrets.keepPasted', { threadId: 'thread-gone', value: KEY, keep: 'day' }, rpc('no-thread')),
-      await b.rpc('secrets.keepPasted', { botId: 'bot-gone', value: KEY, keep: 'day' }, rpc('no-bot')),
+      await b.rpc('secrets.keepPasted', { botId: 'bot-gone', value: KEY, keep: 'day' }, rpc('no-bot')), // This device may not reach the bots here.
       await b.rpc('secrets.keepPasted', { threadId: thread.id, keep: 'day' }, rpc('no-value'))
     ]
-    expect(refusals.map((reply) => (reply as { code: string }).code)).toEqual(['invalid', 'not_found', 'not_found', 'invalid'])
+    expect(refusals.map((reply) => (reply as { code: string }).code)).toEqual(['invalid', 'not_found', 'forbidden', 'invalid'])
     for (const reply of refusals) expect(reply).toMatchObject({ ok: false, error: expect.any(String) })
     await expect(b.rpc('secrets.keepPasted', { threadId: thread.id, botId: 'b', value: KEY, keep: 'day' }, rpc('both'))).rejects.toMatchObject({ code: 'bad_request' })
     await expect(b.rpc('secrets.keepPasted', { threadId: thread.id, value: KEY, keep: 'forever' }, rpc('bad-keep'))).rejects.toMatchObject({ code: 'bad_request' })

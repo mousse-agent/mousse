@@ -244,7 +244,7 @@ export class MmsRemoteBackend implements RemoteBackendPort {
     if (method === 'usage.history') validateRemoteParams('usage.history', params)
     else if (Object.hasOwn(params, 'agent')) throw new NetError('bad_request', `${method} does not take agent.`)
     // A thread outside what this device may see is refused like any unknown thread, in words, as `not_found`.
-    if (method === 'secrets.keepPasted') return this.keepPasted(params)
+    if (method === 'secrets.keepPasted') return this.keepPasted(params, caller)
     if (typeof params.threadId === 'string' && !this.remoteThread(params.threadId))
       throw new NetError('stream_unknown', 'Thread is outside this profile inventory.')
     if (
@@ -325,9 +325,17 @@ export class MmsRemoteBackend implements RemoteBackendPort {
    * A key pasted on the device, kept as at a window here: granted to the thread named, or to the bot's home. Every
    * refusal is `{ ok: false, code, error }` in words that never repeat the key; nothing of it is logged.
    */
-  private keepPasted(params: Record<string, unknown>): unknown {
+  private keepPasted(params: Record<string, unknown>, caller?: { node: NodeId }): unknown {
     try {
       const checked = checkPastedKey(params)
+      // A bot takes a key only from a device that may reach its bots and this bot, as the bot API checks.
+      if (typeof checked.botId === 'string') {
+        const reach = this.services.botReach
+        let level: string
+        try { level = caller && reach ? reach.level(caller.node) : 'off' } catch { level = 'off' }
+        if (level === 'off') return { ok: false, code: 'forbidden', error: "This computer doesn't let this device reach its bots." }
+        if (!reach!.canReach(checked.botId, caller!.node)) return { ok: false, code: 'not_found', error: 'This bot is no longer here.' }
+      }
       const bots = this.services.personalBots
       return { ok: true, name: keepPastedKey({
         vault: this.services.secretVault,

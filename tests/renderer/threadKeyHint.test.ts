@@ -191,6 +191,18 @@ describe('a key in a thread draft', () => {
     expect(sent()).toBe('use the secret OPENAI_API_KEY please')
   })
 
+  it('an edit made while the save runs is kept', async () => {
+    let answer!: (reply: { name: string }) => void
+    request.mockImplementation((method: string) => (method === 'secrets.keepPasted' ? new Promise((resolve) => { answer = resolve }) : Promise.resolve({ requests: [] })))
+    await openThread()
+    await type(`use ${KEY}`)
+    await click(button('Save as secret'))
+    await type(`now use ${KEY} twice`)
+    await act(async () => answer({ name: 'OPENAI_API_KEY' }))
+    await settle()
+    expect(composer().value).toBe('now use the secret OPENAI_API_KEY twice')
+  })
+
   it('a refused save says so without repeating the key, and Send still works', async () => {
     request.mockImplementation(async (method: string) => { if (method === 'secrets.keepPasted') throw new Error(`bad ${KEY}`); return { requests: [] } })
     await openThread()
