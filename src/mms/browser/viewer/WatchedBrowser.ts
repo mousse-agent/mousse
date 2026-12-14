@@ -16,6 +16,7 @@ import {
   type WatchedBrowserPageSize,
   type WatchedBrowserChooser,
   type WatchedBrowserDialog,
+  type WatchedBrowserFocus,
   type WatchedBrowserFrame,
   type WatchedBrowserHold,
   type WatchedBrowserHoldEnd,
@@ -27,7 +28,7 @@ import {
   type WatchedBrowserUpdate,
   type WatchedBrowserView
 } from '../../../shared/browser/watched'
-import { BROWSER_MODIFIERS, type BrowserEditCommand, type BrowserHumanInput, type BrowserPictureSpot } from '../../../shared/browser/types'
+import { BROWSER_FOCUS_CHANGED, BROWSER_MODIFIERS, type BrowserEditCommand, type BrowserHumanInput, type BrowserPictureSpot } from '../../../shared/browser/types'
 import { agentCursorLive, type BrowserAgentCursor } from '../../../shared/browser/agentCursor'
 import type { BrowserAutomationTool, BrowserToolContext } from '../../../shared/browser/automation'
 import type { BrowserSessionRecord, BrowserViewerUpdate } from '../../../shared/browser/types'
@@ -194,7 +195,7 @@ interface Viewer extends WatchedBrowserWatcher {
   lastPictureAt: number
   timer?: { clear(): void }
   /** What it was last sent, so only changes go. */
-  sent: { viewport?: string; tab?: string; tabId?: string; tabs?: string; cursorAt?: number | null; behind?: boolean; stalled?: boolean; loading?: boolean; problem?: string; holder?: string; dialog?: string; chooser?: string }
+  sent: { focus?: string; viewport?: string; tab?: string; tabId?: string; tabs?: string; cursorAt?: number | null; behind?: boolean; stalled?: boolean; loading?: boolean; problem?: string; holder?: string; dialog?: string; chooser?: string }
   /** Updates its connection refused one after another as busy. */
   busy: number
   release?: () => void
@@ -300,6 +301,11 @@ function followsClick(input: BrowserHumanInput): boolean {
 /** A press, a click or a wheel turn: a refusal of one on a stale picture is worth telling (a hover's is not). */
 function pressLike(input: BrowserHumanInput): boolean {
   return input.kind === 'click' || input.kind === 'scroll' || (input.kind === 'pointer' && input.type === 'down')
+}
+
+/** Text the person types into the field that has the keyboard. */
+function typed(input: BrowserHumanInput): boolean {
+  return input.kind === 'type' || input.kind === 'compose' || input.kind === 'paste'
 }
 
 /** A press or a click: what was under it is what the person meant. */
@@ -412,6 +418,8 @@ export class WatchedBrowser {
   /** The followed tab's open dialog and file picker. */
   private dialog?: WatchedBrowserDialog
   private chooser?: WatchedBrowserChooser
+  /** The field that has the keyboard in the followed tab, as its last update said. */
+  private focus?: WatchedBrowserFocus
   private readonly now: () => number
   private readonly holdLeaseMs: number
   private readonly leaseTimer: (fn: () => void, ms: number) => { clear(): void }
@@ -473,7 +481,8 @@ export class WatchedBrowser {
       ...(open && this.loading ? { loading: true } : {}),
       ...(open && this.problem ? { problem: { ...this.problem } } : {}),
       ...(open && this.stalled ? { stalled: this.stalled } : {}),
-      ...(!open && this.stopped() ? { stopped: true as const } : {})
+      ...(!open && this.stopped() ? { stopped: true as const } : {}),
+      ...(open && this.focus ? { focus: { ...this.focus } } : {})
     }
   }
 
@@ -527,6 +536,7 @@ export class WatchedBrowser {
     // The answer told it who holds the browser and what the page asks: only changes are pushed from here.
     viewer.sent.holder = `${view.control}:${view.holder ?? ''}`
     viewer.sent.dialog = JSON.stringify(view.dialog ?? null)
+    viewer.sent.focus = JSON.stringify(view.focus ?? null)
     viewer.sent.chooser = JSON.stringify(view.chooser ?? null)
     if (view.tabId) viewer.sent.tabId = view.tabId
     if (view.tabs) viewer.sent.tabs = JSON.stringify(view.tabs)
@@ -958,6 +968,14 @@ export class WatchedBrowser {
    * to the page only.
    */
   private async applyInput(hold: OwnerHold, sent: WatchedBrowserSent): Promise<Omit<WatchedBrowserAck, 'seq'>> {
+    const answered: { focus?: WatchedBrowserFocus } = {}
+    const ack = await this.applyOne(hold, sent, answered)
+    // Every answer says where the keyboard is: after the input, or as last known for one that never reached the page.
+    const focus = answered.focus ?? (this.follow === hold.tabId ? this.focus : undefined)
+    return focus ? { ...ack, focus: { ...focus } } : ack
+  }
+
+  private async applyOne(hold: OwnerHold, sent: WatchedBrowserSent, answered: { focus?: WatchedBrowserFocus }): Promise<Omit<WatchedBrowserAck, 'seq'>> {
     if ('skip' in sent) return refused('skipped', 'Skipped')
     const sessionId = this.liveSession()
     if (!sessionId || this.hold !== hold) return refused('not-held', 'You gave the browser back')
@@ -984,9 +1002,13 @@ export class WatchedBrowser {
     }
     const navigates = input.kind === 'navigate' || input.kind === 'back' || input.kind === 'forward' || input.kind === 'reload'
     try {
-      const [result] = await this.options.input((context) => this.sessions().humanInputs(context, { sessionId, tabId, inputs: [{ input, ...(spot && located(input) ? { spot } : {}) }] }), tabId)
+      // Typing names the focus it was meant for: the browser refuses it whole once that has moved on.
+      const focus = sent.focus !== undefined && typed(input) ? { focus: sent.focus } : {}
+      const [result] = await this.options.input((context) => this.sessions().humanInputs(context, { sessionId, tabId, inputs: [{ input, ...(spot && located(input) ? { spot } : {}), ...focus }] }), tabId)
       if (!result) return refused('failed', 'The browser did not answer')
+      if (result.focus) answered.focus = result.focus
       if (!result.applied) {
+        if (result.code === 'focus_changed') return refused('focus-changed', BROWSER_FOCUS_CHANGED)
         if (result.code === 'page_changed') {
           if (pressLike(input) && sent.picture !== undefined) hold.staleThrough = Math.max(hold.staleThrough, sent.picture)
           return refused('page-changed', PAGE_CHANGED)
@@ -1052,6 +1074,8 @@ export class WatchedBrowser {
       return
     }
     this.follow = tabId
+    // Another tab's focus says nothing of this one: its first update tells it.
+    this.focus = undefined
     // Its address and title as listed, until its first picture says them.
     const listed = tabId ? this.tabList?.find((tab) => tab.id === tabId) : undefined
     if (listed) this.tab = { url: listed.url, title: listed.title, pageKey: pageKey(listed.id, listed.url) }
@@ -1463,7 +1487,9 @@ export class WatchedBrowser {
     if (update.openedBy && this.hold && !this.openers.has(update.tabId)) this.openers.set(update.tabId, update.openedBy)
     this.dialog = update.dialog
     this.chooser = update.chooser
+    this.focus = update.focus
     const dialog = JSON.stringify(update.dialog ?? null)
+    const focus = update.focus ? JSON.stringify(update.focus) : undefined
     this.tab = { url: update.url, title: update.title, pageKey: key }
     // The followed tab's address and title as its page sets them: its entry in the views' list follows at once.
     const listed = this.tabList?.findIndex((tab) => tab.id === update.tabId) ?? -1
@@ -1491,6 +1517,7 @@ export class WatchedBrowser {
       const next: NonNullable<Viewer['slot']> = { ...viewer.slot }
       if (update.picture) next.frame = { data: update.picture.data, mimeType: 'image/jpeg', width: update.picture.width, height: update.picture.height, at: update.picture.at, ...(update.picture.sharp ? { sharp: true } : {}), id: this.pictureSerial, pageKey: this.picture!.pageKey }
       if ((viewer.sent.dialog ?? 'null') !== dialog) next.dialog = update.dialog ?? null
+      if (focus && viewer.sent.focus !== focus) next.focus = { ...update.focus! }
       // A file picker is answered by the view that holds the browser alone.
       const chooser = JSON.stringify(viewer.viewId && this.hold?.viewId === viewer.viewId ? update.chooser ?? null : null)
       if ((viewer.sent.chooser ?? 'null') !== chooser) next.chooser = JSON.parse(chooser) as WatchedBrowserChooser | null
@@ -1561,6 +1588,7 @@ export class WatchedBrowser {
     if (send.problem !== undefined) viewer.sent.problem = JSON.stringify(send.problem)
     if (send.control !== undefined) viewer.sent.holder = `${send.control}:${send.holder ?? ''}`
     if (send.dialog !== undefined) viewer.sent.dialog = JSON.stringify(send.dialog)
+    if (send.focus !== undefined) viewer.sent.focus = JSON.stringify(send.focus)
     if (send.chooser !== undefined) viewer.sent.chooser = JSON.stringify(send.chooser)
     if (send.live) viewer.sent.stalled = false
     if (send.stalled) viewer.sent.stalled = true

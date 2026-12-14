@@ -1,6 +1,6 @@
 import type { BrowserAgentCursor } from './agentCursor'
 import type { BrowserProblem } from './navigation'
-import type { BrowserHumanInput, BrowserSelectPicker } from './types'
+import type { BrowserFocus, BrowserHumanInput, BrowserSelectPicker } from './types'
 import { validateBrowserHumanInput } from './validation'
 
 /**
@@ -66,6 +66,15 @@ export type WatchedBrowserRefusal =
   | 'invalid'
   /** It waited too long to be taken (the page did not answer): the view dropped it, and skips its number. */
   | 'dropped'
+  /** Typing sent for one focus (`WatchedBrowserSent.focus`) after the field or the page moved on: none of it was typed. */
+  | 'focus-changed'
+
+/**
+ * The field that has the keyboard in the followed tab: only its kind, never its value, name or label. `generation`
+ * rises with every focus change and every new document; typing sent with it (`WatchedBrowserSent.focus`) is refused
+ * as `focus-changed` once it has moved on.
+ */
+export type WatchedBrowserFocus = BrowserFocus
 
 /** The host's answer to one numbered input of a hold. */
 export interface WatchedBrowserAck {
@@ -80,6 +89,8 @@ export interface WatchedBrowserAck {
   copied?: string
   /** A press or key that opened a dropdown: its list, for this view to draw (a browser without a window never does). */
   picker?: BrowserSelectPicker
+  /** The field that has the keyboard after this input (or as last known, for one refused before it reached the page). */
+  focus?: WatchedBrowserFocus
 }
 
 /**
@@ -100,6 +111,12 @@ export type WatchedBrowserSent =
     seq: number
     /** The picture (`WatchedBrowserFrame.id`) the person acted on. */
     picture?: number
+    /**
+     * For `type`, `compose` and `paste`: the focus generation (`WatchedBrowserFocus.generation`) the text was typed
+     * for. The host refuses the input whole (`focus-changed`) once focus or the document has moved on. Without it,
+     * typing goes as before. Ignored for other inputs.
+     */
+    focus?: number
     input: WatchedBrowserInput
   }
   | { seq: number; skip: true }
@@ -175,6 +192,8 @@ export interface WatchedBrowserView {
   chooser?: WatchedBrowserChooser
   /** It is not open because its process ended by itself (a crash, the system): the next use starts it again. */
   stopped?: true
+  /** The field that has the keyboard in the followed tab, while it is open. */
+  focus?: WatchedBrowserFocus
 }
 
 /**
@@ -213,6 +232,8 @@ export interface WatchedBrowserUpdate {
   stalled?: string
   /** Pictures flow again after `stalled`. */
   live?: true
+  /** The field that has the keyboard in the followed tab, when it changed. */
+  focus?: WatchedBrowserFocus
 }
 
 /**

@@ -895,7 +895,8 @@ export class AttachedPageSession {
     const batch = Array.isArray(params.inputs)
     const entries = (batch ? params.inputs as unknown[] : [{ input: params.input }]).slice(0, 64).map((entry) => {
       const record = entry && typeof entry === 'object' ? entry as Record<string, unknown> : {}
-      return { input: validateBrowserHumanInput(record.input), spot: pictureSpot(record.spot) }
+      const focus = typeof record.focus === 'number' && Number.isSafeInteger(record.focus) && record.focus >= 0 ? record.focus : undefined
+      return { input: validateBrowserHumanInput(record.input), spot: pictureSpot(record.spot), focus }
     })
     // Chromium takes no input in a tab its window does not paint (minimized or hidden): the input would wait forever.
     if (tab.guest.guest.windowVisible?.() === false) fail('not_actionable', WINDOW_HIDDEN)
