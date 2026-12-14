@@ -2,6 +2,20 @@
   "version": 1,
   "claims": [
     {
+      "task": "bot-list-browser-tab",
+      "session": "animatrix-k-29ab3d",
+      "machine": "animatrix-k",
+      "branch": "bot-list-browser-tab",
+      "paths": [
+        "src/shared/bots/personal/chat.ts",
+        "src/mms/bots/browser/BotTabs.ts",
+        "src/main/browser/AttachedBrowserHost.ts",
+        "src/mms/browser/MmsBrowserService.ts"
+      ],
+      "claimedAt": "2026-12-14T07:14:07.099Z",
+      "expiresAt": "2026-12-14T09:14:07.099Z"
+    },
+    {
       "task": "check-readback-followups",
       "session": "animatrix-k-574501",
       "machine": "animatrix-k",
