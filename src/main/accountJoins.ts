@@ -37,17 +37,59 @@ export interface AccountJoinNotices {
   note(profileId: string, joins: readonly AccountJoinNotice[]): void
 }
 
+/** The joins already told, by profile and join id: kept across restarts of the app, so none is told twice. */
+export interface ToldJoins {
+  has(key: string): boolean
+  add(key: string): void
+}
+
+/** At most this many told joins are remembered; the daemon keeps fewer than this. */
+const TOLD_MAX = 512
+
+/**
+ * {@link ToldJoins} kept in a JSON file (`{ told: [key…] }`), read once. A file that can't be read starts empty; one
+ * that can't be written keeps the set for this run.
+ */
+export function fileToldJoins(io: { read: () => string; write: (value: unknown) => void }): ToldJoins {
+  let keys: string[] | undefined
+  const load = (): string[] => {
+    if (keys) return keys
+    try {
+      const value = JSON.parse(io.read()) as { told?: unknown }
+      keys = (Array.isArray(value?.told) ? value.told : []).filter((key): key is string => typeof key === 'string')
+    } catch {
+      keys = []
+    }
+    return keys
+  }
+  return {
+    has: (key) => load().includes(key),
+    add: (key) => {
+      keys = [...load(), key].slice(-TOLD_MAX)
+      try {
+        io.write({ told: keys })
+      } catch {
+        // Kept for this run.
+      }
+    }
+  }
+}
+
+function memoryToldJoins(): ToldJoins {
+  const told = new Set<string>()
+  return { has: (key) => told.has(key), add: (key) => void told.add(key) }
+}
+
 export function createAccountJoinNotices(
-  notify: (profileId: string, join: AccountJoinNotice) => void
+  notify: (profileId: string, join: AccountJoinNotice) => void,
+  told: ToldJoins = memoryToldJoins()
 ): AccountJoinNotices {
-  const told = new Map<string, Set<string>>()
   return {
     note(profileId, joins) {
-      const ids = told.get(profileId) ?? new Set<string>()
-      told.set(profileId, ids)
       for (const join of joins) {
-        if (ids.has(join.id)) continue
-        ids.add(join.id)
+        const key = `${profileId}\n${join.id}`
+        if (told.has(key)) continue
+        told.add(key)
         notify(profileId, join)
       }
     }

@@ -27,7 +27,9 @@ import { CHAT_NETWORK_METHODS } from '../../shared/chatsNetwork'
 import { NET_LOCAL_METHODS } from '../../shared/net/local'
 import { NET_ENGINE_LOCAL_METHODS } from '../../shared/netEngine/local'
 import { asksOf, createInviteAskNotices, INVITE_ASK_IPC } from '../inviteAsks'
-import { ACCOUNT_JOIN_IPC, accountJoinText, createAccountJoinNotices, joinsOf } from '../accountJoins'
+import { ACCOUNT_JOIN_IPC, accountJoinText, createAccountJoinNotices, fileToldJoins, joinsOf } from '../accountJoins'
+import { readFileSync } from 'node:fs'
+import { atomicWriteJsonSync } from '../../mms/data/AtomicFs'
 import { BRIDGE_HUB_LOCAL_METHODS } from '../../shared/bridge/types'
 import { BRIDGE_ACTIVITY_METHODS } from '../../shared/bridge/deviceActivity'
 import { BRIDGE_LISTS_METHODS } from '../../shared/bridge/computerProjects'
@@ -679,7 +681,11 @@ export function registerGuiIpc(
     } catch {
       // A notification is a convenience: the phone shows under Phones on your Plus account, marked as new.
     }
-  })
+  }, fileToldJoins({
+    // The joins told, kept with the app's data: a restarted app hears the daemon's recent joins again and tells none twice.
+    read: () => readFileSync(join(app.getPath('userData'), 'account-join-notices.json'), 'utf8'),
+    write: (value) => atomicWriteJsonSync(join(app.getPath('userData'), 'account-join-notices.json'), value)
+  }))
   activeGuiMms = guiMms
   registerLinuxWindowResizeIpc(getMainWindow)
   registerAppletIpc(registerHandler, guiMms, () => [getMainWindow()])
