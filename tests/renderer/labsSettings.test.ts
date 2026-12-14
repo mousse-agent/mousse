@@ -159,6 +159,10 @@ describe('Settings → Labs → Advanced → Mousse Plus address', () => {
   let host: HTMLElement
   /** What the service holds: the saved address, and the environment's when it sets one. */
   let plusAddress: { setting?: string; environment?: string }
+  /** While set, `netEngine.status` answers with this, as a refresh that has not landed yet. */
+  let staleStatus: { setting?: string; environment?: string } | undefined
+  const statusWith = (address: { setting?: string; environment?: string }) =>
+    ({ enabled: true, on: true, helper: { state: 'running' }, devices: [], approvals: [], plusAddress: address })
   const request = vi.fn()
 
   beforeEach(() => {
@@ -166,14 +170,16 @@ describe('Settings → Labs → Advanced → Mousse Plus address', () => {
     document.body.append(host)
     root = createRoot(host)
     plusAddress = {}
+    staleStatus = undefined
     request.mockReset()
     request.mockImplementation(async (method: string, params: { address?: string }) => {
       if (method === 'netEngine.plusAddress') {
         const address = params.address!.trim()
-        if (address && !address.startsWith('https://')) throw new Error('Use an address like https://plus.example.com, with no path.')
+        if (address && !address.startsWith('https://')) throw new Error('Use an https:// address like https://plus.example.com, with no path.')
         plusAddress = address ? { setting: address } : {}
+        return statusWith(plusAddress)
       }
-      return { enabled: true, on: true, helper: { state: 'running' }, devices: [], approvals: [], plusAddress }
+      return statusWith(staleStatus ?? plusAddress)
     })
     ;(window as unknown as { mousse: unknown }).mousse = { platformRequest: { request } }
   })
@@ -230,13 +236,25 @@ describe('Settings → Labs → Advanced → Mousse Plus address', () => {
     expect(plusAddress).toEqual({})
   })
 
+  it('clears an address saved a moment ago, before the status refresh lands', async () => {
+    await show()
+    staleStatus = {}
+    await type('https://mousse.avarnic.com')
+    await enter()
+    await type('')
+    await enter()
+    expect(saves()).toEqual([{ address: 'https://mousse.avarnic.com' }, { address: '' }])
+    expect(plusAddress).toEqual({})
+    expect(field().value).toBe('')
+  })
+
   it('shows why an address is refused, inline, and keeps what was saved', async () => {
     plusAddress = { setting: 'https://mousse.avarnic.com' }
     await show()
     expect(field().value).toBe('https://mousse.avarnic.com')
     await type('mousse.example')
     await enter()
-    expect(row().querySelector('[role="alert"]')!.textContent).toBe('Use an address like https://plus.example.com, with no path.')
+    expect(row().querySelector('[role="alert"]')!.textContent).toBe('Use an https:// address like https://plus.example.com, with no path.')
     expect(field().getAttribute('aria-invalid')).toBe('true')
     expect(plusAddress).toEqual({ setting: 'https://mousse.avarnic.com' })
 

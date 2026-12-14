@@ -69,7 +69,8 @@ describe('the Plus address the helper gets', () => {
     expect(helperEnv({ MOUSSE_NET_HELPER: '/opt/helper' }, setting)[PLUS_URL_VARIABLE]).toBe(setting)
     // A setting the helper would refuse (a file edited by hand) is not passed on.
     expect(plusUrl({}, { setting: 'https://mousse.avarnic.com/x' })).toBe(DEFAULT_PLUS_URL)
-    expect(plusUrl({}, { setting: 'http://127.0.0.1:8787', localHttp: false })).toBe(DEFAULT_PLUS_URL)
+    // The setting is https only: a release helper would refuse a loopback http one and not start.
+    expect(plusUrl({}, { setting: 'http://127.0.0.1:8787', localHttp: true })).toBe(DEFAULT_PLUS_URL)
   })
 
   it('lets the environment win over the setting, off included', () => {
@@ -87,6 +88,17 @@ describe('a Plus address typed in Labs', () => {
     expect(checkPlusAddress(' https://mousse.avarnic.com ')).toBe('https://mousse.avarnic.com')
     expect(checkPlusAddress('https://mousse.avarnic.com/')).toBe('https://mousse.avarnic.com')
     expect(checkPlusAddress('HTTPS://Plus.Example:8443')).toBe('https://plus.example:8443')
+  })
+
+  it('takes an explicit default port as the same origin, as the helper does', () => {
+    expect(checkPlusAddress('https://plus.example:443')).toBe('https://plus.example')
+    expect(checkPlusAddress('https://plus.example:443/')).toBe('https://plus.example')
+    expect(checkPlusAddress('http://127.0.0.1:80')).toBe('http://127.0.0.1')
+    expect(checkPlusAddress('https://plus.example:80')).toBe('https://plus.example:80')
+    // From the environment too: it wins over the setting, and the helper gets the address it names.
+    expect(plusUrl({ [PLUS_URL_VARIABLE]: 'https://plus.example:443' }, { setting: 'https://mousse.avarnic.com' })).toBe(
+      'https://plus.example'
+    )
   })
 
   it('is refused with a path, query, fragment, user, another scheme or no scheme', () => {

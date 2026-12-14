@@ -16,9 +16,10 @@ export const DEFAULT_PLUS_WEB_ORIGIN = 'https://dash.mousse.work'
 /**
  * The Plus address the helper gets: `MOUSSE_NET_PLUS_URL` in the app's environment when it is set (it wins), else
  * this profile's Labs setting (`setting`), else the default. An address counts when it is an origin the helper takes
- * (`https://host[:port]`, or, with `localHttp`, `http://` on loopback for a local stand-in: only a debug helper takes
- * that, so a packaged app does not pass it). `off` (or `0`) in the environment starts the helper with no Plus
- * (undefined). A value the helper would refuse is not passed on, so a typo can't stop the helper from starting.
+ * (`https://host[:port]`, or, in the environment with `localHttp`, `http://` on loopback for a local stand-in: only a
+ * debug helper takes that, so a packaged app does not pass it; the Labs setting is https only). `off` (or `0`) in
+ * the environment starts the helper with no Plus (undefined). A value the helper would refuse is not passed on, so a
+ * typo can't stop the helper from starting.
  *
  * A helper named by `MOUSSE_NET_HELPER` may predate Plus and refuse to start on the variable, so it gets the default
  * only when the variable or the setting names an address; nothing is added for it otherwise.
@@ -29,9 +30,10 @@ export function plusUrl(
 ): string | undefined {
   const raw = plusUrlFromEnvironment(env)
   if (raw === 'off' || raw === '0') return undefined
-  const named = raw ?? setting?.trim()
-  if (!named && env.MOUSSE_NET_HELPER?.trim()) return undefined
-  return (named && checkPlusAddress(named, { localHttp })) || DEFAULT_PLUS_URL
+  if (raw) return checkPlusAddress(raw, { localHttp }) ?? DEFAULT_PLUS_URL
+  const saved = setting?.trim()
+  if (saved) return checkPlusAddress(saved, { localHttp: false }) ?? DEFAULT_PLUS_URL
+  return env.MOUSSE_NET_HELPER?.trim() ? undefined : DEFAULT_PLUS_URL
 }
 
 /** `MOUSSE_NET_PLUS_URL` as the app's environment sets it (trimmed), or undefined when it is unset or empty. */
@@ -56,7 +58,12 @@ function plusOrigin(text: string): string | undefined {
   const loopback = ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)
   if (url.protocol !== 'https:' && !(url.protocol === 'http:' && loopback)) return undefined
   if (url.username || url.password || url.search || url.hash || url.pathname !== '/') return undefined
-  // `new URL` adds the `/` and drops `?`/`#` when empty: compare with the text so `https://h/?` is refused too.
-  if (text.replace(/\/$/, '').toLowerCase() !== url.origin) return undefined
+  // `new URL` adds the `/` and drops `?`/`#` when empty: compare with the text so `https://h/?` is refused too. It
+  // also drops a default port, which the helper takes: `https://h:443` is `https://h`.
+  const typed = text
+    .replace(/\/$/, '')
+    .toLowerCase()
+    .replace(url.protocol === 'https:' ? /:443$/ : /:80$/, '')
+  if (typed !== url.origin) return undefined
   return url.origin
 }

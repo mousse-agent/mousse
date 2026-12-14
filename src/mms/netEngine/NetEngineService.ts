@@ -483,33 +483,46 @@ export class NetEngineService implements EngineDirectoryPort {
     }
   }
 
-  /** What Labs shows: the saved address, and `MOUSSE_NET_PLUS_URL` when the service's environment sets it (it wins). */
+  /**
+   * What Labs shows: the saved address, and `MOUSSE_NET_PLUS_URL` when the service's environment sets it (it wins),
+   * as the origin the helper gets when it is one.
+   */
   plusAddress(): NetEnginePlusAddress {
     const setting = this.plusSetting(),
-      environment = plusUrlFromEnvironment()
+      raw = plusUrlFromEnvironment(),
+      environment = raw && (checkPlusAddress(raw) ?? raw)
     return { ...(setting ? { setting } : {}), ...(environment ? { environment } : {}) }
   }
 
+  /** The Plus address saves, one at a time: each restart waits for the one before it. */
+  private plusAddressSaves: Promise<unknown> = Promise.resolve()
+
   /**
    * Labs → Advanced → Mousse Plus address: saves `text` for this profile (empty clears it) and restarts the helper,
-   * which reads the address only at start, the way a Reach change that needs new listeners does. An address the
-   * helper would refuse is refused here and nothing changes; so is any change while the environment sets one.
+   * which reads the address only at start, the way a Reach change that needs new listeners does. Only `https://`
+   * is taken here: a local http stand-in goes through the environment. An address the helper would refuse is
+   * refused here and nothing changes; so is any change while the environment sets one.
    */
-  async setPlusAddress(text: string): Promise<void> {
+  setPlusAddress(text: string): Promise<void> {
+    const save = this.plusAddressSaves.then(() => this.savePlusAddress(text))
+    this.plusAddressSaves = save.catch(() => undefined)
+    return save
+  }
+
+  private async savePlusAddress(text: string): Promise<void> {
     if (plusUrlFromEnvironment())
       throw new NetError('bad_request', 'MOUSSE_NET_PLUS_URL sets the Plus address on this computer.', {
         details: { reason: 'plus_address_from_environment' }
       })
     const typed = text.trim()
-    const address = typed ? checkPlusAddress(typed, { localHttp: !packagedBuild() }) : undefined
+    const address = typed ? checkPlusAddress(typed, { localHttp: false }) : undefined
     if (typed && !address)
-      throw new NetError('bad_request', 'Use an address like https://plus.example.com, with no path.', {
+      throw new NetError('bad_request', 'Use an https:// address like https://plus.example.com, with no path.', {
         details: { reason: 'bad_plus_address' }
       })
     if (address === this.plusSetting()) return
     if (address) {
-      mkdirSync(this.directory, { recursive: true })
-      writeFileSync(this.plusAddressPath, JSON.stringify({ address }))
+      atomicWriteJsonSync(this.plusAddressPath, { address })
     } else {
       rmSync(this.plusAddressPath, { force: true })
     }
@@ -1213,12 +1226,16 @@ export class NetEngineService implements EngineDirectoryPort {
     }
   }
 
-  /** This profile's helper stops and starts again (a routes change that needs new listeners). */
+  /**
+   * This profile's helper stops and starts again (a routes change that needs new listeners, a new Plus address). It
+   * does not start again when networking was switched off or is stopping meanwhile.
+   */
   async restartHelper(): Promise<void> {
     const supervisor = this.supervisor
     if (!supervisor) return
     await supervisor.stop()
-    if (this.supervisor === supervisor && this.started) supervisor.start()
+    if (this.supervisor === supervisor && this.started && !this.started.ending && this.settings()?.enabled)
+      supervisor.start()
   }
 
   /**

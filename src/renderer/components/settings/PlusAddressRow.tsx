@@ -19,15 +19,19 @@ export function PlusAddressRow() {
 
 export function PlusAddressField({ status, read }: { status: NetEngineStatus | undefined; read: () => void }) {
   const environment = status?.plusAddress?.environment
-  const saved = status?.plusAddress?.setting ?? ''
-  const [draft, setDraft] = useState(saved)
+  const fromStatus = status?.plusAddress?.setting ?? ''
+  // What the service holds: from the status, or sooner from the reply to a save, so an edit right after a save is
+  // compared with what that save stored and not with a status still on its way.
+  const [saved, setSaved] = useState(fromStatus)
+  const [draft, setDraft] = useState(fromStatus)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
   const editing = useRef(false)
   // The saved value comes in with the status, and again after a save or from another window.
   useEffect(() => {
-    if (!editing.current) setDraft(saved)
-  }, [saved])
+    setSaved(fromStatus)
+    if (!editing.current) setDraft(fromStatus)
+  }, [fromStatus])
 
   const save = async () => {
     editing.current = false
@@ -39,7 +43,10 @@ export function PlusAddressField({ status, read }: { status: NetEngineStatus | u
     setSaving(true)
     setError('')
     try {
-      await window.mousse.platformRequest.request('netEngine.plusAddress', { address })
+      const next = await window.mousse.platformRequest.request<NetEngineStatus>('netEngine.plusAddress', { address })
+      const stored = next?.plusAddress ? (next.plusAddress.setting ?? '') : address
+      setSaved(stored)
+      if (!editing.current) setDraft(stored)
     } catch (cause) {
       setError(errorText(cause))
     } finally {

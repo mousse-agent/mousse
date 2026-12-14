@@ -16,6 +16,11 @@ describe('the Plus address set in Labs', () => {
   let a: Computer, b: Computer
   /** The environment each start of a's helper got, in order. */
   const starts: NodeJS.ProcessEnv[] = []
+  /** a's helpers launched and not yet exited; each launch records how many were still live. */
+  let live = 0
+  const liveAtLaunch: number[] = []
+  /** While a test holds it, a stopped helper's exit is not reported. */
+  let exitHeld: Promise<void> = Promise.resolve()
   const before = process.env[PLUS_URL_VARIABLE]
   beforeAll(async () => {
     delete process.env[PLUS_URL_VARIABLE]
@@ -23,10 +28,24 @@ describe('the Plus address set in Labs', () => {
     b = await fabric.computer('b')
     await fabric.pair(a, b)
     const launch = a.mms.netEngine.launcher!
-    a.mms.netEngine.launcher = (env) => {
+    a.mms.netEngine.launcher = async (env) => {
       starts.push(env)
-      return launch(env)
+      liveAtLaunch.push(live++)
+      const launched = await launch(env)
+      const exited = launched.exited.then(async (end) => {
+        live--
+        await exitHeld
+        return end
+      })
+      return { ...launched, exited }
     }
+    // Every helper from here on is one the wrap saw start.
+    const first = engine().currentHelper()
+    await engine().restartHelper()
+    await restarted(first)
+    starts.length = 0
+    liveAtLaunch.length = 0
+    live = 1
   }, 120_000)
   afterAll(async () => {
     await fabric.close()
@@ -62,8 +81,15 @@ describe('the Plus address set in Labs', () => {
 
   it('refuses an address the helper would refuse, and changes nothing', async () => {
     const running = engine().currentHelper()
-    for (const bad of ['mousse.avarnic.com', 'https://mousse.avarnic.com/plus', 'ftp://mousse.avarnic.com', 'https://me@mousse.avarnic.com'])
-      await expect(set(bad), bad).rejects.toThrow('Use an address like https://plus.example.com')
+    for (const bad of [
+      'mousse.avarnic.com',
+      'https://mousse.avarnic.com/plus',
+      'ftp://mousse.avarnic.com',
+      'https://me@mousse.avarnic.com',
+      // A local http stand-in goes through the environment: a release helper would refuse it and not start.
+      'http://127.0.0.1:8787'
+    ])
+      await expect(set(bad), bad).rejects.toThrow('Use an https:// address like https://plus.example.com')
     expect(engine().currentHelper()).toBe(running)
     expect(starts).toHaveLength(1)
     expect(engine().status().plusAddress).toEqual({ setting: 'https://mousse.avarnic.com' })
@@ -83,7 +109,8 @@ describe('the Plus address set in Labs', () => {
   it("lets the service's environment win: it shows, and the setting can't change", async () => {
     await set('https://mousse.avarnic.com')
     await restarted(a.engine)
-    process.env[PLUS_URL_VARIABLE] = 'https://plus.example'
+    // An explicit default port is the same origin, as the helper takes it.
+    process.env[PLUS_URL_VARIABLE] = 'https://plus.example:443'
     try {
       expect(engine().status().plusAddress).toEqual({
         setting: 'https://mousse.avarnic.com',
@@ -97,5 +124,52 @@ describe('the Plus address set in Labs', () => {
     } finally {
       delete process.env[PLUS_URL_VARIABLE]
     }
+  }, 60_000)
+
+  it('saves one at a time: each restart waits until the helper before it has exited', async () => {
+    const before = starts.length
+    const running = engine().currentHelper()
+    await Promise.all([set('https://one.example'), set('https://two.example'), set('https://three.example')])
+    await restarted(running)
+    expect(starts.slice(before).map((env) => env[PLUS_URL_VARIABLE])).toEqual([
+      'https://one.example',
+      'https://two.example',
+      'https://three.example'
+    ])
+    expect(liveAtLaunch).toEqual(liveAtLaunch.map(() => 0))
+    expect(engine().plusSetting()).toBe('https://three.example')
+  }, 60_000)
+
+  it('starts no helper when networking is switched off while a save restarts it', async () => {
+    // The save's restart waits for the old helper to exit while Disable, having saved the switch off, is still
+    // winding down: the exit is reported only then.
+    let releaseExit!: () => void
+    exitHeld = new Promise((resolve) => (releaseExit = resolve))
+    let releaseDisable!: () => void
+    const disableHeld = new Promise<void>((resolve) => (releaseDisable = resolve))
+    const cloudflare = engine().cloudflare
+    const useOrigin = cloudflare.useOrigin.bind(cloudflare)
+    cloudflare.useOrigin = async (origin) => {
+      await disableHeld
+      return useOrigin(origin)
+    }
+    const before = starts.length
+    try {
+      const saving = engine().setPlusAddress('https://four.example')
+      await eventually(() => expect(engine().helperStatus().state).toBe('off'))
+      const off = engine().disable()
+      releaseExit()
+      await saving
+      releaseDisable()
+      await off
+    } finally {
+      cloudflare.useOrigin = useOrigin
+      exitHeld = Promise.resolve()
+    }
+    expect(starts.length).toBe(before)
+    expect(engine().currentHelper()).toBeUndefined()
+    expect(engine().status().helper.state).toBe('off')
+    // The address was saved: the next start uses it.
+    expect(engine().plusSetting()).toBe('https://four.example')
   }, 60_000)
 })
