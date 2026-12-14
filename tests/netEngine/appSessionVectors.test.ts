@@ -10,7 +10,7 @@ import { ROUTED_METHODS } from '../../src/shared/bridge/routed'
 import { validateRoutedParams } from '../../src/mms/bridge/routed/OwnerRoutes'
 import { remoteBotMethods, type RemoteBotsPort } from '../../src/mms/bridge/remote/RemoteBots'
 import type { RpcContext } from '../../src/mms/net/contracts'
-import { fakeLink } from './fakeLink'
+import { fakeLink, helloFirst } from './fakeLink'
 
 type Header = EngineMessage['header']
 type Delta = { stream: StreamId; data: unknown; key?: string }
@@ -51,6 +51,8 @@ async function replay(vector: Vector): Promise<void> {
   expect(vectors.version).toBe(1)
   const caller = newId('node') as NodeId
   const link = fakeLink({ ownerOnCaller: newId('node') as NodeId, callerOnOwner: caller, grant: '1', endpoint: 'e' })
+  // The vector's own hello opens the gate; every other vector runs after a plain hello.
+  if (vector.label !== 'mousse.hello') helloFirst(link.outbound)
   const onStream = link.inbound.onStream.bind(link.inbound)
   link.inbound.onStream = (listen) => onStream((stream) => {
     Object.defineProperty(stream, 'role', { value: 'owner' })

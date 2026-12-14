@@ -127,6 +127,8 @@ export interface EnginePeerRow {
    * a `key_replaced` row, and on a tombstone of the old key.
    */
   retired?: EngineRetired
+  /** The last hello proof this computer refused on the pairing, and why (`computerProof.ts` `ProofRefusal`). */
+  proofRefused?: { reason: string; at: number }
 }
 
 /** What a row held when this computer's key was replaced, kept off the columns the new key's grants are matched on. */
@@ -182,6 +184,7 @@ export type EnginePeerChange = Partial<
   revoking?: string | null
   stoppedUsing?: true | null
   phoneBots?: EnginePeerRow['phoneBots']
+  proofRefused?: { reason: string; at: number } | null
 }
 
 const COLUMNS: Record<keyof EnginePeerChange, string> = {
@@ -205,11 +208,12 @@ const COLUMNS: Record<keyof EnginePeerChange, string> = {
   oneWay: 'one_way',
   revoking: 'revoking',
   stoppedUsing: 'stopped_using',
-  phoneBots: 'phone_bots'
+  phoneBots: 'phone_bots',
+  proofRefused: 'proof_refused'
 }
 
 /** Columns kept as JSON text; an empty list is stored as NULL. */
-const JSON_COLUMNS = new Set<keyof EnginePeerChange>(['approved', 'share', 'offered', 'ssh', 'link'])
+const JSON_COLUMNS = new Set<keyof EnginePeerChange>(['approved', 'share', 'offered', 'ssh', 'link', 'proofRefused'])
 
 /** A change's value as its column stores it. */
 function columnValue(key: keyof EnginePeerChange, value: unknown): string | null {
@@ -238,7 +242,8 @@ const ADDED_COLUMNS = [
   'stopped_using',
   'retired',
   'own_enrollment',
-  'computer'
+  'computer',
+  'proof_refused'
 ]
 
 export const isServingState = (state: EnginePeerState): boolean =>
@@ -847,7 +852,8 @@ function toRow(row: Record<string, unknown>): EnginePeerRow {
     offered = readAddresses(row.offered),
     ssh = readJournal(row.ssh),
     link = readLink(row.link),
-    retired = readRetired(row.retired)
+    retired = readRetired(row.retired),
+    proofRefused = readProofRefused(row.proof_refused)
   return {
     localId: row.local_id as NodeId,
     ownEnrollment: String(row.own_enrollment ?? ''),
@@ -874,7 +880,18 @@ function toRow(row: Record<string, unknown>): EnginePeerRow {
     ...(row.one_way === 'true' ? { oneWay: true } : {}),
     ...(typeof row.revoking === 'string' ? { revoking: row.revoking } : {}),
     ...(row.stopped_using === 'true' ? { stoppedUsing: true } : {}),
-    ...(retired ? { retired } : {})
+    ...(retired ? { retired } : {}),
+    ...(proofRefused ? { proofRefused } : {})
+  }
+}
+
+function readProofRefused(value: unknown): { reason: string; at: number } | undefined {
+  if (typeof value !== 'string') return undefined
+  try {
+    const parsed = JSON.parse(value) as { reason?: unknown; at?: unknown }
+    return typeof parsed.reason === 'string' && typeof parsed.at === 'number' ? { reason: parsed.reason, at: parsed.at } : undefined
+  } catch {
+    return undefined
   }
 }
 

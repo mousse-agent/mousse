@@ -20,6 +20,17 @@ import type {
 import { SubscriptionReceiver } from '../../net/sync/subscription'
 import { engineLimits } from '../limits'
 import type { HelloAbout } from './about'
+import {
+  checkProof,
+  helloProofFields,
+  newChallenge,
+  proofTranscript,
+  readHelloProof,
+  readProof,
+  type HelloProofPort,
+  type ProofRefusal,
+  type ProofTranscript
+} from '../computerProof'
 import { isBotNetMethod } from '../../../shared/bots/personal/methodTable'
 import type { EngineMessage } from './frame'
 import {
@@ -74,6 +85,11 @@ export interface EngineClientPort {
   features?(): readonly string[]
   /** What this app says of itself in `hello`: its Mousse version and platform. Absent: nothing is said. */
   about?(): HelloAbout
+  /**
+   * The computer proof of the hello (`computerProof.ts`). Without it, or without a key, this side says a plain hello,
+   * as a build before proofs.
+   */
+  proof?: HelloProofPort
 }
 
 /** The label a call rides on: a bot's on the bot label (its own places and credit), every other on the thread one. */
@@ -158,18 +174,107 @@ export class EngineClient implements BridgeClient {
     name: string,
     deadlineMs = engineLimits().helloDeadlineMs
   ): Promise<{ name: string; features: string[]; role?: string }> {
+    const startedAt = Date.now()
+    const port = this.port.proof
+    const peer = this.connection.peer
+    const row = port?.row(peer)
+    const self = port?.self()
+    const me = port?.endpoint()
+    const them = this.connection.endpoint
+    const proving = port && row && self && me && them ? { port, row, self, me, them, challenge: newChallenge() } : undefined
+    let channel: Channel | undefined
     const reply = await this.exchange(
       'mousse.hello',
-      { t: 'hello', proto: 1, name, features: [...(this.port.features?.() ?? SESSION_FEATURES)], ...this.port.about?.() },
+      {
+        t: 'hello',
+        proto: 1,
+        name,
+        features: [...(this.port.features?.() ?? SESSION_FEATURES)],
+        ...this.port.about?.(),
+        ...(proving ? helloProofFields(proving.self, proving.challenge, proving.row.ownEnrollment) : {})
+      },
       [],
-      { deadlineMs, until: 'hello', keepOpen: true }
+      {
+        deadlineMs,
+        until: 'hello',
+        keepOpen: true,
+        after: (opened) => {
+          channel = opened
+        }
+      }
     )
+    const answer = readHelloProof(reply.header)
+    const refuse = (reason: ProofRefusal): never => {
+      try {
+        port?.refused(peer, reason)
+      } catch {
+        /* Marking the row is best effort. */
+      }
+      this.close(`proof_refused:${reason}`)
+      throw new NetError('peer_key_mismatch', 'The other computer did not prove its computer id.', { details: { reason } })
+    }
+    if (answer === 'malformed') return refuse('malformed')
+    if (proving && answer) {
+      const transcript: ProofTranscript = {
+        initiatorEndpoint: proving.me,
+        responderEndpoint: proving.them,
+        initiatorComputer: proving.self.computer,
+        responderComputer: answer.computer,
+        initiatorChallenge: proving.challenge,
+        responderChallenge: answer.challenge,
+        initiatorEnrollment: Buffer.from(proving.row.ownEnrollment, 'base64url'),
+        responderEnrollment: answer.mine,
+        initiatorYours: null,
+        responderYours: answer.yours
+      }
+      const proof = readProof(reply.header.proof)
+      if (!proof) return refuse('malformed')
+      const checked = checkProof({
+        transcript,
+        signer: 'responder',
+        computerKey: answer.computerKey,
+        proof,
+        self: proving.self.computer,
+        ...(proving.row.pinned ? { pinned: proving.row.pinned } : {})
+      })
+      if (!checked.ok) refuse(checked.reason)
+      else {
+        const refusal = proving.port.proven(peer, checked.computer)
+        if (refusal) refuse(refusal)
+      }
+      await this.confirmProof(channel!, proving.self.sign(proofTranscript(transcript, 'initiator')), Math.max(1, deadlineMs - (Date.now() - startedAt)))
+    } else if (row?.pinned) refuse('proof_required')
     const features = Array.isArray(reply.header.features)
       ? reply.header.features.filter((feature): feature is string => typeof feature === 'string')
       : []
     // This computer's role there (§8.4), from an app that says it.
     const role = typeof reply.header.role === 'string' && GRANT_ROLE.test(reply.header.role) ? reply.header.role : undefined
     return { name: String(reply.header.name ?? ''), features, ...(role ? { role } : {}) }
+  }
+
+  /** Sends this side's `hello.proof` on the hello's channel and waits for `hello.ok`. */
+  private confirmProof(channel: Channel, proof: Uint8Array, deadlineMs: number): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      let settled = false
+      const finish = (error?: NetError): void => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        if (error) reject(error)
+        else resolve()
+      }
+      const timer = setTimeout(() => finish(new NetError('deadline_exceeded')), deadlineMs)
+      channel.onMessage((message) => {
+        if (message.header.t === 'hello.ok') finish()
+        else if (message.header.t === 'error') finish(fromWireError(message.header.error))
+      })
+      channel.onEnd(() => finish(new NetError('peer_offline')))
+      try {
+        channel.send({ t: 'hello.proof', proof: Buffer.from(proof).toString('base64url') })
+      } catch {
+        finish(new NetError('peer_offline'))
+      }
+    })
   }
 
   /**

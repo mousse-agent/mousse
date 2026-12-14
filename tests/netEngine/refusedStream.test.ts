@@ -14,7 +14,7 @@ import { engineLimits } from '../../src/mms/netEngine/limits'
 import { computerFailureKindOfCode } from '../../src/shared/bridge/computerErrors'
 import { EngineHost } from '../../src/mms/netEngine/session/host'
 import type { EngineConnection, EngineLabel, EngineStream } from '../../src/mms/netEngine/session/transport'
-import { fakeLink } from './fakeLink'
+import { fakeLink, helloFirst } from './fakeLink'
 import { busyError } from '../../src/shared/net/busy'
 
 /**
@@ -27,7 +27,7 @@ function pair(refuse: (label: EngineLabel) => boolean, deny: boolean | (() => Er
   const dispatched: string[] = []
   const inbound: EngineConnection = Object.create(link.inbound)
   inbound.onStream = (listener: (stream: EngineStream) => void) =>
-    link.inbound.onStream((stream) => (refuse(stream.label) ? stream.reset('refused_stream') : listener(stream)))
+    link.inbound.onStream((stream) => (stream.label !== 'mousse.hello' && refuse(stream.label) ? stream.reset('refused_stream') : listener(stream)))
   new EngineHost(inbound, {
     caller: () => ({ node: caller, grant: '1' }),
     revoked: () => new AbortController().signal,
@@ -48,6 +48,7 @@ function pair(refuse: (label: EngineLabel) => boolean, deny: boolean | (() => Er
   } as never)
   // A subscription asks the store only for where it left off.
   const store = { cursor: () => ({ epoch: 1, seq: 0 }) }
+  helloFirst(link.outbound)
   const client = new EngineClient(link.outbound, { store: store as never, verify: () => undefined })
   return { client, dispatched }
 }
@@ -144,6 +145,7 @@ describe('a stream the other computer refused', () => {
       setTimeout(() => ends.forEach((end) => end('refused_here')), limits.refusedStreamWaitMs)
       return { label, write: () => undefined, end: () => undefined, reset: () => undefined, onData: () => undefined, onEnd: (listener) => void ends.push(listener) }
     }
+    helloFirst(outbound)
     const client = new EngineClient(outbound, { store: {} as never, verify: () => undefined })
     const deadlineMs = 3 * limits.refusedStreamWaitMs
     const start = Date.now()

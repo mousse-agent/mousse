@@ -1891,6 +1891,7 @@ export class MmsProfileServices {
     this.netEngine = new NetEngineService({
       nickname: (node) => this.deviceNicknames.get(node),
       profileDir: this.homeDir,
+      computer: this.computer,
       installationHome: shared.installationHome,
       profileId: this.profileId,
       // Nothing is read until a window turns the switch on or reads the status.
