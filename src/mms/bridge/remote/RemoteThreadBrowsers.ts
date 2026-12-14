@@ -66,6 +66,11 @@ interface View {
   lifetime: AbortController
   sender: ViewSender
   startedAt: number
+  /**
+   * What the device's view was told of tab operations: none yet (an older host names none, and the view is never told
+   * any), the host's, or `[]` because the device may not use the browser now.
+   */
+  tabOps?: 'host' | 'withheld'
   frames: number
   bytes: number
 }
@@ -146,6 +151,19 @@ export class RemoteThreadBrowsers {
   private forDevice(caller: RpcCaller, browser: ThreadBrowserView): ThreadBrowserView {
     const view = withoutFrame(browser)
     return view.tabOperations && view.tabOperations.length && !this.mayUse(caller) ? { ...view, tabOperations: [] } : view
+  }
+
+  /** A view's state as the device's view stream is told it, noting what it was told of tab operations. */
+  private toldView(view: View, browser: ThreadBrowserView): ThreadBrowserView {
+    const told = this.forDevice(view.caller, browser)
+    if (told.tabOperations) view.tabOps = told.tabOperations.length || !browser.tabOperations?.length ? 'host' : 'withheld'
+    return told
+  }
+
+  private toldOperations(view: View, operations: NonNullable<ThreadBrowserView['tabOperations']>): NonNullable<ThreadBrowserView['tabOperations']> {
+    const withheld = operations.length > 0 && !this.mayUse(view.caller)
+    view.tabOps = withheld ? 'withheld' : 'host'
+    return withheld ? [] : operations
   }
 
   private noteHolder(caller: RpcCaller, threadId: string): void {
@@ -242,7 +260,7 @@ export class RemoteThreadBrowsers {
         emit: (event) => this.emit(view, event)
       })
       if (view.ended) return
-      view.channel.send({ t: 'view', browser: this.forDevice(view.caller, await this.withHold(view.node, threadId, watch.viewId, browser)), ...(view.sender.paced ? { acks: true as const } : {}) })
+      view.channel.send({ t: 'view', browser: this.toldView(view, await this.withHold(view.node, threadId, watch.viewId, browser)), ...(view.sender.paced ? { acks: true as const } : {}) })
     } catch (error) {
       if (view.ended) return
       try {
@@ -270,7 +288,7 @@ export class RemoteThreadBrowsers {
     if (view.ended || !view.channel.isOpen()) throw new NetError('peer_offline')
     const { threadId: _threadId, frame, ...told } = event
     // Tab operations reach a device only while it may use the browser.
-    const rest = told.tabOperations?.length && !this.mayUse(view.caller) ? { ...told, tabOperations: [] } : told
+    const rest = told.tabOperations ? { ...told, tabOperations: this.toldOperations(view, told.tabOperations) } : told
     if (!frame) {
       view.channel.send({ t: 'update', event: rest })
       await view.channel.drained()
@@ -326,14 +344,9 @@ export class RemoteThreadBrowsers {
         this.finish(view, error instanceof NetError && error.code === 'stream_unknown' ? 'stream_unknown' : 'forbidden')
         continue
       }
-      // A device that may still watch but no longer use the browser is told at once it has no tab operations.
-      if (!view.ended && view.watchId && !this.mayUse(view.caller)) {
-        try {
-          view.channel.send({ t: 'update', event: { watchId: view.watchId, tabOperations: [] } })
-        } catch {
-          // Gone already.
-        }
-      }
+      // A view told the host's tab operations: a device that may still watch but no longer use the browser is told at
+      // once it has none, and told them again once it may. A view never told any (an older host) is never told now.
+      if (!view.ended && view.watchId && view.tabOps) void this.retell(view)
     }
     for (const [node, held] of [...this.holders]) {
       try {
@@ -355,6 +368,29 @@ export class RemoteThreadBrowsers {
       for (const threadId of lost) held.threads.delete(threadId)
       if (!held.threads.size) this.holders.delete(node)
       void this.options.browsers()?.endHoldsOf(RemoteThreadBrowsers.connectionOf(node), lost).catch(() => undefined)
+    }
+  }
+
+  private async retell(view: View): Promise<void> {
+    const may = this.mayUse(view.caller)
+    if (may === (view.tabOps === 'host')) return
+    let operations: NonNullable<ThreadBrowserView['tabOperations']> = []
+    if (may) {
+      try {
+        const current = await this.browsers().view(view.threadId!, { connectionId: view.connectionId })
+        if (!current.tabOperations) return
+        operations = current.tabOperations
+      } catch {
+        return
+      }
+      // The device's access may have changed again while this was read: the newest check wins.
+      if (!this.mayUse(view.caller) || view.ended) return
+    }
+    view.tabOps = may ? 'host' : 'withheld'
+    try {
+      view.channel.send({ t: 'update', event: { watchId: view.watchId!, tabOperations: operations } })
+    } catch {
+      // Gone already.
     }
   }
 

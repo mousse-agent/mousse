@@ -309,6 +309,18 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
   const idle = new Map<string, ReturnType<typeof setTimeout>>()
   /** Browsers whose idle time does not run now: the person is choosing files in this computer's dialog. */
   const idlePaused = new Set<string>()
+  /**
+   * Per browser, a count that rises whenever what this window may do there changes under a call on its way: the tab
+   * operations offered changed, pictures stalled or came back, or a hold ended. An answer read before it rose is old.
+   */
+  const generations = new Map<string, number>()
+  const generation = (key: string) => generations.get(key) ?? 0
+  const bump = (key: string) => generations.set(key, generation(key) + 1)
+  /** Per browser, the tab operation on its way (its number): the person's input waits it out, refused, never sent to the wrong tab. */
+  const switching = new Map<string, number>()
+  let nextSwitch = 1
+  /** Per browser, pictures of tabs the views left (their page keys): one arriving late is never shown. */
+  const leftPages = new Map<string, Set<string>>()
 
   const call: WatchedBrowserCall = (method, params) => (transport ?? ((m, p) => window.mousse.platformRequest.request(m as never, p)))(method, params)
   const subscribeFrames: WatchedBrowserFrames<E> = (listener) => (frameSource ?? config.frames)(listener)
@@ -352,13 +364,16 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
       async load(key, frame) {
         if (get().unavailable) return
         const read = () => call(config.methods.get, params(key, { ...(frame ? { frame: true } : {}), ...(legacyService ? {} : { viewId: viewId() }) }))
+        const at = generation(key)
         try {
-          put(key, (await read().catch((cause: unknown) => {
+          const answer = (await read().catch((cause: unknown) => {
             // An older service knows no views: asked again without.
             if (legacyService || !config.methods.legacy || !refusesViewId(cause)) throw cause
             legacyService = true
             return read()
-          })).browser)
+          })).browser
+          // An answer read before what this window may do there changed says nothing now; the next read does.
+          if (generation(key) === at) put(key, answer)
           if (frame) setStream(key, { live: true })
         } catch (cause) {
           if (missingMethod(cause)) set({ unavailable: true })
@@ -400,6 +415,8 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
       send(key, input, picture) {
         const channel = channels.get(key)
         if (!channel) return { seq: 0, done: Promise.resolve({ seq: 0, status: 'refused', reason: 'not-held', text: 'You don\'t hold the browser now' } satisfies WatchedBrowserAck) }
+        // A tab is being shown, opened or closed: input made now was made on the tab being left, and never reaches the next.
+        if (switching.has(key)) return { seq: 0, done: Promise.resolve({ seq: 0, status: 'refused', reason: 'page-changed', text: 'Switching tabs · try again' } satisfies WatchedBrowserAck) }
         if (activeInput(input)) armIdle(key)
         return channel.push(input, picture)
       },
@@ -432,14 +449,40 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
         return call(config.methods.open, params(key, { ...(url ? { url } : {}), ...(legacyService ? {} : { viewId: viewId(), platform: viewerPlatform() }) }))
       }),
       tab: async (key, request) => {
-        await act(key, async () => {
-          if (!config.methods.tab || legacyService) throw new Error('Update Mousse where this browser runs to use its tabs.')
-          // What the person did on the tab they leave reaches it first.
+        if (!config.methods.tab || legacyService) {
+          set({ error: 'Update Mousse where this browser runs to use its tabs.', errorDetail: null })
+          return
+        }
+        const turn = nextSwitch++
+        switching.set(key, turn)
+        set({ busy: true, error: null, errorDetail: null })
+        try {
+          // What the person did on the tab they leave reaches it first; what they do from now waits for the answer.
           await channels.get(key)?.drain(1_500)
-          return await call(config.methods.tab, params(key, { viewId: viewId(), request: request.op === 'new' ? { ...request, platform: viewerPlatform() } : request })) as { browser: V; hold?: WatchedBrowserHold }
-        })
-        // Opening, showing or closing a tab is using the browser: while it is theirs, it goes back that long from now.
-        if (get().holds[key]) armIdle(key)
+          const at = generation(key)
+          const answer = await call(config.methods.tab, params(key, { viewId: viewId(), request: request.op === 'new' ? { ...request, platform: viewerPlatform() } : request })) as { browser: V; hold?: WatchedBrowserHold }
+          const offered = useStore.getState().views[key]?.tabOperations
+          // An answer to a call made before this window's rights or connection changed is not used: a hold it brings is
+          // given back once (unless it is the one this window holds now), and the view is read again instead.
+          if (generation(key) !== at || (offered !== undefined && !offered.includes(request.op))) {
+            if (answer.hold && answer.hold.id !== useStore.getState().holds[key]?.id && !givenBack.has(answer.hold.id)) {
+              givenBack.add(answer.hold.id)
+              void call(config.methods.hold, params(key, { viewId: viewId(), request: { op: 'release', holdId: answer.hold.id } })).catch(() => undefined)
+            }
+            void get().load(key, false)
+          } else {
+            if (answer.hold) adoptHold(key, answer.hold)
+            put(key, answer.browser)
+            // Opening, showing or closing a tab is using the browser: while it is theirs, it goes back that long from now.
+            if (get().holds[key]) armIdle(key)
+          }
+          set({ busy: false })
+        } catch (cause) {
+          set({ busy: false, error: errorText(cause), errorDetail: null })
+        } finally {
+          // A later operation's wait is its own: an earlier answer never ends it.
+          if (switching.get(key) === turn) switching.delete(key)
+        }
       },
       close: (key) => act(key, async () => {
         if (!config.methods.close) throw new Error('This browser closes from where it runs.')
@@ -621,11 +664,22 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
       const same = incoming && old && samePicture(incoming, old) && (incoming.pageKey === undefined || incoming.pageKey === old.pageKey)
       const pageKey = watchedPageKey(view)
       const obsolete = incoming?.pageKey !== undefined && incoming.pageKey !== pageKey && old?.pageKey === pageKey
-      const frame = same || obsolete || !incoming ? old : { ...incoming, pageKey: incoming.pageKey ?? pageKey }
+      // A host that offers tab operations: a picture of another tab than the one now shown is not kept.
+      const left = !incoming && old && leftTab(key, previous, view)
+      const frame = left ? undefined : same || obsolete || !incoming ? old : { ...incoming, pageKey: incoming.pageKey ?? pageKey }
       const next = { ...view, ...(frame ? { frame } : {}) }
       if (previous && sameView(previous, next)) return state
       return { views: { ...state.views, [key]: next } }
     })
+  }
+
+  /** Whether the view moved to another tab than its picture's (a host that offers tab operations): that picture is left. */
+  function leftTab(key: string, previous: V | undefined, next: Pick<V, 'tabId' | 'tabOperations'>): boolean {
+    if (!previous?.frame || next.tabOperations === undefined || !previous.tabId || !next.tabId || previous.tabId === next.tabId) return false
+    const left = leftPages.get(key) ?? new Set<string>()
+    if (previous.frame.pageKey) left.add(previous.frame.pageKey)
+    leftPages.set(key, left)
+    return true
   }
 
   function setStream(key: string, stream: WatchedBrowserStream): void {
@@ -644,6 +698,17 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
     if (key === undefined) return
     const watch = watches.get(key)
     if (!watch || watch.watchId !== event.watchId) return
+    // What this window may do there changed (its tab operations, its connection, its hold): answers on their way are old.
+    const before = useStore.getState().views[key]
+    const wasLive = useStore.getState().streams[key]?.live
+    if ((event.tabOperations && JSON.stringify(event.tabOperations) !== JSON.stringify(before?.tabOperations)) || event.stalled || event.holdEnded || (event.live && wasLive === false)) bump(key)
+    // Lost: a tab operation on its way no longer holds the person's input back (its answer, if any, is not used).
+    if (event.stalled || event.holdEnded) switching.delete(key)
+    // A picture of a tab the view left, arriving late, is never shown.
+    if (event.frame?.pageKey && leftPages.get(key)?.has(event.frame.pageKey)) {
+      const { frame: _late, ...rest } = event
+      event = rest as E
+    }
     useStore.setState((state) => {
       const previous = state.views[key]
       if (!previous) return state
@@ -659,6 +724,9 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
       else if (event.chooser) next.chooser = event.chooser
       if (event.tab) next.tab = event.tab
       if (event.tabId) next.tabId = event.tabId
+      // `[]` too: the view may use no tab operation now.
+      if (event.tabOperations) next.tabOperations = event.tabOperations
+      if (!event.frame && leftTab(key, previous, next)) delete next.frame
       if (event.frame) {
         const { sharp: _sharp, ...frame } = event.frame
         const pageKey = watchedPageKey(next)
@@ -668,8 +736,6 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
         }
       } else if (event.viewport && previous.frame) next.frame = { ...previous.frame, viewport }
       if (event.tabs) next.tabs = event.tabs
-      // `[]` too: the view may use no tab operation now.
-      if (event.tabOperations) next.tabOperations = event.tabOperations
       if (event.cursor === null) delete next.cursor
       else if (event.cursor) next.cursor = event.cursor
       if (event.behind === true) next.behind = true
@@ -742,7 +808,11 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
     try {
       // A host that offers tab operations (`tabOperations`) keeps each page at its own size: watching never lays it out
       // again at this view's.
-      const passive = useStore.getState().views[key]?.tabOperations !== undefined
+      // Before this window has read the host at all, it does not know yet: the first watch is passive too, and a host that
+      // turns out to offer none gets the size at once (below).
+      const before = useStore.getState().views[key]
+      const passive = !before || before.tabOperations !== undefined
+      const at = generation(key)
       const ask = () => call(config.methods.watch, params(key, { watchId: watch.watchId, width: watch.width, fps: watch.fps, ...(legacyService ? {} : { viewId: viewId() }), ...(watch.page && !fixedPage && !passive ? { page: watch.page } : {}) }))
       const { browser } = await ask().catch((cause: unknown) => {
         // An older service lays every page out at one size: the view shows it whole, scaled.
@@ -756,7 +826,14 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
       }) as { browser: V }
       clearTimeout(unanswered)
       if (watch.stopped) return
-      put(key, browser)
+      if (generation(key) === at) put(key, browser)
+      // A host that offers no tab operations lays the page out at this view's size, as before, once that is known.
+      const sizeNow = passive && watch.page && !fixedPage && browser.tabOperations === undefined && !legacyService && useStore.getState().views[key] !== undefined && useStore.getState().views[key]!.tabOperations === undefined
+      if (sizeNow) {
+        watch.renew = setTimeout(() => { void renew(key, watch) }, 0)
+        setStream(key, browser.stalled ? { live: false, since: lastGood.get(key) ?? Date.now() } : { live: true })
+        return
+      }
       // The service answers whether pictures can reach this view now: a renewal never makes it live by itself.
       setStream(key, browser.stalled ? { live: false, since: lastGood.get(key) ?? Date.now() } : { live: true })
       watch.retryMs = RETRY_MS

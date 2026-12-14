@@ -54,6 +54,16 @@ export function ThreadBrowserRow({ threadId, active }: { threadId: string; activ
   const busy = useThreadBrowserStore((state) => state.busy)
   // Why the person's last Close here failed, on the line itself: the store's error shows only in the open view.
   const [closeError, setCloseError] = useState<string | null>(null)
+  // A host that offers New with no page open: the person opens the first one here, and only by their click.
+  const opens = Boolean(view && !view.open && view.tabOperations?.includes('new'))
+  if (view && opens && !paneOpen) return <div className="thread-browser-row" role="region" aria-label="The agent's browser">
+    <Globe size={13} aria-hidden />
+    <span className="thread-browser-row-name">Agent's browser · No page open</span>
+    <button type="button" disabled={busy} onClick={() => {
+      useThreadBrowserStore.getState().openPane(threadId)
+      void useThreadBrowserStore.getState().tab(threadId, { op: 'new' })
+    }}>Open tab</button>
+  </div>
   if (!view || paneOpen || !(view.open || view.stopped)) return null
   const status = view.open ? rowStatus(view) : 'Stopped'
   const site = view.tab?.title || hostOf(view.tab?.url)
@@ -133,10 +143,22 @@ export function ThreadBrowserTabs({ threadId }: { threadId: string }) {
     onShow={(tabId) => tab({ op: 'show', tabId })} onNew={() => tab({ op: 'new' })} onClose={(tabId) => tab({ op: 'close', tabId })} />
 }
 
-// A dismissed preview stays dismissed while that thread's browser stays open, as a bot's does.
+// A dismissed preview stays dismissed, for that profile's thread, while its browser stays open and until the panel is
+// opened and collapsed again; dismissing it never closes a page.
 const dismissedPreviews = new Set<string>()
+const previewKey = (threadId: string) => `${useAppStore.getState().profileId}\u0000${threadId}`
 useThreadBrowserStore.subscribe(({ views }) => {
-  for (const threadId of dismissedPreviews) if (!views[threadId]?.open) dismissedPreviews.delete(threadId)
+  for (const key of dismissedPreviews) if (!views[key.slice(key.indexOf('\u0000') + 1)]?.open) dismissedPreviews.delete(key)
+})
+// Opening the panel and collapsing it again brings dismissed previews back.
+let panelWasOpen = useAppStore.getState().mainAreaOpen
+const previewResets = new Set<() => void>()
+useAppStore.subscribe(({ mainAreaOpen }) => {
+  if (panelWasOpen && !mainAreaOpen && dismissedPreviews.size) {
+    dismissedPreviews.clear()
+    for (const reset of previewResets) reset()
+  }
+  panelWasOpen = mainAreaOpen
 })
 
 const PREVIEW_POSITION_KEY = 'mousse.threadBrowserPreviewPosition'
@@ -187,20 +209,29 @@ export function ThreadBrowserPreview({ threadId, remote, area, composer }: {
 }) {
   const view = useThreadBrowser(threadId)
   const paneOpen = useThreadBrowserStore((state) => state.pane === threadId)
-  const [dismissed, setDismissed] = useState(() => dismissedPreviews.has(threadId))
+  // Any panel on screen (the Browser, Files, a terminal): the preview steps aside and watches nothing.
+  const panelShown = useAppStore((state) => state.mainAreaOpen)
+  const profileId = useAppStore((state) => state.profileId)
+  const [dismissed, setDismissed] = useState(() => dismissedPreviews.has(previewKey(threadId)))
+  useEffect(() => {
+    setDismissed(dismissedPreviews.has(previewKey(threadId)))
+    const reset = () => setDismissed(false)
+    previewResets.add(reset)
+    return () => { previewResets.delete(reset) }
+  }, [threadId, profileId])
   // A dismissal lasts while that browser stays open: one the agent opens again shows its preview.
   const open = view?.open
   useEffect(() => {
     if (open === false) setDismissed(false)
   }, [open])
   const page = pageAddress(view?.tab?.url)
-  const eligible = Boolean(view?.open && !paneOpen)
+  const eligible = Boolean(view?.open && !paneOpen && !panelShown)
   useThreadBrowserWatch(threadId, composer, eligible && !dismissed ? WATCHED_BROWSER_PREVIEW : undefined)
   const stream = useThreadBrowserStream(threadId)
   const live = useThreadBrowserStore((state) => state.views[threadId])
   const status = eligible && live?.frame?.data && stream?.live ? watchedBrowserStatus(live, stream, 'The agent', Date.now()) : undefined
   const bottom = useComposerTop(area, composer)
-  if (!view?.open) return null
+  if (!view?.open || panelShown) return null
   return <div className="thread-browser-preview-area" style={{ bottom }}>
     <BrowserPreview view={live} label="The agent's browser" title={live?.tab?.title || page?.hostname || ''}
       {...(page && !remote ? { favicon: page.origin } : {})}
@@ -212,11 +243,11 @@ export function ThreadBrowserPreview({ threadId, remote, area, composer }: {
         openSurface('browser')
       }}
       onDismiss={() => {
-        dismissedPreviews.add(threadId)
+        dismissedPreviews.add(previewKey(threadId))
         setDismissed(true)
       }}
       onShow={() => {
-        dismissedPreviews.delete(threadId)
+        dismissedPreviews.delete(previewKey(threadId))
         setDismissed(false)
       }} />
   </div>

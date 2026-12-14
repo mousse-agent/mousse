@@ -25,6 +25,8 @@ let view: ThreadBrowserView
 let calls: Array<{ method: string; params: Record<string, unknown> }>
 /** The host's answer to the next tab call: refuse it once. */
 let refuseNextTab: string | undefined
+/** Holds the host's answer to tab calls until released. */
+let delay: Promise<void> | undefined
 let pushFrame: ((event: ThreadBrowserFrameEvent) => void) | undefined
 const initial = useThreadBrowserStore.getInitialState()
 
@@ -34,6 +36,7 @@ beforeEach(() => {
   view = { open: true, control: 'bot', tabId: 'tab_1', tab: { url: 'https://example.test/tab_1', title: 'Page tab_1' }, tabs: [tab('tab_1'), tab('tab_2')], tabOperations: ['show', 'new', 'close'] }
   calls = []
   refuseNextTab = undefined
+  delay = undefined
   pushFrame = undefined
   ;(window as unknown as { mousse: unknown }).mousse = {
     platformRequest: { request: vi.fn(async () => ({ allowed: true, pending: [] })) },
@@ -55,10 +58,14 @@ beforeEach(() => {
         view = { ...view, tabs, ...(view.tabId === request.tabId ? { tabId: tabs[0]?.id } : {}) }
       }
       if (request.op === 'new') {
-        view = { ...view, tabs: [...view.tabs!, tab('tab_new')], tabId: 'tab_new', control: 'owner', holder: 'this-view' }
-        return { browser: view, hold: { id: 'hold_new', lastSeq: 0, computer: 'This Mac' } }
+        view = { ...view, open: true, tabs: [...(view.tabs ?? []), tab('tab_new')], tabId: 'tab_new', control: 'owner', holder: 'this-view' }
+        const answer = view
+        if (delay) await delay
+        return { browser: answer, hold: { id: 'hold_new', lastSeq: 0, computer: 'This Mac' } }
       }
-      return { browser: view }
+      const answer = view
+      if (delay) await delay
+      return { browser: answer }
     }
     if (method === 'browser.view.hold') {
       const request = params.request as { op: string }
@@ -163,7 +170,7 @@ describe('a thread\'s browser tabs, where its host offers them', () => {
     await vi.waitFor(() => expect(button('New tab on This computer')).toBeUndefined())
     expect(button('Close Page tab_2')).toBeUndefined()
     expect(tabButtons()).toHaveLength(2)
-    expect(tabButtons().every((entry) => entry.disabled)).toBe(true)
+    expect(tabButtons().every((entry) => entry.getAttribute('aria-disabled') === 'true')).toBe(true)
     act(() => tabButtons()[1]!.click())
     await settle()
     expect(tabCalls()).toEqual([])
@@ -175,6 +182,160 @@ describe('a thread\'s browser tabs, where its host offers them', () => {
     await vi.waitFor(() => expect(button('Open tab')).toBeDefined())
     act(() => button('Open tab')!.click())
     await vi.waitFor(() => expect(tabCalls()).toEqual([expect.objectContaining({ op: 'new' })]))
+  })
+})
+
+describe('a thread\'s browser tabs while an operation is on its way, or the host changes', () => {
+  const holdCalls = () => calls.filter((call) => call.method === 'browser.view.hold').map((call) => call.params.request as { op: string; holdId?: string })
+
+  it.each(['the offer changed', 'the connection dropped and came back'] as const)('never takes a New answered after %s: its hold goes back once, and nothing is shown', async (change) => {
+    await openView()
+    let release!: () => void
+    delay = new Promise((resolve) => { release = resolve })
+    act(() => button('New tab on This computer')!.click())
+    await vi.waitFor(() => expect(tabCalls()).toHaveLength(1))
+    const watchId = calls.find((call) => call.method === 'browser.view.watch')!.params.watchId as string
+    view = { ...view, control: 'bot', holder: 'bot', tabOperations: [] }
+    if (change === 'the offer changed') act(() => pushFrame!({ threadId: 'thread_a', watchId, tabOperations: [] }))
+    else {
+      act(() => pushFrame!({ threadId: 'thread_a', watchId, stalled: 'offline' }))
+      act(() => pushFrame!({ threadId: 'thread_a', watchId, live: true, tabOperations: [] }))
+    }
+    await act(async () => { release() })
+    await settle()
+    expect(useThreadBrowserStore.getState().holds.thread_a).toBeUndefined()
+    expect(holdCalls()).toEqual([{ op: 'release', holdId: 'hold_new' }])
+    expect(button('New tab on This computer')).toBeUndefined()
+  })
+
+  it('keeps the newer hold when an old answer brings one back', async () => {
+    await openView()
+    let release!: () => void
+    delay = new Promise((resolve) => { release = resolve })
+    act(() => button('New tab on This computer')!.click())
+    await vi.waitFor(() => expect(tabCalls()).toHaveLength(1))
+    const watchId = calls.find((call) => call.method === 'browser.view.watch')!.params.watchId as string
+    act(() => pushFrame!({ threadId: 'thread_a', watchId, stalled: 'offline' }))
+    act(() => pushFrame!({ threadId: 'thread_a', watchId, live: true }))
+    delay = undefined
+    await act(async () => { await useThreadBrowserStore.getState().takeOver('thread_a') })
+    expect(useThreadBrowserStore.getState().holds.thread_a?.id).toBe('hold_1')
+    await act(async () => { release() })
+    await settle()
+    expect(useThreadBrowserStore.getState().holds.thread_a?.id).toBe('hold_1')
+    expect(holdCalls().filter((request) => request.op === 'release')).toEqual([{ op: 'release', holdId: 'hold_new' }])
+  })
+
+  it('sends what was pasted before a Show, and nothing pasted while it is on its way', async () => {
+    await openView()
+    await act(async () => { await useThreadBrowserStore.getState().takeOver('thread_a') })
+    const paste = (text: string) => {
+      const event = new Event('paste', { bubbles: true, cancelable: true })
+      Object.defineProperty(event, 'clipboardData', { value: { getData: () => text } })
+      host.querySelector('textarea.watched-browser-keys')!.dispatchEvent(event)
+    }
+    const pasted = () => calls.filter((call) => call.method === 'browser.view.send').flatMap((call) => call.params.inputs as Array<{ input: { text?: string } }>).map((entry) => entry.input.text)
+    await act(async () => paste('before'))
+    await vi.waitFor(() => expect(pasted()).toEqual(['before']))
+    let release!: () => void
+    delay = new Promise((resolve) => { release = resolve })
+    act(() => tabButtons()[1]!.click())
+    await vi.waitFor(() => expect(tabCalls()).toEqual([{ op: 'show', tabId: 'tab_2' }]))
+    await act(async () => paste('during'))
+    await settle()
+    await act(async () => { release() })
+    await settle()
+    expect(pasted()).toEqual(['before'])
+    // Once shown, input goes again, to the tab now shown.
+    await act(async () => paste('after'))
+    await vi.waitFor(() => expect(pasted()).toEqual(['before', 'after']))
+  })
+
+  it('a Show lost with the connection never keeps input waiting, and its late answer frees no later Show', async () => {
+    await openView()
+    await act(async () => { await useThreadBrowserStore.getState().takeOver('thread_a') })
+    let releaseFirst!: () => void
+    delay = new Promise((resolve) => { releaseFirst = resolve })
+    act(() => tabButtons()[1]!.click())
+    await vi.waitFor(() => expect(tabCalls()).toHaveLength(1))
+    const watchId = calls.find((call) => call.method === 'browser.view.watch')!.params.watchId as string
+    act(() => pushFrame!({ threadId: 'thread_a', watchId, stalled: 'offline' }))
+    // The hold went with the connection; take it again and Show again, held up too.
+    await act(async () => { await useThreadBrowserStore.getState().takeOver('thread_a') })
+    let releaseSecond!: () => void
+    delay = new Promise((resolve) => { releaseSecond = resolve })
+    const second = useThreadBrowserStore.getState().tab('thread_a', { op: 'show', tabId: 'tab_1' })
+    await vi.waitFor(() => expect(tabCalls()).toHaveLength(2))
+    await act(async () => { releaseFirst() })
+    await settle()
+    const typed = useThreadBrowserStore.getState().send('thread_a', { kind: 'type', text: 'x' })
+    expect(await typed.done).toMatchObject({ status: 'refused', reason: 'page-changed' })
+    await act(async () => { releaseSecond(); await second })
+    const after = useThreadBrowserStore.getState().send('thread_a', { kind: 'type', text: 'y' })
+    expect(await after.done).toMatchObject({ status: 'applied' })
+  })
+
+  it('shows no picture of the tab left behind, even with the same address, and ignores one that arrives late', async () => {
+    view = { ...view, tabs: view.tabs!.map((entry) => ({ ...entry, url: 'https://example.test/same' })), tab: { url: 'https://example.test/same', title: 'Same' } }
+    await openView()
+    const watchId = calls.find((call) => call.method === 'browser.view.watch')!.params.watchId as string
+    const image = () => host.querySelector('.watched-browser-frame img')?.getAttribute('src') ?? ''
+    act(() => pushFrame!({ threadId: 'thread_a', watchId, frame: { data: 'QUFB', mimeType: 'image/jpeg', width: 1, height: 1, at: 1, pageKey: 'page_1' } }))
+    expect(image()).toContain('QUFB')
+    act(() => tabButtons()[1]!.click())
+    await vi.waitFor(() => expect(tabButtons()[1]!.getAttribute('aria-selected')).toBe('true'))
+    expect(image()).not.toContain('QUFB')
+    act(() => pushFrame!({ threadId: 'thread_a', watchId, frame: { data: 'QUFB', mimeType: 'image/jpeg', width: 1, height: 1, at: 2, pageKey: 'page_1' } }))
+    expect(image()).not.toContain('QUFB')
+    act(() => pushFrame!({ threadId: 'thread_a', watchId, frame: { data: 'QkJC', mimeType: 'image/jpeg', width: 1, height: 1, at: 3, pageKey: 'page_2' } }))
+    expect(image()).toContain('QkJC')
+  })
+})
+
+describe('a pilot host with no page open', () => {
+  it('offers Open tab at startup and after the last page closed, and opens nothing by itself', async () => {
+    view = { open: false, control: 'bot', tabs: [], tabOperations: ['new'] }
+    act(() => root.render(createElement(BrowserPanel)))
+    await vi.waitFor(() => expect(button('Open tab')).toBeDefined())
+    await settle()
+    expect(tabCalls()).toEqual([])
+    act(() => button('Open tab')!.click())
+    await vi.waitFor(() => expect(tabCalls()).toEqual([expect.objectContaining({ op: 'new' })]))
+    await vi.waitFor(() => expect(tabButtons()).toHaveLength(1))
+    // The last page closes: the strip offers Open tab again.
+    view = { ...view, tabOperations: ['new', 'close'] }
+    await act(async () => { await useThreadBrowserStore.getState().load('thread_a', false) })
+    act(() => button('Close Page tab_new')!.click())
+    await vi.waitFor(() => expect(tabButtons()).toHaveLength(0))
+    view = { ...view, open: false }
+    await act(async () => { await useThreadBrowserStore.getState().load('thread_a', false) })
+    await vi.waitFor(() => expect(button('Open tab')).toBeDefined())
+    expect(tabCalls()).toHaveLength(2)
+  })
+})
+
+describe('the tab strip from the keyboard', () => {
+  it('is one stop, moves with the arrows, Home and End, shows with Enter and closes with Delete; New stays reachable', async () => {
+    view = { ...view, tabs: Array.from({ length: 30 }, (_, index) => tab(`tab_${index + 1}`)) }
+    await openView()
+    await vi.waitFor(() => expect(tabButtons()).toHaveLength(30))
+    expect(tabButtons().filter((entry) => entry.tabIndex === 0).map((entry) => entry.textContent)).toEqual(['Page tab_1'])
+    const key = (target: Element, name: string) => act(() => { target.dispatchEvent(new KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true })) })
+    tabButtons()[0]!.focus()
+    key(tabButtons()[0]!, 'ArrowRight')
+    expect(document.activeElement).toBe(tabButtons()[1])
+    key(tabButtons()[1]!, 'End')
+    expect(document.activeElement).toBe(tabButtons()[29])
+    key(tabButtons()[29]!, 'ArrowRight')
+    expect(document.activeElement).toBe(tabButtons()[0])
+    key(tabButtons()[0]!, 'ArrowLeft')
+    act(() => (document.activeElement as HTMLButtonElement).click())
+    await vi.waitFor(() => expect(tabCalls()).toEqual([{ op: 'show', tabId: 'tab_30' }]))
+    key(tabButtons()[29]!, 'Delete')
+    await vi.waitFor(() => expect(tabCalls()).toEqual([{ op: 'show', tabId: 'tab_30' }, { op: 'close', tabId: 'tab_30' }]))
+    // New is outside the scrolling list, so it stays in view.
+    expect(host.querySelector('.watched-browser-tabs-list .watched-browser-tab-new')).toBeNull()
+    expect(button('New tab on This computer')).toBeDefined()
   })
 })
 
@@ -198,6 +359,24 @@ describe('watching a thread\'s browser at a size', () => {
     return createElement('div', { ref })
   }
   const watchParams = () => calls.filter((call) => call.method === 'browser.view.watch').map((call) => call.params)
+
+  it('sends no size before it knows the host', async () => {
+    act(() => root.render(createElement(Watcher, { size: true })))
+    await vi.waitFor(() => expect(watchParams().length).toBeGreaterThan(0))
+    expect(watchParams()[0]).not.toHaveProperty('page')
+    await settle()
+    // A pilot host: it stays passive.
+    expect(watchParams().every((entry) => !('page' in entry))).toBe(true)
+  })
+
+  it('a cold watch of a legacy host sizes the page once that is known', async () => {
+    const { tabOperations: _none, ...plain } = view
+    view = plain
+    act(() => root.render(createElement(Watcher, { size: true })))
+    await vi.waitFor(() => expect(watchParams().some((entry) => 'page' in entry)).toBe(true))
+    expect(watchParams()[0]).not.toHaveProperty('page')
+    expect(watchParams().find((entry) => 'page' in entry)).toMatchObject({ page: { width: 800, height: 600, scale: 1 } })
+  })
 
   it('never lays a pilot host\'s page out at this view\'s size', async () => {
     await act(async () => { await useThreadBrowserStore.getState().load('thread_a', false) })

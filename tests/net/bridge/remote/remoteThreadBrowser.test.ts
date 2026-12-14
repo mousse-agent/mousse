@@ -57,7 +57,7 @@ function browsers(options: { paintsFirst?: boolean } = {}) {
         push(picture(1))
         await new Promise((resolve) => setTimeout(resolve, 10))
       }
-      return VIEW
+      return offered.list ? { ...VIEW, tabOperations: [...offered.list] } : VIEW
     },
     unwatch: (threadId, watchId) => void unwatched.push(`${threadId}/${watchId}`),
     hold: async (threadId, _viewId, request, connectionId) => {
@@ -297,5 +297,28 @@ describe('a thread agent\'s browser watched from another computer', () => {
     await vi.waitFor(() => expect(shown.find((event) => Array.isArray(event.tabOperations))).toMatchObject({ threadId: `${ownerNode}:${THREAD}`, tabOperations: [] }))
     // The view itself goes on.
     expect(host.viewCount).toBe(1)
+  })
+
+  it('never tells an older host\'s view of tab operations when the device\'s access changes; a pilot view gets them back with its access', async () => {
+    const legacy = setup()
+    await legacy.viewer.watch(legacy.window, legacy.ownerNode, THREAD, { watchId: 'w1', width: 960, fps: 15, viewId: 'view-1' })
+    legacy.access.use = false
+    legacy.host.reconcile()
+    legacy.access.use = true
+    legacy.host.reconcile()
+    legacy.owner.push(picture(8))
+    await vi.waitFor(() => expect(legacy.shown.some((event) => event.frame?.at === 8)).toBe(true))
+    expect(legacy.shown.filter((event) => event.tabOperations !== undefined)).toEqual([])
+
+    const pilot = setup()
+    pilot.owner.offered.list = ['show', 'close']
+    await pilot.viewer.watch(pilot.window, pilot.ownerNode, THREAD, { watchId: 'w1', width: 960, fps: 15, viewId: 'view-1' })
+    pilot.access.use = false
+    pilot.host.reconcile()
+    pilot.host.reconcile()
+    await vi.waitFor(() => expect(pilot.shown.filter((event) => event.tabOperations !== undefined).map((event) => event.tabOperations)).toEqual([[]]))
+    pilot.access.use = true
+    pilot.host.reconcile()
+    await vi.waitFor(() => expect(pilot.shown.filter((event) => event.tabOperations !== undefined).map((event) => event.tabOperations)).toEqual([[], ['show', 'close']]))
   })
 })

@@ -75,8 +75,8 @@ const watches = () => calls.filter((call) => call.method === 'browser.view.watch
 
 describe('the agent\'s browser previewed over a thread\'s chat', () => {
   it('shows a thread on another computer\'s browser live, small, without asking its page for an icon, and Expand opens it in the Browser panel', async () => {
-    // The panel shows Browser, but its last tab was closed: it shows its picker.
-    useAppStore.setState({ activeThreadId: REMOTE, mainView: 'browser', mainAreaOpen: true, openedSurfaceKinds: ['browser'], browserTabs: [] })
+    // The panel is collapsed (the preview steps aside while any panel shows); its Browser view has no tab of its own.
+    useAppStore.setState({ activeThreadId: REMOTE, mainView: 'browser', mainAreaOpen: false, openedSurfaceKinds: ['browser'], browserTabs: [] })
     await act(async () => root.render(createElement(Chat, { threadId: REMOTE, remote: true })))
     await settle()
     // It sits over the transcript, above the composer (the chat ends at 640 px, its composer starts at 552).
@@ -127,7 +127,7 @@ describe('the agent\'s browser previewed over a thread\'s chat', () => {
   })
 
   it('steps aside for a tab of the panel’s own the person adds or picks, which shows its own page', async () => {
-    useAppStore.setState({ activeThreadId: REMOTE, mainView: 'browser', mainAreaOpen: true, openedSurfaceKinds: ['browser'], browserTabs: [] })
+    useAppStore.setState({ activeThreadId: REMOTE, mainView: 'browser', mainAreaOpen: false, openedSurfaceKinds: ['browser'], browserTabs: [] })
     // The chat with its preview, and the Browser panel's layer where the agent's browser opens.
     await act(async () => root.render(createElement('div', null,
       createElement(Chat, { threadId: REMOTE, remote: true }),
@@ -162,5 +162,28 @@ describe('the agent\'s browser previewed over a thread\'s chat', () => {
     await settle()
     expect(host.querySelector('.thread-browser-layer')).toBeNull()
     expect(host.querySelectorAll('.main-view-tab.is-browser.active')).toHaveLength(1)
+  })
+
+  it('watches no picture while any panel shows, Files included, and comes back once it collapses; a Dismiss lasts until the panel opens and collapses again', async () => {
+    useAppStore.setState({ activeThreadId: REMOTE, mainView: 'files', mainAreaOpen: true, openedSurfaceKinds: ['files'] })
+    await act(async () => root.render(createElement(Chat, { threadId: REMOTE, remote: true })))
+    await settle()
+    expect(watches()).toHaveLength(0)
+    expect(host.querySelector('.browser-preview')).toBeNull()
+    await act(async () => useAppStore.getState().setMainAreaOpen(false))
+    await settle()
+    expect(watches().length).toBeGreaterThan(0)
+    expect(host.querySelector('.browser-preview')).not.toBeNull()
+    // Dismissed: it stays dismissed, closes no page, and comes back after the panel opens and collapses.
+    await act(async () => button('Dismiss browser preview')!.click())
+    await settle()
+    expect(button('Show browser preview')).toBeDefined()
+    await act(async () => useAppStore.getState().setMainAreaOpen(true))
+    await settle()
+    await act(async () => useAppStore.getState().setMainAreaOpen(false))
+    await settle()
+    expect(button('Show browser preview')).toBeUndefined()
+    expect(host.querySelector('.browser-preview')).not.toBeNull()
+    expect(calls.map((call) => call.method)).not.toContain('browser.view.close')
   })
 })
