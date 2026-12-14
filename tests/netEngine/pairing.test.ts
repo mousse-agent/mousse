@@ -333,6 +333,51 @@ describe('removal racing the pairing', () => {
   })
 })
 
+describe('grants from the Mousse Plus account (account-trust-design §5.2)', () => {
+  it('owes no row for a phone let in by the account: it never shows as a pairing, so nothing offers Remove', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'engine-account-'))
+    const db = new NetDatabase({ profileDir: dir })
+    cleanups.push(
+      () => rmSync(dir, { recursive: true, force: true }),
+      () => db.close()
+    )
+    const peers = new EnginePeerStore(db)
+    const phone = 'ef'.repeat(32)
+    const paired = '12'.repeat(32)
+    const sent: string[] = []
+    const helper = {
+      info: {},
+      has: () => false,
+      claim: () => undefined,
+      dial: async () => undefined,
+      request: async (op: string) => {
+        sent.push(op)
+        if (op === 'grants.list')
+          return {
+            grants: [
+              { grant: 3, source: 'account', identity: phone, name: 'android', role: 'owner' },
+              { grant: 4, source: 'paired', identity: paired, name: 'Laptop', role: 'owner' }
+            ]
+          }
+        return {}
+      }
+    }
+    const pairing = new EnginePairing({
+      peers,
+      sessions: { online: () => false } as never,
+      helper: () => helper as never,
+      teardown: () => undefined,
+      changed: () => undefined
+    })
+    cleanups.push(() => pairing.stop())
+    await pairing.reconcileGrants()
+    expect(peers.byEndpoint(phone)).toBeUndefined()
+    // A paired grant still gets the row the host owes.
+    expect(peers.byEndpoint(paired)?.grant).toBe('4')
+    expect(sent).not.toContain('grant.remove')
+  })
+})
+
 describe('an SSH login only the owner can fix (1b §1.4)', () => {
   it('parks the pairing on dial.failed with no retry, and only the owner unparks it', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'engine-park-'))

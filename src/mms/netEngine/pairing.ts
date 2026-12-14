@@ -1563,8 +1563,8 @@ export class EnginePairing {
     if (this.closing.has(grant) || this.port.peers.holdsGrant(grant)) return
     const found = (Array.isArray(listed.grants) ? listed.grants : []).find(
       (item: { grant?: unknown } | null) => item && String(item.grant) === grant
-    ) as { identity?: unknown; receipt?: unknown; name?: unknown } | undefined
-    if (!found || typeof found.identity !== 'string') return
+    ) as { identity?: unknown; receipt?: unknown; name?: unknown; source?: unknown } | undefined
+    if (!found || typeof found.identity !== 'string' || found.source === 'account') return
     const receipt = typeof found.receipt === 'string' ? found.receipt : `grant-${grant}`
     const known = this.linkRow(undefined, found.identity)
     try {
@@ -1735,6 +1735,9 @@ export class EnginePairing {
     const now = Date.now() / 1000
     for (const grant of Array.isArray(answer.grants) ? answer.grants : []) {
       if (!grant || typeof grant.identity !== 'string') continue
+      // A phone the Mousse Plus account lets in is not a pairing: the account manages its grant (the helper refuses to
+      // remove it), so it gets no row here and shows under Phones on your Plus account instead.
+      if (grant.source === 'account') continue
       // A grant an SSH add made belongs to its request, never to an owed row; a removed request's goes.
       const request = typeof grant.receipt === 'string' ? this.port.sshRequest?.(grant.receipt) : undefined
       if (request === 'removed' && !engineControl('removal-skips-unsaved-grant'))
