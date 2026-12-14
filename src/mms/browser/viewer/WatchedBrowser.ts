@@ -113,6 +113,11 @@ export interface WatchedBrowserOptions {
   computer: string
 }
 
+/** The tab a page key names. */
+function pageKeyTab(key: string): string | undefined {
+  try { return (JSON.parse(key) as unknown[])[0] as string } catch { return undefined }
+}
+
 /** A tab and document, including same-document changes to its address. */
 function pageKey(tabId: string, url: string, documentId?: string): string {
   return JSON.stringify([tabId, url, documentId])
@@ -460,7 +465,8 @@ export class WatchedBrowser {
       else await this.refreshTabs()
     }
     const tabId = this.follow ?? this.pictureTab
-    const last = this.picture
+    // The last picture only while it is of the tab the views follow now (none until the new tab's first one).
+    const last = this.picture && (!tabId || pageKeyTab(this.picture.pageKey) === tabId) ? this.picture : undefined
     const frame: WatchedBrowserFrame | undefined = last ? { data: last.data, mimeType: 'image/jpeg', width: last.width, height: last.height, viewport: last.viewport, at: last.at, pageKey: last.pageKey, ...(last.id !== undefined ? { id: last.id } : {}) } : undefined
     const holder = open && options.viewId ? this.holderFor(options.viewId) : undefined
     // The hold itself is told only on the connection that has it (a window that reloaded keeps its connection).
@@ -1074,8 +1080,25 @@ export class WatchedBrowser {
       return
     }
     this.follow = tabId
-    // Another tab's focus says nothing of this one: its first update tells it.
+    // What the views know of a page belongs to its tab: the last tab's picture, dialog, file picker, focus, cursor and
+    // loading are never told as this one's. Its first update tells them again; until its picture comes the views have none.
     this.focus = undefined
+    this.dialog = undefined
+    this.chooser = undefined
+    this.cursor = undefined
+    this.loading = false
+    this.behind = false
+    this.page = undefined
+    this.tabProblem = undefined
+    this.problem = this.agentProblemAt?.tab === undefined || this.agentProblemAt.tab === tabId ? this.agentProblem : undefined
+    for (const viewer of this.viewers.values()) {
+      if (viewer.slot) {
+        const { frame: _frame, dialog: _dialog, chooser: _chooser, focus: _focus, cursor: _cursor, viewport: _viewport, ...rest } = viewer.slot
+        viewer.slot = Object.keys(rest).length ? rest : undefined
+      }
+      // The new tab's state is told in full: nothing it has is taken as already sent.
+      viewer.sent = { ...viewer.sent, dialog: undefined, chooser: undefined, focus: undefined, viewport: undefined, cursorAt: undefined, loading: undefined, behind: undefined }
+    }
     // Its address and title as listed, until its first picture says them.
     const listed = tabId ? this.tabList?.find((tab) => tab.id === tabId) : undefined
     if (listed) this.tab = { url: listed.url, title: listed.title, pageKey: pageKey(listed.id, listed.url) }
@@ -1486,6 +1509,8 @@ export class WatchedBrowser {
 
   /** Hands a worker update to each view: its picture into the view's slot, and what changed of the rest. */
   private distribute(update: BrowserViewerUpdate): void {
+    // A late answer about a tab the views no longer follow says nothing of the one they do.
+    if (this.follow !== undefined && update.tabId !== this.follow) return
     const now = this.now()
     const key = pageKey(update.tabId, update.url, update.page)
     if (update.picture) {
