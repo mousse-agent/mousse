@@ -36,18 +36,26 @@ const BODY_LENGTH = 26
 const ID_PATTERN = /^[a-z]{3}_[0-9a-hjkmnp-tv-z]{26}$/
 const BLOB_PATTERN = /^blb_[0-9a-f]{64}$/
 
+/**
+ * The low 130 bits of `value` as the 26 `ID_ALPHABET` characters every id uses, most significant first. Higher bits
+ * are dropped.
+ */
+export function idBody(value: bigint): string {
+  let body = ''
+  for (let index = 0; index < BODY_LENGTH; index++) {
+    body = ID_ALPHABET[Number(value & 31n)] + body
+    value >>= 5n
+  }
+  return body
+}
+
 /** 128 random bits as 26 Crockford base32 characters. */
 export function newId<K extends IdKind>(kind: K): Prefixed<K> {
   const bytes = new Uint8Array(16)
   globalThis.crypto.getRandomValues(bytes)
   let value = 0n
   for (const byte of bytes) value = (value << 8n) | BigInt(byte)
-  let body = ''
-  for (let index = 0; index < BODY_LENGTH; index++) {
-    body = ID_ALPHABET[Number(value & 31n)] + body
-    value >>= 5n
-  }
-  return `${ID_PREFIXES[kind]}_${body}` as Prefixed<K>
+  return `${ID_PREFIXES[kind]}_${idBody(value)}` as Prefixed<K>
 }
 
 export function isId<K extends IdKind>(kind: K, value: unknown): value is Prefixed<K> {

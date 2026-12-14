@@ -39,7 +39,7 @@ Not taken from B, and why:
 
 | Thing | What it is | Owner | Leaves the computer? |
 |---|---|---|---|
-| **Computer id** | `cmp_` + the first 130 bits of sha256 of the computer's Ed25519 public key, in the lowercase base32 of other ids (26 characters) | `src/mms/identity/computer.ts`; the key pair in `<profile>/computer-identity.json` (owner-only permissions) | yes, it is public |
+| **Computer id** | `cmp_` + the first 130 bits of sha256 of the computer's Ed25519 public key, in the lowercase base32 of other ids (26 characters) | `src/mms/identity/computer.ts`; the key pair in `<profile>/computer-identity/key.json`, in a folder private to this account (`privateAcl.ts`, so Windows is covered too) | yes, it is public |
 | **Endpoint** | the helper's P-256 key, private half in the OS keyring | the helper, unchanged | yes |
 | **Pairing** | `net_engine_peers.local_id`, still `nod_…`, typed `PairingId` | `netEngine/store.ts` | never |
 
