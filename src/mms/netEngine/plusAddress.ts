@@ -14,14 +14,23 @@ export const DEFAULT_PLUS_WEB_ORIGIN = 'https://dash.mousse.work'
 
 /**
  * The Plus address the helper gets: `MOUSSE_NET_PLUS_URL` in the app's environment when it is an origin the helper
- * takes (`https://host[:port]`, or `http://` on loopback for a local stand-in), else the default. `off` (or `0`)
- * starts the helper with no Plus (undefined). A value the helper would refuse is not passed on, so a typo can't
- * stop the helper from starting: the default is used instead.
+ * takes (`https://host[:port]`, or, with `localHttp`, `http://` on loopback for a local stand-in: only a debug helper
+ * takes that, so a packaged app does not pass it), else the default. `off` (or `0`) starts the helper with no Plus
+ * (undefined). A value the helper would refuse is not passed on, so a typo can't stop the helper from starting.
+ *
+ * A helper named by `MOUSSE_NET_HELPER` may predate Plus and refuse to start on the variable, so it gets the default
+ * only when the variable is set; nothing is added for it otherwise.
  */
-export function plusUrl(env: NodeJS.ProcessEnv = process.env): string | undefined {
+export function plusUrl(
+  env: NodeJS.ProcessEnv = process.env,
+  { localHttp = true }: { localHttp?: boolean } = {}
+): string | undefined {
   const raw = env[PLUS_URL_VARIABLE]?.trim()
   if (raw === 'off' || raw === '0') return undefined
-  return (raw && plusOrigin(raw)) || DEFAULT_PLUS_URL
+  if (!raw && env.MOUSSE_NET_HELPER?.trim()) return undefined
+  const origin = raw ? plusOrigin(raw) : undefined
+  if (origin && (localHttp || origin.startsWith('https:'))) return origin
+  return DEFAULT_PLUS_URL
 }
 
 /** `text` as a bare Plus origin, or undefined. */

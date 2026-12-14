@@ -20,6 +20,20 @@ describe('the Plus address the helper gets', () => {
     expect(plusUrl({ [PLUS_URL_VARIABLE]: 'HTTPS://Plus.Example:8443' })).toBe('https://plus.example:8443')
   })
 
+  it('passes http on loopback only to a debug helper; a packaged app gets the default instead', () => {
+    const env = { [PLUS_URL_VARIABLE]: 'http://127.0.0.1:8788' }
+    expect(plusUrl(env, { localHttp: true })).toBe('http://127.0.0.1:8788')
+    expect(plusUrl(env, { localHttp: false })).toBe(DEFAULT_PLUS_URL)
+    expect(plusUrl({ [PLUS_URL_VARIABLE]: 'https://staging.mousse.work' }, { localHttp: false })).toBe('https://staging.mousse.work')
+  })
+
+  it('adds nothing for a helper named by MOUSSE_NET_HELPER, which may predate Plus, unless the variable is set', () => {
+    expect(PLUS_URL_VARIABLE in helperEnv({ MOUSSE_NET_HELPER: '/opt/old-helper' })).toBe(false)
+    expect(
+      helperEnv({ MOUSSE_NET_HELPER: '/opt/helper', [PLUS_URL_VARIABLE]: 'https://staging.mousse.work' })[PLUS_URL_VARIABLE]
+    ).toBe('https://staging.mousse.work')
+  })
+
   it('is left out with off, so the helper runs without Plus', () => {
     for (const off of ['off', '0']) {
       const env = helperEnv({ PATH: '/bin', [PLUS_URL_VARIABLE]: off })

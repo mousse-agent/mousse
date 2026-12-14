@@ -181,7 +181,7 @@ export interface LaunchedHelper {
 export function helperEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   const out = { ...env }
   for (const name of ['MOUSSE_NET_QA_OPT_IN', 'MOUSSE_NET_REPO']) delete out[name]
-  const plus = plusUrl(env)
+  const plus = plusUrl(env, { localHttp: !packagedBuild() })
   if (plus) out[PLUS_URL_VARIABLE] = plus
   else delete out[PLUS_URL_VARIABLE]
   if (directQuicOff(env)) {
