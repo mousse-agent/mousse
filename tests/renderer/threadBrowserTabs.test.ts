@@ -735,6 +735,51 @@ describe('the last tab closing, and opening again', () => {
     expect(calls.filter((call) => call.method === 'browser.view.get').length).toBe(reads + 1)
   })
 
+  for (const stallFirst of [true, false])
+    for (const liveFirst of [true, false])
+      it(`closes and reopens with its hold whatever the order: closed stall ${stallFirst ? 'before' : 'after'} the Close answer, pictures back ${liveFirst ? 'before' : 'after'} the New answer`, async () => {
+        view = { ...view, tabs: [tab('tab_1')] }
+        await openView()
+        await act(async () => { await state().takeOver('thread_a') })
+        let release!: () => void
+        delay = new Promise((resolve) => { release = resolve })
+        // The fake host answers the Close with the browser closed, whenever that answer arrives.
+        view = { open: false, control: 'bot', holder: 'bot', tabs: [tab('tab_1')], tabOperations: ['show', 'new'] }
+        const close = state().tab('thread_a', { op: 'close', tabId: 'tab_1' })
+        await vi.waitFor(() => expect(tabCalls()).toHaveLength(1))
+        view = { open: false, control: 'bot', holder: 'bot', tabs: [], tabOperations: ['show', 'new'] }
+        const closedStall = () => { push({ tabs: [], tabOperations: ['show', 'new'] }); push({ stalled: 'The browser closed.', tabOperations: ['show', 'new'] }) }
+        if (stallFirst) closedStall()
+        await act(async () => { release(); await close })
+        if (!stallFirst) closedStall()
+        await vi.waitFor(() => expect(state().views.thread_a?.open).toBe(false))
+        expect(state().holds.thread_a).toBeUndefined()
+        delay = new Promise((resolve) => { release = resolve })
+        const reopen = state().tab('thread_a', { op: 'new' })
+        await vi.waitFor(() => expect(tabCalls().at(-1)).toMatchObject({ op: 'new' }))
+        const back = () => { push({ tabs: [tab('tab_new')], tabOperations: ['show', 'new', 'close'] }); push({ live: true, tabOperations: ['show', 'new', 'close'] }) }
+        if (liveFirst) back()
+        await act(async () => { release(); await reopen })
+        if (!liveFirst) back()
+        await settle()
+        expect(state().holds.thread_a?.id).toBe('hold_new')
+        expect(state().views.thread_a).toMatchObject({ open: true, tabId: 'tab_new' })
+        expect(calls.filter((call) => call.method === 'browser.view.hold' && (call.params.request as { op: string }).op === 'release')).toEqual([])
+      })
+
+  it('a real disconnect while New is on its way still voids it, whenever the pictures come back', async () => {
+    await openView()
+    let release!: () => void
+    delay = new Promise((resolve) => { release = resolve })
+    const reopen = state().tab('thread_a', { op: 'new' })
+    await vi.waitFor(() => expect(tabCalls()).toHaveLength(1))
+    push({ stalled: 'offline' })
+    push({ live: true, tabOperations: ['show', 'new', 'close'] })
+    await act(async () => { release(); await reopen })
+    expect(state().holds.thread_a).toBeUndefined()
+    expect(calls.filter((call) => call.method === 'browser.view.hold').map((call) => call.params.request)).toEqual([{ op: 'release', holdId: 'hold_new' }])
+  })
+
   it('a New overtaking an old Close answer is not undone by it', async () => {
     view = { ...view, tabs: [tab('tab_1')] }
     await openView()
