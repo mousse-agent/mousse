@@ -7,6 +7,8 @@ import { ImageLightbox } from "./image-lightbox";
 import { MessageVideoModal, MessageVideoTile, promptVideos, type MessageVideoSource } from "./message-video";
 import { isRemoteAttachment } from "./remote-attachments";
 import { AttachedFileViewer } from "../../../components/handedFiles/HandedFileViewer";
+import { SentFilePreview, showsInPlace, useFileStamp } from "../../../components/bots/BotFilePreviews";
+import { useNearViewport } from "../../../lib/nearViewport";
 import { fileNameOf } from "../../../components/bots/imageSources";
 import { TranscriptThread } from "./thread-images";
 import { useImageGallery } from "./image-gallery";
@@ -303,6 +305,19 @@ function PromptText({ text, chips }: { text: string; chips: SentChipResolver }) 
   );
 }
 
+/** A file chip that reads its file's size once near the view when the message did not keep it (a file of this computer). */
+function SizedFileAttachment({ localPath, size, ...props }: React.ComponentProps<typeof FileAttachment> & { localPath?: string }) {
+  const [box, setBox] = useState<HTMLElement | null>(null);
+  const near = useNearViewport(box);
+  const stamp = useFileStamp(localPath ?? "", near && size === undefined && Boolean(localPath));
+  const known = size ?? (typeof stamp === "object" ? stamp.size : undefined);
+  return (
+    <div ref={setBox} className="flex max-w-full">
+      <FileAttachment {...props} size={known} />
+    </div>
+  );
+}
+
 export const UserMessage = memo(function UserMessage({
   message,
   className,
@@ -472,18 +487,31 @@ export const UserMessage = memo(function UserMessage({
       )}
       {otherFiles.length > 0 && (
         <div className="flex flex-col items-end gap-2">
-          {otherFiles.map((file, i) => (
-            <FileAttachment
-              key={`${file.filename}-${i}`}
-              id={`${file.filename}-${i}`}
-              filename={file.filename}
-              size={file.size}
-              isImage={file.isImage}
-              title={file.path}
-              onOpen={file.path ? () => openFile(file.path!) : undefined}
-              onDragStart={file.path ? (event) => dragFile(event, file.path!, file.filename) : undefined}
-            />
-          ))}
+          {otherFiles.map((file, i) => {
+            const path = file.path;
+            const local = path && !isRemoteAttachment(threadId, path) ? path : undefined;
+            // A PDF of this computer shows its first page, a sound its player; anything else is a chip with its size.
+            if (local && showsInPlace(local)) {
+              return (
+                <div key={`${file.filename}-${i}`} className="max-w-full" draggable onDragStart={(event) => dragFile(event, local, file.filename)}>
+                  <SentFilePreview path={local} name={file.filename} onOpen={() => openFile(local)} />
+                </div>
+              );
+            }
+            return (
+              <SizedFileAttachment
+                key={`${file.filename}-${i}`}
+                id={`${file.filename}-${i}`}
+                filename={file.filename}
+                size={file.size}
+                localPath={local}
+                isImage={file.isImage}
+                title={path}
+                onOpen={path ? () => openFile(path) : undefined}
+                onDragStart={path ? (event) => dragFile(event, path, file.filename) : undefined}
+              />
+            );
+          })}
         </div>
       )}
       {text && (

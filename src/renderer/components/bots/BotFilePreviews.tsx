@@ -8,8 +8,9 @@ import { readRemoteFile } from '../../stores/botsStore'
 import { knownRemoteCopy, onRemoteFileCopied, remoteFileToOpen } from '../../stores/remoteBotFiles'
 import { reason, useBotFiles } from './botFilesHost'
 import { useBotFileMenu, type BotFileMenuTarget } from './botFileMenu'
-import { botFileKey, changedSince, shownFileKind, type FirstPreview, LARGE_PREVIEW_BYTES, PDF_READ_MAX_BYTES, type BotFileKind, type BotShownFile } from './botFileKinds'
+import { botFileKey, botFileKind, changedSince, shownFileKind, type FirstPreview, LARGE_PREVIEW_BYTES, PDF_READ_MAX_BYTES, type BotFileKind, type BotShownFile } from './botFileKinds'
 import { drawPdfPreview, drawVideoPreview, filePreview, keptPreview, PREVIEW_WIDTH, type DrawnPreview, type FileStamp } from './filePreviewCache'
+import '../../styles/bots.css'
 
 /**
  * A bot chat's files that are not pictures, in place in their message: a video plays in the bubble (its first frame
@@ -34,7 +35,7 @@ const PDF_AUTO_BYTES = 30 * 1024 * 1024
 type Stamp = FileStamp | 'failed' | undefined
 
 /** The size and write time of a file of this computer, read once it is `near`. */
-function useFileStamp(path: string, near: boolean): Stamp {
+export function useFileStamp(path: string, near: boolean): Stamp {
   const [stamp, setStamp] = useState<{ path: string; value: Stamp }>()
   useEffect(() => {
     if (!near || !path || !isAbsolutePath(path)) return
@@ -329,4 +330,17 @@ function RemoteOtherChip({ file, messageId }: { file: BotShownFile; messageId?: 
       .then((copy) => host.open(copy), (error: unknown) => host.failed?.(reason(error)))
   } : undefined
   return <FileChip file={file} kind="other" {...(open ? { onOpen: open } : {})} />
+}
+
+/** Whether a thread's message shows this file in place (`SentFilePreview`) rather than as a chip: a PDF or a sound. */
+export const showsInPlace = (path: string): boolean => isAbsolutePath(path) && ['pdf', 'audio'].includes(botFileKind(path))
+
+/**
+ * A file of this computer sent with a thread's message, shown in place as a bot chat shows it: a PDF as a card with its
+ * first page and page count, a sound in a small player, with the same file menu. `onOpen` opens it in the Files pane.
+ */
+export function SentFilePreview({ path, name, onOpen }: { path: string; name: string; onOpen?: () => void }) {
+  const file = { name, path }
+  const opens = onOpen ? { onOpen } : {}
+  return botFileKind(path) === 'audio' ? <AudioInline file={file} {...opens} /> : <PdfCard file={file} {...opens} />
 }
