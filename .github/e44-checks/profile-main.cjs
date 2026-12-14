@@ -1,10 +1,11 @@
 // Throwaway Electron 44 check (never merged): writes or reads a browser profile's sign-in state (cookies, local
 // storage, IndexedDB) in a persistent partition, as the in-app browser keeps it.
-// Usage: electron profile-main.cjs <write|read> <userData dir> <page url> <out.json>
+// Usage: electron profile-main.cjs <params.json> (mode write|read, userData dir, page url, out.json)
 const { app, BrowserWindow, session } = require('electron')
-const { mkdirSync, writeFileSync } = require('node:fs')
+const { mkdirSync, readFileSync, writeFileSync } = require('node:fs')
 
-const [mode, userData, url, out] = process.argv.slice(-4)
+const { mode, userData, url, out } = JSON.parse(readFileSync(process.argv[process.argv.length - 1], 'utf8'))
+console.log('profile-main started', process.versions.electron, mode)
 mkdirSync(userData, { recursive: true })
 app.setPath('userData', userData)
 app.disableHardwareAcceleration()

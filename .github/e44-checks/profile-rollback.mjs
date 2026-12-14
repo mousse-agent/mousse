@@ -1,8 +1,8 @@
 // Throwaway Electron 44 check (never merged): does a browser profile Electron 44 wrote still open in Electron 43
 // (a rollback), and do its sign-ins survive? Controls: 44 reading its own profile, 43 reading its own.
 // Usage: node profile-rollback.mjs <electron 44 binary> <electron 43 binary> <work dir>
-import { spawn } from 'node:child_process'
-import { cpSync, mkdirSync, readFileSync } from 'node:fs'
+import { spawn, spawnSync } from 'node:child_process'
+import { cpSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -15,14 +15,28 @@ const server = createServer((_request, response) => { response.setHeader('conten
 await new Promise((done) => server.listen(0, '127.0.0.1', done))
 const url = `http://127.0.0.1:${server.address().port}/`
 
+// Does each binary start at all? As Node, and as Electron with a one-line main.
+const probe = join(work, 'probe-main.cjs')
+writeFileSync(probe, "console.log('probe main ran', process.versions.electron); require('electron').app.whenReady().then(() => require('electron').app.exit(0))\n")
+for (const [label, binary] of [['44', e44], ['43', e43]]) {
+  const asNode = spawnSync(binary, ['-e', 'console.log(process.versions.electron)'], { encoding: 'utf8', env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, timeout: 60000 })
+  const env = { ...process.env, ELECTRON_ENABLE_LOGGING: '1' }
+  delete env.ELECTRON_RUN_AS_NODE
+  const asApp = spawnSync(binary, [probe, ...(process.platform === 'linux' ? ['--no-sandbox'] : [])], { encoding: 'utf8', cwd: work, env, timeout: 60000, windowsHide: true })
+  console.log('probe', label, JSON.stringify({ asNode: { status: asNode.status, error: asNode.error && String(asNode.error), out: (asNode.stdout + asNode.stderr).slice(-500) }, asApp: { status: asApp.status, error: asApp.error && String(asApp.error), out: (asApp.stdout + asApp.stderr).slice(-1500) } }))
+}
+
 // Async, so this process's page server keeps answering while Electron loads the page.
 async function step(binary, mode, profile, name) {
   const out = join(work, `${name}.json`)
-  const args = [main, ...(process.platform === 'linux' ? ['--no-sandbox'] : []), mode, profile, url, out]
+  // The parameters go in a file: on Windows, Electron exited -1 at once with no output when they were arguments.
+  const params = join(work, `${name}.params.json`)
+  writeFileSync(params, JSON.stringify({ mode, userData: profile, url, out }))
+  const args = [main, ...(process.platform === 'linux' ? ['--no-sandbox'] : []), params]
   const env = { ...process.env }
   delete env.ELECTRON_RUN_AS_NODE
   env.ELECTRON_ENABLE_LOGGING = '1'
-  const child = spawn(binary, args, { env, stdio: ['ignore', 'pipe', 'pipe'] })
+  const child = spawn(binary, args, { cwd: work, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true })
   let stderr = ''
   child.stdout.on('data', (bytes) => { stderr = (stderr + bytes).slice(-20000) })
   child.stderr.on('data', (bytes) => { stderr = (stderr + bytes).slice(-20000) })
