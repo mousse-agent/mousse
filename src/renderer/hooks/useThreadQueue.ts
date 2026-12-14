@@ -3,6 +3,7 @@ import type { ChatImageAttachment, QueuedMessage } from '../../shared/types'
 import { readableError } from '../lib/errorText'
 import { hydrateQueuedImages, queuedImagesVersion, showQueuedImagesOf, subscribeQueuedImages, withQueuedImageBytes } from '../lib/messageImages'
 import { canEditQueued, isOptimisticQueueItem, queuedWords, splitQueuedContent, type QueueEditDraft } from '../lib/queuedContent'
+import { sameSentMessage } from '../lib/routedSendContent'
 import { steerLanded, steerOnTheWay, type SteerOnTheWay } from '../lib/steersOnTheWay'
 import { useAppStore } from '../stores/appStore'
 
@@ -615,7 +616,7 @@ export function useThreadQueue({ threadId, sidePanel = false, optimisticItems = 
     const ids = new Set<string>()
     for (const steer of composerSteers) {
       if (steer.threadId !== threadId) continue
-      const waiting = items.filter((item) => item.state === 'pending' && !ids.has(item.id) && item.content.trim() === steer.text)
+      const waiting = items.filter((item) => item.state === 'pending' && !ids.has(item.id) && sameSentMessage(steer.text, item.content.trim()))
       if (waiting.length) ids.add(waiting[waiting.length - 1]!.id)
     }
     return ids

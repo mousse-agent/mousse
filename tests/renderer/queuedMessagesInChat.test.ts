@@ -496,6 +496,24 @@ describe('queued messages in the conversation', () => {
     expect(rows().map((item) => item.dataset.queuedId)).toEqual(['a'])
   })
 
+  it('shows a steer from the composer once when the copy the other computer saves names the computer of its thread link', async () => {
+    let thread!: ReturnType<typeof useThreadQueue>
+    function Steering() {
+      thread = useThreadQueue({ threadId: 't1', onDraftToComposer: toComposer })
+      const transcript = useAppStore((state) => state.messages)
+      const steered = withSteersOnTheWay(transcript, thread.steersOnTheWay, 't1').filter((message) => message.role === 'user' && message.steered)
+      return createElement('ol', { className: 'reply' }, steered.map((message) => createElement('li', { key: message.id }, message.content)))
+    }
+    act(() => root.render(createElement(Steering)))
+    // Typed here with a link to a thread of this computer; that computer saves the link with this computer's name.
+    await act(async () => { thread.beginComposerSteer('mousse://thread/fc1ce9e2 another problem') })
+    expect(reply()).toEqual(['mousse://thread/fc1ce9e2 another problem'])
+    await act(async () => {
+      useAppStore.getState().addMessage({ id: 'saved', role: 'user', content: 'mousse://thread/nod_2wmvrmhvgmw5tqwqe179j61qj9:fc1ce9e2 another problem', timestamp: '2026-11-09T10:01:00Z', steered: true, steerItemId: 'srv-1' } as never)
+    })
+    expect(reply()).toEqual(['mousse://thread/nod_2wmvrmhvgmw5tqwqe179j61qj9:fc1ce9e2 another problem'])
+  })
+
   it('keeps a steer in the reply when it is sent now before the queue lists it', async () => {
     let thread!: ReturnType<typeof useThreadQueue>
     function Steering() {
