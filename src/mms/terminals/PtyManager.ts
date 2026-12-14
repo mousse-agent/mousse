@@ -258,7 +258,9 @@ export class PtyManager extends EventEmitter {
         if (isRecordablePid(instance.pid) && !isOwnedPidAlive(instance.pid)) return
         try {
           if (process.platform === 'win32') instance.kill()
-          else instance.kill(force ? 'SIGKILL' : 'SIGTERM')
+          // The tree already received SIGTERM. Interactive shells such as Bash ignore it,
+          // so hang up the terminal instead of waiting for forced shutdown.
+          else instance.kill(force ? 'SIGKILL' : 'SIGHUP')
         } catch {
           /* already exited */
         }
