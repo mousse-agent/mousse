@@ -1,5 +1,5 @@
 import { createPublicKey, randomBytes, verify } from 'node:crypto'
-import { computerIdOf } from '../identity/computer'
+import { computerIdOf, hasSmallOrder } from '../identity/computer'
 import type { ComputerId } from '../../shared/ref'
 
 /**
@@ -81,6 +81,8 @@ export function fixedBytes(value: unknown, length: number): Buffer | undefined {
 export type ProofRefusal =
   /** The key the peer sent does not hash to the id it claims. */
   | 'key_mismatch'
+  /** The key is a small-order point, which anyone could sign for (`hasSmallOrder`). */
+  | 'weak_key'
   /** The signature does not verify over T: another connection, another endpoint, or an old proof replayed. */
   | 'bad_proof'
   /** The peer claims this computer's own id. */
@@ -106,10 +108,15 @@ export function checkProof(input: {
 }): { ok: true; computer: ComputerId } | { ok: false; reason: ProofRefusal } {
   const claimed =
     input.signer === 'initiator' ? input.transcript.initiatorComputer : input.transcript.responderComputer
-  if (input.computerKey.byteLength !== 32 || computerIdOf(input.computerKey) !== claimed)
-    return { ok: false, reason: 'key_mismatch' }
+  if (input.computerKey.byteLength !== 32) return { ok: false, reason: 'key_mismatch' }
+  if (hasSmallOrder(input.computerKey)) return { ok: false, reason: 'weak_key' }
+  if (computerIdOf(input.computerKey) !== claimed) return { ok: false, reason: 'key_mismatch' }
   if (claimed === input.self) return { ok: false, reason: 'own_id' }
   if (input.pinned && input.pinned !== claimed) return { ok: false, reason: 'computer_changed' }
+  // Refused as libsodium does, since Node's verify does not: a signature whose R is a small-order point, or whose S is
+  // not below the group order L.
+  if (input.proof.byteLength !== 64 || hasSmallOrder(input.proof.subarray(0, 32)) || !canonicalScalar(input.proof.subarray(32)))
+    return { ok: false, reason: 'bad_proof' }
   let good = false
   try {
     good = verify(null, proofTranscript(input.transcript, input.signer), publicKeyOf(input.computerKey), input.proof)
@@ -117,6 +124,16 @@ export function checkProof(input: {
     good = false
   }
   return good ? { ok: true, computer: claimed } : { ok: false, reason: 'bad_proof' }
+}
+
+/** The order of the Ed25519 base point: 2^252 + 27742317777372353535851937790883648493. */
+const GROUP_ORDER = (1n << 252n) + 27742317777372353535851937790883648493n
+
+/** Whether a 32-byte little-endian scalar is below L (a canonical S). */
+function canonicalScalar(bytes: Uint8Array): boolean {
+  let value = 0n
+  for (let index = bytes.byteLength - 1; index >= 0; index--) value = (value << 8n) | BigInt(bytes[index]!)
+  return value < GROUP_ORDER
 }
 
 /** A raw Ed25519 public key as a key object. */

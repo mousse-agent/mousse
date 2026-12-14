@@ -1,4 +1,4 @@
-import { createPrivateKey, sign } from 'node:crypto'
+import { createHash, createPrivateKey, sign } from 'node:crypto'
 import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { ComputerIdentity, computerIdOf } from '../../src/mms/identity/computer'
 import { checkProof, fixedBytes, proofTranscript, type ProofTranscript } from '../../src/mms/netEngine/computerProof'
 import type { ComputerId } from '../../src/shared/ref'
+import { idBody } from '../../src/shared/net/ids'
 import vectors from '../../test-vectors/computer-proof.json'
 
 const cleanup: Array<() => void> = []
@@ -84,6 +85,72 @@ describe('a proof is refused', () => {
 
   it('accepts the same proof on a row the same computer proved', () => {
     expect(checkProof({ transcript: fields, signer: 'responder', computerKey: responderKey, proof, self: initiator, pinned: responder }).ok).toBe(true)
+  })
+})
+
+describe('small-order points, which anyone could sign for', () => {
+  // libsodium's `has_small_order` blocklist, each also with its sign bit set.
+  const SMALL_ORDER = [
+    '0000000000000000000000000000000000000000000000000000000000000000',
+    '0100000000000000000000000000000000000000000000000000000000000000',
+    '26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05',
+    'c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a',
+    'ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f',
+    'edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f',
+    'eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f'
+  ].flatMap((hex) => {
+    const signed = Buffer.from(hex, 'hex')
+    signed[31] = signed[31]! | 0x80
+    return [{ name: hex.slice(0, 8), point: Buffer.from(hex, 'hex') }, { name: `${hex.slice(0, 8)} with its sign bit`, point: signed }]
+  })
+  /** The id such a key would hash to, derived here, since `computerIdOf` gives it none. */
+  const idOf = (key: Uint8Array) => {
+    const digest = createHash('sha256').update(key).digest()
+    let value = 0n
+    for (const byte of digest.subarray(0, 17)) value = (value << 8n) | BigInt(byte)
+    return `cmp_${idBody(value >> 6n)}` as ComputerId
+  }
+  const fields = fieldsOf(vectors.cases[0]!)
+
+  it.each(SMALL_ORDER)('$name: gets no id, and a proof under it is refused', ({ point }) => {
+    expect(() => computerIdOf(point)).toThrow(/small-order/)
+    expect(
+      checkProof({
+        transcript: { ...fields, responderComputer: idOf(point) },
+        signer: 'responder',
+        computerKey: point,
+        proof: Buffer.concat([Buffer.from(SMALL_ORDER[2]!.point), Buffer.alloc(32)]),
+        self: initiator
+      })
+    ).toEqual({ ok: false, reason: 'weak_key' })
+  })
+
+  it('the forgery the review named: the identity key, with R the identity and S = 0, is refused', () => {
+    const identityPoint = Buffer.alloc(32)
+    identityPoint[0] = 1
+    const forged = Buffer.concat([identityPoint, Buffer.alloc(32)])
+    expect(
+      checkProof({ transcript: { ...fields, responderComputer: idOf(identityPoint) }, signer: 'responder', computerKey: identityPoint, proof: forged, self: initiator })
+    ).toEqual({ ok: false, reason: 'weak_key' })
+  })
+
+  it.each(SMALL_ORDER)('$name as a signature’s R, under a real key, is refused', ({ point }) => {
+    const proof = Buffer.concat([point, Buffer.alloc(32)])
+    expect(checkProof({ transcript: fields, signer: 'responder', computerKey: responderKey, proof, self: initiator })).toEqual({ ok: false, reason: 'bad_proof' })
+  })
+
+  it('a signature whose S is not below the group order is refused, though S - L verifies', () => {
+    const proof = Buffer.from(vectors.cases[0]!.responderProof, 'base64url')
+    const L = (1n << 252n) + 27742317777372353535851937790883648493n
+    let s = 0n
+    for (let index = 63; index >= 32; index--) s = (s << 8n) | BigInt(proof[index]!)
+    let big = s + L
+    const stretched = Buffer.from(proof)
+    for (let index = 32; index < 64; index++) {
+      stretched[index] = Number(big & 0xffn)
+      big >>= 8n
+    }
+    expect(checkProof({ transcript: fields, signer: 'responder', computerKey: responderKey, proof: stretched, self: initiator })).toEqual({ ok: false, reason: 'bad_proof' })
   })
 })
 

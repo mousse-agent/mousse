@@ -24,9 +24,38 @@ export const COMPUTER_IDENTITY_DIRECTORY = 'computer-identity'
 export const COMPUTER_IDENTITY_FILE = join(COMPUTER_IDENTITY_DIRECTORY, 'key.json')
 const FORMAT_VERSION = 1
 
-/** `cmp_` + the first 130 bits of SHA-256 of the raw 32-byte public key, in the base32 of other ids. */
+/**
+ * The encodings of the eight Ed25519 points of small order (libsodium's `has_small_order` blocklist): 0 and 1, the two
+ * of order 8, p-1, and p and p+1 (non-canonical 0 and 1). Compared with the sign bit masked, so each point's other
+ * sign counts too. Node's Ed25519 verify (OpenSSL, BoringSSL) does not refuse them: with such a key and a signature
+ * whose R is one, a forged proof can pass without any private key.
+ */
+const SMALL_ORDER = [
+  '0000000000000000000000000000000000000000000000000000000000000000',
+  '0100000000000000000000000000000000000000000000000000000000000000',
+  '26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05',
+  'c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a',
+  'ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f',
+  'edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f',
+  'eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f'
+].map((hex) => Buffer.from(hex, 'hex'))
+
+/** Whether a 32-byte point encoding is one of the small-order points, in any of their encodings. */
+export function hasSmallOrder(encoded: Uint8Array): boolean {
+  if (encoded.byteLength !== 32) return true
+  return SMALL_ORDER.some((point) => {
+    for (let index = 0; index < 31; index++) if (encoded[index] !== point[index]) return false
+    return (encoded[31]! & 0x7f) === point[31]
+  })
+}
+
+/**
+ * `cmp_` + the first 130 bits of SHA-256 of the raw 32-byte public key, in the base32 of other ids. A small-order key
+ * gets no id: anyone could prove it.
+ */
 export function computerIdOf(publicKey: Uint8Array): ComputerId {
   if (publicKey.length !== 32) throw new Error('An Ed25519 public key has 32 bytes.')
+  if (hasSmallOrder(publicKey)) throw new Error('A small-order Ed25519 key cannot name a computer.')
   const digest = createHash('sha256').update(publicKey).digest()
   // 17 bytes hold 136 bits; dropping the last 6 leaves the first 130.
   let value = 0n
