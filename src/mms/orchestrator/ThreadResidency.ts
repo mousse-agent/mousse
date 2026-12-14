@@ -165,23 +165,23 @@ export class ThreadResidency {
   }
 
   connectionClosed(connectionId: string): void {
-    const unviewed: string[] = []
+    const released: Array<{ threadId: string; stillViewed: boolean }> = []
     for (const threadId of this.viewed.get(connectionId) ?? []) {
       this.viewers.get(threadId)?.delete(connectionId)
-      if (this.viewers.get(threadId)?.size === 0) {
-        this.viewers.delete(threadId)
-        unviewed.push(threadId)
-      }
+      const stillViewed = (this.viewers.get(threadId)?.size ?? 0) > 0
+      if (!stillViewed) this.viewers.delete(threadId)
+      released.push({ threadId, stillViewed })
       this.touch(threadId)
     }
     this.viewed.delete(connectionId)
-    for (const threadId of unviewed) this.notifyView(threadId, false, 'connection-closed')
+    for (const { threadId, stillViewed } of released) this.notifyView(threadId, stillViewed, 'connection-closed')
   }
 
   /**
    * Calls `listener` when a thread goes from no window showing it to one (`viewed`), or back. `cause` says how the last
-   * window let go: it left the thread, or its connection closed (it may reconnect and show it again). Returns the
-   * unsubscribe.
+   * window let go: it left the thread, or its connection closed (it may reconnect and show it again). A connection that
+   * closes is told for every thread it showed, also one another window still shows (`viewed` true), so what is owed to
+   * a window that may come back is known. Returns the unsubscribe.
    */
   onViewChange(listener: ViewChangeListener): () => void {
     this.viewListeners.add(listener)

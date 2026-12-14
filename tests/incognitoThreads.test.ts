@@ -37,24 +37,28 @@ const below = (rootId: string, relationship: 'subagent' | 'side' = 'subagent') =
  * - what a window shows: the chat, its subagent, its side chat, nothing;
  * - which thread: an incognito chat, a private thread made before (`localOnly` only), an ordinary thread, a chat that
  *   was kept (its flag cleared);
- * - while it is deleted: a run in progress, a window that shows it again meanwhile, a delete that is refused.
+ * - while it is deleted: a window that shows it again meanwhile (while its work stops, or while the delete waits), a
+ *   newer leave, a delete that is refused;
+ * - a window whose connection dropped while another window still shows the chat;
+ * - a chat put back from the trash.
  */
 function reaperHarness(threads: Thread[]) {
   let list = [...threads]
   const viewed = new Set<string>()
-  const running = new Set<string>()
   const timers = new Map<number, () => void>()
   let nextTimer = 0
+  let clock = 0
   const steps: string[] = []
   let refusals = 0
   const deps = {
     getThread: (id: string) => list.find((entry) => entry.id === id),
     listThreads: () => list,
     isViewed: (id: string) => viewed.has(id),
-    runInProgress: (id: string) => running.has(id),
-    stop: vi.fn(async (id: string) => { steps.push(`stop ${id}`); running.delete(id) }),
+    stop: vi.fn(async (id: string) => { steps.push(`stop ${id}`) }),
     quiesce: vi.fn((id: string) => { steps.push(`quiesce ${id}`) }),
-    deleteForGood: vi.fn(async (id: string) => {
+    // As the deleter does: `keep` is asked right before the trash, and a refusal leaves everything as it was.
+    deleteForGood: vi.fn(async (id: string, keep: () => boolean) => {
+      if (keep()) throw Object.assign(new Error('The thread is in use again; it stays.'), { code: 'thread_in_use' })
       if (refusals > 0) {
         refusals -= 1
         throw new Error('a terminal is busy')
@@ -63,6 +67,7 @@ function reaperHarness(threads: Thread[]) {
       list = list.filter((entry) => entry.id !== id && entry.lineage?.rootThreadId !== id)
     }),
     log: vi.fn(),
+    now: () => clock,
     timers: {
       setTimeout: (run: () => void, _ms: number) => { const handle = ++nextTimer; timers.set(handle, run); return handle },
       clearTimeout: (handle: unknown) => { timers.delete(handle as number) }
@@ -76,8 +81,12 @@ function reaperHarness(threads: Thread[]) {
     for (const run of due) run()
     await new Promise((resolve) => setTimeout(resolve, 0))
   }
+  /** A window shows `id`, or stops showing it (`left`, or its connection closed). */
+  const show = (id: string) => { viewed.add(id); reaper.viewChanged(id, true) }
+  const leave = (id: string, cause: 'left' | 'connection-closed' = 'left') => { viewed.delete(id); reaper.viewChanged(id, false, cause) }
   return {
-    reaper, deps, viewed, running, steps, elapse,
+    reaper, deps, viewed, steps, elapse, show, leave,
+    at: (ms: number) => { clock = ms },
     refuse: (times: number) => { refusals = times },
     update: (id: string, patch: Partial<Thread>) => { list = list.map((entry) => (entry.id === id ? { ...entry, ...patch } : entry)) }
   }
@@ -95,41 +104,56 @@ describe('when the reaper deletes an incognito chat', () => {
   it('deletes it 6 s after the last window leaves it, and 30 s after a window\'s connection closes (rule 2)', async () => {
     const h = reaperHarness(family())
     h.reaper.start()
-    h.viewed.add('chat')
-    h.reaper.viewChanged('chat', true)
+    h.show('chat')
     expect(h.reaper.pending()).toEqual({})
-    h.viewed.delete('chat')
-    h.reaper.viewChanged('chat', false, 'connection-closed')
-    expect(h.reaper.pending()).toEqual({ chat: 30_000 })
-    h.reaper.viewChanged('chat', false, 'left')
+    h.leave('chat')
     expect(h.reaper.pending()).toEqual({ chat: 6_000 })
     await h.elapse()
-    expect(h.steps).toEqual(['quiesce chat', 'delete chat'])
+    expect(h.steps).toEqual(['quiesce chat', 'stop chat', 'quiesce chat', 'delete chat'])
+    const dropped = reaperHarness(family())
+    dropped.reaper.start()
+    dropped.show('chat')
+    dropped.leave('chat', 'connection-closed')
+    expect(dropped.reaper.pending()).toEqual({ chat: 30_000 })
   })
 
   it('keeps it when a window shows it again before then, or still shows its subagent or side chat (rule 2)', async () => {
     const h = reaperHarness(family())
     h.reaper.start()
-    h.reaper.viewChanged('chat', false, 'left')
-    h.viewed.add('chat')
-    h.reaper.viewChanged('chat', true)
+    h.show('chat')
+    h.leave('chat')
+    h.show('chat')
     expect(h.reaper.pending()).toEqual({})
     // The chat and what is below it count as one.
-    h.viewed.add('side')
-    h.viewed.delete('chat')
-    h.reaper.viewChanged('chat', false, 'left')
+    h.show('side')
+    h.leave('chat')
     expect(h.reaper.pending()).toEqual({})
-    h.viewed.delete('side')
-    h.reaper.viewChanged('side', false, 'left')
+    h.leave('side')
     expect(h.reaper.pending()).toEqual({ chat: 6_000 })
-    h.viewed.add('helper')
-    h.reaper.viewChanged('helper', true)
+    h.show('helper')
     expect(h.reaper.pending()).toEqual({})
     await h.elapse()
     expect(h.deps.deleteForGood).not.toHaveBeenCalled()
   })
 
-  it('waits 30 s at a start, and for a chat just made, for a window to show it (rule 3)', () => {
+  it('waits for a window whose connection dropped, also while another window still showed the chat (rule 2)', () => {
+    const h = reaperHarness(family())
+    h.reaper.start()
+    h.show('chat')
+    // Window A's connection drops while window B still shows the chat: A is owed its 30 s.
+    h.reaper.viewChanged('chat', true, 'connection-closed')
+    expect(h.reaper.pending()).toEqual({})
+    h.at(4_000)
+    h.leave('chat')
+    expect(h.reaper.pending()).toEqual({ chat: 26_000 })
+    // The control: once nothing is owed any more, a leave waits its 6 s.
+    h.at(40_000)
+    h.show('chat')
+    h.leave('chat')
+    expect(h.reaper.pending()).toEqual({ chat: 6_000 })
+  })
+
+  it('waits 30 s at a start, and for a chat just made or put back from the trash, for a window to show it (rules 3 and 5)', () => {
     const h = reaperHarness([...family(), thread('shown', { incognito: true, localOnly: true })])
     h.viewed.add('shown')
     h.reaper.start()
@@ -138,6 +162,14 @@ describe('when the reaper deletes an incognito chat', () => {
     h.reaper.created(thread('new', { incognito: true, localOnly: true }))
     h.reaper.created(thread('new-private', { localOnly: true }))
     expect(h.reaper.pending()).toEqual({ chat: 30_000, new: 30_000 })
+    // Put back from the trash (a delete that failed): deleted again, never left listed. Not a shown one, nor another thread.
+    const back = reaperHarness([...family(), thread('shown', { incognito: true, localOnly: true })])
+    back.viewed.add('shown')
+    for (const id of ['chat', 'shown', 'older-private', 'ordinary', 'helper']) back.reaper.listedAgain(id)
+    expect(back.reaper.pending()).toEqual({})
+    back.reaper.start()
+    back.reaper.listedAgain('shown')
+    expect(back.reaper.pending()).toEqual({ chat: 30_000 })
   })
 
   it('never deletes a private thread made before, an ordinary thread, or a chat that was kept (rule 8)', async () => {
@@ -155,10 +187,9 @@ describe('when the reaper deletes an incognito chat', () => {
     expect(h.deps.quiesce).not.toHaveBeenCalled()
   })
 
-  it('ends its work before the delete: what is not a run, then its runs, then what they left (rule 4)', async () => {
+  it('ends its work before the delete: what is not a run, then every run of the family, then what they left (rule 4)', async () => {
     const h = reaperHarness(family())
     h.reaper.start()
-    h.running.add('chat')
     await h.reaper.reap('chat')
     expect(h.steps).toEqual(['quiesce chat', 'stop chat', 'quiesce chat', 'delete chat'])
   })
@@ -166,11 +197,44 @@ describe('when the reaper deletes an incognito chat', () => {
   it('keeps it when a window shows it again while its work is stopped', async () => {
     const h = reaperHarness(family())
     h.reaper.start()
-    h.running.add('chat')
-    h.deps.stop.mockImplementationOnce(async (id: string) => { h.steps.push(`stop ${id}`); h.viewed.add('chat') })
+    h.deps.stop.mockImplementationOnce(async (id: string) => { h.steps.push(`stop ${id}`); h.show('chat') })
     await h.reaper.reap('chat')
     expect(h.steps).toEqual(['quiesce chat', 'stop chat', 'quiesce chat'])
     expect(h.deps.deleteForGood).not.toHaveBeenCalled()
+  })
+
+  it('keeps it when a window shows it while the delete waits, right before the trash', async () => {
+    const h = reaperHarness(family())
+    h.reaper.start()
+    // The reaper's own look passes; the window shows it while the delete waits for its turn.
+    h.deps.deleteForGood.mockImplementationOnce(async (_id: string, keep: () => boolean) => {
+      h.show('chat')
+      if (keep()) throw Object.assign(new Error('The thread is in use again; it stays.'), { code: 'thread_in_use' })
+      h.steps.push('delete chat')
+    })
+    await h.reaper.reap('chat')
+    expect(h.steps).not.toContain('delete chat')
+    // Kept is not a failure: nothing is logged or tried again.
+    expect(h.deps.log).not.toHaveBeenCalled()
+    expect(h.reaper.pending()).toEqual({})
+  })
+
+  it('lets only the newest wait delete: shown and left again while its work stops, it gets a fresh 6 s', async () => {
+    const h = reaperHarness(family())
+    h.reaper.start()
+    h.show('chat')
+    h.leave('chat')
+    h.deps.stop.mockImplementationOnce(async (id: string) => {
+      h.steps.push(`stop ${id}`)
+      h.show('chat')
+      h.leave('chat')
+    })
+    await h.elapse()
+    expect(h.steps).not.toContain('delete chat')
+    expect(h.reaper.pending()).toEqual({ chat: 6_000 })
+    expect(h.deps.log).not.toHaveBeenCalled()
+    await h.elapse()
+    expect(h.steps.at(-1)).toBe('delete chat')
   })
 
   it('tries a refused delete again a minute later, and logs it once', async () => {
@@ -197,7 +261,7 @@ describe('incognito chats in the service', () => {
     process.env.MOUSSE_HOME = home
     mms = await MousseMainService.create({ homeDir: home, headless: true, ownerKind: 'test' })
     await mms.start()
-  })
+  }, 60_000)
 
   afterEach(async () => {
     await mms.stop()
@@ -207,7 +271,7 @@ describe('incognito chats in the service', () => {
       /* ignore */
     }
     delete process.env.MOUSSE_HOME
-  })
+  }, 60_000)
 
   /** A request as `clientType` makes it; `undefined` is a phone's backend, which has no connection. */
   const as = (clientType: ProtocolClientType | undefined, connection: Record<string, unknown> = {}) =>
@@ -271,6 +335,44 @@ describe('incognito chats in the service', () => {
     await window('w3')(older.id, false)
     expect(mms.incognitoReaper.pending()).toEqual({ [chat.id]: 30_000 })
   })
+
+  it('keeps for a window whose connection dropped the wait it is owed, also while another window showed the chat (rule 2)', async () => {
+    const chat = incognito()
+    const dropped = new AbortController()
+    const window = (id: string, lifetime?: AbortSignal) => (focused: boolean) =>
+      as('gui', { id, ...(lifetime ? { lifetime } : {}) })('threads.focus', { threadId: chat.id, focused })
+    await window('a', dropped.signal)(true)
+    await window('b')(true)
+    // Window A's connection drops while B still shows the chat; then B leaves.
+    dropped.abort()
+    expect(mms.incognitoReaper.pending()).toEqual({})
+    await window('b')(false)
+    const wait = mms.incognitoReaper.pending()[chat.id]
+    expect(wait).toBeGreaterThan(25_000)
+    expect(wait).toBeLessThanOrEqual(30_000)
+  })
+
+  it('keeps a chat a window shows again while its delete waits: the deleter asks right before the trash', async () => {
+    const chat = incognito()
+    const folder = mms.threads.getThreadDir(chat.id)
+    const window = (focused: boolean) => as('gui', { id: 'late-window' })('threads.focus', { threadId: chat.id, focused })
+    const deleteThreadForGood = mms.deleteThreadForGood.bind(mms)
+    const reopened = vi.spyOn(mms, 'deleteThreadForGood').mockImplementationOnce(async (taskId, options) => {
+      // After the reaper's last look, while the delete waits for its turn (startup, requests), the window shows it.
+      await window(true)
+      return deleteThreadForGood(taskId, options)
+    })
+    await mms.incognitoReaper.reap(chat.id)
+    expect(reopened).toHaveBeenCalledTimes(1)
+    expect(mms.threads.getThread(chat.id)).toBeTruthy()
+    expect(mms.threads.lifecycleStore.get(chat.id)?.state ?? 'active').toBe('active')
+    expect(existsSync(join(folder, 'meta.json'))).toBe(true)
+    // The control: once the window leaves, the same delete goes through.
+    await window(false)
+    await mms.incognitoReaper.reap(chat.id)
+    expect(mms.threads.getThread(chat.id)).toBeUndefined()
+    expect(mms.threads.lifecycleStore.get(chat.id)?.state).toBe('purged')
+  }, 60_000)
 
   it('is deleted with its subagents, side chats and workflow agents, not archived, and nothing else goes (rules 4, 5, 8)', async () => {
     const chat = incognito()
@@ -458,7 +560,7 @@ describe('a closing window', () => {
     mms.getOwnerLease()?.setEndpoint(endpoint)
     gui = new GuiMmsController({ homeDir: home, disableAutoStart: true, endpointOverride: endpoint, ownerTokenOverride: ownerToken })
     await gui.start()
-  })
+  }, 60_000)
 
   afterEach(async () => {
     await gui.stop()
@@ -466,7 +568,7 @@ describe('a closing window', () => {
     await mms.stop()
     rmSync(home, { recursive: true, force: true })
     delete process.env.MOUSSE_HOME
-  })
+  }, 60_000)
 
   it('leaves the incognito chat it shows, which is deleted about 6 s later (rule 2)', async () => {
     const sender = Object.assign(new EventEmitter(), { id: 921, isDestroyed: () => false }) as unknown as WebContents

@@ -150,6 +150,26 @@ export class MmsWorkflowCoordinator implements WorkflowRunDomainServices {
     finally { this.activeAdmissions -= 1 }
   }
 
+  /**
+   * Cancels every workflow run started on one of `taskIds` that has not ended, one waiting for input or an approval
+   * included: an incognito chat's delete (`IncognitoThreadReaper`), which such a run would otherwise refuse for good
+   * (`assertLifecycleIdle`). Parents go first; a child run its parent's cancel already ended is left as it is.
+   */
+  async cancelForThreads(taskIds: ReadonlySet<string>, reason: string): Promise<void> {
+    if (!taskIds.size || this.disposed) return
+    const runs = (await this.runtime.list({ profileId: this.profileId }))
+      .filter((run) => taskIds.has(run.threadId) && !TERMINAL.has(run.state))
+      .sort((a, b) => Number(Boolean(a.parentRunId)) - Number(Boolean(b.parentRunId)))
+    for (const run of runs) {
+      try {
+        const snapshot = await this.runtime.cancel(run.runId, { profileId: this.profileId }, reason)
+        this.latest.set(snapshot.manifest.runId, snapshot)
+      } catch (error) {
+        this.options.onError?.(run.runId, error)
+      }
+    }
+  }
+
   assertLifecycleIdle(taskIds: ReadonlySet<string>): void {
     if (this.activeAdmissions || this.scheduledWork.size || [...this.latest.values()].some((run) =>
       taskIds.has(run.manifest.threadId) && !TERMINAL.has(run.manifest.state))) {

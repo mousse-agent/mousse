@@ -151,12 +151,17 @@ export interface DeleteOptions {
    * incognito pass (`IncognitoThreadReaper`), whose chats hold the same authority while they are incognito.
    */
   expiry?: boolean
+  /**
+   * Asked right before each member goes to the trash, after every wait: true means the thread is wanted again (a window
+   * shows an incognito chat again), and the delete stops there and puts back what it moved (`thread_in_use`).
+   */
+  keep?: () => boolean
 }
 
 /** A delete keeps the thread's worktrees, branches and Git refs; only its expiry takes them (`Thread.expiresAt`). */
 const keepsWork = (intent: DeleteIntent): boolean => !intent.expiry
 
-interface ThreadMeta { id: string; archivedAt?: string; lineage?: Thread['lineage'] }
+interface ThreadMeta { id: string; archivedAt?: string; lineage?: Thread['lineage']; incognito?: Thread['incognito'] }
 
 export class ThreadDeleter {
   constructor(private readonly deps: ThreadDeleteDeps, private readonly busyRetryMs = BUSY_RETRY_MS) {}
@@ -285,6 +290,18 @@ export class ThreadDeleter {
     } catch { return undefined }
   }
 
+  /**
+   * An incognito chat or a thread of one (`Thread.incognito`): a delete of it that keeps failing stays in the trash and
+   * is tried at every pass until it is gone, never put back in Archived.
+   */
+  private goesForGood(taskId: string): boolean {
+    const meta = this.metaOf(taskId)
+    if (!meta) return false
+    if (meta.incognito === true) return true
+    const root = meta.lineage?.rootThreadId
+    return Boolean(root && root !== taskId && this.metaOf(root)?.incognito === true)
+  }
+
   private isArchived(meta: ThreadMeta): boolean {
     if (meta.archivedAt) return true
     const root = meta.lineage?.rootThreadId
@@ -400,6 +417,8 @@ export class ThreadDeleter {
             // Unarchived while the delete waited: the thread is in use again, and stays.
             if (id === threadId && listed && !options.expiry && !this.isArchived(this.deps.getThread(threadId) ?? { id: threadId }))
               throw new DomainRpcError('thread_not_archived', ARCHIVE_BEFORE_DELETE, { threadId })
+            // Wanted again while the delete waited (a window shows it): nothing more goes, and what went comes back.
+            if (options.keep?.()) throw new DomainRpcError('thread_in_use', 'The thread is in use again; it stays.', { threadId })
             return this.deps.trash(id, id === threadId && attempt === 0 ? options.operationId : undefined, id === threadId ? options.expectedGeneration : undefined, keepsWork(intent))
           })
           trashedHere.push(id)
@@ -669,11 +688,12 @@ export class ThreadDeleter {
   private async refusedInPass(taskId: string, intent: DeleteIntent, error: unknown): Promise<PendingDeleteOutcome> {
     const reason = messageOf(error)
     const tried = triesOf(intent) + 1
-    if (tried < CUT_SHORT_TRIES) {
+    const forGood = this.goesForGood(taskId)
+    if (tried < CUT_SHORT_TRIES || forGood) {
       // The purge may have started meanwhile; the intent is still this delete's.
       const current = this.readIntents()[taskId]
       if (current) this.setIntent(taskId, { ...current, tries: tried, triedAtStart: undefined })
-      return { taskId, outcome: 'kept', reason: `${reason} (tried ${tried} of ${CUT_SHORT_TRIES} times; then it goes back to Archived)` }
+      return { taskId, outcome: 'kept', reason: forGood ? `${reason} (an incognito chat is tried again until it is gone)` : `${reason} (tried ${tried} of ${CUT_SHORT_TRIES} times; then it goes back to Archived)` }
     }
     // A purge that started can't be undone: the next pass finishes it, as before.
     if (this.deps.store.get(taskId)?.state !== 'trashed') return { taskId, outcome: 'kept', reason }
@@ -689,9 +709,10 @@ export class ThreadDeleter {
     const tried = triesOf(plan) + 1
     const records = plan.members.map(({ id }) => this.deps.store.get(id))
     const nothingRemoved = records.every((record) => !record || record.state === 'active' || record.state === 'trashed')
-    if (tried < CUT_SHORT_TRIES || !nothingRemoved) {
+    const forGood = this.goesForGood(root)
+    if (tried < CUT_SHORT_TRIES || !nothingRemoved || forGood) {
       this.updateChatIntent(root, plan, (intent) => { intent.tries = tried })
-      return { taskId: root, outcome: 'kept', reason: tried < CUT_SHORT_TRIES ? `${reason} (tried ${tried} of ${CUT_SHORT_TRIES} times; then it goes back to Archived)` : reason }
+      return { taskId: root, outcome: 'kept', reason: forGood ? `${reason} (an incognito chat is tried again until it is gone)` : tried < CUT_SHORT_TRIES ? `${reason} (tried ${tried} of ${CUT_SHORT_TRIES} times; then it goes back to Archived)` : reason }
     }
     const fencedHere = records.filter((record): record is TaskLifecycleRecord =>
       record?.state === 'trashed' && currentLifecycleOperation(record)?.chatOnly === true

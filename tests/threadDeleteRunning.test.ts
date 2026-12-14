@@ -17,7 +17,9 @@ import { testHarness } from '../src/mms/run/testkit/harness'
 import { readDurableQueue } from '../src/mms/queue/durableQueue'
 import { sharedThreadDbClient } from '../src/mms/data/threadDb/threadDbClient'
 import type { MmsProfileServices } from '../src/mms/MmsProfileServices'
-import { lifecycleHarness } from './fixtures/resource-lifecycle-harness'
+import { lifecycleApprovalWorkflow, lifecycleHarness } from './fixtures/resource-lifecycle-harness'
+import { CUT_SHORT_TRIES } from '../src/mms/lifecycle/threadDelete'
+import { randomUUID } from 'node:crypto'
 import { waitFor } from './run/phase6Fixture'
 import { PI_TEST_CAPABILITIES } from './support/piStub'
 import { archived } from './support/archived'
@@ -259,6 +261,75 @@ describe('deleting a thread while its turn runs', () => {
       expect(existsSync(location)).toBe(false)
       expect(p.f.services.questions.listPendingForThread(target.id)).toEqual([])
       expect(p.adapter.live(target.id)).toBe(0)
+    } finally {
+      await p.close()
+    }
+  })
+
+  it('stops a running side chat of an incognito chat, and the message waiting behind its turn, before the delete', async () => {
+    const p = await profile()
+    try {
+      p.f.services.incognitoReaper.start()
+      const chat = (await p.f.rpc.request<{ thread: Thread }>('threads.create', { name: 'throwaway', incognito: true })).thread
+      const orchestrator = p.f.services.orchestrator as unknown as { createForkThread(creation: Record<string, unknown>): { threadId: string } }
+      const side = orchestrator.createForkThread({ kind: 'fork', sourceThreadId: chat.id, sourceRunId: 'run-1', sideChat: true }).threadId
+      p.f.services.threads.publishPendingFork(side)
+      // A long turn in the side chat, and a message queued behind it: the chat's own Stop reaches neither.
+      await p.run(side)
+      const folder = p.f.services.threads.lifecycleStore.get(side)!.location
+      await p.f.services.incognitoReaper.reap(chat.id)
+      for (const id of [chat.id, side]) expect(p.f.services.threads.lifecycleStore.get(id)?.state, id).toBe('purged')
+      expect(existsSync(folder)).toBe(false)
+      expect(p.adapter.live(side)).toBe(0)
+    } finally {
+      await p.close()
+    }
+  })
+
+  it('cancels a workflow run of an incognito chat that waits for an approval, before the delete', async () => {
+    const p = await profile()
+    let runId: string | undefined
+    try {
+      p.f.services.incognitoReaper.start()
+      const chat = (await p.f.rpc.request<{ thread: Thread }>('threads.create', { name: 'throwaway', incognito: true })).thread
+      const draft = await p.f.rpc.request<{ id: string; semanticHash: string }>('workflows.create', { profileId: p.f.alice.id, bundle: lifecycleApprovalWorkflow() })
+      await p.f.rpc.request('workflows.publish', { profileId: p.f.alice.id, id: draft.id, expectedDraftSemanticHash: draft.semanticHash })
+      runId = (await p.f.rpc.request<{ runId: string }>('workflowRuns.start', { profileId: p.f.alice.id, threadId: chat.id, definitionId: draft.id, requestId: randomUUID(), input: {} })).runId
+      const stateOf = async () => (await p.f.rpc.request<{ state: string }>('workflowRuns.get', { profileId: p.f.alice.id, runId })).state
+      await vi.waitFor(async () => expect(await stateOf()).toBe('waiting-approval'), { timeout: 10_000 })
+      const cancel = vi.spyOn(p.f.services.platform.workflowRuns.runtime, 'cancel')
+      await p.f.services.incognitoReaper.reap(chat.id)
+      expect(cancel).toHaveBeenCalledWith(runId, { profileId: p.f.alice.id }, 'deleted')
+      // The run's records go with the chat.
+      expect(p.f.services.threads.lifecycleStore.get(chat.id)?.state).toBe('purged')
+      runId = undefined
+    } finally {
+      if (runId) await p.f.services.platform.workflowRuns.runtime.cancel(runId, { profileId: p.f.alice.id }, 'test complete').catch(() => undefined)
+      await p.close()
+    }
+  })
+
+  it('keeps the delete of an incognito chat in the trash until it is gone, never putting it back in Archived', async () => {
+    const p = await profile()
+    try {
+      p.f.services.incognitoReaper.start()
+      const chat = (await p.f.rpc.request<{ thread: Thread }>('threads.create', { name: 'throwaway', incognito: true })).thread
+      const ordinary = (await p.f.rpc.request<{ thread: Thread }>('threads.create', { name: 'ordinary' })).thread
+      const purge = vi.spyOn(p.f.services.lifecycle.cleanup, 'purge').mockRejectedValue(Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' }))
+      // Both deletes reach the trash and their purge fails there.
+      await p.f.services.incognitoReaper.reap(chat.id)
+      expect(p.f.services.threads.lifecycleStore.get(chat.id)?.state).toBe('trashed')
+      await p.f.rpc.request('threads.delete', { threadId: archived(p.f.services.threads, ordinary.id) })
+      await p.f.services.storageCleanup.deletesSettled()
+      for (let pass = 0; pass <= CUT_SHORT_TRIES; pass++) await p.f.rpc.request('storage.cleanup.run', {})
+      // The control: an ordinary delete goes back to Archived after its tries.
+      expect(p.f.services.threads.getThread(ordinary.id)?.archivedAt).toBeTruthy()
+      // The incognito chat stays in the trash, listed nowhere, until a pass can finish it.
+      expect(p.f.services.threads.lifecycleStore.get(chat.id)?.state).toBe('trashed')
+      expect(p.f.services.threads.getThread(chat.id)).toBeUndefined()
+      purge.mockRestore()
+      await p.f.rpc.request('storage.cleanup.run', {})
+      expect(p.f.services.threads.lifecycleStore.get(chat.id)?.state).toBe('purged')
     } finally {
       await p.close()
     }
