@@ -2875,8 +2875,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     this.postChatDraft(this.store.activation(row.id) ?? row)
     // The question waiting work had asked was withdrawn with it: its bubble shows that in every window.
     this.republishWorkQuestions(row)
-    // A run waiting for the internet has no turn whose end would clean up after it.
-    if (row.status !== 'running') this.cleanup(row)
+    // A run waiting for the internet has no turn whose end would clean up after it. It is read again: cleanup acts on
+    // an ended activation, and the snapshot above predates the stop (its browser hears `stopped` only from this).
+    if (row.status !== 'running') this.cleanup(this.store.activation(activationId) ?? { ...row, status: 'cancelled' })
     else if (row.offline && !this.live.has(activationId)) {
       this.cleanup(this.store.activation(activationId) ?? row)
       this.dropPack(activationId)
@@ -10629,7 +10630,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     this.republishWorkQuestions(row)
     // Its browser tabs close too, and the bot's browser once nothing else uses it.
     try {
-      this.host.browser?.activationEnded({ botId: row.botId, activationId: row.id })
+      this.host.browser?.activationEnded({ botId: row.botId, activationId: row.id, ...(row.status === 'cancelled' ? { stopped: true } : {}) })
     } catch (error) {
       console.warn('the bot browser could not let go of an activation', { activationId: row.id, error: error instanceof Error ? error.message : String(error) })
     }
