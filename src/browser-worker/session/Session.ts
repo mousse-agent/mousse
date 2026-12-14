@@ -292,7 +292,8 @@ export class ManagedSession {
     },
     tabUrl: (cdpSessionId) => [...this.tabs.values()].find((entry) => entry.cdpSessionId === cdpSessionId)?.url,
     onDialog: (cdpSessionId, dialog) => this.viewers?.dialog(cdpSessionId, dialog),
-    onChooser: (cdpSessionId, chooser) => this.viewers?.chooser(cdpSessionId, chooser)
+    onChooser: (cdpSessionId, chooser) => this.viewers?.chooser(cdpSessionId, chooser),
+    onFocus: (cdpSessionId) => this.viewers?.changed(cdpSessionId)
   })
   /** Whether pages are refused the clipboard now (a person holds the browser: `guardClipboard`). */
   private clipboardGuarded = false
@@ -451,6 +452,16 @@ export class ManagedSession {
       const targetId = (params as { targetId?: string })?.targetId
       if (!targetId || !live()) return
       this.frontGone(targetId)
+    })
+    // Which kind of field has the keyboard, as each frame's isolated world reports it (`FocusWatch`).
+    cdp.on('Runtime.bindingCalled', (params: unknown, sessionId?: string) => {
+      if (live()) this.human.focusWatch.bindingCalled(params, sessionId)
+    })
+    cdp.on('Runtime.executionContextDestroyed', (params: unknown, sessionId?: string) => {
+      if (live()) this.human.focusWatch.contextGone(params, sessionId)
+    })
+    cdp.on('Runtime.executionContextsCleared', (_params: unknown, sessionId?: string) => {
+      if (live()) this.human.focusWatch.contextsCleared(sessionId)
     })
     cdp.on('Page.frameNavigated', (params: unknown, sessionId?: string) => {
       if (!live()) return
@@ -1395,6 +1406,7 @@ export class ManagedSession {
       document: (cdpSessionId) => [...this.tabs.values()].find((entry) => entry.cdpSessionId === cdpSessionId)?.page,
       dialog: (cdpSessionId) => this.human.dialog(cdpSessionId),
       chooser: (cdpSessionId) => this.human.chooser(cdpSessionId),
+      focus: (cdpSessionId) => this.human.focusWatch.focus(cdpSessionId),
       hits: (cdpSessionId) => this.readHits(cdpSessionId),
       page: () => ({ width: this.page.width, height: this.page.height, scale: this.page.scale, seq: this.sizeSeq }),
       resize: async (cdpSessionId) => {
@@ -1513,14 +1525,16 @@ export class ManagedSession {
     const entries = (batch ? params.inputs as unknown[] : [{ input: params.input }]).slice(0, 64).map((entry) => {
       const record = entry && typeof entry === 'object' ? entry as Record<string, unknown> : {}
       // A positioned input names the picture it was made on (`spot`); one without is refused below.
-      return { input: validateBrowserHumanInput(record.input), spot: pictureSpot(record.spot) }
+      // Typing meant for one focus (`focus`, its generation) is refused once it has moved on.
+      const focus = typeof record.focus === 'number' && Number.isSafeInteger(record.focus) && record.focus >= 0 ? record.focus : undefined
+      return { input: validateBrowserHumanInput(record.input), spot: pictureSpot(record.spot), focus }
     })
     // What the person's input changes reaches the view at once, even a picture the page showed before.
     this.viewers?.acted(tab.publicId)
     // A tab in the back takes no input in a browser without a window (the event never completes): it comes forward first.
     await this.toFront(tab)
     const results: BrowserHumanInputResult[] = []
-    for (const entry of entries) results.push(await this.human.one(tab, entry.input, entry.spot, signal))
+    for (const entry of entries) results.push({ ...await this.human.one(tab, entry.input, entry.spot, signal, entry.focus), focus: this.human.focusWatch.focus(tab.cdpSessionId) })
     // What the person did may change the page under any ref the agent holds, and what it needs of them.
     this.refs.invalidateTab(tab.publicId)
     if (!results.some((result) => result.applied && result.navigation)) this.recheckPage(tab)
@@ -1736,6 +1750,10 @@ export class ManagedSession {
       cdp.send('Accessibility.enable', {}, { sessionId: tab.cdpSessionId, signal }),
       cdp.send('Page.setLifecycleEventsEnabled', { enabled: true }, { sessionId: tab.cdpSessionId, signal })
     ])
+    // A person's typing is checked against the field it was meant for; a tab whose watch fails reports no focus.
+    await this.human.focusWatch.watch(tab.cdpSessionId, tab.cdpSessionId, signal).catch((error) => {
+      if (signal?.aborted) throw error
+    })
     await this.sizeTab(tab, signal)
   }
 
@@ -2041,6 +2059,8 @@ export class ManagedSession {
         this.requireChrome().cdp.send('Runtime.enable', {}, { sessionId, signal: this.sessionAbort.signal }),
         this.requireChrome().cdp.send('Accessibility.enable', {}, { sessionId, signal: this.sessionAbort.signal })
       ])
+      const pageSessionId = this.frames.get(sessionId)?.pageSessionId
+      if (pageSessionId) await this.human.focusWatch.watch(sessionId, pageSessionId, this.sessionAbort.signal).catch(() => undefined)
     } catch {
         this.frames.delete(sessionId)
         this.frameLoaders.delete(sessionId)

@@ -2,17 +2,19 @@ import type { CdpTransport } from '../cdp/transport'
 import { dispatchHumanInput, readSelectedText, type DispatchedHumanInput } from '../action/dispatch'
 import { forgetSelect, pickerOpener, pickOption, readOpenedSelect } from '../action/selectPicker'
 import { hostOf, type BrowserNavigation } from '../../shared/browser/navigation'
-import type {
-  BrowserFileChooser,
-  BrowserHumanInput,
-  BrowserHumanInputResult,
-  BrowserMouseButton,
-  BrowserPageDialog,
-  BrowserPictureHits,
-  BrowserPictureSpot,
-  BrowserSelectPicker
+import {
+  BROWSER_FOCUS_CHANGED,
+  type BrowserFileChooser,
+  type BrowserHumanInput,
+  type BrowserHumanInputResult,
+  type BrowserMouseButton,
+  type BrowserPageDialog,
+  type BrowserPictureHits,
+  type BrowserPictureSpot,
+  type BrowserSelectPicker
 } from '../../shared/browser/types'
 import { boundText } from '../util'
+import { FocusWatch } from './focusWatch'
 
 /**
  * A person's input from a view of a tab (`human.input`), shared by the managed browser (`Session`) and the in-app
@@ -55,7 +57,10 @@ export interface HumanInputHost {
   onDialog?(cdpSessionId: string, dialog: BrowserPageDialog | undefined): void
   /** The page asks for files, or was answered. */
   onChooser?(cdpSessionId: string, chooser: BrowserFileChooser | undefined): void
+  /** The field that has the keyboard in a tab changed, or a new document came (`focus`). */
+  onFocus?(cdpSessionId: string): void
 }
+
 
 /** A page's file picker waiting for the person, and the site whose frame asks. */
 export interface PageChooser {
@@ -155,7 +160,12 @@ export class HumanInputDriver {
   /** Counts each tab's documents: a file picker read for one page is never kept once another committed. */
   private readonly documents = new Map<string, number>()
 
-  constructor(private readonly host: HumanInputHost) {}
+  /** Which kind of field has the keyboard in each tab (`FocusWatch`): its host starts it on each tab and frame. */
+  readonly focusWatch: FocusWatch
+
+  constructor(private readonly host: HumanInputHost) {
+    this.focusWatch = new FocusWatch({ cdp: () => host.cdp(), changed: (cdpSessionId) => host.onFocus?.(cdpSessionId) })
+  }
 
   private requireCdp(): CdpTransport {
     const cdp = this.host.cdp()
@@ -170,6 +180,7 @@ export class HumanInputDriver {
   /** A new document committed in a tab: its page's file picker, waiting or still being read, is gone. */
   committed(cdpSessionId: string): void {
     this.documents.set(cdpSessionId, (this.documents.get(cdpSessionId) ?? 0) + 1)
+    this.focusWatch.committed(cdpSessionId)
     if (this.choosers.has(cdpSessionId)) this.pageChooser(cdpSessionId, undefined)
   }
   anyDialog(): boolean { return this.dialogs.size > 0 }
@@ -183,6 +194,7 @@ export class HumanInputDriver {
     this.hitWorlds.delete(cdpSessionId)
     this.selects.delete(cdpSessionId)
     this.documents.delete(cdpSessionId)
+    this.focusWatch.forget(cdpSessionId)
   }
 
   /** The browser is gone: every waiting input is woken, and everything kept is dropped. */
@@ -194,6 +206,7 @@ export class HumanInputDriver {
     this.owedRelease.clear()
     this.hitWorlds.clear()
     this.selects.clear()
+    this.focusWatch.clear()
     this.pressed = { keys: new Map(), buttons: new Set(), composing: false }
   }
 
@@ -282,10 +295,14 @@ export class HumanInputDriver {
   /**
    * One input of the person's on a tab. An input made on a picture (`spot`: its document and scroll) lands on what the
    * person saw: on another document it is refused (`page_changed`); scrolled since, its point moves by the scroll, and
-   * is refused when that takes it out of view. While the page shows a dialog, only an answer to it is taken.
+   * is refused when that takes it out of view. While the page shows a dialog, only an answer to it is taken. Typed
+   * text (`type`, `compose`, `paste`) sent with the focus generation it was meant for (`focus`) is refused whole
+   * (`focus_changed`) once the field or the document has moved on since.
    */
-  async one(tab: HumanInputTab, input: BrowserHumanInput, spot: BrowserPictureSpot | undefined, signal?: AbortSignal): Promise<BrowserHumanInputResult> {
+  async one(tab: HumanInputTab, input: BrowserHumanInput, spot: BrowserPictureSpot | undefined, signal?: AbortSignal, focus?: number): Promise<BrowserHumanInputResult> {
     const cdp = this.requireCdp()
+    if (focus !== undefined && (input.kind === 'type' || input.kind === 'compose' || input.kind === 'paste') && this.focusWatch.focus(tab.cdpSessionId).generation !== focus)
+      return { applied: false, code: 'focus_changed', message: BROWSER_FOCUS_CHANGED }
     const pressed = this.pressed
     const dialog = this.dialogs.get(tab.cdpSessionId)
     if (input.kind === 'dialog') {

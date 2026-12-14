@@ -294,8 +294,23 @@ export interface BrowserSelectPicker {
  * to place it), `dialog_open` (the page waits for its dialog), `no_chooser`, `too_large`.
  */
 export type BrowserHumanInputResult =
-  | { applied: true; copied?: string; picker?: BrowserSelectPicker; shifted?: { x: number; y: number }; navigation?: import('./navigation').BrowserNavigation }
-  | { applied: false; code: 'page_changed' | 'dialog_open' | 'no_chooser' | 'too_large'; message: string }
+  | { applied: true; copied?: string; picker?: BrowserSelectPicker; shifted?: { x: number; y: number }; navigation?: import('./navigation').BrowserNavigation; focus?: BrowserFocus }
+  | { applied: false; code: 'page_changed' | 'dialog_open' | 'no_chooser' | 'too_large' | 'focus_changed'; message: string; focus?: BrowserFocus }
+
+/** What kind of field has the keyboard in a tab's page, and nothing more of it (never its value, name or label). */
+export type BrowserFocusKind = 'text' | 'password' | 'textarea' | 'contenteditable' | 'none'
+
+/**
+ * The field that has the keyboard in a tab, as a person's view is told it. `generation` rises with every
+ * focus change and every new document: typing sent with it (`focus`) is refused once it has moved on.
+ */
+export interface BrowserFocus {
+  kind: BrowserFocusKind
+  generation: number
+}
+
+/** What typing sent on a focus that has moved on reads (`focus_changed`). It never holds the typed text. */
+export const BROWSER_FOCUS_CHANGED = 'The focused field changed: check it, then type again'
 
 export interface BrowserViewerNavigation {
   url: string
@@ -369,6 +384,8 @@ export interface BrowserViewerUpdate {
   openedBy?: string
   /** Pictures cannot come now, and why (an in-app tab whose window is minimized or hidden): they come again by themselves. */
   paused?: string
+  /** The field that has the keyboard in the tab now. */
+  focus?: BrowserFocus
   /** Nothing changed within the wait. */
   idle?: true
 }
