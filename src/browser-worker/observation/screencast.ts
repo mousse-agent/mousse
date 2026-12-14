@@ -880,7 +880,9 @@ export class ViewerCaptures {
     capture.settle = setTimeout(() => {
       capture.settle = undefined
       // Still held pictures: the page may still change; it is pictured when a watcher takes one.
-      if (capture.held.length || capture.latest?.sharp || !capture.watchers.size || this.captures.get(capture.info.cdpSessionId) !== capture) return
+      // A sharp picture of the document before (a new page committed since, maybe at the same address and with the same
+      // pixels) is not this page's: it still gets its own.
+      if (capture.held.length || (capture.latest?.sharp && this.showsPage(capture, capture.latest.navigation)) || !capture.watchers.size || this.captures.get(capture.info.cdpSessionId) !== capture) return
       // A still (or a check) under way was taken before this: this one is taken after it.
       if (capture.settling) capture.stillAgain = true
       else this.settleWith(capture, () => this.takeStill(capture))
@@ -916,6 +918,8 @@ export class ViewerCaptures {
     const resizingAt = this.resizing
     try {
       const metrics = await this.cdp.send<LayoutMetrics>('Page.getLayoutMetrics', {}, { sessionId, timeoutMs: 5_000 })
+      // A new page committed while its layout was read: that layout, and a still taken now, may be the page before.
+      if (this.movedOn(capture, { url, page }, before)) return
       const viewportChanged = this.applyViewport(capture, metrics)
       const visual = metrics.cssVisualViewport ?? {}
       const { width, height } = capture.viewport
@@ -946,6 +950,9 @@ export class ViewerCaptures {
       }
       if (this.captures.get(sessionId) !== capture) return
       if (shot && capture.frameSeq === before) await this.readHits(capture)
+      // A new page committed while the still was taken: its pixels may be the page before (identical, even, at the same
+      // address), so it is not published as the new page; the picture shown keeps its own page until one of the new comes.
+      if (this.movedOn(capture, { url, page }, before)) return
       // The page painted meanwhile: that newer picture stands, and this one is not sent.
       if (capture.frameSeq !== before || !shot || this.captures.get(sessionId) !== capture) {
         if (viewportChanged) this.pump(capture)
@@ -973,6 +980,21 @@ export class ViewerCaptures {
     } catch {
       // The tab closed or its renderer is busy: the last picture stands.
     }
+  }
+
+  /** Whether a picture of `shown` is of the page the tab has now (no new page committed since). */
+  private showsPage(capture: TabCapture, shown: Pick<ViewerTabInfo, 'url' | 'page'> | undefined): boolean {
+    return !shown || (shown.url === capture.info.url && shown.page === capture.info.page)
+  }
+
+  /**
+   * A still or check begun on page `taken` is given up when another page committed since. When nothing newer was painted
+   * meanwhile, another still follows (`stillAgain`), so the new page gets its own even when it paints nothing more.
+   */
+  private movedOn(capture: TabCapture, taken: Pick<ViewerTabInfo, 'url' | 'page'>, before: number): boolean {
+    if (this.showsPage(capture, taken)) return false
+    if (capture.frameSeq === before && this.captures.get(capture.info.cdpSessionId) === capture) capture.stillAgain = true
+    return true
   }
 
   /**
@@ -1010,6 +1032,7 @@ export class ViewerCaptures {
       // The page changed as the still was taken: this picture is placed on its own scroll and grid, not the still's.
       await Promise.all([this.readScroll(capture), this.readHits(capture)])
       if (capture.frameSeq !== before || this.captures.get(capture.info.cdpSessionId) !== capture) return
+      if (this.movedOn(capture, { url, page }, before)) return
       const { spot: _stillSpot, ...rest } = capture.latest
       const kept = capture.latestSize === (this.options.page?.().seq ?? 0) && !this.resizing
       if (!kept) capture.latestSize = -1
