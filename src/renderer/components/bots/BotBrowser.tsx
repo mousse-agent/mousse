@@ -1,6 +1,6 @@
 import { useEffect, useState, type RefObject } from 'react'
 import type { InAppBrowserThumbnail } from '../../../shared/browser/inApp'
-import { botHasNativeBrowser, botPreviewTab, botTabHolderLabel } from '../../lib/botNativeBrowser'
+import { botBrowserTabs, botHasNativeBrowser, botLastTabClosed, botPreviewTab, botTabHolderLabel } from '../../lib/botNativeBrowser'
 import { useAppStore } from '../../stores/appStore'
 import type { BotSummary } from '../../../shared/bots/personal/chat'
 import { BOT_BROWSER_PREVIEW_WATCH, type BotBrowserView } from '../../../shared/bots/personal/browser'
@@ -91,9 +91,12 @@ function BotTabPreview({ bot, homeThreadId }: { bot: BotSummary; homeThreadId: s
       useAppStore.getState().setActiveBrowserTab(homeThreadId, tab.id)
       useBotBrowserStore.getState().openPane(bot.id)
     }}
+    // The preview and the side panel's tab are one browser: dismissing it closes that tab, as the tab's Close does.
     onDismiss={() => {
-      dismissedTabs.add(key)
-      setDismissed(new Set(dismissedTabs))
+      const store = useAppStore.getState()
+      store.closeBrowserTab(tab.id)
+      // Its last tab closed: no blank tab opens for it when its side panel shows (as the tab's Close).
+      if (botBrowserTabs(useAppStore.getState().browserTabs, homeThreadId).length === 0) botLastTabClosed.add(homeThreadId)
     }}
     onShow={() => {
       dismissedTabs.delete(key)
@@ -165,9 +168,18 @@ function WatchedBotPreview({ bot, anchor }: {
     {...(page && !bot.lives ? { favicon: page.origin } : {})}
     status={status} dismissed={Boolean(eligible && dismissed)} positionKey={POSITION_KEY}
     onExpand={() => useBotBrowserStore.getState().openPane(bot.id)}
+    // The preview and the side panel's tab are one browser: dismissing it closes the tab it shows, as the tab's Close
+    // does. With no tab to name (an older service), it only hides.
     onDismiss={() => {
-      dismissedBrowsers.add(bot.id)
-      setDismissed(true)
+      const tabId = view?.tabId
+      if (!tabId) { dismissedBrowsers.add(bot.id); setDismissed(true); return }
+      void useBotBrowserStore.getState().tab(bot.id, { op: 'close', tabId }).then(() => {
+        // A close that did not go through is never silent: the browser shows, its line saying why.
+        const { error, errorDetail } = useBotBrowserStore.getState()
+        if (!error) return
+        useBotBrowserStore.getState().openPane(bot.id)
+        useBotBrowserStore.setState({ error, errorDetail })
+      })
     }}
     onShow={() => {
       dismissedBrowsers.delete(bot.id)

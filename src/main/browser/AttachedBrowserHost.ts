@@ -566,9 +566,12 @@ export class AttachedBrowserHost {
         this.pendingOpens.set(requestId, { sender, threadId, resolve: (uiTabId) => { settle(); resolve(uiTabId) }, reject: (error) => { settle(); reject(error) } })
         sender.send('browser:tab-command', { kind: 'open', requestId, threadId, activate, ...(botHomeIn(records, threadId) ? { bot: true as const } : {}) } satisfies InAppBrowserTabCommand)
       }),
-      closable: (uiTabId, threadId) => {
+      // A bot's own browser is the bot's: asked to close one of its tabs, the bot may, whoever opened it.
+      closable: (uiTabId, threadId, botOwnsAll) => {
         const record = byUiTab(uiTabId)
-        return Boolean(record && record.agentOpened && record.ownerThreadId === threadId)
+        if (!record) return false
+        if (botOwnsAll && record.botHomeThreadId === threadId && !record.kept) return true
+        return record.agentOpened && record.ownerThreadId === threadId
       },
       ownBotTab: (uiTabId, threadId) => {
         const record = byUiTab(uiTabId)

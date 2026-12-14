@@ -21,7 +21,7 @@ import { PanelPicker, PanelPickerRow } from '../OpenSurfaceMenu'
 import { BotAboutPanel } from './BotAboutPanel'
 import { BotBrowserPane } from './BotBrowser'
 import { botSetupBlock } from './botSetup'
-import { botBrowserTabs, botHasNativeBrowser, botTabHolderLabel } from '../../lib/botNativeBrowser'
+import { botBrowserTabs, botHasNativeBrowser, botLastTabClosed, botTabHolderLabel } from '../../lib/botNativeBrowser'
 import './botTabHandover.css'
 import { BrowserDockSlot } from '../BrowserDock'
 import { closeThreadBrowser, threadBrowserClosable, ThreadBrowserPane } from '../browser/ThreadBrowserView'
@@ -516,7 +516,7 @@ function BrowserView({ bot, view, native, fullScreen, tabs, shown, threadView }:
 }
 
 /** Bots' home threads whose last in-app tab the owner closed: showing Browser again opens none until they open one. */
-const lastTabClosed = new Set<string>()
+const lastTabClosed = botLastTabClosed
 
 /**
  * A bot of this computer browses in in-app tabs: the one Browser panel is laid over this view with that bot's tabs
@@ -739,8 +739,17 @@ export function BotSidePanel({ bot, state, browser, folder, file, opened = 0, on
           close: () => {
             const last = pages.length === 1
             void browsers().tab(bot.id, { op: 'close', tabId: page.id }).then(() => {
+              // A close that did not go through is never silent: the browser shows, its line saying why.
+              const { error, errorDetail } = browsers()
+              if (error) {
+                // Showing the browser opens its pane, which clears the line: it is put back.
+                state.select(tab.id)
+                setChosen(OWN_BROWSER)
+                useBotBrowserStore.setState({ error, errorDetail })
+                return
+              }
               // The browser's last page closed the browser: with no thread's browser beside it, its tab goes too.
-              if (last && tabs.length === 0 && !browsers().error) state.closeTab(tab.id)
+              if (last && tabs.length === 0) state.closeTab(tab.id)
             })
           }
         }

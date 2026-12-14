@@ -222,6 +222,16 @@ describe("the preview of a bot's browser above its chat", () => {
     await vi.waitFor(() => expect(status()).toBe('You have this tab'))
   })
 
+  it('dismissing the preview closes that tab: no preview is left without its side panel tab', async () => {
+    const mail = opened('Mail', 'bot')
+    await render()
+    await vi.waitFor(() => expect(preview()).not.toBeNull())
+    const dismiss = [...document.querySelectorAll<HTMLButtonElement>('button')].find((button) => button.getAttribute('aria-label') === 'Dismiss browser preview')!
+    await act(async () => dismiss.click())
+    expect(useAppStore.getState().browserTabs.some((tab) => tab.id === mail)).toBe(false)
+    await vi.waitFor(() => expect(preview()).toBeNull())
+  })
+
   it('takes its picture while the side panel shows the tab, and keeps the last one once the tab is out of sight', async () => {
     const mail = opened('Mail')
     act(() => useBotBrowserStore.getState().openPane('quiet'))

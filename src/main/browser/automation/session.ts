@@ -121,8 +121,11 @@ export interface AttachedTabsPort {
   ownBotTab?(uiTabId: AttachedUiTabId, threadId: string): boolean
   /** Asks the window for a new tab of the thread; resolves once it is registered. */
   open(input: { threadId: string; activate: boolean }, signal?: AbortSignal): Promise<AttachedUiTabId>
-  /** Whether an agent of the thread opened the tab (and it is still the thread's): only such a tab may be closed by one. */
-  closable(uiTabId: AttachedUiTabId, threadId: string): boolean
+  /**
+   * Whether an agent of the thread opened the tab (and it is still the thread's): only such a tab may be closed by one.
+   * `botOwnsAll`: an explicit close, where any tab of the bot's own browser (home thread `threadId`) is the bot's.
+   */
+  closable(uiTabId: AttachedUiTabId, threadId: string, botOwnsAll?: boolean): boolean
   /** Whether the person is using another tab of the window (typing in it, its address bar or the picker): typing elsewhere would take their focus. */
   personBusyElsewhere(uiTabId: AttachedUiTabId): boolean
   /** Asks the window to close a tab. */
@@ -535,7 +538,7 @@ export class AttachedPageSession {
     const tab = this.tabs.get(tabId)
     if (!tab) fail('stale_ref', 'Unknown tab: list the tabs first')
     // The person's own tabs keep their pages: an agent closes only the tabs its thread's agents opened.
-    if (!this.port.closable(tab.uiTabId, this.threadId)) fail('policy_denied', 'An agent closes only tabs its thread\'s agents opened; leave this one open.')
+    if (!this.port.closable(tab.uiTabId, this.threadId, true)) fail('policy_denied', 'An agent closes only tabs its thread\'s agents opened; leave this one open.')
     if (tab.activity.userActive() || tab.activity.state() === 'waiting-human') fail('human_controlled', 'The person is using this tab; leave it open.')
     if (this.inFlight?.tab === tab) fail('invalid_action', 'A browser action is still running in this tab')
     // A bot's own tab that another run of the same bot still holds (work that waits for its owner) is the bot's to close:
@@ -557,6 +560,41 @@ export class AttachedPageSession {
       anchorUiTabId = next.uiTabId
     }
     // The window closes the tab a moment later: until then it is still visible, but no longer the session's.
+    this.closingTabs.add(tab.uiTabId)
+    this.forget(tab)
+    this.port.close(tab.uiTabId)
+    this.touch()
+    return { closed: tabId, tabs: this.listTabs(), ...(anchorUiTabId ? { anchorUiTabId } : {}) }
+  }
+
+  /**
+   * The person closes one of the session's tabs from a view of it: theirs to close, whoever opened it or uses it, at
+   * once. Its last tab closes the session with it.
+   */
+  async ownerCloseTab(tabId: string): Promise<{ closed: string; tabs: BrowserTab[]; anchorUiTabId?: string }> {
+    if (!this.port) fail('unsupported', 'This in-app browser cannot close tabs')
+    this.refreshTabs()
+    const tab = this.tabs.get(tabId)
+    if (!tab) fail('stale_ref', 'Unknown tab: list the tabs first')
+    const others = [...this.tabs.values()].filter((candidate) => candidate !== tab)
+    const endWith = async () => {
+      const uiTabId = tab.uiTabId
+      await this.close()
+      this.port!.close(uiTabId)
+      return { closed: tabId, tabs: [] as BrowserTab[] }
+    }
+    if (!others.length) return endWith()
+    let anchorUiTabId: string | undefined
+    if (tab === this.anchor) {
+      // The session moves to a tab it may take; with none free (another session drives them), it ends with this tab.
+      const next = [others.includes(this.current) ? this.current : undefined, ...others].find((candidate) => candidate && !this.port!.drivenByOther(candidate.uiTabId, this.id))
+      if (!next) return endWith()
+      try { next.guest = this.port.claim(next.uiTabId, this.threadId, this.id, this.ownThreadOnly) } catch { return endWith() }
+      next.claimed = true
+      this.port.reanchor(this.id, next.uiTabId)
+      this.anchor = next
+      anchorUiTabId = next.uiTabId
+    }
     this.closingTabs.add(tab.uiTabId)
     this.forget(tab)
     this.port.close(tab.uiTabId)
@@ -795,7 +833,7 @@ export class AttachedPageSession {
       case 'tabs.list': return params.viewer === true ? { tabs: this.listTabs() } : { tabs: this.listTabs(), activeTabId: this.current.state.publicId }
       case 'tabs.switch': return this.switchTab(requiredId(params.tabId))
       case 'tabs.new': return this.newTab(optionalString(params.url, 4096), { signal, turn })
-      case 'tabs.close': return this.closeTab(requiredId(params.tabId ?? this.current.state.publicId))
+      case 'tabs.close': return params.owner === true ? this.ownerCloseTab(requiredId(params.tabId)) : this.closeTab(requiredId(params.tabId ?? this.current.state.publicId))
       case 'observe': return this.observe(params)
       case 'find': return this.find(params)
       case 'extract': return this.extract(params)
