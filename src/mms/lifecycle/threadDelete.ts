@@ -292,7 +292,8 @@ export class ThreadDeleter {
 
   /**
    * An incognito chat or a thread of one (`Thread.incognito`): a delete of it that keeps failing stays in the trash and
-   * is tried at every pass until it is gone, never put back in Archived.
+   * is tried at every pass until it is gone, and one in the trash is never put back in Archived, with or without a
+   * recorded delete (`IncognitoThreadReaper` deletes it).
    */
   private goesForGood(taskId: string): boolean {
     const meta = this.metaOf(taskId)
@@ -774,6 +775,11 @@ export class ThreadDeleter {
         const intent = this.readIntents()[record.taskId]
         if (!intent) {
           if (!options.atStart) continue
+          // An incognito chat is never put back: its own pass deletes it from here (`IncognitoThreadReaper`).
+          if (this.goesForGood(record.taskId)) {
+            results.push({ taskId: record.taskId, outcome: 'kept', reason: 'an incognito chat is deleted by its own pass' })
+            continue
+          }
           await this.putBack([record.taskId])
           if (this.deps.store.get(record.taskId)?.state === 'active') {
             try { this.deps.archive(record.taskId) } catch { /* It is listed again either way. */ }
@@ -799,7 +805,7 @@ export class ThreadDeleter {
       try {
         await this.check(taskId, intent)
       } catch (error) {
-        if (!(error instanceof DomainRpcError && error.code === 'thread_has_unpublished_work')) return this.refusedInPass(taskId, intent, error)
+        if (!(error instanceof DomainRpcError && error.code === 'thread_has_unpublished_work') || this.goesForGood(taskId)) return this.refusedInPass(taskId, intent, error)
         await this.putBack([taskId])
         if (this.deps.store.get(taskId)?.state !== 'active') return { taskId, outcome: 'kept', reason: 'could not be put back' }
         try { this.deps.archive(taskId) } catch { /* It is listed again either way. */ }

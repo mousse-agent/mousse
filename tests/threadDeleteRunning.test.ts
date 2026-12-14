@@ -300,8 +300,11 @@ describe('deleting a thread while its turn runs', () => {
       const cancel = vi.spyOn(p.f.services.platform.workflowRuns.runtime, 'cancel')
       await p.f.services.incognitoReaper.reap(chat.id)
       expect(cancel).toHaveBeenCalledWith(runId, { profileId: p.f.alice.id }, 'deleted')
-      // The run's records go with the chat.
+      // The run's records go with the chat, and the coordinator keeps nothing of it: no snapshot, no wake timer (N4).
       expect(p.f.services.threads.lifecycleStore.get(chat.id)?.state).toBe('purged')
+      const coordinator = p.f.services.platform.workflowRuns as unknown as { latest: Map<string, unknown>; wakeTimers: Map<string, unknown> }
+      expect(coordinator.latest.has(runId!)).toBe(false)
+      expect(coordinator.wakeTimers.has(runId!)).toBe(false)
       runId = undefined
     } finally {
       if (runId) await p.f.services.platform.workflowRuns.runtime.cancel(runId, { profileId: p.f.alice.id }, 'test complete').catch(() => undefined)

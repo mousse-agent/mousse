@@ -181,7 +181,7 @@ import { randomUUID } from 'crypto'
 import { ThreadExpiryService } from './lifecycle/ThreadExpiryService'
 import { IncognitoThreadReaper } from './lifecycle/IncognitoThreadReaper'
 import { threadAncestors } from './secrets/threadAncestors'
-import { threadFolderExpired, threadFolderGoesForGood, threadFolderRoot } from './data/expiredThreads'
+import { threadFolderExpired, threadFolderGoesForGood, threadFolderIncognitoRoot, threadFolderRoot } from './data/expiredThreads'
 import { isThreadExpired } from '../shared/threadExpiry'
 import { DomainHandlerRegistry, DomainRpcError } from './protocol/domainRegistry'
 import type { ThreadRouterPort } from './protocol/threadRouterPort'
@@ -2107,6 +2107,7 @@ export class MmsProfileServices {
       log: (message, details) => console.warn(message, details)
     })
     this.incognitoReaper = new IncognitoThreadReaper({
+      listRoots: () => this.incognitoRoots(),
       getThread: (threadId) => this.threads.getThread(threadId) ?? undefined,
       listThreads: () => this.threads.listAllThreads(),
       isViewed: (threadId) => this.orchestrator.residency.isViewed(threadId),
@@ -2123,15 +2124,22 @@ export class MmsProfileServices {
         await this.platform.workflowRuns.cancelForThreads(new Set(family), 'deleted')
       },
       // It goes as an expired thread goes: where it is, never archived, with its subagent threads and all it made. The
-      // purge has an expiry's authority only while the chat is still incognito (`lifecycleRecordExpired`).
-      deleteForGood: (threadId, keep) => this.deleteExpiredThread(threadId, keep),
+      // purge has an expiry's authority only while the chat is still incognito (`lifecycleRecordExpired`). A move into
+      // or out of the trash that stopped halfway (a failure, a quit) is finished first, so the delete finds it in place.
+      deleteForGood: async (threadId, keep) => {
+        // After the start's lifecycle pass, which finishes the moves a crash left and reads the same records.
+        await this.startupLifecycleDone
+        await this.finishIncognitoMoves(threadId)
+        await this.deleteExpiredThread(threadId, keep)
+      },
       log: (message, details) => console.warn(message, details)
     })
     this.orchestrator.residency.onViewChange((threadId, viewed, cause) => this.incognitoReaper.viewChanged(threadId, viewed, cause))
     this.threads.on('created', (thread: Thread) => this.incognitoReaper.created(thread))
-    // A thread put back from the trash is announced with the whole list (`ThreadDataStore`, `wholeList`).
-    this.threads.on('list-changed', (change: { id?: string; wholeList?: boolean }) => {
-      if (change?.wholeList && change.id) this.incognitoReaper.listedAgain(change.id)
+    // A thread that goes to or comes back from the trash, or is purged, is announced with the whole list (`ThreadDataStore`,
+    // `wholeList`): the reaper checks soon, whatever step of the move the thread is at.
+    this.threads.on('list-changed', (change: { wholeList?: boolean }) => {
+      if (change?.wholeList) this.incognitoReaper.listChanged()
     })
     this.pullRequestWatch = new PullRequestWatchService({
       threads: this.threads,
@@ -2670,6 +2678,32 @@ export class MmsProfileServices {
       if (why) blocked.push({ label: 'turn', why })
     }
     if (blocked.length) throw deleteBusy(blocked)
+  }
+
+  /**
+   * Every incognito chat that is not purged (`IncognitoThreadReaper.listRoots`): the listed ones, archived included, and
+   * those on their way into or out of the trash, which are not listed and are known by the `meta.json` in their folder.
+   */
+  private incognitoRoots(): string[] {
+    const roots = new Set(this.threads.listAllThreads().filter((thread) => thread.incognito === true && !thread.lineage).map((thread) => thread.id))
+    for (const record of this.threads.lifecycleStore.list()) {
+      if (record.state === 'active' || record.state === 'purged' || record.parentTaskId || roots.has(record.taskId)) continue
+      if (threadFolderIncognitoRoot(record.location)) roots.add(record.taskId)
+    }
+    return [...roots]
+  }
+
+  /**
+   * Finishes a move into or out of the trash that stopped halfway (`ResourceLifecycleCoordinator.recover`) for the
+   * incognito chat `rootId` and every thread of it, so its delete finds each where a delete can take it: listed, or in
+   * the trash. One still running elsewhere refuses this delete, which is tried again.
+   */
+  private async finishIncognitoMoves(rootId: string): Promise<void> {
+    for (const record of this.threads.lifecycleStore.list()) {
+      if (!['draining', 'trash-moving', 'restore-moving'].includes(record.state)) continue
+      if (record.taskId !== rootId && record.parentTaskId !== rootId && threadFolderRoot(record.location) !== rootId) continue
+      await this.lifecycle.recover(record.taskId)
+    }
   }
 
   /**

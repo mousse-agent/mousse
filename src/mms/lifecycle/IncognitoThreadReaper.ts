@@ -3,22 +3,31 @@ import type { Thread } from '../../shared/types'
 /**
  * Deletes incognito chats (`Thread.incognito`, issue #3164) once no window shows them.
  *
- * - A chat is kept while a window shows it or any thread of its family (a subagent, a side chat). When the last window
- *   leaves it, it is deleted `INCOGNITO_LEAVE_MS` later; a window that shows it again before then keeps it.
- * - A window whose connection closed without leaving it first (the connection dropped, or the service restarted) may
- *   open it again: it is owed `INCOGNITO_RECONNECT_MS`, also while another window still shows the chat, and the delete
- *   waits at least that long. So does every incognito chat when the service starts, one just made that no window shows
- *   yet, and one put back from the trash. A window closing or quitting leaves its chats first
- *   (`GuiMmsController.closeWindowSession`).
- * - Only the newest wait deletes: a window that shows the chat again, or a newer leave, makes a delete already on its
- *   way stop before any thread of the chat goes to the trash (`deleteForGood`'s `keep`, asked right before each).
- * - Before the delete, what it runs ends: its questions, terminals, launches on other computers and workflow runs
- *   (`quiesce`), then every run of every thread of the family, queued and paused ones too (`stop`). The delete then goes
- *   without archiving (`deleteForGood`), its subagents and side chats with it. A delete that is refused is tried again
- *   every `INCOGNITO_RETRY_MS` while the chat stays unshown.
+ * It works from what is, not from what happened: one check (`check`) looks at every incognito chat in any state, listed,
+ * archived, or on its way through the trash (`listRoots`), and makes sure a delete runs, at most one per chat, for each
+ * that no window shows and whose deadline has passed. It runs every `INCOGNITO_CHECK_MS`, at the next deadline, and soon
+ * after an event that may change the answer (a window shows or leaves a thread of it, a connection closes, a chat is
+ * made, a thread goes to or comes back from the trash, a delete ends). Events only make it run sooner, so a lost event,
+ * or a delete that failed or stopped halfway, is picked up by a later check.
+ *
+ * - One deadline per chat; its subagents and side chats count with it. A window that shows the chat clears the
+ *   deadline. The last window leaving sets it `INCOGNITO_LEAVE_MS` ahead. A connection that closes is owed
+ *   `INCOGNITO_RECONNECT_MS`, also while another window still shows the chat, and a deadline is never sooner than what
+ *   is still owed; a window showing the chat again ends what was owed. A chat no window shows that has no deadline yet
+ *   (at start, one just made, one coming back from the trash, one an event was lost for) gets `INCOGNITO_RECONNECT_MS`.
+ * - A delete first ends what the chat runs: its questions, terminals, launches on other computers and workflow runs
+ *   (`quiesce`), then every run of every thread of it (`stop`). It then goes without archiving (`deleteForGood`, which
+ *   first moves on a chat left halfway through the trash), asking right before each thread goes to the trash whether the
+ *   chat is still due: a window that shows it again, or a newer leave, makes it stop there and put back what it moved,
+ *   and the check decides again. A delete that is refused moves the deadline `INCOGNITO_RETRY_MS` ahead.
  * - A chat whose flag was cleared (it was kept) is never deleted here, nor is any thread without the flag.
  */
 export interface IncognitoReaperDeps {
+  /**
+   * Every incognito chat (a root: no lineage) that is not purged: listed, archived, or on its way into or out of the
+   * trash, where it is not listed (`threadFolderIncognitoRoot`).
+   */
+  listRoots(): readonly string[]
   getThread(threadId: string): Thread | undefined
   listThreads(): readonly Thread[]
   /** Whether a window shows this thread now (`ThreadResidency.isViewed`). */
@@ -28,8 +37,9 @@ export interface IncognitoReaperDeps {
   /** Ends what is not a run but would refuse the delete: questions, open terminals, launches on other computers, workflow runs. */
   quiesce(threadId: string): Promise<void> | void
   /**
-   * Deletes the thread and its subagent threads for good, without archiving it. `keep` is asked right before each thread
-   * goes to the trash; when it answers true the delete stops there and puts back what it moved.
+   * Deletes the thread and its subagent threads for good, without archiving it, moving on first one left halfway through
+   * the trash. `keep` is asked right before each thread goes to the trash; when it answers true the delete stops there
+   * and puts back what it moved (`thread_in_use`).
    */
   deleteForGood(threadId: string, keep: () => boolean): Promise<void>
   log?(message: string, details: Record<string, unknown>): void
@@ -46,6 +56,8 @@ export const INCOGNITO_LEAVE_MS = 6_000
 export const INCOGNITO_RECONNECT_MS = 30_000
 /** How soon a delete that was refused is tried again. */
 export const INCOGNITO_RETRY_MS = 60_000
+/** How often the check runs when no event asks for it sooner. */
+export const INCOGNITO_CHECK_MS = 30_000
 
 /** What an agent in an incognito chat is told when it asks to start a thread that is not a subagent. */
 export const INCOGNITO_LAUNCH_REFUSAL = 'This is an incognito chat: it is deleted when the person leaves it, so it cannot start threads that would outlive it. Use a subagent (thread_create with kind "subagent") instead.'
@@ -58,17 +70,17 @@ export const INCOGNITO_SEND_REFUSAL = 'This is an incognito chat: what is said i
 export type ViewEndCause = 'left' | 'connection-closed'
 
 export class IncognitoThreadReaper {
-  /** The delete each chat waits for: its timer, and the wait it was given. */
-  private readonly timers = new Map<string, { handle: unknown; ms: number }>()
-  /** Bumped by every new wait and every showing again: only a delete started by the newest wait goes ahead. */
-  private readonly generations = new Map<string, number>()
-  /** Until when a chat is owed a wait: a window whose connection closed may still show it again by then. */
+  /** Each chat's deadline: when it may be deleted, and the wait it was given (`pending`). None while a window shows it. */
+  private readonly deadlines = new Map<string, { at: number; wait: number }>()
+  /** Until when windows whose connection closed are owed a wait, by chat. */
   private readonly owedUntil = new Map<string, number>()
-  /** The deletes on their way, by chat: `stop` waits for them, so none outlives the profile's storage. */
+  /** The delete running for a chat, at most one. `stop` waits for them, so none outlives the profile's storage. */
   private readonly active = new Map<string, Promise<void>>()
   /** Chats whose last refusal was logged, so a delete refused every minute is logged once. */
   private readonly reported = new Set<string>()
   private stopped = true
+  private timer: unknown
+  private timerAt = Infinity
 
   constructor(private readonly deps: IncognitoReaperDeps) {}
 
@@ -80,46 +92,42 @@ export class IncognitoThreadReaper {
     return this.deps.now?.() ?? Date.now()
   }
 
-  /** The service started: every incognito chat no window shows is deleted unless a window shows it within the grace. */
+  /** The service started: the check runs now, so every incognito chat no window shows gets its deadline. */
   start(): void {
     if (!this.stopped) return
     this.stopped = false
-    for (const thread of this.deps.listThreads()) {
-      if (thread.incognito === true && !thread.lineage && !this.familyViewed(thread.id)) this.schedule(thread.id, INCOGNITO_RECONNECT_MS)
-    }
+    this.check()
   }
 
   /**
-   * No new delete starts; one already on its way stops at its next look (`current`, also asked right before the trash)
-   * and is waited for, so the profile closes its storage after it (`MmsProfileServices.finishStop`).
+   * No check runs and no delete starts; one already on its way stops at its next look (it is no longer due, also asked
+   * right before the trash) and is waited for, so the profile closes its storage after it (`MmsProfileServices.finishStop`).
    */
   async stop(): Promise<void> {
     this.stopped = true
-    for (const { handle } of this.timers.values()) this.clock.clearTimeout(handle)
-    this.timers.clear()
+    this.disarm()
     await Promise.allSettled([...this.active.values()])
   }
 
-  /** The chats a delete waits for, by id, each with the wait it was given in ms (tests, diagnostics). */
+  /** The chats waiting for their deadline, by id, each with the wait it was given in ms (tests, diagnostics). */
   pending(): Record<string, number> {
-    return Object.fromEntries([...this.timers].map(([threadId, { ms }]) => [threadId, ms]))
+    const now = this.now()
+    return Object.fromEntries([...this.deadlines].filter(([, { at }]) => at > now).map(([threadId, { wait }]) => [threadId, wait]))
   }
 
   /** A thread was made: an incognito chat no window shows yet is deleted unless one shows it within the grace. */
   created(thread: Thread): void {
     if (this.stopped || thread.incognito !== true || thread.lineage) return
-    if (!this.familyViewed(thread.id)) this.schedule(thread.id, INCOGNITO_RECONNECT_MS)
+    if (!this.familyViewed(thread.id)) this.setDeadline(thread.id, INCOGNITO_RECONNECT_MS)
+    this.nudge()
   }
 
   /**
-   * A thread is listed again (put back from the trash, as a delete that failed puts it back): an incognito chat no window
-   * shows is deleted again, never left listed or in Archived.
+   * A thread went to or came back from the trash, or was purged (`ThreadDataStore` `list-changed`, `wholeList`): the
+   * check runs soon. It finds the chat whatever step of the move it is at, listed or not.
    */
-  listedAgain(threadId: string): void {
-    if (this.stopped || this.active.has(threadId) || this.timers.has(threadId)) return
-    const thread = this.safeThread(threadId)
-    if (thread?.incognito !== true || thread.lineage || this.familyViewed(threadId)) return
-    this.schedule(threadId, INCOGNITO_RECONNECT_MS)
+  listChanged(): void {
+    this.nudge()
   }
 
   /**
@@ -130,21 +138,102 @@ export class IncognitoThreadReaper {
     if (this.stopped) return
     const root = this.incognitoRoot(threadId)
     if (!root) return
-    if (cause === 'connection-closed') this.owe(root, INCOGNITO_RECONNECT_MS)
-    if (viewed) {
-      this.cancel(root)
-      return
+    if (cause === 'connection-closed') {
+      const until = this.now() + INCOGNITO_RECONNECT_MS
+      if ((this.owedUntil.get(root) ?? 0) < until) this.owedUntil.set(root, until)
     }
-    if (this.familyViewed(root)) return
-    this.schedule(root, cause === 'connection-closed' ? INCOGNITO_RECONNECT_MS : INCOGNITO_LEAVE_MS)
+    if (viewed && cause !== 'connection-closed') {
+      // Shown: no deadline, and a window that dropped may be the one that came back.
+      this.deadlines.delete(root)
+      this.owedUntil.delete(root)
+    } else if (!viewed && !this.familyViewed(root)) {
+      this.setDeadline(root, cause === 'connection-closed' ? INCOGNITO_RECONNECT_MS : INCOGNITO_LEAVE_MS)
+    }
+    this.nudge()
   }
 
-  private owe(rootId: string, ms: number): void {
-    const until = this.now() + ms
-    if ((this.owedUntil.get(rootId) ?? 0) < until) this.owedUntil.set(rootId, until)
+  /**
+   * Deletes the chat now if no window shows it, whatever its deadline (tests). Resolves once the delete ended, was
+   * refused or was kept; a delete already on its way is that one.
+   */
+  reap(rootId: string): Promise<void> {
+    const running = this.active.get(rootId)
+    if (running) return running
+    if (this.stopped || !this.deps.listRoots().includes(rootId) || this.familyViewed(rootId)) return Promise.resolve()
+    this.deadlines.set(rootId, { at: this.now(), wait: 0 })
+    return this.ensureDeleting(rootId)
   }
 
-  /** The incognito chat `threadId` is, or belongs to; undefined for any other thread. */
+  /**
+   * The check: every incognito chat no window shows gets a deadline, and each whose deadline passed has a delete running.
+   * What it knew of a chat that is gone (purged) is dropped. Then it sleeps until the next deadline or `INCOGNITO_CHECK_MS`.
+   */
+  check(): void {
+    if (this.stopped) return
+    const now = this.now()
+    let next = now + INCOGNITO_CHECK_MS
+    try {
+      const roots = new Set(this.deps.listRoots())
+      for (const id of new Set([...this.deadlines.keys(), ...this.owedUntil.keys(), ...this.reported]))
+        if (!roots.has(id) && !this.active.has(id)) this.forget(id)
+      for (const root of roots) {
+        if (this.familyViewed(root)) {
+          this.deadlines.delete(root)
+          continue
+        }
+        const deadline = this.deadlines.get(root) ?? this.setDeadline(root, INCOGNITO_RECONNECT_MS)
+        if (deadline.at > now) next = Math.min(next, deadline.at)
+        else this.ensureDeleting(root)
+      }
+    } catch (error) {
+      this.deps.log?.('the incognito chats could not be checked; checked again soon', { error: error instanceof Error ? error.message : String(error) })
+    }
+    this.arm(next)
+  }
+
+  /** The check runs soon. */
+  private nudge(): void {
+    this.arm(this.now())
+  }
+
+  private arm(at: number): void {
+    if (this.stopped || (this.timer !== undefined && this.timerAt <= at)) return
+    this.disarm()
+    const handle = this.clock.setTimeout(() => {
+      if (this.timer !== handle) return
+      this.timer = undefined
+      this.timerAt = Infinity
+      this.check()
+    }, Math.max(0, at - this.now()))
+    ;(handle as { unref?: () => void } | undefined)?.unref?.()
+    this.timer = handle
+    this.timerAt = at
+  }
+
+  private disarm(): void {
+    if (this.timer !== undefined) this.clock.clearTimeout(this.timer)
+    this.timer = undefined
+    this.timerAt = Infinity
+  }
+
+  /** At least `wait` from now, and never sooner than what a window whose connection closed is still owed. */
+  private setDeadline(rootId: string, wait: number): { at: number; wait: number } {
+    const now = this.now()
+    const owed = this.owedUntil.get(rootId) ?? 0
+    if (owed <= now) this.owedUntil.delete(rootId)
+    const at = Math.max(now + wait, owed)
+    const deadline = { at, wait: at - now }
+    this.deadlines.set(rootId, deadline)
+    return deadline
+  }
+
+  private forget(rootId: string): void {
+    this.deadlines.delete(rootId)
+    this.owedUntil.delete(rootId)
+    this.reported.delete(rootId)
+  }
+
+  /** The incognito chat `threadId` is, or belongs to, among listed threads; undefined for any other thread. */
   private incognitoRoot(threadId: string): string | undefined {
     const thread = this.safeThread(threadId)
     if (!thread) return undefined
@@ -168,83 +257,50 @@ export class IncognitoThreadReaper {
     return this.deps.listThreads().some((thread) => thread.lineage?.rootThreadId === rootId && thread.id !== rootId && this.deps.isViewed(thread.id))
   }
 
-  private generationOf(rootId: string): number {
-    return this.generations.get(rootId) ?? 0
-  }
-
-  private bump(rootId: string): void {
-    this.generations.set(rootId, this.generationOf(rootId) + 1)
-  }
-
-  /** Waits at least `ms`, and as long as any window whose connection closed is still owed (`owe`). */
-  private schedule(rootId: string, ms: number): void {
-    this.cancel(rootId)
-    const owed = (this.owedUntil.get(rootId) ?? 0) - this.now()
-    if (owed <= 0) this.owedUntil.delete(rootId)
-    const wait = Math.max(ms, owed)
-    const handle = this.clock.setTimeout(() => {
-      if (this.timers.get(rootId)?.handle !== handle) return
-      this.timers.delete(rootId)
-      void this.reap(rootId)
-    }, wait)
-    ;(handle as { unref?: () => void } | undefined)?.unref?.()
-    this.timers.set(rootId, { handle, ms: wait })
-  }
-
-  /** No wait for the chat now; a delete already on its way stops before the trash. */
-  private cancel(rootId: string): void {
-    this.bump(rootId)
-    const timer = this.timers.get(rootId)
-    if (!timer) return
-    this.clock.clearTimeout(timer.handle)
-    this.timers.delete(rootId)
-  }
-
-  /** Whether the chat may be deleted now: still incognito, still listed, still unshown. */
-  private stillDue(rootId: string): boolean {
+  /** Whether the chat may be deleted now: its deadline passed, no window shows it, and it was not kept (flag cleared). */
+  private due(rootId: string): boolean {
     if (this.stopped) return false
+    const deadline = this.deadlines.get(rootId)
+    if (!deadline || deadline.at > this.now()) return false
     try {
-      return this.deps.getThread(rootId)?.incognito === true && !this.familyViewed(rootId)
+      const listed = this.deps.getThread(rootId)
+      if (listed && listed.incognito !== true) return false
+      return !this.familyViewed(rootId)
     } catch {
       return false
     }
   }
 
-  /**
-   * Deletes the chat now (tests call it through the timer). Resolves once the delete ended, was refused, or was kept; a
-   * second call while one is on its way gets that one.
-   */
-  reap(rootId: string): Promise<void> {
-    const onItsWay = this.active.get(rootId)
-    if (onItsWay) return onItsWay
-    // Only the newest wait deletes: a window showing the chat again, or a newer leave, keeps this delete from going ahead.
-    const generation = this.generationOf(rootId)
-    const current = (): boolean => this.generationOf(rootId) === generation && this.stillDue(rootId)
-    if (!current()) return Promise.resolve()
-    const deleting = this.deleteNow(rootId, current).finally(() => this.active.delete(rootId))
+  /** At most one delete per chat: a second one asked for while it runs is that one. */
+  private ensureDeleting(rootId: string): Promise<void> {
+    const running = this.active.get(rootId)
+    if (running) return running
+    const deleting = this.deleteNow(rootId).finally(() => {
+      this.active.delete(rootId)
+      // The check decides again: the chat may be due once more (shown and left meanwhile), or gone.
+      this.nudge()
+    })
     this.active.set(rootId, deleting)
     return deleting
   }
 
-  private async deleteNow(rootId: string, current: () => boolean): Promise<void> {
+  private async deleteNow(rootId: string): Promise<void> {
     try {
       await this.deps.quiesce(rootId)
       await this.deps.stop(rootId)
       await this.deps.quiesce(rootId)
-      if (!current()) return
+      if (!this.due(rootId)) return
       // Asked again right before each thread of it goes to the trash: a window may show it while the delete waits.
-      await this.deps.deleteForGood(rootId, () => !current())
-      this.reported.delete(rootId)
-      this.owedUntil.delete(rootId)
-      this.generations.delete(rootId)
+      await this.deps.deleteForGood(rootId, () => !this.due(rootId))
+      this.forget(rootId)
     } catch (error) {
-      // Kept (shown again, or a newer wait deletes it): nothing to report or retry.
-      if (!current()) return
+      // Kept (shown again, a newer leave, the service stopping): not a failure; the check decides again.
+      if ((error as { code?: unknown }).code === 'thread_in_use' || !this.due(rootId)) return
+      this.setDeadline(rootId, INCOGNITO_RETRY_MS)
       if (!this.reported.has(rootId)) {
         this.reported.add(rootId)
         this.deps.log?.('an incognito chat could not be deleted yet; it is tried again', { threadId: rootId, error: error instanceof Error ? error.message : String(error) })
       }
-      if (!this.timers.has(rootId)) this.schedule(rootId, INCOGNITO_RETRY_MS)
     }
   }
 }

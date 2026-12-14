@@ -42,6 +42,12 @@ export function threadFolderGoesForGood(location: string, now = Date.now()): boo
   return meta?.incognito === true || metaExpired(meta, now)
 }
 
+/** Whether the thread whose folder is `location` is an incognito chat itself, not a thread below one (`Thread.incognito`). */
+export function threadFolderIncognitoRoot(location: string): boolean {
+  const meta = folderMeta(location)
+  return meta?.incognito === true && !meta.lineage
+}
+
 /** The root thread of the subagent thread whose folder is `location` (`Thread.lineage`), read from its `meta.json`. */
 export function threadFolderRoot(location: string): string | undefined {
   const meta = folderMeta(location)
