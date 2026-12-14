@@ -3,7 +3,7 @@ import { browserBackendCapabilities } from '../../../shared/browser/capabilities
 import type { BrowserToolContext, BrowserToolOutput } from '../../../shared/browser/automation'
 import type { BrowserAction, BrowserActionResult, BrowserHumanInput, BrowserHumanInputResult, BrowserObservation, BrowserSessionRecord, BrowserTab, BrowserViewerFrame, BrowserViewerUpdate, BrowserWaitCondition } from '../../../shared/browser/types'
 import { BrowserAutomationError, type BrowserSessionManager } from '../automation/BrowserSessionManager'
-import type { HostBrowserOwner, HostBrowserTabs, HostTabClient } from './HostBrowserTabs'
+import { hostGrantKey, type HostBrowserOwner, type HostBrowserTabs, type HostCloseAnswer, type HostTabClient } from './HostBrowserTabs'
 
 /**
  * Adapters that put the host browser tabs pilot (`HostBrowserTabs`) behind the interfaces the existing agent tools
@@ -26,14 +26,18 @@ function refusal(code: string, message: string): BrowserAutomationError {
  * are not offered in the pilot yet.
  */
 export class HostAgentSessions {
-  constructor(private readonly tabs: HostBrowserTabs, private readonly ownerOf: (threadId: string) => HostBrowserOwner | undefined) {}
+  constructor(private readonly tabs: HostBrowserTabs, private readonly ownerOf: (threadId: string) => HostBrowserOwner | undefined,
+    /** Told of each grant admitted, with its thread (so a thread's run end can end turn-keyed grants). */
+    private readonly admitted?: (grantKey: string, threadId: string) => void) {}
 
   /** Admits the call's run to its thread's pilot browser (idempotent). */
   admit(context: BrowserToolContext): void {
-    const { runId, threadId } = context.execution
+    const { threadId } = context.execution
+    const runId = hostGrantKey(context.execution)
     const owner = this.ownerOf(threadId)
     if (!owner || !runId) throw refusal('unsupported', 'This thread does not use the host browser')
     this.tabs.beginRun(owner, { runId, threadId })
+    this.admitted?.(runId, threadId)
   }
 
   async open(context: BrowserToolContext, input: { url?: string; persistent?: boolean; workspaceId?: string }): Promise<BrowserToolOutput> {
@@ -163,17 +167,38 @@ export class HostAgentSessions {
 }
 
 /**
- * What `WatchedBrowser` calls on its sessions, for a thread whose browser is a pilot owner's. The route admitted the view
- * (read to watch, control to hold, type and close); `WatchedBrowser` keeps one hold per browser across its views, and
- * here that hold is a per-tab hold of the pilot. Nothing here resizes a page.
+ * What `WatchedBrowser` calls on its sessions, for one view (one connection and view id) of a thread whose browser is a
+ * pilot owner's. The route admitted the view (read to watch, control to hold, type and close). The view is its own
+ * client of the pilot: it follows its own tab, holds at most one tab (taking another lets go of the first), and its
+ * hold token is its own, so another view's release or a late answer cannot end or use it. Nothing here resizes a page.
  */
 export class HostViewSessions {
   private readonly reader: HostTabClient
   private readonly controller: HostTabClient
 
-  constructor(private readonly tabs: HostBrowserTabs, private readonly owner: HostBrowserOwner, private readonly profileId: string) {
-    this.reader = { owner, clientKey: 'views', access: 'read' }
-    this.controller = { owner, clientKey: 'views', access: 'control' }
+  constructor(private readonly tabs: HostBrowserTabs, private readonly owner: HostBrowserOwner, private readonly profileId: string, clientKey: string) {
+    this.reader = { owner, clientKey, access: 'read' }
+    this.controller = { owner, clientKey, access: 'control' }
+  }
+
+  /** The owner's browser now (running, per-tab control, confirmed closes). */
+  browser(): ReturnType<HostBrowserTabs['browserOf']> {
+    return this.tabs.browserOf(this.owner.ownerId)
+  }
+
+  /** The view lost access: what it holds is given back, and its calls still under way get nothing. */
+  async revoke(): Promise<void> {
+    await this.tabs.revokeClient(this.owner.ownerId, this.controller.clientKey)
+  }
+
+  /** The person closes a page from this view: closed only when the worker confirmed it; else why it is still open. */
+  closeTab(tabId: string): Promise<HostCloseAnswer> {
+    return this.tabs.closeTab(this.controller, tabId)
+  }
+
+  /** Stay or Leave on a page that asked when it was closed. */
+  answerClosePrompt(tabId: string, leave: boolean): Promise<HostCloseAnswer> {
+    return this.tabs.answerClosePrompt(this.controller, tabId, leave)
   }
 
   /** The worker session the views follow now; undefined while the owner's browser is not running. */
@@ -189,7 +214,7 @@ export class HostViewSessions {
       threadId: this.owner.threadId,
       record: {
         id: browser.sessionId, profileId: this.profileId, threadId: this.owner.threadId, backend: 'managed-chromium', persistent: false, browserVersion: 'host',
-        generation: browser.revision + 1, lifecycle: browser.personHolds ? 'human-controlled' : 'ready', createdAt: now, updatedAt: now
+        generation: browser.revision + 1, lifecycle: this.heldTab() ? 'human-controlled' : 'ready', createdAt: now, updatedAt: now
       } as BrowserSessionRecord
     }
   }
@@ -221,7 +246,12 @@ export class HostViewSessions {
   /** The person takes the tab they see (`human`), or gives back every tab the views hold (`agent`). */
   async control(_context: BrowserToolContext, _sessionId: string, owner: 'agent' | 'human', options: { tabId?: string } = {}): Promise<BrowserToolOutput> {
     if (owner === 'human') {
-      await this.tabs.takeControl(this.controller, options.tabId ?? this.firstTab())
+      const tabId = options.tabId ?? this.firstTab()
+      // One hold per view: moving it to another tab lets go of the one it had.
+      const before = this.heldTab()
+      await this.tabs.takeControl(this.controller, tabId)
+      const token = before && before !== tabId ? this.tabs.holdOf(this.controller, before) : undefined
+      if (before && token) await this.tabs.releaseControl(this.controller, before, token).catch(() => undefined)
       return {}
     }
     for (const tab of this.tabs.inventory(this.reader).tabs) {
@@ -243,7 +273,9 @@ export class HostViewSessions {
   }
 
   async ownerCloseTab(_context: BrowserToolContext, _sessionId: string, tabId: string): Promise<BrowserToolOutput> {
-    await this.tabs.closeTab(this.controller, tabId)
+    const answer = await this.tabs.closeTab(this.controller, tabId)
+    // A page that asks to stay is not closed: the caller must not move on as if it were.
+    if (!answer.closed) throw new BrowserAutomationError({ code: 'cancelled', message: 'The page asked to stay open.', details: { reason: answer.reason } })
     return { tabs: await this.viewerTabs() }
   }
 
@@ -254,11 +286,6 @@ export class HostViewSessions {
   /** The person's own new tab (the view's New): it starts the browser when it is not running. */
   async openTab(url?: string): Promise<string> {
     return (await this.tabs.openTab(this.controller, url === undefined ? {} : { url })).id
-  }
-
-  /** Whether the views may close a page (only a browser that confirms closes per tab). */
-  closes(): boolean {
-    return this.tabs.browserOf(this.owner.ownerId)?.independentTabs === true
   }
 
   asSessions(): BrowserSessionManager {

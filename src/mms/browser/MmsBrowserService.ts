@@ -22,7 +22,7 @@ import { createAllowHttpPolicy } from './defaultPorts'
 import { BrowserAutomationError, BrowserSessionManager, type BrowserSignInSecrets } from './automation/BrowserSessionManager'
 import { BrowserToolDispatcher } from './automation/BrowserToolDispatcher'
 import { ManagedBrowserWorkflowAdapter } from './automation/BrowserWorkflowAdapter'
-import { HostBrowserTabs, type HostBrowserOwner, type HostBrowserTabsOptions } from './host/HostBrowserTabs'
+import { HostBrowserTabs, hostGrantKey, type HostBrowserOwner, type HostBrowserTabsOptions } from './host/HostBrowserTabs'
 import { HostAgentSessions, HostViewSessions } from './host/hostAdapters'
 import { ThreadBrowsers, type ThreadBrowsersOptions } from './viewer/ThreadBrowsers'
 import {
@@ -163,9 +163,10 @@ export class MmsBrowserService {
   readonly hostTabs?: HostBrowserTabs
   /** The pilot's agent tools: the same argument checks as every browser tool, over the pilot's tabs. */
   private readonly hostTools?: BrowserToolDispatcher
-  /** Pilot owners by id, with the thread whose views show them; and each thread's view adapter. */
+  /** A thread's main-agent pilot grants, keyed by turn (`hostGrantKey`): its run's end ends them. */
+  private readonly hostTurnGrants = new Map<string, Set<string>>()
+  /** Pilot owners by id, with the thread whose views show them. */
   private readonly hostOwners = new Map<string, string>()
-  private readonly hostViews = new Map<string, HostViewSessions>()
   private readonly live = new Map<string, LiveAttachment>()
   private readonly byUiTab = new Map<string, string>()
   private readonly byConnection = new Map<string, Set<string>>()
@@ -221,7 +222,12 @@ export class MmsBrowserService {
           if (threadId) this.views?.hostChanged(threadId)
           pilot.onChanged?.(ownerId, revision)
         } })
-      const agents = new HostAgentSessions(this.hostTabs, (threadId) => this.hostOwnerOf(threadId))
+      const agents = new HostAgentSessions(this.hostTabs, (threadId) => this.hostOwnerOf(threadId), (key, threadId) => {
+        if (!key.startsWith('turn_')) return
+        const keys = this.hostTurnGrants.get(threadId) ?? new Set<string>()
+        keys.add(key)
+        this.hostTurnGrants.set(threadId, keys)
+      })
       this.hostTools = new BrowserToolDispatcher({ sessions: agents.asSessions() })
     }
     this.tools = new BrowserToolDispatcher({ sessions: this.sessions,
@@ -247,18 +253,22 @@ export class MmsBrowserService {
     return { ownerId, threadId }
   }
 
-  /** The views' adapter for a pilot thread's browser (`ThreadBrowsers`); undefined for every other thread. */
-  hostView(threadId: string): HostViewSessions | undefined {
+  /** One view's adapter for a pilot thread's browser (`ThreadBrowsers`), as pilot client `clientKey`; undefined for every other thread. */
+  hostView(threadId: string, clientKey: string): HostViewSessions | undefined {
     const owner = this.hostOwnerOf(threadId)
-    if (!owner || !this.hostTabs) return undefined
-    let view = this.hostViews.get(threadId)
-    if (!view) { view = new HostViewSessions(this.hostTabs, owner, this.options.profileId); this.hostViews.set(threadId, view) }
-    return view
+    return owner && this.hostTabs ? new HostViewSessions(this.hostTabs, owner, this.options.profileId, clientKey) : undefined
   }
 
-  /** A run ended (any final status): its pilot grant goes; its pages stay open. Nothing for other browsers. */
-  async runEnded(runId: string): Promise<void> {
-    await this.hostTabs?.endRun(runId)
+  /**
+   * A run of `threadId` ended (any final status): its pilot grant goes, and so do the thread's main-agent grants kept by
+   * turn (a thread runs one main turn at a time, and its end is told before the next turn starts). Its pages stay open.
+   * Nothing for other browsers.
+   */
+  async runEnded(runId: string, threadId?: string): Promise<void> {
+    if (!this.hostTabs) return
+    const turns = threadId ? this.hostTurnGrants.get(threadId) : undefined
+    if (threadId) this.hostTurnGrants.delete(threadId)
+    await Promise.all([runId, ...(turns ?? [])].map((key) => this.hostTabs!.endRun(key)))
   }
 
   /** Where the managed browser keeps a persistent workspace's profile (its sign-ins and site data). */
@@ -310,7 +320,7 @@ export class MmsBrowserService {
     try {
       await this.requestAccess(context.execution, context.signal)
       // A run of a pilot owner's thread uses the host browser's tabs (its run grant and the turn's policy decide each call).
-      if (this.hostTools && context.execution.runId && this.hostOwnerOf(context.execution.threadId)) return await this.hostTools.invoke(name, args, context)
+      if (this.hostTools && hostGrantKey(context.execution) && this.hostOwnerOf(context.execution.threadId)) return await this.hostTools.invoke(name, args, context)
       const target = this.resolveTarget(context)
       const signal = context.signal
       const invoke = (held?: AbortSignal): Promise<BrowserToolResult> => this.tools.invoke(name, args, { ...context, target, signal: held ? (signal ? AbortSignal.any([signal, held]) : held) : signal })

@@ -26,6 +26,8 @@ import type { ThreadBrowserFrameEvent } from '../src/shared/browser/threadView'
 import { MANAGED_BROWSER_ROOT, ensureManagedChrome, startFixtureSite } from './fixtures/browser/harness'
 
 const chrome = await ensureManagedChrome()
+// The integration run sets this: real Chromium is then required, never skipped.
+if (process.env.MOUSSE_REQUIRE_REAL_BROWSER === '1' && !chrome.ok) throw new Error(`Managed Chromium is required: ${chrome.message}`)
 const profileId = '88888888-8888-4888-8888-888888888888'
 const THREAD = 'pilot-thread'
 const OTHER = 'plain-thread'
@@ -78,8 +80,11 @@ describe.skipIf(!chrome.ok)('host browser pilot through the service entry points
     const opened = await views.tab(THREAD, VIEW, { op: 'new', url: A }, CONNECTION)
     const pageA = opened.browser.tabId!
     expect(opened.browser.tabs?.map((tab) => tab.id)).toEqual([pageA])
-    // This worker cannot confirm a page's close: the views are offered New only.
-    expect(views.tabOperations(THREAD)).toEqual(['new'])
+    // Each view follows its own tab (show) and opens tabs; it closes them only on a browser that confirms each close.
+    const safe = browser.hostTabs!.inventory({ owner: browser.hostOwnerOf(THREAD)!, clientKey: 'check', access: 'read' }).safeTabClose
+    const offered = safe ? ['show', 'new', 'close'] : ['show', 'new']
+    expect(views.tabOperations(THREAD)).toEqual(offered)
+    expect((opened.browser as { tabOperations?: string[] }).tabOperations).toEqual(offered)
     const shown: ThreadBrowserFrameEvent[] = []
     await views.watch(THREAD, 'watch-1', { width: 800, fps: 5, connectionId: CONNECTION, viewId: VIEW, emit: async (event) => void shown.push(event) })
     await expect.poll(() => shown.some((event) => event.frame), { timeout: 15_000 }).toBe(true)
@@ -124,9 +129,12 @@ describe.skipIf(!chrome.ok)('host browser pilot through the service entry points
     const afterB = value(await browser.dispatch(run('run-1'), 'browser_observe', { sessionId: HOST_BROWSER_SESSION_ID, tabId: pageB })).observation as BrowserObservation
     expect(new URL(afterB.url).pathname).toBe('/forms.html')
 
-    // 6. The person cannot close a page this worker would close without asking it; the run closes its own B.
-    await expect(views.tab(THREAD, VIEW, { op: 'close', tabId: pageA }, CONNECTION)).rejects.toMatchObject({ code: 'unsupported' })
-    value(await browser.dispatch(run('run-1'), 'browser_tabs', { sessionId: HOST_BROWSER_SESSION_ID, operation: 'close', tabId: pageB }))
+    // 6. Closing: on an older worker no page closes from here (it would close without asking the page); on the current
+    // one the run closes its own B once the page confirms.
+    if (!safe) {
+      await expect(views.tab(THREAD, VIEW, { op: 'close', tabId: pageA }, CONNECTION)).rejects.toMatchObject({ code: 'unsupported' })
+      await expect(browser.dispatch(run('run-1'), 'browser_tabs', { sessionId: HOST_BROWSER_SESSION_ID, operation: 'close', tabId: pageB })).resolves.toMatchObject({ ok: false, error: { code: 'unsupported' } })
+    } else value(await browser.dispatch(run('run-1'), 'browser_tabs', { sessionId: HOST_BROWSER_SESSION_ID, operation: 'close', tabId: pageB }))
 
     // 7. Run 1 ends: its access goes, its pages stay; run 2 goes on.
     await browser.runEnded('run-1')
@@ -134,6 +142,33 @@ describe.skipIf(!chrome.ok)('host browser pilot through the service entry points
     await expect(browser.dispatch(run('run-2'), 'browser_observe', { sessionId: HOST_BROWSER_SESSION_ID, tabId: ownTab })).resolves.toMatchObject({ ok: true })
     const tabs = (await views.view(THREAD, { viewId: VIEW, connectionId: CONNECTION })).tabs?.map((tab) => tab.id) ?? []
     expect(tabs).toEqual(expect.arrayContaining([pageA, ownTab, second.observation!.tabId]))
-    expect(tabs).not.toContain(pageB)
+    if (safe) expect(tabs).not.toContain(pageB)
+
+    // 8. Another device's view opens and shows its own tab: the first view stays on A. Each holds only its own tab.
+    const OTHER_CONNECTION = 'remote-phone'
+    const otherOpened = await views.tab(THREAD, 'view-phone', { op: 'new', url: `${site.origin}/form.html?phone=1` }, OTHER_CONNECTION)
+    const pagePhone = otherOpened.browser.tabId!
+    expect(pagePhone).not.toBe(pageA)
+    expect((await views.view(THREAD, { viewId: VIEW, connectionId: CONNECTION })).tabId).toBe(pageA)
+    await views.tab(THREAD, 'view-phone', { op: 'show', tabId: ownTab }, OTHER_CONNECTION)
+    expect((await views.view(THREAD, { viewId: VIEW, connectionId: CONNECTION })).tabId).toBe(pageA)
+    expect((await views.view(THREAD, { viewId: 'view-phone', connectionId: OTHER_CONNECTION })).tabId).toBe(ownTab)
+    await views.tab(THREAD, 'view-phone', { op: 'show', tabId: pagePhone }, OTHER_CONNECTION)
+    const deskHold = (await views.hold(THREAD, VIEW, { op: 'take', platform: 'other' }, CONNECTION)).hold!
+    const holders = () => Object.fromEntries(browser.hostTabs!.inventory({ owner: browser.hostOwnerOf(THREAD)!, clientKey: 'check', access: 'read' }).tabs.map((tab) => [tab.id, tab.holder?.kind ?? 'none']))
+    if (safe) {
+      const phoneHold = (await views.hold(THREAD, 'view-phone', { op: 'take', platform: 'other' }, OTHER_CONNECTION)).hold!
+      expect(holders()).toMatchObject({ [pageA]: 'person', [pagePhone]: 'person' })
+      // The phone loses access: its hold ends, the desk's does not.
+      await views.endHoldsOf(OTHER_CONNECTION, [THREAD])
+      expect(holders()).toMatchObject({ [pageA]: 'person', [pagePhone]: 'none' })
+      await expect(views.send(THREAD, 'view-phone', phoneHold.id, [{ seq: 1, input: { kind: 'navigate', url: `${A}?late=1` } }], OTHER_CONNECTION)).rejects.toBeDefined()
+    } else {
+      // One control for the whole browser: the second take is refused while the desk holds A.
+      await expect(views.hold(THREAD, 'view-phone', { op: 'take', platform: 'other' }, OTHER_CONNECTION)).rejects.toMatchObject({ code: 'browser_busy' })
+    }
+    // Releasing the desk's hold is the desk's alone.
+    await views.hold(THREAD, VIEW, { op: 'release', holdId: deskHold.id }, CONNECTION)
+    expect(holders()[pageA]).toBe('none')
   }, 120_000)
 })

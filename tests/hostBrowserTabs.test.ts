@@ -11,6 +11,8 @@
  * a worker answering a wrong session identity; an address the browser may not open.
  */
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -22,7 +24,7 @@ import type { BrowserBackendPort } from '../src/mms/browser/BrowserBackendRouter
 import type { HostBrowserTabs, HostTabClient } from '../src/mms/browser/host/HostBrowserTabs'
 import { BROWSER_AUTOMATION_TOOLS, type BrowserToolContext } from '../src/shared/browser/automation'
 import type { BrowserWorkerRequest, BrowserWorkerResponse } from '../src/shared/browser/types'
-import { MANAGED_BROWSER_ROOT, ensureManagedChrome, startFixtureSite } from './fixtures/browser/harness'
+import { MANAGED_BROWSER_ROOT, ensureManagedChrome } from './fixtures/browser/harness'
 
 const profileId = '77777777-7777-4777-8777-777777777777'
 const OWNER = { ownerId: 'pilot-owner', threadId: 'thread-home' }
@@ -53,6 +55,10 @@ class ScriptedWorker implements BrowserBackendPort {
   /** Holds the next call of this method until released. */
   gate?: { method: string; until: Promise<void>; reached: () => void }
   badIdentity = false
+  /** What the worker says of itself at open: the current contract (`safe`), per-tab control only, or neither (an older worker). */
+  variant: 'safe' | 'independent' | 'legacy' = 'safe'
+  /** How a close is answered (default: the page closed). */
+  closeAnswer: (tabId: string) => unknown = () => ({ closed: true })
   private next = 0
   async call(request: BrowserWorkerRequest): Promise<BrowserWorkerResponse> {
     this.calls.push(request)
@@ -66,7 +72,8 @@ class ScriptedWorker implements BrowserBackendPort {
       const tab = `t${++this.next}`
       this.sessions.set(id, { tabs: new Map([[tab, { url: p.url ?? 'about:blank' }]]) })
       const now = new Date().toISOString()
-      return ok({ session: { id, profileId: request.profileId, backend: 'managed-chromium', threadId: p.threadId, persistent: this.badIdentity, browserVersion: '1', generation: 1, lifecycle: 'ready', createdAt: now, updatedAt: now }, independentTabs: true })
+      return ok({ session: { id, profileId: request.profileId, backend: 'managed-chromium', threadId: p.threadId, persistent: this.badIdentity, browserVersion: '1', generation: 1, lifecycle: 'ready', createdAt: now, updatedAt: now },
+        ...(this.variant !== 'legacy' ? { independentTabs: true } : {}), ...(this.variant === 'safe' ? { safeTabClose: true } : {}) })
     }
     const session = this.sessions.get(p.sessionId ?? '')
     if (!session) return fail('session_closed', 'Unknown browser session')
@@ -75,7 +82,12 @@ class ScriptedWorker implements BrowserBackendPort {
       case 'session.close': this.sessions.delete(p.sessionId!); return ok({})
       case 'tabs.list': return ok({ tabs: [...session.tabs].map(([id, t]) => ({ id, title: id, url: t.url })) })
       case 'tabs.new': { const id = `t${++this.next}`; session.tabs.set(id, { url: p.url ?? 'about:blank' }); return ok({ id, title: id, url: p.url ?? 'about:blank' }) }
-      case 'tabs.close': if (!session.tabs.delete(p.tabId!)) return fail('stale_ref', 'Unknown tab'); return ok()
+      case 'tabs.close': {
+        if (!session.tabs.has(p.tabId!)) return fail('stale_ref', 'Unknown tab')
+        const answer = this.closeAnswer(p.tabId!) as { closed?: unknown }
+        if (answer?.closed === true) session.tabs.delete(p.tabId!)
+        return ok(answer)
+      }
       case 'control.take': if (!tab) return fail('stale_ref', 'Unknown tab'); tab.holder = `lease${++this.next}`; return ok({ controlLeaseId: tab.holder, lifecycle: 'human-controlled' })
       case 'control.release': { const held = [...session.tabs.values()].find((t) => t.holder === p.controlLeaseId); if (!held) return fail('human_controlled', 'Control lease was replaced'); held.holder = undefined; return ok({ ok: true }) }
       case 'observe': case 'act': case 'human.input': case 'frame':
@@ -417,41 +429,139 @@ describe('host browser tabs: who may use and close which page, and late work', (
   })
 })
 
+describe('host browser tabs: closes only what the page confirms', () => {
+  it('every close needs a browser that confirms closes: an older worker, or one with per-tab control alone, refuses', async () => {
+    for (const variant of ['legacy', 'independent'] as const) {
+      const worker = new ScriptedWorker()
+      worker.variant = variant
+      const { tabs } = await service(worker)
+      tabs.beginRun(OWNER, { runId: 'run-a', threadId: OWNER.threadId })
+      const own = await tabs.agentTab(ctx('run-a'))
+      const page = await tabs.openTab(desk)
+      expect(tabs.inventory(desk).safeTabClose).toBe(false)
+      await expect(tabs.closeTab(desk, page.id)).rejects.toMatchObject({ code: 'unsupported' })
+      await expect(tabs.agentCloseTab(ctx('run-a'), own.id)).rejects.toMatchObject({ code: 'unsupported' })
+      expect(worker.count('tabs.close')).toBe(0)
+      await tabs.endRun('run-a')
+    }
+  })
+
+  it('a page that asks to stay is kept, with why, and the hold stays where it was; Stay keeps it, Leave closes it unheld', async () => {
+    const worker = new ScriptedWorker()
+    const { tabs } = await service(worker)
+    const page = await tabs.openTab(desk, { url: 'http://127.0.0.1/draft' })
+    const other = await tabs.openTab(desk, { url: 'http://127.0.0.1/other' })
+    const { holdToken } = await tabs.takeControl(desk, page.id)
+    worker.closeAnswer = () => ({ closed: false, reason: 'beforeunload' })
+    await expect(tabs.closeTab(desk, page.id)).resolves.toMatchObject({ closed: false, reason: 'beforeunload' })
+    expect(tabs.inventory(desk).tabs.find((tab) => tab.id === page.id)).toMatchObject({ closePrompt: { reason: 'beforeunload' }, holder: { kind: 'person', clientKey: desk.clientKey } })
+    expect(tabs.inventory(desk).tabs.find((tab) => tab.id === other.id)?.holder).toBeUndefined()
+    await tabs.releaseControl(desk, page.id, holdToken)
+    // Stay, with no hold: the page stays, asked no more.
+    await expect(tabs.answerClosePrompt(desk, page.id, false)).resolves.toMatchObject({ closed: false })
+    expect(tabs.inventory(desk).tabs.find((tab) => tab.id === page.id)?.closePrompt).toBeUndefined()
+    expect(worker.calls.filter((call) => call.method === 'human.input').map((call) => (call.params as { input: unknown }).input)).toEqual([{ kind: 'dialog', accept: false }])
+    // Asked again, Leave: the page goes once the worker no longer has it.
+    await tabs.closeTab(desk, page.id)
+    worker.pageClosed(worker.workerTabOf('http://127.0.0.1/draft'))
+    await expect(tabs.answerClosePrompt(phone, page.id, true)).rejects.toMatchObject({ code: 'policy_denied' })
+    worker.calls.length = 0
+    await expect(tabs.answerClosePrompt(desk, page.id, true)).rejects.toBeDefined()
+    expect(tabs.inventory(desk).tabs.map((tab) => tab.id)).toEqual([other.id])
+  })
+
+  it('stalled, cancelled and unconfirmed answers keep the page; only closed: true removes it', async () => {
+    for (const answer of [{ closed: false, reason: 'stalled' }, { closed: false, reason: 'cancelled' }, {}, { ok: true }, { closed: false, reason: 'weird' }]) {
+      const worker = new ScriptedWorker()
+      const { tabs } = await service(worker)
+      const page = await tabs.openTab(desk)
+      worker.closeAnswer = () => answer
+      const result = tabs.closeTab(desk, page.id)
+      if ('reason' in answer && answer.reason !== 'weird') await expect(result).resolves.toMatchObject({ closed: false, reason: answer.reason })
+      else await expect(result).rejects.toMatchObject({ code: 'worker_disconnected' })
+      expect(tabs.inventory(desk)).toMatchObject({ running: true, tabs: [{ id: page.id, status: 'live' }] })
+    }
+  })
+
+  it('a run does not close a page of its own that a person holds', async () => {
+    const worker = new ScriptedWorker()
+    const { tabs } = await service(worker)
+    tabs.beginRun(OWNER, { runId: 'run-a', threadId: OWNER.threadId })
+    const own = await tabs.agentTab(ctx('run-a'))
+    const { holdToken } = await tabs.takeControl(desk, own.id)
+    await expect(tabs.agentCloseTab(ctx('run-a'), own.id)).rejects.toMatchObject({ code: 'human_controlled' })
+    expect(worker.count('tabs.close')).toBe(0)
+    await tabs.releaseControl(desk, own.id, holdToken)
+    await expect(tabs.agentCloseTab(ctx('run-a'), own.id)).resolves.toMatchObject({ closed: true })
+  })
+})
+
 const chrome = await ensureManagedChrome()
+// The integration run sets this: real Chromium is then required, never skipped.
+if (process.env.MOUSSE_REQUIRE_REAL_BROWSER === '1' && !chrome.ok) throw new Error(`Managed Chromium is required: ${chrome.message}`)
+
+/** A page with a field that records what is typed, and on `?draft` a leave-page check once something was typed. */
+async function draftSite() {
+  const typed = new Map<string, string>()
+  const server = createServer((req, res) => {
+    const url = new URL(req.url ?? '/', 'http://127.0.0.1')
+    if (url.pathname === '/page.html') {
+      res.setHeader('content-type', 'text/html')
+      res.end(`<!doctype html><title>Page ${url.search}</title><body style="margin:0"><input aria-label="Entry" style="width:400px;height:90px" oninput="${url.search === '?draft' ? 'window.onbeforeunload=(e)=>{e.preventDefault();e.returnValue=\'\'};' : ''}fetch('/typed?page=${url.search.slice(1)}&amp;value='+encodeURIComponent(this.value))"></body>`)
+      return
+    }
+    if (url.pathname === '/typed') typed.set(url.searchParams.get('page') ?? '', url.searchParams.get('value') ?? '')
+    res.end()
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+  return { origin, typed, close: () => new Promise<void>((resolve) => { server.closeAllConnections(); server.close(() => resolve()) }) }
+}
+
 describe.skipIf(!chrome.ok)('host browser tabs on the real managed worker', () => {
-  it('two runs work on their own pages of one browser; ending one and closing its page leaves the other page', async () => {
+  it('a person and a run type in their own pages; a close follows what the page says (a draft keeps even the last page until Leave)', async () => {
     const root = await mkdtemp(join(tmpdir(), 'mousse-host-tabs-real-'))
     const workerArtifactRoot = join(root, 'worker-artifacts')
     await mkdir(workerArtifactRoot)
     const broker = new BrowserBroker({ profileRoot: root, browserRoot: MANAGED_BROWSER_ROOT, artifactRoot: workerArtifactRoot, policy: createAllowHttpPolicy(), transport: 'in-process' })
     await broker.start()
-    const site = await startFixtureSite()
+    const site = await draftSite()
     cleanups.push(async () => { await broker.close(); await site.close(); await rm(root, { force: true, recursive: true }) })
     const { tabs } = await service(broker)
-    tabs.beginRun(OWNER, { runId: 'run-a', threadId: OWNER.threadId })
+    const draft = await tabs.openTab(desk, { url: `${site.origin}/page.html?draft` })
     tabs.beginRun(OWNER, { runId: 'run-b', threadId: OWNER.threadId })
-    const a = await tabs.agentTab(ctx('run-a'), { url: `${site.origin}/form.html` })
-    const b = await tabs.agentTab(ctx('run-b'), { url: `${site.origin}/login` })
-    const [seenA, seenB] = await Promise.all([
-      tabs.agentCall(ctx('run-a'), a.id, 'observe', { includeScreenshot: false }) as Promise<{ url: string }>,
-      tabs.agentCall(ctx('run-b'), b.id, 'observe', { includeScreenshot: false }) as Promise<{ url: string }>
-    ])
-    expect(new URL(seenA.url).pathname).toBe('/form.html')
-    expect(new URL(seenB.url).pathname).toBe('/login')
+    const own = await tabs.agentTab(ctx('run-b'), { url: `${site.origin}/page.html?agent` })
+    const hold = await tabs.takeControl(desk, draft.id)
+    const { spot } = await tabs.viewCall(desk, draft.id, 'frame') as { spot: unknown }
+    await tabs.personInput(desk, draft.id, { holdToken: hold.holdToken, generation: hold.tab.generation, params: { inputs: [{ input: { kind: 'click', x: 50, y: 30 }, spot }, { input: { kind: 'type', text: 'person' } }] } })
+    await tabs.releaseControl(desk, draft.id, hold.holdToken)
+    const found = await tabs.agentCall(ctx('run-b'), own.id, 'find', { text: 'Entry' }) as { controlLeaseId: string; generation: number; observationId: string; elements: Array<{ ref: string }> }
+    const field = found.elements[0]!
+    await tabs.agentCall(ctx('run-b'), own.id, 'act', { requestId: 'act_b', generation: found.generation, observationId: found.observationId, controlLeaseId: found.controlLeaseId, timeoutMs: 10_000, action: { type: 'type', target: { kind: 'ref', ref: field.ref }, text: 'agent' } })
+    await expect.poll(() => Object.fromEntries(site.typed), { timeout: 10_000 }).toEqual({ draft: 'person', agent: 'agent' })
 
-    await tabs.endRun('run-a')
-    // This worker closes a page without asking it first: a person's close is refused rather than lose a draft.
-    await expect(tabs.closeTab(desk, a.id)).rejects.toMatchObject({ code: 'unsupported' })
-    // The ended run's page is shared now: run B uses it, and does not close it.
-    expect(new URL((await tabs.agentCall(ctx('run-b'), a.id, 'observe', { includeScreenshot: false }) as { url: string }).url).pathname).toBe('/form.html')
-    await expect(tabs.agentCloseTab(ctx('run-b'), a.id)).rejects.toMatchObject({ code: 'policy_denied' })
-    // A page that closes itself leaves the list once the worker no longer has it.
-    const closing = await tabs.agentOpenTab(ctx('run-b'), { url: `${site.origin}/closes-itself.html` })
-    await expect.poll(async () => { await tabs.reconcile(OWNER.ownerId); return tabs.inventory(desk).tabs.some((tab) => tab.id === closing.id) }, { timeout: 15_000 }).toBe(false)
-    const stillB = await tabs.agentCall(ctx('run-b'), b.id, 'observe', { includeScreenshot: false }) as { url: string }
-    expect(new URL(stillB.url).pathname).toBe('/login')
-    await tabs.agentCloseTab(ctx('run-b'), b.id)
+    if (!tabs.inventory(desk).safeTabClose) {
+      // An older worker closes a page without asking it: no pilot close goes through.
+      await expect(tabs.closeTab(desk, draft.id)).rejects.toMatchObject({ code: 'unsupported' })
+      await expect(tabs.agentCloseTab(ctx('run-b'), own.id)).rejects.toMatchObject({ code: 'unsupported' })
+      expect(tabs.inventory(desk).tabs).toHaveLength(2)
+      return
+    }
+    await expect(tabs.agentCloseTab(ctx('run-b'), own.id)).resolves.toMatchObject({ closed: true })
     await tabs.endRun('run-b')
-    expect(tabs.inventory(desk)).toMatchObject({ running: true, tabs: [{ id: a.id, status: 'live' }] })
-  }, 60_000)
+    // The last page has a draft: the close is refused by the page, the browser keeps running, the page stays.
+    await expect(tabs.closeTab(desk, draft.id)).resolves.toMatchObject({ closed: false, reason: 'beforeunload' })
+    expect(tabs.inventory(desk)).toMatchObject({ running: true, tabs: [{ id: draft.id, closePrompt: { reason: 'beforeunload' } }] })
+    // Stay, unheld: the page is still there and takes typing.
+    await expect(tabs.answerClosePrompt(desk, draft.id, false)).resolves.toMatchObject({ closed: false })
+    const again = await tabs.takeControl(desk, draft.id)
+    await tabs.personInput(desk, draft.id, { holdToken: again.holdToken, generation: again.tab.generation, params: { input: { kind: 'type', text: 'X' } } })
+    await expect.poll(() => site.typed.get('draft'), { timeout: 5_000 }).toBe('personX')
+    await tabs.releaseControl(desk, draft.id, again.holdToken)
+    // Leave: the page goes, and with it the browser.
+    await expect(tabs.closeTab(desk, draft.id)).resolves.toMatchObject({ closed: false, reason: 'beforeunload' })
+    await tabs.answerClosePrompt(desk, draft.id, true).catch(() => undefined)
+    await expect.poll(async () => { await tabs.reconcile(OWNER.ownerId); return tabs.inventory(desk).tabs.length }, { timeout: 10_000 }).toBe(0)
+    expect(tabs.inventory(desk).running).toBe(false)
+  }, 90_000)
 })
