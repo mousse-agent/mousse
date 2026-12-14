@@ -114,6 +114,8 @@ beforeEach(() => {
   root = createRoot(host)
 })
 
+afterEach(async () => { (await import('../../src/renderer/components/bots/BotSidePanel')).forgetBotSides() })
+
 afterEach(() => {
   act(() => root.unmount())
   host.remove()
@@ -212,5 +214,123 @@ describe("a bot's tabs in the one app panel", () => {
     expect(host.querySelector('.bot-panel-slot')).toBeNull()
     expect(host.querySelector('aside.bot-side')).toBeNull()
     expect(usePanelTargetStore.getState().bot?.botId).toBe('noobesh')
+  })
+
+  it('a close answered after the person moved to a draft leaves focus in the draft', async () => {
+    await open()
+    await click(button('Show side panel'))
+    let release!: () => void
+    closeGate = new Promise((resolve) => { release = resolve })
+    const close = button('Close Docs', panel()!)!
+    close.focus()
+    await click(close)
+    expect(names()).toContain('Docs')
+    const draft = document.createElement('textarea')
+    host.appendChild(draft)
+    draft.focus()
+    await act(async () => { release(); await closeGate })
+    await settle()
+    expect(names()).toEqual(['Mail'])
+    expect(document.activeElement).toBe(draft)
+  })
+
+  it('a close answered while focus is still on it moves focus to the tab shown next', async () => {
+    await open()
+    await click(button('Show side panel'))
+    let release!: () => void
+    closeGate = new Promise((resolve) => { release = resolve })
+    const close = button('Close Docs', panel()!)!
+    close.focus()
+    await click(close)
+    await act(async () => { release(); await closeGate })
+    await settle()
+    expect(names()).toEqual(['Mail'])
+    expect(document.activeElement).toBe(tabButton('Mail'))
+  })
+
+  it('a cancelled close leaves no claim on focus: a later close from elsewhere moves nothing', async () => {
+    await open()
+    await click(button('Show side panel'))
+    closeAnswer = 'stay'
+    const close = button('Close Docs', panel()!)!
+    close.focus()
+    await click(close)
+    expect(names()).toEqual(['Mail', 'Docs'])
+    const draft = document.createElement('textarea')
+    host.appendChild(draft)
+    draft.focus()
+    closeAnswer = 'confirm'
+    await act(async () => { await useBotBrowserStore.getState().tab(noobesh.id, { op: 'close', tabId: 'docs' }) })
+    await settle()
+    expect(names()).toEqual(['Mail'])
+    expect(document.activeElement).toBe(draft)
+  })
+
+  it('a refused close keeps its tab and leaves the panel on the tab the person moved to', async () => {
+    await open()
+    await click(button('Show side panel'))
+    await addPanel('Files')
+    await click(tabButton('Mail'))
+    let refuse!: (error: Error) => void
+    closeGate = new Promise((_resolve, reject) => { refuse = reject })
+    await click(button('Close Docs', panel()!))
+    await click(tabButton('Files'))
+    await act(async () => { refuse(new Error('Offline')); await closeGate!.catch(() => {}) })
+    await settle()
+    expect(names()).toContain('Docs')
+    expect(current()).toBe('Files')
+  })
+
+  it('a close answered after the chat moved to another bot changes nothing there', async () => {
+    const other = summary('quiet', { name: 'Quiet' })
+    await open()
+    fake.bots = [...fake.bots, other]
+    await act(async () => { await useBotsStore.getState().refresh() })
+    await click(button('Show side panel'))
+    let release!: () => void
+    closeGate = new Promise((resolve) => { release = resolve })
+    await click(button('Close Mail', panel()!))
+    await act(async () => useChatsStore.getState().openBot(other.id))
+    await settle()
+    const before = { open: usePanelTargetStore.getState().bot?.open, names: names() }
+    await act(async () => { release(); await closeGate })
+    await settle()
+    expect(usePanelTargetStore.getState().bot?.botId).toBe('quiet')
+    expect({ open: usePanelTargetStore.getState().bot?.open, names: names() }).toEqual(before)
+  })
+
+  it('the Add panel menu goes when the panel is closed from the keyboard', async () => {
+    await open()
+    await click(button('Show side panel'))
+    await click(button('Add panel', panel()!))
+    expect(menuRow('Files')).toBeDefined()
+    await click(button('Hide side panel'))
+    expect(panel()).toBeNull()
+    expect(menuRow('Files')).toBeUndefined()
+  })
+
+  it('keeps each bot\'s panel and tab per profile when the person goes to another bot or profile and back', async () => {
+    const other = summary('quiet', { name: 'Quiet' })
+    await open()
+    fake.bots = [...fake.bots, other]
+    await act(async () => { await useBotsStore.getState().refresh() })
+    await click(button('Show side panel'))
+    await addPanel('Files')
+    expect(current()).toBe('Files')
+    await act(async () => useChatsStore.getState().openBot(other.id))
+    await settle()
+    // Quiet opens as it was left: never opened, so closed.
+    expect(panel()).toBeNull()
+    await act(async () => useChatsStore.getState().openBot(noobesh.id))
+    await settle()
+    expect(current()).toBe('Files')
+    expect(names()).toEqual(['Mail', 'Docs', 'Files'])
+    // Another profile has its own state for the same bot.
+    await act(async () => useAppStore.setState({ profileId: 'p2' }))
+    await settle()
+    expect(panel()).toBeNull()
+    await act(async () => useAppStore.setState({ profileId: 'p1' }))
+    await settle()
+    expect(current()).toBe('Files')
   })
 })

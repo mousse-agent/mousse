@@ -97,6 +97,8 @@ beforeEach(() => {
   root = createRoot(host)
 })
 
+afterEach(async () => { (await import('../../src/renderer/components/bots/BotSidePanel')).forgetBotSides() })
+
 afterEach(() => {
   act(() => root.unmount())
   host.remove()

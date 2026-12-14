@@ -36,7 +36,7 @@ export interface PanelStripTab {
  * next once it is gone (a close the target must confirm first included); + opens the target's menu, which Escape, a
  * press outside or a window resize dismisses.
  */
-export function PanelTabStrip<T extends PanelStripTab>({ tabs, label, onSelect, onClose, menu, className }: {
+export function PanelTabStrip<T extends PanelStripTab>({ tabs, label, onSelect, onClose, menu, className, active = true }: {
   tabs: readonly T[]
   /** The strip's accessible name. */
   label: string
@@ -45,6 +45,8 @@ export function PanelTabStrip<T extends PanelStripTab>({ tabs, label, onSelect, 
   /** The + menu's rows; `close` dismisses the menu. None: no + button. */
   menu?: (close: () => void) => ReactNode
   className?: string
+  /** False while the panel is closed or hidden: an open menu goes with it. */
+  active?: boolean
 }) {
   const [menuOpen, setMenuOpen] = useState(false)
   const [menuPosition, setMenuPosition] = useState({ top: 0, left: 0 })
@@ -59,6 +61,8 @@ export function PanelTabStrip<T extends PanelStripTab>({ tabs, label, onSelect, 
     addButtonRef.current?.focus()
   }, [])
   const onMenuKeyDown = useMenuKeyboard(menuRef, closeMenu)
+  // The panel closing (from the keyboard too) or giving way to another target takes the menu with it.
+  useEffect(() => { if (!active) setMenuOpen(false) }, [active])
 
   useEffect(() => {
     if (!menuOpen) return
@@ -94,6 +98,10 @@ export function PanelTabStrip<T extends PanelStripTab>({ tabs, label, onSelect, 
     const key = closingKey.current
     if (!key || itemKeys.split('\n').includes(key)) return
     closingKey.current = null
+    // A close the target answered later: focus moves only if it is still lost (the closed tab took it), never from
+    // wherever the person went meanwhile (a draft).
+    const focused = document.activeElement
+    if (focused && focused !== document.body && !stripRef.current?.contains(focused)) return
     const next = activeKey ? tabSelect(activeKey) : undefined
     if (next) next.focus()
     else stripRef.current?.focus()
@@ -120,6 +128,7 @@ export function PanelTabStrip<T extends PanelStripTab>({ tabs, label, onSelect, 
     if (target !== null) {
       event.preventDefault()
       const tab = tabs[target]!
+      closingKey.current = null
       onSelect(tab)
       tabSelect(tab.key)?.focus()
     } else if (event.key === 'Delete' && tabs[index]!.closable && tabs[index]!.closesWithDelete) {
@@ -132,7 +141,9 @@ export function PanelTabStrip<T extends PanelStripTab>({ tabs, label, onSelect, 
 
   return (
     <div className="header">
-    <nav ref={stripRef} className={`main-view-tabs${className ? ` ${className}` : ''}`} aria-label={label} tabIndex={-1}>
+    <nav ref={stripRef} className={`main-view-tabs${className ? ` ${className}` : ''}`} aria-label={label} tabIndex={-1}
+      // Focus leaving the strip ends a pending close's claim on it: a close cancelled or answered much later moves nothing.
+      onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) closingKey.current = null }}>
       {tabs.map((tab, index) => {
         const Icon = tab.icon
         const name = tab.detail ? `${tab.label} · ${tab.detail}` : tab.label
@@ -153,7 +164,7 @@ export function PanelTabStrip<T extends PanelStripTab>({ tabs, label, onSelect, 
               title={tab.title ?? tab.label}
               draggable={Boolean(tab.onDragStart)}
               onDragStart={tab.onDragStart}
-              onClick={() => onSelect(tab)}
+              onClick={() => { closingKey.current = null; onSelect(tab) }}
               onKeyDown={(event) => onTabKeyDown(event, index)}
             >
               <Icon size={14} strokeWidth={2} className="main-view-tab-icon" />

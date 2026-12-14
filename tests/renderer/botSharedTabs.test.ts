@@ -92,6 +92,8 @@ beforeEach(() => {
   root = createRoot(host)
 })
 
+afterEach(async () => { (await import('../../src/renderer/components/bots/BotSidePanel')).forgetBotSides() })
+
 afterEach(() => {
   act(() => root.unmount())
   host.remove()
@@ -268,6 +270,19 @@ describe("the preview of a bot's browser above its chat", () => {
     captureTab.mockClear()
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 1_700)) })
     expect(captureTab).not.toHaveBeenCalled()
+  })
+
+  it('asks for one picture at a time: the window showing again while one is under way starts no second', async () => {
+    const mail = opened('Mail')
+    let answer!: () => void
+    captureTab.mockImplementation(() => new Promise((resolve) => { answer = () => resolve(null) }))
+    await render()
+    await vi.waitFor(() => expect(captureTab).toHaveBeenCalledTimes(1))
+    for (let i = 0; i < 3; i += 1) act(() => { document.dispatchEvent(new Event('visibilitychange')) })
+    await flush()
+    expect(captureTab).toHaveBeenCalledTimes(1)
+    expect(captureTab).toHaveBeenCalledWith(mail)
+    await act(async () => answer())
   })
 
   it('shows the newest tab with a page when the tab in front is blank, and Expand opens that very tab', async () => {

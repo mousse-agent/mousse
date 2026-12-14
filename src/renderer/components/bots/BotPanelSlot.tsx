@@ -8,5 +8,5 @@ import { useBotPanelTarget, usePanelTargetStore } from '../../stores/panelTarget
 export function BotPanelSlot() {
   const botTarget = useBotPanelTarget()
   const setSlot = useCallback((element: HTMLDivElement | null) => usePanelTargetStore.getState().setSlot(element), [])
-  return botTarget ? <div ref={setSlot} className="keep-mounted-pane bot-panel-slot" data-bot={botTarget} /> : null
+  return botTarget ? <div ref={setSlot} className="keep-mounted-pane bot-panel-slot" data-bot={botTarget.botId} /> : null
 }

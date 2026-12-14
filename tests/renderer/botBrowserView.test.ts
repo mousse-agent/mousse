@@ -149,6 +149,8 @@ beforeEach(() => {
   root = createRoot(host)
 })
 
+afterEach(async () => { (await import('../../src/renderer/components/bots/BotSidePanel')).forgetBotSides(); usePanelTargetStore.setState(usePanelTargetStore.getInitialState()) })
+
 afterEach(() => {
   act(() => root.unmount())
   host.remove()
@@ -274,7 +276,7 @@ describe('the bot browser preview', () => {
     expect(button('Show browser preview')).toBeUndefined()
   })
 
-  it('dismisses to a chip, reopens, and removes both when the browser closes', async () => {
+  it('dismisses to a chip, reopens, and removes both while the browser is closed', async () => {
     await open()
     await click(button('Dismiss browser preview'))
     expect(button("Expand Noobesh's browser")).toBeUndefined()
@@ -292,10 +294,10 @@ describe('the bot browser preview', () => {
     await act(async () => { await useBotBrowserStore.getState().load(noobesh.id, false) })
     expect(button('Show browser preview')).toBeUndefined()
     expect(button("Expand Noobesh's browser")).toBeUndefined()
-    // Opened again, it shows by itself.
+    // Opened again, the dismissal still holds on this desktop until the side panel opens and closes.
     browser = { ...browser, open: true }
     await act(async () => { await useBotBrowserStore.getState().load(noobesh.id, false) })
-    expect(button('Dismiss browser preview')).toBeDefined()
+    expect(button('Show browser preview')?.textContent).toBe('Browser')
   })
 
   it('dismissing the preview only hides it on this desktop: no tab closes, and opening the side panel\'s browser ends the dismissal', async () => {
@@ -1543,8 +1545,11 @@ describe('the browser of a bot on another computer', () => {
     await act(async () => {})
     if (lives.offline) {
       expect(button("Expand Art helper's browser")).toBeUndefined()
-      await click(button('Show side panel'))
-      await click(button('Browser'))
+      // Its panel comes back as it was left in this profile; a first visit opens it on Browser.
+      if (button('Show side panel')) {
+        await click(button('Show side panel'))
+        await click(button('Browser'))
+      }
     } else {
       await click(button("Expand Art helper's browser"))
     }

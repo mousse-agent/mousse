@@ -29,12 +29,9 @@ function pageAddress(url: string | undefined): URL | undefined {
   }
 }
 
-// A dismissal is the bot's (its panel target's), whichever page the preview showed: it holds when the owner leaves the
-// chat, until the bot's side panel opens and closes again (panelTargetStore), or a watched browser closes.
-useBotBrowserStore.subscribe(({ views }) => {
-  const { previewDismissed, showPreview } = usePanelTargetStore.getState()
-  for (const botId of Object.keys(previewDismissed)) if (views[botId] && !views[botId]!.open) showPreview(botId)
-})
+// A dismissal is the bot's (its panel target's) on this desktop, whichever page the preview showed: it holds when the
+// owner leaves the chat or the browser closes and opens again, until the bot's side panel opens and closes
+// (panelTargetStore), or the owner shows the preview again.
 
 /** The bot's side panel is open (any of its tabs): the preview gives way to it, and takes no pictures meanwhile. */
 const usePanelOpen = (botId: string) => usePanelTargetStore((s) => s.bot?.botId === botId && s.bot.open)
@@ -111,10 +108,19 @@ function useTabPicture(tabId: string | undefined): (InAppBrowserThumbnail & { at
     const capture = window.mousse?.inAppBrowser?.captureTab
     if (!tabId || !capture) return
     let disposed = false
+    // One capture at a time: the window showing again while one is under way waits for it.
+    let busy = false
     let timer: ReturnType<typeof setTimeout> | undefined
     const kept = tabPictures.get(tabId)
     if (kept) setPicture(kept)
     const take = async () => {
+      if (busy || disposed) return
+      busy = true
+      try { await takeOnce() } finally { busy = false }
+      // A window out of sight asks for none until it shows again.
+      if (!disposed && document.visibilityState === 'visible') timer = setTimeout(() => void take(), TAB_PICTURE_MS)
+    }
+    const takeOnce = async () => {
       // A tab out of sight is not drawn: no picture is asked of it (the last one stays).
       const webview = document.querySelector(`webview[data-browser-tab-id="${CSS.escape(tabId)}"]`)
       const hidden = webview instanceof HTMLElement && webview.checkVisibility?.({ visibilityProperty: true }) === false
@@ -130,12 +136,11 @@ function useTabPicture(tabId: string | undefined): (InAppBrowserThumbnail & { at
           setPicture(next)
         }
       }
-      // A window out of sight asks for none until it shows again.
-      if (!disposed && document.visibilityState === 'visible') timer = setTimeout(() => void take(), TAB_PICTURE_MS)
     }
     const onVisible = () => {
       if (document.visibilityState !== 'visible' || disposed) return
       if (timer) clearTimeout(timer)
+      timer = undefined
       void take()
     }
     document.addEventListener('visibilitychange', onVisible)
