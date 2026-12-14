@@ -64,6 +64,20 @@ export function fail(code: ConstructorParameters<typeof NetError>[0], message: s
   throw new NetError(code, message)
 }
 
+/**
+ * The profile's `net/` folder, refused when it is a link or resolves outside the profile, so one profile never reads
+ * or writes another's network storage. `create: false` leaves a missing folder alone and returns undefined.
+ */
+export function netDirectory(profileDir: string, create = true): string | undefined {
+  const directory = join(realpathSync(resolve(profileDir)), 'net')
+  if (existsSync(directory) && lstatSync(directory).isSymbolicLink())
+    fail('forbidden', 'Net storage cannot be a symlink.')
+  if (create) mkdirSync(directory, { recursive: true, mode: 0o700 })
+  else if (!existsSync(directory)) return undefined
+  if (realpathSync(directory) !== directory) fail('forbidden', 'Net storage escaped the profile.')
+  return directory
+}
+
 /** One connection and one transaction boundary for every participating ledger. */
 export class NetDatabase {
   readonly database: DatabaseSync
@@ -82,13 +96,7 @@ export class NetDatabase {
   constructor(options: DatabaseOptions) {
     this.clock = options.clock ?? systemClock
     this.fault = options.fault
-    const profile = realpathSync(resolve(options.profileDir))
-    this.directory = join(profile, 'net')
-    if (existsSync(this.directory) && lstatSync(this.directory).isSymbolicLink())
-      fail('forbidden', 'Net storage cannot be a symlink.')
-    mkdirSync(this.directory, { recursive: true, mode: 0o700 })
-    if (realpathSync(this.directory) !== this.directory)
-      fail('forbidden', 'Net storage escaped the profile.')
+    this.directory = netDirectory(options.profileDir)!
     this.path = join(this.directory, 'net.db')
     if (existsSync(join(this.directory, 'storage-corrupt-fence')))
       fail(

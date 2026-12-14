@@ -168,6 +168,7 @@ import {
   type IntegrationRuntimeContext
 } from './integrations/profileContext'
 import { NetService } from './net/NetService'
+import { ComputerIdentity } from './identity/computer'
 import { mousseIdNetModule } from './net/plus'
 import { BridgeProfileService } from './bridge/BridgeProfileService'
 import { PeerDirectory } from './bridge/peers'
@@ -422,6 +423,8 @@ export class MmsProfileServices {
   /** The automations of the user's other computers, for windows' Automations page. Set and cleared with `threadRouter`. */
   remoteAutomations?: RemoteAutomationsPort
   readonly net: NetService
+  /** This computer's key and id, loaded at startup whether or not networking is on. */
+  readonly computer: ComputerIdentity
   /** The engine side of networking (Phase 1a): pairings and their sessions, with or without v1. */
   readonly netEngine: NetEngineService
   /** The other computers Bridge reaches, over v1 (while on) and engine pairings. */
@@ -1838,8 +1841,16 @@ export class MmsProfileServices {
     })
 
     let netDomainClosed = false
+    // This computer's id, made or loaded now: links need it with networking off too (`docs/plans/computer-ids.md`).
+    this.computer = new ComputerIdentity({ profileDir: this.homeDir })
+    try {
+      this.computer.load()
+    } catch (error) {
+      console.warn('Computer identity could not be loaded', { error: error instanceof Error ? error.message : String(error) })
+    }
     this.net = new NetService({
       profileDir: this.homeDir,
+      computer: this.computer,
       editorSsh: { home: homedir(), mousseHome: this.installationHome, profile: this.profileId },
       selfUpdate: () => readSelfUpdateReport(this.installationHome),
       remoteUpdates: remoteUpdatesFor(this.installationHome),
