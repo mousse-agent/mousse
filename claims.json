@@ -198,6 +198,17 @@
       "expiresAt": "2026-12-14T21:32:11.467Z"
     },
     {
+      "task": "issue-3182-thread-tab-route",
+      "session": "animatrix-k-8665aa",
+      "machine": "animatrix-k",
+      "branch": "issue-3182-thread-tab-route",
+      "paths": [
+        "src/shared/browser/watched.ts"
+      ],
+      "claimedAt": "2026-12-14T19:44:14.665Z",
+      "expiresAt": "2026-12-14T21:44:14.665Z"
+    },
+    {
       "task": "mousse/browser-unify-cross-device-thread-interaction",
       "session": "animatrix-k-e0bc6b",
       "machine": "animatrix-k",
