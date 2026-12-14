@@ -129,6 +129,21 @@ describe('a bot\'s in-app tab in its list entry', () => {
     expect(entry().browser).toEqual({ title: 'Shop', site: 'shop.example.com' })
   })
 
+  it('names no tab its owner took back from the bot, and names it again once shared back', async () => {
+    register('tab_bot')
+    browser.setBotTab({ uiTabId: 'tab_bot', page: { title: 'Bank', site: 'bank.example.com' } }, owner)
+    await settle()
+    expect(entry().browser).toEqual({ title: 'Bank', site: 'bank.example.com' })
+    changed.length = 0
+    browser.setBotTab({ uiTabId: 'tab_bot', kept: true }, owner)
+    await settle()
+    expect(entry().browser).toBeUndefined()
+    expect(changed).toEqual([{ botId }])
+    browser.setBotTab({ uiTabId: 'tab_bot', kept: false }, owner)
+    await settle()
+    expect(entry().browser).toEqual({ title: 'Bank', site: 'bank.example.com' })
+  })
+
   it('sends the list once for a burst of title changes, and not at all for a report that changes nothing', async () => {
     register('tab_bot')
     await settle()
@@ -164,10 +179,17 @@ describe('a bot\'s browser without a window in its list entry', () => {
           live.add(sessionId)
           pages[sessionId] = { url: String(args?.url), title: '' }
         }
+        // The browser closes its only tab, as the worker does: the session stays open, with no tab.
+        if (name === 'browser_tabs' && args?.operation === 'close') {
+          delete pages[sessionId]
+          return { ok: true, value: {} }
+        }
         if (name === 'browser_act') pages[sessionId] = { url: 'https://shop.example.com/cart?id=42', title: 'Your cart' }
         const page = pages[sessionId]!
-        return { ok: true, value: { ...(name === 'browser_open' ? { session: { id: sessionId } as never } : {}),
-          observation: { sessionId, tabId: 'tab_1', url: page.url, title: page.title, warnings: [] } as never } }
+        const observation = { sessionId, tabId: 'tab_1', url: page.url, title: page.title, warnings: [] } as never
+        // An action's page comes back in its result, as the session manager answers it.
+        if (name === 'browser_act') return { ok: true, value: { action: { requestId: 'act', outcome: 'succeeded', dispatched: true, artifactIds: [], observation } as never } }
+        return { ok: true, value: { ...(name === 'browser_open' ? { session: { id: sessionId } as never } : {}), observation } }
       },
       sessions: {
         listThreadSessions: () => [...live].map((id) => ({ id, backend: 'managed-chromium', lifecycle: 'ready' })),
@@ -199,5 +221,16 @@ describe('a bot\'s browser without a window in its list entry', () => {
     await settle()
     expect(h.tabs.listed('bot_1')).toBeUndefined()
     expect(h.said).toEqual(['bot_1', 'bot_1', 'bot_1'])
+  })
+
+  it('names nothing once the run closes the tab it named, while its session stays open', async () => {
+    const h = headless()
+    await h.call('browser_open', { url: 'https://news.example.org/today' })
+    await settle()
+    expect(h.tabs.listed('bot_1')).toEqual({ title: '', site: 'news.example.org' })
+    await h.call('browser_tabs', { sessionId: 'session_1', operation: 'close', tabId: 'tab_1' })
+    await settle()
+    expect(h.tabs.listed('bot_1')).toBeUndefined()
+    expect(h.said).toEqual(['bot_1', 'bot_1'])
   })
 })

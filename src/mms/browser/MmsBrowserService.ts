@@ -359,7 +359,8 @@ export class MmsBrowserService {
         this.attached.forgetSession(sessionId)
       }
     }
-    this.botTabsChanged(next.botHomeThreadId)
+    // Only a real change is told: a page reported again unchanged sends the bots list nothing.
+    if (next.blank !== live.blank || next.kept !== live.kept || JSON.stringify(next.page ?? null) !== JSON.stringify(live.page ?? null)) this.botTabsChanged(next.botHomeThreadId)
     return { ok: true }
   }
 

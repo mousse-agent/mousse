@@ -21,7 +21,10 @@ import { botTabPage } from '../../shared/browser/host'
 
 /** How wide the chat's preview picture of a bot's tab is, at most (`captureTab`). */
 const THUMBNAIL_WIDTH = 480
-/** How long a bot tab's page settles before its title and host go to the daemon: a loading page sets its title several times. */
+/**
+ * How often, at most, a bot tab's title and host go to the daemon: a loading page sets its title several times, and a
+ * page that keeps changing its title is still told, once per this time.
+ */
 export const BOT_PAGE_SETTLE_MS = 250
 /** The page events after which a bot tab's title or host may have changed. */
 const BOT_PAGE_EVENTS = ['page-title-updated', 'did-navigate', 'did-navigate-in-page'] as const
@@ -59,6 +62,9 @@ interface Registration {
   kept?: boolean
   /** A bot's tab: the page last told the daemon (`reportBotPage`), so an unchanged one is not told again. */
   botPage?: string
+  /** A page report is on its way; `botPageAgain`: the page changed meanwhile, and is told once it settled. */
+  botPageSending?: boolean
+  botPageAgain?: boolean
   /** Who is using the tab: the person's input in it and around it, and the agent's steps. */
   readonly activity: TabActivity
   readonly stopActivity: Array<() => void>
@@ -408,8 +414,9 @@ export class AttachedBrowserHost {
   }
 
   /**
-   * A bot tab's title and host go to the daemon (`browser.attachments.botTab` `page`) once its page settles after it
-   * navigates or retitles, for the bot's entry in the bots list. Returns the stop.
+   * A bot tab's title and host go to the daemon (`browser.attachments.botTab` `page`) after it navigates or retitles,
+   * at most once per `BOT_PAGE_SETTLE_MS` and as it is at the end of that time, for the bot's entry in the bots list.
+   * Returns the stop.
    */
   private watchBotPage(record: Registration): () => void {
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -430,18 +437,32 @@ export class AttachedBrowserHost {
     }
   }
 
-  /** Tells the daemon the bot tab's page when it changed since it was last told. */
+  /**
+   * Tells the daemon the bot tab's page when it changed since it was last told. One report at a time per tab: a change
+   * while one is on its way is told once it settled, so the daemon keeps the page the window reported last.
+   */
   private reportBotPage(record: Registration): void {
+    if (record.botPageSending) {
+      record.botPageAgain = true
+      return
+    }
     const { guest, sender } = record
     if (record.stopping || !record.artifactRoot || guest.isDestroyed() || sender.isDestroyed() || !sameBinding(this.connection.binding(sender.id), record.binding)) return
     const page = botTabPage(guest.getURL(), guest.getTitle())
     const said = JSON.stringify(page)
     if (said === record.botPage) return
     record.botPage = said
+    record.botPageSending = true
     const operation = this.connection.request(sender, 'browser.attachments.botTab', { uiTabId: record.uiTabId, page } satisfies BrowserAttachmentBotTabParams)
     record.pending.add(operation)
     // Told again at its next change: a report that failed is forgotten, so it is not taken as said.
-    void operation.catch(() => { if (record.botPage === said) record.botPage = undefined }).finally(() => record.pending.delete(operation))
+    void operation.catch(() => { if (record.botPage === said) record.botPage = undefined }).finally(() => {
+      record.pending.delete(operation)
+      record.botPageSending = false
+      if (!record.botPageAgain) return
+      record.botPageAgain = false
+      this.reportBotPage(record)
+    })
   }
 
   /**

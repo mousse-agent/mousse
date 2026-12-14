@@ -118,8 +118,8 @@ interface RunBrowser {
   /** Its sessions, and the first tab of each. */
   sessions: Map<string, { headless: boolean; tabId?: string }>
   ended: boolean
-  /** The page its browser without a window shows, as its last call that observed it said, in that session. */
-  headlessPage?: { sessionId: string; page: BotBrowserTabSummary }
+  /** The page its browser without a window shows, in that session and tab, as its last call that showed it said. */
+  headlessPage?: { sessionId: string; tabId?: string; page: BotBrowserTabSummary }
 }
 
 interface BotState {
@@ -211,8 +211,7 @@ export class BotTabs implements BotBrowserHost {
   private readonly policies = new ExecutionPolicyService()
   private setup: BotBrowserSetup | undefined
   private changed: ((botId: string) => void) | undefined
-  /** What the bots list was last told of each bot's tab (`listed`), and the changes waiting to be told. */
-  private readonly listedSaid = new Map<string, string>()
+  /** The bots whose tab changed, waiting to be told to the bots list. */
   private readonly listedPending = new Map<string, ReturnType<typeof setTimeout>>()
 
   constructor(private readonly options: BotTabsOptions) {}
@@ -275,24 +274,21 @@ export class BotTabs implements BotBrowserHost {
         if (open) return { ...open.page }
       }
     }
-    const tabs = browser.botTabStates(homeThreadId)
+    // A tab its owner took back is theirs, not the bot's: its views no longer follow it, and neither does its list entry.
+    const tabs = browser.botTabStates(homeThreadId).filter((candidate) => !candidate.kept)
     const tab = tabs.find((candidate) => candidate.front) ?? tabs[tabs.length - 1]
     return tab ? { title: tab.page?.title ?? '', site: tab.page?.site ?? '' } : undefined
   }
 
-  /** The bots list hears the bot's tab changed, once it settles, when what `listed` says is not what it was last told. */
+  /**
+   * The bots list hears the bot's tab changed, at most once per settle time however often it changes. Its sources say
+   * only real changes (the window's report and `noteHeadlessPage` drop an unchanged page), and the lists drop an unchanged
+   * row, so the list is never told less than what consumers last saw.
+   */
   private listedChanged(botId: string): void {
     if (!this.changed || this.listedPending.has(botId)) return
     const timer = setTimeout(() => {
       this.listedPending.delete(botId)
-      let said: string
-      try {
-        said = JSON.stringify(this.listed(botId) ?? null)
-      } catch {
-        return
-      }
-      if (this.listedSaid.get(botId) === said) return
-      this.listedSaid.set(botId, said)
       try {
         this.changed?.(botId)
       } catch {
@@ -303,13 +299,27 @@ export class BotTabs implements BotBrowserHost {
     this.listedPending.set(botId, timer)
   }
 
-  /** Notes the page a call of the run's browser without a window observed, for the bots list. */
-  private noteHeadlessPage(state: BotState, run: RunBrowser, sessionId: string | undefined, output: BrowserToolOutput): void {
-    const observation = output.observation
-    if (!sessionId || !observation || run.sessions.get(sessionId)?.headless !== true) return
-    const page = botTabPage(typeof observation.url === 'string' ? observation.url : undefined, typeof observation.title === 'string' ? observation.title : undefined)
-    run.headlessPage = { sessionId, page }
-    this.listedChanged(state.botId)
+  /**
+   * Notes the page a call of the run's browser without a window showed, for the bots list: what it observed (an action's
+   * observation too), the tab `browser_tabs` opened, switched to or left in front, and none once the noted tab closed.
+   */
+  private noteHeadlessPage(state: BotState, run: RunBrowser, sessionId: string | undefined, output: BrowserToolOutput, name: BrowserAutomationTool, params: Record<string, unknown>): void {
+    if (!sessionId || run.sessions.get(sessionId)?.headless !== true) return
+    const pageOf = (tab: { tabId?: string; url?: unknown; title?: unknown }) => ({ sessionId, ...(tab.tabId ? { tabId: tab.tabId } : {}),
+      page: botTabPage(typeof tab.url === 'string' ? tab.url : undefined, typeof tab.title === 'string' ? tab.title : undefined) })
+    const observation = output.observation ?? output.action?.observation
+    const noted = run.headlessPage?.sessionId === sessionId ? run.headlessPage : undefined
+    let next: RunBrowser['headlessPage'] | null | undefined
+    if (observation) next = pageOf(observation)
+    else if (output.tab) next = pageOf({ tabId: output.tab.id, url: output.tab.url, title: output.tab.title })
+    else if (output.tabs) {
+      const shown = output.tabs.find((tab) => tab.active) ?? output.tabs.find((tab) => tab.id === noted?.tabId) ?? output.tabs[output.tabs.length - 1]
+      next = shown ? pageOf({ tabId: shown.id, url: shown.url, title: shown.title }) : null
+    } else if (name === 'browser_tabs' && params.operation === 'close' && (params.tabId === undefined || params.tabId === noted?.tabId)) next = null
+    if (next === undefined) return
+    const before = JSON.stringify(run.headlessPage?.page ?? null)
+    run.headlessPage = next ?? undefined
+    if (JSON.stringify(next?.page ?? null) !== before) this.listedChanged(state.botId)
   }
 
   // -- the bot's runs
@@ -479,9 +489,7 @@ export class BotTabs implements BotBrowserHost {
       } catch (error) {
         throw sessionGone(error)
       }
-      this.noteHeadlessPage(state, run, typeof params.sessionId === 'string' ? params.sessionId : output.observation?.sessionId, output)
-      // A session the bot closed may have been the one its list entry named.
-      if (name === 'browser_tabs' && params.operation === 'close') this.listedChanged(state.botId)
+      this.noteHeadlessPage(state, run, typeof params.sessionId === 'string' ? params.sessionId : output.observation?.sessionId, output, name, params)
       // The window closes the tab a moment after the session lets it go: checked before the bot hears it closed.
       if (before?.size) await this.confirmTabClosed(state, before, signal)
       return output
@@ -534,7 +542,7 @@ export class BotTabs implements BotBrowserHost {
     const context: BrowserToolContext = { ...original, signal, target: { backend: 'managed-chromium' } }
     const output = unwrap(await browser.dispatch(context, name, params))
     if (output.session) run.sessions.set(output.session.id, { headless: true })
-    this.noteHeadlessPage(state, run, output.session?.id ?? output.observation?.sessionId, output)
+    this.noteHeadlessPage(state, run, output.session?.id ?? output.observation?.sessionId, output, name, params)
     return output.observation ? { ...output, observation: { ...output.observation, warnings: [...(output.observation.warnings ?? []), BOT_HEADLESS_NOTE] } } : output
   }
 

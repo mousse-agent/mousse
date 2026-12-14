@@ -67,7 +67,8 @@ function asBotPage(value: unknown): BrowserAttachmentBotPage {
   if (Object.keys(page).some((key) => key !== 'title' && key !== 'site')) throw new DomainRpcError('invalid_params', 'Invalid page')
   const { title, site } = page
   if (typeof title !== 'string' || title.length > MAX_BOT_TAB_TITLE || /\0/.test(title)) throw new DomainRpcError('invalid_params', 'Invalid page title')
-  if (typeof site !== 'string' || site.length > MAX_BOT_TAB_SITE || /[\s/\\?#@\0]/.test(site)) throw new DomainRpcError('invalid_params', 'Invalid page site')
+  // A host alone: a name, or an IPv6 address in brackets; never a scheme, a port, a path or a sign-in.
+  if (typeof site !== 'string' || site.length > MAX_BOT_TAB_SITE || (site !== '' && !/^(?:[a-z0-9_-]+(?:\.[a-z0-9_-]+)*\.?|\[[0-9a-f:.]+\])$/i.test(site))) throw new DomainRpcError('invalid_params', 'Invalid page site')
   return { title, site }
 }
 

@@ -94,7 +94,7 @@ class Contents extends EventEmitter {
 
 describe('main keeps a bot\'s tab in its home thread', () => {
   const page = (title: string) => ({ url: 'http://127.0.0.1/page', title, nameValue: '', result: '', posts: 0, cookie: '', destroyed: false, loaderId: title, frameId: title })
-  async function window() {
+  async function window(gate?: { botTab?: () => Promise<void> }) {
     const artifactRoot = await mkdtemp(join(tmpdir(), 'mousse-bot-host-'))
     roots.push(artifactRoot)
     const binding = { profileId: PROFILE, epoch: 7 }
@@ -110,6 +110,7 @@ describe('main keeps a bot\'s tab in its home thread', () => {
           registrations.set(params.uiTabId, params)
           return { ...params, profileId: binding.profileId, profileEpoch: binding.epoch, artifactRoot }
         }
+        if (method === 'browser.attachments.botTab') await gate?.botTab?.()
         return { ok: true }
       }
     }, { botHomeThreadOf: (guest) => botGuests.get(guest) })
@@ -253,6 +254,27 @@ describe('main keeps a bot\'s tab in its home thread', () => {
     ownTab.guest.emit('page-title-updated')
     await new Promise((resolve) => setTimeout(resolve, BOT_PAGE_SETTLE_MS + 100))
     expect(pageReports()).toHaveLength(2)
+    await w.host.shutdown()
+  })
+
+  it('sends a bot tab\'s page reports one at a time, so the last one the daemon gets is the page now', async () => {
+    let release!: () => void
+    let held = true
+    const w = await window({ botTab: () => (held ? new Promise<void>((resolve) => { release = resolve }) : Promise.resolve()) })
+    const reports = () => w.requests.filter(([method, params]) => method === 'browser.attachments.botTab' && (params as { page?: unknown }).page)
+      .map(([, params]) => (params as { page: { title: string } }).page.title)
+    const bot = await w.tab('local_bot', HOME, true)
+    // Its first report is on its way and not answered; the page changes twice meanwhile.
+    expect(reports()).toEqual(['local_bot'])
+    for (const title of ['Loading', 'Inbox']) {
+      bot.guest.page.title = title
+      bot.guest.emit('page-title-updated')
+      await new Promise((resolve) => setTimeout(resolve, BOT_PAGE_SETTLE_MS + 50))
+    }
+    expect(reports()).toEqual(['local_bot'])
+    held = false
+    release()
+    await vi.waitFor(() => expect(reports()).toEqual(['local_bot', 'Inbox']))
     await w.host.shutdown()
   })
 
