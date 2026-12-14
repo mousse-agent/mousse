@@ -319,10 +319,10 @@ function ThreadViewTabs() {
     <div className="header">
     <nav ref={stripRef} className="main-view-tabs" aria-label="Main area view" tabIndex={-1}>
       {items.map((item, index) => {
-        const document = item.view === 'documents' ? documents.find((tab) => tab.id === item.resourceId) : undefined
+        const shownDocument = item.view === 'documents' ? documents.find((tab) => tab.id === item.resourceId) : undefined
         // A document says what it is, as the Documents view's own strip did: an applet, a turn's diff, or Markdown.
         const Icon = item.everyThread ? BrowserTab : item.back ? ChevronLeft : item.view === 'files' && item.resourceId ? FileText
-          : document?.applet ? LayoutGrid : document?.turnFile ? GitCompare : TAB_ICONS[item.view]
+          : shownDocument?.applet ? LayoutGrid : shownDocument?.turnFile ? GitCompare : TAB_ICONS[item.view]
         const dirty = item.view === 'files' && item.resourceId && dirtyPaths?.includes(item.resourceId)
         const selected = active(item)
         const name = item.detail ? `${item.label} · ${item.detail}` : item.label
@@ -362,7 +362,11 @@ function ThreadViewTabs() {
                 type="button"
                 className="main-view-tab-close"
                 aria-label={`Close ${name}`}
-                onClick={() => close(item)}
+                onClick={(event) => {
+                  // Focus in the tab (its close button pressed by keyboard, or clicked) moves to the tab shown next.
+                  if (event.currentTarget.closest('.main-view-tab')?.contains(document.activeElement)) closeFocused(item)
+                  else close(item)
+                }}
               >
                 <X size={12} strokeWidth={2} />
               </button>

@@ -441,6 +441,15 @@ describe('documents in the panel strip', () => {
     expect(document.activeElement).toBe(shown)
   })
 
+  it('moves focus to the tab shown next when a focused close button closes its document', () => {
+    openDocs()
+    const closeRecap = host.querySelector<HTMLButtonElement>('[aria-label="Close Recap"]')!
+    closeRecap.focus()
+    act(() => closeRecap.click())
+    expect(documentLabels()).toEqual(['Notes', 'Plan'])
+    expect(document.activeElement).toBe(host.querySelector('.main-view-tab.active .main-view-tab-select'))
+  })
+
   it('scrolls the strip to a document shown from elsewhere, without taking focus', () => {
     openDocs()
     const strip = host.querySelector<HTMLElement>('.main-view-tabs')!
