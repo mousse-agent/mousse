@@ -112,7 +112,8 @@ it('cancelling waiting schedule work takes the normal end path', async () => {
   f.host.changed = changed
   f.bots.removeSchedule(botId, a.scheduleId)
   expect(f.journal.some(event => event.kind === 'run_end' && event.activationId === row.id && event.text === 'schedule_removed')).toBe(true)
-  expect(browser).toHaveBeenCalledWith({ botId, activationId: row.id })
+  // A cancelled run is a stop: an open browser ask ends with it (#3160).
+  expect(browser).toHaveBeenCalledWith({ botId, activationId: row.id, stopped: true })
   expect(existsSync(turn.prepared.scratch)).toBe(false)
   expect(changed).toHaveBeenCalledWith({ botId, activationId: row.id })
 })
