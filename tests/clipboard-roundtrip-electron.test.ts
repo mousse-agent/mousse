@@ -12,7 +12,7 @@ import { build } from 'esbuild'
 import electron from 'electron'
 import { expect, it } from 'vitest'
 
-type Case = { snapshot: boolean; ours: boolean; same: boolean; before: unknown; after: unknown }
+type Case = { snapshot: boolean; ours: boolean; before: unknown; after: unknown }
 
 it('keeps, replaces and puts back the real clipboard whole, and never keeps a private one', async () => {
   const directory = mkdtempSync(join(realpathSync(tmpdir()), 'mousse-clipboard-roundtrip-'))
@@ -29,13 +29,14 @@ it('keeps, replaces and puts back the real clipboard whole, and never keeps a pr
     expect(code, output).toBe(0)
     const evidence = JSON.parse(readFileSync(join(directory, 'evidence.json'), 'utf8')) as Record<string, Case> & { private?: { snapshot: boolean } }
     const names = ['text', 'html', 'rtf', 'png', ...(process.platform === 'linux' ? [] : ['bookmark'])]
+    // Every case at once, so one run shows every difference.
+    const found = Object.fromEntries(names.map((name) => [name, evidence[name]]))
     for (const name of names) {
-      const found = evidence[name]!
-      expect(found.snapshot, name).toBe(true)
-      expect(found.ours, name).toBe(true)
-      expect(found.after, name).toEqual(found.before)
-      expect(found.same, name).toBe(true)
+      const { snapshot, ours, before } = found[name]!
+      expect({ name, snapshot, ours }).toEqual({ name, snapshot: true, ours: true })
+      expect(before, `${name} was written`).not.toMatchObject({ formats: [] })
     }
+    expect(Object.fromEntries(names.map((name) => [name, found[name]!.after]))).toEqual(Object.fromEntries(names.map((name) => [name, found[name]!.before])))
     if (process.platform === 'win32') expect(evidence.private).toEqual({ snapshot: false })
   } finally {
     if (child && child.exitCode === null) child.kill()

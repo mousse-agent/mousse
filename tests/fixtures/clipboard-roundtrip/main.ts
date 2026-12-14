@@ -1,5 +1,4 @@
 import { app, BrowserWindow, nativeImage } from 'electron'
-import { isDeepStrictEqual } from 'node:util'
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { runWithoutGpu } from '../electronWithoutGpu.mjs'
@@ -38,7 +37,7 @@ async function main() {
       const ours = await clipboard.stillOurText('dictated text')
       if (snapshot) await clipboard.restore(snapshot)
       const after = readFormats()
-      evidence[name] = { snapshot: snapshot !== undefined, ours, same: isDeepStrictEqual(before, after), before, after }
+      evidence[name] = { snapshot: snapshot !== undefined, ours, before, after }
     }
     if (process.platform === 'win32') {
       // A password manager's copy: Windows apps mark it so clipboard readers leave it alone.

@@ -39,10 +39,6 @@ export function writeBitmap(image: NativeImage): void {
 /** Puts several formats on the clipboard at once, as another app would. */
 export function writeFormats(data: { text?: string; html?: string; rtf?: string; image?: NativeImage; bookmark?: string }): void {
   clipboard.clear()
-  if (data.bookmark !== undefined && data.text !== undefined && Object.keys(data).length === 2) {
-    clipboard.writeBookmark(data.bookmark, data.text)
-    return
-  }
   clipboard.write(data)
 }
 
