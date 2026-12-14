@@ -108,6 +108,12 @@ jobs:
             7z x "$($pair[1])-setup\`$PLUGINSDIR\app-64.7z" "-o$($pair[1])" -y | Out-Null
             if (-not (Test-Path "$($pair[1])\Mousse.exe")) { throw "No Mousse.exe in $($pair[1])" }
           }
+      - name: A larger desktop for the recording
+        continue-on-error: true
+        run: |
+          Set-DisplayResolution -Width 1280 -Height 1024 -Force
+          Add-Type -AssemblyName System.Windows.Forms
+          [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
       - name: Before (Electron 43 nightly)
         continue-on-error: true
         run: |

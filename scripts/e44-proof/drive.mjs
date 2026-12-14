@@ -210,7 +210,7 @@ async function stopRecording() {
   current.stdin.write('q')
   await new Promise((done) => { current.once('exit', done); setTimeout(done, 10000) })
   const gif = join(out, `${current.name}.gif`)
-  execFileSync(ffmpeg, ['-y', '-i', current.file, '-vf', 'fps=6,scale=960:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=128[p];[b][p]paletteuse=dither=bayer', gif])
+  execFileSync(ffmpeg, ['-y', '-i', current.file, '-vf', 'fps=6,scale=1024:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=128[p];[b][p]paletteuse=dither=bayer', gif])
   log('gif', gif)
 }
 
@@ -220,29 +220,44 @@ async function flows(label) {
   const page = await mainPage(app)
   await skipSetup(page)
   await openThread(page)
-  log('screen', win('screen'))
-  const appPid = app.process().pid
+  const [screenWidth, screenHeight] = win('screen').split('x').map(Number)
+  const split = Math.round(screenHeight * 0.64)
   // Mousse on top, Notepad below it: both show in the recording.
-  await app.evaluate(({ BrowserWindow }) => {
+  const placed = await app.evaluate(({ BrowserWindow }, size) => {
     const main = BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().endsWith('/renderer/index.html'))
     main.unmaximize()
-    main.setBounds({ x: 0, y: 0, width: 1024, height: 500 })
-  })
+    main.setBounds({ x: 0, y: 0, width: size.width, height: size.height })
+    return main.getBounds()
+  }, { width: screenWidth, height: split })
+  log('main window', placed)
+  const notepadTop = placed.y + placed.height
   const notepad = spawn('notepad.exe', [], { stdio: 'ignore' })
   await sleep(2000)
-  win('place', '*Notepad*', { X: 0, Y: 500, W: 1024, H: 260 })
+  win('place', '*Notepad*', { X: 0, Y: notepadTop, W: screenWidth, H: screenHeight - notepadTop - 48 })
+  const notepadPoint = { X: Math.round(screenWidth / 2), Y: Math.round(notepadTop + (screenHeight - notepadTop - 48) / 2) }
   const contentBounds = async () => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().endsWith('/renderer/index.html')).getContentBounds())
   async function realPoint(locator) {
     const box = await locator.boundingBox()
     const bounds = await contentBounds()
     return { X: Math.round(bounds.x + box.x + box.width / 2), Y: Math.round(bounds.y + box.y + box.height / 2) }
   }
-  async function clickNotepad() { win('click', '', { X: 500, Y: 640 }) }
+  async function clickNotepad() { win('click', '', notepadPoint) }
   async function clickComposer() { win('click', '', await realPoint(page.locator('textarea.composer-input').first())); await sleep(300) }
+  // Each attached picture: its name as shown, and the type and size of the bytes the composer holds.
   async function attachments() {
-    return page.evaluate(() => {
-      const root = document.querySelector('textarea.composer-input')?.closest('form, .composer, [class*="composer"]')?.parentElement ?? document.body
-      return [...root.querySelectorAll('[class*="attachment"], [class*="chip"]')].map((el) => ({ cls: el.className, text: el.textContent?.trim().slice(0, 80), title: el.getAttribute('title') ?? '' })).slice(0, 12)
+    return page.evaluate(async () => {
+      const row = document.querySelector('.composer-attachments-scroll')
+      if (!row) return []
+      const found = []
+      for (const tile of row.children) {
+        const img = tile.querySelector('img')
+        const entry = { label: tile.getAttribute('aria-label') ?? '', title: tile.getAttribute('title') ?? img?.closest('[title]')?.getAttribute('title') ?? '', alt: img?.alt ?? '', text: tile.textContent?.trim().slice(0, 80) ?? '' }
+        if (img?.src) {
+          try { const blob = await (await fetch(img.src)).blob(); entry.type = blob.type; entry.bytes = blob.size } catch (error) { entry.fetch = String(error) }
+        }
+        found.push(entry)
+      }
+      return found
     })
   }
 
@@ -325,14 +340,14 @@ async function flows(label) {
   win('keys', '^a')
   await sleep(400)
   win('right-click', '', await realPoint(composer))
-  win('menu-click', 'Copy')
+  win('menu-pick', 'Copy', { X: 2 })
   await sleep(500)
   const copiedText = win('clip-get-text')
   await clickNotepad()
   win('keys', '^a{DEL}Right-click Copy gave:{ENTER}')
   win('keys', '^v')
   win('right-click', '', await realPoint(page.locator('#e44-proof-link')))
-  win('menu-click', 'Copy link')
+  win('menu-pick', 'Copy link', { X: 1 })
   await sleep(500)
   const copiedLink = win('clip-get-text')
   await clickNotepad()
@@ -349,7 +364,7 @@ async function flows(label) {
   await clickComposer()
   win('keys', '^a{DEL}')
   win('right-click', '', await realPoint(page.locator('#e44-proof-image')))
-  win('menu-click', 'Copy image')
+  win('menu-pick', 'Copy image', { X: 1 })
   await sleep(700)
   const menuImage = win('clip-has-image')
   log('formats after Copy image', win('clip-formats'))

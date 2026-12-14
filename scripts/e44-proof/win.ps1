@@ -123,6 +123,14 @@ switch ($Action) {
   }
   'click' { [ProofInput]::Click($X, $Y, $false); 'ok' }
   'right-click' { [ProofInput]::Click($X, $Y, $true); 'ok' }
+  'menu-pick' {
+    # The open context menu has the keyboard: Down $X times selects the item, Enter chooses it.
+    Start-Sleep -Milliseconds 600
+    for ($i = 0; $i -lt $X; $i++) { [System.Windows.Forms.SendKeys]::SendWait('{DOWN}'); Start-Sleep -Milliseconds 350 }
+    Start-Sleep -Milliseconds 700
+    [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
+    "picked item $X ($Value)"
+  }
   'menu-click' {
     $item = Find-MenuItem $Value
     if (-not $item) { throw "No menu item named $Value" }
