@@ -845,7 +845,40 @@ html[data-theme='high-contrast'] .threads-sidebar-thread.threads-sidebar-card.pr
 .threads-sidebar[data-section-focus='list'] .threads-sidebar-working-scroll,
 .threads-sidebar[data-section-focus='working'] .threads-sidebar-scroll {
   opacity: 0.65;
-  mask-image: linear-gradient(#000 70%, transparent);
+}
+
+/* The shrunk Working peek fades out at its foot. Over a solid built-in pane the fade is a band in the pane's colour
+   laid over its last 36px; a mask would make the GPU keep a copy of the scroller and its mask (see the list's fade
+   below). In a see-through window, over a wallpaper, or under an active user theme, no single colour stands behind
+   it, so the scroller is masked instead. The shrunk list needs no fade of its own: its overflow fade
+   (`data-more-below`) already shows that it scrolls. */
+:is(
+  html:not([data-acrylic='true']):not([data-wallpaper]):not([data-user-theme])
+) .threads-sidebar[data-section-focus='list'] .threads-sidebar-working {
+  position: relative;
+}
+
+:is(
+  html:not([data-acrylic='true']):not([data-wallpaper]):not([data-user-theme])
+) .threads-sidebar[data-section-focus='list'] .threads-sidebar-working::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 1;
+  height: 36px;
+  background: linear-gradient(to bottom, transparent, var(--pane-backdrop));
+  pointer-events: none;
+}
+
+:is(
+  html[data-acrylic='true'],
+  html[data-wallpaper],
+  html[data-user-theme]
+) .threads-sidebar[data-section-focus='list'] .threads-sidebar-working-scroll {
+  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 36px), transparent);
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 36px), transparent);
 }
 
 @media (prefers-reduced-motion: reduce) {
