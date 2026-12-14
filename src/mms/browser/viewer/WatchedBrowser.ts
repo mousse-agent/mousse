@@ -165,7 +165,7 @@ export interface OwnerHold {
    * Files the person chose for the page's picker, by one-time token (`chooseFiles`), and what to do with files kept only
    * for it when the token goes unused (another computer's, sent here: `release` removes them).
    */
-  files: Map<string, { paths: string[]; release?: () => unknown; tabId?: string; page?: string; chooser?: number }>
+  files: Map<string, { paths: string[]; release?: () => unknown; tabId?: string; page?: string; chooser?: number; opening?: number }>
   /** The tab the person took: their input goes to it alone, wherever the agent's runs are. */
   tabId?: string
   /** Whether the view runs on a Mac: its Command is the page's Control when the page is not on one. */
@@ -436,6 +436,8 @@ export class WatchedBrowser {
    */
   private chooserSeq = 0
   private chooserAt?: number
+  /** The browser's own number for the opening of the picker shown now (`BrowserFileChooser.opening`), when it gives one. */
+  private chooserOpening?: number
   /** The field that has the keyboard in the followed tab, as its last update said. */
   private focus?: WatchedBrowserFocus
   private readonly now: () => number
@@ -735,7 +737,9 @@ export class WatchedBrowser {
     dropFiles(hold)
     // Bound to the picker it answers: this tab and its page as they are now (`applyOne` checks them again).
     const chooser = options.chooser ?? this.chooserAt
-    hold.files.set(token, { paths: [...paths], ...(release ? { release } : {}), ...(tabId ? { tabId } : {}), ...(page ? { page } : {}), ...(chooser !== undefined ? { chooser } : {}) })
+    // The browser's opening of that picker goes with the files to the end: it refuses them once the page asked again.
+    const opening = this.chooserOpening
+    hold.files.set(token, { paths: [...paths], ...(release ? { release } : {}), ...(tabId ? { tabId } : {}), ...(page ? { page } : {}), ...(chooser !== undefined ? { chooser } : {}), ...(opening !== undefined ? { opening } : {}) })
     return { token, count: paths.length }
   }
 
@@ -1025,6 +1029,7 @@ export class WatchedBrowser {
     const tabId = hold.tabId
     if (!tabId) return refused('tab-closed', TAB_CLOSED)
     let input: BrowserHumanInput
+    let filesEntry: { release?: () => unknown } | undefined
     if (sent.input.kind === 'files') {
       const token = sent.input.token
       // Used: the files stay, since the page reads them when it uploads (a week's sweep removes ones sent from elsewhere).
@@ -1032,12 +1037,20 @@ export class WatchedBrowser {
       const paths = token ? entry?.paths : []
       if (token) hold.files.delete(token)
       if (!paths) return refused('failed', 'Choose the file again')
+      // A cancel (or a choice) named for a picker the view showed, when another asks now.
+      if (sent.input.chooserId !== undefined && sent.input.chooserId !== this.chooserAt) {
+        if (entry) try { void Promise.resolve(entry.release?.()).catch(() => undefined) } catch { /* the folder's sweep removes it */ }
+        return refused('failed', 'The page is no longer asking for that file. Choose it again.')
+      }
       // Files go only to the picker they were chosen for: the same tab and page, its picker still open.
       if (entry && ((entry.tabId !== undefined && entry.tabId !== tabId) || (entry.page !== undefined && this.page !== undefined && entry.page !== this.page) || (entry.chooser !== undefined && entry.chooser !== this.chooserAt) || !this.chooser || this.follow !== tabId)) {
         try { void Promise.resolve(entry.release?.()).catch(() => undefined) } catch { /* the folder's sweep removes it */ }
         return refused('failed', 'The page is no longer asking for that file. Choose it again.')
       }
-      input = { kind: 'files', paths }
+      // The opening the files (or the cancel) are for: the browser checks it as it applies them.
+      const opening = entry ? entry.opening : this.chooserOpening
+      input = { kind: 'files', paths, ...(opening !== undefined ? { opening } : {}) }
+      filesEntry = entry
     } else input = inputForPage(sent.input, hold.platform)
     const spot = this.place(hold, sent.picture)
     if (located(input)) {
@@ -1057,6 +1070,9 @@ export class WatchedBrowser {
       if (!result) return refused('failed', 'The browser did not answer')
       if (result.focus) answered.focus = result.focus
       if (!result.applied) {
+        // Files the browser did not take (the page asked again): their copy goes, once.
+        if (filesEntry) try { void Promise.resolve(filesEntry.release?.()).catch(() => undefined) } catch { /* the folder's sweep removes it */ }
+        if (input.kind === 'files' && result.code === 'page_changed') return refused('failed', 'The page asked for files again. Choose them again.')
         if (result.code === 'focus_changed') return refused('focus-changed', BROWSER_FOCUS_CHANGED)
         if (result.code === 'page_changed') {
           if (pressLike(input) && sent.picture !== undefined) hold.staleThrough = Math.max(hold.staleThrough, sent.picture)
@@ -1066,6 +1082,8 @@ export class WatchedBrowser {
         if (result.code === 'too_large') return refused('too-large', result.message)
         return refused('failed', result.message)
       }
+      // The picker was answered (files or a cancel): any other choice made for it is void, its copy released.
+      if (input.kind === 'files') dropFiles(hold)
       // A press on this picture landed: typing made on it is the person's again.
       if (press(input) && sent.picture !== undefined && hold.staleThrough >= sent.picture) hold.staleThrough = sent.picture - 1
       // The person's own page replaces what the agent's last page ran into.
@@ -1129,6 +1147,7 @@ export class WatchedBrowser {
     this.dialog = undefined
     this.chooser = undefined
     this.chooserAt = undefined
+    this.chooserOpening = undefined
     this.cursor = undefined
     this.loading = false
     this.behind = false
@@ -1573,7 +1592,12 @@ export class WatchedBrowser {
     this.dialog = update.dialog
     // The picker closed (answered, cancelled, or its page went): files chosen for it are dropped.
     if (this.chooser && !update.chooser && this.hold) dropFiles(this.hold)
-    if (update.chooser && (!this.chooser || this.chooserAt === undefined || update.page !== this.page)) this.chooserAt = ++this.chooserSeq
+    // A new picker: none before, another page, or another opening the browser told (an identical one asked again).
+    if (update.chooser && (!this.chooser || this.chooserAt === undefined || update.page !== this.page || update.chooser.opening !== this.chooserOpening)) {
+      if (this.chooser && this.hold) dropFiles(this.hold)
+      this.chooserAt = ++this.chooserSeq
+    }
+    this.chooserOpening = update.chooser?.opening
     if (!update.chooser) this.chooserAt = undefined
     // Each picker is told with its number, so two alike (same site and kind) are still told apart.
     this.chooser = update.chooser ? { ...update.chooser, ...(this.chooserAt !== undefined ? { id: this.chooserAt } : {}) } : undefined
