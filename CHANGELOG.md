@@ -6,10 +6,12 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Pi threads now load rarely used tools only when they need them, so every new thread starts with a much smaller prompt.
 - Tagging a bot on another computer no longer makes the bot offer it to the bots of the computer you wrote from.
 - A document or applet in the side panel shows one tab, not a second row of the same tab, and its tab icon says what it is.
 - Mousse now runs on Electron 44 (Chromium 152), so the in-app browser keeps up with current Chrome.
 - Mousse now needs macOS 13 or later. Macs on macOS 12 stay on the version they have.
+- Closing a bot's browser tab from another of your computers now closes it there, from its tab or its floating preview.
 - A private or expiring thread's lock and clock now sit before its title in its card, not on lines of their own.
 - Settings, Speech picks which computer to set up from a dropdown instead of a row of tabs.
 - A bot can ask you to step in on its browser page, such as to type a code, and your phone shows it.

@@ -3,7 +3,6 @@ import { APPLET_GENERATION_GUIDANCE } from '../../../../shared/appletGuidance'
 import { BROWSER_AUTOMATION_TOOLS } from '../../../../shared/browser/automation'
 import { PROFILER_TOOL_NAMES } from '../../../../shared/diagnostics/profiler'
 import { COMPUTER_TOOL_NAMES, COMPUTER_USE_REQUEST_TOOL } from '../../../../shared/computerUse'
-import { isLocalInstanceId } from '../../../../shared/localServers'
 import { DEV_GUI_TOOL_NAMES } from '../../../devgui/DevGuiTools'
 import { mcpDelegationInstructions } from '../../delegation/guidance'
 import {
@@ -302,21 +301,18 @@ export function mcpServersLine(tools: ReadonlyArray<{ name: string; server?: str
   return `The user's MCP servers (group mcp): ${parts.join('; ')}.`
 }
 
-/** The per-connection switch (`ProviderInstanceConfig.config.toolCatalogue`). */
+/**
+ * The per-connection switch (`ProviderInstanceConfig.config.toolCatalogue`). For a Pi connection's threads `auto` (or no
+ * setting) is on like `on`; for its bots `auto` is compact on a local server only (`botPromptProfile`).
+ */
 export type ToolCatalogueSwitch = 'auto' | 'on' | 'off'
 
 /**
- * Whether `auto` turns the catalogue on for a local server. Off until a measured run on a local server shows the model
- * finds catalogued tools about as reliably as listed ones (slice 6b of #2823): until then only `on` turns it on.
+ * Whether a Pi connection's threads get the catalogue: on unless its switch is `off`, on cloud and local servers alike,
+ * so every thread starts from the same small fixed prompt and the person's MCP tools never grow it.
  */
-export const TOOL_CATALOGUE_AUTO_FOR_LOCAL = false
-
-/** Whether a Pi connection's threads get the catalogue: `on`, or `auto` on a local server once that is turned on. */
-export function toolCatalogueOn(config: Record<string, unknown> | undefined, instanceId: string): boolean {
-  const value = config?.toolCatalogue
-  if (value === 'on') return true
-  if (value === 'off') return false
-  return TOOL_CATALOGUE_AUTO_FOR_LOCAL && isLocalInstanceId(instanceId)
+export function toolCatalogueOn(config: Record<string, unknown> | undefined): boolean {
+  return config?.toolCatalogue !== 'off'
 }
 
 /** A tool as a catalogue turn declares it to Pi. */

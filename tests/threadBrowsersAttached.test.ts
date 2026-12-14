@@ -7,13 +7,15 @@ import { describe, expect, it } from 'vitest'
 import { ThreadBrowsers, type ThreadBrowserService } from '../src/mms/browser/viewer/ThreadBrowsers'
 import { REMOTE_VIEW_CONNECTION_PREFIX } from '../src/shared/browser/threadView'
 import type { BrowserSessionRecord, BrowserViewerUpdate } from '../src/shared/browser/types'
+import type { BrowserToolContext, BrowserToolResult } from '../src/shared/browser/automation'
 
 const profileId = 'prof_1'
 const THREAD = 'thread_1'
 const REMOTE = `${REMOTE_VIEW_CONNECTION_PREFIX}phone`
 
-function fake(backend: BrowserSessionRecord['backend'] = 'electron-attached') {
+function fake(backend: BrowserSessionRecord['backend'] = 'electron-attached', options: { tabs?: string[]; left?: string[]; ends?: boolean; refuse?: string } = {}) {
   const calls: string[] = []
+  const refused = options.refuse
   let lifecycle: BrowserSessionRecord['lifecycle'] = 'agent-controlled'
   const record = (): BrowserSessionRecord => ({ id: 'sess_a', profileId, threadId: THREAD, persistent: false, backend, browserVersion: 'x', generation: 1, lifecycle, controlLeaseId: 'lease_1', createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z' })
   const update: BrowserViewerUpdate = { tabId: 'tab_1', url: 'https://example.test/', title: 'Example', page: 'doc_1', viewport: { width: 800, height: 600 }, behind: false, frameSeq: 1, stateSeq: 1,
@@ -29,14 +31,16 @@ function fake(backend: BrowserSessionRecord['backend'] = 'electron-attached') {
       return polls === 1 ? update : { ...update, picture: undefined, idle: true as const }
     },
     viewerStop: async () => { calls.push('viewerStop') },
-    viewerTabs: async () => [{ id: 'tab_1', url: 'https://example.test/', title: 'Example' }],
+    viewerTabs: async () => (options.tabs ?? ['tab_1']).map((id) => ({ id, url: 'https://example.test/', title: 'Example' })),
     resizePage: async () => { calls.push('resizePage'); return { width: 800, height: 600, scale: 1 } },
     control: async (_context: unknown, _sessionId: string, owner: 'agent' | 'human', options: { tabId?: string } = {}) => {
       calls.push(`control:${owner}:${options.tabId ?? ''}`)
+      if (refused && options.tabId === refused) throw Object.assign(new Error('That tab is not this session\'s'), { code: 'stale_ref' })
       lifecycle = owner === 'human' ? 'human-controlled' : 'agent-controlled'
       return { session: record() }
     },
-    humanInputs: async () => { calls.push('humanInputs'); return [{ applied: true }] }
+    humanInputs: async () => { calls.push('humanInputs'); return [{ applied: true }] },
+    ownerCloseTab: async (_context: unknown, sessionId: string, tabId: string) => { calls.push(`ownerCloseTab:${sessionId}:${tabId}`); if (options.ends ?? !(options.left ?? []).length) lifecycle = 'closed'; return { tabs: (options.left ?? []).map((id) => ({ id, url: 'https://example.test/', title: 'Example' })) } }
   }
   const views = new ThreadBrowsers({ profileId, browser: () => ({ sessions } as unknown as ThreadBrowserService), threadExists: (threadId) => threadId === THREAD, computerName: 'Test' })
   return { views, calls }
@@ -65,6 +69,80 @@ describe('a thread\'s in-app tab, seen from elsewhere', () => {
     const held = await views.hold(THREAD, 'view_phone', { op: 'take', platform: 'other' }, REMOTE)
     expect(held.hold).toBeDefined()
     expect(calls).toContain('control:human:tab_1')
+    views.dispose()
+  })
+
+  // A bot's tab seen from the owner's other computer: its side panel lists the tabs, and Close (or dismissing the
+  // floating preview) closes the tab as the owner, while nobody holds it.
+  it('a view on another computer lists the in-app tabs and closes one as the owner', async () => {
+    const { views, calls } = fake()
+    expect((await views.view(THREAD, { connectionId: REMOTE, viewId: 'view_laptop' })).tabs).toEqual([{ id: 'tab_1', url: 'https://example.test/', title: 'Example' }])
+    await views.tab(THREAD, 'view_laptop', { op: 'close', tabId: 'tab_1' }, REMOTE)
+    expect(calls).toContain('ownerCloseTab:sess_a:tab_1')
+    views.dispose()
+  })
+
+  it('closing the held tab moves the hold to the tab beside it while the session stays open', async () => {
+    const { views, calls } = fake('electron-attached', { tabs: ['tab_1', 'tab_2'], left: ['tab_2'] })
+    await views.view(THREAD, { connectionId: REMOTE, viewId: 'view_laptop' })
+    expect((await views.hold(THREAD, 'view_laptop', { op: 'take', platform: 'other' }, REMOTE)).hold).toBeDefined()
+    await views.tab(THREAD, 'view_laptop', { op: 'close', tabId: 'tab_1' }, REMOTE)
+    expect(calls).toContain('control:human:tab_2')
+    expect((await views.view(THREAD, { connectionId: REMOTE, viewId: 'view_laptop' })).holder).toBe('this-view')
+    views.dispose()
+  })
+
+  it('closing the held tab that ends the session ends the hold, never moving it to a tab the session no longer has', async () => {
+    const { views, calls } = fake('electron-attached', { tabs: ['tab_1', 'tab_2'], left: [] })
+    await views.view(THREAD, { connectionId: REMOTE, viewId: 'view_laptop' })
+    await views.hold(THREAD, 'view_laptop', { op: 'take', platform: 'other' }, REMOTE)
+    await views.tab(THREAD, 'view_laptop', { op: 'close', tabId: 'tab_1' }, REMOTE)
+    expect(calls).not.toContain('control:human:tab_2')
+    expect((await views.view(THREAD, { connectionId: REMOTE, viewId: 'view_laptop' })).holder).not.toBe('this-view')
+    views.dispose()
+  })
+
+  it('closing the held tab with no tab of the session beside it gives the browser back', async () => {
+    const { views, calls } = fake('electron-attached', { tabs: ['tab_1'], left: ['tab_other'] })
+    await views.view(THREAD, { connectionId: REMOTE, viewId: 'view_laptop' })
+    await views.hold(THREAD, 'view_laptop', { op: 'take', platform: 'other' }, REMOTE)
+    await views.tab(THREAD, 'view_laptop', { op: 'close', tabId: 'tab_1' }, REMOTE)
+    expect(calls).toContain('control:agent:')
+    expect((await views.view(THREAD, { connectionId: REMOTE, viewId: 'view_laptop' })).holder).not.toBe('this-view')
+    views.dispose()
+  })
+
+  // A managed browser answers a tab's close with no tab list: whether the session ended is its record's to say.
+  it('closing the held tab with another tab open moves the hold there, though the close answers no tab list', async () => {
+    const { views, calls } = fake('electron-attached', { tabs: ['tab_1', 'tab_2'], left: [], ends: false })
+    await views.view(THREAD, { connectionId: REMOTE, viewId: 'view_laptop' })
+    await views.hold(THREAD, 'view_laptop', { op: 'take', platform: 'other' }, REMOTE)
+    await views.tab(THREAD, 'view_laptop', { op: 'close', tabId: 'tab_1' }, REMOTE)
+    expect(calls).toContain('control:human:tab_2')
+    expect((await views.view(THREAD, { connectionId: REMOTE, viewId: 'view_laptop' })).holder).toBe('this-view')
+    views.dispose()
+  })
+
+  it('closing the held tab next to a tab the session cannot hold ends the hold, and the close still answers', async () => {
+    const { views, calls } = fake('electron-attached', { tabs: ['tab_1', 'tab_2'], left: ['tab_2'], refuse: 'tab_2' })
+    await views.view(THREAD, { connectionId: REMOTE, viewId: 'view_laptop' })
+    await views.hold(THREAD, 'view_laptop', { op: 'take', platform: 'other' }, REMOTE)
+    await views.tab(THREAD, 'view_laptop', { op: 'close', tabId: 'tab_1' }, REMOTE)
+    expect(calls).toContain('ownerCloseTab:sess_a:tab_1')
+    expect(calls).toContain('control:agent:')
+    expect((await views.view(THREAD, { connectionId: REMOTE, viewId: 'view_laptop' })).holder).not.toBe('this-view')
+    views.dispose()
+  })
+
+  it('a browser given back after its held tab closed never follows that closed tab, though its agent used it last', async () => {
+    const { views } = fake('electron-attached', { tabs: ['tab_1', 'tab_2'], left: ['tab_2'], refuse: 'tab_2' })
+    await views.view(THREAD, { connectionId: REMOTE, viewId: 'view_laptop' })
+    const context = { execution: { profileId, threadId: THREAD, turnId: 'turn_1' } } as unknown as BrowserToolContext
+    await views.agentCall(context, 'browser_observe', { sessionId: 'sess_a' }, async () => ({ ok: true, value: { observation: { tabId: 'tab_1' } } }) as unknown as BrowserToolResult)
+    expect((await views.view(THREAD, { connectionId: REMOTE, viewId: 'view_laptop' })).tabId).toBe('tab_1')
+    await views.hold(THREAD, 'view_laptop', { op: 'take', platform: 'other' }, REMOTE)
+    await views.tab(THREAD, 'view_laptop', { op: 'close', tabId: 'tab_1' }, REMOTE)
+    expect((await views.view(THREAD, { connectionId: REMOTE, viewId: 'view_laptop' })).tabId).not.toBe('tab_1')
     views.dispose()
   })
 
