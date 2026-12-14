@@ -10,6 +10,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Typing from a phone into a bot's page is refused once the focused field changes, as in a thread's browser.
 - A thread link in the chat of a bot on another computer opens that thread, or says which computer it looked on.
 - Sign in to Mousse Plus in Settings, Devices with email or Google, and see how much of your free allowance is used.
+- Settings, Labs, Advanced has a Mousse Plus address field, for testing another Plus server.
 - Stop shows progress immediately and clears when the thread stops, even if its activity updates late.
 - A direct link to a phone stays up through short pauses, and reconnects at once after a quick switch back.
 - Closing a bot's browser tab or dismissing its floating preview now closes it at once, even from another computer.
