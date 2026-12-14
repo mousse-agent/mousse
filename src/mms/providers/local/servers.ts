@@ -5,8 +5,9 @@ import { localRequest, type LocalFetch, type LocalReply } from './http'
  * What a local server is and what it serves. A server is recognised by what its endpoints answer, never by its port:
  * llama.cpp, LocalAI and MLX all default to 8080. llama.cpp (single model and router), Ollama, LM Studio and Unsloth
  * Studio have their native metadata read; vLLM, Jan, LocalAI, KoboldCpp and MLX are listed through `/v1/models`, with
- * what their models can do unknown until checked. Every read is a GET, or Ollama's read-only `/api/show`; nothing
- * here loads a model.
+ * what their models can do unknown until checked. Any other OpenAI-compatible server or API is listed the same way,
+ * with the window and name its list states. Every read is a GET, or Ollama's read-only `/api/show`; nothing here loads
+ * a model.
  */
 
 export interface ReadOptions {
@@ -144,8 +145,25 @@ export async function readServer(root: string, kind: LocalRuntimeKind, options: 
       return readGeneric(root, options, () => ({ tools: 'unknown', images: false, loaded: true, ...(window ? { loadedWindow: window } : {}) }))
     }
     default:
-      return readGeneric(root, options, () => ({ tools: 'unknown', images: false }))
+      return readGeneric(
+        root,
+        options,
+        (row) => {
+          const window = listedWindow(row)
+          return { tools: 'unknown', images: false, ...(window ? { loadedWindow: window } : {}) }
+        },
+        (row) => text(row.name)
+      )
   }
+}
+
+/**
+ * A model's window as an OpenAI-style list states it, from the fields whose meaning is known: `context_length`
+ * (OpenRouter and the APIs that copy its list), `max_model_len` (vLLM and servers built on it), `context_window`
+ * (Groq). Anything else stays unknown, so a turn never plans with a number that means something else.
+ */
+function listedWindow(row: Record<string, unknown>): number | undefined {
+  return positive(row.context_length) ?? positive(row.max_model_len) ?? positive(row.context_window)
 }
 
 async function readGeneric(

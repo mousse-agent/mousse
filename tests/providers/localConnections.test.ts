@@ -287,12 +287,12 @@ describe('local model servers', () => {
     const ollama = await server(ollamaRoutes())
     const { service } = await auth()
     await service.local.connect({ address: ollama.root })
-    // gpt-oss:120b-cloud is not in /api/ps: the check never loads it.
-    expect(await service.local.checkTools('local-ollama', 'gpt-oss:120b-cloud')).toMatchObject({ ok: false, problem: 'cold' })
+    // gpt-oss:120b-cloud is not in /api/ps: the check never loads it, and says where to load it.
+    expect(await service.local.checkTools('local-ollama', 'gpt-oss:120b-cloud')).toEqual({ ok: false, problem: 'cold', message: 'Load it in Ollama first' })
     expect(chats(ollama)).toHaveLength(0)
     // A server that cannot say what is in memory may load the model to answer: no check either.
     ollama.route('/api/ps', (_r, res) => json(res, 500, {}))
-    expect(await service.local.checkTools('local-ollama', 'phi3:medium')).toMatchObject({ ok: false, problem: 'cold' })
+    expect(await service.local.checkTools('local-ollama', 'phi3:medium')).toEqual({ ok: false, problem: 'cold', message: 'Ollama does not say if it is loaded' })
     expect(chats(ollama)).toHaveLength(0)
     ollama.route('/api/ps', ollamaRoutes()['/api/ps']!)
     let step = 0
@@ -310,6 +310,40 @@ describe('local model servers', () => {
     })
     expect(await service.local.checkTools('local-ollama', 'phi3:medium')).toEqual({ ok: true, tools: 'passed' })
     expect(service.local.facts('local-ollama', 'phi3:medium')?.tools).toBe('passed')
+  })
+
+  it("lists any other OpenAI-compatible server's models with the window and name its list states, and runs no tool check on them", async () => {
+    // What hosted OpenAI-compatible APIs put in their list (OpenRouter's fields, vLLM's, Groq's), beside rows that state
+    // no window or something that is not a token count.
+    const generic = await server({
+      '/v1/models': (_r, res) =>
+        json(res, 200, {
+          object: 'list',
+          data: [
+            { id: 'auto/coding:free', object: 'model', owned_by: 'FreeAI', name: 'Auto: best free for coding', context_length: 128000 },
+            { id: 'served', object: 'model', max_model_len: 32768 },
+            { id: 'groq-style', object: 'model', context_window: 131072 },
+            { id: 'bare', object: 'model' },
+            { id: 'not-a-count', object: 'model', context_length: 'large', name: '' }
+          ]
+        }),
+      '/v1/chat/completions': (_r, res) => chatStream(res, 'ok')
+    })
+    const { service } = await auth()
+    expect(await service.local.connect({ address: generic.root })).toMatchObject({ ok: true, kind: 'openai', label: 'Local server', count: 5 })
+    expect(service.local.views('local-server').map((model) => [model.id, model.label, model.loadedWindow])).toEqual([
+      ['auto/coding:free', 'Auto: best free for coding', 128000],
+      ['served', 'served', 32768],
+      ['groq-style', 'groq-style', 131072],
+      ['bare', 'bare', undefined],
+      ['not-a-count', 'not-a-count', undefined]
+    ])
+    // Turns plan with the stated window, not the small one a model with no window gets.
+    const listed = service.getConfiguredLlmProviders().find((provider) => provider.id === 'local-server')
+    expect(listed?.models.find((model) => model.id === 'auto/coding:free')?.contextWindow).toBe(128000)
+    // It cannot say what is in memory, so Check tools sends nothing and names the server that cannot say.
+    expect(await service.local.checkTools('local-server', 'auto/coding:free')).toEqual({ ok: false, problem: 'cold', message: 'Local server does not say if it is loaded' })
+    expect(chats(generic)).toHaveLength(0)
   })
 
   describe('thinking on a llama.cpp model', () => {
