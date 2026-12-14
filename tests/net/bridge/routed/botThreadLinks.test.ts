@@ -3,8 +3,8 @@
  * (`mousse://thread/<id>`), which name threads of its computer; read here they are qualified with that computer, so a
  * click opens the thread there instead of looking for it on this computer. This holds for its messages as the chat is
  * read and as they stream (`bots.message`), and for its reply as it is written (`bots.reply`). The owner's own messages
- * keep their links: a link the person here wrote names a thread of this computer. A link that names its computer keeps
- * it. The two-computer path is `tests/netEngine/checks/botRouter.test.ts`; how the link opens is
+ * keep their links: a link the person here wrote names a thread of this computer; so does a message a thread of another
+ * computer sent the bot. A link that names its computer keeps it. The two-computer path is `tests/netEngine/checks/botRouter.test.ts`; how the link opens is
  * `tests/renderer/threadLinks.test.ts`.
  */
 import { describe, expect, it, vi } from 'vitest'
@@ -34,6 +34,22 @@ describe('a thread link in a message of a bot of another computer', () => {
     expect(page.messages[0]!.text).toBe(`See ${read}.`)
     // A message on its own (a stream record, a send's result) the same.
     expect((qualifyBotResult(PC, message(author, `See ${stored}.`), { self: SELF }) as { text: string }).text).toBe(`See ${read}.`)
+  })
+
+  // A message a thread sent the bot shows in the bot's chat as the bot's: its links name threads of the thread's computer.
+  it.each([
+    ['a thread of the bot’s computer', 't-work', link(`${PC}:t-plan`)],
+    ['a thread of another computer', `${SELF}:t-mine`, link('t-plan')]
+  ])('a message %s sent the bot', (_case, threadId, read) => {
+    const out = qualifyBotResult(PC, { ...message('bot', `See ${link('t-plan')}.`), fromThread: { threadId } }, { self: SELF }) as { text: string }
+    expect(out.text).toBe(`See ${read}.`)
+  })
+
+  it('keeps where the plain text of its cards starts at the end of its words', () => {
+    const said = `Started [Fix](${link('t-fix')}).`
+    const out = qualifyBotResult(PC, { ...message('bot', `${said}\n\nFlat A · Flat B ${link('t-card')}`), plainFrom: said.length }) as { text: string; plainFrom: number }
+    expect(out.text.slice(0, out.plainFrom)).toBe(`Started [Fix](${link(`${PC}:t-fix`)}).`)
+    expect(out.text.slice(out.plainFrom)).toBe(`\n\nFlat A · Flat B ${link(`${PC}:t-card`)}`)
   })
 
   it('leaves the links in a bot’s other text alone', () => {

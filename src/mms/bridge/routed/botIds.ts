@@ -50,9 +50,9 @@ function qualify(at: Context, value: unknown, key: string, depth: number): unkno
   if (Array.isArray(value)) return value.map((item) => qualify(at, item, key, depth + 1))
   if (!isRecord(value)) return value
   const out: Record<string, unknown> = {}
+  const written = botWords(at, value)
   for (const [name, inner] of Object.entries(value)) {
-    // What the bot wrote names its computer's threads by their plain links: named with that computer, they open there.
-    if (name === 'text' && typeof inner === 'string' && isBotWritten(value)) out[name] = qualifyThreadLinks(inner, at.node)
+    if (written && (name === 'text' || name === 'plainFrom')) out[name] = written[name]
     else if (TEXT_KEYS.has(name)) out[name] = inner
     else if (name === 'computerKey' && typeof inner === 'string') continue
     else if (name === 'threadId' && typeof value.computerKey === 'string') {
@@ -67,11 +67,19 @@ function qualify(at: Context, value: unknown, key: string, depth: number): unkno
 }
 
 /**
- * A message of the bot's chat that the bot wrote. The owner's own messages keep their links: a link the person here
- * wrote names a thread of this computer.
+ * The words of a chat message the bot wrote, its plain thread links named with the bot's computer, so they open there;
+ * `plainFrom` (where its cards' or answers' plain text starts) moves with them. Undefined for any other value: the
+ * owner's own messages keep their links (a link the person here wrote names a thread of this computer), and so does a
+ * message a thread of another computer sent the bot (its links name threads there).
  */
-function isBotWritten(value: Record<string, unknown>): boolean {
-  return typeof value.seq === 'number' && value.author === 'bot'
+function botWords(at: Context, value: Record<string, unknown>): { text: string; plainFrom?: number } | undefined {
+  if (typeof value.seq !== 'number' || value.author !== 'bot' || typeof value.text !== 'string') return undefined
+  const from = value.fromThread
+  if (isRecord(from) && typeof from.threadId === 'string' && isQualifiedId(from.threadId)) return undefined
+  const { text, plainFrom } = value
+  if (typeof plainFrom !== 'number') return { text: qualifyThreadLinks(text, at.node) }
+  const said = qualifyThreadLinks(text.slice(0, plainFrom), at.node)
+  return { text: said + qualifyThreadLinks(text.slice(plainFrom), at.node), plainFrom: said.length }
 }
 
 /**
