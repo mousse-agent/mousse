@@ -13,6 +13,7 @@ import { AttachedBots } from '../../../../src/mms/bridge/routed/attachedBots'
 import { RemoteBotChats } from '../../../../src/mms/bridge/routed/RemoteBotChats'
 import type { NodeId } from '../../../../src/shared/net'
 import { qualifyId } from '../../../../src/shared/threadRef'
+import { botMessageRowId, botMessageRowText } from '../../../../src/shared/bots/personal/botMessages'
 
 const PC = 'nod_00000000000000000000000001'
 const SELF = 'nod_00000000000000000000000009'
@@ -36,13 +37,15 @@ describe('a thread link in a message of a bot of another computer', () => {
     expect((qualifyBotResult(PC, message(author, `See ${stored}.`), { self: SELF }) as { text: string }).text).toBe(`See ${read}.`)
   })
 
-  // A message a thread sent the bot shows in the bot's chat as the bot's: its links name threads of the thread's computer.
+  // A message a thread or another bot sent the bot shows in the bot's chat as the bot's: its links name threads of the
+  // sender's computer. Another bot's (`botMessageRowText`) may run anywhere: its links stay as written.
   it.each([
-    ['a thread of the bot’s computer', 't-work', link(`${PC}:t-plan`)],
-    ['a thread of another computer', `${SELF}:t-mine`, link('t-plan')]
-  ])('a message %s sent the bot', (_case, threadId, read) => {
-    const out = qualifyBotResult(PC, { ...message('bot', `See ${link('t-plan')}.`), fromThread: { threadId } }, { self: SELF }) as { text: string }
-    expect(out.text).toBe(`See ${read}.`)
+    ['a thread of the bot’s computer', { fromThread: { threadId: 't-work' } }, `See ${link(`${PC}:t-plan`)}.`],
+    ['a thread of another computer', { fromThread: { threadId: `${SELF}:t-mine` } }, `See ${link('t-plan')}.`],
+    ['another bot', { id: botMessageRowId('b_other', '0b6c2f0e-3d1a-4c55-9a7e-5f1d2b3c4d5e'), text: botMessageRowText('Scout', `See ${link('t-plan')}.`) }, botMessageRowText('Scout', `See ${link('t-plan')}.`)]
+  ])('a message %s sent the bot', (_case, over, read) => {
+    const out = qualifyBotResult(PC, { ...message('bot', `See ${link('t-plan')}.`), ...over }, { self: SELF }) as { text: string }
+    expect(out.text).toBe(read)
   })
 
   it('keeps where the plain text of its cards starts at the end of its words', () => {

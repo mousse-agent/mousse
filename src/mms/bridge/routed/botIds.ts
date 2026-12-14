@@ -1,5 +1,6 @@
 import { isQualifiedId, parseQualifiedId, qualifyId } from '../../../shared/threadRef'
 import { qualifyThreadLinks } from '../../../shared/bridge/routedIds'
+import { botMessageFrom } from '../../../shared/bots/personal/botMessages'
 
 const isRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value)
 
@@ -70,12 +71,14 @@ function qualify(at: Context, value: unknown, key: string, depth: number): unkno
  * The words of a chat message the bot wrote, its plain thread links named with the bot's computer, so they open there;
  * `plainFrom` (where its cards' or answers' plain text starts) moves with them. Undefined for any other value: the
  * owner's own messages keep their links (a link the person here wrote names a thread of this computer), and so does a
- * message a thread of another computer sent the bot (its links name threads there).
+ * message a thread of another computer sent the bot (its links name threads there), or another bot's message it received.
  */
 function botWords(at: Context, value: Record<string, unknown>): { text: string; plainFrom?: number } | undefined {
   if (typeof value.seq !== 'number' || value.author !== 'bot' || typeof value.text !== 'string') return undefined
   const from = value.fromThread
   if (isRecord(from) && typeof from.threadId === 'string' && isQualifiedId(from.threadId)) return undefined
+  // Another bot's message, quoted in this bot's chat: that bot may run on another computer, whose threads its links name.
+  if (typeof value.id === 'string' && botMessageFrom({ id: value.id, text: value.text })) return undefined
   const { text, plainFrom } = value
   if (typeof plainFrom !== 'number') return { text: qualifyThreadLinks(text, at.node) }
   const said = qualifyThreadLinks(text.slice(0, plainFrom), at.node)
