@@ -8,6 +8,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 - In the threads sidebar, the list or Working section you point at, or the one holding your open thread, takes most of the height.
 - Pi threads now load rarely used tools only when they need them, so every new thread starts with a much smaller prompt.
+- Tagging a bot on another computer no longer makes the bot offer it to the bots of the computer you wrote from.
 - A document or applet in the side panel shows one tab, not a second row of the same tab, and its tab icon says what it is.
 - Mousse now runs on Electron 44 (Chromium 152), so the in-app browser keeps up with current Chrome.
 - Mousse now needs macOS 13 or later. Macs on macOS 12 stay on the version they have.
