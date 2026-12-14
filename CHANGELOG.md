@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- A picture a bot of another computer saves again under the same name now shows its new version in the chat.
 - Picking a second account of a provider now runs the chat on it, and the model button names the account.
 - Typing from a phone into a bot's page is refused once the focused field changes, as in a thread's browser.
 - A thread link in the chat of a bot on another computer opens that thread, or says which computer it looked on.

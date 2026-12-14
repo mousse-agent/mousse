@@ -7,7 +7,7 @@ import { routeLink } from '../../utils/chatLinks'
 import { botImageSource, fileNameOf, isImageAttachment } from './imageSources'
 import { fileImages, listeners, loadFileImage, type FileImage } from './fileImageCache'
 import { useBotFiles } from './botFilesHost'
-import { botWebOriginalUrl, pictureRequestWidth, remoteBotOriginalUrl, remoteBotPictureRef, retryRemotePicture, useRemoteBotPicture, useRemoteCopyFailure } from './remoteBotPictures'
+import { botWebOriginalUrl, pictureRequestWidth, remoteBotOriginalUrl, remoteBotPictureId, remoteBotPictureRef, retryRemotePicture, useRemoteBotPicture, useRemoteCopyFailure } from './remoteBotPictures'
 import { PictureRetry } from './PictureRetry'
 import { pictureFailureLine, webPictureFailureLine } from '../../lib/pictureLoad'
 import { useWebPicture, webPictureLink } from '../../lib/webPictures'
@@ -158,10 +158,11 @@ function RemoteThumb({ botId, remote, name, computer, info }: { botId: string; r
   // Its shape when it first drew, kept while it shows (`useHeldShape`), and the width it is read at with it.
   const style = inlineBox(useHeldShape(`remote:${remote}`, info), info)
   // Drawn as wide as its box by the bot's computer; the preview reads the picture as its file is.
-  const state = useRemoteBotPicture(botId, remote, near, typeof style?.width === 'number' ? style.width : INLINE_BOUNDS.maxWidth)
+  // By the bytes its message names: the same place written again since shows as it is now.
+  const state = useRemoteBotPicture(botId, remote, near, typeof style?.width === 'number' ? style.width : INLINE_BOUNDS.maxWidth, info?.hash)
   const why = state.step === 'failed' ? pictureFailureLine(state.reason, computer) : undefined
-  return <Thumb id={`remote:${remote}`} url={state.step === 'ready' ? state.url : undefined} name={name} className="is-inline" style={style} boxRef={setBox} why={why}
-    original={() => remoteBotOriginalUrl(botId, remote)} size={info} />
+  return <Thumb id={remoteBotPictureId(remote, info?.hash)} url={state.step === 'ready' ? state.url : undefined} name={name} className="is-inline" style={style} boxRef={setBox} why={why}
+    original={() => remoteBotOriginalUrl(botId, remote, info?.hash)} size={info} />
 }
 
 /**

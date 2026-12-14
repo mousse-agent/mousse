@@ -492,7 +492,7 @@ export interface BotsElsewhereApi {
    */
   'bots.remote.list': { params: Record<string, never>; result: { bots: BotSummary[]; computers?: BotElsewhereComputer[]; allComputers?: BotComputerChoice[]; unavailable?: true } }
   'bots.focus': { params: { botId: string; focused: boolean }; result: { routed: boolean; focused: boolean } }
-  'bots.remote.file': { params: { botId: string; path: string; hash?: string; width?: number; messageId?: string }; result: { path: string; name: string; size: number; info?: PictureInfo } }
+  'bots.remote.file': { params: { botId: string; path: string; hash?: string; width?: number; messageId?: string }; result: { path: string; name: string; size: number; info?: PictureInfo; kept?: true } }
   /**
    * One folder of the files folder of a bot of another computer (`path`, its place there; '' for the folder itself), read
    * there with `bots.files.list` as far as that computer lets this one reach the bot. Never kept here.
