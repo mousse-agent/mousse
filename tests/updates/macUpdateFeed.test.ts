@@ -1,6 +1,8 @@
 // js-yaml is the parser electron-updater reads feeds with.
 import { load } from 'js-yaml'
-import { describe, expect, it } from 'vitest'
+import os from 'node:os'
+import { createRequire } from 'node:module'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { feedToYaml, mergeMacFeeds } from '../../scripts/mac-update-feed.mjs'
 
 /** A feed as electron-builder writes it for one architecture's dmg and zip. */
@@ -41,5 +43,29 @@ describe('the macOS update feed a release carries', () => {
     ['a feed has no zip', [feed('arm64'), feed('x64', { files: [feed('x64').files[1]] })], 'has 0 zips']
   ])('refuses to publish when %s', (_name, feeds, message) => {
     expect(() => mergeMacFeeds(feeds)).toThrow(message)
+  })
+})
+
+describe('a Mac too old for the update', () => {
+  afterEach(() => vi.restoreAllMocks())
+
+  // electron-updater's own check (AppUpdater.checkIfUpdateSupported, as installed copies run it): it compares the
+  // feed's minimumSystemVersion with os.release(), the Darwin version on a Mac.
+  const { AppUpdater } = createRequire(import.meta.url)('electron-updater/out/AppUpdater.js') as {
+    AppUpdater: { prototype: { checkIfUpdateSupported(this: unknown, info: unknown): boolean } }
+  }
+  const supported = (darwin: string) => {
+    vi.spyOn(os, 'release').mockReturnValue(darwin)
+    const info = load(feedToYaml(mergeMacFeeds([feed('x64'), feed('arm64')])))
+    return AppUpdater.prototype.checkIfUpdateSupported.call({ _logger: { info: () => undefined, warn: () => undefined } }, info)
+  }
+
+  it.each([
+    ['macOS 12.7 (Darwin 21.6)', '21.6.0', false],
+    ['macOS 13.0 (Darwin 22.1)', '22.1.0', true],
+    ['macOS 15.6 (Darwin 24.6)', '24.6.0', true],
+    ['macOS 26 (Darwin 25.0)', '25.0.0', true],
+  ])('on %s gets the update: %s', (_system, darwin, expected) => {
+    expect(supported(darwin)).toBe(expected)
   })
 })
