@@ -22,6 +22,7 @@ import {
   remoteBotMessage,
   remoteBotMethods,
   remoteBotSummary,
+  remoteBotVersions,
   phoneBotSummary,
   validateRemoteBotParams,
   type RemoteBotMethod,
@@ -1707,3 +1708,9 @@ function listsServices(bots: unknown): ListsServices {
     personalBots: bots
   } as unknown as ListsServices
 }
+
+it('reports bots.browser.send at version 2, so a device sends typing for a focus, and keeps that focus', () => {
+  expect(remoteBotVersions()['bots.browser.send']).toBe(2)
+  const inputs = [{ seq: 1, focus: 3, input: { kind: 'back' } }]
+  expect(validateRemoteBotParams('bots.browser.send', { botId: BOT, viewId: 'v1', holdId: 'hold_1', inputs }).inputs).toEqual(inputs)
+})
