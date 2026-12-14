@@ -59,6 +59,8 @@ class ScriptedWorker implements BrowserBackendPort {
   variant: 'safe' | 'independent' | 'legacy' = 'safe'
   /** How a close is answered (default: the page closed). */
   closeAnswer: (tabId: string) => unknown = () => ({ closed: true })
+  /** A take of this tab is refused (a page that cannot be held now). */
+  refuseTake?: (tabId: string) => boolean
   private next = 0
   async call(request: BrowserWorkerRequest): Promise<BrowserWorkerResponse> {
     this.calls.push(request)
@@ -88,7 +90,7 @@ class ScriptedWorker implements BrowserBackendPort {
         if (answer?.closed === true) session.tabs.delete(p.tabId!)
         return ok(answer)
       }
-      case 'control.take': if (!tab) return fail('stale_ref', 'Unknown tab'); tab.holder = `lease${++this.next}`; return ok({ controlLeaseId: tab.holder, lifecycle: 'human-controlled' })
+      case 'control.take': if (!tab) return fail('stale_ref', 'Unknown tab'); if (this.refuseTake?.(p.tabId!)) return fail('human_controlled', 'Take failed'); tab.holder = `lease${++this.next}`; return ok({ controlLeaseId: tab.holder, lifecycle: 'human-controlled' })
       case 'control.release': { const held = [...session.tabs.values()].find((t) => t.holder === p.controlLeaseId); if (!held) return fail('human_controlled', 'Control lease was replaced'); held.holder = undefined; return ok({ ok: true }) }
       case 'observe': case 'act': case 'human.input': case 'frame':
         if (!tab) return fail('stale_ref', 'Unknown tab')
@@ -534,6 +536,33 @@ describe('host browser tabs: the views of a pilot thread', () => {
     worker.closeAnswer = () => ({ closed: false, reason: 'stalled' })
     const stalled = await views.tab(OWNER.threadId, 'v1', { op: 'close', tabId: page }, 'conn-1')
     expect((stalled.browser as { closePrompt?: unknown }).closePrompt).toEqual({ tabId: page, reason: 'stalled' })
+  })
+
+  it('New while holding moves the same hold; if the new page cannot be taken, the hold stays on the old page, followed', async () => {
+    const worker = new ScriptedWorker()
+    const { browser } = await service(worker)
+    const views = browser.views
+    const holders = () => Object.fromEntries(browser.hostTabs!.inventory({ owner: browser.hostOwnerOf(OWNER.threadId)!, clientKey: 'check', access: 'read' }).tabs.map((row) => [row.id, row.holder?.kind ?? 'none']))
+    const first = await views.tab(OWNER.threadId, 'v1', { op: 'new', url: 'http://127.0.0.1/a' }, 'conn-1')
+    const pageA = first.browser.tabId!
+    const moved = await views.tab(OWNER.threadId, 'v1', { op: 'new', url: 'http://127.0.0.1/b' }, 'conn-1')
+    const pageB = moved.browser.tabId!
+    expect(moved.hold?.id).toBe(first.hold!.id)
+    expect(holders()).toMatchObject({ [pageA]: 'none', [pageB]: 'person' })
+    // The old page's lease was let go there (its held keys with it).
+    expect(worker.count('control.release')).toBe(1)
+    worker.refuseTake = () => true
+    const failed = await views.tab(OWNER.threadId, 'v1', { op: 'new', url: 'http://127.0.0.1/c' }, 'conn-1')
+    expect(failed.hold?.id).toBe(first.hold!.id)
+    expect(failed.browser.tabId).toBe(pageB)
+    expect(failed.browser.tabs).toHaveLength(3)
+    expect(holders()[pageB]).toBe('person')
+    // A real takeover still ends the hold: another view takes B.
+    worker.refuseTake = undefined
+    await views.view(OWNER.threadId, { viewId: 'v2', connectionId: 'conn-2' })
+    await views.tab(OWNER.threadId, 'v2', { op: 'show', tabId: pageB }, 'conn-2')
+    await views.hold(OWNER.threadId, 'v2', { op: 'take', platform: 'other' }, 'conn-2')
+    await expect.poll(() => views.hold(OWNER.threadId, 'v1', { op: 'renew', holdId: first.hold!.id }, 'conn-1').then(() => 'held', () => 'ended')).toBe('ended')
   })
 
   it('keeps at most 32 views of a thread: with all of them busy, a new view is refused', async () => {

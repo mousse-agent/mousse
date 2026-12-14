@@ -550,10 +550,16 @@ export class ThreadBrowsers {
       // Opening a tab is the person's own action: it may start the browser, and only this view moves to it, holding it.
       const opened = await state.host.openTab(request.url)
       this.hostSync(state)
-      if (state.viewer.held) await state.viewer.endHoldOf(state.connectionId)
       state.viewer.tabsChanged()
-      state.viewer.followTab(opened)
-      hold = (await state.viewer.holdRequest(viewId, { op: 'take', platform: request.platform ?? 'other' }, connectionId)).hold
+      if (state.viewer.holdingView === viewId) {
+        // This view holds another page: its hold moves to the new one, as Show moves it (the same hold, never ended, so
+        // nothing under way on it is given back). Its keys on the old page are let go there, and input made on the old
+        // page's pictures is refused. If the new page cannot be taken, the hold stays where it was, followed as before.
+        await state.viewer.showTab(viewId, connectionId, opened).catch(() => undefined)
+      } else {
+        state.viewer.followTab(opened)
+        hold = (await state.viewer.holdRequest(viewId, { op: 'take', platform: request.platform ?? 'other' }, connectionId)).hold
+      }
     } else if (request.op === 'show') {
       // This view alone follows the tab; while it holds a tab its hold moves there (its own, never another view's).
       await state.viewer.showTab(viewId, connectionId, request.tabId)
@@ -566,6 +572,8 @@ export class ThreadBrowsers {
       if (answer.closed) await this.hostTabGone(state, request.tabId)
     }
     const browser = this.threadView(state, await state.viewer.viewAfterChange(viewId, connectionId))
+    // New answers the view's hold (taken, or moved there).
+    if (request.op === 'new' && !hold && browser.hold) hold = browser.hold
     return { browser, ...(hold ? { hold } : {}) }
   }
 
