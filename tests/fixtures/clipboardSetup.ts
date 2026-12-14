@@ -54,7 +54,9 @@ export function readFormats(): { formats: string[]; text: string; html: string; 
   return {
     formats: clipboard.availableFormats(),
     text: clipboard.readText(),
-    html: clipboard.readHTML(),
+    // macOS adds a charset tag in front of HTML on every read, so one read and write back adds one more.
+    // Today's restore does the same; compare without it.
+    html: clipboard.readHTML().replace(/^(<meta charset='utf-8'>)+/, ''),
     rtf: clipboard.readRTF(),
     png: image.isEmpty() ? '' : image.toPNG().toString('base64'),
     bookmark: bookmark && bookmark.url ? bookmark : null,
