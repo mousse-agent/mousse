@@ -17,7 +17,7 @@ describe('the original of a pasted picture', () => {
     directory = mkdtempSync(join(tmpdir(), 'mousse-clip-'))
     const path = join(directory, 'IMG_2041.jpg')
     writeFileSync(path, jpeg)
-    const found = await originalImageOf(clipboard({ 'text/uri-list': Buffer.from(`${pathToFileURL(path).href}\r\n`) }))
+    const found = await originalImageOf(clipboard({ 'FileNameW': Buffer.from(`${path}\0`, 'utf16le') }))
     expect(found).toMatchObject({ name: 'IMG_2041.jpg', type: 'image/jpeg' })
     expect([...found!.data]).toEqual([...jpeg])
   })
@@ -28,7 +28,7 @@ describe('the original of a pasted picture', () => {
     expect([...found!.data]).toEqual([...jpeg])
   })
 
-  it('is none for a bitmap alone, a file that is not a picture, a missing file, or several files beside JPEG bytes', async () => {
+  it('is none for a bitmap alone, a file that is not a picture, a missing file, or several files', async () => {
     directory = mkdtempSync(join(tmpdir(), 'mousse-clip-'))
     const text = join(directory, 'notes.txt')
     writeFileSync(text, 'hello')
@@ -38,14 +38,13 @@ describe('the original of a pasted picture', () => {
     expect(await originalImageOf(clipboard({ 'text/uri-list': uri(join(directory, 'gone.jpg')) }))).toBeNull()
     const photo = join(directory, 'a.jpg')
     writeFileSync(photo, jpeg)
-    expect(await originalImageOf(clipboard({ 'text/uri-list': uri(photo, photo), JFIF: Buffer.from(jpeg) }))).toBeNull()
-    expect(await originalImageOf(clipboard({ 'x-special/gnome-copied-files': Buffer.from(`copy\n${uri(photo, text)}`), 'text/uri-list': uri(photo) }))).toBeNull()
+    expect(await originalImageOf(clipboard({ 'text/uri-list': uri(photo, photo) }))).toBeNull()
     expect(await originalImageOf(clipboard({ 'image/jpeg': Buffer.from('not a jpeg') }))).toBeNull()
   })
 
-  it('reads local file URLs one per line', () => {
+  it('reads file URLs one per line and a UTF-16 path', () => {
     const photo = join(tmpdir(), 'a b.jpg')
-    expect(pathsOf(Buffer.from(`# comment\r\n${pathToFileURL(photo).href}\r\nhttps://x.test/c.jpg\n`))).toEqual([photo])
-    expect(pathsOf(Buffer.from(`copy\n${pathToFileURL(photo).href}`))).toEqual([photo])
+    expect(pathsOf('text/uri-list', Buffer.from(`# comment\r\n${pathToFileURL(photo).href}\r\nhttps://x.test/c.jpg\n`))).toEqual([photo])
+    expect(pathsOf('FileNameW', Buffer.from('C:\\p\\photo.jpg\0\0', 'utf16le'))).toEqual(['C:\\p\\photo.jpg'])
   })
 })

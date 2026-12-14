@@ -9,8 +9,7 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 type Handler = (event: unknown, ...args: unknown[]) => unknown
 const handlers = vi.hoisted(() => new Map<string, Handler>())
 const electron = vi.hoisted(() => ({
-  /** Electron 44's clipboard.write: what each call put on the clipboard, by type. */
-  write: vi.fn(async (_items: Array<{ data: Record<string, unknown> }>) => undefined),
+  writeImage: vi.fn(),
   /** A picture the system reads, unless its bytes say otherwise. */
   createFromBuffer: vi.fn((bytes: Buffer) => ({ isEmpty: () => bytes.includes(0xee) }))
 }))
@@ -22,8 +21,7 @@ vi.mock('electron', () => ({
   app: { getPath: () => '', getVersion: () => '0.0.0', on: () => undefined },
   shell: {},
   dialog: {},
-  clipboard: { write: electron.write },
-  ClipboardItem: class { constructor(readonly data: Record<string, unknown>) {} },
+  clipboard: { writeImage: electron.writeImage },
   nativeImage: { createFromBuffer: electron.createFromBuffer },
   Menu: {},
   nativeTheme: { on: () => undefined },
@@ -46,26 +44,19 @@ beforeAll(() => {
   const guiMms = { request: async () => ({}), runWithSender: (_sender: unknown, run: () => unknown) => run(), getCurrentSenderId: () => null, getWindowBindingForSender: () => undefined, getBaseBinding: () => undefined }
   registerGuiIpc({ guiMms: inert(guiMms), presentation: new PresentationState(), settings: inert(), browserView: inert(), repoRoot: '' } as unknown as GuiIpcServices, new WindowRoles())
 })
-beforeEach(() => { electron.write.mockClear(); electron.createFromBuffer.mockClear() })
-
-/** The bytes and type of each picture written to the clipboard. */
-const written = () => Promise.all(electron.write.mock.calls.map(async ([items]) => {
-  const png = items[0]!.data['image/png'] as Blob
-  return { items: items.length, types: Object.keys(items[0]!.data), blob: png.type, bytes: [...new Uint8Array(await png.arrayBuffer())] }
-}))
+beforeEach(() => { electron.writeImage.mockClear(); electron.createFromBuffer.mockClear() })
 
 describe('clipboard:writeImage', () => {
   it('puts the PNG the window drew on the clipboard as a picture', async () => {
     await writeImage(png(1, 2, 3))
     expect([...electron.createFromBuffer.mock.calls[0][0]]).toEqual([...SIGNATURE, 1, 2, 3])
-    expect(await written()).toEqual([{ items: 1, types: ['image/png'], blob: 'image/png', bytes: [...SIGNATURE, 1, 2, 3] }])
+    expect(electron.writeImage).toHaveBeenCalledWith(electron.createFromBuffer.mock.results[0].value)
   })
 
   it('reads only the bytes the view covers, not the rest of its buffer', async () => {
     const buffer = new Uint8Array([9, 9, ...SIGNATURE, 4, 9])
     await writeImage(buffer.subarray(2, 11))
     expect([...electron.createFromBuffer.mock.calls[0][0]]).toEqual([...SIGNATURE, 4])
-    expect((await written())[0]?.bytes).toEqual([...SIGNATURE, 4])
   })
 
   // Each is refused with the same words, and the clipboard keeps what it had.
@@ -79,7 +70,7 @@ describe('clipboard:writeImage', () => {
   ]
   it.each(refused)('refuses %s', async (_what, bytes) => {
     await expect(writeImage(bytes)).rejects.toThrow("This picture can't be copied.")
-    expect(electron.write).not.toHaveBeenCalled()
+    expect(electron.writeImage).not.toHaveBeenCalled()
   })
 })
 

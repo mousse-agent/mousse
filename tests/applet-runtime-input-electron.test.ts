@@ -44,7 +44,7 @@ beforeAll(async () => {
       await exited?.catch(() => undefined)
     }
   }
-}, 90000)
+}, 60000)
 afterAll(() => {
   const resolvedTemp = realpathSync(tmpdir())
   if (directory && (resolve(directory).startsWith(resolvedTemp + '/') || resolve(directory).startsWith(resolvedTemp + '\\')))

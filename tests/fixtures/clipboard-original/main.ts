@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { runWithoutGpu } from '../electronWithoutGpu.mjs'
 import { systemClipboard } from '../../../src/main/clipboard/systemClipboard'
-import { keepClipboard, writeBitmap, writeTypes } from '../clipboardSetup'
+import { clearClipboard, keepClipboard, writeBitmap, writeRaw } from '../clipboardSetup'
 
 const directory = process.env.MOUSSE_CLIPBOARD_ORIGINAL_DIRECTORY!
 app.setPath('userData', join(directory, 'electron-user-data'))
@@ -35,22 +35,25 @@ async function main() {
   writeFileSync(path, jpeg)
 
   const evidence: Record<string, unknown> = { jpeg: sha256(jpeg) }
-  const restore = await keepClipboard()
+  const restore = keepClipboard()
   const window = new BrowserWindow({ show: false, webPreferences: { offscreen: true, contextIsolation: true, sandbox: true } })
   try {
     const read = async () => {
       const found = await systemClipboard().readOriginalImage()
       return found ? { name: found.name, type: found.type, sha256: sha256(found.data) } : null
     }
-    // A file the clipboard names as the standard file list, written by Electron itself. That Explorer's and Finder's
-    // own copies arrive as this list rests on the Electron 44 spikes (docs/plans/electron-44.md, section 5).
-    await writeTypes({ 'text/uri-list': `${pathToFileURL(path).href}\r\n` })
+    // A file the clipboard names, as a file manager copies it.
+    clearClipboard()
+    writeRaw(process.platform === 'win32' ? 'FileNameW' : process.platform === 'darwin' ? 'public.file-url' : 'text/uri-list',
+      process.platform === 'win32' ? Buffer.from(`${path}\0`, 'utf16le') : Buffer.from(`${pathToFileURL(path).href}\r\n`))
     evidence.file = await read()
     // The picture's JPEG bytes, as an image app copies them.
-    await writeTypes({}, { [process.platform === 'win32' ? 'JFIF' : process.platform === 'darwin' ? 'public.jpeg' : 'image/jpeg']: Buffer.from(jpeg) })
+    clearClipboard()
+    writeRaw(process.platform === 'win32' ? 'JFIF' : process.platform === 'darwin' ? 'public.jpeg' : 'image/jpeg', Buffer.from(jpeg))
     evidence.jpegBytes = await read()
     // Only a bitmap: no original.
-    await writeBitmap(nativeImage.createFromBuffer(Buffer.from(jpeg)))
+    clearClipboard()
+    writeBitmap(nativeImage.createFromBuffer(Buffer.from(jpeg)))
     evidence.bitmap = await read()
 
     // The window writes the bitmap as WebP at quality 1: every pixel kept, in less space than PNG.
@@ -75,7 +78,7 @@ async function main() {
       return { type: webp.type, pngBytes: png.size, webpBytes: webp.size, samePixels: same }
     })()`)
   } finally {
-    await restore()
+    restore()
     window.destroy()
   }
   writeFileSync(join(directory, 'evidence.json'), JSON.stringify(evidence))

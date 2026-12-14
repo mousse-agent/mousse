@@ -96,12 +96,8 @@ async function main() {
     const backdrop: Record<string, number[]> = {}
     for (const [name, html] of Object.entries({ plain: '<p>Plain</p>', painted: '<div style="height:200px;background:#123456">Painted</div>' })) {
       await host.place(name, manager.mount({ runtimeId: name, threadId: 'thread', revisionId: `rev-${name}`, source: { html, css: '', js: '' } }), frame(200))
-      // A frame not drawn yet comes back empty on Electron 43 and rejects on Electron 44: both are tried again.
-      let lastCaptureError: unknown
-      const capture = () => manager.capture(name).catch((error: unknown) => { lastCaptureError = error; return null })
-      let image = await capture()
-      for (let tries = 0; tries < 20 && (!image || image.isEmpty() || image.getSize().height < 150); tries++) { await delay(100); image = await capture() }
-      if (!image) throw lastCaptureError
+      let image = await manager.capture(name)
+      for (let tries = 0; tries < 20 && (image.isEmpty() || image.getSize().height < 150); tries++) { await delay(100); image = await manager.capture(name) }
       const size = image.getSize(), bitmap = image.toBitmap()
       backdrop[name] = Array.from(bitmap.subarray(((size.height - 20) * size.width + size.width - 20) * 4, ((size.height - 20) * size.width + size.width - 20) * 4 + 4))
       manager.unmount(name)

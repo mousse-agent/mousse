@@ -1,6 +1,6 @@
 # Electron 43 to 44
 
-Status: Approved by the owner. PR 1 (the adapter, #3143) merged. PR 2 in progress.
+Status: Approved by the owner. PR 1 (the adapter) in progress.
 
 ## 1. Problem
 
@@ -10,7 +10,7 @@ Status: Approved by the owner. PR 1 (the adapter, #3143) merged. PR 2 in progres
   1. A dictation paste puts back the person's clipboard when it was read whole. When it can't be (a private marker, or a format Mousse can't restore), the paste still happens and reports `restore-skipped`: today's behaviour, kept in this move (see 9, open question).
   2. A clipboard marked private on Windows is never read or written back.
   3. A copy the person makes before the restore's last check is never overwritten. The few milliseconds between that check and the write can't be closed with Electron's API and are named, not hidden.
-  4. A pasted photo's original comes from one clipboard: the formats are read and then read again, list and bytes; if either changed, the paste falls back to the window's PNG.
+  4. A pasted photo's original comes from one clipboard: the formats are read and then the list is read again; if it changed, the paste falls back to the window's PNG.
   5. Every clipboard failure is caught where it happens and reported as today; no unhandled rejection, and IPC callers get the real error.
   6. No renderer, preload or page gets Electron's clipboard (checked: none does today).
   7. Windows x64 and arm64, macOS (Apple silicon, Intel) and Linux x64 and arm64 build, package and start, and their native modules load.
@@ -65,27 +65,24 @@ Status: Approved by the owner. PR 1 (the adapter, #3143) merged. PR 2 in progres
 
 ## 4. The adapter's Electron 44 implementation
 
-Updated after the spikes (section 5). Raw OS formats are written `os:X` here, for `electron application/osclipboard;format="X"`.
-
-- **What can be kept.** One rule, `restorableTypes(types)`, used by the snapshot and "still our text": every `os:` type is ignored (they are the companions the OS and the copying app add, and Electron 43's `availableFormats()` never listed them), except that a Windows privacy marker (`os:ExcludeClipboardContentFromMonitorProcessing`, `os:CanIncludeInClipboardHistory`, `os:CanUploadToCloudClipboard`) refuses. The standard types kept are `text/plain`, `text/html`, `text/rtf`, `image/png` and `electron application/bookmark`; any other standard type (`text/uri-list`, an app's own type) refuses. A clipboard of `os:` types alone (a JPEG an app copied, Linux's GNOME file list) also refuses, since putting back nothing would clear it. Unit-tested against the type lists spike 4 recorded on each system.
-- **Snapshot.** `read()`; refuse by the rule above. Read each kept type that is listed: text, HTML and RTF as strings, `image/png` as bytes (0 bytes refuses), `electron application/bookmark` as `{ title, url }` (an empty url, or one that differs from `text/plain`, refuses; Windows gives no title). Then `read()` again and read the kept types again: a different set of types (`os:` types included) or different values means the clipboard changed while reading: refuse. Electron has no count of copies, so reading twice is how a snapshot is tied to one copy. Any rejection refuses; nothing throws.
-- **Still our text.** The kept types are exactly `text/plain`, there is no privacy marker, and `readText()` equals ours (CRLF folded on Windows), as today; then the list is read again and must not have changed, so the text and the list belong to one copy.
+- **Type list.** One normaliser used everywhere: drop `electron application/findtext`; drop the OS companions a known type brings (Windows `format="16"` and `"7"` with text; a bookmark's raw URL formats with `electron application/bookmark`; whatever spike 4 shows on each OS); anything else left that Mousse can't restore means "unknown app format".
+- **Private.** Windows markers come from the same type list (`format="ExcludeClipboardContentFromMonitorProcessing"` and the two others), checked on the first read and again after the reads.
+- **Snapshot.** `read()`; normalise; refuse on a private marker or an unknown app format (today's `restore-skipped`). Read each kept type that is listed: `text/plain`, `text/html`, `text/rtf`, `image/png` (a 0-byte blob or an empty decoded image means unreadable: refuse), and `electron application/bookmark` as `{ title, url }` (Windows gives no title). Then `read()` again: a different normalised list means the clipboard changed while reading: refuse.
+- **Still our text.** Normalised list is exactly `text/plain`, and `readText()` equals ours (CRLF folded on Windows), as today.
 - **Restore.** `stillOurText` immediately before one atomic `write([new ClipboardItem(all kept types)])`, or `clear()` for an empty snapshot. The gap between them is the one rule 3 names.
-- **Photo original.** `read()`; read only the listed formats, each caught on its own: `text/uri-list` (the file list on Windows and macOS, and on Linux when the copying app offers it), `os:x-special/gnome-copied-files`, and the JPEG bytes `os:JFIF`, `os:public.jpeg` and `os:image/jpeg` (plain `image/jpeg` is never listed). `FileNameW` and `public.file-url` are gone: Electron 44 never lists them, and folds them into `text/uri-list`. A file format naming more than one file returns no original before any single-file or JPEG fallback; then `read()` again and compare the list and the bytes (rule 4). Byte-for-byte equality is tested.
+- **Photo original.** `read()`; take only the formats that are listed. `text/uri-list` as a standard type (now the native file list on every OS); `FileNameW`, `public.file-url`, `x-special/gnome-copied-files`, `JFIF`, `public.jpeg` and `image/jpeg` strictly as `electron application/osclipboard;format="…"` (plain `image/jpeg` would re-encode the bitmap). Each read is caught on its own, so one missing format doesn't lose the others; more than one file is refused before single-path fallbacks; then `read()` again and compare (rule 4). Byte-for-byte equality is tested.
 - **Copy picture and text.** The PNG check stays (`nativeImage`); `write([new ClipboardItem({ 'image/png': new Blob([png], { type: 'image/png' }) })])`; IPC handlers return the promise; menu clicks catch and log; the memory report awaits the copy inside its `try`.
 
 The renderer-to-main gap (`src/renderer/components/ChatComposer.tsx:1264`, the window asks for the original after its paste event) stays as today; rule 4's second read narrows it, and a mismatch falls back to the PNG.
 
-## 5. Spikes (CI runners, Electron 44.12.2, Chromium 152, before PR 2): results
+## 5. Spikes (CI runners, Electron 44, throwaway branch, before PR 2)
 
-Run on `windows-latest`, `macos-15` and `ubuntu-24.04` (xvfb). Real Explorer, Finder and image viewers were imitated (the shell's data object, `NSURL`/`NSPasteboardItem`, a GTK4 copy), not used.
-
-1. **Raw formats:** `os:JFIF`, `os:public.jpeg`, `os:image/jpeg`, `os:x-special/gnome-copied-files` and the three privacy markers are listed and read byte for byte. `FileNameW` and `public.file-url` are never listed and can't be read.
-2. **A copied file** is `text/uri-list` on Windows and macOS. On Linux it is `text/uri-list` only when the copying app offers it, otherwise `os:x-special/gnome-copied-files`.
+1. Raw formats (`FileNameW`, `JFIF`, `public.jpeg`, raw `image/jpeg`, the privacy markers) through `osclipboard` match what `readBuffer` gave.
+2. `text/uri-list` gives the copied file's `file://` URI on Windows and macOS.
 3. (Answered by Electron's source: `getType()` reads live, so section 4 reads twice.)
-4. **Type lists:** `read()` gives one item. Many `os:` companions are listed: on macOS `writeText` adds `os:NSStringPboardType`; on Linux `os:STRING`, `os:TEXT`, `os:UTF8_STRING` and `os:text/plain;charset=utf-8`; .NET apps add `os:DataObject` and `os:Ole Private Data`. Windows `format="16"`/`"7"` and macOS `electron application/findtext` never appeared. JPEG bytes come only as the `os:` formats; a JPEG-only macOS clipboard also lists `image/png` (made from TIFF). A bookmark is `electron application/bookmark` on Windows (title `""`) and macOS (with `text/plain`); Linux lists only `os:text/x-moz-url`, so there is no bookmark support there, as on 43. `getType` rejects an unlisted type and never returns an empty blob; a returned blob's type is lower-cased.
-5. **Linux badge:** `app.setBadgeCount` works on 44.12.2. No change.
-6. **Client hints** equal `navigator.userAgentData.brands` on 152, and the Local Network Access permission names match `browserGuestPreload.ts`. No change.
+4. The exact type lists on each OS for: plain text written by `writeText`, HTML, RTF, PNG, a bookmark, a copied file, a copied photo from the OS viewer. This fills the normaliser's companion list.
+5. `app.setBadgeCount` on Linux 44.12.2.
+6. Client hints Mousse sends equal `navigator.userAgentData.brands` on Chromium 152, and the Local Network Access permission names Chromium 152 asks.
 
 ## 6. Tests
 
@@ -96,7 +93,7 @@ Run on `windows-latest`, `macos-15` and `ubuntu-24.04` (xvfb). Real Explorer, Fi
 
 ## 7. Rollback
 
-PR 2 is one squash commit; reverting it returns to Electron 43 with the adapter's 43 implementation. A rollback keeps in-app browser sign-ins: in a one-time CI check before PR 2 merged (Windows, macOS, Linux under xvfb), a browser profile Electron 44 wrote opened in Electron 43 with its cookies, local storage and IndexedDB intact. Not covered: Linux with a desktop keyring, and real sites' own checks. A nightly from before PR 2 stays downloadable while it is among the ten newest.
+PR 2 is one squash commit; reverting it returns to Electron 43 with the adapter's 43 implementation. Chromium may not read a browser profile that 152 has written: after a rollback, in-app browser sessions can need signing in again (tested once before PR 2 merges, on a scratch profile). A nightly from before PR 2 stays downloadable while it is among the ten newest.
 
 ## 8. Slices
 

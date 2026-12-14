@@ -27,5 +27,5 @@ if (mode === 'mac-app') {
   executable = join(resources, '../MacOS/mousse-cli'); args = []
 }
 const stdout = run(executable, args), evidence = JSON.parse(readFileSync(join(directory, 'evidence.json'), 'utf8'))
-if (!evidence.allPidsGone || evidence.ownedCount !== 0 || !evidence.capturedOrphan || !evidence.birthMismatchDenied || !evidence.unrelatedAlive || (mode !== 'node' && evidence.electron !== '44.12.2')) throw new Error('Actual owned-process QA failed')
+if (!evidence.allPidsGone || evidence.ownedCount !== 0 || !evidence.capturedOrphan || !evidence.birthMismatchDenied || !evidence.unrelatedAlive || (mode !== 'node' && evidence.electron !== '43.2.0')) throw new Error('Actual owned-process QA failed')
 console.log(stdout.trim()); console.log(JSON.stringify({ mode, directory, executable }))

@@ -618,10 +618,9 @@ const qa = {
     const turn = range.startContainer.parentElement?.closest<HTMLElement>('[data-turn-key]')
     return { top: rect.top - edge.top, bottom: rect.bottom - edge.top, text: range.toString(), viewport: edge.height, turn: turn?.dataset.turnKey ?? null }
   },
-  /** A match is in view once it is painted inside the transcript; a range left empty by a re-render is not a match. */
   activeInView(): boolean {
     const match = qa.activeMatch()
-    return match !== null && match.text !== '' && match.top >= 0 && match.bottom <= match.viewport
+    return match !== null && match.top >= 0 && match.bottom <= match.viewport
   },
   /**
    * Whether the active match is inside every box that clips it: the transcript

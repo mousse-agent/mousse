@@ -3,7 +3,7 @@ import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { runWithoutGpu } from '../electronWithoutGpu.mjs'
 import { systemClipboard } from '../../../src/main/clipboard/systemClipboard'
-import { keepClipboard, listedTypes, readFormats, writeFormats } from '../clipboardSetup'
+import { keepClipboard, readFormats, writeFormats, writeRaw } from '../clipboardSetup'
 
 const directory = process.env.MOUSSE_CLIPBOARD_ROUNDTRIP_DIRECTORY!
 app.setPath('userData', join(directory, 'electron-user-data'))
@@ -26,28 +26,27 @@ async function main() {
 
   const clipboard = systemClipboard()
   const evidence: Record<string, unknown> = {}
-  const restore = await keepClipboard()
+  const restore = keepClipboard()
   try {
     // The dictation sequence (src/main/pill/textDelivery/index.ts): keep, write ours, check it is ours, put back.
     for (const [name, data] of Object.entries(cases)) {
-      await writeFormats(data)
-      const before = await readFormats()
+      writeFormats(data)
+      const before = readFormats()
       const snapshot = await clipboard.snapshot()
       await clipboard.writeText('dictated text')
       const ours = await clipboard.stillOurText('dictated text')
       if (snapshot) await clipboard.restore(snapshot)
-      const after = await readFormats()
+      const after = readFormats()
       evidence[name] = { snapshot: snapshot !== undefined, ours, before, after }
     }
     if (process.platform === 'win32') {
-      // A password manager's copy: the text and its marker in one write, so clipboard readers leave it alone.
-      const marker = 'ExcludeClipboardContentFromMonitorProcessing'
-      await writeFormats({ text: 'a password', raw: { [marker]: Buffer.from([0, 0, 0, 0]) } })
-      const marked = (await listedTypes()).some((type) => type.includes(marker))
-      evidence.private = { marked, snapshot: (await clipboard.snapshot()) !== undefined }
+      // A password manager's copy: Windows apps mark it so clipboard readers leave it alone.
+      writeFormats({ text: 'a password' })
+      writeRaw('ExcludeClipboardContentFromMonitorProcessing', Buffer.from([0, 0, 0, 0]))
+      evidence.private = { snapshot: (await clipboard.snapshot()) !== undefined }
     }
   } finally {
-    await restore()
+    restore()
   }
   writeFileSync(join(directory, 'evidence.json'), JSON.stringify(evidence))
 }

@@ -14,13 +14,10 @@ import { hostAppletWebviews } from '../appletWebviews'
 const directory = process.env.MOUSSE_APPLET_INPUT_DIRECTORY!
 app.setPath('userData', join(directory, 'electron-user-data'))
 runWithoutGpu({ app, BrowserWindow })
-// Chromium 152 animates wheel scrolls on Linux, and an off-screen window draws few frames, so a turn's scroll would
-// still be moving (into the next turn) when it is read. Where a turn goes is the claim, not how it animates.
-app.commandLine.appendSwitch('disable-smooth-scrolling')
 keepWindowsOffScreen()
 exitWithParent()
 app.on('window-all-closed', () => {})
-setTimeout(() => app.exit(1), 80000).unref()
+setTimeout(() => app.exit(1), 50000).unref()
 const delay = (ms: number) => new Promise((done) => setTimeout(done, ms))
 /** A page's answer, or `fallback` when it is gone or does not answer within five seconds. */
 const ask = <T>(guest: WebContents, code: string, fallback: T): Promise<T> =>
@@ -61,30 +58,16 @@ async function main() {
     )
     await delay(300)
     const centre = (id: string) => wheel.executeJavaScript(`(()=>{const r=document.getElementById(${JSON.stringify(id)}).getBoundingClientRect();return {x:Math.round(r.left+20),y:Math.round(r.top+r.height/2)}})()`) as Promise<{ x: number; y: number }>
-    const positions = async () => JSON.stringify([events.length, await window.webContents.executeJavaScript('scrollY'),
-      await wheel.executeJavaScript("[document.getElementById('box').scrollTop,document.getElementById('contain').scrollTop,document.scrollingElement.scrollTop]")])
-    // Waits until the reports and every scroll position have stood still for 1.2 s (at most 6 s): on Electron 44 this
-    // hidden window draws few frames, so a turn's report can come a second after its wheel event.
-    const settle = async () => {
-      let last = await positions(), still = Date.now()
-      for (const start = Date.now(); Date.now() - start < 6000 && Date.now() - still < 1200;) {
-        await delay(100)
-        const now = await positions()
-        if (now !== last) { last = now; still = Date.now() }
-      }
-    }
     const turn = async (id: string, down: boolean, setup = '', modifiers: Array<'control'> = []) => {
       if (setup) await wheel.executeJavaScript(setup)
       const at = await centre(id)
       await window.webContents.executeJavaScript('scrollTo(0,0)')
       // Each turn is a gesture of its own, as a pause between turns of a real wheel makes it.
       await delay(600)
-      await settle()
       const seen = events.length
       // Electron's wheel delta follows the legacy wheel sign: negative scrolls down.
       wheel.sendInputEvent({ type: 'mouseWheel', ...at, deltaX: 0, deltaY: down ? -120 : 120, canScroll: true, modifiers })
       await delay(400)
-      await settle()
       const reported = events.slice(seen).filter((event) => event.runtimeId === 'wheel' && event.type === 'wheel').map((event) => event.payload as number)
       const hostTop = (await window.webContents.executeJavaScript('scrollY')) as number
       const scrolled = await wheel.executeJavaScript(`({box:document.getElementById('box').scrollTop,contain:document.getElementById('contain').scrollTop,root:document.scrollingElement.scrollTop})`)
