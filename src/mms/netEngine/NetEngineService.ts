@@ -2926,7 +2926,7 @@ export class NetEngineService implements EngineDirectoryPort {
   }
 
   /** Saves a pairing (the end of the ceremony in later slices; tests pair directly). */
-  pair(row: Omit<EnginePeerRow, 'localId' | 'pairedAt'> & { localId?: NodeId }): EnginePeerRow {
+  pair(row: Omit<EnginePeerRow, 'localId' | 'pairedAt' | 'ownEnrollment'> & { localId?: NodeId }): EnginePeerRow {
     const saved = this.require().peers.add({ ...row, pairedAt: Date.now() })
     // A connection the pairing brought up before it was recorded (a join's) attaches now.
     this.helper?.claim(saved.endpoint)
