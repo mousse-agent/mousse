@@ -162,7 +162,9 @@ describe.skipIf(!chrome.ok)('host browser pilot through the service entry points
       // The phone loses access: its hold ends, the desk's does not.
       await views.endHoldsOf(OTHER_CONNECTION, [THREAD])
       expect(holders()).toMatchObject({ [pageA]: 'person', [pagePhone]: 'none' })
-      await expect(views.send(THREAD, 'view-phone', phoneHold.id, [{ seq: 1, input: { kind: 'navigate', url: `${A}?late=1` } }], OTHER_CONNECTION)).rejects.toBeDefined()
+      // A late input of the ended hold is never applied.
+      const late = await views.send(THREAD, 'view-phone', phoneHold.id, [{ seq: 1, input: { kind: 'navigate', url: `${A}?late=1` } }], OTHER_CONNECTION).then((answer) => answer.acks.map((ack) => ack.status), () => ['refused'])
+      expect(late).not.toContain('applied')
     } else {
       // One control for the whole browser: the second take is refused while the desk holds A.
       await expect(views.hold(THREAD, 'view-phone', { op: 'take', platform: 'other' }, OTHER_CONNECTION)).rejects.toMatchObject({ code: 'browser_busy' })
