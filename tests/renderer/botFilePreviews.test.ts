@@ -7,7 +7,7 @@
  * The whole chat is mounted with the preload stubbed; jsdom draws nothing, so previews come from the bot's files folder
  * (`localFiles.readPreview`), as a chat opened again finds them.
  */
-import { act, createElement } from 'react'
+import { act, createElement, Fragment } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AT, fakeBots, installPreload, message, summary, type FakeBots } from './fakeBotsClient'
@@ -25,7 +25,10 @@ vi.mock('../../src/renderer/components/chats/NetworkTaskPicker', () => ({ Networ
 vi.mock('../../src/renderer/components/ComposerQuestionModal', () => ({ ComposerQuestionModal: () => null }))
 vi.mock('../../src/renderer/dictation/microphone', () => ({}))
 
-const { ChatWorkspace } = await import('../../src/renderer/components/chats/ChatWorkspace')
+const { ChatWorkspace: ChatPane } = await import('../../src/renderer/components/chats/ChatWorkspace')
+const { BotPanelSlot } = await import('../../src/renderer/components/bots/BotPanelSlot')
+/** The chat and the app panel's slot its bot's tabs draw into, as `MainViewPanel` mounts it. */
+const ChatWorkspace = () => createElement(Fragment, null, createElement(ChatPane), createElement(BotPanelSlot))
 const { useChatsStore } = await import('../../src/renderer/stores/chatsStore')
 const { useAppStore } = await import('../../src/renderer/stores/appStore')
 const { setBotsClient, useBotsStore } = await import('../../src/renderer/stores/botsStore')
@@ -98,6 +101,8 @@ beforeEach(() => {
   document.body.append(host)
   root = createRoot(host)
 })
+
+afterEach(async () => { (await import('../../src/renderer/components/bots/BotSidePanel')).forgetBotSides() })
 
 afterEach(() => {
   act(() => root.unmount())
