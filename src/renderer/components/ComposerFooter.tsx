@@ -23,6 +23,7 @@ import type { ContextSettings } from '../../shared/settings'
 import { formatBinding } from '../../shared/commands'
 import { shortcutTitle, useCommandBindings } from '../commands/commandRegistry'
 import { useAppStore } from '../stores/appStore'
+import { Turning } from '../lib/turning'
 
 import { STEER_BINDING, type SendMode } from '../lib/steerKey'
 
@@ -578,7 +579,8 @@ export function ComposerFooter({
       onClick={onStop}
       disabled={disabled || stopping}
     >
-      {stopping ? <Loader2 size={14} strokeWidth={2} className="icon-spin" /> : <Square size={14} strokeWidth={2} fill="currentColor" />}
+      <Square size={14} strokeWidth={2} fill="currentColor" />
+      {stopping && <Turning className="composer-stop-ring icon-spin" />}
     </button>
   )
 
