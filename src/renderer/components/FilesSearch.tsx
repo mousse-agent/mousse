@@ -1,3 +1,4 @@
+import { isBotFilesScope, type FilesThreadRef } from '../../shared/botFilesScope'
 import { useCallback, useEffect, useReducer, useRef, type Ref, type RefObject } from 'react'
 import { File, FileText, Search } from '../lib/icons'
 import { ipcErrorLine } from '../lib/errorText'
@@ -321,12 +322,15 @@ export interface UseFilesSearchOptions {
   /** The thread and project searched; a change drops the rows of the old one. */
   scopeKey: string
   projectId: string | null
-  threadId: string | null
+  threadId: FilesThreadRef | null
   /** The folder the path bar shows, which is the folder searched. */
   browseRoot: string
   /** Sent with each listing when that folder is not the thread's own (as the tree does). */
   listRoot?: string
-  /** The folder the project's search index covers (the thread's folder), or null without a project. */
+  /**
+   * The folder the service's search covers (the thread's folder, or a bot's files folder), or null without one. A
+   * thread's is searched through its project; a bot's (`threadId` a `BotFilesScope`) by the bot alone, with no project.
+   */
   indexRoot: string | null
 }
 
@@ -363,7 +367,8 @@ export function useFilesSearch(options: UseFilesSearchOptions): FilesSearchContr
     walk.current?.abort()
     walk.current = null
     // The project's index covers the folder when it is the thread's folder or inside it; any other folder is walked.
-    const prefix = project && indexed && folder ? pathInside(folder, indexed) : null
+    const searchable = Boolean(project) || isBotFilesScope(thread)
+    const prefix = searchable && indexed && folder ? pathInside(folder, indexed) : null
     if (snapshot.mode === 'text' && prefix === null) {
       dispatch({ type: 'needs-project' })
       return
@@ -373,7 +378,7 @@ export function useFilesSearch(options: UseFilesSearchOptions): FilesSearchContr
     dispatch({ type: 'request-started', request, key })
     try {
       if (snapshot.mode === 'files' && prefix !== null) {
-        const response = await window.mousse.fs.search(snapshot.query, { limit: FILES_SEARCH_LIMIT, kinds: ['file'] }, project!, thread)
+        const response = await window.mousse.fs.search(snapshot.query, { limit: FILES_SEARCH_LIMIT, kinds: ['file'] }, project ?? undefined, thread)
         dispatch({ type: 'response', request, scopeKey: scope, key, result: { mode: 'files', response: withinFolder(response, prefix) } })
       } else if (snapshot.mode === 'files') {
         const controller = new AbortController()
@@ -401,7 +406,7 @@ export function useFilesSearch(options: UseFilesSearchOptions): FilesSearchContr
         const response = await window.mousse.fs.grep(
           snapshot.query,
           { regex: options.regex, caseSensitive: options.matchCase ? true : undefined, wholeWord: options.wholeWord, timeoutMs },
-          project!,
+          project ?? undefined,
           thread
         )
         dispatch({ type: 'response', request, scopeKey: scope, key, result: { mode: 'text', response, timeoutMs } })

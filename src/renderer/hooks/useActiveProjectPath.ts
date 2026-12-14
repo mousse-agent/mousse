@@ -3,6 +3,7 @@ import { useShallow } from 'zustand/react/shallow'
 import { folderRecheckKey, resolveActiveProject, type ActiveProject, type ActiveProjectInput } from '../lib/activeProject'
 import { isNewEmptyThread, localWorkspaceFor } from '../lib/newThread'
 import { useAppStore } from '../stores/appStore'
+import type { BotFilesScope } from '../../shared/botFilesScope'
 import { isQualifiedId } from '../../shared/threadRef'
 import { useComputer } from '../lib/computers'
 import { errorText } from '../lib/errorText'
@@ -406,12 +407,16 @@ export async function remoteFilesRoot(profileId: string | null, threadId: string
  * `restore`: the person is looking at the folder (Files shown). Only then does a worktree that another computer
  * retired come back there; a hidden or warming panel only reads. A thread of this computer is unaffected.
  */
-export function useFilesRoot(restore = false): { root: string; label: string; loading: boolean; unavailable?: string } {
-  const activeThreadId = useAppStore((s) => s.activeThreadId)
+export function useFilesRoot(restore = false, bot: BotFilesScope | null = null): { root: string; label: string; loading: boolean; unavailable?: string } {
+  const selectedThreadId = useAppStore((s) => s.activeThreadId)
+  // A local bot's files folder is named by the bot and its home thread (`BotFilesScope`), never by the thread on screen.
+  const activeThreadId = bot ? null : selectedThreadId
+  const botId = bot?.botId ?? null
+  const homeThreadId = bot?.threadId ?? null
   const profileId = useAppStore((s) => s.profileId)
   const remote = Boolean(activeThreadId && isQualifiedId(activeThreadId))
   const demand = remote && restore
-  const scope = `${profileId}:${activeThreadId ?? '__blank__'}`
+  const scope = botId ? `${profileId}:bot:${botId}:${homeThreadId}` : `${profileId}:${activeThreadId ?? '__blank__'}`
   // Per demand for a thread of another computer, so a panel that is shown loads until its restore answers.
   const answerKey = `${scope}:${demand}`
   const [resolved, setResolved] = useState<{ scope: string; root: string; unavailable?: string } | null>(null)
@@ -424,6 +429,15 @@ export function useFilesRoot(restore = false): { root: string; label: string; lo
     let cancelled = false
     const settle = (root: string, unavailable?: string): void => {
       if (!cancelled) setResolved({ scope: answerKey, root, ...(root ? {} : { unavailable: unavailable || 'No folder' }) })
+    }
+    if (botId && homeThreadId) {
+      // Shown only on the service's answer for this very bot (main checks `bot.botId`); a refusal (an older service, a
+      // bot of another computer, a deleted bot) leaves no folder at all, never the thread's or the home folder.
+      void window.mousse.app.getFilesRoot({ threadId: homeThreadId, botId }).then(
+        (root) => settle(root),
+        (error: unknown) => settle('', failureText(error))
+      )
+      return () => { cancelled = true }
     }
     if (activeThreadId && remote) {
       // `files.root` answers a window of the thread's own computer only. A thread of another computer names its folder
@@ -445,9 +459,32 @@ export function useFilesRoot(restore = false): { root: string; label: string; lo
       (error: unknown) => settle('', failureText(error))
     )
     return () => { cancelled = true }
-  }, [activeThreadId, scope, answerKey, remote, demand, changed, turnPhase, hasProject])
+  }, [activeThreadId, botId, homeThreadId, scope, answerKey, remote, demand, changed, turnPhase, hasProject])
 
   const loading = resolved?.scope !== answerKey
   const root = loading ? '' : resolved.root
   return { root, label: root || '~', loading, ...(!loading && resolved.unavailable ? { unavailable: resolved.unavailable } : {}) }
+}
+
+/**
+ * A local bot's files folder as the service names it for that bot (`files.root` with its `BotFilesScope`), or null:
+ * while it is asked, when the service refuses (an older one, a bot it does not keep) and for no scope. Never a folder
+ * guessed from the chat, nor another bot's or profile's answer that arrives late.
+ */
+export function useBotFilesRoot(scope: BotFilesScope | null): string | null {
+  const profileId = useAppStore((s) => s.profileId)
+  const botId = scope?.botId ?? null
+  const homeThreadId = scope?.threadId ?? null
+  const key = botId && homeThreadId ? `${profileId}\n${botId}\n${homeThreadId}` : null
+  const [answer, setAnswer] = useState<{ key: string; root: string | null } | null>(null)
+  useEffect(() => {
+    if (!key || !botId || !homeThreadId) return
+    let live = true
+    void window.mousse.app.getFilesRoot({ threadId: homeThreadId, botId }).then(
+      (root) => { if (live) setAnswer({ key, root: root || null }) },
+      () => { if (live) setAnswer({ key, root: null }) }
+    )
+    return () => { live = false }
+  }, [key, botId, homeThreadId])
+  return key && answer?.key === key ? answer.root : null
 }

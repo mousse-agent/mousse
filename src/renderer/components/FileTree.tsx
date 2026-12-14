@@ -1,3 +1,4 @@
+import type { FilesThreadRef } from '../../shared/botFilesScope'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type DragEvent, type KeyboardEvent, type RefObject } from 'react'
 import {
   ChevronDown,
@@ -26,7 +27,11 @@ interface FileTreeProps {
   filesRoot: string
   /** Sent with every listing when the tree shows a folder other than the thread's own (absolute). */
   listRoot?: string
-  threadId: string | null
+  /**
+   * The thread whose folder is listed, or a bot's files scope (`BotFilesScope`). A bot's rows are listed, opened, copied
+   * and added to a chat by their path; they never name the bot's hidden home thread, so they are not dragged out.
+   */
+  threadId: FilesThreadRef | null
   selectedPath: string | null
   onSelectFile: (path: string) => void
   refreshKey: number
@@ -202,7 +207,9 @@ export function FileTree({
   memory: givenMemory,
   listFolder
 }: FileTreeProps) {
-  const projectId = useAppStore((s) => s.threads.find((thread) => thread.id === threadId)?.projectId)
+  // The thread the rows belong to; none for a bot's files.
+  const ownerThreadId = typeof threadId === 'string' ? threadId : null
+  const projectId = useAppStore((s) => (ownerThreadId ? s.threads.find((thread) => thread.id === ownerThreadId)?.projectId : undefined))
   const [ownMemory] = useState(() => (givenMemory ? null : new FileTreeMemory()))
   const memory = givenMemory ?? ownMemory!
   useSyncExternalStore(memory.subscribe, memory.getVersion)
@@ -261,17 +268,17 @@ export function FileTree({
   const toggleExpand = useCallback((path: string) => memory.toggle(path, list), [list, memory])
 
   const referenceOf = useCallback((entry: FileEntry) => filesEntryReference({
-    path: entry.path, name: entry.name, kind: entry.kind === 'directory' ? 'folder' : 'file', filesRoot, threadId, projectId
-  }), [filesRoot, projectId, threadId])
+    path: entry.path, name: entry.name, kind: entry.kind === 'directory' ? 'folder' : 'file', filesRoot, threadId: ownerThreadId, projectId
+  }), [filesRoot, projectId, ownerThreadId])
 
   // A row drags the real file or folder out to Finder or Explorer; dropped on the composer it still adds its reference.
   // A folder browsed outside the thread keeps the window's own drag: the app drags only the thread's files.
   const onDragEntry = useCallback((entry: FileEntry, event: DragEvent) => {
     const reference = referenceOf(entry)
     const item = { kind: 'workspace' as const, path: entry.path }
-    if (threadId && !listRoot && startDragOut(event, { name: entry.name, threadId, item, inApp: { kind: 'reference', reference } })) return
+    if (ownerThreadId && !listRoot && startDragOut(event, { name: entry.name, threadId: ownerThreadId, item, inApp: { kind: 'reference', reference } })) return
     setReferenceDragData(event.dataTransfer, reference)
-  }, [listRoot, referenceOf, threadId])
+  }, [listRoot, referenceOf, ownerThreadId])
 
   const onAction = useCallback((entry: FileEntry, action: EntryAction) => {
     const reference = referenceOf(entry)

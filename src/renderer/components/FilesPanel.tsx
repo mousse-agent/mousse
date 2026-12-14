@@ -12,6 +12,7 @@ import { profilePreferenceKey } from '../lib/profilePreferences'
 import { useCommand } from '../commands/commandRegistry'
 import { remoteFilesRoot, useFilesRoot } from '../hooks/useActiveProjectPath'
 import { isQualifiedId } from '../../shared/threadRef'
+import { filesThreadId, type BotFilesScope, type FilesThreadRef } from '../../shared/botFilesScope'
 import { UNKNOWN_COMPUTER_NAME, useComputersStore } from '../lib/computers'
 import { ipcErrorLine, errorText } from '../lib/errorText'
 import { isNewEmptyThread, localWorkspaceFor } from '../lib/newThread'
@@ -54,7 +55,8 @@ interface OpenFileState {
   path: string
   target: FileTabTarget
   canonicalPath?: string
-  threadId: string | null
+  /** The thread the file was read for, or the bot's files scope: its reads and saves name the same. */
+  threadId: FilesThreadRef | null
   kind: FileViewKind
   content: string
   savedContent: string
@@ -90,7 +92,8 @@ interface OpenFileDetail {
  * another computer is not bound here: that computer keeps its reads and saves inside the thread's folder itself.
  */
 function lacksWorkspaceBinding(file: OpenFileState): boolean {
-  return Boolean(file.threadId && !isQualifiedId(file.threadId) && !file.workspaceRoot && !file.target.root)
+  const threadId = filesThreadId(file.threadId)
+  return Boolean(threadId && !isQualifiedId(threadId) && !file.workspaceRoot && !file.target.root)
 }
 
 /** A linked path that is not inside `root` once made relative to it: absolute elsewhere, or climbing out of it. */
@@ -123,20 +126,20 @@ function refreshRecovered(file: OpenFileState): Partial<OpenFileState> {
 
 // A thread's own file is read from the workspace it was opened in, which the service names (`workspaceRoot`): a later
 // read or save names it back and is refused once the thread works in another folder. A browsed folder's file is read there.
-async function readText(target: FileTabTarget, threadId: string | null, expectedRoot?: string, details = false): Promise<FileText & { workspaceRoot?: string }> {
+async function readText(target: FileTabTarget, threadId: FilesThreadRef | null, expectedRoot?: string, details = false): Promise<FileText & { workspaceRoot?: string }> {
   if (threadId && !target.root) return window.mousse.fs.readFileInWorkspace(target.path, threadId, expectedRoot)
   if (details && typeof window.mousse.fs.readFileDetails === 'function') return window.mousse.fs.readFileDetails(target.path, undefined, threadId, target.root)
   return { content: await window.mousse.fs.readFile(target.path, undefined, threadId, target.root) }
 }
-function readAssetAt(target: FileTabTarget, threadId: string | null, details?: boolean) {
+function readAssetAt(target: FileTabTarget, threadId: FilesThreadRef | null, details?: boolean) {
   return details
     ? window.mousse.fs.readAsset(target.path, undefined, threadId, target.root, true)
     : window.mousse.fs.readAsset(target.path, undefined, threadId, target.root)
 }
-function assetStampAt(target: FileTabTarget, threadId: string | null) {
+function assetStampAt(target: FileTabTarget, threadId: FilesThreadRef | null) {
   return window.mousse.fs.assetStamp(target.path, undefined, threadId, target.root)
 }
-function openMediaAt(target: FileTabTarget, threadId: string | null, details?: boolean) {
+function openMediaAt(target: FileTabTarget, threadId: FilesThreadRef | null, details?: boolean) {
   return details
     ? window.mousse.fs.openMediaUrl(target.path, undefined, threadId, target.root, true)
     : window.mousse.fs.openMediaUrl(target.path, undefined, threadId, target.root)
@@ -163,7 +166,7 @@ function assetBlobUrl(data: Uint8Array | ArrayLike<number>, mimeType: string): s
   const bytes = assetBytes(data)
   return URL.createObjectURL(new Blob([bytes as BlobPart], { type: mimeType }))
 }
-function writeText(target: FileTabTarget, content: string, threadId: string | null, expectedRoot?: string): Promise<void> {
+function writeText(target: FileTabTarget, content: string, threadId: FilesThreadRef | null, expectedRoot?: string): Promise<void> {
   return window.mousse.fs.writeFile(target.path, content, undefined, threadId, target.root, expectedRoot)
 }
 
@@ -220,7 +223,16 @@ function BarButton({ label, shortcut, pressed, onClick, children }: {
     aria-pressed={pressed} onClick={onClick}>{children}</button>
 }
 
+/** A local bot whose files folder the panel shows: the bot and its (hidden) home thread. */
+export interface BotFilesTarget { botId: string; homeThreadId: string }
+
 interface FilesPanelProps {
+  /**
+   * The bot whose files folder the panel shows (a local bot's side panel), instead of the thread on screen. Its folder
+   * comes only from the service's answer for that bot; the panel stays inside it (no other folder, home or drive), and
+   * it leaves the window's file links and the tab strip's file tabs to the thread's panel.
+   */
+  bot?: BotFilesTarget
   /**
    * Whether the panel is on screen. While it is not, the tree and the editor unmount and the panel keeps only what
    * brings them back as they were: open files and their edits, the open folders, the scroll offsets and the selection.
@@ -228,15 +240,22 @@ interface FilesPanelProps {
   showing?: boolean
 }
 
-export function FilesPanel({ showing = true }: FilesPanelProps) {
+export function FilesPanel({ showing = true, bot }: FilesPanelProps) {
   const codeFont = useMonacoCodeFont()
   const profileId = useAppStore((s) => s.profileId)
-  const activeThreadId = useAppStore((s) => s.activeThreadId)
-  const thread = useAppStore((s) => s.threads.find((thread) => thread.id === s.activeThreadId))
+  const botId = bot?.botId ?? null
+  const homeThreadId = bot?.homeThreadId ?? null
+  // A bot's files scope, named on every read, save, listing and search; null for a thread's panel.
+  const botScope = useMemo<BotFilesScope | null>(() => (botId && homeThreadId ? { threadId: homeThreadId, botId } : null), [botId, homeThreadId])
+  const selectedThreadId = useAppStore((s) => s.activeThreadId)
+  // The key of this panel's own state (open files, navigation): the thread on screen, or `bot:<id>` for a bot.
+  const activeThreadId = botId ? `bot:${botId}` : selectedThreadId
+  const threadRef: FilesThreadRef | null = botScope ?? selectedThreadId
+  const thread = useAppStore((s) => (botId ? undefined : s.threads.find((thread) => thread.id === s.activeThreadId)))
   const projectId = thread?.projectId ?? null
   const projects = useAppStore((s) => s.projects)
-  const draft = useAppStore((s) => s.composerWorkspaceDrafts[s.activeThreadId ?? '__blank__'])
-  const isNew = useAppStore((s) => isNewEmptyThread(s.activeThreadId, thread, s.messages.length))
+  const draft = useAppStore((s) => (botId ? undefined : s.composerWorkspaceDrafts[s.activeThreadId ?? '__blank__']))
+  const isNew = useAppStore((s) => !botId && isNewEmptyThread(s.activeThreadId, thread, s.messages.length))
   const draftWorkspace = isNew ? localWorkspaceFor(draft, thread, projects) : undefined
   const draftProjectId = draftWorkspace?.projectId
   const draftWorktree = Boolean(draftProjectId && draftWorkspace?.worktreeEnabled)
@@ -248,21 +267,27 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
   const deactivateFile = useFileWorkspaceStore((s) => s.deactivateFile)
   const openPaths = workspace?.openPaths ?? []
   const selectedPath = workspace?.activePath ?? null
-  const { root: filesRoot, loading: filesRootLoading, unavailable: filesRootUnavailable } = useFilesRoot(showing)
+  const { root: filesRoot, loading: filesRootLoading, unavailable: filesRootUnavailable } = useFilesRoot(showing, botScope)
   // A thread of another computer shows its own folder; so does an app whose main process cannot browse others yet.
-  const remote = Boolean(thread?.node) || typeof window.mousse.fs.listDrives !== 'function'
+  const botMode = useRef(Boolean(botId))
+  botMode.current = Boolean(botId)
+  const remote = !botId && (Boolean(thread?.node) || typeof window.mousse.fs.listDrives !== 'function')
+  // A bot's folder is the only one its panel shows: no browsing to other folders, home or drives.
+  const confined = remote || Boolean(botId)
+  // Files of this computer named by absolute path inside the folder: a thread's project checkout, or a bot's folder.
+  const localFolder = Boolean(botId) || (!remote && Boolean(projectId))
   // Where the person went in this panel, per thread; a thread they never moved in follows its own folder.
   const navKey = `${profileId}:${activeThreadId ?? '__blank__'}`
   const [navigated, setNavigated] = useState<Record<string, string>>({})
   const [home, setHome] = useState<string | null>(null)
   const [pathEditRequest, setPathEditRequest] = useState(0)
   const draftFolder = draftProjectId && !draftWorktree ? projectFolder : null
-  const threadFolder = remote ? null : draftFolder ?? (projectId && filesRoot ? filesRoot : null)
-  const browseInput = { threadFolder, threadFolderLoading: draftWorktree, filesRoot, remote }
+  const threadFolder = botId ? filesRoot || null : remote ? null : draftFolder ?? (projectId && filesRoot ? filesRoot : null)
+  const browseInput = { threadFolder, threadFolderLoading: draftWorktree, filesRoot, remote: confined }
   const defaultFolder = filesBrowseRoot({ ...browseInput, navigated: undefined })
-  const browseRoot = filesBrowseRoot({ ...browseInput, navigated: navigated[navKey] })
-  // The folder the daemon gives the thread is listed by the thread; any other folder is named to it.
-  const listRootFor = useCallback((folder: string) => (!folder || samePath(folder, filesRoot) ? undefined : folder), [filesRoot])
+  const browseRoot = botId ? filesRoot : filesBrowseRoot({ ...browseInput, navigated: navigated[navKey] })
+  // The folder the daemon gives the thread is listed by the thread; any other folder is named to it. A bot names none.
+  const listRootFor = useCallback((folder: string) => (botId || !folder || samePath(folder, filesRoot) ? undefined : folder), [botId, filesRoot])
   const listRoot = listRootFor(browseRoot)
   /** A workspace path (relative to the thread's folder, or absolute) as the tree names it, or null outside the tree's folder. */
   const treePathOf = useCallback((path: string | null) => {
@@ -378,7 +403,7 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
     })
   }, [replaceFiles])
 
-  const ensureQueue = useCallback((key: string, target: FileTabTarget, threadId: string | null, ownerProfileId = profileId) => {
+  const ensureQueue = useCallback((key: string, target: FileTabTarget, threadId: FilesThreadRef | null, ownerProfileId = profileId) => {
     let queue = queues.current.get(key)
     if (queue) return queue
     const isCurrent = () => useAppStore.getState().profileId === ownerProfileId && Boolean(filesRef.current[key])
@@ -417,10 +442,10 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
   const loadFile = useCallback(async (
     path: string,
     targetScope = scope,
-    threadId = activeThreadId,
+    threadId: FilesThreadRef | null = threadRef,
     ownerProfileId = profileId,
     retryInitial = false,
-    workspaceRoot: string | null = !remote && projectId ? filesRoot : null
+    workspaceRoot: string | null = localFolder ? filesRoot : null
   ) => {
     const key = `${targetScope}\0${path}`
     const existing = filesRef.current[key]
@@ -525,28 +550,38 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
         patchFile(key, { loading: false, error: message(error), saveState: 'error', initialLoadFailed: true })
       }
     }
-  }, [activeThreadId, ensureQueue, filesRoot, patchFile, profileId, projectId, remote, replaceFiles, scope])
+  }, [threadRef, ensureQueue, filesRoot, localFolder, patchFile, profileId, replaceFiles, scope])
 
   useEffect(() => {
     for (const path of openPaths) void loadFile(path)
   }, [loadFile, openPaths])
 
   const openInPanel = useCallback((file: string, folder: string) => {
-    const localProject = !remote && Boolean(projectId)
+    const localProject = localFolder
     const path = tabPathFor(file, filesRoot, scope, localProject)
     const fromBrowsedFolder = !remote && Boolean(listRootFor(folder))
     openFile(scope, path, pickedFileTarget(path, localProject ? filesRoot : null, fromBrowsedFolder), fromBrowsedFolder)
     void loadFile(path)
-  }, [filesRoot, listRootFor, loadFile, openFile, projectId, remote, scope, tabPathFor])
+  }, [filesRoot, listRootFor, loadFile, localFolder, openFile, remote, scope, tabPathFor])
 
   const openSearchedLine = useCallback((match: FileGrepMatch) => {
+    if (botId) {
+      // A bot's panel opens its own match here: the window's file links belong to the thread's panel.
+      const path = tabPathFor(joinFolder(filesRoot, match.path), filesRoot, scope, true)
+      const position = { path, line: match.line, column: match.column }
+      pendingPosition.current = position
+      setPositions((current) => ({ ...current, [`${scope}\0${path}`]: position }))
+      setPreview((current) => ({ ...current, [`${scope}\0${path}`]: false }))
+      openInPanel(joinFolder(filesRoot, match.path), filesRoot)
+      return
+    }
     // The listener below turns the position into a Monaco reveal; the column is UTF-16, as Monaco counts.
-    window.dispatchEvent(new CustomEvent('mousse:open-file', { detail: openLineDetail(match, activeThreadId) }))
-  }, [activeThreadId])
+    window.dispatchEvent(new CustomEvent('mousse:open-file', { detail: openLineDetail(match, selectedThreadId) }))
+  }, [botId, filesRoot, openInPanel, scope, selectedThreadId, tabPathFor])
   // Search looks in the folder the path bar shows: through the project's index when that folder is in it, else by walking it.
   const search = useFilesSearch({
-    open: searchOpen, openRequest: searchRequest, scopeKey: scope, projectId, threadId: activeThreadId,
-    browseRoot, listRoot, indexRoot: projectId && filesRoot ? filesRoot : null
+    open: searchOpen, openRequest: searchRequest, scopeKey: scope, projectId, threadId: threadRef,
+    browseRoot, listRoot, indexRoot: (projectId || botId) && filesRoot ? filesRoot : null
   })
   const searchRoot = search.state.meta?.root || filesRoot
   // A picked result opens beside the results, which stay for the next pick. Its path is relative to the folder searched.
@@ -660,7 +695,7 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
         }
         if (file.binary) continue
         // A file of another computer's thread is read there: only the tab on screen is checked, like a preview.
-        if (isQualifiedId(file.threadId) && key !== selectedKeyRef.current) continue
+        if (isQualifiedId(filesThreadId(file.threadId)) && key !== selectedKeyRef.current) continue
         const savedAtReadStart = file.savedContent
         revalidating.current.add(key)
         void readText(file.target, file.threadId, file.workspaceRoot).then(({ content: diskContent }) => {
@@ -765,9 +800,10 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
       await loadFile(path, targetScope, targetThreadId, ownerProfileId, false, localProject ? targetRoot : null)
     }
     // File links reach this tab through services/fileLinks, including the ones that arrived before it mounted (or
-    // while its chunk failed to load).
+    // while its chunk failed to load). A bot's panel leaves them to the thread's.
+    if (botId) return
     return registerFileLinkOpener(openLink)
-  }, [loadFile, tabPathFor])
+  }, [botId, loadFile, tabPathFor])
 
   useEffect(() => {
     const pending = pendingPosition.current
@@ -779,6 +815,11 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
   }, [selectedPath, selected?.loading])
 
   useEffect(() => () => {
+    // A bot's panel closing or its chat leaving, in the same profile: what autosave holds is still saved there.
+    if (botMode.current && useAppStore.getState().profileId === profileId) {
+      for (const queue of queues.current.values()) void queue.flush()
+      return
+    }
     // Profile changes swap the backend behind IPC. Never let a timer created by the
     // previous profile begin a write against the newly active backend.
     const interruptedSaves = new Set(queues.current.keys())
@@ -883,7 +924,8 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
     return () => setFileTabDirtyPaths(scope, [])
   }, [scope, openPaths, files, fileKey])
 
-  useEffect(() => registerFileTabCloser(scope, closeTab, filesRoot), [scope, closeTab, filesRoot])
+  // The tab strip's file tabs are a thread's; a bot's panel closes its files itself.
+  useEffect(() => (botId ? undefined : registerFileTabCloser(scope, closeTab, filesRoot)), [botId, scope, closeTab, filesRoot])
 
   /**
    * Puts focus on the file's row in the tree, or on the first drawn row when the tree does not show it. The tree draws
@@ -916,8 +958,15 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
   const previewClosedFrom = useRef<string | null>(null)
   const closePreview = useCallback(() => {
     previewClosedFrom.current = selectedPath
+    // A bot's panel has no file tabs to come back to: its file closes once saved, and stays open (hidden) until then.
+    if (botId && selectedPath) {
+      const path = selectedPath
+      deactivateFile(scope)
+      void closeTab(path)
+      return
+    }
     deactivateFile(scope)
-  }, [deactivateFile, scope, selectedPath])
+  }, [botId, closeTab, deactivateFile, scope, selectedPath])
   useLayoutEffect(() => {
     const closed = previewClosedFrom.current
     if (!closed || selectedPath) return
@@ -928,7 +977,8 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
   const navigate = useCallback(async (target: string): Promise<string | null> => {
     const folder = normalizeFolderPath(target)
     try {
-      await window.mousse.fs.listDir('', undefined, activeThreadId, listRootFor(folder))
+      if (botId) return 'A bot’s files stay in its folder'
+      await window.mousse.fs.listDir('', undefined, threadRef, listRootFor(folder))
     } catch (error) {
       return message(error)
     }
@@ -939,7 +989,7 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
       return next
     })
     return null
-  }, [activeThreadId, defaultFolder, listRootFor, navKey])
+  }, [botId, threadRef, defaultFolder, listRootFor, navKey])
 
   const loadDrives = useCallback(async (): Promise<FilesPlaceItem[]> => {
     const places = await window.mousse.fs.listDrives()
@@ -963,13 +1013,14 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
 
   const quickPlaces = useMemo(() => {
     const places: FilesPlaceItem[] = []
+    if (botId) return places
     if (threadFolder) places.push({ kind: 'thread', label: 'Thread folder', path: threadFolder })
     if (projectFolder && !samePath(projectFolder, threadFolder)) places.push({ kind: 'project', label: 'Project folder', path: projectFolder })
     // A thread without a folder shows home; the daemon names it.
     const homeFolder = home ?? (!threadFolder && !draftWorktree ? filesRoot : null)
     if (homeFolder && !places.some((place) => samePath(place.path, homeFolder))) places.push({ kind: 'home', label: 'Home', path: homeFolder })
     return places
-  }, [draftWorktree, filesRoot, home, projectFolder, threadFolder])
+  }, [botId, draftWorktree, filesRoot, home, projectFolder, threadFolder])
 
   const beforeMount: BeforeMount = (monaco) => {
     monacoRef.current = monaco
@@ -1048,7 +1099,7 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
     {/* The path and the search field share the row: one fades and slides out as the other comes in. */}
     <div className={`panel-toolbar files-header${searchOpen ? ' searching' : ''}`}>
       <div className="files-header-layer files-header-title" inert={searchOpen}>
-        {browseRoot ? <FilesPathBar path={browseRoot} canBrowse={!remote} quickPlaces={quickPlaces} loadDrives={loadDrives}
+        {browseRoot ? <FilesPathBar path={browseRoot} canBrowse={!confined} quickPlaces={quickPlaces} loadDrives={loadDrives}
           onNavigate={navigate} onNavigateTyped={navigateTyped} editRequest={pathEditRequest} />
           : <span className="panel-toolbar-label">Files</span>}
         <div className="files-toolbar-actions">
@@ -1069,8 +1120,8 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
     <div className="files-browse" hidden={searchShowsResults}>
       {/* The lookup finished with no folder (another computer offline, a thread with none): say so, never load forever. */}
       {!browseRoot && filesRootUnavailable && !(draftWorktree && !remote)
-        ? <div className="file-tree-empty" role="status" title={filesRootUnavailable}>The thread’s folder is unavailable.</div>
-        : <FileTree key={`${navKey}|${browseRoot}`} memory={treeMemories.current.get(`${navKey}|${browseRoot}`)} filesRoot={browseRoot} listRoot={listRoot} threadId={activeThreadId}
+        ? <div className="file-tree-empty" role="status" title={filesRootUnavailable}>{botId ? filesRootUnavailable : 'The thread’s folder is unavailable.'}</div>
+        : <FileTree key={`${navKey}|${browseRoot}`} memory={treeMemories.current.get(`${navKey}|${browseRoot}`)} filesRoot={browseRoot} listRoot={listRoot} threadId={threadRef}
         selectedPath={treePathOf(selectedLocation)} refreshKey={refreshKey}
         onSelectFile={(path) => openInPanel(joinFolder(browseRoot, path), browseRoot)} />}
     </div>
@@ -1088,7 +1139,7 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
         return
       }
       // Ctrl+L edits the folder path as text, as a file manager's address bar does.
-      if (remote || event.shiftKey || !command || key !== 'l') return
+      if (confined || event.shiftKey || !command || key !== 'l') return
       event.preventDefault()
       setPathEditRequest((request) => request + 1)
     }}>
@@ -1162,7 +1213,7 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
           : selected && selected.kind === 'markdown' && !(selectedKey && positions[selectedKey]) ? <MarkdownDocumentEditor key={selectedKey} path={selectedKey ?? selected.path} keepModel value={selected.content} readOnly={lacksWorkspaceBinding(selected)} onChange={updateContent} onSave={() => void flushPath(selectedKey)} onEditorMount={onMarkdownMount} showViewTabs={false} wordWrap={wordWrap} previewZoom={readingZoom} onPreviewZoomStep={onReadingZoomStep} previewMargin={READING_MARGIN_SIZE[readingMargin]} minimap={false} viewMode={(selectedKey && markdownViews[selectedKey]) || 'preview'} onViewModeChange={(mode) => selectedKey && setMarkdownViews((views) => ({ ...views, [selectedKey]: mode }))} aria-label={selected.path} />
           : selected && selected.kind === 'html' && selectedPreview ? <iframe className="files-asset-preview files-html-preview" srcDoc={selected.content} sandbox="" title={`HTML preview: ${selected.path}`} />
           : selected ? <div className="files-monaco-editor"><Editor path={selectedKey ?? selected.path} value={selected.content} language={languageForPath(selected.path, availableLanguageIds)} theme={MOUSSE_EDITOR_THEME} keepCurrentModel beforeMount={beforeMount} onMount={onMount} onChange={(value) => updateContent(value ?? '')} options={{ readOnly: lacksWorkspaceBinding(selected), automaticLayout: true, bracketPairColorization: { enabled: true }, matchBrackets: 'always', minimap: { enabled: false }, lineNumbers: 'on', scrollBeyondLastLine: false, fontFamily: codeFont, ariaLabel: selected.path, fontSize: 13, tabSize: 2, detectIndentation: true, wordWrap: wordWrap ? 'on' : 'off' }} /></div>
-          : !filesRoot && !filesRootLoading && (filesRootUnavailable || (!remote && projectId)) ?<div className="files-editor-empty">The thread’s folder is unavailable.</div>
+          : !filesRoot && !filesRootLoading && (filesRootUnavailable || localFolder) ?<div className="files-editor-empty">{botId ? filesRootUnavailable : 'The thread’s folder is unavailable.'}</div>
           : <DelayedLoader label={`Opening ${basename(selectedPath)}`} className="files-editor-loader" />}
         </region.Provider>
       </div>}
