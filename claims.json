@@ -208,10 +208,10 @@
       "machine": "animatrix-k",
       "branch": "issue-3182-host-tab-inventory",
       "paths": [
-        "src/mms/browser/host"
+        "src/mms/browser/viewer/WatchedBrowser.ts"
       ],
       "claimedAt": "2026-12-14T19:32:58.488Z",
-      "expiresAt": "2026-12-14T23:08:18.985Z"
+      "expiresAt": "2026-12-14T23:26:14.123Z"
     },
     {
       "task": "issue-3182-independent-browser-tabs",
