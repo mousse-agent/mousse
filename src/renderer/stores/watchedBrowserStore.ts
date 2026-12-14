@@ -328,6 +328,8 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
   const chosen = new Map<string, { tabId: string; leftKey?: string }>()
   const tabPages = new Map<string, Map<string, string>>()
   const pictured = new Map<string, string>()
+  /** Browsers whose pictures stopped only because they closed (`closedNotice`): their resuming is no reconnect. */
+  const quietStall = new Set<string>()
   /** The tab operation the store's `busy` waits for now, and its browser: only that one's end (or loss) clears it. */
   let busyFor: { key: string; turn: number } | undefined
 
@@ -791,14 +793,21 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
     // Only a loss counts: Close added to what was offered leaves a New on its way valid; one taken away (even if given
     // back before the answer) does not.
     const lost = Boolean(event.tabOperations && before?.tabOperations?.some((op) => !event.tabOperations!.includes(op)))
-    if (lost || event.stalled || event.holdEnded || (event.live && wasLive === false)) bump(key)
+    // A host that offers tab operations says its pictures stopped because the browser closed, as it already answered
+    // (the last tab's Close): nothing is lost with it, and a New sent since stays valid; so does the picture resuming.
+    const closedNotice = Boolean(event.stalled && !REMOTE_STALLS.has(event.stalled) && before?.tabOperations !== undefined && before.open === false)
+    if (closedNotice) quietStall.add(key)
+    const resumed = Boolean(event.live && wasLive === false && !quietStall.delete(key))
+    const stalled = Boolean(event.stalled && !closedNotice)
+    if (stalled) quietStall.delete(key)
+    if (lost || stalled || event.holdEnded || resumed) bump(key)
     // Lost: a tab operation on its way no longer holds the person's input back (its answer, if any, is not used).
     // The connection went: what was known of its pictures and the person's choice starts again.
-    if (event.stalled || (event.live && wasLive === false)) {
+    if (stalled || resumed) {
       chosen.delete(key)
       tabPages.delete(key)
     }
-    if (event.stalled || event.holdEnded) {
+    if (stalled || event.holdEnded) {
       switching.delete(key)
       if (busyFor?.key === key) {
         busyFor = undefined

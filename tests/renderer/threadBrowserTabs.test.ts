@@ -714,6 +714,29 @@ describe('the last tab closing, and opening again', () => {
     expect(state().views.thread_a?.frame?.data).toBe('TkVX')
   })
 
+  it('a New sent while the closed browser\'s pictures stop (as it closed) keeps its hold; a lost connection still drops it', async () => {
+    view = { ...view, tabs: [tab('tab_1')] }
+    await openView()
+    const close = state().tab('thread_a', { op: 'close', tabId: 'tab_1' })
+    view = { open: false, control: 'bot', holder: 'bot', tabs: [], tabOperations: ['show', 'new'] }
+    await act(async () => { await close })
+    let release!: () => void
+    delay = new Promise((resolve) => { release = resolve })
+    const reopen = state().tab('thread_a', { op: 'new' })
+    await vi.waitFor(() => expect(tabCalls().at(-1)).toMatchObject({ op: 'new' }))
+    push({ stalled: 'The browser closed.', tabOperations: ['show', 'new'] })
+    push({ live: true, tabOperations: ['show', 'new', 'close'] })
+    await act(async () => { release(); await reopen })
+    expect(state().holds.thread_a?.id).toBe('hold_new')
+    // Open again: a real loss of the connection while a New is out still voids it.
+    delay = new Promise((resolve) => { release = resolve })
+    const again = state().tab('thread_a', { op: 'new' })
+    await vi.waitFor(() => expect(tabCalls().filter((request) => request.op === 'new')).toHaveLength(2))
+    push({ stalled: 'offline' })
+    await act(async () => { release(); await again })
+    expect(calls.filter((call) => call.method === 'browser.view.hold' && (call.params.request as { op: string }).op === 'release')).toHaveLength(1)
+  })
+
   it('still drops a New whose operation was taken away while it was on its way, even if given back before the answer', async () => {
     await openView()
     let release!: () => void
