@@ -1,6 +1,6 @@
 import { hostname } from 'node:os'
 import { BROWSER_AUTOMATION_TOOLS, type BrowserAutomationTool, type BrowserToolContext, type BrowserToolOutput, type BrowserToolResult } from '../../../shared/browser/automation'
-import { MAX_BROWSER_VIEW_ASK_CHARS, REMOTE_VIEW_CONNECTION_PREFIX, type ThreadBrowserFrameEvent, type ThreadBrowserView } from '../../../shared/browser/threadView'
+import { REMOTE_VIEW_CONNECTION_PREFIX, browserAskOf, type ThreadBrowserFrameEvent, type ThreadBrowserView } from '../../../shared/browser/threadView'
 import { WATCHED_BROWSER_AGENT_WAIT_MS, type WatchedBrowserAck, type WatchedBrowserHold, type WatchedBrowserHoldRequest, type WatchedBrowserPageSize, type WatchedBrowserSent, type WatchedBrowserTabRequest, type WatchedBrowserView } from '../../../shared/browser/watched'
 import { browserTakeoverMessage, type BrowserSessionRecord } from '../../../shared/browser/types'
 import type { BrowserProblem } from '../../../shared/browser/navigation'
@@ -332,14 +332,18 @@ export class ThreadBrowsers {
 
   /** What the person is told of the thread's browser: the general view, and whether the agent asks for them. */
   private threadView(state: ThreadBrowserState, view: WatchedBrowserView): ThreadBrowserView {
-    const asks = view.open && this.asking(state) ? state.viewer.record()!.humanHandoff!.reason.slice(0, MAX_BROWSER_VIEW_ASK_CHARS) : undefined
+    const asks = view.open ? browserAskOf(state.viewer.record(), state.viewer.held) : undefined
     return { ...view, ...(asks !== undefined ? { asks } : {}) }
   }
 
   /** The agent asked for a person (`browser_request_human`) and waits, and no view holds the browser. */
   private asking(state: ThreadBrowserState): boolean {
-    const record = state.viewer.record()
-    return !state.viewer.held && record?.lifecycle === 'human-controlled' && record.humanHandoff?.state === 'waiting-human'
+    return browserAskOf(state.viewer.record(), state.viewer.held) !== undefined
+  }
+
+  /** Whether a view holds the thread's browser now: its browser without a window, or its in-app tab from elsewhere. */
+  held(threadId: string): boolean {
+    return this.threads.get(threadId)?.viewer.held === true || this.attached.get(threadId)?.viewer.held === true
   }
 
   // -- scopes

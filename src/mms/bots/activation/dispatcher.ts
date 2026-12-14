@@ -151,9 +151,10 @@ export interface BotBrowserHost {
   turn(input: { botId: string; activationId: string; lane: BotLane; homeThreadId: string; runId: string; signal: AbortSignal; filesFolder?: string }): BotTurnBrowser | undefined
   /**
    * The activation ended (done, failed or stopped) or let go of the browser to wait: its tabs close, and an idle browser
-   * after them; later when `waitingForOwner` (it waits for its owner's answer, who may check or take over the page).
+   * after them; later when `waitingForOwner` (it waits for its owner's answer, who may check or take over the page), or
+   * while it asked its owner to act in its browser (`browser_request_human`), unless it was `stopped`.
    */
-  activationEnded(input: { botId: string; activationId: string; waitingForOwner?: boolean }): void
+  activationEnded(input: { botId: string; activationId: string; waitingForOwner?: boolean; stopped?: boolean }): void
   /** The bot was deleted: its browser closes; `purge` also erases its sign-ins and site data. */
   removeBot?(botId: string, purge: boolean): Promise<void> | void
   /** Its open tab as the bots list names it (`BotSummary.browser`): title and host alone; undefined while none is open. */

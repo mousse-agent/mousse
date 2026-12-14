@@ -140,7 +140,7 @@ describe('the stated permissions match the tools a run is given', () => {
       const compiled = compileBotThread({
         grant, digest: botManifestDigest(grant), thread: {}, scratch: '/tmp/bp-scratch', profileHome: '/tmp/bp-profile',
         nativeNames: (tools) => ({ ok: true, names: [...tools] }), remaining: { deadlineMs: 60_000 }, allSkills: true,
-        botTools: { escalate: true, consult: false, memory: true }
+        botTools: { escalate: true, consult: false, memory: true, owner: true }
       })
       if (!compiled.ok) throw new Error(compiled.error.message)
       const allow = new Set(compiled.policy.tools!.allow)
@@ -188,7 +188,7 @@ describe("a bot's thread lists only tools a bot can hold", () => {
     const registry = new ToolRegistry({ activeRunId: () => null, botRole: (threadId) => (threadId === 'bot-home' ? 'activation' : undefined) })
     for (const name of names) registry.register(tool(name))
     // The thread tools only for a turn that holds them (tests/run/botThreadTools.test.ts): with no turn here, none.
-    expect(registry.listForThread('bot-home').map((entry) => entry.name).sort()).toEqual(['browser_open', 'permission_ask', 'remind', 'web_fetch'])
+    expect(registry.listForThread('bot-home').map((entry) => entry.name).sort()).toEqual(['browser_open', 'browser_request_human', 'permission_ask', 'remind', 'web_fetch'])
     expect(registry.listForThread('other').map((entry) => entry.name).sort()).toEqual([...names].sort())
     expect(registry.isBotThread('bot-home')).toBe(true)
     expect(registry.isBotThread('other')).toBe(false)
@@ -230,7 +230,7 @@ describe("a bot's thread lists only tools a bot can hold", () => {
     // A variant only a thread's own turn runs is no bot's: it keeps its name, and no permission holds it.
     expect(botGrantTool('task_cancel')).toBe('task_cancel')
     // A permission's name is no tool; delegation is the work's own subagents; the heap summary pauses the service; a bot has no goal and no thread task queue tools.
-    for (const name of ['delegate_task', 'continue_subagent', 'browser_request_human', ...BOT_GROUP_PERMISSIONS, 'profiler_heap_summary', 'goal_update', 'task_create', 'task_list', 'task_update']) expect(botMayBeOffered(name), name).toBe(false)
+    for (const name of ['delegate_task', 'continue_subagent', ...BOT_GROUP_PERMISSIONS, 'profiler_heap_summary', 'goal_update', 'task_create', 'task_list', 'task_update']) expect(botMayBeOffered(name), name).toBe(false)
   })
 })
 

@@ -639,6 +639,16 @@ describe("the bot's browser", () => {
     expect(last).toMatchObject({ botId, activationId: workId })
     expect(last!.waitingForOwner).toBeFalsy()
   })
+  it('is told the work was stopped when its owner stops it while it waits on its question', async () => {
+    const ended: Array<Parameters<BotBrowserHost['activationEnded']>[0]> = []
+    f.host.browser = { turn: () => undefined, activationEnded: (input) => { ended.push(input) } }
+    const { workId, work } = await workThatAsks()
+    await endTurn(work)
+    expect(f.store.activation(workId)?.status).not.toBe('running')
+    await f.bots.stop(workId)
+    // A Stop ends an ask the work left open in its browser (`browser_request_human`): only `stopped` says so.
+    expect(ended.filter((input) => input.activationId === workId).at(-1)).toEqual({ botId, activationId: workId, stopped: true })
+  })
   it("shows the screenshot its work took with the question's bubble, before the owner answers, and not again in its report", async () => {
     const { workId } = await handOff('Flat hunt', 'w1')
     const work = await start(f, workId)

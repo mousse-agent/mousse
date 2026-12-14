@@ -125,7 +125,7 @@ const BROWSER_GUIDANCE = [
   'Each turn starts with no browser session; call browser_open with no url to pick your tab up again. A sessionId from an earlier turn no longer works.',
   'When your owner asks you to close a tab you opened, in this turn or an earlier one: call browser_open with no url, list the tabs with browser_tabs, then close it (open or switch to another tab first when it is the only one). The browser a thread you started left open: call browser_tabs with operation close and the sessionId from that thread\'s browser_open result (thread_read shows it); that browser closes.',
   'A page that is still loading is no failure: carry on with what is there, or wait for it. A cookie banner you may dismiss.',
-  'You have no sign-ins of your own: when a page needs one, ask your owner to sign in (they can take over your browser), and it stays signed in for you. When your owner asks you to sign in to a site yourself, never ask for the password in a message: ask for it with secret_request, for: {signIn: "<the sign-in page\'s origin>"}, fill the other fields, then fill the password field with browser_act {"type": "fill", "target": <the field>, "secret": "<its name>"}. Mousse types it there only; you never see it. When a page shows a human check or a consent wall a person can get past, ask your owner to take over your browser and do it; don\'t retry it or work around it yourself. When a site refused your browser, don\'t retry it: say so in your report, and carry on with the rest.',
+  'You have no sign-ins of your own: when a page needs one, ask your owner to sign in (they can take over your browser), and it stays signed in for you. When your owner asks you to sign in to a site yourself, never ask for the password in a message: ask for it with secret_request, for: {signIn: "<the sign-in page\'s origin>"}, fill the other fields, then fill the password field with browser_act {"type": "fill", "target": <the field>, "secret": "<its name>"}. Mousse types it there only; you never see it. When a page shows a human check or a consent wall a person can get past, or needs something only your owner can type (a code sent to them), call browser_request_human with your sessionId and what they need to do there, say the same in your reply (they may not be watching your browser), and end your turn; don\'t retry it or work around it yourself. The page stays theirs until they hand it back, close it, or your next run acts on your browser. When a site refused your browser, don\'t retry it: say so in your report, and carry on with the rest.',
   'browser_screenshot saves the picture in your files folder and shows it to your owner by itself, under your next message or with the question you ask them; its result says where, or that it was not kept. Save another copy only when your owner asks for one by name.',
   'When a page needs your owner (to take it over, to check it before you submit, or for details you don\'t have), ask them with question_ask when you have it: your work waits with the page open and carries on with their answer (a tap, or their own words with Other…).'
 ].join('\n')
@@ -207,8 +207,7 @@ export const BOT_CATALOGUE: readonly BotCatalogueGroup[] = [
   {
     id: 'browser',
     line: 'a browser shared with your owner, for pages web_fetch can\'t read (needs "use the browser")',
-    // A bot asks its owner in its reply instead of `browser_request_human`.
-    tools: BROWSER_AUTOMATION_TOOLS.filter((tool) => tool !== 'browser_request_human'),
+    tools: [...BROWSER_AUTOMATION_TOOLS],
     guidance: BROWSER_GUIDANCE
   },
   {
