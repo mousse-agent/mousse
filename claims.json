@@ -208,7 +208,7 @@
         "src/mms/browser/host"
       ],
       "claimedAt": "2026-12-14T19:32:58.488Z",
-      "expiresAt": "2026-12-14T21:32:58.488Z"
+      "expiresAt": "2026-12-14T22:21:17.271Z"
     },
     {
       "task": "issue-3182-independent-browser-tabs",
@@ -265,23 +265,6 @@
       ],
       "claimedAt": "2026-12-13T18:47:17.227Z",
       "expiresAt": "2026-12-13T20:47:17.227Z"
-    },
-    {
-      "task": "raise-desktop-file-size-limits",
-      "session": "animatrix-k-7c96b6",
-      "machine": "animatrix-k",
-      "branch": "mousse/raise-desktop-file-size-limits",
-      "paths": [
-        "src/mms/bridge/routed/staging.ts",
-        "src/mms/bridge/remote/RemoteBots.ts",
-        "src/mms/bots/chat/attachments.ts",
-        "src/mms/netEngine/session/host.ts",
-        "src/mms/netEngine/helper/appChannel.ts",
-        "src/shared/bots/personal/remoteFiles.ts",
-        "src/mms/bridge/routed/threadFiles.ts"
-      ],
-      "claimedAt": "2026-12-13T18:18:28.121Z",
-      "expiresAt": "2026-12-13T20:18:28.121Z"
     },
     {
       "task": "secret-requests-remote-answer",
