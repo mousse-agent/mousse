@@ -958,7 +958,10 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   // a hold is renewed every few seconds and answered with where it is, and each input carries its own number, which the
   // browser applies once (`WatchedBrowser.send`).
   'browser.view.hold': write('thread', ['threadId', 'viewId', 'request'], { via: 'domain', durable: false, live: true, required: ['viewId', 'request'] }),
-  'browser.view.send': write('thread', ['threadId', 'viewId', 'holdId', 'inputs'], { via: 'domain', durable: false, live: true, required: ['viewId', 'holdId', 'inputs'] }),
+  // Version 2: an input in `inputs` may carry `focus` (typing for one focus generation, refused as `focus-changed` once
+  // it moved on), and each ack carries `focus` (the kind of field that has the keyboard). A caller sends `focus` only
+  // to an owner at version 2 or later.
+  'browser.view.send': write('thread', ['threadId', 'viewId', 'holdId', 'inputs'], { via: 'domain', durable: false, live: true, required: ['viewId', 'holdId', 'inputs'], version: 2 }),
   // The files a person chose in the calling computer's own file dialog for the page's file picker, under the device's
   // hold: sent as a message's `files` are (staged when large, the same limits and types), kept in the thread's attachment
   // folder, and answered with a one-time token for that hold. It writes files, so it goes through the ledger. It starts

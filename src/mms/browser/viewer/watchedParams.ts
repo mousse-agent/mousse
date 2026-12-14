@@ -91,10 +91,16 @@ export function sentInputs(value: unknown): WatchedBrowserSent[] {
       if (!isSeq(skip.seq) || skip.skip !== true) throw new DomainRpcError('invalid_params', 'A skip names its seq')
       return { seq: skip.seq, skip: true }
     }
-    const sent = domainObject(entry, ['seq', 'picture', 'input'])
+    const sent = domainObject(entry, ['seq', 'picture', 'focus', 'input'])
     if (!isSeq(sent.seq)) throw new DomainRpcError('invalid_params', 'seq must be a whole number from 1')
     if (sent.picture !== undefined && !(typeof sent.picture === 'number' && Number.isSafeInteger(sent.picture) && sent.picture >= 0)) throw new DomainRpcError('invalid_params', 'picture must be a picture number')
-    return { seq: sent.seq, ...(sent.picture !== undefined ? { picture: sent.picture as number } : {}), input: validateWatchedBrowserInput(sent.input) }
+    if (sent.focus !== undefined && !(typeof sent.focus === 'number' && Number.isSafeInteger(sent.focus) && sent.focus >= 0)) throw new DomainRpcError('invalid_params', 'focus must be a focus generation')
+    return {
+      seq: sent.seq,
+      ...(sent.picture !== undefined ? { picture: sent.picture as number } : {}),
+      ...(sent.focus !== undefined ? { focus: sent.focus as number } : {}),
+      input: validateWatchedBrowserInput(sent.input)
+    }
   })
 }
 
