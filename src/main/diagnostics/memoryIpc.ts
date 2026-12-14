@@ -10,12 +10,13 @@
  * issue; main opens the issue in the browser.
  */
 import { randomUUID } from 'node:crypto'
-import { app, BrowserWindow, clipboard, ipcMain, screen, shell, webContents } from 'electron'
+import { app, BrowserWindow, ipcMain, screen, shell, webContents } from 'electron'
 import { toMb, type AppHints, type AppProcessMemory, type BreachKind, type MemoryIssue } from '../../shared/diagnostics/memory'
 import type { WindowCounters } from '../../shared/diagnostics/profiler'
 import { readFootprintsMb } from '../../mms/diagnostics/processMemory'
 import { appHints, appProcessRows, browserProcessesByHost, readGpuFeatureStatus, sendAppReport, windowCacheSizeOf, type ContentsLike, type WindowGeometry, type WindowReport } from './appProcesses'
 import { openMemoryIssue } from './memoryReport'
+import { systemClipboard } from '../clipboard/systemClipboard'
 import { markedViews, webContentsRole } from './webContentsRoles'
 
 type RegisterHandler = (channel: string, handler: (event: Electron.IpcMainInvokeEvent, ...args: any[]) => unknown) => void
@@ -250,7 +251,7 @@ export function registerMemoryDiagnosticsIpc(registerHandler: RegisterHandler, g
   // too long for a link goes on the clipboard and the link asks to paste it; so does one the browser would not open.
   registerHandler('diagnostics:memoryReport', async () => openMemoryIssue(
     await guiMms.request<MemoryIssue>('diagnostics.memory.issue', {}, 30_000),
-    { open: (target) => shell.openExternal(target), copy: (text) => clipboard.writeText(text) }
+    { open: (target) => shell.openExternal(target), copy: (text) => systemClipboard().writeText(text) }
   ))
   // A heap snapshot a person asked for in Settings → Labs, after the warning.
   registerHandler('diagnostics:heapSnapshot', async () => guiMms.request('diagnostics.memory.heapSnapshot', { confirm: true }, 120_000))

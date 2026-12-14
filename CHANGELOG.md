@@ -7,6 +7,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - A picture a bot of another computer saves again under the same name now shows its new version in the chat.
+- Typing from a phone into a bot's page is refused once the focused field changes, as in a thread's browser.
 - Sign in to Mousse Plus from Settings, Devices with your email or Google, and see how much of your free allowance is used.
 - A direct link to a phone stays up through short pauses, and reconnects at once after a quick switch back.
 - Closing a bot's browser tab or dismissing its floating preview now closes it at once, even from another computer.
