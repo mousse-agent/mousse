@@ -183,10 +183,10 @@ export const BOT_DEFAULT_APP_TOOLS: readonly string[] = ['web_search', 'web_fetc
 export const BOT_BROWSER_PERMISSION = 'browser'
 
 /**
- * The browser tools a bot with the browser gets. `browser_request_human` is not one: a bot asks its
- * owner in its reply, and the owner takes over from the bot's browser view.
+ * The browser tools a bot with the browser gets: all of them. `browser_request_human` hands only a session of the
+ * bot's own run to its owner (`BotTabs`), never the owner's tabs or a thread's; the bot also says so in its reply.
  */
-export const BOT_BROWSER_TOOLS: readonly BrowserAutomationTool[] = BROWSER_AUTOMATION_TOOLS.filter((tool) => tool !== 'browser_request_human')
+export const BOT_BROWSER_TOOLS: readonly BrowserAutomationTool[] = [...BROWSER_AUTOMATION_TOOLS]
 
 /**
  * "Use the computer": see and operate apps on this computer through Cua Driver (`src/shared/computerUse.ts`), one

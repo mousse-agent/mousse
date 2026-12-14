@@ -41,7 +41,7 @@ describe('the browser permission, in plain words', () => {
     expect(manifestProblem({ ...botStarterManifest(), appTools: [...botStarterManifest().appTools, 'browser_act'] })).toMatch(/can't be given the Mousse tool browser_act/)
   })
 
-  it('compiles to the browser tools, without the handoff tool; nothing without it', () => {
+  it('compiles to the browser tools, the handoff tool included; nothing without it', () => {
     const compile = (appTools: string[]) => compileBotThread({
       grant: { ...botStarterManifest(), appTools }, digest: 'd', thread: {}, scratch: '/tmp/mousse-browser-grant-scratch', profileHome: '/tmp/mousse-browser-grant-home',
       nativeNames: (tools) => ({ ok: true, names: [...tools] }), remaining: { deadlineMs: 60_000 }
@@ -54,7 +54,7 @@ describe('the browser permission, in plain words', () => {
       expect(withBrowser.policy.tools!.allow).toContain(tool)
     }
     expect(withBrowser.permissions.appTools).not.toContain('browser')
-    expect(withBrowser.permissions.appTools).not.toContain('browser_request_human')
+    expect(withBrowser.permissions.appTools).toContain('browser_request_human')
     const without = compile(botStarterManifest().appTools)
     if (!without.ok) throw new Error(without.error.message)
     expect(without.permissions.browser).toBeUndefined()

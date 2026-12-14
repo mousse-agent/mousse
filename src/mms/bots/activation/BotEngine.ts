@@ -10629,7 +10629,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     this.republishWorkQuestions(row)
     // Its browser tabs close too, and the bot's browser once nothing else uses it.
     try {
-      this.host.browser?.activationEnded({ botId: row.botId, activationId: row.id })
+      this.host.browser?.activationEnded({ botId: row.botId, activationId: row.id, ...(row.status === 'cancelled' ? { stopped: true } : {}) })
     } catch (error) {
       console.warn('the bot browser could not let go of an activation', { activationId: row.id, error: error instanceof Error ? error.message : String(error) })
     }

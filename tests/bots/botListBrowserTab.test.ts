@@ -157,6 +157,15 @@ describe('a bot\'s in-app tab in its list entry', () => {
     expect(changed).toEqual([{ botId }])
   })
 
+  it('reads the entry again when the owner hands the bot\'s tab back (Resume agent), and not for another thread\'s', async () => {
+    browser.threadBrowserChanged('44444444-4444-4444-8444-444444444444')
+    await settle()
+    expect(changed).toEqual([])
+    browser.threadBrowserChanged(HOME)
+    await settle()
+    expect(changed).toEqual([{ botId }])
+  })
+
   it('finds the bot of a home thread in its store, never a deleted one', () => {
     const home = f.store.registry(botId)!.homeThreadId!
     expect(f.store.botOfHomeThread(home)).toBe(botId)
