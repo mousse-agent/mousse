@@ -52,6 +52,19 @@
       "expiresAt": "2026-12-14T08:19:04.223Z"
     },
     {
+      "task": "computer-id-key",
+      "session": "animatrix-k-429cd8",
+      "machine": "animatrix-k",
+      "branch": "computer-id-key",
+      "paths": [
+        "src/mms/identity",
+        "tests/identity",
+        "test-vectors/computer-id.json"
+      ],
+      "claimedAt": "2026-12-14T19:44:42.636Z",
+      "expiresAt": "2026-12-14T21:44:42.636Z"
+    },
+    {
       "task": "electron-44-upgrade",
       "session": "animatrix-k-1bc60f",
       "machine": "animatrix-k",
