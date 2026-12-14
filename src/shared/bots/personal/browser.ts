@@ -58,6 +58,12 @@ export interface BotBrowserView extends WatchedBrowserView {
    * It is signed out, and its sign-ins stay in the desktop app's browser.
    */
   background?: string
+  /**
+   * The bot asked its owner to act in its browser (`browser_request_human`) and waits: the reason it gave, at most
+   * `MAX_BROWSER_VIEW_ASK_CHARS`, as a thread's view has it. Absent while no request is open, while a view holds the
+   * browser, and from older services.
+   */
+  asks?: string
 }
 
 /**

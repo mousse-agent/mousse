@@ -148,7 +148,8 @@ export interface BrowserToolOutput {
   readonly action?: BrowserActionResult
   readonly extraction?: unknown
   readonly artifacts?: ArtifactReference[]
-  readonly handoff?: { requestId: string; state: 'waiting-human' }
+  /** `message`: what the agent should do next, when its host has more to say than the tool's description. */
+  readonly handoff?: { requestId: string; state: 'waiting-human'; message?: string }
   /** How the page `browser_open` (or a tab opened on a URL) went: ready, still loading, or failed with its class. */
   readonly navigation?: import('./navigation').BrowserNavigation
 }

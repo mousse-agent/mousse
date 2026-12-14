@@ -7,6 +7,7 @@ import type {
   WatchedBrowserUpdate,
   WatchedBrowserView
 } from './watched'
+import type { BrowserSessionRecord } from './types'
 
 /**
  * A thread agent's browser without a window, as the app shows it in that thread's Browser panel: the
@@ -45,6 +46,15 @@ export const THREAD_VIEW_STREAM_METHOD = 'routed.browser.view.stream'
 
 /** The longest reason of an agent's ask that a view is told. */
 export const MAX_BROWSER_VIEW_ASK_CHARS = 280
+
+/**
+ * What an agent's browser session asks of a person (`browser_request_human`), as views are told it: the reason it gave,
+ * cut to `MAX_BROWSER_VIEW_ASK_CHARS`, while the session waits for the person and no view holds it; undefined otherwise.
+ */
+export function browserAskOf(record: Pick<BrowserSessionRecord, 'lifecycle' | 'humanHandoff'> | undefined, held: boolean): string | undefined {
+  if (held || record?.lifecycle !== 'human-controlled' || record.humanHandoff?.state !== 'waiting-human') return undefined
+  return record.humanHandoff.reason.slice(0, MAX_BROWSER_VIEW_ASK_CHARS)
+}
 
 /** The thread-browser methods a window's renderer calls. */
 export const BROWSER_VIEW_METHODS = ['browser.view.get', 'browser.view.watch', 'browser.view.unwatch', 'browser.view.hold', 'browser.view.send'] as const
