@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- A document or applet in the side panel shows one tab, not a second row of the same tab, and its tab icon says what it is.
 - Mousse now runs on Electron 44 (Chromium 152), so the in-app browser keeps up with current Chrome.
 - Mousse now needs macOS 13 or later. Macs on macOS 12 stay on the version they have.
 - A private or expiring thread's lock and clock now sit before its title in its card, not on lines of their own.
