@@ -52,6 +52,22 @@
       "expiresAt": "2026-12-14T08:19:04.223Z"
     },
     {
+      "task": "electron-44-upgrade",
+      "session": "animatrix-k-1bc60f",
+      "machine": "animatrix-k",
+      "branch": "electron-44-upgrade",
+      "paths": [
+        "src/main/clipboard",
+        "src/main/clipboardOriginalImage.ts",
+        "tests/fixtures",
+        "package.json",
+        "package-lock.json",
+        "scripts/mac-update-feed.mjs"
+      ],
+      "claimedAt": "2026-12-14T07:32:41.804Z",
+      "expiresAt": "2026-12-14T09:32:41.804Z"
+    },
+    {
       "task": "feat/labs-plus-address",
       "session": "animatrix-k-d4406c",
       "machine": "animatrix-k",
