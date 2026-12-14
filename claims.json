@@ -222,7 +222,7 @@
         "src/mms/browser/viewer/WatchedBrowser.ts"
       ],
       "claimedAt": "2026-12-14T19:32:58.488Z",
-      "expiresAt": "2026-12-14T23:44:43.230Z"
+      "expiresAt": "2026-12-14T23:59:07.272Z"
     },
     {
       "task": "issue-3182-independent-browser-tabs",
