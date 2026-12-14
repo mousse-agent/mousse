@@ -16,7 +16,7 @@ import { botsFeedSource } from '../../src/mms/bridge/remote/BotStreamSources'
 import { BOT_BROWSER_TOOLS } from '../../src/shared/bots/personal/manifest'
 import type { BotSummary } from '../../src/shared/bots/personal/chat'
 import type { BrowserAutomationTool, BrowserToolContext, BrowserToolResult } from '../../src/shared/browser/automation'
-import { MAX_BROWSER_VIEW_ASK_CHARS } from '../../src/shared/browser/threadView'
+import { MAX_BROWSER_VIEW_ASK_CHARS, browserAskOf } from '../../src/shared/browser/threadView'
 import type { BrowserSessionRecord } from '../../src/shared/browser/types'
 import type { BotReachPort } from '../../src/mms/protocol/botReachPort'
 import { botFixture, createBot, type BotFixture } from './botFixture'
@@ -40,7 +40,10 @@ function scriptedBrowser(kind: Kind) {
   let held = false
   let serial = 0
   let threadAsks: string | undefined
-  const tabs = kind === 'in-app' ? [{ uiTabId: 'tab_bank', front: true, blank: false, kept: false, page: { title: 'Bank', site: 'bank.example.com' } }] : []
+  let shown: string | undefined
+  let controlFails = false
+  const expiredListeners = new Set<(threadId: string) => void>()
+  const tabs =kind === 'in-app' ? [{ uiTabId: 'tab_bank', front: true, blank: false, kept: false, page: { title: 'Bank', site: 'bank.example.com' } }] : []
   const now = () => new Date().toISOString()
   const browser = {
     windowPresent: () => kind === 'in-app',
@@ -71,6 +74,7 @@ function scriptedBrowser(kind: Kind) {
       listThreadSessions: () => [...records.values()].map((record) => ({ ...record })),
       control: async (_context: BrowserToolContext, sessionId: string, owner: 'agent' | 'human') => {
         controls.push({ sessionId, owner })
+        if (controlFails) throw new Error('The browser did not answer')
         const record = records.get(sessionId)!
         record.lifecycle = owner === 'agent' ? 'agent-controlled' : 'human-controlled'
         if (owner === 'agent' && record.humanHandoff) record.humanHandoff = { ...record.humanHandoff, state: 'resumed' } as never
@@ -89,8 +93,14 @@ function scriptedBrowser(kind: Kind) {
     views: {
       held: () => held,
       inAppHeld: () => held,
-      // The thread view's own `asks` (of a thread agent's request) never stands in for the bot's.
-      view: async () => ({ open: true, control: 'bot' as const, ...(threadAsks ? { asks: threadAsks } : {}), problem: { kind: 'needs-you', reason: 'sign-in' } }),
+      onHoldExpired: (listener: (threadId: string) => void) => { expiredListeners.add(listener); return () => { expiredListeners.delete(listener) } },
+      // As `ThreadBrowsers` tells it: the ask of the session the view shows (the newest unless set), cut and hidden while
+      // held. A thread agent's ask (`threadAsks`) never stands in for the bot's.
+      view: async () => {
+        const record = records.get(shown ?? [...records.keys()].pop() ?? '')
+        const asks = threadAsks ?? browserAskOf(record, held)
+        return { open: true, control: 'bot' as const, ...(asks !== undefined ? { asks } : {}), problem: { kind: 'needs-you', reason: 'sign-in' } }
+      },
       hold: async () => ({ browser: { open: true, control: 'owner' as const } }),
       close: async () => ({ open: false, control: 'bot' as const })
     },
@@ -100,6 +110,10 @@ function scriptedBrowser(kind: Kind) {
     browser: browser as unknown as BotTabsBrowser, records, calls, controls, closed, tabs,
     setHeld: (on: boolean) => { held = on },
     setThreadAsks: (text: string | undefined) => { threadAsks = text },
+    setShown: (sessionId: string | undefined) => { shown = sessionId },
+    setControlFails: (on: boolean) => { controlFails = on },
+    // A view's hold ran out (its window went away): the browser is the agent's again.
+    expireHold: () => { held = false; for (const listener of expiredListeners) listener(HOME) },
     tabsChanged: () => { for (const listener of listeners) listener(HOME) }
   }
 }
@@ -110,7 +124,8 @@ function harness(kind: Kind) {
   const tabs = new BotTabs({ profileId: PROFILE, browser: () => b.browser, homeThread: () => HOME, botOfHomeThread: () => BOT, listedSettleMs: SETTLE_MS })
   tabs.setSetup({ status: async () => ({ availability: 'ready' }) as never, install: async () => ({}) })
   tabs.setChanged((botId) => { said.push(botId) })
-  const run = (activationId: string, runId: string) => {
+  tabs.setNotice(() => {})
+  const run =(activationId: string, runId: string) => {
     const turn = tabs.turn({ botId: BOT, activationId, lane: 'work', homeThreadId: HOME, runId, signal: new AbortController().signal })!
     const context: BrowserToolContext = { execution: turn.binding.execution, policy: turn.binding.policy }
     return (name: BrowserAutomationTool, args: Record<string, unknown> = {}) => turn.runtime.dispatch(context, name, args)
@@ -205,6 +220,61 @@ describe.each(['in-app', 'headless'] as const)('a bot asks its owner to step in,
     expect(h.closed).toEqual([sessionId])
     expect(h.asks()).toBeUndefined()
     expect(h.said).toEqual([BOT])
+  })
+
+  it('ends when the owner stops the run after it ended with its ask open', async () => {
+    const { sessionId } = await asked()
+    h.tabs.activationEnded({ botId: BOT, activationId: 'act_1' })
+    await settle()
+    expect(h.asks()).toBe(REASON)
+    h.said.length = 0
+    h.tabs.activationEnded({ botId: BOT, activationId: 'act_1', stopped: true })
+    await settle()
+    expect(h.closed).toEqual([sessionId])
+    expect(h.asks()).toBeUndefined()
+    expect(h.said).toEqual([BOT])
+  })
+
+  it('a view\'s hold that runs out tells the list, and a waiting run whose page was handed back lets go of it', async () => {
+    const { sessionId } = await asked()
+    h.tabs.activationEnded({ botId: BOT, activationId: 'act_1' })
+    h.setHeld(true)
+    await settle()
+    expect(h.asks()).toBeUndefined()
+    h.said.length = 0
+    // Its window went away while the owner held the page, which they had handed back: the run lets go of it.
+    const record = h.records.get(sessionId)!
+    record.lifecycle = 'agent-controlled'
+    record.humanHandoff = { ...record.humanHandoff!, state: 'resumed' } as never
+    h.expireHold()
+    await settle()
+    expect(h.said).toContain(BOT)
+    expect(h.closed).toEqual([sessionId])
+  })
+
+  it('keeps the ask when giving the browser back fails, and tries again at the next action', async () => {
+    const { call, sessionId } = await asked()
+    h.setControlFails(true)
+    await expect(call('browser_act', { sessionId, tabId: 'page_1', action: { type: 'click' } })).rejects.toThrow()
+    await settle()
+    expect(h.asks()).toBe(REASON)
+    h.setControlFails(false)
+    await call('browser_act', { sessionId, tabId: 'page_1', action: { type: 'click' } })
+    await settle()
+    expect(h.controls).toEqual([{ sessionId, owner: 'agent' }, { sessionId, owner: 'agent' }])
+    expect(h.asks()).toBeUndefined()
+  })
+
+  it('shows its ask in the view only over the page it asked about', async () => {
+    const { call, sessionId } = await asked()
+    const other = (await call('browser_open', kind === 'in-app' ? {} : { url: 'https://news.example.com/' })).session!.id
+    // `browser_open` ends this run's asks: ask again, then the view follows the other session.
+    await call('browser_request_human', { sessionId, reason: REASON })
+    h.setShown(other)
+    expect((await h.tabs.view(BOT)).asks).toBeUndefined()
+    expect(h.asks()).toBe(REASON)
+    h.setShown(sessionId)
+    expect((await h.tabs.view(BOT)).asks).toBe(REASON)
   })
 
   it('ends when the owner hands it back after the run ended, and the waiting run lets go of its browser', async () => {

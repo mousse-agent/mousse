@@ -42,9 +42,10 @@ describe('the browser permission, in plain words', () => {
   })
 
   it('compiles to the browser tools, the handoff tool included; nothing without it', () => {
+    // A run's main turn (`owner`), as the engine compiles it.
     const compile = (appTools: string[]) => compileBotThread({
       grant: { ...botStarterManifest(), appTools }, digest: 'd', thread: {}, scratch: '/tmp/mousse-browser-grant-scratch', profileHome: '/tmp/mousse-browser-grant-home',
-      nativeNames: (tools) => ({ ok: true, names: [...tools] }), remaining: { deadlineMs: 60_000 }
+      nativeNames: (tools) => ({ ok: true, names: [...tools] }), remaining: { deadlineMs: 60_000 }, botTools: { escalate: true, consult: false, memory: true, owner: true }
     })
     const withBrowser = compile([...botStarterManifest().appTools, 'browser'])
     if (!withBrowser.ok) throw new Error(withBrowser.error.message)
@@ -59,6 +60,19 @@ describe('the browser permission, in plain words', () => {
     if (!without.ok) throw new Error(without.error.message)
     expect(without.permissions.browser).toBeUndefined()
     expect(without.permissions.appTools.some((tool) => tool.startsWith('browser'))).toBe(false)
+  })
+
+  it('a subagent or a consult gets the browser but never asks the owner to step in', () => {
+    const compile = (botTools: NonNullable<Parameters<typeof compileBotThread>[0]['botTools']>) => compileBotThread({
+      grant: { ...botStarterManifest(), appTools: [...botStarterManifest().appTools, 'browser'] }, digest: 'd', thread: {}, scratch: '/tmp/mousse-browser-grant-scratch',
+      profileHome: '/tmp/mousse-browser-grant-home', nativeNames: (tools) => ({ ok: true, names: [...tools] }), remaining: { deadlineMs: 60_000 }, botTools
+    })
+    for (const botTools of [{ escalate: false, consult: false, memory: false, subagent: true, owner: true }, { escalate: false, consult: false, memory: false }]) {
+      const compiled = compile(botTools)
+      if (!compiled.ok) throw new Error(compiled.error.message)
+      expect(compiled.policy.tools!.allow).toContain('browser_act')
+      expect(compiled.policy.tools!.allow).not.toContain('browser_request_human')
+    }
   })
 
   it('shows as an activity chip with the site it went to', () => {

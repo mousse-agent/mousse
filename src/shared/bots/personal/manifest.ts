@@ -184,7 +184,9 @@ export const BOT_BROWSER_PERMISSION = 'browser'
 
 /**
  * The browser tools a bot with the browser gets: all of them. `browser_request_human` hands only a session of the
- * bot's own run to its owner (`BotTabs`), never the owner's tabs or a thread's; the bot also says so in its reply.
+ * bot's own run to its owner (`BotTabs`), never the owner's tabs or a thread's; the bot also says so in its reply. Only
+ * a main turn that may ask its owner gets it (`compileBotThread`, `turnRefusals`): never a subagent, a consult or a run
+ * started by hand.
  */
 export const BOT_BROWSER_TOOLS: readonly BrowserAutomationTool[] = [...BROWSER_AUTOMATION_TOOLS]
 

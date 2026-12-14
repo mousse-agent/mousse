@@ -140,7 +140,7 @@ describe('the stated permissions match the tools a run is given', () => {
       const compiled = compileBotThread({
         grant, digest: botManifestDigest(grant), thread: {}, scratch: '/tmp/bp-scratch', profileHome: '/tmp/bp-profile',
         nativeNames: (tools) => ({ ok: true, names: [...tools] }), remaining: { deadlineMs: 60_000 }, allSkills: true,
-        botTools: { escalate: true, consult: false, memory: true }
+        botTools: { escalate: true, consult: false, memory: true, owner: true }
       })
       if (!compiled.ok) throw new Error(compiled.error.message)
       const allow = new Set(compiled.policy.tools!.allow)
