@@ -1675,18 +1675,32 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   const subagentsRunning = threadSubagents.some(isRunningSubagent)
   // What else it runs in the background (monitors, commands, holds, the provider's own work).
   const backgroundWork = useBackgroundWork(newChat ? null : activeThreadId)
+  const stoppingTurn = usePane((s) => Boolean(s.activeThreadId && s.stopRequests[s.activeThreadId]))
+  // Activity-only threads and subagents have no turn for markStopRequested to track.
+  const [otherStops, setOtherStops] = useState<(string | null)[]>([])
+  const stopping = stoppingTurn || (!turnStoppable && otherStops.includes(activeThreadId))
   const handleStop = useCallback(async () => {
-    // A thread whose own turn has ended but that waits for its subagents only: Stop stops them, as Lineage's Stop all.
-    // With background work as well, the thread's Stop ends all of it, its subagents included.
-    if (activeThreadId && !turnStoppable && !turnActive && !loading && subagentsRunning && !hasStoppableWork(backgroundWork)) {
-      await stopAllSubagents({ stopAll: window.mousse.subagents.stopAll, abort: window.mousse.orchestrator.abort }, activeThreadId, threadSubagents)
-      return
+    if (stopping) return
+    const activityRequest = turnActivityRequestRef.current
+    if (!turnStoppable) setOtherStops((ids) => [...ids, activeThreadId])
+    try {
+      // A thread waiting only for subagents stops them. With other work, Stop ends all of it.
+      if (activeThreadId && !turnStoppable && !turnActive && !loading && subagentsRunning && !hasStoppableWork(backgroundWork)) {
+        await stopAllSubagents({ stopAll: window.mousse.subagents.stopAll, abort: window.mousse.orchestrator.abort }, activeThreadId, threadSubagents)
+        return
+      }
+      if (activeThreadId) await stopThreadNow(activeThreadId)
+      else await window.mousse.orchestrator.abort()
+      // Only legacy threads need a probe. A newer activity push or thread switch already refreshed it.
+      if (!turnState && activeThreadActivity !== 'processing' && activityRequest === turnActivityRequestRef.current) {
+        void refreshTurnActive()
+      }
+    } catch (error) {
+      showToast({ tone: 'error', message: readableError(error, 'Couldn’t stop the thread. Try again.') })
+    } finally {
+      if (!turnStoppable) setOtherStops((ids) => ids.filter((id) => id !== activeThreadId))
     }
-    // The thread shows stopped at the click; the daemon confirms it.
-    if (activeThreadId) await stopThreadNow(activeThreadId)
-    else await window.mousse.orchestrator.abort()
-    await refreshTurnActive()
-  }, [activeThreadId, refreshTurnActive, turnStoppable, turnActive, loading, subagentsRunning, threadSubagents, backgroundWork])
+  }, [stopping, activeThreadId, activeThreadActivity, refreshTurnActive, turnState, turnStoppable, turnActive, loading, subagentsRunning, threadSubagents, backgroundWork])
   // Stop run is bound to a key; the command's own rule limits it to a thread with a run going.
   useCommand('run.stop', () => void handleStop(), keysInPane)
 
@@ -1815,7 +1829,9 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   // started elsewhere), it offers Queue and Steer and a send follows them, even when this window has no running turn.
   // A prompt sent here counts from the send: its turn may not be reported running for a moment yet.
   const promptOnTheWay = activeThreadId !== null && promptThreadsOnTheWay.has(activeThreadId)
-  const composerWorking = turnActive || loading || promptOnTheWay || isThreadActivityActive(activeThreadActivity) || subagentsRunning
+  // Activity is a separate push and may still describe the turn we just stopped.
+  const activityWorking = turnPhase !== 'stopped' && isThreadActivityActive(activeThreadActivity)
+  const composerWorking = turnActive || loading || promptOnTheWay || activityWorking || subagentsRunning
   const [compactingThread, setCompactingThread] = useState<string | null>(null)
   const handleCompactNow = useCallback(() => {
     const threadId = activeThreadId
@@ -3034,7 +3050,8 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
                 ...(activeThread?.botOwned ? { contextHidden: true } : {})
               }}
               loading={composerWorking}
-              stoppable={composerWorking || turnStoppable}
+              stoppable={composerWorking || turnStoppable || stopping}
+              stopping={stopping}
               placeholder={!workspaceReady ? ''
                 : questionsTakeMessage ? QUESTION_COMPOSER_PLACEHOLDER
                   : approvalWaiting ? APPROVAL_COMPOSER_PLACEHOLDER : undefined}

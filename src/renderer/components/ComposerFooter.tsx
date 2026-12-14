@@ -116,6 +116,7 @@ export interface ComposerFooterProps {
   loading?: boolean
   /** A run Stop can end, including one waiting on an approval or an answer; defaults to `loading`. */
   stoppable?: boolean
+  stopping?: boolean
   disabled?: boolean
   canSend?: boolean
   isRecording?: boolean
@@ -518,6 +519,7 @@ export function ComposerFooter({
   onAttachClick,
   loading = false,
   stoppable = loading,
+  stopping = false,
   disabled = false,
   canSend = false,
   isRecording = false,
@@ -567,8 +569,16 @@ export function ComposerFooter({
   // With nothing to send and no run, Voice chat takes the disabled Send's place. Typing brings Send back.
   const voiceInSlot = Boolean(onStartVoiceChat) && !canSend && !loading && !stoppable && !sendBlocked
   const stopButton = (className: string) => (
-    <button type="button" className={className} title={stopTitle} aria-label="Stop run" onClick={onStop} disabled={disabled}>
-      <Square size={14} strokeWidth={2} fill="currentColor" />
+    <button
+      type="button"
+      className={className}
+      title={stopping ? 'Stopping…' : stopTitle}
+      aria-label={stopping ? 'Stopping run' : 'Stop run'}
+      aria-busy={stopping}
+      onClick={onStop}
+      disabled={disabled || stopping}
+    >
+      {stopping ? <Loader2 size={14} strokeWidth={2} className="icon-spin" /> : <Square size={14} strokeWidth={2} fill="currentColor" />}
     </button>
   )
 
