@@ -428,7 +428,7 @@ export const BOT_TOOLS: Tool[] = [
   },
   {
     name: BOT_OFFER_TOOL,
-    description: "In a chat turn your owner starts from another computer, offer a message for a bot there that bot_list doesn't name. That computer sends it without a click only while your owner's messages in this turn came with the chat allowed and to matches exactly one bot they picked. Otherwise, your owner can use Send while the offer is open.",
+    description: "In a chat turn your owner starts from another computer, offer a message for a bot there that bot_list doesn't name. That computer sends it without a click only while your owner's messages in this turn came with the chat allowed and to matches exactly one bot they picked. Otherwise, your owner can use Send while the offer is open. Never for a bot your owner tagged with @ on another computer: their message goes to it by itself, and thread_send to bot:<name> adds to it.",
     parameters: Type.Object({
       message: Type.String({ description: `What to tell the bot, standing on its own, at most ${MAX_OFFER_CHARS} characters.` }),
       to: Type.Optional(Type.String({ description: `The bot's name as your owner gave it, up to ${MAX_OFFER_TO_CHARS} characters. Leave it out if your owner didn't name a bot.` }))
