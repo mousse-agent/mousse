@@ -1600,6 +1600,13 @@ describe('a picture a bot of another computer names in its words by its full pat
     await act(async () => { panel().dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 20, clientY: 20 })) })
     await click([...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((item) => item.textContent === 'Open'))
     expect(document.querySelector('.image-preview-overlay')?.getAttribute('aria-label')).toContain('System instructions')
+    await act(async () => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
+    // Described again with other bytes (the file written again since): read again by those.
+    const opened = vi.mocked(fake.client.remoteFile).mock.calls.length
+    await act(async () => fake.emit.message(BOT, message(1, { text: panelText, pictures: { 'mocks/panel.png': { width: 1600, height: 400, hash: 'e'.repeat(64), color: '#112233' } } })))
+    await settle()
+    expect(vi.mocked(fake.client.remoteFile).mock.calls.at(-1)?.slice(1, 3)).toEqual(['mocks/panel.png', 'e'.repeat(64)])
+    expect(vi.mocked(fake.client.remoteFile).mock.calls.length).toBe(opened + 1)
   })
 
   it('reads a picture far down a long chat only once the chat is scrolled near it', async () => {

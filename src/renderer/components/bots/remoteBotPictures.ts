@@ -34,14 +34,16 @@ export function useRemoteBotPicture(botId: string, ref: string, near = true, wid
   const drawn = width ? pictureRequestWidth(width) : undefined
   // A box that drew before its message was described keeps its picture when the description comes; one whose message
   // names other bytes than it was read for is read again.
-  const readAs = useRef(hash)
-  if (hash !== readAs.current) {
-    const kept = readAs.current === undefined && pictureState(remoteBotPictureKey(botId, ref)).step === 'ready'
+  // `read`: the hash it was read under; `named`: the hash its message names now.
+  const readAs = useRef({ read: hash, named: hash })
+  if (hash !== readAs.current.named) {
+    const was = readAs.current
+    const kept = !!hash && was.read === undefined && was.named === undefined && pictureState(remoteBotPictureKey(botId, ref)).step === 'ready'
     // The preview finds it by the bytes its message now names (`remoteBotPictureUrl`).
-    if (kept && hash) adopted.set(remoteBotPictureKey(botId, ref, hash), remoteBotPictureKey(botId, ref))
-    else readAs.current = hash
+    if (kept) adopted.set(remoteBotPictureKey(botId, ref, hash), remoteBotPictureKey(botId, ref))
+    readAs.current = { read: kept ? undefined : hash, named: hash }
   }
-  const shown = readAs.current
+  const shown = readAs.current.read
   return usePicture(remoteBotPictureKey(botId, ref, shown), () => remoteBotPicture(botId, ref, readRemoteFile, drawn, shown), near)
 }
 
