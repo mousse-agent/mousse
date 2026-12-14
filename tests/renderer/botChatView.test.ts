@@ -566,8 +566,12 @@ describe('the transcript', () => {
     fake.chats.inbox = [message(1, { id: 'b1', text: `Saved \`${folder}\\plan.md\`.` })]
     const listDir = vi.fn(async () => [{ name: 'plan.md', path: 'plan.md', kind: 'file' as const }])
     const readFile = vi.fn(async () => '# Plan')
-    installPreload(fake, { app: { setViewedBot }, fs: { listDir, readFile, readAsset: vi.fn(async () => { throw new Error('none') }) }, localFiles: { open: vi.fn(async () => 'file' as const) } })
-    await open()
+    // The service names the bot's folder for the bot's own scope; the chat's paths are not asked.
+    const scope = { threadId: 'home1', botId: 'inbox' }
+    const getFilesRoot = vi.fn(async () => folder)
+    window.matchMedia ??= (() => ({ matches: false, addEventListener: () => {}, removeEventListener: () => {} })) as unknown as typeof window.matchMedia
+    installPreload(fake, { app: { setViewedBot, getFilesRoot }, fs: { listDir, readFile, readAsset: vi.fn(async () => { throw new Error('none') }) }, localFiles: { open: vi.fn(async () => 'file' as const) } })
+    await open(summary('inbox', { name: 'Inbox helper', description: 'Tells me which emails need a reply.', homeThreadId: 'home1' }))
     const panel = () => host.querySelector<HTMLElement>('aside.bot-side')
     const tabs = () => [...panel()!.querySelectorAll<HTMLButtonElement>('.main-view-tab-select')].map((element) => element.textContent)
     const tab = (label: string) => [...panel()!.querySelectorAll<HTMLButtonElement>('.main-view-tab-select')].find((element) => element.textContent === label)
@@ -585,12 +589,11 @@ describe('the transcript', () => {
     await settle()
     expect(panel()!.getAttribute('data-view')).toBe('files')
     expect(tabs()).toEqual(['Files'])
-    // Its files folder, read from the paths its chat named; a file there opens in the view.
-    expect(listDir).toHaveBeenCalledWith('', undefined, null, folder)
-    await click([...panel()!.querySelectorAll<HTMLElement>('.file-tree-row')].find((row) => row.textContent?.includes('plan.md')))
-    await settle()
-    expect(readFile).toHaveBeenCalledWith('plan.md', undefined, null, folder)
-    expect(panel()!.querySelector('.bot-file-name')?.textContent).toBe('plan.md')
+    // The app's Files panel on the folder the service named for this bot: listed by the bot's scope, never by a folder.
+    await vi.waitFor(() => expect(panel()!.querySelector('.files-panel .file-tree-row')?.textContent).toContain('plan.md'))
+    expect(getFilesRoot).toHaveBeenCalledWith(scope)
+    expect(listDir).toHaveBeenCalledWith('', undefined, scope, undefined)
+    expect(listDir.mock.calls.every((call) => (call as unknown[])[3] === undefined)).toBe(true)
     // + opens the picker as a new tab; Agent settings is the About content.
     await click(button('New tab', panel()!))
     expect(panel()!.getAttribute('data-view')).toBe('picker')

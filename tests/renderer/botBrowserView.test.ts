@@ -107,6 +107,9 @@ class FakeIntersection {
   static async set(isIntersecting: boolean) { await act(async () => { for (const observer of FakeIntersection.all) observer.callback([{ isIntersecting }]) }) }
 }
 
+// The Files tab is the app's Files panel, which follows the system's light or dark setting.
+window.matchMedia ??= (() => ({ matches: false, addEventListener: () => {}, removeEventListener: () => {} })) as unknown as typeof window.matchMedia
+
 beforeEach(() => {
   // The view's zoom is kept across launches: each test starts at the default.
   localStorage.clear()

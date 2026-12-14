@@ -63,7 +63,8 @@ import { BotTasksButton } from './BotTasksButton'
 import { BotModelButton } from './BotModelButton'
 import { botRetryOf } from './botRetry'
 import { ReportButton } from '../bugReports/ReportButton'
-import { BotSidePanel, REMOTE_SIDE_VIEWS, botFilesFolder, useBotSidePanel } from './BotSidePanel'
+import { BotSidePanel, REMOTE_SIDE_VIEWS, useBotSidePanel } from './BotSidePanel'
+import { useBotFilesRoot } from '../../hooks/useActiveProjectPath'
 import { botSetupBlock } from './botSetup'
 import { BotMemoryDialog } from './BotMemoryDialog'
 import { BotBrowserPreview } from './BotBrowser'
@@ -1352,7 +1353,9 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
   // bot's browser in use is one of its tabs.
   const side = useBotSidePanel(bot.id, browserShown, browserPages)
   // A bot of another computer has no files folder here.
-  const filesFolder = useMemo(() => (remote ? null : botFilesFolder(messages, bot.id)), [messages, bot.id, remote])
+  // Its files folder, as the service names it for this bot: relative file links in its chat open from there.
+  const filesScope = useMemo(() => (!remote && bot.homeThreadId ? { threadId: bot.homeThreadId, botId: bot.id } : null), [remote, bot.homeThreadId, bot.id])
+  const filesFolder = useBotFilesRoot(filesScope)
   // A file a chip opened, in the side panel's Files view, and how many times one was opened: opened again, it is read
   // again (a newer copy of a bot of another computer's file takes the same place here).
   const [file, setFile] = useState<string | null>(null)
@@ -1909,7 +1912,7 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
     {appletOpen && <BotAppletPane botId={bot.id} applet={appletOpen} onClose={() => setAppletOpen(null)} {...(appletsRemote ? { remote: appletsRemote } : {})} />}
     </div>
     {/* A bot of another computer: its browser, and its Agent settings at Full; its files folder stays on its computer, and a file it handed over opens from its copy here. */}
-    <BotSidePanel bot={bot} state={side} browser={browser} folder={filesFolder} file={file} opened={fileOpened} onFile={setFile} {...(remote ? { views: REMOTE_SIDE_VIEWS } : {})} />
+    <BotSidePanel bot={bot} state={side} browser={browser} file={file} opened={fileOpened} onFile={setFile} {...(remote ? { views: REMOTE_SIDE_VIEWS } : {})} />
     {memoryOpen && <BotMemoryDialog bot={bot} {...(memoryOpen.focus ? { focus: memoryOpen.focus } : {})} />}
   </ImageGalleryProvider></BotFilesProvider></BotSameFilesContext.Provider></SecretSharesContext.Provider>
 }

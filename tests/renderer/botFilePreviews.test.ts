@@ -49,7 +49,7 @@ let localFiles: Record<string, ReturnType<typeof vi.fn>>
 const chatsInitial = useChatsStore.getInitialState()
 const botsInitial = useBotsStore.getInitialState()
 const appInitial = useAppStore.getInitialState()
-const trip = summary('trip', { name: 'Trip planner' })
+const trip = summary('trip', { name: 'Trip planner', homeThreadId: 'home-trip' })
 const transcript = () => host.querySelector<HTMLElement>('.chat-transcript')!
 const article = (id: string) => transcript().querySelector<HTMLElement>(`[data-message-id="${id}"]`)!
 const settle = async () => { for (let turn = 0; turn < 6; turn += 1) await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) }) }
@@ -85,6 +85,11 @@ beforeEach(() => {
     open: vi.fn(async () => 'file' as const), showInFolder: vi.fn(async () => undefined), saveCopy: vi.fn(async () => null), savePicture: vi.fn(async () => null)
   }
   installPreload(fake, {
+    // The service names the bot's files folder for its own scope only (`files.root` with the bot named).
+    app: { getFilesRoot: vi.fn(async (ref: unknown) => {
+      if (ref && typeof ref === 'object' && (ref as { botId?: string }).botId === 'trip' && (ref as { threadId?: string }).threadId === 'home-trip') return FOLDER
+      throw new Error("This bot's files can't be opened here.")
+    }) },
     fs: { readAsset: vi.fn(async () => ({ data: new Uint8Array([1, 2, 3]), mimeType: 'image/png', size: 3 })), openMediaUrl, releaseMediaUrl, readFile: vi.fn(async () => '\0') },
     localFiles,
     clipboard: { writeImage: vi.fn(async () => undefined) }

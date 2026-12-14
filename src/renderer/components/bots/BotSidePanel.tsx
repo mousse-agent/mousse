@@ -4,7 +4,7 @@ import { BotTerminalView, botTerminalTabLabel, useBotTerminalComputers } from '.
 import { botTerminalHome, botTerminalsOf, useBotTerminals } from '../../stores/botTerminalsStore'
 import { UNKNOWN_COMPUTER_NAME } from '../../lib/computers'
 import { browserTabLabel } from '../../lib/surfaces'
-import type { BotChatMessage, BotLaunchedThread, BotSummary } from '../../../shared/bots/personal/chat'
+import type { BotLaunchedThread, BotSummary } from '../../../shared/bots/personal/chat'
 import type { BotBrowserView } from '../../../shared/bots/personal/browser'
 import type { ThreadBrowserView } from '../../../shared/browser/threadView'
 import { useBotBrowserStore } from '../../stores/botBrowserStore'
@@ -15,8 +15,7 @@ import { useOpenBotSideThread, useSideThreadStore } from '../../stores/sideThrea
 import { openLinkedThread } from '../../utils/chatLinks'
 import { profilePreferenceKey } from '../../lib/profilePreferences'
 import { motionOff, scaleMotionMs } from '../../lib/motion'
-import { joinFolder } from '../../utils/filesBrowse'
-import { FileTree } from '../FileTree'
+import { FilesPanel } from '../../lib/lazySurfaces'
 import { PanelPicker, PanelPickerRow } from '../OpenSurfaceMenu'
 import { BotAboutPanel } from './BotAboutPanel'
 import { BotBrowserPane } from './BotBrowser'
@@ -25,7 +24,7 @@ import { botBrowserTabs, botHasNativeBrowser, botLastTabClosed, botTabHolderLabe
 import './botTabHandover.css'
 import { BrowserDockSlot } from '../BrowserDock'
 import { closeThreadBrowser, threadBrowserClosable, ThreadBrowserPane } from '../browser/ThreadBrowserView'
-import { BotFilePane, fileActions, useBotFiles } from './BotFiles'
+import { BotFilePane } from './BotFiles'
 import { BotRemoteFiles } from './BotRemoteFiles'
 import type { WatchedBrowserFullScreen } from '../browser/WatchedBrowserPane'
 import { panelOwnerKey, useExtensionsStore } from '../../stores/extensionsStore'
@@ -404,47 +403,6 @@ const rowWidthOf = (handle: HTMLElement) => handle.closest('.bot-side-slide')?.p
 // ---------------------------------------------------------------------------------------------------------------
 
 /**
- * The bot's files folder (`…/bots/files/<botId>`), from a path its chat named: an attachment, else a path in a
- * message. The window is never told the folder itself, so a bot that has named no file yet has none here.
- */
-export function botFilesFolder(messages: readonly BotChatMessage[], botId: string): string | null {
-  const id = botId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  const inPath = new RegExp(`^(.*?[\\\\/]bots[\\\\/]files[\\\\/]${id})(?:[\\\\/]|$)`)
-  const inText = new RegExp(`(?:[A-Za-z]:[\\\\/]|\\\\\\\\|/|~[\\\\/])[^\\s\`<>"|*?()\\[\\]]*?[\\\\/]bots[\\\\/]files[\\\\/]${id}(?=[\\\\/\\s\`'")]|$)`)
-  for (let index = messages.length - 1; index >= 0; index -= 1) {
-    const message = messages[index]!
-    for (const file of message.attachments ?? []) {
-      const found = inPath.exec(file.path)?.[1]
-      if (found) return found
-    }
-  }
-  for (let index = messages.length - 1; index >= 0; index -= 1) {
-    const found = inText.exec(messages[index]!.text)?.[0]
-    if (found) return found
-  }
-  return null
-}
-
-function FilesView({ bot, folder, file, opened, onFile }: { bot: BotSummary; folder: string | null; file: string | null; opened: number; onFile(path: string | null): void }) {
-  const host = useBotFiles()
-  if (file) return <BotFilePane key={`${opened}:${file}`} botId={bot.id} path={file} onClose={() => onFile(null)} />
-  if (!folder) return <div className="bot-side-empty">
-    <FolderOpen size={20} strokeWidth={1.6} aria-hidden />
-    <p>No files yet. What {bot.name} makes, and what you send it, shows here.</p>
-  </div>
-  return <div className="bot-side-files">
-    <div className="bot-side-files-head">
-      <span className="bot-side-files-name" title={folder}>{bot.name}’s files</span>
-      <button type="button" className="bot-file-button" title="Show in folder" aria-label="Show the files folder" onClick={() => fileActions.showInFolder(folder, host?.failed)}>
-        <FolderOpen size={15} aria-hidden />
-      </button>
-    </div>
-    <FileTree filesRoot={folder} listRoot={folder} threadId={null} selectedPath={null} refreshKey={0}
-      onSelectFile={(path) => onFile(joinFolder(folder, path))} />
-  </div>
-}
-
-/**
  * The threads the bot started whose agent has a browser open (or one that stopped by itself), in the order its header
  * lists them: each is a tab of the panel's strip after the bot's own pages. Their state is the threads' own
  * (`browser.view.*`), read only while the Browser view is in front.
@@ -536,11 +494,10 @@ function BotNativeBrowserSlot({ bot, homeThreadId, fullScreen }: { bot: BotSumma
  * The panel itself: the tab strip, the view (each switch fades and slides in from the side of its tab), and the left
  * edge that drags the width. It mounts while open and for the slide out.
  */
-export function BotSidePanel({ bot, state, browser, folder, file, opened = 0, onFile, views }: {
+export function BotSidePanel({ bot, state, browser, file, opened = 0, onFile, views }: {
   bot: BotSummary
   state: BotSidePanelState
   browser: BotBrowserView | undefined
-  folder: string | null
   file: string | null
   /** How many times the chat opened a file: each open reads `file` again, a copy replaced at the same place included. */
   opened?: number
@@ -660,7 +617,13 @@ export function BotSidePanel({ bot, state, browser, folder, file, opened = 0, on
   const threadTitle = useAppStore((s) => s.threads.find((thread) => thread.id === sideThreadId)?.name)
     ?? bot.threads?.find((thread) => thread.threadId === sideThreadId)?.title
     ?? 'Thread'
-  if (!mounted) return null
+  // A local bot's Files tab is the app's Files panel on the bot's folder. Once shown it stays mounted (hidden) while
+  // another tab shows or the panel closes, so open files, their edits and autosave carry on.
+  const localFiles = !bot.lives && bot.homeThreadId ? { botId: bot.id, homeThreadId: bot.homeThreadId } : null
+  const filesShown = Boolean(localFiles) && open && view === 'files' && !file
+  const [filesKept, setFilesKept] = useState(false)
+  if (filesShown && !filesKept) setFilesKept(true)
+  if (!mounted && !(filesKept && localFiles)) return null
 
   const browsers = useBotBrowserStore.getState
   // Browser in the picker, as a thread panel's: shows the browser the first time; once the Browser tab is there, it opens
@@ -794,7 +757,10 @@ export function BotSidePanel({ bot, state, browser, folder, file, opened = 0, on
   // A bot of another computer: its files folder there, read from that computer (`BotRemoteFiles`).
   else if (view === 'files') body = bot.lives
     ? <BotRemoteFiles bot={bot} file={file} opened={opened} onFile={onFile} />
-    : <FilesView bot={bot} folder={folder} file={file} opened={opened} onFile={onFile} />
+    // A file a chip opened (handed over, or a picture of the chat) shows as before; the folder is the app's Files panel.
+    : file ? <BotFilePane key={`${opened}:${file}`} botId={bot.id} path={file} onClose={() => onFile(null)} />
+    : bot.homeThreadId ? null
+    : <div className="bot-side-empty" role="status"><FolderOpen size={20} strokeWidth={1.6} aria-hidden /><p>{bot.name}’s files can’t be opened here.</p></div>
   else body = <PanelPicker>
     {VIEWS.filter((entry) => !views || views.includes(entry.view)).map(({ view: entry, label, icon }) => <li key={entry}><PanelPickerRow icon={icon} label={label} onPick={() => pickView(entry)} /></li>)}
     {panelChoices.length > 0 && <li role="presentation" className="surface-menu-heading">Extensions</li>}
@@ -837,7 +803,10 @@ export function BotSidePanel({ bot, state, browser, folder, file, opened = 0, on
         </nav>
         <button type="button" className="main-view-tab-add bot-side-close" aria-label="Close side panel" title="Close" onClick={state.close}><X size={14} strokeWidth={2} /></button>
       </div>
-      <div key={state.active} className={`bot-side-view${from.current ? ` from-${from.current}` : ''}`}>{body}</div>
+      {!filesShown && <div key={state.active} className={`bot-side-view${from.current ? ` from-${from.current}` : ''}`}>{body}</div>}
+      {filesKept && localFiles && <div className="bot-side-view bot-side-files-host" hidden={!filesShown}>
+        <Suspense fallback={null}><FilesPanel showing={filesShown} bot={localFiles} /></Suspense>
+      </div>}
     </aside>
   </div>
 }
