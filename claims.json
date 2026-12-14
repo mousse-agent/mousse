@@ -166,10 +166,17 @@
       "machine": "animatrix-k",
       "branch": "mousse/browser-unify-cross-device-browser-state",
       "paths": [
-        "src/mms/browser/MmsBrowserService.ts"
+        "src/mms/browser/MmsBrowserService.ts",
+        "src/mms/browser/viewer/ThreadBrowsers.ts",
+        "src/browser-worker/observation/screencast.ts",
+        "src/main/browser/automation/tabViewer.ts",
+        "src/main/browser/automation/session.ts",
+        "src/main/browser/automation/electronGuest.ts",
+        "src/renderer/styles/global.css",
+        "src/mms/orchestrator/OrchestratorService.ts"
       ],
       "claimedAt": "2026-12-14T07:19:44.290Z",
-      "expiresAt": "2026-12-14T09:19:44.290Z"
+      "expiresAt": "2026-12-14T09:37:28.894Z"
     },
     {
       "task": "mousse/fix-secret-request-no-timeout",
