@@ -100,7 +100,7 @@ describe('a video path in the transcript', () => {
     { content: 'C:\\My Videos\\final take.mp4', filenames: ['final take.mp4'] }
   ])('shows a thumbnail for each pasted path in $content', ({ content, filenames }) => {
     show(content)
-    const videos = host.querySelector('[aria-label="Attached videos"]')!
+    const videos = host.querySelector('[aria-label="Attached files"]')!
     expect([...videos.querySelectorAll('button')].map((button) => button.title)).toEqual(filenames)
   })
 
