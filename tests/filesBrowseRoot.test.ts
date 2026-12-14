@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { PiCatalogOverlay } from '../src/mms/providers/piCatalogOverlay'
 import { MousseMainService } from '../src/mms/MousseMainService'
 import { dispatchMethod } from '../src/mms/protocol/handlers'
 import type { ProtocolClientType } from '../src/mms/protocol/types'
@@ -23,6 +24,9 @@ describe('a folder the Files panel browses outside the thread', () => {
   let mms: MousseMainService
 
   beforeEach(async () => {
+    // The Pi model catalogue refresh a started service begins reaches npm and jsdelivr; these tests are about the
+    // service and its windows, and a late HTTP/2 idle timeout from those fetches fails whichever test runs then.
+    vi.spyOn(PiCatalogOverlay.prototype, 'refresh').mockResolvedValue(false)
     base = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-files-browse-')))
     home = join(base, 'mousse-home')
     browsed = join(base, 'elsewhere')

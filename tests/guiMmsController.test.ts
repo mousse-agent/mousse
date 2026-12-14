@@ -11,6 +11,7 @@ import type { WebContents } from 'electron'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { PiCatalogOverlay } from '../src/mms/providers/piCatalogOverlay'
 import { MousseMainService } from '../src/mms/MousseMainService'
 import { MmsProtocolServer } from '../src/mms/protocol/server'
 import { GuiMmsController } from '../src/main/mms/GuiMmsController'
@@ -31,6 +32,9 @@ describe('GuiMmsController lifecycle', () => {
   let endpoint: string
 
   beforeEach(async () => {
+    // The Pi model catalogue refresh a started service begins reaches npm and jsdelivr; these tests are about the
+    // service and its windows, and a late HTTP/2 idle timeout from those fetches fails whichever test runs then.
+    vi.spyOn(PiCatalogOverlay.prototype, 'refresh').mockResolvedValue(false)
     home = mkdtempSync(join(tmpdir(), 'mousse-gui-'))
     process.env.MOUSSE_HOME = home
     mms = await MousseMainService.create({
@@ -63,7 +67,7 @@ describe('GuiMmsController lifecycle', () => {
       const older = internals.windowSessions.get(sender.id)!.client
       // The base connection still names the capability; the window's own connection is to a service without it.
       expect(gui.hello?.capabilities).toContain(FILES_BOT_HOME_CAPABILITY)
-      vi.spyOn(older, 'hello', 'get').mockReturnValue({ ...older.hello!, capabilities: older.hello!.capabilities.filter(c => c !== FILES_BOT_HOME_CAPABILITY) })
+      const olderHello = vi.spyOn(older, 'hello', 'get').mockReturnValue({ ...older.hello!, capabilities: older.hello!.capabilities.filter(c => c !== FILES_BOT_HOME_CAPABILITY) })
       const sent = vi.spyOn(older, 'request')
       const scope = { threadId: 'home-1', botId: 'bot-1' }
       const asWindow = <T,>(run: () => Promise<T>) => gui.runWithSender(sender, run)
@@ -81,7 +85,7 @@ describe('GuiMmsController lifecycle', () => {
       // A legacy call on the same connection is unchanged.
       await expect(asWindow(() => gui.request('profiles.status'))).resolves.toBeTruthy()
       // The connection is lost; the one opened in its place has its own hello, and only that is asked.
-      vi.restoreAllMocks()
+      olderHello.mockRestore()
       await older.close()
       await expect(asWindow(() => gui.request('files.root', scope))).rejects.toMatchObject({ code: 'bot_files_unavailable' })
       expect(internals.windowSessions.get(sender.id)!.client).not.toBe(older)

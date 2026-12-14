@@ -2,6 +2,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { PiCatalogOverlay } from '../src/mms/providers/piCatalogOverlay'
 import { folderAccess } from '../src/mms/files/folderAccess'
 import { MousseMainService } from '../src/mms/MousseMainService'
 import { LocalMmsClient } from '../src/mms/protocol/client'
@@ -24,6 +25,9 @@ describe('files and Git reads by thread, through the daemon', () => {
   let script: LocalMmsClient
 
   beforeEach(async () => {
+    // The Pi model catalogue refresh a started service begins reaches npm and jsdelivr; these tests are about the
+    // service and its windows, and a late HTTP/2 idle timeout from those fetches fails whichever test runs then.
+    vi.spyOn(PiCatalogOverlay.prototype, 'refresh').mockResolvedValue(false)
     f = gitFoundationFixture()
     git(f.repo, 'config', 'commit.gpgsign', 'false')
     mms = await MousseMainService.create({ homeDir: f.home, headless: true, ownerKind: 'test' })
