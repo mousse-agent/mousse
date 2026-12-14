@@ -81,7 +81,8 @@ beforeAll(async () => {
   ownerCheckout = clone(repo)
   ownerProject = t.owner.projects.openProject(ownerCheckout).id
 }, 120_000)
-afterAll(cleanupAll)
+// Closing the two daemons takes about 6 s alone, more on a busy machine: past the default 10 s hook limit.
+afterAll(cleanupAll, 60_000)
 afterEach(() => {
   vi.restoreAllMocks()
   policy.set(t.callerNode, { maxPermissionMode: 'accept_edits', agentReach: 'launched' })
