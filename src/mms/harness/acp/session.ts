@@ -40,7 +40,7 @@ import {
 import type { AcpQuirks } from './quirks'
 import { answerBotPermission, checkBotFileRequest } from './botApprovals'
 import type { BotAuthority } from '../../../shared/bots/personal/authority'
-import { acpAgentError, acpQuotaReply, acpVerificationReply, agentCancelledError, mayBeNoticeReply, promptStopOutcome } from './stopReason'
+import { acpAgentError, acpErrorNoticeReply, acpQuotaReply, acpVerificationReply, agentCancelledError, mayBeNoticeReply, promptStopOutcome } from './stopReason'
 import { ONE_SHOT_INSTRUCTION } from '../oneShot/runner'
 
 /** A subagent's role from its launch arguments; empty when they name none. */
@@ -2502,6 +2502,10 @@ export class AcpSessions {
           // answer (a bot would post it as its reply), the verification error. This prompt's reply alone is read.
           const verify = holdsNotice ? acpVerificationReply(text.slice(promptTextStart), label, this.options.usageLimitProvider) : undefined
           if (verify) throw (verificationFailure = verify)
+          // agy also ends a prompt normally whose model request failed mid-turn, with its notice as the reply's last
+          // line ("⚠ NOT_FOUND (code 404): …"): the provider's failure, never the answer.
+          const failedRequest = quirks.errorNotice ? acpErrorNoticeReply(text.slice(promptTextStart), this.options.usageLimitProvider) : undefined
+          if (failedRequest) throw failedRequest
         }
         // An answer: what was held back is its own words.
         showText(true)
@@ -2728,6 +2732,10 @@ export class AcpSessions {
       // Nor is agy's notice that Google asks to verify the account ("⚠ Verification Required").
       const verify = quirks.verificationNotice ? acpVerificationReply(text, label, this.options.usageLimitProvider) : undefined
       if (verify) throw verify
+      // Nor is agy's notice that its model request failed ("⚠ NOT_FOUND (code 404): …"); a spent quota in that form is
+      // the model's limit, as above.
+      const failedRequest = quirks.errorNotice ? acpErrorNoticeReply(text, this.options.usageLimitProvider) : undefined
+      if (failedRequest) throw (failedRequest.code === 'provider_usage_limit' ? oneShotQuota(failedRequest, label) : undefined) ?? failedRequest
       return text
     } catch (error) {
       if (failed) throw failed
