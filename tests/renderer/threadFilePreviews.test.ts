@@ -63,9 +63,11 @@ it('gives a sent sound a Play button and any other file a chip with its size', a
   expect(host.textContent).toContain('4.0 KB')
 })
 
-it('keeps a PDF of another computer’s thread as a chip, without reading it here', async () => {
-  await show(messageWith(file('far.pdf', `${DIR.replace('t1', 'remote1')}/far.pdf`)), `nod_${'0'.repeat(26)}:remote1`)
+it('keeps the files of another computer’s thread as chips, without reading them here', async () => {
+  // One in that thread's attachment folder, and one sent from its project folder, at a path this computer may also have.
+  await show(messageWith(file('far.pdf', `${DIR.replace('t1', 'remote1')}/far.pdf`), file('report.pdf', '/home/me/project/report.pdf'), file('notes.docx', '/home/me/project/notes.docx')), `nod_${'0'.repeat(26)}:remote1`)
   expect(host.querySelector('.bot-file-pdf-open')).toBeNull()
   expect(host.querySelector('[aria-label="Open far.pdf"]')).not.toBeNull()
+  expect(host.querySelector('[aria-label="Open report.pdf"]')).not.toBeNull()
   expect(stamp).not.toHaveBeenCalled()
 })

@@ -489,7 +489,8 @@ export const UserMessage = memo(function UserMessage({
         <div className="chat-user-files flex flex-col items-end gap-2">
           {otherFiles.map((file, i) => {
             const path = file.path;
-            const local = path && !isRemoteAttachment(threadId, path) ? path : undefined;
+            // Only a thread of this computer names files here: another computer's paths are read there, never here.
+            const local = path && !parseQualifiedId(threadId) ? path : undefined;
             // A PDF of this computer shows its first page, a sound its player; anything else is a chip with its size.
             if (local && showsInPlace(local)) {
               return (
