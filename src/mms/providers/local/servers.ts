@@ -5,8 +5,9 @@ import { localRequest, type LocalFetch, type LocalReply } from './http'
  * What a local server is and what it serves. A server is recognised by what its endpoints answer, never by its port:
  * llama.cpp, LocalAI and MLX all default to 8080. llama.cpp (single model and router), Ollama, LM Studio and Unsloth
  * Studio have their native metadata read; vLLM, Jan, LocalAI, KoboldCpp and MLX are listed through `/v1/models`, with
- * what their models can do unknown until checked. Every read is a GET, or Ollama's read-only `/api/show`; nothing
- * here loads a model.
+ * what their models can do unknown until checked. Any other OpenAI-compatible server or API is listed the same way,
+ * with the window and name its list states. Every read is a GET, or Ollama's read-only `/api/show`; nothing here loads
+ * a model.
  */
 
 export interface ReadOptions {
@@ -16,6 +17,8 @@ export interface ReadOptions {
   fetchImpl?: LocalFetch
   /** A JSON body: the request is a POST (Ollama's read-only `/api/show`). */
   body?: unknown
+  /** The OpenAI model list's path under `root`: `/v1/models`, or `/models` under a hosted API's base URL. */
+  listPath?: string
 }
 
 /** One model a server lists. */
@@ -144,8 +147,25 @@ export async function readServer(root: string, kind: LocalRuntimeKind, options: 
       return readGeneric(root, options, () => ({ tools: 'unknown', images: false, loaded: true, ...(window ? { loadedWindow: window } : {}) }))
     }
     default:
-      return readGeneric(root, options, () => ({ tools: 'unknown', images: false }))
+      return readGeneric(
+        root,
+        options,
+        (row) => {
+          const window = listedWindow(row)
+          return { tools: 'unknown', images: false, ...(window ? { loadedWindow: window } : {}) }
+        },
+        (row) => text(row.name)
+      )
   }
+}
+
+/**
+ * A model's window as an OpenAI-style list states it, from the fields whose meaning is known: `context_length`
+ * (OpenRouter and the APIs that copy its list), `max_model_len` (vLLM and servers built on it), `context_window`
+ * (Groq). Anything else stays unknown, so a turn never plans with a number that means something else.
+ */
+function listedWindow(row: Record<string, unknown>): number | undefined {
+  return positive(row.context_length) ?? positive(row.max_model_len) ?? positive(row.context_window)
 }
 
 async function readGeneric(
@@ -154,7 +174,7 @@ async function readGeneric(
   facts: (row: Record<string, unknown>) => LocalModelFacts,
   label: (row: Record<string, unknown>) => string | undefined = () => undefined
 ): Promise<ReadOutcome> {
-  const reply = await get(root, '/v1/models', options)
+  const reply = await get(root, options.listPath ?? '/v1/models', options)
   if (locked(reply)) return { ok: false, problem: 'needs_key' }
   if (reply.status < 200 || reply.status >= 300 || !Array.isArray(record(reply.json)?.data)) return { ok: false, problem: 'not_a_model_server' }
   return { ok: true, models: openAiRows(reply.json).map((row) => ({ id: row.id, label: label(row) ?? row.id, facts: facts(row) })) }

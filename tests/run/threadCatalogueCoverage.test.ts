@@ -110,15 +110,16 @@ describe("Pi's system prompt never names a Mousse tool", () => {
 })
 
 describe('which turns get the catalogue', () => {
-  it('only `on` turns it on until slice 6b; `auto` and no setting leave it off, on a local server too', () => {
-    expect(toolCatalogueOn({ toolCatalogue: 'on' }, 'pi:openai')).toBe(true)
-    expect(toolCatalogueOn({ toolCatalogue: 'off' }, 'pi:local-lab')).toBe(false)
-    expect(toolCatalogueOn({ toolCatalogue: 'auto' }, 'pi:local-lab')).toBe(false)
-    expect(toolCatalogueOn(undefined, 'pi:local-lab')).toBe(false)
+  it('on by default: only `off` turns it off; `on`, `auto` and no setting leave it on', () => {
+    expect(toolCatalogueOn({ toolCatalogue: 'on' })).toBe(true)
+    expect(toolCatalogueOn({ toolCatalogue: 'auto' })).toBe(true)
+    expect(toolCatalogueOn({})).toBe(true)
+    expect(toolCatalogueOn(undefined)).toBe(true)
+    expect(toolCatalogueOn({ toolCatalogue: 'off' })).toBe(false)
   })
 
   /** `OrchestratorService.threadCatalogueTurn` over a fake instance map and thread store. */
-  const decide = (options: { driver?: string; config?: Record<string, unknown>; manager?: boolean; tools?: LocalToolSupport }, turn: Parameters<typeof appTurn>[0], input: { automationRun?: true; model?: string } = {}) => {
+  const decide = (options: { driver?: string; config?: Record<string, unknown>; manager?: boolean; tools?: LocalToolSupport }, turn: Parameters<typeof appTurn>[0], input: { automationRun?: true; model?: string; instanceId?: string } = {}) => {
     const self = {
       harness: {
         instanceMap: { get: () => ({ driver: options.driver ?? 'pi', enabled: true, config: options.config ?? { toolCatalogue: 'on' } }) },
@@ -131,10 +132,15 @@ describe('which turns get the catalogue', () => {
     return method.call(self, appTurn(turn), { instanceId: options.driver === 'codex' ? 'codex' : 'pi:local-lab', model: 'qwen3:8b', ...input })
   }
 
-  it('a thread\'s turn on a Pi connection with the switch on; never a bot, a definition, an automation run or the Automation manager', () => {
+  it('a thread\'s turn on a Pi connection unless its switch is off; never a bot, a definition, an automation run or the Automation manager', () => {
     const at = { threadId: 't1', runId: 'r1' }
     expect(decide({}, at)).toBe(true)
-    expect(decide({ config: {} }, at)).toBe(false)
+    // On by default, on a local server and a cloud one alike; `off` is the way out.
+    expect(decide({ config: {} }, at)).toBe(true)
+    expect(decide({ config: { toolCatalogue: 'auto' } }, at)).toBe(true)
+    expect(decide({ config: {} }, at, { instanceId: 'pi:openai', model: 'gpt-5' })).toBe(true)
+    expect(decide({ config: { toolCatalogue: 'off' } }, at)).toBe(false)
+    expect(decide({ config: { toolCatalogue: 'off' } }, at, { instanceId: 'pi:openai', model: 'gpt-5' })).toBe(false)
     expect(decide({ driver: 'codex' }, at)).toBe(false)
     expect(decide({}, { ...at, bot: {} as never })).toBe(false)
     expect(decide({}, { ...at, definition: {} as never })).toBe(false)

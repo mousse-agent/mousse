@@ -655,8 +655,8 @@
     "security": "6f4539c345ae2836"
   },
   "providers.local.connect": {
-    "version": 1,
-    "digest": "c38e9c5799f446da",
+    "version": 2,
+    "digest": "35b097677a1ddbda",
     "security": "6f4539c345ae2836"
   },
   "providers.local.detect": {

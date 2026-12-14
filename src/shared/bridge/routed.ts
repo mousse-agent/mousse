@@ -1101,7 +1101,8 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   'providers.instances.addPreview': read('computer', ['driver', 'config'], { required: ['driver'] }),
   // Local model servers of that computer, found on its own loopback; a server's key travels in `connect` only.
   'providers.local.detect': read('computer', []),
-  'providers.local.connect': write('computer', ['address', 'apiKey', 'allowCleartext'], { required: ['address'] }),
+  // `hosted` (2): a hosted OpenAI-compatible API (Add provider → OpenAI-compatible API), not a server that loads models.
+  'providers.local.connect': write('computer', ['address', 'apiKey', 'allowCleartext', 'hosted'], { required: ['address'], version: 2, since: { hosted: 2 } }),
   'providers.local.setModel': write('computer', ['providerId', 'modelId', 'window'], { required: ['providerId', 'modelId', 'window'] }),
   'providers.local.checkTools': write('computer', ['providerId', 'modelId'], { required: ['providerId', 'modelId'] }),
   'skills.list': read('computer', []),
