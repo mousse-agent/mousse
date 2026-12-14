@@ -2,7 +2,7 @@
  * Globally monotonic event sequence with bounded in-memory replay ring.
  */
 
-import type { ProtocolEvent } from './types'
+import type { ProtocolEvent, ProtocolEventType } from './types'
 import { MMS_PROTOCOL_REPLAY_RING_BYTES, MMS_PROTOCOL_REPLAY_RING_SIZE } from './types'
 
 /**
@@ -87,7 +87,7 @@ export class EventSequenceRing {
   }
 
   /** Append an event; returns the assigned sequence. */
-  push(type: string, data: unknown, threadId?: string, profileId?: string): ProtocolEvent {
+  push(type: ProtocolEventType, data: unknown, threadId?: string, profileId?: string): ProtocolEvent {
     this.sequence += 1
     const event: ProtocolEvent = {
       kind: 'event',

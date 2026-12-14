@@ -10,6 +10,7 @@ import type { ThreadDisplayUpdate } from '../remote/ThreadDisplayProjection'
 import { computerOffline, translateNetError, type ComputerRef } from './computerErrors'
 import type { RoutedClient } from './RoutedClient'
 import { RemoteThreadView, type ViewChange } from './threadView'
+import type { ProtocolEventType } from '../../protocol/types'
 
 type Json = Record<string, unknown>
 const isRecord = (value: unknown): value is Json =>
@@ -155,7 +156,7 @@ const RESYNCED = new Set([
 
 /** A local protocol event for a thread of another computer. */
 interface LocalEvent {
-  type: string
+  type: ProtocolEventType
   data: unknown
   threadId?: string
 }

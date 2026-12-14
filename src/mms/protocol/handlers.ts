@@ -131,6 +131,7 @@ import {
   isObject
 } from './validators'
 import { FIRST_SEND_BINDING_CAPABILITY, PROTOCOL_CAPABILITIES, PROTOCOL_METHODS, MMS_PROTOCOL_VERSION } from './types'
+import type { ProtocolEventType } from './types'
 import { imageAt, messagesAfter, messagesBefore, newestPage, withNewestImages, withoutImageBytes, withImageBudget } from './transcriptPaging'
 import { isOpenActivityRow } from '../run/restartNote'
 import { ROUTED_AGENT_READ, ROUTED_MESSAGES_PAGE_BYTES, ROUTED_RUN_WAIT_MAX_MS, ROUTED_SEND_WINDOW_KEY, ROUTED_SNAPSHOT_MESSAGE_BYTES } from '../../shared/bridge/routed'
@@ -253,7 +254,7 @@ export interface HandlerContext {
   routedAgent?: true
   globalSequence: () => number
   /** Optional: push a protocol event while a handler is running (e.g. auth prompts). */
-  emitEvent?: (type: string, data: unknown, threadId?: string) => void
+  emitEvent?: (type: ProtocolEventType, data: unknown, threadId?: string) => void
 }
 
 /** A map keyed by thread id, without private threads unless the caller is on this computer. */

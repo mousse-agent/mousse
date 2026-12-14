@@ -41,6 +41,7 @@ import {
   PROTOCOL_CAPABILITIES,
   type ProtocolConnectionEventType,
   type ProtocolEvent,
+  type ProtocolEventType,
   type ProtocolClientType,
   type ProtocolHelloOk,
   type ProtocolResponse,
@@ -212,7 +213,7 @@ export class MmsProtocolServer {
   }
 
   /** Sends an event every profile's clients receive, such as the memory monitor's notice. */
-  emitInstallationEvent(type: string, data: unknown): void {
+  emitInstallationEvent(type: ProtocolEventType, data: unknown): void {
     this.emitToSubscribers(this.ring.push(type, data), null)
   }
 
@@ -419,7 +420,7 @@ export class MmsProtocolServer {
   private pushRequestEvent(
     services: MmsProfileServices,
     installationScoped: boolean,
-    type: string,
+    type: ProtocolEventType,
     data: unknown,
     threadId?: string
   ): void {
@@ -1614,8 +1615,9 @@ export class MmsProtocolServer {
     sourceProfileId: string | null = this.opts.mms.profileId
   ): void {
     if (sourceProfileId) {
+      // Every event here was made by `EventRing.push`, so its type is one of them.
       const scoped = this.ringFor(sourceProfileId).push(
-        event.type,
+        event.type as ProtocolEventType,
         event.data,
         event.threadId,
         sourceProfileId
@@ -1638,7 +1640,7 @@ export class MmsProtocolServer {
       }
     }
     for (const audience of audiences) {
-      const scoped = this.ringFor(audience).push(event.type, event.data, event.threadId)
+      const scoped = this.ringFor(audience).push(event.type as ProtocolEventType, event.data, event.threadId)
       this.broadcastEvent(scoped, audience)
     }
   }

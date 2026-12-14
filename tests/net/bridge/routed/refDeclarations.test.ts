@@ -7,10 +7,13 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import ts from 'typescript'
 import { afterAll, describe, expect, it } from 'vitest'
-import { ROUTED_METHODS } from '../../../../src/shared/bridge/routed'
+import { ROUTED_METHODS, ROUTED_TRANSPORT_METHODS } from '../../../../src/shared/bridge/routed'
+import { BOT_METHODS, type BotMethodRow } from '../../../../src/shared/bots/personal/methodTable'
+import { PROTOCOL_EVENT_REFS } from '../../../../src/mms/protocol/eventRefs'
+import { PROTOCOL_CONNECTION_EVENT_TYPES } from '../../../../src/mms/protocol/types'
 import { EVENTS_READ_ELSEWHERE, ROUTED_EVENT_REFS, ROUTED_KEY_RULE, type EventRefs } from '../../../../src/shared/bridge/refDeclarations'
 import { qualifyRoutedEvent } from '../../../../src/shared/bridge/routedIds'
-import { qualifyBotResult } from '../../../../src/mms/bridge/routed/botIds'
+import { qualifyBotEvent, qualifyBotResult } from '../../../../src/mms/bridge/routed/botIds'
 import { BOT_STREAM_EVENT_TYPES, BRIDGE_ROUTED_EVENT_TYPES, BRIDGE_THREAD_EVENT_TYPES } from '../../../../src/shared/net/envelope'
 
 const root = resolve(__dirname, '../../../..')
@@ -71,12 +74,42 @@ describe('reference declarations', () => {
     expect(qualifyBotResult('own', data)).toEqual(named)
   })
 
+  it('every bot method, transport row and daemon event declares its references', () => {
+    for (const [method, row] of Object.entries(BOT_METHODS) as Array<[string, BotMethodRow]>) {
+      // Every bot result is read by the bot rule today (`BotRouter`); a call about one bot runs on its computer.
+      expect(row.refs, method).toMatchObject({ keys: 'bot' })
+      if (row.refs !== 'none' && row.local?.keys.includes('botId')) expect(row.refs.target, method).toBe('botId')
+    }
+    for (const [method, row] of Object.entries(ROUTED_TRANSPORT_METHODS)) expect(row.refs, method).toBeDefined()
+    expect(ROUTED_TRANSPORT_METHODS['stream.open'].refs).toMatchObject({ target: ['threadId', 'botId'], result: { threads: ['subject'] } })
+    for (const type of PROTOCOL_CONNECTION_EVENT_TYPES) expect(PROTOCOL_EVENT_REFS[type], type).toBeDefined()
+    expect(PROTOCOL_EVENT_REFS['thread.message']).toBe(ROUTED_EVENT_REFS['thread.message'])
+  })
+
+  // What a window here is given for a bot of another computer, made from the declarations (`BOT_EVENT_REFS`): the bot by
+  // its qualified id, its words' thread links named with its computer, and its message and row read by the bot rule.
+  const bot = { node: 'pc', qualified: 'pc:b1' }
+  it.each([
+    ['bots.message' as const, { botId: 'b1', message: { seq: 1, author: 'bot', text: 'see mousse://thread/t1', threadId: 't2' } }, { botId: 'pc:b1', message: { seq: 1, author: 'bot', text: 'see mousse://thread/pc:t1', threadId: 'pc:t2' } }],
+    ['bots.changed' as const, { botId: 'b1', bot: { id: 'b1', homeThreadId: 'h' } }, { botId: 'pc:b1', bot: { id: 'pc:b1', homeThreadId: 'pc:h' } }],
+    ['bots.changed' as const, { botId: 'b1', reread: true }, { botId: 'pc:b1', reread: true }],
+    ['bots.activity' as const, { activationId: 'a', chip: null }, { activationId: 'a', chip: null, botId: 'pc:b1' }],
+    ['bots.reply' as const, { botId: 'b1', messageId: 'm', text: 'r mousse://thread/t5', added: true }, { botId: 'pc:b1', messageId: 'm', text: 'r mousse://thread/pc:t5', added: true }],
+    ['bots.reply' as const, { botId: 'b1', messageId: 'm', added: false }, { botId: 'pc:b1', messageId: 'm', added: false }],
+    ['bots.usage' as const, { botId: 'b1', usage: null }, { botId: 'pc:b1', usage: null }]
+  ])('%s is named as its declaration says', (type, data, named) => {
+    expect(qualifyBotEvent(type, data, bot)).toEqual(named)
+  })
+
   it('a row or an event without a declaration does not compile', () => {
     const from = (path: string): string => JSON.stringify(join(root, path).replace(/\.ts$/, ''))
     const errors = typeErrors(`
 import type { RoutedRow } from ${from('src/shared/bridge/routed.ts')}
 import { qualifyRoutedEvent } from ${from('src/shared/bridge/routedIds.ts')}
 import { KEYS } from ${from('src/shared/bridge/refDeclarations.ts')}
+import type { BotMethodRow } from ${from('src/shared/bots/personal/methodTable.ts')}
+import type { RoutedTransportRow } from ${from('src/shared/bridge/routed.ts')}
+import type { EventSequenceRing } from ${from('src/mms/protocol/eventRing.ts')}
 
 export const declared: RoutedRow = { capability: 'read', durable: false, version: 1, target: 'thread', keys: ['threadId'], via: 'protocol', refs: KEYS }
 export const none: RoutedRow = { capability: 'read', durable: false, version: 1, target: 'thread', keys: ['threadId'], via: 'protocol', refs: 'none' }
@@ -90,6 +123,17 @@ qualifyRoutedEvent('thread.undeclared', {}, { node: 'n' })
 qualifyRoutedEvent('bots.message', {}, { node: 'n' })
 // @ts-expect-error a terminal's output names only its terminal
 qualifyRoutedEvent('pty.data', {}, { node: 'n' })
+
+export const botRow: BotMethodRow = { level: 'use', refs: 'none' }
+// @ts-expect-error a bot method must declare its references
+export const undeclaredBot: BotMethodRow = { level: 'use' }
+export const transport: RoutedTransportRow = { capability: 'read', version: 1, keys: [], required: [], refs: 'none' }
+// @ts-expect-error a transport row must declare its references
+export const undeclaredTransport: RoutedTransportRow = { capability: 'read', version: 1, keys: [], required: [] }
+declare const ring: EventSequenceRing
+ring.push('threads.updated', {})
+// @ts-expect-error a daemon event must be a ProtocolEventType, each declared in PROTOCOL_EVENT_REFS
+ring.push('threads.undeclared', {})
 `)
     // An unused @ts-expect-error is itself an error, so none at all means every marked line is refused and nothing else is.
     expect(errors).toEqual([])
