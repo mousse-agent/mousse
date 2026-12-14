@@ -77,6 +77,20 @@ function remoteOptions(
   }
 }
 
+/** The Speech page's computer dropdown, its options' names, and picking one by name. */
+const computerSelect = () => document.querySelector<HTMLButtonElement>('[data-testid="speech-computer-select"]')
+async function computerOptions(): Promise<string[]> {
+  await act(async () => computerSelect()!.click())
+  const names = [...document.querySelectorAll<HTMLElement>('[role="option"]')].map((option) => option.textContent ?? '')
+  await act(async () => computerSelect()!.click())
+  return names
+}
+async function pickComputer(name: string): Promise<void> {
+  await act(async () => computerSelect()!.click())
+  const option = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find((entry) => entry.textContent === name)!
+  await act(async () => option.click())
+}
+
 describe('Multi-computer Speech Settings and remote TTS/STT routing', () => {
   let container: HTMLDivElement
   let root: Root
@@ -152,7 +166,7 @@ describe('Multi-computer Speech Settings and remote TTS/STT routing', () => {
     for (const listener of [...progressListeners]) listener(event)
   }
 
-  it('shows per-computer sub-tabs when other computers exist and renders offline state cleanly', async () => {
+  it('shows a computer dropdown when other computers exist and renders offline state cleanly', async () => {
     useComputersStore.setState({
       loaded: true,
       routed: true,
@@ -168,14 +182,13 @@ describe('Multi-computer Speech Settings and remote TTS/STT routing', () => {
       root.render(createElement(SpeechSettings))
     })
 
-    const tabs = [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
-    expect(tabs.map((tab) => tab.textContent)).toEqual(['This computer', 'Studio GPU', 'Home Mini'])
-    expect(tabs[0].getAttribute('aria-selected')).toBe('true')
+    expect(container.querySelector('[role="tab"]')).toBeNull()
+    expect(computerSelect()?.textContent).toContain('This computer')
+    expect(await computerOptions()).toEqual(['This computer', 'Studio GPU', 'Home Mini'])
 
-    // Click offline computer tab.
-    await act(async () => {
-      tabs[2].click()
-    })
+    // Pick the offline computer.
+    await pickComputer('Home Mini')
+    expect(computerSelect()?.textContent).toContain('Home Mini')
     expect(container.textContent).toContain('Home Mini is offline')
     expect(platformRequest).not.toHaveBeenCalled()
   })
@@ -231,12 +244,7 @@ describe('Multi-computer Speech Settings and remote TTS/STT routing', () => {
       root.render(createElement(SpeechSettings))
     })
 
-    const gpuTab = [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(
-      (tab) => tab.textContent === 'Studio GPU'
-    )!
-    await act(async () => {
-      gpuTab.click()
-    })
+    await pickComputer('Studio GPU')
 
     // Wait for remote speech options to render.
     await vi.waitFor(() => {
@@ -330,12 +338,7 @@ describe('Multi-computer Speech Settings and remote TTS/STT routing', () => {
     await act(async () => {
       root.render(createElement(SpeechSettings))
     })
-    const tab = [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(
-      (btn) => btn.textContent === 'Build Server'
-    )!
-    await act(async () => {
-      tab.click()
-    })
+    await pickComputer('Build Server')
     await vi.waitFor(() => {
       expect(container.textContent).toContain('Mousse is not open on Build Server')
     })
@@ -461,7 +464,7 @@ describe('Multi-computer Speech Settings and remote TTS/STT routing', () => {
     )
   })
 
-  it('lets the user pick a service computer for Read aloud and Dictation and jump straight to its sub-tab', async () => {
+  it('lets the user pick a service computer for Read aloud and Dictation and jump straight to it in the computer dropdown', async () => {
     const remoteNode = 'node_gpu' as Device['node']
     platformRequest.mockImplementation(async (method: string, params: Record<string, unknown>) => {
       if (method === 'speech.remote.call' && params.method === 'speech.options') {
@@ -506,10 +509,7 @@ describe('Multi-computer Speech Settings and remote TTS/STT routing', () => {
       configureButtons[0].click()
     })
 
-    const gpuTab = [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(
-      (tab) => tab.textContent === 'Studio GPU'
-    )!
-    expect(gpuTab.getAttribute('aria-selected')).toBe('true')
+    expect(computerSelect()?.textContent).toContain('Studio GPU')
   })
 
   it("plays the service computer's sample apart from this computer's", async () => {
@@ -550,7 +550,7 @@ describe('Multi-computer Speech Settings and remote TTS/STT routing', () => {
     await act(async () => {
       root.render(createElement(SpeechSettings))
     })
-    expect(container.querySelector('[role="tablist"]')).toBeNull()
+    expect(computerSelect()).toBeNull()
     expect(container.textContent).toContain('Serve speech to other devices')
   })
 
