@@ -201,4 +201,55 @@ describe.skipIf(!chrome.ok)('a page that asks for files again with an identical 
     unlock()
     await expect.poll(async () => (await shown()) !== undefined, { timeout: 5_000 }).toBe(true)
   }, 90_000)
+
+  it.each(['anonymous', 'stale', 'current'] as const)('a Cancel sent through browser.view.send: %s', async (mode) => {
+    const root = await mkdtemp(join(tmpdir(), 'mousse-host-cancel-'))
+    const workerArtifactRoot = join(root, 'worker-artifacts')
+    await mkdir(workerArtifactRoot)
+    const broker = new BrowserBroker({ profileRoot: root, browserRoot: MANAGED_BROWSER_ROOT, artifactRoot: workerArtifactRoot, policy: createAllowHttpPolicy(), transport: 'in-process' })
+    await broker.start()
+    const site = await startFixtureSite()
+    const browser = new MmsBrowserService({ profileId, profileRoot: root, workerArtifactRoot, artifacts: new BrowserArtifactService({ profileId, profileRoot: root, workerArtifactRoot }),
+      installationBrowserRoot: MANAGED_BROWSER_ROOT, threadExists: (threadId) => threadId === THREAD, createManagedBackend: () => broker,
+      views: { computerName: 'Studio' }, ...hostBrowserPilotFromEnv({ MOUSSE_HOST_BROWSER_PILOT_THREADS: THREAD }) })
+    cleanups.push(async () => { await browser.dispose(); await broker.close(); await site.close(); await rm(root, { force: true, recursive: true }) })
+    const views = browser.views
+    const conn = 'gui-window-3'
+    const view = 'view-desk'
+    const domains = new DomainHandlerRegistry()
+    registerBrowserViewMethods(domains, () => browser)
+    domains.seal()
+    const context = { connection: { id: conn, clientType: 'gui', binding: { profileId, epoch: 1 }, capabilities: new Set([BROWSER_VIEW_CAPABILITY]), emitConnectionEvent: async () => undefined } } as never
+    const opened = await views.tab(THREAD, view, { op: 'new', url: `${site.origin}/upload.html` }, conn)
+    const holdId = opened.hold!.id
+    const events: ThreadBrowserFrameEvent[] = []
+    await views.watch(THREAD, 'w1', { width: 960, fps: 15, connectionId: conn, viewId: view, emit: async (event) => void events.push(event) })
+    await expect.poll(() => events.some((event) => event.frame), { timeout: 15_000 }).toBe(true)
+    let seq = 0
+    const send = async (inputs: WatchedBrowserInput[]) => {
+      const picture = events.filter((event) => event.frame).at(-1)!.frame!.id
+      const answer = await domains.dispatch(context, 'browser.view.send', { threadId: THREAD, viewId: view, holdId, inputs: inputs.map((input) => ({ seq: ++seq, picture, input })) }) as { acks: Array<{ status: string }> }
+      return answer.acks.map((ack) => ack.status)
+    }
+    const shown = async () => (await views.view(THREAD, { viewId: view, connectionId: conn })).chooser
+    await send(press(60, 12))
+    await expect.poll(shown, { timeout: 5_000 }).toBeDefined()
+    const first = (await shown())!
+    expect(await send([{ kind: 'files', chooserId: first.id }])).toEqual(['applied'])
+    await expect.poll(shown, { timeout: 5_000 }).toBeUndefined()
+    await send(press(60, 12))
+    await expect.poll(async () => (await shown())?.id, { timeout: 5_000 }).toBeDefined()
+    const second = (await shown())!
+    expect(second.id).not.toBe(first.id)
+    // An older view's Cancel names no picker and answers the one asking now; a Cancel for the first is refused.
+    const input: WatchedBrowserInput = mode === 'anonymous' ? { kind: 'files' } : { kind: 'files', chooserId: mode === 'stale' ? first.id : second.id }
+    const ack = await send([input])
+    if (mode === 'stale') {
+      expect(ack).not.toContain('applied')
+      expect((await shown())?.id).toBe(second.id)
+    } else {
+      expect(ack).toEqual(['applied'])
+      await expect.poll(shown, { timeout: 5_000 }).toBeUndefined()
+    }
+  }, 90_000)
 })
