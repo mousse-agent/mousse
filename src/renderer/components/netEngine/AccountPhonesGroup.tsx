@@ -60,7 +60,7 @@ export function AccountPhonesGroup({ status }: { status: NetEngineStatus }) {
   const openDashboard = () => void window.mousse.providers?.openLoginUrl?.(PLUS_DASHBOARD_URL)
   return (
     <SettingsGroup
-      anchor={ACCOUNT_PHONES_ANCHOR}
+      anchor="devices-account-phones"
       title="Phones on your Plus account"
       icon={Smartphone}
       className="devices-group engine-group"

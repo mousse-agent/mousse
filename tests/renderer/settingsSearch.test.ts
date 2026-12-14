@@ -372,6 +372,7 @@ describe('the search results list', () => {
     expect(titles(true)).toContain('Mousse ID')
     expect(titles(false)).not.toContain('Mousse ID')
     expect(searchSettings('phones', PAGES, searchIndex(false))).toEqual([
+      { title: 'Phones on your Plus account', section: 'connections', anchor: 'devices-account-phones' },
       { title: 'Let a device in', section: 'connections', anchor: 'let-device-in' }
     ])
   })
