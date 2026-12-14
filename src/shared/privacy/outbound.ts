@@ -210,7 +210,7 @@ export const OUTBOUND: readonly OutboundEntry[] = [
     kind: 'link',
     hosts: [
       'accounts.google.com', 'agentclientprotocol.com', 'antigravity.google', 'api.example.com', 'auth.x.ai', 'chatgpt.com', 'code.claude.com',
-      'dash.cloudflare.com', 'dash.mousse.work', 'example.com', 'example.invalid', 'host', 'login.cloudflareaccess.org', 'name.example.com',
+      'dash.cloudflare.com', 'dash.mousse.work', 'example.com', 'example.invalid', 'host', 'login.cloudflareaccess.org', 'name.example.com', 'plus.example.com',
       'unavailable.invalid', 'www.apple.com', 'www.w3.org'
     ]
   },
