@@ -233,7 +233,7 @@
         "src/shared/browser/watched.ts"
       ],
       "claimedAt": "2026-12-14T19:44:14.665Z",
-      "expiresAt": "2026-12-14T23:01:12.138Z"
+      "expiresAt": "2026-12-14T23:35:23.155Z"
     },
     {
       "task": "issue-3183-reference-declarations",
