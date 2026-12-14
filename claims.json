@@ -129,6 +129,17 @@
       "expiresAt": "2026-12-14T23:04:46.386Z"
     },
     {
+      "task": "issue-3033-bot-files-panel",
+      "session": "animatrix-k-c7f055",
+      "machine": "animatrix-k",
+      "branch": "issue-3033-bot-files-panel",
+      "paths": [
+        "src/renderer/components/FilesPanel.tsx"
+      ],
+      "claimedAt": "2026-12-14T21:04:50.841Z",
+      "expiresAt": "2026-12-14T23:04:50.841Z"
+    },
+    {
       "task": "issue-3033-shared-side-panel",
       "session": "animatrix-k-f792e2",
       "machine": "animatrix-k",
