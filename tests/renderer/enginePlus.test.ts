@@ -432,6 +432,13 @@ describe('Phones on your Plus account', () => {
     expect(group()?.textContent).toContain('No phones yet.')
   })
 
+  it('says only what is wrong, with no empty-list line, when Plus must be linked again', async () => {
+    daemon({ plus: LINKED, account: { state: 'error', why: 'account state lost: link Plus again', phones: [] } })
+    await mount()
+    expect(group()?.querySelector('[data-account-status]')?.textContent).toBe('Sign in to Mousse Plus again to let your phones in.')
+    expect(group()?.textContent).not.toContain('No phones yet.')
+  })
+
   it.each([
     ['off', { state: 'off' as const, phones: [] }],
     ['signed out', { state: 'signed_out' as const, phones: [] }],

@@ -67,7 +67,10 @@ export function AccountPhonesGroup({ status }: { status: NetEngineStatus }) {
       description={<span className={TONE_CLASS[tone]} data-account-status={account.state}>{line}</span>}
     >
       {account.phones.length === 0 ? (
-        <p className="settings-muted devices-note">No phones yet. Sign in to Mousse Plus on your phone and it shows here.</p>
+        // Only a current list says there are none; otherwise the status line says what is wrong.
+        account.state === 'active' && (
+          <p className="settings-muted devices-note">No phones yet. Sign in to Mousse Plus on your phone and it shows here.</p>
+        )
       ) : (
         account.phones.map((phone) => (
           <SettingsRow
