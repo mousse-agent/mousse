@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- A document or applet in the side panel shows one tab, not a second row of the same tab, and its tab icon says what it is.
 - Files you send in a thread show as tiles in one scrolling row: a PDF shows its first page, a sound plays in place.
 - A picture a bot of another computer saves again under the same name now shows its new version in the chat.
 - Picking a second account of a provider now runs the chat on it, and the model button names the account.

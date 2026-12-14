@@ -1,20 +1,19 @@
 import { useEffect, useRef, useState } from 'react'
 import ReactMarkdown from 'react-markdown'
-import { Check, Copy, FileText, GitCompare, LayoutGrid } from '../lib/icons'
+import { Check, Copy } from '../lib/icons'
 import { documentTabsForThread, shownDocumentTab, useAppStore } from '../stores/appStore'
-import { TabBar } from './ui/TabBar'
 import '../styles/chat-markdown.css'
 import { AppletPanelView } from './applets/AppletPanelView'
 import { TurnFileDiff } from './changes/TurnFileDiff'
 
 const COPIED_MS = 1600
 
+/** The side panel's Documents view. Each document is already a tab of the panel's own strip (MainViewTabs), so this
+ * view draws no second strip of them: only the active document and its actions. */
 export function DocumentPanel() {
   const allDocumentTabs = useAppStore((s) => s.documentTabs)
   const activeThreadId = useAppStore((s) => s.activeThreadId)
   const activeDocumentTabId = useAppStore((s) => shownDocumentTab(s)?.id)
-  const setActiveDocumentTab = useAppStore((s) => s.setActiveDocumentTab)
-  const closeDocumentTab = useAppStore((s) => s.closeDocumentTab)
   const [copy, setCopy] = useState<{ tabId: string; result: 'copied' | 'failed' } | null>(null)
   const copiedTimer = useRef<number | null>(null)
 
@@ -45,35 +44,16 @@ export function DocumentPanel() {
     )
   }
 
-  const tabs = (
-    <TabBar
-      label="Documents"
-      activeId={activeTab?.id ?? null}
-      tabs={documentTabs.map((tab) => ({
-        id: tab.id,
-        name: tab.title,
-        icon: tab.applet
-          ? <LayoutGrid size={13} strokeWidth={2} className="document-tab-icon" aria-hidden="true" />
-          : tab.turnFile
-            ? <GitCompare size={13} strokeWidth={2} className="document-tab-icon" aria-hidden="true" />
-            : <FileText size={13} strokeWidth={2} className="document-tab-icon" aria-hidden="true" />
-      }))}
-      onSelect={setActiveDocumentTab}
-      onClose={closeDocumentTab}
-    />
-  )
-
   if (activeTab?.applet) {
-    return <AppletPanelView key={activeTab.id} tab={{ ...activeTab, applet: activeTab.applet }} tabs={tabs} />
+    return <AppletPanelView key={activeTab.id} tab={{ ...activeTab, applet: activeTab.applet }} tabs={null} />
   }
   if (activeTab?.turnFile) {
-    return <TurnFileDiff key={activeTab.id} tab={{ ...activeTab, turnFile: activeTab.turnFile }} tabs={tabs} />
+    return <TurnFileDiff key={activeTab.id} tab={{ ...activeTab, turnFile: activeTab.turnFile }} tabs={null} />
   }
 
   return (
     <div className="document-panel">
       <div className="document-toolbar">
-        {tabs}
         <button
           type="button"
           className="document-copy"

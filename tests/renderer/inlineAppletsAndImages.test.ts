@@ -96,6 +96,9 @@ describe('inline applets', () => {
     expect(labels).toEqual(expect.arrayContaining(['Restart', 'Source', 'Export HTML', 'Export source', 'Export PNG']))
     expect(host.querySelector('[title="Offline applet · interactions stay on this device"]')).not.toBeNull()
     expect(host.querySelector('.mousse-applet-stage .mousse-applet-preview')).not.toBeNull()
+    // The panel's own tab strip already names the applet: the Documents view draws no second strip.
+    expect(host.querySelector('[role="tablist"]')).toBeNull()
+    expect(host.textContent).not.toContain('Image test')
   })
 
   it('do not open the image lightbox when clicked', () => {

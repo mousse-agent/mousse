@@ -7,7 +7,7 @@ import { useActiveFileWorkspace } from '../hooks/useActiveFileWorkspace'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { MainView } from '../../shared/types'
-import { BrowserTab, ChevronLeft, FileText, FolderOpen, GitCompare, GitPullRequest, Globe, MessagesSquare, Plus, RowSubagent, Terminal, X } from '../lib/icons'
+import { BrowserTab, ChevronLeft, FileText, FolderOpen, GitCompare, GitPullRequest, Globe, LayoutGrid, MessagesSquare, Plus, RowSubagent, Terminal, X } from '../lib/icons'
 import { sideChatTitle, useOpenSideChat, useSideChatsStore } from '../stores/sideChatsStore'
 import { useShownBotThread } from '../lib/botThread'
 import { useOpenSubagent } from '../stores/sideThreadStore'
@@ -265,7 +265,10 @@ function ThreadViewTabs() {
     <div className="header">
     <nav className="main-view-tabs" aria-label="Main area view">
       {items.map((item) => {
-        const Icon = item.everyThread ? BrowserTab : item.back ? ChevronLeft : item.view === 'files' && item.resourceId ? FileText : TAB_ICONS[item.view]
+        const document = item.view === 'documents' ? documents.find((tab) => tab.id === item.resourceId) : undefined
+        // A document says what it is, as the Documents view's own strip did: an applet, a turn's diff, or Markdown.
+        const Icon = item.everyThread ? BrowserTab : item.back ? ChevronLeft : item.view === 'files' && item.resourceId ? FileText
+          : document?.applet ? LayoutGrid : document?.turnFile ? GitCompare : TAB_ICONS[item.view]
         const dirty = item.view === 'files' && item.resourceId && dirtyPaths?.includes(item.resourceId)
         const selected = active(item)
         const name = item.detail ? `${item.label} · ${item.detail}` : item.label
