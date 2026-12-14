@@ -103,6 +103,13 @@ export class IndependentSession implements WorkerSession {
   private closed = false
   private closeWork: Promise<void> | null = null
   private readonly createdAt = new Date().toISOString()
+  /** Tabs whose page Chromium destroyed on a close: closing one again answers the same. */
+  private readonly closedTabs = new Set<string>()
+  /** Every tab id this session has shown: one gone since (a Leave answered on its page) closes as already closed. */
+  private readonly knownTabs = new Set<string>()
+  /** Startup, aborted and joined by `close` so a browser that finishes launching late is still stopped. */
+  private readonly startAbort = new AbortController()
+  private startWork: Promise<unknown> | null = null
 
   constructor(private readonly config: Omit<SessionConfig, 'lane'>, options: { persistent: boolean; workspaceId?: string; runId?: string; threadId?: string }) {
     this.profileId = config.profileId
@@ -116,8 +123,19 @@ export class IndependentSession implements WorkerSession {
     return this.ended
   }
 
-  async start(initialUrl?: string, signal?: AbortSignal): Promise<BrowserSessionRecord> {
-    const abort = signal ?? new AbortController().signal
+  /** The browser's process id while it runs (for checks). */
+  get browserPid(): number | undefined {
+    return this.chrome?.pid
+  }
+
+  start(initialUrl?: string, signal?: AbortSignal): Promise<BrowserSessionRecord> {
+    if (this.closing || this.closed) fail('session_closed', 'Browser session is closed')
+    const work = this.startOwned(initialUrl, signal ? AbortSignal.any([signal, this.startAbort.signal]) : this.startAbort.signal)
+    this.startWork = work
+    return work
+  }
+
+  private async startOwned(initialUrl: string | undefined, abort: AbortSignal): Promise<BrowserSessionRecord> {
     if (this.persistent) {
       if (!this.workspaceId) fail('invalid_action', 'Persistent sessions require a workspaceId')
       const lockPath = workspaceLockPath(this.config.browserRoot, this.profileId, this.workspaceId)
@@ -142,16 +160,27 @@ export class IndependentSession implements WorkerSession {
       extraArgs: [...(this.config.chromeExtraArgs ?? [])],
       signal: abort
     })
+    // Kept even when close came meanwhile: close joins startup, then stops it.
     this.chrome = chrome
+    if (this.closing || this.closed || abort.aborted) fail('cancelled', 'Session open cancelled')
     chrome.cdp.on('event', (method: string, params: unknown, sessionId?: string) => this.route(method, params, sessionId))
     chrome.cdp.on('disconnect', () => {
       if (this.chrome !== chrome || this.closing || this.closed) return
       this.ended = true
       for (const lane of this.lanes) lane.cdp.emit('disconnect')
     })
+    // Chromium ended by itself: once its process is gone, the session lets go of its lock and profile too.
+    chrome.process.once('exit', () => {
+      if (this.chrome !== chrome || this.closing || this.closed) return
+      this.ended = true
+      for (const lane of this.lanes) lane.cdp.emit('disconnect')
+      void this.close().catch(() => undefined)
+    })
     await chrome.cdp.send('Target.setDiscoverTargets', { discover: true }, { signal: abort })
     await chrome.cdp.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true }, { signal: abort })
-    await chrome.cdp.send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: this.downloadDir, eventsEnabled: true }, { signal: abort })
+    // Downloads are refused here for now: Chromium's download folder is the whole browser's, so a file could not be
+    // told apart between tabs. A tab's download reads as cancelled (`download_failed`) to the action that started it.
+    await chrome.cdp.send('Browser.setDownloadBehavior', { behavior: 'deny', eventsEnabled: true }, { signal: abort })
     const lane = await this.openLane(initialUrl, abort)
     this.firstNavigation = lane.session.firstNavigation
     return this.record()
@@ -178,7 +207,9 @@ export class IndependentSession implements WorkerSession {
   }
 
   listTabs(): BrowserTab[] {
-    return [...this.lanes].flatMap((lane) => lane.session.listTabs())
+    const tabs = [...this.lanes].flatMap((lane) => lane.session.listTabs())
+    for (const tab of tabs) this.knownTabs.add(tab.id)
+    return tabs
   }
 
   observe(params: Record<string, unknown>): Promise<BrowserObservation> {
@@ -213,13 +244,18 @@ export class IndependentSession implements WorkerSession {
         return { ...tab, ...(lane.session.firstNavigation ? { navigation: lane.session.firstNavigation } : {}), controlLeaseId: record.controlLeaseId, generation: record.generation }
       }
       case 'tabs.close': {
+        // Closed as a person would close it, its leave-page check included (`requestTabClose`); never forced.
         const tabId = requiredId(params.tabId)
+        if (this.closedTabs.has(tabId)) return { closed: true }
         const lane = this.laneOfTab(tabId)
+        if (!lane && this.knownTabs.has(tabId)) return { closed: true }
         if (!lane) fail('stale_ref', 'Unknown tab')
-        if (lane.session.listTabs().length > 1) return lane.session.handle('tabs.close', params, signal)
+        const result = await lane.session.requestTabClose(tabId, signal)
+        if (!result.closed) return result
+        this.closedTabs.add(tabId)
         // The lane's last page: the lane goes with it; the browser stays, even with no tab left.
-        await this.closeLane(lane)
-        return { ok: true }
+        if (lane.session.listTabs().every((tab) => tab.id === tabId)) await this.closeLane(lane).catch(() => undefined)
+        return result
       }
       case 'tabs.switch': {
         const lane = this.laneFor(params)
@@ -260,6 +296,8 @@ export class IndependentSession implements WorkerSession {
   }
 
   private async closeOwned(): Promise<void> {
+    try { this.startAbort.abort('cancelled') } catch { /* already aborted */ }
+    await this.startWork?.catch(() => undefined)
     await Promise.allSettled([...this.lanes].map((lane) => lane.session.close()))
     this.lanes.clear()
     this.activeLane = null
@@ -356,6 +394,7 @@ export class IndependentSession implements WorkerSession {
   }
 
   private laneOfTab(tabId: string): Lane | undefined {
+    this.listTabs()
     return [...this.lanes].find((lane) => lane.session.listTabs().some((tab) => tab.id === tabId))
   }
 
@@ -416,6 +455,11 @@ export class IndependentSession implements WorkerSession {
         this.targetLane.set(targetId, lane)
         return this.deliver(lane, method, params, sessionId)
       }
+      // Only a page can be a lane's new tab. Anything else attached at the top (a worker) is let run, untouched.
+      if (record.targetInfo?.type !== 'page') {
+        if (child && (params as { waitingForDebugger?: boolean }).waitingForDebugger) void this.chrome?.cdp.send('Runtime.runIfWaitingForDebugger', {}, { sessionId: child }).catch(() => undefined)
+        return
+      }
       // Not claimed yet: Chromium attaches a lane's new page before it answers which page it made.
       const pending: PendingTarget = {
         sessionId: child,
@@ -453,11 +497,12 @@ export class IndependentSession implements WorkerSession {
       return
     }
     if (method === 'Browser.downloadWillBegin' || method === 'Browser.downloadProgress') {
-      // A download goes to the lane whose page started it, when that is known; otherwise every lane hears it.
+      // A download is told only to the lane whose page started it; one from nowhere known reaches no lane.
       let lane = record.guid ? this.downloadLane.get(record.guid) : undefined
       if (!lane && record.frameId) lane = this.targetLane.get(record.frameId)
       if (lane && record.guid) this.downloadLane.set(record.guid, lane)
-      if (lane) return this.deliver(lane, method, params, sessionId)
+      if (lane) this.deliver(lane, method, params, sessionId)
+      return
     }
     for (const lane of this.lanes) this.deliver(lane, method, params, sessionId)
   }

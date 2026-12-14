@@ -185,6 +185,9 @@ type Settled<T> = { ok: true; value: T } | { ok: false; error: unknown }
 const MAX_ATTACHED_FRAMES_PER_OBSERVATION = 32
 /** An observation's warning while its page is still loading (`browser_wait` `document-ready` waits it out). */
 export const PAGE_STILL_LOADING = 'page-still-loading'
+
+/** How long a tab asked to close (`requestTabClose`) may take to close or ask before it reads as stalled. */
+const CLOSE_WAIT_MS = 5_000
 /** What every use of a session hears once its Chromium went away by itself. */
 const BROWSER_STOPPED = 'The browser stopped'
 /** How long a new page or frame is held for its mark before it is let go. A page a site opens without an opener has no renderer yet: it answers only once it runs. */
@@ -887,6 +890,50 @@ export class ManagedSession {
     this.frontGone(tab.targetId)
     this.viewers?.frontChanged()
     this.touch()
+  }
+
+  /**
+   * Asks a tab's page to close as a person closing it would (`Page.close`, which runs its leave-page check), for a
+   * browser with independent tabs. Answers `closed: true` only once Chromium destroyed the page. When the page asks
+   * first (a leave-page dialog), it answers `closed: false` with `beforeunload` at once and the dialog stays open for
+   * the person (`human.input` with a dialog answer): Leave closes the page, Stay keeps it and its draft. A page that
+   * neither closes nor asks within `CLOSE_WAIT_MS` answers `stalled`, and is never forced shut.
+   */
+  async requestTabClose(tabId: string, signal?: AbortSignal): Promise<{ closed: true } | { closed: false; reason: 'beforeunload' | 'cancelled' | 'stalled' }> {
+    const tab = this.requireTab(tabId)
+    const cdp = this.requireChrome().cdp
+    const pending = this.human.dialog(tab.cdpSessionId)
+    if (pending) return { closed: false, reason: pending.type === 'beforeunload' ? 'beforeunload' : 'stalled' }
+    return new Promise((resolve) => {
+      let settled = false
+      const finish = (result: { closed: true } | { closed: false; reason: 'beforeunload' | 'cancelled' | 'stalled' }) => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        cdp.off('Target.targetDestroyed', destroyed)
+        cdp.off('Target.detachedFromTarget', detached)
+        cdp.off('Page.javascriptDialogOpening', asked)
+        signal?.removeEventListener('abort', aborted)
+        resolve(result)
+      }
+      const destroyed = (params: unknown) => { if ((params as { targetId?: string })?.targetId === tab.targetId) finish({ closed: true }) }
+      const detached = (params: unknown) => {
+        const record = params as { sessionId?: string; targetId?: string }
+        if (record?.sessionId === tab.cdpSessionId || record?.targetId === tab.targetId) finish({ closed: true })
+      }
+      const asked = (params: unknown, sessionId?: string) => {
+        if (sessionId === tab.cdpSessionId) finish({ closed: false, reason: pageDialogOf(params).type === 'beforeunload' ? 'beforeunload' : 'stalled' })
+      }
+      const aborted = () => finish({ closed: false, reason: 'cancelled' })
+      const timer = setTimeout(() => finish({ closed: false, reason: 'stalled' }), CLOSE_WAIT_MS)
+      cdp.on('Target.targetDestroyed', destroyed)
+      cdp.on('Target.detachedFromTarget', detached)
+      cdp.on('Page.javascriptDialogOpening', asked)
+      signal?.addEventListener('abort', aborted, { once: true })
+      if (signal?.aborted) return aborted()
+      // An answer of the call itself proves nothing: only the page's destruction counts.
+      cdp.send('Page.close', {}, { sessionId: tab.cdpSessionId, timeoutMs: CLOSE_WAIT_MS }).catch(() => undefined)
+    })
   }
 
   switchTab(tabId: string): BrowserTab {

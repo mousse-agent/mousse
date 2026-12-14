@@ -192,7 +192,7 @@ export class SessionManager {
         fail('cancelled', 'Session open cancelled')
       }
       // How the first page went: a slow or failed page leaves the session open.
-      return { session: record, observation, ...(independentTabs ? { independentTabs: true } : {}), ...(session.firstNavigation ? { navigation: session.firstNavigation } : {}) }
+      return { session: record, observation, ...(independentTabs ? { independentTabs: true, safeTabClose: true } : {}), ...(session.firstNavigation ? { navigation: session.firstNavigation } : {}) }
     } catch (error) {
       this.opening.delete(session)
       this.sessions.delete(session.id)

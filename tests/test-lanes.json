@@ -159,6 +159,7 @@
     "tests/browser-passkeys-electron.test.ts",
     "tests/browser-window-open-electron.test.ts",
     "tests/browserReliability-electron.test.ts",
+    "tests/browserWorkerIndependentTabs.test.ts",
     "tests/chatBrowserSnapshots.test.ts",
     "tests/watchedBrowserFocusChromium.test.ts",
     "tests/chatUndoFullShell.test.ts",
