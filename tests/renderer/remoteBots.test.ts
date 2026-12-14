@@ -1207,7 +1207,7 @@ describe('what it keeps on its own computer, done from here', () => {
       // Nothing of the bot read in this window: no files "as they were".
       forgetRemoteFolders()
       fake.remoteFolders['n_laptop:b_inbox\n'] = Object.assign(new Error('Laptop is offline.'), { code: 'computer_offline' })
-      await click(button('Close side panel'))
+      await click(button('Hide side panel'))
       await click(button('Show side panel'))
       if (host.querySelector('aside.bot-side .surface-menu-row')) await pick('Files')
       await click(button('Refresh files'))

@@ -1,7 +1,7 @@
 /* A bot's browser full screen: the app panel takes the chat's place (App hides the chat and the divider), the browser
    alone, without the tab strip, until it leaves full screen. */
 .main-area.is-fullscreen { flex: 1 1 0; width: auto !important; }
-.bot-side.is-fullscreen .bot-side-header { display: none; }
+.bot-side.is-fullscreen > .header { display: none; }
 /* A bot's Terminal view: one filled surface (the chat pane's), a thin bar over the shell (the computer it runs on and
    the bot's folder there), and the xterm drawn on the same surface. */
 .bot-terminal { display: flex; flex-direction: column; flex: 1 1 0; min-width: 0; min-height: 0; border-radius: var(--pane-radius, 12px); overflow: clip; background: var(--pane-backdrop); box-shadow: var(--pane-shadow); }

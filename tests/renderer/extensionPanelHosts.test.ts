@@ -21,6 +21,7 @@ window.matchMedia ??= ((query: string) => ({ matches: false, media: query, addEv
 const { surfaceTabItems } = await import('../../src/renderer/lib/surfaces')
 const { BotSidePanel, useBotSidePanel } = await import('../../src/renderer/components/bots/BotSidePanel')
 const { BotPanelSlot } = await import('../../src/renderer/components/bots/BotPanelSlot')
+const { useAppStore } = await import('../../src/renderer/stores/appStore')
 const { BotAboutPanel } = await import('../../src/renderer/components/bots/BotAboutPanel')
 const { NewBotDialog } = await import('../../src/renderer/components/bots/NewBotDialog')
 const { ExtensionPanelView } = await import('../../src/renderer/components/extensions/ExtensionPanelView')
@@ -57,6 +58,8 @@ const botsInitial = useBotsStore.getInitialState()
 const flush = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) })
 
 beforeEach(() => {
+  // A bot's chat is the panel's target only while Chats is on screen.
+  useAppStore.setState({ sidebarMode: 'chats' })
   host = document.createElement('div')
   document.body.append(host)
   root = createRoot(host)

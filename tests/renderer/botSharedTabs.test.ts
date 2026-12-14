@@ -14,6 +14,7 @@ import { BotBrowserPreview } from '../../src/renderer/components/bots/BotBrowser
 import { BrowserPanelDock } from '../../src/renderer/components/BrowserDock'
 import { useBrowserDock } from '../../src/renderer/lib/browserDock'
 import { useAppStore } from '../../src/renderer/stores/appStore'
+import { usePanelTargetStore } from '../../src/renderer/stores/panelTargetStore'
 import { useBotsStore } from '../../src/renderer/stores/botsStore'
 import { setBotBrowserTransport, useBotBrowser, useBotBrowserStore } from '../../src/renderer/stores/botBrowserStore'
 import { setThreadBrowserTransport, useThreadBrowserStore } from '../../src/renderer/stores/threadBrowserStore'
@@ -39,6 +40,7 @@ let captureTab: ReturnType<typeof vi.fn>
 const threadInitial = useThreadBrowserStore.getInitialState()
 const botInitial = useBotBrowserStore.getInitialState()
 const botsInitial = useBotsStore.getState()
+const panelTargetInitial = usePanelTargetStore.getInitialState()
 const realRect = HTMLElement.prototype.getBoundingClientRect
 
 function SidePanel({ bot }: { bot: BotSummary }) {
@@ -56,6 +58,9 @@ function Preview({ bot }: { bot: BotSummary }) {
 }
 
 beforeEach(() => {
+  usePanelTargetStore.setState(panelTargetInitial)
+  // A bot's chat is the panel's target only while Chats is on screen.
+  useAppStore.setState({ sidebarMode: 'chats' })
   botView = { open: false, control: 'bot', activations: [] }
   botGate = undefined
   setBotTab = vi.fn(async () => undefined)
@@ -233,24 +238,36 @@ describe("the preview of a bot's browser above its chat", () => {
     expect(useAppStore.getState().browserTabs.some((tab) => tab.id === mail)).toBe(true)
     expect(labelled('Show browser preview')).toBeDefined()
     expect(labelled('Dismiss browser preview')).toBeUndefined()
-    // The side panel's browser opens, then collapses: the preview follows the tab again.
-    act(() => useBotBrowserStore.getState().openPane('quiet'))
-    act(() => useBotBrowserStore.getState().closePane())
+    // Another tab in front stays dismissed: the dismissal is the bot's, not one tab's.
+    const bank = opened('Bank', 'bot')
+    act(() => useAppStore.getState().setActiveBrowserTab(HOME, bank))
+    await flush()
+    expect(labelled('Dismiss browser preview')).toBeUndefined()
+    // The bot's side panel opens (on any tab: here Agent settings) and closes: the preview follows the tab again.
+    const binding = { botId: 'quiet', homeThreadId: HOME, remote: false, fullScreen: false }
+    act(() => usePanelTargetStore.getState().bind({ ...binding, open: true }))
+    expect(labelled('Show browser preview')).toBeUndefined()
+    expect(labelled('Dismiss browser preview')).toBeUndefined()
+    act(() => usePanelTargetStore.getState().bind({ ...binding, open: false }))
     await vi.waitFor(() => expect(labelled('Dismiss browser preview')).toBeDefined())
     expect(useAppStore.getState().browserTabs.some((tab) => tab.id === mail)).toBe(true)
   })
 
-  it('takes its picture while the side panel shows the tab, and keeps the last one once the tab is out of sight', async () => {
+  it('takes no pictures while the side panel covers the preview or it is dismissed, and takes them again once it shows', async () => {
     const mail = opened('Mail')
     act(() => useBotBrowserStore.getState().openPane('quiet'))
     await render()
-    // The side panel shows the tab: no preview, but its picture is taken.
-    await vi.waitFor(() => expect(captureTab).toHaveBeenCalledWith(mail))
+    await flush()
     expect(preview()).toBeNull()
-    // Out of sight the tab is not drawn: no new picture comes, and the preview shows the last one.
-    captureTab.mockImplementation(async () => null)
+    expect(captureTab).not.toHaveBeenCalled()
     act(() => useBotBrowserStore.getState().closePane())
     await vi.waitFor(() => expect(preview()?.querySelector('.watched-browser-frame img')?.getAttribute('src')).toBe('data:image/jpeg;base64,/9j/TAB'))
+    expect(captureTab).toHaveBeenCalledWith(mail)
+    // Dismissed: no more pictures are asked for.
+    await act(async () => button('Dismiss browser preview')!.click())
+    captureTab.mockClear()
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 1_700)) })
+    expect(captureTab).not.toHaveBeenCalled()
   })
 
   it('shows the newest tab with a page when the tab in front is blank, and Expand opens that very tab', async () => {

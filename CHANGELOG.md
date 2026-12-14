@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- A bot's side panel is now the same panel as a thread's, with the same tabs, + menu and resizing; hiding its browser preview no longer closes the page.
 - The threads sidebar gives most of its height to the list or Working section you point at, or that holds your thread.
 - Pi threads now load rarely used tools only when they need them, so every new thread starts with a much smaller prompt.
 - Tagging a bot on another computer no longer makes the bot offer it to the bots of the computer you wrote from.

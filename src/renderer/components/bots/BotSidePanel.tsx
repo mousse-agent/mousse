@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { Bot, FolderOpen, Globe, MessageSquare, Plus, Settings, Terminal, X } from '../../lib/icons'
+import { Bot, FolderOpen, Globe, MessageSquare, Plus, Settings, Terminal } from '../../lib/icons'
 import { BotTerminalView, botTerminalTabLabel, useBotTerminalComputers } from './BotTerminal'
 import { botTerminalHome, botTerminalsOf, useBotTerminals } from '../../stores/botTerminalsStore'
 import { UNKNOWN_COMPUTER_NAME } from '../../lib/computers'
@@ -18,6 +18,7 @@ import { usePanelTargetStore } from '../../stores/panelTargetStore'
 import { joinFolder } from '../../utils/filesBrowse'
 import { FileTree } from '../FileTree'
 import { PanelPicker, PanelPickerRow } from '../OpenSurfaceMenu'
+import { PanelTabStrip, type PanelStripTab } from '../PanelTabStrip'
 import { BotAboutPanel } from './BotAboutPanel'
 import { BotBrowserPane } from './BotBrowser'
 import { botSetupBlock } from './botSetup'
@@ -72,17 +73,12 @@ export const REMOTE_SIDE_VIEWS: readonly BotSideView[] = ['browser', 'terminal',
  */
 export interface BotSideTab { id: number; view: BotSideView | null; terminal?: string; /** An extension panel's session. */ session?: string }
 
-/** One tab of the strip: a panel tab, or one browser the Browser tab shows (a page of the bot's, a started thread's). */
-interface StripItem {
-  key: string
-  label: string
-  /** Its tooltip, when more than its label (a page's address). */
-  title?: string
-  icon: typeof Globe
+/**
+ * One tab of the strip (`PanelTabStrip`, the app panel's own): a panel tab, or one browser the Browser tab shows (a page
+ * of the bot's, a started thread's). Choosing and closing are the bot's own (its routes and permissions).
+ */
+interface StripItem extends Omit<PanelStripTab, 'closable'> {
   browser?: boolean
-  /** Who has the bot's page: "You" or the bot's name (`botTabHolderLabel`). */
-  owner?: string
-  selected: boolean
   select(): void
   /** None: nothing here closes it (a started thread's browser that is no longer open). */
   close?(): void
@@ -107,7 +103,6 @@ export interface BotSidePanelState {
   select(tabId: number): void
   closeTab(tabId: number): void
   /** The + of the tab strip: the picker as a new tab (the one already open, when there is one). */
-  addPicker(): void
   /** A new Terminal tab in front, on `node` (null: this computer). */
   openTerminal(node: string | null): void
   close(): void
@@ -236,14 +231,6 @@ export function useBotSidePanel(botId: string, browserInUse = false, browserPage
     apply({ ...state, tabs, active })
   }, [apply, botId])
 
-  const addPicker = useCallback(() => {
-    const state = current.current
-    const picker = state.tabs.find((tab) => tab.view === null)
-    if (picker) return apply({ ...state, open: true, active: picker.id })
-    const id = nextId.current++
-    apply({ open: true, tabs: [...state.tabs, { id, view: null }], active: id })
-  }, [apply])
-
   const openTerminal = useCallback((node: string | null) => {
     const terminal = useBotTerminals.getState().open(botId, node)
     const state = current.current
@@ -360,7 +347,7 @@ export function useBotSidePanel(botId: string, browserInUse = false, browserPage
     apply({ ...state, tabs: [...state.tabs, { id: nextId.current++, view: 'browser' }] })
   }, [botId, browserInUse, pagesKey, apply])
 
-  return { open: side.open, tabs: side.tabs, active: side.active, view: activeView(side), ownBrowserAsked, show, pick, select, closeTab, addPicker, openTerminal, close, toggle }
+  return { open: side.open, tabs: side.tabs, active: side.active, view: activeView(side), ownBrowserAsked, show, pick, select, closeTab, openTerminal, close, toggle }
 }
 
 /** Text an extension panel offered, added to the bot's composer as an applet's is. */
@@ -670,6 +657,7 @@ export function BotSidePanel({ bot, state, browser, folder, file, opened = 0, on
           },
           close: () => {
             const last = pages.length === 1
+            // The page goes only once its browser confirms it is gone: one that asked to stay (a draft kept) keeps its tab.
             void browsers().tab(bot.id, { op: 'close', tabId: page.id }).then(() => {
               // A close that did not go through is never silent: the browser shows, its line saying why.
               const { error, errorDetail } = browsers()
@@ -680,8 +668,10 @@ export function BotSidePanel({ bot, state, browser, folder, file, opened = 0, on
                 useBotBrowserStore.setState({ error, errorDetail })
                 return
               }
+              const after = browsers().views[bot.id]
+              if (after?.open && (after.tabs ?? []).some((entry) => entry.id === page.id)) return
               // The browser's last page closed the browser: with no thread's browser beside it, its tab goes too.
-              if (last && tabs.length === 0) state.closeTab(tab.id)
+              if (last && tabs.length === 0 && !(after?.open && after.tabs?.length)) state.closeTab(tab.id)
             })
           }
         }
@@ -737,33 +727,35 @@ export function BotSidePanel({ bot, state, browser, folder, file, opened = 0, on
   </PanelPicker>
   // The picker alone has no tab: as the app panel's, it shows by itself.
   const strip = stripItems(state.tabs.length === 1 && view === null ? [] : state.tabs)
+    .map((item) => ({ ...item, closable: Boolean(item.close), ...(item.browser ? { className: 'is-browser' } : {}) }))
 
   // Drawn into the app panel's slot (a portal keeps the chat's file and gallery contexts); kept there while closed, so
   // settings and files come back as they were, while the browser and a thread are watched only while open.
   if (!slot) return null
+  const choices = VIEWS.filter((entry) => !views || views.includes(entry.view))
   return createPortal(<aside className={`bot-side${fullScreen ? ' is-fullscreen' : ''}`} aria-label={`${bot.name}'s side panel`} data-view={view ?? 'picker'} inert={!open || undefined}>
-      <div className="header bot-side-header">
-        <nav className="main-view-tabs bot-side-tabs" aria-label={`${bot.name}'s side panel view`}>
-          {strip.map((item) => {
-            const Icon = item.icon
-            // Middle-click closes a tab; stopping the press keeps Chromium's autoscroll away.
-            return <div key={item.key} className={`main-view-tab${item.selected ? ' active' : ''}${item.browser ? ' is-browser' : ''}`}
-              onMouseDown={item.close ? (event) => { if (event.button === 1) event.preventDefault() } : undefined}
-              onAuxClick={item.close ? (event) => { if (event.button === 1) item.close!() } : undefined}>
-              <button type="button" className="main-view-tab-select" aria-current={item.selected ? 'page' : undefined} title={item.title ?? item.label} onClick={item.select}>
-                <Icon size={14} strokeWidth={2} className="main-view-tab-icon" />
-                <span className="main-view-tab-label">{item.label}</span>
-                {item.owner && <span className="main-view-tab-owner">{item.owner}</span>}
+      <PanelTabStrip className="bot-side-tabs" label={`${bot.name}'s side panel view`} tabs={strip}
+        onSelect={(item) => item.select()} onClose={(item) => item.close?.()}
+        menu={(closeMenu) => <>
+          <ul className="surface-menu-list" role="none">
+            {choices.map(({ view: entry, label, icon: Icon }) => <li key={entry} role="none">
+              <button type="button" role="menuitem" className="surface-menu-row" onClick={() => { closeMenu(); pickView(entry) }}>
+                <span className="surface-menu-row-label"><Icon size={16} strokeWidth={1.8} />{label}</span>
               </button>
-              {item.close && <button type="button" className="main-view-tab-close" aria-label={`Close ${item.label}`} onClick={item.close}><X size={12} strokeWidth={2} /></button>}
-            </div>
-          })}
-          {strip.length > 0 && <div className="main-view-tab-add-wrap">
-            <button type="button" className="main-view-tab-add" aria-label="New tab" title="New tab" onClick={state.addPicker}><Plus size={14} strokeWidth={2} /></button>
-          </div>}
-        </nav>
-        <button type="button" className="main-view-tab-add bot-side-close" aria-label="Close side panel" title="Close" onClick={state.close}><X size={14} strokeWidth={2} /></button>
-      </div>
+            </li>)}
+          </ul>
+          {panelChoices.length > 0 && <>
+            <p className="surface-menu-heading" role="presentation">Extensions</p>
+            <ul className="surface-menu-list" role="none">
+              {panelChoices.map((choice) => <li key={`${choice.extensionId}:${choice.panel.id}`} role="none">
+                <button type="button" role="menuitem" className="surface-menu-row" title={`${choice.panel.title} · ${choice.extensionName}`}
+                  onClick={() => { closeMenu(); void openExtensionPanel({ extensionId: choice.extensionId, panelId: choice.panel.id, ownerKind: 'bot', ownerId: bot.id }).catch(() => {}) }}>
+                  <span className="surface-menu-row-label"><Puzzle size={16} strokeWidth={1.8} />{choice.panel.title}</span>
+                </button>
+              </li>)}
+            </ul>
+          </>}
+        </>} />
       <div key={state.active} className={`bot-side-view${from.current ? ` from-${from.current}` : ''}`}>{body}</div>
     </aside>, slot)
 }

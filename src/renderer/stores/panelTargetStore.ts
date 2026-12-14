@@ -2,11 +2,13 @@ import { useCallback, useState } from 'react'
 import { create } from 'zustand'
 import { profilePreferenceKey } from '../lib/profilePreferences'
 import { useAppStore } from './appStore'
+import { botThreadShownNow, useShownBotThread } from '../lib/botThread'
+import { inboxShowsThread, useInboxShowsThread, useInboxStore } from '../components/automations/inbox/inboxStore'
 
 /**
  * What the one app panel (`MainViewPanel` in the workspace's panel area) serves: the thread on screen, or a personal
- * bot whose chat shows in Chats. A bot's chat binds the panel while it shows (`useBindBotPanel`) and draws its tabs into
- * the panel's slot; leaving the chat hands the panel back to the thread, whose tabs never changed meanwhile.
+ * bot whose chat shows in Chats. A bot's chat binds the panel while it is mounted (`BotSidePanel`) and, while it is the
+ * target, draws its tabs into the panel's slot; leaving the chat hands the panel back to the thread, whose tabs never changed meanwhile.
  */
 export type PanelTarget =
   | { kind: 'thread'; threadId: string | null }
@@ -22,30 +24,64 @@ export interface BotPanelBinding {
 }
 
 interface PanelTargetState {
+  /** The bot whose chat is mounted (it may be in the background: see `botPanelTargetShown`). */
   bot: BotPanelBinding | null
   /** The element in the panel area a bot's chat draws its panel into (null while no bot target is bound). */
   slot: HTMLElement | null
+  /**
+   * Bots whose floating browser preview the owner dismissed on this desktop. A dismissal holds for the whole target,
+   * whatever page or tab it showed, until the bot's side panel opens and closes again. It never closes a page.
+   */
+  previewDismissed: Readonly<Record<string, true>>
   bind(binding: BotPanelBinding): void
   unbind(botId: string): void
   setSlot(slot: HTMLElement | null): void
+  dismissPreview(botId: string): void
+  showPreview(botId: string): void
 }
 
 const same = (a: BotPanelBinding | null, b: BotPanelBinding) =>
   a !== null && a.botId === b.botId && a.homeThreadId === b.homeThreadId && a.remote === b.remote && a.open === b.open && a.fullScreen === b.fullScreen
 
+const without = (record: Readonly<Record<string, true>>, key: string) => {
+  if (!record[key]) return record
+  const next = { ...record }
+  delete next[key]
+  return next
+}
+
 export const usePanelTargetStore = create<PanelTargetState>((set, get) => ({
   bot: null,
   slot: null,
-  bind: (binding) => { if (!same(get().bot, binding)) set({ bot: binding }) },
+  previewDismissed: {},
+  bind: (binding) => {
+    const before = get().bot
+    if (same(before, binding)) return
+    // The panel closing after it was open ends the bot's dismissal: the preview follows the bot again.
+    const cycled = before?.botId === binding.botId && before.open && !binding.open
+    set({ bot: binding, ...(cycled ? { previewDismissed: without(get().previewDismissed, binding.botId) } : {}) })
+  },
   unbind: (botId) => { if (get().bot?.botId === botId) set({ bot: null }) },
-  setSlot: (slot) => { if (get().slot !== slot) set({ slot }) }
+  setSlot: (slot) => { if (get().slot !== slot) set({ slot }) },
+  dismissPreview: (botId) => { if (!get().previewDismissed[botId]) set({ previewDismissed: { ...get().previewDismissed, [botId]: true } }) },
+  showPreview: (botId) => { const next = without(get().previewDismissed, botId); if (next !== get().previewDismissed) set({ previewDismissed: next }) }
 }))
 
-/** The panel's target now: a bound bot, else the active thread. */
+/**
+ * Whether a bound bot is the panel's target: its chat is on screen in Chats, not a thread it started (that thread's
+ * panel serves it), and not a run's thread from Automations. One rule for App, the panel and every action.
+ */
+export function botPanelTargetShown(binding: BotPanelBinding | null, app: { sidebarMode: string }, botThreadShown: boolean, inboxThread: boolean): binding is BotPanelBinding {
+  return binding !== null && app.sidebarMode === 'chats' && !botThreadShown && !inboxThread
+}
+
+/** The panel's target now: the bot on screen, else the active thread. */
 export function currentPanelTarget(): PanelTarget {
   const bot = usePanelTargetStore.getState().bot
-  if (bot) return { kind: 'bot', botId: bot.botId, homeThreadId: bot.homeThreadId, remote: bot.remote }
-  return { kind: 'thread', threadId: useAppStore.getState().activeThreadId }
+  const app = useAppStore.getState()
+  if (botPanelTargetShown(bot, app, botThreadShownNow(), inboxShowsThread(useInboxStore.getState())))
+    return { kind: 'bot', botId: bot.botId, homeThreadId: bot.homeThreadId, remote: bot.remote }
+  return { kind: 'thread', threadId: app.activeThreadId }
 }
 
 /** The key saved panel state and tabs use for a target: the thread's id, or `bot:<botId>`. */
@@ -53,9 +89,13 @@ export function panelTargetKey(target: PanelTarget): string {
   return target.kind === 'bot' ? `bot:${target.botId}` : target.threadId ?? '__standalone__'
 }
 
-/** Whether a bot is the panel's target (the thread's tabs stay mounted and hidden meanwhile). */
-export function useBotPanelTarget(): string | null {
-  return usePanelTargetStore((s) => s.bot?.botId ?? null)
+/** The bot the panel serves now (`botPanelTargetShown`), or null when it serves the thread. */
+export function useBotPanelTarget(): BotPanelBinding | null {
+  const binding = usePanelTargetStore((s) => s.bot)
+  const sidebarMode = useAppStore((s) => s.sidebarMode)
+  const botThread = useShownBotThread() !== null
+  const inboxThread = useInboxShowsThread()
+  return botPanelTargetShown(binding, { sidebarMode }, botThread, inboxThread) ? binding : null
 }
 
 // ---------------------------------------------------------------------------------------------------------------

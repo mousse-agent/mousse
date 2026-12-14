@@ -55,6 +55,8 @@ function Harness({ bot }: { bot: BotSummary }) {
 }
 
 beforeEach(() => {
+  // A bot's chat is the panel's target only while Chats is on screen.
+  useAppStore.setState({ sidebarMode: 'chats' })
   threadViews = { thread_app: { open: true, control: 'bot', tab: { url: 'https://github.com/settings/apps/new', title: 'Register new GitHub App' } } }
   botView = { open: false, control: 'bot', activations: [] }
   ;(window as unknown as { mousse: unknown }).mousse = {
@@ -205,8 +207,8 @@ describe('a bot of this computer, its browser in its side panel', () => {
     expect(useAppStore.getState().browserActiveTabByThread[HOME]).toBe(docs)
 
     // + then Browser: another tab of the bot's, in front.
-    await act(async () => button('New tab')!.click())
-    await act(async () => button('Browser')!.click())
+    await act(async () => button('Add panel')!.click())
+    await act(async () => [...document.querySelectorAll<HTMLButtonElement>('.surface-menu-popover [role="menuitem"]')].find((row) => row.textContent === 'Browser')!.click())
     await settle()
     expect(homeTabs()).toHaveLength(3)
     expect(names()).toEqual(['Mail', 'Docs', 'Browser 3', 'Files'])

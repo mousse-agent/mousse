@@ -119,6 +119,13 @@ async function fire(target: Element, type: string, field: string, value: unknown
 }
 /** Lets the store read the files (FileReader) and the fake answer. */
 const settle = async () => { for (let turn = 0; turn < 5; turn += 1) await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) }) }
+/** A row of the panel strip's + menu (portalled to the document). */
+const menuRow = (label: string) => [...document.querySelectorAll<HTMLButtonElement>('.surface-menu-popover [role="menuitem"]')].find((row) => row.textContent === label)
+/** The panel strip's + and a row of its menu. */
+async function addPanel(label: string) {
+  await click(document.querySelector<HTMLButtonElement>('aside.bot-side:not([inert]) [aria-label="Add panel"]'))
+  await click(menuRow(label))
+}
 const button = (label: string, scope: ParentNode = host) => [...scope.querySelectorAll<HTMLButtonElement>('button')].find((element) => element.getAttribute('aria-label') === label || element.textContent === label)
 const click = async (element: Element | undefined | null) => { await act(async () => { (element as HTMLElement).click() }); await act(async () => {}) }
 async function type(element: HTMLInputElement | HTMLTextAreaElement, value: string) {
@@ -593,30 +600,27 @@ describe('the transcript', () => {
     await settle()
     expect(readFile).toHaveBeenCalledWith('plan.md', undefined, null, folder)
     expect(panel()!.querySelector('.bot-file-name')?.textContent).toBe('plan.md')
-    // + opens the picker as a new tab; Agent settings is the About content.
-    await click(button('New tab', panel()!))
-    expect(panel()!.getAttribute('data-view')).toBe('picker')
-    expect(tabs()).toEqual(['Files', 'New tab'])
-    await click(pick('Agent settings'))
+    // + opens the panel's menu (the same strip and menu as a thread's panel); Agent settings is the About content.
+    await click(button('Add panel', panel()!))
+    expect([...document.querySelectorAll('.surface-menu-popover [role="menuitem"]')].map((row) => row.textContent)).toEqual(['Browser', 'Terminal', 'Files', 'Agent settings'])
+    await click(menuRow('Agent settings'))
     expect(tabs()).toEqual(['Files', 'Agent settings'])
     expect(panel()!.querySelector('aside.bot-about')?.getAttribute('aria-label')).toBe('About Inbox helper')
     expect(useBotsStore.getState().aboutOpen).toBe(true)
-    await click(button('New tab', panel()!))
-    await click(pick('Browser'))
+    await addPanel('Browser')
     expect(tabs()).toEqual(['Files', 'Agent settings', 'Browser'])
     expect(panel()!.querySelector('.bot-about')).toBeNull()
     expect(useBotsStore.getState().aboutOpen).toBe(false)
     expect(panel()!.textContent).toContain('Inbox helper hasn’t used its browser yet.')
-    // A view already open is brought to the front, not opened twice: the picker gives way to its tab.
-    await click(button('New tab', panel()!))
-    await click(pick('Files'))
+    // A view already open is brought to the front, not opened twice.
+    await addPanel('Files')
     expect(tabs()).toEqual(['Files', 'Agent settings', 'Browser'])
     expect(panel()!.getAttribute('data-view')).toBe('files')
     await click(tab('Agent settings'))
     await click(button('Close Agent settings', panel()!))
     expect(tabs()).toEqual(['Files', 'Browser'])
     expect(useBotsStore.getState().aboutOpen).toBe(false)
-    await click(button('Close side panel'))
+    await click(button('Hide side panel'))
     expect(button('Show side panel')?.getAttribute('aria-expanded')).toBe('false')
   })
 
@@ -5004,10 +5008,9 @@ describe('the Terminal view of the side panel', () => {
     await act(async () => output?.({ ptyId: 'pty-1', data: 'PS inbox> ' }))
     const shown = xterms.shown.at(-1)!
     expect(shown.text).toBe('PS inbox> ')
-    await click(button('New tab', panel()))
-    await click(pick('Files'))
+    await addPanel('Files')
     await click(tab('Terminal'))
-    await click(button('Close side panel'))
+    await click(button('Hide side panel'))
     await click(button('Show side panel'))
     await act(async () => output?.({ ptyId: 'pty-1', data: 'ls' }))
     expect(tabs()).toEqual(['Terminal', 'Files'])

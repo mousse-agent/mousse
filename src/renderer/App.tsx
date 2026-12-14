@@ -47,7 +47,7 @@ import { DEFAULT_THREADS_SIDEBAR_WIDTH, resizerKeyTarget } from './lib/resizerKe
 import { mainAreaStyle, mainAreaWidthAtPointer, mainAreaWidthBounds } from './lib/panelSplit'
 import { selectThread } from './lib/threadActions'
 import { useShownBotThread } from './lib/botThread'
-import { useBotPanelWidth, usePanelTargetStore } from './stores/panelTargetStore'
+import { useBotPanelTarget, useBotPanelWidth } from './stores/panelTargetStore'
 import { isSessionClosing } from './lib/errorText'
 import { samePlainData, useAppStore, withNewerTimes, withThreadRow, type ThreadViewSnapshot } from './stores/appStore'
 import { watchThreadTranscripts } from './stores/threadTranscriptEvents'
@@ -205,8 +205,7 @@ export default function App() {
   // The app panel stays laid out while it slides out (app.css: .main-area.is-closing).
   // A bot's chat on screen in Chats makes the bot the panel's target: the panel opens and closes with the bot's own
   // tabs, keeps the bot's width, and the thread's panel state stays as it was.
-  const boundBot = usePanelTargetStore((s) => s.bot)
-  const botTarget = layoutMode === 'chats' && botThread === null ? boundBot : null
+  const botTarget = useBotPanelTarget()
   const botFullScreen = Boolean(botTarget?.open && botTarget.fullScreen)
   const panelAvailable = layoutMode === 'projects' || (botThread !== null && mainView === 'subagent') || botTarget !== null
   const panelOpen = botTarget ? botTarget.open : mainAreaOpen && panelAvailable
@@ -553,6 +552,8 @@ export default function App() {
           openSurface(view)
           return
         }
+        // The app menu asks for a view of the thread's panel: the thread's workspace shows it.
+        useAppStore.getState().setSidebarMode('projects')
         setMainView(view)
         setMainAreaOpen(true)
       }),

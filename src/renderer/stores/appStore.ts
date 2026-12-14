@@ -1784,7 +1784,8 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
     }
     return held === state ? s : { threadActivity: { ...s.threadActivity, [threadId]: state } }
   }),
-  setMainView: (mainView) => set({ mainView, sidebarMode: 'projects' }),
+  // The thread's panel view only: whatever the panel serves now (a bot's chat in Chats included) stays on screen.
+  setMainView: (mainView) => set({ mainView }),
   addProjectTerminalTab: (ownerThreadId, options) => {
     const id = crypto.randomUUID()
     const key = ownerThreadId ?? '__standalone__'
