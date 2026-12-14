@@ -24,19 +24,23 @@ import { PictureRetry } from './PictureRetry'
 
 /** The picture's address once it can show: a file's once read, a `data:` image's own. */
 const urlOf = (image: ReplyImage, read?: string) => image.url ?? read
-/** The picture's address once read: a file's here, or one of a bot of another computer (`botId`) from there. */
-const readUrl = (image: ReplyImage, botId?: string): string | undefined =>
-  image.url ?? (image.path ? botFileImageUrl(image.path) : image.remote && botId ? remoteBotPictureUrl(botId, image.remote) : undefined)
+/**
+ * The picture's address once read: a file's here, or one of a bot of another computer (`botId`) from there, as the bytes
+ * its message names (`hash`) show.
+ */
+const readUrl = (image: ReplyImage, botId?: string, hash?: string): string | undefined =>
+  image.url ?? (image.path ? botFileImageUrl(image.path) : image.remote && botId ? remoteBotPictureUrl(botId, image.remote, hash) : undefined)
 /**
  * A picture of a bot of another computer as the preview opens it: the drawing the chat shows at once, the picture as
  * its file is once read from there (`original`), in a box of the picture's own size.
  */
 const remoteOriginal = (image: ReplyImage, botId: string | undefined, info?: PictureInfo): Partial<LightboxImage> =>
-  image.remote && botId ? { original: () => remoteBotOriginalUrl(botId, image.remote!), ...(info ? { size: { width: info.width, height: info.height } } : {}) } : {}
+  image.remote && botId ? { original: () => remoteBotOriginalUrl(botId, image.remote!, info?.hash), ...(info ? { size: { width: info.width, height: info.height } } : {}) } : {}
 /** The reply's pictures that can show now, for the preview's Previous and Next. */
 const lightboxSet = (images: readonly ReplyImage[], botId?: string, infoOf?: (image: ReplyImage) => PictureInfo | undefined): LightboxImage[] => images.flatMap((image) => {
-  const url = readUrl(image, botId)
-  return url ? [{ id: image.key, url, filename: image.name, ...(image.path ? { path: image.path } : {}), ...remoteOriginal(image, botId, infoOf?.(image)) }] : []
+  const info = infoOf?.(image)
+  const url = readUrl(image, botId, info?.hash)
+  return url ? [{ id: image.key, url, filename: image.name, ...(image.path ? { path: image.path } : {}), ...remoteOriginal(image, botId, info) }] : []
 })
 
 /** Save and Show in folder beside the preview's Close, for a picture that is a file of this computer. */
@@ -116,7 +120,8 @@ function RemotePicture({ image, remote, images, single, infoOf, onMenu }: { imag
   // The reply's pictures as one: a picture a carousel scrolls out of sight sideways is read with the ones in it.
   const near = useNearViewport(box?.closest<HTMLElement>('.bot-reply-media') ?? box)
   // Drawn as wide as its box by the bot's computer: a few pages, not the whole file.
-  const state = useRemoteBotPicture(host?.botId ?? '', remote, near, boxWidth(shape, single))
+  // By the bytes its message names: the same place written again since shows as it is now.
+  const state = useRemoteBotPicture(host?.botId ?? '', remote, near, boxWidth(shape, single), info?.hash)
   const why = state.step === 'failed' ? pictureFailureLine(state.reason, host?.computer ?? UNKNOWN_COMPUTER_NAME) : undefined
   return <PictureButton image={image} images={images} single={single} info={info} infoOf={infoOf} boxRef={setBox} onMenu={onMenu} url={state.step === 'ready' ? state.url : undefined} why={why} />
 }

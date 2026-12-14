@@ -6,7 +6,7 @@ import { webImageAddress } from '../../shared/replyImages'
 import type { FileAsset } from '../../shared/types'
 import { isQualifiedId } from '../../shared/threadRef'
 import { fileLocation } from '../utils/filesBrowse'
-import { adoptFilePreview } from '../components/bots/fileImageCache'
+import { adoptFilePreview, recheckFileImage } from '../components/bots/fileImageCache'
 import { isImageFile } from '../components/bots/imageSources'
 import { pictureFailure, type PictureFailure } from '../lib/pictureLoad'
 
@@ -131,6 +131,12 @@ export function onRemoteFileCopied(listener: (botId: string) => void): () => voi
   return () => { listeners.delete(listener) }
 }
 
+/** Whether the newest message that shows the file at `key` names other bytes than its copy here was read for. */
+function copyOutdated(key: string): boolean {
+  const hash = hashes.get(key)
+  return hash !== undefined && copiedAs.get(key) !== hash
+}
+
 /**
  * The copy of one file of `botId` here, read once at a time. `again`: asked for even when a copy is known, since the
  * computer keeps its copies within limits and may have let this one go (it is read again then); the known copy shows
@@ -141,16 +147,24 @@ export function onRemoteFileCopied(listener: (botId: string) => void): () => voi
 function copyOf(botId: string, ref: string, read: RemoteFileRead, again = false, messageId?: string): Promise<string> {
   const key = keyOf(botId, ref)
   const known = copies.get(key)
-  if (known && !again) return Promise.resolve(known)
+  // The bytes the newest message that shows it names: a copy read for other bytes is of the file before it was written
+  // again at the same place, and is read again.
+  const hash = hashes.get(key)
+  if (known && !again && !copyOutdated(key)) return Promise.resolve(known)
   const pending = loading.get(key)
-  if (pending && (messageId === undefined || loadingFor.get(key) === messageId)) return pending
+  if (pending && (messageId === undefined || loadingFor.get(key) === messageId) && (hash === undefined || loadingAs.get(key) === hash)) return pending
   const owner = generation
   const ownerBot = forgotten.get(botId) ?? 0
-  const asked = messageId === undefined ? read(botId, ref, hashes.get(key)) : read(botId, ref, hashes.get(key), undefined, messageId)
+  const asked = messageId === undefined ? read(botId, ref, hash) : read(botId, ref, hash, undefined, messageId)
   const work = asked.then((copy) => {
     if (owner !== generation || ownerBot !== (forgotten.get(botId) ?? 0)) return copy.path
     const was = copies.get(key)
+    const before = copiedAs.get(key)
     copies.set(key, copy.path)
+    if (hash === undefined) copiedAs.delete(key)
+    else copiedAs.set(key, hash)
+    // Other bytes at the same path here: a picture already shown from it is checked again.
+    if (was === copy.path && hash !== before) recheckFileImage(copy.path)
     if (messageId === undefined) readFor.delete(key)
     else readFor.set(key, messageId)
     failed.delete(key)
@@ -165,15 +179,21 @@ function copyOf(botId: string, ref: string, read: RemoteFileRead, again = false,
     if (loading.get(key) !== work) return
     loading.delete(key)
     loadingFor.delete(key)
+    loadingAs.delete(key)
   })
   loading.set(key, work)
+  if (hash === undefined) loadingAs.delete(key)
+  else loadingAs.set(key, hash)
   if (messageId === undefined) loadingFor.delete(key)
   else loadingFor.set(key, messageId)
   return work
 }
 
-/** The key of a picture a bot of another computer names in its words, by its place there (`remotePictures.ts`). */
-export const remoteBotPictureKey = (botId: string, ref: string): string => `bot\n${keyOf(botId, ref)}`
+/**
+ * The key of a picture a bot of another computer names in its words, by its place there and the bytes its message names
+ * there (`hash`, when it names them), so a file written again at the same place is read again (`remotePictures.ts`).
+ */
+export const remoteBotPictureKey = (botId: string, ref: string, hash?: string): string => `bot\n${keyOf(botId, ref)}${hash ? `\n${hash}` : ''}`
 
 /** The start of the keys of every such picture of `botId`. */
 export const remoteBotPicturesOf = (botId: string): string => `bot\n${botId}\n`
@@ -182,12 +202,12 @@ export const remoteBotPicturesOf = (botId: string): string => `bot\n${botId}\n`
  * The bytes of a picture a bot of another computer names in its words: its copy here (read from the bot's files
  * folder there the first time, as its sent files are), read as the Files panel reads a file.
  */
-export async function remoteBotPicture(botId: string, ref: string, read: RemoteFileRead, width?: number): Promise<FileAsset> {
+export async function remoteBotPicture(botId: string, ref: string, read: RemoteFileRead, width?: number, hash?: string): Promise<FileAsset> {
   const readCopy = readRemoteCopy
   // Drawn as wide as its box by the bot's computer when it can (or the file itself when it can't), kept apart from the
-  // file's own copy, which Save, Show in folder and the preview read.
+  // file's own copy, which Save, Show in folder and the preview read. `hash`: the bytes the message that shows it names.
   if (width) {
-    const drawn = () => read(botId, ref, hashes.get(keyOf(botId, ref)), width)
+    const drawn = () => read(botId, ref, hash ?? hashes.get(keyOf(botId, ref)), width)
     // This computer keeps its copies within limits and may have let this one go: asked for again, it is read again.
     return readCopy((await drawn()).path).catch(async () => readCopy((await drawn()).path))
   }
@@ -243,7 +263,9 @@ export function copyRemotePictures(botId: string, messages: readonly BotChatMess
     const files = [...(message.attachments ?? []), ...(message.cards ?? []).flatMap((card) => (card.type === 'gallery' ? card.files : []))]
     for (const file of files) {
       const ref = file.remote
-      if (!ref || file.path || !isImageFile(file.name || ref)) continue
+      if (!ref || !isImageFile(file.name || ref)) continue
+      // A copy here is read again only when a message names other bytes for its place (the file was written again).
+      if (file.path && !copyOutdated(keyOf(botId, ref))) continue
       if (failed.has(keyOf(botId, ref))) continue
       copyPicture(botId, ref, read)
     }
@@ -314,6 +336,8 @@ export function forgetRemoteBot(botId: string): void {
   for (const key of [...failed]) if (mine(key)) failed.delete(key)
   for (const key of [...hashes.keys()]) if (mine(key)) hashes.delete(key)
   for (const key of [...readFor.keys()]) if (mine(key)) readFor.delete(key)
+  for (const key of [...copiedAs.keys()]) if (mine(key)) copiedAs.delete(key)
+  for (const key of [...loadingAs.keys()]) if (mine(key)) loadingAs.delete(key)
   for (const [key, url] of [...previews]) {
     if (!mine(key)) continue
     URL.revokeObjectURL(url)
@@ -339,6 +363,8 @@ export function resetRemoteBotFiles(): void {
   previews.clear()
   hashes.clear()
   readFor.clear()
+  copiedAs.clear()
+  loadingAs.clear()
   failures.clear()
 }
 
@@ -347,6 +373,9 @@ export function resetRemoteBotFiles(): void {
 const readFor = new Map<string, string>()
 /** Which message each read under way is for (`copyOf`), by `botId` and place; absent for a read for none. */
 const loadingFor = new Map<string, string>()
+/** The bytes (content hash) each copy here, and each read under way, was asked for, by `botId` and place. */
+const copiedAs = new Map<string, string>()
+const loadingAs = new Map<string, string>()
 
 /**
  * The copy on this computer of a file in the files folder of `botId` there (any file, not only a picture), to open from

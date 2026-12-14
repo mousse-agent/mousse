@@ -77,6 +77,16 @@ export function loadFileImage(path: string): Promise<void> {
   return read
 }
 
+/**
+ * Checks the picture of `path` again now that the file there is known to have other bytes (a copy here of another
+ * computer's file, read again), once any look under way has ended. A path not shown yet is left to its first look.
+ */
+export function recheckFileImage(path: string): void {
+  void (loading.get(path) ?? Promise.resolve()).then(() => {
+    if (fileImages.has(path)) return loadFileImage(path)
+  })
+}
+
 function retryLater(path: string): void {
   const retry = retries.get(path) ?? { attempt: 0 }
   if (retry.timer || retry.attempt >= RETRY_DELAYS_MS.length) return

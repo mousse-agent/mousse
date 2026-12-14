@@ -33,7 +33,8 @@ import { BotReactionBadge, BotReactionBar } from './BotReactions'
 import { messageFiles, replyImages } from './botReplyImages'
 import { firstPreviews, previewFiles } from './botFileKinds'
 import { BotFilePreviews, BotSameFilesContext, type BotSameFiles } from './BotFilePreviews'
-import { botWebOriginalUrl, remoteBotOriginalUrl, remoteBotPictureRef, remoteBotPictureUrl } from './remoteBotPictures'
+import { asPictureInfo } from '../../../shared/pictureInfo'
+import { botWebOriginalUrl, remoteBotOriginalUrl, remoteBotPictureId, remoteBotPictureRef, remoteBotPictureUrl } from './remoteBotPictures'
 import { webPictureUrl } from '../../lib/webPictures'
 import { BotEmojiButton } from './BotEmoji'
 import { BotActionCard } from './BotActionCard'
@@ -1581,11 +1582,13 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
   // Up in an empty composer brings back the owner's last message, as in a thread.
   const lastPrompt = () => [...pending, ...messages].reverse().find((message) => message.author === 'owner' && message.text)?.text
   // The preview steps through every picture of this chat that has loaded, read only when one opens.
-  const chatImages = () => botChatImages([...messages, ...pending], botFileImageUrl, remote, (path, messageId) => {
+  const chatImages = () => botChatImages([...messages, ...pending], botFileImageUrl, remote, (path, messageId, pictures) => {
     const ref = remoteBotPictureRef(bot.id, path, messageId)
-    const url = ref ? remoteBotPictureUrl(bot.id, ref) : undefined
+    // As the bytes its message names: a file written again at the same place is another picture.
+    const hash = ref ? asPictureInfo(pictures?.[ref])?.hash : undefined
+    const url = ref ? remoteBotPictureUrl(bot.id, ref, hash) : undefined
     // The chat shows a drawing of it as wide as its box; the preview reads the picture as its file is.
-    return ref && url ? { id: `remote:${ref}`, url, original: () => remoteBotOriginalUrl(bot.id, ref) } : undefined
+    return ref && url ? { id: remoteBotPictureId(ref, hash), url, original: () => remoteBotOriginalUrl(bot.id, ref, hash) } : undefined
   }, (messageId, src) => {
     const url = webPictureUrl({ kind: 'bot', id: bot.id }, messageId, src)
     return url ? { id: botWebPictureId(messageId, src), url, original: () => botWebOriginalUrl(bot.id, messageId, src) } : undefined
