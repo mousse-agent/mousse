@@ -33,6 +33,7 @@ const { ProjectTerminalPanel } = await import('../../src/renderer/components/Pro
 const { useAppStore } = await import('../../src/renderer/stores/appStore')
 const { useBotTerminals, attachBotTerminal } = await import('../../src/renderer/stores/botTerminalsStore')
 const { PROJECT_SHELL_AGENT_ID } = await import('../../src/shared/types')
+const { KeepMounted } = await import('../../src/renderer/components/KeepMounted')
 const { liveTerminalViews, ptyRoutes } = await import('../../src/renderer/lib/terminalView')
 
 let host: HTMLDivElement
@@ -58,6 +59,7 @@ const pty = {
   list: async () => [],
   isAlive: vi.fn(async () => true),
   kill: vi.fn(async () => {}),
+  detach: vi.fn(async () => {}),
   write: vi.fn(async () => {}),
   resize: vi.fn(async () => {}),
   onData: (cb: (p: { ptyId: string; data: string }) => void) => { dataListeners.add(cb); return () => dataListeners.delete(cb) },
@@ -147,44 +149,127 @@ describe('the shared terminal view', () => {
     expect(resizedPtys()).not.toContain('pty-a')
   })
 
-  it('keeps a thread terminal and its output while the panel shows a bot, and shows the same xterm on return', async () => {
-    await mountPanel([{ id: 'a', ownerThreadId: 't1', ptyId: 'pty-a', cwd: '/work/app', title: 'Terminal', exited: false }], 'a')
+  /** The panel as the app keeps it: mounted inside a kept-mounted pane that goes inert while another target shows. */
+  function keptPanel(active: boolean, open = true) {
+    return act(async () => {
+      useAppStore.setState({ mainAreaOpen: open })
+      root.render(createElement(KeepMounted, { active, as: 'main', preserveLayout: true, children: createElement(ProjectTerminalPanel) }))
+    })
+  }
+  const oneTab = () => useAppStore.setState({
+    activeThreadId: 't1', mainView: 'terminal', mainAreaOpen: true,
+    threads: [{ id: 't1', projectId: 'p1' }] as never,
+    projectTerminalTabs: [{ id: 'a', ownerThreadId: 't1', ptyId: 'pty-a', cwd: '/work/app', title: 'Terminal', exited: false }] as never,
+    activeProjectTerminalTabByThread: { t1: 'a' }
+  })
+
+  it('keeps the same thread xterm and its output while a kept-mounted panel shows a bot, and refits it on return', async () => {
+    oneTab()
+    await keptPanel(true)
     await flush()
     await emit('pty-a', 'before ')
     const threadXterm = xterms[0]!
 
-    // The panel targets a bot: the thread's panel goes away and the bot's terminal shows.
-    act(() => root.unmount())
-    expect(host.querySelector('.xterm-wrapper')).toBeNull()
+    // The panel shows a bot: the thread's pane stays mounted but inert, and gets no size or focus meanwhile.
+    pty.resize.mockClear()
+    await keptPanel(false)
     const botId = useBotTerminals.getState().open('bot-1', null)
     await flush()
-    const away = document.createElement('div')
-    document.body.appendChild(away)
-    const detach = attachBotTerminal(botId, away)
+    const botHost = document.createElement('div')
+    document.body.appendChild(botHost)
+    const detach = attachBotTerminal(botId, botHost)
+    fitSize.current = { cols: 2, rows: 1 }
+    await act(async () => { window.dispatchEvent(new Event('resize')) })
     await emit('pty-a', 'while away')
     await emit(useBotTerminals.getState().terminals[botId]!.ptyId!, 'bot only')
+    await flush()
+    expect(resizedPtys()).not.toContain('pty-a')
     detach()
 
-    // Back to the thread.
-    root = createRoot(host)
-    await act(async () => root.render(createElement(ProjectTerminalPanel)))
+    // Back to the thread, at a new size.
+    fitSize.current = { cols: 100, rows: 32 }
+    await keptPanel(true)
     await flush()
-    expect(pty.kill).not.toHaveBeenCalled()
-    expect(xterms.filter((x) => x !== threadXterm && x.written.includes('bot only'))).toHaveLength(1)
+    expect(pty.resize).toHaveBeenCalledWith('pty-a', 100, 32, 't1')
     expect(threadXterm.disposed).toBe(false)
     expect(threadXterm.written.join('')).toBe('before while away')
-    expect(host.querySelector<HTMLElement>('.xterm-wrapper[data-pty-id="pty-a"]')?.style.display).toBe('block')
-    expect(xterms).toHaveLength(2)
-    expect(undisposed()).toBe(2)
+    expect(xterms.filter((x) => x.written.includes('bot only'))).toEqual([expect.not.objectContaining({ written: threadXterm.written })])
+    expect(pty.kill).not.toHaveBeenCalled()
     expect(dataListeners.size).toBe(1)
     expect(exitListeners.size).toBe(1)
-
     useBotTerminals.getState().close(botId)
-    await act(async () => { useAppStore.setState({ projectTerminalTabs: [] }) })
+  })
+
+  it('sends no size while the panel is collapsed, keeps output arriving, and refits to the new size when reopened', async () => {
+    oneTab()
+    await keptPanel(true)
+    await flush()
+    expect(resizedPtys()).toContain('pty-a')
+    pty.resize.mockClear()
+    await keptPanel(false, false)
+    fitSize.current = { cols: 2, rows: 1 }
+    await act(async () => { window.dispatchEvent(new Event('resize')) })
+    await emit('pty-a', 'printed while collapsed')
+    await flush()
+    expect(pty.resize).not.toHaveBeenCalled()
+
+    fitSize.current = { cols: 100, rows: 32 }
+    await keptPanel(true, true)
+    await flush()
+    expect(pty.resize).toHaveBeenCalledWith('pty-a', 100, 32, 't1')
+    expect(xterms[0]!.written).toEqual(['printed while collapsed'])
+  })
+
+  it('disposes every xterm and listener when the panel truly unmounts, and stops no shell', async () => {
+    await mountPanel([
+      { id: 'a', ownerThreadId: 't1', ptyId: 'pty-a', cwd: '/work/app', title: 'Terminal', exited: false },
+      { id: 'b', ownerThreadId: 't1', ptyId: 'pty-b', cwd: '/work/app', title: 'Terminal', exited: false, attached: true }
+    ], 'a')
+    await flush()
+    expect(undisposed()).toBe(2)
+    act(() => root.unmount())
     expect(undisposed()).toBe(0)
     expect(dataListeners.size).toBe(0)
     expect(exitListeners.size).toBe(0)
+    expect(pty.kill).not.toHaveBeenCalled()
+    expect(pty.detach).not.toHaveBeenCalled()
+
+    // A remount shows them again; closing a tab then stops its shell, and closing a found one only lets go of it.
+    root = createRoot(host)
+    await act(async () => root.render(createElement(ProjectTerminalPanel)))
+    await flush()
+    expect(undisposed()).toBe(2)
+    await act(async () => { useAppStore.setState({ projectTerminalTabs: [] }) })
+    expect(pty.kill).toHaveBeenCalledTimes(1)
     expect(pty.kill).toHaveBeenCalledWith('pty-a', 't1')
+    expect(undisposed()).toBe(0)
+  })
+
+  it('never focuses or sizes a terminal under an inert or hidden ancestor', async () => {
+    const { createTerminalView } = await import('../../src/renderer/lib/terminalView')
+    const onResize = vi.fn()
+    const view = createTerminalView({ onInput: () => {}, onResize })
+    const outer = document.createElement('div')
+    document.body.appendChild(outer)
+    view.mount(outer)
+    const focus = vi.spyOn(view.terminal, 'focus')
+    for (const hide of [() => outer.setAttribute('inert', ''), () => { outer.hidden = true }, () => { outer.style.display = 'none' }]) {
+      outer.removeAttribute('inert'); outer.hidden = false; outer.style.display = ''
+      hide()
+      view.fit()
+      view.focus()
+    }
+    expect(onResize).not.toHaveBeenCalled()
+    expect(focus).not.toHaveBeenCalled()
+    outer.removeAttribute('inert'); outer.hidden = false; outer.style.display = ''
+    view.fit()
+    view.focus()
+    expect(onResize).toHaveBeenCalledWith(80, 24)
+    expect(focus).toHaveBeenCalledTimes(1)
+    view.dispose()
+    view.fit()
+    view.focus()
+    expect(focus).toHaveBeenCalledTimes(1)
   })
 
   it('keeps a bot terminal and its shell across tab switches and a closed panel, types its command once without Enter, and ends on exit', async () => {

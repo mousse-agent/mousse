@@ -17,6 +17,8 @@ export interface TerminalView {
   mount(host: HTMLElement): void
   /** Fits the xterm to its wrapper and tells the shell the new size; a no-op while it is not on the page. */
   fit(): void
+  /** Focuses the xterm when it is on screen to use; never a hidden, inert or disposed one. */
+  focus(): void
   write(data: string): void
   /** Ends the xterm and takes its wrapper off the page. */
   dispose(): void
@@ -38,10 +40,14 @@ export interface TerminalViewOptions {
 const usable = (cols: number, rows: number): boolean =>
   Number.isFinite(cols) && Number.isFinite(rows) && cols >= 2 && rows >= 1
 
-/** Whether the view or anything holding it is set not to show. */
-function hidden(element: HTMLElement): boolean {
+/**
+ * Whether the view or anything holding it is not on screen to use: set not to show, `hidden`, or `inert` (a pane kept
+ * mounted behind another keeps its layout but is inert, and takes no size or focus).
+ */
+export function offScreen(element: HTMLElement): boolean {
+  if (!element.isConnected) return true
   for (let node: HTMLElement | null = element; node; node = node.parentElement) {
-    if (node.style.display === 'none' || node.hidden) return true
+    if (node.style.display === 'none' || node.hidden || node.inert || node.hasAttribute('inert')) return true
   }
   return false
 }
@@ -79,11 +85,14 @@ export function createTerminalView(options: TerminalViewOptions): TerminalView {
     },
     fit() {
       // A hidden or detached view has no size: fitting it would shrink the shell to nothing.
-      if (disposed || !opened || !wrapper.isConnected || hidden(wrapper)) return
+      if (disposed || !opened || offScreen(wrapper)) return
       const dims = fitAddon.proposeDimensions()
       if (!dims || !usable(dims.cols, dims.rows)) return
       fitAddon.fit()
       options.onResize(dims.cols, dims.rows)
+    },
+    focus() {
+      if (!disposed && opened && !offScreen(wrapper)) terminal.focus()
     },
     write(data) {
       if (!disposed) terminal.write(data)

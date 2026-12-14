@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { PROJECT_SHELL_AGENT_ID, isProjectShellAgentId } from '../../shared/types'
 import { isQualifiedId } from '../../shared/threadRef'
 import { useFilesRoot } from '../hooks/useActiveProjectPath'
-import { createTerminalView, routePty, type TerminalView } from '../lib/terminalView'
+import { createTerminalView, offScreen, routePty, type TerminalView } from '../lib/terminalView'
 import { threadForSend } from '../lib/executeQuickAction'
 import { composerWorkspaceFor, isNewEmptyThread } from '../lib/newThread'
 import { useAppStore } from '../stores/appStore'
@@ -41,22 +41,6 @@ interface TerminalInstance {
   attached: boolean
 }
 
-/**
- * The xterm of every running thread terminal, by shell id. It outlives the panel: when the panel goes away (the side
- * panel shows a bot, a reload of the view) the terminal is only taken off the page and keeps its output, and the next
- * panel shows it again. It ends when its shell ends or its tab closes.
- */
-const threadTerminals = new Map<string, TerminalInstance>()
-
-/** Ends terminal `ptyId`'s xterm and its output route; its shell is the caller's. */
-function disposeThreadTerminal(ptyId: string): void {
-  const inst = threadTerminals.get(ptyId)
-  if (!inst) return
-  threadTerminals.delete(ptyId)
-  inst.unroute()
-  inst.view.dispose()
-}
-
 /** How often the terminals of a thread of another computer are listed while its Terminal panel is on screen. */
 const OWNER_TERMINALS_POLL_MS = 5000
 
@@ -88,6 +72,7 @@ export function ProjectTerminalPanel() {
   const updateProjectTerminalTab = useAppStore((s) => s.updateProjectTerminalTab)
 
   const containerRef = useRef<HTMLDivElement>(null)
+  const instancesRef = useRef<Map<string, TerminalInstance>>(new Map())
   const spawningRef = useRef<Set<string>>(new Set())
   const activePtyRef = useRef<string | null>(null)
   // The newest `mountTerminal`, for the list of another computer's terminals (its effect is set up before it).
@@ -208,15 +193,20 @@ export function ProjectTerminalPanel() {
   const activePtyId = activeTab?.ptyId ?? null
   const notice = activeTabId ? notices[activeTabId] ?? null : null
 
-  const unmountTerminal = useCallback((ptyId: string) => disposeThreadTerminal(ptyId), [])
-  /** The terminal of `ptyId` when this panel shows it. */
-  const shownHere = useCallback((ptyId: string): TerminalInstance | undefined => {
-    const inst = threadTerminals.get(ptyId)
-    return inst && containerRef.current && inst.view.wrapper.parentElement === containerRef.current ? inst : undefined
+  const unmountTerminal = useCallback((ptyId: string) => {
+    const inst = instancesRef.current.get(ptyId)
+    if (!inst) return
+
+    inst.unroute()
+    inst.view.dispose()
+    instancesRef.current.delete(ptyId)
   }, [])
 
+  const unmountRef = useRef(unmountTerminal)
+  unmountRef.current = unmountTerminal
+
   const fitTerminal = useCallback((ptyId: string, focus = true) => {
-    if (!shownHere(ptyId)) return
+    if (!instancesRef.current.has(ptyId)) return
 
     if (fitFrameRef.current !== null) {
       cancelAnimationFrame(fitFrameRef.current)
@@ -225,14 +215,12 @@ export function ProjectTerminalPanel() {
     fitFrameRef.current = requestAnimationFrame(() => {
       fitFrameRef.current = null
       // Looked up again: the terminal may have ended, or another tab been shown, since the frame was asked for.
-      const inst = shownHere(ptyId)
+      const inst = instancesRef.current.get(ptyId)
       if (!inst || inst.view.disposed || activePtyRef.current !== ptyId) return
       inst.view.fit()
-      if (focus) {
-        inst.view.terminal.focus()
-      }
+      if (focus) inst.view.focus()
     })
-  }, [shownHere])
+  }, [])
 
   const focusTerminal = useCallback((ptyId: string) => {
     fitTerminal(ptyId, true)
@@ -240,19 +228,7 @@ export function ProjectTerminalPanel() {
 
   const mountTerminal = useCallback(
     (tabId: string, ptyId: string) => {
-      const container = containerRef.current
-      if (!container || shownHere(ptyId)) return
-      // A terminal reattached after the panel remounts (a reload, a profile switch) may already be the active one:
-      // the effect that shows the active terminal has run by then, so it is shown here or it stays blank.
-      const shown = activePtyRef.current === ptyId
-      const kept = threadTerminals.get(ptyId)
-      if (kept) {
-        // Shown by an earlier panel: the same xterm, with all it printed meanwhile, goes on here.
-        kept.view.wrapper.style.display = shown ? 'block' : 'none'
-        kept.view.mount(container)
-        if (shown) fitTerminal(ptyId, false)
-        return
-      }
+      if (!containerRef.current || instancesRef.current.has(ptyId)) return
 
       const tab = useAppStore.getState().projectTerminalTabs.find((entry) => entry.id === tabId)
       const threadId = tab ? terminalRoute(tab) : undefined
@@ -264,22 +240,26 @@ export function ProjectTerminalPanel() {
         // Only the shown terminal refits; a hidden one has no size and refits when it is shown.
         refitOnAppearance: () => view.wrapper.style.display !== 'none'
       })
+      // A terminal reattached after the panel remounts (a reload, a profile switch) may already be the active one:
+      // the effect that shows the active terminal has run by then, so it is shown here or it stays blank.
+      const shown = activePtyRef.current === ptyId
       view.wrapper.style.display = shown ? 'block' : 'none'
       view.wrapper.dataset.ptyId = ptyId
       view.wrapper.dataset.tabId = tabId
-      // Sized only once shown (`fitTerminal` below, or when its tab is picked): a hidden one has no size to give.
-      view.mount(container)
+      // Sized only once shown (`fitTerminal` below, or when its tab is picked or its pane revealed): a hidden one has
+      // no size to give its shell.
+      view.mount(containerRef.current)
 
       const unroute = routePty(ptyId, {
         data: (data) => view.write(data),
         exit: (agentId) => {
           if (!agentId.startsWith(PROJECT_SHELL_AGENT_ID)) return
           useAppStore.getState().updateProjectTerminalTab(tabId, { ptyId: null, exited: true })
-          disposeThreadTerminal(ptyId)
+          unmountRef.current(ptyId)
         }
       })
 
-      threadTerminals.set(ptyId, {
+      instancesRef.current.set(ptyId, {
         tabId,
         ptyId,
         view,
@@ -289,7 +269,7 @@ export function ProjectTerminalPanel() {
       })
       if (shown) fitTerminal(ptyId, false)
     },
-    [fitTerminal, shownHere]
+    [fitTerminal]
   )
   mountRef.current = mountTerminal
 
@@ -392,7 +372,7 @@ export function ProjectTerminalPanel() {
       // it there, keeps its tab and terminal: its stream is read again when the computer is back (`AttachedTerminals`),
       // and the next list finds it in this tab. Nothing is stopped or started meanwhile.
       if (terminalRunsElsewhere(tab) && tab.ptyId && unanswered) {
-        if (!shownHere(tab.ptyId)) mountTerminal(tab.id, tab.ptyId)
+        if (!instancesRef.current.has(tab.ptyId)) mountTerminal(tab.id, tab.ptyId)
         return
       }
       // A terminal found running there that its computer says is gone ended there: it is not started again from here.
@@ -409,7 +389,7 @@ export function ProjectTerminalPanel() {
       })
 
       if (action === 'none' || action === 'show_exited') {
-        if (action === 'none' && tab.ptyId && !shownHere(tab.ptyId)) {
+        if (action === 'none' && tab.ptyId && !instancesRef.current.has(tab.ptyId)) {
           mountTerminal(tab.id, tab.ptyId)
         }
         return
@@ -429,8 +409,7 @@ export function ProjectTerminalPanel() {
       mountTerminal,
       unmountTerminal,
       updateProjectTerminalTab,
-      spawnShellForTab,
-      shownHere
+      spawnShellForTab
     ]
   )
 
@@ -442,15 +421,14 @@ export function ProjectTerminalPanel() {
 
   useEffect(() => {
     const live = new Set(tabs.flatMap((tab) => (tab.ptyId ? [tab.ptyId] : [])))
-    for (const [ptyId, instance] of [...threadTerminals]) {
+    for (const ptyId of instancesRef.current.keys()) {
       if (live.has(ptyId)) continue
-      // Only a terminal this panel shows had its tab closed here; one kept from before (a profile switch) only goes.
-      const closedHere = Boolean(shownHere(ptyId))
+      const instance = instancesRef.current.get(ptyId)
       unmountTerminal(ptyId)
       // A terminal this window found running on the thread's computer keeps running there when its tab closes here.
-      if (closedHere && !instance.attached) void window.mousse.pty.kill(ptyId, instance.threadId).catch(() => {})
+      if (!instance?.attached) void window.mousse.pty.kill(ptyId, instance?.threadId).catch(() => {})
     }
-  }, [tabs, unmountTerminal, shownHere])
+  }, [tabs, unmountTerminal])
 
   useEffect(() => {
     if (activeTab && requestedActiveId !== activeTab.id) {
@@ -492,7 +470,7 @@ export function ProjectTerminalPanel() {
     if (activePtyId) {
       focusTerminal(activePtyId)
     }
-  }, [mainView, activeTabId, activePtyId, focusTerminal, reconcileTabSession])
+  }, [mainView, mainAreaOpen, activeTabId, activePtyId, focusTerminal, reconcileTabSession])
 
   useEffect(() => {
     if (mainView !== 'terminal' || !activePtyId) return
@@ -502,14 +480,41 @@ export function ProjectTerminalPanel() {
     return () => window.removeEventListener('resize', handleResize)
   }, [mainView, activePtyId, fitTerminal])
 
+  // The pane is revealed (the panel opens again, its tab is picked, a bot's view gives way to the thread's) or resized:
+  // the shown terminal takes the size it has now. Kept-mounted panes change `hidden`/`inert` rather than unmount.
+  useEffect(() => {
+    const container = containerRef.current
+    if (!container || !activePtyId) return
+    let wasOff = offScreen(container)
+    const check = (): void => {
+      const off = offScreen(container)
+      if (!off && wasOff) fitTerminal(activePtyId, false)
+      wasOff = off
+    }
+    const sizes = typeof ResizeObserver === 'function'
+      ? new ResizeObserver(() => { if (!offScreen(container)) fitTerminal(activePtyId, false) })
+      : null
+    sizes?.observe(container)
+    const attributes = new MutationObserver(check)
+    attributes.observe(document.body, { attributes: true, attributeFilter: ['hidden', 'inert', 'style', 'class'], subtree: true })
+    return () => {
+      sizes?.disconnect()
+      attributes.disconnect()
+    }
+  }, [activePtyId, fitTerminal])
+
   useEffect(() => {
     return () => {
       if (fitFrameRef.current !== null) {
         cancelAnimationFrame(fitFrameRef.current)
       }
-      // The panel going away only takes the terminals off the page: their shells and output go on, and the next panel
-      // shows them again (`threadTerminals`).
-      for (const inst of threadTerminals.values()) inst.view.wrapper.remove()
+      // The panel going away (a profile switch, a reload of the view) ends only what shows the terminals: their shells go
+      // on, and a remount shows them again from their next output.
+      for (const inst of instancesRef.current.values()) {
+        inst.unroute()
+        inst.view.dispose()
+      }
+      instancesRef.current.clear()
     }
   }, [])
 

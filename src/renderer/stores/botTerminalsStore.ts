@@ -143,7 +143,7 @@ export function attachBotTerminal(id: string, host: HTMLElement): () => void {
     frame = requestAnimationFrame(() => view.fit())
   })
   observer.observe(host)
-  view.terminal.focus()
+  view.focus()
   return () => {
     cancelAnimationFrame(frame)
     observer.disconnect()
