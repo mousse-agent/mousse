@@ -1063,7 +1063,7 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
   const placement = mousseIdPlacement({
     available: mousseId,
     plusFirst,
-    signedIn: mousseIdSignedIn(plus) || !!plus?.reconnecting || lapsed
+    signedIn: mousseIdSignedIn(plus) || !!plus?.configured || !!plus?.reconnecting || lapsed
   })
   const mousseIdAccount =
     placement !== 'hidden' ? (
