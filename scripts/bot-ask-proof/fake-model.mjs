@@ -11,6 +11,9 @@
 import { createServer } from 'node:http'
 
 let replies = 0
+/** The chain runs once: the chat hands it to the bot's work once, and the work opens and asks once. */
+let handedOff = false
+let askedOwner = false
 const send = (res, status, body) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)) }
 const readBody = (req) => new Promise((resolve) => {
   const parts = []
@@ -41,10 +44,20 @@ function answer(body) {
   if (check && !since.length && tools.length) return { tool: { id: `call_${++replies}`, name: named(check[1]) ?? check[1], arguments: JSON.stringify({ word: check[2] }) } }
   if (check && toolResults.length) return { text: /single word: (\S+)/.exec(toolResults[toolResults.length - 1])?.[1] ?? check[2] }
   const chain = /Open (\S+) and ask me: ([^\n]+)/.exec(asked)
-  if (chain && tools.length) {
+  if (chain && tools.length && (!askedOwner || toolResults.length)) {
     const [, url, reason] = chain
     if (toolResults.length === 0) return call('browser_open', { url })
+    // The chat has no browser: it hands the job to its work (thread_create, kind "subagent"), once.
+    if (/thread_create/.test(toolResults[0]) && /not_granted|already has this/.test(toolResults[0])) {
+      if (toolResults.length === 1 && !handedOff) {
+        handedOff = true
+        return call('thread_create', { kind: 'subagent', title: 'Ask on the page', brief: `Open ${url} and ask me: ${reason}` })
+      }
+      console.log(`  thread_create result: ${(toolResults[1] ?? '').slice(0, 1500)}`)
+      return { text: 'On it: my work opens the page and asks you there.' }
+    }
     if (toolResults.length === 1) {
+      askedOwner = true
       const result = toolResults[0]
       console.log(`  browser_open result: ${result.slice(0, 2000)}`)
       const sessionId = /"sessionId"\s*:\s*"([^"]+)"/.exec(result)?.[1]

@@ -180,8 +180,12 @@ try {
   // The bot asks to use the browser: the owner clicks Allow, as they would.
   let allowed = 0
   const reply = await waitFor(async () => {
-    const found = (await chat()).slice(before).find((message) => /I need you on the page|xdev/.test(JSON.stringify(message)))
+    // Done once the bot's work said it needs the owner on the page (it reports to the chat), or the list shows the ask.
+    const found = (await chat()).slice(before).find((message) => /I need you on the page|gave no session id|no tool /.test(JSON.stringify(message)))
     if (found) return found
+    const list = await call('bots.personal.list', {})
+    const entry = list.ok ? list.result.bots.find((candidate) => candidate.id === bot.id) : undefined
+    if (entry?.browser?.asks) return { listed: entry.browser }
     const allow = page.getByRole('button', { name: 'Allow', exact: true }).last()
     if (allowed < 4 && await allow.isVisible().catch(() => false)) {
       await shot(`allow-${allowed}`)
@@ -192,15 +196,20 @@ try {
       await shot(`allowed-${allowed}`)
     }
     return undefined
-  }, 180_000, 1000)
-  note(`reply: ${reply ? JSON.stringify(reply).slice(0, 1200) : '(none in 180 s)'}`)
+  }, 240_000, 1000)
+  note(`reply: ${reply ? JSON.stringify(reply).slice(0, 1200) : '(none in 240 s)'}`)
   results.reply = reply ? JSON.stringify(reply).slice(0, 2000) : null
   await sleep(1500)
   // The list update is coalesced (250 ms): read it until it settles, up to 20 s.
   await waitFor(async () => (await probe('2. after the bot asked')).listBrowser?.asks, 20_000, 1000)
   await shot('asked')
-  await sleep(1500)
+  // The bot's tab in the window: the side panel shows it when its preview is expanded.
+  const expand = page.getByRole('button', { name: /^Expand |^Show browser preview/ }).first()
+  if (await expand.isVisible().catch(() => false)) { await expand.click().catch(() => undefined); note('expanded the bot\'s browser'); await sleep(2000) }
+  await probe('2. after the bot asked')
   await shot('asked-2')
+  results.chat = (await chat()).slice(before).map((message) => `${message.author}: ${String(message.text ?? message.kind).slice(0, 300)}`)
+  note(`chat: ${JSON.stringify(results.chat)}`)
 
   // Take control as a phone does: a view watches the bot's browser and takes hold of it.
   const viewId = `proof-${randomUUID()}`
