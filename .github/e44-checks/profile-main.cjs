@@ -2,9 +2,10 @@
 // storage, IndexedDB) in a persistent partition, as the in-app browser keeps it.
 // Usage: electron profile-main.cjs <write|read> <userData dir> <page url> <out.json>
 const { app, BrowserWindow, session } = require('electron')
-const { writeFileSync } = require('node:fs')
+const { mkdirSync, writeFileSync } = require('node:fs')
 
 const [mode, userData, url, out] = process.argv.slice(-4)
+mkdirSync(userData, { recursive: true })
 app.setPath('userData', userData)
 app.disableHardwareAcceleration()
 setTimeout(() => { writeFileSync(out, JSON.stringify({ error: 'timed out' })); app.exit(2) }, 60000).unref()

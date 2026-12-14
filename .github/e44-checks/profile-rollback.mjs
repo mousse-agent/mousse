@@ -30,12 +30,16 @@ async function step(binary, mode, profile, name) {
   const run = { status, stderr }
   let result
   try { result = JSON.parse(readFileSync(out, 'utf8')) } catch { result = { noResult: true } }
-  return { status: run.status, ...result, log: (run.stderr || '').split('\n').filter((line) => /error|fail|version|incompatible|downgrade/i.test(line)).slice(-15) }
+  const outcome = { status: run.status, ...result, log: (run.stderr || '').split('\n').filter((line) => /error|fail|version|incompatible|downgrade/i.test(line)).slice(-15) }
+  if (outcome.status !== 0) outcome.stderrTail = run.stderr.slice(-3000)
+  console.log(name, JSON.stringify(outcome))
+  return outcome
 }
 
 const report = {}
 const written44 = join(work, 'profile-44')
 report.write44 = await step(e44, 'write', written44, 'write44')
+mkdirSync(written44, { recursive: true })
 cpSync(written44, join(work, 'profile-44-control'), { recursive: true })
 cpSync(written44, join(work, 'profile-44-rollback'), { recursive: true })
 report.read44 = await step(e44, 'read', join(work, 'profile-44-control'), 'read44')
