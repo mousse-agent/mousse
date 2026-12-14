@@ -339,6 +339,47 @@ describe('Antigravity quota answers', () => {
   })
 })
 
+describe('Antigravity failed-request answers', () => {
+  // agy 1.5.30's whole reply, word for word, when its model request after the tools ran got Google's 404: the prompt
+  // still ends with `end_turn`.
+  const NOT_FOUND = '\n⚠ NOT_FOUND (code 404): Requested entity was not found.\n'
+  const outcomeOf = async (reply: string, extra: Record<string, unknown> = {}) => {
+    const { service, input } = fixture(undefined, false, undefined, 'native', reply)
+    return service.chat({ ...input, ...extra }).then((text) => ({ text }), (caught: unknown) => ({ error: caught as AppError }))
+  }
+
+  it.each([
+    ['a thread turn', NOT_FOUND, {}],
+    ['a bot chat turn', NOT_FOUND, { bot: true, botAuthority: { check: vi.fn() } }],
+    ['a turn whose words came before the failed request', `Saving the schedule.\n${NOT_FOUND}`, {}]
+  ])('fails %s with the provider\'s status and message instead of answering with the notice', async (_, reply, extra) => {
+    expect(await outcomeOf(reply, extra)).toMatchObject({ error: { code: 'provider_api_error', message: '404 · Requested entity was not found.', details: { provider: 'antigravity', status: 404 } } })
+  })
+
+  it.each([
+    ['UNAVAILABLE (code 503): The service is currently unavailable.', 503, 'The service is currently unavailable.'],
+    ['INTERNAL (code 500): Internal error encountered.', 500, 'Internal error encountered.'],
+    ['RESOURCE_EXHAUSTED (code 429): Resource has been exhausted (e.g. check quota).', 429, 'Resource has been exhausted (e.g. check quota).']
+  ])('reads any status agy names that way: %s', async (notice, status, message) => {
+    expect(await outcomeOf(`\n⚠️ ${notice}\n`)).toMatchObject({ error: { code: 'provider_api_error', message: `${status} · ${message}`, details: { status } } })
+  })
+
+  it('pauses the run when the notice is a spent quota with its reset', async () => {
+    const outcome = await outcomeOf('\n⚠ RESOURCE_EXHAUSTED (code 429): Individual quota reached. Resets in 2h.\n')
+    const decision = decideUsageLimit({ error: (outcome as { error: unknown }).error, run: {}, lookup: () => null, cap: 3, autoResume: true, nowMs: Date.now() })
+    expect(decision?.action === 'pause' && decision.pause).toMatchObject({ estimated: false, provider: 'antigravity' })
+  })
+
+  it.each([
+    ['quoted inside a line', 'The turn displayed exactly: `⚠ NOT_FOUND (code 404): Requested entity was not found.`'],
+    ['before the answer goes on', `${NOT_FOUND}\nI retried and saved the schedule.`],
+    ['without the sign', 'NOT_FOUND (code 404): Requested entity was not found.'],
+    ['as an indented code block', 'The CLI printed:\n\n    ⚠ NOT_FOUND (code 404): Requested entity was not found.\n']
+  ])('keeps an answer that mentions the notice %s', async (_, reply) => {
+    expect(await outcomeOf(reply)).toEqual({ text: reply })
+  })
+})
+
 describe('Antigravity verification answers', () => {
   // agy 1.5 ends a prompt Google refused with 403 VALIDATION_REQUIRED normally, with its notice as the whole reply.
   const verifyOutcome = async (extra: Record<string, unknown>, reply = AGY_VERIFICATION_REPLY) => {
