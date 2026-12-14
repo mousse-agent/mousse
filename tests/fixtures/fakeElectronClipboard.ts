@@ -15,6 +15,8 @@ export const board = {
   data: {} as Record<string, ClipboardValue>,
   /** Called before each `read()` with its number (1 for the first), so a test can change the clipboard part way. */
   beforeRead: undefined as ((count: number) => void) | undefined,
+  /** Called before each `readText()`, so a test can copy something between a list and the text. */
+  beforeReadText: undefined as (() => void) | undefined,
   reads: 0,
   /** Every type a caller read the value of (`getType`, and `readText` as text/plain), in order. */
   readTypes: [] as string[],
@@ -32,7 +34,7 @@ export const board = {
 
 /** Empties the clipboard and forgets what earlier tests did. */
 export function resetBoard(data: Record<string, ClipboardValue> = {}): void {
-  Object.assign(board, { data: { ...data }, beforeRead: undefined, secondItem: undefined, reads: 0, readTypes: [], readValues: [], failing: new Set(), writeError: undefined, writes: 0, clears: 0 })
+  Object.assign(board, { data: { ...data }, beforeRead: undefined, beforeReadText: undefined, secondItem: undefined, reads: 0, readTypes: [], readValues: [], failing: new Set(), writeError: undefined, writes: 0, clears: 0 })
 }
 
 /** The companions each system's clipboard listed beside plain text written by `writeText` (spike 4). */
@@ -72,6 +74,7 @@ export const fakeClipboard = {
     return board.secondItem ? [...items, new FakeClipboardItem(board.secondItem)] : items
   },
   async readText(): Promise<string> {
+    board.beforeReadText?.()
     board.readTypes.push('text/plain')
     const value = board.data['text/plain']
     if (value !== undefined) board.readValues.push(value)

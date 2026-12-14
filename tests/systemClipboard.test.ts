@@ -119,9 +119,16 @@ describe('the dictation snapshot', () => {
     ['loses a type', { 'text/plain': 'a' }],
     ['gains only an OS companion', { 'text/plain': 'a', 'text/html': '<b>a</b>', [os('DataObject')]: 'x' }],
     ['now holds something else', { 'image/png': blob(pngBytes, 'image/png') }],
+    ['holds another copy of the same types', { 'text/plain': 'b', 'text/html': '<b>b</b>' }],
   ])('is refused when the clipboard %s while it is read', async (_what, after) => {
     resetBoard({ 'text/plain': 'a', 'text/html': '<b>a</b>' })
     board.beforeRead = (count) => { if (count === 2) board.data = after }
+    expect(await systemClipboard().snapshot()).toBeUndefined()
+  })
+
+  it('is refused when another picture of the same types is copied while it is read', async () => {
+    resetBoard({ 'image/png': blob(pngBytes, 'image/png') })
+    board.beforeRead = (count) => { if (count === 2) board.data = { 'image/png': blob(new Uint8Array([...pngBytes, 1]), 'image/png') } }
     expect(await systemClipboard().snapshot()).toBeUndefined()
   })
 
@@ -175,6 +182,15 @@ describe('still our text', () => {
     resetBoard(data)
     expect(await systemClipboard().stillOurText('dictated')).toBe(false)
   })
+
+  it.each([
+    ['the same text with HTML', { 'text/plain': 'dictated', 'text/html': '<p>dictated</p>' }],
+    ['the same text marked private', { 'text/plain': 'dictated', [os('ExcludeClipboardContentFromMonitorProcessing')]: 'x' }],
+  ])('is false when %s is copied between the list and the text', async (_what, data) => {
+    resetBoard({ 'text/plain': 'dictated' })
+    board.beforeReadText = () => { board.data = data }
+    expect(await systemClipboard().stillOurText('dictated')).toBe(false)
+  })
 })
 
 describe('a pasted picture\'s original', () => {
@@ -225,6 +241,12 @@ describe('a pasted picture\'s original', () => {
   it('is none when the clipboard changed while it was read, so the window keeps its PNG', async () => {
     resetBoard({ 'image/png': blob(pngBytes, 'image/png'), [os('JFIF')]: blob(jpeg, '') })
     board.beforeRead = (count) => { if (count === 2) board.data = { 'text/plain': 'a later copy' } }
+    expect(await systemClipboard().readOriginalImage()).toBeNull()
+  })
+
+  it('is none when another photo of the same types was copied while it was read', async () => {
+    resetBoard({ 'image/png': blob(pngBytes, 'image/png'), [os('JFIF')]: blob(jpeg, '') })
+    board.beforeRead = (count) => { if (count === 2) board.data = { 'image/png': blob(pngBytes, 'image/png'), [os('JFIF')]: blob(new Uint8Array([...jpeg, 0]), '') } }
     expect(await systemClipboard().readOriginalImage()).toBeNull()
   })
 })

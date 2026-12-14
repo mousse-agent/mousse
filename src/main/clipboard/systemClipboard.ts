@@ -106,33 +106,60 @@ async function bytesOf(value: unknown): Promise<Buffer> {
   throw new Error('The clipboard gave something other than bytes')
 }
 
+/** Each kept type's value, as text, a bookmark or PNG bytes; undefined when one can't be put back. */
+async function readKept(item: ClipboardItem | undefined, kept: readonly string[]): Promise<Map<string, string | Buffer | ClipboardBookmark> | undefined> {
+  const values = new Map<string, string | Buffer | ClipboardBookmark>()
+  for (const type of kept) {
+    if (type === BOOKMARK) {
+      const { title, url } = await item!.getType(BOOKMARK)
+      if (!url) return undefined
+      values.set(BOOKMARK, { title: title ?? '', url })
+    } else if (type === 'image/png') {
+      const png = await bytesOf(await item!.getType(type))
+      if (png.length === 0) return undefined
+      values.set(type, png)
+    } else {
+      values.set(type, await textOf(await item!.getType(type)))
+    }
+  }
+  return values
+}
+
+function sameValue(a: unknown, b: unknown): boolean {
+  if (Buffer.isBuffer(a) || Buffer.isBuffer(b)) return Buffer.isBuffer(a) && Buffer.isBuffer(b) && a.equals(b)
+  if (typeof a === 'object' && a && typeof b === 'object' && b) {
+    const [left, right] = [a as ClipboardBookmark, b as ClipboardBookmark]
+    return left.title === right.title && left.url === right.url
+  }
+  return a === b
+}
+
+function sameValues<T>(a: ReadonlyMap<string, T>, b: ReadonlyMap<string, T>): boolean {
+  return a.size === b.size && [...a].every(([type, value]) => b.has(type) && sameValue(value, b.get(type)))
+}
+
 async function readSnapshot(): Promise<Kept | undefined> {
   const item = await readItem()
   if (item === 'several') return undefined
   const types = typesOf(item)
   const kept = restorableTypes(types)
   if (!kept) return undefined
+  const values = await readKept(item, kept)
+  if (!values) return undefined
+  const bookmark = values.get(BOOKMARK) as ClipboardBookmark | undefined
+  const text = values.get('text/plain')
+  if (bookmark && text !== undefined && text !== bookmark.url) return undefined
 
-  const data: Kept = {}
-  for (const type of kept) {
-    if (type === BOOKMARK) {
-      const { title, url } = await item!.getType(BOOKMARK)
-      if (!url) return undefined
-      data[BOOKMARK] = { title: title ?? '', url }
-    } else if (type === 'image/png') {
-      const png = await bytesOf(await item!.getType(type))
-      if (png.length === 0) return undefined
-      data[type] = new Blob([new Uint8Array(png)], { type })
-    } else {
-      data[type] = await textOf(await item!.getType(type))
-    }
-  }
-  const bookmark = data[BOOKMARK] as ClipboardBookmark | undefined
-  if (bookmark && data['text/plain'] !== undefined && data['text/plain'] !== bookmark.url) return undefined
-
-  // A different list now means the clipboard changed while it was read: the parts may not belong together.
+  // Electron reads each type from the live clipboard, and has no count of copies to tell one copy from the next. So
+  // the clipboard is read whole a second time: a different list or different values mean it changed while it was
+  // read (another copy, or a private one that came and went), and the parts may not belong together.
   const again = await readItem()
   if (again === 'several' || !sameTypes(types, typesOf(again))) return undefined
+  const valuesAgain = await readKept(again, kept)
+  if (!valuesAgain || !sameValues(values, valuesAgain)) return undefined
+
+  const data: Kept = {}
+  for (const [type, value] of values) data[type] = Buffer.isBuffer(value) ? new Blob([new Uint8Array(value)], { type }) : value
   return data
 }
 
@@ -148,9 +175,13 @@ async function snapshotOrNothing(): Promise<Kept | undefined> {
 async function hasOnlyText(text: string): Promise<boolean> {
   const item = await readItem()
   if (item === 'several') return false
-  const kept = restorableTypes(typesOf(item))
+  const types = typesOf(item)
+  const kept = restorableTypes(types)
   if (kept?.length !== 1 || kept[0] !== 'text/plain') return false
   const actual = await clipboard.readText()
+  // A copy made between the two reads could hold the same text beside other types, or a privacy marker.
+  const again = await readItem()
+  if (again === 'several' || !sameTypes(types, typesOf(again))) return false
   // Windows clipboard consumers can use CRLF in place of LF.
   return process.platform === 'win32'
     ? actual.replace(/\r\n/g, '\n') === text.replace(/\r\n/g, '\n')
@@ -160,24 +191,31 @@ async function hasOnlyText(text: string): Promise<boolean> {
 /** The clipboard type each of clipboardOriginalImage.ts's formats is listed as. */
 const originalImageType = (format: string) => format === 'text/uri-list' ? format : osType(format)
 
-async function readOriginalImage(): Promise<ClipboardOriginalImage | null> {
-  // Every format is read before any file is opened, and the list is read again after: a copy made meanwhile can't
-  // mix into the answer, and the window keeps its own PNG.
-  const item = await readItem()
-  if (!item || item === 'several') return null
-  const types = typesOf(item)
+/** The listed original-image formats' bytes; one that can't be read is left out, and the others still count. */
+async function readOriginalFormats(item: ClipboardItem): Promise<Map<string, Buffer>> {
   const formats = new Map<string, Buffer>()
   for (const format of ORIGINAL_IMAGE_FORMATS) {
     const type = originalImageType(format)
-    if (!types.includes(type)) continue
+    if (!item.types.includes(type)) continue
     try {
       formats.set(format, await bytesOf(await item.getType(type)))
     } catch {
-      // This format is gone or unreadable; the others still count.
+      // This format is gone or unreadable.
     }
   }
+  return formats
+}
+
+async function readOriginalImage(): Promise<ClipboardOriginalImage | null> {
+  // Every format is read before any file is opened, and the clipboard is read again after, list and bytes: a copy
+  // made meanwhile can't mix into the answer, and the window keeps its own PNG.
+  const item = await readItem()
+  if (!item || item === 'several') return null
+  const formats = await readOriginalFormats(item)
+  if (formats.size === 0) return null
   const again = await readItem()
-  if (again === 'several' || !sameTypes(types, typesOf(again))) return null
+  if (!again || again === 'several' || !sameTypes(item.types, again.types)) return null
+  if (!sameValues(formats, await readOriginalFormats(again))) return null
   return originalImageOf(formats)
 }
 
