@@ -6,8 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import {
   COMPUTER_IDENTITY_FILE,
   ComputerIdentity,
-  computerIdOf,
-  netComputerRecord
+  computerIdOf
 } from '../../src/mms/identity/computer'
 import { NetService } from '../../src/mms/net/NetService'
 import { NetDatabase } from '../../src/mms/net/store/database'
@@ -29,11 +28,14 @@ function profile(): string {
 function open(profileDir: string): { identity: ComputerIdentity; db: NetDatabase } {
   const db = new NetDatabase({ profileDir })
   cleanup.push(() => db.close())
-  return { identity: new ComputerIdentity({ profileDir, record: netComputerRecord(db) }), db }
+  return { identity: new ComputerIdentity({ profileDir }), db }
 }
 
 function recorded(db: NetDatabase): unknown {
-  return db.database.prepare('SELECT computer FROM net_computer_identity').get()?.computer
+  const table = db.database
+    .prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='net_computer_identity'")
+    .get()
+  return table ? db.database.prepare('SELECT computer FROM net_computer_identity').get()?.computer : undefined
 }
 
 /** A key file holding the key of an RFC 8032 seed, as `computer.ts` writes one. */
@@ -77,6 +79,29 @@ describe('computer id derivation', () => {
     const { identity, db } = open(dir)
     expect(identity.load()).toEqual({ state: 'ready', computer: vector.computer })
     expect(recorded(db)).toBe(vector.computer)
+  })
+})
+
+describe('with networking off', () => {
+  it('makes the id at startup with no network storage, and records it once the storage opens', async () => {
+    const dir = profile()
+    const identity = new ComputerIdentity({ profileDir: dir })
+    const id = identity.id()
+    expect(id).toMatch(/^cmp_[0-9a-hjkmnp-tv-z]{26}$/)
+    expect(existsSync(join(dir, 'net'))).toBe(false)
+    // A service whose networking was never switched on still answers with the same id.
+    const off = new NetService({ profileDir: dir, computer: identity })
+    cleanup.push(() => off.shutdown())
+    await off.start()
+    expect((off.request('net.status', {}) as NetStatus).computer).toBe(id)
+    expect(existsSync(join(dir, 'net'))).toBe(false)
+    await off.shutdown()
+    // Switching networking on makes `net.db`, and the id made earlier is recorded there.
+    const on = await initialised(dir)
+    expect(on.computer).toBe(id)
+    const db = new NetDatabase({ profileDir: dir })
+    cleanup.push(() => db.close())
+    expect(recorded(db)).toBe(id)
   })
 })
 
