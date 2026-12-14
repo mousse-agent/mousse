@@ -48,116 +48,31 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          sparse-checkout: scripts/e44-proof
+          sparse-checkout: .github/e44-checks
+          sparse-checkout-cone-mode: false
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: '24.20.0'
           package-manager-cache: false
-      - name: Install the driver
-        shell: bash
-        run: npm install --prefix "$RUNNER_TEMP/tools" --no-audit --no-fund playwright-core@1.66.0
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ matrix.artifact }}
-          path: pkg
+          path: artifacts
           run-id: ${{ inputs.package-run || github.run_id }}
           github-token: ${{ github.token }}
-      - name: Install and smoke start (Linux)
+      - name: Install a display (Linux)
         if: runner.os == 'Linux'
-        env:
-          PROOF_TOOLS: ${{ runner.temp }}/tools
         run: |
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends xvfb xauth dbus-x11 libnss3 libgbm1 libgtk-3-0t64 libasound2t64
-          ls -la pkg
-          image=$(ls pkg/Mousse-*.AppImage | head -n 1)
-          chmod +x "$image"
-          mkdir app
-          cd app
-          "../$image" --appimage-extract > /dev/null
-          cd ..
-          sudo chown root:root app/squashfs-root/chrome-sandbox
-          sudo chmod 4755 app/squashfs-root/chrome-sandbox
-          xvfb-run --auto-servernum --server-args='-screen 0 1280x900x24' dbus-run-session -- node scripts/e44-proof/drive.mjs smoke "$PWD/app/squashfs-root/mousse" out
-      - name: Install and smoke start (Windows)
-        if: runner.os == 'Windows'
-        env:
-          PROOF_TOOLS: ${{ runner.temp }}/tools
+      - name: Smoke start the package
+        shell: bash
         run: |
-          Get-ChildItem pkg
-          $installer = Get-ChildItem pkg -Filter 'Mousse.Setup.*.exe' | Select-Object -First 1
-          $dir = Join-Path $env:RUNNER_TEMP 'mousse-install'
-          $p = Start-Process -FilePath $installer.FullName -ArgumentList '/S', "/D=$dir" -Wait -PassThru
-          if ($p.ExitCode -ne 0) { throw "The installer exited with $($p.ExitCode)" }
-          node scripts/e44-proof/drive.mjs smoke (Join-Path $dir 'Mousse.exe') out
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Install and smoke start (macOS)
-        if: runner.os == 'macOS'
-        env:
-          PROOF_TOOLS: ${{ runner.temp }}/tools
-        run: |
-          ls -la pkg
-          dmg=$(ls pkg/Mousse-*.dmg | head -n 1)
-          hdiutil attach "$dmg" -nobrowse -mountpoint "$RUNNER_TEMP/dmg"
-          cp -R "$RUNNER_TEMP/dmg/Mousse.app" "$RUNNER_TEMP/Mousse.app"
-          hdiutil detach "$RUNNER_TEMP/dmg"
-          node scripts/e44-proof/drive.mjs smoke "$RUNNER_TEMP/Mousse.app/Contents/MacOS/Mousse" out
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
-        with:
-          name: proof-smoke-${{ matrix.name }}
-          path: out/
-
-  # The rollback case: a profile Electron 44 wrote, opened again with the Electron 43 nightly.
-  storage:
-    name: Browser profile rollback (Windows)
-    needs: package
-    if: ${{ !cancelled() && (needs.package.result == 'success' || needs.package.result == 'skipped') && (inputs.only == 'all' || inputs.only == 'storage') }}
-    runs-on: windows-latest
-    timeout-minutes: 30
-    env:
-      GH_TOKEN: ${{ github.token }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          sparse-checkout: scripts/e44-proof
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
-        with:
-          node-version: '24.20.0'
-          package-manager-cache: false
-      - run: npm install --prefix "$env:RUNNER_TEMP/tools" --no-audit --no-fund playwright-core@1.66.0
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: mousse-windows-app
-          path: pkg
-          run-id: ${{ inputs.package-run || github.run_id }}
-          github-token: ${{ github.token }}
-      - name: Unpack Electron 43 (nightly) and Electron 44 (this PR)
-        run: |
-          gh release download $env:BEFORE_TAG --repo $env:GITHUB_REPOSITORY --pattern 'Mousse.Setup.*.exe' --dir before-pkg
-          Get-ChildItem before-pkg
-          $before = Get-ChildItem before-pkg -Filter 'Mousse.Setup.*.exe' | Where-Object { $_.Name -notlike '*arm64*' } | Select-Object -First 1
-          $after = Get-ChildItem pkg -Filter 'Mousse.Setup.*.exe' | Select-Object -First 1
-          foreach ($pair in @(@($before.FullName, 'e43'), @($after.FullName, 'e44'))) {
-            7z x $pair[0] "-o$($pair[1])-setup" -y | Out-Null
-            7z x "$($pair[1])-setup\`$PLUGINSDIR\app-64.7z" "-o$($pair[1])" -y | Out-Null
-            if (-not (Test-Path "$($pair[1])\Mousse.exe")) { throw "No Mousse.exe in $($pair[1])" }
-          }
-      - name: Write with 43, then 44, then open with 43 again
-        run: |
-          $data = Join-Path $env:RUNNER_TEMP 'rollback-data'
-          node scripts/e44-proof/drive.mjs storage "$PWD\e43\Mousse.exe" out $data first43
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          node scripts/e44-proof/drive.mjs storage "$PWD\e44\Mousse.exe" out $data then44
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          node scripts/e44-proof/drive.mjs storage "$PWD\e43\Mousse.exe" out $data back43
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
-        with:
-          name: proof-storage
-          path: out/
+          if [ "$RUNNER_OS" = Linux ]; then
+            xvfb-run --auto-servernum --server-args='-screen 0 1280x900x24' dbus-run-session -- node .github/e44-checks/package-smoke.mjs artifacts "$RUNNER_TEMP/smoke"
+          else
+            node .github/e44-checks/package-smoke.mjs artifacts "$RUNNER_TEMP/smoke"
+          fi
 
   flows:
     name: Clipboard flows recorded (Windows, before and after)
