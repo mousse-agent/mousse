@@ -125,8 +125,11 @@ interface RunBrowser {
   /** Its sessions, and the first tab of each. */
   sessions: Map<string, { headless: boolean; tabId?: string }>
   ended: boolean
-  /** The page its browser without a window shows, in that session and tab, as its last call that showed it said. */
-  headlessPage?: { sessionId: string; tabId?: string; page: BotBrowserTabSummary }
+  /**
+   * The page each session of its browser without a window shows, in which tab, as its last call that showed it said;
+   * the session noted last comes last.
+   */
+  headlessPages?: Map<string, { tabId?: string; page: BotBrowserTabSummary }>
   /** Its sessions it handed to its owner (`browser_request_human`): the ask is open while the session waits for them. */
   asked?: Set<string>
 }
@@ -286,16 +289,15 @@ export class BotTabs implements BotBrowserHost {
     const ask = state ? this.openAsk(state) : undefined
     const asks = ask ? { asks: ask.asks } : {}
     if (ask?.headless) {
-      const page = ask.run.headlessPage?.sessionId === ask.sessionId ? ask.run.headlessPage.page : { title: '', site: '' }
-      return { ...page, ...asks }
+      return { ...(ask.run.headlessPages?.get(ask.sessionId)?.page ?? { title: '', site: '' }), ...asks }
     }
     if (state && !ask) {
-      const pages = this.runsOf(state).map((run) => run.headlessPage).filter((page): page is NonNullable<RunBrowser['headlessPage']> => !!page)
+      const pages = this.runsOf(state).flatMap((run) => [...(run.headlessPages ?? [])])
       if (pages.length) {
         const live = new Set(browser.sessions.listThreadSessions({ profileId: this.options.profileId, threadId: homeThreadId })
           .filter((record) => LIVE_SESSION.has(record.lifecycle)).map((record) => record.id))
-        const open = pages.filter((page) => live.has(page.sessionId)).pop()
-        if (open) return { ...open.page }
+        const open = pages.filter(([sessionId]) => live.has(sessionId)).pop()
+        if (open) return { ...open[1].page }
       }
     }
     // A tab its owner took back is theirs, not the bot's: its views no longer follow it, and neither does its list entry.
@@ -391,11 +393,12 @@ export class BotTabs implements BotBrowserHost {
    */
   private noteHeadlessPage(state: BotState, run: RunBrowser, sessionId: string | undefined, output: BrowserToolOutput, name: BrowserAutomationTool, params: Record<string, unknown>): void {
     if (!sessionId || run.sessions.get(sessionId)?.headless !== true) return
-    const pageOf = (tab: { tabId?: string; url?: unknown; title?: unknown }) => ({ sessionId, ...(tab.tabId ? { tabId: tab.tabId } : {}),
+    const pageOf = (tab: { tabId?: string; url?: unknown; title?: unknown }) => ({ ...(tab.tabId ? { tabId: tab.tabId } : {}),
       page: botTabPage(typeof tab.url === 'string' ? tab.url : undefined, typeof tab.title === 'string' ? tab.title : undefined) })
     const observation = output.observation ?? output.action?.observation
-    const noted = run.headlessPage?.sessionId === sessionId ? run.headlessPage : undefined
-    let next: RunBrowser['headlessPage'] | null | undefined
+    const pages = (run.headlessPages ??= new Map())
+    const noted = pages.get(sessionId)
+    let next: { tabId?: string; page: BotBrowserTabSummary } | null | undefined
     if (observation) next = pageOf(observation)
     else if (output.tab) next = pageOf({ tabId: output.tab.id, url: output.tab.url, title: output.tab.title })
     else if (output.tabs) {
@@ -403,9 +406,11 @@ export class BotTabs implements BotBrowserHost {
       next = shown ? pageOf({ tabId: shown.id, url: shown.url, title: shown.title }) : null
     } else if (name === 'browser_tabs' && params.operation === 'close' && (params.tabId === undefined || params.tabId === noted?.tabId)) next = null
     if (next === undefined) return
-    const before = JSON.stringify(run.headlessPage?.page ?? null)
-    run.headlessPage = next ?? undefined
-    if (JSON.stringify(next?.page ?? null) !== before) this.listedChanged(state.botId)
+    // The session noted now becomes the last one, the one the list names while no ask is open.
+    const wasLast = [...pages.keys()].pop() === sessionId
+    pages.delete(sessionId)
+    if (next) pages.set(sessionId, next)
+    if (JSON.stringify(next?.page ?? null) !== JSON.stringify(noted?.page ?? null) || !wasLast) this.listedChanged(state.botId)
   }
 
   // -- the bot's runs
@@ -473,7 +478,7 @@ export class BotTabs implements BotBrowserHost {
     run.ended = true
     state.runs.delete(input.activationId)
     void this.closeRun(state, run).then(() => this.afterRun(state, run.uiTabId)).catch(() => undefined)
-      .finally(() => { if (run.headlessPage || run.asked?.size) this.listedChanged(state.botId) })
+      .finally(() => { if (run.headlessPages?.size || run.asked?.size) this.listedChanged(state.botId) })
   }
 
   /**

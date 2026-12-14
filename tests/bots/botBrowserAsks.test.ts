@@ -57,7 +57,7 @@ function scriptedBrowser(kind: Kind) {
         const id = `session_${++serial}`
         records.set(id, { id, profileId: PROFILE, threadId: HOME, runId: context.execution.runId, persistent: false,
           backend: context.target?.backend === 'electron-attached' ? 'electron-attached' : 'managed-chromium', browserVersion: '1', generation: 1, lifecycle: 'ready', createdAt: now(), updatedAt: now() })
-        return { ok: true, value: { session: { id } as never, observation: { sessionId: id, tabId: 'page_1', url: 'https://bank.example.com/login?next=/home', title: 'Bank', warnings: [] } as never } }
+        return { ok: true, value: { session: { id } as never, observation: { sessionId: id, tabId: 'page_1', url: typeof args?.url === 'string' ? args.url : 'https://bank.example.com/login?next=/home', title: typeof args?.url === 'string' && !args.url.includes('bank') ? 'News' : 'Bank', warnings: [] } as never } }
       }
       const record = records.get(String(args?.sessionId))
       if (!record || record.lifecycle === 'closed') return { ok: false, error: { code: 'session_closed', message: 'Session closed' } }
@@ -174,6 +174,17 @@ describe.each(['in-app', 'headless'] as const)('a bot asks its owner to step in,
     const sessionId = (await call('browser_open', {})).session!.id
     await call('browser_request_human', { sessionId, reason: 'x'.repeat(1_000) })
     expect(h.asks()).toBe('x'.repeat(MAX_BROWSER_VIEW_ASK_CHARS))
+  })
+
+  it.skipIf(kind === 'in-app')('names the page of the session it asked about, not the one its run opened last', async () => {
+    const call = h.run('act_1', 'run_1')
+    const bank = (await call('browser_open', { url: 'https://bank.example.com/login' })).session!.id
+    await call('browser_open', { url: 'https://news.example.org/today' })
+    await settle()
+    expect(h.tabs.listed(BOT)).toEqual({ title: 'News', site: 'news.example.org' })
+    await call('browser_request_human', { sessionId: bank, reason: REASON })
+    await settle()
+    expect(h.tabs.listed(BOT)).toEqual({ title: 'Bank', site: 'bank.example.com', asks: REASON })
   })
 
   it('ends when the owner takes control, and the list hears it', async () => {
