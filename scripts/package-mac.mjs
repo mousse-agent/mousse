@@ -205,6 +205,8 @@ function runChecked(command, args, options = {}) {
 
 async function main(argv) {
   const env = { ...process.env }
+  // Throwaway checks branch only: a workflow without the signing secrets passes them as empty strings.
+  for (const key of ['CSC_LINK', 'CSC_KEY_PASSWORD', 'CSC_NAME']) if (!trimEnv(env, key)) delete env[key]
   const hasKeychainDeveloperId = detectKeychainDeveloperId(env)
   const plan = resolveMacSigningPlan(env, { hasKeychainDeveloperId })
   console.log(`[package-mac] ${plan.reason}`)
