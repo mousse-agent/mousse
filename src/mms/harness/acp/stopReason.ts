@@ -91,9 +91,9 @@ export function acpQuotaReply(reply: string, provider: string | undefined, nowMs
 /**
  * The notice agy writes as its reply's last line when a model request failed mid-turn, then ends the prompt normally
  * (agy 1.5.30, `\n⚠ NOT_FOUND (code 404): Requested entity was not found.\n`): the sign, Google's status name, its
- * HTTP code and Google's message.
+ * HTTP code and Google's message. The sign starts its line: an indented one is a quote in a code block.
  */
-const ERROR_NOTICE = /(?:^|\n)[^\S\n]*⚠️?[^\S\n]*([A-Z][A-Z_]*) \(code ([45]\d{2})\):[^\S\n]*([^\n]*?)\s*$/
+const ERROR_NOTICE = /(?:^|\n)⚠️?[^\S\n]*([A-Z][A-Z_]*) \(code ([45]\d{2})\):[^\S\n]*([^\n]*?)\s*$/
 
 /**
  * A prompt agy ended normally whose reply ends with its notice that a model request failed: never an answer (a bot would

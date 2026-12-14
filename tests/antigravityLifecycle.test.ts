@@ -373,7 +373,8 @@ describe('Antigravity failed-request answers', () => {
   it.each([
     ['quoted inside a line', 'The turn displayed exactly: `⚠ NOT_FOUND (code 404): Requested entity was not found.`'],
     ['before the answer goes on', `${NOT_FOUND}\nI retried and saved the schedule.`],
-    ['without the sign', 'NOT_FOUND (code 404): Requested entity was not found.']
+    ['without the sign', 'NOT_FOUND (code 404): Requested entity was not found.'],
+    ['as an indented code block', 'The CLI printed:\n\n    ⚠ NOT_FOUND (code 404): Requested entity was not found.\n']
   ])('keeps an answer that mentions the notice %s', async (_, reply) => {
     expect(await outcomeOf(reply)).toEqual({ text: reply })
   })
