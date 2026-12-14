@@ -62,7 +62,7 @@
         "test-vectors/computer-id.json"
       ],
       "claimedAt": "2026-12-14T19:44:42.636Z",
-      "expiresAt": "2026-12-14T21:44:42.636Z"
+      "expiresAt": "2026-12-14T22:01:48.697Z"
     },
     {
       "task": "electron-44-upgrade",
