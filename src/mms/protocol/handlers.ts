@@ -197,7 +197,7 @@ import { getWorkspaceIndexRegistry } from '../files/WorkspaceIndexRegistry'
 import { searchWorkspacePaths } from '../files/WorkspaceSearch'
 import { devGuiBridge } from '../devgui/DevGuiBridge'
 import { existsSync, lstatSync, mkdirSync, readFileSync, statSync } from 'node:fs'
-import { access, realpath as realpathNative } from 'node:fs/promises'
+import { access, mkdir, realpath as realpathNative } from 'node:fs/promises'
 import { FILE_ASSET_PIECE_BYTES, SAVE_TOO_LARGE_MESSAGE, saveExceedsRequest } from '../../shared/fileAssets'
 import { REPLY_IMAGE_MAX_BYTES, imageTypeOfBytes, webImageAddress } from '../../shared/replyImages'
 import { replyFileImage, replyWebImage } from '../webPictures/replyWebImage'
@@ -1082,8 +1082,6 @@ async function fileCall<T>(ctx: HandlerContext, run: () => Promise<T>): Promise<
  * Never provisions or restores a worktree itself; the calls that use the folder restore a retired one first.
  */
 async function localFilesRoot(ctx: HandlerContext, params: Record<string, unknown>): Promise<string> {
-  const botFolder = localBotHomeFolder(ctx, params)
-  if (botFolder) return botFolder
   const threadId = asOptionalString(params.threadId, 256)
   const projectId = asOptionalString(params.projectId, 256)
   // A thread or project that is named but unknown is refused, never answered with the home folder.
@@ -1107,26 +1105,36 @@ async function localFilesRoot(ctx: HandlerContext, params: Record<string, unknow
   return threadProject ?? homedir()
 }
 
+/** Bot files folders already made in this process, so a read does not touch the disk again to make one. */
+const madeBotFolders = new Set<string>()
+
 /**
- * A local bot's files folder, when a window of this computer names that bot's home thread (and no project): its Files
- * panel, search and grep show `<profile>/bots/files/<botId>`, made on first use. Membership comes from the bot store's
- * own record of the home thread, never from the caller. Another computer, a phone, the CLI or an agent gets the thread's
- * ordinary answer, and a deleted bot's home gets none of this.
+ * A local bot's files folder, for a call that names the bot (`botId`, with `FILES_BOT_HOME_CAPABILITY`) beside its home
+ * thread. Undefined when the call names no bot: then nothing changes. Named, it is the folder or a refusal
+ * (`bot_files_unavailable`), never the thread's other folder or the home folder. Only a window of this computer may
+ * ask, with no project and no browsed `root`, and only while the bot store records that thread as that live bot's home:
+ * a deleted bot, a missing store or another bot's thread is refused. `files.root` makes the folder (again, if it was
+ * removed); other calls make it only on their first use in this process.
  */
-function localBotHomeFolder(ctx: HandlerContext, params: Record<string, unknown>): string | undefined {
-  if (!isLocalWindow(ctx) || ctx.connection?.bridgeCaller) return undefined
+async function localBotHomeFolder(ctx: HandlerContext, params: Record<string, unknown>, opts: { make?: boolean } = {}): Promise<string | undefined> {
+  if (params.botId === undefined) return undefined
+  const botId = asString(params.botId, 'botId', 256)
+  const unavailable = (message: string) => new DomainRpcError('bot_files_unavailable', message, { botId })
+  if (!isLocalWindow(ctx) || ctx.connection?.bridgeCaller) throw unavailable("Only a Mousse window on this computer opens a bot's files")
+  if (params.projectId !== undefined || params.root !== undefined) throw unavailable("A bot's files are opened by its home thread alone")
   const threadId = asOptionalString(params.threadId, 256)
-  if (!threadId || params.projectId !== undefined) return undefined
-  const botId = ctx.mms.botOfHomeThread(threadId)
-  if (!botId) return undefined
+  if (!threadId || ctx.mms.botOfHomeThread(threadId) !== botId) throw unavailable("This bot's files are not on this computer")
   const folder = ctx.mms.botFilesFolder(botId)
-  mkdirSync(folder, { recursive: true })
+  if (opts.make || !madeBotFolders.has(folder)) {
+    await mkdir(folder, { recursive: true })
+    madeBotFolders.add(folder)
+  }
   return folder
 }
 
-/** The folder `files.stat`, `files.search` and `files.grep` work in: a local bot's files folder, else the thread's or project's. */
-function filesQueryRoot(ctx: HandlerContext, params: Record<string, unknown>): string {
-  return localBotHomeFolder(ctx, params) ?? projectRootContext(ctx, params)
+/** The folder `files.stat`, `files.search` and `files.grep` work in: a named local bot's files folder, else the thread's or project's. */
+async function filesQueryRoot(ctx: HandlerContext, params: Record<string, unknown>): Promise<string> {
+  return await localBotHomeFolder(ctx, params) ?? projectRootContext(ctx, params)
 }
 
 /**
@@ -1135,6 +1143,8 @@ function filesQueryRoot(ctx: HandlerContext, params: Record<string, unknown>): s
  * every other caller gets exactly the thread's or project's own folder.
  */
 async function filesRootContext(ctx: HandlerContext, params: Record<string, unknown>): Promise<string> {
+  const botFolder = await localBotHomeFolder(ctx, params)
+  if (botFolder) return botFolder
   await materializeRequestedWorkspace(ctx, params)
   return isLocalWindow(ctx) ? await localFilesRoot(ctx, params) : projectRootContext(ctx, params)
 }
@@ -1152,6 +1162,7 @@ const BROWSED_ROOT_METHODS = new Set(['files.list', 'files.read', 'files.readAss
 function browsedFilesRoot(ctx: HandlerContext, params: Record<string, unknown>): string | undefined {
   const root = asOptionalString(params.root, 4096)
   if (root === undefined) return undefined
+  if (params.botId !== undefined) throw new DomainRpcError('bot_files_unavailable', "A bot's files are opened by its home thread alone")
   if (!isLocalWindow(ctx) || ctx.connection?.bridgeCaller)
     throw new DomainRpcError('forbidden', 'Only a Mousse window on this computer browses other folders')
   const refusal = browsedRootRefusal(root)
@@ -5985,6 +5996,9 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
     }
     case 'files.root': {
       const p = isObject(params) ? params : {}
+      // A named bot: its folder, and the bot it is for, so the window shows it only on that positive answer.
+      const botFolder = await localBotHomeFolder(ctx, p, { make: true })
+      if (botFolder) return { root: botFolder, bot: { botId: p.botId as string } }
       if (!isLocalWindow(ctx)) return { root: projectRootContext(ctx, p) }
       // Restores a retired worktree like the calls that read it, so the header, the terminal's folder,
       // file links and the tree all name the same folder.
@@ -6053,8 +6067,9 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
           throw new DomainRpcError('workspace_binding_required', 'Reopen this file in a current Mousse window before saving.')
         }
         // The file was read from the thread's worktree, so a retired one comes back before it is written.
-        if (!browsedRoot) await materializeRequestedWorkspace(ctx, p)
-        const root = browsedRoot ?? await localFilesRoot(ctx, p)
+        const botFolder = browsedRoot ? undefined : await localBotHomeFolder(ctx, p)
+        if (!browsedRoot && !botFolder) await materializeRequestedWorkspace(ctx, p)
+        const root = browsedRoot ?? botFolder ?? await localFilesRoot(ctx, p)
         const workspaceRoot = expectedRoot === undefined ? undefined : await realpathNative(root)
         assertFileWorkspace(expectedRoot, workspaceRoot)
         // Held inside the folder as the window spells it (a tab names its file by that path); written at its real path.
@@ -6153,13 +6168,13 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
     case 'files.stat': {
       const p = isObject(params) ? params : {}
       await materializeRequestedWorkspace(ctx, p)
-      const root = filesQueryRoot(ctx, p)
+      const root = await filesQueryRoot(ctx, p)
       return { stat: await ctx.mms.fileService.stat(root, requiredContainedPath(ctx, root, p.path), guardFor(ctx)) }
     }
     case 'files.search': {
       const p = isObject(params) ? params : {}
       await materializeRequestedWorkspace(ctx, p)
-      const root = filesQueryRoot(ctx, p)
+      const root = await filesQueryRoot(ctx, p)
       const query = asOptionalString(p.query, 512) ?? ''
       const limit = asOptionalBoundedInt(p.limit, 'limit', { min: 1, max: 200 }) ?? 50
       const kinds = p.kinds === undefined || p.kinds === null
@@ -6190,7 +6205,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
     case 'files.grep': {
       const p = isObject(params) ? params : {}
       await materializeRequestedWorkspace(ctx, p)
-      const root = filesQueryRoot(ctx, p)
+      const root = await filesQueryRoot(ctx, p)
       // Not `asString`: a query of spaces is a legitimate search, an empty one is not.
       const query = asOptionalString(p.query, 512)
       if (!query) throw new DomainRpcError('invalid_params', 'query must be a non-empty string')

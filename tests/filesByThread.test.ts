@@ -181,47 +181,114 @@ describe('files and Git reads by thread, through the daemon', () => {
   describe('a bot home on this computer', () => {
     const fixtures: Array<{ close(): void }> = []
     afterEach(() => { for (const fixture of fixtures.splice(0)) fixture.close() })
-    const localBot = async () => {
+    const localBot = async (name = 'Helper') => {
       const { botFixture, createBot } = await import('./bots/botFixture')
       const fixture = botFixture()
-      const { botId } = await createBot(fixture)
       fixtures.push(fixture)
+      const { botId } = await createBot(fixture, { name })
       const services = await mms.getProfileServices(mms.profileId)
       services.personalBots!.createBot(fixture.bots.definitionOf(botId))
-      const home = services.personalBots!.ensureHome(botId, 'Helper')
-      return { botId, home, services, folder: services.botFilesFolder(botId) }
+      const home = services.personalBots!.ensureHome(botId, name)
+      return { botId, home, folder: services.botFilesFolder(botId) }
+    }
+    const asBot = (bot: { botId: string; home: string }) => ({ threadId: bot.home, botId: bot.botId })
+    const refused = { code: 'bot_files_unavailable' }
+    const searchUntilIndexed = async (params: Record<string, unknown>) => {
+      for (let i = 0; i < 100; i++) {
+        const reply = await window.request<{ root: string; indexing: boolean; results: Array<{ path: string }> }>('files.search', params)
+        if (reply.results.length || !reply.indexing) return reply
+        await new Promise((done) => setTimeout(done, 50))
+      }
+      throw new Error('search never finished indexing')
     }
 
-    it('browses, reads, searches and greps the bot files folder, made on first use, for a window only', async () => {
+    it('names the bot it answers for, and makes its folder', async () => {
       const bot = await localBot()
       rmSync(bot.folder, { recursive: true, force: true })
-      expect(await rootOf({ threadId: bot.home })).toBe(bot.folder)
+      expect(await window.request('files.root', asBot(bot))).toEqual({ root: bot.folder, bot: { botId: bot.botId } })
       expect(existsSync(bot.folder)).toBe(true)
-      writeFileSync(join(bot.folder, 'week.md'), 'needle in the week\n')
-      const listed = await window.request<{ entries: Array<{ name: string }> }>('files.list', { threadId: bot.home, path: '' })
-      expect(listed.entries.map((entry) => entry.name)).toContain('week.md')
-      expect((await window.request<{ content: string }>('files.read', { threadId: bot.home, path: 'week.md' })).content).toBe('needle in the week\n')
-      expect((await window.request<{ stat: { size: number } }>('files.stat', { threadId: bot.home, path: 'week.md' })).stat.size).toBeGreaterThan(0)
-      const grep = await window.request<{ matches?: Array<{ path: string }>; files?: Array<{ path: string }> }>('files.grep', { threadId: bot.home, query: 'needle' })
-      expect(JSON.stringify(grep)).toContain('week.md')
-      const search = await window.request<{ root: string }>('files.search', { threadId: bot.home, query: 'week' })
-      expect(search.root).toBe(bot.folder)
-      // The folder holds every path: nothing of the profile around it is reachable.
-      await expect(window.request('files.read', { threadId: bot.home, path: '../../bots.db' })).rejects.toThrow()
-      // Not a window of this computer: the thread's ordinary answer, never the bot's folder.
-      await expect(script.request('files.root', { threadId: bot.home })).rejects.toThrow()
-      await expect(script.request('files.grep', { threadId: bot.home, query: 'needle' })).rejects.toThrow()
-      await expect(script.request('files.list', { threadId: bot.home, path: '' })).rejects.toThrow()
+      expect(window.hello?.capabilities).toContain('files.botHome.v1')
+      // Without the bot named, the home thread keeps its old answer: no bot label to show.
+      expect(await window.request('files.root', { threadId: bot.home })).toEqual({ root: homedir() })
     })
 
-    it('keeps ordinary threads, a named project and a deleted bot home on their usual folders', async () => {
+    it('lists, reads, previews, searches, greps and saves in the bot folder, and reads the save back', async () => {
       const bot = await localBot()
+      await window.request('files.root', asBot(bot))
+      writeFileSync(join(bot.folder, 'week.md'), 'needle in the week\n')
+      writeFileSync(join(bot.folder, 'dot.png'), Buffer.from('89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d4944415478da6364f8cf00000301010018dd8db00000000049454e44ae426082', 'hex'))
+      const listed = await window.request<{ entries: Array<{ name: string }> }>('files.list', { ...asBot(bot), path: '' })
+      expect(listed.entries.map((entry) => entry.name).sort()).toEqual(['dot.png', 'week.md'])
+      const read = await window.request<{ content: string; workspaceRoot: string }>('files.read', { ...asBot(bot), path: 'week.md', bindRoot: true })
+      expect(read.content).toBe('needle in the week\n')
+      const asset = await window.request<{ mimeType: string; size: number }>('files.readAsset', { ...asBot(bot), path: 'dot.png', offset: 0, length: 1024 })
+      expect(asset).toMatchObject({ mimeType: 'image/png', size: 69 })
+      expect((await window.request<{ stat: { size: number } }>('files.stat', { ...asBot(bot), path: 'week.md' })).stat.size).toBe(19)
+      const search = await searchUntilIndexed({ ...asBot(bot), query: 'week' })
+      expect(search.root).toBe(bot.folder)
+      expect(search.results.map((hit) => hit.path)).toContain('week.md')
+      const grep = await window.request<{ matches: Array<{ path: string; text?: string }> }>('files.grep', { ...asBot(bot), query: 'needle' })
+      expect(JSON.stringify(grep)).toContain('week.md')
+      await window.request('files.writeDirect', { ...asBot(bot), path: 'week.md', expectedRoot: read.workspaceRoot, content: 'saved\n', expectedProfileId: mms.profileId })
+      expect(readFileSync(join(bot.folder, 'week.md'), 'utf8')).toBe('saved\n')
+      expect((await window.request<{ content: string }>('files.read', { ...asBot(bot), path: 'week.md' })).content).toBe('saved\n')
+      // Held inside the folder; the profile around it is out of reach.
+      await expect(window.request('files.read', { ...asBot(bot), path: '../../bots.db' })).rejects.toThrow()
+      await expect(window.request('files.writeDirect', { ...asBot(bot), path: '../escape.txt', expectedRoot: read.workspaceRoot, content: 'x' })).rejects.toThrow()
+      expect(existsSync(join(bot.folder, '..', 'escape.txt'))).toBe(false)
+    })
+
+    it('keeps each bot on its own folder across a switch, and a save bound to one cannot land in the other', async () => {
+      const a = await localBot('Ada')
+      const b = await localBot('Bea')
+      expect((await window.request<{ root: string }>('files.root', asBot(a))).root).toBe(a.folder)
+      expect((await window.request<{ root: string }>('files.root', asBot(b))).root).toBe(b.folder)
+      expect((await window.request<{ root: string }>('files.root', asBot(a))).root).toBe(a.folder)
+      writeFileSync(join(a.folder, 'a.md'), 'a\n')
+      const readA = await window.request<{ workspaceRoot: string }>('files.read', { ...asBot(a), path: 'a.md', bindRoot: true })
+      await expect(window.request('files.writeDirect', { ...asBot(b), path: 'a.md', expectedRoot: readA.workspaceRoot, content: 'wrong\n' })).rejects.toThrow()
+      expect(existsSync(join(b.folder, 'a.md'))).toBe(false)
+      expect((await window.request<{ entries: Array<{ name: string }> }>('files.list', { ...asBot(b), path: '' })).entries).toEqual([])
+    })
+
+    it('refuses a wrong scope instead of answering for another folder', async () => {
+      const a = await localBot('Ada')
+      const b = await localBot('Bea')
       const p = project()
-      expect(await rootOf({ threadId: bot.home, projectId: p.id })).not.toBe(bot.folder)
+      const plain = mms.threads.createThread('No project')
+      const wrong = [
+        { threadId: a.home, botId: b.botId },
+        { threadId: plain.id, botId: a.botId },
+        { ...asBot(a), projectId: p.id },
+        { ...asBot(a), root: f.root }
+      ]
+      for (const scope of wrong) {
+        await expect(window.request('files.root', scope)).rejects.toMatchObject(refused)
+        await expect(window.request('files.list', { ...scope, path: '' })).rejects.toMatchObject(refused)
+        await expect(window.request('files.grep', { ...scope, query: 'x' })).rejects.toMatchObject(refused)
+        await expect(window.request('files.writeDirect', { ...scope, path: 'mousse-must-not-exist.txt', expectedRoot: a.folder, content: 'x' })).rejects.toMatchObject(refused)
+      }
+      for (const method of ['files.root', 'files.list', 'files.search', 'files.grep'])
+        await expect(script.request(method, { ...asBot(a), path: '', query: 'x' })).rejects.toMatchObject(refused)
+      expect(existsSync(join(homedir(), 'mousse-must-not-exist.txt'))).toBe(false)
+    })
+
+    it('refuses a bot deleted after its folder was opened', async () => {
+      const bot = await localBot()
+      await window.request('files.root', asBot(bot))
+      writeFileSync(join(bot.folder, 'kept.md'), 'kept\n')
+      await window.request('bots.delete', { botId: bot.botId })
+      await expect(window.request('files.root', asBot(bot))).rejects.toMatchObject(refused)
+      await expect(window.request('files.list', { ...asBot(bot), path: '' })).rejects.toMatchObject(refused)
+      await expect(window.request('files.read', { ...asBot(bot), path: 'kept.md' })).rejects.toMatchObject(refused)
+    })
+
+    it('leaves ordinary threads and projects as they were', async () => {
+      await localBot()
+      const p = project()
       const standalone = mms.threads.createThread('No project')
-      expect(await rootOf({ threadId: standalone.id })).toBe(homedir())
-      vi.spyOn(bot.services, 'botOfHomeThread').mockReturnValue(undefined)
-      expect(await rootOf({ threadId: bot.home })).not.toBe(bot.folder)
+      expect(await window.request('files.root', { threadId: standalone.id })).toEqual({ root: homedir() })
+      expect(await window.request('files.root', { projectId: p.id })).toEqual({ root: p.path })
     })
   })
 

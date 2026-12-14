@@ -1,4 +1,5 @@
 import type { AppletApi, AppletUiEvent } from '../shared/appletRuntime'
+import type { FilesThreadRef } from '../shared/botFilesScope'
 import type { MeetingAudioChunk, MeetingDetail, MeetingRecord, MeetingSegment, MeetingSource } from '../mms/meetings/types'
 import type { GitSetup } from '../shared/gitSetup'
 import type { LocalFilePreview } from '../shared/filePreview'
@@ -764,26 +765,26 @@ const api = {
   },
   fs: {
     /** `root`: an absolute folder the Files panel browses instead of the thread's (this computer's window only). */
-    listDir: (dirPath?: string, projectId?: string, threadId?: string | null, root?: string): Promise<FileEntry[]> =>
+    listDir: (dirPath?: string, projectId?: string, threadId?: FilesThreadRef | null, root?: string): Promise<FileEntry[]> =>
       invoke('fs:listDir', dirPath, projectId, threadId, root),
-    readFile: (filePath: string, projectId?: string, threadId?: string | null, root?: string): Promise<string> =>
+    readFile: (filePath: string, projectId?: string, threadId?: FilesThreadRef | null, root?: string): Promise<string> =>
       invoke('fs:readFile', filePath, projectId, threadId, root),
     readFileInWorkspace: (filePath: string, threadId: string, expectedRoot?: string): Promise<FileText & { workspaceRoot?: string }> =>
       invoke('fs:readFile', filePath, undefined, threadId, undefined, { expectedRoot }),
-    readFileDetails: (filePath: string, projectId?: string, threadId?: string | null, root?: string): Promise<FileText> =>
+    readFileDetails: (filePath: string, projectId?: string, threadId?: FilesThreadRef | null, root?: string): Promise<FileText> =>
       invoke('fs:readFile', filePath, projectId, threadId, root, true),
-    readAsset: (filePath: string, projectId?: string, threadId?: string | null, root?: string, details?: boolean): Promise<FileAsset> =>
+    readAsset: (filePath: string, projectId?: string, threadId?: FilesThreadRef | null, root?: string, details?: boolean): Promise<FileAsset> =>
       invoke('fs:readAsset', filePath, projectId, threadId, root, details),
     /** A preview's size and write time (`mtimeMs` absent from an older daemon), without reading it. */
-    assetStamp: (filePath: string, projectId?: string, threadId?: string | null, root?: string): Promise<{ size: number; mtimeMs?: number }> =>
+    assetStamp: (filePath: string, projectId?: string, threadId?: FilesThreadRef | null, root?: string): Promise<{ size: number; mtimeMs?: number }> =>
       invoke('fs:assetStamp', filePath, projectId, threadId, root),
     /** Opens a byte-range streaming URL (`mousse-media://`) for a video file without buffering it in memory. */
-    openMediaUrl: (filePath: string, projectId?: string, threadId?: string | null, root?: string, details?: boolean, thumbnail?: boolean): Promise<FileMediaSource> =>
+    openMediaUrl: (filePath: string, projectId?: string, threadId?: FilesThreadRef | null, root?: string, details?: boolean, thumbnail?: boolean): Promise<FileMediaSource> =>
       invoke('fs:openMediaUrl', filePath, projectId, threadId, root, details, thumbnail),
     /** Releases a streaming URL returned by `openMediaUrl` when the preview closes or reloads. */
     releaseMediaUrl: (url: string): Promise<void> =>
       invoke('fs:releaseMediaUrl', url),
-    writeFile: (filePath: string, content: string, projectId?: string, threadId?: string | null, root?: string, expectedRoot?: string): Promise<void> =>
+    writeFile: (filePath: string, content: string, projectId?: string, threadId?: FilesThreadRef | null, root?: string, expectedRoot?: string): Promise<void> =>
       invoke('fs:writeFile', filePath, content, projectId, threadId, root, expectedRoot),
     /** This computer's drives (or root and volumes) and home folder, for the Files panel's path menu. */
     listDrives: (): Promise<{ home: string; drives: Array<{ path: string; label: string; volume?: string }> }> => invoke('fs:listDrives'),
@@ -791,13 +792,13 @@ const api = {
       query: string,
       options?: { limit?: number; kinds?: Array<'file' | 'directory'> },
       projectId?: string,
-      threadId?: string | null
+      threadId?: FilesThreadRef | null
     ): Promise<FileSearchResponse> => invoke('fs:search', query, options, projectId, threadId),
     grep: (
       query: string,
       options?: { regex?: boolean; caseSensitive?: boolean; wholeWord?: boolean; limit?: number; timeoutMs?: number },
       projectId?: string,
-      threadId?: string | null
+      threadId?: FilesThreadRef | null
     ): Promise<FileGrepResponse> => invoke('fs:grep', query, options, projectId, threadId)
   },
   github: {
@@ -1907,7 +1908,7 @@ const api = {
     },
     getActiveProjectPath: (threadId?: string | null): Promise<string | null> =>
       invoke('app:getActiveProjectPath', threadId),
-    getFilesRoot: (threadId?: string | null, fresh?: boolean): Promise<string> =>
+    getFilesRoot: (threadId?: FilesThreadRef | null, fresh?: boolean): Promise<string> =>
       invoke('app:getFilesRoot', threadId, fresh),
     restart: (): Promise<void> => invoke('app:restart'),
     navigateMainView: (view: MainView): Promise<void> =>

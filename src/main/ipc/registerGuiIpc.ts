@@ -1,4 +1,6 @@
 import type { WindowRoles } from '../windows/windowRoles'
+import { checkedFilesRoot, filesScopeParams } from './botFilesScope'
+import { filesThreadId, type FilesThreadRef } from '../../shared/botFilesScope'
 import type { BotTerminalCreated, BotTerminalRef } from '../../shared/bots/personal/terminal'
 import type { PillWindow } from '../pill/PillWindow'
 import { pasteText, undoPaste } from '../pill/textDelivery'
@@ -4123,14 +4125,14 @@ export function registerGuiIpc(
   // never reads or writes one itself. Standalone threads intentionally browse the user's home directory
   // (the daemon does that for a window of this computer), and a ready per-thread workspace is
   // authoritative over the project's primary checkout.
-  const filesScope = (projectId?: string, threadId?: string | null): Record<string, unknown> => ({
-    ...(typeof projectId === 'string' && projectId ? { projectId } : {}),
-    ...(typeof threadId === 'string' && threadId ? { threadId } : {})
-  })
+  // A bot's files scope (`BotFilesScope`) in a thread's place names the bot's own folder, or is refused (`filesScopeParams`).
+  const filesScope = (projectId?: string, threadId?: FilesThreadRef | null): Record<string, unknown> =>
+    filesScopeParams(projectId, threadId, guiMms.hello?.capabilities)
 
-  registerHandler('app:getFilesRoot', async (_e, threadId?: string | null, fresh?: boolean) => {
+  registerHandler('app:getFilesRoot', async (_e, threadId?: FilesThreadRef | null, fresh?: boolean) => {
     const id = threadId ?? currentPresentation().getActiveThreadId()
-    return (await guiMms.request<{ root: string }>('files.root', filesScope(undefined, id), undefined, { fresh: fresh === true })).root
+    const reply = await guiMms.request<{ root: string; bot?: { botId: string } }>('files.root', filesScope(undefined, id), undefined, { fresh: fresh === true })
+    return checkedFilesRoot(reply, id)
   })
 
   // `root` is a folder the Files panel browses instead of the thread's; the daemon accepts it from this computer's
@@ -4142,15 +4144,15 @@ export function registerGuiIpc(
 
   registerHandler(
     'fs:listDir',
-    async (_e, dirPath?: string, projectId?: string, threadId?: string | null, root?: string) =>
+    async (_e, dirPath?: string, projectId?: string, threadId?: FilesThreadRef | null, root?: string) =>
       (await guiMms.request<{ entries: FileEntry[] }>('files.list', { ...filesScope(projectId, threadId), ...await browsedRoot(root), path: dirPath ?? '' })).entries
   )
-  const canonicalFileParams = (include: boolean, threadId?: string | null) =>
-    include && !(threadId && isQualifiedId(threadId)) ? { includeCanonicalPath: true } : {}
+  const canonicalFileParams = (include: boolean, threadId?: FilesThreadRef | null) =>
+    include && !isQualifiedId(filesThreadId(threadId)) ? { includeCanonicalPath: true } : {}
 
   registerHandler(
     'fs:readFile',
-    async (_e, filePath: string, projectId?: string, threadId?: string | null, root?: string, view: boolean | { expectedRoot?: string } = false) => {
+    async (_e, filePath: string, projectId?: string, threadId?: FilesThreadRef | null, root?: string, view: boolean | { expectedRoot?: string } = false) => {
       const params = { ...filesScope(projectId, threadId), ...await browsedRoot(root), path: filePath }
       // A thread's editor binds the read to the workspace it opened; a details read also names the file's canonical path.
       if (view && typeof view === 'object') return guiMms.readThreadEditorFile({ ...params, ...canonicalFileParams(true, threadId) }, view.expectedRoot)
@@ -4162,7 +4164,7 @@ export function registerGuiIpc(
   registerHandler(
     'fs:readAsset',
     // The daemon sends a preview in pieces that fit a message; they are joined here.
-    async (_e, filePath: string, projectId?: string, threadId?: string | null, root?: string, details = false): Promise<FileAsset> => {
+    async (_e, filePath: string, projectId?: string, threadId?: FilesThreadRef | null, root?: string, details = false): Promise<FileAsset> => {
       const browsed = await browsedRoot(root)
       return readAssetInPieces((offset, length) =>
         guiMms.request('files.readAsset', {
@@ -4175,7 +4177,7 @@ export function registerGuiIpc(
   registerHandler(
     'fs:assetStamp',
     // A preview's size and write time without its bytes, so a picture read earlier is reread only when the file changed.
-    async (_e, filePath: string, projectId?: string, threadId?: string | null, root?: string) => {
+    async (_e, filePath: string, projectId?: string, threadId?: FilesThreadRef | null, root?: string) => {
       const browsed = await browsedRoot(root)
       return readAssetStamp((offset, length) =>
         guiMms.request('files.readAsset', { ...filesScope(projectId, threadId), ...browsed, path: filePath, offset, length })
@@ -4248,7 +4250,7 @@ export function registerGuiIpc(
     'fs:openMediaUrl',
     // Streams video files in byte ranges over `mousse-media://` via the daemon's `files.readAsset`,
     // avoiding whole-file IPC transfers and in-memory Blob buffering.
-    async (event, filePath: string, projectId?: string, threadId?: string | null, root?: string, details = false, thumbnail = false): Promise<FileMediaSource> => {
+    async (event, filePath: string, projectId?: string, threadId?: FilesThreadRef | null, root?: string, details = false, thumbnail = false): Promise<FileMediaSource> => {
       // A window whose connection is being opened again is bound once its first request is answered.
       const early = guiMms.getWindowBindingForSender(event.sender.id) ? mediaCallerOf(event.sender) : undefined
       const browsed = await browsedRoot(root)
@@ -4426,7 +4428,7 @@ export function registerGuiIpc(
       filePath: string,
       content: string,
       projectId?: string,
-      threadId?: string | null,
+      threadId?: FilesThreadRef | null,
       root?: string,
       expectedRoot?: string
     ) => {
@@ -4451,9 +4453,11 @@ export function registerGuiIpc(
     method: string,
     params: Record<string, unknown>,
     projectId?: string,
-    threadId?: string | null
+    threadId?: FilesThreadRef | null
   ): Promise<T> => {
     if (!projectId && !threadId) throw new Error('Search needs a project')
+    // A bot's folder is searched alone: never the project instead.
+    if (threadId && typeof threadId === 'object') return guiMms.request<T>(method, { ...params, ...filesScope(undefined, threadId) })
     if (threadId) {
       try {
         return await guiMms.request<T>(method, { ...params, threadId })
@@ -4472,7 +4476,7 @@ export function registerGuiIpc(
       query: string,
       options?: { limit?: number; kinds?: Array<'file' | 'directory'> },
       projectId?: string,
-      threadId?: string | null
+      threadId?: FilesThreadRef | null
     ) => searchScoped<FileSearchResponse>('files.search', { query, ...options }, projectId, threadId)
   )
   registerHandler(
@@ -4482,7 +4486,7 @@ export function registerGuiIpc(
       query: string,
       options?: { regex?: boolean; caseSensitive?: boolean; wholeWord?: boolean; limit?: number; timeoutMs?: number },
       projectId?: string,
-      threadId?: string | null
+      threadId?: FilesThreadRef | null
     ) =>
       searchScoped<FileGrepResponse>(
         'files.grep',
