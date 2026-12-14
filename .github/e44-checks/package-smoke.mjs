@@ -49,7 +49,8 @@ try { report.native.result = JSON.parse(native.stdout) } catch {}
 const home = join(work, 'home')
 mkdirSync(home, { recursive: true })
 const port = 9339
-const args = [`--remote-debugging-port=${port}`, ...(process.platform === 'linux' ? ['--no-sandbox'] : [])]
+// On Linux the app starts itself again with --ozone-platform=x11 unless it has it (src/main/linuxRendering.ts).
+const args = [`--remote-debugging-port=${port}`, ...(process.platform === 'linux' ? ['--no-sandbox', '--ozone-platform=x11'] : [])]
 const child = spawn(exe, args, { env: { ...process.env, MOUSSE_HOME: home, ELECTRON_ENABLE_LOGGING: '1' }, stdio: ['ignore', 'pipe', 'pipe'] })
 let output = ''
 child.stdout.on('data', (b) => { output = (output + b).slice(-8000) })

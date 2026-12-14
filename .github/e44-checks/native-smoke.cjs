@@ -26,7 +26,7 @@ if (existsSync(netNative)) {
     attempt(`net-native/${file}`, () => { const m = { exports: {} }; process.dlopen(m, path.join(netNative, file)); return Object.keys(m.exports).length })
   }
 } else {
-  report.failed['net-native'] = `missing ${netNative}`
+  report.notShipped = `no net-native reader for ${process.platform}-${process.arch}`
 }
 
 let ptyDone

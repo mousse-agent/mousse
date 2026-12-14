@@ -6,8 +6,11 @@ on:
   workflow_dispatch:
     inputs:
       only:
-        description: all, profile for the profile rollback check alone, or electron for the Electron tests
+        description: all, profile for the profile rollback check alone, electron for the Electron tests, or smoke to smoke-start the packages of run package-run
         default: all
+      package-run:
+        description: the run whose packages a smoke-only run starts
+        default: ''
 
 permissions:
   contents: read
@@ -26,7 +29,10 @@ jobs:
   smoke:
     name: Smoke start (${{ matrix.name }})
     needs: package
-    if: ${{ !cancelled() && inputs.only == 'all' }}
+    if: ${{ !cancelled() && (inputs.only == 'all' || inputs.only == 'smoke') }}
+    permissions:
+      contents: read
+      actions: read
     strategy:
       fail-fast: false
       matrix:
@@ -52,6 +58,8 @@ jobs:
         with:
           name: ${{ matrix.artifact }}
           path: artifacts
+          run-id: ${{ inputs.package-run || github.run_id }}
+          github-token: ${{ github.token }}
       - name: Install a display (Linux)
         if: runner.os == 'Linux'
         run: |
@@ -82,7 +90,7 @@ jobs:
 
   profile-rollback:
     name: Browser profile rollback (${{ matrix.runner }})
-    if: inputs.only != 'electron'
+    if: inputs.only == 'all' || inputs.only == 'profile'
     strategy:
       fail-fast: false
       matrix:
