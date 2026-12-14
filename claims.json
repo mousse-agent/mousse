@@ -124,6 +124,17 @@
       "expiresAt": "2026-12-13T20:37:34.433Z"
     },
     {
+      "task": "issue-3033-shared-side-panel",
+      "session": "animatrix-k-f792e2",
+      "machine": "animatrix-k",
+      "branch": "issue-3033-shared-side-panel",
+      "paths": [
+        "src/renderer/App.tsx"
+      ],
+      "claimedAt": "2026-12-14T19:33:06.063Z",
+      "expiresAt": "2026-12-14T21:33:06.063Z"
+    },
+    {
       "task": "issue-3164-incognito-desktop",
       "session": "animatrix-k-a0378f",
       "machine": "animatrix-k",
