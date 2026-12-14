@@ -430,6 +430,12 @@ export class WatchedBrowser {
   /** The followed tab's open dialog and file picker. */
   private dialog?: WatchedBrowserDialog
   private chooser?: WatchedBrowserChooser
+  /**
+   * Which picker the page shows now: a number that moves each time a picker opens (after none, or on another tab or
+   * page). A choice made for one picker (`chooseFiles` `chooser`) never answers a later one.
+   */
+  private chooserSeq = 0
+  private chooserAt?: number
   /** The field that has the keyboard in the followed tab, as its last update said. */
   private focus?: WatchedBrowserFocus
   private readonly now: () => number
@@ -696,7 +702,16 @@ export class WatchedBrowser {
    * file). Answers a one-time token the view sends as its `files` input; only the latest one counts,
    * and none outlives the hold. The paths are never logged.
    */
-  async chooseFiles(viewId: string, holdId: string, paths: string[], connectionId = 'local', release?: () => unknown): Promise<{ token: string; count: number }> {
+  /**
+   * `chooser`: the picker the person saw when they opened their file dialog (`chooserId`). The files go only to that
+   * picker: one that closed, or was replaced by another while the dialog was open, refuses them (and their staged copy
+   * is released). Without it (an older view), the picker open now takes them, as before.
+   */
+  async chooseFiles(viewId: string, holdId: string, paths: string[], connectionId = 'local', release?: () => unknown, options: { chooser?: number } = {}): Promise<{ token: string; count: number }> {
+    if (options.chooser !== undefined && options.chooser !== this.chooserAt) {
+      try { void Promise.resolve(release?.()).catch(() => undefined) } catch { /* the folder's sweep removes it */ }
+      throw new BrowserAutomationError({ code: 'not_actionable', message: 'The page is no longer asking for those files. Choose them again.' })
+    }
     const hold = this.filesHold(viewId, holdId, paths.length, connectionId)
     // The picker the files are for: this tab and page, as they are when the choice starts.
     const tabId = hold.tabId
@@ -711,7 +726,7 @@ export class WatchedBrowser {
     if (total > MAX_WATCHED_BROWSER_FILES_BYTES) throw new BrowserAutomationError({ code: 'too_large', message: WATCHED_BROWSER_FILES_LIMIT_TEXT })
     // The hold may have ended, or moved to another tab or page, while the files were looked at.
     if (this.hold !== hold) throw holdEnded()
-    if (hold.tabId !== tabId || this.page !== page || !this.chooser) {
+    if (hold.tabId !== tabId || this.page !== page || !this.chooser || (options.chooser !== undefined && options.chooser !== this.chooserAt)) {
       try { void Promise.resolve(release?.()).catch(() => undefined) } catch { /* the folder's sweep removes it */ }
       throw new BrowserAutomationError({ code: 'not_actionable', message: 'The page is no longer asking for a file.' })
     }
@@ -728,6 +743,11 @@ export class WatchedBrowser {
    * page asks for files on its tab, and takes that many. Files sent from another computer are checked with it before
    * they are kept here; `chooseFiles` checks again.
    */
+  /** The picker the page shows now (see `chooseFiles` `chooser`); undefined when none asks. */
+  get chooserId(): number | undefined {
+    return this.chooser ? this.chooserAt : undefined
+  }
+
   checkFiles(viewId: string, holdId: string, count: number, connectionId = 'local'): void {
     this.filesHold(viewId, holdId, count, connectionId)
   }
@@ -1106,6 +1126,7 @@ export class WatchedBrowser {
     this.focus = undefined
     this.dialog = undefined
     this.chooser = undefined
+    this.chooserAt = undefined
     this.cursor = undefined
     this.loading = false
     this.behind = false
@@ -1550,6 +1571,8 @@ export class WatchedBrowser {
     this.dialog = update.dialog
     // The picker closed (answered, cancelled, or its page went): files chosen for it are dropped.
     if (this.chooser && !update.chooser && this.hold) dropFiles(this.hold)
+    if (update.chooser && (!this.chooser || this.chooserAt === undefined || update.page !== this.page)) this.chooserAt = ++this.chooserSeq
+    if (!update.chooser) this.chooserAt = undefined
     this.chooser = update.chooser
     this.focus = update.focus
     const dialog = JSON.stringify(update.dialog ?? null)

@@ -106,4 +106,66 @@ describe.skipIf(!chrome.ok)('a pilot page\'s file picker', () => {
     // The choice made before the move is not given to A's picker either: it is gone.
     expect(await send([{ kind: 'files', token: pending.token }])).not.toContain('applied')
   }, 90_000)
+
+  it('a file dialog answered late goes only to the picker it was opened for; a cancelled or replaced picker drops choices and copies', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'mousse-host-files-late-'))
+    const workerArtifactRoot = join(root, 'worker-artifacts')
+    await mkdir(workerArtifactRoot)
+    const sample = join(root, 'sample.txt')
+    await writeFile(sample, 'synthetic sample\n')
+    const broker = new BrowserBroker({ profileRoot: root, browserRoot: MANAGED_BROWSER_ROOT, artifactRoot: workerArtifactRoot, policy: createAllowHttpPolicy(), transport: 'in-process' })
+    await broker.start()
+    const site = await startFixtureSite()
+    const browser = new MmsBrowserService({ profileId, profileRoot: root, workerArtifactRoot, artifacts: new BrowserArtifactService({ profileId, profileRoot: root, workerArtifactRoot }),
+      installationBrowserRoot: MANAGED_BROWSER_ROOT, threadExists: (threadId) => threadId === THREAD, createManagedBackend: () => broker,
+      views: { computerName: 'Studio' }, ...hostBrowserPilotFromEnv({ MOUSSE_HOST_BROWSER_PILOT_THREADS: THREAD }) })
+    cleanups.push(async () => { await browser.dispose(); await broker.close(); await site.close(); await rm(root, { force: true, recursive: true }) })
+    const views = browser.views
+    const conn = 'local-desk'
+    const view = 'view-desk'
+    const opened = await views.tab(THREAD, view, { op: 'new', url: `${site.origin}/upload.html` }, conn)
+    const holdId = opened.hold!.id
+    const events: ThreadBrowserFrameEvent[] = []
+    await views.watch(THREAD, 'w1', { width: 960, fps: 15, connectionId: conn, viewId: view, emit: async (event) => void events.push(event) })
+    await expect.poll(() => events.some((event) => event.frame), { timeout: 15_000 }).toBe(true)
+    let seq = 0
+    const send = async (inputs: WatchedBrowserInput[]) => {
+      const picture = events.filter((event) => event.frame).at(-1)!.frame!.id
+      return (await views.send(THREAD, view, holdId, inputs.map((input) => ({ seq: ++seq, picture, input })), conn)).acks.map((ack) => ack.status)
+    }
+    const picker = () => views.chooserOf(THREAD, view, conn)
+    let released = 0
+    const release = () => { released += 1 }
+
+    // A chosen token, then the person cancels the page's picker: the token is gone and its copy released.
+    await send(press(60, 12))
+    await expect.poll(picker, { timeout: 5_000 }).toBeDefined()
+    const chosen = await views.chooseFiles(THREAD, view, holdId, [sample], conn, release)
+    expect(await send([{ kind: 'files' }])).toEqual(['applied'])
+    await expect.poll(picker, { timeout: 5_000 }).toBeUndefined()
+    expect(released).toBe(1)
+    expect(await send([{ kind: 'files', token: chosen.token }])).not.toContain('applied')
+
+    // The person opens their file dialog for picker 1 (a fake dialog that answers late, as main's does).
+    await send(press(60, 12))
+    await expect.poll(picker, { timeout: 5_000 }).toBeDefined()
+    const seen = picker()!
+    let answer!: (paths: string[]) => void
+    const dialog = new Promise<string[]>((resolve) => { answer = resolve })
+    const late = dialog.then((paths) => views.chooseFiles(THREAD, view, holdId, paths, conn, release, { chooser: seen }))
+    // Meanwhile that picker closes and the page asks again: another picker.
+    expect(await send([{ kind: 'files' }])).toEqual(['applied'])
+    await expect.poll(picker, { timeout: 5_000 }).toBeUndefined()
+    await send(press(60, 12))
+    await expect.poll(picker, { timeout: 5_000 }).toBeDefined()
+    expect(picker()).not.toBe(seen)
+    // The dialog answers now: refused, its copy released, nothing given to the new picker.
+    answer([sample])
+    await expect(late).rejects.toMatchObject({ code: 'not_actionable' })
+    expect(released).toBe(2)
+    // The same choice for the picker shown now goes through.
+    const current = await views.chooseFiles(THREAD, view, holdId, [sample], conn, release, { chooser: picker() })
+    expect(await send([{ kind: 'files', token: current.token }])).toEqual(['applied'])
+    expect(released).toBe(2)
+  }, 90_000)
 })

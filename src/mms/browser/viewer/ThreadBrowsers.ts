@@ -224,8 +224,13 @@ export class ThreadBrowsers {
     return this.stateFor(threadId, connectionId, viewId).viewer.send(viewId, holdId, inputs, connectionId)
   }
 
-  async chooseFiles(threadId: string, viewId: string, holdId: string, paths: string[], connectionId: string, release?: () => unknown): Promise<{ token: string; count: number }> {
-    return this.stateFor(threadId, connectionId, viewId).viewer.chooseFiles(viewId, holdId, paths, connectionId, release)
+  async chooseFiles(threadId: string, viewId: string, holdId: string, paths: string[], connectionId: string, release?: () => unknown, options: { chooser?: number } = {}): Promise<{ token: string; count: number }> {
+    return this.stateFor(threadId, connectionId, viewId).viewer.chooseFiles(viewId, holdId, paths, connectionId, release, options)
+  }
+
+  /** The picker a view's page shows now (`WatchedBrowser.chooserId`), for a file dialog opened for it. */
+  chooserOf(threadId: string, viewId: string, connectionId: string): number | undefined {
+    return this.stateFor(threadId, connectionId, viewId).viewer.chooserId
   }
 
   /** Throws unless `count` files may be chosen for the page's picker under this hold now (`WatchedBrowser.checkFiles`). */
