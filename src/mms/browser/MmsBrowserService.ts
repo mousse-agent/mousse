@@ -22,7 +22,8 @@ import { createAllowHttpPolicy } from './defaultPorts'
 import { BrowserAutomationError, BrowserSessionManager, type BrowserSignInSecrets } from './automation/BrowserSessionManager'
 import { BrowserToolDispatcher } from './automation/BrowserToolDispatcher'
 import { ManagedBrowserWorkflowAdapter } from './automation/BrowserWorkflowAdapter'
-import { HostBrowserTabs, type HostBrowserTabsOptions } from './host/HostBrowserTabs'
+import { HostBrowserTabs, type HostBrowserOwner, type HostBrowserTabsOptions } from './host/HostBrowserTabs'
+import { HostAgentSessions, HostViewSessions } from './host/hostAdapters'
 import { ThreadBrowsers, type ThreadBrowsersOptions } from './viewer/ThreadBrowsers'
 import {
   AttachedBrowserConnectionBackend,
@@ -160,6 +161,11 @@ export class MmsBrowserService {
   readonly views: ThreadBrowsers
   /** The host browser tabs pilot; undefined unless `hostBrowserPilot` was given. */
   readonly hostTabs?: HostBrowserTabs
+  /** The pilot's agent tools: the same argument checks as every browser tool, over the pilot's tabs. */
+  private readonly hostTools?: BrowserToolDispatcher
+  /** Pilot owners by id, with the thread whose views show them; and each thread's view adapter. */
+  private readonly hostOwners = new Map<string, string>()
+  private readonly hostViews = new Map<string, HostViewSessions>()
   private readonly live = new Map<string, LiveAttachment>()
   private readonly byUiTab = new Map<string, string>()
   private readonly byConnection = new Map<string, Set<string>>()
@@ -207,7 +213,16 @@ export class MmsBrowserService {
       dropUploads: (scope) => this.artifacts.dropUploads(scope)
     })
     if (options.hostBrowserPilot) {
-      this.hostTabs = new HostBrowserTabs({ profileId: options.profileId, broker: this.router, ...options.hostBrowserPilot })
+      const pilot = options.hostBrowserPilot
+      this.hostTabs = new HostBrowserTabs({ profileId: options.profileId, broker: this.router, ...pilot,
+        // The views of the owner's thread re-read its tabs.
+        onChanged: (ownerId, revision) => {
+          const threadId = this.hostOwners.get(ownerId)
+          if (threadId) this.views?.hostChanged(threadId)
+          pilot.onChanged?.(ownerId, revision)
+        } })
+      const agents = new HostAgentSessions(this.hostTabs, (threadId) => this.hostOwnerOf(threadId))
+      this.hostTools = new BrowserToolDispatcher({ sessions: agents.asSessions() })
     }
     this.tools = new BrowserToolDispatcher({ sessions: this.sessions,
       requestHuman: ({ context, request }) => this.sessions.requestHuman(context, request) })
@@ -217,6 +232,33 @@ export class MmsBrowserService {
     this.workflow = new ManagedBrowserWorkflowAdapter({
       invoke: (name, args, context) => this.dispatch(context, name, args)
     } as BrowserToolDispatcher)
+  }
+
+  /**
+   * The pilot owner of a thread, when the pilot admits it: a bot's home thread (the profile says so, never a display
+   * flag or a creator) owns its bot's browser; any other thread its own. A bot's work threads are kept separate until
+   * a trusted association exists.
+   */
+  hostOwnerOf(threadId: string): HostBrowserOwner | undefined {
+    if (!this.hostTabs || !this.options.threadExists(threadId)) return undefined
+    const ownerId = `${this.options.isBotHomeThread?.(threadId) === true ? 'bot' : 'thread'}_${threadId}`
+    if (ownerId.length > 160 || !this.options.hostBrowserPilot?.isPilotOwner(ownerId)) return undefined
+    this.hostOwners.set(ownerId, threadId)
+    return { ownerId, threadId }
+  }
+
+  /** The views' adapter for a pilot thread's browser (`ThreadBrowsers`); undefined for every other thread. */
+  hostView(threadId: string): HostViewSessions | undefined {
+    const owner = this.hostOwnerOf(threadId)
+    if (!owner || !this.hostTabs) return undefined
+    let view = this.hostViews.get(threadId)
+    if (!view) { view = new HostViewSessions(this.hostTabs, owner, this.options.profileId); this.hostViews.set(threadId, view) }
+    return view
+  }
+
+  /** A run ended (any final status): its pilot grant goes; its pages stay open. Nothing for other browsers. */
+  async runEnded(runId: string): Promise<void> {
+    await this.hostTabs?.endRun(runId)
   }
 
   /** Where the managed browser keeps a persistent workspace's profile (its sign-ins and site data). */
@@ -267,6 +309,8 @@ export class MmsBrowserService {
     this.assertActive()
     try {
       await this.requestAccess(context.execution, context.signal)
+      // A run of a pilot owner's thread uses the host browser's tabs (its run grant and the turn's policy decide each call).
+      if (this.hostTools && context.execution.runId && this.hostOwnerOf(context.execution.threadId)) return await this.hostTools.invoke(name, args, context)
       const target = this.resolveTarget(context)
       const signal = context.signal
       const invoke = (held?: AbortSignal): Promise<BrowserToolResult> => this.tools.invoke(name, args, { ...context, target, signal: held ? (signal ? AbortSignal.any([signal, held]) : held) : signal })
