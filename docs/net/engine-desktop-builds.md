@@ -98,7 +98,12 @@ shows no publisher.
 An installed app also checks its helper: when the helper's hello names a build other than `ENGINE_COMMIT` beside it,
 the switch turns off and reads "Networking helper doesn't match this app".
 
-Mousse Plus over the engine (Phase 4) is off by default and stays on the old networking; `MOUSSE_NET_ENGINE_PLUS=1` turns it on.
+Mousse Plus over the engine (Phase 4) is on. The service starts the helper with `MOUSSE_NET_PLUS_URL=https://mousse.work`;
+a different origin in the app's environment (staging, or `http://127.0.0.1:<port>` for a local stand-in with a debug
+helper) is passed on instead, `off` starts the helper without Plus, and a value the helper would refuse falls back to
+the default so the helper still starts. A helper named by `MOUSSE_NET_HELPER` gets the variable only when it is set,
+since an older helper refuses to start on it. Sign-in pages on `https://dash.mousse.work` are accepted; with another Plus
+address, list its website in `MOUSSE_NET_ENGINE_PLUS_WEB_ORIGINS`. `MOUSSE_NET_ENGINE_PLUS=0` hides Plus in the app.
 
 Direct QUIC (Phase 7) is on: from engine v1.4.2 the helper runs it by default, and the service starts the helper with
 no `MOUSSE_NET_QUIC`. A session that starts through a relay can then move to a UDP path punched through both routers,

@@ -57,43 +57,61 @@ export function linkResultText(result: string | undefined): string | undefined {
   }
 }
 
+/** The plan as the account row says it. An account with no plan is on the free allowance. */
 const PLAN_TEXT: Record<string, string> = {
-  active: 'Active',
-  past_due: 'Payment due',
-  cancelled: 'Cancelled',
-  none: 'No plan'
+  active: 'Plus',
+  past_due: 'Plus · payment due',
+  cancelled: 'Plus · cancelled',
+  none: 'Free'
 }
 
-/** "Plus · Active · renews 3 Dec". */
+const shortDate = (secs: number): string =>
+  new Date(secs * 1000).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })
+
+/** "Free", "Plus · renews 3 Dec". */
 export function planLine(plus: NetEnginePlus): string {
-  const parts = ['Plus', PLAN_TEXT[plus.plan ?? ''] ?? 'Signed in']
-  if (plus.periodEndsAt && plus.plan === 'active')
-    parts.push(
-      `renews ${new Date(plus.periodEndsAt * 1000).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}`
-    )
+  const parts = [PLAN_TEXT[plus.plan ?? ''] ?? 'Signed in']
+  if (plus.periodEndsAt && plus.plan === 'active') parts.push(`renews ${shortDate(plus.periodEndsAt)}`)
   return parts.join(' · ')
 }
 
-/** "1.2 GB of 50.00 GB left". */
-export function poolLine(pool: NetEnginePlusPool | undefined): string | undefined {
-  if (!pool || pool.available === undefined) return undefined
+/** At this share of an allowance used, its line turns amber. */
+export const USAGE_WARN_SHARE = 0.8
+
+/** What is used of one allowance: "120 MB of 1 GB used" (`warn` from 80%), or what is left when Plus sends no use. */
+export function poolLine(
+  pool: NetEnginePlusPool | undefined
+): { line: string; warn: boolean } | undefined {
+  if (!pool) return undefined
+  // Only a reported use counts: what is available also leaves out bytes held for transfers under way.
+  if (pool.allowance && pool.used !== undefined)
+    return {
+      line: `${formatBytes(pool.used)} of ${formatBytes(pool.allowance)} used`,
+      warn: pool.used >= pool.allowance * USAGE_WARN_SHARE
+    }
+  if (pool.available === undefined) return undefined
   const left = formatBytes(pool.available)
-  return pool.allowance ? `${left} of ${formatBytes(pool.allowance)} left` : `${left} left`
+  return { line: pool.allowance ? `${left} of ${formatBytes(pool.allowance)} left` : `${left} left`, warn: false }
 }
 
-/** One class on the paid relay: "about 2h left", "paused", "not funded". */
+/** "Allowance resets 1 Jan": when the allowances start again. */
+export function resetLine(plus: NetEnginePlus): string | undefined {
+  return plus.usageResetsAt ? `Allowance resets ${shortDate(plus.usageResetsAt)}` : undefined
+}
+
+/** One class on the Plus relay: "about 2h left", "paused", "used up". */
 export function relayClassLine(cls: NetEngineRelayClass | undefined): string | undefined {
   if (!cls) return undefined
   if (cls.state === 'paused') return 'paused'
-  if (cls.state === 'unfunded') return 'not funded'
+  if (cls.state === 'unfunded') return 'used up'
   return cls.lastsSecs !== undefined
     ? `about ${formatDurationShort(cls.lastsSecs * 1000)} left`
     : `${formatBytes(cls.bytesLeft)} left`
 }
 
 /**
- * The status lines under Plus: the top-up line when a balance is spent, the paused-copies line, and the outage
- * line. Lines only; nothing here asks the user anything (design I.3).
+ * The status lines under Plus: an allowance used up, the paused-copies line, and the outage line. Lines only;
+ * nothing here asks the user anything (design I.3).
  */
 export function plusNotices(plus: NetEnginePlus): Array<{ line: string; detail?: string }> {
   const out: Array<{ line: string; detail?: string }> = []
@@ -102,19 +120,19 @@ export function plusNotices(plus: NetEnginePlus): Array<{ line: string; detail?:
   const bulk = relay?.bulk
   if (interactive?.refillError === 'balance_empty' || (plus.interactive?.debt ?? 0) > 0)
     out.push({
-      line: 'Typing balance used up. Top up on the Plus website.',
+      line: 'Typing allowance used up for this period.',
       detail:
-        'Typing over the paid relay stops until you top up. The local network and your own addresses still work.'
+        'Typing over the Plus relay waits until the allowance resets. The local network and your own addresses still work.'
     })
   if (bulk?.refillError === 'allowance_used')
     out.push({
       line: 'Copy allowance used up for this period.',
       detail:
-        'Copies over the paid relay wait until the next period. The local network still works.'
+        'Copies over the Plus relay wait until the allowance resets. The local network still works.'
     })
   if (bulk?.state === 'paused')
     out.push({
-      line: 'Copies over the paid relay are paused.',
+      line: 'Copies over the Plus relay are paused.',
       detail:
         'They resume on their own when more data is available, or finish over the local network.'
     })

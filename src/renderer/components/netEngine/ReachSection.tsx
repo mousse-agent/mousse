@@ -405,6 +405,7 @@ function OwnRelayRows({ relays, onChanged }: { relays: NetEngineRelays; onChange
   return (
     <>
       <SettingsRow
+        anchor="devices-own-relay"
         title="Your own relay"
         description={
           relays.available ? (

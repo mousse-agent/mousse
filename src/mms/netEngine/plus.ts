@@ -9,6 +9,7 @@ import type {
 import { helperCode } from './helper/appChannel'
 import type { EngineHelper } from './helper/connections'
 import { engineLimits } from './limits'
+import { DEFAULT_PLUS_WEB_ORIGIN } from './plusAddress'
 
 type Json = Record<string, unknown>
 
@@ -29,26 +30,28 @@ export const PLUS_WRONG_PAGE = "Plus named a sign-in page that isn't on its addr
 
 /**
  * The setting naming the Plus website's origins when they differ from the Plus address: `https://host[:port]`
- * entries separated by commas. Unset (the default) means the Plus address only; an entry that is not a bare
- * `https` origin is ignored.
+ * entries separated by commas. Unset (the default) means the Plus address and the default Plus website
+ * (`https://dash.mousse.work`); an entry that is not a bare `https` origin is ignored.
  */
 export const PLUS_WEB_ORIGINS_VARIABLE = 'MOUSSE_NET_ENGINE_PLUS_WEB_ORIGINS'
 
 /**
- * The switch for Mousse Plus over the networking engine (Phase 4). Off by default: until the Plus server is set up
- * for the engine, Plus stays on the old networking, and the engine sends the helper no Plus request, ignores its
- * Plus events and shows no Plus state. `1` turns it on.
+ * The switch for Mousse Plus over the networking engine (Phase 4). On by default, now that the Plus server serves
+ * the engine. `0` turns it off: the engine then sends the helper no Plus request, ignores its Plus events and shows
+ * no Plus state.
  */
 export const ENGINE_PLUS_VARIABLE = 'MOUSSE_NET_ENGINE_PLUS'
 
 /** Whether Mousse Plus goes through the networking engine (`ENGINE_PLUS_VARIABLE`). */
 export const enginePlusOn = (env: NodeJS.ProcessEnv = process.env): boolean =>
-  env[ENGINE_PLUS_VARIABLE] === '1'
+  env[ENGINE_PLUS_VARIABLE]?.trim() !== '0'
 
 /** The listed Plus website origins (`PLUS_WEB_ORIGINS_VARIABLE`), https only. */
 export function plusWebOrigins(env: NodeJS.ProcessEnv = process.env): Set<string> {
+  const listed = env[PLUS_WEB_ORIGINS_VARIABLE]
+  if (listed === undefined) return new Set([DEFAULT_PLUS_WEB_ORIGIN])
   const origins = new Set<string>()
-  for (const entry of (env[PLUS_WEB_ORIGINS_VARIABLE] ?? '').split(',')) {
+  for (const entry of listed.split(',')) {
     const text = entry.trim().replace(/\/$/, '')
     if (!text) continue
     try {
@@ -83,6 +86,7 @@ function pool(value: unknown): NetEnginePlus['bulk'] {
   if (!p) return undefined
   return {
     ...(num(p.allowance) !== undefined ? { allowance: num(p.allowance) } : {}),
+    ...(num(p.used) !== undefined ? { used: num(p.used) } : {}),
     ...(num(p.available) !== undefined ? { available: num(p.available) } : {}),
     ...(num(p.debt) ? { debt: num(p.debt) } : {})
   }
@@ -141,7 +145,7 @@ function plusError(error: unknown): NetError {
  */
 export class EnginePlus {
   private plus?: NetEnginePlus
-  /** The paid relay as the helper last said; shown once `plus.status` has said whether this computer is signed in. */
+  /** The Plus relay as the helper last said; shown once `plus.status` has said whether this computer is signed in. */
   private relay?: NetEnginePlus['relay']
   /** The Plus address the helper uses (`plus.status`'s `url`): a sign-in page must be on it. */
   private origin?: string
@@ -226,6 +230,7 @@ export class EnginePlus {
       ...(num(account?.period_ends_at) ? { periodEndsAt: num(account?.period_ends_at) } : {}),
       ...(pool(usage?.bulk) ? { bulk: pool(usage?.bulk) } : {}),
       ...(pool(usage?.interactive) ? { interactive: pool(usage?.interactive) } : {}),
+      ...(num(usage?.period_ends_at) ? { usageResetsAt: num(usage?.period_ends_at) } : {}),
       ...(num(reply.unreachable_since) ? { unreachableSince: num(reply.unreachable_since) } : {}),
       ...(relay ? { relay } : {})
     }
@@ -265,7 +270,7 @@ export class EnginePlus {
         return this.setRelay({ ...(interactive ? { interactive } : {}), ...(bulk ? { bulk } : {}) })
       }
       case 'plus.relay.paused': {
-        // Copies over the paid relay pause and resume on their own; the window shows a line, never a prompt.
+        // Copies over the Plus relay pause and resume on their own; the window shows a line, never a prompt.
         const relay = { ...this.relay }
         const cls =
           event.class === 'bulk'
@@ -300,7 +305,7 @@ export class EnginePlus {
     }
   }
 
-  /** The paid relay's state; it shows with the Plus state, never in place of it (nothing here says signed in). */
+  /** The Plus relay's state; it shows with the Plus state, never in place of it (nothing here says signed in). */
   private setRelay(relay: NonNullable<NetEnginePlus['relay']>): void {
     this.relay = relay
     if (this.plus) this.plus = { ...this.plus, relay }

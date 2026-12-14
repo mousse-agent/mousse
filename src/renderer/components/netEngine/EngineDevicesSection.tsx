@@ -29,7 +29,7 @@ import { phonesBlocked } from '../../lib/plusEnrollment'
 import { openSettingsSection, takePendingDevice } from '../../lib/settingsNavigation'
 import { useAppStore } from '../../stores/appStore'
 import { useUpdateStore } from '../../stores/updateStore'
-import { useMousseIdAvailable, useMousseIdStore } from '../../stores/mousseIdStore'
+import { mousseIdSignedIn, useMousseIdAvailable, useMousseIdStore } from '../../stores/mousseIdStore'
 import { DeviceLimitsDialog } from '../devices/DeviceLimitsDialog'
 import { EditorSshSettings } from '../devices/EditorSshSettings'
 import { UndoSetupDialog, UpdateRemoteDialog } from '../devices/SshRecordDialogs'
@@ -127,6 +127,21 @@ function orList(names: string[]): string {
 /** A computer behind: Update (or Check again), and where to update it when not from here. */
 type RowUpdate = { control?: ReactNode; hint?: ReactNode }
 
+
+/**
+ * Where Mousse ID (legacy) sits on Settings → Devices. Mousse Plus leads once the helper has it; Mousse ID then shows
+ * only while this computer is signed in to it, under the devices, so it can still be managed and signed out of.
+ * Without Plus it keeps the top, as before.
+ */
+export function mousseIdPlacement(state: {
+  available: boolean
+  plusFirst: boolean
+  signedIn: boolean
+}): 'top' | 'below' | 'hidden' {
+  if (!state.available) return 'hidden'
+  if (!state.plusFirst) return 'top'
+  return state.signedIn ? 'below' : 'hidden'
+}
 
 /**
  * Settings → Devices (design §7): one Networking switch, the devices on the left and the chosen one on the right
@@ -1044,15 +1059,24 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
     element?.focus()
   }
 
+  const plusFirst = !!status?.on && !!status.plus?.configured
+  const placement = mousseIdPlacement({
+    available: mousseId,
+    plusFirst,
+    signedIn: mousseIdSignedIn(plus) || !!plus?.configured || !!plus?.reconnecting || lapsed
+  })
+  const mousseIdAccount =
+    placement !== 'hidden' ? (
+      <MousseIdAccount onSetUp={focusSetUp} lapsed={lapsed}>
+        {reconnectingNote}
+      </MousseIdAccount>
+    ) : (
+      lapsed && <SettingsGroup className="devices-group">{reconnectingNote}</SettingsGroup>
+    )
+
   return (
     <>
-      {mousseId ? (
-        <MousseIdAccount onSetUp={focusSetUp} lapsed={lapsed}>
-          {reconnectingNote}
-        </MousseIdAccount>
-      ) : (
-        lapsed && <SettingsGroup className="devices-group">{reconnectingNote}</SettingsGroup>
-      )}
+      {plusFirst ? <EnginePlusGroup status={status} read={read} /> : mousseIdAccount}
 
       <div className="prov-page engine-devices" data-settings-anchor="devices-list">
         <div className="prov-toolbar">
@@ -1127,9 +1151,7 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
       {/* Invitations stay open after their dialog closes: each with Copy, Revoke and its Allow. */}
       {status && <ActiveInvites status={status} onChanged={read} />}
 
-      {status && (
-        <EnginePlusGroup status={status} read={read} />
-      )}
+      {plusFirst && mousseIdAccount}
 
       <SettingsAdvanced>
         <EditorSshSettings />
