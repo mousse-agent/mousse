@@ -4,7 +4,7 @@ import { filesEntryReference } from '../utils/fileReference'
 import { useFileWorkspaceStore } from '../stores/filesStore'
 import { closeFileTab, fileTabRoot, useFileTabStatus } from '../services/fileTabs'
 import { useActiveFileWorkspace } from '../hooks/useActiveFileWorkspace'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { createPortal } from 'react-dom'
 import type { MainView } from '../../shared/types'
 import { BrowserTab, ChevronLeft, FileText, FolderOpen, GitCompare, GitPullRequest, Globe, LayoutGrid, MessagesSquare, Plus, RowSubagent, Terminal, X } from '../lib/icons'
@@ -70,6 +70,9 @@ function ThreadViewTabs() {
   const [menuOpen, setMenuOpen] = useState(false)
   const [menuPosition, setMenuPosition] = useState({ top: 0, left: 0 })
   const addRef = useRef<HTMLDivElement>(null)
+  const stripRef = useRef<HTMLElement>(null)
+  // The tab being closed while focus was in it: once it is gone, focus goes to the tab shown next.
+  const closingKey = useRef<string | null>(null)
   const addButtonRef = useRef<HTMLButtonElement>(null)
   const menuRef = useRef<HTMLDivElement>(null)
   const closeMenu = useCallback(() => {
@@ -141,8 +144,6 @@ function ThreadViewTabs() {
       window.removeEventListener('resize', onResize)
     }
   }, [menuOpen, closeMenu])
-
-  if (items.length === 0) return null
 
   const select = async (item: SurfaceTabItem) => {
     // The open side chat's tab, shown: back to the list.
@@ -261,10 +262,63 @@ function ThreadViewTabs() {
     if (item) void select(item)
   }
 
+  const tabSelect = (key: string) =>
+    [...(stripRef.current?.querySelectorAll<HTMLElement>('[data-tab-key]') ?? [])]
+      .find((element) => element.dataset.tabKey === key)?.querySelector<HTMLButtonElement>('.main-view-tab-select')
+  const activeKey = items.find((item) => active(item))?.key
+  // Files and documents close with Delete; a terminal or browser is not closed by a stray key.
+  const closesWithDelete = (item: SurfaceTabItem) => (item.view === 'files' || item.view === 'documents') && Boolean(item.resourceId)
+  const closeFocused = (item: SurfaceTabItem) => {
+    closingKey.current = item.key
+    close(item)
+  }
+  const itemKeys = items.map((item) => item.key).join('\n')
+
+  useLayoutEffect(() => {
+    const key = closingKey.current
+    if (!key || itemKeys.split('\n').includes(key)) return
+    closingKey.current = null
+    const next = activeKey ? tabSelect(activeKey) : undefined
+    if (next) next.focus()
+    else stripRef.current?.focus()
+  }, [itemKeys, activeKey])
+
+  // Keep the shown tab in view (an applet opened from the transcript) by scrolling the strip only, without moving focus.
+  useEffect(() => {
+    const strip = stripRef.current
+    const tab = activeKey ? tabSelect(activeKey)?.parentElement : undefined
+    if (!strip || !tab) return
+    const outer = strip.getBoundingClientRect()
+    const inner = tab.getBoundingClientRect()
+    if (inner.left < outer.left) strip.scrollLeft -= outer.left - inner.left
+    else if (inner.right > outer.right) strip.scrollLeft += inner.right - outer.right
+  }, [activeKey])
+
+  // Arrow keys, Home and End move between the tabs and show the one reached; Delete closes a file or document.
+  const onTabKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>, index: number) => {
+    const last = items.length - 1
+    const target = event.key === 'ArrowRight' ? (index === last ? 0 : index + 1)
+      : event.key === 'ArrowLeft' ? (index === 0 ? last : index - 1)
+      : event.key === 'Home' ? 0
+      : event.key === 'End' ? last
+      : null
+    if (target !== null) {
+      event.preventDefault()
+      const item = items[target]!
+      void select(item)
+      tabSelect(item.key)?.focus()
+    } else if (event.key === 'Delete' && closesWithDelete(items[index]!)) {
+      event.preventDefault()
+      closeFocused(items[index]!)
+    }
+  }
+
+  if (items.length === 0) return null
+
   return (
     <div className="header">
-    <nav className="main-view-tabs" aria-label="Main area view">
-      {items.map((item) => {
+    <nav ref={stripRef} className="main-view-tabs" aria-label="Main area view" tabIndex={-1}>
+      {items.map((item, index) => {
         const document = item.view === 'documents' ? documents.find((tab) => tab.id === item.resourceId) : undefined
         // A document says what it is, as the Documents view's own strip did: an applet, a turn's diff, or Markdown.
         const Icon = item.everyThread ? BrowserTab : item.back ? ChevronLeft : item.view === 'files' && item.resourceId ? FileText
@@ -276,12 +330,7 @@ function ThreadViewTabs() {
           <div
             key={item.key}
             className={`main-view-tab${selected ? ' active' : ''}${item.back || item.view === 'subagent' ? ' is-side-chat' : ''}${item.view === 'browser' ? ' is-browser' : ''}`}
-            onKeyDown={(event) => {
-              if (item.view === 'files' && item.resourceId && event.key === 'Delete') {
-                event.preventDefault()
-                close(item)
-              }
-            }}
+            data-tab-key={item.key}
             // Middle-click closes a tab; stopping the press keeps Chromium's autoscroll away.
             onMouseDown={item.closable ? (event) => { if (event.button === 1) event.preventDefault() } : undefined}
             onAuxClick={item.closable ? (event) => { if (event.button === 1) close(item) } : undefined}
@@ -301,6 +350,7 @@ function ThreadViewTabs() {
                 event.dataTransfer.setData('text/plain', item.resourceId!)
               } : undefined}
               onClick={() => void select(item)}
+              onKeyDown={(event) => onTabKeyDown(event, index)}
             >
               <Icon size={14} strokeWidth={2} className="main-view-tab-icon" />
               <span className="main-view-tab-label">{item.label}{dirty ? ' •' : ''}</span>

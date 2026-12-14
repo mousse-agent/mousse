@@ -401,3 +401,58 @@ describe('archiving the profile in use', () => {
   })
 })
 
+
+describe('documents in the panel strip', () => {
+  const documentLabels = () => [...host.querySelectorAll('.main-view-tab-label')].map((label) => text(label))
+  const tabButton = (name: string) =>
+    [...host.querySelectorAll<HTMLButtonElement>('.main-view-tab-select')].find((button) => text(button.querySelector('.main-view-tab-label')) === name)!
+  const press = (target: HTMLElement, key: string) => act(() => { target.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true })) })
+  const openDocs = () => {
+    const app = useAppStore.getState()
+    app.openDocument('Notes', '# Notes')
+    app.openDocument('Plan', '# Plan')
+    app.openDocument('Recap', '# Recap')
+    act(() => root.render(createElement(MainViewTabs)))
+  }
+
+  it('moves between documents with the arrow keys, Home and End, showing the one reached', () => {
+    openDocs()
+    expect(documentLabels()).toEqual(['Notes', 'Plan', 'Recap'])
+    const shown = () => text(host.querySelector('.main-view-tab.active .main-view-tab-label'))
+    expect(shown()).toBe('Recap')
+    press(tabButton('Recap'), 'ArrowRight')
+    expect(shown()).toBe('Notes')
+    expect(document.activeElement).toBe(tabButton('Notes'))
+    press(tabButton('Notes'), 'End')
+    expect(shown()).toBe('Recap')
+    press(tabButton('Recap'), 'Home')
+    expect(shown()).toBe('Notes')
+    press(tabButton('Notes'), 'ArrowLeft')
+    expect(shown()).toBe('Recap')
+  })
+
+  it('closes the focused document with Delete and moves focus to the tab shown next', () => {
+    openDocs()
+    tabButton('Recap').focus()
+    press(tabButton('Recap'), 'Delete')
+    expect(documentLabels()).toEqual(['Notes', 'Plan'])
+    const shown = host.querySelector<HTMLButtonElement>('.main-view-tab.active .main-view-tab-select')
+    expect(shown).not.toBeNull()
+    expect(document.activeElement).toBe(shown)
+  })
+
+  it('scrolls the strip to a document shown from elsewhere, without taking focus', () => {
+    openDocs()
+    const strip = host.querySelector<HTMLElement>('.main-view-tabs')!
+    const elsewhere = document.createElement('button')
+    document.body.append(elsewhere)
+    elsewhere.focus()
+    // The strip shows 0–100px; the Notes tab sits at 200–260px, beyond its right edge.
+    strip.getBoundingClientRect = () => ({ left: 0, right: 100, top: 0, bottom: 30, width: 100, height: 30, x: 0, y: 0, toJSON: () => ({}) })
+    tabButton('Notes').parentElement!.getBoundingClientRect = () => ({ left: 200, right: 260, top: 0, bottom: 30, width: 60, height: 30, x: 200, y: 0, toJSON: () => ({}) })
+    const notes = useAppStore.getState().documentTabs.find((tab) => tab.title === 'Notes')!
+    act(() => useAppStore.getState().setActiveDocumentTab(notes.id))
+    expect(strip.scrollLeft).toBe(160)
+    expect(document.activeElement).toBe(elsewhere)
+  })
+})
