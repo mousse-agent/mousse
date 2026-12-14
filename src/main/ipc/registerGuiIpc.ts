@@ -27,6 +27,7 @@ import { CHAT_NETWORK_METHODS } from '../../shared/chatsNetwork'
 import { NET_LOCAL_METHODS } from '../../shared/net/local'
 import { NET_ENGINE_LOCAL_METHODS } from '../../shared/netEngine/local'
 import { asksOf, createInviteAskNotices, INVITE_ASK_IPC } from '../inviteAsks'
+import { ACCOUNT_JOIN_IPC, accountJoinText, createAccountJoinNotices, joinsOf } from '../accountJoins'
 import { BRIDGE_HUB_LOCAL_METHODS } from '../../shared/bridge/types'
 import { BRIDGE_ACTIVITY_METHODS } from '../../shared/bridge/deviceActivity'
 import { BRIDGE_LISTS_METHODS } from '../../shared/bridge/computerProjects'
@@ -652,6 +653,31 @@ export function registerGuiIpc(
       notification.show()
     } catch {
       // A notification is a convenience: Active invites still shows the request.
+    }
+  })
+  /**
+   * A phone joined this profile's Mousse Plus account and can use this computer: a notification, once per join across
+   * every window, never a prompt. A click opens Settings → Devices at Phones on your Plus account.
+   */
+  const accountJoins = createAccountJoinNotices((profileId, join) => {
+    if (!Notification.isSupported()) return
+    try {
+      const notification = new Notification({ title: 'Mousse Plus', body: accountJoinText(join.platform) })
+      notification.on('click', () => {
+        const ofProfile = BrowserWindow.getAllWindows().filter((win) =>
+          !win.isDestroyed() && windows.roleOf(win) !== 'pill' &&
+          guiMms.getWindowBindingForSender(win.webContents.id)?.profileId === profileId)
+        const main = getMainWindow()
+        const win = ofProfile.find((item) => item === main) ?? ofProfile[0] ?? main
+        if (!win || win.isDestroyed()) return
+        if (win.isMinimized()) win.restore()
+        win.show()
+        win.focus()
+        win.webContents.send(ACCOUNT_JOIN_IPC.open, { profileId })
+      })
+      notification.show()
+    } catch {
+      // A notification is a convenience: the phone shows under Phones on your Plus account, marked as new.
     }
   })
   activeGuiMms = guiMms
@@ -1680,6 +1706,8 @@ export function registerGuiIpc(
     if (event.type === 'ui.notify' && (event.data as { kind?: unknown } | null)?.kind === 'net-engine') {
       const asks = asksOf(event.data)
       if (asks) inviteAsks.note(binding.profileId, asks)
+      const joins = joinsOf(event.data)
+      if (joins) accountJoins.note(binding.profileId, joins)
     }
     // Installation events are already bridged by the base session. Personal
     // events, including Default, need this exact window's presentation state.

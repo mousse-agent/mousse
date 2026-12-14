@@ -2011,6 +2011,12 @@ const api = {
         cb(target)
       ipcRenderer.on('netEngine:openInviteAsk', handler)
       return () => ipcRenderer.removeListener('netEngine:openInviteAsk', handler)
+    },
+    /** A "phone joined your Plus account" notification was clicked: open that profile's Phones on your Plus account. */
+    onOpenAccountPhones: (cb: (target: { profileId: string }) => void): (() => void) => {
+      const handler = (_: Electron.IpcRendererEvent, target: { profileId: string }) => cb(target)
+      ipcRenderer.on('netEngine:openAccountPhones', handler)
+      return () => ipcRenderer.removeListener('netEngine:openAccountPhones', handler)
     }
   },
   /** "What's new" after an update (src/main/changelog/whatsNew.ts): the versions to show once, then never again. */
