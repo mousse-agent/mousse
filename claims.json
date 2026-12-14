@@ -14,6 +14,17 @@
       "expiresAt": "2026-12-13T20:21:32.036Z"
     },
     {
+      "task": "clipboard-adapter",
+      "session": "animatrix-k-d13849",
+      "machine": "animatrix-k",
+      "branch": "clipboard-adapter",
+      "paths": [
+        "src/main/clipboard"
+      ],
+      "claimedAt": "2026-12-14T06:19:04.223Z",
+      "expiresAt": "2026-12-14T08:19:04.223Z"
+    },
+    {
       "task": "fix-owner-and-bot-close-browser-tabs",
       "session": "animatrix-k-df2c95",
       "machine": "animatrix-k",
