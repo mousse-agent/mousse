@@ -97,6 +97,7 @@ import {
 } from './helper/supervisor'
 import { ManagedCloudflare } from './cloudflare/service'
 import { EnginePlus } from './plus'
+import { EngineAccount, fileSeen, type AccountJoin } from './account'
 import { checkPlusAddress, plusUrlFromEnvironment } from './plusAddress'
 import type { LoginStartQuestion } from './loginStart'
 import { EnginePairing, fingerprintOf, shortDeviceId, type PairingStep } from './pairing'
@@ -315,6 +316,16 @@ export class NetEngineService implements EngineDirectoryPort {
   private stuckTimer?: ReturnType<typeof setTimeout>
   /** Mousse Plus and "Remove on all my hosts", as the helper reports them (Phase 4). */
   readonly plus = new EnginePlus(() => this.changed())
+  /** Phones on this computer's Mousse Plus account, which get in with no pairing (account-trust-design §8). */
+  readonly account = new EngineAccount(
+    () => this.changed(),
+    // `account-phones.json` in this profile's engine folder: the phones already announced, so a helper restart
+    // (which lists every phone as joining again) tells nothing new.
+    fileSeen(() => join(this.directory, 'account-phones.json'), {
+      read: (path) => readFileSync(path, 'utf8'),
+      write: (path, value) => atomicWriteJsonSync(path, value)
+    })
+  )
   /**
    * What the helper running now said of relays (Phase 3): undefined until it answered, null when it has none (it
    * refused `relay.list`).
@@ -634,6 +645,7 @@ export class NetEngineService implements EngineDirectoryPort {
         ? {}
         : { workOnThreads: this.options.net.nodePolicyConfig().workOnThreads !== false }),
       ...(this.helper ? this.plus.view((identity) => this.peerName(identity)) : {}),
+      ...(this.helper && this.account.view() ? { account: this.account.view() } : {}),
       plusAddress: this.plusAddress()
     }
   }
@@ -1845,6 +1857,11 @@ export class NetEngineService implements EngineDirectoryPort {
       .map((item) => ({ invitation: item.invitation, request: item.request, name: item.name }))
   }
 
+  /** The phones that joined this computer's Plus account while it watched: the desktop tells each once. */
+  accountJoins(): AccountJoin[] {
+    return this.account.joins()
+  }
+
   /** Pairing and removal for this run of the engine (§5). */
   pairing(): EnginePairing {
     return this.require().pairing
@@ -3012,6 +3029,7 @@ export class NetEngineService implements EngineDirectoryPort {
     await started.roles.followAll().catch(() => undefined)
     if (this.helper !== helper) throw new NetError('peer_offline')
     this.plus.attach(helper)
+    this.account.attach(helper)
     this.toldName = told
     this.changed()
     // Its relays, and what each pairing's relays need (Phase 3); a helper without them says so once.

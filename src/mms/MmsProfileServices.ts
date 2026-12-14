@@ -1900,7 +1900,13 @@ export class MmsProfileServices {
           channel: 'protocol:event',
           data: {
             type: 'ui.notify',
-            data: { kind: 'net-engine', profileId: this.profileId, asks: this.netEngine?.inviteAsks() ?? [] }
+            data: {
+              kind: 'net-engine',
+              profileId: this.profileId,
+              asks: this.netEngine?.inviteAsks() ?? [],
+              // Phones that joined the Plus account: a notice each, so a phone added by someone else is seen.
+              joins: (this.netEngine?.accountJoins() ?? []).map(({ id, platform }) => ({ id, platform }))
+            }
           }
         }),
       // Each computer's one status, pushed as it changes (`docs/plans/online-status.md`).
