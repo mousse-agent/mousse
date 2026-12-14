@@ -177,7 +177,22 @@ try {
     note('sent through the service (bots.chat.send): the composer path did not')
   }
   note(`asked: ${text}`)
-  const reply = await waitFor(async () => (await chat()).slice(before).find((message) => /I need you on the page|xdev/.test(JSON.stringify(message))), 180_000, 1000)
+  // The bot asks to use the browser: the owner clicks Allow, as they would.
+  let allowed = 0
+  const reply = await waitFor(async () => {
+    const found = (await chat()).slice(before).find((message) => /I need you on the page|xdev/.test(JSON.stringify(message)))
+    if (found) return found
+    const allow = page.getByRole('button', { name: 'Allow', exact: true }).last()
+    if (allowed < 4 && await allow.isVisible().catch(() => false)) {
+      await shot(`allow-${allowed}`)
+      await allow.click().catch((error) => note(`Allow click: ${error.message.split('\n')[0]}`))
+      allowed += 1
+      note('clicked Allow')
+      await sleep(1500)
+      await shot(`allowed-${allowed}`)
+    }
+    return undefined
+  }, 180_000, 1000)
   note(`reply: ${reply ? JSON.stringify(reply).slice(0, 1200) : '(none in 180 s)'}`)
   results.reply = reply ? JSON.stringify(reply).slice(0, 2000) : null
   await sleep(1500)
