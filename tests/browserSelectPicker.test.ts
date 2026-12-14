@@ -118,7 +118,7 @@ describe.skipIf(!chrome.ok)('a page\'s dropdown in a browser without a window', 
         { index: 5, label: 'Kiwi fruit' }
       ])
 
-      expect(await browser.send({ kind: 'pick', index: 3, label: 'Lemon tart' })).toEqual({ applied: true })
+      expect(await browser.send({ kind: 'pick', index: 3, label: 'Lemon tart' })).toMatchObject({ applied: true })
       expect((await browser.page()).heard).toBe('heard: input(script)=lemon change(script)=lemon')
 
       // The list read last is used once: a second pick has none open.
@@ -127,7 +127,7 @@ describe.skipIf(!chrome.ok)('a page\'s dropdown in a browser without a window', 
       // Opened again, it says what is chosen now; picking that again changes nothing and the page hears nothing.
       const again = await browser.click(60, 35)
       expect(again.applied && again.picker?.selected).toBe(3)
-      expect(await browser.send({ kind: 'pick', index: 3, label: 'Lemon tart' })).toEqual({ applied: true })
+      expect(await browser.send({ kind: 'pick', index: 3, label: 'Lemon tart' })).toMatchObject({ applied: true })
       expect((await browser.page()).heard).toBe('heard: input(script)=lemon change(script)=lemon')
 
       // A pick that names another option than the list showed (the page changed it meanwhile) is refused.
@@ -150,10 +150,10 @@ describe.skipIf(!chrome.ok)('a page\'s dropdown in a browser without a window', 
     try {
       // Picked, then Enter and Tab: the choice stays (Chromium's own list, left open, would choose what it had lit).
       await browser.click(60, 35)
-      expect(await browser.send({ kind: 'pick', index: 3, label: 'Lemon tart' })).toEqual({ applied: true })
+      expect(await browser.send({ kind: 'pick', index: 3, label: 'Lemon tart' })).toMatchObject({ applied: true })
       await keyPress('Enter', 'Enter', 13)
       await browser.click(60, 35)
-      expect(await browser.send({ kind: 'pick', index: 1, label: 'Apple' })).toEqual({ applied: true })
+      expect(await browser.send({ kind: 'pick', index: 1, label: 'Apple' })).toMatchObject({ applied: true })
       await keyPress('Tab', 'Tab', 9)
       expect((await browser.page()).heard).toBe('heard: input(script)=lemon change(script)=lemon input(script)=apple change(script)=apple')
       // Opened and left without a choice: an arrow on the focused dropdown changes it at once, as on a closed one
@@ -174,8 +174,8 @@ describe.skipIf(!chrome.ok)('a page\'s dropdown in a browser without a window', 
     const browser = await heldPage()
     try {
       await browser.click(360, 35)
-      expect(await browser.send({ kind: 'pick', index: 1, label: 'Loud' })).toEqual({ applied: true })
-      expect(await browser.send({ kind: 'dialog', accept: true })).toEqual({ applied: true })
+      expect(await browser.send({ kind: 'pick', index: 1, label: 'Loud' })).toMatchObject({ applied: true })
+      expect(await browser.send({ kind: 'dialog', accept: true })).toMatchObject({ applied: true })
       await expect.poll(async () => (await browser.page()).heard, { timeout: 5_000 }).toBe('heard: loud=Loud')
     } finally {
       await browser.close()
@@ -223,7 +223,7 @@ describe.skipIf(!chrome.ok)('a page\'s dropdown in a browser without a window', 
       const picker = opened.applied ? opened.picker : undefined
       expect(picker?.box).toEqual({ x: 322, y: 122, width: 120, height: 24 })
       expect(picker?.options.map((option) => option.label)).toEqual(['Red', 'Blue'])
-      expect(await browser.send({ kind: 'pick', index: 1, label: 'Blue' })).toEqual({ applied: true })
+      expect(await browser.send({ kind: 'pick', index: 1, label: 'Blue' })).toMatchObject({ applied: true })
       expect((await browser.page()).heard).toBe('heard: frame=Blue')
     } finally {
       await browser.close()

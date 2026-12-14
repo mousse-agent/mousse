@@ -194,6 +194,8 @@ const DEVICE_REMOVE: Phrase = phrase('Removed a device', 'removed a device', 're
 const DEVICE_WORK: Phrase = phrase('Changed whether your other devices may work here', 'changed whether your other devices may work here', 'changed whether your other devices may work here {n} times')
 const SECRET_SHARE: Phrase = phrase('Shared secrets with a thread', 'shared secrets with a thread', 'shared secrets with threads {n} times')
 const SECRET_REVOKE: Phrase = phrase('Revoked shared secrets', 'revoked shared secrets', 'revoked shared secrets {n} times')
+const SECRET_ANSWER: Phrase = phrase('Answered a secret request', 'answered a secret request', 'answered {n} secret requests')
+const SECRET_DECLINE: Phrase = phrase('Declined a secret request', 'declined a secret request', 'declined {n} secret requests')
 const OTHER: Phrase = phrase('Made a change', 'made a change', 'made {n} other changes')
 
 /** A change that is a notice to the owner, not a thing to count. */
@@ -372,7 +374,10 @@ const PHRASES: Record<string, Phrase> = {
   'devices.remove': DEVICE_REMOVE,
   'devices.workOnThreads': DEVICE_WORK,
   'secrets.share': SECRET_SHARE,
-  'secrets.shares.revoke': SECRET_REVOKE
+  'secrets.shares.revoke': SECRET_REVOKE,
+  'secrets.requests.answer': SECRET_ANSWER,
+  'secrets.requests.useSaved': SECRET_ANSWER,
+  'secrets.requests.decline': SECRET_DECLINE
 }
 
 /** Every method the owner audits as a change that has words of its own; the test checks it against the routed table. */
