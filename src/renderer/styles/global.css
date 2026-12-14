@@ -767,6 +767,12 @@ html.platform-darwin .overlay-titlebar {
 .chat-link-unbroken {
   white-space: nowrap;
 }
+/* A thread message's files (user-message.tsx): the PDF card, sound player and chips share one width and one soft
+   surface, so their edges line up down the bubble. The card and player come from a bot chat (bots.css). */
+.chat-user-files .bot-file-audio,
+.chat-user-files .chat-user-file-chip { width: 220px; max-width: 100%; }
+.chat-user-files .chat-user-file-chip { background: color-mix(in srgb, var(--text-secondary) 9%, transparent); }
+
 .chat-user-fold {
   align-self: flex-start;
   margin-top: -2px;

@@ -313,7 +313,7 @@ function SizedFileAttachment({ localPath, size, ...props }: React.ComponentProps
   const known = size ?? (typeof stamp === "object" ? stamp.size : undefined);
   return (
     <div ref={setBox} className="flex max-w-full">
-      <FileAttachment {...props} size={known} />
+      <FileAttachment {...props} size={known} className="chat-user-file-chip" />
     </div>
   );
 }
@@ -486,7 +486,7 @@ export const UserMessage = memo(function UserMessage({
         </div>
       )}
       {otherFiles.length > 0 && (
-        <div className="flex flex-col items-end gap-2">
+        <div className="chat-user-files flex flex-col items-end gap-2">
           {otherFiles.map((file, i) => {
             const path = file.path;
             const local = path && !isRemoteAttachment(threadId, path) ? path : undefined;
