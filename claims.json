@@ -219,18 +219,6 @@
       ],
       "claimedAt": "2026-12-13T15:58:07.389Z",
       "expiresAt": "2026-12-13T19:06:11.258Z"
-    },
-    {
-      "task": "thread-file-previews",
-      "session": "animatrix-k-47818b",
-      "machine": "animatrix-k",
-      "branch": "thread-file-previews",
-      "paths": [
-        "src/renderer/chat/components/agent-elements/user-message.tsx",
-        "src/renderer/components/bots/BotFilePreviews.tsx"
-      ],
-      "claimedAt": "2026-12-14T07:33:52.617Z",
-      "expiresAt": "2026-12-14T09:33:52.617Z"
     }
   ]
 }
