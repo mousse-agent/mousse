@@ -452,6 +452,8 @@ export class ThreadBrowsers {
       person: <T>(call: (context: BrowserToolContext) => Promise<T>) => state.turns.personCall((held) => this.personCall(state, call, held), { busy: inputBusy }),
       // The agent has its browser again: the view follows the tab it used last.
       givenBack: () => state.viewer.followTab(state.tab),
+      // A tab that closed is never the one the views go back to.
+      tabGone: (tabId) => { if (state.tab === tabId) state.tab = undefined },
       expired: () => this.expired?.(threadId),
       text: { closed: 'No browser is open for this thread.', tooManyViews: 'Too many windows are watching this browser. Close one, then try again.' },
       log: { name: 'thread browser', fields: { threadId } },

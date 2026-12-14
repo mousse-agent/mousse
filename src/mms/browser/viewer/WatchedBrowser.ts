@@ -89,7 +89,7 @@ export interface WatchedBrowserOptions {
    * browser), in the browser's turn: after the call under way, which it never stops. Without it, `call`.
    */
   person?<T>(call: (context: BrowserToolContext) => Promise<T>): Promise<T>
-  /** A tab the views listed is no longer open, and nobody here closed it (a page closed itself, or it crashed). */
+  /** A tab the views listed is no longer open: a page closed itself, it crashed, or the person closed it here (`closeTab`). */
   tabGone?(tabId: string): void
   /** A hold ended and nobody else took it on: the browser is its agent's again, and its user picks the tab the views follow. */
   givenBack?(): void
@@ -1274,6 +1274,8 @@ export class WatchedBrowser {
       // The session's record says whether the close ended it (its last tab): a close's answer does not, as a managed
       // browser answers no tab list.
       const ended = this.liveSession() !== sessionId
+      // Its user forgets it first: a hold given back below never follows the closed tab.
+      this.options.tabGone?.(tabId)
       this.tabClosed(tabId)
       if (hold && this.hold === hold && hold.tabId === undefined) {
         // The held tab closed: the hold moves to the tab beside it. With the session ended, or no tab of it to move to,

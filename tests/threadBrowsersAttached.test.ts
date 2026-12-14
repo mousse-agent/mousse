@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest'
 import { ThreadBrowsers, type ThreadBrowserService } from '../src/mms/browser/viewer/ThreadBrowsers'
 import { REMOTE_VIEW_CONNECTION_PREFIX } from '../src/shared/browser/threadView'
 import type { BrowserSessionRecord, BrowserViewerUpdate } from '../src/shared/browser/types'
+import type { BrowserToolContext, BrowserToolResult } from '../src/shared/browser/automation'
 
 const profileId = 'prof_1'
 const THREAD = 'thread_1'
@@ -130,6 +131,18 @@ describe('a thread\'s in-app tab, seen from elsewhere', () => {
     expect(calls).toContain('ownerCloseTab:sess_a:tab_1')
     expect(calls).toContain('control:agent:')
     expect((await views.view(THREAD, { connectionId: REMOTE, viewId: 'view_laptop' })).holder).not.toBe('this-view')
+    views.dispose()
+  })
+
+  it('a browser given back after its held tab closed never follows that closed tab, though its agent used it last', async () => {
+    const { views } = fake('electron-attached', { tabs: ['tab_1', 'tab_2'], left: ['tab_2'], refuse: 'tab_2' })
+    await views.view(THREAD, { connectionId: REMOTE, viewId: 'view_laptop' })
+    const context = { execution: { profileId, threadId: THREAD, turnId: 'turn_1' } } as unknown as BrowserToolContext
+    await views.agentCall(context, 'browser_observe', { sessionId: 'sess_a' }, async () => ({ ok: true, value: { observation: { tabId: 'tab_1' } } }) as unknown as BrowserToolResult)
+    expect((await views.view(THREAD, { connectionId: REMOTE, viewId: 'view_laptop' })).tabId).toBe('tab_1')
+    await views.hold(THREAD, 'view_laptop', { op: 'take', platform: 'other' }, REMOTE)
+    await views.tab(THREAD, 'view_laptop', { op: 'close', tabId: 'tab_1' }, REMOTE)
+    expect((await views.view(THREAD, { connectionId: REMOTE, viewId: 'view_laptop' })).tabId).not.toBe('tab_1')
     views.dispose()
   })
 
