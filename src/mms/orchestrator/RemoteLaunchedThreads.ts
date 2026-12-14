@@ -396,11 +396,14 @@ export class RemoteLaunchedThreads {
     return localized(qualifyRoutedResult(method, value, { node, ...(self ? { self } : {}), ...(names ? { names } : {}) }), self)
   }
 
-  /** This computer and `node`, for a message sent there: how `node` names computers is read first (`outgoingMessageText`). */
-  private async sendContext(node: string): Promise<QualifyContext> {
+  /**
+   * This computer and `node`, for `text` sent there: how `node` names computers is read first, and again when they lack a
+   * computer `text` names (`outgoingMessageText`).
+   */
+  private async sendContext(node: string, text: string): Promise<QualifyContext> {
     const port = this.deps.port()
     const self = port?.self?.()
-    const names = await port?.namesFor?.(node)
+    const names = await port?.namesFor?.(node, text)
     return { node, ...(self ? { self } : {}), ...(names ? { names } : {}) }
   }
 
@@ -653,7 +656,7 @@ export class RemoteLaunchedThreads {
     try {
       result = await this.call(target, 'orchestrator.send', {
         threadId: target.remoteThreadId,
-        content: outgoingMessageText(input.content, await this.sendContext(target.node)),
+        content: outgoingMessageText(input.content, await this.sendContext(target.node, input.content)),
         clientRequestId: options.clientRequestId,
         // A personal bot's message: that computer shows its name and face (one from before it, the agent label).
         ...(options.bot ? { [ROUTED_AGENT_BOT_KEY]: options.bot } : {}),
@@ -711,7 +714,7 @@ export class RemoteLaunchedThreads {
     try {
       result = await this.call(target, 'orchestrator.steer', {
         threadId: target.remoteThreadId,
-        text: outgoingMessageText(text, await this.sendContext(target.node)),
+        text: outgoingMessageText(text, await this.sendContext(target.node, text)),
         runId,
         clientRequestId: options.clientRequestId,
         [ROUTED_AGENT_KEY]: options.mark

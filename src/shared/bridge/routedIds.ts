@@ -282,11 +282,18 @@ function mapThreadLinks(content: string, map: (id: string) => string): string {
  * any other bot link stays as written.
  */
 function qualifyBotTags(content: string, writer: string, names?: NodeNames): string {
-  if (!content.includes('mousse://bot/')) return content
-  return content.replace(BOT_TAG, (whole, _name: string, id: string) => {
+  return mapBotTags(content, (id) => {
     const parsed = parseQualifiedId(id)
     // With `names`, a tag that names a computer is translated like a thread link (`incomingReferenceId`).
-    const next = !parsed ? qualifyId(writer, id) : names ? renamed(parsed, names.incoming(parsed.node), id) : id
+    return !parsed ? qualifyId(writer, id) : names ? renamed(parsed, names.incoming(parsed.node), id) : id
+  })
+}
+
+/** Every bot tag in `content` (`[@Name](mousse://bot/<id>)`), its id mapped. */
+function mapBotTags(content: string, map: (id: string) => string): string {
+  if (!content.includes('mousse://bot/')) return content
+  return content.replace(BOT_TAG, (whole, _name: string, id: string) => {
+    const next = map(id)
     if (next === id) return whole
     const at = whole.lastIndexOf(`mousse://bot/${id}`)
     return `${whole.slice(0, at)}mousse://bot/${next}${whole.slice(at + 'mousse://bot/'.length + id.length)}`
@@ -311,13 +318,31 @@ export function qualifyThreadLinks(content: string, writer: string, names?: Node
 }
 
 /**
+ * Text a person here wrote, stored on another computer (an owner's message in a bot's chat there): its plain links stay
+ * this computer's, and a link that names a computer is translated back from that computer's ids (`names`).
+ */
+export function translateThreadLinks(content: string, names: NodeNames): string {
+  return mapThreadLinks(content, (id) => {
+    const parsed = parseQualifiedId(id)
+    return parsed ? renamed(parsed, names.incoming(parsed.node), id) : id
+  })
+}
+
+/**
  * A message this computer sends to the owner, with the thread and project references it carries named the way the owner
  * names them, and its plain thread links named with this computer (`linkId`; a link that names a computer keeps it).
  * Without it a reference to a thread of this computer would come back qualified with the owner's node, pointing at a
  * thread that is not there, and the owner's agent would take it for one of its own.
  */
 export function outgoingMessageText(content: string, context: QualifyContext): string {
-  return mapThreadLinks(mapReferenceText(content, (id) => outgoingReferenceId(id, context)), (id) => outgoingLinkId(id, context))
+  const text = mapThreadLinks(mapReferenceText(content, (id) => outgoingReferenceId(id, context)), (id) => outgoingLinkId(id, context))
+  const names = context.names
+  if (!names) return text
+  // A bot tag that names a computer, named as the owner names it; a plain tag goes as written, as before.
+  return mapBotTags(text, (id) => {
+    const parsed = parseQualifiedId(id)
+    return parsed ? renamed(parsed, names.outgoing(parsed.node), id) : id
+  })
 }
 
 /** The value at `path`, rewritten in place of a copy; every other part is shared with `value`. */

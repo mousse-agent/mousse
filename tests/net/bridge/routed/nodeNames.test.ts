@@ -75,6 +75,11 @@ describe('node ids the owner wrote, read here', () => {
       `${link(`${PC_ON_LAPTOP}:t-a`)} ${link('t-b')}`
     )
     expect(qualifyBotResult(PC_ON_LAPTOP, { threadId: `${LAPTOP_ON_PC}:t-c` }, { self: LAPTOP_SELF, names: context.names })).toEqual({ threadId: 't-c' })
+    // The owner's own message: its plain links stay this computer's, and the ids the bot's computer wrote are named back.
+    const mine = { ...message, author: 'owner', text: `${link(`${LAPTOP_ON_PC}:t-d`)} ${link(`${MAC_ON_PC}:t-e`)} ${link('t-f')}` }
+    expect((qualifyBotResult(PC_ON_LAPTOP, mine, { self: LAPTOP_SELF, names: context.names }) as { text: string }).text).toBe(
+      `${link('t-d')} ${link(`${MAC_ON_LAPTOP}:t-e`)} ${link('t-f')}`
+    )
   })
 })
 
@@ -85,6 +90,7 @@ describe('node ids this computer writes, sent to the owner', () => {
     ['this computer’s id for the owner: a plain link there', link(`${PC_ON_LAPTOP}:t-3`), link('t-3')],
     ['a third computer both know: the owner’s id for it', link(`${MAC_ON_LAPTOP}:t-4`), link(`${MAC_ON_PC}:t-4`)],
     ['a computer the owner does not pair with: as written', link(`${ALONE_ON_LAPTOP}:t-5`), link(`${ALONE_ON_LAPTOP}:t-5`)],
+    ['a bot tag naming a third computer: the owner’s id for it', `[@Mac bot](mousse://bot/${MAC_ON_LAPTOP}:b-1)`, `[@Mac bot](mousse://bot/${MAC_ON_PC}:b-1)`],
     ['a reference line of this computer', '[Mousse references]\nThread ID: t-6', `[Mousse references]\nThread ID: ${LAPTOP_ON_PC}:t-6`]
   ])('%s', (_case, written, sent) => {
     expect(outgoingMessageText(written, named())).toBe(sent)
@@ -143,5 +149,56 @@ describe('the names a routed client keeps for a computer', () => {
     // A computer neither knows: as written, and not read again so soon.
     expect(await client.withNames(pc, read(link(`${'nod_' + '0'.repeat(24)}ee:t-2`)))).toBe(link(`${'nod_' + '0'.repeat(24)}ee:t-2`))
     expect(infos).toBe(2)
+  })
+})
+
+describe('reading a computer’s names again', () => {
+  const pc = PC_ON_LAPTOP as NodeId
+  const client = (session: () => unknown) =>
+    new RoutedClient({
+      session: () => session() as never,
+      changed: () => new Promise(() => undefined),
+      computer: (node) => ({ node, name: 'PC' }),
+      signal: new AbortController().signal,
+      self: () => LAPTOP_SELF,
+      endpoints: here
+    })
+  const read = (text: string) => (names: QualifyContext['names']) => transcript(text, { node: PC_ON_LAPTOP, self: LAPTOP_SELF, ...(names ? { names } : {}) })
+
+  it('makes a second miss while a read is under way wait for it, not keep the old names', async () => {
+    let infos = 0
+    let release!: () => void
+    const held = new Promise<void>((resolve) => (release = resolve))
+    const session = {
+      rpc: async () => {
+        infos += 1
+        if (infos === 1) return { routed: {}, names: { ...table, peers: { [LAPTOP_ON_PC]: 'ep-laptop' } } }
+        await held
+        return { routed: {}, names: table }
+      }
+    }
+    const c = client(() => session)
+    await c.namesFor(pc)
+    const first = c.withNames(pc, read(link(`${MAC_ON_PC}:t-1`)))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    const second = c.withNames(pc, read(link(`${MAC_ON_PC}:t-2`)))
+    release()
+    expect(await first).toBe(link(`${MAC_ON_LAPTOP}:t-1`))
+    expect(await second).toBe(link(`${MAC_ON_LAPTOP}:t-2`))
+    expect(infos).toBe(2)
+  })
+
+  it('drops the names when a new session’s computer says none', async () => {
+    const withNames = { rpc: async () => ({ routed: {}, names: table }) }
+    const without = { rpc: async () => ({ routed: {} }) }
+    let session: unknown = withNames
+    const c = client(() => session)
+    await c.namesFor(pc)
+    expect(c.names(pc)).toBeDefined()
+    // It reconnects running an older Mousse.
+    session = without
+    await c.namesFor(pc)
+    expect(c.names(pc)).toBeUndefined()
+    expect(await c.withNames(pc, read(link(`${LAPTOP_SELF}:t-3`)))).toBe(link(`${LAPTOP_SELF}:t-3`))
   })
 })

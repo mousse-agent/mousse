@@ -5,6 +5,7 @@ import type { MmsProfileServices } from '../../MmsProfileServices'
 import type { RemoteComputer, RemoteComputersPort } from '../../protocol/remoteComputersPort'
 import { repositoryIdentitiesFor } from '../remote/repositoryIdentity'
 import type { RoutedClient } from './RoutedClient'
+import { outgoingMessageText } from '../../../shared/bridge/routedIds'
 
 const isRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value)
 
@@ -30,7 +31,12 @@ export function remoteComputersPort(options: {
       options.computers()?.map(({ node, name }) => ({ node, name, status: options.status(node), ...options.about?.(node) })),
     self: () => options.self?.(),
     names: (node) => client.names(node as NodeId),
-    namesFor: (node) => client.namesFor(node as NodeId),
+    namesFor: (node, text) => {
+      if (text === undefined) return client.namesFor(node as NodeId)
+      const self = options.self?.()
+      // The names the message was last named with: read again first when it names a computer they lack.
+      return client.withNames(node as NodeId, (names) => (outgoingMessageText(text, { node, ...(self ? { self } : {}), ...(names ? { names } : {}) }), names), true)
+    },
     // Read from the merged lists, so where a plain link points is known without asking any computer.
     locate: (id) => services.remoteLists?.locate?.(id) ?? [],
     // Read through the client, gated on the computer's status like any call and kept per session: never a probe of

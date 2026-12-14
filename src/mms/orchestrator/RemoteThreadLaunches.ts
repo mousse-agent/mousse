@@ -165,7 +165,7 @@ export class RemoteThreadLaunches {
       const mark = { [ROUTED_AGENT_KEY]: record.mark }
       const self = port.self?.()
       // How that computer names computers, for the first message's links (`outgoingMessageText`).
-      const names = sending && record.firstMessage ? await port.namesFor?.(record.node) : undefined
+      const names = sending && record.firstMessage ? await port.namesFor?.(record.node, record.firstMessage.content) : undefined
       const hidden = await hiddenOnTheWire(port, record.node, record.hidden, remoteThreadId !== null,
         () => this.deps.records.update(key, { hidden: null }))
       const started = await runRemoteThreadStart({

@@ -1,5 +1,5 @@
 import { isQualifiedId, parseQualifiedId, qualifyId } from '../../../shared/threadRef'
-import { qualifyThreadLinks } from '../../../shared/bridge/routedIds'
+import { qualifyThreadLinks, translateThreadLinks } from '../../../shared/bridge/routedIds'
 import { botMessageFrom } from '../../../shared/bots/personal/botMessages'
 import type { NodeNames } from '../../../shared/bridge/nodeNames'
 
@@ -80,20 +80,29 @@ function qualify(at: Context, value: unknown, key: string, depth: number): unkno
 
 /**
  * The words of a chat message the bot wrote, its plain thread links named with the bot's computer, so they open there;
- * `plainFrom` (where its cards' or answers' plain text starts) moves with them. Undefined for any other value: the
- * owner's own messages keep their links (a link the person here wrote names a thread of this computer), and so does a
- * message a thread of another computer sent the bot (its links name threads there), or another bot's message it received.
+ * `plainFrom` (where its cards' or answers' plain text starts) moves with them. The owner's own messages keep their plain
+ * links (a link the person here wrote names a thread of this computer), and with `names` their links that name a computer
+ * are named back from the bot's computer's ids. Undefined for any other value: a message a thread of another computer
+ * sent the bot keeps its links (they name threads there), and so does another bot's message it received.
  */
 function botWords(at: Context, value: Record<string, unknown>): { text: string; plainFrom?: number } | undefined {
-  if (typeof value.seq !== 'number' || value.author !== 'bot' || typeof value.text !== 'string') return undefined
+  if (typeof value.seq !== 'number' || typeof value.text !== 'string') return undefined
+  // The owner's own words: their plain links stay this computer's, and a link the bot's computer named is named back.
+  const names = at.names
+  if (value.author === 'owner' && names) return words(value.text, value.plainFrom, (text) => translateThreadLinks(text, names))
+  if (value.author !== 'bot') return undefined
   const from = value.fromThread
   if (isRecord(from) && typeof from.threadId === 'string' && isQualifiedId(from.threadId)) return undefined
   // Another bot's message, quoted in this bot's chat: that bot may run on another computer, whose threads its links name.
   if (typeof value.id === 'string' && botMessageFrom({ id: value.id, text: value.text })) return undefined
-  const { text, plainFrom } = value
-  if (typeof plainFrom !== 'number') return { text: qualifyThreadLinks(text, at.node, at.names) }
-  const said = qualifyThreadLinks(text.slice(0, plainFrom), at.node, at.names)
-  return { text: said + qualifyThreadLinks(text.slice(plainFrom), at.node, at.names), plainFrom: said.length }
+  return words(value.text, value.plainFrom, (text) => qualifyThreadLinks(text, at.node, at.names))
+}
+
+/** `text` mapped, with `plainFrom` (where its cards' or answers' plain text starts) moved to match. */
+function words(text: string, plainFrom: unknown, map: (text: string) => string): { text: string; plainFrom?: number } {
+  if (typeof plainFrom !== 'number') return { text: map(text) }
+  const said = map(text.slice(0, plainFrom))
+  return { text: said + map(text.slice(plainFrom)), plainFrom: said.length }
 }
 
 /**

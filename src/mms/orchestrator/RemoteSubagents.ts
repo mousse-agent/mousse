@@ -571,7 +571,7 @@ export class RemoteSubagents {
         }
       }, {
         computerName: name,
-        context: await this.sendContext(record.node),
+        context: await this.sendContext(record.node, record.prompt),
         call: (method, params, idem) => this.call(record, method, params, idem),
         created: (id) => {
           remoteThreadId = id
@@ -789,8 +789,8 @@ export class RemoteSubagents {
   }
 
   /** `context`, with how that computer names computers read first, for what is sent there before any call. */
-  private async sendContext(node: string): Promise<QualifyContext> {
-    const names = await this.deps.port()?.namesFor?.(node)
+  private async sendContext(node: string, text: string): Promise<QualifyContext> {
+    const names = await this.deps.port()?.namesFor?.(node, text)
     const context = this.context(node)
     return names ? { ...context, names } : context
   }

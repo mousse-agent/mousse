@@ -220,6 +220,8 @@ export class RoutedClient {
   private readonly computerNames = new Map<NodeId, { names: ComputerNames; session: BridgeClient }>()
   /** When each computer's names were last read again for an id they lacked (`NAMES_REREAD_MS`). */
   private readonly namesReread = new Map<NodeId, number>()
+  /** A read of a computer's names again that is under way. */
+  private readonly namesRereading = new Map<NodeId, Promise<boolean>>()
 
   constructor(private readonly deps: RoutedClientDeps) {
     this.sleep = deps.delay ?? delay
@@ -262,8 +264,9 @@ export class RoutedClient {
             signal: this.deps.signal
           })) as { routed?: unknown; bots?: unknown; replyBlob?: unknown } | null
           const names = parseComputerNames((info as { names?: unknown } | null)?.names)
+          // A computer that says none now (an older Mousse after a reconnect): its ids pass as written again.
           if (names) this.computerNames.set(node, { names, session })
-          else if (this.computerNames.get(node)?.session === session) this.computerNames.delete(node)
+          else this.computerNames.delete(node)
           const routed = versionsIn(info?.routed)
           return routed
             ? {
@@ -319,15 +322,23 @@ export class RoutedClient {
     return this.names(node)
   }
 
-  /** Reads `node`'s names again, at most once in `NAMES_REREAD_MS`; whether they were read. */
-  private async rereadNames(node: NodeId): Promise<boolean> {
+  /**
+   * Reads `node`'s names again, at most once in `NAMES_REREAD_MS`; whether they were read. A miss while a read is under
+   * way waits for that read.
+   */
+  private rereadNames(node: NodeId): Promise<boolean> {
+    const running = this.namesRereading.get(node)
+    if (running) return running
     const held = this.computerNames.get(node)
     const now = Date.now()
     const last = this.namesReread.get(node)
-    if (!held || (last !== undefined && now - last < NAMES_REREAD_MS)) return false
+    if (!held || (last !== undefined && now - last < NAMES_REREAD_MS)) return Promise.resolve(false)
     this.namesReread.set(node, now)
     this.infoCache.delete(held.session)
-    return this.info(node, held.session).then(() => true, () => false)
+    const read = this.info(node, held.session).then(() => true, () => false)
+    this.namesRereading.set(node, read)
+    void read.finally(() => this.namesRereading.delete(node))
+    return read
   }
 
   /** The keys of a call that the owner's version of the row accepts; the first it does not know, or undefined. */

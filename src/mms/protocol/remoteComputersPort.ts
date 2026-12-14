@@ -34,10 +34,11 @@ export interface RemoteComputersPort {
   self?(): string | undefined
   /**
    * How `node`'s node ids map to this computer's (`RoutedClient.names`), as its last answer said; undefined when ids are
-   * the same on both. `namesFor` reads them first when no call has yet.
+   * the same on both. `namesFor` reads them first when no call has yet, and reads them again when they lack a computer
+   * that `text` (a message about to be sent there) names (`RoutedClient.withNames`).
    */
   names?(node: string): NodeNames | undefined
-  namesFor?(node: string): Promise<NodeNames | undefined>
+  namesFor?(node: string, text?: string): Promise<NodeNames | undefined>
   /**
    * The qualified ids of the other computers' threads whose id there is `id`, from the lists they share with this one
    * (`RemoteListsPort.locate`): where a plain link written on one of them points. Nothing is asked of any computer.

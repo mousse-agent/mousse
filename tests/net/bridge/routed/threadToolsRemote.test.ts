@@ -168,6 +168,23 @@ function running(runId: string): void {
 const isTerminal = (runId: string): boolean => ['completed', 'interrupted', 'failed', 'cancelled', 'uncertain'].includes(t.owner.runEngine.getRun(runId)!.status)
 
 describe('the thread tools on a thread launched on another computer (issue #1160)', () => {
+  it('sends a message to it with the links named by names read again for that message', async () => {
+    standInForTurns()
+    const { tool, launch } = await launcher()
+    const { id, runId } = await launch('Build it.')
+    running(runId!)
+    // The names held before the message, and the ones read again because the message names a computer they lack.
+    const stale = `nod_${'0'.repeat(24)}41`
+    const fresh = `nod_${'0'.repeat(24)}43`
+    const port = portOf()
+    vi.spyOn(port, 'namesFor').mockImplementation(async (_node, text) => ({ incoming: () => undefined, outgoing: () => (text ? fresh : stale) }))
+    const sent = vi.spyOn(port, 'call')
+    const out = await tool('thread_send', { threadId: id, content: 'Look at mousse://thread/t-mine', clientRequestId: `fresh-${++seq}` })
+    expect(out.isError, JSON.stringify(out.body)).toBeUndefined()
+    const message = sent.mock.calls.find(([, method]) => method === 'orchestrator.send')
+    expect(message?.[2].content).toBe(`Look at mousse://thread/${fresh}:t-mine`)
+  }, 120_000)
+
   it('sends its first message with the links named as that computer names computers', async () => {
     standInForTurns()
     // That computer's id for this one, where each computer names the others its own way (`nodeNames.ts`).
