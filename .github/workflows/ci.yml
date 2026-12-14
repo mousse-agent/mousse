@@ -23,7 +23,7 @@ jobs:
           - label: before
             ref: 744c2c478aa356096ed3e7f6cb488aee5073e7e9
           - label: after
-            ref: 72373ce7c85de33d675c9c9fdf7cf7a26d25978f
+            ref: c17cb949e786bc7253393bc516b0f185cce9b667
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

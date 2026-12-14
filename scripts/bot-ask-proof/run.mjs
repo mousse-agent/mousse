@@ -7,7 +7,7 @@
 //
 //   PW_PREFIX=<folder with playwright-core> node <this> <artifacts dir> <label>
 import { spawn } from 'node:child_process'
-import { mkdirSync, writeFileSync, existsSync, readdirSync, copyFileSync } from 'node:fs'
+import { mkdirSync, writeFileSync, existsSync, readdirSync, copyFileSync, openSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join, resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
@@ -48,6 +48,17 @@ const saveAll = () => {
   if (existsSync(logs)) for (const name of readdirSync(logs)) copyFileSync(join(logs, name), join(out, `home-logs-${name}`))
 }
 setTimeout(() => { note('WATCHDOG: 20 minutes, stopping'); saveAll(); process.exit(3) }, 20 * 60_000).unref()
+
+// The service starts first, as `scripts/bot-e2e.mjs` starts it: a window started under Playwright spawns one that never
+// becomes ready on the runner (it inherits the inspector), so the window finds this one running and connects to it.
+const daemonEnv = { ...env }
+delete daemonEnv.MOUSSE_CLI
+const daemonLog = openSync(join(out, 'daemon.log'), 'a')
+const daemon = spawn(electronPath, [join(repo, 'out', 'cli', 'index.js'), 'service', 'run'], { cwd: repo, env: daemonEnv, stdio: ['ignore', daemonLog, daemonLog], windowsHide: true })
+daemon.on('exit', (code) => note(`service exited ${code}`))
+const serviceUp = await waitFor(async () => existsSync(join(home, 'mms.owner.json')), 300_000, 1000)
+note(`service owner record: ${Boolean(serviceUp)}`)
+if (!serviceUp) { saveAll(); daemon.kill(); model.kill(); process.exit(1) }
 
 const app = await electron.launch({ executablePath: electronPath, args: ['.', `--user-data-dir=${userData}`], cwd: repo, env, timeout: 180_000 })
 app.process().stdout?.on('data', (part) => mainLog.push(String(part)))
@@ -191,9 +202,11 @@ try {
   saveAll()
   writeFileSync(join(out, 'driver.err.log'), driverErr.join(''))
   driver.stdin.end()
-  await app.close().catch(() => undefined)
+  await Promise.race([app.close().catch(() => undefined), sleep(15_000)])
+  try { app.process().kill() } catch {}
   model.kill()
   driver.kill()
+  daemon.kill()
   saveAll()
 }
 process.exit(failed ? 1 : 0)
