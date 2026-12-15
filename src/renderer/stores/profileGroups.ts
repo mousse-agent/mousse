@@ -58,6 +58,25 @@ function conversation(
       })
       if (!current(view) || page.groupId !== groupId || page.channelId !== channelId)
         throw offline()
+      if (
+        state().groups.some(
+          (g) =>
+            g.groupId === groupId && g.channels.some((c) => c.channelId === channelId && c.unread)
+        )
+      ) {
+        useGroupsStore.setState({
+          groups: state().groups.map((g) =>
+            g.groupId !== groupId
+              ? g
+              : {
+                  ...g,
+                  channels: g.channels.map((c) =>
+                    c.channelId === channelId ? { ...c, unread: 0 } : c
+                  )
+                }
+          )
+        })
+      }
       return page
     },
     async send(view: GroupView, text?: string) {
@@ -127,7 +146,18 @@ export function profileGroups(profile: string) {
   ): Promise<GroupCalls[M][1]> {
     const token = generation
     if (!current() || !ready) throw offline()
-    const result = await window.mousse.platformRequest.request<GroupCalls[M][1]>(method, input)
+    const result = await window.mousse.platformRequest
+      .request<GroupCalls[M][1]>(method, input)
+      .catch((error: unknown) => {
+        const code = (error as { code?: string })?.code
+        if (
+          code === 'service_timeout' ||
+          code === 'service_connection_lost' ||
+          token !== generation
+        )
+          throw offline()
+        throw error
+      })
     if (!current() || token !== generation) throw offline()
     return result
   }

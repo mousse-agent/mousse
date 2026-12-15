@@ -4,6 +4,7 @@ import { canCreate, canManageGroup, useGroupsStore, type GroupView } from '../..
 import { SettingsGroup, SettingsRow, Switch } from '../settings/SettingsRow'
 import { ChannelEditor, ManageGroup, RosterAvatar } from './GroupEditors'
 import { GroupInvitationDialog } from './GroupInvitationDialog'
+import { GroupConversation } from './GroupConversation'
 import '../../styles/groups.css'
 
 function totals(people: number, bots: number) {
@@ -192,7 +193,7 @@ function InfoPanel({ view, whole }: { view: GroupView; whole: boolean }) {
 }
 
 export function GroupWorkspace() {
-  const { view, panel, show, error, online } = useGroupsStore()
+  const { view, panel, show, error, online, chat } = useGroupsStore()
   if (!view)
     return <main className="chat-workspace" aria-label="Chats workspace" aria-busy="true" />
   const { group, channel } = view
@@ -225,21 +226,25 @@ export function GroupWorkspace() {
         </header>
         {!online && <p role="status">Offline. Reconnect to edit settings.</p>}
         {error && <p role="alert">{error}</p>}
-        <div className="chat-workspace-empty group-identity">
-          <span className="group-symbol">
-            <Icon size={24} />
-          </span>
-          <h2>#{channel.name}</h2>
-          <p>
-            {channel.isGeneral ? 'Everyone in this Group' : members.map((m) => m.name).join(', ')}
-          </p>
-          {!!bots.length && (
-            <p>{bots.map((b) => b.name + (b.online ? '' : ' (Offline)')).join(', ')}</p>
-          )}
-          <button className="settings-btn" onClick={() => show('channel')}>
-            View channel info
-          </button>
-        </div>
+        {chat ? (
+          <GroupConversation key={chat.key(view)} chat={chat} view={view} />
+        ) : (
+          <div className="chat-workspace-empty group-identity">
+            <span className="group-symbol">
+              <Icon size={24} />
+            </span>
+            <h2>#{channel.name}</h2>
+            <p>
+              {channel.isGeneral ? 'Everyone in this Group' : members.map((m) => m.name).join(', ')}
+            </p>
+            {!!bots.length && (
+              <p>{bots.map((b) => b.name + (b.online ? '' : ' (Offline)')).join(', ')}</p>
+            )}
+            <button className="settings-btn" onClick={() => show('channel')}>
+              View channel info
+            </button>
+          </div>
+        )}
       </section>
       {(whole || panel === 'channel' || panel === 'access') && (
         <InfoPanel view={view} whole={whole} />

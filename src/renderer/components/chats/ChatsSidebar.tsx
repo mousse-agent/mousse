@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
-import { BellOff, ChevronRight, EyeOff, Globe, Pin, Plus } from '../../lib/icons'
+import { BellOff, ChevronRight, EyeOff, Globe, Pin, Plus, RefreshCw } from '../../lib/icons'
 import type { ChatSummary } from '../../../shared/chats'
 import type { BotSummary } from '../../../shared/bots/personal/chat'
 import type { BotMarks } from '../../../shared/bots/personal/marks'
@@ -225,7 +225,8 @@ export function ChatsSidebar() {
   const groupSession = useGroupsStore((s) => s.connected)
   const creation = useGroupsStore((s) => s.creation)
   const pendingCreation = useGroupsStore((s) => s.pendingCreation)
-  const groupAction = creation ? pendingCreation ? 'Check Group creation' : 'Create a new Group' : 'New group'
+  const profileChat = useGroupsStore((s) => s.chat)
+  const groupAction = creation ? pendingCreation ? 'Check Group creation' : 'Create a new Group' : profileChat ? 'New local group' : 'New group'
   const groupCount = useGroupsStore((s) => s.groups.length)
   const [groupsOpen, toggleGroups] = useSectionOpen('groups')
   const [recentOpen, toggleRecent] = useSectionOpen('recent')
@@ -255,7 +256,7 @@ export function ChatsSidebar() {
       </Collapse>
       {filterOpen && <BotsFilterMenu anchorRef={filterButton} filter={effectiveBotFilter(filter, bots)} computers={computers} hidden={hidden} onChange={(change) => useBotsStore.getState().setFilter(change)} onClose={closeFilter} />}
     </section>
-    <section aria-label="Groups"><SectionHeading title="Groups" open={groupsOpen} onToggle={toggleGroups}><span className="chat-section-actions"><button aria-label={globe} title={globe} onClick={() => join ? setJoining(join) : setNetworkOpen(true)}><Globe size={15} /></button>{(creation || !!snapshot.agents.length) && <button aria-label={groupAction} title={groupAction} onClick={() => useChatsStore.setState({ newChatOpen: true, newChatKind: creation ? 'createGroup' : 'group' })}><Plus size={15} /></button>}</span></SectionHeading>
+    <section aria-label="Groups"><SectionHeading title="Groups" open={groupsOpen} onToggle={toggleGroups}><span className="chat-section-actions">{profileChat && <button aria-label="Refresh Groups" title="Refresh Groups" onClick={() => void useGroupsStore.getState().refresh()}><RefreshCw size={15} /></button>}<button aria-label={globe} title={globe} onClick={() => join ? setJoining(join) : setNetworkOpen(true)}><Globe size={15} /></button>{(creation || !!snapshot.agents.length) && <button aria-label={groupAction} title={groupAction} onClick={() => useChatsStore.setState({ newChatOpen: true, newChatKind: creation ? 'createGroup' : 'group' })}><Plus size={15} /></button>}</span></SectionHeading>
       <Collapse open={groupsOpen} itemCount={groups.length + groupCount}>
         {groupSession && <GroupsTree active={chatsWorkspace} />}
         {groups.map(row)}
