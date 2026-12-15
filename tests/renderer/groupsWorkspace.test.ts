@@ -704,3 +704,55 @@ it.each(['list', 'group', 'channel'])(
     expect(useGroupsStore.getState().view?.channel.isGeneral).toBe(true)
   }
 )
+
+it.each(['prepare', 'create', 'status', 'retry'])(
+  'keeps newer chat navigation while %s is pending until another explicit status check',
+  async (phase) => {
+    const port = await startCreation()
+    const held = Promise.withResolvers<void>()
+    const checking = phase === 'status' || phase === 'retry'
+    if (phase === 'prepare')
+      port['groups.prepare'] = async () => {
+        await held.promise
+        return { state: 'ready' }
+      }
+    const submit = port['groups.create']
+    const create = vi.spyOn(port, 'groups.create').mockImplementationOnce(async (request) => {
+      const receipt = await submit(request)
+      if (phase === 'create') await held.promise
+      return checking ? { state: 'pending' } : receipt
+    })
+    const lookup = port['groups.status']
+    const status = vi.spyOn(port, 'groups.status')
+    if (checking)
+      status.mockImplementationOnce(async (input) => {
+        await held.promise
+        return phase === 'retry' ? { state: 'retry' } : lookup(input)
+      })
+    await click('Create Group')
+    if (checking) await click('Check status')
+    expect(button(phase === 'prepare' ? 'Create Group' : 'Check status').disabled).toBe(true)
+    await act(async () => {
+      if (checking) await useChatsStore.getState().openGroup('atlas', 'design')
+      else await useChatsStore.getState().openBot('review-bot')
+    })
+    await act(async () => {
+      held.resolve()
+    })
+    if (checking) {
+      expect(useGroupsStore.getState().target).toEqual({ groupId: 'atlas', channelId: 'design' })
+    } else {
+      expect(useChatsStore.getState().activeBotId).toBe('review-bot')
+      expect(useGroupsStore.getState().target).toBeNull()
+    }
+    const [request] = create.mock.calls[0]
+    expect(useGroupsStore.getState().pendingCreation?.request).toBe(request)
+    expect(button('Check status').disabled).toBe(false)
+    await click('Check status')
+    expect(status).toHaveBeenLastCalledWith({ operationId: request.opId })
+    expect(create).toHaveBeenCalledTimes(1)
+    expect(useGroupsStore.getState().target).toEqual({ groupId: 'created-2', channelId: 'general' })
+    expect(useGroupsStore.getState().pendingCreation).toBeNull()
+    expect(useChatsStore.getState().activeBotId).toBeNull()
+  }
+)

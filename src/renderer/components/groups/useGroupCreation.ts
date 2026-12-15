@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState } from 'react'
 import type { GroupCreateRequest, ServerCandidate } from '../../../shared/groups'
-import { useChatsStore } from '../../stores/chatsStore'
+import { captureChatSelection, useChatsStore } from '../../stores/chatsStore'
 import { type CreationSession, useGroupsStore } from '../../stores/groupsStore'
 
 type Step = 'draft' | 'link' | 'review' | 'signIn' | 'check' | 'consent' | 'finished'
@@ -157,7 +157,12 @@ export function useGroupCreation(session: CreationSession, close: () => void) {
       setStep('draft')
     })
 
-  async function submit(request: GroupCreateRequest, active: Active, check = false) {
+  async function submit(
+    request: GroupCreateRequest,
+    active: Active,
+    sameSelection: Active,
+    check = false
+  ) {
     if (!check) {
       // From here on, closing only dismisses progress. A new dialog must
       // reconcile this exact request before it can start another one.
@@ -168,10 +173,11 @@ export function useGroupCreation(session: CreationSession, close: () => void) {
     let result = check
       ? await bounded(port['groups.status']({ operationId: request.opId }))
       : await bounded(port['groups.create'](request))
-    if (!active()) return
+    // A newer chat choice leaves the operation available for an explicit check.
+    if (!active() || !sameSelection()) return
     if (check && result.state === 'retry') {
       result = await bounded(port['groups.create'](request))
-      if (!active()) return
+      if (!active() || !sameSelection()) return
     }
     if (result.state === 'failed') {
       useGroupsStore.setState({ pendingCreation: null })
@@ -205,6 +211,7 @@ export function useGroupCreation(session: CreationSession, close: () => void) {
   const create = (choices: Pick<GroupCreateRequest, 'name' | 'agentIds' | 'projectId'>) =>
     run(async (active) => {
       if (groups().pendingCreation) return
+      const sameSelection = captureChatSelection()
       const opId = (preparing.current ??= id())
       const request: GroupCreateRequest = {
         ...choices,
@@ -227,11 +234,12 @@ export function useGroupCreation(session: CreationSession, close: () => void) {
           return
         }
       }
-      await submit(request, active)
+      await submit(request, active, sameSelection)
     })
   const signIn = (paste: boolean) =>
     run(async (active) => {
       if (!draft || draft.target !== 'hosted') return
+      const sameSelection = captureChatSelection()
       if (!paste && input.current) input.current.value = ''
       const result = await bounded(
         port['groups.confirm']({
@@ -242,12 +250,12 @@ export function useGroupCreation(session: CreationSession, close: () => void) {
       )
       if (!active()) return
       if (result.state !== 'ready' || result.serverHandle) throw new Error()
-      await submit(draft, active)
+      await submit(draft, active, sameSelection)
     })
   const check = () =>
     run(async (active) => {
       const pending = groups().pendingCreation
-      if (pending) await submit(pending.request, active, true)
+      if (pending) await submit(pending.request, active, captureChatSelection(), true)
     })
   const addAgents = () =>
     run(async (active) => {

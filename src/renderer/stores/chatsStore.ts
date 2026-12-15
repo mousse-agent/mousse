@@ -53,6 +53,11 @@ const pendingPublications = new Map<string, string>()
 let epoch = 0
 // Fence async navigation into or out of a Group. Legacy-only sessions keep their own ordering.
 let selection = 0
+/** Snapshot intent without starting another navigation until a receipt is ready. */
+export function captureChatSelection() {
+  const choice = selection
+  return () => choice === selection
+}
 const beginChoice = () => useGroupsStore.getState().connected ? ++selection : selection
 let stopOpenBot: (() => void) | undefined
 let refreshOperation: Promise<void> | undefined
