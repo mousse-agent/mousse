@@ -37,7 +37,7 @@ export const accountReservation = (identity: string): string => `account:${ident
 
 /** What Remove on an account phone reads as (the helper answers `managed_by_account`). */
 export const MANAGED_BY_ACCOUNT_TEXT =
-  'This phone is on your Mousse ID account. Remove it from your account in the dashboard.'
+  'This phone is on your Mousse ID account. Block it here, or remove it from your account in the dashboard.'
 
 /** What the helper's account answers fail with, in plain words. */
 const ANSWER_TEXT: Record<string, string> = {

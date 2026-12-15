@@ -27,6 +27,7 @@ import {
   type NetEngineJoinPreview,
   type NetEngineJoinProbe,
   type NetEngineReach,
+  type NetEngineAccount,
   type NetEnginePlusAddress,
   type NetEngineStatus,
   type NetEngineWayReadiness
@@ -656,7 +657,7 @@ export class NetEngineService implements EngineDirectoryPort {
       ...(this.options.net.v1On()
         ? {}
         : { workOnThreads: this.options.net.nodePolicyConfig().workOnThreads !== false }),
-      ...(this.helper ? this.plus.view((identity) => this.peerName(identity)) : {}),
+      ...(this.helper ? this.withPhoneRows(this.plus.view((identity) => this.peerName(identity))) : {}),
       plusAddress: this.plusAddress()
     }
   }
@@ -2987,6 +2988,21 @@ export class NetEngineService implements EngineDirectoryPort {
         { details: { reason: 'managed_by_account' } }
       )
     }
+  }
+
+  /**
+   * Phones on the account with their row here: its node, for Block and the level, and whether it is blocked (the
+   * app's own Block, its level's `blocked`: everything from it is refused here, whatever the helper's grant).
+   */
+  private withPhoneRows<T extends { account?: NetEngineAccount }>(view: T): T {
+    const started = this.started
+    if (!view.account || !started) return view
+    const phones = view.account.phones.map((phone) => {
+      const row = started.peers.byEndpoint(phone.id)
+      if (!row || !started.peers.serving(row.localId)) return phone
+      return { ...phone, node: row.localId, ...(started.rt.policy.get(row.localId).blocked ? { blocked: true as const } : {}) }
+    })
+    return { ...view, account: { ...view.account, phones } }
   }
 
   /** Saves a pairing (the end of the ceremony in later slices; tests pair directly). */

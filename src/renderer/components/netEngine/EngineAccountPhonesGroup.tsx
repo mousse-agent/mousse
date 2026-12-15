@@ -23,6 +23,7 @@ function phoneLine(phone: NetEngineAccountPhone, now: number): string {
   const parts = [platformLabel(phone.platform)].filter(Boolean)
   // An allowed phone's level shows in its control.
   if (phone.waiting) parts.push('Waiting for Allow')
+  else if (phone.blocked) parts.push('Blocked on this computer')
   if (phone.lastSeenAt !== undefined) {
     const ago = formatAgo(phone.lastSeenAt, now)
     if (ago) parts.push(ago === 'just now' ? 'Seen just now' : `Seen ${ago}`)
@@ -57,7 +58,7 @@ export function EngineAccountPhonesGroup({ status, read }: { status: NetEngineSt
   /** A failed Turn on, shown in its dialog. */
   const [pickError, setPickError] = useState('')
   const call = async (
-    method: 'netEngine.account.reopen' | 'netEngine.account.autoAllow' | 'netEngine.account.setLevel',
+    method: 'netEngine.account.reopen' | 'netEngine.account.autoAllow' | 'netEngine.account.setLevel' | 'bridge.policy',
     params: Record<string, unknown>,
     fail: (text: string) => void = setError
   ) => {
@@ -108,16 +109,38 @@ export function EngineAccountPhonesGroup({ status, read }: { status: NetEngineSt
                 >
                   Allow…
                 </button>
-              ) : phone.level ? (
-                <Segmented
-                  value={phone.level}
-                  options={LEVEL_OPTIONS}
+              ) : phone.blocked && phone.node ? (
+                <button
+                  type="button"
+                  className="settings-btn"
                   disabled={busy}
-                  ariaLabel={`Access for ${phone.name}`}
-                  onChange={(level) =>
-                    void call('netEngine.account.setLevel', { id: phone.id, access: { ...accessPreset(level).fields } })
-                  }
-                />
+                  onClick={() => void call('bridge.policy', { node: phone.node, blocked: false })}
+                >
+                  Unblock
+                </button>
+              ) : phone.level ? (
+                <>
+                  <Segmented
+                    value={phone.level}
+                    options={LEVEL_OPTIONS}
+                    disabled={busy}
+                    ariaLabel={`Access for ${phone.name}`}
+                    onChange={(level) =>
+                      void call('netEngine.account.setLevel', { id: phone.id, access: { ...accessPreset(level).fields } })
+                    }
+                  />
+                  {phone.node && (
+                    <button
+                      type="button"
+                      className="settings-btn devices-block-btn"
+                      disabled={busy}
+                      title={`Refuse everything from ${phone.name} here, at once`}
+                      onClick={() => void call('bridge.policy', { node: phone.node, blocked: true })}
+                    >
+                      Block
+                    </button>
+                  )}
+                </>
               ) : undefined
             }
           />
