@@ -1011,6 +1011,9 @@ export function registerGuiIpc(
     const content = getThreadNotificationPresentation(kind, profileSettings)
     const isFocused = win?.isFocused() ?? false
     const viewingThread = activeThreadId === about.threadId || (about.viaThreadId !== undefined && activeThreadId === about.viaThreadId)
+    // An incognito chat no window shows is being deleted, and its own toast said so: the end of its runs as it goes is
+    // not news. One on screen is announced without its name (`NamedThreadNotificationTarget.incognito`).
+    if (about.incognito && !viewingThread) return
     const plan = planThreadNotification(threadNotificationChannels(profileSettings.notifications, kind), {
       windowFocused: isFocused,
       viewingThread,

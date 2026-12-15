@@ -148,6 +148,31 @@ describe('NotificationThreadIndex names for the banner', () => {
   })
 })
 
+describe('NotificationThreadIndex and incognito chats', () => {
+  const chat = { id: 'chat', name: 'Secret plan', incognito: true as const }
+  const helper = { id: 'helper', name: 'Helper', incognito: true as const, lineage: subagentOf('chat') }
+
+  it('names neither an incognito chat nor its parent for a subagent question', () => {
+    const index = new NotificationThreadIndex()
+    index.note('a', [chat, helper, { id: 'plain', name: 'Plain' }])
+    expect(index.resolve('a', 'chat', 'completed')).toEqual({ threadId: 'chat', incognito: true })
+    expect(index.resolve('a', 'helper', 'question')).toEqual({ threadId: 'chat', viaThreadId: 'helper', incognito: true })
+    expect(index.resolve('a', 'plain', 'completed')).toEqual({ threadId: 'plain', threadName: 'Plain' })
+  })
+
+  it('still knows a chat as incognito after its row goes, or a list without it replaces the rows', () => {
+    const index = new NotificationThreadIndex()
+    index.note('a', [{ id: 'plain', name: 'Plain' }])
+    index.noteRow('a', { thread: chat })
+    index.noteRow('a', { removed: 'chat' })
+    expect(index.resolve('a', 'chat', 'idle')).toEqual({ threadId: 'chat', incognito: true })
+    index.note('a', [chat])
+    index.note('a', [{ id: 'plain', name: 'Plain' }])
+    expect(index.resolve('a', 'chat', 'completed')).toEqual({ threadId: 'chat', incognito: true })
+    expect(index.resolve('b', 'chat', 'completed')).toEqual({ threadId: 'chat' })
+  })
+})
+
 describe('bodyWithProject', () => {
   it('adds the project after the body when there is one', () => {
     expect(bodyWithProject('Agent finished', 'Mousse')).toBe('Agent finished · Mousse')

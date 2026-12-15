@@ -2,7 +2,7 @@ import type { Thread } from '../../shared/types'
 import { hiddenFromOwner, isSideChatThread, nearestVisibleAncestor } from '../../shared/threadLineage'
 import type { ThreadNotificationKind } from './threadNotification'
 
-type NotificationThread = Pick<Thread, 'id' | 'name' | 'lineage' | 'projectId' | 'hidden' | 'startedByBot' | 'node' | 'startedFrom'>
+type NotificationThread = Pick<Thread, 'id' | 'name' | 'lineage' | 'projectId' | 'hidden' | 'startedByBot' | 'node' | 'startedFrom' | 'incognito'>
 
 /** What a notification is about once subagents are folded under their parents. */
 export interface ThreadNotificationTarget {
@@ -47,7 +47,15 @@ export function resolveThreadNotification(
 export interface NamedThreadNotificationTarget extends ThreadNotificationTarget {
   threadName?: string
   projectName?: string
+  /**
+   * About an incognito chat (issue #3164), or a thread of one. It carries no names: a system banner stays in the
+   * operating system's history after the chat is deleted. Announced only while a window shows the chat (`notifyThread`).
+   */
+  incognito?: true
 }
+
+/** How many incognito thread ids a profile's index remembers after their rows go. */
+const REMEMBERED_INCOGNITO_IDS = 500
 
 /** What a notification reads of a row: a remote subagent's `node` and `startedFrom` name the parent it is announced under. */
 function notificationRow(row: NotificationThread): NotificationThread {
@@ -72,6 +80,11 @@ function rowsOf(data: unknown, key: 'threads' | 'projects'): unknown[] | null {
 export class NotificationThreadIndex {
   private readonly byProfile = new Map<string, Map<string, NotificationThread>>()
   private readonly projectNames = new Map<string, Map<string, string>>()
+  /**
+   * The incognito threads seen, per profile, kept after their rows go: a deleted chat's runs end as it is deleted, and
+   * that end is not announced even when its row has left the list first.
+   */
+  private readonly incognitoIds = new Map<string, Set<string>>()
 
   /** Replaces a profile's rows from a thread list, or from an event or reply carrying `{ threads }`. */
   note(profileId: string, data: unknown): void {
@@ -81,9 +94,22 @@ export class NotificationThreadIndex {
     for (const row of rows as NotificationThread[]) {
       if (row && typeof row.id === 'string') {
         next.set(row.id, notificationRow(row))
+        if (row.incognito) this.rememberIncognito(profileId, row.id)
       }
     }
     this.byProfile.set(profileId, next)
+  }
+
+  private rememberIncognito(profileId: string, threadId: string): void {
+    let ids = this.incognitoIds.get(profileId)
+    if (!ids) this.incognitoIds.set(profileId, (ids = new Set()))
+    ids.delete(threadId)
+    ids.add(threadId)
+    if (ids.size > REMEMBERED_INCOGNITO_IDS) ids.delete(ids.values().next().value as string)
+  }
+
+  private isIncognito(profileId: string, threadId: string): boolean {
+    return this.incognitoIds.get(profileId)?.has(threadId) === true
   }
 
   /** Puts one thread's row in, or takes it out, from a `threads.row` event (`{ thread }` or `{ removed }`). */
@@ -94,6 +120,7 @@ export class NotificationThreadIndex {
     const thread = row?.thread
     if (thread && typeof thread.id === 'string') {
       threads.set(thread.id, notificationRow(thread))
+      if (thread.incognito) this.rememberIncognito(profileId, thread.id)
     } else if (typeof row?.removed === 'string') {
       threads.delete(row.removed)
     }
@@ -119,6 +146,14 @@ export class NotificationThreadIndex {
     if (!notifyBotThreads && hiddenFromOwner(threadId, (id) => threads.get(id))) return null
     const target = resolveThreadNotification(threadId, kind, threads)
     if (!target) return null
+    if (this.isIncognito(profileId, threadId) || this.isIncognito(profileId, target.threadId)) {
+      return {
+        threadId: target.threadId,
+        ...(target.viaThreadId ? { viaThreadId: target.viaThreadId } : {}),
+        ...(target.sideChat ? { sideChat: true as const } : {}),
+        incognito: true
+      }
+    }
     const thread = threads.get(target.threadId)
     const threadName = thread?.name?.trim() || undefined
     const projectName = thread?.projectId ? this.projectNames.get(profileId)?.get(thread.projectId)?.trim() || undefined : undefined
