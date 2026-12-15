@@ -430,6 +430,8 @@ export class BridgeProfileService {
       keys: rt.keys,
       clock: this.clock,
       source,
+      // A streaming turn's records are stored a few to a transaction: one disk flush each held the service under load.
+      eventBatchMs: 25,
       unmetered: (threadId) => threadId === LISTS_STREAM_THREAD_ID || readerOfListsKey(threadId) !== undefined,
       // A phone's own lists are read by that phone alone, and carry the lists' usual thread id.
       boundReader: (threadId) => {

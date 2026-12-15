@@ -242,4 +242,47 @@ describe('net.db snapshot refresh and truncate write amplification', () => {
       (db.database.prepare('SELECT retained FROM net_streams WHERE id=?').get(stream) as { retained: number }).retained
     ).toBe(250)
   })
+
+  it('stores display records that arrive close together in one write transaction, published after it commits', async () => {
+    const { db, keys, identity, store } = await makeNetFixture()
+    let emit!: (event: ThreadSourceEvent) => void
+    const published: number[] = []
+    let sawRecordInTxn = false
+    const adapter = new ThreadStreamAdapter({
+      db,
+      store,
+      generations: store,
+      identity,
+      keys,
+      clock: systemClock,
+      eventBatchMs: 20,
+      source: {
+        snapshot: () => ({ messages: [] }),
+        onThread: (_threadId, listener) => {
+          emit = listener
+          return () => undefined
+        }
+      },
+      onRecord: (_stream, record) => {
+        if (db.inTransaction) sawRecordInTxn = true
+        published.push(record.seq)
+      }
+    })
+    cleanups.push(() => adapter.close())
+    const descriptor = await adapter.open('thread-1')
+    const before = store.head(descriptor.id).seq
+    const txns = spyWriteTransactions(db)
+    published.length = 0
+    for (let i = 0; i < 5; i++) emit({ type: 'thread.message', data: { id: `m${i}`, content: `reply ${i}` } } as ThreadSourceEvent)
+    // Nothing is stored or published until the batch commits.
+    expect(txns.count()).toBe(0)
+    expect(published).toEqual([])
+    await new Promise((resolve) => setTimeout(resolve, 80))
+    expect(txns.count()).toBe(1)
+    expect(sawRecordInTxn).toBe(false)
+    expect(published).toEqual([1, 2, 3, 4, 5].map((n) => before + n))
+    const head = store.head(descriptor.id)
+    const records = store.read(descriptor.id, { epoch: head.epoch, seq: before }, head.seq, 1024 * 1024).records
+    expect(records.map((record) => (decodeEnvelope(record.envelope).envelope.body as { data: { id: string } }).data.id)).toEqual(['m0', 'm1', 'm2', 'm3', 'm4'])
+  })
 })
