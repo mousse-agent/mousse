@@ -158,7 +158,10 @@ export class ThreadBrowsers {
     const { emit, ...watcher } = input
     // A pilot view's updates say which tab operations it may send now.
     const extra = (): Record<string, unknown> => this.isHosted(state) ? { tabOperations: this.tabOperations(threadId) } : {}
-    return this.threadView(state, await state.viewer.watch(watchId, { ...watcher, emit: (update) => emit({ threadId, ...update, ...extra() }) }))
+    const view = this.threadView(state, await state.viewer.watch(watchId, { ...watcher, emit: (update) => emit({ threadId, ...update, ...extra() }) }))
+    // Its watchers hear its asks from now on: an ask asked before it watched included (its answer says it already).
+    if (this.isHosted(state)) this.tellAsks(state)
+    return view
   }
 
   unwatch(threadId: string, watchId: string, connectionId: string): void {
@@ -384,9 +387,11 @@ export class ThreadBrowsers {
     const operations = this.isHosted(state) ? {
       tabOperations: this.tabOperations(state.threadId), ...(prompt ? { closePrompt: prompt } : {}),
       // A full answer leaves out an ask it does not have; updates say `null` to clear one (`tellAsks`).
-      ...(({ ask, ...rest }) => ({ ...rest, ...(ask ? { ask } : {}) }))(this.askFields(state, view.tabId))
+      ...(({ ask, ...rest }) => ({ ...rest, ...(ask ? { ask } : {}) }))(this.askFields(state, this.shownTab(state, view.tabId)))
     } : {}
-    return { ...view, ...(asks !== undefined ? { asks } : {}), ...operations } as ThreadBrowserView
+    // A pilot view always names the page it shows (the first open one when it chose none), so its ask is its own.
+    const shown = this.isHosted(state) ? this.shownTab(state, view.tabId) : undefined
+    return { ...view, ...(shown ? { tabId: shown } : {}), ...(asks !== undefined ? { asks } : {}), ...operations } as ThreadBrowserView
   }
 
   /** The agent asked for a person (`browser_request_human`) and waits, and no view holds the browser. */
@@ -563,11 +568,18 @@ export class ThreadBrowsers {
     return { hostAsks: open, ask: shown ? { tabId: shown.tabId, requestId: shown.requestId } : null, ...(shown ? { asks: shown.reason } : {}) }
   }
 
+  /**
+   * The page a pilot view shows: the one it follows, else the one its picture is of, else the first open page (what a
+   * view that chose none is shown). `named` is what the view says already.
+   */
+  private shownTab(state: HostedState, named?: string): string | undefined {
+    return named ?? state.viewer.followedTab ?? state.viewer.picturedTab ?? state.host.firstLiveTab()
+  }
+
   /** Tells a pilot view's watchers its asks when they changed (asks arriving, answered, stopped; the page it shows moved). */
   private tellAsks(state: HostedState): void {
     if (!state.viewer.watched()) return
-    const tabId = state.viewer.followedTab ?? state.host.firstLiveTab()
-    const fields = this.askFields(state, tabId)
+    const fields = this.askFields(state, this.shownTab(state))
     state.viewer.setExtra({ hostAsks: fields.hostAsks, ask: fields.ask, asks: fields.asks ?? null })
   }
 

@@ -506,7 +506,7 @@ export class WatchedBrowser {
       if (this.tabList && this.tabsListedAt >= this.tabChanges) void this.refreshTabs()
       else await this.refreshTabs()
     }
-    const tabId = this.follow ?? this.pictureTab
+    const tabId = this.namedTab()
     // The last picture only while it is of the tab the views follow now (none until the new tab's first one).
     const last = this.picture && (!tabId || pageKeyTab(this.picture.pageKey) === tabId) ? this.picture : undefined
     const frame: WatchedBrowserFrame | undefined = last ? { data: last.data, mimeType: 'image/jpeg', width: last.width, height: last.height, viewport: last.viewport, at: last.at, pageKey: last.pageKey, ...(last.id !== undefined ? { id: last.id } : {}) } : undefined
@@ -1154,6 +1154,15 @@ export class WatchedBrowser {
     return this.pictureTab
   }
 
+  /**
+   * The tab the views are told they show: the followed one, else the last picture's. A host browser pilot view that
+   * follows none and has no picture (its page just closed) is shown the first open page, and is told so, never left
+   * naming the closed one.
+   */
+  private namedTab(): string | undefined {
+    return this.follow ?? this.pictureTab ?? (this.options.listTitles ? this.tabList?.[0]?.id : undefined)
+  }
+
   get followedTab(): string | undefined {
     return this.follow ?? this.pictureTab
   }
@@ -1327,7 +1336,7 @@ export class WatchedBrowser {
   /** Each view hears the tabs and the followed one when they changed for it (a browser that lists its tabs). */
   private tellTabs(): void {
     if (!this.options.tabs) return
-    const tabId = this.follow ?? this.pictureTab
+    const tabId = this.namedTab()
     const tabs = this.options.tabs && this.tabList ? JSON.stringify(this.tabList) : undefined
     for (const viewer of this.viewers.values()) {
       const next: NonNullable<Viewer['slot']> = { ...viewer.slot }
