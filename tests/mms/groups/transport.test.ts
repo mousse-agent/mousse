@@ -157,6 +157,14 @@ describe('profile child transport', () => {
     await groups.close()
     expect(child.kill).toHaveBeenCalledOnce()
   })
+  it('does not activate GUI chat on a partial handshake', async () => {
+    const { child, groups } = setup()
+    const probe = groups.call('groups.list', {}, undefined, true)
+    child.receive(hello)
+    await expect(probe).rejects.toMatchObject({ code: 'unsupported' })
+    expect(child.requests).toHaveLength(1)
+    await groups.close()
+  })
   it('keeps missing, incompatible and unprovisioned clients unavailable', async () => {
     for (const start of [
       () => undefined,

@@ -1939,10 +1939,10 @@ export class MmsProfileServices {
         })
       })
     )
-    this.groups = new GroupService(this.profileId, this.homeDir, () => {
+    this.groups = new GroupService(this.profileId, this.homeDir, (reason) => {
       this.events.emit({
         channel: 'protocol:event',
-        data: { type: 'ui.notify', data: { kind: 'groups.changed', profileId: this.profileId } }
+        data: { type: 'ui.notify', data: { kind: 'groups.changed', reason, profileId: this.profileId } }
       })
     })
     this.platform.onDispose(() => this.groups.close())

@@ -88,10 +88,19 @@ class Session {
     this.ready = this.exchange('hello', { version: 1 }, hello)
   }
 
-  async call<M extends GroupMethod>(method: M, input: GroupCalls[M][0]): Promise<GroupCalls[M][1]> {
+  async call<M extends GroupMethod>(
+    method: M,
+    input: GroupCalls[M][0],
+    requireChat: boolean
+  ): Promise<GroupCalls[M][1]> {
     const { capabilities } = await this.ready
     if (this.stopped) throw failure()
-    if (!capabilities.includes(method)) throw failure('unsupported')
+    // A GUI must not enter a channel that its client cannot read or send to.
+    if (
+      !capabilities.includes(method) ||
+      (requireChat && !methods.every((m) => capabilities.includes(m)))
+    )
+      throw failure('unsupported')
     const result = await this.exchange(method, input, (value): value is GroupCalls[M][1] =>
       validReply(method, input, value)
     )
@@ -200,13 +209,13 @@ export class GroupService {
   constructor(
     readonly profileId: string,
     private readonly home: string,
-    private readonly invalidate: () => void,
+    private readonly invalidate: (reason: 'send' | 'open' | 'disconnect') => void,
     private readonly start: (home: string) => GroupChild | undefined = spawnGroupClient
   ) {}
 
-  private readonly changed = () => {
+  private readonly changed = (reason: 'send' | 'open' | 'disconnect' = 'disconnect') => {
     try {
-      this.invalidate()
+      this.invalidate(reason)
     } catch {
       // A failed display listener cannot veto shutdown or undo a confirmed write.
     }
@@ -226,7 +235,8 @@ export class GroupService {
   async call<M extends GroupMethod>(
     method: M,
     params: GroupCalls[M][0],
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    requireChat = false
   ): Promise<GroupCalls[M][1]> {
     if (this.disposed || signal?.aborted) throw failure()
     if (!validInput(method, params)) throw failure('invalid_params')
@@ -242,10 +252,11 @@ export class GroupService {
     const cancel = () => session.stop()
     signal?.addEventListener('abort', cancel)
     try {
-      const result = await session.call(method, input)
+      const result = await session.call(method, input, requireChat)
       if (this.disposed || signal?.aborted || this.session !== session) throw failure()
       // Opening history advances the local read position.
-      if (method === 'groups.send' || method === 'groups.open') this.changed()
+      if (method === 'groups.send' || method === 'groups.open')
+        this.changed(method === 'groups.send' ? 'send' : 'open')
       return result
     } finally {
       signal?.removeEventListener('abort', cancel)

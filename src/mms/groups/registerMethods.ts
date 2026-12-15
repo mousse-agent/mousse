@@ -51,7 +51,7 @@ export function registerGroupMethods(
         }
         if (groups.profileId !== binding.profileId)
           throw new DomainRpcError('profile_mismatch', 'Group profile changed')
-        const result = await groups.call(method, params, lifetime)
+        const result = await groups.call(method, params, lifetime, connection?.clientType === 'gui')
         if (lifetime?.aborted) throw new DomainRpcError('unavailable', 'Connection closed')
         return result
       }

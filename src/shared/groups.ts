@@ -50,6 +50,13 @@ export type GroupCalls = {
   'groups.send': [GroupSend, GroupReceipt]
 }
 export type GroupMethod = keyof GroupCalls
+export const GROUP_CHAT_METHODS = [
+  'groups.list',
+  'groups.info',
+  'groups.channels.info',
+  'groups.open',
+  'groups.send'
+] as const satisfies readonly GroupMethod[]
 
 type Operation = { opId: string }
 type Revision = { revision: string }
