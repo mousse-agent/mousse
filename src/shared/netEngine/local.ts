@@ -71,6 +71,8 @@ export const NET_ENGINE_LOCAL_METHODS = [
   'netEngine.account.answer',
   'netEngine.account.reopen',
   'netEngine.account.autoAllow',
+  // An allowed phone's level, from its row in Phones on your account
+  'netEngine.account.setLevel',
   // This computer's network key was replaced: Dismiss on its one notice
   'netEngine.keyNotice.dismiss',
   // Pair with IP, joiner side (pair-with-IP design §4): an address and a code typed here, its Cancel, and the
@@ -297,6 +299,11 @@ export type NetEngineDeviceState =
 
 export interface NetEngineDevice {
   deviceKind?: 'phone'
+  /**
+   * Let in from this computer's Mousse ID account, not paired: Remove is not offered (the helper refuses it,
+   * `managed_by_account`); it is removed from the account in the dashboard.
+   */
+  fromAccount?: true
   phoneBotsPending?: true
   phoneInvitation?: string
   /** This computer's id for the pairing (what the picker and `bridge.policy` use). */
@@ -882,6 +889,8 @@ export interface NetEngineStatus {
   account?: NetEngineAccount
   /** The Plus address Labs → Advanced shows and sets (`netEngine.plusAddress {address}`). */
   plusAddress?: NetEnginePlusAddress
+  /** Mousse ID is switched off in this build's environment (`MOUSSE_NET_ENGINE_PLUS=0`): no Sign in anywhere. */
+  plusOff?: true
   /** "Remove on all my hosts": what was sent, and the questions waiting. */
   removals?: NetEngineRemoval[]
   removalAsks?: NetEngineRemovalAsk[]

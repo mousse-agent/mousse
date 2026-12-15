@@ -1,6 +1,6 @@
 /**
  * The review of #3232: every way of joining handles its outcome alike, `replace` commits its fence and its new row
- * together and stops on a failed grant removal, a Remove of a Plus account phone finishes, and a computer that lost its
+ * together and stops on a failed grant removal, an account grant is never removed by Remove or `replace`, and a computer that lost its
  * network key and paired again takes its id back from its old row. Two or three real engines over the fake fabric.
  */
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
@@ -172,15 +172,17 @@ describe('the review of #3232', () => {
     }
   }, 180_000)
 
-  it('R5: Remove of a phone on the Plus account reaches removed, and its account grant stays', async () => {
+  it('R5: Remove of a phone whose grant the Plus account holds is refused, and its row and grant stay as they were', async () => {
     const owner = await computer('r5-owner'),
       caller = await computer('r5-caller')
     await fabric.pair(owner, caller)
     const row = rowFor(owner, caller)!
     // The grant is the account's, as a Plus phone's is: the helper refuses to remove it.
     fabric.network.accountGrants.add(row.grant)
-    await owner.dispatch('netEngine.remove', { node: row.localId }, true)
-    await eventually(() => expect(started(owner).peers.get(row.localId)?.state ?? 'removed').toBe('removed'))
+    await expect(owner.dispatch('netEngine.remove', { node: row.localId }, true)).rejects.toMatchObject({
+      details: { reason: 'managed_by_account' }
+    })
+    expect(started(owner).peers.get(row.localId)?.state).toBe('connected')
     expect(fabric.network.holds(owner.endpoint, caller.endpoint)).toBe(true)
   }, 120_000)
 
@@ -358,6 +360,17 @@ describe('the review of #3232', () => {
     const shown = owner.mms.netEngine.status().devices.map((device) => device.node)
     expect(shown).not.toContain(first.callerOnOwner)
     expect(shown).toContain(rowFor(owner, caller)!.localId)
+  }, 120_000)
+
+  it('R5: replace leaves a grant the Plus account holds: the old row goes, the account grant stays', async () => {
+    const owner = await computer('r5r-owner'),
+      caller = await computer('r5r-caller')
+    const first = await fabric.pair(owner, caller)
+    const grant = rowFor(owner, caller)!.grant
+    fabric.network.accountGrants.add(grant)
+    pairingOf(owner).owe(caller.endpoint, '9005', caller.name, 'receipt-r5r')
+    await eventually(() => expect(started(owner).peers.get(first.callerOnOwner)?.state ?? 'removed').toBe('removed'))
+    expect(owner.fake!.requests.filter((message) => message.op === 'grant.remove' && String(message.grant) === grant)).toEqual([])
   }, 120_000)
 
 })

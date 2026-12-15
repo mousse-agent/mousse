@@ -42,7 +42,8 @@ import { AccessPanel, showsLevel } from './AccessPanel'
 import { aboutLine, DevicesPane, PLATFORM_WORDS, type PaneEntry, type PaneNeed, type PaneStatus } from './DevicesPane'
 import { AllowPrompt } from './AllowPrompt'
 import { EngineAccountPhonesGroup } from './EngineAccountPhonesGroup'
-import { EnginePlusGroup } from './EnginePlusGroup'
+import { EnginePlusGroup, EnginePlusOffGroup, PlusSignInError } from './EnginePlusGroup'
+import { openPlusDashboard, plusWhenOn } from './usePlusAccount'
 import { ActiveInvites } from './ActiveInvites'
 import { LetDeviceInDialog } from './LetDeviceInDialog'
 import { UseComputerDialog } from './UseComputerDialog'
@@ -503,7 +504,17 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
           title: `${device.name} is no longer reached through this relay.`,
           onSelect: () => void action('netEngine.relay.disallow', { node: device.node, destination })
         })
-    const removable = views.filter(({ view }) => view.actions.includes('remove')).map(({ side }) => side)
+    // A phone let in from the Mousse ID account is removed from the account, not here (the helper refuses it).
+    const removable = device.fromAccount
+      ? []
+      : views.filter(({ view }) => view.actions.includes('remove')).map(({ side }) => side)
+    if (device.fromAccount)
+      menu.push({
+        label: 'Remove from your account in the dashboard',
+        action: 'engine-account-dashboard',
+        title: 'It is on your Mousse ID account: it goes from every computer when you remove it there.',
+        onSelect: openPlusDashboard
+      })
     if (removable.length && status?.identity && !retired)
       menu.push({
         label: 'Remove on all my hosts…',
@@ -736,7 +747,8 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
                 onChanged={reloadAll}
                 onLimits={() => node && setLimits(node)}
                 onBlock={block(device.node)}
-                onRemove={() => setRemoving({ device, side: sides.length === 2 ? 'in' : undefined })}
+                // A phone from the Mousse ID account is removed in the dashboard (the helper refuses Remove here).
+                onRemove={device.fromAccount ? undefined : () => setRemoving({ device, side: sides.length === 2 ? 'in' : undefined })}
               />
             </SettingsGroup>
           )}
@@ -1049,6 +1061,8 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
   return (
     <>
       {plusFirst && <EnginePlusGroup status={status} read={read} />}
+      {plusWhenOn(status) && <EnginePlusOffGroup read={read} />}
+      <PlusSignInError />
       {plusFirst && <EngineAccountPhonesGroup status={status} read={read} />}
       {lapsedNote}
 
