@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import type { ProfilerSettings } from '../../../shared/diagnostics/profiler'
 import type { MousseSettings, MousseSettingsUpdate } from '../../../shared/settings'
-import { Cloud, Cpu, Gauge } from '../../lib/icons'
+import { Cpu, Gauge } from '../../lib/icons'
 import { showToast } from '../ui/Toast'
 import { MemoryRows } from './MemoryRows'
 import { PlusAddressRow } from './PlusAddressRow'
@@ -12,8 +12,7 @@ import { errorMessage } from '../../lib/errorText'
 export const HEAP_SNAPSHOT_WARNING = 'Holds thread text, prompts, paths and tokens. Stays on this computer; never share it.'
 
 /**
- * Settings → Labs. Mousse ID (legacy): one switch, on by default; off, this profile's networking leaves Mousse Plus
- * alone (no sign-in, hosted relay or phone requests through it). The profiler: one switch, off by default; everything else shows only while it is on. The
+ * Settings → Labs. The profiler: one switch, off by default; everything else shows only while it is on. The
  * Memory row stays in view; notices and the heap snapshot fold under Advanced. While it is on, every agent may read it
  * with the profiler tools. Advanced also holds the Mousse Plus address, for testing a Plus server.
  */
@@ -23,26 +22,6 @@ export function LabsSettings({ settings, onUpdate }: { settings: MousseSettings;
     onUpdate({ experimental: { profiler: { ...profiler, ...next } } })
   return (
     <section id="labs" className="settings-section">
-      <SettingsGroup title="Mousse ID" icon={Cloud}>
-        <SettingsRow
-          title="Mousse ID (legacy)"
-          anchor="labs-plus-legacy"
-          htmlFor="labs-plus-legacy"
-          description={
-            <span title="When off, this computer can still reach your devices over the local network, SSH, tunnels and your own relay. Your sign-in is kept for when you turn it back on.">
-              Sign-in, hosted relay and phone access through the legacy service.
-            </span>
-          }
-          control={
-            <Switch
-              id="labs-plus-legacy"
-              label="Mousse ID (legacy)"
-              checked={settings.experimental.plusLegacy !== false}
-              onChange={(plusLegacy) => void onUpdate({ experimental: { plusLegacy } })}
-            />
-          }
-        />
-      </SettingsGroup>
       <SettingsGroup title="Performance" icon={Gauge}>
         <SettingsRow
           title="Performance"

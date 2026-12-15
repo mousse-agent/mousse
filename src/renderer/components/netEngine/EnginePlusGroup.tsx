@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import googleLogo from '../../assets/provider-icons/google-color.svg'
 import { AlertTriangle, Cloud, ExternalLink, Logout, RefreshCw, X } from '../../lib/icons'
-import { formatCountdown, secondsLeft } from '../../lib/plusSignIn'
+import { formatCountdown, secondsLeft } from '../../lib/countdown'
 import { openSettingsSection } from '../../lib/settingsNavigation'
 import type { NetEngineStatus } from '../../../shared/netEngine/local'
 import { PLUS_CODE_REJECTED, plausibleEmail, plusSignInUrl, type PlusSignInWay } from '../../../shared/netEngine/plusLink'

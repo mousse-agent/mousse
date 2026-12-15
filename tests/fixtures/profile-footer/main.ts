@@ -72,7 +72,7 @@ async function main() {
       profiles: [...menu.querySelectorAll('[role=menuitemradio]')].map(row=>({ name: text(row.querySelector('.profile-menu-name')), checked: row.getAttribute('aria-checked'), check: !!row.querySelector('svg'), dot: row.querySelector('.profile-dot').style.background, dotSize: box(row.querySelector('.profile-dot')).width })),
       kebabs: [...menu.querySelectorAll('.profile-menu-kebab')].map(button=>button.getAttribute('aria-label')),
       rows: [...menu.querySelectorAll('[role=menuitem]')].map(text),
-      identity: identity && { name: text(identity.querySelector('strong')), email: text(identity.querySelector('span:not(.profile-avatar):not(.profile-account-devices)')), devices: text(identity.querySelector('.profile-account-devices')), avatar: box(identity.querySelector('.profile-avatar')).width, emptyAvatar: !!identity.querySelector('.mousse-id-avatar-empty') }}
+      identity: identity && { name: text(identity.querySelector('strong')), email: text(identity.querySelector('span:not(.profile-avatar):not(.profile-account-devices)')), devices: text(identity.querySelector('.profile-account-devices')), avatar: box(identity.querySelector('.profile-avatar')).width, emptyAvatar: !!identity.querySelector('.plus-avatar-empty') }}
   })()`)
   const inspect = `({profile:footerQa.profile(),name:${footerName},avatar:document.querySelector('.profile-sidebar-trigger img')?.getAttribute('src'),loading:!!document.querySelector('.profile-sidebar-loading'),errors:footerQa.errors})`
   const evidence: Record<string, unknown> = {}
@@ -121,7 +121,7 @@ async function main() {
     })()`)
     Object.assign(evidence, { loading, first, afterLate, switched, updates, headings, binds, fonts, defaultActions, renameDialog, noAccountRequests })
 
-    // A build without MOUSSE_ID_ORIGIN: the profiles column alone, 330px wide, one profile.
+    // Networking without Mousse Plus: the profiles column alone, 330px wide, one profile.
     await load({ scenario: 'static', account: 'none', profiles: '1' })
     await openMenu()
     const single = { menu: await menuInfo() }
@@ -131,9 +131,10 @@ async function main() {
 
     // Signed in, three profiles: both columns, the device count and the account row.
     await load({ scenario: 'static', account: 'in', profiles: '3' })
-    await shot('footer-mousse-id')
+    await until("document.querySelector('.profile-sidebar-trigger strong')?.textContent==='ada.lovelace@example.com'")
+    await shot('footer-plus')
     await openMenu()
-    await shot('menu-mousse-id')
+    await shot('menu-plus')
     evidence.signedIn = { menu: await menuInfo(), requests: await execute('footerQa.requestLog'), trigger: await execute("document.querySelector('.profile-sidebar-trigger').getAttribute('aria-label')") }
 
     // The keyboard model: column by column, Home/End, Right Arrow into a row's actions, Esc one layer at a time.
@@ -209,26 +210,15 @@ async function main() {
 
     // Signed out: the sign-in row replaces the identity, and there is no Sign out.
     await load({ scenario: 'static', account: 'out', profiles: '2' })
-    await openMenu()
-    evidence.signedOut = { menu: await menuInfo(), requests: await execute('footerQa.requestLog'), trigger: await execute("document.querySelector('.profile-sidebar-trigger').getAttribute('aria-label')") }
-
-    // Mousse Plus, in a build that still has Mousse ID: the Plus account replaces it, signed in and out.
-    await load({ scenario: 'static', account: 'plus', profiles: '2' })
-    await until(`${footerName}==='Adithya' && document.querySelector('.profile-sidebar-trigger strong')?.textContent==='ada.lovelace@example.com'`)
-    await shot('footer-plus')
-    await openMenu()
-    await shot('menu-plus')
-    evidence.plus = { menu: await menuInfo(), requests: await execute('footerQa.requestLog'), trigger: await execute("document.querySelector('.profile-sidebar-trigger').getAttribute('aria-label')") }
-    await load({ scenario: 'static', account: 'plus-out', profiles: '2' })
     await until("document.querySelector('.profile-sidebar-trigger strong')?.textContent==='Sign in'")
     await openMenu()
     await shot('menu-plus-out')
-    evidence.plusOut = { menu: await menuInfo(), trigger: await execute("document.querySelector('.profile-sidebar-trigger').getAttribute('aria-label')") }
+    evidence.signedOut = { menu: await menuInfo(), requests: await execute('footerQa.requestLog'), trigger: await execute("document.querySelector('.profile-sidebar-trigger').getAttribute('aria-label')") }
 
     // Narrow windows keep the trigger's width and stack the columns, account on top.
     await load({ scenario: 'static', account: 'in', profiles: '3' }, { width: 500, height: 800 })
     await openMenu()
-    await until("!!document.querySelector('.profile-account-devices')")
+    await until("!!document.querySelector('.profile-account-identity strong')")
     evidence.narrow = { menu: await menuInfo(), viewport: await execute('innerWidth') }
   } finally { window.destroy() }
   writeFileSync(join(directory, 'evidence.json'), JSON.stringify(evidence))

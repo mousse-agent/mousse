@@ -10,7 +10,6 @@ import { OnboardingHost, useOnboarding } from '../../src/renderer/components/onb
 import { forgetOwnerNameClaims } from '../../src/renderer/lib/ownerAddress'
 import { applyOperationEvent, applySnapshot, stopPendingSignIns, useProviderSnapshotsStore } from '../../src/renderer/lib/providerSnapshots'
 import { useAppStore } from '../../src/renderer/stores/appStore'
-import { useMousseIdStore } from '../../src/renderer/stores/mousseIdStore'
 import type { InstanceSnapshot } from '../../src/shared/harness/status'
 import type { Project } from '../../src/shared/types'
 import { snapshot } from '../providerSnapshotFixture'
@@ -47,6 +46,14 @@ let net: unknown
 let plus: unknown
 /** The networking engine's status (`netEngine.status`); undefined: networking off, so no Plus. */
 let engine: unknown
+const plusEngine = (plusState: Record<string, unknown>) => ({
+  enabled: true,
+  on: true,
+  helper: { state: 'running' },
+  devices: [],
+  approvals: [],
+  plus: { configured: true, ...plusState }
+})
 let requests: string[]
 const created = vi.fn()
 
@@ -136,10 +143,10 @@ beforeEach(() => {
   entries = [snapshot({ auth: { state: 'signed_out', account: undefined } })]
   net = owningNet
   plus = { connected: false }
-  engine = undefined
+  // Plus is set up and signed out: setup has its phone page.
+  engine = plusEngine({ linked: false })
   useOnboarding.setState({ open: false, projectId: null })
   useProviderSnapshotsStore.setState({ profileId: null, scopes: {}, operations: {}, prompts: {} })
-  useMousseIdStore.setState({ profileId: null, loaded: false, plus: undefined, net: undefined, runtimeOrigin: 'https://id.example', plusLegacy: undefined, pending: undefined, error: '', busy: false })
   window.open = (() => null) as typeof window.open
   bridge({ openFolder: site })
   host = document.createElement('div')
@@ -149,7 +156,6 @@ beforeEach(() => {
 
 afterEach(() => {
   stopPendingSignIns()
-  useMousseIdStore.getState().cancelSignIn()
   act(() => root.unmount())
   host.remove()
 })
@@ -637,8 +643,8 @@ describe('Set up Mousse', () => {
     expect(button('Start chatting')?.disabled).toBe(false)
   })
 
-  it('has no phone page when this build has no Mousse ID', async () => {
-    useMousseIdStore.setState({ plusLegacy: false })
+  it('has no phone page without Mousse Plus (networking off)', async () => {
+    engine = undefined
     await mount()
     await signIn()
     await toPage('Pick a project (optional)')
@@ -655,54 +661,8 @@ describe('Set up Mousse', () => {
   })
 })
 
-describe('Your phone', () => {
-  const toPhone = async () => {
-    await mount()
-    await toPage('Use Mousse on your phone')
-  }
-
-  it('signs this computer in from its own row, with the code to check', async () => {
-    await toPhone()
-    expect(rowOf('This computer')?.textContent).toContain('Not signed in to Mousse ID')
-    expect(button('Pair phone')?.disabled).toBe(false)
-    // Claude Code's row has a Sign in too: this one is This computer's.
-    await act(async () => { rowOf('This computer')?.querySelector('button')?.click() })
-    await settle()
-    expect(requests).toContain('net.plus.login.begin')
-    expect(rowOf('Finish in your browser')?.textContent).toContain('QKMT-4821')
-  })
-
-  it('points to the existing pairing button even when signed in to Mousse ID', async () => {
-    plus = signedIn
-    await toPhone()
-    expect(rowOf('This computer')?.textContent).toContain('Signed in · me@example.com')
-    const navigation = await import('../../src/renderer/lib/settingsNavigation')
-    await click('Pair phone')
-    expect(navigation.takePendingSettingsSection()).toBe('connections')
-    expect(navigation.takePendingSettingsAnchor()).toBe('let-device-in')
-    expect(requests).not.toContain('net.plus.enrollment.offer')
-  })
-
-  it('offers the same pairing entry on a computer that does not own the Mousse ID devices list', async () => {
-    plus = signedIn
-    net = { ...owningNet, self: { isAuthority: false } }
-    await toPhone()
-    expect(button('Pair phone')?.disabled).toBe(false)
-  })
-})
-
 describe('Your phone with Mousse Plus', () => {
-  const plusEngine = (plusState: Record<string, unknown>) => ({
-    enabled: true,
-    on: true,
-    helper: { state: 'running' },
-    devices: [],
-    approvals: [],
-    plus: { configured: true, ...plusState }
-  })
-
-  it('offers Sign in with Mousse Plus in place of Mousse ID, even in a build without Mousse ID', async () => {
-    useMousseIdStore.setState({ plusLegacy: false })
+  it('offers Sign in with Mousse Plus and Pair phone', async () => {
     engine = plusEngine({ linked: false })
     await mount()
     await toPage('Use Mousse on your phone')
@@ -724,25 +684,26 @@ describe('Your phone with Mousse Plus', () => {
     expect(document.body.textContent).not.toContain('Mousse ID')
   })
 
-  it('never shows the Mousse ID sign-in while the helper status is unread or its read failed', async () => {
-    // A build that still has Mousse ID, where the helper does not answer: the phone page stays on Plus.
-    engine = undefined
-    let answer: (value: unknown) => void = () => undefined
-    const mousse = window.mousse as unknown as { platformRequest: { request: (method: string, params?: unknown) => Promise<unknown> } }
-    const base = mousse.platformRequest.request
-    let statusReads = 0
-    mousse.platformRequest.request = async (method, params) => {
-      if (method !== 'netEngine.status') return base(method, params)
-      statusReads++
-      // The first read fails; the next one waits.
-      if (statusReads === 1) throw new Error('helper not answering')
-      return new Promise((resolve) => { answer = resolve })
-    }
+  it('points Pair phone to the pairing button in Settings → Devices', async () => {
     await mount()
     await toPage('Use Mousse on your phone')
+    const navigation = await import('../../src/renderer/lib/settingsNavigation')
+    await click('Pair phone')
+    expect(navigation.takePendingSettingsSection()).toBe('connections')
+    expect(navigation.takePendingSettingsAnchor()).toBe('let-device-in')
+  })
+
+  it('has no phone page while the helper status read failed', async () => {
+    const mousse = window.mousse as unknown as { platformRequest: { request: (method: string, params?: unknown) => Promise<unknown> } }
+    const base = mousse.platformRequest.request
+    mousse.platformRequest.request = async (method, params) => {
+      if (method === 'netEngine.status') throw new Error('helper not answering')
+      return base(method, params)
+    }
+    await mount()
+    await signIn()
+    await toPage('Pick a project (optional)')
+    expect(button('Next')).toBeNull()
     expect(document.body.textContent).not.toContain('Mousse ID')
-    expect(rowOf('This computer')).toBeNull()
-    expect(button('Pair phone')?.disabled).toBe(false)
-    void answer
   })
 })

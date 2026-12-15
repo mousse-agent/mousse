@@ -17,7 +17,7 @@ import type {
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
-const { EngineDevicesSection, mousseIdPlacement } = await import(
+const { EngineDevicesSection } = await import(
   '../../src/renderer/components/netEngine/EngineDevicesSection'
 )
 const { forgetPlusSignIn } = await import('../../src/renderer/components/netEngine/EnginePlusGroup')
@@ -395,19 +395,6 @@ describe('Mousse Plus in Settings → Devices', () => {
     await click(button('Sign out'))
     expect(d.called('netEngine.plus.refresh')).toHaveLength(1)
     expect(d.called('netEngine.plus.signOut')).toHaveLength(1)
-  })
-})
-
-describe('Mousse ID (legacy) next to Mousse Plus', () => {
-  it('leaves the top to Mousse Plus, and shows Mousse ID below the devices only while signed in to it', () => {
-    expect(mousseIdPlacement({ available: true, plusFirst: true, signedIn: false })).toBe('hidden')
-    expect(mousseIdPlacement({ available: true, plusFirst: true, signedIn: true })).toBe('below')
-  })
-
-  it('keeps the top without Plus, and is never shown in a build without Mousse ID', () => {
-    expect(mousseIdPlacement({ available: true, plusFirst: false, signedIn: false })).toBe('top')
-    expect(mousseIdPlacement({ available: false, plusFirst: true, signedIn: true })).toBe('hidden')
-    expect(mousseIdPlacement({ available: false, plusFirst: false, signedIn: false })).toBe('hidden')
   })
 })
 
