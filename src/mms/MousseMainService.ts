@@ -511,12 +511,7 @@ export class MousseMainService extends MmsProfileServices {
     })
     services.platform.setBrowserCommandRouter(this.browserCommandRouter)
     const runtime: BrowserRuntimePort = {
-      capabilities: (context) => {
-        if (context.profileId !== services.profileId) return undefined
-        const target = context.source === 'gui' ? services.platform.browser.targetFor(context) : { backend: 'managed-chromium' as const }
-        return services.platform.browser.sessions.listThreadSessions({ profileId: context.profileId, threadId: context.threadId })
-          .find((session) => session.backend === target?.backend && session.runId === context.runId && session.lifecycle !== 'closed' && session.lifecycle !== 'disconnected')?.capabilities
-      },
+      capabilities: (context) => context.profileId === services.profileId ? services.platform.browser.runtimeCapabilities(context) : undefined,
       readScreenshot: async (context, sessionId, artifactId) => {
         if (!context.vision || context.execution.profileId !== services.profileId) throw new BrowserAutomationError({ code: 'policy_denied', message: 'Screenshot image delivery requires a vision-capable model in the owning profile' })
         const owner = services.platform.browser.sessions.trustedSessionScope({ profileId: services.profileId, threadId: context.execution.threadId, sessionId })
@@ -536,10 +531,7 @@ export class MousseMainService extends MmsProfileServices {
       requestAccess: (context, signal) => services.platform.browser.requestAccess(context, signal),
       resolveTarget: (context) => {
         if (context.profileId !== services.profileId) throw new BrowserAutomationError({ code: 'profile_mismatch', message: 'Browser context belongs to another profile' })
-        if (context.source !== 'gui') return { backend: 'managed-chromium' }
-        const selected = services.platform.browser.targetFor(context)
-        if (!selected) throw new BrowserAutomationError({ code: 'setup_required', message: 'No available in-app browser tab is connected. Open a browser tab and retry.' })
-        return selected
+        return services.platform.browser.runtimeTarget(context)
       },
       dispatch: async (context, name, args) => {
         const result = await services.platform.browser.dispatch(context, name, args)
