@@ -306,8 +306,15 @@ export function terminalQr(text: string): string {
   return lines.join('\n')
 }
 
+/**
+ * The status as the CLI prints it. A sign-in page's fragment holds the secret that approves the sign-in (`#v=`),
+ * so it never reaches a terminal or a log.
+ */
 async function status(client: NetEngineCliClient): Promise<NetEngineStatus> {
-  return client.request<NetEngineStatus>(NET_ENGINE_CLI_METHODS.status)
+  const value = await client.request<NetEngineStatus>(NET_ENGINE_CLI_METHODS.status)
+  const link = value.plus?.link
+  if (!link?.browserUrl) return value
+  return { ...value, plus: { ...value.plus!, link: { ...link, browserUrl: link.browserUrl.split('#')[0]! } } }
 }
 
 /** Runs one prepared command; returns the exit code. */

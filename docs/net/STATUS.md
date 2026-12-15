@@ -1,3 +1,5 @@
+> Historical: Mousse ID was removed. This note describes it as it was; Mousse Plus replaces it.
+
 # Mousse Net recovery status
 
 Updated 2026-10-04. Tracking: [issue #44](https://github.com/mousse-agent/mousse/issues/44), [draft PR #45](https://github.com/mousse-agent/mousse/pull/45). Integration branch: `codex/issue-44-mousse-net`.

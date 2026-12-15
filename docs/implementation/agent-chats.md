@@ -1,3 +1,5 @@
+> Historical: Mousse ID was removed. This note describes it as it was; Mousse Plus replaces it.
+
 # Agent Chats
 
 I added Projects and Chats as renderer modes. Search and New chat sit below the mode toggle, at opposite ends. Projects retains ordinary project threads, loose RECENTS and archives. Chats has a roster of published agents, named groups, and recent agent DMs. I used the [official Grok Bot chat guide](https://docs.x.ai/grok-bot/chat-and-collaboration) as a reference for agent DMs, group conversations and explicit @mention handoffs.

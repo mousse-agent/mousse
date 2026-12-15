@@ -1,3 +1,5 @@
+> Historical: Mousse ID was removed. This note describes it as it was; Mousse Plus replaces it.
+
 # Sol review: E2E05–07 profile composition
 
 Date: 2026-09-11

@@ -30,7 +30,11 @@ afterEach(() => {
 const at = '2026-10-21T10:00:00.000Z'
 
 function fakeServices() {
-  const threads = Object.assign(new EventEmitter(), { list: [] as Thread[], listAllThreads: () => threads.list })
+  const threads = Object.assign(new EventEmitter(), {
+    list: [] as Thread[],
+    listAllThreads: () => threads.list,
+    getThread: (id: string) => threads.list.find((entry) => entry.id === id)
+  })
   const projects = { list: [] as Project[], listProjects: () => projects.list }
   const orchestrator = Object.assign(new EventEmitter(), { turns: {} as Record<string, TurnState>, getTurnSnapshot: () => orchestrator.turns })
   const runtimes = Object.assign(new EventEmitter(), { activity: {} as Record<string, ThreadActivityState>, getActivitySnapshot: () => runtimes.activity })

@@ -241,7 +241,7 @@ it('on a computer with no networking set up, an old bot becomes this computer\'s
   expect(storedAt(home)).toEqual({ version: 2, bots: { [botId]: { mode: 'this_computer' } } })
   expect(o.services.botReach!.canReach(botId, already)).toBe(false)
   joined.mockRestore()
-  // The snapshot gave the bot no device. A phone that joins through Mousse ID with bot access on (Use, the default) is
+  // The snapshot gave the bot no device. A phone that joins from another computer of the account with bot access on (Use, the default) is
   // then put on every bot, as Yes to a paired phone's bot access question would (`offerBotsToPhones`); the device that
   // was already on the account is not.
   const mine = await o.phone('pocket')
@@ -250,7 +250,7 @@ it('on a computer with no networking set up, an old bot becomes this computer\'s
   expect(o.services.botReach!.canReach(botId, already)).toBe(false)
 }, 120_000)
 
-it('a phone that joins through Mousse ID finds every bot; a bot turned off for it stays off through roster changes and Use to Full, until its bot access goes Off and back on', async () => {
+it('a phone that joins from another computer of the account finds every bot; a bot turned off for it stays off through roster changes and Use to Full, until its bot access goes Off and back on', async () => {
   const o = await owner()
   vi.spyOn(o.services.personalBots!, 'enqueueChat').mockResolvedValue(undefined as never)
   const make = async (name: string) =>

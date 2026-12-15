@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process'
 import { hostname as osHostname } from 'node:os'
 
-/** The Mousse ID service accepts device names of up to 64 characters. */
+/** Device names are kept to 64 characters, the most a roster entry holds. */
 const MAX_NAME_LENGTH = 64
 const LOOKUP_TIMEOUT_MS = 1500
 

@@ -15,7 +15,7 @@ import { RoutedClient } from '../../../../src/mms/bridge/routed/RoutedClient'
 import type { DomainRpcError } from '../../../../src/mms/protocol/domainRegistry'
 import { EngineClient } from '../../../../src/mms/netEngine/session/client'
 import { EngineHost } from '../../../../src/mms/netEngine/session/host'
-import { fakeLink } from '../../../netEngine/fakeLink'
+import { fakeLink, helloFirst } from '../../../netEngine/fakeLink'
 
 const versions = Object.fromEntries(Object.entries(ROUTED_METHODS).map(([method, row]) => [method, row.version]))
 
@@ -45,6 +45,7 @@ function computer() {
       cancel: async () => undefined
     }
   } as never)
+  helloFirst(link.outbound)
   const session = new EngineClient(link.outbound, { store: {} as never, verify: () => undefined })
   const lookups: number[] = []
   const routed = new RoutedClient({

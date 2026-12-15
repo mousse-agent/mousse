@@ -7,6 +7,7 @@ import { isId } from '../../shared/net'
 import type { ChatNetworkBindingService } from './network/ChatNetworkBindingService'
 import { chatNetworkError } from './network/errors'
 import { validateHubParams } from '../bridge/hub/validation'
+import { KEYS } from '../../shared/bridge/refDeclarations'
 
 type Params = Record<string, unknown>
 const keys: Record<ChatMethod, string[]> = {
@@ -47,7 +48,7 @@ export function validateChatParams(method: ChatMethod, value: unknown): Params {
 /** Resolve only the daemon's admitted profile. Clients never choose a profile root or run host. */
 export function registerChatMethods(domains: DomainHandlerRegistry, serviceForProfile: (profileId: string) => AgentChatService | Promise<AgentChatService>, networkForProfile?: (profileId: string) => ChatNetworkBindingService | Promise<ChatNetworkBindingService>): void {
   for (const method of CHAT_METHODS) domains.register({
-    method, scope: 'profile', capability: CHAT_CAPABILITY, requiredCapabilities: [CHAT_CAPABILITY],
+    method, refs: KEYS, scope: 'profile', capability: CHAT_CAPABILITY, requiredCapabilities: [CHAT_CAPABILITY],
     validate: (params) => validateChatParams(method, params),
     async handle(context, params, binding) {
       const service = await serviceForProfile(binding!.profileId)

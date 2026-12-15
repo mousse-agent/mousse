@@ -459,7 +459,7 @@ it('never asks a phone for its version, on any carrier, since a phone ends a ses
     internals.sessionLinks.set(value, { direction: 'in', transport: 'plus-relay' })
     return value
   }
-  // A phone over the Mousse ID relay sends no routes record.
+  // A phone over a relay sends no routes record.
   const phone = session('nod_phone')
   internals.observePeer(phone)
   expect(phone.rpc).not.toHaveBeenCalled()

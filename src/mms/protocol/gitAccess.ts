@@ -37,6 +37,8 @@ export const GIT_ACCESS = {
   'capabilities': 'none',
   'projects.list': 'read',
   'chatReferences.resolve': 'none',
+  'refs.threadLink': 'none',
+  'refs.openThread': 'none',
   'projects.open': 'read',
   'projects.identity': 'read',
   'projects.remove': 'none',

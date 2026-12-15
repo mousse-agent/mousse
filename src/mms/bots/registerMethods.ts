@@ -20,6 +20,7 @@ import { BotDefinitionError, isBotId } from './definitions/BotDefinitionStore'
 import { isFacePictureKey, MAX_FACE_PICTURE_BYTES } from './facePicture'
 import { WEB_PICTURE_MAX_BYTES } from '../net-public/publicImageFetch'
 import { SECFORM_MAX_FIELDS } from '../../shared/secform'
+import { BOT_METHODS } from '../../shared/bots/personal/methodTable'
 
 /**
  * The Bot UI's methods (`bots.personal.v2`, Bot Phase 1 §5.11): profile-bound, validated with exact
@@ -367,7 +368,7 @@ export function registerPersonalBotMethods(domains: DomainHandlerRegistry, botsF
   for (const method of localBotMethods('chat')) {
     const { capability } = localBotMethod(method)
     domains.register({
-      method,
+      method, refs: BOT_METHODS[method].refs,
       scope: 'profile',
       capability,
       validate: (params) => validate(method, params),

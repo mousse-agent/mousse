@@ -9,14 +9,15 @@ import type { ProviderLoginResult } from '../../../shared/providerAuth'
 import { CODEX_INSTANCE_ID } from '../../../shared/providerInstances'
 import type { StoredCliConfig } from '../cliConfig'
 import { spawnCodexAppServer, type CodexLaunch, type CodexProcess } from '../vendors/codex/CodexAppServerClient'
-import { codexEnvironment, CodexProviderService } from '../vendors/codex/CodexProviderService'
+import { codexEnvironment, codexProviderDir, CodexProviderService } from '../vendors/codex/CodexProviderService'
 import type { LoginSession } from '../../providers/LoginSession'
 import { CODEX_CAPABILITIES, CodexAdapter } from './codex/adapter'
 import { cliNames, ownedLaunchEnv, ownedUserArgs, ownedUserEnv } from '../env'
 import { telemetryOf } from '../telemetry'
 import { reportedUsageWindows, snapshotPlan, snapshotResets, usageWindows } from '../vendors/codex/rateLimits'
 import { decodeInstanceConfig, packageVersionCommand, realPathOf, type AuthReading, type DriverContext, type DriverRuntime, type HarnessDriver, type InstanceConfig, type RuntimeUsage } from '../driver'
-import { createManagedCodexRuntime } from '../vendors/codex/managedRuntime'
+import { createManagedCodexRuntime, managedCodexDir } from '../vendors/codex/managedRuntime'
+import { threadWorkspaceFolder } from '../threadWorkspace'
 import { codexModelRouteView, ROUTE_METHOD_LABEL, routeAuthReading, routeLimitReset, routeProxyKey, routeUsage, type UsageProxyKeys } from '../vendors/codex/routeRuntime'
 import { ownedHomeProblem } from '../ownedHome'
 import { ptyAvailable, redactSignIn, runInPty, terminalText, transcriptLinks, type PtyRun, type PtySpawn } from '../pty'
@@ -395,6 +396,8 @@ export function codexDriver(options: CodexDriverOptions): HarnessDriver {
     // test saw nothing sent with it). Never written to the home's config.toml.
     telemetryOff: () => ({ args: ['-c', 'analytics.enabled=false'] }),
     decodeConfig: decodeCodexConfig,
+    // The user's own Codex (the built-in entry), an added entry's service, and a managed entry's.
+    standaloneWorkspaces: ({ profileHome, stateDir }, threadId) => [codexProviderDir(profileHome), stateDir, managedCodexDir(stateDir)].map((base) => threadWorkspaceFolder(base, threadId)),
     caps: () => CODEX_CAPS,
     // Every entry holds a bot to its grant through Codex's approvals: its turn runs in Codex's asking
     // mode, and each approval is answered by the bot's authority (`vendors/codex/botApprovals.ts`).

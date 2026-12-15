@@ -2,6 +2,7 @@
  * The app's end of the helper channel (design §2): what it writes under the helper's credit, in what order, and
  * what closes it.
  */
+import { acceptHello } from './fakeLink'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import {
   AppChannel,
@@ -20,7 +21,7 @@ import { engineLimits, HELPER_READ_AHEAD_BYTES } from '../../src/mms/netEngine/l
 import { EngineClient } from '../../src/mms/netEngine/session/client'
 import { encodeMessage } from '../../src/mms/netEngine/session/frame'
 import { EngineHost } from '../../src/mms/netEngine/session/host'
-import type { EngineConnection, EngineStream } from '../../src/mms/netEngine/session/transport'
+import { Channel, type EngineConnection, type EngineStream } from '../../src/mms/netEngine/session/transport'
 import type { NodeId, StreamId } from '../../src/shared/net'
 
 /** A pipe whose helper side is the test: frames the app wrote, and frames pushed to the app. */
@@ -207,9 +208,11 @@ describe('what the app queues for the helper', () => {
     } as unknown as EngineConnection
     new EngineHost(connection, {
       caller: () => ({}) as never,
+      name: () => 'Owner',
       canFetchBlob: () => true,
       blobs: { size: () => size, read: (_blob: unknown, _at: number, length: number) => new Uint8Array(length) }
     } as never)
+    acceptHello(accept)
     accept(stream)
     data(encodeMessage({ t: 'get', stream: 's', blob: 'b' }))
     await new Promise((resolve) => setImmediate(resolve))
@@ -444,6 +447,7 @@ describe('the helper, as the app sees it', () => {
     }
     new EngineHost(hostConn, {
       caller: () => ({ node: 'client' as NodeId }) as never,
+      name: () => 'Host',
       assertReadable: () => undefined,
       store
     } as never)
@@ -539,6 +543,22 @@ describe('the helper, as the app sees it', () => {
           }
         }
       }
+    }
+
+    // The connection's hello first: the owner serves nothing before it. Its stream is then reset, so it holds no slot.
+    const greeting = new Channel(clientConn.open('mousse.hello'))
+    let greeted = false
+    greeting.onMessage((message) => void (greeted ||= message.header.t === 'hello'))
+    greeting.send({ t: 'hello', proto: 1, name: 'test', features: [] })
+    for (let step = 0; step < 8 && !greeted; step += 1) {
+      pump()
+      await new Promise((resolve) => setImmediate(resolve))
+    }
+    expect(greeted).toBe(true)
+    greeting.reset('cancelled')
+    for (let step = 0; step < 8 && open.size > 0; step += 1) {
+      pump()
+      await new Promise((resolve) => setImmediate(resolve))
     }
 
     // Run well past `STREAMS_PER_CONNECTION` (32) subscribe → unsubscribe cycles.
@@ -968,6 +988,9 @@ describe('a value sent with a message, read slower than it comes', () => {
     const credit = () =>
       p.written.filter((frame) => frame.type === FRAME_CREDIT && frame.body.readUInt32BE(0) === 5).reduce((sum, frame) => sum + frame.body.readUInt32BE(4), 0)
     p.push(jsonFrame({ ev: 'conn.up', conn: 1, identity: 'ab', dir: 'in', grant: 1 }))
+    // The connection's hello first: the owner serves nothing before it.
+    p.push(jsonFrame({ ev: 'stream.incoming', conn: 1, handle: 3, label: 'mousse.hello', class: 'control' }))
+    p.push(dataFrame(3, encodeMessage({ t: 'hello', proto: 1, name: 'test', features: [] }), false))
     p.push(jsonFrame({ ev: 'stream.incoming', conn: 1, handle: 5, label: 'mousse.put', class: 'bulk' }))
     await new Promise((resolve) => setImmediate(resolve))
     const share = credit()

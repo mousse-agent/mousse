@@ -7,6 +7,7 @@ import {
   type SpacesLocalParams
 } from '../../shared/spaces/local'
 import { DomainHandlerRegistry, DomainRpcError, domainObject } from '../protocol/domainRegistry'
+import { KEYS } from '../../shared/bridge/refDeclarations'
 
 export interface SpacesLocalPort {
   request<K extends SpacesLocalMethod>(
@@ -160,7 +161,7 @@ export function registerSpaceMethods(
 ): void {
   for (const method of SPACES_LOCAL_METHODS)
     registry.register({
-      method,
+      method, refs: KEYS,
       scope: 'profile',
       capability: SPACES_LOCAL_CAPABILITY,
       requiredCapabilities: [SPACES_LOCAL_CAPABILITY],

@@ -3,8 +3,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
 import { NetService } from '../../../src/mms/net/NetService'
-import type { HostedNetHost } from '../../../src/mms/net/hosted'
-import { HostedNetController } from '../../../src/mms/net/plus/HostedNetController'
 import type { Device } from '../../../src/renderer/lib/netDevices'
 
 const cleanups: Array<() => Promise<void> | void> = []
@@ -33,7 +31,7 @@ it('lists a device approved as a phone with kind phone and every device invited 
     invite: plain.invite,
     name: 'laptop'
   })) as { node: string }
-  // `bridge.invite` cannot name a kind; only an approved Mousse ID request records one.
+  // `bridge.invite` cannot name a kind; only `bridge.setKind` or an approved request records one.
   const asked = (await a.request('bridge.invite', { kind: 'phone' })) as { invite: string }
   const claimed = (await service().request('bridge.join', {
     invite: asked.invite,
@@ -61,46 +59,4 @@ it('lists a device approved as a phone with kind phone and every device invited 
   expect(a.runtime().enrollment.nodeKind(computer.node as never)).toBeUndefined()
   const after = (await a.request('bridge.nodes', {})) as { nodes: Device[] }
   expect(after.nodes.find((row) => row.node === computer.node)?.kind).toBe('unknown')
-})
-
-it('records the kind of a Mousse ID enrollment request when it is approved', async () => {
-  const issue = vi.fn(async () => ({
-      text: 'mj1_x',
-      invite: 'inv_1',
-      expiresAt: Date.now() + 60_000
-    })),
-    approve = vi.fn(async () => undefined),
-    controller = new HostedNetController({
-      clock: { now: () => Date.now() },
-      signal: new AbortController().signal,
-      loadedRuntime: () => undefined,
-      requireEnrolled: () => ({}),
-      closed: () => false,
-      enabled: () => true,
-      featureEnabled: () => true,
-      serial: (work: () => Promise<unknown>) => work(),
-      emit: () => undefined,
-      fail: () => undefined,
-      issueRendezvousInvite: issue
-    } as unknown as HostedNetHost)
-  const box = Buffer.alloc(32, 7).toString('base64url')
-  ;(controller as unknown as Record<string, unknown>).enrollmentList = [
-    {
-      id: 'req-1',
-      deviceName: 'Ada phone',
-      kind: 'phone',
-      boxPublicKey: box,
-      transportFingerprint: box,
-      createdAt: Date.now(),
-      expiresAt: Date.now() + 60_000
-    }
-  ]
-  ;(controller as unknown as Record<string, unknown>).hostedProfile = {
-    approveEnrollmentRequest: approve
-  }
-  await controller.request('net.plus.enrollment.approve', { id: 'req-1' })
-  expect(issue).toHaveBeenCalledWith(
-    expect.objectContaining({ name: 'Ada phone', kind: 'phone', joinerTransportFingerprint: box })
-  )
-  expect(approve).toHaveBeenCalledTimes(1)
 })

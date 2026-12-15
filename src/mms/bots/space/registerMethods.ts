@@ -7,6 +7,7 @@ import {
   type BotsLocalParams
 } from '../../../shared/bots/space/local'
 import { DomainHandlerRegistry, domainObject } from '../../protocol/domainRegistry'
+import { KEYS } from '../../../shared/bridge/refDeclarations'
 
 export interface BotsLocalPort {
   request<K extends BotsLocalMethod>(
@@ -151,7 +152,7 @@ export function registerBotMethods(
 ): void {
   for (const method of BOTS_LOCAL_METHODS)
     registry.register({
-      method,
+      method, refs: KEYS,
       scope: 'profile',
       capability: BOTS_LOCAL_CAPABILITY,
       requiredCapabilities: [BOTS_LOCAL_CAPABILITY],

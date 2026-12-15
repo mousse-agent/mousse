@@ -5,6 +5,7 @@ import { botMayBeOffered, isBotThreadTool, isBotTurnHeldTool } from '../../../..
 import { botCoreTool } from '../../../../shared/bots/personal/catalogue'
 import { canonicalToolName, isBotVariant } from '../../../../shared/toolAliases'
 import type { McpToolDescriptor } from '../../../../shared/integrations'
+import { INCOGNITO_SEND_REFUSAL } from '../../../lifecycle/IncognitoThreadReaper'
 import { familyMessageScope } from './family'
 import { refused } from './refusal'
 import { callerThreadOnly } from './thread'
@@ -149,6 +150,8 @@ export interface ToolAccessPolicy {
   threadExists(threadId: string): boolean
   /** The thread is private (`Thread.localOnly`); absent: no thread is. */
   localOnly?(threadId: string): boolean
+  /** The incognito chat the thread is or belongs to (`Thread.incognito`), or undefined; absent: no thread is one. */
+  incognitoRoot?(threadId: string): string | undefined
   /**
    * Where a personal bot's thread tool ("use your threads") may reach: the scope for a thread (`botThreadReach`, the
    * rule its list and search follow too) or a project, or the refusal's words. Absent: a bot reaches nothing.
@@ -351,6 +354,13 @@ function othersScope(tool: MousseTool, needs: ToolNeeds, args: Record<string, un
       throw new McpToolError('mousse_scope_denied', `Thread ${target.threadId} is not available to this credential.`)
     if (callerPrivate && !targetPrivate && manages)
       throw new McpToolError('mousse_scope_denied', 'This is a private thread: its agents cannot send to or change a thread that is shared with the user\'s other devices.')
+  }
+  // What is said in an incognito chat stays in it: its agents send to and change only the threads of that chat (a kept
+  // thread would keep the words, and could start what outlives the chat).
+  if (target.threadId !== undefined && manages && policy?.incognitoRoot) {
+    const root = policy.incognitoRoot(caller.threadId)
+    if (root !== undefined && policy.incognitoRoot(target.threadId) !== root)
+      throw new McpToolError('mousse_scope_denied', INCOGNITO_SEND_REFUSAL)
   }
   if (target.threadId === undefined) {
     // A listing; the handler filters what it returns.

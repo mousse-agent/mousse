@@ -94,6 +94,7 @@ function agentAccessPolicy(host: AppToolHost, engine: RunEngine): ToolAccessPoli
   return {
     threadExists: (threadId) => host.threadMeta?.(threadId) !== undefined,
     localOnly: (threadId) => host.threadMeta?.(threadId)?.localOnly === true,
+    incognitoRoot: (threadId) => host.incognitoRootOf?.(threadId),
     relation: (caller, threadId) => {
       if (host.threadMeta?.(threadId)?.createdByThreadId === caller.threadId) return 'launched'
       const lineage = lineageRelation(engine, caller.threadId, threadId)
@@ -126,7 +127,8 @@ function threadHomes(host: AppToolHost): ThreadHomes {
       const meta = host.threadMeta?.(threadId)
       return Boolean(meta && isLocalOnlyThread(meta, host.listThreads?.() ?? []))
     },
-    elsewhere: (id) => host.remoteThreads?.homes?.(id) ?? []
+    elsewhere: (id) => host.remoteThreads?.homes?.(id) ?? [],
+    ...(host.threadRef ? { ref: (ref) => host.threadRef!(ref) } : {})
   }
 }
 

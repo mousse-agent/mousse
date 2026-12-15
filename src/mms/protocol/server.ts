@@ -40,7 +40,8 @@ import {
   PARTIAL_MESSAGES_CAPABILITY,
   PROTOCOL_CAPABILITIES,
   type ProtocolConnectionEventType,
-  type ProtocolEvent,
+  type DaemonProtocolEvent,
+  type ProtocolEventType,
   type ProtocolClientType,
   type ProtocolHelloOk,
   type ProtocolResponse,
@@ -125,7 +126,7 @@ interface ClientSession {
   appendBase: RecentMap<number>
   /** Explicit subscription handshake: buffer live events until response is sent. */
   subscribeState: 'none' | 'buffering' | 'active'
-  eventBuffer: ProtocolEvent[]
+  eventBuffer: DaemonProtocolEvent[]
   lastSeq: number
   closed: boolean
   /**
@@ -212,7 +213,7 @@ export class MmsProtocolServer {
   }
 
   /** Sends an event every profile's clients receive, such as the memory monitor's notice. */
-  emitInstallationEvent(type: string, data: unknown): void {
+  emitInstallationEvent(type: ProtocolEventType, data: unknown): void {
     this.emitToSubscribers(this.ring.push(type, data), null)
   }
 
@@ -419,7 +420,7 @@ export class MmsProtocolServer {
   private pushRequestEvent(
     services: MmsProfileServices,
     installationScoped: boolean,
-    type: string,
+    type: ProtocolEventType,
     data: unknown,
     threadId?: string
   ): void {
@@ -445,7 +446,7 @@ export class MmsProtocolServer {
     disposers.push(() => {
       if (this.servicesByProfile.get(services.profileId) === services) this.servicesByProfile.delete(services.profileId)
     })
-    const emitToSubscribers = (event: ProtocolEvent): void => {
+    const emitToSubscribers = (event: DaemonProtocolEvent): void => {
       this.emitToSubscribers(event, services.profileId)
     }
     // Events a routed call raised, and the sequence it reports for this daemon's ring.
@@ -1533,14 +1534,14 @@ export class MmsProtocolServer {
       result: {
         sequence: currentSeq,
         gap: replay.gap,
-        replay: [] as ProtocolEvent[]
+        replay: [] as DaemonProtocolEvent[]
       }
     }
     // The ring holds up to 8 MiB, and a valid event can contain a large
     // thread update. Keep replay below both wire limits and reserve half the
     // outbound budget for live events around this boundary. Oversized history
     // requires a snapshot, rather than disconnecting every newly opened GUI.
-    const result = res.result as { sequence: number; gap: boolean; replay: ProtocolEvent[] }
+    const result = res.result as { sequence: number; gap: boolean; replay: DaemonProtocolEvent[] }
     const replayBudget = Math.min(MMS_PROTOCOL_MAX_FRAME_BYTES, MMS_PROTOCOL_MAX_OUTBOUND_QUEUED_BYTES / 2)
     let replayBytes = 4 + Buffer.byteLength(JSON.stringify(res), 'utf8')
     // A session that cannot apply rows is sent the whole list once, at the last row change, not once per row.
@@ -1610,7 +1611,7 @@ export class MmsProtocolServer {
   }
 
   private emitToSubscribers(
-    event: ProtocolEvent,
+    event: DaemonProtocolEvent,
     sourceProfileId: string | null = this.opts.mms.profileId
   ): void {
     if (sourceProfileId) {
@@ -1649,14 +1650,14 @@ export class MmsProtocolServer {
    * The key of each message event, and whether the message is still being written (only those are followed: its last
    * update ends it, on both ends), and the append form of an update that only added text.
    */
-  private readonly messageEventKeys = new WeakMap<ProtocolEvent, { key: string; writing: boolean }>()
-  private readonly appendForms = new WeakMap<ProtocolEvent, ProtocolEvent & { data: { base: number } }>()
+  private readonly messageEventKeys = new WeakMap<DaemonProtocolEvent, { key: string; writing: boolean }>()
+  private readonly appendForms = new WeakMap<DaemonProtocolEvent, DaemonProtocolEvent & { data: { base: number } }>()
 
   /**
    * A message added or updated: an update that only added text to the one before it also gets its append form, with
    * the same sequence, for the clients that hold that one (`messageFormFor`). The ring keeps the whole row.
    */
-  private noteStreamedMessage(event: ProtocolEvent): void {
+  private noteStreamedMessage(event: DaemonProtocolEvent): void {
     if (event.type !== 'thread.message' && event.type !== 'thread.message-updated') return
     const message = (event.data as { message?: { id?: unknown } } | null)?.message
     if (typeof message?.id !== 'string') return
@@ -1676,7 +1677,7 @@ export class MmsProtocolServer {
    * The form of a message event this client is sent: the append when it takes appends and holds the update the append
    * follows, else the event itself. Either way the client then holds this event's message.
    */
-  private messageFormFor(session: ClientSession, event: ProtocolEvent): ProtocolEvent {
+  private messageFormFor(session: ClientSession, event: DaemonProtocolEvent): DaemonProtocolEvent {
     const noted = this.messageEventKeys.get(event)
     if (noted === undefined || !session.capabilities.has(MESSAGE_APPEND_CAPABILITY)) return event
     const append = this.appendForms.get(event)
@@ -1687,7 +1688,7 @@ export class MmsProtocolServer {
     return form
   }
 
-  private broadcastEvent(event: ProtocolEvent, audienceProfileId?: string): void {
+  private broadcastEvent(event: DaemonProtocolEvent, audienceProfileId?: string): void {
     for (const client of this.clients.values()) {
       if (!client.authenticated || client.closed) continue
       if (audienceProfileId) {
@@ -1708,14 +1709,14 @@ export class MmsProtocolServer {
   }
 
   /** The whole-page form of a `partial` `thread.messages`, made once for the sessions that cannot merge one. */
-  private readonly wholePageForms = new WeakMap<ProtocolEvent, ProtocolEvent>()
+  private readonly wholePageForms = new WeakMap<DaemonProtocolEvent, DaemonProtocolEvent>()
 
   /**
    * A turn's changed rows (`partial`) as this session can take them. One that did not ask for them (an older app) reads
    * every list as the whole transcript, and would keep only those rows (its warm start file did): it is sent the
    * thread's newest page as it is now instead, as a plain list, with the same sequence.
    */
-  private messagesFormFor(session: ClientSession, event: ProtocolEvent): ProtocolEvent {
+  private messagesFormFor(session: ClientSession, event: DaemonProtocolEvent): DaemonProtocolEvent {
     if ((event.data as { partial?: unknown } | null)?.partial !== true || session.capabilities.has(PARTIAL_MESSAGES_CAPABILITY)) return event
     let whole = this.wholePageForms.get(event)
     if (!whole) {
@@ -1730,13 +1731,13 @@ export class MmsProtocolServer {
   }
 
   /** The whole-list form of a `threads.row` event, made once for all the sessions that need it. */
-  private readonly wholeListForms = new WeakMap<ProtocolEvent, ProtocolEvent>()
+  private readonly wholeListForms = new WeakMap<DaemonProtocolEvent, DaemonProtocolEvent>()
 
   /**
    * The event as this session can take it: a `threads.row` for a session that did not ask for rows
    * (`THREAD_ROWS_CAPABILITY`) becomes the whole list as it is now (`threads.updated`), with the same sequence.
    */
-  private eventForSession(session: ClientSession, event: ProtocolEvent): ProtocolEvent {
+  private eventForSession(session: ClientSession, event: DaemonProtocolEvent): DaemonProtocolEvent {
     if (event.type === 'thread.messages') return this.messagesFormFor(session, event)
     if (event.type !== 'threads.row' || session.capabilities.has(THREAD_ROWS_CAPABILITY)) return event
     let whole = this.wholeListForms.get(event)
@@ -1762,14 +1763,14 @@ export class MmsProtocolServer {
       this.servicesByProfile.get(session.binding?.profileId ?? this.opts.mms.profileId)?.threadRouter?.inViewOf?.(session.id, threadId) ?? false
   }
 
-  private clientAcceptsEvent(session: ClientSession, event: ProtocolEvent): boolean {
+  private clientAcceptsEvent(session: ClientSession, event: DaemonProtocolEvent): boolean {
     if (!windowsOnlyAllowed(session, event, this.inViewFor(session))) return false
     if (!event.profileId || event.type === 'server.shutdown') return true
     const boundId = session.binding?.profileId ?? this.opts.mms.profileId
     return event.profileId === boundId
   }
 
-  private deliverEventToClient(session: ClientSession, event: ProtocolEvent): void {
+  private deliverEventToClient(session: ClientSession, event: DaemonProtocolEvent): void {
     if (event.type === 'bots.tell' && !session.capabilities.has(BOT_TELLING_CAPABILITY)) return
     if (!this.sendRaw(session, this.messageFormFor(session, event))) return
     if (event.type === 'bots.message' && session.clientType === 'gui' && !session.capabilities.has(BOT_TELLING_CAPABILITY) && !isQualifiedId((event.data as { botId?: unknown } | null)?.botId)) {
@@ -2010,7 +2011,7 @@ export class MmsProtocolServer {
  */
 function windowsOnlyAllowed(
   session: Pick<ClientSession, 'clientType'>,
-  event: ProtocolEvent,
+  event: DaemonProtocolEvent,
   inView?: (threadId: string) => boolean
 ): boolean {
   if (session.clientType === 'gui') return true
@@ -2026,7 +2027,7 @@ function windowsOnlyAllowed(
  */
 export function supersedingKey(value: unknown): string | undefined {
   if (!isObject(value) || value.kind !== 'event') return undefined
-  const event = value as unknown as ProtocolEvent
+  const event = value as unknown as DaemonProtocolEvent
   const scope = `${event.profileId ?? ''}\u0000${event.threadId ?? ''}`
   if (event.type === 'threads.updated' || event.type === 'activity.snapshot') return `${event.type}\u0000${event.profileId ?? ''}`
   if (event.type !== 'thread.message-updated') return undefined

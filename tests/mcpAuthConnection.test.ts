@@ -12,7 +12,7 @@ it('delivers an authorization URL only to its initiating connection without repl
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-mcp-auth-'))), home = join(root, 'home')
   const main = await MousseMainService.create({ homeDir: home, repoRoot: root, headless: true, requireOwnership: false })
   let emit: NonNullable<DomainConnectionContext['emitConnectionEvent']> | undefined
-  main.domains.register({ method: 'fixture.mcpAuth', scope: 'profile', requiredCapabilities: [INTEGRATION_CAPABILITY], validate: () => ({}), handle: async ctx => {
+  main.domains.register({ refs: 'none', method: 'fixture.mcpAuth', scope: 'profile', requiredCapabilities: [INTEGRATION_CAPABILITY], validate: () => ({}), handle: async ctx => {
     emit = ctx.connection!.emitConnectionEvent!
     await emit('mcp.auth-url', { attemptId: 'fixture', url: 'https://login.example.test/authorize' })
     return { sent: true }

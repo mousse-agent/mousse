@@ -6,7 +6,7 @@ import { validateRequest } from '../src/mms/protocol/validators'
 function fixture(scope: 'profile' | 'installation' = 'profile') {
   const registry = new DomainHandlerRegistry()
   const handle = vi.fn((_ctx, params, binding) => ({ params, binding }))
-  registry.register({ method: 'fixture.read', scope, capability: 'fixture-v1', requiredCapabilities: ['fixture:read'], validate: (params) => domainObject(params, ['profileId', 'id']), handle })
+  registry.register({ refs: 'none', method: 'fixture.read', scope, capability: 'fixture-v1', requiredCapabilities: ['fixture:read'], validate: (params) => domainObject(params, ['profileId', 'id']), handle })
   const context = { connection: { id: 'test', binding: { profileId: 'profile-a', epoch: 2 }, capabilities: new Set(['fixture:read']) } } as HandlerContext
   return { registry, handle, context }
 }
@@ -20,7 +20,7 @@ describe('per-daemon domain dispatch seam', () => {
     expect(validateRequest(request, new DomainHandlerRegistry().methods()).ok).toBe(false)
     expect(registry.capabilities()).toEqual(['fixture-v1'])
     registry.seal()
-    expect(() => registry.register({ method: 'fixture.other', scope: 'installation', validate: () => ({}), handle: () => null })).toThrow('sealed')
+    expect(() => registry.register({ refs: 'none', method: 'fixture.other', scope: 'installation', validate: () => ({}), handle: () => null })).toThrow('sealed')
   })
 
   it('captures a validated daemon binding and rejects cross-profile claims before side effects', async () => {
@@ -58,6 +58,6 @@ describe('per-daemon domain dispatch seam', () => {
 
   it('does not allow extension handlers to replace legacy methods', () => {
     const registry = new DomainHandlerRegistry()
-    expect(() => registry.register({ method: 'threads.get', scope: 'profile', validate: () => null, handle: () => null })).toThrow('Duplicate')
+    expect(() => registry.register({ refs: 'none', method: 'threads.get', scope: 'profile', validate: () => null, handle: () => null })).toThrow('Duplicate')
   })
 })

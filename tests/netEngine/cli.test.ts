@@ -472,3 +472,18 @@ describe('net-engine ssh (run by the other computer)', () => {
     expect(netEngineFailure({ code: 'method_not_allowed', message: 'Method not allowed: netEngine.join.code' })).toMatchObject({ code: 'not_supported' })
   })
 })
+
+describe('net-engine status with a Plus sign-in under way', () => {
+  it('prints the sign-in page without its fragment, which holds the secret that approves it', async () => {
+    const plus = {
+      configured: true,
+      linked: false,
+      link: { userCode: 'C', verifyUrl: 'https://plus.test/link', expiresAt: 0, browserUrl: 'https://dash.mousse.work/link/r/abc#v=secret' }
+    }
+    const client = { request: async () => ({ enabled: true, on: true, helper: { state: 'running' }, identity: 'me', devices: [], approvals: [], plus }) }
+    const term = terminal()
+    expect(await executeNetEngineCommand({ kind: 'status' }, client as never, term.io)).toBe(0)
+    expect(term.emitted[0]!.value.plus.link.browserUrl).toBe('https://dash.mousse.work/link/r/abc')
+    expect(JSON.stringify(term.emitted)).not.toContain('secret')
+  })
+})

@@ -346,7 +346,7 @@ describe('the profile footer', () => {
     delete (window as unknown as { mousse?: unknown }).mousse
   })
 
-  it('shows one line without a Mousse ID, and the row "…" says "Profile options"', async () => {
+  it('shows one line with only the profile name, and the row "…" says "Profile options"', async () => {
     await act(async () => root.render(createElement(ProfileSwitcher)))
     const trigger = host.querySelector<HTMLButtonElement>('.profile-sidebar-trigger')!
     expect([...trigger.querySelectorAll('.profile-sidebar-text > *')].map(text)).toEqual([profile.displayName])

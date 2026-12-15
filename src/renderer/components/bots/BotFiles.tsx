@@ -21,6 +21,7 @@ import { ownerChipMarkdown, type OwnerFile } from './ownerChips'
 import { MathInline } from '../../markdown/math/MathView'
 import { readMathClass } from '../../markdown/math/math-markup'
 import { parseQualifiedId, qualifyId, unqualifyId } from '../../../shared/threadRef'
+import { parseRef } from '../../../shared/ref'
 import { useAppStore } from '../../stores/appStore'
 import { botIdHere, useSelfNode } from '../../lib/computers'
 import { openBotMessage } from '../../lib/botMessageLink'
@@ -119,10 +120,12 @@ export const BOT_IMAGES: MarkdownImages = { Image: BotMarkdownImage }
  * though: a bot also writes the plain id of a thread it read on another computer, this one included. So a plain id this
  * window lists (`listed`) on no thread of the bot's computer but on another one (thread ids are unique on every
  * computer) names that one; an id it lists nowhere is the bot's computer's, which is asked for it. The owner's own
- * message (`byOwner`) keeps its links as written: a plain id there names a thread of this computer.
+ * message (`byOwner`) keeps its links as written: a plain id there names a thread of this computer. A reference
+ * (`cmp_<computer>:<id>`) is kept as written by anyone.
  */
 export function chatThreadId(threadId: string, botId: string | undefined, remote: boolean, byOwner: boolean, listed: readonly { id: string }[] = []): string {
-  if (!remote || byOwner || !botId || parseQualifiedId(threadId)) return threadId
+  // A reference (`cmp_<computer>:<id>`) names its computer itself, the same on every device: never qualified again.
+  if (!remote || byOwner || !botId || parseQualifiedId(threadId) || parseRef(threadId)) return threadId
   const node = parseQualifiedId(botId)?.node
   if (!node) return threadId
   const there = qualifyId(node, threadId)

@@ -13,7 +13,7 @@ import type { NetStartOverCheck } from '../../src/shared/net/local'
 /**
  * Start over sets this computer's network folder aside so it can join or start other devices. It is
  * allowed when this computer was removed, when no other device holds an unexpired pass in its list,
- * or when its own pass lapsed past renewal; refused while it hosts a Space, is signed in to Mousse ID,
+ * or when its own pass lapsed past renewal; refused while it hosts a Space,
  * or other devices still rely on its list.
  */
 const cleanups: Array<() => Promise<void> | void> = []
@@ -141,27 +141,6 @@ it('is refused on a computer that hosts a Space, naming it; a member names the S
   expect(refused).toMatchObject({ code: 'conflict', details: { reason: 'space_host' } })
   expect(asides(host.path)).toEqual([])
   expect(await check(guest.net)).toEqual({ allowed: 'alone', keeper: true, spaces: ['Design review'] })
-}, 30_000)
-
-it('is refused while signed in to Mousse ID', async () => {
-  const path = directory()
-  // Signed in, as the Mousse ID module reports it; every other part of the module does nothing.
-  const signedIn = new Proxy({} as Record<string, unknown>, {
-    get: (_target, name) =>
-      name === 'status'
-        ? () => ({ configured: true, connected: true, accountId: 'acct_one' })
-        : name === 'transports'
-          ? undefined
-          : ['connected', 'consentFenced', 'handlesJoin'].includes(String(name))
-            ? () => false
-            : async () => undefined
-  })
-  const net = new NetService({ profileDir: path, clock, hosted: { create: () => signedIn as never } })
-  cleanups.push(() => net.shutdown())
-  await net.request('net.init', { name: 'Studio Mac' })
-  expect(await check(net)).toMatchObject({ refused: 'mousse_id' })
-  await expect(net.request('net.startOver', {})).rejects.toMatchObject({ details: { reason: 'mousse_id' } })
-  expect(asides(path)).toEqual([])
 }, 30_000)
 
 it('a join queued after Start over joins as a fresh computer', async () => {

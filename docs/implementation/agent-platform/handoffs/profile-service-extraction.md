@@ -1,3 +1,5 @@
+> Historical: Mousse ID was removed. This note describes it as it was; Mousse Plus replaces it.
+
 # Profile service composition prerequisites
 
 Root continuation after `91e5bbe`. `MmsProfileServices` contains the existing personal service graph and never acquires/releases an installation lease or initializes/stops shared provider authentication. `MousseMainService` remains the compatibility facade and sole owner of shared providers and the installation lease. Existing startup behavior is preserved; multiple profiles are not yet enabled.

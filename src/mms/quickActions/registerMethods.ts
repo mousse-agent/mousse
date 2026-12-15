@@ -2,6 +2,7 @@ import type { QuickAction, QuickActionChange } from '../../shared/quickActions'
 import type { ProjectManager } from '../data/ProjectManager'
 import { DomainRpcError, domainObject, type DomainHandlerRegistry } from '../protocol/domainRegistry'
 import type { HandlerContext } from '../protocol/handlers'
+import { KEYS } from '../../shared/bridge/refDeclarations'
 
 /** Told by the daemon when it keeps each profile's quick actions for every project (`quickActions.get`/`change`). */
 export const QUICK_ACTIONS_CAPABILITY = 'quickActions.v1'
@@ -56,7 +57,7 @@ function fromWindow(context: HandlerContext): void {
  */
 export function registerQuickActionMethods(domains: DomainHandlerRegistry, projectsFor: (profileId: string) => Promise<ProjectManager>): void {
   domains.register({
-    method: 'quickActions.get',
+    method: 'quickActions.get', refs: KEYS,
     scope: 'profile',
     capability: QUICK_ACTIONS_CAPABILITY,
     validate: (value: unknown) => {
@@ -69,7 +70,7 @@ export function registerQuickActionMethods(domains: DomainHandlerRegistry, proje
     }
   })
   domains.register({
-    method: 'quickActions.change',
+    method: 'quickActions.change', refs: KEYS,
     scope: 'profile',
     capability: QUICK_ACTIONS_CAPABILITY,
     validate: quickActionChangeOf,

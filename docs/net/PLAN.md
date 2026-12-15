@@ -1,3 +1,5 @@
+> Historical: Mousse ID was removed. This note describes it as it was; Mousse Plus replaces it.
+
 # Mousse Net: Bridge and Spaces — implementation plan (draft 4)
 
 Status: draft 4 (P0 recovery and review corrections; P1 implementation in progress). Two independent reviewers (Sol 6.1 and Astra, extra-high effort) reviewed draft 1 and draft 2; both rated draft 2 "ready after listed edits". Draft 3 applies those edits. Date: 2026-10-02. Owner: TheAnimatrix. Tracking issue: #44.

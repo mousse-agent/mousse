@@ -16,7 +16,7 @@ import type { DomainRpcError } from '../../../../src/mms/protocol/domainRegistry
 import { EngineClient } from '../../../../src/mms/netEngine/session/client'
 import { EngineHost } from '../../../../src/mms/netEngine/session/host'
 import { engineLimits } from '../../../../src/mms/netEngine/limits'
-import { fakeLink } from '../../../netEngine/fakeLink'
+import { fakeLink, helloFirst } from '../../../netEngine/fakeLink'
 
 const versions = Object.fromEntries(Object.entries(ROUTED_METHODS).map(([method, row]) => [method, row.version]))
 
@@ -51,6 +51,7 @@ function computer(busy: () => boolean) {
       cancel: async () => undefined
     }
   } as never)
+  helloFirst(link.outbound)
   const session = new EngineClient(link.outbound, { store: {} as never, verify: () => undefined })
   const waits: number[] = []
   const routed = new RoutedClient({

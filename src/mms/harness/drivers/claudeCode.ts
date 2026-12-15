@@ -6,9 +6,11 @@ import type { ResolvedSettings } from '@anthropic-ai/claude-agent-sdk'
 import type { CliProviderConfigPatch } from '../../../shared/providerAuth'
 import type { StoredCliConfig } from '../cliConfig'
 import {
+  claudeSubscriptionDir,
   ClaudeSubscriptionProviderService,
   type AuthProbe
 } from '../vendors/claude/ClaudeSubscriptionProviderService'
+import { threadWorkspaceFolder } from '../threadWorkspace'
 import type { ClaudeIntegrationSource } from '../vendors/claude/integrations'
 import {
   CLAUDE_SUBSCRIPTION_CAPABILITIES,
@@ -319,6 +321,8 @@ export function claudeCodeDriver(options: ClaudeCodeDriverOptions = {}): Harness
     // telemetry, and error reports.
     telemetryOff: () => ({ env: { DISABLE_TELEMETRY: '1', DISABLE_ERROR_REPORTING: '1' } }),
     telemetryDocs: 'https://code.claude.com/docs/en/data-usage',
+    // The profile's own Claude service (the built-in entry), and an entry's own service.
+    standaloneWorkspaces: ({ profileHome, stateDir }, threadId) => [claudeSubscriptionDir(profileHome), stateDir].map((base) => threadWorkspaceFolder(base, threadId)),
     decodeConfig: (raw, instanceId) => {
       const config = decodeInstanceConfig(raw, { privateHome: true })
       // The user's own built-in entry is never locked: it runs Claude Code as they set it up.
