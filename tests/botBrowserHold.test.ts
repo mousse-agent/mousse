@@ -415,7 +415,7 @@ describe('the owner\'s hold of a bot\'s browser', () => {
     await window('one')
     const { hold } = await bots.open('bot-hold', undefined, { viewId: 'one' })
     // The view that holds the browser is told which site asks.
-    await expect.poll(async () => (await bots.view('bot-hold', { viewId: 'one', connectionId: 'local' })).chooser).toEqual({ multiple: false, site: 'a.test' })
+    await expect.poll(async () => (await bots.view('bot-hold', { viewId: 'one', connectionId: 'local' })).chooser).toMatchObject({ multiple: false, site: 'a.test' })
     // Another window, or a connection that is not the hold's, is not this hold.
     await expect(bots.chooseFiles('bot-hold', 'two', hold!.id, [chosen])).rejects.toMatchObject({ code: 'hold_ended' })
     // One file here; never a folder or a path that is not a file.
@@ -432,6 +432,49 @@ describe('the owner\'s hold of a bot\'s browser', () => {
     // Cancel: the picker is answered with none.
     expect((await bots.send('bot-hold', 'one', hold!.id, [{ seq: 3, input: { kind: 'files' } }])).acks[0]!.status).toBe('applied')
     expect(inputs(worker).at(-1)).toEqual({ kind: 'files', paths: [] })
+    await rm(folder, { recursive: true, force: true })
+  })
+
+  // Rows: files and a Cancel for the picker shown, for one it replaced (the page asked again, alike in every way but the
+  // browser's opening), and from an older view that names no picker.
+  it('gives files and a Cancel only to the picker they were chosen for, never to one that replaced it alike', async () => {
+    const folder = await mkdtemp(join(tmpdir(), 'mousse-hold-files-'))
+    const chosen = join(folder, 'note.txt')
+    await writeFile(chosen, 'twelve bytes')
+    const asking = (opening: number, frameSeq: number): BrowserViewerUpdate => ({ tabId: 'tab_1', url: 'https://a.test/', title: 'A', viewport: { width: 1280, height: 720 }, behind: false, frameSeq, stateSeq: frameSeq, page: 'doc_1', chooser: { multiple: false, site: 'a.test', opening } })
+    const queued: BrowserViewerUpdate[] = []
+    let wake: (() => void) | undefined
+    const push = (update: BrowserViewerUpdate) => { queued.push(update); wake?.() }
+    const updates = async () => {
+      while (!queued.length) await new Promise<void>((resolve) => { wake = resolve })
+      return queued.shift()
+    }
+    const { bots, worker, window } = host({ update: asking(1, 1), updates })
+    await window('one')
+    const { hold } = await bots.open('bot-hold', undefined, { viewId: 'one' })
+    const shown = async () => (await bots.view('bot-hold', { viewId: 'one', connectionId: 'local' })).chooser?.id
+    await expect.poll(shown).toBeDefined()
+    const first = (await shown())!
+    // Chosen for the first picker, as the person saw it when their dialog opened.
+    const { token } = await bots.chooseFiles('bot-hold', 'one', hold!.id, [chosen], 'local', undefined, { chooser: first })
+    // The page asks again: an identical picker, told apart by the browser's opening alone.
+    push(asking(2, 2))
+    await expect.poll(shown).not.toBe(first)
+    const second = (await shown())!
+    // The first picker's files, its Cancel and a new choice for it are refused; nothing reaches the page.
+    expect((await bots.send('bot-hold', 'one', hold!.id, [{ seq: 1, input: { kind: 'files', token, chooserId: first } }])).acks[0]).toMatchObject({ status: 'refused' })
+    expect((await bots.send('bot-hold', 'one', hold!.id, [{ seq: 2, input: { kind: 'files', chooserId: first } }])).acks[0]).toMatchObject({ status: 'refused' })
+    await expect(bots.chooseFiles('bot-hold', 'one', hold!.id, [chosen], 'local', undefined, { chooser: first })).rejects.toMatchObject({ code: 'not_actionable' })
+    expect(inputs(worker)).toEqual([])
+    // The picker shown now takes its own files, with the browser's opening for its final check.
+    const now = await bots.chooseFiles('bot-hold', 'one', hold!.id, [chosen], 'local', undefined, { chooser: second })
+    expect((await bots.send('bot-hold', 'one', hold!.id, [{ seq: 3, input: { kind: 'files', token: now.token, chooserId: second } }])).acks[0]!.status).toBe('applied')
+    expect(inputs(worker)).toEqual([{ kind: 'files', paths: [chosen], opening: 2 }])
+    // An older view names no picker: its Cancel answers the one open now, as before.
+    push(asking(3, 3))
+    await expect.poll(shown).not.toBe(second)
+    expect((await bots.send('bot-hold', 'one', hold!.id, [{ seq: 4, input: { kind: 'files' } }])).acks[0]!.status).toBe('applied')
+    expect(inputs(worker).at(-1)).toEqual({ kind: 'files', paths: [], opening: 3 })
     await rm(folder, { recursive: true, force: true })
   })
 

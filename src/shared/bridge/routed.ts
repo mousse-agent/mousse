@@ -996,10 +996,14 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   // hold: sent as a message's `files` are (staged when large, the same limits and types), kept in the thread's attachment
   // folder, and answered with a one-time token for that hold. It writes files, so it goes through the ledger. It starts
   // at version 2 so that, like every staged row, an owner at version 1 is never sent `stagedValues`.
-  'browser.view.files': write('thread', ['threadId', 'viewId', 'holdId', ROUTED_FILES_KEY, ROUTED_STAGED_KEY], KEYS, {
+  // Version 3: `chooserId`, the picker the person saw when their file dialog opened. An owner before it has not got it,
+  // so a caller refuses to send it there (asked to update) and never sends the files without it.
+  'browser.view.files': write('thread', ['threadId', 'viewId', 'holdId', ROUTED_FILES_KEY, ROUTED_STAGED_KEY, 'chooserId'], KEYS, {
     via: 'domain',
     required: ['viewId', 'holdId', ROUTED_FILES_KEY],
-    ...staging([ROUTED_FILES_KEY])
+    ...staging([ROUTED_FILES_KEY]),
+    version: 3,
+    since: { [ROUTED_STAGED_KEY]: 2, chooserId: 3 }
   }),
   // A bot's terminal (`shared/bots/personal/terminal.ts`): a shell in the bot's files folder here, which the owner
   // resolves and makes itself. The caller names the bot and nothing else about where or how it runs: no folder,

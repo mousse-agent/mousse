@@ -42,6 +42,21 @@ function shared(name: string) {
 const file = (name: string, bytes: Buffer) => ({ name, data: bytes.toString('base64') })
 
 describe('files for a page in the browser of a thread on another computer', () => {
+  it('carry the picker the person saw to that computer, which checks it before keeping anything', async () => {
+    chooseFiles.mockReset().mockResolvedValue({ token: 'files_0123', count: 1 })
+    checkFiles.mockReset().mockReturnValue(undefined)
+    const thread = shared('Picker')
+    const params = { threadId: t.qualified(thread.id), viewId: 'view-1', holdId: 'hold_1', files: [file('notes.txt', Buffer.from('x'))], chooserId: 4 }
+    expect(await t.dispatch('browser.view.files', params)).toEqual({ token: 'files_0123', count: 1 })
+    expect(checkFiles).toHaveBeenCalledExactlyOnceWith(thread.id, 'view-1', 'hold_1', 1, RemoteThreadBrowsers.connectionOf(t.callerNode), { chooser: 4 })
+    expect(chooseFiles.mock.calls[0]![6]).toEqual({ chooser: 4 })
+    // Another picker asks now: refused there before a file is kept, and nothing is chosen.
+    chooseFiles.mockReset()
+    checkFiles.mockReset().mockImplementation(() => { throw Object.assign(new Error('The page is no longer asking for those files. Choose them again.'), { code: 'not_actionable' }) })
+    await expect(t.dispatch('browser.view.files', params)).rejects.toThrow()
+    expect(chooseFiles).not.toHaveBeenCalled()
+  })
+
   it('are kept there under their own names, and the token is asked for as this device', async () => {
     chooseFiles.mockReset().mockResolvedValue({ token: 'files_0123', count: 2 })
     // The hold is this device's and its page asks for files.
@@ -57,7 +72,7 @@ describe('files for a page in the browser of a thread on another computer', () =
       files: [file('notes.txt', note), file('data.csv', big)]
     })
     expect(answer).toEqual({ token: 'files_0123', count: 2 })
-    expect(checkFiles).toHaveBeenCalledExactlyOnceWith(thread.id, 'view-1', 'hold_1', 2, RemoteThreadBrowsers.connectionOf(t.callerNode))
+    expect(checkFiles).toHaveBeenCalledExactlyOnceWith(thread.id, 'view-1', 'hold_1', 2, RemoteThreadBrowsers.connectionOf(t.callerNode), {})
     expect(chooseFiles).toHaveBeenCalledOnce()
     const [threadId, viewId, holdId, paths, connectionId, release] = chooseFiles.mock.calls[0]!
     expect([threadId, viewId, holdId, connectionId]).toEqual([thread.id, 'view-1', 'hold_1', RemoteThreadBrowsers.connectionOf(t.callerNode)])

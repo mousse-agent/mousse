@@ -80,7 +80,8 @@ export interface BrowserViewCloseApi {
  */
 export const BROWSER_VIEW_FILES_METHOD = 'browser.view.files'
 export interface BrowserViewFilesApi {
-  params: { threadId: string; viewId: string; holdId: string } & ({ paths: string[] } | { files: Array<{ name: string; data: string }> })
+  /** `chooserId`: the picker the person saw when their file dialog opened (`WatchedBrowserChooser.id`), when the view had one. */
+  params: { threadId: string; viewId: string; holdId: string; chooserId?: number } & ({ paths: string[] } | { files: Array<{ name: string; data: string }> })
   result: { token: string; count: number }
 }
 

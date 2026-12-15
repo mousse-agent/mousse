@@ -12,7 +12,7 @@ import type { WatchedBrowserPageSize, WatchedBrowserSent } from '../../../shared
 import { DomainHandlerRegistry, DomainRpcError, domainObject } from '../../protocol/domainRegistry'
 import type { HandlerContext } from '../../protocol/handlers'
 import type { MmsBrowserService } from '../MmsBrowserService'
-import { appWindowConnection, asDomainError, chosenPaths, holdRequest, isCount, isHoldId, isWatchId, pageSize, sentInputs } from './watchedParams'
+import { appWindowConnection, asDomainError, chosenPaths, holdRequest, isChooserId, isCount, isHoldId, isWatchId, pageSize, sentInputs } from './watchedParams'
 import { KEYS as THREAD_REFS } from '../../../shared/bridge/refDeclarations'
 import { routedRefsOr } from '../../../shared/bridge/routed'
 
@@ -145,7 +145,8 @@ export function registerBrowserViewMethods(domains: DomainHandlerRegistry, brows
     scope: 'profile',
     capability: BROWSER_VIEW_CAPABILITY,
     validate: (params): Record<string, unknown> => {
-      const p = domainObject(params ?? {}, ['profileId', 'threadId', 'viewId', 'holdId', 'paths'])
+      const p = domainObject(params ?? {}, ['profileId', 'threadId', 'viewId', 'holdId', 'paths', 'chooserId'])
+      if (p.chooserId !== undefined && !isChooserId(p.chooserId)) throw new DomainRpcError('invalid_params', 'A picker id is a whole number')
       if (!isThreadId(p.threadId)) throw new DomainRpcError('invalid_params', 'A thread id is required')
       if (!isWatchId(p.viewId)) throw new DomainRpcError('invalid_params', 'A view id is required')
       if (!isHoldId(p.holdId)) throw new DomainRpcError('invalid_params', 'A hold id is required')
@@ -155,7 +156,8 @@ export function registerBrowserViewMethods(domains: DomainHandlerRegistry, brows
       const connection = appWindowConnection(context, REFUSAL)
       const browser = await browserForProfile(binding!.profileId)
       try {
-        return await browser.views.chooseFiles(params.threadId as string, params.viewId as string, params.holdId as string, params.paths as string[], connection.id)
+        return await browser.views.chooseFiles(params.threadId as string, params.viewId as string, params.holdId as string, params.paths as string[], connection.id, undefined,
+          typeof params.chooserId === 'number' ? { chooser: params.chooserId } : {})
       } catch (error) {
         throw asDomainError(error)
       }

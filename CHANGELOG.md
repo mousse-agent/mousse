@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Files you choose for a page's upload go only to that upload: if the page asks again meanwhile, you're asked to choose again.
 - Copy link on a thread now makes a link that opens the same thread on any of your computers, and says why when it can't.
 - A phone or computer that forgot this computer can pair with it again through the relay, with a new link and code.
 - Your account is called Mousse ID, and a free account shows Free instead of Plus.
