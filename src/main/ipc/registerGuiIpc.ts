@@ -137,7 +137,7 @@ import { setPageKeyboard } from '../zoomShortcuts'
 import { fileFullScreenFor } from '../fileFullScreen'
 import { pickExecutable } from './pickExecutable'
 import { systemClipboard } from '../clipboard/systemClipboard'
-import { discardKeptFile, keepAttachedFile, stageBotAttachment, stageThreadAttachment } from './botAttachments'
+import { discardKeptFile, discardStagedFiles, keepAttachedFile, moveStagedFiles, stageBotAttachment, stageThreadAttachment } from './botAttachments'
 import { chooseBrowserViewFiles, readFileUpTo, type BrowserViewFilesDeps } from './browserViewFiles'
 import { readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -5216,6 +5216,10 @@ export function registerGuiIpc(
   }, threadId, path))
   // That copy, for a message that was certainly not sent (refused, or stopped before it went): removed again.
   registerHandler('attachments:discard', async (_event, path: unknown) => discardKeptFile(path))
+  // Files staged for a new chat before it had an id move to its folder once it is made, and those of an incognito draft
+  // left unsent are removed at once: an incognito chat's delete removes only its own folder (issue #3164).
+  registerHandler('attachments:moveStaged', async (_event, paths: unknown, threadId: unknown) => moveStagedFiles(app.getPath('temp'), paths, threadId))
+  registerHandler('attachments:discardStaged', async (_event, paths: unknown) => discardStagedFiles(app.getPath('temp'), paths))
   // A page in a browser without a window (a bot's, or a thread's) asks for files: this computer's own dialog
   // picks them, and the window's renderer gets a one-time token for them, never the paths.
   const browserFilesDeps = (event: Electron.IpcMainInvokeEvent): BrowserViewFilesDeps => {

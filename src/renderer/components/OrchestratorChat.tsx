@@ -67,7 +67,7 @@ import {
   type QuestionCardHandle
 } from './ComposerQuestionModal'
 import { filesToImagePayloads, isImageMimeType } from '../utils/imageAttachments'
-import { composerFilePaths, discardComposerCopies, prestageImages, MESSAGE_TOO_LONG, REMOTE_ANSWER_FILES, REMOTE_PASTE_TOO_LONG } from '../lib/composerFilePaths'
+import { adoptStagedFiles, composerFilePaths, discardComposerCopies, prestageImages, withMovedFilePaths, MESSAGE_TOO_LONG, REMOTE_ANSWER_FILES, REMOTE_PASTE_TOO_LONG } from '../lib/composerFilePaths'
 import { threadFilesHaveVideo } from '../../shared/bridge/threadFiles'
 import { remoteThreadFiles } from '../lib/remoteThreadFiles'
 import { admitAttachments, preparedSend, routedFileName, routedFilePayloads, routedFiles } from '../lib/attachmentPreparation'
@@ -2335,6 +2335,12 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       }
       if (!id) return
       if (!stillVisible()) return
+      // Files pasted before the chat had an id were staged under `new` (or the empty thread shown at the click): they
+      // move to the chat's own folder, which goes with the chat, and the message names them there.
+      if (id !== activeThreadId) {
+        text = withMovedFilePaths(text, await adoptStagedFiles(activeThreadId, id))
+        if (!stillVisible()) return
+      }
       // The thread as read once: what its creation answered, else the empty thread shown at the click. Never the store
       // after an await, where another window's update would stand in for what was shown. Without a revision, it is
       // read from the computer that runs it first.

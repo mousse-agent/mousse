@@ -26,6 +26,9 @@ let root: Root
 let host: HTMLElement
 let frames: FrameRequestCallback[]
 let create: ReturnType<typeof vi.fn>
+let sendToThread: ReturnType<typeof vi.fn>
+/** Where the app moved staged files (`threads.moveStagedFiles`): each `new` path under the chat's id. */
+let moveStagedFiles: ReturnType<typeof vi.fn>
 
 const at = new Date().toISOString()
 const project: Project = { id: 'p1', name: 'Mousse', path: '/work/mousse', createdAt: '', order: 0 }
@@ -52,9 +55,14 @@ function stubBridge(): void {
     git: section({ status: async () => ({ isRepo: true, branch: 'master' }), branches: async () => ({ current: 'master', branches: ['master'] }) }),
     threads: section({
       create, select: async () => undefined, get: async (id: string) => madeThread(id, { localOnly: true, incognito: true }),
+      // A pasted file has no path of its own: the app writes it under the thread's folder, `new` before it is made.
+      attachmentPath: async (file: File, threadId: string | null) => `/tmp/mousse-attachments/${threadId ?? 'new'}/1a2b3c4d-${file.name}`,
+      moveStagedFiles,
       applySettings: async (id: string, _setup: unknown, revision: number) => ({ ok: true, thread: { ...madeThread(id), settingsRevision: revision + 1 } })
     }),
-    orchestrator: section({ sendToThread: () => new Promise(() => undefined), isTurnActive: async () => false })
+    orchestrator: section({ sendToThread, isTurnActive: async () => false }),
+    fileDrag: section({ pathOf: () => '' }),
+    clipboard: section({ originalImage: async () => null })
   }
   ;(window as unknown as { mousse: unknown }).mousse = new Proxy(sections, {
     get: (target, key) => {
@@ -105,6 +113,8 @@ beforeEach(() => {
   frames = []
   vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => { frames.push(callback); return frames.length })
   create = vi.fn(async () => madeThread('t1', { localOnly: true, incognito: true }))
+  sendToThread = vi.fn(() => new Promise(() => undefined))
+  moveStagedFiles = vi.fn(async (paths: string[], threadId: string) => paths.map((path) => path.replace('/new/', `/${threadId}/`)))
   usePendingThreadRows.setState({ rows: [], rowKeys: new Map() })
   // The connected service makes incognito chats (`INCOGNITO_THREADS_CAPABILITY`), unless a test says otherwise.
   useIncognitoSupport.setState({ supported: true })
@@ -157,6 +167,26 @@ describe('Incognito in a new chat', () => {
     expect(projectId).toBeUndefined()
     expect(opts).toMatchObject({ incognito: true, worktreeEnabled: false })
     for (const key of ['localOnly', 'node', 'baseBranch', 'expiresAt']) expect(opts).not.toHaveProperty(key)
+  })
+})
+
+describe('a file pasted into a new incognito chat', () => {
+  it("moves into the chat's own folder when the send makes the chat, and the message names it there", async () => {
+    await showChat({})
+    await act(async () => toggle()!.click())
+    const file = new File([new Uint8Array([1, 2])], 'notes.pdf', { type: 'application/pdf' })
+    const event = new Event('paste', { bubbles: true, cancelable: true })
+    Object.defineProperty(event, 'clipboardData', { value: { items: [{ kind: 'file', type: file.type, getAsFile: () => file }], files: [file], types: [], getData: () => '' } })
+    await act(async () => { input().dispatchEvent(event) })
+    type('Summarise this')
+    act(() => { input().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })) })
+    await drawFrame()
+    await settle()
+    expect(moveStagedFiles).toHaveBeenCalledWith(['/tmp/mousse-attachments/new/1a2b3c4d-notes.pdf'], 't1')
+    const [threadId, request] = sendToThread.mock.calls[0] as [string, { content: string }]
+    expect(threadId).toBe('t1')
+    expect(request.content).toContain('[Attached files: notes.pdf (/tmp/mousse-attachments/t1/1a2b3c4d-notes.pdf)]')
+    expect(request.content).not.toContain('/new/')
   })
 })
 

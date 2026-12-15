@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
-import { basename, isAbsolute, join, relative, sep } from 'node:path'
+import { mkdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path'
 import { keepThreadFiles } from '../../mms/bridge/routed/threadFiles'
 import { attachmentFileName, attachmentTooLargeText } from '../../shared/bots/personal/attachments'
 import { MAX_BOT_CHAT_ATTACHMENT_BYTES } from '../../shared/bots/personal/methods'
@@ -80,6 +80,49 @@ export async function stageThreadAttachment(temp: string, threadId: unknown, nam
   const path = join(folder, `${randomUUID().slice(0, 8)}-${attachmentFileName(file.name)}`)
   await writeFile(path, file.data, { flag: 'wx', mode: 0o600 })
   return path
+}
+
+/**
+ * The real path of a file staged for a thread's composer: one directly in a thread's (or `new`'s) folder under
+ * `<temp>/mousse-attachments`. Undefined for any other path, so nothing outside that folder is moved or removed.
+ */
+async function stagedFile(temp: string, path: unknown): Promise<string | undefined> {
+  if (typeof path !== 'string' || !path || path.length > 4096 || path.includes('\0') || !isAbsolute(path)) return undefined
+  const root = await realpath(join(temp, THREAD_ATTACHMENTS_FOLDER)).catch(() => undefined)
+  const real = await realpath(path).catch(() => undefined)
+  if (!root || !real) return undefined
+  const parts = relative(root, real).split(sep)
+  if (parts.length !== 2 || !THREAD_FOLDER.test(parts[0]!) || !parts[1] || parts[1] === '..') return undefined
+  return (await stat(real).catch(() => undefined))?.isFile() ? real : undefined
+}
+
+/**
+ * Moves files staged before their chat had an id (under `new`, or the empty thread shown when it was made) into the
+ * chat's own folder, which goes with the chat (an incognito chat's delete removes it). Answers each path where its
+ * file is now, in order: the old path when it was not a staged file, is there already, or could not be moved.
+ */
+export async function moveStagedFiles(temp: string, paths: unknown, threadId: unknown): Promise<string[]> {
+  if (!Array.isArray(paths) || paths.length > 200 || !paths.every((path) => typeof path === 'string')) throw new Error('Staged files need their paths.')
+  if (typeof threadId !== 'string' || !THREAD_FOLDER.test(threadId)) return paths
+  const folder = join(temp, THREAD_ATTACHMENTS_FOLDER, threadId)
+  await mkdir(folder, { recursive: true, mode: 0o700 })
+  const realFolder = await realpath(folder)
+  return Promise.all(paths.map(async (path) => {
+    const real = await stagedFile(temp, path)
+    if (!real || dirname(real) === realFolder) return path
+    const target = join(folder, basename(real))
+    if (await stat(target).then(() => true, () => false)) return path
+    return rename(real, target).then(() => target, () => path)
+  }))
+}
+
+/** Removes files staged for a draft that is thrown away unsent (an incognito one left). Any other path is left alone. */
+export async function discardStagedFiles(temp: string, paths: unknown): Promise<void> {
+  if (!Array.isArray(paths) || paths.length > 200) throw new Error('Staged files need their paths.')
+  await Promise.all(paths.map(async (path) => {
+    const real = await stagedFile(temp, path)
+    if (real) await rm(real, { force: true }).catch(() => undefined)
+  }))
 }
 
 /** What `keepAttachedFile` asks of the service. */

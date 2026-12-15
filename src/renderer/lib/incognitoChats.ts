@@ -3,6 +3,7 @@ import { dismissToastByKey, showToast } from '../components/ui/Toast'
 import { useAppStore } from '../stores/appStore'
 import { INCOGNITO_UNDO_MS, incognitoChatOf, incognitoLeftToastKey, shownThreadId } from './incognitoList'
 import { workspaceWithIncognito } from './newThread'
+import { discardStagedFiles } from './composerFilePaths'
 import { useThreadHistoryStore } from './threadHistory'
 import { selectThread } from './threadActions'
 import { isThreadShownOrOpening } from './openThread'
@@ -99,6 +100,7 @@ function discardTyped(threadId: string | null): void {
   const state = useAppStore.getState()
   state.clearComposerDraft(threadId)
   state.clearComposerReferences(threadId)
+  discardStagedFiles(threadId)
 }
 
 function forgetInHistory(ids: ReadonlySet<string>): void {

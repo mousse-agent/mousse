@@ -215,6 +215,36 @@ describe('a new chat left with Incognito on and nothing sent', () => {
   })
 })
 
+describe('files staged for a new chat left unsent', () => {
+  const stage = async (incognitoOn: boolean) => {
+    const { workspaceWithIncognito } = await import('../../src/renderer/lib/newThread')
+    const { composerFilePaths } = await import('../../src/renderer/lib/composerFilePaths')
+    const discard = vi.fn(async (_paths: string[]) => undefined)
+    const threads = (window as unknown as { mousse: { threads: Record<string, unknown> } }).mousse.threads
+    threads.attachmentPath = vi.fn(async (file: File, threadId: string | null) => `/tmp/mousse-attachments/${threadId ?? 'new'}/1a2b3c4d-${file.name}`)
+    threads.discardStagedFiles = discard
+    await act(async () => {
+      useAppStore.setState({ activeThreadId: null, composerWorkspaceDrafts: { __blank__: workspaceWithIncognito({ projectId: undefined, worktreeEnabled: false }, incognitoOn) } })
+    })
+    // A file pasted into the blank new chat is staged under `new` (here, at its send's first step).
+    await composerFilePaths([{ id: 'f1', file: new File(['secret'], 'notes.pdf', { type: 'application/pdf' }) }], null)
+    return discard
+  }
+
+  it('are removed at once when the draft had Incognito on', async () => {
+    const discard = await stage(true)
+    await click(row('other'))
+    await vi.waitFor(() => expect(discard).toHaveBeenCalledWith(['/tmp/mousse-attachments/new/1a2b3c4d-notes.pdf']))
+  })
+
+  it('are kept for an ordinary draft', async () => {
+    const discard = await stage(false)
+    await click(row('other'))
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)))
+    expect(discard).not.toHaveBeenCalled()
+  })
+})
+
 describe('what is typed under Incognito', () => {
   it('is never saved with the profile, in a new chat or in an incognito chat', async () => {
     const { workspaceWithIncognito } = await import('../../src/renderer/lib/newThread')

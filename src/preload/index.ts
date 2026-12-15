@@ -1340,6 +1340,10 @@ const api = {
     },
     /** Removes a copy `attachmentPath` kept, for a message that was certainly not sent. False for any other file. */
     discardAttachmentCopy: (path: string): Promise<boolean> => invoke('attachments:discard', path) as Promise<boolean>,
+    /** Moves files staged before a chat had an id into its folder; each path where its file is now, in order. */
+    moveStagedFiles: (paths: string[], threadId: string): Promise<string[]> => invoke('attachments:moveStaged', paths, threadId) as Promise<string[]>,
+    /** Removes files staged for a draft thrown away unsent. Any path that is not a staged file is left alone. */
+    discardStagedFiles: (paths: string[]): Promise<void> => invoke('attachments:discardStaged', paths) as Promise<void>,
     initialize: (): Promise<void> => invoke('threads:initialize'),
     list: (): Promise<Thread[]> => invoke('threads:list'),
     listAll: (): Promise<Thread[]> => invoke('threads:listAll'),
