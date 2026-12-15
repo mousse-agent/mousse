@@ -214,7 +214,14 @@ interface Viewer extends WatchedBrowserWatcher {
 /** The loop that asks the worker for the followed tab's next update while views watch. */
 interface Capture {
   key: string
+  /** The tab the answer was about (the worker's, for a request that names none). */
   tabId?: string
+  /**
+   * The tab it last asked about, as asked (none: the browser's own choice), once an answer came. A request is new only
+   * when what it asks for moved: an answer about the tab the browser chose is never taken for a move by itself.
+   */
+  requestedTab?: string
+  asked?: boolean
   /** The size and rate it asked the worker for last. */
   requested?: { width: number; fps: number }
   afterFrame: number
@@ -1397,6 +1404,35 @@ export class WatchedBrowser {
     this.syncPage()
   }
 
+  /**
+   * The browser's last page closed for good (a host browser pilot's; its browser may stay for a new page): every view
+   * hears at once that no tab is open, and nothing of the last page stays (picture, page, hold, dialog, picker). Its
+   * capture ends, and a late answer of it is dropped.
+   */
+  emptied(): void {
+    this.closed()
+    const capture = this.capture
+    this.capture = undefined
+    capture?.wake?.()
+    if (capture) this.stopWorkerWatch(capture.key)
+    this.tab = undefined
+    this.pictureTab = undefined
+    this.picture = undefined
+    this.frameAt = undefined
+    this.page = undefined
+    this.stalled = undefined
+    this.focus = undefined
+    this.cursor = undefined
+    this.problem = undefined
+    this.pictures.length = 0
+    this.tabList = []
+    for (const viewer of this.viewers.values()) {
+      viewer.slot = { tabs: [], control: 'bot', holder: 'bot', dialog: null, chooser: null }
+      viewer.sent = {}
+      this.deliver(viewer)
+    }
+  }
+
   /** The session is closing: a hold ends with it, and the views follow no tab. */
   closed(): void {
     this.dropHold()
@@ -1484,7 +1520,7 @@ export class WatchedBrowser {
             await new Promise<void>((resolve) => { capture.wake = () => { capture.wake = undefined; resolve() } })
             continue
           }
-          const moved = capture.tabId !== tabId
+          const moved = !capture.asked || capture.requestedTab !== tabId
           const wanted = this.captureParams()
           capture.requested = wanted
           let update: BrowserViewerUpdate
@@ -1500,6 +1536,8 @@ export class WatchedBrowser {
               waitMs: CAPTURE_WAIT_MS
             }))
           } catch (error) {
+            // This capture was ended meanwhile (the browser's last page closed): its late answer says nothing.
+            if (this.capture !== capture) return
             // The browser stopped by itself (its process ended): the views hear it now, not after retries.
             if (this.stopped()) {
               this.stall(BROWSER_STOPPED)
@@ -1517,6 +1555,7 @@ export class WatchedBrowser {
             await new Promise((resolve) => setTimeout(resolve, Math.min(5_000, 250 * 2 ** failures)))
             continue
           }
+          if (this.capture !== capture) return
           failures = 0
           // The worker answers again: pictures can reach the views, even while the page stays still. An in-app tab
           // whose window is off screen answers that pictures cannot come now (`paused`), until it is back.
@@ -1524,6 +1563,8 @@ export class WatchedBrowser {
           else this.unstall()
           // The view moved to another tab while this was asked: the answer is about the one it left.
           if (this.follow !== tabId && update.tabId !== this.follow) continue
+          capture.requestedTab = tabId
+          capture.asked = true
           capture.tabId = update.tabId
           capture.afterFrame = update.frameSeq
           capture.afterState = update.stateSeq
@@ -1636,6 +1677,8 @@ export class WatchedBrowser {
     const cursor = update.cursor && agentCursorLive(update.cursor, now) ? update.cursor : null
     for (const viewer of this.viewers.values()) {
       const next: NonNullable<Viewer['slot']> = { ...viewer.slot }
+      // A host browser pilot's views hear which tab a picture is of, with it: a page opened anew is named before it shows.
+      if (this.options.listTitles && viewer.sent.tabId !== update.tabId) next.tabId = update.tabId
       if (update.picture) next.frame = { data: update.picture.data, mimeType: 'image/jpeg', width: update.picture.width, height: update.picture.height, at: update.picture.at, ...(update.picture.sharp ? { sharp: true } : {}), id: this.pictureSerial, pageKey: this.picture!.pageKey }
       if ((viewer.sent.dialog ?? 'null') !== dialog) next.dialog = update.dialog ?? null
       if (focus && viewer.sent.focus !== focus) next.focus = { ...update.focus! }

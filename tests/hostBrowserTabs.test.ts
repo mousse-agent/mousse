@@ -641,6 +641,30 @@ describe('host browser tabs: the views of a pilot thread', () => {
     expect(tabs.agentInventory(ctx('run-a')).tabs.find((tab) => tab.url.endsWith('/popup'))?.title).not.toBe('Window title')
   })
 
+  it('the last page closing for good empties every watching view at once, while a run\'s grant keeps the browser', async () => {
+    const worker = new ScriptedWorker()
+    const { browser, tabs } = await service(worker)
+    const views = browser.views
+    const owner = browser.hostOwnerOf(OWNER.threadId)!
+    tabs.beginRun(owner, { runId: 'run-a', threadId: OWNER.threadId })
+    const opened = await views.tab(OWNER.threadId, 'v1', { op: 'new', url: 'http://127.0.0.1/a' }, 'conn-1')
+    const seen: Array<{ tabs?: unknown[] }> = []
+    const other: Array<{ tabs?: unknown[] }> = []
+    await views.watch(OWNER.threadId, 'w1', { width: 400, fps: 5, connectionId: 'conn-1', viewId: 'v1', emit: async (event) => void seen.push(event) })
+    await views.watch(OWNER.threadId, 'w2', { width: 400, fps: 5, connectionId: 'conn-2', viewId: 'v2', emit: async (event) => void other.push(event) })
+    await views.tab(OWNER.threadId, 'v1', { op: 'close', tabId: opened.browser.tabId! }, 'conn-1')
+    const empty = (events: Array<{ tabs?: unknown[] }>) => events.some((event) => Array.isArray(event.tabs) && event.tabs.length === 0)
+    await expect.poll(() => [empty(seen), empty(other)], { timeout: 1_000 }).toEqual([true, true])
+    const view = await views.view(OWNER.threadId, { viewId: 'v1', connectionId: 'conn-1' })
+    expect(view.tabs ?? []).toEqual([])
+    expect(view.hold).toBeUndefined()
+    expect(tabs.inventory({ owner, clientKey: 'check', access: 'read' })).toMatchObject({ running: true, tabs: [] })
+    // The browser is still there for a new page: it opens without starting another.
+    const opens = worker.opened
+    await views.tab(OWNER.threadId, 'v1', { op: 'new', url: 'http://127.0.0.1/b' }, 'conn-1')
+    expect(worker.opened).toBe(opens)
+  })
+
   it('keeps at most 32 views of a thread: with all of them busy, a new view is refused', async () => {
     const worker = new ScriptedWorker()
     const { browser } = await service(worker)

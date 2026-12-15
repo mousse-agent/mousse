@@ -164,4 +164,3 @@ describe('a thread agent\'s in-app tab that retitles itself', () => {
     }
   })
 })
-

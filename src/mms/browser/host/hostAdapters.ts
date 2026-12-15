@@ -215,7 +215,14 @@ export class HostViewSessions {
 
   /** The worker session the views follow now; undefined while the owner's browser is not running. */
   sessionId(): string | undefined {
-    return this.tabs.browserOf(this.owner.ownerId)?.sessionId
+    // A browser with no page open (its last closed; a run may still open another) is no page for the views to follow.
+    const sessionId = this.tabs.browserOf(this.owner.ownerId)?.sessionId
+    return sessionId && this.tabs.inventory(this.reader).tabs.some((tab) => tab.status === 'live') ? sessionId : undefined
+  }
+
+  /** Whether any page is listed at all (an interrupted one included): none once the last closed for good. */
+  anyPage(): boolean {
+    return this.tabs.inventory(this.reader).tabs.length > 0
   }
 
   trustedSessionScope(input: { sessionId: string }): { threadId: string; record: BrowserSessionRecord } {

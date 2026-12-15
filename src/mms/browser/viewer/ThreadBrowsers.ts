@@ -643,7 +643,12 @@ export class ThreadBrowsers {
   private hostSync(state: HostedState): void {
     const next = state.host.sessionId()
     if (next === state.sessionId) return
-    if (state.sessionId) state.viewer.closed()
+    // Its last page closed: the views are told at once that none is open, and keep watching for a new one.
+    // (An interrupted browser keeps its pages listed, to reopen: its views close as before.)
+    if (state.sessionId) {
+      if (state.host.anyPage()) state.viewer.closed()
+      else state.viewer.emptied()
+    }
     state.sessionId = next
     if (next) state.viewer.opened(undefined)
   }
