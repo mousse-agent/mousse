@@ -508,11 +508,11 @@ function ProfileBrowserPanel({ profileId, active, botBrowser, fullScreen }: { pr
   const menuButtonRef = useRef<HTMLButtonElement>(null)
   const menuRef = useRef<HTMLDivElement>(null)
   const key = activeThreadId ?? '__standalone__'
-  // An incognito chat shows only its own tabs, never one kept in every thread.
-  const incognitoShown = useAppStore((s) => !forBot && Boolean(incognitoTabOwner(s)))
+  // An incognito chat shows only its own tabs, never one kept in every thread nor an ordinary thread's.
+  const incognitoOwner = useAppStore((s) => (forBot ? null : incognitoTabOwner(s)))
   const visibleTabs = useMemo(
-    () => forBot ? botBrowserTabs(tabs, activeThreadId!) : tabs.filter((tab) => tabShownIn(tab, activeThreadId, incognitoShown)),
-    [activeThreadId, forBot, tabs, incognitoShown]
+    () => forBot ? botBrowserTabs(tabs, activeThreadId!) : tabs.filter((tab) => tabShownIn(tab, activeThreadId, incognitoOwner)),
+    [activeThreadId, forBot, tabs, incognitoOwner]
   )
   const hasVisibleTabs = visibleTabs.length > 0
   const requestedActiveId = activeByThread[key]
@@ -878,7 +878,10 @@ function ProfileBrowserPanel({ profileId, active, botBrowser, fullScreen }: { pr
   // A tab that unloads or closes keeps its page for a moment, so one back at once (a remount) is never loaded anew.
   const renderedTabs = useRef<RenderedBrowserTab<BrowserTabState>[]>([])
   const [, redrawAfterGrace] = useState(0)
-  const rendering = nextRenderedBrowserTabs(renderedTabs.current, tabs.filter((tab) => loaded.has(tab.id)), Date.now())
+  // An incognito chat's tab that closed goes at once: its page is never drawn while main ends its session.
+  const openTabIds = useMemo(() => new Set(tabIds), [tabIds])
+  const rendering = nextRenderedBrowserTabs(renderedTabs.current, tabs.filter((tab) => loaded.has(tab.id)), Date.now(), BROWSER_TAB_UNLOAD_GRACE_MS,
+    (tab) => Boolean(tab.incognitoKey) && !openTabIds.has(tab.id))
   renderedTabs.current = rendering.rendered
   const graceEnds = rendering.nextExpiry
   useEffect(() => {
@@ -1036,9 +1039,12 @@ function ProfileBrowserPanel({ profileId, active, botBrowser, fullScreen }: { pr
                     <button type="button" role="menuitem" onClick={() => { withWebview(getActiveWebview(), (wv) => wv.reloadIgnoringCache(), undefined); setMenuOpen(false) }}>
                       <span className="browser-menu-label"><RefreshCw size={14} />Hard reload</span>
                     </button>
-                    <button type="button" role="menuitem" onClick={() => { withWebview(getActiveWebview(), (wv) => wv.openDevTools(), undefined); setMenuOpen(false) }}>
-                      <span className="browser-menu-label"><Code2 size={14} />DevTools</span>
-                    </button>
+                    {/* DevTools keeps its settings in a file on disk, even for an in-memory session: never offered in an incognito chat's tab. */}
+                    {!activeTab.incognitoKey && (
+                      <button type="button" role="menuitem" onClick={() => { withWebview(getActiveWebview(), (wv) => wv.openDevTools(), undefined); setMenuOpen(false) }}>
+                        <span className="browser-menu-label"><Code2 size={14} />DevTools</span>
+                      </button>
+                    )}
                     <button type="button" role="menuitemcheckbox" aria-checked={activeTab.deviceToolbarOpen} onClick={() => { updateTab(activeTab.id, { deviceToolbarOpen: !activeTab.deviceToolbarOpen }); setMenuOpen(false) }}>
                       <span className="browser-menu-label"><Smartphone size={14} />Device toolbar</span>{activeTab.deviceToolbarOpen && <Check size={14} />}
                     </button>

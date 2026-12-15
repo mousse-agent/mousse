@@ -42,7 +42,8 @@ import { cursorIndex, parseCursor } from '../../shared/pageCursor'
 import { isThreadStarted } from '../../shared/threadTitle'
 import { withHeldModelPicks } from '../lib/modelPicks'
 import { incognitoGone, isIncognitoThread, noteIncognitoThreads, onIncognitoGone } from '../lib/incognitoIds'
-import { BLANK_INCOGNITO_OWNER, incognitoTabOwner, isIncognitoTabOwner, tabSelectionKey, tabShownIn } from '../lib/incognitoTabs'
+import { BLANK_INCOGNITO_OWNER, blankIncognitoDraft, isIncognitoTabOwner, tabSelectionKey, tabShownIn } from '../lib/incognitoTabs'
+import { newIncognitoSessionKey } from '../../shared/browser/remoteTabs'
 import { tabFollowing, type SidebarTab, type ThreadListTab, type WorkspaceMode } from './sidebarTabFollow'
 import { hasThreadPanel, threadPanels, type SavedThreadPanel } from './threadPanels'
 import type { ComputerFailureKind } from '../../shared/bridge/computerErrors'
@@ -1086,14 +1087,14 @@ function scheduleDraftWorkspaceSave(state: AppState): void {
 
 /**
  * Whether what the workspace keeps under `key` (a thread id, or `__blank__`) belongs to an incognito chat (issue #3164)
- * or a new chat with Incognito on: kept only in memory, never written (`isIncognitoThread` knows a chat after its row
- * goes).
+ * or the blank new chat with Incognito on: kept only in memory, never written (`isIncognitoThread` knows a chat after its
+ * row goes). An ordinary thread is never one: Incognito is turned on in the blank composer, under a key of its own.
  */
 function keptInMemoryOnly(state: AppState, key: string | null | undefined): boolean {
   if (!key) return false
   // The blank new chat keeps its draft under `__blank__` and its browser chips and tabs under `__standalone__`.
-  const draftKey = key === STANDALONE_KEY ? '__blank__' : key
-  return state.composerWorkspaceDrafts[draftKey]?.incognito === true || isIncognitoThread(draftKey, state.threads)
+  if (key === '__blank__' || key === STANDALONE_KEY) return state.composerWorkspaceDrafts.__blank__?.incognito === true
+  return isIncognitoThread(key, state.threads)
 }
 
 function withoutKeys<T>(entries: Record<string, T>, skip: (key: string) => boolean): Record<string, T> {
@@ -1741,7 +1742,8 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
   adoptComposerDraft: (token, id) => {
     const s = get()
     if (s.openingComposerDraft?.token !== token) return false
-    if (!s.composerWorkspaceDrafts.__blank__) {
+    // A new chat with Incognito on stays the blank composer: an ordinary thread never takes it (`incognitoTabs`).
+    if (!s.composerWorkspaceDrafts.__blank__ || s.composerWorkspaceDrafts.__blank__.incognito) {
       set({ openingComposerDraft: null })
       return false
     }
@@ -1753,8 +1755,7 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
       composerDrafts: moveComposerDraftEntry(s.composerDrafts, '__blank__', id),
       composerReferences: moveComposerDraftEntry(s.composerReferences, '__blank__', id),
       composerWorkspaceDrafts: moveComposerDraftEntry(s.composerWorkspaceDrafts, '__blank__', id),
-      browserElementAttachmentsByThread: moveComposerDraftEntry(s.browserElementAttachmentsByThread, '__standalone__', id),
-      ...ownedTabsMoved(s, BLANK_INCOGNITO_OWNER, id)
+      browserElementAttachmentsByThread: moveComposerDraftEntry(s.browserElementAttachmentsByThread, '__standalone__', id)
     })
     return show
   },
@@ -1862,9 +1863,11 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
     return held === state ? s : { threadActivity: { ...s.threadActivity, [threadId]: state } }
   }),
   setMainView: (mainView) => set({ mainView, sidebarMode: 'projects' }),
-  addProjectTerminalTab: (ownerThreadId, options) => {
+  addProjectTerminalTab: (requestedOwner, options) => {
     const id = crypto.randomUUID()
-    const key = ownerThreadId ?? '__standalone__'
+    // The blank new chat with Incognito on keeps its terminals as its own, like its browser tabs (`BLANK_INCOGNITO_OWNER`).
+    const ownerThreadId = requestedOwner === null && blankIncognitoDraft(get()) ? BLANK_INCOGNITO_OWNER : requestedOwner
+    const key = tabSelectionKey(ownerThreadId)
     // The tab strip numbers plain terminals by position (`surfaceTabItems`).
     set((s) => ({
       projectTerminalTabs: [
@@ -2163,8 +2166,8 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
       for (const [key, activeId] of Object.entries(browserActiveTabByThread)) {
         if (activeId !== id) continue
         const owner = key === '__standalone__' ? null : key
-        const incognitoShown = owner === null ? s.composerWorkspaceDrafts.__blank__?.incognito === true : isIncognitoTabOwner(s, owner)
-        const shows = (tab: BrowserTabState) => tabShownIn(tab, owner, incognitoShown)
+        const incognitoOwner = owner === null ? (blankIncognitoDraft(s) ? BLANK_INCOGNITO_OWNER : null) : isIncognitoTabOwner(s, owner) ? owner : null
+        const shows = (tab: BrowserTabState) => tabShownIn(tab, owner, incognitoOwner)
         browserActiveTabByThread[key] = (opener && shows(opener) ? opener.id : browserTabs.find(shows)?.id) ?? ''
       }
       return { browserTabs, browserActiveTabByThread }
@@ -2355,12 +2358,15 @@ function withoutKey(state: AppState, key: string): Partial<AppState> {
 
 /**
  * The incognito session a tab made now by `owner` browses in, or undefined when `owner` is no incognito chat's: the one
- * its tabs already use, else a started chat's own id, else a new key for a new chat with Incognito on (so turning it
- * off and on again starts afresh).
+ * its tabs already use, else a new one named by the chat (a started chat's id, or the new chat's draft key) and a
+ * random part, so no session is ever used again: not after the chat is discarded and taken back, nor after Incognito
+ * is turned off and on.
  */
 function incognitoSessionKey(state: AppState, owner: string | null): string | undefined {
   if (!isIncognitoTabOwner(state, owner)) return undefined
-  return state.incognitoSessions[owner] ?? (isIncognitoThread(owner, state.threads) ? owner : `draft-${crypto.randomUUID()}`)
+  if (state.incognitoSessions[owner]) return state.incognitoSessions[owner]
+  const named = owner === BLANK_INCOGNITO_OWNER ? blankIncognitoDraft(state) : owner
+  return named ? newIncognitoSessionKey(named) : undefined
 }
 
 /**
@@ -2396,7 +2402,7 @@ function ownTabsDropped(state: AppState, owner: string): Partial<AppState> {
     tab.ownerThreadId === owner && Boolean(tab.incognitoKey || tab.incognito)
   const sessions = new Set(state.browserTabs.flatMap((tab) => (dropped(tab) && tab.incognitoKey ? [tab.incognitoKey] : [])))
   if (state.incognitoSessions[owner]) sessions.add(state.incognitoSessions[owner])
-  for (const key of sessions) clearIncognitoSession(key)
+  discardIncognitoSessions([...sessions])
   const browserTabs = state.browserTabs.filter((tab) => !dropped(tab))
   const projectTerminalTabs = state.projectTerminalTabs.filter((tab) => !dropped(tab))
   const closed = new Set([...state.browserTabs, ...state.projectTerminalTabs].filter(dropped).map((tab) => tab.id))
@@ -2420,10 +2426,13 @@ function ownTabsDropped(state: AppState, owner: string): Partial<AppState> {
   }
 }
 
-/** Has main clear an incognito session's cookies, storage and cache (`browser.clearIncognito`). */
-function clearIncognitoSession(key: string): void {
-  if (typeof window === 'undefined') return
-  void window.mousse?.browser?.clearIncognito?.(key)?.catch(() => undefined)
+/**
+ * Has main end incognito sessions (`browser.discardIncognito`): their pages close first, then their cookies, storage
+ * and caches are cleared. Their tabs leave the store in the same update, so no page of them is drawn meanwhile.
+ */
+function discardIncognitoSessions(keys: string[]): void {
+  if (keys.length === 0 || typeof window === 'undefined') return
+  void window.mousse?.browser?.discardIncognito?.(keys)?.catch(() => undefined)
 }
 
 // An incognito chat deleted, or a new chat with Incognito on left unsent: what the store keeps under its key goes.

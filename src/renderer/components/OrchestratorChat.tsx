@@ -107,7 +107,7 @@ import '../chat/components/agent-elements/agent-ui.css'
 import type { NodeId } from '../../shared/net'
 import { isQualifiedId, parseQualifiedId, qualifyId } from '../../shared/threadRef'
 import { composerCreatesThread, prepareComposerThread } from '../lib/createComposerThread'
-import { openingThreadForSend, saveThreadModel, storeSavedModel, waitForThreadModelSave } from '../lib/threadActions'
+import { openingThreadForSend, saveThreadModel, storeSavedModel, turnIncognitoOffHere, turnIncognitoOn, waitForThreadModelSave } from '../lib/threadActions'
 import { prepareRemoteChat, takeRemoteChat } from '../lib/remoteChatPreparation'
 import { boundSendRefusal, errorCodeOf, needsSetup, sameModel, sendIsFirst, setupRefusalCause, setupRefusalLine, type ThreadSetup } from '../lib/threadSetup'
 import { openRemoteProject, referenceRefusal, remoteErrorMessage, remotePermissionCeiling, remotePermissionView, workspaceOnDevice } from '../lib/remoteComputers'
@@ -149,11 +149,10 @@ import { CommandInfoNotice, GoalNotice } from '../chat/components/GoalNotice'
 import { composerThreadActions } from '../lib/composerThreadActions'
 import { addPendingThreadRow, afterNextPaint, claimPendingThreadRow, dropPendingThreadRows, holdNewChat, isPendingRowId, pendingThreadRow, typedAfterSend, type PendingThreadRow } from '../lib/pendingThreadRows'
 import { newThreadPickFor } from '../lib/newThreadPicks'
-import { type ComposerWorkspace, composerWorkspaceFor, isComposerWorkspaceLocked, workspaceOnOtherComputer, isNewEmptyThread, isOtherComputersThread, isWorkspacePending, newThreadWorktree, rememberedChoiceOf, withoutPicks, workspaceWithExpiry, workspaceWithIncognito, workspaceWithProject } from '../lib/newThread'
+import { type ComposerWorkspace, composerWorkspaceFor, isComposerWorkspaceLocked, workspaceOnOtherComputer, isNewEmptyThread, isOtherComputersThread, isWorkspacePending, newThreadWorktree, rememberedChoiceOf, withoutPicks, workspaceWithExpiry, workspaceWithProject } from '../lib/newThread'
 import { AddRemoteProjectDialog, ComposerProjectPicker, ComposerThreadSettings, IncognitoToggle, type ComposerDeviceProps } from './ComposerWorkspaceToolbar'
 import { INCOGNITO_COMPOSER_PLACEHOLDER, useIncognitoSupport } from '../lib/incognitoList'
 import { isIncognitoThread, onIncognitoGone } from '../lib/incognitoIds'
-import { turnIncognitoOff } from '../lib/incognitoDrafts'
 import { BLANK_INCOGNITO_OWNER } from '../lib/incognitoTabs'
 import { addTargets, draftProjectPlaces, HERE } from '../lib/addToMachine'
 import { groupProjects, newThreadCheckout, withProjectReplyOrigin } from '../lib/projectGroups'
@@ -3135,8 +3134,9 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
             checkouts={checkoutChoices}
             onChange={pickDraftProject}
             {...(offersIncognito ? {
+              // On: the blank composer under a draft key of its own; an empty thread it was turned on in stays as it was.
               // Off: what the draft held under Incognito goes first (`turnIncognitoOff`), never kept as an ordinary draft's.
-              onIncognitoChange: (on: boolean) => (on ? setComposerWorkspaceDraft(activeThreadId, workspaceWithIncognito(workspace, true)) : void turnIncognitoOff(activeThreadId))
+              onIncognitoChange: (on: boolean) => (on ? turnIncognitoOn(activeThreadId) : void turnIncognitoOffHere(activeThreadId))
             } : {})}
             onExpiryChange={(ms, stopsRun) => setComposerWorkspaceDraft(activeThreadId, workspaceWithExpiry(workspace, ms, stopsRun))}
           />

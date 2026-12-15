@@ -41,6 +41,27 @@ export class IncognitoThreadIds {
   has(profileId: string | undefined, threadId: unknown): boolean {
     return Boolean(profileId) && typeof threadId === 'string' && this.byProfile.get(profileId!)?.has(threadId) === true
   }
+
+  private readonly chatOfDraftByProfile = new Map<string, Map<string, string>>()
+
+  /**
+   * A new chat's draft (`incognito-draft-…`) made incognito chat `chatId` by its send: the draft's browser session is
+   * that chat's from now on. Once only: a draft that made a chat makes no other. False when it did already.
+   */
+  bindDraft(profileId: string | undefined, draftKey: string, chatId: string): boolean {
+    if (!profileId) return false
+    let drafts = this.chatOfDraftByProfile.get(profileId)
+    if (!drafts) this.chatOfDraftByProfile.set(profileId, (drafts = new Map()))
+    if (drafts.has(draftKey)) return drafts.get(draftKey) === chatId
+    drafts.set(draftKey, chatId)
+    if (drafts.size > MAX_IDS) drafts.delete(drafts.keys().next().value as string)
+    return true
+  }
+
+  /** The incognito chat a new chat's draft made by its send, if it did. */
+  chatOfDraft(profileId: string | undefined, draftKey: string): string | undefined {
+    return profileId ? this.chatOfDraftByProfile.get(profileId)?.get(draftKey) : undefined
+  }
 }
 
 /** The app's one registry, shared by everything main keeps or sends. */

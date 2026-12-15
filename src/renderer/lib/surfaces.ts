@@ -5,7 +5,7 @@ import { useAppStore } from '../stores/appStore'
 import { fileWorkspaceScope, useFileWorkspaceStore } from '../stores/filesStore'
 import type { TerminalLocation } from './folderLabel'
 import { isPrivateBrowserTab } from './localTabs'
-import { browserTabOwner, incognitoTabOwner, tabShownIn } from './incognitoTabs'
+import { browserTabOwner, incognitoTabOwner, tabShownIn, terminalShownIn } from './incognitoTabs'
 
 export interface SurfaceChoice {
   id: Exclude<MainView, 'subagent' | 'extensionPanel'>
@@ -195,14 +195,12 @@ export function openSurface(kind: MainView, another = false, options: { local?: 
     useFileWorkspaceStore.getState().deactivateFile(fileWorkspaceScope(store.profileId, threadId, projectId))
   }
   if (kind === 'terminal') {
-    const visible = store.projectTerminalTabs.filter(
-      (tab) => tab.ownerThreadId === threadId || tab.ownerThreadId === null
-    )
+    const visible = store.projectTerminalTabs.filter((tab) => terminalShownIn(tab, threadId, incognitoTabOwner(store)))
     if (another || visible.length === 0) store.addProjectTerminalTab(threadId, options.local ? { local: true } : undefined)
   }
   if (kind === 'browser') {
-    // An incognito chat shows only its own tabs, never one kept in every thread.
-    const visible = store.browserTabs.filter((tab) => tabShownIn(tab, threadId, Boolean(incognitoTabOwner(store))))
+    // An incognito chat shows only its own tabs, never one kept in every thread nor an ordinary thread's.
+    const visible = store.browserTabs.filter((tab) => tabShownIn(tab, threadId, incognitoTabOwner(store)))
     // An incognito chat's new tab is its own, never one kept in every thread (`browserTabOwner`).
     if (another || visible.length === 0) store.addBrowserTab(options.local ? threadId : browserTabOwner(store), options.local ? { local: true } : undefined)
   }

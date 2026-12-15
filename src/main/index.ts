@@ -55,7 +55,7 @@ import { startBrowserWindowPresence } from './browser/windowPresence'
 import { BROWSER_GUEST_FRAMES, prepareBrowserGuestSession } from './browser/browserGuestPreload'
 import { reducedChromeUserAgent } from '../shared/browser/chromeIdentity'
 import { drainBotPartitionPurges, markBotSession } from './browser/botPartitions'
-import { markIncognitoSession } from './browser/incognitoSessions'
+import { discardIncognitoSessions, markIncognitoSession, noteWindowIncognitoSession, takeWindowIncognitoSessions } from './browser/incognitoSessions'
 import { MOUSSE_BROWSER_PARTITION } from './browser/browserPolicy'
 import { routeWindowOpens } from './browser/windowOpen'
 import { answerProxyLogin, RemoteBrowserSessions, type BrowserProxyAccess } from './browser/remoteBrowserSessions'
@@ -484,7 +484,13 @@ function startGuiApp(): void {
     // Bots use this window's tabs for as long as it is alive, shown or not (`browser.windowPresence`).
     startBrowserWindowPresence(browserOwner, () => guiMms)
     mainWindow.on('close', () => console.info('[window] Main window close event'))
+    const browserOwnerId = browserOwner.webContents.id
     mainWindow.on('closed', () => {
+      // The app can stay open in the tray: an incognito chat's in-memory session ends with the window it was in.
+      void discardIncognitoSessions(takeWindowIncognitoSessions(browserOwnerId), {
+        guests: () => [],
+        fromPartition: (partition) => session.fromPartition(partition)
+      }).catch((error: unknown) => console.warn('[browser] Could not clear incognito sessions:', error))
       if (mainWindow !== browserOwner) return
       mainWindow = null
       mainWindowLoad = null
@@ -558,7 +564,10 @@ function startGuiApp(): void {
       // A bot's own session: its tabs are bound to the bot's home thread from this, never from the page.
       if (chosen.botHomeThreadId) markBotSession(guestSession, chosen.botHomeThreadId)
       // An incognito chat's own in-memory session: its tabs stay that chat's (issue #3164).
-      if (chosen.incognitoKey) markIncognitoSession(guestSession, chosen.incognitoKey)
+      if (chosen.incognitoKey) {
+        markIncognitoSession(guestSession, chosen.incognitoKey)
+        noteWindowIncognitoSession(browserOwnerId, chosen.incognitoKey, webPreferences.partition)
+      }
       params.useragent = guestSession.getUserAgent()
     })
     browserOwner.webContents.on('did-attach-webview', (_event, guest) => {
@@ -577,7 +586,6 @@ function startGuiApp(): void {
       attachedBrowserHost?.observeGuest(browserOwner.webContents, guest)
       attachGuestShortcuts(guest, browserOwner.webContents)
     })
-    const browserOwnerId = browserOwner.webContents.id
     browserOwner.webContents.once('destroyed', () => clearGuestShortcuts(browserOwnerId))
 
     attachContextMenu(mainWindow.webContents, () => mainWindow)

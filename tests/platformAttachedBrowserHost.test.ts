@@ -413,7 +413,7 @@ describe('AttachedBrowserHost tabs and the person using them', () => {
     const { incognitoThreads } = await import('../src/main/incognitoThreads')
     incognitoThreads.note('prof_host', { id: 'thread_inc', incognito: true })
     const w = await window()
-    const own = await w.tab('local_inc', 'thread_inc', undefined, undefined, 'thread_inc')
+    const own = await w.tab('local_inc', 'thread_inc', undefined, undefined, 'thread_inc.0123456789abcdef')
     const shared = await w.tab('local_shared')
     const refused = await w.invoke(shared.uiTabId, 'session.open', { uiTabId: shared.uiTabId, threadId: 'thread_inc' })
     expect(refused.error?.code).toBe('policy_denied')
@@ -431,10 +431,10 @@ describe('AttachedBrowserHost tabs and the person using them', () => {
     incognitoThreads.note('prof_host', { id: 'thread_made', incognito: true })
     const w = await window()
     // A tab in an incognito session is never kept in every thread; an ordinary tab is never an incognito chat's.
-    await expect(w.tab('local_free_inc', undefined, undefined, undefined, 'draft-1')).rejects.toThrow(/stays in its chat/)
+    await expect(w.tab('local_free_inc', undefined, undefined, undefined, 'thread_inc.0123456789abcdef')).rejects.toThrow(/stays in its chat/)
     await expect(w.tab('local_plain_in', 'thread_inc')).rejects.toThrow(/only its own browser tabs/)
     const plain = await w.tab('local_plain', 'thread_host')
-    const own = await w.tab('local_own', 'thread_inc', undefined, undefined, 'thread_inc')
+    const own = await w.tab('local_own', 'thread_inc', undefined, undefined, 'thread_inc.0123456789abcdef')
     // Nothing moves across: an incognito tab not to every thread nor to an ordinary thread, an ordinary tab not in.
     expect(() => w.host.setTabOwner(w.owner as never, 'local_own', null)).toThrow(/boundary/)
     expect(() => w.host.setTabOwner(w.owner as never, 'local_own', 'thread_host')).toThrow(/boundary/)
@@ -444,13 +444,36 @@ describe('AttachedBrowserHost tabs and the person using them', () => {
     // Another thread's agent never opens an incognito tab.
     const refused = await w.invoke(own.uiTabId, 'session.open', { uiTabId: own.uiTabId, threadId: 'thread_host' })
     expect(refused.error?.code).toBe('policy_denied')
-    // A new chat's tab (in the new chat's session, owned by its empty thread) goes to the incognito chat its send makes,
-    // registered as it is, and that chat's agent may use it at once.
-    const drafted = await w.tab('local_drafted', 'thread_empty', undefined, undefined, 'draft-2')
-    w.host.setTabOwner(w.owner as never, 'local_drafted', 'thread_made')
-    const opened = await w.invoke(drafted.uiTabId, 'session.open', { uiTabId: drafted.uiTabId, threadId: 'thread_made' })
-    expect(opened.error).toBeUndefined()
     expect(plain.uiTabId).toBeTruthy()
+    await w.host.shutdown()
+  })
+
+  // Each incognito session belongs to one chat: the one it names, or the chat its new chat's draft made, once.
+  it('binds each incognito session to exactly one chat: registering and moving to any other is refused', async () => {
+    const { incognitoThreads } = await import('../src/main/incognitoThreads')
+    incognitoThreads.note('prof_host', { id: 'thread_bind_a', incognito: true })
+    incognitoThreads.note('prof_host', { id: 'thread_bind_b', incognito: true })
+    const w = await window()
+    // A started chat's session is that chat's: not another incognito chat's, and not an ordinary thread's.
+    await expect(w.tab('local_a_in_b', 'thread_bind_b', undefined, undefined, 'thread_bind_a.0123456789abcdef')).rejects.toThrow(/stays in its chat/)
+    await expect(w.tab('local_ordinary_named', 'thread_host', undefined, undefined, 'thread_host.0123456789abcdef')).rejects.toThrow(/stays in its chat/)
+    await w.tab('local_a', 'thread_bind_a', undefined, undefined, 'thread_bind_a.0123456789abcdef')
+    // Incognito chat A's tab never goes to incognito chat B.
+    expect(() => w.host.setTabOwner(w.owner as never, 'local_a', 'thread_bind_b')).toThrow(/boundary/)
+    // A new chat's draft session: no chat's until its send makes one, then that chat's alone.
+    const draft = 'incognito-draft-1b2c3d4e'
+    const key = `${draft}.fedcba9876543210`
+    await expect(w.tab('local_draft_early', 'thread_bind_b', undefined, undefined, key)).rejects.toThrow(/stays in its chat/)
+    await expect(w.tab('local_draft_as_owner', draft, undefined, undefined, key)).rejects.toThrow(/stays in its chat/)
+    incognitoThreads.note('prof_host', { id: 'thread_made_by_draft', incognito: true })
+    expect(incognitoThreads.bindDraft('prof_host', draft, 'thread_made_by_draft')).toBe(true)
+    // Once only: the draft makes no other chat.
+    expect(incognitoThreads.bindDraft('prof_host', draft, 'thread_bind_b')).toBe(false)
+    await expect(w.tab('local_draft_other', 'thread_bind_b', undefined, undefined, key)).rejects.toThrow(/stays in its chat/)
+    const drafted = await w.tab('local_drafted', 'thread_made_by_draft', undefined, undefined, key)
+    expect(() => w.host.setTabOwner(w.owner as never, 'local_drafted', 'thread_bind_a')).toThrow(/boundary/)
+    const opened = await w.invoke(drafted.uiTabId, 'session.open', { uiTabId: drafted.uiTabId, threadId: 'thread_made_by_draft' })
+    expect(opened.error).toBeUndefined()
     await w.host.shutdown()
   })
 

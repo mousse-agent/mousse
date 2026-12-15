@@ -9,6 +9,7 @@ import { xtermFont, getXtermTheme, followXtermAppearance } from '../lib/xtermThe
 import { threadForSend } from '../lib/executeQuickAction'
 import { composerWorkspaceFor, isNewEmptyThread } from '../lib/newThread'
 import { useAppStore } from '../stores/appStore'
+import { incognitoTabOwner, terminalShownIn } from '../lib/incognitoTabs'
 import {
   clearStalePtyBinding,
   resolveTerminalShellAction,
@@ -185,9 +186,11 @@ export function ProjectTerminalPanel() {
   }, [activeThreadId])
 
   const threadKey = activeThreadId ?? '__standalone__'
+  // The blank new chat with Incognito on shows its own terminals too (`BLANK_INCOGNITO_OWNER`).
+  const incognitoOwner = useAppStore((s) => incognitoTabOwner(s))
   const visibleTabs = useMemo(
-    () => tabs.filter((tab) => tab.ownerThreadId === activeThreadId || tab.ownerThreadId === null),
-    [activeThreadId, tabs]
+    () => tabs.filter((tab) => terminalShownIn(tab, activeThreadId, incognitoOwner)),
+    [activeThreadId, tabs, incognitoOwner]
   )
   const requestedActiveId = activeByThread[threadKey]
   const activeTab = visibleTabs.find((tab) => tab.id === requestedActiveId) ?? visibleTabs[0] ?? null
@@ -469,11 +472,11 @@ export function ProjectTerminalPanel() {
   useEffect(() => {
     if (mainView !== 'terminal' || !ready) return
     for (const tab of tabs) {
-      if (tab.ownerThreadId === activeThreadId || tab.ownerThreadId === null) {
+      if (terminalShownIn(tab, activeThreadId, incognitoOwner)) {
         void reconcileTabSession(tab.id)
       }
     }
-  }, [tabs, ready, mainView, activeThreadId, reconcileTabSession])
+  }, [tabs, ready, mainView, activeThreadId, incognitoOwner, reconcileTabSession])
 
   useEffect(() => {
     if (activePtyRef.current === activePtyId) return

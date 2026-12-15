@@ -9,9 +9,10 @@ import type { PillShapeRect, PillShortcutStatus, PillSizeRequest } from '../../s
 import type { PasteResult, UndoHandle, UndoResult } from '../../shared/pillTextDelivery'
 import { ROLLOUT_METHOD_LIST } from '../../shared/updateRollout'
 import { PROMPT_HISTORY_VIEW } from '../../shared/promptHistory'
-import { INCOGNITO_UNSUPPORTED_MESSAGE } from '../../shared/incognitoChats'
+import { INCOGNITO_UNSUPPORTED_MESSAGE, isIncognitoDraftKey } from '../../shared/incognitoChats'
 import { INCOGNITO_THREADS_CAPABILITY } from '../../mms/protocol/types'
 import { incognitoThreads } from '../incognitoThreads'
+import { discardIncognitoSessions } from '../browser/incognitoSessions'
 import type { BotTelling } from '../../shared/bots/personal/telling'
 import { registerAppletIpc } from '../applets/registerAppletIpc'
 import { registerMemoryDiagnosticsIpc } from '../diagnostics/memoryIpc'
@@ -53,7 +54,7 @@ import { SPACE_ARCHIVE_METHODS } from '../../shared/spaces/archive'
  * Does not take a MousseMainService / owner lease.
  */
 
-import { app, BrowserWindow, dialog, ipcMain, nativeTheme, Notification, powerMonitor, screen, session, shell } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, nativeTheme, Notification, powerMonitor, screen, session, shell, webContents } from 'electron'
 import { SAVE_TOO_LARGE_MESSAGE, saveExceedsRequest } from '../../shared/fileAssets'
 import { readAssetInPieces, readAssetStamp, type AssetPiece } from './assetPieces'
 import { readHandedFileInPieces, saveHandedFileCopy, saveHandedFileInPages, saveName, type HandedFilePieceReply } from './handedFiles'
@@ -3345,7 +3346,7 @@ export function registerGuiIpc(
   const assertIncognitoSupported = (senderId: number, opts: { incognito?: boolean } | undefined): void => {
     if (opts?.incognito === true && !incognitoSupported(senderId)) throw new Error(INCOGNITO_UNSUPPORTED_MESSAGE)
   }
-  const createThreadRequest = async <T extends { thread: unknown }>(senderId: number, params: ReturnType<typeof createParams>): Promise<T> => {
+  const createThreadRequest = async <T extends { thread: unknown }>(senderId: number, params: ReturnType<typeof createParams>, incognitoDraft?: unknown): Promise<T> => {
     const incognito = params.incognito === true
     let res: T
     try {
@@ -3355,14 +3356,20 @@ export function registerGuiIpc(
       throw error
     }
     // Known as incognito from its create on, before its row reaches any list (`incognitoThreads`).
-    incognitoThreads.note(guiMms.getWindowBindingForSender(senderId)?.profileId, res.thread)
+    const profileId = guiMms.getWindowBindingForSender(senderId)?.profileId
+    incognitoThreads.note(profileId, res.thread)
+    // The new chat's draft made this chat: the browser session the draft's tabs use is this chat's (once).
+    const chatId = (res.thread as { id?: unknown } | null)?.id
+    if (incognito && isIncognitoDraftKey(incognitoDraft) && typeof chatId === 'string') {
+      incognitoThreads.bindDraft(profileId, incognitoDraft, chatId)
+    }
     return res
   }
   registerHandler('threads:incognitoSupported', (event) => incognitoSupported(event.sender.id))
 
-  registerHandler('threads:create', async (event, name?: string, projectId?: string, opts?: { worktreeEnabled?: boolean; node?: string; localOnly?: boolean; incognito?: boolean; answeredAs?: ThreadAnsweredAsInput; expiresAt?: string; expiryStopsRun?: boolean; baseBranch?: string; started?: boolean; prepare?: boolean; rememberedChoices?: boolean; model?: { instanceId?: string; llmProvider: string; model: string; effort?: string }; permissionMode?: PermissionMode; picked?: Array<'model' | 'permissionMode' | 'worktreeEnabled'> }) => {
+  registerHandler('threads:create', async (event, name?: string, projectId?: string, opts?: { worktreeEnabled?: boolean; node?: string; localOnly?: boolean; incognito?: boolean; incognitoDraft?: string; answeredAs?: ThreadAnsweredAsInput; expiresAt?: string; expiryStopsRun?: boolean; baseBranch?: string; started?: boolean; prepare?: boolean; rememberedChoices?: boolean; model?: { instanceId?: string; llmProvider: string; model: string; effort?: string }; permissionMode?: PermissionMode; picked?: Array<'model' | 'permissionMode' | 'worktreeEnabled'> }) => {
     assertIncognitoSupported(event.sender.id, opts)
-    const res = await createThreadRequest<{ thread: unknown; threads: unknown[] }>(event.sender.id, createParams(name, projectId, opts))
+    const res = await createThreadRequest<{ thread: unknown; threads: unknown[] }>(event.sender.id, createParams(name, projectId, opts), opts?.incognitoDraft)
     if (opts?.node) broadcast('threads:updated', threadListPayload(res))
     else broadcastIfRouted([projectId], res)
     return res.thread
@@ -3370,10 +3377,10 @@ export function registerGuiIpc(
 
   registerHandler(
     'threads:createAndSelect',
-    async (event, name?: string, projectId?: string, opts?: { worktreeEnabled?: boolean; node?: string; localOnly?: boolean; incognito?: boolean; answeredAs?: ThreadAnsweredAsInput; expiresAt?: string; expiryStopsRun?: boolean; baseBranch?: string; started?: boolean; prepare?: boolean; rememberedChoices?: boolean; model?: { instanceId?: string; llmProvider: string; model: string; effort?: string }; permissionMode?: PermissionMode; picked?: Array<'model' | 'permissionMode' | 'worktreeEnabled'> }) => {
+    async (event, name?: string, projectId?: string, opts?: { worktreeEnabled?: boolean; node?: string; localOnly?: boolean; incognito?: boolean; incognitoDraft?: string; answeredAs?: ThreadAnsweredAsInput; expiresAt?: string; expiryStopsRun?: boolean; baseBranch?: string; started?: boolean; prepare?: boolean; rememberedChoices?: boolean; model?: { instanceId?: string; llmProvider: string; model: string; effort?: string }; permissionMode?: PermissionMode; picked?: Array<'model' | 'permissionMode' | 'worktreeEnabled'> }) => {
       assertCanSelectThread(event.sender.id)
       assertIncognitoSupported(event.sender.id, opts)
-      const res = await createThreadRequest<{ thread: { id: string }; threads: unknown[] }>(event.sender.id, createParams(name, projectId, opts))
+      const res = await createThreadRequest<{ thread: { id: string }; threads: unknown[] }>(event.sender.id, createParams(name, projectId, opts), opts?.incognitoDraft)
       if (opts?.node) broadcast('threads:updated', threadListPayload(res))
       else broadcastIfRouted([projectId], res)
       await selectThread(res.thread.id)
@@ -4905,10 +4912,14 @@ export function registerGuiIpc(
     await clearedSession(node, incognitoKey).clearCache()
   })
   // An incognito chat discarded or deleted: its own session's cookies, storage and cache go with it (issue #3164).
-  registerHandler('browser:clearIncognito', async (_e, key: unknown) => {
-    if (!isIncognitoSessionKey(key)) throw new Error('Unknown incognito session')
-    const incognito = session.fromPartition(incognitoBrowserPartition(boundBrowserProfile(), key))
-    await Promise.all([incognito.clearStorageData(), incognito.clearCache(), incognito.clearAuthCache()])
+  // Its pages close first, so nothing writes to the session again, then it is cleared; the call answers once done.
+  registerHandler('browser:discardIncognito', async (event, keys: unknown) => {
+    if (!Array.isArray(keys) || keys.length > 64 || !keys.every(isIncognitoSessionKey)) throw new Error('Unknown incognito session')
+    const profileId = boundBrowserProfile()
+    await discardIncognitoSessions(new Map(keys.map((key) => [key, incognitoBrowserPartition(profileId, key)])), {
+      guests: () => webContents.getAllWebContents().filter((page) => page.hostWebContents === event.sender),
+      fromPartition: (partition) => session.fromPartition(partition)
+    })
   })
   // A deleted bot's in-app browser data: the service names the partitions (never the page), each checked to be a bot
   // partition of this window's profile before anything is cleared; the folder goes at the next start.

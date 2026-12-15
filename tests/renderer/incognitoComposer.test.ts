@@ -174,6 +174,50 @@ describe('Incognito in a new chat', () => {
     // Asked private too: a service that did not know `incognito` would still keep it off other devices.
     expect(opts).toMatchObject({ incognito: true, localOnly: true, worktreeEnabled: false })
     for (const key of ['node', 'baseBranch', 'expiresAt']) expect(opts).not.toHaveProperty(key)
+    // Its draft key goes with it: main gives the draft's browser session to the chat made (once).
+    expect(opts.incognitoDraft).toMatch(/^incognito-draft-/)
+  })
+
+  // Never an ordinary thread's id: Incognito turned on in an empty thread moves the composer to a draft of its own.
+  it('turned on in an empty thread, leaves that thread as it was, and sends under a draft key of its own', async () => {
+    const empty = madeThread('empty', { name: 'New Chat', startedAt: undefined, firstSendPending: undefined })
+    const emptyWorkspace = { projectId: 'p1', worktreeEnabled: true }
+    await showChat({ threads: [empty], activeThreadId: 'empty', composerDrafts: { empty: 'ordinary words' }, composerWorkspaceDrafts: { empty: emptyWorkspace } })
+    expect(input().value).toBe('ordinary words')
+    await act(async () => toggle()!.click())
+    await settle()
+    let state = useAppStore.getState()
+    expect(state.activeThreadId).toBeNull()
+    expect(toggle()!.getAttribute('aria-pressed')).toBe('true')
+    expect(input().value).toBe('')
+    expect(state.composerWorkspaceDrafts.empty).toEqual(emptyWorkspace)
+    expect(state.composerDrafts.empty).toBe('ordinary words')
+    const draftKey = state.composerWorkspaceDrafts.__blank__?.incognitoDraft
+    expect(draftKey).toMatch(/^incognito-draft-/)
+
+    // Off: the empty thread is back, with its own words and choices.
+    await act(async () => toggle()!.click())
+    await settle()
+    state = useAppStore.getState()
+    expect(state.activeThreadId).toBe('empty')
+    expect(toggle()!.getAttribute('aria-pressed')).toBe('false')
+    expect(input().value).toBe('ordinary words')
+    expect(state.composerWorkspaceDrafts.empty).toEqual(emptyWorkspace)
+
+    // On again and sent: the chat is made new, never in the empty thread, under a new draft key.
+    await act(async () => toggle()!.click())
+    await settle()
+    const again = useAppStore.getState().composerWorkspaceDrafts.__blank__?.incognitoDraft
+    expect(again).toMatch(/^incognito-draft-/)
+    expect(again).not.toBe(draftKey)
+    type('a secret question')
+    act(() => { input().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })) })
+    await drawFrame()
+    await settle()
+    expect(create).toHaveBeenCalledTimes(1)
+    expect(create.mock.calls[0]![2]).toMatchObject({ incognito: true, incognitoDraft: again })
+    expect(useAppStore.getState().composerDrafts.empty).toBe('ordinary words')
+    expect(useAppStore.getState().composerWorkspaceDrafts.empty).toEqual(emptyWorkspace)
   })
 })
 
@@ -331,17 +375,20 @@ describe('a started incognito chat', () => {
 describe('New incognito chat (Mod+Shift+N)', () => {
   it('opens New chat with Incognito on, from a started thread', async () => {
     const started = madeThread('t', { name: 'Fix it', projectId: 'p1', firstSendPending: undefined })
-    create.mockImplementation(async () => madeThread('empty', { startedAt: undefined, firstSendPending: undefined }))
-    await showChat({ threads: [started], activeThreadId: 't', messages: [{ id: 'm1', role: 'user', content: 'Fix it', timestamp: at } as never] })
+    const empty = madeThread('empty', { startedAt: undefined, firstSendPending: undefined })
+    await showChat({ threads: [started, empty], activeThreadId: 't', messages: [{ id: 'm1', role: 'user', content: 'Fix it', timestamp: at } as never] })
     const { createAndSelectIncognitoChat } = await import('../../src/renderer/lib/threadActions')
     await act(async () => { await createAndSelectIncognitoChat() })
     await settle()
-    expect(useAppStore.getState().activeThreadId).toBe('empty')
+    // The blank composer, under a draft key of its own: no thread is made or taken for it (not even an empty one).
+    expect(useAppStore.getState().activeThreadId).toBeNull()
+    expect(useAppStore.getState().composerWorkspaceDrafts.__blank__?.incognitoDraft).toMatch(/^incognito-draft-/)
+    expect(useAppStore.getState().composerWorkspaceDrafts.empty).toBeUndefined()
     expect(toggle()!.getAttribute('aria-pressed')).toBe('true')
     expect(toggle()!.getAttribute('aria-disabled')).toBeNull()
     expect(projectPicker()).toBeNull()
-    // The empty thread is only the composer's: Send makes the incognito chat.
-    expect(create).toHaveBeenCalledWith()
+    // Send makes the incognito chat.
+    expect(create).not.toHaveBeenCalled()
   })
 })
 

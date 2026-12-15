@@ -318,8 +318,9 @@ async function openComposerDraft(workspace: ComposerWorkspace, create: () => Pro
 }
 
 /**
- * New incognito chat: New chat with no project, with Incognito on in its composer. The incognito chat itself
- * (`Thread.incognito`) is made by its first send.
+ * New incognito chat: the blank composer with no project and Incognito on, under a draft key of its own
+ * (`workspaceWithIncognito`). No thread is made or taken for it: the incognito chat itself (`Thread.incognito`) is made
+ * by its first send. One already on screen stays as it is.
  */
 export async function createAndSelectIncognitoChat(): Promise<void> {
   // An older service would keep the chat as an ordinary thread.
@@ -327,20 +328,41 @@ export async function createAndSelectIncognitoChat(): Promise<void> {
     showToast({ key: 'incognito-unsupported', message: INCOGNITO_UNSUPPORTED_MESSAGE })
     return
   }
+  if (!await confirmNavigation()) return
   const store = useAppStore.getState()
-  const incognito = workspaceWithIncognito({ worktreeEnabled: false }, true)
-  const thread = findUnstartedThread(draftCandidates(store).filter((entry) => !entry.localOnly))
-  if (thread) {
-    store.setComposerWorkspaceDraft(thread.id, incognito)
-    return selectThread(thread.id)
-  }
-  // The blank composer shows with Incognito on from the start, and its thread takes the draft once made.
   const blank = store.composerWorkspaceDrafts.__blank__
-  store.setComposerWorkspaceDraft(null, incognito)
-  await openComposerDraft(incognito, () => window.mousse.threads.create())
-  const now = useAppStore.getState()
-  // Not opened (a navigation refused): the blank composer keeps what it had.
-  if (now.activeThreadId !== null && now.composerWorkspaceDrafts.__blank__ === incognito) now.setComposerWorkspaceDraft(null, blank)
+  store.showComposerDraft(Symbol(), blank?.incognito ? blank : workspaceWithIncognito({ worktreeEnabled: false }, true))
+  showNoThread()
+}
+
+/**
+ * Incognito turned on in a new chat's composer (issue #3164). The new chat with Incognito on is always the blank
+ * composer, under a draft key of its own: turned on in an empty thread, the composer leaves that thread as it is (its
+ * id, draft, tabs and saved records), out of sight until Incognito is turned off again.
+ */
+export function turnIncognitoOn(threadId: string | null): void {
+  const store = useAppStore.getState()
+  const blank = store.composerWorkspaceDrafts.__blank__
+  if (threadId === null) {
+    store.setComposerWorkspaceDraft(null, workspaceWithIncognito(blank ?? { worktreeEnabled: false }, true))
+    return
+  }
+  // The model and mode picked in the empty thread carry over; the blank composer's own draft comes back when it is off.
+  const on = workspaceWithIncognito(store.composerWorkspaceDrafts[threadId] ?? { worktreeEnabled: false }, true)
+  store.showComposerDraft(Symbol(), { ...on, beforeIncognito: blank ?? { worktreeEnabled: false }, incognitoFrom: threadId })
+  showNoThread()
+}
+
+/**
+ * Incognito turned off in the new chat on screen: what it held goes first (`turnIncognitoOff`), then the empty thread it
+ * was turned on in is shown again, as it was.
+ */
+export async function turnIncognitoOffHere(threadId: string | null): Promise<void> {
+  const from = useAppStore.getState().composerWorkspaceDrafts[threadId ?? '__blank__']?.incognitoFrom
+  turnIncognitoOff(threadId)
+  const store = useAppStore.getState()
+  const thread = from ? store.threads.find((entry) => entry.id === from) : undefined
+  if (thread && !isThreadStarted(thread) && store.activeThreadId === threadId) await selectThread(thread.id)
 }
 
 /**

@@ -169,6 +169,37 @@ describe('incognito chats and the service the window talks to (#3164)', () => {
     expect(sent('threads.create')).toEqual([])
   })
 
+  // A new chat with Incognito on browses under its draft key; the chat its send makes takes that session, once.
+  it('gives the chat an incognito create makes its draft\'s browser session, once, and never on an ordinary create', async () => {
+    const { incognitoThreads } = await import('../src/main/incognitoThreads')
+    const made = (thread: Record<string, unknown>) => request.mockImplementation(async (method: string, params?: unknown) => {
+      calls.push({ method, params })
+      return method === 'threads.create' ? { thread, threads: [thread] } : {}
+    })
+    const unbound = guiMms.getWindowBindingForSender
+    guiMms.getWindowBindingForSender = (() => ({ profileId: 'prf_bind', epoch: 1 })) as never
+    try {
+      made({ id: 'inc_made', name: 'New Chat', incognito: true, localOnly: true })
+      await invoke('threads:create', undefined, undefined, { worktreeEnabled: false, incognito: true, incognitoDraft: 'incognito-draft-abc' })
+      expect(incognitoThreads.chatOfDraft('prf_bind', 'incognito-draft-abc')).toBe('inc_made')
+      // The draft key is the window's and main's: the service is never sent it.
+      expect(JSON.stringify(sent('threads.create'))).not.toContain('incognito-draft')
+      // Once: a later create naming the same draft does not take its session.
+      made({ id: 'inc_other', name: 'New Chat', incognito: true, localOnly: true })
+      await invoke('threads:createAndSelect', undefined, undefined, { worktreeEnabled: false, incognito: true, incognitoDraft: 'incognito-draft-abc' })
+      expect(incognitoThreads.chatOfDraft('prf_bind', 'incognito-draft-abc')).toBe('inc_made')
+      // An ordinary create, or a key that is no draft's, binds nothing.
+      made({ id: 'plain_made', name: 'New Chat' })
+      await invoke('threads:create', undefined, undefined, { worktreeEnabled: false, incognitoDraft: 'incognito-draft-def' })
+      expect(incognitoThreads.chatOfDraft('prf_bind', 'incognito-draft-def')).toBeUndefined()
+      made({ id: 'inc_third', name: 'New Chat', incognito: true, localOnly: true })
+      await invoke('threads:create', undefined, undefined, { worktreeEnabled: false, incognito: true, incognitoDraft: 'plain_made' })
+      expect(incognitoThreads.chatOfDraft('prf_bind', 'plain_made')).toBeUndefined()
+    } finally {
+      guiMms.getWindowBindingForSender = unbound
+    }
+  })
+
   it('takes a left chat back for Undo, and says when its delete has begun', async () => {
     request.mockImplementation(async (method, params) => {
       calls.push({ method, params })

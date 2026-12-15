@@ -82,7 +82,7 @@ export async function prepareComposerThread(deps: {
    * after the selection, model and send round trips that follow. Off for a pick applied without a message.
    */
   started?: boolean
-  create: (projectId: string | undefined, opts: { worktreeEnabled: boolean; node?: NodeId; localOnly?: boolean; incognito?: boolean; expiresAt?: string; expiryStopsRun?: boolean; baseBranch?: string; started?: boolean; model?: ModelOverride; permissionMode?: PermissionMode; picked?: Array<'model' | 'permissionMode' | 'worktreeEnabled'>; rememberedChoices?: boolean }) => Promise<Thread>
+  create: (projectId: string | undefined, opts: { worktreeEnabled: boolean; node?: NodeId; localOnly?: boolean; incognito?: boolean; incognitoDraft?: string; expiresAt?: string; expiryStopsRun?: boolean; baseBranch?: string; started?: boolean; model?: ModelOverride; permissionMode?: PermissionMode; picked?: Array<'model' | 'permissionMode' | 'worktreeEnabled'>; rememberedChoices?: boolean }) => Promise<Thread>
   /**
    * The model and permission mode the composer shows. A thread made on this computer is made with them, so a send that
    * fails after it was made, and is retried on it, still runs with them. Another computer sets them afterwards.
@@ -130,7 +130,8 @@ export async function prepareComposerThread(deps: {
           ...(deps.started ? { started: true } : {}),
           // An incognito chat is private, in no project, with no worktree, branch or expiry (`Thread.incognito`). It is
           // asked private too, so a service that did not know `incognito` would still keep it off other devices.
-          ...(workspace.incognito ? { incognito: true, localOnly: true } : workspace.localOnly ? { localOnly: true } : workspace.node ? { node: workspace.node } : {}),
+          // Its draft's key names the browser session its tabs use: main gives that session to this chat (once).
+          ...(workspace.incognito ? { incognito: true, localOnly: true, ...(workspace.incognitoDraft ? { incognitoDraft: workspace.incognitoDraft } : {}) } : workspace.localOnly ? { localOnly: true } : workspace.node ? { node: workspace.node } : {}),
           ...expiry,
           ...(baseBranch ? { baseBranch } : {}),
           ...(!workspace.node && deps.shown?.model ? { model: deps.shown.model } : {}),

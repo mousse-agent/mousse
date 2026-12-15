@@ -10,6 +10,8 @@ type Handler = (event: unknown, ...args: unknown[]) => unknown
 const handlers = vi.hoisted(() => new Map<string, (event: unknown, ...args: unknown[]) => unknown>())
 /** What each partition's session was asked to clear. */
 const cleared = vi.hoisted(() => [] as Array<[string, string]>)
+/** Every page Electron has (`webContents.getAllWebContents`). */
+const pages = vi.hoisted(() => [] as unknown[])
 
 vi.mock('electron', () => ({
   ipcMain: { handle: (channel: string, handler: Handler) => { handlers.set(channel, handler) }, removeHandler: () => undefined, removeAllListeners: () => undefined, on: () => undefined },
@@ -23,11 +25,12 @@ vi.mock('electron', () => ({
   screen: { on: () => undefined, getAllDisplays: () => [] },
   session: {
     fromPartition: (partition: string) => ({
-      clearStorageData: async (options: { storages: string[] }) => { cleared.push([partition, options.storages.join()]) },
-      clearCache: async () => { cleared.push([partition, 'cache']) }
+      clearStorageData: async (options?: { storages: string[] }) => { cleared.push([partition, options?.storages.join() ?? 'all storage']) },
+      clearCache: async () => { cleared.push([partition, 'cache']) },
+      clearAuthCache: async () => { cleared.push([partition, 'sign-ins']) }
     })
   },
-  webContents: {}
+  webContents: { getAllWebContents: () => pages }
 }))
 
 import { registerGuiIpc, type GuiIpcServices } from '../src/main/ipc/registerGuiIpc'
@@ -102,6 +105,45 @@ describe('clearing browser data', () => {
   ])('refuses %s, and clears nothing', async (_what, node) => {
     await expect(invoke('browser:clearCookies', node)).rejects.toThrow()
     await expect(invoke('browser:clearCache', node)).rejects.toThrow()
+    expect(cleared).toEqual([])
+  })
+})
+
+describe('discarding an incognito chat\'s browser session', () => {
+  const key = 'incognito-draft-1b2c3d4e.0123456789abcdef'
+  const partition = `mousse-incognito-work--${key}`
+  /** A page of a window: it goes when closed here, as a page the window already dropped does. */
+  const page = (host: unknown, session: object, log: string[], name: string) => {
+    const listeners = new Map<string, () => void>()
+    const contents = {
+      hostWebContents: host, session, destroyed: false,
+      isDestroyed: () => contents.destroyed,
+      once: (event: string, listener: () => void) => { listeners.set(event, listener) },
+      forcefullyCrashRenderer: () => { log.push(`end ${name}`) },
+      close: () => { log.push(`close ${name}`); contents.destroyed = true; listeners.get('destroyed')?.() }
+    }
+    return contents
+  }
+
+  it('closes this window\'s pages in it first, then clears its storage, cache and sign-ins, and answers once done', async () => {
+    const { markIncognitoSession } = await import('../src/main/browser/incognitoSessions')
+    const log: string[] = []
+    const secret = {}
+    markIncognitoSession(secret as never, key)
+    pages.splice(0, pages.length, page(sender, secret, log, 'own page'), page({ id: 2 }, secret, log, 'another window\'s page'), page(sender, {}, log, 'saved page'))
+    await invoke('browser:discardIncognito', [key])
+    expect(log).toEqual(['close own page'])
+    expect(cleared).toEqual([[partition, 'all storage'], [partition, 'cache'], [partition, 'sign-ins']])
+  })
+
+  it.each([
+    ['a chat id alone, with no random part', ['inc']],
+    ['a key with a path in it', ['../x.0123456789abcdef']],
+    ['a key that is not a list', key],
+    ['too many keys', Array.from({ length: 65 }, () => key)]
+  ])('refuses %s, and clears nothing', async (_what, keys) => {
+    pages.length = 0
+    await expect(invoke('browser:discardIncognito', keys)).rejects.toThrow()
     expect(cleared).toEqual([])
   })
 })

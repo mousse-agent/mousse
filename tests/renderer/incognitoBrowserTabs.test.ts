@@ -28,13 +28,13 @@ const tab = (id: string, ownerThreadId: string | null, url: string, over: Partia
   ({ id, ownerThreadId, url, title: url, zoomFactor: 1, deviceToolbarOpen: false, devicePreset: 'responsive', ...over })
 const PINNED = tab('pinned', null, 'https://docs.example/start')
 const original = useAppStore.getState()
-let clearIncognito: ReturnType<typeof vi.fn>
+let discardIncognito: ReturnType<typeof vi.fn>
 const last = () => useAppStore.getState().browserTabs.at(-1)!
 const ids = () => useAppStore.getState().browserTabs.map((entry) => entry.id)
 
 beforeEach(() => {
-  clearIncognito = vi.fn(async () => undefined)
-  const browser = { clearIncognito }
+  discardIncognito = vi.fn(async () => undefined)
+  const browser = { discardIncognito }
   ;(window as unknown as { mousse: unknown }).mousse = new Proxy({ browser } as Record<string, unknown>, {
     get: (target, key: string) => target[key] ?? new Proxy({}, { get: (_t, name) => (String(name).startsWith('on') ? () => () => undefined : async () => undefined) })
   })
@@ -80,7 +80,10 @@ describe('an incognito chat\'s tabs browse in a session of their own', () => {
     act(() => { openSurface('browser') })
     const drafted = last()
     expect(drafted.ownerThreadId).toBe(BLANK_INCOGNITO_OWNER)
-    expect(drafted.incognitoKey).toMatch(/^draft-/)
+    // Named by the new chat's own draft key and a random part, never by a thread's id.
+    const draftKey = useAppStore.getState().composerWorkspaceDrafts.__blank__!.incognitoDraft!
+    expect(draftKey).toMatch(/^incognito-draft-[0-9a-f-]{36}$/)
+    expect(drafted.incognitoKey).toMatch(new RegExp(`^${draftKey}\\.[0-9a-f]{24}$`))
     act(() => { useAppStore.getState().moveOwnedBrowserTabs(BLANK_INCOGNITO_OWNER, 'made-inc') })
     expect(useAppStore.getState().browserTabs.find((entry) => entry.id === drafted.id)?.ownerThreadId).toBe('made-inc')
     // A tab the chat opens later browses in the same session: a sign-in before the send stays.
@@ -90,7 +93,23 @@ describe('an incognito chat\'s tabs browse in a session of their own', () => {
     const { discardIncognitoContents } = await import('../../src/renderer/lib/incognitoDrafts')
     act(() => { discardIncognitoContents('made-inc') })
     expect(ids()).toEqual(['pinned'])
-    expect(clearIncognito).toHaveBeenCalledWith(drafted.incognitoKey)
+    expect(discardIncognito).toHaveBeenCalledWith([drafted.incognitoKey])
+  })
+})
+
+describe('an incognito chat taken back by Undo', () => {
+  it('browses in a new session: the one discarded with it is never used again', async () => {
+    act(() => { openSurface('browser') })
+    const first = last()
+    const { discardIncognitoContents } = await import('../../src/renderer/lib/incognitoDrafts')
+    act(() => { discardIncognitoContents('inc') })
+    expect(discardIncognito).toHaveBeenCalledWith([first.incognitoKey])
+    act(() => { openSurface('browser') })
+    const again = last()
+    expect(again.ownerThreadId).toBe('inc')
+    expect(again.incognitoKey).toMatch(/^inc\.[0-9a-f]{24}$/)
+    expect(again.incognitoKey).not.toBe(first.incognitoKey)
+    expect(browserTabPartition('prf_tabs', again)).not.toBe(browserTabPartition('prf_tabs', first))
   })
 })
 
@@ -130,27 +149,23 @@ describe('the incognito boundary', () => {
     expect(useAppStore.getState().browserTabs.find((entry) => entry.id === ordinary.id)?.ownerThreadId).toBeNull()
   })
 
-  it('moves and drops only the tabs made under Incognito: an ordinary tab of the same new chat stays with it', async () => {
-    const draft = thread('empty', { name: 'New Chat', startedAt: undefined })
-    act(() => { useAppStore.setState({ threads: [incognito, plain, draft], activeThreadId: 'empty', browserTabs: [PINNED] }) })
-    act(() => { openSurface('browser', true) })
-    const before = last()
-    expect(before.incognitoKey).toBeUndefined()
-    act(() => { useAppStore.setState({ composerWorkspaceDrafts: { empty: workspaceWithIncognito({ worktreeEnabled: false }, true) } }) })
+  it('moves and drops only the tabs made under Incognito: an ordinary tab of the window stays', async () => {
+    act(() => { useAppStore.setState({ activeThreadId: null, composerWorkspaceDrafts: { __blank__: workspaceWithIncognito({ worktreeEnabled: false }, true) } }) })
     act(() => { openSurface('browser', true) })
     const under = last()
     expect(under.incognitoKey).toBeTruthy()
-    act(() => { useAppStore.getState().moveOwnedBrowserTabs('empty', 'made-inc') })
+    act(() => { useAppStore.getState().moveOwnedBrowserTabs(BLANK_INCOGNITO_OWNER, 'made-inc') })
     const owners = Object.fromEntries(useAppStore.getState().browserTabs.map((entry) => [entry.id, entry.ownerThreadId]))
-    expect(owners[before.id]).toBe('empty')
+    expect(owners.pinned).toBeNull()
     expect(owners[under.id]).toBe('made-inc')
 
     act(() => { openSurface('browser', true) })
     const again = last()
     const { turnIncognitoOff } = await import('../../src/renderer/lib/incognitoDrafts')
-    act(() => { turnIncognitoOff('empty') })
-    expect(ids()).toContain(before.id)
+    act(() => { turnIncognitoOff(null) })
+    expect(ids()).toContain('pinned')
     expect(ids()).not.toContain(again.id)
+    expect(discardIncognito).toHaveBeenCalledWith([again.incognitoKey])
   })
 })
 
@@ -163,7 +178,8 @@ describe('the browser panel in an incognito chat', () => {
     registerTab = vi.fn(async () => ({ uiTabId: 'ui' }))
     ;(window as unknown as { mousse: unknown }).mousse = {
       platformRequest: { request: vi.fn(async () => ({ allowed: false, pending: [] })) },
-      browser: { clearIncognito },
+      browser: { discardIncognito },
+      threads: { showNone: vi.fn(async () => undefined), select: vi.fn(async () => undefined), focus: vi.fn(async () => undefined) },
       inAppBrowser: { registerTab, onState: () => () => {}, onTabCommand: () => () => {}, setTabOwner: vi.fn(async () => undefined) }
     }
     useAppStore.setState({ mainView: 'browser', mainAreaOpen: true, openedSurfaceKinds: ['browser'], turnStates: {} })
@@ -185,7 +201,7 @@ describe('the browser panel in an incognito chat', () => {
 
   it('shows no tab kept in every thread, nor offers keeping its own in every thread; an ordinary chat shows the kept one', async () => {
     useAppStore.setState({
-      browserTabs: [PINNED, tab('own', 'inc', 'https://bank.example/statement', { incognitoKey: 'inc' })],
+      browserTabs: [PINNED, tab('own', 'inc', 'https://bank.example/statement', { incognitoKey: 'inc.0123456789abcdef' })],
       browserActiveTabByThread: { inc: 'own', plain: 'pinned' }
     })
     await mount()
@@ -193,18 +209,90 @@ describe('the browser panel in an incognito chat', () => {
     expect(host.querySelector('webview[data-browser-tab-id="own"]')?.getAttribute('partition')).toMatch(/^mousse-incognito-/)
     await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="Browser menu"]')?.click() })
     expect(host.textContent).not.toContain('Keep tab in every thread')
+    // DevTools keeps its settings in a file on disk, even for an in-memory session: an incognito tab never offers it.
+    expect(document.body.textContent).toContain('Hard reload')
+    expect(document.body.textContent).not.toContain('DevTools')
 
     act(() => { root.unmount() })
     root = createRoot(host)
     act(() => { useAppStore.setState({ activeThreadId: 'plain' }) })
     await mount()
     expect(shownTabs()).toContain('pinned')
+    await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="Browser menu"]')?.click() })
+    expect(document.body.textContent).toContain('DevTools')
+  })
+
+  // Incognito turned on in an existing empty thread: the composer moves to a draft key of its own, and the thread, its
+  // ordinary tab, its draft and what the window saves of them stay as they were (hidden meanwhile, back after).
+  it('turned on in an empty ordinary thread, browses apart from it and leaves its tab, draft and saved records as they were', async () => {
+    const { turnIncognitoOn, turnIncognitoOffHere } = await import('../../src/renderer/lib/threadActions')
+    const { incognitoTabOwner, tabShownIn } = await import('../../src/renderer/lib/incognitoTabs')
+    const profileId = 'prf_empty_flow'
+    act(() => { useAppStore.getState().activateProfile(profileId) })
+    const empty = thread('empty', { name: 'New Chat', startedAt: undefined })
+    const ordinary = tab('ordinary', 'empty', 'https://mail.example/inbox')
+    const emptyWorkspace = { projectId: 'p1', worktreeEnabled: false }
+    act(() => {
+      useAppStore.setState({
+        threads: [plain, empty], activeThreadId: 'empty', browserTabs: [PINNED, ordinary], browserActiveTabByThread: { empty: 'ordinary' },
+        composerDrafts: { empty: 'an ordinary draft' }, composerWorkspaceDrafts: { empty: emptyWorkspace },
+        mainView: 'browser', mainAreaOpen: true, openedSurfaceKinds: ['browser']
+      })
+    })
+    const saved = () => JSON.parse(window.localStorage.getItem(`mousse-profile-${profileId}-workspace`) ?? '{}') as {
+      browserTabs?: BrowserTabState[]; composerDrafts?: Record<string, string>; browserActiveTabByThread?: Record<string, string>; composerWorkspaceDrafts?: Record<string, unknown>
+    }
+    const ordinaryPartition = browserTabPartition(profileId, ordinary)
+    expect(ordinaryPartition).toMatch(/^persist:/)
+
+    // On: the blank composer, under its own draft key; the empty thread keeps its id, draft and tab.
+    act(() => { turnIncognitoOn('empty') })
+    const state = useAppStore.getState()
+    expect(state.activeThreadId).toBeNull()
+    const blank = state.composerWorkspaceDrafts.__blank__!
+    expect(blank).toMatchObject({ incognito: true, incognitoFrom: 'empty' })
+    expect(blank.incognitoDraft).toMatch(/^incognito-draft-/)
+    expect(state.composerWorkspaceDrafts.empty).toEqual(emptyWorkspace)
+    expect(state.composerDrafts.empty).toBe('an ordinary draft')
+    expect(state.browserTabs.find((entry) => entry.id === 'ordinary')).toEqual(ordinary)
+
+    // Browse: the ordinary tab is neither shown nor taken; a tab of the draft's own session opens instead.
+    act(() => { openSurface('browser') })
+    const own = last()
+    expect(own.id).not.toBe('ordinary')
+    expect(own.incognitoKey?.startsWith(`${blank.incognitoDraft}.`)).toBe(true)
+    const shown = useAppStore.getState().browserTabs.filter((entry) => tabShownIn(entry, null, incognitoTabOwner(useAppStore.getState())))
+    expect(shown.map((entry) => entry.id)).toEqual([own.id])
+    await mount()
+    // No page of the profile's saved session is drawn: nothing can browse there while Incognito is on.
+    const partitions = [...host.querySelectorAll('webview')].map((webview) => webview.getAttribute('partition'))
+    expect(partitions).toEqual([browserTabPartition(profileId, own)])
+    expect(partitions[0]).toMatch(/^mousse-incognito-prf_empty_flow--incognito-draft-/)
+    // Meanwhile the window still saves the thread's tab, selection and draft, and nothing of Incognito.
+    expect(saved().browserTabs?.map((entry) => entry.id)).toEqual(['pinned', 'ordinary'])
+    expect(saved().browserActiveTabByThread?.empty).toBe('ordinary')
+    expect(saved().composerDrafts?.empty).toBe('an ordinary draft')
+    expect(JSON.stringify(saved())).not.toContain('mousse-incognito')
+    expect(JSON.stringify(saved())).not.toContain(blank.incognitoDraft!)
+
+    // Off: what it held goes first, its page at once with its session; the thread comes back as it was.
+    await act(async () => { await turnIncognitoOffHere(null) })
+    expect(host.querySelector(`webview[data-browser-tab-id="${own.id}"]`)).toBeNull()
+    expect(discardIncognito).toHaveBeenCalledWith([own.incognitoKey])
+    const after = useAppStore.getState()
+    expect(after.activeThreadId).toBe('empty')
+    expect(after.browserTabs.map((entry) => entry.id)).toEqual(['pinned', 'ordinary'])
+    expect(after.composerDrafts.empty).toBe('an ordinary draft')
+    expect(after.composerWorkspaceDrafts.empty).toEqual(emptyWorkspace)
+    expect(after.composerWorkspaceDrafts.__blank__?.incognito).toBeUndefined()
+    expect(saved().browserTabs?.find((entry) => entry.id === 'ordinary')).toEqual(ordinary)
+    expect(JSON.stringify(saved())).not.toContain(own.id)
   })
 
   it('registers the blank new chat\'s tab only once its send gives it a chat, without loading it again', async () => {
     useAppStore.setState({
       activeThreadId: null, composerWorkspaceDrafts: { __blank__: workspaceWithIncognito({ worktreeEnabled: false }, true) },
-      browserTabs: [tab('drafted', BLANK_INCOGNITO_OWNER, 'https://bank.example/login', { incognitoKey: 'draft-1' })],
+      browserTabs: [tab('drafted', BLANK_INCOGNITO_OWNER, 'https://bank.example/login', { incognitoKey: 'incognito-draft-1.0123456789abcdef' })],
       browserActiveTabByThread: { __standalone__: 'drafted' }
     })
     await mount()

@@ -6,6 +6,7 @@ import { isQualifiedId } from '../../shared/threadRef'
 import type { PermissionMode } from '../../shared/permissionMode'
 import type { ModelOverride } from '../../shared/providerInstances'
 import { isTurnActivePhase, type NewThreadChoice, type Project, type ThreadLineage, type TurnPhase } from '../../shared/types'
+import { newIncognitoDraftKey } from '../../shared/incognitoChats'
 import { useAppStore } from '../stores/appStore'
 
 /**
@@ -29,6 +30,13 @@ export interface ComposerWorkspace {
   incognito?: boolean
   /** With `incognito`: the draft before Incognito was turned on, shown again when it is turned off. */
   beforeIncognito?: ComposerWorkspace
+  /**
+   * With `incognito`: the new chat's own key (`newIncognitoDraftKey`), which names its browser session until its send
+   * makes the chat. Never an ordinary thread's id.
+   */
+  incognitoDraft?: string
+  /** With `incognito`: the empty thread it was turned on in, shown again, as it was, when it is turned off. */
+  incognitoFrom?: string
   /** The new chat archives itself this long after it is created (`Thread.expiresAt`); absent: never. */
   expiryMs?: number
   /** With `expiryMs`: a run still going at expiry is stopped (`Thread.expiryStopsRun`). */
@@ -177,6 +185,7 @@ export function workspaceWithIncognito(workspace: ComposerWorkspace, on: boolean
       worktreeEnabled: false,
       localOnly: true,
       incognito: true,
+      incognitoDraft: newIncognitoDraftKey(),
       ...(model ? { model } : {}),
       ...(permissionMode ? { permissionMode } : {}),
       beforeIncognito: workspace

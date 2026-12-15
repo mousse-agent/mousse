@@ -19,14 +19,26 @@ const REMOTE_INFIX = '-on-'
 /**
  * An incognito chat's own browser session (issue #3164): in memory only (no `persist:`), one per chat (or per new chat
  * with Incognito on, carried to the chat its send makes), so its cookies, storage and cache never reach another tab and
- * go with it. `key` is the chat's id, or a draft's own key.
+ * go with it. Its key is `<owner>.<nonce>`: the owner is the chat's id, or a new chat's draft key (`incognito-draft-…`),
+ * and the nonce is new for each session, so a chat opened again (Undo) never browses in an old one.
  */
 const INCOGNITO_PREFIX = 'mousse-incognito-'
-const INCOGNITO_KEY = /^[A-Za-z0-9_-]{1,128}$/
+const INCOGNITO_KEY = /^([A-Za-z0-9_-]{1,128})\.([A-Za-z0-9]{8,64})$/
 
 /** Whether `key` may name an incognito session (`incognitoBrowserPartition`). */
 export function isIncognitoSessionKey(key: unknown): key is string {
   return typeof key === 'string' && INCOGNITO_KEY.test(key)
+}
+
+/** The owner an incognito session belongs to (a chat's id, or a new chat's draft key), or undefined for a bad key. */
+export function incognitoSessionOwner(key: unknown): string | undefined {
+  return typeof key === 'string' ? INCOGNITO_KEY.exec(key)?.[1] : undefined
+}
+
+/** A new incognito session's key for `owner`, with a fresh nonce. */
+export function newIncognitoSessionKey(owner: string): string {
+  const nonce = Array.from(crypto.getRandomValues(new Uint8Array(12)), (byte) => byte.toString(16).padStart(2, '0')).join('')
+  return `${owner}.${nonce}`
 }
 
 /** The in-memory partition of `profileId`'s incognito session `key`. */

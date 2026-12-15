@@ -105,12 +105,12 @@ describe('ElectronAttachedBrowserBackend fake-port races', () => {
   // An incognito chat's tab browses in its chat's own in-memory session (issue #3164), checked as a bot's partition is.
   it("registers a tab in an incognito chat's own session, and refuses another profile's or a guest in another session", async () => {
     const { incognitoBrowserPartition } = await import('../src/shared/browser/remoteTabs')
-    const partition = incognitoBrowserPartition(profileId, 'inc_1')
+    const partition = incognitoBrowserPartition(profileId, 'thread_inc.0123456789abcdef')
     const registry = new TrustedGuestRegistry({ ownerBinding: () => true })
     const incognito = createFakeGuestPair({ profileId, partition })
     expect(registry.registerGuest({ guest: incognito.guest, owner: incognito.owner, profileId, profileEpoch, uiTabId, thread: { kind: 'thread', threadId }, incognitoPartition: partition }).uiTabId).toBe(uiTabId)
     const other = createFakeGuestPair({ profileId, partition })
-    expect(() => registry.registerGuest({ guest: other.guest, owner: other.owner, profileId, profileEpoch, uiTabId: 'uitab_2', thread: { kind: 'thread', threadId }, incognitoPartition: incognitoBrowserPartition('prof_other', 'inc_1') })).toThrow(/partition/)
+    expect(() => registry.registerGuest({ guest: other.guest, owner: other.owner, profileId, profileEpoch, uiTabId: 'uitab_2', thread: { kind: 'thread', threadId }, incognitoPartition: incognitoBrowserPartition('prof_other', 'thread_inc.0123456789abcdef') })).toThrow(/partition/)
     const saved = createFakeGuestPair({ profileId })
     expect(() => registry.registerGuest({ guest: saved.guest, owner: saved.owner, profileId, profileEpoch, uiTabId: 'uitab_3', thread: { kind: 'thread', threadId }, incognitoPartition: partition })).toThrow(/partition/)
   })

@@ -16,7 +16,7 @@ import { ComputerSurfaceNote } from './ComputerSurfaceNote'
 import { panelOwnerKey, useExtensionsStore } from '../stores/extensionsStore'
 import { ExtensionPanelView } from './extensions/ExtensionPanelView'
 import { followPanelCommandOwners, ownerPanelTabs, panelInputText, sessionPanel, useProfilePanelOwners } from './extensions/panelHosts'
-import { incognitoTabOwner, tabShownIn } from '../lib/incognitoTabs'
+import { incognitoTabOwner, tabShownIn, terminalShownIn } from '../lib/incognitoTabs'
 
 /**
  * An agent's summon of a panel in the thread on screen, with focus, brings the panel forward with that tab in front. One
@@ -53,8 +53,8 @@ export function MainViewPanel({ open = true, closing = false }: { open?: boolean
   const inboxThread = useInboxShowsThread()
   const overlayOpen = useAppStore((s) => s.settingsOpen || s.usageOpen || (s.scheduledOpen && !inboxThread))
   const activeThreadId = useAppStore((s) => s.activeThreadId)
-  // An incognito chat shows only its own browser tabs, never one kept in every thread.
-  const incognitoShown = useAppStore((s) => Boolean(incognitoTabOwner(s)))
+  // An incognito chat shows only its own browser tabs, never one kept in every thread nor an ordinary thread's.
+  const incognitoOwner = useAppStore((s) => incognitoTabOwner(s))
   const opened = useAppStore((s) => s.openedSurfaceKinds)
   const terminals = useAppStore((s) => s.projectTerminalTabs)
   const browsers = useAppStore((s) => s.browserTabs)
@@ -72,8 +72,8 @@ export function MainViewPanel({ open = true, closing = false }: { open?: boolean
   const items = surfaceTabItems({
     files: workspace?.openPaths,
     opened,
-    terminals: terminals.filter((tab) => tab.ownerThreadId === activeThreadId || tab.ownerThreadId === null),
-    browsers: browsers.filter((tab) => tabShownIn(tab, activeThreadId, incognitoShown)),
+    terminals: terminals.filter((tab) => terminalShownIn(tab, activeThreadId, incognitoOwner)),
+    browsers: browsers.filter((tab) => tabShownIn(tab, activeThreadId, incognitoOwner)),
     documents,
     ...(openSubagent ? { openSubagent: { id: openSubagent.id, title: openSubagent.title } } : {}),
     extensionPanels
