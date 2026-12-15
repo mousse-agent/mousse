@@ -1720,6 +1720,10 @@ export const ROUTED_LOCAL_METHODS: readonly RoutedLocalRule[] = [
     reason: 'Settings and services of the computer, not thread features.'
   },
   {
+    methods: ['refs.threadLink', 'refs.openThread'],
+    reason: 'A reference is turned into a link, or into the id a window opens, by the computer the window runs on.'
+  },
+  {
     methods: ['ownerAddress.set', 'ownerAddress.shown'],
     reason: 'What bots call the owner is set at a window of the computer that holds the profile (Settings, Set up Mousse, New bot), never from another computer.'
   },

@@ -126,6 +126,7 @@ import { needsUpdate, readVersionRefusals, refusalMayChange, sameRefusals, type 
 import { atomicWriteJsonSync } from '../data/AtomicFs'
 import { automatic, handedRoutes, loopbackClass, privateRoute } from './routes'
 import { EnginePeerStore, isServingState, type EnginePeerRow } from './store'
+import type { NetDatabase } from '../net/store/database'
 import { readTicket } from './ticket'
 import { SshAdd } from './ssh/add'
 import { removeRequestsOf, type PrepareEngine } from './ssh/prepare'
@@ -3384,6 +3385,21 @@ export class NetEngineService implements EngineDirectoryPort {
     if (!this.started) throw new NetError('disabled')
     return this.started
   }
+
+  /**
+   * The join of computer ids and pairings (`EngineComputers`) while the engine runs: references resolve through it
+   * (`refs/threadRefs.ts`). Undefined while networking is off.
+   */
+  computers(): EngineComputers | undefined {
+    if (this.started) return new EngineComputers(this.started.peers)
+    // Off: the pairings as stored, when networking's storage is open, so a reference still names its computer (each
+    // offline). Storage is never opened for this.
+    const db = this.options.net.openedRuntime?.()?.db
+    if (!db) return undefined
+    if (this.storedPeers?.db !== db) this.storedPeers = { db, peers: new EnginePeerStore(db) }
+    return new EngineComputers(this.storedPeers.peers)
+  }
+  private storedPeers?: { db: NetDatabase; peers: EnginePeerStore }
 
   /** Computers proven from two endpoints at once (`EngineComputers.conflicts`), for Devices. */
   private computerConflicts(): NonNullable<NetEngineStatus['computerConflicts']> {

@@ -1,5 +1,7 @@
 import { isThreadStarted } from '../../shared/threadTitle'
 import type { ComputerStatusKind } from '../../shared/netEngine/computerStatus'
+import { openThreadRef, type ThreadRefPlaces } from '../refs/threadRefs'
+import type { Ref } from '../../shared/ref'
 import { profilerService } from '../diagnostics/profilerService'
 import type { BugReportService } from '../bugReports/BugReportService'
 import { turnTimingMark } from '../diagnostics/turnTiming'
@@ -1913,6 +1915,12 @@ export class OrchestratorService extends EventEmitter {
   private remoteThreads?: RemoteLaunchedThreads
   /** Messages agents here sent that another computer holds for a person there, followed until they answer (#2045). */
   private remoteHeldSends?: RemoteHeldSends
+  private threadRefPlaces?: ThreadRefPlaces
+
+  /** Where a thread reference opens (`threadRefPlacesOf`), so the agent tools take one as a window does. */
+  setThreadRefPlaces(places: ThreadRefPlaces | undefined): void {
+    this.threadRefPlaces = places
+  }
 
   /**
    * The user's other computers, for remote subagents (issue #469). Composed with Bridge, which sets it
@@ -6028,6 +6036,7 @@ export class OrchestratorService extends EventEmitter {
       createThread: (input, options) => this.createThreadAsAgent(input, options),
       createRemoteThread: (input, options) => this.createRemoteThreadAsAgent(input, options),
       ...(this.remoteThreads ? { remoteThreads: this.remoteThreadsHost(this.remoteThreads) } : {}),
+      ...(this.threadRefPlaces ? { threadRef: (ref: Ref) => openThreadRef(this.threadRefPlaces!, ref) } : {}),
       noteOnThread: (threadId, text, launched) => this.noteAgentLaunch(threadId, text, launched),
       stopRun: (threadId, runId, options) => this.stopRunAsAgent(threadId, runId, options),
       setThreadArchived: (threadId, archived, options) => this.setThreadArchivedAsAgent(threadId, archived, options),

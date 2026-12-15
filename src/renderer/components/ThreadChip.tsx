@@ -10,7 +10,7 @@ import { useThreadsAwaitingApproval } from '../hooks/useThreadsAwaitingApproval'
 import { useAppStore } from '../stores/appStore'
 import { openLinkedThread, threadMissingText, threadUnreachableText } from '../utils/chatLinks'
 import { isBotStartedThread, isSubagentOfActiveThread, openSubagentThread, showBotSideThread } from '../lib/sideThreadActions'
-import { useUnlistedThread, type UnlistedThread } from '../lib/unlistedThreads'
+import { useThreadRefTarget, useUnlistedThread, type UnlistedThread } from '../lib/unlistedThreads'
 import { showToast } from './ui/Toast'
 import { ThreadCardBody } from './ThreadsSidebar'
 import { ThreadModelIcon } from './ThreadRowDetails'
@@ -19,6 +19,7 @@ import { useThreadRefMenu } from './ThreadRefMenu'
 import { threadLink } from '../../shared/threadLink'
 import { threadPullRequestsOf } from '../../shared/pullRequests'
 import { parseQualifiedId } from '../../shared/threadRef'
+import { parseRef } from '../../shared/ref'
 import type { Thread, ThreadActivityState, TurnPhase } from '../../shared/types'
 import '../styles/threads-sidebar.css'
 import '../styles/threadChip.css'
@@ -186,7 +187,7 @@ function unreachableText(state: ThreadChipState, threadId: string): string {
  * a listed one, and one that cannot be opened says why instead: deleted, or on a computer that is not connected or not
  * sharing.
  */
-export function ThreadChip({ threadId: linked, label, botId, sender, modelIcon = false }: {
+export function ThreadChip({ threadId: written, label, botId, sender, modelIcon = false }: {
   threadId: string
   label?: ReactNode
   botId?: string
@@ -194,8 +195,11 @@ export function ThreadChip({ threadId: linked, label, botId, sender, modelIcon =
   /** Lead with the thread's provider logo instead of the status-tinted link icon (a row that says the status in words). */
   modelIcon?: boolean
 }) {
+  // A reference (`cmp_<computer>:<id>`) is read by the id it resolves to here; the click still opens the reference.
+  const isRef = parseRef(written) !== undefined
+  const linked = useThreadRefTarget(written, isRef)
   // A link written on another computer names this computer's threads with this computer's node: read it by its id here.
-  const computers = useComputers(parseQualifiedId(linked) !== undefined)
+  const computers = useComputers(parseQualifiedId(linked) !== undefined || isRef)
   const { byNode } = computers
   const threadId = threadIdOfHere(linked, computers)
   const listed = useAppStore((state) => state.threads.find((entry) => entry.id === threadId))
@@ -248,7 +252,8 @@ export function ThreadChip({ threadId: linked, label, botId, sender, modelIcon =
   const onClick = (event: MouseEvent<HTMLAnchorElement>) => {
     event.preventDefault()
     hideCard()
-    if (!openable) {
+    // A reference says why it can't be opened with `resolve`'s own sentence ("This thread was deleted."), from its click.
+    if (!openable && !isRef) {
       showToast({ key: 'thread-link-missing', message: unreachableText(state, threadId) })
       return
     }
@@ -257,7 +262,8 @@ export function ThreadChip({ threadId: linked, label, botId, sender, modelIcon =
       void openSubagentThread(threadId, event, openLinkedThread)
       return
     }
-    openLinkedThread(threadId)
+    // A reference opens as a reference, so a thread missing there is named by its computer's sentence.
+    openLinkedThread(isRef ? written : threadId)
   }
   // Right-click: Copy reference, to point another chat's agent at this thread.
   const refMenu = useThreadRefMenu(threadId)
@@ -265,7 +271,7 @@ export function ThreadChip({ threadId: linked, label, botId, sender, modelIcon =
     <>
     <a
       ref={anchor}
-      href={threadLink(threadId)}
+      href={threadLink(isRef ? written : threadId)}
       className="thread-chip"
       data-state={state.kind}
       {...(state.kind === 'listed' ? { 'data-status': state.status, ...(state.archived ? { 'data-archived': '' } : {}) } : {})}

@@ -35,6 +35,11 @@ const DECLARED = {
   'capabilities': 'none',
   'projects.list': AS_ROUTED,
   'chatReferences.resolve': AS_ROUTED,
+  // A thread named by the window (here, or `<pairing>:<thread>`) and the link Copy link writes for it, whose reference
+  // (`cmp_<computer>:<thread>`) names its computer.
+  'refs.threadLink': { keys: 'routed', params: { threads: ['thread'] }, result: { text: ['link'] } },
+  // A reference names its computer itself; the answer is the id the window opens it by.
+  'refs.openThread': { keys: 'routed', params: { pointers: ['ref'] }, result: { threads: ['threadId'] } },
   'projects.open': AS_ROUTED,
   'projects.identity': KEYS,
   'projects.remove': AS_ROUTED,

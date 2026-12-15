@@ -220,6 +220,8 @@ import { WORKFLOW_RUN_CAPABILITY } from '../../shared/workflowRunPlatform'
 import { isInstallationMethod } from '../profiles/admission'
 import { ChatReferenceMetadataResolver } from '../data/resolveChatReferenceMetadata'
 import { parseChatReference } from '../../shared/chatReferences'
+import { parseRef } from '../../shared/ref'
+import { openThreadRef, refTargets, threadRefLinkOf, threadRefPlacesOf, withRefNotFound, type ThreadRefPlaces, type ThreadRefProfile } from '../refs/threadRefs'
 import type { ReviewFilesResult, ReviewRange, ReviewScope } from '../../shared/review'
 import { repoRelativePaths } from '../git/repoPaths'
 import { isGitRepository, listChangedFiles, readFileVersions, worktreeRange } from '../git/reviewDiff'
@@ -2093,8 +2095,22 @@ const deleteByPerson = (ctx: HandlerContext): boolean =>
 export async function dispatchMethod(
   ctx: HandlerContext,
   method: string,
-  params: unknown
+  given: unknown
 ): Promise<unknown> {
+  // A thread named by its reference (`cmp_<computer>:<thread>`), in any param that names threads, lists included: its id
+  // here, or this computer's pairing with the computer that has it, which the router sends the call to. Turned once,
+  // here, so admission, a delete's preflight, the call and what runs after it all read the same ids. One that can't
+  // open fails with its reason, and a `not_found` from that computer says so in `resolve`'s words, as a window's click.
+  const targets = refTargets(threadRefPlaces(ctx), given)
+  if (!targets.notFound) return dispatchNamed(ctx, method, targets.params)
+  try {
+    return await dispatchNamed(ctx, method, targets.params)
+  } catch (error) {
+    throw withRefNotFound(error, targets.notFound)
+  }
+}
+
+async function dispatchNamed(ctx: HandlerContext, method: string, params: unknown): Promise<unknown> {
   // Git commands a method runs are checked against what it declares in GIT_ACCESS; a mismatch is logged.
   const access = gitAccessOf(method)
   // A button whose handler carries out the user's request without passing it down runs as that request.
@@ -2596,6 +2612,11 @@ function callMeetings(ctx: HandlerContext, method: string, params: unknown): unk
   }
 }
 
+/** Where this computer's references open (`refs/threadRefs.ts`): its own id, its pairings, and which can be called. */
+function threadRefPlaces(ctx: HandlerContext): ThreadRefPlaces {
+  return threadRefPlacesOf(ctx.mms as ThreadRefProfile)
+}
+
 async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: unknown): Promise<unknown> {
   if (method === 'bots.marks.list' || method === 'bots.marks.set') return botMarksMethod(ctx, method, params)
   if (method.startsWith('meetings.')) return callMeetings(ctx, method, params)
@@ -2862,6 +2883,18 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       }
     case 'projects.list':
       return { projects: listedProjectsFor(ctx, ctx.mms.projects.listProjects()) }
+    case 'refs.threadLink': {
+      const p = isObject(params) ? params : {}
+      // `thread`, not `threadId`: the window's id of a thread on another computer is this call's own to read, not a target.
+      const threadId = asString(p.thread, 'thread', 512)
+      return { link: threadRefLinkOf(threadRefPlaces(ctx), threadId) }
+    }
+    case 'refs.openThread': {
+      const p = isObject(params) ? params : {}
+      const ref = parseRef(p.ref)
+      if (!ref) throw new DomainRpcError('invalid_params', 'ref must be a reference: cmp_<computer>:<thread>.')
+      return openThreadRef({ ...threadRefPlaces(ctx), deletedHere: (id) => !ctx.mms.threads.getThread(id) }, ref)
+    }
     case 'chatReferences.resolve': {
       const p = isObject(params) ? params : {}
       const candidate = parseChatReference(p.reference)
