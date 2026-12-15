@@ -680,6 +680,27 @@ describe('Sign in with networking off (release E2E, first run)', () => {
     expect(d.called('netEngine.plus.signIn')).toHaveLength(1)
   })
 
+  it('keeps a failure after networking came on and the card changed, until dismissed', async () => {
+    const d = daemon(
+      { on: false, enabled: false, helper: { state: 'off' } as never, devices: [] },
+      { fails: { 'netEngine.plus.signIn': new Error("The Plus request didn't go through.") } }
+    )
+    await mount()
+    await click(button('Sign in'))
+    expect(d.called('netEngine.enable')).toHaveLength(1)
+    // Networking is on now: the off card is gone, the failure stays where Sign in is.
+    expect(text()).not.toContain('Signing in turns on networking')
+    expect(document.querySelector('.plus-signin-error')?.textContent).toContain("The Plus request didn't go through.")
+    await click(button('Dismiss'))
+    expect(document.querySelector('.plus-signin-error')).toBeNull()
+  })
+
+  it('offers no Sign in when Mousse ID is switched off in this build (MOUSSE_NET_ENGINE_PLUS=0)', async () => {
+    daemon({ on: false, enabled: false, helper: { state: 'off' } as never, devices: [], plusOff: true })
+    await mount()
+    expect(text()).not.toContain('Signing in turns on networking')
+  })
+
   it('shows nothing when this build has no networking', async () => {
     daemon({ on: false, enabled: false, helper: { state: 'not_in_build', text: 'Not in this build' }, devices: [] })
     await mount()

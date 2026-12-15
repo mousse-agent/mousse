@@ -884,6 +884,8 @@ export interface NetEngineStatus {
   account?: NetEngineAccount
   /** The Plus address Labs → Advanced shows and sets (`netEngine.plusAddress {address}`). */
   plusAddress?: NetEnginePlusAddress
+  /** Mousse ID is switched off in this build's environment (`MOUSSE_NET_ENGINE_PLUS=0`): no Sign in anywhere. */
+  plusOff?: true
   /** "Remove on all my hosts": what was sent, and the questions waiting. */
   removals?: NetEngineRemoval[]
   removalAsks?: NetEngineRemovalAsk[]

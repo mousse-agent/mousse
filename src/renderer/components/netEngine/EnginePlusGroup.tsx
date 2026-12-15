@@ -8,7 +8,13 @@ import { PLUS_CODE_REJECTED, plausibleEmail, plusSignInUrl, type PlusSignInWay }
 import type { PlatformRequestMethod } from '../../../shared/platform'
 import { errorText } from '../devices/useDaemonCall'
 import { SettingsGroup, SettingsRow } from '../settings/SettingsRow'
-import { openPlusDashboard, openPlusPage, signInTurningNetworkingOn } from './usePlusAccount'
+import {
+  clearOfflineSignInError,
+  openPlusDashboard,
+  openPlusPage,
+  signInTurningNetworkingOn,
+  useOfflineSignIn
+} from './usePlusAccount'
 import { linkResultText, planLine, plusNotices, poolLine, relayClassLine, resetLine } from './plusRows'
 import './plus-sign-in.css'
 
@@ -415,22 +421,15 @@ export function EnginePlusGroup({ status, read }: { status: NetEngineStatus; rea
 
 /**
  * Mousse ID with networking off (a fresh install): Sign in shows anyway, and turns networking on first, as the
- * Devices switch does, then starts the sign-in in the browser.
+ * Devices switch does, then starts the sign-in in the browser. The sign-in and its failure live in `useOfflineSignIn`,
+ * so they outlast this card, which goes once networking is on (`PlusSignInError` shows the failure then).
  */
 export function EnginePlusOffGroup({ read }: { read: () => void }) {
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
-  const signIn = async () => {
-    setBusy(true)
-    setError('')
-    try {
-      await signInTurningNetworkingOn()
-    } catch (cause) {
-      setError(errorText(cause))
-    } finally {
-      setBusy(false)
-      read()
-    }
+  const busy = useOfflineSignIn((state) => state.busy)
+  const signIn = () => {
+    void signInTurningNetworkingOn()
+      .catch(() => undefined)
+      .finally(read)
   }
   return (
     <SettingsGroup anchor="account-mousse-plus" className="account-group plus-signin">
@@ -439,16 +438,25 @@ export function EnginePlusOffGroup({ read }: { read: () => void }) {
         title="Mousse ID"
         description="Signing in turns on networking for this computer."
         control={
-          <button type="button" className="settings-btn" disabled={busy} onClick={() => void signIn()}>
+          <button type="button" className="settings-btn" disabled={busy} onClick={signIn}>
             {busy ? 'Signing in…' : 'Sign in'}
           </button>
         }
       />
-      {error && (
-        <p role="alert" className="chat-error">
-          {error}
-        </p>
-      )}
     </SettingsGroup>
+  )
+}
+
+/** A Sign in that turned networking on and then failed: shown under the Mousse ID card, whichever one shows now. */
+export function PlusSignInError() {
+  const error = useOfflineSignIn((state) => state.error)
+  if (!error) return null
+  return (
+    <p role="alert" className="chat-error plus-signin-error">
+      {error}{' '}
+      <button type="button" className="engine-text-btn" onClick={clearOfflineSignInError}>
+        Dismiss
+      </button>
+    </p>
   )
 }

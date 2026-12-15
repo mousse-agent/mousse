@@ -99,7 +99,7 @@ import {
   type HelperStatus
 } from './helper/supervisor'
 import { ManagedCloudflare } from './cloudflare/service'
-import { EnginePlus } from './plus'
+import { EnginePlus, enginePlusOn } from './plus'
 import { accountReservation } from './account'
 import { checkPlusAddress, plusUrlFromEnvironment } from './plusAddress'
 import type { LoginStartQuestion } from './loginStart'
@@ -657,7 +657,8 @@ export class NetEngineService implements EngineDirectoryPort {
         ? {}
         : { workOnThreads: this.options.net.nodePolicyConfig().workOnThreads !== false }),
       ...(this.helper ? this.plus.view((identity) => this.peerName(identity)) : {}),
-      plusAddress: this.plusAddress()
+      plusAddress: this.plusAddress(),
+      ...(enginePlusOn() ? {} : { plusOff: true as const })
     }
   }
 
