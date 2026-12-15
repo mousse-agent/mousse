@@ -8,9 +8,8 @@ import { engineControl } from './limits'
  */
 export function routeSetupProbes(): void {
   if (engineControl('plus-probe')) {
-    // The routes check kit names its Plus recorder with this variable (mousse-net tools/app-check); the name goes
-    // when the kit stops using it.
-    const origin = (process.env.MOUSSE_ID_ORIGIN || '').trim()
+    // The routes check kit names its Plus recorder with this variable (mousse-net tools/app-check).
+    const origin = (process.env.MOUSSE_PLUS_ORIGIN || '').trim()
     if (origin) void fetch(new URL('/v1/net/routes', origin)).catch(() => undefined)
   }
   if (engineControl('egress-probe')) {

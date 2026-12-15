@@ -152,9 +152,9 @@ describe('Phones on your account', () => {
     expect(toasts).toHaveLength(0)
     expect(text()).not.toContain('New')
 
-    const joined = { ...IPHONE, joinedAt: Date.now() }
+    const joined = { ...IPHONE, joinedAt: Date.now(), waiting: 'account-bb02-e2' }
     await change(status({ state: 'active', phones: [ANDROID, joined] }))
-    expect(toasts.map((t) => `${t.title}: ${t.message}`)).toEqual(['iPhone: New on your Mousse ID account'])
+    expect(toasts.map((t) => `${t.title}: ${t.message}`)).toEqual(['iPhone: Waiting for your Allow'])
     expect(toasts[0]?.action?.label).toBe('Show')
     expect(text()).toContain('iPhoneNew')
 
@@ -169,7 +169,7 @@ describe('the new-phone notice, app-wide', () => {
     useAccountPhoneNotices()
     return null
   }
-  const joined = { ...IPHONE, joinedAt: Date.now() }
+  const joined = { ...IPHONE, joinedAt: Date.now(), waiting: 'account-bb02-e2' }
 
   it('shows wherever the window is, once networking says it changed', async () => {
     vi.useFakeTimers()
@@ -181,7 +181,7 @@ describe('the new-phone notice, app-wide', () => {
         for (const cb of changed) cb({})
         await vi.advanceTimersByTimeAsync(ACCOUNT_PHONE_READ_MS + 10)
       })
-      expect(toasts.map((t) => `${t.title}: ${t.message}`)).toEqual(['iPhone: New on your Mousse ID account'])
+      expect(toasts.map((t) => `${t.title}: ${t.message}`)).toEqual(['iPhone: Waiting for your Allow'])
     } finally {
       vi.useRealTimers()
     }
@@ -205,7 +205,7 @@ describe('the new-phone notice, app-wide', () => {
 })
 
 describe('the new-phone notice, edge cases', () => {
-  const joined = { ...IPHONE, joinedAt: Date.now() }
+  const joined = { ...IPHONE, joinedAt: Date.now(), waiting: 'account-bb02-e2' }
   const withJoined = () => status({ state: 'active', phones: [ANDROID, joined] })
 
   it('shows nothing when the window switched profile while the claim was pending', async () => {
@@ -245,5 +245,28 @@ describe('the new-phone notice, edge cases', () => {
     await act(async () => useAppStore.setState({ profileReady: true }))
     await flush()
     expect(toasts.map((t) => t.title)).toEqual(['iPhone'])
+  })
+})
+
+describe('the notice says whether the phone waits for Allow', () => {
+  it('an auto-allowed phone (with a level) is only new; one without waits for your Allow', async () => {
+    const at = Date.now()
+    tellAccountPhones(
+      status({
+        state: 'active',
+        phones: [
+          { ...IPHONE, joinedAt: at, level: 'work' },
+          { ...ANDROID, joinedAt: at, waiting: 'account-aa01-e1' },
+          // Neither waiting nor with a level yet (its grant not read): never said to wait.
+          { id: 'cc03', name: 'Phone', platform: '', joinedAt: at }
+        ]
+      })
+    )
+    await flush()
+    expect(toasts.map((t) => `${t.title}: ${t.message}`).sort()).toEqual([
+      'Android phone: Waiting for your Allow',
+      'Phone: New on your Mousse ID account',
+      'iPhone: New on your Mousse ID account'
+    ])
   })
 })

@@ -78,11 +78,11 @@ function view() {
   return { rowsInView: rows.length, reserve: Math.round(reserve), live, clientHeight: container().clientHeight, windowed: container().dataset.windowed === 'true', promptFolded }
 }
 
-function render(name: string, messages: UIMessage[], width: number) {
+function render(name: string, messages: UIMessage[], width: number, openingTurn?: { runId: string }) {
   flushSync(() =>
     root.render(
       <div style={{ height: 760, width, display: 'flex', flexDirection: 'column' }}>
-        <MessageList key={name} messages={messages} status="streaming" threadId={name} />
+        <MessageList key={name} messages={messages} status="streaming" threadId={name} openingTurn={openingTurn ?? null} />
       </div>,
     ),
   )
@@ -101,6 +101,30 @@ async function sampleFrames(frames: number) {
   /** Opens thread `name` the way a switch does: a new transcript for it, mounted with its turns. Samples every frame. */
   open: async (name: string, count: number, frames: number) => {
     render(name, thread(name, count), 900)
+    return sampleFrames(frames)
+  },
+  /**
+   * Opens running thread `name` whole, then shows only its newest part, which starts inside the running turn (after
+   * its prompt and some of its work): the turn shows without its prompt, under another key. With `opening`, the run
+   * of that prompt is still opening, so a Starting row stands under the turn once its prompt is gone. Samples every
+   * frame.
+   */
+  openNewestPart: async (name: string, count: number, frames: number, opening = false) => {
+    const run = opening ? { runId: `${name}-run` } : undefined
+    const all = thread(name, count).map((message) =>
+      run && message.id === `${name}-u-live` ? ({ ...message, turnId: run.runId } as UIMessage) : message,
+    )
+    const live = all.findIndex((message) => message.id === `${name}-u-live`)
+    const work = Array.from({ length: 12 }, (_, step) => ({
+      id: `${name}-lw-${step}`,
+      role: 'assistant',
+      parts: [{ type: 'text', text: `Step ${step} notes.` }, tool(`${name}-live`, step)],
+    })) as UIMessage[]
+    const whole = [...all.slice(0, live + 1), ...work, ...all.slice(live + 1)]
+    render(name, whole, 900, run)
+    await frame()
+    await frame()
+    render(name, whole.slice(live + 1 + 6), 900, run)
     return sampleFrames(frames)
   },
   openSubagent: async () => {
