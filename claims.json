@@ -220,6 +220,17 @@
       "expiresAt": "2026-12-14T23:50:33.419Z"
     },
     {
+      "task": "issue-3182-single-browser-tab-strip",
+      "session": "animatrix-k-f792e2",
+      "machine": "animatrix-k",
+      "branch": "issue-3182-single-browser-tab-strip",
+      "paths": [
+        "src/renderer/lib/surfaces.ts"
+      ],
+      "claimedAt": "2026-12-15T15:07:27.793Z",
+      "expiresAt": "2026-12-15T17:07:27.793Z"
+    },
+    {
       "task": "issue-3182-still-echo-window",
       "session": "animatrix-k-442030",
       "machine": "animatrix-k",
