@@ -15,9 +15,6 @@ export const LEFTOVER = [/mousseId/, /MOUSSE_ID/, /\/v1\/app\/session/]
 
 /** Files that may still name it, each with its reason. */
 const ALLOWED: Record<string, string> = {
-  'src/mms/netEngine/probes.ts': 'reads MOUSSE_ID_ORIGIN, the name the mousse-net check kit uses',
-  'tests/netEngine/checks/harness.ts': 'sets MOUSSE_ID_ORIGIN for the mousse-net check kit',
-  'tests/netEngine/routesRunEgress.test.ts': 'sets MOUSSE_ID_ORIGIN for the routes check',
   'CHANGELOG.md': 'past entries stay as written',
   'tests/noMousseIdLeftovers.test.ts': 'this guard'
 }

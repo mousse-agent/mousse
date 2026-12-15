@@ -1,3 +1,4 @@
+import { isInviteApproval } from '../../shared/netEngine/local'
 import { createInterface } from 'node:readline'
 import qrcode from 'qrcode-generator'
 import type { ParsedArgs } from '../parseArgs'
@@ -483,7 +484,7 @@ async function invite(client: NetEngineCliClient, io: NetEngineCliIO): Promise<n
       io.say(`${joined.name} joined. It finishes pairing on its own.`)
       return 0
     }
-    for (const approval of now.approvals) {
+    for (const approval of now.approvals.filter(isInviteApproval)) {
       if (approval.invitation !== created.invitation || answered.has(approval.request)) continue
       answered.add(approval.request)
       const answer = io.tty ? await io.ask(`Is ${approval.name} (${approval.device}) next to you? [y/N] `) : undefined

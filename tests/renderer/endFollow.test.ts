@@ -56,7 +56,9 @@ function transcript(options: { content: number; mode?: FollowMode; scrollTop?: n
   const clientHeight = 800
   // `queue`: where the queued messages start, in scroll space; null when nothing is queued.
   // `row`: where the last turn's row starts, in scroll space; null when the list draws none.
-  const state = { content: options.content, mode: (options.mode ?? 'following-end') as FollowMode, scrollTop: 0, writes: 0, queue: null as number | null, row: null as number | null, promptEnd: null as number | null }
+  // The rows, in mount order: `rowTurns` holds each one's turn key (null for the Starting row), the last one is the
+  // last row, and `rowsGone` holds those that left the document.
+  const state = { content: options.content, mode: (options.mode ?? 'following-end') as FollowMode, scrollTop: 0, writes: 0, queue: null as number | null, row: null as number | null, promptEnd: null as number | null, rowTurns: ['turn-a'] as (string | null)[], rowsGone: new Set<number>() }
   const reserveEl = document.createElement('div')
   const reserve = () => Number.parseFloat(reserveEl.style.height || '0')
   const scrollHeight = () => Math.max(clientHeight, state.content + reserve())
@@ -74,12 +76,25 @@ function transcript(options: { content: number; mode?: FollowMode; scrollTop?: n
     get childElementCount() { return state.queue === null ? 0 : 1 },
     getBoundingClientRect: () => ({ top: (state.queue ?? state.content) - container.scrollTop })
   } as unknown as HTMLElement
-  const lastRow = { getBoundingClientRect: () => ({ top: (state.row ?? 0) - container.scrollTop }) } as unknown as Element
+  const rows: Element[] = []
+  const rowAt = (mount: number) =>
+    (rows[mount] ??= {
+      getBoundingClientRect: () => ({ top: (state.row ?? 0) - container.scrollTop }),
+      get isConnected() { return !state.rowsGone.has(mount) }
+    } as unknown as Element)
+  // The last turn's row: the last row still in the document that is not the Starting row.
+  const turnRow = () => {
+    for (let mount = state.rowTurns.length - 1; mount >= 0; mount--) {
+      if (state.rowTurns[mount] !== null && !state.rowsGone.has(mount)) return rowAt(mount)
+    }
+    return null
+  }
+
   const lastPrompt = { getBoundingClientRect: () => ({ bottom: (state.promptEnd ?? 0) - container.scrollTop }) } as unknown as Element
   const follower = createEndFollower({
     container: () => container,
     after: () => after,
-    tailAnchor: () => state.row !== null ? { row: lastRow, prompt: state.promptEnd !== null ? lastPrompt : null } : null,
+    tailAnchor: () => state.row !== null ? { row: rowAt(state.rowTurns.length - 1), prompt: state.promptEnd !== null ? lastPrompt : null, turn: turnRow() } : null,
     mode: () => state.mode,
     onProgrammaticScroll: () => { state.writes += 1 }
   })
@@ -97,6 +112,12 @@ function send(t: ReturnType<typeof transcript>) {
 }
 
 const frame = () => vi.advanceTimersByTime(16)
+
+/** A new element becomes the last row: `turn` is its turn key (null for the Starting row); `kept` leaves the old one in. */
+function newLastRow(t: ReturnType<typeof transcript>, turn: string | null, kept = false) {
+  if (!kept) t.state.rowsGone.add(t.state.rowTurns.length - 1)
+  t.state.rowTurns.push(turn)
+}
 
 describe('the transcript while a reply streams', () => {
   beforeEach(() => {
@@ -204,6 +225,88 @@ describe('the transcript while a reply streams', () => {
     t.state.content += 100 - 1000
     t.follower.follow()
     expect(t.reserve()).toBe(0)
+    expect(t.container.scrollTop).toBe(t.end())
+  })
+
+  it('leaves no space under the reply when the transcript above it is replaced and the last turn mounts again', () => {
+    // A running thread shown whole, then replaced by its newest part, which starts inside the running turn: the turn
+    // shows without its prompt, under another key, and everything above it leaves.
+    const t = transcript({ content: 60000 })
+    t.state.row = 58000
+    t.state.promptEnd = 58100
+    t.follower.setLive(true)
+    t.follower.follow()
+    newLastRow(t, 'lead:reply')
+    t.state.content = 2000
+    t.state.row = 0
+    t.state.promptEnd = null
+    t.follower.follow()
+    expect(t.reserve()).toBe(0)
+    expect(t.follower.holding()).toBe(false)
+    expect(t.container.scrollTop).toBe(t.end())
+    // The row stays mounted from here on: something near the end that leaves mid-turn is held again.
+    t.state.content -= 60
+    t.follower.follow()
+    expect(t.reserve()).toBe(60)
+    expect(t.container.scrollTop).toBe(t.end())
+  })
+
+  it('keeps a held space the same size when the transcript is replaced while it is held', () => {
+    const t = transcript({ content: 60000 })
+    t.state.row = 58000
+    t.state.promptEnd = 58100
+    t.follower.setLive(true)
+    t.follower.follow()
+    t.state.content -= 96
+    t.follower.follow()
+    expect(t.reserve()).toBe(96)
+    newLastRow(t, 'lead:reply')
+    t.state.content = 2000
+    t.state.row = 0
+    t.state.promptEnd = null
+    t.follower.follow()
+    expect(t.reserve()).toBe(96)
+    expect(t.container.scrollTop).toBe(t.end())
+    t.state.content += 120
+    t.follower.follow()
+    expect(t.reserve()).toBe(0)
+    expect(t.follower.holding()).toBe(false)
+  })
+
+  it('leaves no space under the reply when the replaced last turn shows with a Starting row under it', () => {
+    // The newest part starts inside the running turn, whose run is still opening: a Starting row stands under the
+    // turn, which mounted again without its prompt.
+    const t = transcript({ content: 60000 })
+    t.state.row = 58000
+    t.state.promptEnd = 58100
+    t.follower.setLive(true)
+    t.follower.follow()
+    newLastRow(t, 'lead:reply')
+    newLastRow(t, null, true)
+    t.state.content = 2000
+    t.state.row = 1800
+    t.state.promptEnd = null
+    t.follower.follow()
+    expect(t.reserve()).toBe(0)
+    expect(t.follower.holding()).toBe(false)
+    expect(t.container.scrollTop).toBe(t.end())
+  })
+
+  it.each([
+    ['a turn takes the Starting row\'s place', true, false],
+    ['a turn is added after the last one', false, true],
+  ] as const)('holds what leaves near the end when %s', (_, starting, kept) => {
+    const t = transcript({ content: 3000 })
+    t.state.row = 2600
+    if (starting) t.state.rowTurns.push(null)
+    t.follower.setLive(true)
+    t.follower.follow()
+    // The new row arrives as a queued message twice its height leaves the queue under it.
+    newLastRow(t, 'turn-b', kept)
+    t.state.row = kept ? 2700 : 2600
+    t.state.content -= 120
+    t.follower.follow()
+    expect(t.reserve()).toBe(120)
     expect(t.container.scrollTop).toBe(t.end())
   })
 
