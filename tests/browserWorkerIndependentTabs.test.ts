@@ -512,6 +512,8 @@ describe.skipIf(!chrome.ok)('a browser with independent tabs, on real Chromium',
     const evaluate = (expression: string) => (owner.chrome.cdp.send as unknown as (method: string, params: Record<string, unknown>, options: { sessionId: string }) => Promise<unknown>)('Runtime.evaluate', { expression, awaitPromise: true }, { sessionId: pageSession })
     let seen = { frameSeq: 0, stateSeq: 0 } as BrowserViewerUpdate
     let firstPage: string | undefined
+    // A state-only update carries no picture, so the newest picture is kept from the update that brought it.
+    let picture: NonNullable<BrowserViewerUpdate['picture']>['navigation'] | undefined
     /**
      * Watches until the tab's address and its newest picture's address are both exactly `origin + suffix` (the page
      * itself stays still: no repaint of its own), each picture of the one document it opened on. Fails at the deadline.
@@ -520,8 +522,9 @@ describe.skipIf(!chrome.ok)('a browser with independent tabs, on real Chromium',
       const expected = origin + suffix
       for (const deadline = Date.now() + 10_000; Date.now() < deadline;) {
         seen = await call<BrowserViewerUpdate>('frame.next', { sessionId, tabId, watchKey: 'moves', maxWidth: 800, maxFps: 5, afterFrame: seen.frameSeq, afterState: seen.stateSeq, waitMs: 1_000 })
-        const picture = seen.picture?.navigation
-        if (picture) {
+        const fresh = seen.picture?.navigation
+        if (fresh) {
+          picture = fresh
           firstPage ??= picture.page
           // The same document all along: a real token, on the tab and on every picture.
           expect(firstPage).toMatch(/^doc_/)
@@ -530,7 +533,7 @@ describe.skipIf(!chrome.ok)('a browser with independent tabs, on real Chromium',
         }
         if (seen.url === expected && picture?.url === expected) return
       }
-      throw new Error(`by the deadline the tab showed ${seen.url} and its picture ${seen.picture?.navigation?.url ?? 'nothing'}, not both ${expected}`)
+      throw new Error(`by the deadline the tab showed ${seen.url} and its picture ${picture?.url ?? 'nothing'}, not both ${expected}`)
     }
     const listed = async () => (await call<{ tabs: Array<{ url: string }> }>('tabs.list', { sessionId })).tabs[0]!.url
     await shows('/a?alpha')
