@@ -10,7 +10,7 @@ import {
   isNetEngineWay,
   isSshParked,
   type NetEngineWay,
-  type NetEngineApproval,
+  type NetEngineInviteApproval,
   type NetEngineDirectInvite,
   type NetEngineDirectJoin,
   type NetEngineDirectStep,
@@ -185,7 +185,7 @@ const shortName = (identity: string): string => `Computer ${identity.slice(0, 8)
  */
 export class EnginePairing {
   /** Approvals the host's window has not answered, by request. */
-  private readonly approvals = new Map<string, NetEngineApproval>()
+  private readonly approvals = new Map<string, NetEngineInviteApproval>()
   /** The name each joiner gave in its approval, by invitation, for the row `enrolled` writes. */
   private readonly approvedNames = new Map<string, string>()
   /** Pairings the other computer no longer accepts (`not_authorized`, `grant_revoked`), until they connect again. */
@@ -289,7 +289,7 @@ export class EnginePairing {
     this.port.changed()
   }
 
-  pendingApprovals(): NetEngineApproval[] {
+  pendingApprovals(): NetEngineInviteApproval[] {
     return [...this.approvals.values()]
   }
   /** Send links this computer shows, without their codes: a code is never in the status. */
@@ -666,7 +666,7 @@ export class EnginePairing {
 
   private async answer(
     request: string,
-    approval: NetEngineApproval | undefined,
+    approval: NetEngineInviteApproval | undefined,
     yes: boolean,
     access: AccessPresetFields | undefined
   ): Promise<void> {
@@ -706,7 +706,7 @@ export class EnginePairing {
    * reconnect". An answer the helper refused for now (`paused`, a store failure) keeps the request; one it no longer
    * has (`stale`, `no_request`) drops it. Either way the Allow kept for it goes.
    */
-  private async approveDirect(approval: NetEngineApproval, yes: boolean, access?: AccessPresetFields): Promise<void> {
+  private async approveDirect(approval: NetEngineInviteApproval, yes: boolean, access?: AccessPresetFields): Promise<void> {
     const { request } = approval
     const { peers } = this.port
     if (yes && peers.directChoice(request))
