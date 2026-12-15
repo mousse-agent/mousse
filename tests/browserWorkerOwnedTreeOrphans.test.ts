@@ -3,21 +3,20 @@
  * but only when their start time proves they are the process inventoried: a recycled PID is never signalled.
  */
 import { spawn, type ChildProcess } from 'node:child_process'
-import { chmodSync, copyFileSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
-import { execFileSync } from 'node:child_process'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { readFileSync } from 'node:fs'
 import { afterEach, describe, expect, it } from 'vitest'
 import { isOwnedPidAlive, stopOwnedProcessTree, type OwnedProcessTree } from '../src/browser-worker/lifecycle/ownedTree'
 
 const started: ChildProcess[] = []
 afterEach(() => { for (const child of started.splice(0)) try { child.kill('SIGKILL') } catch { /* gone */ } })
 
-function sleeper(command = 'sleep'): Promise<ChildProcess> {
-  // A copy under another name still runs as sleep (a multi-call binary picks by argv[0]).
-  const child = spawn(command, ['30'], { stdio: 'ignore', argv0: 'sleep' })
+function sleeper(): Promise<ChildProcess> {
+  const child = spawn('sleep', ['30'], { stdio: 'ignore' })
   started.push(child)
-  return new Promise((resolve) => child.once('spawn', () => resolve(child)))
+  return new Promise((resolve, reject) => {
+    child.once('spawn', () => resolve(child))
+    child.once('error', reject)
+  })
 }
 const creationOf = (pid: number) => { const stat = readFileSync(`/proc/${pid}/stat`, 'utf8'); return stat.slice(stat.lastIndexOf(')') + 2).split(/\s+/)[19] }
 async function goneRoot(): Promise<number> {
@@ -37,18 +36,22 @@ describe.skipIf(process.platform !== 'linux')('owned helpers left behind by thei
   })
 
   it('reads the start time of a process whose name has parentheses and spaces', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'owned-'))
-    const named = join(dir, 'a) b (c')
-    copyFileSync(execFileSync('sh', ['-c', 'command -v sleep'], { encoding: 'utf8' }).trim(), named)
-    chmodSync(named, 0o755)
-    try {
-      const helper = await sleeper(named)
-      expect(readFileSync(`/proc/${helper.pid}/stat`, 'utf8')).toContain('(a) b (c)')
-      await stopOwnedProcessTree(tree(await goneRoot(), { pid: helper.pid!, creation: creationOf(helper.pid!) }), 2_000)
-      expect(isOwnedPidAlive(helper.pid!)).toBe(false)
-    } finally {
-      rmSync(dir, { recursive: true, force: true })
-    }
+    // A real child names itself (its /proc/self/comm), says it is ready, and runs until signalled.
+    const helper = spawn(process.execPath, ['-e', `require('node:fs').writeFileSync('/proc/self/comm', 'a) b (c'); process.stdout.write('ready'); setTimeout(() => process.exit(1), 30000)`], { stdio: ['ignore', 'pipe', 'ignore'] })
+    started.push(helper)
+    const ended = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve) => helper.once('exit', (code, signal) => resolve({ code, signal })))
+    const ready = new Promise<string>((resolve, reject) => {
+      helper.once('error', reject)
+      helper.stdout!.once('data', (chunk: Buffer) => resolve(chunk.toString()))
+    })
+    expect(await Promise.race([ready, ended])).toBe('ready')
+    expect(readFileSync(`/proc/${helper.pid}/stat`, 'utf8')).toContain('(a) b (c)')
+    const creation = creationOf(helper.pid!)
+    const root = await goneRoot()
+    expect(isOwnedPidAlive(helper.pid!)).toBe(true)
+    await stopOwnedProcessTree(tree(root, { pid: helper.pid!, creation }), 2_000)
+    // Stopped by the signal sent to it by identity, not ended by itself.
+    expect(await ended).toEqual({ code: null, signal: 'SIGTERM' })
   })
 
   it('never signals a PID whose start time differs (recycled), and does not count it as left', async () => {
