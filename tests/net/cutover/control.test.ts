@@ -92,4 +92,23 @@ describe('retired Control backend files', () => {
       expect(readdirSync(join(home, 'control'))).toEqual(['credentials.enc'])
     }
   }, 65_000)
+
+  it('`logout` alone says it was removed, with a non-zero exit; chat text that starts with it is not refused', async () => {
+    const bundle = (await productBuild()).entry
+    const root = temporary(),
+      home = join(root, 'home')
+    mkdirSync(home)
+    const result = spawnSync(process.execPath, [bundle, '--home', home, 'logout'], {
+      cwd: root,
+      env: { ...process.env, MOUSSE_HOME: home },
+      encoding: 'utf8',
+      timeout: 15_000
+    })
+    expect(result.status).not.toBe(0)
+    expect(result.stderr).toContain('logout was removed. Sign out of Mousse ID in Settings → Devices.')
+    const { parseArgs } = await import('../../../src/cli/parseArgs')
+    expect(parseArgs(['logout']).command).toBe('logout')
+    expect(parseArgs(['logout', 'of', 'the', 'old', 'server']).command).toBeNull()
+    expect(parseArgs(['logout now']).command).toBeNull()
+  }, 65_000)
 })
