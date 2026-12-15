@@ -1,3 +1,5 @@
+> Historical: Mousse ID was removed. This note describes it as it was; Mousse Plus replaces it.
+
 # Mousse ID authentication truthfulness and cancellation
 
 Root P03 prerequisite, following `50e3434`. Desktop token exchange and device enrollment now require valid server-issued account/access/device tokens. Credentials are committed only after both desktop steps succeed. CLI login requires a real transaction and valid enrollment exchange; failed/offline creation no longer invents verification codes. Self-hosted enrollment rejects missing device tokens. `enrolled` means a device enrollment token exists, not merely an access token.

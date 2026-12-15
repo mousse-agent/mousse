@@ -1,7 +1,7 @@
 /**
  * A phone of the account finds the bots of the owner's other computers too, not only those of the authority, over real
  * sessions: an authority, a second computer with its real profile services, Bridge and bots, and phones that join the
- * authority the way Mousse ID phones do. Only the authority records what each device is; the second computer asks it
+ * authority the way account phones did. Only the authority records what each device is; the second computer asks it
  * (`net.nodeKinds`) and keeps the answer, so:
  *
  * - a phone already on the account with bot access on, never known as a phone there, is put on every bot once the
@@ -78,7 +78,7 @@ async function account() {
   const make = async (name: string) =>
     (await services.personalBots!.service.create({ look: { colour: 'teal', accessory: 'cap' }, name, description: 'Keep the servers up', clientRequestId: `make-${name}` })).bot.id
 
-  /** A phone added to the account at the authority, as a Mousse ID phone's request is approved there. */
+  /** A phone added to the account at the authority, as an approved phone request is there. */
   const phone = async (name: string): Promise<NodeId> => {
     const device = new NetService({ profileDir: directory('kinds-phone-') })
     cleanup.push(() => device.shutdown())

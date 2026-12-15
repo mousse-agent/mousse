@@ -94,7 +94,6 @@ function bridge(options: { openFolder?: Project | null } = {}) {
     platform: 'linux',
     window: { isMaximized: async () => false, onMaximizedChange: () => () => {} },
     app: { getInfo: async () => ({ deviceName: 'agibook' }) },
-    mousseId: { config: async () => ({ origin: 'https://id.example' }), startCallback: async () => undefined },
     providers: {
       snapshots: async () => entries,
       onSnapshots: () => () => {},
@@ -668,7 +667,6 @@ describe('Your phone with Mousse Plus', () => {
     await toPage('Use Mousse on your phone')
     expect(document.body.textContent).toContain('Sign in to Mousse Plus')
     expect(button('Sign in with Mousse Plus')).toBeTruthy()
-    expect(document.body.textContent).not.toContain('Mousse ID')
     expect(requests).not.toContain('net.plus.status')
     expect(button('Pair phone')?.disabled).toBe(false)
     await click('Sign in with Mousse Plus')
@@ -681,7 +679,6 @@ describe('Your phone with Mousse Plus', () => {
     await toPage('Use Mousse on your phone')
     expect(document.body.textContent).toContain('Linked to ada@example.com')
     expect(button('Manage in dashboard')).toBeTruthy()
-    expect(document.body.textContent).not.toContain('Mousse ID')
   })
 
   it('points Pair phone to the pairing button in Settings → Devices', async () => {
@@ -704,6 +701,5 @@ describe('Your phone with Mousse Plus', () => {
     await signIn()
     await toPage('Pick a project (optional)')
     expect(button('Next')).toBeNull()
-    expect(document.body.textContent).not.toContain('Mousse ID')
   })
 })

@@ -1,3 +1,5 @@
+> Historical: Mousse ID was removed. This note describes it as it was; Mousse Plus replaces it.
+
 # Bot Mode: architecture plan
 
 Plan slug: `bot-architecture`. **Revision 3 (7 Nov 2026): final for implementation of Phase 1.** Revision 3 integrates the context council's result, [`bot-context.md`](bot-context.md), as WP6 (§3.4). **Revision 4 (8 Nov 2026), the owner's decision:** bots run on the owner's own provider entries, and on Claude Code and Codex the runtime's approvals are answered by the bot's permissions (§3.5). Where this plan still describes the separate "Claude for bots" entry, §3.5 replaces it. **Revision 6 (8 Nov 2026), the owner's decision:** file access is one permission, asked once for the whole computer, and a runtime reading its own storage never asks (§3.7). Where this plan still describes folders granted one by one, §3.7 replaces it.

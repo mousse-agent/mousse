@@ -90,7 +90,7 @@ describe('two members of one keeper', () => {
     const a = await keeper(),
       b = await member(a, 'Laptop'),
       c = await member(a, 'Desk PC')
-    // B learns C's routes (as from Mousse ID or another device): they are kept, and never dialled.
+    // B learns C's routes (as from another device): they are kept, and never dialled.
     b.net.adoptRoutes(c.net.signedRoutes(), c.node)
     internals(b.net).refreshPeers()
     expect(internals(b.net).supervisors.has(c.node)).toBe(false)

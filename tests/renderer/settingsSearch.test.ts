@@ -367,8 +367,7 @@ describe('the settings sidebar', () => {
 })
 
 describe('the search results list', () => {
-  it('has no Mousse ID entry, and finds Mousse Plus and letting a phone in', () => {
-    expect(searchIndex().some((entry) => /mousse id/i.test(entry.title))).toBe(false)
+  it('finds Mousse Plus and letting a phone in', () => {
     expect(searchSettings('mousse plus', PAGES, searchIndex()).map((result) => result.title)).toContain('Mousse Plus')
     expect(searchSettings('phones', PAGES, searchIndex())).toEqual([
       { title: 'Let a device in', section: 'connections', anchor: 'let-device-in' }

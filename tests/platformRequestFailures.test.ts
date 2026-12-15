@@ -78,8 +78,8 @@ describe('a failed platform request, as the window is answered', () => {
 
   it('a refusal from the service keeps its own code and words', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined)
-    failure = new MmsProtocolError('forbidden', 'Mousse ID refused the sign-in.')
-    expect((await call('net.link.paste')).error).toMatchObject({ code: 'forbidden', message: 'Mousse ID refused the sign-in.' })
+    failure = new MmsProtocolError('forbidden', 'Mousse Plus refused the sign-in.')
+    expect((await call('net.link.paste')).error).toMatchObject({ code: 'forbidden', message: 'Mousse Plus refused the sign-in.' })
   })
 
   it('anything else is the generic message with a reference, whose redacted cause is in gui-connection.log', async () => {
