@@ -257,7 +257,7 @@ Schema/codec fixtures and focused tests establish encoding and rejection behavio
 
 ## 10. Phone enrollment
 
-A phone joins as a leaf node of the same user with an ordinary `mj1_` node invite from the user authority, redeemed with the enrollment exchange in §8. It pairs by invite, QR code or code over the LAN, SSH or a person's own relay, or through Mousse Plus in the networking engine. The older hosted account path (sealed enrollment requests, hosted offers and relay rendezvous) was removed.
+On the node-invite route, a phone joins as a leaf node of the same user with an ordinary `mj1_` node invite from the user authority, redeemed with the enrollment exchange in §8, over the LAN, SSH or a person's own relay. Pairing through the networking engine (with or without Mousse Plus) does not use `mj1_` invites or the §8 exchange: the engine makes its own tickets (`invite.create`), shown as `mousse://pair?n=…#<ticket>` links and read as base64url CBOR maps (see `src/mms/netEngine/ticket.ts` and mousse-net `spec/wire.md`). The older hosted account path (sealed enrollment requests, hosted offers and relay rendezvous) was removed.
 
 **Transport pin.** A pinned invite stores the expected joiner fingerprint as the keystore secret `enrollment/<inviteId>/joiner`. `redeemNode` compares it, in constant time, with SHA-256 of the presented certificate SPKI right after the existing key check. A mismatch returns `peer_key_mismatch` and leaves the invite unused, so a relay or mailbox that substitutes its own key cannot enroll it.
 

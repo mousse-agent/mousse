@@ -21,17 +21,23 @@ const ALLOWED: Record<string, string> = {
   'tests/noMousseIdLeftovers.test.ts': 'this guard'
 }
 
-/** An old note under docs/ may name it when its first lines mark it as history. */
+/**
+ * A note under docs/ may name it when its first lines mark it as history: the whole note, or (in a note that is
+ * otherwise current) only its passages about Mousse ID.
+ */
 const HISTORICAL = '> Historical: Mousse ID was removed.'
+const PARTLY_HISTORICAL = '> Note: Mousse ID was removed; Mousse Plus replaces it. Passages about Mousse ID below are historical'
 
-const TEXT = /\.(ts|tsx|js|mjs|cjs|json|md|css|html|ya?ml|sh|kts?|swift)$/
+/** Binary files (a NUL byte in their first 8 KB) are skipped; every other tracked file is read as text. */
+const binary = (text: string): boolean => text.slice(0, 8192).includes('\0')
 
 export function leftovers(files: string[], read: (file: string) => string): string[] {
   return files.filter((file) => {
-    if (file in ALLOWED || !TEXT.test(file)) return false
+    if (file in ALLOWED) return false
     const text = read(file)
-    if (!LEFTOVER.some((pattern) => pattern.test(text))) return false
-    return !(file.startsWith('docs/') && text.split('\n', 12).some((line) => line.startsWith(HISTORICAL)))
+    if (binary(text) || !LEFTOVER.some((pattern) => pattern.test(text))) return false
+    const marked = text.split('\n', 12).some((line) => line.startsWith(HISTORICAL) || line.startsWith(PARTLY_HISTORICAL))
+    return !(file.startsWith('docs/') && marked)
   })
 }
 
@@ -40,13 +46,25 @@ it('no tracked file names Mousse ID outside the allowed ones', () => {
   expect(leftovers(files, (file) => readFileSync(join(ROOT, file), 'utf8'))).toEqual([])
 })
 
-it('catches a new mention, and leaves ordinary words and marked history alone', () => {
+it('catches a new mention in any text file, and leaves ordinary words, marked history and binaries alone', () => {
   const texts: Record<string, string> = {
     'src/a.ts': '// Sign in with Mousse ID',
     'src/b.ts': 'const mousseId = 1',
     'src/c.ts': '// Mousse identified the sender',
     'docs/plans/old.md': `${HISTORICAL} It is history.\n\nMousse ID did this.`,
-    'docs/net/new.md': 'Mousse ID does this.'
+    'docs/net/new.md': 'Mousse ID does this.',
+    'docs/plans/current.md': `${PARTLY_HISTORICAL}; the rest of this document is current.\n\nMousse ID did this.`,
+    'native/input-helper/src/main.rs': '// Sign in with Mousse ID',
+    'scripts/xdev-e2e/Dockerfile': 'ENV MOUSSE_ID_ORIGIN=x',
+    'src/tool.mts': 'const mousseId = 1',
+    'assets/icon.png': '\0PNG Mousse ID'
   }
-  expect(leftovers(Object.keys(texts), (file) => texts[file])).toEqual(['src/a.ts', 'src/b.ts', 'docs/net/new.md'])
+  expect(leftovers(Object.keys(texts), (file) => texts[file])).toEqual([
+    'src/a.ts',
+    'src/b.ts',
+    'docs/net/new.md',
+    'native/input-helper/src/main.rs',
+    'scripts/xdev-e2e/Dockerfile',
+    'src/tool.mts'
+  ])
 })

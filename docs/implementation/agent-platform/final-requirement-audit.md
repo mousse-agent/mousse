@@ -1,4 +1,4 @@
-> Historical: Mousse ID was removed. This note describes it as it was; Mousse Plus replaces it.
+> Note: Mousse ID was removed; Mousse Plus replaces it. Passages about Mousse ID below are historical; the rest of this document is current.
 
 # Agent platform requirement audit
 
