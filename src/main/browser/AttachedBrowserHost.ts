@@ -20,6 +20,7 @@ import type { InAppBrowserActivity, InAppBrowserCursor, InAppBrowserTabCommand, 
 import { botTabPage } from '../../shared/browser/host'
 import { incognitoThreads } from '../incognitoThreads'
 import { incognitoKeyOfGuest } from './incognitoSessions'
+import { incognitoBrowserPartition } from '../../shared/browser/remoteTabs'
 
 /** How wide the chat's preview picture of a bot's tab is, at most (`captureTab`). */
 const THUMBNAIL_WIDTH = 480
@@ -248,7 +249,9 @@ export class AttachedBrowserHost {
     const guestHandle = wrapElectronWebContents(guest)
     host.registry.registerGuest({ guest: guestHandle, owner: wrapElectronWebContents(sender),
       profileId: binding.profileId, profileEpoch: String(binding.epoch), uiTabId: record.uiTabId,
-      thread: threadId ? { kind: 'thread', threadId } : { kind: 'unbound' }, ...(botPartition ? { botPartition } : {}) })
+      thread: threadId ? { kind: 'thread', threadId } : { kind: 'unbound' }, ...(botPartition ? { botPartition } : {}),
+      // An incognito chat's tab is checked against its chat's own session, never the profile's.
+      ...(incognitoKey ? { incognitoPartition: incognitoBrowserPartition(binding.profileId, incognitoKey) } : {}) })
     // The person's clicks, wheels and keys in the page and their own navigations: never a script in the page.
     record.stopActivity.push(
       guestHandle.onUserInput?.((kind) => record.activity.noteUserInput('guest', kind)) ?? (() => {}),
