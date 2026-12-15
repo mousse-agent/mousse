@@ -9,7 +9,7 @@ import { EngineClient } from '../../src/mms/netEngine/session/client'
 import { EngineHost } from '../../src/mms/netEngine/session/host'
 import { Channel, type EngineLabel } from '../../src/mms/netEngine/session/transport'
 import type { EngineMessage } from '../../src/mms/netEngine/session/frame'
-import { fakeLink } from './fakeLink'
+import { fakeLink, helloFirst } from './fakeLink'
 
 const BOT_STREAM = 'stm_bot_feed' as StreamId
 const THREAD_STREAM = 'stm_thread' as StreamId
@@ -46,6 +46,7 @@ function pair(refusal?: Error) {
     botStream: (stream: StreamId) => stream === BOT_STREAM,
     callMethod: () => 'bots.get'
   } as never)
+  helloFirst(link.outbound)
   const client = new EngineClient(link.outbound, { store: store as never, verify: () => undefined })
   return { link, client, dispatched, read }
 }

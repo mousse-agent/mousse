@@ -26,6 +26,7 @@ import { EngineClient } from '../../src/mms/netEngine/session/client'
 import { EngineHost, type EngineHostPort } from '../../src/mms/netEngine/session/host'
 import { engineLimits } from '../../src/mms/netEngine/limits'
 import type { EngineConnection, EngineLabel, EngineStream } from '../../src/mms/netEngine/session/transport'
+import { helloFirst } from './fakeLink'
 import { SEND_READ_BYTES, sendWithValues, valueOfFile, type SendDeps } from '../../src/mms/bridge/routed/sendUpload'
 import { botSendMethod } from '../../src/mms/bridge/remote/RemoteBots'
 import { copyBotAttachments } from '../../src/mms/bots/chat/attachments'
@@ -257,6 +258,7 @@ function owner(dir: string) {
     stagedWrite: (who, request, events) => staging.beginWrite(who.node, request.stage, request.offset, request.bytes, undefined, events)
   }
   new EngineHost(link.inbound, port as EngineHostPort)
+  helloFirst(link.outbound)
   const client = new EngineClient(link.outbound, { store: {} as never, verify: () => undefined })
   return { staging, client, caller }
 }

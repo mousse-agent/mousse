@@ -4,11 +4,12 @@
  * network would. A reset drops what was written and not yet delivered, as a QUIC reset abandons unacknowledged data. Every message written is decoded and recorded, so a test can list what crossed.
  */
 import type { NodeId } from '../../src/shared/net'
-import { MessageReader } from '../../src/mms/netEngine/session/frame'
-import type {
-  EngineConnection,
-  EngineLabel,
-  EngineStream
+import { MessageReader, encodeMessage } from '../../src/mms/netEngine/session/frame'
+import {
+  Channel,
+  type EngineConnection,
+  type EngineLabel,
+  type EngineStream
 } from '../../src/mms/netEngine/session/transport'
 
 export interface CrossedMessage {
@@ -152,12 +153,15 @@ export function fakeLink(options: {
   ownerOnCaller: NodeId
   callerOnOwner: NodeId
   grant: string
+  /** The caller's endpoint, as the owner's inbound connection reports it. */
   endpoint: string
+  /** The owner's endpoint, as the caller's outbound connection reports it; none by default. */
+  ownerEndpoint?: string
   crossed?: CrossedMessage[]
 }): { outbound: EngineConnection; inbound: EngineConnection; crossed: CrossedMessage[]; cut(reason?: string): void } {
   const crossed = options.crossed ?? []
   const id = `link-${++count}`
-  const outbound = new FakeConnection(id, options.ownerOnCaller, 'outbound', 'caller', crossed)
+  const outbound = new FakeConnection(id, options.ownerOnCaller, 'outbound', 'caller', crossed, undefined, options.ownerEndpoint)
   const inbound = new FakeConnection(
     id,
     options.callerOnOwner,
@@ -170,4 +174,43 @@ export function fakeLink(options: {
   outbound.other = inbound
   inbound.other = outbound
   return { outbound, inbound, crossed, cut: (reason = 'link_lost') => outbound.close(reason) }
+}
+
+/**
+ * Says a plain hello on `connection` (the calling side) and waits for the answer: the owner serves nothing else on a
+ * connection before its hello is done (`EngineHost`'s gate).
+ */
+export function sayHello(connection: EngineConnection, name = 'test'): Promise<void> {
+  const channel = new Channel(connection.open('mousse.hello'))
+  return new Promise<void>((resolve, reject) => {
+    channel.onMessage((message) => {
+      if (message.header.t === 'hello') resolve()
+      else reject(new Error(`hello refused: ${JSON.stringify(message.header)}`))
+    })
+    channel.onEnd((reason) => reject(new Error(`hello ended: ${reason ?? ''}`)))
+    channel.send({ t: 'hello', proto: 1, name, features: [] })
+  })
+}
+
+/** `sayHello` without waiting: streams opened after it wait at the owner until the hello is done. */
+export function helloFirst(connection: EngineConnection): void {
+  void sayHello(connection).catch(() => undefined)
+}
+
+/**
+ * For a host built on a hand-made connection (`onStream` captured as `accept`): hands it a `mousse.hello` stream with a
+ * plain hello, which opens its gate. What the host answers is dropped.
+ */
+export function acceptHello(accept: (stream: EngineStream) => void): void {
+  let deliver: ((bytes: Uint8Array) => void) | undefined
+  accept({
+    label: 'mousse.hello',
+    write: () => undefined,
+    end: () => undefined,
+    reset: () => undefined,
+    ready: () => Promise.resolve(),
+    onData: (listener: (bytes: Uint8Array) => void) => void (deliver = listener),
+    onEnd: () => undefined
+  } as unknown as EngineStream)
+  deliver?.(encodeMessage({ t: 'hello', proto: 1, name: 'test', features: [] }))
 }

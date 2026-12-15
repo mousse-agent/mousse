@@ -1,6 +1,7 @@
 import { createPublicKey, randomBytes, verify } from 'node:crypto'
 import { computerIdOf, hasSmallOrder } from '../identity/computer'
-import type { ComputerId } from '../../shared/ref'
+import { isComputerId, type ComputerId } from '../../shared/ref'
+import type { NodeId } from '../../shared/net'
 
 /**
  * The computer proof of `mousse.hello` (`docs/plans/computer-ids.md`, "Proving an id: the hello"). Each side signs the
@@ -35,13 +36,13 @@ export interface ProofTranscript {
 
 /**
  * T for `role`: the label, then each field in the plan's order, then the role; every item framed by its byte length as
- * a 4-byte big-endian number. Strings are UTF-8. `test-vectors/computer-proof.json` pins the bytes for the phone.
+ * a 4-byte big-endian number. Strings are UTF-8; endpoints in lowercase, as each side may hold one in its own case. `test-vectors/computer-proof.json` pins the bytes for the phone.
  */
 export function proofTranscript(fields: ProofTranscript, role: ProofRole): Buffer {
   const items: Uint8Array[] = [
     Buffer.from(PROOF_LABEL, 'utf8'),
-    Buffer.from(fields.initiatorEndpoint, 'utf8'),
-    Buffer.from(fields.responderEndpoint, 'utf8'),
+    Buffer.from(fields.initiatorEndpoint.toLowerCase(), 'utf8'),
+    Buffer.from(fields.responderEndpoint.toLowerCase(), 'utf8'),
     Buffer.from(fields.initiatorComputer, 'utf8'),
     Buffer.from(fields.responderComputer, 'utf8'),
     fields.initiatorChallenge,
@@ -89,6 +90,12 @@ export type ProofRefusal =
   | 'own_id'
   /** The pairing was proven earlier by another computer. */
   | 'computer_changed'
+  /** Another serving pairing here is proven by the same computer (two endpoints say they are one computer). */
+  | 'computer_taken'
+  /** The pairing was proven before, and this hello carries no proof: never downgraded to an unproven one. */
+  | 'proof_required'
+  /** The proof fields are there but not well formed, or out of order. */
+  | 'malformed'
 
 /**
  * Checks the other side's proof: its key hashes to its claimed id, the id is not this computer's, the row's pinned
@@ -124,6 +131,67 @@ export function checkProof(input: {
     good = false
   }
   return good ? { ok: true, computer: claimed } : { ok: false, reason: 'bad_proof' }
+}
+
+/** This computer's side of a proof: its id and key, its endpoint, and a way to sign that keeps the key private. */
+export interface ProofSelf {
+  computer: ComputerId
+  computerKey: Uint8Array
+  sign(data: Uint8Array): Uint8Array
+}
+
+/** What a session needs from the pairing's row and `computers.ts` to prove and check a hello. */
+export interface HelloProofPort {
+  /** This computer's id and key; undefined while it has none (its key file is missing): it says a plain hello. */
+  self(): ProofSelf | undefined
+  /** This computer's own endpoint (the helper's identity), for T. */
+  endpoint(): string | undefined
+  /** The pairing's row: its own enrollment, and the computer that proved it before, if any. */
+  row(pairing: NodeId): { ownEnrollment: string; pinned?: ComputerId } | undefined
+  /** The other side proved `computer`: pins it (and records the aliases at the first proof), or says why not. */
+  proven(pairing: NodeId, computer: ComputerId, name?: string): ProofRefusal | undefined
+  /** A check failed: the row is marked with the reason Devices shows. */
+  refused(pairing: NodeId, reason: ProofRefusal, computer?: ComputerId): void
+}
+
+/** The proof fields a hello carries (`computer`, `computerKey`, `challenge`, `enrollment`). */
+export function helloProofFields(self: ProofSelf, challenge: Uint8Array, mine: string): Record<string, unknown> {
+  return {
+    computer: self.computer,
+    computerKey: Buffer.from(self.computerKey).toString('base64url'),
+    challenge: Buffer.from(challenge).toString('base64url'),
+    enrollment: { mine, yours: null }
+  }
+}
+
+export interface HelloProof {
+  computer: ComputerId
+  computerKey: Buffer
+  challenge: Buffer
+  mine: Buffer
+  yours: Buffer | null
+}
+
+/**
+ * The proof fields of a hello: undefined when it carries none (a build from before proofs), `malformed` when some are
+ * there but not all, or not well formed.
+ */
+export function readHelloProof(header: Record<string, unknown>): HelloProof | 'malformed' | undefined {
+  if (header.computer === undefined && header.computerKey === undefined && header.challenge === undefined) return undefined
+  const enrollment = header.enrollment as { mine?: unknown; yours?: unknown } | undefined
+  const computer = header.computer
+  const computerKey = fixedBytes(header.computerKey, 32)
+  const challenge = fixedBytes(header.challenge, CHALLENGE_BYTES)
+  const mine = fixedBytes(enrollment?.mine, ENROLLMENT_BYTES)
+  const yours = enrollment?.yours === null || enrollment?.yours === undefined ? null : fixedBytes(enrollment.yours, ENROLLMENT_BYTES)
+  if (typeof computer !== 'string' || !isComputerId(computer) || !computerKey || !challenge || !mine || yours === undefined)
+    return 'malformed'
+  return { computer, computerKey, challenge, mine, yours }
+}
+
+/** An Ed25519 signature's bytes on the wire (`proof`). */
+export function readProof(value: unknown): Buffer | undefined {
+  return fixedBytes(value, 64)
 }
 
 /** The order of the Ed25519 base point: 2^252 + 27742317777372353535851937790883648493. */

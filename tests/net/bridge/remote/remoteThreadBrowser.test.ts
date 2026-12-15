@@ -17,7 +17,7 @@ import { EngineSessions } from '../../../../src/mms/netEngine/sessions'
 import { releaseUnservedViews } from '../../../../src/mms/netEngine/NetEngineService'
 import { classOf } from '../../../../src/mms/netEngine/helper/connections'
 import type { EngineCaller } from '../../../../src/mms/net/contracts'
-import { fakeLink } from '../../../netEngine/fakeLink'
+import { fakeLink, helloFirst } from '../../../netEngine/fakeLink'
 
 const THREAD = 'thread-1'
 /** Another thread the device sees, whatever becomes of `THREAD`. */
@@ -92,6 +92,7 @@ function setup(options: { serves?: boolean; paintsFirst?: boolean } = {}) {
   const viewerNode = newId('node') as NodeId
   const ownerNode = newId('node') as NodeId
   const link = fakeLink({ ownerOnCaller: ownerNode, callerOnOwner: viewerNode, grant: '1', endpoint: 'e' })
+  helloFirst(link.outbound)
   const caller = { source: 'engine', node: viewerNode, role: 'owner', grant: '1', endpoint: 'e' } as unknown as EngineCaller
   // What the routed checks say of the device: it may watch the thread's browser, and use it.
   const access = { watch: true, use: true, shared: true }
@@ -111,6 +112,7 @@ function setup(options: { serves?: boolean; paintsFirst?: boolean } = {}) {
   // The engine host of the thread's computer: a thread view's stream is handed over, anything else is its own.
   const port = {
     caller: () => caller,
+    name: () => 'Owner',
     ...(options.serves === false ? {} : { threadview: (who: EngineCaller, channel: Parameters<NonNullable<EngineHostPort['threadview']>>[1]) => host.accept(who, channel) })
   } as unknown as EngineHostPort
   new EngineHost(link.inbound, port)

@@ -20,6 +20,7 @@ export const NET_ENGINE_LOCAL_METHODS = [
   'netEngine.address.add',
   'netEngine.plus.signIn',
   'netEngine.plus.cancel',
+  'netEngine.plus.code',
   'netEngine.plus.refresh',
   'netEngine.plus.signOut',
   'netEngine.removeEverywhere.plan',
@@ -644,8 +645,15 @@ export interface NetEnginePlus {
   configured: boolean
   /** This computer is signed in to Plus. */
   linked: boolean
-  /** Sign-in in progress: the code to type on the Plus website, and where. */
-  link?: { userCode: string; verifyUrl: string; expiresAt: number }
+  /**
+   * Sign-in in progress: the code to type on the Plus website, and where; or, with `browserUrl`, the page that
+   * finishes it in the browser and hands the code back (a newer Plus), where the user types no code.
+   */
+  link?: { userCode: string; verifyUrl: string; expiresAt: number; browserUrl?: string }
+  /** The account email the last sign-in through the browser joined, when Plus named it. */
+  linkedAccount?: string
+  /** Plus refused the last code handed back for this sign-in (`plus.link` `code_rejected`). */
+  codeRejected?: boolean
   /** How the last sign-in ended: `approved`, `denied`, `expired`, `gone` (start again) or `unlinked`. */
   linkResult?: string
   /** `active`, `past_due`, `cancelled` or `none`. */
@@ -768,6 +776,11 @@ export interface NetEngineStatus {
   /** This computer as Let a device in shows it: its name and short device id, for a person to compare. */
   me?: { name: string; device: string }
   devices: NetEngineDevice[]
+  /**
+   * One computer id proven from two endpoints at once (a copied profile): the newer pairing (`refused`) is not used for
+   * it, and Devices says "Two computers say they are <name>". Start as a new computer on one of them fixes it.
+   */
+  computerConflicts?: Array<{ computer: string; name: string; holder?: string; refused: string; at: number }>
   /** Computers waiting for Yes or No. */
   approvals: NetEngineApproval[]
   /** Paired computers asking to use this one too (the other direction of a one-way pairing). */
