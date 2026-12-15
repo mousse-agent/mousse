@@ -19,6 +19,13 @@ export interface PanelStripTab {
   closable: boolean
   /** Delete closes it from the keyboard (a file, a document): a terminal or a page is never closed by a stray key. */
   closesWithDelete?: boolean
+  /**
+   * The keys only move focus to it; Enter or a click chooses it (a shared page, whose Show asks its host and changes
+   * the page the agent follows: not one per arrow press).
+   */
+  manual?: boolean
+  /** Choosing it does nothing now (its host does not offer it, or is busy): still listed, still closable. */
+  disabled?: boolean
   /** Unsaved edits: a dot after the name. */
   dirty?: boolean
   /** Who has the page: "You" or the bot's name. */
@@ -129,7 +136,7 @@ export function PanelTabStrip<T extends PanelStripTab>({ tabs, label, onSelect, 
       event.preventDefault()
       const tab = tabs[target]!
       closingKey.current = null
-      onSelect(tab)
+      if (!tab.disabled && !tab.manual) onSelect(tab)
       tabSelect(tab.key)?.focus()
     } else if (event.key === 'Delete' && tabs[index]!.closable && tabs[index]!.closesWithDelete) {
       event.preventDefault()
@@ -160,11 +167,12 @@ export function PanelTabStrip<T extends PanelStripTab>({ tabs, label, onSelect, 
               type="button"
               className="main-view-tab-select"
               aria-current={tab.selected ? 'page' : undefined}
+              aria-disabled={tab.disabled || undefined}
               aria-label={tab.detail ? name : undefined}
               title={tab.title ?? tab.label}
               draggable={Boolean(tab.onDragStart)}
               onDragStart={tab.onDragStart}
-              onClick={() => { closingKey.current = null; onSelect(tab) }}
+              onClick={() => { closingKey.current = null; if (!tab.disabled) onSelect(tab) }}
               onKeyDown={(event) => onTabKeyDown(event, index)}
             >
               <Icon size={14} strokeWidth={2} className="main-view-tab-icon" />

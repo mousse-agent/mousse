@@ -25,7 +25,7 @@ import { botSetupBlock } from './botSetup'
 import { botBrowserTabs, botHasNativeBrowser, botLastTabClosed, botTabHolderLabel } from '../../lib/botNativeBrowser'
 import './botTabHandover.css'
 import { BrowserDockSlot } from '../BrowserDock'
-import { closeThreadBrowser, threadBrowserClosable, ThreadBrowserPane } from '../browser/ThreadBrowserView'
+import { closeSharedBrowserPage, closeThreadBrowser, showSharedBrowserPage, threadBrowserClosable, ThreadBrowserPane, useStartedBrowserPages } from '../browser/ThreadBrowserView'
 import { BotFilePane, fileActions, useBotFiles } from './BotFiles'
 import { BotRemoteFiles } from './BotRemoteFiles'
 import type { WatchedBrowserFullScreen } from '../browser/WatchedBrowserPane'
@@ -559,6 +559,10 @@ export function BotSidePanel({ bot, state, browser, folder, file, opened = 0, on
   const pages = native ? [] : botBrowserPages(browser, blocked)
   const shownPage = pages.find((page) => page.id === browser?.tabId)?.id ?? pages[0]?.id
   const threadView = useThreadBrowserStore((s) => (shownThread ? s.views[shownThread] : undefined))
+  // The pages of the started threads' browsers whose host lists them (`sharedBrowserPages`, the mapping the thread's
+  // own panel uses): each a tab of this strip. Read as their list changes, never at the pictures' pace.
+  const startedIds = useMemo(() => tabs.map((thread) => thread.threadId), [tabs])
+  const startedPages = useStartedBrowserPages(startedIds)
 
   // A Terminal tab is named by the computer its terminal runs on.
   const terminals = useBotTerminals((s) => s.terminals)
@@ -698,15 +702,26 @@ export function BotSidePanel({ bot, state, browser, folder, file, opened = 0, on
       })
       : [{ key: `panel:${tab.id}`, label: 'Browser', icon: Globe, browser: true, selected: front && shownThread === null,
         select: () => { state.select(tab.id); setChosen(OWN_BROWSER) }, close: () => state.closeTab(tab.id) }]
-    const threads = tabs.map((thread): StripItem => ({
-      key: `thread:${thread.threadId}`, label: thread.title, title: `${thread.title}: the agent's browser`, icon: Bot, browser: true,
-      selected: front && shownThread === thread.threadId,
-      select: () => { state.select(tab.id); setChosen(thread.threadId) },
-      // The owner closes the browser a thread the bot started left open, whichever of its turns opened it.
-      ...(closableIds.split('\n').includes(thread.threadId)
-        ? { close: () => void closeThreadBrowser(thread.threadId) }
-        : {})
-    }))
+    const threads = tabs.flatMap((thread, index): StripItem[] => {
+      const pages = startedPages[index] ?? []
+      // A host that lists its pages: one tab per page, as in the thread's own panel, named by page and by thread.
+      if (pages.length) return pages.map((page) => ({
+        key: `thread:${thread.threadId}:${page.tabId}`, label: page.label, title: `${page.title}\n${thread.title}: the agent's browser`, icon: Bot, browser: true,
+        detail: thread.title,
+        selected: front && shownThread === thread.threadId && page.current,
+        select: () => { state.select(tab.id); setChosen(thread.threadId); showSharedBrowserPage(thread.threadId, page.tabId, false) },
+        ...(page.closable ? { close: () => closeSharedBrowserPage(thread.threadId, page.tabId) } : {})
+      }))
+      return [{
+        key: `thread:${thread.threadId}`, label: thread.title, title: `${thread.title}: the agent's browser`, icon: Bot, browser: true,
+        selected: front && shownThread === thread.threadId,
+        select: () => { state.select(tab.id); setChosen(thread.threadId) },
+        // The owner closes the browser a thread the bot started left open, whichever of its turns opened it.
+        ...(closableIds.split('\n').includes(thread.threadId)
+          ? { close: () => void closeThreadBrowser(thread.threadId) }
+          : {})
+      }]
+    })
     return [...own, ...threads]
   })
 

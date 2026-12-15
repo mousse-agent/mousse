@@ -13,6 +13,7 @@ import { BotPanelSlot } from './bots/BotPanelSlot'
 import { onFileLinkHeld } from '../services/fileLinks'
 import { surfaceTabItems } from '../lib/surfaces'
 import { OpenSurfacePicker } from './OpenSurfaceMenu'
+import { SharedPagePickerRow, useSharedBrowserPages } from './browser/ThreadBrowserView'
 import { ComputerSurfaceNote } from './ComputerSurfaceNote'
 import { panelOwnerKey, useExtensionsStore } from '../stores/extensionsStore'
 import { ExtensionPanelView } from './extensions/ExtensionPanelView'
@@ -72,6 +73,8 @@ export function MainViewPanel({ open = true, closing = false, botTarget = null }
   const threadRemote = useAppStore((s) => Boolean(activeThreadId && s.threads.find((thread) => thread.id === activeThreadId)?.node))
   const extensionPanels = activeThreadId ? ownerPanelTabs('thread', activeThreadId, panelSessions, installedExtensions, profilePanelOwners) : []
   useExtensionPanelSummons()
+  // The thread browser's pages on its host are Browser tabs too: a panel with only those is not empty.
+  const sharedPages = useSharedBrowserPages(activeThreadId)
   const items = surfaceTabItems({
     files: workspace?.openPaths,
     opened,
@@ -79,6 +82,7 @@ export function MainViewPanel({ open = true, closing = false, botTarget = null }
     browsers: browsers.filter((tab) => tab.ownerThreadId === activeThreadId || tab.ownerThreadId === null),
     documents,
     ...(openSubagent ? { openSubagent: { id: openSubagent.id, title: openSubagent.title } } : {}),
+    sharedPages,
     extensionPanels
   })
   // A thread without surfaces shows the picker, but every thread's terminals and
@@ -108,7 +112,7 @@ export function MainViewPanel({ open = true, closing = false, botTarget = null }
 
   const transientPanel = (() => {
     if (!mainAreaOpen || overlayOpen || botTarget) return null
-    if (empty) return <OpenSurfacePicker />
+    if (empty) return <OpenSurfacePicker>{activeThreadId && <SharedPagePickerRow threadId={activeThreadId} />}</OpenSurfacePicker>
     switch (mainView) {
       case 'git': return <ChangesPanel />
       case 'pullRequest': return <PullRequestPanel />
