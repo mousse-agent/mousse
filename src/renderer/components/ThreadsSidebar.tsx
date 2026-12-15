@@ -1203,7 +1203,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
   const workingShown = contentView === 'threads' && workingOpen && workingRows.length > 0 && feedRows.length > 0
   const { crowded: workingCrowded, full: workingFull } = useWorkingCrowded(asideRef, workingShown)
   const sectionFocus = useSectionFocus(asideRef, workingShown && workingCrowded, openedSection)
-  const workingPeek = useWorkingPeek(asideRef, workingShown && workingCrowded)
+  const { peek: workingPeek, reach: workingReach } = useWorkingPeek(asideRef, workingShown && workingCrowded)
 
   const threadProjectColors = useThreadProjectColors()
   const hueByGroup = useMemo(
@@ -2201,6 +2201,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
       width: threadsSidebarWidth,
       ...(workingPeek === null ? {} : { '--working-peek': `${workingPeek}px` }),
       ...(workingFull === null ? {} : { '--working-full': `${workingFull}px` }),
+      ...(workingReach === null ? {} : { '--working-reach': `${workingReach}px` }),
     } as CSSProperties}>
 
       <div className="threads-sidebar-tabs-row">

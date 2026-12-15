@@ -7,7 +7,7 @@
 import { act, createElement, useRef } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { HOVER_REST_MS, KEEP_OUT_PX, SETTLE_MS, sectionAt, useSectionFocus, useWorkingCrowded, useWorkingPeek, WORKING_PEEK_PX, type SidebarSection } from '../../src/renderer/components/threadsSidebarSectionFocus'
+import { HOVER_REST_MS, KEEP_OUT_PX, SETTLE_MS, sectionAt, useSectionFocus, useWorkingCrowded, useWorkingPeek, LIST_PEEK_PX, WORKING_PEEK_PX, type SidebarSection } from '../../src/renderer/components/threadsSidebarSectionFocus'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -213,8 +213,8 @@ it('measures again when the window changes height, and not while Working is clos
 // would otherwise leave an empty gap between its last thread and Working.
 function Peek() {
   const aside = useRef<HTMLElement>(null)
-  const peek = useWorkingPeek(aside, true)
-  return createElement('aside', { ref: aside, 'data-peek': String(peek) },
+  const { peek, reach } = useWorkingPeek(aside, true)
+  return createElement('aside', { ref: aside, 'data-peek': String(peek), 'data-reach': String(reach) },
     createElement('div', { className: 'threads-sidebar-scroll', id: 'peek-list' }),
     createElement('section', { className: 'threads-sidebar-working', id: 'peek-section' }))
 }
@@ -235,6 +235,8 @@ it('shrinks a crowded Working section only as far as the list needs, between a o
   window.innerHeight = 1000 // Working rests at 350px
   const long = measurePeek(2000)
   expect(long.peek()).toBe(String(WORKING_PEEK_PX))
+  // Grown, Working aims at the span less the list's one-row peek, where it will really stop.
+  expect(aside().getAttribute('data-reach')).toBe(String(700 - LIST_PEEK_PX))
   long.restore()
   const short = measurePeek(150) // three rows: 550px spare, more than Working shows at rest
   expect(short.peek()).toBe('350')

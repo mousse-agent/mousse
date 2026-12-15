@@ -824,14 +824,15 @@ html[data-theme='high-contrast'] .threads-sidebar-thread.threads-sidebar-card.pr
   transition: max-height 0.28s ease;
 }
 
-/* Grown only as far as its rows reach (useWorkingCrowded), so the slide ends where they end. */
+/* Grown only as far as its rows end (useWorkingCrowded) or the list's peek begins (useWorkingPeek), so the slide
+   aims where it will stop and eases out there instead of hitting a limit mid-slide. */
 .threads-sidebar[data-section-focus='working'] .threads-sidebar-working {
-  max-height: min(78%, var(--working-full, 78%));
+  max-height: min(78%, var(--working-full, 78%), var(--working-reach, 78%));
   /* It gives way before the list does (an open Archived also takes room), so the list keeps its peek below. */
   flex-shrink: 1;
 }
 
-/* The list takes only what Working leaves (no basis of its own, or a long list would make Working give up height in
+/* Keep `min-height` in step with LIST_PEEK_PX (threadsSidebarSectionFocus.ts). The list takes only what Working leaves (no basis of its own, or a long list would make Working give up height in
    proportion and end up shorter than at rest), and never drops below a peek of about one row, so there is always a
    row to point at to bring it back. */
 .threads-sidebar[data-section-focus='working'] .threads-sidebar-scroll {
