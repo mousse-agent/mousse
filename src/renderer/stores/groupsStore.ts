@@ -1,5 +1,12 @@
 import { create } from 'zustand'
-import type { ChannelInfo, GroupInfo, GroupsAdapter, GroupSummary } from '../../shared/groups'
+import type {
+  ChannelInfo,
+  GroupInfo,
+  GroupsAdapter,
+  GroupSummary,
+  GroupCreationAdapter,
+  GroupCreateRequest
+} from '../../shared/groups'
 
 export type GroupView = { group: GroupInfo; channel: ChannelInfo }
 export type Panel = 'group' | 'channel' | 'create' | 'access' | 'manage' | null
@@ -180,7 +187,16 @@ async function applyChange(api: GroupsAdapter, { group, channel }: GroupView, ch
   }
 }
 
+// A new connection always has a distinct identity, even when the port is reused.
+export type CreationSession = { port: GroupCreationAdapter }
 interface GroupsState {
+  creation: CreationSession | null
+  pendingCreation: GroupCreateRequest | null
+  openCreated(
+    groupId: string,
+    channelId: string | undefined,
+    current: () => boolean
+  ): Promise<boolean>
   profile: string | null
   connected: boolean
   online: boolean
@@ -202,6 +218,8 @@ interface GroupsState {
 }
 
 const initial = {
+  creation: null,
+  pendingCreation: null,
   connected: false,
   online: false,
   groups: [],
@@ -375,7 +393,12 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
     async connect(profile, port) {
       if (profile !== get().profile) return
       clear()
-      set({ ...initial, connected: !!port, expanded: new Set(prefs().expanded) })
+      set({
+        ...initial,
+        connected: !!port,
+        creation: port?.creation ? { port: port.creation } : null,
+        expanded: new Set(prefs().expanded)
+      })
       if (!port) return
       api = port
       const owner = session
@@ -409,6 +432,38 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
     },
     toggle(id) {
       expand(id, !get().expanded.has(id))
+    },
+    async openCreated(groupId, channelId, current) {
+      const port = api
+      if (!port || !current() || !groupId) return false
+      await get().refresh()
+      if (!current() || api !== port || !port.online()) return false
+      const group = get().groups.find((g) => g.groupId === groupId)
+      const general = group?.channels.find((c) => c.isGeneral)
+      if (
+        !group ||
+        group.role !== 'owner' ||
+        !general ||
+        (channelId !== undefined && channelId !== general.channelId)
+      )
+        return false
+
+      // Commit navigation only after both fresh reads agree with the receipt.
+      const token = read
+      const [info, detail] = await Promise.all([
+        port['groups.info']({ groupId }),
+        port['groups.channels.info']({ groupId, channelId: general.channelId })
+      ])
+      if (!current() || token !== read || !port.online()) return false
+      const view = checkDetails(group, general.channelId, info, detail)
+      const target = { groupId, channelId: general.channelId }
+      pendingTarget = null
+      navigation++
+      read++
+      prefs().last.set(groupId, general.channelId)
+      expand(groupId, true)
+      set({ view, target, panel: null, busy: false, error: null })
+      return true
     },
     async open(groupId, channelId, panel = null) {
       const group = get().groups.find((g) => g.groupId === groupId)

@@ -44,6 +44,7 @@ type Method<Input, Output> = (input: Input) => Promise<Output>
  * access changes and loss of connectivity. No fallback to local chat methods.
  */
 export interface GroupsAdapter {
+  creation?: GroupCreationAdapter
   online(): boolean
   subscribe(invalidate: () => void): () => void
   'groups.list': Method<{ cursor?: string }, { groups: GroupSummary[]; next?: string }>
@@ -61,4 +62,59 @@ export interface GroupsAdapter {
   >
   'groups.channels.posting': Method<Edit & Channel & { adminsOnly: boolean }, Revision>
   'groups.channels.mute': Method<Channel & Operation & { muted: boolean }, { muted: boolean }>
+}
+
+export type GroupDestination = 'hosted' | { serverHandle: string }
+export type GroupCreateRequest = {
+  opId: string
+  target: GroupDestination
+  name: string
+  displayName: string
+  projectId?: string
+  agentIds?: string[]
+}
+
+export type ServerCandidate = {
+  candidateId: string
+  host: string
+  fingerprint: string
+  trust: 'verified' | 'unverified' | 'mismatch'
+  capabilities: string[]
+}
+
+export type CreationResult =
+  | { state: 'created'; groupId: string; channelId?: string }
+  | { state: 'pending' | 'retry' }
+  | { state: 'failed'; errorCode?: string }
+
+type CreationOperation = { operationId: string }
+type Prepared = { state: 'ready' } | { state: 'sign_in' } | { state: 'failed'; errorCode?: string }
+
+/**
+ * Optional, profile-local capability. The service binds reviewed candidates to
+ * opaque server handles and journals operations before sending them. Only an
+ * explicit retry status permits replay. Project and agent IDs stay local.
+ * Selected agents are suggestions until separate consent after creation.
+ */
+export interface GroupCreationAdapter {
+  displayName: string
+  // Consume private input once. Only the resulting one-use handle enters a request.
+  protectInput(value: string): string
+  'groups.prepare': Method<{ draftId: string; target: 'hosted' }, Prepared>
+  'groups.connect': Method<
+    { intent: 'create'; locator: 'server_link'; codeHandle: string },
+    ServerCandidate
+  >
+  'groups.confirm': Method<
+    CreationOperation &
+      (
+        | { decision: 'connect'; candidateId: string }
+        | { decision: 'sign_in'; codeHandle?: string }
+        | { decision: 'add_agents' }
+      ),
+    Prepared & { serverHandle?: string }
+  >
+  'groups.cancel': Method<CreationOperation, { state: 'cancelled' }>
+  'groups.create': Method<GroupCreateRequest, CreationResult>
+  'groups.status': Method<CreationOperation, CreationResult>
 }

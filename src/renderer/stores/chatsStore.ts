@@ -38,6 +38,7 @@ interface ChatsState {
   activate(profileId: string): void
   refresh(): Promise<void>
   openGroup(groupId: string, channelId?: string, panel?: Panel): Promise<void>
+  openCreatedGroup(groupId: string, channelId: string | undefined, active: () => boolean): Promise<boolean>
   openChat(chatId: string): Promise<void>
   openBot(botId: string): Promise<void>
   create(input: ChatCreateInput): Promise<void>
@@ -135,6 +136,17 @@ export const useChatsStore = create<ChatsState>((set, get) => ({
     useAppStore.getState().setSidebarMode('chats')
     set({ activeChatId: null, activeBotId: null, openingBotId: null, botThread: null, conversation: null, error: null, errorSource: null, loading: false })
     await groups.open(groupId, channelId, panel)
+  },
+  async openCreatedGroup(groupId, channelId, active) {
+    const groups = useGroupsStore.getState()
+    const choice = beginChoice()
+    const current = () => active() && choice === selection && groups.profile === get().profileId
+    if (!groups.creation || !current() || !await confirmNavigation()) return false
+    if (!await groups.openCreated(groupId, channelId, current) || !current()) return false
+    useAppStore.getState().setChatsSidebarSectionCollapsed('groups', false)
+    useAppStore.getState().setSidebarMode('chats')
+    set({ activeChatId: null, activeBotId: null, openingBotId: null, botThread: null, conversation: null, error: null, errorSource: null, loading: false })
+    return true
   },
   async openChat(chatId) {
     const owner = epoch, choice = beginChoice()
