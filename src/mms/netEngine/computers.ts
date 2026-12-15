@@ -1,6 +1,6 @@
 import type { NodeId } from '../../shared/net'
 import type { ComputerId, Ref } from '../../shared/ref'
-import type { EnginePeerStore } from './store'
+import { isServingState, type EnginePeerStore } from './store'
 
 /** Why a reference cannot be opened: the closed set of "Honest failures" (`docs/plans/computer-ids.md`, rule 9). */
 export type ResolveReason = 'deleted_here' | 'offline' | 'needs_pairing' | 'removed' | 'unknown_computer' | 'not_found'
@@ -37,7 +37,7 @@ export interface ComputerConflict {
   computer: ComputerId
   name: string
   /** The serving pairing proven by the computer, which keeps it. */
-  holder?: NodeId
+  holder: NodeId
   /** The pairing whose proof of the same computer was refused (`computer_taken`). */
   refused: NodeId
   at: number
@@ -113,9 +113,13 @@ export class EngineComputers {
       return context.deletedHere?.(ref.id) ? this.failed('deleted_here', ref.computer) : { outcome: 'here' }
     const pairing = this.pairingOf(ref.computer)
     if (pairing) return context.online(pairing) ? { outcome: 'pairing', pairing } : this.failed('offline', ref.computer)
-    const rows = this.peers.rowsOfComputer(ref.computer)
-    if (rows.some((row) => row.state === 'key_replaced')) return this.failed('needs_pairing', ref.computer)
-    if (rows.length || this.peers.knownComputer(ref.computer)) return this.failed('removed', ref.computer)
+    // The newest pairing decides; a retired one never outranks a newer one. A key-replaced pairing needs pairing again
+    // only while the computer has not been proven since it was retired (a newer pairing since, even one swept, proved it).
+    const newest = this.peers.rowsOfComputer(ref.computer).at(-1)
+    const known = this.peers.knownComputer(ref.computer)
+    if (newest?.state === 'key_replaced' && (known?.lastSeen ?? 0) <= (newest.retiredAt ?? newest.pairedAt))
+      return this.failed('needs_pairing', ref.computer)
+    if (newest || known) return this.failed('removed', ref.computer)
     return this.failed('unknown_computer', ref.computer)
   }
 
@@ -131,17 +135,14 @@ export class EngineComputers {
   conflicts(): ComputerConflict[] {
     return this.peers
       .all()
-      .filter((row) => row.state !== 'removed' && row.proofRefused?.reason === 'computer_taken' && row.proofRefused.computer)
-      .map((row) => {
+      // Two live claims at once: the refused pairing still serves, and so does the one holding the computer. A retired
+      // or removed pairing claims nothing.
+      .filter((row) => isServingState(row.state) && row.proofRefused?.reason === 'computer_taken' && row.proofRefused.computer)
+      .flatMap((row) => {
         const computer = row.proofRefused!.computer!
         const holder = this.pairingOf(computer)
-        return {
-          computer,
-          name: this.nameOf(computer),
-          ...(holder ? { holder } : {}),
-          refused: row.localId,
-          at: row.proofRefused!.at
-        }
+        if (!holder || holder === row.localId) return []
+        return [{ computer, name: this.nameOf(computer), holder, refused: row.localId, at: row.proofRefused!.at }]
       })
   }
 

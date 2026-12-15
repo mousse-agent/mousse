@@ -336,6 +336,11 @@ export class EnginePeerStore {
       db.database.exec(
         'CREATE TABLE IF NOT EXISTS known_computers(computer TEXT PRIMARY KEY,name TEXT NOT NULL,last_seen INTEGER NOT NULL) STRICT'
       )
+      // A store from before the table: every computer already proven here is known by its newest pairing's name, so
+      // removing it before its next hello still leaves its name. Its time is that pairing's, not a later proof's.
+      db.database.exec(
+        'INSERT OR IGNORE INTO known_computers SELECT computer,name,paired_at FROM net_engine_peers WHERE computer IS NOT NULL ORDER BY paired_at DESC,rowid DESC'
+      )
     })
   }
 
@@ -733,11 +738,22 @@ export class EnginePeerStore {
   }
 
   /** Every row, in any state, a computer proved (`computers.ts` only): a removed or key-replaced one keeps its computer. */
-  rowsOfComputer(computer: ComputerId): Array<{ localId: NodeId; state: EnginePeerState; name: string }> {
+  rowsOfComputer(
+    computer: ComputerId
+  ): Array<{ localId: NodeId; state: EnginePeerState; name: string; pairedAt: number; retiredAt?: number }> {
     return this.db.database
-      .prepare('SELECT local_id,state,name FROM net_engine_peers WHERE computer=? ORDER BY paired_at')
+      .prepare('SELECT local_id,state,name,paired_at,retired FROM net_engine_peers WHERE computer=? ORDER BY paired_at,rowid')
       .all(computer)
-      .map((row) => ({ localId: row.local_id as NodeId, state: row.state as EnginePeerState, name: String(row.name) }))
+      .map((row) => {
+        const retired = readRetired(row.retired)
+        return {
+          localId: row.local_id as NodeId,
+          state: row.state as EnginePeerState,
+          name: String(row.name),
+          pairedAt: Number(row.paired_at),
+          ...(retired ? { retiredAt: retired.at } : {})
+        }
+      })
   }
 
   /** A computer's display name and when it was last proven here (`computers.ts` only). */

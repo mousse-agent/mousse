@@ -146,7 +146,8 @@ describe('every outcome’s sentence', () => {
       sentence: "Deleted, or A desk doesn't share it with this device."
     })
     // Needs pairing: this computer's key was replaced, so the pairing never serves again.
-    c.peers.update(c.rows.get('A')!, { state: 'key_replaced' })
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    c.peers.retireForNewKey(Date.now())
     expect(c.computers.resolve(ref, { self: c.id, online })).toEqual({
       outcome: 'failed',
       reason: 'needs_pairing',
@@ -196,5 +197,58 @@ describe('one computer id proven from two endpoints', () => {
     expect(c.computers.conflicts()).toEqual([
       { computer: a.id, name: 'A desk', holder: c.rows.get('A'), refused: c.rows.get('A2'), at: expect.any(Number) }
     ])
+  })
+})
+
+describe('rows of one computer across a key replacement and a re-pair (review findings)', () => {
+  it('a copy refused before this computer’s key was replaced is no conflict once only the original pairs again (R1)', async () => {
+    const { a, c } = await three()
+    const copy = computer('A2', 'd'.repeat(64), { copyOf: a })
+    pairRows(copy, c)
+    await expect(hello(copy, c)).rejects.toMatchObject({ details: { reason: 'computer_taken' } })
+    expect(c.computers.conflicts()).toHaveLength(1)
+    // C's network key is replaced: every pairing it had is retired. Only the original A pairs with it again.
+    c.peers.retireForNewKey(Date.now() - 1000)
+    a.peers.prune(a.rows.get('C')!)
+    pairRows(a, c)
+    await hello(c, a)
+    expect(c.computers.pairingOf(a.id)).toBe(c.rows.get('A'))
+    expect(c.computers.conflicts()).toEqual([])
+  })
+
+  it('a computer proven before known_computers existed and removed before its next hello keeps its name (R2)', async () => {
+    const a = computer('A', 'a'.repeat(64)),
+      c = computer('C', 'c'.repeat(64))
+    pairRows(a, c)
+    // As a store from before the table left it: the pairing is pinned, and nothing is known of the computer.
+    c.computers.pin(c.rows.get('A')!, a.id)
+    c.db.database.exec('DELETE FROM known_computers')
+    // The upgrade opens the store again; then the computer is removed while offline, and swept at the next start.
+    const upgraded = new EnginePeerStore(c.db)
+    upgraded.prune(c.rows.get('A')!)
+    upgraded.sweep()
+    expect(new EngineComputers(upgraded).resolve({ computer: a.id, id: 'thread-1' }, { self: c.id, online })).toEqual({
+      outcome: 'failed',
+      reason: 'removed',
+      sentence: 'A row was removed from this device.'
+    })
+  })
+
+  it('a pairing made again after a key replacement, proven and then removed, is removed, not needing pairing (R3)', async () => {
+    const { a, c } = await three()
+    const ref = { computer: a.id, id: 'thread-1' }
+    // The key is replaced after the last proof, as it is: the retirement is the newest thing known of the pairing.
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    c.peers.retireForNewKey(Date.now())
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    expect(c.computers.resolve(ref, { self: c.id, online })).toMatchObject({ reason: 'needs_pairing' })
+    a.peers.prune(a.rows.get('C')!)
+    pairRows(a, c)
+    await hello(c, a)
+    c.peers.prune(c.rows.get('A')!)
+    expect(c.computers.resolve(ref, { self: c.id, online })).toMatchObject({ reason: 'removed', sentence: 'A desk was removed from this device.' })
+    // Still so once the startup sweep has taken the newer row.
+    c.peers.sweep()
+    expect(c.computers.resolve(ref, { self: c.id, online })).toMatchObject({ reason: 'removed' })
   })
 })
