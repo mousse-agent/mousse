@@ -8,6 +8,7 @@ import { UNKNOWN_COMPUTER_NAME, useComputersStore } from './computers'
 import type { ComposerWorkspace } from './newThread'
 import { remoteErrorMessage } from './remoteComputers'
 import { errorCodeOf } from './threadSetup'
+import { adoptIncognitoDraft } from './incognitoDrafts'
 
 /** Keep an asynchronous blank-composer creation from overriding later navigation. */
 export async function createComposerThread(deps: {
@@ -125,6 +126,12 @@ export async function prepareComposerThread(deps: {
   const createThread = () =>
     createComposerThread({
       ...deps,
+      // A new incognito chat's draft becomes the chat here, whichever send made it (the composer, a quick action): what
+      // its key holds, tabs and browser session included, moves to the chat before anything else sees the chat.
+      activate: (created) => {
+        if (workspace.incognito && workspace.incognitoDraft) adoptIncognitoDraft(workspace.incognitoDraft, created)
+        deps.activate(created)
+      },
       create: async () => expireThere(await deps.create(workspace.projectId, {
           worktreeEnabled: enabled,
           ...(deps.started ? { started: true } : {}),

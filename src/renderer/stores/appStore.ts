@@ -42,7 +42,9 @@ import { cursorIndex, parseCursor } from '../../shared/pageCursor'
 import { isThreadStarted } from '../../shared/threadTitle'
 import { withHeldModelPicks } from '../lib/modelPicks'
 import { incognitoGone, isIncognitoThread, noteIncognitoThreads, onIncognitoGone } from '../lib/incognitoIds'
-import { BLANK_INCOGNITO_OWNER, blankIncognitoDraft, isIncognitoTabOwner, tabSelectionKey, tabShownIn } from '../lib/incognitoTabs'
+import { isIncognitoTabOwner, tabSelectionKey, tabShownIn } from '../lib/incognitoTabs'
+import { composerKeyOf, shownIncognitoDraft, tabsKeyOf, type IncognitoDraft } from '../lib/composerKey'
+import { isIncognitoDraftKey } from '../../shared/incognitoChats'
 import { newIncognitoSessionKey } from '../../shared/browser/remoteTabs'
 import { tabFollowing, type SidebarTab, type ThreadListTab, type WorkspaceMode } from './sidebarTabFollow'
 import { hasThreadPanel, threadPanels, type SavedThreadPanel } from './threadPanels'
@@ -631,6 +633,20 @@ export interface AppState {
    * (`BrowserTabState.incognitoKey`). Never saved; an owner's entry goes when its chat is discarded.
    */
   incognitoSessions: Record<string, string>
+  /** The new chat with Incognito on, shown in place of the ordinary blank composer, by its own key (never saved). */
+  incognitoDraft: IncognitoDraft | null
+  /**
+   * Shows a new chat with Incognito on, under its own key (`IncognitoDraft`) and with `workspace`, in place of the
+   * blank composer (leaving the thread on screen, if any, as it was). The ordinary blank composer's keys stay untouched.
+   */
+  showIncognitoDraft: (draft: { key: string; from?: string }, workspace: ComposerWorkspace) => void
+  /** The new chat with Incognito on is no longer shown; turned off in the blank composer, that composer's panel comes back. */
+  endIncognitoDraft: (key: string, restorePanel: boolean) => void
+  /**
+   * The new chat's draft `key` became chat `chatId` (its send made it): what the key holds moves to the chat, its tabs
+   * and browser session included, and nothing is left under the key (`adoptIncognitoDraft`).
+   */
+  adoptIncognitoDraft: (key: string, chatId: string) => void
   /** Workspace choices for each new-chat draft, isolated by profile. */
   composerWorkspaceDrafts: Record<string, ComposerWorkspace>
   /** The project last picked for a new thread here (none: no project), so New thread opens in it again. */
@@ -820,8 +836,6 @@ export interface AppState {
   closeBrowserTab: (id: string) => void
   /** Closes the tabs these threads own; tabs kept in every thread stay. */
   closeThreadBrowserTabs: (threadIds: readonly string[]) => void
-  /** Gives the browser tabs `from` owns to thread `to` (an incognito chat made by its new chat's send). */
-  moveOwnedBrowserTabs: (from: string, to: string) => void
   updateBrowserTab: (id: string, patch: Partial<Omit<BrowserTabState, 'id'>>) => void
   setActiveBrowserTab: (threadId: string | null, id: string) => void
   addBrowserElementAttachment: (threadId: string | null, attachment: BrowserElementAttachment) => void
@@ -993,7 +1007,6 @@ const workspaceStorage = createJSONStorage(() =>
       }
 )
 
-const STANDALONE_KEY = '__standalone__'
 
 /** The thread a Documents tab belongs to. */
 export function documentTabThread(tab: DocumentTab): string | null {
@@ -1006,9 +1019,9 @@ export function documentTabsForThread(tabs: DocumentTab[], threadId: string | nu
 }
 
 /** The Documents tab a thread's panel shows in front: the one it last selected, else its first. */
-export function shownDocumentTab(state: Pick<AppState, 'documentTabs' | 'activeDocumentTabByThread' | 'activeThreadId'>): DocumentTab | undefined {
+export function shownDocumentTab(state: Pick<AppState, 'documentTabs' | 'activeDocumentTabByThread' | 'activeThreadId' | 'incognitoDraft'>): DocumentTab | undefined {
   const tabs = documentTabsForThread(state.documentTabs, state.activeThreadId)
-  const selected = state.activeDocumentTabByThread[state.activeThreadId ?? STANDALONE_KEY]
+  const selected = state.activeDocumentTabByThread[tabsKeyOf(state)]
   return tabs.find((tab) => tab.id === selected) ?? tabs[0]
 }
 
@@ -1086,15 +1099,14 @@ function scheduleDraftWorkspaceSave(state: AppState): void {
 }
 
 /**
- * Whether what the workspace keeps under `key` (a thread id, or `__blank__`) belongs to an incognito chat (issue #3164)
- * or the blank new chat with Incognito on: kept only in memory, never written (`isIncognitoThread` knows a chat after its
- * row goes). An ordinary thread is never one: Incognito is turned on in the blank composer, under a key of its own.
+ * Whether what the workspace keeps under `key` belongs to an incognito chat (issue #3164), or to a new chat with Incognito
+ * on (its own draft key, `IncognitoDraft`): kept only in memory, never written. It is told by the key alone, never by a
+ * flag that turning Incognito off could clear first (`isIncognitoThread` knows a chat after its row goes). The ordinary
+ * blank composer's `__blank__` and `__standalone__` are never one.
  */
 function keptInMemoryOnly(state: AppState, key: string | null | undefined): boolean {
   if (!key) return false
-  // The blank new chat keeps its draft under `__blank__` and its browser chips and tabs under `__standalone__`.
-  if (key === '__blank__' || key === STANDALONE_KEY) return state.composerWorkspaceDrafts.__blank__?.incognito === true
-  return isIncognitoThread(key, state.threads)
+  return isIncognitoDraftKey(key) || isIncognitoThread(key, state.threads)
 }
 
 function withoutKeys<T>(entries: Record<string, T>, skip: (key: string) => boolean): Record<string, T> {
@@ -1104,26 +1116,10 @@ function withoutKeys<T>(entries: Record<string, T>, skip: (key: string) => boole
 
 /** The workspace fields kept per thread: by thread id, or as tabs a thread owns, or as a list of ids. */
 const THREAD_KEYED_WORKSPACE = new Set<string>([
-  'composerDrafts', 'composerReferences', 'queueEditDrafts', 'browserElementAttachmentsByThread',
+  'composerDrafts', 'composerReferences', 'composerWorkspaceDrafts', 'queueEditDrafts', 'browserElementAttachmentsByThread',
   'panelByThread', 'activeProjectTerminalTabByThread', 'browserActiveTabByThread'
 ])
 
-/**
- * The new chats' drafts as written. An incognito chat's goes; a new chat with Incognito on is written as its draft
- * from before Incognito (`beforeIncognito`): the project, checkout, computer and model picked, which hold nothing typed.
- * A reload shows the chat with Incognito off and those picks.
- */
-function workspaceDraftsForStorage(state: AppState): Record<string, ComposerWorkspace> {
-  const drafts = state.composerWorkspaceDrafts
-  if (!Object.entries(drafts).some(([key, draft]) => draft?.incognito || isIncognitoThread(key, state.threads))) return drafts
-  const out: Record<string, ComposerWorkspace> = {}
-  for (const [key, draft] of Object.entries(drafts)) {
-    if (isIncognitoThread(key, state.threads)) continue
-    if (!draft?.incognito) out[key] = draft
-    else if (draft.beforeIncognito && !draft.beforeIncognito.incognito) out[key] = draft.beforeIncognito
-  }
-  return out
-}
 
 /**
  * The panel fields at the top level, which belong to the chat on screen, as written while that chat is incognito (or a
@@ -1139,14 +1135,18 @@ const UNSAVED_PANEL: Partial<Record<(typeof personalWorkspaceKeys)[number], unkn
 /** A workspace field as it is written: without what is kept for an incognito chat or a new chat with Incognito on. */
 function workspaceFieldForStorage(state: AppState, key: (typeof personalWorkspaceKeys)[number]): unknown {
   const skip = (id: string | null | undefined) => keptInMemoryOnly(state, id)
-  if (key in UNSAVED_PANEL && skip(state.activeThreadId ?? '__blank__')) return UNSAVED_PANEL[key]
-  if (key === 'composerWorkspaceDrafts') return workspaceDraftsForStorage(state)
+  if (key in UNSAVED_PANEL && skip(composerKeyOf(state))) {
+    // A new chat with Incognito on leaves the ordinary blank composer's panel written as that composer had it.
+    const before = shownIncognitoDraft(state) ? state.incognitoDraft?.panelBefore : undefined
+    if (!before) return UNSAVED_PANEL[key]
+    return { mainAreaOpen: before.open, mainView: before.view, openedSurfaceKinds: before.openedSurfaceKinds, viewedPullRequest: before.viewedPullRequest }[key as 'mainAreaOpen']
+  }
   const value = key === 'queueEditDrafts' ? queueEditDraftsForStorage(state.queueEditDrafts) : state[key]
   if (THREAD_KEYED_WORKSPACE.has(key)) return withoutKeys(value as Record<string, unknown>, skip)
   if (key === 'browserTabs' || key === 'projectTerminalTabs') {
-    // A tab made under Incognito never, whoever owns it now; nor the blank new chat's (`BLANK_INCOGNITO_OWNER`).
+    // A tab made under Incognito never, whoever owns it now.
     const unsaved = (tab: { ownerThreadId: string | null; incognitoKey?: string; incognito?: true }) =>
-      Boolean(tab.incognitoKey || tab.incognito) || tab.ownerThreadId === BLANK_INCOGNITO_OWNER || skip(tab.ownerThreadId)
+      Boolean(tab.incognitoKey || tab.incognito) || skip(tab.ownerThreadId)
     const tabs = value as Array<{ ownerThreadId: string | null; incognitoKey?: string; incognito?: true }>
     return tabs.some(unsaved) ? tabs.filter((tab) => !unsaved(tab)) : tabs
   }
@@ -1476,6 +1476,7 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
   browserTabs: [],
   browserActiveTabByThread: {},
   incognitoSessions: {},
+  incognitoDraft: null,
   browserElementAttachmentsByThread: {},
   reviewIgnoreWhitespace: false,
   setReviewIgnoreWhitespace: (reviewIgnoreWhitespace) => set({ reviewIgnoreWhitespace }),
@@ -1739,11 +1740,59 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
     },
     composerWorkspaceDrafts: { ...s.composerWorkspaceDrafts, __blank__: workspace }
   })),
+  showIncognitoDraft: (draft, workspace) => set((s) => {
+    const switching = s.activeThreadId !== null || s.openingThreadId !== null
+    return {
+      ...(switching ? {
+        ...switchPatch(s, null),
+        openingComposerDraft: { token: Symbol('incognito draft'), previous: [s.activeThreadId, s.openingThreadId] }
+      } : {}),
+      sidebarMode: 'projects',
+      scheduledOpen: false,
+      usageOpen: false,
+      extensionsOpen: false,
+      incognitoDraft: {
+        key: draft.key,
+        ...(draft.from ? { from: draft.from } : {}),
+        // The blank composer's panel as it is (from a thread, the closed one it starts with), put back when it is turned off.
+        panelBefore: switching
+          ? { open: false, view: DEFAULT_MAIN_VIEW, openedSurfaceKinds: [], viewedPullRequest: null }
+          : { open: s.mainAreaOpen, view: s.mainView, openedSurfaceKinds: s.openedSurfaceKinds, viewedPullRequest: s.viewedPullRequest }
+      },
+      composerWorkspaceDrafts: { ...s.composerWorkspaceDrafts, [draft.key]: workspace }
+    }
+  }),
+  endIncognitoDraft: (key, restorePanel) => set((s) => {
+    if (s.incognitoDraft?.key !== key) return s
+    const before = restorePanel && s.activeThreadId === null ? s.incognitoDraft.panelBefore : undefined
+    return {
+      incognitoDraft: null,
+      ...(before ? { mainAreaOpen: before.open, mainView: before.view, openedSurfaceKinds: before.openedSurfaceKinds, viewedPullRequest: before.viewedPullRequest } : {})
+    }
+  }),
+  adoptIncognitoDraft: (key, chatId) => set((s) => {
+    const without = <T,>(entries: Record<string, T>): Record<string, T> => {
+      if (!(key in entries)) return entries
+      const next = { ...entries }
+      delete next[key]
+      return next
+    }
+    return {
+      ...ownedTabsMoved(s, key, chatId),
+      composerDrafts: moveComposerDraftEntry(s.composerDrafts, key, chatId),
+      composerReferences: moveComposerDraftEntry(s.composerReferences, key, chatId),
+      browserElementAttachmentsByThread: moveComposerDraftEntry(s.browserElementAttachmentsByThread, key, chatId),
+      composerWorkspaceDrafts: without(s.composerWorkspaceDrafts),
+      queueEditDrafts: without(s.queueEditDrafts),
+      threadActivity: without(s.threadActivity),
+      ...(s.incognitoDraft?.key === key ? { incognitoDraft: null } : {})
+    }
+  }),
   adoptComposerDraft: (token, id) => {
     const s = get()
     if (s.openingComposerDraft?.token !== token) return false
-    // A new chat with Incognito on stays the blank composer: an ordinary thread never takes it (`incognitoTabs`).
-    if (!s.composerWorkspaceDrafts.__blank__ || s.composerWorkspaceDrafts.__blank__.incognito) {
+    // While a new chat with Incognito on is shown, the ordinary blank composer stays as it is, for when it ends.
+    if (!s.composerWorkspaceDrafts.__blank__ || s.incognitoDraft) {
       set({ openingComposerDraft: null })
       return false
     }
@@ -1865,8 +1914,8 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
   setMainView: (mainView) => set({ mainView, sidebarMode: 'projects' }),
   addProjectTerminalTab: (requestedOwner, options) => {
     const id = crypto.randomUUID()
-    // The blank new chat with Incognito on keeps its terminals as its own, like its browser tabs (`BLANK_INCOGNITO_OWNER`).
-    const ownerThreadId = requestedOwner === null && blankIncognitoDraft(get()) ? BLANK_INCOGNITO_OWNER : requestedOwner
+    // A new chat with Incognito on keeps its terminals under its own key, like its browser tabs.
+    const ownerThreadId = requestedOwner === null ? shownIncognitoDraft(get()) ?? null : requestedOwner
     const key = tabSelectionKey(ownerThreadId)
     // The tab strip numbers plain terminals by position (`surfaceTabItems`).
     set((s) => ({
@@ -1926,7 +1975,7 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
     const id = crypto.randomUUID()
     set((s) => ({
       documentTabs: [...s.documentTabs, { id, title, markdown, ownerThreadId: s.activeThreadId }],
-      activeDocumentTabByThread: { ...s.activeDocumentTabByThread, [s.activeThreadId ?? STANDALONE_KEY]: id },
+      activeDocumentTabByThread: { ...s.activeDocumentTabByThread, [tabsKeyOf(s)]: id },
       mainView: 'documents'
     }))
     return id
@@ -1971,7 +2020,7 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
       const index = shown.findIndex((tab) => tab.id === tabId)
       const documentTabs = s.documentTabs.filter((tab) => tab.id !== tabId)
       const remaining = shown.filter((tab) => tab.id !== tabId)
-      const key = s.activeThreadId ?? STANDALONE_KEY
+      const key = tabsKeyOf(s)
       const activeDocumentTabByThread = Object.fromEntries(
         Object.entries(s.activeDocumentTabByThread).filter(([, id]) => id !== tabId)
       )
@@ -1988,7 +2037,7 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
       }
     }),
   setActiveDocumentTab: (tabId) => set((s) => ({
-    activeDocumentTabByThread: { ...s.activeDocumentTabByThread, [s.activeThreadId ?? STANDALONE_KEY]: tabId }
+    activeDocumentTabByThread: { ...s.activeDocumentTabByThread, [tabsKeyOf(s)]: tabId }
   })),
   setChatMode: (chatMode) => set({ chatMode }),
   activateProfile: (profileId) => set((state) => {
@@ -2166,13 +2215,12 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
       for (const [key, activeId] of Object.entries(browserActiveTabByThread)) {
         if (activeId !== id) continue
         const owner = key === '__standalone__' ? null : key
-        const incognitoOwner = owner === null ? (blankIncognitoDraft(s) ? BLANK_INCOGNITO_OWNER : null) : isIncognitoTabOwner(s, owner) ? owner : null
+        const incognitoOwner = isIncognitoTabOwner(s, owner) ? owner : null
         const shows = (tab: BrowserTabState) => tabShownIn(tab, owner, incognitoOwner)
         browserActiveTabByThread[key] = (opener && shows(opener) ? opener.id : browserTabs.find(shows)?.id) ?? ''
       }
       return { browserTabs, browserActiveTabByThread }
     }),
-  moveOwnedBrowserTabs: (from, to) => set((s) => ownedTabsMoved(s, from, to)),
   closeThreadBrowserTabs: (threadIds) =>
     set((s) => {
       const owners = new Set(threadIds)
@@ -2190,7 +2238,7 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
       // A tab kept in every thread notes no page while an incognito chat is on screen: what it keeps (and saves) is
       // never a page of that chat's.
       // Nothing moves a tab across an incognito chat's boundary: its own tab is never kept in every thread nor given to
-      // another thread, and no other tab becomes its own (only its new chat's send moves its tabs, `moveOwnedBrowserTabs`).
+      // another thread, and no other tab becomes its own (only its new chat's send moves its tabs, `adoptIncognitoDraft`).
       const crossing = patch.ownerThreadId !== undefined && patch.ownerThreadId !== current.ownerThreadId &&
         (Boolean(current.incognitoKey) || isIncognitoTabOwner(s, patch.ownerThreadId))
       const applied: typeof patch = crossing
@@ -2337,11 +2385,10 @@ useAppStore.subscribe((state, previous) => {
  * The window's pinned tabs (no owner) stay.
  */
 function withoutKey(state: AppState, key: string): Partial<AppState> {
-  const keys = key === '__blank__' ? [key, STANDALONE_KEY] : [key]
   const drop = <T,>(entries: Record<string, T>): Record<string, T> => {
-    if (!keys.some((entry) => entry in entries)) return entries
+    if (!(key in entries)) return entries
     const next = { ...entries }
-    for (const entry of keys) delete next[entry]
+    delete next[key]
     return next
   }
   return {
@@ -2352,7 +2399,9 @@ function withoutKey(state: AppState, key: string): Partial<AppState> {
     browserElementAttachmentsByThread: drop(state.browserElementAttachmentsByThread),
     panelByThread: drop(state.panelByThread),
     threadActivity: drop(state.threadActivity),
-    ...ownTabsDropped(state, key === '__blank__' ? BLANK_INCOGNITO_OWNER : key)
+    ...ownTabsDropped(state, key),
+    // A new chat's draft that goes is no longer the one on screen.
+    ...(state.incognitoDraft?.key === key ? { incognitoDraft: null } : {})
   }
 }
 
@@ -2364,33 +2413,38 @@ function withoutKey(state: AppState, key: string): Partial<AppState> {
  */
 function incognitoSessionKey(state: AppState, owner: string | null): string | undefined {
   if (!isIncognitoTabOwner(state, owner)) return undefined
-  if (state.incognitoSessions[owner]) return state.incognitoSessions[owner]
-  const named = owner === BLANK_INCOGNITO_OWNER ? blankIncognitoDraft(state) : owner
-  return named ? newIncognitoSessionKey(named) : undefined
+  return state.incognitoSessions[owner] ?? newIncognitoSessionKey(owner)
 }
 
 /**
- * The store with the browser tabs `from` owns given to thread `to`, and the tab `from` showed shown by `to`: an
- * incognito chat made by its new chat's send takes the tabs that new chat opened (`BLANK_INCOGNITO_OWNER`, or the empty
- * thread it was typed in).
+ * The store with what owner `from` (a new incognito chat's draft key) holds of tabs given to chat `to`, which its send
+ * made: the tabs made under Incognito, the tab each strip showed, and the browser session, which goes even when no tab
+ * is left (a sign-in made before the send stays signed in, and the draft's key holds nothing after).
  */
-function ownedTabsMoved(state: Pick<AppState, 'browserTabs' | 'browserActiveTabByThread' | 'projectTerminalTabs' | 'incognitoSessions'>, from: string, to: string): Partial<AppState> {
-  // Only tabs made under Incognito move: an ordinary tab opened before it was turned on stays with the ordinary chat.
-  const moves = (tab: { ownerThreadId: string | null }) => tab.ownerThreadId === from
-  if (!state.browserTabs.some((tab) => moves(tab) && tab.incognitoKey) && !state.projectTerminalTabs.some((tab) => moves(tab) && tab.incognito)) return {}
-  const browserTabs = state.browserTabs.map((tab) => (moves(tab) && tab.incognitoKey ? { ...tab, ownerThreadId: to } : tab))
-  const projectTerminalTabs = state.projectTerminalTabs.map((tab) => (moves(tab) && tab.incognito ? { ...tab, ownerThreadId: to } : tab))
-  const shown = state.browserActiveTabByThread[tabSelectionKey(from)]
-  const browserActiveTabByThread = { ...state.browserActiveTabByThread }
-  if (shown && state.browserTabs.some((tab) => tab.id === shown && moves(tab) && tab.incognitoKey)) {
-    browserActiveTabByThread[to] = shown
-    if (from !== BLANK_INCOGNITO_OWNER) delete browserActiveTabByThread[from]
+function ownedTabsMoved(state: Pick<AppState, 'browserTabs' | 'browserActiveTabByThread' | 'projectTerminalTabs' | 'activeProjectTerminalTabByThread' | 'incognitoSessions'>, from: string, to: string): Partial<AppState> {
+  // Only tabs made under Incognito move: an ordinary tab never becomes an incognito chat's.
+  const browserMoves = (tab: BrowserTabState) => tab.ownerThreadId === from && Boolean(tab.incognitoKey)
+  const terminalMoves = (tab: ProjectTerminalTab) => tab.ownerThreadId === from && tab.incognito === true
+  const browserTabs = state.browserTabs.some(browserMoves) ? state.browserTabs.map((tab) => (browserMoves(tab) ? { ...tab, ownerThreadId: to } : tab)) : state.browserTabs
+  const projectTerminalTabs = state.projectTerminalTabs.some(terminalMoves) ? state.projectTerminalTabs.map((tab) => (terminalMoves(tab) ? { ...tab, ownerThreadId: to } : tab)) : state.projectTerminalTabs
+  const moveSelection = (entries: Record<string, string>, moved: (id: string) => boolean): Record<string, string> => {
+    if (!(from in entries)) return entries
+    const next = { ...entries }
+    const shown = next[from]
+    delete next[from]
+    if (shown && moved(shown)) next[to] = shown
+    return next
   }
-  // The chat takes the new chat's session: a sign-in made before the send stays signed in.
   const incognitoSessions = { ...state.incognitoSessions }
   if (incognitoSessions[from]) incognitoSessions[to] = incognitoSessions[from]
   delete incognitoSessions[from]
-  return { browserTabs, projectTerminalTabs, browserActiveTabByThread, incognitoSessions }
+  return {
+    browserTabs,
+    projectTerminalTabs,
+    browserActiveTabByThread: moveSelection(state.browserActiveTabByThread, (id) => state.browserTabs.some((tab) => tab.id === id && browserMoves(tab))),
+    activeProjectTerminalTabByThread: moveSelection(state.activeProjectTerminalTabByThread, (id) => state.projectTerminalTabs.some((tab) => tab.id === id && terminalMoves(tab))),
+    incognitoSessions
+  }
 }
 
 /**
@@ -2406,13 +2460,11 @@ function ownTabsDropped(state: AppState, owner: string): Partial<AppState> {
   const browserTabs = state.browserTabs.filter((tab) => !dropped(tab))
   const projectTerminalTabs = state.projectTerminalTabs.filter((tab) => !dropped(tab))
   const closed = new Set([...state.browserTabs, ...state.projectTerminalTabs].filter(dropped).map((tab) => tab.id))
-  // A selection that showed a closed tab goes; the blank new chat's (`__standalone__`) shows a tab kept in every thread.
-  const reselect = (entries: Record<string, string>, tabs: ReadonlyArray<{ id: string; ownerThreadId: string | null }>) => {
-    const key = tabSelectionKey(owner)
-    if (!entries[key] || !closed.has(entries[key]!)) return entries
+  // A selection that showed a closed tab goes; a new chat's draft keeps nothing under its key.
+  const reselect = (entries: Record<string, string>) => {
+    if (!entries[owner] || (!closed.has(entries[owner]!) && !isIncognitoDraftKey(owner))) return entries
     const next = { ...entries }
-    if (key === '__standalone__') next[key] = tabs.find((tab) => tab.ownerThreadId === null)?.id ?? ''
-    else delete next[key]
+    delete next[owner]
     return next
   }
   const incognitoSessions = { ...state.incognitoSessions }
@@ -2420,8 +2472,8 @@ function ownTabsDropped(state: AppState, owner: string): Partial<AppState> {
   return {
     ...(browserTabs.length !== state.browserTabs.length ? { browserTabs } : {}),
     ...(projectTerminalTabs.length !== state.projectTerminalTabs.length ? { projectTerminalTabs } : {}),
-    browserActiveTabByThread: reselect(state.browserActiveTabByThread, browserTabs),
-    activeProjectTerminalTabByThread: reselect(state.activeProjectTerminalTabByThread, projectTerminalTabs),
+    browserActiveTabByThread: reselect(state.browserActiveTabByThread),
+    activeProjectTerminalTabByThread: reselect(state.activeProjectTerminalTabByThread),
     incognitoSessions
   }
 }

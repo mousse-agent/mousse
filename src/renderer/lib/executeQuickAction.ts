@@ -16,6 +16,7 @@ import { computerComposerOptions, readComputerModels } from './computerModels'
 import { remotePermissionView } from './remoteComputers'
 import { UNKNOWN_COMPUTER_NAME, useComputersStore } from './computers'
 import type { NodeId } from '../../shared/net'
+import { composerIdOf, composerKeyOf } from './composerKey'
 
 const TERMINAL_SPAWN_TIMEOUT_MS = 15_000
 const TERMINAL_SPAWN_POLL_MS = 150
@@ -154,6 +155,8 @@ function lastPicksFor(store: ReturnType<typeof useAppStore.getState>, workspace:
 async function preparedThreadForSend(profileId: string, beforeSwitch?: (threadId: string) => void, bind = true): Promise<{ threadId: string; expect?: SendExpectation } | null> {
   const store = requireActiveProfile(profileId)
   const startId = store.activeThreadId
+  // The new chat's own key: a new incognito chat's is never the ordinary blank composer's (`composerKeyOf`).
+  const startComposerId = composerIdOf(store)
   const thread = store.threads.find((entry) => entry.id === startId)
   if (!isNewEmptyThread(startId, thread, store.messages.length)) {
     if (!startId) return null
@@ -176,11 +179,11 @@ async function preparedThreadForSend(profileId: string, beforeSwitch?: (threadId
   store.setWorkspacePending(profileId, startId, true)
   const stillVisible = () => {
     const current = useAppStore.getState()
-    return current.profileId === profileId && current.activeThreadId === targetId
+    return current.profileId === profileId && current.activeThreadId === targetId && (targetId !== null || composerIdOf(current) === startComposerId)
   }
   try {
     // A message goes where the chat runs: a new chat for another computer is made there. A terminal is opened here.
-    const draft = store.composerWorkspaceDrafts[startId ?? '__blank__']
+    const draft = store.composerWorkspaceDrafts[composerKeyOf(store)]
     const workspace = bind ? composerWorkspaceFor(draft, thread, store.projects) : localWorkspaceFor(draft, thread, store.projects)
     const defaultMode = bind ? normalizePermissionMode((await window.mousse.settings.get()).permissions?.defaultMode) : undefined
     if (!stillVisible()) return null
@@ -207,7 +210,8 @@ async function preparedThreadForSend(profileId: string, beforeSwitch?: (threadId
         made = created
         const current = useAppStore.getState()
         current.upsertThread(created)
-        current.setComposerWorkspaceDraft(startId)
+        // A new incognito chat's draft was given to the chat already (`adoptIncognitoDraft`, in `prepareComposerThread`).
+        current.setComposerWorkspaceDraft(startComposerId)
         targetId = created.id
         current.setWorkspacePending(profileId, created.id, true)
         beforeSwitch?.(created.id)
@@ -314,7 +318,7 @@ export async function executeSendInNewChat(action: QuickAction, profileId: strin
   if (!trimmed) return
   // On the computer the chat shown runs on: a thread of another computer, or a new chat for one.
   const shown = store.threads.find((entry) => entry.id === store.activeThreadId)
-  const workspace = composerWorkspaceFor(store.composerWorkspaceDrafts[store.activeThreadId ?? '__blank__'], shown, store.projects)
+  const workspace = composerWorkspaceFor(store.composerWorkspaceDrafts[composerKeyOf(store)], shown, store.projects)
   const node = workspace.node
   const projectId = action.projectId ? workspace.projectId : undefined
   if (action.projectId && !projectId) throw new Error('Open a thread in this project to run the action.')
@@ -376,7 +380,7 @@ export async function executeQuickAction(action: QuickAction, profileId: string)
   if (action.projectId) {
     const store = requireActiveProfile(profileId)
     const thread = store.threads.find((entry) => entry.id === store.activeThreadId)
-    const draft = store.composerWorkspaceDrafts[store.activeThreadId ?? '__blank__']
+    const draft = store.composerWorkspaceDrafts[composerKeyOf(store)]
     const workspace = composerWorkspaceFor(draft, thread, store.projects)
     const checkout = workspace.projectId
     if (action.kind === 'bash' && workspace.node && (thread?.node !== workspace.node || thread.projectId !== checkout)) {

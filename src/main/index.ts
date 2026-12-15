@@ -55,7 +55,7 @@ import { startBrowserWindowPresence } from './browser/windowPresence'
 import { BROWSER_GUEST_FRAMES, prepareBrowserGuestSession } from './browser/browserGuestPreload'
 import { reducedChromeUserAgent } from '../shared/browser/chromeIdentity'
 import { drainBotPartitionPurges, markBotSession } from './browser/botPartitions'
-import { discardIncognitoSessions, markIncognitoSession, noteWindowIncognitoSession, takeWindowIncognitoSessions } from './browser/incognitoSessions'
+import { discardIncognitoSessions, endIncognitoSessionsWithPage, markIncognitoSession, noteWindowIncognitoSession } from './browser/incognitoSessions'
 import { MOUSSE_BROWSER_PARTITION } from './browser/browserPolicy'
 import { routeWindowOpens } from './browser/windowOpen'
 import { answerProxyLogin, RemoteBrowserSessions, type BrowserProxyAccess } from './browser/remoteBrowserSessions'
@@ -485,12 +485,13 @@ function startGuiApp(): void {
     startBrowserWindowPresence(browserOwner, () => guiMms)
     mainWindow.on('close', () => console.info('[window] Main window close event'))
     const browserOwnerId = browserOwner.webContents.id
+    // An incognito chat's in-memory session ends with the page that knew its key: a reload, a lost renderer, or the
+    // window closing (the app can stay open in the tray).
+    endIncognitoSessionsWithPage(browserOwner.webContents, (sessions) => discardIncognitoSessions(sessions, {
+      guests: () => [],
+      fromPartition: (partition) => session.fromPartition(partition)
+    }))
     mainWindow.on('closed', () => {
-      // The app can stay open in the tray: an incognito chat's in-memory session ends with the window it was in.
-      void discardIncognitoSessions(takeWindowIncognitoSessions(browserOwnerId), {
-        guests: () => [],
-        fromPartition: (partition) => session.fromPartition(partition)
-      }).catch((error: unknown) => console.warn('[browser] Could not clear incognito sessions:', error))
       if (mainWindow !== browserOwner) return
       mainWindow = null
       mainWindowLoad = null

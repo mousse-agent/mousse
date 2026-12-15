@@ -45,7 +45,8 @@ import { browserTabPartition, tabLoopbackNode } from '../../shared/browser/remot
 import { BOT_TAB_REGISTER_WAIT_MS, botBrowserTabs, botTabFacts, botTabRequestAnswer, type BotBrowserScope } from '../lib/botNativeBrowser'
 import { BotTabHandover } from './bots/BotTabHandover'
 import type { WatchedBrowserFullScreen } from './browser/WatchedBrowserPane'
-import { BLANK_INCOGNITO_OWNER, incognitoTabOwner, tabShownIn } from '../lib/incognitoTabs'
+import { incognitoTabOwner, tabSelectionKey, tabShownIn } from '../lib/incognitoTabs'
+import { isIncognitoDraftKey } from '../../shared/incognitoChats'
 
 const BLANK_URL = 'about:blank'
 
@@ -507,9 +508,11 @@ function ProfileBrowserPanel({ profileId, active, botBrowser, fullScreen }: { pr
   const addressFocused = useRef(false)
   const menuButtonRef = useRef<HTMLButtonElement>(null)
   const menuRef = useRef<HTMLDivElement>(null)
-  const key = activeThreadId ?? '__standalone__'
-  // An incognito chat shows only its own tabs, never one kept in every thread nor an ordinary thread's.
+  // An incognito chat shows only its own tabs, never one kept in every thread nor an ordinary thread's. A new chat with
+  // Incognito on keeps its tabs and their selection under its own key, never the blank composer's `__standalone__`.
   const incognitoOwner = useAppStore((s) => (forBot ? null : incognitoTabOwner(s)))
+  const tabsOwner = incognitoOwner ?? activeThreadId
+  const key = tabSelectionKey(tabsOwner)
   const visibleTabs = useMemo(
     () => forBot ? botBrowserTabs(tabs, activeThreadId!) : tabs.filter((tab) => tabShownIn(tab, activeThreadId, incognitoOwner)),
     [activeThreadId, forBot, tabs, incognitoOwner]
@@ -720,9 +723,9 @@ function ProfileBrowserPanel({ profileId, active, botBrowser, fullScreen }: { pr
 
   useEffect(() => {
     if (activeTab && requestedActiveId !== activeTab.id) {
-      setActiveTab(activeThreadId, activeTab.id)
+      setActiveTab(tabsOwner, activeTab.id)
     }
-  }, [activeTab?.id, activeThreadId, requestedActiveId, setActiveTab])
+  }, [activeTab?.id, tabsOwner, requestedActiveId, setActiveTab])
 
   useEffect(() => {
     if (editingAddress.current) return
@@ -776,7 +779,7 @@ function ProfileBrowserPanel({ profileId, active, botBrowser, fullScreen }: { pr
       // session, and this computer's own tab there ("Local browser") browses as any tab does. Neither is registered,
       // since a tab registered with no thread would be free for any agent here to take.
       // The blank new chat's incognito tab has no chat yet: it registers once its send gives it one (below).
-      if (!registrations.current.has(id) && !(tab && isPrivateBrowserTab(tab)) && tab?.ownerThreadId !== BLANK_INCOGNITO_OWNER) {
+      if (!registrations.current.has(id) && !(tab && isPrivateBrowserTab(tab)) && !isIncognitoDraftKey(tab?.ownerThreadId)) {
         // A thread's own tab is offered only to that thread's agent, so it never drives a tab hidden from its thread.
         const threadId = tab?.ownerThreadId
         const openRequestId = openRequests.current.get(id)
@@ -809,11 +812,11 @@ function ProfileBrowserPanel({ profileId, active, botBrowser, fullScreen }: { pr
       for (const [threadId, tabId] of reportedFront.current) if (tabId === id) reportedFront.current.delete(threadId)
     }
   }, [reportFront, reportBotTab, setBrowserError])
-  // A blank new chat's incognito tab registers once its send gives it a chat (`moveOwnedBrowserTabs`), loaded as it is,
-  // so that chat's agent can use it without a reload.
+  // A new incognito chat's tab registers once its send gives it a chat (`adoptIncognitoDraft`), loaded as it is, so that
+  // chat's agent can use it without a reload.
   useEffect(() => {
     for (const tab of tabs) {
-      if (!tab.incognitoKey || tab.ownerThreadId === BLANK_INCOGNITO_OWNER || registrations.current.has(tab.id)) continue
+      if (!tab.incognitoKey || isIncognitoDraftKey(tab.ownerThreadId) || registrations.current.has(tab.id)) continue
       const webview = webviews.current.get(tab.id)
       if (webview) registerWebview(tab.id, webview)
     }
@@ -926,7 +929,7 @@ function ProfileBrowserPanel({ profileId, active, botBrowser, fullScreen }: { pr
         (wv) => wv.executeJavaScript(PICK_ELEMENT_SCRIPT, true) as Promise<Omit<BrowserElementAttachment, 'id'> | null>,
         Promise.resolve(null)
       )
-      if (result && picker.current === selection) addElementAttachment(activeThreadId, { ...result, id: crypto.randomUUID() })
+      if (result && picker.current === selection) addElementAttachment(tabsOwner, { ...result, id: crypto.randomUUID() })
     } catch {
       // Navigation or a page teardown cancels the picker promise.
     } finally {
@@ -1092,7 +1095,7 @@ function ProfileBrowserPanel({ profileId, active, botBrowser, fullScreen }: { pr
           <MousseLogoOutline className="browser-empty-logo" />
           <p className="browser-empty-title">No tabs open</p>
           <p className="browser-empty-copy">{forBot ? 'Open a tab to sign in to a site for the bot. It uses the tabs open here.' : 'Open a tab to browse the web for this thread.'}</p>
-          <button type="button" className="browser-empty-action" onClick={() => addTab(activeThreadId, forBot ? { bot: true } : undefined)}>
+          <button type="button" className="browser-empty-action" onClick={() => addTab(tabsOwner, forBot ? { bot: true } : undefined)}>
             <Plus size={14} />
             New tab
           </button>

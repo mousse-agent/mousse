@@ -7,6 +7,7 @@ import { EventEmitter } from 'node:events'
 import { describe, expect, it, vi } from 'vitest'
 import {
   discardIncognitoSessions,
+  endIncognitoSessionsWithPage,
   markIncognitoSession,
   noteWindowIncognitoSession,
   takeWindowIncognitoSessions
@@ -95,5 +96,24 @@ describe('a window that closes', () => {
     expect([...takeWindowIncognitoSessions(7).keys()]).toEqual(['inc.0123456789abcdef', 'incognito-draft-1.0123456789abcdef'])
     expect(takeWindowIncognitoSessions(7).size).toBe(0)
     expect([...takeWindowIncognitoSessions(8).keys()]).toEqual(['inc2.0123456789abcdef'])
+  })
+})
+
+// The window's page holds the only copy of its incognito keys: a reload loses them, so main ends their sessions then.
+describe("a window's page that reloads, crashes or closes", () => {
+  it('ends the incognito sessions its tabs used, once, at the first of them', async () => {
+    const page = Object.assign(new EventEmitter(), { id: 11 })
+    const cleared: string[][] = []
+    endIncognitoSessionsWithPage(page as never, async (sessions) => { cleared.push([...sessions.keys()]) })
+    noteWindowIncognitoSession(11, 'incognito-draft-1.0123456789abcdef', 'mousse-incognito-prf--incognito-draft-1.0123456789abcdef')
+    noteWindowIncognitoSession(12, 'inc9.0123456789abcdef', 'mousse-incognito-prf--inc9.0123456789abcdef')
+    page.emit('did-navigate')
+    expect(cleared).toEqual([['incognito-draft-1.0123456789abcdef']])
+    // A session the reloaded page starts is its own, and goes with it in turn; another window's stays.
+    noteWindowIncognitoSession(11, 'incognito-draft-2.0123456789abcdef', 'mousse-incognito-prf--incognito-draft-2.0123456789abcdef')
+    page.emit('render-process-gone')
+    page.emit('destroyed')
+    expect(cleared).toEqual([['incognito-draft-1.0123456789abcdef'], ['incognito-draft-2.0123456789abcdef']])
+    expect([...takeWindowIncognitoSessions(12).keys()]).toEqual(['inc9.0123456789abcdef'])
   })
 })

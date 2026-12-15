@@ -9,7 +9,7 @@ import { xtermFont, getXtermTheme, followXtermAppearance } from '../lib/xtermThe
 import { threadForSend } from '../lib/executeQuickAction'
 import { composerWorkspaceFor, isNewEmptyThread } from '../lib/newThread'
 import { useAppStore } from '../stores/appStore'
-import { incognitoTabOwner, terminalShownIn } from '../lib/incognitoTabs'
+import { incognitoTabOwner, tabSelectionKey, terminalShownIn } from '../lib/incognitoTabs'
 import {
   clearStalePtyBinding,
   resolveTerminalShellAction,
@@ -20,6 +20,8 @@ import {
 import { DelayedLoader } from './ui/DelayedLoader'
 import { errorText } from '../lib/errorText'
 import { attachedTerminalClosed, localCheckoutPath, terminalRoute, terminalRunsElsewhere } from '../lib/localTabs'
+import { tabsKeyOf } from '../lib/composerKey'
+import { isIncognitoDraftKey } from '../../shared/incognitoChats'
 
 /**
  * True when the tab's thread is the shown new chat on this computer: its composer pick (project, worktree) is applied
@@ -185,9 +187,10 @@ export function ProjectTerminalPanel() {
     })
   }, [activeThreadId])
 
-  const threadKey = activeThreadId ?? '__standalone__'
-  // The blank new chat with Incognito on shows its own terminals too (`BLANK_INCOGNITO_OWNER`).
+  // A new chat with Incognito on shows its own terminals too, and keeps their selection under its own key.
   const incognitoOwner = useAppStore((s) => incognitoTabOwner(s))
+  const terminalsOwner = incognitoOwner ?? activeThreadId
+  const threadKey = tabSelectionKey(terminalsOwner)
   const visibleTabs = useMemo(
     () => tabs.filter((tab) => terminalShownIn(tab, activeThreadId, incognitoOwner)),
     [activeThreadId, tabs, incognitoOwner]
@@ -335,7 +338,8 @@ export function ProjectTerminalPanel() {
           ...(cwd ? { cwd } : {}),
           // The tab's own thread, not whichever thread the window shows now; a tab kept in every thread has none, and
           // neither has a shell on this computer, which is no thread's, here or there.
-          threadId: tab.local ? null : tab.ownerThreadId,
+          // A new incognito chat's terminal has no thread yet: it starts as the blank composer's would.
+          threadId: tab.local || isIncognitoDraftKey(tab.ownerThreadId) ? null : tab.ownerThreadId,
           // A quick action's terminal: agents are told what runs in it by the action's name.
           ...(tab.quickAction ? { label: tab.quickAction } : {})
         })
@@ -343,8 +347,7 @@ export function ProjectTerminalPanel() {
         updateProjectTerminalTab(tabId, { ptyId, ...(cwd ? { cwd } : {}), exited: false, ...(tab.attached ? { attached: undefined } : {}) })
         mountTerminal(tabId, ptyId)
         const state = useAppStore.getState()
-        const key = state.activeThreadId ?? '__standalone__'
-        if (state.activeProjectTerminalTabByThread[key] === tabId) {
+        if (state.activeProjectTerminalTabByThread[tabsKeyOf(state)] === tabId) {
           focusTerminal(ptyId)
         }
       } catch (error) {
@@ -465,9 +468,9 @@ export function ProjectTerminalPanel() {
 
   useEffect(() => {
     if (activeTab && requestedActiveId !== activeTab.id) {
-      setActiveProjectTerminalTab(activeThreadId, activeTab.id)
+      setActiveProjectTerminalTab(terminalsOwner, activeTab.id)
     }
-  }, [activeTab?.id, activeThreadId, requestedActiveId, setActiveProjectTerminalTab])
+  }, [activeTab?.id, terminalsOwner, requestedActiveId, setActiveProjectTerminalTab])
 
   useEffect(() => {
     if (mainView !== 'terminal' || !ready) return

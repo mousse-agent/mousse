@@ -153,7 +153,7 @@ import { type ComposerWorkspace, composerWorkspaceFor, isComposerWorkspaceLocked
 import { AddRemoteProjectDialog, ComposerProjectPicker, ComposerThreadSettings, IncognitoToggle, type ComposerDeviceProps } from './ComposerWorkspaceToolbar'
 import { INCOGNITO_COMPOSER_PLACEHOLDER, useIncognitoSupport } from '../lib/incognitoList'
 import { isIncognitoThread, onIncognitoGone } from '../lib/incognitoIds'
-import { BLANK_INCOGNITO_OWNER } from '../lib/incognitoTabs'
+import { composerIdOf, composerKeyOf, tabsKeyOf } from '../lib/composerKey'
 import { addTargets, draftProjectPlaces, HERE } from '../lib/addToMachine'
 import { groupProjects, newThreadCheckout, withProjectReplyOrigin } from '../lib/projectGroups'
 import { AddToMachineDialog } from './AddToMachineDialog'
@@ -376,7 +376,12 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     return permissionCeilingOf(active, s.threads, defaultPermissionMode)
   })
   const projects = usePane((s) => s.projects)
-  const workspaceDraft = usePane((s) => s.composerWorkspaceDrafts[s.activeThreadId ?? '__blank__'])
+  // The key the composer holds its text, workspace, media and browser chips under (`composerKeyOf`): a thread's id, a new
+  // incognito chat's own draft key, or the ordinary blank composer's. `composerId` is that key as the store's setters
+  // take it (null: the ordinary blank). A new chat with Incognito on never touches the ordinary blank composer's keys.
+  const composerKey = usePane(composerKeyOf)
+  const composerId = usePane(composerIdOf)
+  const workspaceDraft = usePane((s) => s.composerWorkspaceDrafts[composerKeyOf(s)])
   const setComposerWorkspaceDraft = usePane((s) => s.setComposerWorkspaceDraft)
   const workspace = composerWorkspaceFor(workspaceDraft, activeThread, projects)
   // What was picked for this new chat, kept with its draft (so quick actions see it too) until a send applies it.
@@ -446,18 +451,18 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   useEffect(() => { if (!sidePanel) endWarmEmptyView() }, [sidePanel])
   const browserElements = usePane(
     (s) =>
-      s.browserElementAttachmentsByThread[s.activeThreadId ?? '__standalone__'] ??
+      s.browserElementAttachmentsByThread[tabsKeyOf(s)] ??
       EMPTY_BROWSER_ELEMENTS
   )
   const removeBrowserElement = usePane((s) => s.removeBrowserElementAttachment)
   const clearBrowserElements = usePane((s) => s.clearBrowserElementAttachments)
 
   const input = usePane(
-    (s) => s.composerDrafts[s.activeThreadId ?? '__blank__'] ?? ''
+    (s) => s.composerDrafts[composerKeyOf(s)] ?? ''
   )
   const setComposerDraft = usePane((s) => s.setComposerDraft)
   const clearComposerDraft = usePane((s) => s.clearComposerDraft)
-  const references = usePane((s) => s.composerReferences[s.activeThreadId ?? '__blank__'] ?? EMPTY_REFERENCES)
+  const references = usePane((s) => s.composerReferences[composerKeyOf(s)] ?? EMPTY_REFERENCES)
   const removeComposerReference = usePane((s) => s.removeComposerReference)
   const clearComposerReferences = usePane((s) => s.clearComposerReferences)
   // The message the next one replies to, kept per thread (`lib/composerReply.ts`). Reply on a message moves focus to
@@ -475,9 +480,8 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   const setInput = useCallback((value: string | ((current: string) => string)) => {
     flushComposerDraft()
     const state = pane.getState()
-    const threadId = state.activeThreadId
-    const current = state.composerDrafts[threadId ?? '__blank__'] ?? ''
-    setComposerDraft(threadId, typeof value === 'function' ? value(current) : value)
+    const current = state.composerDrafts[composerKeyOf(state)] ?? ''
+    setComposerDraft(composerIdOf(state), typeof value === 'function' ? value(current) : value)
   }, [setComposerDraft, pane, flushComposerDraft])
   // A draft the composer gives back goes to the thread it was typed in, even when another one is shown by then.
   const takeComposerDraft = useCallback((value: string, draftKey?: string) => {
@@ -593,7 +597,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   // Pasted/dropped files and voice notes are kept per-thread in memory (not the
   // shared React state that used to leak screenshots into every other chat).
   const mediaByThreadRef = useRef<Record<string, ComposerMediaDraft>>({})
-  const activeMediaKeyRef = useRef(composerMediaKey(activeThreadId))
+  const activeMediaKeyRef = useRef(composerKey)
   const [attachedFiles, setAttachedFilesState] = useState<AttachedFile[]>(
     () => mediaByThreadRef.current[activeMediaKeyRef.current]?.files ?? []
   )
@@ -610,7 +614,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     mediaByThreadRef.current[id] = media
     delete mediaByThreadRef.current.__blank__
   }), [])
-  const mediaKey = composerMediaKey(activeThreadId)
+  const mediaKey = composerKey
   if (activeMediaKeyRef.current !== mediaKey) {
     activeMediaKeyRef.current = mediaKey
     const restored = mediaByThreadRef.current[mediaKey] ?? EMPTY_COMPOSER_MEDIA
@@ -717,7 +721,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   const threadTagRefusal = useCallback((threadId: string) => refusalFor(threadId)?.row ?? null, [refusalFor])
   const addResolvedReference = useCallback(async (reference: ChatReference) => {
     const expectedProfile = pane.getState().profileId
-    const expectedThread = pane.getState().activeThreadId
+    const expectedThread = composerIdOf(pane.getState())
     if (reference.kind === 'thread' && reference.threadId) {
       const refused = pastedThreadRefusal(reference.threadId)
       if (refused) throw new Error(refused)
@@ -727,7 +731,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     if (foreign) throw new Error(foreign)
     const resolved = await resolveChatReference(reference)
     const state = pane.getState()
-    if (state.profileId !== expectedProfile || state.activeThreadId !== expectedThread) return
+    if (state.profileId !== expectedProfile || composerIdOf(state) !== expectedThread) return
     state.addComposerReference(expectedThread, resolved)
     setSendError(null)
   }, [pastedThreadRefusal, remoteNode, computerName, pane])
@@ -1323,22 +1327,24 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
 
   const clearComposer = useCallback((releaseUrls = true) => {
     flushComposerDraft()
-    clearComposerDraft(activeThreadId)
-    const currentThreadId = pane.getState().activeThreadId
-    clearComposerDraft(currentThreadId)
-    clearComposerReferences(currentThreadId)
-    clearBrowserElements(currentThreadId)
-    setComposerWorkspaceDraft(currentThreadId)
+    clearComposerDraft(composerId)
+    // What the composer shows now, by the same keys (a new incognito chat's own, never the ordinary blank's for it).
+    const currentId = composerIdOf(pane.getState())
+    clearComposerDraft(currentId)
+    clearComposerReferences(currentId)
+    clearBrowserElements(currentId)
+    setComposerWorkspaceDraft(currentId)
     // Clear the media bucket currently on screen (may still be `__blank__` while a
     // first-send thread is being created).
     const key = activeMediaKeyRef.current
-    mediaByThreadRef.current[composerMediaKey(activeThreadId)] = { files: [], voice: [] }
-    setComposerWorkspaceDraft(activeThreadId)
+    mediaByThreadRef.current[composerKey] = { files: [], voice: [] }
+    setComposerWorkspaceDraft(composerId)
     if (releaseUrls) releaseComposerUrls()
     mediaByThreadRef.current[key] = { files: [], voice: [] }
     // Drop a leftover blank bucket after blank → thread promotion so those
     // screenshots cannot reappear if the user opens a fresh blank composer.
-    if (key !== '__blank__') {
+    // A new incognito chat's send leaves the ordinary blank composer's own media as they are.
+    if (key !== '__blank__' && composerId === null) {
       const blank = mediaByThreadRef.current.__blank__
       if (blank && (blank.files.length > 0 || blank.voice.length > 0)) {
         if (releaseUrls) releaseComposerMediaUrls(blank)
@@ -1347,9 +1353,9 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     }
     setAttachedFilesState([])
     setVoiceMessagesState([])
-    clearBrowserElements(activeThreadId)
-    clearComposerReferences(activeThreadId)
-  }, [releaseComposerUrls, activeThreadId, clearBrowserElements, clearComposerDraft, clearComposerReferences, setComposerWorkspaceDraft, pane, flushComposerDraft])
+    clearBrowserElements(composerId)
+    clearComposerReferences(composerId)
+  }, [releaseComposerUrls, composerId, composerKey, clearBrowserElements, clearComposerDraft, clearComposerReferences, setComposerWorkspaceDraft, pane, flushComposerDraft])
 
   const sendMessage = useCallback(
     async (
@@ -1934,7 +1940,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       return handleSendRef.current?.(skillMode, options)
     }
     const spokenText = options?.text
-    const draft = spokenText ?? storedDraft(activeThreadId)
+    const draft = spokenText ?? storedDraft(composerId)
     // The thread's reply opens a typed message (`lib/composerReply.ts`); spoken words go without it. Set once the
     // message is known to be an ordinary one: a composer command leaves the reply for the next message.
     const replying = spokenText === undefined ? composerReplyFor(activeThreadId) : undefined
@@ -1959,6 +1965,9 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     }
     const startingBlank = newChat
     let targetThreadId = activeThreadId
+    // The composer's own key at the click: what is put back before the chat is made goes there (a new incognito chat's
+    // own key, never the ordinary blank composer's).
+    const startComposerId = composerId
     // A quick action may already be preparing this new chat; a second send would create another thread.
     if (firstSendShown || isWorkspacePending(pane.getState())) return
     // Held from the click, without a render: a quick action or a second Send for this chat is refused until it ends.
@@ -1984,7 +1993,8 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     }
     const stillVisible = () => {
       const store = pane.getState()
-      return store.profileId === profileId && store.activeThreadId === targetThreadId && (targetThreadId !== null || store.openingThreadId === null)
+      return store.profileId === profileId && store.activeThreadId === targetThreadId &&
+        (targetThreadId !== null || (store.openingThreadId === null && composerIdOf(store) === startComposerId))
     }
     let pendingRow: PendingThreadRow | undefined
     // The message as shown in the transcript from the click, and the threads it was shown in (the chat at the click,
@@ -1997,7 +2007,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     // files, a command, the model it runs on): the clear keeps it as the start of the next message. Spoken words were
     // never the draft, so whatever the draft holds (text an applet added during voice chat) stays as it is.
     const typedSince = () => {
-      const now = storedDraft(activeThreadId)
+      const now = storedDraft(composerId)
       return spokenText !== undefined ? now : startingBlank ? '' : typedAfterSend(draft, now)
     }
     let keptTyped = ''
@@ -2046,7 +2056,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       // Locking the composer redraws the whole chat, so it waits for the row's frame; the hold above stops a second send.
       await afterNextPaint()
       // Read before the lock: a locked composer shows no draft.
-      const typedNow = storedDraft(activeThreadId)
+      const typedNow = storedDraft(composerId)
       lockWorkspace()
       typedMeanwhile = typedAfterSend(draft, typedNow)
     } else if (startingBlank) lockWorkspace()
@@ -2084,8 +2094,9 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       ? fitted.files.filter((attached) => !routedAttachments.includes(attached) && !inlinePastes.includes(attached))
       : fitted.files
     // Files other than images go as paths: a pasted one is written to a temporary file first.
-    const filePaths = await composerFilePaths(pathFiles, activeThreadId)
-    copies = { files: pathFiles, threadId: activeThreadId, paths: filePaths, mayHaveGone: false, refused: false }
+    // Staged under the composer's own key: a new incognito chat's go with its key, never with the ordinary blank's.
+    const filePaths = await composerFilePaths(pathFiles, startComposerId)
+    copies = { files: pathFiles, threadId: startComposerId, paths: filePaths, mayHaveGone: false, refused: false }
     const routedPayloads = routedAttachments.length ? await routedFilePayloads(routedAttachments) : []
     const pastedTexts = await Promise.all(inlinePastes.map(async (attached) => ({ name: attachedFileName(attached), text: await attached.file.text() })))
     if (pane.getState().profileId !== resolutionProfile || pane.getState().activeThreadId !== resolutionThread) return
@@ -2308,17 +2319,17 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
         store.upsertThread(thread)
         // Move the staged prompt and media with this draft when its project changes.
         // A selection/model failure must leave the prompt recoverable on the new thread.
+        // A new incognito chat's draft was already given to the chat, tabs and session included (`adoptIncognitoDraft`, in
+        // `prepareComposerThread`); these clear only the composer's own key, never the ordinary blank composer's for it.
         store.setComposerDraft(thread.id, spokenText === undefined ? draft : '')
-        store.clearComposerDraft(activeThreadId)
+        store.clearComposerDraft(startComposerId)
         references.forEach((reference) => store.addComposerReference(thread.id, reference))
-        store.clearComposerReferences(activeThreadId)
+        store.clearComposerReferences(startComposerId)
         browserElements.forEach((element) => store.addBrowserElementAttachment(thread.id, element))
-        store.clearBrowserElementAttachments(activeThreadId)
-        // The tabs a new chat with Incognito on opened are the incognito chat's it makes (`incognitoTabs`).
-        if (chatIncognito) store.moveOwnedBrowserTabs(activeThreadId ?? BLANK_INCOGNITO_OWNER, thread.id)
-        store.setComposerWorkspaceDraft(activeThreadId)
+        store.clearBrowserElementAttachments(startComposerId)
+        store.setComposerWorkspaceDraft(startComposerId)
         mediaByThreadRef.current[thread.id] = { files: attachedFiles, voice: voiceMessages }
-        mediaByThreadRef.current[composerMediaKey(activeThreadId)] = { files: [], voice: [] }
+        mediaByThreadRef.current[composerMediaKey(startComposerId)] = { files: [], voice: [] }
         activeMediaKeyRef.current = thread.id
         targetThreadId = thread.id
         store.setWorkspacePending(profileId, thread.id, true)
@@ -2358,7 +2369,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       // Files pasted before the chat had an id were staged under `new` (or the empty thread shown at the click): they
       // move to the chat's own folder, which goes with the chat, and the message names them there.
       if (id !== activeThreadId) {
-        text = withMovedFilePaths(text, await adoptStagedFiles(activeThreadId, id))
+        text = withMovedFilePaths(text, await adoptStagedFiles(startComposerId, id))
         if (!stillVisible()) return
       }
       // The thread as read once: what its creation answered, else the empty thread shown at the click. Never the store
@@ -2436,9 +2447,10 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       flushComposerDraft()
       const state = pane.getState()
       if (state.profileId !== profileId) return
-      const key = composerMediaKey(targetThreadId)
+      const owner = targetThreadId ?? startComposerId
+      const key = composerMediaKey(owner)
       const current = state.composerDrafts[key] ?? ''
-      state.setComposerDraft(targetThreadId, spokenText === undefined && current && current !== text && current !== keptTyped ? [draft, current].filter(Boolean).join('\n\n') : unsentText(current, text))
+      state.setComposerDraft(owner, spokenText === undefined && current && current !== text && current !== keptTyped ? [draft, current].filter(Boolean).join('\n\n') : unsentText(current, text))
       if (key === activeMediaKeyRef.current) {
         setAttachedFiles((files) => [...attachedFiles, ...files])
         setVoiceMessages((voice) => [...voiceMessages, ...voice])
@@ -2446,8 +2458,8 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
         const media = mediaByThreadRef.current[key] ?? EMPTY_COMPOSER_MEDIA
         mediaByThreadRef.current[key] = { files: [...attachedFiles, ...media.files], voice: [...voiceMessages, ...media.voice] }
       }
-      browserElements.forEach((element) => state.addBrowserElementAttachment(targetThreadId, element))
-      resolvedReferences.forEach((reference) => state.addComposerReference(targetThreadId, reference))
+      browserElements.forEach((element) => state.addBrowserElementAttachment(owner, element))
+      resolvedReferences.forEach((reference) => state.addComposerReference(owner, reference))
       restoreReply()
     }
     if (typedMeanwhile) setInput(typedMeanwhile)
@@ -2526,7 +2538,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     // A chat whose thread is still to be made keeps the pick until a send stamps it on the new thread, which
     // also makes it what the project's next new thread starts with.
     if (createsThread || !activeThreadId || remoteDraft) {
-      setComposerWorkspaceDraft(activeThreadId, { ...workspace, model: { ...instance, ...pick } })
+      setComposerWorkspaceDraft(composerId, { ...workspace, model: { ...instance, ...pick } })
       // Without a project it is the last-used default for new threads at once, as a send would make it. A chat for
       // another computer takes its model there; this computer's default stays as it is.
       if (!remoteDraft && !workspace.projectId) {
@@ -2571,7 +2583,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
 
   /** Sets the new chat's draft; the project picked is remembered for the next new thread. */
   const pickDraftProject = (next: ComposerWorkspace) => {
-    setComposerWorkspaceDraft(activeThreadId, next)
+    setComposerWorkspaceDraft(composerId, next)
     if (next.projectId !== workspace.projectId || next.node !== workspace.node) rememberPlace(next)
   }
 
@@ -2590,7 +2602,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     setSendError(null)
     const next = workspaceOnDevice(workspace, projects, node)
     if (!node || !next.projectId) {
-      setComposerWorkspaceDraft(activeThreadId, next)
+      setComposerWorkspaceDraft(composerId, next)
       rememberPlace(next)
       return
     }
@@ -2599,7 +2611,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     const group = destination.groups.find((entry) => entry.id === groupId)
     const checkout = group && newThreadCheckout(group, pane.getState().threads)
     const placed = checkout ? { ...next, projectId: checkout.id } : next
-    setComposerWorkspaceDraft(activeThreadId, placed)
+    setComposerWorkspaceDraft(composerId, placed)
     rememberPlace(placed)
   }
 
@@ -2658,7 +2670,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       const id = qualifyId(node, opened.project.id)
       if (!state.projects.some((entry) => entry.id === id)) state.setProjects([...state.projects, { ...opened.project, id, node }])
       // A project picked on this computer replaces the one remembered from here.
-      setComposerWorkspaceDraft(activeThreadId, { projectId: id, worktreeEnabled: workspace.worktreeEnabled, node, ...(workspace.localProjectId ? { localProjectId: workspace.localProjectId } : {}) })
+      setComposerWorkspaceDraft(composerId, { projectId: id, worktreeEnabled: workspace.worktreeEnabled, node, ...(workspace.localProjectId ? { localProjectId: workspace.localProjectId } : {}) })
       rememberPlace({ projectId: id, node })
       return undefined
     } catch (error) {
@@ -2686,7 +2698,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     // to the new thread.
     if (createsThread || remoteDraft || !activeThreadId) {
       remember()
-      setComposerWorkspaceDraft(activeThreadId, { ...workspace, permissionMode: mode })
+      setComposerWorkspaceDraft(composerId, { ...workspace, permissionMode: mode })
       return
     }
     const current = pane.getState().threads.find((t) => t.id === activeThreadId)
@@ -2806,7 +2818,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   const composerHeld = firstSendShown && workspacePending
   // A file the message can't take is refused as it is attached, with a line naming it above the composer.
   const attachRules = useMemo(() => ({ remote: Boolean(remoteNode), onRefused: setSendError }), [remoteNode])
-  const newThreadKey = `${profileId}:${activeThreadId ?? '__blank__'}`
+  const newThreadKey = `${profileId}:${composerKey}`
   const composerDevice: ComposerDeviceProps = {
     localName,
     devices: runOnDevices,
@@ -3044,7 +3056,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
               disabled={workspacePending || !workspaceReady || isWatchOnlyThread(activeThread)}
               input={composerHeld ? '' : input}
               onInputChange={takeComposerDraft}
-              draftKey={activeThreadId ?? '__blank__'}
+              draftKey={composerKey}
               {...(threadKeyHint ? { keyHint: threadKeyHint } : {})}
               draftFlushRef={composerDraftFlushRef}
               attachedFiles={composerHeld ? NO_ATTACHED_FILES : attachedFiles}
@@ -3056,10 +3068,10 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
               voiceMessages={composerHeld ? NO_VOICE_MESSAGES : voiceMessages}
               onVoiceMessagesChange={setVoiceMessages}
               browserElements={composerHeld ? EMPTY_BROWSER_ELEMENTS : browserElements}
-              onRemoveBrowserElement={(id) => removeBrowserElement(activeThreadId, id)}
+              onRemoveBrowserElement={(id) => removeBrowserElement(composerId, id)}
               references={composerHeld ? EMPTY_REFERENCES : references}
               onAddReference={addResolvedReference}
-              onRemoveReference={(id) => removeComposerReference(activeThreadId, id)}
+              onRemoveReference={(id) => removeComposerReference(composerId, id)}
               onReferenceError={setSendError}
               pastedThreadRefusal={pastedThreadRefusal}
               threadTagRefusal={threadTagRefusal}
@@ -3136,9 +3148,9 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
             {...(offersIncognito ? {
               // On: the blank composer under a draft key of its own; an empty thread it was turned on in stays as it was.
               // Off: what the draft held under Incognito goes first (`turnIncognitoOff`), never kept as an ordinary draft's.
-              onIncognitoChange: (on: boolean) => (on ? turnIncognitoOn(activeThreadId) : void turnIncognitoOffHere(activeThreadId))
+              onIncognitoChange: (on: boolean) => (on ? turnIncognitoOn(activeThreadId) : void turnIncognitoOffHere())
             } : {})}
-            onExpiryChange={(ms, stopsRun) => setComposerWorkspaceDraft(activeThreadId, workspaceWithExpiry(workspace, ms, stopsRun))}
+            onExpiryChange={(ms, stopsRun) => setComposerWorkspaceDraft(composerId, workspaceWithExpiry(workspace, ms, stopsRun))}
           />
         )}
         {/* A started incognito chat keeps its toggle, pressed. Keeping the chat by turning it off is not here yet. */}

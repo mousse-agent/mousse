@@ -65,3 +65,22 @@ export function takeWindowIncognitoSessions(windowId: number): Map<string, strin
   partitionsByWindow.delete(windowId)
   return sessions
 }
+
+/**
+ * Ends the incognito sessions a window's page used once that page is gone (issue #3164): reloaded (the new page does not
+ * know their keys, so nothing would ever end them), its process lost, or the window closed (the app can stay open in the
+ * tray). Its tab pages went with the page, so each session is cleared at once (`clear`).
+ */
+export function endIncognitoSessionsWithPage(
+  page: Pick<WebContents, 'id'> & { on(event: 'did-navigate' | 'render-process-gone' | 'destroyed', listener: () => void): unknown },
+  clear: (sessions: Map<string, string>) => Promise<void>
+): void {
+  const windowId = page.id
+  const end = (): void => {
+    const sessions = takeWindowIncognitoSessions(windowId)
+    if (sessions.size) void clear(sessions).catch((error: unknown) => console.warn('[browser] Could not clear incognito sessions:', error))
+  }
+  page.on('did-navigate', end)
+  page.on('render-process-gone', end)
+  page.on('destroyed', end)
+}

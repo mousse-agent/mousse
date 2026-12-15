@@ -36,7 +36,7 @@ afterEach(() => {
   useComputersStore.setState(NO_COMPUTERS)
   useAppStore.setState({
     profileId: 'default', activeThreadId: null, loading: false, threads: [], messages: [], composerWorkspaceDrafts: {}, workspacePending: {}, projects: [],
-    newThreadPicks: { byComputer: {}, latest: {} }
+    newThreadPicks: { byComputer: {}, latest: {} }, incognitoDraft: null, incognitoSessions: {}, browserTabs: [], browserActiveTabByThread: {}, composerDrafts: {}
   })
 })
 
@@ -61,6 +61,37 @@ it('does not open a local terminal for a project action on an unstarted remote d
 })
 
 describe('send-in-current-chat on a new chat', () => {
+  // One way from a new incognito chat's draft to its chat (`adoptIncognitoDraft`), whichever send makes it.
+  it('gives a new incognito chat its draft, tabs and browser session included, and leaves the blank composer as it was', async () => {
+    const { workspaceWithIncognito } = await import('../src/renderer/lib/newThread')
+    const created = thread({ id: 'made', localOnly: true, incognito: true, settingsRevision: 1 })
+    const mousse = stubMousse(created)
+    const draft = workspaceWithIncognito({ worktreeEnabled: false }, true)
+    const key = draft.incognitoDraft!
+    const blank = { projectId: 'p', worktreeEnabled: true }
+    const tab = { id: 'bank', ownerThreadId: key, url: 'https://bank.example', title: 'Bank', zoomFactor: 1, deviceToolbarOpen: false, devicePreset: 'responsive', incognitoKey: `${key}.0123456789abcdef` }
+    const pinned = { id: 'pinned', ownerThreadId: null, url: 'https://docs.example', title: 'Docs', zoomFactor: 1, deviceToolbarOpen: false, devicePreset: 'responsive' }
+    useAppStore.setState({
+      activeThreadId: null, incognitoDraft: null, incognitoSessions: {}, projects: [{ id: 'p', name: 'p', path: '/p', createdAt: '', order: 0 }],
+      composerWorkspaceDrafts: { __blank__: blank }, composerDrafts: { __blank__: 'ordinary words' },
+      browserTabs: [pinned as never, tab as never], browserActiveTabByThread: { __standalone__: 'pinned' }
+    })
+    useAppStore.getState().showIncognitoDraft({ key }, draft)
+    useAppStore.setState((state) => ({ browserActiveTabByThread: { ...state.browserActiveTabByThread, [key]: 'bank' }, incognitoSessions: { [key]: tab.incognitoKey } }))
+
+    await executeQuickAction(action, 'default')
+
+    expect(mousse.create).toHaveBeenCalledWith(undefined, undefined, expect.objectContaining({ incognito: true, incognitoDraft: key }))
+    const state = useAppStore.getState()
+    expect(state.browserTabs.find((entry) => entry.id === 'bank')?.ownerThreadId).toBe('made')
+    expect(state.incognitoSessions).toEqual({ made: tab.incognitoKey })
+    expect(state.browserActiveTabByThread).toEqual({ __standalone__: 'pinned', made: 'bank' })
+    expect(state.incognitoDraft).toBeNull()
+    expect(state.composerWorkspaceDrafts[key]).toBeUndefined()
+    expect(state.composerWorkspaceDrafts.__blank__).toEqual(blank)
+    expect(state.composerDrafts.__blank__).toBe('ordinary words')
+  })
+
   it('makes the thread in the mode the composer shows (the project remembers Ask under a Full access default) and sends bound to it', async () => {
     const created = thread({ id: 'made', projectId: 'p', worktreeEnabled: true, settingsRevision: 2, modelOverride: { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'opus' } })
     const mousse = stubMousse(created, 'full')

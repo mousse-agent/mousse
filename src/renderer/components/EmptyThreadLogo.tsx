@@ -4,6 +4,7 @@ import { scaleMotionMs, useMotionScale } from '../lib/motion'
 import { useAppStore } from '../stores/appStore'
 import { IncognitoGlasses } from './IncognitoGlasses'
 import '../styles/empty-logo.css'
+import { composerKeyOf } from '../lib/composerKey'
 
 // The outline logo split into parts, read from the original asset (which stays as it is). In file order:
 // stem, swirl, glass (rim and bowl), inner bowl, front of the rim, left eye, right eye.
@@ -34,7 +35,7 @@ const DRAW_MS = 650
 /** How long the pour plays after a send. */
 const POUR_MS = 1100
 
-const draftKey = (state: ReturnType<typeof useAppStore.getState>) => state.activeThreadId ?? '__blank__'
+const draftKey = (state: ReturnType<typeof useAppStore.getState>) => composerKeyOf(state)
 const draftLength = (state: ReturnType<typeof useAppStore.getState>) => (state.composerDrafts[draftKey(state)] ?? '').length
 
 /** The pour waiting or playing. Every logo shares it, so a send pours once however often the empty view comes and goes. */

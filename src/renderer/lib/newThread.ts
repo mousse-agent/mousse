@@ -28,15 +28,11 @@ export interface ComposerWorkspace {
    * branch, computer or expiry. It is deleted once no window shows it.
    */
   incognito?: boolean
-  /** With `incognito`: the draft before Incognito was turned on, shown again when it is turned off. */
-  beforeIncognito?: ComposerWorkspace
   /**
-   * With `incognito`: the new chat's own key (`newIncognitoDraftKey`), which names its browser session until its send
-   * makes the chat. Never an ordinary thread's id.
+   * With `incognito`: the new chat's own key (`newIncognitoDraftKey`), which everything it holds is kept under, its
+   * browser session included, until its send makes the chat. Never an ordinary thread's id nor the blank composer's.
    */
   incognitoDraft?: string
-  /** With `incognito`: the empty thread it was turned on in, shown again, as it was, when it is turned off. */
-  incognitoFrom?: string
   /** The new chat archives itself this long after it is created (`Thread.expiresAt`); absent: never. */
   expiryMs?: number
   /** With `expiryMs`: a run still going at expiry is stopped (`Thread.expiryStopsRun`). */
@@ -174,29 +170,17 @@ export function workspaceOnOtherComputer(
 
 /**
  * The draft with Incognito turned on or off. On, the new chat is an incognito chat on this computer, in no project,
- * with no worktree, branch or expiry; the model and permission mode picked for it stay. Off, the draft from before it
- * was turned on comes back, with the model and mode picked meanwhile when it runs on this computer.
+ * with no worktree, branch or expiry, under a draft key of its own (`incognitoDraft`); the model and permission mode
+ * picked for it stay. The window keeps it apart from the draft it was turned on in (`showIncognitoDraft`), which comes
+ * back as it was when it is turned off; off here is only that draft's shape with the picks.
  */
 export function workspaceWithIncognito(workspace: ComposerWorkspace, on: boolean): ComposerWorkspace {
-  if (on) {
-    if (workspace.incognito) return workspace
-    const { model, permissionMode } = workspace
-    return {
-      worktreeEnabled: false,
-      localOnly: true,
-      incognito: true,
-      incognitoDraft: newIncognitoDraftKey(),
-      ...(model ? { model } : {}),
-      ...(permissionMode ? { permissionMode } : {}),
-      beforeIncognito: workspace
-    }
-  }
-  if (!workspace.incognito) return workspace
-  const before = workspace.beforeIncognito ?? { worktreeEnabled: false }
-  // Another computer lists its own models and modes: what was picked here does not carry over there.
-  if (before.node) return before
+  if (on === Boolean(workspace.incognito)) return workspace
   const { model, permissionMode } = workspace
-  return { ...before, ...(model ? { model } : {}), ...(permissionMode ? { permissionMode } : {}) }
+  const picks = { ...(model ? { model } : {}), ...(permissionMode ? { permissionMode } : {}) }
+  return on
+    ? { worktreeEnabled: false, localOnly: true, incognito: true, incognitoDraft: newIncognitoDraftKey(), ...picks }
+    : { worktreeEnabled: false, ...picks }
 }
 
 /**

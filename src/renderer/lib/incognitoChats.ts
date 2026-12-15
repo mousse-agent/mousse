@@ -2,7 +2,8 @@ import type { Thread } from '../../shared/types'
 import { dismissToastByKey, showToast } from '../components/ui/Toast'
 import { useAppStore } from '../stores/appStore'
 import { INCOGNITO_UNDO_MS, incognitoChatOf, incognitoLeftToastKey, shownThreadId } from './incognitoList'
-import { discardIncognitoContents, turnIncognitoOff } from './incognitoDrafts'
+import { discardIncognitoContents, leaveIncognitoDraft } from './incognitoDrafts'
+import { shownIncognitoDraft } from './composerKey'
 import { useThreadHistoryStore } from './threadHistory'
 import { selectThread } from './threadActions'
 import { isThreadShownOrOpening } from './openThread'
@@ -33,6 +34,7 @@ export function watchIncognitoLeaves(): () => void {
   let profileId = initial.profileId
   let shown = shownThreadId(initial)
   let shownChat = incognitoChatOf(shown, initial.threads)
+  let shownDraft = shownDraftOf(initial)
   /** Left chats whose toast may still be on screen. */
   const left = new Set<string>()
   return useAppStore.subscribe((state) => {
@@ -43,7 +45,16 @@ export function watchIncognitoLeaves(): () => void {
       left.clear()
       shown = shownThreadId(state)
       shownChat = incognitoChatOf(shown, state.threads)
+      shownDraft = shownDraftOf(state)
       return
+    }
+    // A new chat with Incognito on that is no longer shown (another thread, a New chat, the window's next selection)
+    // and was neither sent nor turned off: everything its key held goes, as its placeholder says.
+    const nextDraft = shownDraftOf(state)
+    if (nextDraft !== shownDraft) {
+      const leftDraft = shownDraft
+      shownDraft = nextDraft
+      if (leftDraft) leaveIncognitoDraft({ key: leftDraft })
     }
     // A left chat the service deleted keeps its toast for its time: an Undo then says the chat is gone (`undoLeave`),
     // rather than the toast going from under the pointer.
@@ -56,7 +67,6 @@ export function watchIncognitoLeaves(): () => void {
     const previousChat = shownChat
     shown = nextShown
     shownChat = nextChat
-    if (nextShown !== previous) resetUnsentIncognito(previous)
     if (nextChat) {
       left.delete(nextChat)
       dismissToastByKey(incognitoLeftToastKey(nextChat))
@@ -78,19 +88,9 @@ export function watchIncognitoLeaves(): () => void {
   })
 }
 
-/**
- * A new chat (an empty thread or the blank composer) left with Incognito on and nothing sent: everything kept for it goes,
- * as its placeholder says, before its draft goes back to what it was (`turnIncognitoOff`), so the next New chat there
- * starts without Incognito and without what it held.
- */
-function resetUnsentIncognito(threadId: string | null): void {
-  const state = useAppStore.getState()
-  const draft = state.composerWorkspaceDrafts[threadId ?? '__blank__']
-  if (!draft?.incognito) return
-  const thread = threadId ? state.threads.find((entry) => entry.id === threadId) : undefined
-  // The chat's own thread keeps what it is.
-  if (thread?.incognito) return
-  turnIncognitoOff(threadId)
+/** The new chat with Incognito on the window shows, by its key; undefined while a thread is shown or opening. */
+function shownDraftOf(state: Parameters<typeof shownIncognitoDraft>[0] & { openingThreadId: string | null }): string | undefined {
+  return state.openingThreadId === null ? shownIncognitoDraft(state) : undefined
 }
 
 function forgetInHistory(ids: ReadonlySet<string>): void {

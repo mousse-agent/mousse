@@ -4,7 +4,8 @@ import { composerWorkspaceFor, workspaceWithExpiry, workspaceWithIncognito, work
 import type { NodeId } from '../../src/shared/net'
 
 describe('Incognito in the new chat draft (issue #3164)', () => {
-  // The drafts a person can turn Incognito on from: each comes back as it was when it is turned off.
+  // The drafts a person can turn Incognito on from: each stays as it was, since the new chat with Incognito on is kept
+  // apart under its own key (`showIncognitoDraft`), and shows again when Incognito is turned off.
   const drafts: Array<[string, ComposerWorkspace]> = [
     ['a project with a worktree from another branch', { projectId: 'p1', worktreeEnabled: true, baseBranch: 'feat/x', worktreePicked: true }],
     ['another computer', { projectId: 'theirs', worktreeEnabled: true, node: 'nod_mac' as NodeId, localProjectId: 'p1' }],
@@ -12,20 +13,20 @@ describe('Incognito in the new chat draft (issue #3164)', () => {
     ['no project', { worktreeEnabled: false }]
   ]
 
-  it.each(drafts)('turns on with no project, computer, worktree, branch or expiry, from %s, and back again', (_name, draft) => {
+  it.each(drafts)('turns on with no project, computer, worktree, branch or expiry, from %s, which stays as it was', (_name, draft) => {
+    const before = structuredClone(draft)
     const on = workspaceWithIncognito(draft, true)
     expect(on).toMatchObject({ incognito: true, localOnly: true, worktreeEnabled: false })
+    expect(on.incognitoDraft).toMatch(/^incognito-draft-[0-9a-f-]{36}$/)
     for (const key of ['projectId', 'node', 'baseBranch', 'expiryMs', 'expiryStopsRun', 'worktreePicked'] as const) expect(on[key]).toBeUndefined()
-    expect(workspaceWithIncognito(on, false)).toEqual(draft)
+    expect(draft).toEqual(before)
   })
 
-  it('keeps the model and mode picked for the chat; they stay when it is turned off here, not for another computer', () => {
+  it('keeps the model and mode picked for the chat, and gives every new chat with Incognito on a key of its own', () => {
     const model = { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'opus' }
-    const on = workspaceWithIncognito({ projectId: 'p1', worktreeEnabled: false, permissionMode: 'full' }, true)
-    expect(on).toMatchObject({ permissionMode: 'full' })
-    expect(workspaceWithIncognito({ ...on, model }, false)).toEqual({ projectId: 'p1', worktreeEnabled: false, permissionMode: 'full', model })
-    const remote = workspaceWithIncognito({ worktreeEnabled: false, node: 'nod_mac' as NodeId }, true)
-    expect(workspaceWithIncognito({ ...remote, model }, false)).toEqual({ worktreeEnabled: false, node: 'nod_mac' })
+    const on = workspaceWithIncognito({ projectId: 'p1', worktreeEnabled: false, permissionMode: 'full', model }, true)
+    expect(on).toMatchObject({ permissionMode: 'full', model })
+    expect(workspaceWithIncognito({ worktreeEnabled: false }, true).incognitoDraft).not.toBe(on.incognitoDraft)
   })
 
   it('makes a new thread on send: an empty thread or a private one is never used for it', () => {

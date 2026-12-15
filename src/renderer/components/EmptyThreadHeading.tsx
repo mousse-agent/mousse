@@ -5,6 +5,7 @@ import { AnimatedHeadline } from './AnimatedHeadline'
 import { EmptyThreadLogo } from './EmptyThreadLogo'
 import { IncognitoGlasses } from './IncognitoGlasses'
 import { MousseLogoOutline } from './MousseLogoOutline'
+import { composerKeyOf } from '../lib/composerKey'
 
 /** The heading of an incognito chat (issue #3164): it says what the chat is, plainly. */
 export const INCOGNITO_HEADLINE = 'Mousse, incognito'
@@ -19,7 +20,7 @@ function useActiveChatPrivacy(): ChatPrivacy {
   return useAppStore((state) => {
     const thread = state.activeThreadId ? state.threads.find((entry) => entry.id === state.activeThreadId) : undefined
     if (thread && isThreadStarted(thread)) return privacyOf(thread)
-    return privacyOf(state.composerWorkspaceDrafts[state.activeThreadId ?? '__blank__'] ?? thread)
+    return privacyOf(state.composerWorkspaceDrafts[composerKeyOf(state)] ?? thread)
   })
 }
 

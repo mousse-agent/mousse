@@ -32,6 +32,8 @@ let sendToThread: ReturnType<typeof vi.fn>
 let moveStagedFiles: ReturnType<typeof vi.fn>
 /** The app writing a pasted file to the temporary folder (`threads.attachmentPath`). */
 let attachmentPath: ReturnType<typeof vi.fn>
+/** Main ending incognito browser sessions (`browser.discardIncognito`). */
+let discardIncognito: ReturnType<typeof vi.fn>
 
 const at = new Date().toISOString()
 const project: Project = { id: 'p1', name: 'Mousse', path: '/work/mousse', createdAt: '', order: 0 }
@@ -55,6 +57,7 @@ function stubBridge(): void {
       getOptions: async () => ({ themes: [], accentColors: [], llmProviders: [], agentTypes: [] })
     }),
     skills: section({ list: async () => ({ skills: [] }) }),
+    browser: section({ discardIncognito }),
     git: section({ status: async () => ({ isRepo: true, branch: 'master' }), branches: async () => ({ current: 'master', branches: ['master'] }) }),
     threads: section({
       create, select: async () => undefined, get: async (id: string) => madeThread(id, { localOnly: true, incognito: true }),
@@ -103,7 +106,7 @@ async function showChat(state: Partial<ReturnType<typeof useAppStore.getState>>)
   useAppStore.setState({
     profileId: 'prf_test', profileReady: true, workspaceReady: true, loading: false,
     projects: [project], threads: [], activeThreadId: null, messages: [], workspacePending: {}, composerDrafts: {},
-    composerWorkspaceDrafts: { __blank__: { projectId: 'p1', worktreeEnabled: false } },
+    composerWorkspaceDrafts: { __blank__: { projectId: 'p1', worktreeEnabled: false } }, incognitoDraft: null, incognitoSessions: {},
     ...state
   })
   const { OrchestratorChat } = await import('../../src/renderer/components/OrchestratorChat')
@@ -124,6 +127,7 @@ beforeEach(() => {
   usePendingThreadRows.setState({ rows: [], rowKeys: new Map() })
   // The connected service makes incognito chats (`INCOGNITO_THREADS_CAPABILITY`), unless a test says otherwise.
   useIncognitoSupport.setState({ supported: true })
+  discardIncognito = vi.fn(async () => undefined)
   useGitStatusStore.setState({ entries: {} })
   host = document.createElement('div')
   document.body.append(host)
@@ -192,7 +196,8 @@ describe('Incognito in a new chat', () => {
     expect(input().value).toBe('')
     expect(state.composerWorkspaceDrafts.empty).toEqual(emptyWorkspace)
     expect(state.composerDrafts.empty).toBe('ordinary words')
-    const draftKey = state.composerWorkspaceDrafts.__blank__?.incognitoDraft
+    const draftKey = state.incognitoDraft?.key
+    expect(state.composerWorkspaceDrafts[draftKey!]?.incognitoDraft).toBe(draftKey)
     expect(draftKey).toMatch(/^incognito-draft-/)
 
     // Off: the empty thread is back, with its own words and choices.
@@ -207,7 +212,7 @@ describe('Incognito in a new chat', () => {
     // On again and sent: the chat is made new, never in the empty thread, under a new draft key.
     await act(async () => toggle()!.click())
     await settle()
-    const again = useAppStore.getState().composerWorkspaceDrafts.__blank__?.incognitoDraft
+    const again = useAppStore.getState().incognitoDraft?.key
     expect(again).toMatch(/^incognito-draft-/)
     expect(again).not.toBe(draftKey)
     type('a secret question')
@@ -308,18 +313,24 @@ describe('a screenshot pasted into a new chat with Incognito on', () => {
     }
   })
 
-  it('goes, with what was typed, when Incognito is turned off before sending', async () => {
-    await showChat({})
+  it('goes, with what was typed, when Incognito is turned off before sending; the blank composer comes back as it was', async () => {
+    await showChat({ composerDrafts: { __blank__: 'ordinary words' } })
+    expect(input().value).toBe('ordinary words')
     await act(async () => toggle()!.click())
+    await settle()
+    const key = useAppStore.getState().incognitoDraft!.key
+    expect(input().value).toBe('')
     await pasteFile(screenshot())
     type('a secret question')
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 300)) })
-    expect(useAppStore.getState().composerDrafts.__blank__).toBe('a secret question')
+    expect(useAppStore.getState().composerDrafts[key]).toBe('a secret question')
+    expect(useAppStore.getState().composerDrafts.__blank__).toBe('ordinary words')
     await act(async () => toggle()!.click())
     await settle()
     expect(toggle()!.getAttribute('aria-pressed')).toBe('false')
-    expect(input().value).toBe('')
-    expect(useAppStore.getState().composerDrafts.__blank__ ?? '').toBe('')
+    expect(input().value).toBe('ordinary words')
+    expect(useAppStore.getState().composerDrafts[key]).toBeUndefined()
+    expect(useAppStore.getState().composerDrafts.__blank__).toBe('ordinary words')
     expect(chips()).toBe(0)
   })
 
@@ -382,7 +393,7 @@ describe('New incognito chat (Mod+Shift+N)', () => {
     await settle()
     // The blank composer, under a draft key of its own: no thread is made or taken for it (not even an empty one).
     expect(useAppStore.getState().activeThreadId).toBeNull()
-    expect(useAppStore.getState().composerWorkspaceDrafts.__blank__?.incognitoDraft).toMatch(/^incognito-draft-/)
+    expect(useAppStore.getState().incognitoDraft?.key).toMatch(/^incognito-draft-/)
     expect(useAppStore.getState().composerWorkspaceDrafts.empty).toBeUndefined()
     expect(toggle()!.getAttribute('aria-pressed')).toBe('true')
     expect(toggle()!.getAttribute('aria-disabled')).toBeNull()
@@ -418,6 +429,88 @@ describe('a service too old for incognito chats', () => {
     ;(window as unknown as { mousse: { threads: Record<string, unknown> } }).mousse.threads.incognitoSupported = async () => true
     await act(async () => { await readIncognitoSupport() })
     expect(toggle()).not.toBeNull()
+  })
+})
+
+// The new chat with Incognito on keeps everything under its own key: the ordinary blank composer (its text, and the tab
+// kept in every thread it selected) is never touched by it, through a sign-in, a closed tab and a send, and comes back
+// exactly as it was. Its browser session goes with its key: to the chat its send makes, never to the next new chat.
+describe('the ordinary blank composer around a new chat with Incognito on, end to end', () => {
+  it('stays as it was through Incognito, a sign-in, a closed tab and a send; the next incognito chat starts signed out', async () => {
+    const profileId = 'prf_incognito_e2e'
+    const saved = () => JSON.parse(window.localStorage.getItem(`mousse-profile-${profileId}-workspace`) ?? '{}') as {
+      composerDrafts?: Record<string, string>; browserActiveTabByThread?: Record<string, string>; browserTabs?: Array<{ id: string }>
+    }
+    const pinned = { id: 'pinned', ownerThreadId: null, url: 'https://docs.example', title: 'Docs', zoomFactor: 1, deviceToolbarOpen: false, devicePreset: 'responsive' as const }
+    act(() => { useAppStore.getState().activateProfile(profileId) })
+    await showChat({
+      profileId, composerDrafts: { __blank__: 'ordinary words' },
+      browserTabs: [pinned], browserActiveTabByThread: { __standalone__: 'pinned' }
+    })
+    act(() => { useAppStore.getState().setLastNewThreadProjectId(null) })
+    expect(input().value).toBe('ordinary words')
+    expect(saved().composerDrafts?.__blank__).toBe('ordinary words')
+    expect(saved().browserActiveTabByThread?.__standalone__).toBe('pinned')
+
+    // Incognito on: a draft of its own; what the window saves still holds the blank composer's text and pinned selection.
+    await act(async () => toggle()!.click())
+    await settle()
+    const first = useAppStore.getState().incognitoDraft!.key
+    expect(input().value).toBe('')
+    expect(saved().composerDrafts?.__blank__).toBe('ordinary words')
+    expect(saved().browserActiveTabByThread?.__standalone__).toBe('pinned')
+
+    // Sign in on a page in the draft's own tab, then close that tab: its session stays the draft's.
+    const { openSurface } = await import('../../src/renderer/lib/surfaces')
+    act(() => { openSurface('browser') })
+    const signIn = useAppStore.getState().browserTabs.at(-1)!
+    expect(signIn.ownerThreadId).toBe(first)
+    const signedIn = signIn.incognitoKey!
+    expect(signedIn.startsWith(`${first}.`)).toBe(true)
+    expect(useAppStore.getState().browserActiveTabByThread).toEqual({ __standalone__: 'pinned', [first]: signIn.id })
+    act(() => { useAppStore.getState().closeBrowserTab(signIn.id) })
+    expect(useAppStore.getState().browserActiveTabByThread.__standalone__).toBe('pinned')
+
+    // Send: the chat takes the draft and its session; the blank composer's text and pinned selection stay.
+    type('a secret question')
+    act(() => { input().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })) })
+    await drawFrame()
+    await settle()
+    expect(create).toHaveBeenCalledTimes(1)
+    expect(create.mock.calls[0]![2]).toMatchObject({ incognito: true, incognitoDraft: first })
+    let state = useAppStore.getState()
+    expect(state.activeThreadId).toBe('t1')
+    expect(state.incognitoSessions).toEqual({ t1: signedIn })
+    expect(state.incognitoDraft).toBeNull()
+    expect(state.composerDrafts.__blank__).toBe('ordinary words')
+    expect(state.browserActiveTabByThread.__standalone__).toBe('pinned')
+    expect(saved().composerDrafts?.__blank__).toBe('ordinary words')
+    expect(saved().browserActiveTabByThread?.__standalone__).toBe('pinned')
+    expect(JSON.stringify(saved())).not.toContain('a secret question')
+
+    // The next new incognito chat starts signed out: a session of its own, never the one the sent chat took.
+    const { createAndSelectIncognitoChat } = await import('../../src/renderer/lib/threadActions')
+    await act(async () => { await createAndSelectIncognitoChat() })
+    await settle()
+    const second = useAppStore.getState().incognitoDraft!.key
+    expect(second).not.toBe(first)
+    act(() => { openSurface('browser') })
+    const fresh = useAppStore.getState().browserTabs.at(-1)!
+    expect(fresh.ownerThreadId).toBe(second)
+    expect(fresh.incognitoKey!.startsWith(`${second}.`)).toBe(true)
+    expect(fresh.incognitoKey).not.toBe(signedIn)
+
+    // Off: what it held goes, its session cleared; the blank composer is back with its text and pinned selection.
+    await act(async () => toggle()!.click())
+    await settle()
+    state = useAppStore.getState()
+    expect(state.incognitoDraft).toBeNull()
+    expect(discardIncognito).toHaveBeenCalledWith([fresh.incognitoKey])
+    expect(discardIncognito).not.toHaveBeenCalledWith(expect.arrayContaining([signedIn]))
+    expect(input().value).toBe('ordinary words')
+    expect(state.composerDrafts.__blank__).toBe('ordinary words')
+    expect(state.browserActiveTabByThread.__standalone__).toBe('pinned')
+    expect(state.browserTabs.map((entry) => entry.id)).toEqual(['pinned'])
   })
 })
 

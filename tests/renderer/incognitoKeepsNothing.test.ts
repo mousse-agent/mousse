@@ -94,26 +94,28 @@ describe('New chat', () => {
     })
   })
 
-  it('in a project, reusing the empty thread left with Incognito on and nothing typed, starts with it off', async () => {
-    const { createAndSelectProjectThread } = await import('../../src/renderer/lib/threadActions')
+  it('in a project, from a new chat with Incognito on turned on in its empty thread, shows that thread as it was', async () => {
+    const { createAndSelectProjectThread, turnIncognitoOn } = await import('../../src/renderer/lib/threadActions')
     useAppStore.setState({
-      projects: [project], threads: [empty], activeThreadId: 'empty', composerDrafts: {},
-      composerWorkspaceDrafts: { empty: workspaceWithIncognito({ projectId: 'p1', worktreeEnabled: false }, true) }
+      projects: [project], threads: [empty], activeThreadId: 'empty', composerDrafts: {}, incognitoDraft: null,
+      composerWorkspaceDrafts: { empty: { projectId: 'p1', worktreeEnabled: false } }
     })
+    act(() => { turnIncognitoOn('empty') })
+    expect(useAppStore.getState().incognitoDraft).not.toBeNull()
     await act(async () => { await createAndSelectProjectThread('p1') })
     expect(useAppStore.getState().activeThreadId).toBe('empty')
+    expect(useAppStore.getState().incognitoDraft).toBeNull()
     expect(useAppStore.getState().composerWorkspaceDrafts.empty).toEqual({ projectId: 'p1', worktreeEnabled: false })
   })
 
-  it('from the blank new chat left with Incognito on, starts with it off', async () => {
-    const { createAndSelectNoProjectThread } = await import('../../src/renderer/lib/threadActions')
-    useAppStore.setState({
-      projects: [], threads: [], activeThreadId: null, composerDrafts: {},
-      composerWorkspaceDrafts: { __blank__: workspaceWithIncognito({ worktreeEnabled: false }, true) }
-    })
+  it('from a new chat with Incognito on in the blank composer, starts with it off', async () => {
+    const { createAndSelectNoProjectThread, turnIncognitoOn } = await import('../../src/renderer/lib/threadActions')
+    useAppStore.setState({ projects: [], threads: [], activeThreadId: null, composerDrafts: {}, composerWorkspaceDrafts: {}, incognitoDraft: null })
+    act(() => { turnIncognitoOn(null) })
     await act(async () => { await createAndSelectNoProjectThread() })
     // The draft the window shows now (the blank one, or the empty thread made for it, which takes it).
     const state = useAppStore.getState()
+    expect(state.incognitoDraft).toBeNull()
     const shown = state.composerWorkspaceDrafts[state.activeThreadId ?? '__blank__']
     expect(shown).toBeDefined()
     expect(shown?.incognito).toBeFalsy()
@@ -139,80 +141,86 @@ describe('a new chat with Incognito on, on disk', () => {
     })
   })
 
-  // The blank new chat keeps its browser chips under `__standalone__`, apart from its draft (`__blank__`).
-  it("never holds the blank new chat's browser chips", () => {
+  /** Shows a new chat with Incognito on, from the chat on screen; returns its key. */
+  const turnOn = async (from: string | null): Promise<string> => {
+    const { turnIncognitoOn } = await import('../../src/renderer/lib/threadActions')
+    act(() => { turnIncognitoOn(from) })
+    return useAppStore.getState().incognitoDraft!.key
+  }
+
+  // A new chat with Incognito on keeps its browser chips under its own key; the blank composer's (`__standalone__`) stay its own.
+  it("never holds a new chat's browser chips, and keeps the blank composer's", async () => {
     const saved = activate()
-    act(() => {
-      useAppStore.setState({
-        threads: [other], activeThreadId: null,
-        composerWorkspaceDrafts: { __blank__: workspaceWithIncognito({ worktreeEnabled: false }, true) },
-        browserElementAttachmentsByThread: { __standalone__: [element as never] }
-      })
-    })
+    act(() => { useAppStore.setState({ threads: [other], activeThreadId: null, incognitoDraft: null, browserElementAttachmentsByThread: { __standalone__: [{ ...element, id: 'e0', url: 'https://docs.example', text: 'Release notes', outerHTML: '<h1>Release notes</h1>' } as never] } }) })
+    const key = await turnOn(null)
+    act(() => { useAppStore.getState().addBrowserElementAttachment(key, element as never) })
     expect(saved()).not.toBe('')
     expect(saved()).not.toContain('Balance 1,234')
+    expect(saved()).toContain('Release notes')
   })
 
-  // What it held goes before Incognito is turned off: the change saves at once, and would write it as an ordinary draft's.
-  it('loses what it held before New chat turns Incognito off in the project\'s empty thread', async () => {
+  // What it held goes before it ends: nothing is ever written under an ordinary key.
+  it('loses what it held when New chat ends it, and shows its empty thread as it was', async () => {
     const saved = activate()
     const { createAndSelectProjectThread } = await import('../../src/renderer/lib/threadActions')
     act(() => {
       useAppStore.setState({
-        projects: [project], threads: [empty], activeThreadId: 'empty', composerDrafts: {},
-        composerWorkspaceDrafts: { empty: workspaceWithIncognito({ projectId: 'p1', worktreeEnabled: false }, true) },
-        browserElementAttachmentsByThread: { empty: [element as never] },
-        queueEditDrafts: { empty: { itemId: 'q1', width: null, base: 'secret queued', draft: 'secret queued, edited' } }
+        projects: [project], threads: [empty], activeThreadId: 'empty', composerDrafts: {}, incognitoDraft: null,
+        composerWorkspaceDrafts: { empty: { projectId: 'p1', worktreeEnabled: false } }
       })
+    })
+    const key = await turnOn('empty')
+    act(() => {
+      useAppStore.getState().addBrowserElementAttachment(key, element as never)
+      useAppStore.setState({ queueEditDrafts: { [key]: { itemId: 'q1', width: null, base: 'secret queued', draft: 'secret queued, edited' } } })
     })
     await act(async () => { await createAndSelectProjectThread('p1') })
     const state = useAppStore.getState()
     expect(state.composerWorkspaceDrafts.empty).toEqual({ projectId: 'p1', worktreeEnabled: false })
-    expect(state.browserElementAttachmentsByThread.empty ?? []).toEqual([])
-    expect(state.queueEditDrafts.empty).toBeUndefined()
+    expect(state.browserElementAttachmentsByThread[key]).toBeUndefined()
+    expect(state.queueEditDrafts[key]).toBeUndefined()
     expect(saved()).not.toContain('Balance 1,234')
     expect(saved()).not.toContain('secret queued')
   })
 
-  // A draft holding only a reference passes for an empty one: it is reused, and what it held goes before its flag.
-  it('loses a reference it held before New chat with no project reuses its empty thread', async () => {
+  it('loses a reference it held when New chat with no project ends it', async () => {
     const saved = activate()
     const { createAndSelectNoProjectThread } = await import('../../src/renderer/lib/threadActions')
     const bare = thread('bare', { name: 'New Chat', startedAt: undefined })
-    act(() => {
-      useAppStore.setState({
-        projects: [], threads: [bare], activeThreadId: 'bare', composerDrafts: {},
-        composerWorkspaceDrafts: { bare: workspaceWithIncognito({ worktreeEnabled: false }, true) },
-        composerReferences: { bare: [{ id: 'r1', kind: 'file', title: 'salary-review.pdf', path: '/home/me/salary-review.pdf' } as never] }
-      })
-    })
+    act(() => { useAppStore.setState({ projects: [], threads: [bare], activeThreadId: 'bare', composerDrafts: {}, composerWorkspaceDrafts: {}, incognitoDraft: null }) })
+    const key = await turnOn('bare')
+    act(() => { useAppStore.getState().addComposerReference(key, { id: 'r1', kind: 'file', title: 'salary-review.pdf', path: '/home/me/salary-review.pdf' } as never) })
     await act(async () => { await createAndSelectNoProjectThread() })
-    expect(useAppStore.getState().composerWorkspaceDrafts.bare?.incognito).toBeFalsy()
-    expect(useAppStore.getState().composerReferences.bare ?? []).toEqual([])
+    expect(useAppStore.getState().composerReferences[key]).toBeUndefined()
+    expect(useAppStore.getState().incognitoDraft).toBeNull()
     expect(saved()).not.toContain('salary-review')
   })
 
-  it("loses the browser tabs made under Incognito in the same change that turns it off; its ordinary and pinned tabs stay", async () => {
+  it("loses the browser tabs made under Incognito in the same change that ends it; the thread's ordinary and pinned tabs stay", async () => {
     const saved = activate()
     const { createAndSelectProjectThread } = await import('../../src/renderer/lib/threadActions')
     const tab = (id: string, ownerThreadId: string | null, url: string, incognitoKey?: string) =>
       ({ id, ownerThreadId, url, title: url, zoomFactor: 1, deviceToolbarOpen: false, devicePreset: '', ...(incognitoKey ? { incognitoKey } : {}) })
     act(() => {
       useAppStore.setState({
-        projects: [project], threads: [empty], activeThreadId: 'empty', composerDrafts: {},
-        composerWorkspaceDrafts: { empty: workspaceWithIncognito({ projectId: 'p1', worktreeEnabled: false }, true) },
-        browserTabs: [
-          tab('b1', 'empty', 'https://bank.example/statement', 'draft-1') as never,
-          tab('b2', null, 'https://docs.example') as never,
-          tab('b3', 'empty', 'https://ci.example/run') as never
-        ],
-        browserActiveTabByThread: { empty: 'b1' }
+        projects: [project], threads: [empty], activeThreadId: 'empty', composerDrafts: {}, incognitoDraft: null,
+        composerWorkspaceDrafts: { empty: { projectId: 'p1', worktreeEnabled: false } },
+        browserTabs: [tab('b2', null, 'https://docs.example') as never, tab('b3', 'empty', 'https://ci.example/run') as never],
+        browserActiveTabByThread: { empty: 'b3' }
       })
+    })
+    const key = await turnOn('empty')
+    act(() => {
+      useAppStore.setState((state) => ({
+        browserTabs: [...state.browserTabs, tab('b1', key, 'https://bank.example/statement', `${key}.0123456789abcdef`) as never],
+        browserActiveTabByThread: { ...state.browserActiveTabByThread, [key]: 'b1' }
+      }))
     })
     await act(async () => { await createAndSelectProjectThread('p1') })
     const state = useAppStore.getState()
     expect(state.browserTabs.map((entry) => entry.id)).toEqual(['b2', 'b3'])
-    expect(state.browserActiveTabByThread.empty).toBeUndefined()
+    expect(state.browserActiveTabByThread[key]).toBeUndefined()
+    expect(state.browserActiveTabByThread.empty).toBe('b3')
     expect(saved()).not.toContain('bank.example')
     expect(saved()).toContain('docs.example')
     expect(saved()).toContain('ci.example')
@@ -237,21 +245,25 @@ describe('a new chat with Incognito on, on disk', () => {
     expect(saved()).toContain('open-project')
   })
 
-  // Only the picks: a reload shows the chat with Incognito off, in its project and checkout, with nothing typed.
-  it('keeps the project and checkout picked before Incognito was turned on, and nothing typed', () => {
+  // The blank composer it was turned on in is written as it was, its own text included; nothing of the new chat is.
+  it('keeps the blank composer it was turned on in exactly as it was, and nothing typed in it', async () => {
     const saved = activate()
     const before = { projectId: 'p1', worktreeEnabled: true }
     act(() => {
       useAppStore.setState({
-        projects: [project], threads: [], activeThreadId: null,
-        composerDrafts: { __blank__: 'a secret question' },
-        composerWorkspaceDrafts: { __blank__: workspaceWithIncognito(before, true) }
+        projects: [project], threads: [], activeThreadId: null, incognitoDraft: null,
+        composerDrafts: { __blank__: 'ordinary words' },
+        composerWorkspaceDrafts: { __blank__: before }
       })
     })
+    const key = await turnOn(null)
+    act(() => { useAppStore.getState().setComposerDraft(key, 'a secret question') })
+    act(() => { useAppStore.getState().setLastNewThreadProjectId(null) })
     const written = JSON.parse(saved()) as { composerWorkspaceDrafts?: Record<string, unknown>; composerDrafts?: Record<string, unknown> }
     expect(written.composerWorkspaceDrafts?.__blank__).toEqual(before)
-    expect(written.composerDrafts?.__blank__).toBeUndefined()
+    expect(written.composerDrafts?.__blank__).toBe('ordinary words')
     expect(saved()).not.toContain('a secret question')
+    expect(saved()).not.toContain(key)
   })
 })
 

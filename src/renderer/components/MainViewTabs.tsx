@@ -26,6 +26,7 @@ import { Puzzle } from './extensions/extensionIcons'
 import { openExtensionPanel, ownerPanelTabs, threadPanelChoices, useProfilePanelOwners } from './extensions/panelHosts'
 import './extensions/extensionPanels.css'
 import { incognitoTabOwner, tabShownIn, terminalShownIn } from '../lib/incognitoTabs'
+import { tabsKeyOf } from '../lib/composerKey'
 
 const TAB_ICONS = {
   browser: Globe,
@@ -56,8 +57,9 @@ function ThreadViewTabs() {
   const browsers = useAppStore((state) => state.browserTabs)
   const documentTabs = useAppStore((state) => state.documentTabs)
   const documents = documentTabsForThread(documentTabs, activeThreadId)
-  const activeTerminalId = useAppStore((state) => state.activeProjectTerminalTabByThread[state.activeThreadId ?? '__standalone__'])
-  const activeBrowserId = useAppStore((state) => state.browserActiveTabByThread[state.activeThreadId ?? '__standalone__'])
+  // A new chat with Incognito on keeps its selected tabs under its own key, never the blank composer's `__standalone__`.
+  const activeTerminalId = useAppStore((state) => state.activeProjectTerminalTabByThread[tabsKeyOf(state)])
+  const activeBrowserId = useAppStore((state) => state.browserActiveTabByThread[tabsKeyOf(state)])
   // The thread agent's browser shows over the Browser view's tabs: none of the person's own tabs is the one on screen.
   const agentView = useThreadBrowserStore((state) => activeThreadId !== null && state.pane === activeThreadId && Boolean(state.views[activeThreadId]))
   const activeDocumentId = useAppStore((state) => shownDocumentTab(state)?.id)

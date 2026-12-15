@@ -1,5 +1,6 @@
 import { parseChatReference, type ChatReference } from '../../shared/chatReferences'
 import { useAppStore } from '../stores/appStore'
+import { composerKeyOf } from '../lib/composerKey'
 
 /** A path from the Files tree or a Files tab, made absolute against the files root it was listed under. */
 export function absoluteFilesPath(path: string, filesRoot: string): string {
@@ -34,5 +35,5 @@ export function addReferenceToChat(reference: Omit<ChatReference, 'id'>): boolea
   if (!parsed) return false
   const store = useAppStore.getState()
   store.addComposerReference(store.activeThreadId, parsed)
-  return Boolean(useAppStore.getState().composerReferences[store.activeThreadId ?? '__blank__']?.some((item) => item.id === parsed.id))
+  return Boolean(useAppStore.getState().composerReferences[composerKeyOf(store)]?.some((item) => item.id === parsed.id))
 }

@@ -1,4 +1,5 @@
 import { ipcErrorLine } from './errorText'
+import { isIncognitoDraftKey } from '../../shared/incognitoChats'
 import { isInlineCandidate } from './attachmentPreparation'
 import { onIncognitoGone } from './incognitoIds'
 
@@ -97,7 +98,8 @@ function stagedPath(file: File, threadId: string | null): Promise<string> {
   let path = byThread.get(key)
   if (!path || retired.has(path)) {
     const stage = window.mousse.threads.attachmentPath as (file: File, threadId?: string | null) => Promise<string>
-    const asked = stage(file, threadId)
+    // A new incognito chat has no thread yet: its files are written where the blank composer's are, kept by its own key.
+    const asked = stage(file, isIncognitoDraftKey(threadId) ? null : threadId)
     path = asked
     byThread.set(key, asked)
     const forDraft = stagedByDraft.get(key) ?? new Set<Promise<string>>()
@@ -165,7 +167,7 @@ export function discardStagedFiles(threadId: string | null | undefined): void {
 }
 
 // What is kept for an incognito chat, or a new chat with Incognito on, goes (`incognitoGone`): its staged files too.
-onIncognitoGone((key) => discardStagedFiles(key === '__blank__' ? null : key))
+onIncognitoGone((key) => discardStagedFiles(key))
 
 /**
  * Writes the attached images that have no path of their own (pasted ones) to temporary files as they are attached,
