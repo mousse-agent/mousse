@@ -1503,6 +1503,91 @@ it('retires an outstanding status reply while keeping cancellation available on 
   expect(useGroupsStore.getState().pendingJoin).toBeNull()
 })
 
+it('lets an approval win a failed withdrawal without another submission', async () => {
+  const port = enableJoin(api)
+  const join = vi.spyOn(port, 'groups.join')
+  const lookup = port['groups.status']
+  const status = vi.spyOn(port, 'groups.status')
+  const cancel = vi.spyOn(port, 'groups.cancel').mockImplementationOnce(async ({ operationId }) => {
+    await lookup({ operationId, candidateId: join.mock.calls[0][0].candidateId })
+    throw { code: 'access_denied' }
+  })
+  await prepareJoin()
+  await click('Join')
+  const [request] = join.mock.calls[0]
+  await click('Cancel request')
+  expect(cancel).toHaveBeenCalledWith({ operationId: request.opId })
+  expect(host.textContent).toContain('Cancellation is unconfirmed')
+  expect(host.textContent).not.toContain('was denied')
+  expect(useGroupsStore.getState().pendingJoin?.request).toBe(request)
+  await click('Close')
+  await reattachGroups()
+  await click('Join Group')
+  expect(status).not.toHaveBeenCalled()
+  expect(host.textContent).toContain('Cancellation is unconfirmed')
+  await click('Check status')
+  expect(status).toHaveBeenCalledWith({
+    operationId: request.opId,
+    candidateId: request.candidateId
+  })
+  expect(join).toHaveBeenCalledOnce()
+  expect(useGroupsStore.getState().target).toEqual(joinedTarget)
+  expect(useGroupsStore.getState().pendingJoin).toBeNull()
+})
+
+it('never replays a withdrawn application after a mismatched acknowledgement and retry response', async () => {
+  const port = enableJoin(api)
+  const join = vi.spyOn(port, 'groups.join').mockRejectedValueOnce({ code: 'timeout' })
+  vi.spyOn(port, 'groups.cancel').mockResolvedValueOnce({
+    state: 'cancelled',
+    operationId: 'another'
+  })
+  const status = vi
+    .spyOn(port, 'groups.status')
+    .mockImplementationOnce(async (binding) => ({ ...binding, state: 'retry' }))
+    .mockRejectedValueOnce({ code: 'access_denied' })
+  await prepareJoin()
+  await click('Join')
+  await click('Cancel request')
+  await click('Check status')
+  expect(find('Try joining again')).toBeUndefined()
+  expect(useGroupsStore.getState().pendingJoin?.request).toBe(join.mock.calls[0][0])
+  await click('Check status')
+  expect(status).toHaveBeenCalledTimes(2)
+  expect(join).toHaveBeenCalledOnce()
+  expect(host.textContent).toContain('was denied')
+  expect(useGroupsStore.getState().pendingJoin).toBeNull()
+})
+
+it('ignores an old withdrawal acknowledgement after a newer manual status check', async () => {
+  const port = enableJoin(api)
+  const gate = Promise.withResolvers<void>()
+  const cancel = port['groups.cancel']
+  port['groups.cancel'] = async (input) => {
+    await gate.promise
+    return cancel(input)
+  }
+  vi.spyOn(port, 'groups.status').mockImplementationOnce(async (binding) => ({
+    ...binding,
+    state: 'pending',
+    comparison: 'A74B91F32E8D',
+    expires: Date.now() + 10000
+  }))
+  await prepareJoin()
+  await click('Join')
+  await click('Cancel request')
+  await click('Close')
+  await click('Join Group')
+  await click('Check status')
+  await act(async () => {
+    gate.resolve()
+  })
+  expect(host.textContent).toContain('Waiting for approval')
+  expect(useGroupsStore.getState().pendingJoin).toBeTruthy()
+  await click('Check status')
+  expect(useGroupsStore.getState().target).toEqual(joinedTarget)
+})
+
 it('does not shorten the status retry delay when reattaching', async () => {
   const port = enableJoin(api)
   const status = vi.spyOn(port, 'groups.status').mockRejectedValueOnce(limited)

@@ -218,6 +218,7 @@ export type PendingJoin = Readonly<{
   request: GroupJoinRequest
   expires: number
   comparison?: string
+  withdrawalUnconfirmed?: boolean
   retry?: boolean
   retryAt?: number
 }>

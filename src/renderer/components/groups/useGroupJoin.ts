@@ -230,6 +230,7 @@ export function useGroupJoin(session: JoinSession, close: () => void) {
         remember({ request, expires: result.expires, comparison: result.comparison })
         return
       case 'retry':
+        if (saved.withdrawalUnconfirmed) return
         if (saved.comparison) throw new Error()
         if (saved.expires <= Date.now()) {
           remember(null)
@@ -287,7 +288,7 @@ export function useGroupJoin(session: JoinSession, close: () => void) {
     run(async (active) => {
       if (!pending || pending !== groups().pendingJoin || (pending.retryAt ?? 0) > Date.now())
         return
-      const send = !!pending.retry && pending.expires > Date.now()
+      const send = !!pending.retry && !pending.withdrawalUnconfirmed && pending.expires > Date.now()
       const saved = { ...pending, retry: false, retryAt: undefined }
       remember(saved)
       await reconcile(saved, send, active)
@@ -295,12 +296,16 @@ export function useGroupJoin(session: JoinSession, close: () => void) {
   const cancel = () =>
     run(async (active) => {
       if (!pending || pending !== groups().pendingJoin) return
-      // A lost cancellation also requires reconciliation before any replay.
-      remember({ ...pending, retry: false })
+      // Approval may have won. Only an acknowledgement for this withdrawal
+      // can settle it here. A failed cancellation is never a denial of entry.
+      remember({ ...pending, retry: false, withdrawalUnconfirmed: true })
       const operationId = pending.request.opId
-      const result = await bounded(port['groups.cancel']({ operationId }))
-      if (!active()) return
-      if (result.operationId !== operationId || result.state !== 'cancelled') throw new Error()
+      try {
+        const result = await bounded(port['groups.cancel']({ operationId }))
+        if (!active() || result?.operationId !== operationId || result.state !== 'cancelled') return
+      } catch {
+        return
+      }
       remember(null)
       dismiss()
     })

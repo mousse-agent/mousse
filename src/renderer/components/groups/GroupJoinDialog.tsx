@@ -199,16 +199,24 @@ export function GroupJoinDialog({ session, close }: { session: JoinSession; clos
       )}
       {step === 'status' && pending && (
         <>
-          <p ref={message} tabIndex={-1} role="status">
-            {expired
-              ? 'The invitation has expired. Check whether your request was approved.'
-              : pending.comparison
-                ? 'Waiting for approval'
-                : pending.retry
-                  ? 'Your request can be sent again.'
-                  : 'Check status to see whether you can open the Group.'}
-          </p>
-          {!expired && pending.comparison && (
+          {pending.withdrawalUnconfirmed ? (
+            <p ref={message} tabIndex={-1} role={busy || error ? 'status' : 'alert'}>
+              {busy
+                ? 'Confirming your request…'
+                : 'Cancellation is unconfirmed. Check status to see if your request was approved.'}
+            </p>
+          ) : (
+            <p ref={message} tabIndex={-1} role="status">
+              {expired
+                ? 'The invitation has expired. Check whether your request was approved.'
+                : pending.comparison
+                  ? 'Waiting for approval'
+                  : pending.retry
+                    ? 'Your request can be sent again.'
+                    : 'Check status to see whether you can open the Group.'}
+            </p>
+          )}
+          {!pending.withdrawalUnconfirmed && !expired && pending.comparison && (
             <p>
               Compare this code with a Group admin through a trusted channel.
               <code dir="ltr">{pending.comparison}</code>
