@@ -53,6 +53,18 @@
       "expiresAt": "2026-12-14T22:01:48.697Z"
     },
     {
+      "task": "computer-resolve",
+      "session": "animatrix-k-429cd8",
+      "machine": "animatrix-k",
+      "branch": "computer-resolve",
+      "paths": [
+        "src/mms/netEngine/computers.ts",
+        "tests/refs/resolve.test.ts"
+      ],
+      "claimedAt": "2026-12-15T01:28:22.024Z",
+      "expiresAt": "2026-12-15T03:28:22.024Z"
+    },
+    {
       "task": "electron-44-upgrade",
       "session": "animatrix-k-1bc60f",
       "machine": "animatrix-k",
