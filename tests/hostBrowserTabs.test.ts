@@ -681,14 +681,24 @@ if (process.env.MOUSSE_REQUIRE_REAL_BROWSER === '1' && !chrome.ok) throw new Err
 /** A page with a field that records what is typed, and on `?draft` a leave-page check once something was typed. */
 async function draftSite() {
   const typed = new Map<string, string>()
+  const inputs = new Map<string, number>()
   const server = createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://127.0.0.1')
     if (url.pathname === '/page.html') {
       res.setHeader('content-type', 'text/html')
-      res.end(`<!doctype html><title>Page ${url.search}</title><body style="margin:0"><input aria-label="Entry" style="width:400px;height:90px" oninput="${url.search === '?draft' ? 'window.onbeforeunload=(e)=>{e.preventDefault();e.returnValue=\'\'};' : ''}fetch('/typed?page=${url.search.slice(1)}&amp;value='+encodeURIComponent(this.value))"></body>`)
+      res.end(`<!doctype html><title>Page ${url.search}</title><body style="margin:0"><input aria-label="Entry" style="width:400px;height:90px" oninput="${url.search === '?draft' ? 'window.onbeforeunload=(e)=>{e.preventDefault();e.returnValue=\'\'};' : ''}window.inputs=(window.inputs||0)+1;fetch('/typed?page=${url.search.slice(1)}&amp;n='+window.inputs+'&amp;value='+encodeURIComponent(this.value))"></body>`)
       return
     }
-    if (url.pathname === '/typed') typed.set(url.searchParams.get('page') ?? '', url.searchParams.get('value') ?? '')
+    // Reports arrive in any order (each is its own request): the page numbers its inputs, and the latest in the page's
+    // own order stands, whichever report came last.
+    if (url.pathname === '/typed') {
+      const page = url.searchParams.get('page') ?? ''
+      const n = Number(url.searchParams.get('n') ?? 0)
+      if (n > (inputs.get(page) ?? 0)) {
+        inputs.set(page, n)
+        typed.set(page, url.searchParams.get('value') ?? '')
+      }
+    }
     res.end()
   })
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
