@@ -1,6 +1,6 @@
 /**
  * Answers that arrive late around a pilot page's close, on real managed Chromium against a local fixture site (skipped
- * without it, and on a worker that cannot confirm closes). The view's answer for a page is held back, the page is closed
+ * without it). The view's answer for a page is held back, the page is closed
  * meanwhile by another view, then the answer goes on: a view never shows a page that closed, and a view that chose another
  * page keeps it.
  *
@@ -89,7 +89,7 @@ describe.skipIf(!chrome.ok)('late answers around a pilot page\'s close', () => {
   for (const chosen of [false, true]) {
     it(`no picture of a page that closed while it was on its way (a view that ${chosen ? 'chose it' : 'names no page'})`, async () => {
       const { views, a, b, safe, close } = await setup()
-      if (!safe) return
+      expect(safe).toBe(true)
       if (chosen) await views.tab(HOME, VIEW, { op: 'show', tabId: a }, CONNECTION)
       const gate = holdAnswer(a)
       const pictures: string[] = []
@@ -105,7 +105,7 @@ describe.skipIf(!chrome.ok)('late answers around a pilot page\'s close', () => {
 
   it('a view that chose C keeps it when the page it last pictured closes while C\'s first answer is on its way', async () => {
     const { views, chat, url, a, b, safe, close } = await setup()
-    if (!safe) return
+    expect(safe).toBe(true)
     const c = (await chat('browser_tabs', { sessionId: HOST_BROWSER_SESSION_ID, operation: 'new', url: `${url}?c` })).tab!.id
     await views.tab(HOME, VIEW, { op: 'show', tabId: a }, CONNECTION)
     const gate = holdAnswer(c, true)

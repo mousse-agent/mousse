@@ -92,8 +92,8 @@ describe.skipIf(!chrome.ok)('a pilot view while the thread\'s agent works', () =
     const second = run('run-beta')
     const beta = tabIdOf(await second('browser_open', { url: `${origin}/form.html?beta` }))
     await second('browser_request_human', { sessionId: HOST_BROWSER_SESSION_ID, reason: 'beta' })
-    // Closing a page needs a worker that confirms each close; without one, there is nothing to close here.
-    if (!browser.hostTabs!.browserOf(`thread_${THREAD}`)?.safeTabClose) return
+    // The worker confirms each close.
+    expect(browser.hostTabs!.browserOf(`thread_${THREAD}`)?.safeTabClose).toBe(true)
     // Not watched: nothing but the close tells the view which page it shows now.
     const shown = (await views.tab(THREAD, VIEW, { op: 'show', tabId: beta }, CONNECTION)).browser
     expect({ tabId: shown.tabId, ask: shown.ask?.tabId }).toEqual({ tabId: beta, ask: beta })

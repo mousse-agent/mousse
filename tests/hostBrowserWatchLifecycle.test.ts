@@ -83,7 +83,7 @@ describe.skipIf(!chrome.ok)('a watched pilot browser', () => {
     await views.watch(THREAD, 'w2', { width: 720, fps: 15, connectionId: 'other-window', viewId: 'other-view', emit: async (event) => void other.push(event) })
     await expect.poll(() => events.some((event) => event.frame), { timeout: 15_000 }).toBe(true)
     const inventory = () => browser.hostTabs!.inventory({ owner, clientKey: 'check', access: 'read' })
-    if (!inventory().safeTabClose) return
+    expect(inventory().safeTabClose).toBe(true)
     const started = Date.now()
     const before = { events: events.length, other: other.length }
     await views.tab(THREAD, VIEW, { op: 'close', tabId: first }, CONNECTION)
@@ -147,7 +147,7 @@ describe.skipIf(!chrome.ok)('a watched pilot browser', () => {
     // A moving page, then a still one, opened by the host alone (no view held or showed the second).
     const a = await browser.hostTabs!.openTab(desk, { url: `${site.origin}/animating.html` })
     const b = await browser.hostTabs!.openTab(desk, { url: `${site.origin}/form.html` })
-    if (!browser.hostTabs!.inventory({ owner, clientKey: 'check', access: 'read' }).safeTabClose) return
+    expect(browser.hostTabs!.inventory({ owner, clientKey: 'check', access: 'read' }).safeTabClose).toBe(true)
     // The browser's pictures are held back for a moment after the first page closes: the second page's first answer to
     // the watch is then its state alone, with no picture.
     let gate = false
@@ -183,7 +183,7 @@ describe.skipIf(!chrome.ok)('a watched pilot browser', () => {
     const desk = { owner, clientKey: 'desk', access: 'control' as const }
     const seen: ThreadBrowserFrameEvent[] = []
     let page = await browser.hostTabs.openTab(desk, { url: `${site.origin}/animating.html` })
-    if (!browser.hostTabs.inventory({ owner, clientKey: 'check', access: 'read' }).safeTabClose) return
+    expect(browser.hostTabs.inventory({ owner, clientKey: 'check', access: 'read' }).safeTabClose).toBe(true)
     await views.watch(THREAD, 'w-cycle', { width: 720, fps: 15, connectionId: 'other-window', viewId: 'other-view', emit: async (event) => void seen.push(event) })
     for (let cycle = 0; cycle < 5; cycle++) {
       await expect.poll(() => seen.some((event) => event.frame?.pageKey && JSON.parse(event.frame.pageKey)[0] === page.id), { timeout: 10_000 }).toBe(true)

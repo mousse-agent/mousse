@@ -237,7 +237,7 @@ describe.skipIf(!chrome.ok)('asks for a person in the host browser pilot', () =>
     const work = turn('run')
     const [a, b] = (await Promise.all([chat('browser_open', { url: `${url}?a` }), work('browser_open', { url: `${url}?b` })])).map((output) => output.observation!.tabId!)
     const owner = browser.hostOwnerOf(HOME)!
-    if (!browser.hostTabs!.inventory({ owner, clientKey: 'check', access: 'read' }).safeTabClose) return
+    expect(browser.hostTabs!.inventory({ owner, clientKey: 'check', access: 'read' }).safeTabClose).toBe(true)
     await chat('browser_request_human', { sessionId: HOST_BROWSER_SESSION_ID, reason: 'On A' })
     const onB = (await work('browser_request_human', { sessionId: HOST_BROWSER_SESSION_ID, reason: 'On B' })).handoff!.requestId
     type Event = { hostAsks?: unknown[]; ask?: { tabId: string; requestId: string } | null; tabs?: Array<{ id: string }>; frame?: { pageKey?: string } }
