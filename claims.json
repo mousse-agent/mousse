@@ -266,7 +266,7 @@
         "src/renderer/chat/components/agent-elements/turn-progress.tsx"
       ],
       "claimedAt": "2026-12-15T13:47:24.405Z",
-      "expiresAt": "2026-12-15T15:47:24.405Z"
+      "expiresAt": "2026-12-15T16:39:40.129Z"
     },
     {
       "task": "issue-683-delete-agent-sessions",
