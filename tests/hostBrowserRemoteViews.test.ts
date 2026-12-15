@@ -22,7 +22,7 @@ import { EngineHost, type EngineHostPort } from '../src/mms/netEngine/session/ho
 import { THREAD_VIEW_STREAM_METHOD, type ThreadBrowserFrameEvent } from '../src/shared/browser/threadView'
 import { newId, type NodeId } from '../src/shared/net'
 import type { EngineCaller } from '../src/mms/net/contracts'
-import { fakeLink } from './netEngine/fakeLink'
+import { fakeLink, helloFirst } from './netEngine/fakeLink'
 import { MANAGED_BROWSER_ROOT, ensureManagedChrome, startFixtureSite } from './fixtures/browser/harness'
 
 const chrome = await ensureManagedChrome()
@@ -49,9 +49,10 @@ describe.skipIf(!chrome.ok)('a pilot browser watched from another computer', () 
     const viewerNode = newId('node') as NodeId
     const ownerNode = newId('node') as NodeId
     const link = fakeLink({ ownerOnCaller: ownerNode, callerOnOwner: viewerNode, grant: '1', endpoint: 'e' })
+    helloFirst(link.outbound)
     const caller = { source: 'engine', node: viewerNode, role: 'owner', grant: '1', endpoint: 'e' } as unknown as EngineCaller
     const host = new RemoteThreadBrowsers({ browsers: () => views, admit: () => undefined, mayUse: () => undefined })
-    new EngineHost(link.inbound, { caller: () => caller, threadview: (who, channel) => host.accept(who, channel) } as unknown as EngineHostPort)
+    new EngineHost(link.inbound, { caller: () => caller, name: () => 'Owner', threadview: (who, channel) => host.accept(who, channel) } as unknown as EngineHostPort)
     const shown: ThreadBrowserFrameEvent[] = []
     const window = { id: 'window-1', emit: (_type: string, data: unknown) => void shown.push(data as ThreadBrowserFrameEvent) }
     const viewer = new RemoteThreadViews({ open: () => link.outbound.open('mousse.rpc', THREAD_VIEW_STREAM_METHOD), status: () => undefined, online: () => link.outbound.isOpen(), computer: (node) => ({ node, name: 'Studio' }) })
