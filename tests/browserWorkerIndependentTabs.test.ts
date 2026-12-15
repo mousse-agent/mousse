@@ -228,8 +228,8 @@ describe.skipIf(!chrome.ok)('a browser with independent tabs, on real Chromium',
   /** Processes whose command line names `marker`. A failed listing fails the test: it never reads as none left. */
   const browserProcesses = (marker: string) => {
     const listing = process.platform === 'win32'
-      ? execFileSync('powershell', ['-NoProfile', '-Command', 'Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId) $($_.CommandLine)" }'], { encoding: 'utf8' })
-      : execFileSync('ps', ['-eo', 'pid=,args='], { encoding: 'utf8' })
+      ? execFileSync('powershell', ['-NoProfile', '-Command', 'Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId) $($_.CommandLine)" }'], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
+      : execFileSync('ps', ['-eo', 'pid=,args='], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
     expect(listing.trim().length).toBeGreaterThan(0)
     return listing.split(/\r?\n/).filter((line) => line.includes(marker) && !line.includes(' ps ') && !line.includes('Get-CimInstance'))
   }
