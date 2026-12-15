@@ -13,6 +13,7 @@ import { DictationHost } from './dictation/DictationModal'
 import { ReadAloudHost } from './readAloud/ReadAloudModal'
 import { PhoneSpeechHost } from './speechRelay/PhoneSpeechHost'
 import { EditorAskHost } from './components/EditorAskPrompt'
+import { AccountAllowHost } from './components/netEngine/AccountAllowHost'
 import { AccessAskHost } from './components/netEngine/AccessAskHost'
 import { InviteAskOpener } from './components/netEngine/ActiveInvites'
 import { OnboardingHost } from './components/onboarding/Onboarding'
@@ -77,6 +78,8 @@ function Root() {
       {profileReady && <EditorAskHost />}
       {/* A computer this one uses asks to use this one too: the Allow prompt, wherever the window is (Settings too). */}
       {profileReady && <AccessAskHost />}
+      {/* A phone on the Mousse ID account waits for Allow on this computer: the same card, wherever the window is. */}
+      {profileReady && <AccountAllowHost />}
       {/* A clicked notification about a device asking in (main shows them): Active invites at that request. */}
       {profileReady && <InviteAskOpener />}
       {profileReady && <OnboardingHost />}

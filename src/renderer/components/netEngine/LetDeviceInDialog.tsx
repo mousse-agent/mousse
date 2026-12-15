@@ -1,8 +1,9 @@
+import { isInviteApproval } from '../../../shared/netEngine/local'
 import { useCallback, useEffect, useState } from 'react'
 import type { AccessPresetFields } from '../../../shared/net/accessPresets'
 import {
   groupedId,
-  type NetEngineApproval,
+  type NetEngineInviteApproval as NetEngineApproval,
   type NetEngineInvite,
   type NetEngineStatus,
   type NetEngineWay,
@@ -460,7 +461,7 @@ function LinkStep({
   const expiresAt = invite?.expiresAt === undefined ? undefined : toMs(invite.expiresAt)
   const now = useNow(expiresAt)
   // Every device asking on this link; the owner picks which one the Allow answers.
-  const pending = invite ? status.approvals.filter((item) => item.invitation === invite.invitation) : []
+  const pending = invite ? status.approvals.filter(isInviteApproval).filter((item) => item.invitation === invite.invitation) : []
   const [picked, setPicked] = useState<string>()
   const [levels, setLevels] = useState<Record<string, AccessPresetFields>>({})
   const approval = pending.find((item) => item.request === picked) ?? pending[0]
