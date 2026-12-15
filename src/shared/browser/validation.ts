@@ -230,10 +230,10 @@ export function validateBrowserHumanInput(value: unknown): BrowserHumanInput {
     case 'copy': { const p = object(value, ['kind', 'cut']); return { kind, ...(p.cut === undefined ? {} : { cut: boolean(p.cut) }) } }
     case 'dialog': { const p = object(value, ['kind', 'accept', 'text']); return { kind, accept: boolean(p.accept), ...(p.text === undefined ? {} : { text: string(p.text, 4096, true) }) } }
     case 'files': {
-      const p = object(value, ['kind', 'paths'])
+      const p = object(value, ['kind', 'paths', 'opening'])
       const paths = strings(p.paths, 32, 4096)
       if (paths.some((path) => !path || path.includes('\0'))) throw invalidAction('invalid_action: invalid file path')
-      return { kind, paths }
+      return { kind, paths, ...(p.opening === undefined ? {} : { opening: Math.floor(number(p.opening, 1, Number.MAX_SAFE_INTEGER)) }) }
     }
     case 'pick': {
       const p = object(value, ['kind', 'index', 'label'])

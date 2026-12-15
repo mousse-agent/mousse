@@ -346,8 +346,10 @@ export const BOT_METHODS = {
   'bots.browser.send': { level: 'full', local: browser(['botId', 'viewId', 'holdId', 'inputs'], BOTS_BROWSER_HOLD_CAPABILITY), remote: acts(['botId', 'viewId', 'holdId', 'inputs'], undefined, 2), refs: BY_BOT },
   // The owner's tabs: show, open and close them, as their view's hold for a new one.
   'bots.browser.tab': { level: 'full', local: browser(['botId', 'viewId', 'request'], BOTS_BROWSER_HOLD_CAPABILITY), remote: acts(['botId', 'viewId', 'request']), refs: BY_BOT },
+  // The owner lets the bot go on from its ask on the page they hold: under that hold, for that ask, never kept.
+  'bots.browser.resume': { level: 'full', local: browser(['botId', 'viewId', 'holdId', 'requestId'], BOTS_BROWSER_HOLD_CAPABILITY), remote: acts(['botId', 'viewId', 'holdId', 'requestId']), refs: BY_BOT },
   // The app's main process's alone: the renderer's request bridge does not offer it.
-  'bots.browser.files': { level: 'local', local: browser(['botId', 'viewId', 'holdId', 'paths'], BOTS_BROWSER_HOLD_CAPABILITY), refs: BY_BOT }
+  'bots.browser.files': { level: 'local', local: browser(['botId', 'viewId', 'holdId', 'paths', 'chooserId'], BOTS_BROWSER_HOLD_CAPABILITY), refs: BY_BOT }
 } as const satisfies Record<string, BotMethodRow>
 
 type Rows = typeof BOT_METHODS

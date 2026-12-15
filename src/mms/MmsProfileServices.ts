@@ -176,6 +176,7 @@ import { DeviceNicknames } from './bridge/deviceNicknames'
 import { NetEngineService } from './netEngine/NetEngineService'
 import { loginStartQuestion } from './netEngine/loginStart'
 import { ChatNetworkBindingService } from './chats/network/ChatNetworkBindingService'
+import { GroupService } from './groups/GroupService'
 import type { SpaceProfileService } from './spaces/SpaceProfileService'
 import type { BotProfileService } from './bots/space/BotProfileService'
 import { randomUUID } from 'crypto'
@@ -451,6 +452,7 @@ export class MmsProfileServices {
   readonly deviceNicknames: DeviceNicknames
   private updateRolloutsInstance?: UpdateRollouts
   readonly chatNetwork: ChatNetworkBindingService
+  readonly groups: GroupService
   private bridgeService?: BridgeProfileService
   private speechRelayInstance?: SpeechRelay
 
@@ -1955,6 +1957,13 @@ export class MmsProfileServices {
         })
       })
     )
+    this.groups = new GroupService(this.profileId, this.homeDir, (reason) => {
+      this.events.emit({
+        channel: 'protocol:event',
+        data: { type: 'ui.notify', data: { kind: 'groups.changed', reason, profileId: this.profileId } }
+      })
+    })
+    this.platform.onDispose(() => this.groups.close())
     this.chatNetwork = new ChatNetworkBindingService({
       profileId: this.profileId,
       profileHome: this.homeDir,
@@ -2200,6 +2209,8 @@ export class MmsProfileServices {
       const ended = { status: run.status, runId: run.runId, ...(run.completedAt ? { endedAt: run.completedAt } : {}) }
       this.personalBots?.threadRunEnded(event.threadId, ended)
       this.threadWakes.threadRunEnded(event.threadId, ended)
+      // The host browser pilot lets go of the run's grant (its pages stay open); nothing when no browser started.
+      this.platform.browserRunEnded(run.runId, event.threadId, { stopped: run.status === 'cancelled' })
     })
     this.orchestrator.on('thread-archived', (payload: { threadId: string }) => {
       this.personalBots?.threadRunEnded(payload.threadId)

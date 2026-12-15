@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from 'react'
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject, useMemo } from 'react'
 import type { StoreApi, UseBoundStore } from 'zustand'
 import { ArrowLeft, ArrowRight, ArrowShrink, Maximize, Minus, MoreVertical, Plus, RefreshCw, X } from '../../lib/icons'
 import { WATCHED_BROWSER_PANE, watchedBrowserPageSize, type WatchedBrowserDialog, type WatchedBrowserInput, type WatchedBrowserPageSize, type WatchedBrowserView } from '../../../shared/browser/watched'
@@ -292,7 +292,7 @@ export function holdingLine(holding: WatchedBrowserHolding, user: string, blocke
   }
 }
 
-export function WatchedBrowserPane<V extends WatchedBrowserView & { setup?: { percent?: number } }>({ kit, browserKey, label, user, view: given, line, lineDetail, closed, open, fullScreen, className, blocked, remote }: {
+export function WatchedBrowserPane<V extends WatchedBrowserView & { setup?: { percent?: number } }>({ kit, browserKey, label, user, view: given, line, lineDetail, closed, open, fullScreen, className, blocked, remote, notice }: {
   kit: WatchedBrowserKit<V>
   /** The browser's key in its store (a bot's id, a thread's id). */
   browserKey: string
@@ -322,6 +322,8 @@ export function WatchedBrowserPane<V extends WatchedBrowserView & { setup?: { pe
    * cancelled here).
    */
   remote?: boolean
+  /** What goes above its toolbar (a thread browser's close notice). */
+  notice?: ReactNode
 }) {
   // The picture and cursor as they are now: whoever passed `view` may keep it still between pictures.
   const view = (kit.useStore((state) => state.views[browserKey]) as V | undefined) ?? given
@@ -483,7 +485,15 @@ export function WatchedBrowserPane<V extends WatchedBrowserView & { setup?: { pe
   const problem = view.open && view.problem ? browserProblemForPerson(view.problem) : undefined
   const who = holdingLine(holding, user, blocked)
   const ownLine = line?.(holding)
-  const noteText = said ? said.text : error ? error : problem ? problem.line : quiet ? status.text : ownLine ?? who.text
+  // The agent's ask on the page shown here, and how many more wait on its other pages (counted when the list changes).
+  const resumable = kit.useStore((state) => state.resumable)
+  const shownAsk = view.open && view.ask && view.ask.tabId === view.tabId ? view.ask : undefined
+  const otherAsks = useMemo(() => (view.hostAsks ?? []).filter((ask) => ask.requestId !== shownAsk?.requestId).length, [view.hostAsks, shownAsk?.requestId])
+  // Resume only for the page this window holds, with that page's own ask.
+  const canResume = resumable && owner && Boolean(hold) && shownAsk !== undefined
+  // A host that offers tab operations says its ask on the shown page here; an older one through its own line.
+  const askLine = shownAsk && view.asks && view.tabOperations !== undefined ? `${user} asks: ${view.asks}` : undefined
+  const noteText = said ? said.text : error ? error : problem ? problem.line : quiet ? status.text : askLine ?? ownLine ?? who.text
   const noteTitle = said ? said.detail ?? said.text : error ? errorDetail ?? error : problem ? problem.detail : quiet ? status.detail
     : lineDetail?.(holding) ?? (ownLine !== undefined ? ownLine : who.detail ?? who.text)
 
@@ -531,6 +541,7 @@ export function WatchedBrowserPane<V extends WatchedBrowserView & { setup?: { pe
   }
 
   return <aside className={`watched-browser-pane${className ? ` ${className}` : ''}`} aria-label={label}>
+    {notice}
     <header className="browser-toolbar watched-browser-bar">
       <button type="button" className="browser-toolbar-btn" aria-label="Back" title="Back" disabled={!usable || busy} onClick={() => act({ kind: 'back' })}><ArrowLeft size={16} /></button>
       <button type="button" className="browser-toolbar-btn" aria-label="Forward" title="Forward" disabled={!usable || busy} onClick={() => act({ kind: 'forward' })}><ArrowRight size={16} /></button>
@@ -555,13 +566,17 @@ export function WatchedBrowserPane<V extends WatchedBrowserView & { setup?: { pe
           // While the page has the keyboard, the zoom keys are its (this view's zoom), not the app's.
           onFocus={() => pageKeyboard(true)}
           onBlur={() => { pageKeyboard(false); input.keyHandlers.onBlur() }} />}
-        {view.open && view.dialog && <PageDialog key={`${view.dialog.type}:${view.dialog.message}`} dialog={view.dialog} canAnswer={usable}
+        {view.open && view.dialog && !(view.dialog.type === 'beforeunload' && view.closePrompt?.reason === 'beforeunload' && view.closePrompt.promptId && view.closePrompt.tabId === view.tabId && view.tabOperations?.includes('close')) && <PageDialog key={`${view.dialog.type}:${view.dialog.message}`} dialog={view.dialog} canAnswer={usable}
           {...(blocked !== undefined ? { hint: blocked } : {})}
           answer={(accept, text) => act({ kind: 'dialog', accept, ...(text !== undefined ? { text } : {}) })} />}
         {drives && !view.dialog && dropdown && view.frame && <PageDropdown picker={dropdown} viewport={view.frame.viewport} frame={frame} label={`${label}: choose an option`}
           choose={(option) => { closeDropdown(true); send({ kind: 'pick', index: option.index, label: option.label }) }} close={() => closeDropdown(true)} />}
         {drives && !view.dialog && view.chooser && <FileRequest chooser={view.chooser}
-          {...(remote ? {} : { choose: () => void store().chooseFiles(browserKey, view.chooser!) })} cancel={() => send({ kind: 'files' })} />}
+          {...(remote ? {} : { choose: () => void store().chooseFiles(browserKey, view.chooser!) })} cancel={() => {
+            // Cancel answers the picker on screen now: its number goes too, so a picker that replaced it is left open.
+            const id = view.chooser?.id
+            send({ kind: 'files', ...(id !== undefined ? { chooserId: id } : {}) })
+          }} />}
         {!view.open && !view.setup && <div className="watched-browser-closed">{closed(address.trim())}</div>}
       </WatchedBrowserFrame>
     </div>
@@ -569,6 +584,9 @@ export function WatchedBrowserPane<V extends WatchedBrowserView & { setup?: { pe
       <span>{noteText}</span>
       {said?.retry && <button type="button" className="watched-browser-retry" onClick={() => store().retry(browserKey)}>Retry</button>}
       {/* Only while this window has it. Give back also closes a window an older app opened it in. */}
+      {otherAsks > 0 && <span className="watched-browser-asks" title={`${otherAsks} more ${otherAsks === 1 ? 'ask' : 'asks'} on other pages`}>+{otherAsks}</span>}
+      {canResume && <button type="button" className="watched-browser-resume" aria-label={`Resume ${user}`} title={`Let ${user} go on`}
+        disabled={busy} onClick={() => void store().resume(browserKey)}>Resume</button>}
       {owner && <button type="button" className="watched-browser-give-back" title="Give the browser back"
         disabled={busy} onClick={() => void store().giveBack(browserKey)}>Give back</button>}
     </p>

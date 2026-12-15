@@ -1,14 +1,16 @@
 import { NetError } from '../../../shared/net'
+import { DomainRpcError } from '../../protocol/domainRegistry'
 import type { ThreadBrowserFrameEvent, ThreadBrowserView } from '../../../shared/browser/threadView'
 export { THREAD_VIEW_STREAM_METHOD } from '../../../shared/browser/threadView'
-import type { WatchedBrowserAck, WatchedBrowserHold, WatchedBrowserHoldRequest, WatchedBrowserPageSize, WatchedBrowserSent } from '../../../shared/browser/watched'
+import type { WatchedBrowserAck, WatchedBrowserHold, WatchedBrowserHoldRequest, WatchedBrowserPageSize, ThreadBrowserTabRequest, WatchedBrowserSent, WatchedBrowserTabRequest } from '../../../shared/browser/watched'
 import type { RpcCaller } from '../../net/contracts'
 import type { ThreadBrowsers } from '../../browser/viewer/ThreadBrowsers'
 import { REMOTE_VIEW_CONNECTION_PREFIX } from '../../../shared/browser/threadView'
-import { isCount, isWatchId, pageSize } from '../../browser/viewer/watchedParams'
+import { isCount, isWatchId, pageSize, requireCloseAnswer, requireResumable, requireTabOperation } from '../../browser/viewer/watchedParams'
 import { toWireError, type Channel } from '../../netEngine/session/transport'
 import { engineLimits } from '../../netEngine/limits'
 import type { EngineMessage } from '../../netEngine/session/frame'
+import { fitUpdate, fitViewMessage, splitPictureUpdate } from './viewWire'
 import { ViewSender } from '../../netEngine/session/viewFrames'
 import { REMOTE_VIEW_MAX_FPS, REMOTE_VIEW_MAX_WIDTH, REMOTE_VIEW_PART_BYTES, UNPACED_VIEW_MAX_FPS, UNPACED_VIEW_MAX_WIDTH, type BotViewCount, type ViewAck } from './RemoteBotBrowsers'
 
@@ -48,7 +50,7 @@ export interface ThreadViewWatch {
 }
 
 /** What another computer's calls and views use of the threads' browsers. */
-export type RemoteThreadBrowsersPort = Pick<ThreadBrowsers, 'view' | 'watch' | 'unwatch' | 'hold' | 'send' | 'chooseFiles' | 'checkFiles' | 'endHoldsOf'>
+export type RemoteThreadBrowsersPort = Pick<ThreadBrowsers, 'view' | 'watch' | 'unwatch' | 'hold' | 'send' | 'tab' | 'resumeAsk' | 'chooseFiles' | 'checkFiles' | 'endHoldsOf'>
 
 const isThreadId = (value: unknown): value is string => typeof value === 'string' && /^[a-zA-Z0-9:_-]{1,160}$/.test(value)
 
@@ -66,6 +68,13 @@ interface View {
   lifetime: AbortController
   sender: ViewSender
   startedAt: number
+  /** The tab the viewer was last told it shows: its address is never cut short (`viewWire`). */
+  shownTab?: string
+  /**
+   * What the device's view was told of tab operations: none yet (an older host names none, and the view is never told
+   * any), the host's, or `[]` because the device may not use the browser now.
+   */
+  tabOps?: 'host' | 'withheld'
   frames: number
   bytes: number
 }
@@ -110,18 +119,80 @@ export class RemoteThreadBrowsers {
 
   async view(caller: RpcCaller, threadId: string, viewId?: string): Promise<{ browser: ThreadBrowserView }> {
     const browser = await this.browsers().view(threadId, { connectionId: RemoteThreadBrowsers.connectionOf(caller.node), ...(viewId ? { viewId } : {}) })
-    return { browser: withoutFrame(browser) }
+    return { browser: this.forDevice(caller, browser) }
   }
 
   async hold(caller: RpcCaller, threadId: string, viewId: string, request: WatchedBrowserHoldRequest): Promise<{ browser: ThreadBrowserView; hold?: WatchedBrowserHold }> {
-    if (request.op === 'take') {
-      const held = this.holders.get(caller.node) ?? { caller, threads: new Set<string>() }
-      held.caller = caller
-      held.threads.add(threadId)
-      this.holders.set(caller.node, held)
-    }
+    if (request.op === 'take') this.noteHolder(caller, threadId)
     const answer = await this.browsers().hold(threadId, viewId, request, RemoteThreadBrowsers.connectionOf(caller.node))
-    return { ...answer, browser: withoutFrame(answer.browser) }
+    return { ...answer, browser: this.forDevice(caller, answer.browser) }
+  }
+
+  /**
+   * The device's tab operation (`browser.view.tab`), as this device's view: another view's hold is refused there. A new
+   * tab is the device's hold, so the device is noted as a holder first: losing its access ends it as any other hold.
+   */
+  async tab(caller: RpcCaller, threadId: string, viewId: string, request: ThreadBrowserTabRequest): Promise<{ browser: ThreadBrowserView; hold?: WatchedBrowserHold }> {
+    const connectionId = RemoteThreadBrowsers.connectionOf(caller.node)
+    // Only what this device's view is offered now, checked before anything changes.
+    const current = await this.browsers().view(threadId, { connectionId, viewId })
+    requireTabOperation(current, request.op)
+    requireCloseAnswer(current, request)
+    if (request.op === 'new') this.noteHolder(caller, threadId)
+    // The host's `ThreadBrowsers.tab` takes the answer once it asks (`closePrompt`); until then none matches above.
+    const answer = await this.browsers().tab(threadId, viewId, request as WatchedBrowserTabRequest, connectionId)
+    return { ...answer, browser: this.forDevice(caller, answer.browser) }
+  }
+
+  /** Whether the device may use the browser now (`browser.view.hold`'s checks). */
+  private mayUse(caller: RpcCaller): boolean {
+    try {
+      this.options.mayUse(caller)
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  /** A view as the device is told it: no picture, and no tab operations while it may not use the browser. */
+  private forDevice(caller: RpcCaller, browser: ThreadBrowserView): ThreadBrowserView {
+    const view = withoutFrame(browser)
+    if (!(view.tabOperations?.length || view.ask) || this.mayUse(caller)) return view
+    // A device that may not use the browser is offered no tab operation, and no ask to answer.
+    const { ask: _ask, ...rest } = view
+    return { ...rest, ...(view.tabOperations ? { tabOperations: [] } : {}) }
+  }
+
+  /** A view's state as the device's view stream is told it, noting what it was told of tab operations. */
+  private toldView(view: View, browser: ThreadBrowserView): ThreadBrowserView {
+    const told = this.forDevice(view.caller, browser)
+    if (told.tabOperations) view.tabOps = told.tabOperations.length || !browser.tabOperations?.length ? 'host' : 'withheld'
+    return told
+  }
+
+  private toldOperations(view: View, operations: NonNullable<ThreadBrowserView['tabOperations']>): NonNullable<ThreadBrowserView['tabOperations']> {
+    const withheld = operations.length > 0 && !this.mayUse(view.caller)
+    view.tabOps = withheld ? 'withheld' : 'host'
+    return withheld ? [] : operations
+  }
+
+  /**
+   * The device lets the agent go on from its ask on the page its hold shows (`browser.view.resume`): only that ask, under
+   * that hold, now; the host refuses a browser that is not the pilot's.
+   */
+  async resume(caller: RpcCaller, threadId: string, viewId: string, holdId: string, requestId: string): Promise<{ browser: ThreadBrowserView }> {
+    const browsers = this.browsers()
+    const connectionId = RemoteThreadBrowsers.connectionOf(caller.node)
+    requireResumable(await browsers.view(threadId, { connectionId, viewId }), holdId, requestId)
+    const answer = await browsers.resumeAsk(threadId, viewId, holdId, requestId, connectionId)
+    return { browser: this.forDevice(caller, answer.browser as ThreadBrowserView) }
+  }
+
+  private noteHolder(caller: RpcCaller, threadId: string): void {
+    const held = this.holders.get(caller.node) ?? { caller, threads: new Set<string>() }
+    held.caller = caller
+    held.threads.add(threadId)
+    this.holders.set(caller.node, held)
   }
 
   send(caller: RpcCaller, threadId: string, viewId: string, holdId: string, inputs: WatchedBrowserSent[]): Promise<{ acks: WatchedBrowserAck[]; lastSeq: number }> {
@@ -129,8 +200,8 @@ export class RemoteThreadBrowsers {
   }
 
   /** Throws unless the device may give the page `count` files under its hold now, before any is kept here. */
-  checkFiles(caller: RpcCaller, threadId: string, viewId: string, holdId: string, count: number): void {
-    this.browsers().checkFiles(threadId, viewId, holdId, count, RemoteThreadBrowsers.connectionOf(caller.node))
+  checkFiles(caller: RpcCaller, threadId: string, viewId: string, holdId: string, count: number, options: { chooser?: number } = {}): void {
+    this.browsers().checkFiles(threadId, viewId, holdId, count, RemoteThreadBrowsers.connectionOf(caller.node), options)
   }
 
   /**
@@ -138,8 +209,8 @@ export class RemoteThreadBrowsers {
    * hold's `files` input, bound to that hold and so to the device, as its input is. `release` removes them if the token
    * goes unused (another choice replaces it, or the hold ends).
    */
-  chooseFiles(caller: RpcCaller, threadId: string, viewId: string, holdId: string, paths: string[], release?: () => unknown): Promise<{ token: string; count: number }> {
-    return this.browsers().chooseFiles(threadId, viewId, holdId, paths, RemoteThreadBrowsers.connectionOf(caller.node), release)
+  chooseFiles(caller: RpcCaller, threadId: string, viewId: string, holdId: string, paths: string[], release?: () => unknown, options: { chooser?: number } = {}): Promise<{ token: string; count: number }> {
+    return this.browsers().chooseFiles(threadId, viewId, holdId, paths, RemoteThreadBrowsers.connectionOf(caller.node), release, options)
   }
 
   // ------------------------------------------------------------------ the live view (a `mousse.rpc` stream)
@@ -211,7 +282,9 @@ export class RemoteThreadBrowsers {
         emit: (event) => this.emit(view, event)
       })
       if (view.ended) return
-      view.channel.send({ t: 'view', browser: withoutFrame(await this.withHold(view.node, threadId, watch.viewId, browser)), ...(view.sender.paced ? { acks: true as const } : {}) })
+      const told = this.toldView(view, await this.withHold(view.node, threadId, watch.viewId, browser))
+      view.shownTab = told.tabId
+      view.channel.send(fitViewMessage({ t: 'view' as const, browser: told, ...(view.sender.paced ? { acks: true as const } : {}) }))
     } catch (error) {
       if (view.ended) return
       try {
@@ -237,9 +310,14 @@ export class RemoteThreadBrowsers {
   /** One update, its picture in parts; resolves once the next may go, so the browser holds the next until then. */
   private async emit(view: View, event: ThreadBrowserFrameEvent): Promise<void> {
     if (view.ended || !view.channel.isOpen()) throw new NetError('peer_offline')
-    const { threadId: _threadId, frame, ...rest } = event
+    const { threadId: _threadId, frame, ...told } = event
+    // Tab operations reach a device only while it may use the browser.
+    const offered = told.tabOperations ? { ...told, tabOperations: this.toldOperations(view, told.tabOperations) } : told
+    // An ask to answer reaches a device only while it may use the browser.
+    const rest = offered.ask && !this.mayUse(view.caller) ? { ...offered, ask: null } : offered
+    if (rest.tabId) view.shownTab = rest.tabId
     if (!frame) {
-      view.channel.send({ t: 'update', event: rest })
+      view.channel.send({ t: 'update', event: fitUpdate(rest, view.shownTab) })
       await view.channel.drained()
       return
     }
@@ -247,7 +325,10 @@ export class RemoteThreadBrowsers {
     const bytes = Buffer.from(data, 'base64')
     view.frames += 1
     view.bytes += bytes.length
-    await view.sender.picture(bytes, (pieces, n) => ({ t: 'update', event: { ...rest, frame: meta }, pieces, n }), { t: 'part' })
+    // Long keys that would not fit beside the picture's first part go just before it, on the same stream.
+    const { before, head } = splitPictureUpdate(rest, meta, REMOTE_VIEW_PART_BYTES, view.shownTab)
+    if (before) view.channel.send({ t: 'update', event: before })
+    await view.sender.picture(bytes, (pieces, n) => ({ t: 'update', event: { ...head, frame: meta }, pieces, n }), { t: 'part' })
   }
 
   private reset(view: View, reason: string): void {
@@ -291,7 +372,11 @@ export class RemoteThreadBrowsers {
         this.options.admit(view.caller, view.threadId)
       } catch (error) {
         this.finish(view, error instanceof NetError && error.code === 'stream_unknown' ? 'stream_unknown' : 'forbidden')
+        continue
       }
+      // A view told the host's tab operations: a device that may still watch but no longer use the browser is told at
+      // once it has none, and told them again once it may. A view never told any (an older host) is never told now.
+      if (!view.ended && view.watchId && view.tabOps) void this.retell(view)
     }
     for (const [node, held] of [...this.holders]) {
       try {
@@ -314,6 +399,38 @@ export class RemoteThreadBrowsers {
       if (!held.threads.size) this.holders.delete(node)
       void this.options.browsers()?.endHoldsOf(RemoteThreadBrowsers.connectionOf(node), lost).catch(() => undefined)
     }
+  }
+
+  private async retell(view: View): Promise<void> {
+    const may = this.mayUse(view.caller)
+    if (may === (view.tabOps === 'host')) return
+    let operations: NonNullable<ThreadBrowserView['tabOperations']> = []
+    if (may) {
+      try {
+        const current = await this.browsers().view(view.threadId!, { connectionId: view.connectionId })
+        if (!current.tabOperations) return
+        operations = current.tabOperations
+      } catch {
+        return
+      }
+      // The device's access may have changed again while this was read: the newest check wins.
+      if (!this.mayUse(view.caller) || view.ended) return
+    }
+    view.tabOps = may ? 'host' : 'withheld'
+    try {
+      view.channel.send({ t: 'update', event: { watchId: view.watchId!, tabOperations: operations } })
+    } catch {
+      // Gone already.
+    }
+  }
+
+  /**
+   * The device's last connection to this computer closed (nothing serves it any more): the holds it took end, so the
+   * agent has its browser back now rather than when their leases run out. Its views are left to end with their own
+   * streams, and nothing is refused: when it connects again it watches as before, holding nothing until it takes it.
+   */
+  disconnected(node: string): void {
+    this.endHolds(node)
   }
 
   /** A device no longer reaches this computer (blocked, removed): its views and its holds end at once. */

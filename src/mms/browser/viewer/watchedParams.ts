@@ -6,7 +6,9 @@ import {
   type WatchedBrowserHoldRequest,
   type WatchedBrowserPageSize,
   type WatchedBrowserSent,
-  type WatchedBrowserTabRequest
+  type ThreadBrowserTabRequest,
+  type WatchedBrowserTabRequest,
+  type WatchedBrowserView
 } from '../../../shared/browser/watched'
 import { browserNavigationUrl } from '../../../shared/browser/validation'
 import { BrowserAutomationError } from '../automation/BrowserSessionManager'
@@ -57,6 +59,18 @@ export function holdRequest(value: unknown): WatchedBrowserHoldRequest {
   throw new DomainRpcError('invalid_params', 'request must take, renew or release a hold')
 }
 
+/** An agent's ask's id as the host names it (`ask_…`). */
+export const isRequestId = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9:_-]{1,160}$/.test(value)
+
+/**
+ * Throws unless `view` is this view's hold `holdId` of the page with ask `requestId` now: a Resume never reaches another
+ * page's ask, an answered or withdrawn one, or a page the view does not hold.
+ */
+export function requireResumable(view: Pick<WatchedBrowserView, 'ask' | 'hold'>, holdId: string, requestId: string): void {
+  if (view.hold?.id !== holdId) throw new DomainRpcError('hold_ended', 'You don\'t hold this page now.')
+  if (view.ask?.requestId !== requestId) throw new DomainRpcError('stale_ask', 'The agent no longer asks on this page.')
+}
+
 /** A tab's id as the browser names it (`tab_…`). */
 export const isTabId = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9:_-]{1,160}$/.test(value)
 
@@ -80,6 +94,33 @@ export function tabRequest(value: unknown): WatchedBrowserTabRequest {
     return { op, ...(url ? { url } : {}), ...(os ? { platform: os } : {}) }
   }
   throw new DomainRpcError('invalid_params', 'request must show, open or close a tab')
+}
+
+/**
+ * A thread browser's tab operation (`browser.view.tab`): as `tabRequest`, and a close may answer the page's leave question
+ * (`answer`). A bot's route (`bots.browser.tab`) keeps `tabRequest`.
+ */
+export function threadTabRequest(value: unknown): ThreadBrowserTabRequest {
+  const answer = (value as { answer?: unknown } | null)?.answer
+  if (answer === undefined) return tabRequest(value)
+  const r = domainObject(value, ['op', 'tabId', 'answer'])
+  if (r.op !== 'close') throw new DomainRpcError('invalid_params', 'Only a close answers a page')
+  if (!isTabId(r.tabId)) throw new DomainRpcError('invalid_params', 'A tab id is required')
+  const a = domainObject(answer, ['promptId', 'leave'])
+  if (typeof a.promptId !== 'string' || !/^[A-Za-z0-9:_-]{1,160}$/.test(a.promptId)) throw new DomainRpcError('invalid_params', 'A prompt id is required')
+  if (typeof a.leave !== 'boolean') throw new DomainRpcError('invalid_params', 'leave must be true or false')
+  return { op: 'close', tabId: r.tabId, answer: { promptId: a.promptId, leave: a.leave } }
+}
+
+/**
+ * Throws unless a close's answer names the question this view was asked now, for that tab: a stale or foreign answer is
+ * refused, and never becomes an ordinary close.
+ */
+export function requireCloseAnswer(view: Pick<WatchedBrowserView, 'closePrompt'>, request: ThreadBrowserTabRequest): void {
+  if (!('answer' in request)) return
+  const prompt = view.closePrompt
+  if (prompt?.reason !== 'beforeunload' || prompt.promptId !== request.answer.promptId || prompt.tabId !== request.tabId)
+    throw new DomainRpcError('stale_prompt', 'That page no longer asks. Close it again.')
 }
 
 export function sentInputs(value: unknown): WatchedBrowserSent[] {
@@ -125,8 +166,21 @@ export function appWindowConnection(context: HandlerContext, refusal: string): N
   return connection as never
 }
 
+/**
+ * Throws unless the host carries out `op` for this view now (`WatchedBrowserView.tabOperations`): a tab operation the
+ * view was not offered is refused before anything changes. A host that names none refuses them all.
+ */
+export function requireTabOperation(view: Pick<WatchedBrowserView, 'tabOperations'>, op: WatchedBrowserTabRequest['op']): void {
+  if (!view.tabOperations?.includes(op)) throw new DomainRpcError('unsupported', 'This browser does not offer that tab operation here.')
+}
+
 /** The browser's own refusals keep their code and plain message, and a failed page its class and Chromium's code. */
 export function asDomainError(error: unknown): unknown {
   if (error instanceof BrowserAutomationError) return new DomainRpcError(error.code, error.message, error.details?.problem ? { problem: error.details.problem } : undefined)
   return error
+}
+
+/** A file picker's number (`WatchedBrowserChooser.id`): a whole number from 1. */
+export function isChooserId(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 1
 }

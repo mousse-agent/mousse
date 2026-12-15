@@ -4,6 +4,7 @@ import type {
   WatchedBrowserHoldRequest,
   WatchedBrowserPageSize,
   WatchedBrowserSent,
+  WatchedBrowserTabRequest,
   WatchedBrowserUpdate,
   WatchedBrowserView
 } from './watched'
@@ -57,7 +58,7 @@ export function browserAskOf(record: Pick<BrowserSessionRecord, 'lifecycle' | 'h
 }
 
 /** The thread-browser methods a window's renderer calls. */
-export const BROWSER_VIEW_METHODS = ['browser.view.get', 'browser.view.watch', 'browser.view.unwatch', 'browser.view.hold', 'browser.view.send'] as const
+export const BROWSER_VIEW_METHODS = ['browser.view.get', 'browser.view.watch', 'browser.view.unwatch', 'browser.view.hold', 'browser.view.send', 'browser.view.tab', 'browser.view.resume'] as const
 export type BrowserViewMethod = (typeof BROWSER_VIEW_METHODS)[number]
 
 /**
@@ -80,7 +81,8 @@ export interface BrowserViewCloseApi {
  */
 export const BROWSER_VIEW_FILES_METHOD = 'browser.view.files'
 export interface BrowserViewFilesApi {
-  params: { threadId: string; viewId: string; holdId: string } & ({ paths: string[] } | { files: Array<{ name: string; data: string }> })
+  /** `chooserId`: the picker the person saw when their file dialog opened (`WatchedBrowserChooser.id`), when the view had one. */
+  params: { threadId: string; viewId: string; holdId: string; chooserId?: number } & ({ paths: string[] } | { files: Array<{ name: string; data: string }> })
   result: { token: string; count: number }
 }
 
@@ -106,6 +108,16 @@ export interface BrowserViewApi {
   'browser.view.hold': { params: { threadId: string; viewId: string; request: BrowserViewHoldRequest }; result: { browser: ThreadBrowserView; hold?: WatchedBrowserHold } }
   /** Numbered inputs of a hold, in order, each applied once and answered. */
   'browser.view.send': { params: { threadId: string; viewId: string; holdId: string; inputs: WatchedBrowserSent[] }; result: { acks: WatchedBrowserAck[]; lastSeq: number } }
+  /**
+   * A view's tab operation: show or close a tab by its id, or open a new one. Under the hold's rules (another view's
+   * hold is refused); a new tab is this view's, held. Offered only for the operations the view's `tabOperations` names.
+   */
+  /**
+   * The person lets the agent go on from its ask on the page this view holds (`ask.requestId`): only under that hold,
+   * for that ask, now. Live, never kept or replayed. Giving the browser back never answers an ask.
+   */
+  'browser.view.resume': { params: { threadId: string; viewId: string; holdId: string; requestId: string }; result: { browser: ThreadBrowserView } }
+  'browser.view.tab': { params: { threadId: string; viewId: string; request: WatchedBrowserTabRequest }; result: { browser: ThreadBrowserView; hold?: WatchedBrowserHold } }
 }
 
 /** The connection ids of thread browser views on another computer or a phone (`RemoteThreadBrowsers.connectionOf`). */

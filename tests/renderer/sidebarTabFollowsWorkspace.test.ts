@@ -68,8 +68,7 @@ describe('opening a thread or the new-thread screen from the Chats workspace', (
     ['a search result or notification (selectThread)', () => selectThread('t-old')],
     ['a link to another thread (openThread)', () => openThread('t-old')],
     ['the store switching threads', () => useAppStore.getState().switchToThread('t-old')],
-    ['a panel surface opening', () => useAppStore.getState().openSurfaceKind('files')],
-    ['the panel view changing', () => useAppStore.getState().setMainView('git')]
+    ['a panel surface opening', () => useAppStore.getState().openSurfaceKind('files')]
   ]
   it.each(paths)('%s moves the sidebar to the list tab used last', async (_name, open) => {
     for (const last of ['projects', 'threads'] as const) {
@@ -85,6 +84,14 @@ describe('opening a thread or the new-thread screen from the Chats workspace', (
     const opened = useAppStore.getState().activeThreadId
     expect(opened).toBeTruthy()
     expect(select).toHaveBeenCalledWith(opened)
+  })
+})
+
+describe('the panel view changing', () => {
+  it('stays in Chats: a bot\'s chat there keeps the panel, and the thread\'s view is only remembered', () => {
+    onChats('threads')
+    useAppStore.getState().setMainView('git')
+    expect(useAppStore.getState()).toMatchObject({ mainView: 'git', sidebarMode: 'chats' })
   })
 })
 

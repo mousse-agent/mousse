@@ -8,11 +8,11 @@ import {
   type BrowserViewMethod,
   type ThreadBrowserFrameEvent
 } from '../../../shared/browser/threadView'
-import type { WatchedBrowserPageSize, WatchedBrowserSent } from '../../../shared/browser/watched'
+import type { ThreadBrowserTabRequest, WatchedBrowserPageSize, WatchedBrowserSent, WatchedBrowserTabRequest } from '../../../shared/browser/watched'
 import { DomainHandlerRegistry, DomainRpcError, domainObject } from '../../protocol/domainRegistry'
 import type { HandlerContext } from '../../protocol/handlers'
 import type { MmsBrowserService } from '../MmsBrowserService'
-import { appWindowConnection, asDomainError, chosenPaths, holdRequest, isCount, isHoldId, isWatchId, pageSize, sentInputs } from './watchedParams'
+import { appWindowConnection, asDomainError, chosenPaths, holdRequest, isChooserId, isCount, isHoldId, isRequestId, isWatchId, pageSize, requireCloseAnswer, requireResumable, requireTabOperation, sentInputs, threadTabRequest } from './watchedParams'
 import { KEYS as THREAD_REFS } from '../../../shared/bridge/refDeclarations'
 import { routedRefsOr } from '../../../shared/bridge/routed'
 
@@ -30,7 +30,9 @@ const KEYS: Record<BrowserViewMethod, readonly string[]> = {
   'browser.view.watch': ['threadId', 'watchId', 'width', 'fps', 'viewId', 'page'],
   'browser.view.unwatch': ['threadId', 'watchId'],
   'browser.view.hold': ['threadId', 'viewId', 'request'],
-  'browser.view.send': ['threadId', 'viewId', 'holdId', 'inputs']
+  'browser.view.send': ['threadId', 'viewId', 'holdId', 'inputs'],
+  'browser.view.tab': ['threadId', 'viewId', 'request'],
+  'browser.view.resume': ['threadId', 'viewId', 'holdId', 'requestId']
 }
 
 const isThreadId = (value: unknown): value is string => typeof value === 'string' && /^[a-zA-Z0-9:_-]{1,160}$/.test(value)
@@ -52,6 +54,15 @@ function validate(method: BrowserViewMethod, value: unknown): Record<string, unk
     case 'browser.view.hold':
       if (!isWatchId(p.viewId)) throw new DomainRpcError('invalid_params', 'A view id is required')
       p.request = holdRequest(p.request)
+      break
+    case 'browser.view.resume':
+      if (!isWatchId(p.viewId)) throw new DomainRpcError('invalid_params', 'A view id is required')
+      if (!isHoldId(p.holdId)) throw new DomainRpcError('invalid_params', 'A hold id is required')
+      if (!isRequestId(p.requestId)) throw new DomainRpcError('invalid_params', 'An ask id is required')
+      break
+    case 'browser.view.tab':
+      if (!isWatchId(p.viewId)) throw new DomainRpcError('invalid_params', 'A view id is required')
+      p.request = threadTabRequest(p.request)
       break
     case 'browser.view.send':
       if (!isWatchId(p.viewId)) throw new DomainRpcError('invalid_params', 'A view id is required')
@@ -97,6 +108,24 @@ function handle(context: HandlerContext, method: BrowserViewMethod, p: Record<st
       return views.hold(threadId, p.viewId as string, p.request as BrowserViewHoldRequest, connection.id)
     case 'browser.view.send':
       return views.send(threadId, p.viewId as string, p.holdId as string, p.inputs as WatchedBrowserSent[], connection.id)
+    case 'browser.view.resume': {
+      // Only the ask this view's hold was shown on its page (the host refuses a browser that is not the pilot's).
+      return views.view(threadId, { connectionId: connection.id, viewId: p.viewId as string }).then((current) => {
+        requireResumable(current, p.holdId as string, p.requestId as string)
+        return views.resumeAsk(threadId, p.viewId as string, p.holdId as string, p.requestId as string, connection.id)
+      })
+    }
+    case 'browser.view.tab': {
+      // Only what this view is offered now: a host that offers no tab operations changes nothing (the bot's own route,
+      // `bots.browser.tab`, keeps its own rules).
+      const request = p.request as ThreadBrowserTabRequest
+      return views.view(threadId, { connectionId: connection.id, viewId: p.viewId as string }).then((view) => {
+        requireTabOperation(view, request.op)
+        requireCloseAnswer(view, request)
+        // The host's `ThreadBrowsers.tab` takes the answer once it asks (`closePrompt`); until then none matches above.
+        return views.tab(threadId, p.viewId as string, request as WatchedBrowserTabRequest, connection.id)
+      })
+    }
   }
 }
 
@@ -145,7 +174,8 @@ export function registerBrowserViewMethods(domains: DomainHandlerRegistry, brows
     scope: 'profile',
     capability: BROWSER_VIEW_CAPABILITY,
     validate: (params): Record<string, unknown> => {
-      const p = domainObject(params ?? {}, ['profileId', 'threadId', 'viewId', 'holdId', 'paths'])
+      const p = domainObject(params ?? {}, ['profileId', 'threadId', 'viewId', 'holdId', 'paths', 'chooserId'])
+      if (p.chooserId !== undefined && !isChooserId(p.chooserId)) throw new DomainRpcError('invalid_params', 'A picker id is a whole number')
       if (!isThreadId(p.threadId)) throw new DomainRpcError('invalid_params', 'A thread id is required')
       if (!isWatchId(p.viewId)) throw new DomainRpcError('invalid_params', 'A view id is required')
       if (!isHoldId(p.holdId)) throw new DomainRpcError('invalid_params', 'A hold id is required')
@@ -155,7 +185,8 @@ export function registerBrowserViewMethods(domains: DomainHandlerRegistry, brows
       const connection = appWindowConnection(context, REFUSAL)
       const browser = await browserForProfile(binding!.profileId)
       try {
-        return await browser.views.chooseFiles(params.threadId as string, params.viewId as string, params.holdId as string, params.paths as string[], connection.id)
+        return await browser.views.chooseFiles(params.threadId as string, params.viewId as string, params.holdId as string, params.paths as string[], connection.id, undefined,
+          typeof params.chooserId === 'number' ? { chooser: params.chooserId } : {})
       } catch (error) {
         throw asDomainError(error)
       }

@@ -7,6 +7,11 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - A message you send while an agent runs a tool now waits for it, and is never read as you declining it.
+- With a connected Groups profile, you can read and send channel messages in Chats.
+- A watched browser page keeps moving after a click instead of freezing for up to ten seconds, and shows the new page after it loads.
+- A thread's shared browser pages are tabs of its side panel, next to your own pages, and opening the panel never opens a page by itself.
+- A bot's side panel is now the same panel as a thread's, with the same tabs, + menu and resizing; hiding its browser preview no longer closes the page.
+- Files you choose for a page's upload go only to that upload: if the page asks again meanwhile, you're asked to choose again.
 - In a narrow bot chat, the buttons under the message box stay on the right.
 - Opening a running thread no longer leaves you scrolled into blank space below its latest reply.
 - Google sign-in pages now offer to restart sign-in in your default browser.

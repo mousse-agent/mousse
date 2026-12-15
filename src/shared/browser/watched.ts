@@ -36,6 +36,11 @@ export interface WatchedBrowserDialog {
 export interface WatchedBrowserChooser {
   multiple: boolean
   site?: string
+  /**
+   * Which picker this is: a number the host gives each picker it reports (a newer host). A view asks for files for the
+   * picker it showed by sending this back (`chooserId`), so a late answer never reaches a picker that replaced it.
+   */
+  id?: number
 }
 
 /**
@@ -97,7 +102,11 @@ export interface WatchedBrowserAck {
  * A person's input in a view, at the page's CSS pixels. Files go as the one-time token this
  * computer's own file dialog was answered with, never as paths; none cancels.
  */
-export type WatchedBrowserInput = Exclude<BrowserHumanInput, { kind: 'files' }> | { kind: 'files'; token?: string }
+/**
+ * Files go as a token; `chooserId` (optional) names the picker the view showed (`WatchedBrowserChooser.id`), so a cancel
+ * or a choice made for one picker is refused once another asks.
+ */
+export type WatchedBrowserInput = Exclude<BrowserHumanInput, { kind: 'files' }> | { kind: 'files'; token?: string; chooserId?: number }
 
 /**
  * One numbered input of a hold, or a number to skip (`skip`). Every number the view gives out reaches
@@ -152,6 +161,64 @@ export type WatchedBrowserTabRequest =
   | { op: 'new'; url?: string; platform?: 'mac' | 'other' }
   | { op: 'close'; tabId: string }
 
+/**
+ * A close that did not finish, as the view that asked is told it: the page asks to leave (`beforeunload`, with the
+ * prompt's id only for the closing view's own outstanding question), did not answer in time (`stalled`), or the close
+ * was given up (`cancelled`). A tab is closed only once the host lists it gone; none of these is a close.
+ */
+export interface WatchedBrowserClosePrompt {
+  tabId: string
+  reason: 'beforeunload' | 'stalled' | 'cancelled'
+  promptId?: string
+}
+
+/**
+ * A thread browser's close (`browser.view.tab`) that answers the page's leave question: `promptId` must be the one the
+ * view was told (`closePrompt`), for that tab. Never a force close, and never sent to a bot's browser.
+ */
+export type ThreadBrowserTabRequest = WatchedBrowserTabRequest | { op: 'close'; tabId: string; answer: { promptId: string; leave: boolean } }
+
+/**
+ * An agent's open ask for a person on one page of a host that offers tab operations (`hostAsks`, oldest first): which
+ * page, its reason as a view is shown it, and the id a Resume names.
+ */
+export interface WatchedBrowserHostAsk {
+  requestId: string
+  tabId: string
+  reason: string
+}
+
+/**
+ * The open ask on the page this view shows (`ask`): what its Resume names (`browser.view.resume`, `bots.browser.resume`),
+ * told only to a view that may use the browser, from a host and route that carry Resume.
+ */
+export interface WatchedBrowserAskRef {
+  tabId: string
+  requestId: string
+}
+
+/** A view's Resume of the agent's ask on the page it holds: its hold, and the ask it was shown (`ask.requestId`). */
+export interface WatchedBrowserResumeParams {
+  viewId: string
+  holdId: string
+  requestId: string
+}
+
+/** A tab operation a view may ask for (`WatchedBrowserTabRequest.op`). */
+export type WatchedBrowserTabOperation = WatchedBrowserTabRequest['op']
+export const WATCHED_BROWSER_TAB_OPERATIONS: readonly WatchedBrowserTabOperation[] = ['show', 'new', 'close']
+
+/**
+ * The tab operations a view may offer for `view`: those the host says it carries out (`tabOperations`), and none when
+ * the route for them is missing (`routed`: the computer that runs the thread has no `browser.view.tab` or
+ * `bots.browser.tab`). A host that does not say offers none: its tabs stay a read-only list. Unknown names are dropped.
+ */
+export function offeredTabOperations(view: Pick<WatchedBrowserView, 'tabOperations'> | undefined, routed: boolean): ReadonlySet<WatchedBrowserTabOperation> {
+  const said = view?.tabOperations
+  if (!routed || !Array.isArray(said)) return new Set()
+  return new Set(WATCHED_BROWSER_TAB_OPERATIONS.filter((op) => said.includes(op)))
+}
+
 /** The most tabs a view is told of; a browser with more lists its first ones. */
 export const MAX_WATCHED_BROWSER_TABS = 64
 
@@ -167,6 +234,24 @@ export interface WatchedBrowserView {
   tabId?: string
   /** Every open tab, in the order they opened, while the browser lists them (a bot's). */
   tabs?: WatchedBrowserTab[]
+  /**
+   * The revision of `tabs` (the host browser pilot's tab list, which moves on every change): a view drops a list older
+   * than the one it has. Absent for every other browser.
+   */
+  tabRevision?: number
+  /** A close this view asked for that has not finished (`WatchedBrowserClosePrompt`). */
+  closePrompt?: WatchedBrowserClosePrompt
+  /** The agents' open asks on the owner's pages, oldest first (a host that offers tab operations). */
+  hostAsks?: WatchedBrowserHostAsk[]
+  /** The open ask on the page this view shows, for its Resume. */
+  ask?: WatchedBrowserAskRef
+  /** The reason of the agent's ask on the page this view shows, as a view is shown it. */
+  asks?: string
+  /**
+   * The tab operations this host carries out for this view (`browser.view.tab`, `bots.browser.tab`). Only an operation
+   * named here is offered (`offeredTabOperations`); a host without the field offers none, and its tabs are read-only.
+   */
+  tabOperations?: WatchedBrowserTabOperation[]
   /** The latest picture, when asked for (`frame: true`), or the last one once it closed. */
   frame?: WatchedBrowserFrame
   /** Where the agent acted last, while it is recent: drawn over the picture, never in the page. */
@@ -220,6 +305,18 @@ export interface WatchedBrowserUpdate {
   tabId?: string
   /** Every open tab, when the list changed (a tab opened, closed, or one's address or title changed). */
   tabs?: WatchedBrowserTab[]
+  /** The revision of `tabs`, with it (the host browser pilot's; see `WatchedBrowserView.tabRevision`). */
+  tabRevision?: number
+  /** The close this view asked for, when that changed; `null`: none waits now. */
+  closePrompt?: WatchedBrowserClosePrompt | null
+  /** The open asks, when they changed (`[]`: none). */
+  hostAsks?: WatchedBrowserHostAsk[]
+  /** The open ask on the page this view shows, when it changed; `null`: none. */
+  ask?: WatchedBrowserAskRef | null
+  /** Its reason, when it changed; `null`: none. */
+  asks?: string | null
+  /** The tab operations this view may use now, when they changed: `[]` once it may use none (its access was lowered). */
+  tabOperations?: WatchedBrowserTabOperation[]
   /** Where the agent acts; null clears it. */
   cursor?: BrowserAgentCursor | null
   /** The followed tab went behind (true) or came to the front (false). */
@@ -327,10 +424,12 @@ export const WATCHED_BROWSER_FILES_TOKEN = /^files_[A-Za-z0-9-]{8,64}$/
 export function validateWatchedBrowserInput(value: unknown): WatchedBrowserInput {
   const record = value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined
   if (record?.kind === 'files') {
-    if (Object.keys(record).some((key) => key !== 'kind' && key !== 'token')) throw new Error('invalid_action: files go as the token of this computer\'s file dialog')
-    if (record.token === undefined) return { kind: 'files' }
+    if (Object.keys(record).some((key) => key !== 'kind' && key !== 'token' && key !== 'chooserId')) throw new Error('invalid_action: files go as the token of this computer\'s file dialog')
+    if (record.chooserId !== undefined && !(typeof record.chooserId === 'number' && Number.isSafeInteger(record.chooserId) && record.chooserId >= 1)) throw new Error('invalid_action: invalid picker id')
+    const chooserId = typeof record.chooserId === 'number' ? { chooserId: record.chooserId } : {}
+    if (record.token === undefined) return { kind: 'files', ...chooserId }
     if (typeof record.token !== 'string' || !WATCHED_BROWSER_FILES_TOKEN.test(record.token)) throw new Error('invalid_action: invalid files token')
-    return { kind: 'files', token: record.token }
+    return { kind: 'files', token: record.token, ...chooserId }
   }
   return validateBrowserHumanInput(value) as WatchedBrowserInput
 }
