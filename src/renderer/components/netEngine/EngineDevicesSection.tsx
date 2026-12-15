@@ -43,7 +43,7 @@ import { aboutLine, DevicesPane, PLATFORM_WORDS, type PaneEntry, type PaneNeed, 
 import { AllowPrompt } from './AllowPrompt'
 import { EngineAccountPhonesGroup } from './EngineAccountPhonesGroup'
 import { EnginePlusGroup, EnginePlusOffGroup, PlusSignInError } from './EnginePlusGroup'
-import { openPlusDashboard, plusWhenOn } from './usePlusAccount'
+import { openPlusDevices, plusWhenOn } from './usePlusAccount'
 import { ActiveInvites } from './ActiveInvites'
 import { LetDeviceInDialog } from './LetDeviceInDialog'
 import { UseComputerDialog } from './UseComputerDialog'
@@ -513,7 +513,7 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
         label: 'Remove from your account in the dashboard',
         action: 'engine-account-dashboard',
         title: 'It is on your Mousse ID account: it goes from every computer when you remove it there.',
-        onSelect: openPlusDashboard
+        onSelect: openPlusDevices
       })
     if (removable.length && status?.identity && !retired)
       menu.push({

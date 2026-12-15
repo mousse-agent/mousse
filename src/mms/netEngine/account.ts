@@ -103,12 +103,19 @@ export function accountPhoneName(platform: string): string {
 }
 
 /** The client apps in an `account.devices` reply (`{members: [{identity, kind, platform, endpoint}]}`). */
-function clientsOf(reply: Json): Array<{ id: string; platform: string }> {
+function clientsOf(reply: Json): Array<{ id: string; platform: string; blocked?: true }> {
   const members = Array.isArray(reply.members) ? reply.members : []
   return members.flatMap((m) => {
     const member = m && typeof m === 'object' ? (m as Json) : undefined
     if (!member || member.kind !== 'client' || typeof member.identity !== 'string' || !member.identity) return []
-    return [{ id: member.identity, platform: typeof member.platform === 'string' ? member.platform : '' }]
+    return [
+      {
+        id: member.identity,
+        platform: typeof member.platform === 'string' ? member.platform : '',
+        // Blocked on this computer, when a helper says so (none does yet: mousse-net 85b9e04 lists no denials).
+        ...(member.blocked === true ? { blocked: true as const } : {})
+      }
+    ]
   })
 }
 
@@ -286,7 +293,10 @@ export class EngineAccount {
   }
 
   private event(event: Json): void {
-    if (event.ev === 'account' || event.ev === 'account.joined') void this.reread()
+    // A grant's role changed or it closed: an allowed phone's level is read from `grants.list`, so it is read again
+    // now, not at the account's next list (seconds later).
+    if (event.ev === 'account' || event.ev === 'account.joined' || event.ev === 'grant.role_changed' || event.ev === 'grant.closed')
+      void this.reread()
     if (event.kind !== 'account') return
     if (event.ev === 'approval') {
       const card = cardOf(event)
@@ -302,6 +312,12 @@ export class EngineAccount {
       this.changed()
       void this.reread()
     }
+  }
+
+  /** Reads the account again now (a level just set here): resolves once the read that follows has run. */
+  async refresh(): Promise<void> {
+    await this.reread()
+    if (this.reading) await this.reading
   }
 
   /** Plus linked or unlinked: the account behind this computer changed. */
@@ -407,7 +423,7 @@ export class EngineAccount {
     this.retryTimer.unref?.()
   }
 
-  private apply(state: string, clients: Array<{ id: string; platform: string }>): void {
+  private apply(state: string, clients: Array<{ id: string; platform: string; blocked?: true }>): void {
     const baseline = !this.baselined && state === 'active'
     const joined: NetEngineAccountPhone[] = []
     const now = Date.now()
@@ -429,7 +445,8 @@ export class EngineAccount {
         platform: client.platform,
         ...(joinedAt !== undefined ? { joinedAt } : {}),
         ...(level && !waiting ? { level } : {}),
-        ...(waiting ? { waiting } : {})
+        ...(waiting ? { waiting } : {}),
+        ...(client.blocked ? { blocked: true as const } : {})
       }
     })
     for (const phone of joined) this.joined(phone)

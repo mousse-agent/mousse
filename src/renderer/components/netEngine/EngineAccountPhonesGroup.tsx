@@ -9,14 +9,16 @@ import { errorText } from '../devices/useDaemonCall'
 import { Segmented, SettingsGroup, SettingsRow, Switch, type SegmentedOption } from '../settings/SettingsRow'
 import { Modal } from '../ui/Modal'
 import { defaultLevel, LevelPicker } from './AllowPrompt'
-import { openPlusDashboard } from './usePlusAccount'
+import { openPlusDevices } from './usePlusAccount'
 import { dismissAccountAnswerNotice, useAccountAnswerNotices } from './accountAnswerNotices'
 
 /** Why an allowed phone has no Remove here. */
 const MANAGED_LINE = 'To remove a phone, remove it from your Mousse ID account in the dashboard.'
 
 /** An allowed phone's level, changed on its row: the presets Allow offers. */
-const LEVEL_OPTIONS: ReadonlyArray<SegmentedOption<'view' | 'work' | 'full'>> = [
+type Level = 'view' | 'work' | 'full'
+
+const LEVEL_OPTIONS: ReadonlyArray<SegmentedOption<Level>> = [
   { value: 'view', label: 'View', title: 'View and chat: reads threads, uses bots.' },
   { value: 'work', label: 'Work', title: 'Work on threads: works on threads, no shell.' },
   { value: 'full', label: 'Full', title: 'Full control: full access, terminals, editor.' }
@@ -26,7 +28,8 @@ const LEVEL_OPTIONS: ReadonlyArray<SegmentedOption<'view' | 'work' | 'full'>> = 
 function phoneLine(phone: NetEngineAccountPhone, now: number, auto: boolean): string {
   const parts = [platformLabel(phone.platform)].filter(Boolean)
   // An allowed phone's level shows in its control; one let in without asking has the setting's.
-  if (phone.waiting) parts.push('Waiting for Allow')
+  if (phone.blocked) parts.push('Blocked')
+  else if (phone.waiting) parts.push('Waiting for Allow')
   else if (phone.level && auto) parts.push('Set by Let phones in without asking')
   if (phone.lastSeenAt !== undefined) {
     const ago = formatAgo(phone.lastSeenAt, now)
@@ -61,6 +64,28 @@ export function EngineAccountPhonesGroup({ status, read }: { status: NetEngineSt
   const [picking, setPicking] = useState<AccessPresetFields>()
   /** A failed Turn on, shown in its dialog. */
   const [pickError, setPickError] = useState('')
+  /** Levels picked and not yet applied, by phone: shown at once, gone once the row says so or the change failed. */
+  const [pending, setPending] = useState<Record<string, Level>>({})
+  useEffect(() => {
+    setPending((now) => {
+      const left = Object.fromEntries(
+        Object.entries(now).filter(([id, level]) => account?.phones.find((phone) => phone.id === id)?.level !== level)
+      )
+      return Object.keys(left).length === Object.keys(now).length ? now : left
+    })
+  }, [account])
+  /** A level change: the control moves at once; a refusal puts the level back, with the daemon's words. */
+  const setLevel = async (phone: NetEngineAccountPhone, level: Level) => {
+    setPending((now) => ({ ...now, [phone.id]: level }))
+    const done = await call('netEngine.account.setLevel', { id: phone.id, access: { ...accessPreset(level).fields } }, (text) =>
+      setError(`${phone.name} stays at ${LEVEL_NAMES[phone.level ?? 'work']}. ${text}`)
+    )
+    if (!done)
+      setPending((now) => {
+        const { [phone.id]: _dropped, ...rest } = now
+        return rest
+      })
+  }
   const call = async (
     method: 'netEngine.account.reopen' | 'netEngine.account.autoAllow' | 'netEngine.account.setLevel',
     params: Record<string, unknown>,
@@ -119,15 +144,20 @@ export function EngineAccountPhonesGroup({ status, read }: { status: NetEngineSt
                   {LEVEL_NAMES[phone.level]}
                 </span>
               ) : phone.level ? (
-                <Segmented
-                  value={phone.level}
-                  options={LEVEL_OPTIONS}
-                  disabled={busy}
-                  ariaLabel={`Access for ${phone.name}`}
-                  onChange={(level) =>
-                    void call('netEngine.account.setLevel', { id: phone.id, access: { ...accessPreset(level).fields } })
-                  }
-                />
+                <span className="engine-account-level">
+                  {pending[phone.id] && (
+                    <span className="settings-muted engine-account-saving" role="status">
+                      Saving…
+                    </span>
+                  )}
+                  <Segmented
+                    value={pending[phone.id] ?? phone.level}
+                    options={LEVEL_OPTIONS}
+                    disabled={busy || !!pending[phone.id]}
+                    ariaLabel={`Access for ${phone.name}`}
+                    onChange={(level) => void setLevel(phone, level)}
+                  />
+                </span>
               ) : undefined
             }
           />
@@ -138,7 +168,7 @@ export function EngineAccountPhonesGroup({ status, read }: { status: NetEngineSt
         <SettingsRow
           description={MANAGED_LINE}
           control={
-            <button type="button" className="settings-btn" onClick={openPlusDashboard}>
+            <button type="button" className="settings-btn" onClick={openPlusDevices}>
               Remove from your account in the dashboard
             </button>
           }

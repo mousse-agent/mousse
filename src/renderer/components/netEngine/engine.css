@@ -947,3 +947,10 @@
 .engine-account-notice-text {
   color: var(--error, #e79090);
 }
+
+/* An allowed phone's level control, with "Saving…" before it while the change is applied. */
+.engine-account-level {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
