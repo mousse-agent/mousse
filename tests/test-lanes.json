@@ -1,6 +1,7 @@
 {
   "comment": "Explicit resource inventory. In-process tests are the unit complement; list new subprocess, multi-profile TLS and browser tests here. Heavy categories share a two-worker project; lightweight processes use three workers. Categories describe the real fixture, not words in its source. Tests that use the real system clipboard share one OS clipboard, so the clipboard lane runs one at a time.",
   "process": [
+    "tests/browserWorkerOwnedTreeOrphans.test.ts",
     "tests/secrets/secretRunFolder.test.ts",
     "tests/profilerDescendants.test.ts",
     "tests/agentDefinitions/agentChatDefinitionTurn.test.ts",
@@ -159,6 +160,7 @@
     "tests/browser-passkeys-electron.test.ts",
     "tests/browser-window-open-electron.test.ts",
     "tests/browserReliability-electron.test.ts",
+    "tests/browserWorkerIndependentTabs.test.ts",
     "tests/chatBrowserSnapshots.test.ts",
     "tests/watchedBrowserFocusChromium.test.ts",
     "tests/chatUndoFullShell.test.ts",

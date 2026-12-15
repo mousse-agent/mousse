@@ -5,6 +5,7 @@ import { BROWSER_PROBLEM_CODES, browserProblemMessage } from '../../shared/brows
 import { optionalBoolean, optionalString, requiredId } from '../util'
 import { browserNavigationUrl } from '../../shared/browser/validation'
 import { ManagedSession } from './Session'
+import { IndependentSession, type WorkerSession } from './IndependentSession'
 import { WorkspaceLockBusyError } from '../lifecycle/lock'
 import { chromeForTestingPlatform } from '../binary/platform'
 
@@ -48,8 +49,8 @@ export interface CapabilityReport {
 }
 
 export class SessionManager {
-  private readonly sessions = new Map<string, ManagedSession>()
-  private readonly opening = new Set<ManagedSession>()
+  private readonly sessions = new Map<string, WorkerSession>()
+  private readonly opening = new Set<WorkerSession>()
   private capabilities: CapabilityReport
   private executablePath?: string
   private browserVersion = ''
@@ -127,9 +128,9 @@ export class SessionManager {
   }
 
   private async closeAllOwned(): Promise<void> {
-    const remaining: ManagedSession[] = []
+    const remaining: WorkerSession[] = []
     const errors: Error[] = []
-    const sessions = new Set<ManagedSession>([...this.sessions.values(), ...this.opening])
+    const sessions = new Set<WorkerSession>([...this.sessions.values(), ...this.opening])
     await Promise.all([...sessions].map(async (session) => {
       try {
         await session.close()
@@ -160,7 +161,9 @@ export class SessionManager {
       const stopped = [...this.sessions.values()].filter((entry) => entry.browserGone && entry.profileId === profileId && entry.workspaceId === workspaceId)
       await Promise.all(stopped.map((entry) => entry.close().catch(() => undefined)))
     }
-    const session = new ManagedSession({
+    // `independentTabs`: every tab a window and a control of its own (`IndependentSession`). Without it, as before.
+    const independentTabs = optionalBoolean(params.independentTabs) === true
+    const session: WorkerSession = new (independentTabs ? IndependentSession : ManagedSession)({
       profileId,
       browserRoot: this.config.browserRoot,
       artifactRoot: this.config.artifactRoot,
@@ -189,7 +192,7 @@ export class SessionManager {
         fail('cancelled', 'Session open cancelled')
       }
       // How the first page went: a slow or failed page leaves the session open.
-      return { session: record, observation, ...(session.firstNavigation ? { navigation: session.firstNavigation } : {}) }
+      return { session: record, observation, ...(independentTabs ? { independentTabs: true, safeTabClose: true } : {}), ...(session.firstNavigation ? { navigation: session.firstNavigation } : {}) }
     } catch (error) {
       this.opening.delete(session)
       this.sessions.delete(session.id)

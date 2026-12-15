@@ -410,6 +410,24 @@ export class ViewerCaptures {
     this.pump(capture)
   }
 
+  /**
+   * The page moved within its document (`history.replaceState`, `pushState`, a hash, Back or Forward there): same page,
+   * new address. Chromium may paint nothing for it, so a still is taken at the new address rather than the last
+   * picture being re-labelled with it.
+   */
+  moved(cdpSessionId: string, url: string): void {
+    const capture = this.captures.get(cdpSessionId)
+    if (!capture || capture.info.url === url) return
+    capture.info = { ...capture.info, url }
+    capture.stateSeq = this.bump()
+    this.forgetRecent(capture)
+    if (capture.width && capture.watchers.size) {
+      if (capture.settling) capture.stillAgain = true
+      else this.settleWith(capture, () => this.takeStill(capture))
+    }
+    this.pump(capture)
+  }
+
   /** The page's title changed. */
   titled(cdpSessionId: string, title: string): void {
     const capture = this.captures.get(cdpSessionId)
@@ -879,8 +897,12 @@ export class ViewerCaptures {
     if (capture.settle) clearTimeout(capture.settle)
     capture.settle = setTimeout(() => {
       capture.settle = undefined
+      if (!capture.watchers.size || this.captures.get(capture.info.cdpSessionId) !== capture) return
+      // A picture of another address or page (the page moved since) never stands for this one.
+      const latest = capture.latest
+      const elsewhere = latest?.navigation !== undefined && (latest.navigation.url !== capture.info.url || latest.navigation.page !== capture.info.page)
       // Still held pictures: the page may still change; it is pictured when a watcher takes one.
-      if (capture.held.length || capture.latest?.sharp || !capture.watchers.size || this.captures.get(capture.info.cdpSessionId) !== capture) return
+      if (!elsewhere && (capture.held.length || latest?.sharp)) return
       // A still (or a check) under way was taken before this: this one is taken after it.
       if (capture.settling) capture.stillAgain = true
       else this.settleWith(capture, () => this.takeStill(capture))
@@ -945,6 +967,11 @@ export class ViewerCaptures {
         }
       }
       if (this.captures.get(sessionId) !== capture) return
+      // The page moved to another address as it was taken: it is taken again there, never sent under either.
+      if (capture.info.url !== url || capture.info.page !== page) {
+        capture.stillAgain = true
+        return
+      }
       if (shot && capture.frameSeq === before) await this.readHits(capture)
       // The page painted meanwhile: that newer picture stands, and this one is not sent.
       if (capture.frameSeq !== before || !shot || this.captures.get(sessionId) !== capture) {
