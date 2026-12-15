@@ -4,6 +4,7 @@ import { realpathSync, statSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { turnRunOf } from './turnRun'
 import { isLocalOnlyThread } from '../../../shared/threadLineage'
+import { otherComputersSee } from '../../data/localOnlyThreads'
 import { dirname, isAbsolute, resolve } from 'node:path'
 import { currentFolderEnvironment, type FolderRuleEnvironment } from '../../files/sensitiveFolders'
 import { isNetworkOrDevicePath, remoteFolderProblem } from './remoteFolders'
@@ -193,7 +194,8 @@ export class MmsRemoteBackend implements RemoteBackendPort {
   private remoteThread(threadId: string): Thread | undefined {
     const inventory = this.services.threads.listAllThreads()
     const thread = inventory.find((candidate) => candidate.id === threadId)
-    return thread && !thread.botOwned && !isLocalOnlyThread(thread, inventory) ? thread : undefined
+    // The one check (`otherComputersSee`): it also finds a private root in the trash, and fails closed.
+    return thread && !thread.botOwned && !isLocalOnlyThread(thread, inventory) && otherComputersSee(this.services.threads)(threadId, thread) ? thread : undefined
   }
   async execute(method: BridgeOrdinaryMethod, params: Record<string, unknown>, caller?: { node: NodeId }): Promise<unknown> {
     const result = await this.executeFor(method, params, caller)

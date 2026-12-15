@@ -324,12 +324,12 @@ describe('Settings → Devices, new networking', () => {
 
   it.each([
     [{ relays: true }, 'Pair your other computers with it again and add your relays again.'],
-    [{ plus: true }, 'Pair your other computers with it again and sign in to Mousse Plus again.'],
+    [{ plus: true }, 'Pair your other computers with it again and sign in to Mousse ID again.'],
     [
       { relays: true, plus: true },
-      'Pair your other computers with it again, add your relays again, and sign in to Mousse Plus again.'
+      'Pair your other computers with it again, add your relays again, and sign in to Mousse ID again.'
     ]
-  ])('names the relays and Mousse Plus sign-in the old key took with it (%o)', async (lost, steps) => {
+  ])('names the relays and Mousse ID sign-in the old key took with it (%o)', async (lost, steps) => {
     daemon({ keyReplaced: { at: 1, ...lost } })
     await mount()
     expect(host.textContent).toContain(`This computer has a new network key. ${steps}`)
@@ -2251,5 +2251,111 @@ describe('Settings → Devices, a name on this computer only', () => {
     await click(button('Save name'))
     expect(d.called('bridge.nickname').at(-1)).toEqual({ node: 'self', name: null })
     expect(useAppStore.getState().appInfo?.deviceName).toBe('DESK-PC')
+  })
+})
+
+describe('Settings → Devices, this computer’s id', () => {
+  const ID = 'cmp_0123456789abcdefghjkmnpqrs'
+
+  it('says when two computers prove the same id, naming it, with no action of its own', async () => {
+    daemon({ computerConflicts: [{ computer: ID, name: 'Studio (Work)', holder: 'n1', refused: 'n2', at: 1 }] })
+    await mount()
+    expect(host.textContent).toContain('Two computers say they are Studio (Work)')
+    // Opening Devices takes no focus: only the missing row going away moves it to the page.
+    expect(document.activeElement?.classList.contains('engine-devices')).toBe(false)
+    expect(host.textContent).toContain('Start as a new computer on one of them, then on your other devices remove it and pair it again.')
+  })
+
+  it('says when this computer’s identity file is missing, and Start as a new computer goes to the daemon only after its confirmation', async () => {
+    let missing = true
+    const d = daemon({}, {
+      'net.status': () => ({ enabled: false, ...(missing ? { computer: ID, computerIdentity: 'missing' } : { computer: ID }) }),
+      'net.computer.reset': () => {
+        missing = false
+        return { enabled: false, computer: ID }
+      },
+      // The old networking's add-ons, read with its status: none.
+      'net.transport.list': () => ({ manifests: [], records: {}, settings: {} })
+    })
+    await mount()
+    expect(host.textContent).toContain('This computer’s identity file is missing')
+    await click(button('Start as a new computer'))
+    const dialog = document.querySelector('[role="dialog"]')
+    expect(dialog?.textContent).toContain('This computer gets a new id.')
+    expect(dialog?.textContent).toContain('On your other devices, remove this computer, then pair it again.')
+    expect(d.called('net.computer.reset')).toEqual([])
+    await click(button('Cancel'))
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
+    expect(d.called('net.computer.reset')).toEqual([])
+    await click(button('Start as a new computer'))
+    const confirm = [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find((item) => item.textContent?.trim() === 'Start as new')
+    await click(confirm)
+    expect(d.called('net.computer.reset')).toEqual([{}])
+    await flush()
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
+    expect(host.textContent).not.toContain('This computer’s identity file is missing')
+  })
+
+  it('offers Start as a new computer under Advanced, for a copied profile, behind the same confirmation', async () => {
+    const d = daemon()
+    await mount()
+    const advanced = [...host.querySelectorAll<HTMLElement>('button, summary')].find((item) => /Advanced/.test(item.textContent ?? ''))
+    if (advanced && !button('Start as new')) await click(advanced)
+    await click(button('Start as new'))
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain('This computer gets a new id.')
+    expect(d.called('net.computer.reset')).toEqual([])
+  })
+})
+
+describe('Start as a new computer while it runs (review of #3203)', () => {
+  const ID = 'cmp_0123456789abcdefghjkmnpqrs'
+  const confirmButton = () =>
+    [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] .devices-dialog-actions button')].at(-1)
+  const missingDaemon = (reset: () => unknown) => {
+    let missing = true
+    return daemon({}, {
+      'net.status': () => ({ enabled: false, computer: ID, ...(missing ? { computerIdentity: 'missing' } : {}) }),
+      'net.computer.reset': async () => {
+        const answer = await reset()
+        missing = false
+        return answer
+      },
+      'net.transport.list': () => ({ manifests: [], records: {}, settings: {} })
+    })
+  }
+
+  it('says it is working, offers no Cancel and stays open through Escape until it ends; then focus stays on the page (R4, R6)', async () => {
+    let finish!: () => void
+    missingDaemon(() => new Promise<unknown>((resolve) => (finish = () => resolve({ enabled: false, computer: ID }))))
+    await mount()
+    await click(button('Start as a new computer'))
+    await click(confirmButton())
+    const dialog = document.querySelector('[role="dialog"]')!
+    expect(confirmButton()?.textContent).toBe('Starting…')
+    expect(confirmButton()?.disabled).toBe(true)
+    expect([...dialog.querySelectorAll('button')].some((item) => item.textContent?.trim() === 'Cancel')).toBe(false)
+    await act(async () => {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+      dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    })
+    await flush()
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull()
+    await act(async () => finish())
+    await flush()
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
+    expect(host.textContent).not.toContain('This computer’s identity file is missing')
+    expect(document.activeElement?.classList.contains('engine-devices')).toBe(true)
+  })
+
+  it('tells a failure inside the dialog, where focus is, and offers to try again (R5)', async () => {
+    missingDaemon(() => Promise.reject(new Error('The new key could not be saved.')))
+    await mount()
+    await click(button('Start as a new computer'))
+    await click(confirmButton())
+    const alert = document.querySelector('[role="dialog"] [role="alert"]')
+    expect(alert?.textContent).toContain('The new key could not be saved.')
+    expect(confirmButton()?.textContent).toBe('Try again')
+    expect([...document.querySelectorAll('[role="dialog"] button')].some((item) => item.textContent?.trim() === 'Cancel')).toBe(true)
+    expect(host.querySelector('.devices-error')).toBeNull()
   })
 })

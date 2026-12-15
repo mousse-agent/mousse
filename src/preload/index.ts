@@ -1356,11 +1356,13 @@ const api = {
      * `opts.model` and `opts.permissionMode`: what the composer shows, so the thread is made with them.
      * `opts.started` lists it in the sidebar at once, for a chat created to send a message (ignored with `node`).
      */
-    create: (name?: string, projectId?: string, opts?: { worktreeEnabled?: boolean; node?: string; localOnly?: boolean; answeredAs?: ThreadAnsweredAsInput; expiresAt?: string; expiryStopsRun?: boolean; baseBranch?: string; started?: boolean; prepare?: boolean; rememberedChoices?: boolean; model?: { instanceId?: string; llmProvider: string; model: string; effort?: string }; permissionMode?: PermissionMode; picked?: Array<'model' | 'permissionMode' | 'worktreeEnabled'> }): Promise<Thread> =>
+    create: (name?: string, projectId?: string, opts?: { worktreeEnabled?: boolean; node?: string; localOnly?: boolean; incognito?: boolean; answeredAs?: ThreadAnsweredAsInput; expiresAt?: string; expiryStopsRun?: boolean; baseBranch?: string; started?: boolean; prepare?: boolean; rememberedChoices?: boolean; model?: { instanceId?: string; llmProvider: string; model: string; effort?: string }; permissionMode?: PermissionMode; picked?: Array<'model' | 'permissionMode' | 'worktreeEnabled'> }): Promise<Thread> =>
       invoke('threads:create', name, projectId, opts),
-    createAndSelect: (name?: string, projectId?: string, opts?: { worktreeEnabled?: boolean; node?: string; localOnly?: boolean; answeredAs?: ThreadAnsweredAsInput; expiresAt?: string; expiryStopsRun?: boolean; baseBranch?: string; rememberedChoices?: boolean; model?: { instanceId?: string; llmProvider: string; model: string; effort?: string }; permissionMode?: PermissionMode; picked?: Array<'model' | 'permissionMode' | 'worktreeEnabled'> }): Promise<Thread> =>
+    createAndSelect: (name?: string, projectId?: string, opts?: { worktreeEnabled?: boolean; node?: string; localOnly?: boolean; incognito?: boolean; answeredAs?: ThreadAnsweredAsInput; expiresAt?: string; expiryStopsRun?: boolean; baseBranch?: string; rememberedChoices?: boolean; model?: { instanceId?: string; llmProvider: string; model: string; effort?: string }; permissionMode?: PermissionMode; picked?: Array<'model' | 'permissionMode' | 'worktreeEnabled'> }): Promise<Thread> =>
       invoke('threads:createAndSelect', name, projectId, opts),
     select: (threadId: string): Promise<void> => invoke('threads:select', threadId),
+    /** The window shows the blank new-chat composer: it lets go of the thread it showed. */
+    showNone: (): Promise<void> => invoke('threads:showNone'),
     /** A page of the messages before `before` of a long thread of another computer. */
     loadEarlier: (threadId: string, before: string): Promise<{ messages: ChatMessage[]; earlier?: { before: string; count: number } }> =>
       invoke('threads:loadEarlier', threadId, before),
@@ -2047,15 +2049,7 @@ const api = {
       return () => ipcRenderer.removeListener('updates:rollout-changed', handler)
     }
   },
-  mousseId: {
-    /** Runtime service origin from `MOUSSE_ID_ORIGIN`; empty when unset. */
-    config: (): Promise<{ origin: string }> => invoke('mousseId:config'),
-    /** Starts a one-shot loopback listener for the approval page to return to. */
-    startCallback: (): Promise<{ id: string; url: string }> => invoke('mousseId:callback.start'),
-    waitCallback: (id: string): Promise<'approved' | 'denied' | 'cancelled' | 'expired'> =>
-      invoke('mousseId:callback.wait', id),
-    cancelCallback: (id: string): Promise<void> => invoke('mousseId:callback.cancel', id)
-  },
+
   profiles: {
     list: (): Promise<{ defaultProfileId: string; profiles: ProfilePublicDto[] }> =>
       invoke('profiles:list'),

@@ -1,3 +1,5 @@
+> Historical: Mousse ID was removed. This note describes it as it was; Mousse Plus replaces it.
+
 # Native Mousse ID client delivery
 
 I adapted only the optional Mousse ID client and Space invitation features onto the actual PR52 base `7eac510be50622447ec8731b4d3e822921faba75` on `codex/plus-native-client`. This delivery depends on PR52 and preserves its existing protected-key and rollback lifecycle. The local PR45 + PR52 trial foundation is not part of this branch. This is not production qualification.

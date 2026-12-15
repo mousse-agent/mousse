@@ -7,11 +7,12 @@ import { describe, expect, it, vi } from 'vitest'
 import { newId, type NodeId, type StreamId } from '../../src/shared/net'
 import { EngineHost } from '../../src/mms/netEngine/session/host'
 import { Channel } from '../../src/mms/netEngine/session/transport'
-import { fakeLink } from './fakeLink'
+import { fakeLink, helloFirst } from './fakeLink'
 
 function owner(store: object, latest: Array<{ data: unknown; key: string }>) {
   const caller = newId('node') as NodeId
   const link = fakeLink({ ownerOnCaller: newId('node') as NodeId, callerOnOwner: caller, grant: '1', endpoint: 'e' })
+  helloFirst(link.outbound)
   new EngineHost(link.inbound, {
     caller: () => ({ node: caller, grant: '1' }),
     revoked: () => new AbortController().signal,
@@ -26,7 +27,7 @@ function owner(store: object, latest: Array<{ data: unknown; key: string }>) {
     channel.onMessage(() => undefined)
     channel.send({ t: 'subscribe', stream, after: { epoch: 1, seq: 0 } })
   }
-  const sent = () => link.crossed.filter((m) => m.from === 'owner').map((m) => String(m.header.t))
+  const sent = () => link.crossed.filter((m) => m.from === 'owner' && m.label !== 'mousse.hello').map((m) => String(m.header.t))
   return { subscribe, sent }
 }
 

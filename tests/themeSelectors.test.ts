@@ -68,8 +68,6 @@ const DECISIONS: Record<string, string> = {
   'a workflow run\'s approval': 'src/renderer/components/workflows/WorkflowRunPanel.tsx',
   'a bot\'s ask in its chat': 'src/renderer/components/bots/BotAskReplies.tsx',
   'a bot owner\'s permission decision': 'src/renderer/components/chats/BotPermissionDecision.tsx',
-  'a device enrollment request': 'src/renderer/components/EnrollmentRequestPrompt.tsx',
-  'a phone enrollment left in Settings': 'src/renderer/components/MousseIdSection.tsx',
   'a device asking to be let in (Allow, over any screen)': 'src/renderer/components/netEngine/AllowPrompt.tsx',
   'an editor access request': 'src/renderer/components/EditorAskPrompt.tsx',
   'an editor access request left in Settings': 'src/renderer/components/devices/DeviceAccessRows.tsx',

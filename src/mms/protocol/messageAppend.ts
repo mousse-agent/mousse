@@ -1,3 +1,4 @@
+import type { ProtocolEventType } from './types'
 /**
  * Streaming text as appends (`MESSAGE_APPEND_CAPABILITY`). A reply or a thought grows by a few words about twenty
  * times a second, and each update used to carry the whole message: a 20 KB reply sent about 1.7 MB to every window.
@@ -11,7 +12,7 @@
 export const MESSAGE_APPEND_CAPABILITY = 'thread.message-append.v1'
 
 /** The event a client that asked for appends is sent in place of a `thread.message-updated` that only added text. */
-export const MESSAGE_APPENDED_EVENT = 'thread.message-appended'
+export const MESSAGE_APPENDED_EVENT = 'thread.message-appended' satisfies ProtocolEventType
 
 /** Text added to one of the message's growing fields: what the client holds is `offset` characters long. */
 export interface TextAppend {

@@ -1,12 +1,12 @@
 import type { NodeId } from '../../../shared/net'
+import type { BotEventType } from '../../../shared/bridge/refDeclarations'
 import { qualifyId } from '../../../shared/threadRef'
 import type { RemoteBotChatListener, RemoteBotChats } from './RemoteBotChats'
-import { qualifyBotResult, type BotIdsHere } from './botIds'
-import { qualifyThreadLinks } from '../../../shared/bridge/routedIds'
+import { qualifyBotEvent, type BotIdsHere } from './botIds'
 import { readBotTalkRow, type BotTalkUsage, type BotTalkUsageEvent } from '../../../shared/bots/personal/talkUsage'
 
 /** The events a window hears of a bot of another computer while it shows its chat, named as this computer names it. */
-export type AttachedBotEvent = 'bots.message' | 'bots.changed' | 'bots.activity' | 'bots.reply' | 'bots.usage'
+export type AttachedBotEvent = BotEventType
 
 const isRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value)
 
@@ -153,11 +153,16 @@ export class AttachedBots {
   }
 
   private emitUsage(held: Held): void {
-    this.options.emit('bots.usage', { botId: held.qualified, usage: held.usage ?? null, ...(held.rows ? { rows: held.rows } : {}) } satisfies BotTalkUsageEvent)
+    this.emitOf(held, 'bots.usage', { botId: held.botId, usage: held.usage ?? null, ...(held.rows ? { rows: held.rows } : {}) } satisfies BotTalkUsageEvent)
+  }
+
+  /** Tells the windows an event of `held`'s chat, its references named as its declaration says (`BOT_EVENT_REFS`). */
+  private emitOf(held: Held, type: AttachedBotEvent, data: Record<string, unknown>): void {
+    this.options.emit(type, qualifyBotEvent(type, data, { node: held.node, qualified: held.qualified, here: this.options.here?.() }))
   }
 
   private listener(held: Held): RemoteBotChatListener {
-    const { node, qualified } = held
+    const { botId } = held
     return {
       // Only what the header shows, checked; a computer from before it tells nothing, and the window says to update it.
       usage: (value) => {
@@ -170,23 +175,23 @@ export class AttachedBots {
         held.rows = told?.rows
         this.emitUsage(held)
       },
-      message: (message) => this.options.emit('bots.message', { botId: qualified, message: qualifyBotResult(node, message, this.options.here?.()) as Record<string, unknown> }),
-      row: (bot) => this.options.emit('bots.changed', { botId: qualified, bot: qualifyBotResult(node, { ...bot, id: qualified }, this.options.here?.()) as Record<string, unknown> }),
+      message: (message) => this.emitOf(held, 'bots.message', { botId, message }),
+      row: (bot) => this.emitOf(held, 'bots.changed', { botId, bot }),
       // The stream opened, or opened again: a window that shows the chat reads it again, for what came while it was shut.
-      snapshot: () => this.options.emit('bots.changed', { botId: qualified, reread: true }),
+      snapshot: () => this.emitOf(held, 'bots.changed', { botId, reread: true }),
       delta: (type, data) => {
         if (!isRecord(data)) return
-        if (type === 'bots.activity') this.options.emit('bots.activity', { ...data, botId: qualified })
+        if (type === 'bots.activity') this.emitOf(held, 'bots.activity', data)
         // Its reply as it is written: only what the window shows of it, the bot named as this computer names it.
         else if (type === 'bots.reply' && data.botId === held.botId && typeof data.messageId === 'string' && typeof data.role === 'string' && typeof data.added === 'boolean')
-          this.options.emit('bots.reply', {
-            botId: qualified,
+          this.emitOf(held, 'bots.reply', {
+            botId,
             messageId: data.messageId,
             ...(typeof data.botMessageActivationId === 'string' ? { botMessageActivationId: data.botMessageActivationId } : {}),
             role: data.role,
             ...(typeof data.kind === 'string' ? { kind: data.kind } : {}),
-            // The bot's words as they are written: its plain thread links name threads of its computer (`botIds.ts`).
-            ...(typeof data.text === 'string' ? { text: qualifyThreadLinks(data.text, node) } : {}),
+            // The bot's words as they are written: its plain thread links name threads of its computer (`BOT_EVENT_REFS`).
+            ...(typeof data.text === 'string' ? { text: data.text } : {}),
             added: data.added,
             ...(typeof data.timestamp === 'string' ? { timestamp: data.timestamp } : {})
           })

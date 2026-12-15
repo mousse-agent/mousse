@@ -32,8 +32,6 @@ permissions:
   contents: read
 
 env:
-  # Official builds sign in to the hosted Mousse ID service (docs/DEPLOYMENT_GUIDE.md).
-  MOUSSE_ID_ORIGIN: https://api.mousse.work
   VERSION: ${{ inputs.version }}
   # The fourth number of the Windows file version, which only takes numbers.
   BUILD_NUMBER: ${{ github.run_number }}

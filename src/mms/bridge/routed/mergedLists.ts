@@ -48,6 +48,7 @@ import {
   type Placed
 } from './listRows'
 import type { RoutedClient } from './RoutedClient'
+import type { ProtocolEventType } from '../../protocol/types'
 
 type Json = Record<string, unknown>
 const isRecord = (value: unknown): value is Json =>
@@ -1243,7 +1244,7 @@ export class MergedLists implements RemoteListsPort {
 
   // ------------------------------------------------------------------ events
 
-  private push(type: string, data: unknown, threadId?: string): void {
+  private push(type: ProtocolEventType, data: unknown, threadId?: string): void {
     this.options.services.events.emit({
       channel: 'protocol:event',
       data: { type, data, ...(threadId ? { threadId } : {}) }

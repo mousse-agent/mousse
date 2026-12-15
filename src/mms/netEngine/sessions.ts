@@ -49,7 +49,13 @@ export class EngineSessions {
   /** Takes a connection the helper (or a test link) reports up. Resolves once an outbound one is ready. */
   async attach(connection: EngineConnection): Promise<void> {
     if (connection.direction === 'inbound') {
-      const host = new EngineHost(connection, this.options.host)
+      // A connection whose hello failed (or never came) serves nothing more: it no longer counts as one the other
+      // computer can reach this one on. Its transport stays the helper's; every stream on it is refused.
+      const host: EngineHost = new EngineHost(connection, this.options.host, {
+        closed: () => {
+          if (this.hosts.delete(host)) this.options.hooks.onServingChanged?.(connection.peer)
+        }
+      })
       this.hosts.add(host)
       connection.onClose(() => {
         this.hosts.delete(host)

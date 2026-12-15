@@ -2,6 +2,7 @@ import { builtinProviders } from '@earendil-works/pi-ai/providers/all'
 import {
   acpEntryForOpencode,
   instanceIdForLegacyProvider,
+  isPlainInstanceId,
   legacyProviderForInstance,
   piInstanceId,
   piProviderIdOf,
@@ -151,8 +152,7 @@ export class ProviderInstanceService {
    * fresh entry replaces any stale one and the tombstone goes, in the same write.
    */
   setEntry(instanceId: string, entry: ProviderInstanceConfig, options: { revive?: boolean; switchSet?: boolean } = {}): void {
-    if (!instanceId || instanceId === '__proto__' || instanceId === 'constructor' || instanceId === 'prototype')
-      throw new Error(`Invalid provider instance id "${instanceId}"`)
+    if (!isPlainInstanceId(instanceId)) throw new Error(`Invalid provider instance id "${instanceId}"`)
     const { stored, readable } = this.readStored()
     if (!readable) throw new Error(this.readError ?? 'The provider instances could not be read')
     const removed = removedIds(stored.removed)

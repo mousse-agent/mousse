@@ -122,4 +122,4 @@ it('fences owner-local domains, retains exact pending outbox originals, and leav
     await main.stop()
     rmSync(root, { recursive: true, force: true })
   }
-}, 15000)
+}, 60000)

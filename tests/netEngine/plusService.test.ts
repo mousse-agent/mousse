@@ -1,5 +1,5 @@
 /**
- * Mousse Plus through the engine (Phase 4, M16 and M17), over the fake helper: the Plus state and the removals are
+ * Mousse ID through the engine (Phase 4, M16 and M17), over the fake helper: the Plus state and the removals are
  * read once the helper said hello, again a bounded number of times while it is starting; the outage line, a
  * finished sign-in and Sign out reach `netEngine.status`; and a new helper starts from nothing the last one said.
  */
@@ -81,6 +81,17 @@ describe('Plus through the engine (Phase 4)', () => {
     plus.answers['plus.status'] = LINKED
     a.fake!.emit({ ev: 'plus.link', state: 'approved' })
     await eventually(() => expect(status().plus?.linked).toBe(true))
+  })
+
+  it('pastes a sign-in code over the app channel, and keeps what failed on this computer', async () => {
+    plus.answers['plus.link.code'] = {}
+    await a.dispatch('netEngine.plus.code', { code: 'ABCD-EFGH' }, true)
+    expect(asked('plus.link.code').at(-1)).toMatchObject({ code: 'ABCD-EFGH' })
+    plus.answers['plus.link.start'] = { error: 'local', reason: 'keyring said no', local: 'plus_key_create' }
+    await expect(a.mms.netEngine.plus.signIn()).rejects.toMatchObject({
+      message: "Couldn't save the Mousse ID key in the system keyring. Try again.",
+      details: { reason: 'local', local: 'plus_key_create' }
+    })
   })
 
   it('removes a paired device on all my hosts by its row: its id and name go to the helper', async () => {

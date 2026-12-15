@@ -1,5 +1,5 @@
 /**
- * Labs → Advanced → Mousse Plus address, through the Settings window's daemon call (`netEngine.plusAddress`): a
+ * Labs → Advanced → Mousse ID address, through the Settings window's daemon call (`netEngine.plusAddress`): a
  * saved address restarts this profile's helper with `MOUSSE_NET_PLUS_URL` set to it and keeps its pairings; a cleared
  * one restarts it with today's address; one the helper would refuse changes nothing; and while the service's
  * environment sets the variable, that wins and the setting can't change.
@@ -118,7 +118,7 @@ describe('the Plus address set in Labs', () => {
       })
       expect(engine().helperEnvironment()[PLUS_URL_VARIABLE]).toBe('https://plus.example')
       const running = engine().currentHelper()
-      await expect(set('')).rejects.toThrow('MOUSSE_NET_PLUS_URL sets the Plus address')
+      await expect(set('')).rejects.toThrow('MOUSSE_NET_PLUS_URL sets the Mousse ID address')
       expect(engine().currentHelper()).toBe(running)
       expect(engine().plusSetting()).toBe('https://mousse.avarnic.com')
     } finally {

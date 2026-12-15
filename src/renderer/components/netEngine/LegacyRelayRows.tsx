@@ -20,7 +20,7 @@ const savedAddress = (net: LegacyNet, id: string): string => {
 const relaysOf = (net: LegacyNet) =>
   net.manifests.filter(
     (manifest) =>
-      (manifest.id === 'relay' || manifest.id === 'plus-relay') &&
+      manifest.id === 'relay' &&
       (!!live(net, manifest.id)?.enabled || !!savedAddress(net, manifest.id))
   )
 
@@ -48,15 +48,14 @@ export function LegacyRelayRows({ net, busy, run }: { net: LegacyNet; busy: bool
       {relays.map((manifest) => {
         const on = !!live(net, manifest.id)?.enabled
         const address = savedAddress(net, manifest.id)
-        const plus = manifest.id === 'plus-relay'
-        const label = plus ? 'Mousse relay' : 'Relay for older devices'
+        const label = 'Relay for older devices'
         return (
           <SettingsRow
             key={manifest.id}
             title={label}
             description={
               <span title="Devices paired before this version can reach this computer through it.">
-                {plus ? (on ? 'On' : 'Off') : address || (on ? 'On' : 'Off')}
+                {address || (on ? 'On' : 'Off')}
               </span>
             }
             control={

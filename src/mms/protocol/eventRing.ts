@@ -2,7 +2,7 @@
  * Globally monotonic event sequence with bounded in-memory replay ring.
  */
 
-import type { ProtocolEvent } from './types'
+import type { DaemonProtocolEvent, ProtocolEventType } from './types'
 import { MMS_PROTOCOL_REPLAY_RING_BYTES, MMS_PROTOCOL_REPLAY_RING_SIZE } from './types'
 
 /**
@@ -31,7 +31,7 @@ function supersededKey(type: string, data: unknown, threadId?: string): string |
  * merged into what the client has. When a plain list supersedes a replacement, the one kept must still replace, or a
  * client that missed both would keep the dropped messages.
  */
-function carriedForward(type: string, older: ProtocolEvent, data: unknown): unknown {
+function carriedForward(type: string, older: DaemonProtocolEvent, data: unknown): unknown {
   if (type !== 'thread.messages') return data
   if ((older.data as { replace?: unknown } | null)?.replace !== true) return data
   if (!isRecord(data) || data.replace === true) return data
@@ -49,17 +49,17 @@ interface Measure {
 
 export class EventSequenceRing {
   private sequence = 0
-  private readonly ring: ProtocolEvent[] = []
+  private readonly ring: DaemonProtocolEvent[] = []
   private readonly maxSize: number
   private readonly maxBytes: number
   /** The newest retained event per `supersededKey`. */
-  private readonly latest = new Map<string, ProtocolEvent>()
-  private readonly keys = new WeakMap<ProtocolEvent, string>()
+  private readonly latest = new Map<string, DaemonProtocolEvent>()
+  private readonly keys = new WeakMap<DaemonProtocolEvent, string>()
   /** The newest sequence dropped for space; replay from before it has a gap. Superseded events leave no gap. */
   private evictedThrough = 0
   /** The retained events' estimated size: each event's own bytes, plus each shared part once. */
   private bytes = 0
-  private readonly measures = new WeakMap<ProtocolEvent, Measure>()
+  private readonly measures = new WeakMap<DaemonProtocolEvent, Measure>()
   /** Parts the retained events hold, with their latest measured size and how many events hold them. */
   private readonly parts = new Map<object, { size: number; refs: number }>()
 
@@ -87,9 +87,9 @@ export class EventSequenceRing {
   }
 
   /** Append an event; returns the assigned sequence. */
-  push(type: string, data: unknown, threadId?: string, profileId?: string): ProtocolEvent {
+  push(type: ProtocolEventType, data: unknown, threadId?: string, profileId?: string): DaemonProtocolEvent {
     this.sequence += 1
-    const event: ProtocolEvent = {
+    const event: DaemonProtocolEvent = {
       kind: 'event',
       sequence: this.sequence,
       type,
@@ -135,7 +135,7 @@ export class EventSequenceRing {
    * Events with sequence > afterSeq, in order.
    * If afterSeq is older than the ring, returns { gap: true, events: all retained }.
    */
-  replayAfter(afterSeq: number): { gap: boolean; events: ProtocolEvent[] } {
+  replayAfter(afterSeq: number): { gap: boolean; events: DaemonProtocolEvent[] } {
     // An event too large for the byte budget leaves at once, so an empty ring can still have dropped what a client needs.
     if (afterSeq < this.evictedThrough) {
       return { gap: true, events: [...this.ring] }
@@ -188,7 +188,7 @@ export class EventSequenceRing {
     parts.push(part)
   }
 
-  private release(event: ProtocolEvent): void {
+  private release(event: DaemonProtocolEvent): void {
     const measure = this.measures.get(event)
     if (!measure) return
     this.measures.delete(event)

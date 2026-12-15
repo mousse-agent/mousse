@@ -1,6 +1,7 @@
 import { useCallback, useMemo, useSyncExternalStore } from 'react'
 import type { ChatMessage } from '../../shared/types'
 import { assistantDisplayText } from '../chat/adapters/mousseToUI'
+import { sameSentMessage } from '../lib/routedSendContent'
 import { useAppStore } from './appStore'
 
 /**
@@ -284,7 +285,9 @@ export function handOverLiveThoughts(messages: readonly ChatMessage[], write: (m
 }
 
 /**
- * Hands over a thought's live text before a new row lands. A user message replaces its optimistic copy.
+ * Hands over a thought's live text before a new row lands. A user message replaces its optimistic copy, matched as a
+ * snapshot matches it (`sameSentMessage`): a message to another computer's thread comes back with that computer's file
+ * paths and link names.
  */
 export function landTranscriptMessage(message: ChatMessage, transcript: {
   read(): readonly ChatMessage[]
@@ -295,7 +298,7 @@ export function landTranscriptMessage(message: ChatMessage, transcript: {
   handOverLiveThoughts(transcript.read(), transcript.update)
   const messages = transcript.read()
   if (message.role === 'user') {
-    const isCopy = (m: ChatMessage) => m.id.startsWith('optimistic:') && m.content === message.content
+    const isCopy = (m: ChatMessage) => m.id.startsWith('optimistic:') && sameSentMessage(m.content, message.content)
     if (messages.some(isCopy)) {
       transcript.replace([...messages.filter((m) => !isCopy(m)), message])
       return

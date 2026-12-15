@@ -5,6 +5,7 @@ import { PROFILES_V1_CAPABILITY } from '../../shared/profiles/types'
 import { canonicalizeProfileSlug } from '../../shared/profiles/ids'
 import { asBoundedInt, asOptionalString, asString } from '../protocol/validators'
 import type { MousseMainService } from '../MousseMainService'
+import { KEYS } from '../../shared/bridge/refDeclarations'
 
 function hostOf(ctx: HandlerContext) {
   const host = ctx.mms.getInstallationHost()
@@ -20,7 +21,7 @@ function mainOf(ctx: HandlerContext): MousseMainService {
 
 export function registerProfileDomain(registry: DomainHandlerRegistry, _main: MousseMainService): void {
   registry.register({
-    method: 'profiles.list',
+    method: 'profiles.list', refs: KEYS,
     scope: 'installation',
     capability: PROFILES_V1_CAPABILITY,
     requiredCapabilities: [PROFILES_V1_CAPABILITY],
@@ -38,7 +39,7 @@ export function registerProfileDomain(registry: DomainHandlerRegistry, _main: Mo
   })
 
   registry.register({
-    method: 'profiles.status',
+    method: 'profiles.status', refs: KEYS,
     scope: 'installation',
     capability: PROFILES_V1_CAPABILITY,
     requiredCapabilities: [PROFILES_V1_CAPABILITY],
@@ -58,7 +59,7 @@ export function registerProfileDomain(registry: DomainHandlerRegistry, _main: Mo
   })
 
   registry.register({
-    method: 'profiles.create',
+    method: 'profiles.create', refs: KEYS,
     scope: 'installation',
     capability: PROFILES_V1_CAPABILITY,
     requiredCapabilities: [PROFILES_V1_CAPABILITY],
@@ -87,7 +88,7 @@ export function registerProfileDomain(registry: DomainHandlerRegistry, _main: Mo
   })
 
   registry.register({
-    method: 'profiles.update',
+    method: 'profiles.update', refs: KEYS,
     scope: 'installation',
     capability: PROFILES_V1_CAPABILITY,
     requiredCapabilities: [PROFILES_V1_CAPABILITY],
@@ -119,7 +120,7 @@ export function registerProfileDomain(registry: DomainHandlerRegistry, _main: Mo
   })
 
   registry.register({
-    method: 'profiles.bind',
+    method: 'profiles.bind', refs: KEYS,
     scope: 'installation',
     capability: PROFILES_V1_CAPABILITY,
     requiredCapabilities: [PROFILES_V1_CAPABILITY],
@@ -151,7 +152,7 @@ export function registerProfileDomain(registry: DomainHandlerRegistry, _main: Mo
   })
 
   registry.register({
-    method: 'profiles.archive',
+    method: 'profiles.archive', refs: KEYS,
     scope: 'installation',
     capability: PROFILES_V1_CAPABILITY,
     requiredCapabilities: [PROFILES_V1_CAPABILITY],
@@ -171,7 +172,7 @@ export function registerProfileDomain(registry: DomainHandlerRegistry, _main: Mo
   })
 
   registry.register({
-    method: 'profiles.restore',
+    method: 'profiles.restore', refs: KEYS,
     scope: 'installation',
     capability: PROFILES_V1_CAPABILITY,
     requiredCapabilities: [PROFILES_V1_CAPABILITY],
@@ -194,7 +195,7 @@ export function registerProfileDomain(registry: DomainHandlerRegistry, _main: Mo
   })
 
   registry.register({
-    method: 'profiles.removePreview',
+    method: 'profiles.removePreview', refs: KEYS,
     scope: 'installation',
     capability: PROFILES_V1_CAPABILITY,
     requiredCapabilities: [PROFILES_V1_CAPABILITY],
@@ -206,7 +207,7 @@ export function registerProfileDomain(registry: DomainHandlerRegistry, _main: Mo
   })
 
   registry.register({
-    method: 'profiles.remove',
+    method: 'profiles.remove', refs: KEYS,
     scope: 'installation',
     capability: PROFILES_V1_CAPABILITY,
     requiredCapabilities: [PROFILES_V1_CAPABILITY],

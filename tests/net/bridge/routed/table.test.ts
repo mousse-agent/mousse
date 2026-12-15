@@ -112,7 +112,8 @@ const transportRows = (): Record<string, RoutedRow> =>
         target: 'computer',
         keys: row.keys,
         required: row.required,
-        via: 'protocol'
+        via: 'protocol',
+        refs: row.refs
       } satisfies RoutedRow
     ])
   )

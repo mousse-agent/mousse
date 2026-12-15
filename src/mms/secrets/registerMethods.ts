@@ -6,6 +6,8 @@ import { DomainRpcError, domainObject, type DomainHandlerRegistry } from '../pro
 import type { HandlerContext } from '../protocol/handlers'
 import { SecretRequestError } from './SecretRequests'
 import type { SecretShareView } from '../../shared/secform'
+import { KEYS } from '../../shared/bridge/refDeclarations'
+import { routedRefsOr } from '../../shared/bridge/routed'
 
 export const SECRETS_CAPABILITY = 'secrets.v1'
 
@@ -69,7 +71,7 @@ export function registerSecretMethods(domains: DomainHandlerRegistry, domainFor:
     return domainFor(binding.profileId)
   }
   domains.register({
-    method: 'secrets.keepPasted', scope: 'profile', capability: SECRETS_CAPABILITY,
+    method: 'secrets.keepPasted', refs: routedRefsOr('secrets.keepPasted', KEYS), scope: 'profile', capability: SECRETS_CAPABILITY,
     validate: params => {
       try { return checkPastedKey(params, ['profileId']) }
       catch (error) { refusal(error) }
@@ -84,7 +86,7 @@ export function registerSecretMethods(domains: DomainHandlerRegistry, domainFor:
     }
   })
   domains.register({
-    method: 'secrets.requests.list',
+    method: 'secrets.requests.list', refs: routedRefsOr('secrets.requests.list', KEYS),
     scope: 'profile',
     capability: SECRETS_CAPABILITY,
     validate: (params) => {
@@ -97,7 +99,7 @@ export function registerSecretMethods(domains: DomainHandlerRegistry, domainFor:
     }
   })
   domains.register({
-    method: 'secrets.requests.answer',
+    method: 'secrets.requests.answer', refs: routedRefsOr('secrets.requests.answer', KEYS),
     scope: 'profile',
     capability: SECRETS_CAPABILITY,
     validate: (params) => {
@@ -119,7 +121,7 @@ export function registerSecretMethods(domains: DomainHandlerRegistry, domainFor:
     }
   })
   domains.register({
-    method: 'secrets.requests.useSaved',
+    method: 'secrets.requests.useSaved', refs: routedRefsOr('secrets.requests.useSaved', KEYS),
     scope: 'profile',
     capability: SECRETS_CAPABILITY,
     validate: (params) => {
@@ -139,7 +141,7 @@ export function registerSecretMethods(domains: DomainHandlerRegistry, domainFor:
     }
   })
   domains.register({
-    method: 'secrets.requests.decline',
+    method: 'secrets.requests.decline', refs: routedRefsOr('secrets.requests.decline', KEYS),
     scope: 'profile',
     capability: SECRETS_CAPABILITY,
     validate: (params) => {
@@ -160,7 +162,7 @@ export function registerSecretMethods(domains: DomainHandlerRegistry, domainFor:
     }
   })
   domains.register({
-    method: 'secrets.share',
+    method: 'secrets.share', refs: routedRefsOr('secrets.share', KEYS),
     scope: 'profile',
     capability: SECRETS_CAPABILITY,
     validate: (params) => {
@@ -187,7 +189,7 @@ export function registerSecretMethods(domains: DomainHandlerRegistry, domainFor:
     }
   })
   domains.register({
-    method: 'secrets.shares.list',
+    method: 'secrets.shares.list', refs: routedRefsOr('secrets.shares.list', KEYS),
     scope: 'profile',
     capability: SECRETS_CAPABILITY,
     validate: (params) => {
@@ -200,7 +202,7 @@ export function registerSecretMethods(domains: DomainHandlerRegistry, domainFor:
     }
   })
   domains.register({
-    method: 'secrets.shares.revoke',
+    method: 'secrets.shares.revoke', refs: routedRefsOr('secrets.shares.revoke', KEYS),
     scope: 'profile',
     capability: SECRETS_CAPABILITY,
     validate: (params) => {
@@ -221,7 +223,7 @@ export function registerSecretMethods(domains: DomainHandlerRegistry, domainFor:
     }
   })
   domains.register({
-    method: 'secrets.list',
+    method: 'secrets.list', refs: routedRefsOr('secrets.list', KEYS),
     scope: 'profile',
     capability: SECRETS_CAPABILITY,
     validate: (params) => domainObject(params ?? {}, ['profileId']),
@@ -230,7 +232,7 @@ export function registerSecretMethods(domains: DomainHandlerRegistry, domainFor:
     }
   })
   domains.register({
-    method: 'secrets.delete',
+    method: 'secrets.delete', refs: routedRefsOr('secrets.delete', KEYS),
     scope: 'profile',
     capability: SECRETS_CAPABILITY,
     validate: (params) => {

@@ -1,3 +1,5 @@
+> Historical: Mousse ID was removed. This note describes it as it was; Mousse Plus replaces it.
+
 # Using the Mousse agent platform
 
 This guide describes the implemented product paths. The [architecture](../../agents-workflows-profiles-browser-architecture.md) explains the design; the [worktree plan](../../parallel-worktree-implementation-plan.md) explains delivery ownership. The [delivery ledger](status.md) records verification and remaining qualification.

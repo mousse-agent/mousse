@@ -16,7 +16,6 @@ import {
   type NodeId,
   type StreamDescriptor
 } from '../../../src/shared/net'
-import type { HostedNetHost } from '../../../src/mms/net/hosted'
 import type { Device } from '../../../src/renderer/lib/netDevices'
 
 /**
@@ -40,46 +39,20 @@ function directory(): string {
   cleanups.push(() => rmSync(path, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 }))
   return path
 }
-function service(path: string, account?: ReturnType<typeof signedIn>): NetService {
-  const net = new NetService({ profileDir: path, ...(account ? { hosted: account.factory } : {}) })
+function service(path: string): NetService {
+  const net = new NetService({ profileDir: path })
   cleanups.push(() => net.shutdown())
   return net
 }
-/** Mousse ID, as far as Net asks: signed in or not, and a way to say it changed. Nothing else does anything. */
-function signedIn(initially: boolean) {
-  const state = { connected: initially, host: undefined as HostedNetHost | undefined }
-  const hosted = new Proxy({} as Record<string, unknown>, {
-    get: (_target, name) =>
-      name === 'status'
-        ? () => ({ configured: true, connected: state.connected, accountId: 'acct_one' })
-        : name === 'transports'
-          ? undefined
-          : ['connected', 'consentFenced', 'handlesJoin'].includes(String(name))
-            ? () => false
-            : async () => undefined
-  })
-  return {
-    factory: {
-      create: (host: HostedNetHost) => {
-        state.host = host
-        return hosted as never
-      }
-    },
-    set(connected: boolean) {
-      state.connected = connected
-      state.host?.emit()
-    }
-  }
-}
-type Computer = { path: string; net: NetService; node: NodeId; account?: ReturnType<typeof signedIn> }
+type Computer = { path: string; net: NetService; node: NodeId }
 const self = (net: NetService) => net.runtime().identity.self()!.node
 /** A keeper with a published direct route, as `net init --listen` leaves it. */
-async function keeper(name = 'Studio Mac', account?: ReturnType<typeof signedIn>): Promise<Computer> {
+async function keeper(name = 'Studio Mac'): Promise<Computer> {
   const path = directory(),
-    net = service(path, account)
+    net = service(path)
   await net.request('net.init', { name, listen: true, port: 0 })
   await net.request('net.protect', { passphrase: KEEPER_PASSPHRASE })
-  return { path, net, node: self(net), ...(account ? { account } : {}) }
+  return { path, net, node: self(net) }
 }
 const make = async (net: NetService, params: Record<string, unknown> = {}) =>
   (await net.request('net.link.make', params)) as NetLinkMade
@@ -108,7 +81,7 @@ const KEEPER_PASSPHRASE = 'connect-link-keeper'
 /** Restarts a computer; a keeper's keys are protected with a passphrase here, so it is unlocked again. */
 async function restart<T extends Computer>(computer: T, passphrase?: string): Promise<T> {
   await computer.net.shutdown()
-  const net = service(computer.path, computer.account)
+  const net = service(computer.path)
   await net.start()
   if (passphrase !== undefined) await net.request('net.unlock', { passphrase })
   return { ...computer, net }
@@ -279,15 +252,10 @@ describe('the offer path', () => {
 })
 
 describe('a computer that came in by a link', () => {
-  it('is held on the maker until Allow, also signed in to Mousse ID: its calls and subscriptions are refused through a dismissal and a restart, and Remove revokes it', async () => {
-    const account = signedIn(true)
-    let a = await keeper('Studio Mac', account)
+  it('is held on the maker until Allow: its calls and subscriptions are refused through a dismissal and a restart, and Remove revokes it', async () => {
+    let a = await keeper('Studio Mac')
     const b = await joiner(a, 'Laptop')
     expect(b.pasted).toMatchObject({ row: 'join', node: a.node, name: 'Studio Mac', connection: 'held', connected: true })
-    expect(await device(a.net, b.node)).toMatchObject({ connection: 'held' })
-    // Mousse ID connects every device of the account as it appears, but not one waiting for Allow.
-    account.set(false)
-    account.set(true)
     expect(await device(a.net, b.node)).toMatchObject({ connection: 'held' })
     await expect(info(b.net, a.node)).rejects.toMatchObject(notConnected)
 

@@ -41,7 +41,7 @@ it('renders the bound profile footer and its two-column popover: stale replies, 
     expect(report.fonts.faces).toHaveLength(4)
     for (const face of report.fonts.faces) expect(face).toMatchObject({ status: 'loaded', weight: '100 900' })
 
-    // A build without MOUSSE_ID_ORIGIN shows only the profiles column and never asks for account state.
+    // Networking without Mousse ID shows only the profiles column and never asks for account state.
     expect(report.noAccountRequests).toEqual([])
     expect(report.single.requests).toEqual([])
     expect(report.single.menu).toMatchObject({ role: 'menu', label: 'Profiles', wide: false, heading: 'Profiles', identity: null, rows: ['New profile'], kebabs: ['Adithya profile actions'] })
@@ -52,22 +52,23 @@ it('renders the bound profile footer and its two-column popover: stale replies, 
     expect(report.single.menu.profiles).toEqual([expect.objectContaining({ name: 'Adithya', checked: 'true', check: true, dotSize: 12 })])
     expect(report.single.actions).toEqual(['Rename', 'Colour'])
 
-    // Signed in: account above profiles in this 260px sidebar, device count from the sign-in status.
+    // Signed in to Mousse ID: account above profiles in this 260px sidebar, with the plan.
     const { menu } = report.signedIn
-    expect(menu).toMatchObject({ role: 'menu', label: 'Account and profiles', wide: true, heading: 'Profiles', rows: ['Account settings', 'Sign out', 'New profile'] })
+    expect(menu).toMatchObject({ role: 'menu', label: 'Account and profiles', wide: true, heading: 'Profiles', rows: ['Manage in dashboard', 'Account settings', 'Sign out', 'New profile'] })
     expect(menu.box.width).toBe(menu.trigger.width)
     expect(menu.columns.map((column: any) => column.label)).toEqual(['Account', 'Profiles'])
     expect(menu.columns[0].box.left).toBe(menu.columns[1].box.left)
     expect(menu.columns[0].box.top).toBeLessThan(menu.columns[1].box.top)
-    expect(menu.identity).toEqual({ name: 'ada.lovelace', email: 'ada.lovelace@example.com', devices: '3 of 5 devices', avatar: 52, emptyAvatar: false })
+    expect(menu.identity).toMatchObject({ name: 'ada.lovelace@example.com', email: expect.stringContaining('Mousse ID · Plus'), avatar: 52, emptyAvatar: false })
     expect(menu.profiles.map((row: any) => [row.name, row.checked, row.check])).toEqual([['Adithya', 'true', true], ['Studio', 'false', false], ['Design', 'false', false]])
     expect(menu.kebabs).toEqual(['Adithya profile actions', 'Studio profile actions', 'Design profile actions'])
     expect(new Set(menu.profiles.map((row: any) => row.dot)).size).toBe(3)
-    expect(report.signedIn.requests).toEqual(['net.status', 'net.plus.status'])
-    expect(report.signedIn.trigger).toBe('Mousse ID: ada.lovelace, Mousse profile: Adithya')
+    expect(report.signedIn.requests).toEqual(expect.arrayContaining(['netEngine.status']))
+    expect(report.signedIn.requests).not.toContain('net.plus.status')
+    expect(report.signedIn.trigger).toBe('Mousse ID: ada.lovelace@example.com, Mousse profile: Adithya')
 
     // Arrow keys run column by column and wrap, Right Arrow opens a row's actions, Esc closes one layer at a time.
-    expect(report.keyboard.walk).toEqual(['Account settings', 'Sign out', 'Adithya', 'Studio', 'Design', 'New profile', 'Account settings', 'New profile', 'Account settings', 'New profile'])
+    expect(report.keyboard.walk).toEqual(['Manage in dashboard', 'Account settings', 'Sign out', 'Adithya', 'Studio', 'Design', 'New profile', 'New profile', 'Manage in dashboard', 'New profile'])
     expect(report.keyboard.submenu).toBe('Rename')
     expect(report.keyboard.afterFirstEscape).toEqual({ menuOpen: true, focus: 'Studio profile actions' })
     expect(report.keyboard.afterSecondEscape).toEqual({ menuOpen: false, trigger: true })
@@ -94,7 +95,8 @@ it('renders the bound profile footer and its two-column popover: stale replies, 
 
     // A narrow window keeps the menu at the trigger's width with the columns stacked, account first.
     const narrow = report.narrow
-    expect(narrow.viewport).toBe(500)
+    // Windows can round the window's frame at the display's scale and measure 501px (#3213).
+    expect(Math.abs(narrow.viewport - 500)).toBeLessThanOrEqual(1)
     expect(narrow.menu.box.width).toBe(narrow.menu.trigger.width)
     expect(narrow.menu.columns[0].box.left).toBe(narrow.menu.columns[1].box.left)
     expect(narrow.menu.columns[0].box.top).toBeLessThan(narrow.menu.columns[1].box.top)

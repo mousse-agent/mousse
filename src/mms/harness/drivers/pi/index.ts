@@ -8,6 +8,7 @@ import { PI_WORKER_APIS, piModelApi } from './oneShot'
 import { defaultPiWorkerScript, piWorkerRoute } from './workerOneShot'
 import { createRpcRuntime, markLoopConnections, PI_RPC_CAPS, piRpcCaps, piRpcEvidenceOf, type PiRpcDriverOptions } from './engines/rpc'
 import { PI_NATIVE_TOOLS } from '../../pi/nativeTools'
+import { piChatFolder } from '../../pi/engine'
 import { piRetiredOf, piRetiredPrompt } from './retired'
 import { PI_DIRECT_FACTS, PI_LOCAL_FACTS } from '../../oneShot/routes'
 import { mousseRunnerSupport } from '../../../bots/sandbox/runnerSupport'
@@ -169,6 +170,8 @@ export function piDriver(options: { credentials?: () => PiCredentials | undefine
     // interactive mode, which Mousse never starts.
     telemetryOff: () => ({ env: { PI_TELEMETRY: '0' } }),
     decodeConfig: (raw) => decodeInstanceConfig(raw, { privateHome: false }),
+    // Also for an entry this build cannot run (no Pi runtime, a provider it does not know): its folders stay otherwise.
+    standaloneWorkspaces: ({ stateDir }, threadId) => [piChatFolder(stateDir, threadId)],
     // The connections that ran on the deleted loop get a one-time notice on their first turn.
     upgrade: ({ profileHome, instances }) => markLoopConnections(profileHome, instances),
     retired: (instanceId) => {

@@ -46,6 +46,11 @@ export interface MmsWorkflowCoordinatorOptions {
   installationPolicy?: (record: WorkflowRecordSnapshot, projectId?: string) => Promise<ExecutionPolicyLayer>
   /** The mode a run started without one is held to: its thread's mode, else the mode new threads start in. */
   defaultPermissionMode?: (threadId?: string) => PermissionMode
+  /**
+   * Whether the thread is an incognito chat or a thread of one (`OrchestratorService.isIncognito`): no workflow starts on
+   * it, since its inputs would be kept (the admission record, the run store) after the chat is deleted.
+   */
+  incognitoThread?: (threadId: string) => boolean
   prepareExecution?: (request: StartWorkflowRequest, record: WorkflowRecordSnapshot) => Promise<{
     bindings: WorkflowExecutionBindings
     installationPolicy: ExecutionPolicyLayer
@@ -129,6 +134,7 @@ export class MmsWorkflowCoordinator implements WorkflowRunDomainServices {
   validateStart(params: WorkflowRunStartParams): void {
     this.assertActive()
     if (params.profileId !== this.profileId) throw new DomainRpcError('profile_mismatch', 'Workflow profile mismatch')
+    this.assertNotIncognito(params.threadId)
     const definition = this.resolveDefinition(params)
     this.preflight(definition.compiled)
     const input = workflowJsonSchemaValidator.validateData(definition.compiled.inputSchema, params.input)
@@ -141,6 +147,7 @@ export class MmsWorkflowCoordinator implements WorkflowRunDomainServices {
   }
 
   async start(params: WorkflowRunStartParams, admission: WorkflowRunAdmission): Promise<WorkflowRunSnapshot> {
+    this.assertNotIncognito(params.threadId)
     if (params.threadId) {
       if (!this.options.threads.getThread(params.threadId)) throw new DomainRpcError('thread_unavailable', 'Workflow thread is unavailable')
       this.options.threads.assertThreadAdmission(params.threadId)
@@ -148,6 +155,32 @@ export class MmsWorkflowCoordinator implements WorkflowRunDomainServices {
     this.activeAdmissions += 1
     try { return await this.startOwned(params, admission) }
     finally { this.activeAdmissions -= 1 }
+  }
+
+  /** Refuses a run bound to an incognito chat or a thread of one (`incognitoThread`), before anything of it is written. */
+  private assertNotIncognito(threadId: string | undefined): void {
+    if (threadId && this.options.incognitoThread?.(threadId))
+      throw new DomainRpcError('invalid_params', 'This is an incognito chat: it is deleted when you leave it, so it cannot run workflows.')
+  }
+
+  /**
+   * Cancels every workflow run started on one of `taskIds` that has not ended, one waiting for input or an approval
+   * included: an incognito chat's delete (`IncognitoThreadReaper`), which such a run would otherwise refuse for good
+   * (`assertLifecycleIdle`). Parents go first; a child run its parent's cancel already ended is left as it is.
+   */
+  async cancelForThreads(taskIds: ReadonlySet<string>, reason: string): Promise<void> {
+    if (!taskIds.size || this.disposed) return
+    const runs = (await this.runtime.list({ profileId: this.profileId }))
+      .filter((run) => taskIds.has(run.threadId) && !TERMINAL.has(run.state))
+      .sort((a, b) => Number(Boolean(a.parentRunId)) - Number(Boolean(b.parentRunId)))
+    for (const run of runs) {
+      try {
+        // As any run that ends: its snapshot, wake timer and subscription go, and its parent is told.
+        this.scheduleWake(await this.runtime.cancel(run.runId, { profileId: this.profileId }, reason))
+      } catch (error) {
+        this.options.onError?.(run.runId, error)
+      }
+    }
   }
 
   assertLifecycleIdle(taskIds: ReadonlySet<string>): void {

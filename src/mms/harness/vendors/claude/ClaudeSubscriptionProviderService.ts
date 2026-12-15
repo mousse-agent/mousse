@@ -92,6 +92,7 @@ import { claudeHomeOf, cutBefore, cutRefused, KEPT_TURNS, sessionEnd, type Sessi
 import { claudeMaskedToolOutput } from './secretOutput'
 import { prepareSteerImages, type PrepareImages } from '../../steerImages'
 import type { SecretMasker } from '../../../secrets/secretMasking'
+import { ensureThreadWorkspace, threadWorkspaceFolder } from '../../threadWorkspace'
 
 /**
  * How long a Claude Code process closed by Stop may take to exit by itself before its tree is killed. Claude Code ends
@@ -1123,6 +1124,11 @@ function untrackClaudeOnExit(query: unknown, pid: number): void {
   if (typeof child?.once === 'function') child.once('exit', () => untrackChildProcess(pid))
 }
 
+/** The folder of the profile's own Claude service: its settings, and its folders for threads with no project. */
+export function claudeSubscriptionDir(profileHome: string): string {
+  return join(profileHome, 'providers', CLAUDE_SUBSCRIPTION_PROVIDER_ID)
+}
+
 export class ClaudeSubscriptionProviderService {
   private readonly dir: string
   private readonly settingsPath: string
@@ -1188,7 +1194,7 @@ export class ClaudeSubscriptionProviderService {
     private readonly questions: UserQuestionService,
     private readonly dependencies: Dependencies = {}
   ) {
-    this.dir = dependencies.stateDir ?? join(profileHome, 'providers', CLAUDE_SUBSCRIPTION_PROVIDER_ID)
+    this.dir = dependencies.stateDir ?? claudeSubscriptionDir(profileHome)
     this.settingsPath = join(this.dir, 'settings.json')
     this.liveConfig = dependencies.live === false ? null : { ...DEFAULT_LIVE_TIMINGS, ...dependencies.live }
     this.loadSettings()
@@ -1223,9 +1229,7 @@ export class ClaudeSubscriptionProviderService {
     delete this.settings.signedIn
   }
   standaloneWorkspace(threadId: string): string {
-    const directory = join(this.dir, 'workspaces', historyKey(threadId))
-    mkdirSync(directory, { recursive: true, mode: 0o700 })
-    return directory
+    return ensureThreadWorkspace(threadWorkspaceFolder(this.dir, threadId))
   }
 
   private save(): void {
