@@ -292,6 +292,20 @@
       ],
       "claimedAt": "2026-12-15T05:27:04.230Z",
       "expiresAt": "2026-12-15T07:27:04.230Z"
+    },
+    {
+      "task": "service-disk-stalls",
+      "session": "animatrix-k-6c5e52",
+      "machine": "animatrix-k",
+      "branch": "service-disk-stalls",
+      "paths": [
+        "src/mms/run/db/migrations.ts",
+        "src/mms/bridge/remote/ThreadStreamAdapter.ts",
+        "src/mms/run/Inbox.ts",
+        "src/mms/run/delegation/hold.ts"
+      ],
+      "claimedAt": "2026-12-15T13:48:54.097Z",
+      "expiresAt": "2026-12-15T15:48:54.097Z"
     }
   ]
 }
