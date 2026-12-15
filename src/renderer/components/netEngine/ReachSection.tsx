@@ -43,6 +43,13 @@ function advertised(status: NetEngineStatus, cls: 'lan' | 'tailnet'): string | u
  * and `trailing` at the end of the group (the old relay, for old pairings); either one shows the group while the
  * engine is off.
  */
+/** "3 of 20 devices", with the phones waiting for Allow, which the relay lists too and which count toward the most. */
+export function relayCallersLine(relay: Pick<NetEngineRelay, 'callers' | 'callersWaiting' | 'callersMax'>): string {
+  const listed = relay.callers + (relay.callersWaiting ?? 0)
+  const count = relay.callersMax === undefined ? `${relay.callers} devices` : `${listed} of ${relay.callersMax} devices`
+  return relay.callersWaiting ? `${count} · ${relay.callersWaiting} waiting for Allow` : count
+}
+
 export function ReachSection({
   status,
   onChanged,
@@ -454,9 +461,7 @@ function OwnRelayRows({ relays, onChanged }: { relays: NetEngineRelays; onChange
                       className="settings-muted"
                       title="Paired devices this relay lets through to this computer"
                     >
-                      {relay.callersMax === undefined
-                        ? `${relay.callers} devices`
-                        : `${relay.callers} of ${relay.callersMax} devices`}
+                      {relayCallersLine(relay)}
                     </span>
                   </>
                 )}

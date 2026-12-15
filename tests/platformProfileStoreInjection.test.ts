@@ -158,6 +158,7 @@ describe('explicit profile store roots', () => {
       profileId: 'profile-fixture',
       beginShutdown: () => { calls.push('begin') },
       undoRetention: { stop: async () => { calls.push('undoRetention'); if (failed === 'undoRetention') throw new Error('undoRetention failed') } },
+      incognitoReaper: { stop: async () => { calls.push('incognitoReaper') } },
       pullRequestWatch: { stop: () => { calls.push('pullRequestWatch') } },
       storageCleanup: { stop: async () => { calls.push('storageCleanup') } },
       storageUsage: { stop: () => { calls.push('storageUsage') } },
@@ -183,7 +184,7 @@ describe('explicit profile store roots', () => {
       errors: [expect.objectContaining({ message: `${failed} failed` })]
     })
     // Every cleanup runs; the network shuts down only once its engine has stopped, so it comes later than the rest.
-    expect([...calls].sort()).toEqual(['begin', 'undoRetention', 'pullRequestWatch', 'storageCleanup', 'storageUsage', 'lifecycle', 'platform', 'webhooks', 'scheduled', 'orchestrator', 'netEngine', 'net', 'requests', 'antigravity', 'claudeSubscription', 'codex', 'pty', 'mcp'].sort())
+    expect([...calls].sort()).toEqual(['begin', 'undoRetention', 'incognitoReaper', 'pullRequestWatch', 'storageCleanup', 'storageUsage', 'lifecycle', 'platform', 'webhooks', 'scheduled', 'orchestrator', 'netEngine', 'net', 'requests', 'antigravity', 'claudeSubscription', 'codex', 'pty', 'mcp'].sort())
     expect(calls.indexOf('netEngine')).toBeLessThan(calls.indexOf('net'))
     expect(service.started).toBe(true)
   })
@@ -198,6 +199,7 @@ describe('explicit profile store roots', () => {
       homeDir: join(tmpdir(), 'mousse-profile-fixture'),
       beginShutdown: () => { calls.push('begin') },
       undoRetention: { stop: async () => { calls.push('undoRetention') } },
+      incognitoReaper: { stop: async () => undefined },
       pullRequestWatch: { stop: () => undefined },
       storageCleanup: { stop: async () => undefined },
       storageUsage: { stop: () => undefined },

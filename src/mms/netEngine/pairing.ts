@@ -10,7 +10,7 @@ import {
   isNetEngineWay,
   isSshParked,
   type NetEngineWay,
-  type NetEngineApproval,
+  type NetEngineInviteApproval,
   type NetEngineDirectInvite,
   type NetEngineDirectJoin,
   type NetEngineDirectStep,
@@ -23,6 +23,7 @@ import type { EngineCaller } from '../net/contracts'
 import { helperAttempts, helperCode } from './helper/appChannel'
 import type { EngineHelper } from './helper/connections'
 import { engineControl, engineLimits } from './limits'
+import { accountReservation, presetOfRole } from './account'
 import { OWNER_ROLE } from './roles'
 import { approvedHints, loopbackClass, pairbackRoutes, privateRoute, splitPairback } from './routes'
 import type { EngineSessions } from './sessions'
@@ -80,6 +81,8 @@ export interface PairingPort {
   endServing?(node: NodeId): void
   /** Saves the access the owner picked in Allow for `node`, before the helper saves its grant. */
   applyAccess?(node: NodeId, access: AccessPresetFields): void
+  /** Whether a level is saved for `node` (a reservation alone is not one). */
+  levelSaved?(node: NodeId): boolean
   /** Gives `to` the access saved under the reserved id `from`, when one was saved; nothing otherwise. */
   copyAccess?(from: NodeId, to: NodeId): void
   /**
@@ -185,7 +188,7 @@ const shortName = (identity: string): string => `Computer ${identity.slice(0, 8)
  */
 export class EnginePairing {
   /** Approvals the host's window has not answered, by request. */
-  private readonly approvals = new Map<string, NetEngineApproval>()
+  private readonly approvals = new Map<string, NetEngineInviteApproval>()
   /** The name each joiner gave in its approval, by invitation, for the row `enrolled` writes. */
   private readonly approvedNames = new Map<string, string>()
   /** Pairings the other computer no longer accepts (`not_authorized`, `grant_revoked`), until they connect again. */
@@ -289,7 +292,7 @@ export class EnginePairing {
     this.port.changed()
   }
 
-  pendingApprovals(): NetEngineApproval[] {
+  pendingApprovals(): NetEngineInviteApproval[] {
     return [...this.approvals.values()]
   }
   /** Send links this computer shows, without their codes: a code is never in the status. */
@@ -666,7 +669,7 @@ export class EnginePairing {
 
   private async answer(
     request: string,
-    approval: NetEngineApproval | undefined,
+    approval: NetEngineInviteApproval | undefined,
     yes: boolean,
     access: AccessPresetFields | undefined
   ): Promise<void> {
@@ -706,7 +709,7 @@ export class EnginePairing {
    * reconnect". An answer the helper refused for now (`paused`, a store failure) keeps the request; one it no longer
    * has (`stale`, `no_request`) drops it. Either way the Allow kept for it goes.
    */
-  private async approveDirect(approval: NetEngineApproval, yes: boolean, access?: AccessPresetFields): Promise<void> {
+  private async approveDirect(approval: NetEngineInviteApproval, yes: boolean, access?: AccessPresetFields): Promise<void> {
     const { request } = approval
     const { peers } = this.port
     if (yes && peers.directChoice(request))
@@ -1658,15 +1661,16 @@ export class EnginePairing {
    * A row for a grant no row has (idempotent); its connections attach now. The other computer uses this one from
    * here on (`connected`, one way in); a pairback, if it sends one, adds the other direction.
    */
-  private owe(identity: string, grant: string, name: string, receipt?: string): void {
+  private owe(identity: string, grant: string, name: string, receipt?: string, account?: { role: string }): void {
     const { peers } = this.port
     if (peers.holdsGrant(grant)) return
+    const reservedFor = receipt ?? (account ? accountReservation(identity) : undefined)
     const existing = peers.byEndpoint(identity)
     // This computer joined that one (its row runs its own ceremony), or holds an older pairing with it.
     if (existing) {
       const letIn = existing.state === 'awaiting_pairback' || existing.state === 'connected'
       // The level the owner picked for this invitation, before the grant serves it (again on a repeat).
-      const reserved = peers.reserved(receipt)
+      const reserved = peers.reserved(reservedFor)
       if (letIn && reserved) {
         this.port.copyAccess?.(reserved, existing.localId)
         // A phone let in again takes the level just picked, raised as at its first pairing.
@@ -1686,10 +1690,25 @@ export class EnginePairing {
               ...(existing.ways === 'out' ? { ways: null } : {})
             }
           : {},
-        reserved ? receipt : undefined
+        reserved ? reservedFor : undefined
       )
       if (letIn) void this.port.followRole?.(existing.localId)
       return
+    }
+    // An account phone let in with no level picked here (auto-allowed) takes the level its role gives, saved under
+    // the id its row will take BEFORE the row is written: the row never serves at the default level, so following
+    // the role never moves the grant the owner's setting made. A save that fails writes no row; the next
+    // reconciliation tries again.
+    // A reservation alone is not a level: one made by a policy write that failed or was cut short gets its level
+    // written now, before the row, so a retry never falls back to the default.
+    const held = reservedFor ? peers.reserved(reservedFor) : undefined
+    if (account && reservedFor && !(held && this.port.levelSaved?.(held))) {
+      if (!this.port.applyAccess) return
+      try {
+        this.port.applyAccess(held ?? peers.pendingAccess(reservedFor), { ...accessPreset(presetOfRole(account.role)).fields })
+      } catch {
+        return
+      }
     }
     // The row takes the id reserved with the owner's level in the same write: a stop before it leaves the
     // reservation for the next start's reconciliation.
@@ -1704,7 +1723,7 @@ export class EnginePairing {
         ...(receipt ? { receipt, invitation: receipt } : {}),
         pairedAt: Date.now()
       },
-      receipt
+      reservedFor
     )
     this.helper().claim(identity)
     void this.port.followRole?.(row.localId)
@@ -1768,7 +1787,9 @@ export class EnginePairing {
         grant.identity,
         String(grant.grant),
         typeof grant.name === 'string' && grant.name ? grant.name : shortName(grant.identity),
-        typeof grant.receipt === 'string' ? grant.receipt : undefined
+        typeof grant.receipt === 'string' ? grant.receipt : undefined,
+        // A phone on the Plus account: its row takes the level picked in its Allow, else the one its role gives.
+        grant.source === 'account' ? { role: typeof grant.role === 'string' ? grant.role : OWNER_ROLE } : undefined
       )
     }
   }
@@ -1978,6 +1999,8 @@ export class EnginePairing {
     try {
       switch (event.ev) {
         case 'approval': {
+          // A phone on the Plus account is the account module's (`account.ts`).
+          if (event.kind === 'account') return
           if (typeof event.request !== 'string' && typeof event.request !== 'number') return
           const request = String(event.request)
           // A Pair with IP request is sent again whenever its device comes or goes or it is allowed: same id.
@@ -2001,6 +2024,7 @@ export class EnginePairing {
           return
         }
         case 'approval.ended': {
+          if (event.kind === 'account') return
           // A Pair with IP request is over: enrolled, cancelled by its device, declined, dismissed for another
           // device, or its Allow window ended. What the owner picked for it goes with it.
           const request = String(event.request)

@@ -1,3 +1,4 @@
+import { isInviteApproval } from '../../../shared/netEngine/local'
 import { useEffect, useId, useRef, useState, type ChangeEvent, type FormEvent } from 'react'
 import type { AccessPresetFields } from '../../../shared/net/accessPresets'
 import {
@@ -100,7 +101,7 @@ export function directJoinText(error: string, attemptsLeft?: number, name?: stri
 
 /** The requests on an invitation: one already allowed (its device is on its way back), and those still to answer. */
 const requestsOf = (status: NetEngineStatus | undefined, invitation: string) => {
-  const mine = status?.approvals.filter((item) => item.invitation === invitation) ?? []
+  const mine = status?.approvals.filter(isInviteApproval).filter((item) => item.invitation === invitation) ?? []
   return {
     allowed: mine.find((item) => item.decision === 'allowed'),
     pending: mine.filter((item) => item.decision !== 'allowed')

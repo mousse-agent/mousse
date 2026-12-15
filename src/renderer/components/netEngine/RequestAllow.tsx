@@ -1,6 +1,6 @@
 import { useId } from 'react'
 import type { AccessPresetFields } from '../../../shared/net/accessPresets'
-import { groupedId, type NetEngineApproval } from '../../../shared/netEngine/local'
+import { groupedId, type NetEngineInviteApproval } from '../../../shared/netEngine/local'
 import { AllowPrompt, defaultLevel } from './AllowPrompt'
 import { ChoiceRow } from './pairingParts'
 
@@ -19,7 +19,7 @@ export function RequestAllow({
   showDevice,
   onAnswer
 }: {
-  pending: NetEngineApproval[]
+  pending: NetEngineInviteApproval[]
   picked?: string
   onPick: (request: string) => void
   levels: Readonly<Record<string, AccessPresetFields>>
@@ -27,7 +27,7 @@ export function RequestAllow({
   busy: boolean
   /** Shows each device's short id (when the helper lists `pair-with-ip`). */
   showDevice: boolean
-  onAnswer: (approval: NetEngineApproval, yes: boolean, access?: AccessPresetFields) => void
+  onAnswer: (approval: NetEngineInviteApproval, yes: boolean, access?: AccessPresetFields) => void
 }) {
   const titleId = useId()
   const approval = pending.find((item) => item.request === picked) ?? pending[0]

@@ -129,8 +129,8 @@ export class RemoteThreadBrowsers {
   }
 
   /** Throws unless the device may give the page `count` files under its hold now, before any is kept here. */
-  checkFiles(caller: RpcCaller, threadId: string, viewId: string, holdId: string, count: number): void {
-    this.browsers().checkFiles(threadId, viewId, holdId, count, RemoteThreadBrowsers.connectionOf(caller.node))
+  checkFiles(caller: RpcCaller, threadId: string, viewId: string, holdId: string, count: number, options: { chooser?: number } = {}): void {
+    this.browsers().checkFiles(threadId, viewId, holdId, count, RemoteThreadBrowsers.connectionOf(caller.node), options)
   }
 
   /**
@@ -138,8 +138,8 @@ export class RemoteThreadBrowsers {
    * hold's `files` input, bound to that hold and so to the device, as its input is. `release` removes them if the token
    * goes unused (another choice replaces it, or the hold ends).
    */
-  chooseFiles(caller: RpcCaller, threadId: string, viewId: string, holdId: string, paths: string[], release?: () => unknown): Promise<{ token: string; count: number }> {
-    return this.browsers().chooseFiles(threadId, viewId, holdId, paths, RemoteThreadBrowsers.connectionOf(caller.node), release)
+  chooseFiles(caller: RpcCaller, threadId: string, viewId: string, holdId: string, paths: string[], release?: () => unknown, options: { chooser?: number } = {}): Promise<{ token: string; count: number }> {
+    return this.browsers().chooseFiles(threadId, viewId, holdId, paths, RemoteThreadBrowsers.connectionOf(caller.node), release, options)
   }
 
   // ------------------------------------------------------------------ the live view (a `mousse.rpc` stream)

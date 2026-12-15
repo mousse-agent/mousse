@@ -186,22 +186,32 @@ it('boot repair gives older children their lineage, discards a child whose creat
   expect(services.threads.lifecycleStore.require(older.id).parentTaskId).toBeUndefined()
 })
 
-it('a subagent whose thread was deleted is listed apart, with its task outcome and the start of its result', async () => {
+it('a subagent whose thread was deleted is listed apart with its task outcome; its result text goes when the delete is final', async () => {
   const { parent, child, engine } = await parentWithChild()
   engine.markStarting(child.childRunId)
   engine.markRunning(child.childRunId)
   engine.markTerminal(child.childRunId, 'completed', undefined, { resultText: 'Found two bugs:\n\nthe retry loop and the cache key.' })
   await f!.services.trashThread(child.childThreadId)
+  const list = () => f!.rpc.request<{ subagents: SubagentSummary[]; removed: SubagentSummary[] }>('subagents.list', { threadId: parent.id })
+
+  // In the trash: listed apart, its card still shows the start of its result.
+  const trashed = await list()
+  expect(trashed.subagents).toEqual([])
+  expect(trashed.removed).toHaveLength(1)
+  expect(trashed.removed[0].tasks).toEqual([
+    expect.objectContaining({ delegationId: child.delegationId, outcome: 'done', summary: 'Found two bugs: the retry loop and the cache key.' })
+  ])
+
   await f!.services.deleteThreadForGood(child.childThreadId, { human: true, discard: true })
   await f!.services.storageCleanup.deletesSettled()
   expect(f!.services.threads.lifecycleStore.require(child.childThreadId).state).toBe('purged')
 
-  const listed = await f!.rpc.request<{ subagents: SubagentSummary[]; removed: SubagentSummary[] }>('subagents.list', { threadId: parent.id })
-  // Clients that list subagents never see it among the live ones.
+  // Deleted for good: still listed apart with its outcome, but none of its text is left (#3212).
+  const listed = await list()
   expect(listed.subagents).toEqual([])
   expect(listed.removed).toHaveLength(1)
   expect(listed.removed[0]).toMatchObject({ childThreadId: child.childThreadId, removed: true, state: 'done', title: '' })
-  expect(listed.removed[0].tasks).toEqual([
-    expect.objectContaining({ delegationId: child.delegationId, outcome: 'done', summary: 'Found two bugs: the retry loop and the cache key.' })
-  ])
-})
+  expect(listed.removed[0].tasks).toEqual([expect.objectContaining({ delegationId: child.delegationId, outcome: 'done' })])
+  expect(listed.removed[0].tasks[0]).not.toHaveProperty('summary')
+  expect(JSON.stringify(listed)).not.toContain('retry loop')
+}, 60_000)

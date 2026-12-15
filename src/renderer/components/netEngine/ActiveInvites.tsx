@@ -1,6 +1,7 @@
+import { isInviteApproval } from '../../../shared/netEngine/local'
 import { useEffect, useRef, useState } from 'react'
 import type { AccessPresetFields } from '../../../shared/net/accessPresets'
-import type { NetEngineApproval, NetEngineInvite, NetEngineStatus } from '../../../shared/netEngine/local'
+import type { NetEngineInviteApproval as NetEngineApproval, NetEngineInvite, NetEngineStatus } from '../../../shared/netEngine/local'
 import type { PlatformRequestMethod } from '../../../shared/platform'
 import { Link2 } from '../../lib/icons'
 import { openSettingsSection } from '../../lib/settingsNavigation'
@@ -105,7 +106,7 @@ export function ActiveInvites({ status, onChanged }: { status: NetEngineStatus; 
   return (
     <SettingsGroup title="Active invites" icon={Link2} anchor={ACTIVE_INVITES_ANCHOR} className="devices-group">
       {invites.map((invite) => {
-        const asking = status.approvals.filter((item) => item.invitation === invite.invitation)
+        const asking = status.approvals.filter(isInviteApproval).filter((item) => item.invitation === invite.invitation)
         const pending = asking.filter((item) => item.decision !== 'allowed')
         const allowed = asking.find((item) => item.decision === 'allowed')
         const left =

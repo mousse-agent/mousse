@@ -1,14 +1,21 @@
 import { useEffect, useState } from 'react'
+import type { AccessPresetFields } from '../../../shared/net/accessPresets'
 import { Smartphone } from '../../lib/icons'
 import { formatAgo } from '../../lib/formatAgo'
 import type { NetEngineAccountPhone, NetEngineStatus } from '../../../shared/netEngine/local'
-import { accountPhonesShown, isNewPhone, platformLabel } from './accountPhones'
+import { accountPhonesShown, isNewPhone, LEVEL_NAMES, platformLabel } from './accountPhones'
 import { tellAccountPhones } from '../../lib/accountPhoneNotices'
-import { SettingsGroup, SettingsRow } from '../settings/SettingsRow'
+import { errorText } from '../devices/useDaemonCall'
+import { SettingsGroup, SettingsRow, Switch } from '../settings/SettingsRow'
+import { Modal } from '../ui/Modal'
+import { defaultLevel, LevelPicker } from './AllowPrompt'
+import { dismissAccountAnswerNotice, useAccountAnswerNotices } from './accountAnswerNotices'
 
-/** The row's second line: platform and when it was last seen, when known. */
+/** The row's second line: platform, its level here or that it waits for Allow, and when it was last seen. */
 function phoneLine(phone: NetEngineAccountPhone, now: number): string {
   const parts = [platformLabel(phone.platform)].filter(Boolean)
+  if (phone.waiting) parts.push('Waiting for Allow')
+  else if (phone.level) parts.push(LEVEL_NAMES[phone.level])
   if (phone.lastSeenAt !== undefined) {
     const ago = formatAgo(phone.lastSeenAt, now)
     if (ago) parts.push(ago === 'just now' ? 'Seen just now' : `Seen ${ago}`)
@@ -27,13 +34,40 @@ function useMinute(): number {
 }
 
 /**
- * Phones on your account, after the Mousse Plus card in Settings → Devices (account trust, design §8.3): each phone
- * signed in to this computer's Plus account has full access here. Hidden when networking is off, Plus is not linked,
- * or the helper has no account access.
+ * Phones on your account, after the Mousse Plus card in Settings → Devices (account trust §8.3 and §15): each phone
+ * signed in to this computer's Mousse ID account, with the level it was allowed at here, or "Waiting for Allow" and
+ * Allow…, which opens its card again. Under them, "Let phones on my Mousse ID account in without asking" (off by
+ * default; turning it on asks for the level). Hidden when networking is off, Plus is not linked, or the helper has no
+ * account access.
  */
-export function EngineAccountPhonesGroup({ status }: { status: NetEngineStatus }) {
+export function EngineAccountPhonesGroup({ status, read }: { status: NetEngineStatus; read?: () => void }) {
   const now = useMinute()
   const account = accountPhonesShown(status)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const notices = useAccountAnswerNotices((state) => state.notices)
+  const [picking, setPicking] = useState<AccessPresetFields>()
+  /** A failed Turn on, shown in its dialog. */
+  const [pickError, setPickError] = useState('')
+  const call = async (
+    method: 'netEngine.account.reopen' | 'netEngine.account.autoAllow',
+    params: Record<string, unknown>,
+    fail: (text: string) => void = setError
+  ) => {
+    setBusy(true)
+    setError('')
+    setPickError('')
+    try {
+      await window.mousse.platformRequest.request(method, params)
+      return true
+    } catch (cause) {
+      fail(errorText(cause))
+      return false
+    } finally {
+      setBusy(false)
+      read?.()
+    }
+  }
   // The window tells each new phone once wherever it is; with Devices open, from here too.
   useEffect(() => tellAccountPhones(status), [status])
   if (!account) return null
@@ -57,8 +91,91 @@ export function EngineAccountPhonesGroup({ status }: { status: NetEngineStatus }
               </>
             }
             description={phoneLine(phone, now) || undefined}
+            control={
+              phone.waiting ? (
+                <button
+                  type="button"
+                  className="settings-btn"
+                  disabled={busy}
+                  onClick={() => void call('netEngine.account.reopen', { request: phone.waiting })}
+                >
+                  Allow…
+                </button>
+              ) : undefined
+            }
           />
         ))
+      )}
+      {account.autoAllow !== undefined && (
+        <SettingsRow
+          title="Let phones on my Mousse ID account in without asking"
+          description={
+            account.autoAllow
+              ? `They get ${LEVEL_NAMES[account.autoAllow === 'owner' ? 'full' : account.autoAllow === 'view' ? 'view' : 'work']}.`
+              : undefined
+          }
+          control={
+            <Switch
+              checked={!!account.autoAllow}
+              label="Let phones on my Mousse ID account in without asking"
+              disabled={busy}
+              onChange={(on) => (on ? setPicking(defaultLevel()) : void call('netEngine.account.autoAllow', { access: null }))}
+            />
+          }
+        />
+      )}
+      {error && (
+        <p role="alert" className="chat-error">
+          {error}
+        </p>
+      )}
+      {notices.map((notice) => (
+        <SettingsRow
+          key={notice.request}
+          className="engine-account-notice"
+          title={notice.name}
+          description={<span role="alert" className="engine-account-notice-text">{notice.text}</span>}
+          control={
+            <button type="button" className="settings-btn" onClick={() => dismissAccountAnswerNotice(notice.request)}>
+              Dismiss
+            </button>
+          }
+        />
+      ))}
+      {picking && (
+        <Modal
+          open
+          title="What may these phones do here?"
+          onClose={() => {
+            setPicking(undefined)
+            setPickError('')
+          }}
+        >
+          <LevelPicker fields={picking} onChange={setPicking} busy={busy} presetsOnly />
+          <p className="engine-hint">Every phone gets this level. Change one phone's level on its row.</p>
+          {pickError && (
+            <p role="alert" className="chat-error">
+              {pickError}
+            </p>
+          )}
+          <div className="devices-dialog-actions">
+            <button type="button" className="settings-btn" disabled={busy} onClick={() => (setPicking(undefined), setPickError(""))}>
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="settings-btn ui-btn-primary"
+              disabled={busy}
+              onClick={() =>
+                void call('netEngine.account.autoAllow', { access: picking }, setPickError).then(
+                  (done) => done && setPicking(undefined)
+                )
+              }
+            >
+              Turn on
+            </button>
+          </div>
+        </Modal>
       )}
     </SettingsGroup>
   )

@@ -1,4 +1,11 @@
-import type { EngineFeature, NetEngineAccount, NetEngineAccountPhone } from '../../shared/netEngine/local'
+import { NetError } from '../../shared/net'
+import type { AccessPresetFields } from '../../shared/net/accessPresets'
+import type {
+  EngineFeature,
+  NetEngineAccount,
+  NetEngineAccountApproval,
+  NetEngineAccountPhone
+} from '../../shared/netEngine/local'
 import { helperCode } from './helper/appChannel'
 import type { EngineHelper } from './helper/connections'
 import { engineLimits } from './limits'
@@ -8,15 +15,77 @@ type Json = Record<string, unknown>
 /** The helper feature that says it has account access (its hello's `features`). */
 export const ACCOUNT_FEATURE: EngineFeature = 'account-access'
 
-/** What happens when a phone joins this computer's Plus account. Today only a notice; a blocking Allow would add a kind. */
-export type AccountPhoneAction = { kind: 'notify' }
+/**
+ * What happens when a phone joins this computer's Plus account: `ask`, it waits for Allow on the approval card (the
+ * helper raises it); `notify`, it was let in without asking (`autoAllow` on) and the window only tells.
+ */
+export type AccountPhoneAction = { kind: 'ask' } | { kind: 'notify' }
 
 /**
- * The one place that decides what a phone new on the account leads to (design §8.3, §14.3: a non-blocking notice,
- * never a prompt). A later Allow would return another action here and be applied in `EngineAccount.joined`.
+ * The one place that decides what a phone new on the account leads to (account trust §15): the approval card,
+ * unless "Let phones on my Plus account in without asking" is on.
  */
-export function newAccountPhoneAction(_phone: NetEngineAccountPhone): AccountPhoneAction {
-  return { kind: 'notify' }
+export function newAccountPhoneAction(_phone: NetEngineAccountPhone, autoAllow: string | null | undefined): AccountPhoneAction {
+  return autoAllow ? { kind: 'notify' } : { kind: 'ask' }
+}
+
+/** The request id of an account phone's approval (`account-<identity>-<endpoint>`). */
+export const ACCOUNT_REQUEST_PREFIX = 'account-'
+
+/** The key the level picked for the phone `identity` is kept under until its row exists. */
+export const accountReservation = (identity: string): string => `account:${identity}`
+
+/** What the helper's account answers fail with, in plain words. */
+const ANSWER_TEXT: Record<string, string> = {
+  stale: 'This phone signed in again. Answer its newer request.',
+  no_request: "This phone isn't waiting anymore.",
+  bad_request: "That answer didn't go through. Try again.",
+  store_failed: "Done, but this computer couldn't save it. It may ask again after a restart.",
+  account_off: 'Phones on your Mousse ID account are off on this computer.'
+}
+
+/** What turning "Let phones in without asking" on or off fails with, where it differs from an answer. */
+export const AUTO_ALLOW_TEXT: Record<string, string> = {
+  store_failed: "This computer couldn't save that setting. Try again."
+}
+
+/** The level a grant's role gives: `owner` is Full control. */
+export function levelOfRole(role: unknown): NetEngineAccountPhone['level'] {
+  if (role === 'owner') return 'full'
+  if (role === 'work') return 'work'
+  if (role === 'view') return 'view'
+  return undefined
+}
+
+/** The preset a grant's role names: Full control for `owner`, View and chat for an unknown one. */
+export const presetOfRole = (role: unknown): 'view' | 'work' | 'full' => levelOfRole(role) ?? 'view'
+
+/** What the account module asks of the rest of the daemon. */
+export interface AccountPort {
+  /** The grant role a level gives. */
+  role(access: AccessPresetFields | undefined): string
+  /** Saves the level picked for the phone `identity` before it is let in, under the id its row will take. */
+  saveLevel(identity: string, access: AccessPresetFields): void
+  /** A phone was let in: its row is written. */
+  allowed(): void
+}
+
+const text = (value: unknown): string => (typeof value === 'string' ? value : '')
+
+/** An `approval` event (or `account.pending` row) of kind `account`, or undefined. */
+function cardOf(value: unknown): NetEngineAccountApproval | undefined {
+  const v = value && typeof value === 'object' ? (value as Json) : undefined
+  if (!v || typeof v.request !== 'string' || !v.request.startsWith(ACCOUNT_REQUEST_PREFIX)) return undefined
+  return {
+    kind: 'account',
+    request: v.request,
+    identity: text(v.identity),
+    device: text(v.device),
+    name: text(v.name),
+    platform: text(v.platform),
+    endpoint: text(v.endpoint),
+    since: typeof v.since === 'number' ? v.since : 0
+  }
 }
 
 const PLATFORM_NAMES = new Map([
@@ -57,6 +126,29 @@ export class EngineAccount {
   private baselined = false
   private reading?: Promise<void>
   private readAgain = false
+  /** Cards showing: the helper's `approval` events of kind `account`, and ones opened again after Not now. */
+  private cards = new Map<string, NetEngineAccountApproval>()
+  /** Phones waiting for Allow here (`account.pending`), "Not now" ones included. */
+  private waiting: NetEngineAccountApproval[] = []
+  /** Allowed phones' roles, by identity (`grants.list` rows of source `account`). */
+  private roles = new Map<string, string>()
+  /** `account.status`'s `autoAllow`, when it says. */
+  private autoAllow?: string | null
+  /** Answers on their way, by request: a second window's answer is refused. */
+  private answering = new Set<string>()
+  /** Requests `approval.ended` closed in this helper's run: a start's stale pending list never shows them again. */
+  private ended = new Set<string>()
+  /** A start's cards of waiting phones are still owed: shown by the first `account.pending` read that succeeds. */
+  private restoreOwed = false
+  /** Reads of `account.pending` or `grants.list` that failed in a row (their cached answer stands meanwhile). */
+  private failedReads = 0
+  private retryTimer?: ReturnType<typeof setTimeout>
+  private port?: AccountPort
+
+  /** The daemon's side: levels, roles and rows. */
+  connect(port: AccountPort): void {
+    this.port = port
+  }
 
   constructor(
     private readonly changed: () => void,
@@ -73,6 +165,14 @@ export class EngineAccount {
     this.off = helper.onEvent((event) => this.event(event))
     this.state = undefined
     this.phones = []
+    this.cards = new Map()
+    this.waiting = []
+    this.roles = new Map()
+    this.autoAllow = undefined
+    this.ended = new Set()
+    this.restoreOwed = true
+    this.failedReads = 0
+    clearTimeout(this.retryTimer)
     void this.readAtHello(helper)
   }
 
@@ -81,7 +181,85 @@ export class EngineAccount {
     if (this.state === undefined) return {}
     const supported = this.helper?.features?.().includes(ACCOUNT_FEATURE) === true
     if (!supported && this.state === 'off') return {}
-    return { account: { state: this.state, phones: this.phones } }
+    return {
+      account: { state: this.state, phones: this.phones, ...(this.autoAllow !== undefined ? { autoAllow: this.autoAllow } : {}) }
+    }
+  }
+
+  /** The account phones' cards showing, for `netEngine.status`'s `approvals`. */
+  approvals(): NetEngineAccountApproval[] {
+    return [...this.cards.values()]
+  }
+
+  /**
+   * The owner's answer on a phone's card: `allow` lets it in at `access` (Work on threads when none is given),
+   * saving the level first under the id its row will take, as an invitation's Allow does; `not_now` leaves it
+   * waiting (it is listed in Phones on your account, with Allow… to open the card again); `block` blocks it here.
+   */
+  async answer(request: string, choice: 'allow' | 'not_now' | 'block', access?: AccessPresetFields): Promise<void> {
+    const helper = this.require()
+    const card = this.cards.get(request) ?? this.waiting.find((item) => item.request === request)
+    if (!card) throw new NetError('bad_request', ANSWER_TEXT.no_request!, { details: { reason: 'no_request' } })
+    if (this.answering.has(request))
+      throw new NetError('bad_request', 'Answered already.', { details: { reason: 'answered' } })
+    this.answering.add(request)
+    try {
+      let fields: Json
+      if (choice === 'allow') {
+        const role = this.port?.role(access) ?? 'work'
+        if (access) this.port?.saveLevel(card.identity, access)
+        fields = { request, yes: true, role }
+      } else fields = choice === 'block' ? { request, yes: false, deny: true } : { request, yes: false }
+      try {
+        await helper.request('approval.answer', fields)
+      } catch (error) {
+        const code = helperCode(error)
+        // Gone for good: its card goes. Done but not saved: it goes too, and the owner is told.
+        if (code === 'stale' || code === 'no_request' || code === 'store_failed') this.cards.delete(request)
+        this.changed()
+        void this.reread()
+        throw accountError(error)
+      }
+      this.cards.delete(request)
+      if (choice === 'allow') this.port?.allowed()
+      this.changed()
+      void this.reread()
+    } finally {
+      this.answering.delete(request)
+    }
+  }
+
+  /** Allow… on a waiting phone's row: its card shows again. */
+  reopen(request: string): void {
+    const card = this.waiting.find((item) => item.request === request)
+    if (!card) throw new NetError('bad_request', ANSWER_TEXT.no_request!, { details: { reason: 'no_request' } })
+    this.cards.set(request, { ...card, opened: Date.now() })
+    this.changed()
+  }
+
+  /**
+   * "Let phones on my Plus account in without asking": on with the level every account phone then gets here, off
+   * with null (ask for each, the default).
+   */
+  async setAutoAllow(access: AccessPresetFields | null): Promise<void> {
+    const helper = this.require()
+    const role = access ? (this.port?.role(access) ?? 'work') : null
+    try {
+      const reply = await helper.request('account.auto_allow', { role })
+      this.autoAllow = typeof reply.autoAllow === 'string' ? reply.autoAllow : null
+    } catch (error) {
+      // Account access is off here: no setting to show.
+      if (helperCode(error) === 'account_off') this.autoAllow = undefined
+      this.changed()
+      throw accountError(error, AUTO_ALLOW_TEXT)
+    }
+    this.changed()
+    void this.reread()
+  }
+
+  private require(): EngineHelper {
+    if (!this.helper) throw new NetError('peer_offline', 'The networking helper is not running.')
+    return this.helper
   }
 
   /** Phones whose join notice a window already took. */
@@ -100,6 +278,21 @@ export class EngineAccount {
 
   private event(event: Json): void {
     if (event.ev === 'account' || event.ev === 'account.joined') void this.reread()
+    if (event.kind !== 'account') return
+    if (event.ev === 'approval') {
+      const card = cardOf(event)
+      if (!card) return
+      this.ended.delete(card.request)
+      this.cards.set(card.request, card)
+      this.changed()
+      void this.reread()
+    } else if (event.ev === 'approval.ended' && typeof event.request === 'string') {
+      // allowed, denied, not_now or left: the card goes; a phone still waiting shows on its row.
+      this.cards.delete(event.request)
+      this.ended.add(event.request)
+      this.changed()
+      void this.reread()
+    }
   }
 
   /** Plus linked or unlinked: the account behind this computer changed. */
@@ -151,9 +344,58 @@ export class EngineAccount {
     if (this.helper !== helper) return
     const state = typeof status.state === 'string' ? status.state : 'off'
     const supported = helper.features?.().includes(ACCOUNT_FEATURE) === true
-    const devices = supported || state !== 'off' ? await helper.request('account.devices') : { members: [] }
+    const reading = supported || state !== 'off'
+    const devices = reading ? await helper.request('account.devices') : { members: [] }
+    // Waiting phones and allowed ones' levels. A helper from before Allow has neither (`unknown_op`); any other
+    // failure keeps what the last read said, and the read is tried again.
+    let failed = false
+    const optional = async (op: string): Promise<Json | undefined> => {
+      if (!reading) return {}
+      try {
+        return await helper.request(op)
+      } catch (error) {
+        if (helperCode(error) === 'unknown_op') return {}
+        failed = true
+        return undefined
+      }
+    }
+    const pending = await optional('account.pending')
+    const grants = await optional('grants.list')
     if (this.helper !== helper) return
+    this.autoAllow = 'autoAllow' in status ? (typeof status.autoAllow === 'string' ? status.autoAllow : null) : undefined
+    if (pending) {
+      this.waiting = (Array.isArray(pending.pending) ? pending.pending : []).flatMap((item) => cardOf(item) ?? [])
+      // A start shows the card of every phone still waiting, "Not now" ones included (§8.2), once a pending read
+      // succeeds (the first, or a retry after it failed); never one `approval.ended` closed meanwhile.
+      if (this.restoreOwed && reading) {
+        this.restoreOwed = false
+        for (const card of this.waiting)
+          if (!this.cards.has(card.request) && !this.ended.has(card.request)) this.cards.set(card.request, card)
+      }
+    }
+    if (grants) {
+      this.roles = new Map()
+      for (const grant of Array.isArray(grants.grants) ? grants.grants : [])
+        if (grant && grant.source === 'account' && typeof grant.identity === 'string')
+          this.roles.set(grant.identity, String(grant.role))
+    }
     this.apply(state, clientsOf(devices))
+    this.retryLater(helper, failed)
+  }
+
+  /** After a read with a failed part: read again `plusReadRetryMs` later, at most `plusReadTries` times in a row. */
+  private retryLater(helper: EngineHelper, failed: boolean): void {
+    if (!failed) {
+      this.failedReads = 0
+      return
+    }
+    const { plusReadTries, plusReadRetryMs } = engineLimits()
+    if (++this.failedReads >= plusReadTries) return
+    clearTimeout(this.retryTimer)
+    this.retryTimer = setTimeout(() => {
+      if (this.helper === helper) void this.reread()
+    }, plusReadRetryMs)
+    this.retryTimer.unref?.()
   }
 
   private apply(state: string, clients: Array<{ id: string; platform: string }>): void {
@@ -170,11 +412,15 @@ export class EngineAccount {
     this.state = state
     this.phones = clients.map((client) => {
       const joinedAt = this.known.get(client.id)
+      const level = levelOfRole(this.roles.get(client.id))
+      const waiting = this.waiting.find((item) => item.identity === client.id)?.request
       return {
         id: client.id,
         name: accountPhoneName(client.platform),
         platform: client.platform,
-        ...(joinedAt !== undefined ? { joinedAt } : {})
+        ...(joinedAt !== undefined ? { joinedAt } : {}),
+        ...(level && !waiting ? { level } : {}),
+        ...(waiting ? { waiting } : {})
       }
     })
     for (const phone of joined) this.joined(phone)
@@ -183,11 +429,22 @@ export class EngineAccount {
 
   /** Applies what `newAccountPhoneAction` decided for a phone that joined. */
   private joined(phone: NetEngineAccountPhone): void {
-    const action = newAccountPhoneAction(phone)
+    const action = newAccountPhoneAction(phone, this.autoAllow)
     switch (action.kind) {
+      case 'ask':
+        // The helper raises its card (`approval`, kind `account`); the window's notice says it waits for Allow.
+        return
       case 'notify':
         this.notify(phone)
         return
     }
   }
+}
+
+/** A helper failure on an account answer or setting, in plain words; its code stays in `details.reason`. */
+function accountError(error: unknown, overrides: Record<string, string> = {}): NetError {
+  const code = helperCode(error)
+  const words = code ? (overrides[code] ?? ANSWER_TEXT[code]) : undefined
+  if (!words) return error instanceof NetError ? error : new NetError('internal', "That didn't go through.")
+  return new NetError(code === 'store_failed' ? 'internal' : 'bad_request', words, { details: { reason: code } })
 }

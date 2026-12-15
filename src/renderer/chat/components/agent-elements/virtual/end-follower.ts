@@ -33,8 +33,12 @@ export function createEndFollower(options: {
   container: () => HTMLElement | null;
   /** What is drawn after the turns (the queued messages); null or empty when nothing is queued. */
   after?: () => HTMLElement | null;
-  /** The end of the last prompt (or the start of its turn without one). Changes above it are not held. */
-  tailAnchor?: () => { row: Element; prompt: Element | null } | null;
+  /**
+   * The end of the last prompt (or the start of its turn without one). Changes above it are not held. `turn` is the
+   * row of the transcript's last turn: `row` itself, or the row above the Starting row when one is last; null when
+   * there is none.
+   */
+  tailAnchor?: () => { row: Element; prompt: Element | null; turn?: Element | null } | null;
   mode: () => FollowMode;
   onProgrammaticScroll: () => void;
 }) {
@@ -54,7 +58,7 @@ export function createEndFollower(options: {
   let collapseFrame = 0;
   /** The person folded something near the end away (`closeNext`): the next shrink is not held. */
   let closing = false;
-  let lastAnchor: { row: Element; prompt: Element | null; rowTop: number; promptBottom: number } | null = null;
+  let lastAnchor: { row: Element; prompt: Element | null; turn?: Element | null; rowTop: number; promptBottom: number } | null = null;
 
   const setReserve = (px: number) => {
     const next = Math.max(0, Math.round(px));
@@ -154,8 +158,12 @@ export function createEndFollower(options: {
   /**
    * How far the anchor moved since the space was last sized. Replacing estimated rows with real ones or folding
    * the last prompt moves the reply and everything below it together, so neither should leave space under the reply.
+   * `replaced` when the last turn mounted again: its row left the document and another turn's row took its place, as
+   * when the transcript is replaced by a newest part that starts inside the running turn (the turn shows without its
+   * prompt, under another key, maybe with a Starting row under it). How far the content above it moved cannot be
+   * measured then. A turn added after the last one, or a turn taking the Starting row's place, is not a replacement.
    */
-  const shiftAbove = (container: HTMLElement): number => {
+  const shiftAbove = (container: HTMLElement): { moved: number; replaced: boolean } => {
     const anchor = options.tailAnchor?.();
     const previous = lastAnchor;
     lastAnchor = anchor ? {
@@ -163,17 +171,27 @@ export function createEndFollower(options: {
       rowTop: offsetIn(container, anchor.row),
       promptBottom: anchor.prompt ? offsetIn(container, anchor.prompt, "bottom") : 0,
     } : null;
-    if (!lastAnchor || previous?.row !== lastAnchor.row) return 0;
-    return lastAnchor.prompt && lastAnchor.prompt === previous.prompt
-      ? lastAnchor.promptBottom - previous.promptBottom
-      : lastAnchor.rowTop - previous.rowTop;
+    const replaced = Boolean(
+      previous?.turn && lastAnchor?.turn && previous.turn !== lastAnchor.turn && !previous.turn.isConnected,
+    );
+    if (!lastAnchor || !previous || previous.row !== lastAnchor.row) return { moved: 0, replaced };
+    return {
+      moved: lastAnchor.prompt && lastAnchor.prompt === previous.prompt
+        ? lastAnchor.promptBottom - previous.promptBottom
+        : lastAnchor.rowTop - previous.rowTop,
+      replaced,
+    };
   };
 
   const updateReserve = (container: HTMLElement) => {
     const content = contentHeight(container);
     // Content that left above the reply is not held: a held space would push the end, and the view standing on
     // it, below everything there is to see.
-    const moved = shiftAbove(container);
+    const shift = shiftAbove(container);
+    // A replaced last turn: the whole change is taken for the transcript above it changing, not for something near
+    // the end leaving. Holding it would leave the view on empty space until the person scrolls up; a space already
+    // held keeps its size under the reply.
+    const moved = shift.replaced ? content - lastContent : shift.moved;
     lastContent += moved;
     if (holdTotal !== null) holdTotal += moved;
     sizeReserve(container, content);

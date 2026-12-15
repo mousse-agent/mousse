@@ -51,6 +51,7 @@ class Contents extends EventEmitter {
   setWindowOpenHandler(handler: Contents['handler']) { this.handler = handler }
   loadURL(url: string) { this.loads.push(url); return Promise.resolve() }
   isDestroyed() { return false }
+  getURL() { return 'https://example.com/' }
   open(url: string, disposition: string, features = '') { return this.handler!({ url, disposition, features, frameName: '', referrer: { url: '', policy: 'default' } }) }
 }
 

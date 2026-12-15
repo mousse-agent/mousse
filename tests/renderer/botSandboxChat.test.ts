@@ -37,7 +37,9 @@ vi.mock('../../src/renderer/components/ComposerQuestionModal', () => ({ Composer
 vi.mock('../../src/renderer/dictation/microphone', () => ({}))
 
 const { ChatDialogsHost, ChatWorkspace: ChatPane } = await import('../../src/renderer/components/chats/ChatWorkspace')
-const ChatWorkspace = () => createElement(Fragment, null, createElement(ChatPane), createElement(ChatDialogsHost))
+const { BotPanelSlot } = await import('../../src/renderer/components/bots/BotPanelSlot')
+// The chat, its dialogs, and the app panel's slot a bot's tabs draw into (as `MainViewPanel` mounts it).
+const ChatWorkspace = () => createElement(Fragment, null, createElement(ChatPane), createElement(ChatDialogsHost), createElement(BotPanelSlot))
 const { useChatsStore } = await import('../../src/renderer/stores/chatsStore')
 const { setBotsClient, useBotsStore } = await import('../../src/renderer/stores/botsStore')
 const { useBotTerminals } = await import('../../src/renderer/stores/botTerminalsStore')
@@ -114,6 +116,8 @@ beforeEach(() => {
   document.body.append(host)
   root = createRoot(host)
 })
+
+afterEach(async () => { (await import('../../src/renderer/components/bots/BotSidePanel')).forgetBotSides() })
 
 afterEach(() => {
   act(() => root.unmount())

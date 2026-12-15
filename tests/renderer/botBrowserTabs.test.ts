@@ -6,10 +6,12 @@
  * labelled with the thread's title: choosing it shows that thread's browser, and Take over there takes that thread's
  * browser. A started thread with no browser has no tab.
  */
-import { act, createElement, useEffect } from 'react'
+import { act, createElement, Fragment, useEffect } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { BotSidePanel, useBotSidePanel } from '../../src/renderer/components/bots/BotSidePanel'
+import { BotPanelSlot } from '../../src/renderer/components/bots/BotPanelSlot'
+import { useAppStore } from '../../src/renderer/stores/appStore'
 import { setBotBrowserTransport, useBotBrowser, useBotBrowserStore } from '../../src/renderer/stores/botBrowserStore'
 import { setThreadBrowserTransport, useThreadBrowserStore } from '../../src/renderer/stores/threadBrowserStore'
 import type { BotBrowserView } from '../../src/shared/bots/personal/browser'
@@ -31,14 +33,19 @@ const launched = (threadId: string, title: string): BotLaunchedThread => ({ thre
 const bot = { id: 'bot_a', name: 'MoussePRBot', threads: [launched('thread_app', 'GitHub App setup'), launched('thread_docs', 'Docs pass')] } as unknown as BotSummary
 const page = (id: string, url: string, title: string) => ({ id, url, title })
 
+/** The panel state the chat holds (its header's Show/Hide side panel drives it). */
+let shownSide: ReturnType<typeof useBotSidePanel> | undefined
 function Harness() {
   const side = useBotSidePanel(bot.id)
+  shownSide = side
   const browser = useBotBrowser(bot.id)
   useEffect(() => { side.show('browser') }, [])
-  return createElement(BotSidePanel, { bot, state: side, browser, folder: null, file: null, onFile: () => undefined })
+  return createElement(Fragment, null, createElement(BotSidePanel, { bot, state: side, browser, folder: null, file: null, onFile: () => undefined }), createElement(BotPanelSlot))
 }
 
 beforeEach(() => {
+  // A bot's chat is the panel's target only while Chats is on screen.
+  useAppStore.setState({ sidebarMode: 'chats' })
   threadViews = {
     thread_app: { open: true, control: 'bot', tab: { url: 'https://github.com/settings/apps/new', title: 'Register new GitHub App' } },
     thread_docs: { open: false, control: 'bot' }
@@ -80,6 +87,8 @@ beforeEach(() => {
   document.body.append(host)
   root = createRoot(host)
 })
+
+afterEach(async () => { (await import('../../src/renderer/components/bots/BotSidePanel')).forgetBotSides() })
 
 afterEach(() => {
   act(() => root.unmount())
@@ -168,8 +177,8 @@ describe('a bot\'s Browser in its side panel', () => {
     expect(tabCalls().at(-1)).toEqual({ op: 'close', tabId: 'tab_1' })
 
     // + opens the picker as a new tab; Browser there opens a new page of the owner's, and the picker gives way.
-    act(() => button('New tab')!.click())
-    act(() => [...host.querySelectorAll('.surface-menu-row')].find((row) => row.textContent?.includes('Browser'))!.dispatchEvent(new MouseEvent('click', { bubbles: true })))
+    act(() => button('Add panel')!.click())
+    act(() => [...document.querySelectorAll('.surface-menu-popover .surface-menu-row')].find((row) => row.textContent?.includes('Browser'))!.dispatchEvent(new MouseEvent('click', { bubbles: true })))
     // A blank page is named by its place, as a thread's browser tabs are.
     await vi.waitFor(() => expect(names()).toEqual(['news.example.org', 'Browser 2']))
     expect(tabCalls().at(-1)).toMatchObject({ op: 'new' })
@@ -189,8 +198,8 @@ describe('a bot\'s Browser in its side panel', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     try {
       // A new page of the owner's is theirs.
-      act(() => button('New tab')!.click())
-      act(() => [...host.querySelectorAll('.surface-menu-row')].find((row) => row.textContent?.includes('Browser'))!.dispatchEvent(new MouseEvent('click', { bubbles: true })))
+      act(() => button('Add panel')!.click())
+      act(() => [...document.querySelectorAll('.surface-menu-popover .surface-menu-row')].find((row) => row.textContent?.includes('Browser'))!.dispatchEvent(new MouseEvent('click', { bubbles: true })))
       await wait(0)
       await vi.waitFor(() => expect(useBotBrowserStore.getState().holds.bot_a).toBeDefined())
       await wait(10_000)
@@ -214,5 +223,27 @@ describe('a bot\'s Browser in its side panel', () => {
     act(() => (tab('Example')!.querySelector('button[aria-label="Close Example"]') as HTMLButtonElement).click())
     await vi.waitFor(() => expect(tabCalls()).toEqual([{ op: 'close', tabId: 'tab_1' }]))
     await vi.waitFor(() => expect(host.querySelector('.bot-side-tabs .main-view-tab')).toBeNull())
+  })
+})
+
+describe('the bot target in the app panel', () => {
+  it('binds the panel once and changes it only when what it shows changes: chat renders that change nothing reach no panel subscriber', async () => {
+    const { usePanelTargetStore } = await import('../../src/renderer/stores/panelTargetStore')
+    act(() => root.render(createElement(Harness)))
+    await vi.waitFor(() => expect(names()).toEqual(['Example', 'GitHub App setup']))
+    expect(usePanelTargetStore.getState().bot).toMatchObject({ botId: bot.id, open: true, fullScreen: false })
+    // The strip and the view are drawn inside the panel's slot, not beside the chat.
+    expect(host.querySelector('.bot-panel-slot > aside.bot-side')).not.toBeNull()
+    let changes = 0
+    const stop = usePanelTargetStore.subscribe(() => { changes += 1 })
+    for (let index = 0; index < 20; index += 1) act(() => root.render(createElement(Harness)))
+    expect(changes).toBe(0)
+    // Closing the bot's panel is one change; unmounting the chat hands the panel back.
+    act(() => shownSide!.close())
+    expect(changes).toBe(1)
+    expect(usePanelTargetStore.getState().bot?.open).toBe(false)
+    stop()
+    act(() => root.render(null))
+    expect(usePanelTargetStore.getState().bot).toBeNull()
   })
 })

@@ -54,6 +54,8 @@ const NEEDS: Partial<Record<NetEngineLocalMethod, string[]>> = {
   'netEngine.access.let': ['node'],
   'netEngine.versionNotice.claim': ['node'],
   'netEngine.accountPhoneNotice.claim': ['id'],
+  'netEngine.account.answer': ['request', 'choice'],
+  'netEngine.account.reopen': ['request'],
   'netEngine.invite.code': ['invitation'],
   'netEngine.join.direct': ['address', 'code'],
   'netEngine.join.direct.cancel': ['join'],
@@ -149,6 +151,13 @@ function validate(method: NetEngineLocalMethod, params: unknown): Record<string,
     throw new DomainRpcError('bad_request', `${method} takes access, as a preset's fields, with kind "link"`)
   if (method === 'netEngine.approve' && fields.access !== undefined && !accessFields(fields.access))
     throw new DomainRpcError('bad_request', `${method} takes access as a preset's fields`)
+  if (method === 'netEngine.account.answer' && !['allow', 'not_now', 'block'].includes(String(fields.choice)))
+    throw new DomainRpcError('bad_request', `${method} takes choice allow, not_now or block`)
+  // An account phone is let in at the level the owner saw: Allow always names it.
+  if (method === 'netEngine.account.answer' && fields.choice === 'allow' && !accessFields(fields.access))
+    throw new DomainRpcError('bad_request', `${method} needs access as a preset's fields with allow`)
+  if (method === 'netEngine.account.autoAllow' && fields.access !== null && !accessFields(fields.access))
+    throw new DomainRpcError('bad_request', `${method} takes access as a preset's fields, or null`)
   if (method === 'netEngine.access.answer' && typeof fields.yes !== 'boolean')
     throw new DomainRpcError('bad_request', `${method} needs yes`)
   // Letting a computer in always names its level: nothing is let in under a default the owner did not see.
@@ -413,6 +422,15 @@ export function registerNetEngineMethods(
               return engine.status()
             case 'netEngine.keyNotice.dismiss':
               engine.dismissKeyNotice()
+              return engine.status()
+            case 'netEngine.account.answer':
+              await engine.plus.account.answer(p.request, p.choice, p.choice === 'allow' ? p.access : undefined)
+              return engine.status()
+            case 'netEngine.account.reopen':
+              engine.plus.account.reopen(p.request)
+              return engine.status()
+            case 'netEngine.account.autoAllow':
+              await engine.plus.account.setAutoAllow(p.access ?? null)
               return engine.status()
             case 'netEngine.accountPhoneNotice.claim':
               return engine.plus.account.claimNotice(p.id)

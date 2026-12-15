@@ -415,6 +415,24 @@ export class ViewerCaptures {
     this.pump(capture)
   }
 
+  /**
+   * The page moved within its document (`history.replaceState`, `pushState`, a hash, Back or Forward there): same page,
+   * new address. Chromium may paint nothing for it, so a still is taken at the new address rather than the last
+   * picture being re-labelled with it.
+   */
+  moved(cdpSessionId: string, url: string): void {
+    const capture = this.captures.get(cdpSessionId)
+    if (!capture || capture.info.url === url) return
+    capture.info = { ...capture.info, url }
+    capture.stateSeq = this.bump()
+    this.forgetRecent(capture)
+    if (capture.width && capture.watchers.size) {
+      if (capture.settling) capture.stillAgain = true
+      else this.settleWith(capture, () => this.takeStill(capture))
+    }
+    this.pump(capture)
+  }
+
   /** The page's title changed. */
   titled(cdpSessionId: string, title: string): void {
     const capture = this.captures.get(cdpSessionId)
@@ -884,10 +902,13 @@ export class ViewerCaptures {
     if (capture.settle) clearTimeout(capture.settle)
     capture.settle = setTimeout(() => {
       capture.settle = undefined
-      // Still held pictures: the page may still change; it is pictured when a watcher takes one.
-      // A sharp picture of the document before (a new page committed since, maybe at the same address and with the same
-      // pixels) is not this page's: it still gets its own.
-      if (capture.held.length || (capture.latest?.sharp && this.showsPage(capture, capture.latest.navigation)) || !capture.watchers.size || this.captures.get(capture.info.cdpSessionId) !== capture) return
+      if (!capture.watchers.size || this.captures.get(capture.info.cdpSessionId) !== capture) return
+      // A picture of another address or page (the page moved since, maybe to the same address with the same pixels)
+      // never stands for this one: it gets its own still, even while pictures are held.
+      const latest = capture.latest
+      const elsewhere = latest?.navigation !== undefined && !this.showsPage(capture, latest.navigation)
+      // Otherwise, still held pictures: the page may still change; it is pictured when a watcher takes one.
+      if (!elsewhere && (capture.held.length || latest?.sharp)) return
       // A still (or a check) under way was taken before this: this one is taken after it.
       if (capture.settling) capture.stillAgain = true
       else this.settleWith(capture, () => this.takeStill(capture))

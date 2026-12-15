@@ -1133,7 +1133,7 @@ function withoutAgentClis(): void {
 
 /**
  * The routes checks' egress guard in this process (1b §14, as the kit's preload does for the app): a request to
- * Plus (`MOUSSE_ID_ORIGIN`, pointed at a name that never resolves when unset) records `plus_contacted`; a connection
+ * Plus (`MOUSSE_PLUS_ORIGIN`, pointed at a name that never resolves when unset) records `plus_contacted`; a connection
  * to any address but loopback records `egress_attempted` and fails before a packet leaves.
  */
 export function guardEgress(): void {
@@ -1141,8 +1141,8 @@ export function guardEgress(): void {
   guarded = true
   // As under the kit: the app skips its background lookups (the daily agent version check, model lists).
   process.env.MOUSSE_CHECK_EGRESS_GUARD ||= 'in-process'
-  process.env.MOUSSE_ID_ORIGIN ||= 'https://plus.check.invalid'
-  const plus = new URL(process.env.MOUSSE_ID_ORIGIN).host
+  process.env.MOUSSE_PLUS_ORIGIN ||= 'https://plus.check.invalid'
+  const plus = new URL(process.env.MOUSSE_PLUS_ORIGIN).host
   // A cross-machine cell's other computer (`MOUSSE_NET_TEST_EGRESS`, as the kit allows it to the helper).
   const allowed = (process.env.MOUSSE_NET_TEST_EGRESS ?? '')
     .split(/[\s,]+/)

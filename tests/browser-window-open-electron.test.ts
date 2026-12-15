@@ -45,6 +45,8 @@ it('opens a sign-in popup as a window that keeps its opener, and a page\'s new t
     expect(evidence.guestUrl).toBe(`${evidence.origin}/`)
     // With no tab to open beside, the address loads in the page's own tab: no new tab, no window.
     expect(evidence.sameTab).toEqual({ url: `${evidence.origin}/plain`, tabsAfter: 2, windowsAfter: 1 })
+    expect(evidence.prompts).toEqual(['popup'])
+    expect(evidence.external).toEqual(['https://shop.example/'])
   } finally {
     if (child?.pid && child.exitCode === null && child.signalCode === null) child.kill('SIGTERM')
     rmSync(directory, { recursive: true, force: true })

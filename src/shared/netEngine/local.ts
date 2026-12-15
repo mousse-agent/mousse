@@ -66,6 +66,11 @@ export const NET_ENGINE_LOCAL_METHODS = [
   'netEngine.versionNotice.claim',
   // A phone joined the Plus account: a window asks to be the one that shows its notice
   'netEngine.accountPhoneNotice.claim',
+  // A phone on the Plus account waiting for Allow: Allow (with its level), Not now or Block; Allow… on a waiting
+  // phone's row opens its card again; and "Let phones on my Plus account in without asking" (a level, or null)
+  'netEngine.account.answer',
+  'netEngine.account.reopen',
+  'netEngine.account.autoAllow',
   // This computer's network key was replaced: Dismiss on its one notice
   'netEngine.keyNotice.dismiss',
   // Pair with IP, joiner side (pair-with-IP design §4): an address and a code typed here, its Cancel, and the
@@ -454,8 +459,13 @@ export interface NetEngineRelay {
   reason?: string
   /** When the next registration starts, ms since 1970, while retrying. */
   retryAt?: number
-  /** Callers listed with the relay, and the most it lists (as the helper says; absent when it says none). */
+  /**
+   * Callers the relay lets through (granted here), and the most it lists (as the helper says; absent when it says
+   * none). Phones on the Mousse ID account waiting for Allow are listed too (`callersWaiting`) and count toward the
+   * most.
+   */
   callers: number
+  callersWaiting?: number
   callersMax?: number
   /** While a new relay key is taking over: when the old one stops, ms since 1970. */
   rotatingUntil?: number
@@ -501,7 +511,8 @@ export interface NetEngineRelays {
 }
 
 /** A computer asking to join this one, waiting for this computer's window to answer (§5.1 step 3). */
-export interface NetEngineApproval {
+/** A device asking on an invitation (a code, a Send link, Pair with IP). */
+export interface NetEngineInviteApproval {
   request: string
   invitation: string
   /** The name it gave ("<computer> (<profile>)"). */
@@ -519,6 +530,36 @@ export interface NetEngineApproval {
   /** A Pair with IP request: the end of its Allow window, seconds since 1970. */
   answerBy?: number
 }
+
+/**
+ * A phone on this computer's Mousse Plus account waiting for Allow here (account trust §15): the helper's `approval`
+ * event of kind `account`. `request` is `account-<identity>-<endpoint>`, one per sign-in of the phone.
+ */
+export interface NetEngineAccountApproval {
+  kind: 'account'
+  request: string
+  /** The phone's identity (hex). */
+  identity: string
+  /** Its short device id, which the phone shows too. */
+  device: string
+  /** What the helper calls it (its platform, or "Mousse app"). */
+  name: string
+  /** `android`, `ios` or what the app said. */
+  platform: string
+  /** The membership it signed in with (hex). */
+  endpoint: string
+  /** Since when it waits, seconds since 1970. */
+  since: number
+  /** Opened again with Allow… (ms since 1970): a window shows it again even if it closed it before. */
+  opened?: number
+}
+
+/** A request for Allow on this computer: a device on an invitation, or a phone on the Plus account. */
+export type NetEngineApproval = NetEngineInviteApproval | NetEngineAccountApproval
+
+/** Whether `approval` is a device asking on an invitation. */
+export const isInviteApproval = (approval: NetEngineApproval): approval is NetEngineInviteApproval =>
+  approval.kind !== 'account'
 
 /**
  * What a 1.2 helper may list in its `hello` (pairing flow §1). The app sends a new field or operation only when the
@@ -690,6 +731,10 @@ export interface NetEngineAccountPhone {
   lastSeenAt?: number
   /** It joined the account while this daemon ran (not on the first read after start). */
   joinedAt?: number
+  /** Allowed here, at this level (from its grant's role). */
+  level?: 'view' | 'work' | 'full'
+  /** Waiting for Allow here: its request, to open the card again after Not now. */
+  waiting?: string
 }
 
 /** Account trust as the helper sees it (`account.status`). */
@@ -697,6 +742,11 @@ export interface NetEngineAccount {
   /** `off`, `signed_out`, `unsupported`, `active`, `key_changed`, `error`, or a newer word. */
   state: string
   phones: NetEngineAccountPhone[]
+  /**
+   * "Let phones on my Plus account in without asking": the role every account phone gets here, or null (ask for
+   * each). Absent when the helper does not say (an older helper, or account access off).
+   */
+  autoAllow?: string | null
 }
 
 /**

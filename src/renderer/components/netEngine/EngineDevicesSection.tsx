@@ -1049,7 +1049,7 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
   return (
     <>
       {plusFirst && <EnginePlusGroup status={status} read={read} />}
-      {plusFirst && <EngineAccountPhonesGroup status={status} />}
+      {plusFirst && <EngineAccountPhonesGroup status={status} read={read} />}
       {lapsedNote}
 
       <div ref={pageRef} tabIndex={-1} className="prov-page engine-devices" data-settings-anchor="devices-list">

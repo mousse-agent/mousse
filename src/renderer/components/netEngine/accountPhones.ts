@@ -1,4 +1,4 @@
-import type { NetEngineAccount, NetEngineAccountPhone, NetEngineStatus } from '../../../shared/netEngine/local'
+import type { NetEngineAccount, NetEngineAccountApproval, NetEngineAccountPhone, NetEngineStatus } from '../../../shared/netEngine/local'
 
 /** How long a phone that joined stays marked New in the list. */
 export const NEW_PHONE_MS = 24 * 60 * 60 * 1000
@@ -19,6 +19,21 @@ export function platformLabel(platform: string): string {
   if (p === 'android') return 'Android'
   if (p === 'ios') return 'iOS'
   return platform.trim()
+}
+
+/** "Let <name> (<platform>) use this computer?", without repeating a name that is the platform. */
+export function accountQuestion(approval: Pick<NetEngineAccountApproval, 'name' | 'platform'>): string {
+  const name = approval.name.trim() || 'This phone'
+  const platform = platformLabel(approval.platform)
+  const shown = platform && platform.toLowerCase() !== name.toLowerCase() ? `${name} (${platform})` : name
+  return `Let ${shown} use this computer?`
+}
+
+/** A level's name, as the picker shows it. */
+export const LEVEL_NAMES: Record<NonNullable<NetEngineAccountPhone['level']>, string> = {
+  view: 'View and chat',
+  work: 'Work on threads',
+  full: 'Full control'
 }
 
 /** Whether a phone joined lately enough to be marked New. */

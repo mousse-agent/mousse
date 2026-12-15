@@ -7,13 +7,19 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - A watched browser page keeps moving after a click instead of freezing for up to ten seconds, and shows the new page after it loads.
+- A bot's side panel is now the same panel as a thread's, with the same tabs, + menu and resizing; hiding its browser preview no longer closes the page.
+- Files you choose for a page's upload go only to that upload: if the page asks again meanwhile, you're asked to choose again.
+- In a narrow bot chat, the buttons under the message box stay on the right.
+- Opening a running thread no longer leaves you scrolled into blank space below its latest reply.
+- Google sign-in pages now offer to restart sign-in in your default browser.
 - Copy link on a thread now makes a link that opens the same thread on any of your computers, and says why when it can't.
 - A phone or computer that forgot this computer can pair with it again through the relay, with a new link and code.
+- A phone on your Mousse ID account now asks before it can use a computer. Allow it there with a level, or turn on letting them in without asking.
 - Your account is called Mousse ID, and a free account shows Free instead of Plus.
-- The sidebar's Working section resizes on hover only when it holds more threads than it shows at rest, grows instead of shrinking when hovered, shrinks only as far as a short list needs, and slides smoothly both ways.
+- The sidebar's Working section grows on hover only when it hides threads, and slides smoothly.
 - Settings, Devices lists the phones signed in to your Mousse ID account, and tells you when a new one joins.
 - A message with a file or thread link sent to a thread on another computer no longer shows twice in the chat.
-- The old networking account is removed, with its hosted relay, phone sign-in, phone direct path, Spaces route and `net plus` commands. The new Mousse ID covers it.
+- The old networking account is gone, with its hosted relay and phone sign-in. Mousse ID replaces it.
 - Mousse ID now shows in the sidebar account menu and setup, with the linked email, Manage in dashboard and Sign out.
 - Signing in to Mousse ID now finishes in your browser, with Paste code if it does not come back on its own.
 - Devices tells you when two computers claim to be the same one, and lets a computer start again as a new one.
@@ -76,7 +82,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - The window no longer keeps reconnecting and retrying many times a second.
 - A bot's reply time no longer covers its copy and reply buttons.
 - The To-dos card no longer fails for a thread on another computer with a long task list.
-- Deleting a thread now also removes its agents' scratch folders, the copies of files pasted into it, and the message text Mousse kept for its turns.
+- Deleting a thread also removes its agents' scratch folders, its pasted files and its saved message text.
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
 
