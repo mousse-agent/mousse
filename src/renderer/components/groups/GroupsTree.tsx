@@ -37,7 +37,7 @@ function navigate(event: KeyboardEvent<HTMLElement>) {
 }
 
 export function GroupsTree({ active }: { active: boolean }) {
-  const { groups, expanded, toggle, target, error, online, refresh } = useGroupsStore()
+  const { groups, expanded, toggle, target, error, online, refresh, chat } = useGroupsStore()
   const open = useChatsStore((s) => s.openGroup)
   return (
     <nav className="groups-tree settings-scope" aria-label="Group channels" onKeyDown={navigate}>
@@ -106,7 +106,7 @@ export function GroupsTree({ active }: { active: boolean }) {
                     </div>
                   )
                 })}
-                {canCreate(group) && (
+                {!chat && canCreate(group) && (
                   <button
                     className="group-link"
                     disabled={!online}

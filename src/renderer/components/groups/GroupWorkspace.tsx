@@ -20,7 +20,7 @@ function totals(people: number, bots: number) {
 
 function InfoPanel({ view, whole }: { view: GroupView; whole: boolean }) {
   const { group, channel } = view
-  const { show, save, online, busy, invitations } = useGroupsStore()
+  const { show, save, online, busy, invitations, chat } = useGroupsStore()
   const disabled = busy || !online
   const admin = group.role !== 'member'
   const members = group.members.filter((m) => whole || channel.memberIds.includes(m.memberId))
@@ -41,6 +41,7 @@ function InfoPanel({ view, whole }: { view: GroupView; whole: boolean }) {
     change: (next: boolean) => void,
     allowed = admin
   ) {
+    if (chat) return <SettingsRow title={label} control={checked ? 'On' : 'Off'} />
     return (
       <SettingsRow
         title={label}
@@ -89,7 +90,7 @@ function InfoPanel({ view, whole }: { view: GroupView; whole: boolean }) {
             : group.name}{' '}
           · {totals(members.length, bots.length)}
         </p>
-        {whole && (invitations?.allowed(view) || canManageGroup(group)) && (
+        {whole && !chat && (invitations?.allowed(view) || canManageGroup(group)) && (
           <div className="group-info-actions">
             {invitations?.allowed(view) && (
               <button className="settings-btn" onClick={() => show('invite')}>
@@ -103,7 +104,7 @@ function InfoPanel({ view, whole }: { view: GroupView; whole: boolean }) {
             )}
           </div>
         )}
-        {!whole && channel.canManage && !channel.isGeneral && (
+        {!whole && !chat && channel.canManage && !channel.isGeneral && (
           <button className="settings-btn" disabled={disabled} onClick={() => show('access')}>
             Manage access
           </button>

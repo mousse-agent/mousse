@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import type { ChatPort, ProfileChat } from './profileGroups'
 import type {
   ChannelInfo,
   GroupInfo,
@@ -241,6 +242,7 @@ interface GroupsState {
     joinedMemberId?: string
   ): Promise<boolean>
   profile: string | null
+  chat: ProfileChat | null
   connected: boolean
   online: boolean
   groups: GroupSummary[]
@@ -251,7 +253,7 @@ interface GroupsState {
   busy: boolean
   error: string | null
   activate(profile: string | null): void
-  connect(profile: string, session: GroupsAdapter | null): Promise<void>
+  connect(profile: string, session: GroupsAdapter | ChatPort | null): Promise<void>
   refresh(): Promise<void>
   toggle(groupId: string): void
   open(groupId: string, channelId?: string, panel?: Panel): Promise<void>
@@ -267,6 +269,7 @@ const initial = {
   invitations: null,
   creation: null,
   pendingCreation: null,
+  chat: null,
   connected: false,
   online: false,
   groups: [],
@@ -279,7 +282,7 @@ const initial = {
 }
 
 export const useGroupsStore = create<GroupsState>((set, get) => {
-  let api: GroupsAdapter | null = null
+  let api: GroupsAdapter | ChatPort | null = null
   let stop: (() => void) | undefined
   // An interrupted read leaves no active workspace. Only this session may
   // restore the two IDs, and only after reading fresh, authorized details.
@@ -340,7 +343,11 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
   }
   // Receipt verification collects a private snapshot. Only regular refreshes
   // own the listing marker used to coordinate pending settings writes.
-  async function collectGroups(port: GroupsAdapter, current: () => boolean, listToken?: number) {
+  async function collectGroups(
+    port: GroupsAdapter | ChatPort,
+    current: () => boolean,
+    listToken?: number
+  ) {
     const rows: GroupSummary[] = []
     let cursor: string | undefined
     const seen = new Set<string>()
@@ -365,6 +372,7 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
       token = ++read
     const current = () => token === read && target === (get().target ?? pendingTarget)
     const interrupted = (code?: string) =>
+      (code === 'unavailable' && !!get().chat) ||
       code === 'offline' ||
       code === 'disconnected' ||
       code === 'timeout' ||
@@ -388,6 +396,7 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
         const rows = await collectGroups(port, () => token === read, token)
         if (!rows || token !== read) return
         groups = rows
+        get().chat?.reconcile(groups)
         set({ groups, invitationOps: retainedInvitations(groups) })
       } catch (error) {
         if (token !== read) return
@@ -515,6 +524,7 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
       }
       set({
         ...initial,
+        chat: port && 'chat' in port ? port.chat : null,
         connected: !!port,
         join,
         pendingJoin,
@@ -618,6 +628,7 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
     async open(groupId, channelId, panel = null) {
       const group = get().groups.find((g) => g.groupId === groupId)
       if (!group || !api) return
+      if ('chat' in api && panel !== 'group' && panel !== 'channel') panel = null
       const remembered = prefs().last.get(groupId)
       const id =
         channelId ??
@@ -632,6 +643,7 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
       await load(target, false)
     },
     show(panel) {
+      if (get().chat && panel && panel !== 'group' && panel !== 'channel') return
       if (!get().busy) set({ panel, error: null })
     },
     leave() {
@@ -643,7 +655,15 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
       set({ view: null, target: null, panel: null, error: null, busy: false })
     },
     async save(view, change) {
-      if (!api || get().busy || get().view !== view || !api.online() || !get().online) return
+      if (
+        !api ||
+        'chat' in api ||
+        get().busy ||
+        get().view !== view ||
+        !api.online() ||
+        !get().online
+      )
+        return
       const owner = navigation
       set({ busy: true, error: null })
       try {
