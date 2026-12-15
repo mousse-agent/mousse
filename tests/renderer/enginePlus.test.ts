@@ -651,6 +651,8 @@ describe('a phone let in from the Mousse ID account (release E2E, F3)', () => {
   it('offers no Remove, and Remove from your account in the dashboard instead', async () => {
     const d = daemon({ plus: LINKED, devices: [{ ...phone, fromAccount: true }] })
     await mount()
+    // Nor in its detail panel (Access here): no Remove row.
+    expect(button('Remove…')).toBeUndefined()
     await click(canUseActions('Phone'))
     expect(menuItem('Remove…')).toBeUndefined()
     expect(menuItem('Remove on all my hosts…')).toBeUndefined()
@@ -662,6 +664,7 @@ describe('a phone let in from the Mousse ID account (release E2E, F3)', () => {
   it('a paired phone still offers Remove', async () => {
     daemon({ plus: LINKED })
     await mount()
+    expect(button('Remove…')).toBeTruthy()
     await click(canUseActions('Phone'))
     expect(menuItem('Remove…')).toBeTruthy()
   })

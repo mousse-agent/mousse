@@ -747,7 +747,8 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
                 onChanged={reloadAll}
                 onLimits={() => node && setLimits(node)}
                 onBlock={block(device.node)}
-                onRemove={() => setRemoving({ device, side: sides.length === 2 ? 'in' : undefined })}
+                // A phone from the Mousse ID account is removed in the dashboard (the helper refuses Remove here).
+                onRemove={device.fromAccount ? undefined : () => setRemoving({ device, side: sides.length === 2 ? 'in' : undefined })}
               />
             </SettingsGroup>
           )}
