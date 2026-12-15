@@ -1,5 +1,5 @@
 import { ROUTED_METHODS } from '../../shared/bridge/routed'
-import { BOT_KEYS, JOB_BY_ID, KEYS, type MethodRefs } from '../../shared/bridge/refDeclarations'
+import { BOT_KEYS, JOB_BY_ID, JOB_BY_ID_WITH_JOBS, KEYS, SCHEDULER_STATUS, type MethodRefs } from '../../shared/bridge/refDeclarations'
 import type { ProtocolMethod } from './types'
 
 /** The method is a routed row of the same name, and declares what its row declares (`RoutedRow.refs`). */
@@ -188,18 +188,18 @@ const DECLARED = {
   'stats.lineEdits': KEYS,
   'stats.recordManualEdits': KEYS,
   'scheduled.list': AS_ROUTED,
-  'scheduled.get': JOB_BY_ID,
+  'scheduled.get': JOB_BY_ID_WITH_JOBS,
   'scheduled.create': AS_ROUTED,
   'scheduled.update': AS_ROUTED,
   'scheduled.delete': AS_ROUTED,
   'scheduled.pause': AS_ROUTED,
   'scheduled.resume': AS_ROUTED,
   'scheduled.run': AS_ROUTED,
-  'scheduled.status': KEYS,
+  'scheduled.status': { keys: 'routed', result: SCHEDULER_STATUS },
   'scheduled.settings.get': KEYS,
   'scheduled.settings.set': KEYS,
-  'scheduled.extend': JOB_BY_ID,
-  'scheduled.webhook.enable': JOB_BY_ID,
+  'scheduled.extend': JOB_BY_ID_WITH_JOBS,
+  'scheduled.webhook.enable': JOB_BY_ID_WITH_JOBS,
   'scheduled.webhook.rotate': JOB_BY_ID,
   'scheduled.webhook.disable': JOB_BY_ID,
   'scheduled.webhook.deliveries': JOB_BY_ID,

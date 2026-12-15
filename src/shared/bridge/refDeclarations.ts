@@ -178,6 +178,34 @@ export const JOB_BY_ID: MethodRefFields = Object.freeze<MethodRefFields>({ keys:
 export const JOB_BY_JOB_ID: MethodRefFields = Object.freeze<MethodRefFields>({ keys: 'routed', params: { jobs: ['jobId'] } })
 
 /**
+ * What a scheduled job (`ScheduledJob`) at each of `at` names besides the threads and projects the key rule finds: its id
+ * and its draft's, its bot (`bot`, `heldTo`, a draft's `botId` and `who`), and the hidden thread of a draft's manager.
+ */
+export function jobPaths(...at: string[]): Pick<RefPaths, 'jobs' | 'bots' | 'threads'> {
+  return {
+    jobs: at.flatMap((job) => [`${job}.id`, `${job}.draft.draftId`]),
+    bots: at.flatMap((job) => [`${job}.bot.botId`, `${job}.heldTo.botId`, `${job}.draft.botId`, `${job}.draft.who.botId`]),
+    threads: at.map((job) => `${job}.draft.managerThreadId`)
+  }
+}
+/** A result with the job a call acted on (`job`) and every job (`jobs`). */
+export const JOB_RESULTS: RefPaths = Object.freeze(jobPaths('job', 'jobs[]'))
+/**
+ * The same, as a routed row declares it today: without a draft's manager thread, which the router would qualify from
+ * this declaration (it reads a result's `threads` paths). Declaring it on the rows is left to the slice that changes what
+ * the router reads.
+ */
+const ROUTED_JOB_RESULTS: RefPaths = Object.freeze({ jobs: JOB_RESULTS.jobs, bots: JOB_RESULTS.bots })
+/** A call that names one scheduled job by `id`, and answers with it and every job. */
+export const JOB_BY_ID_WITH_JOBS: MethodRefFields = Object.freeze<MethodRefFields>({ ...JOB_BY_ID, result: JOB_RESULTS })
+/** A routed row that names one scheduled job by `id`, and answers with it and every job (`ROUTED_JOB_RESULTS`). */
+export const ROUTED_JOB_BY_ID_WITH_JOBS: MethodRefFields = Object.freeze<MethodRefFields>({ ...JOB_BY_ID, result: ROUTED_JOB_RESULTS })
+/** A routed row that answers with jobs (`job`, `jobs`) and names none by id (`ROUTED_JOB_RESULTS`). */
+export const ROUTED_WITH_JOBS: MethodRefFields = Object.freeze<MethodRefFields>({ keys: 'routed', result: ROUTED_JOB_RESULTS })
+/** The scheduler's status: the jobs running now (`ScheduledJobService.getStatus`). */
+export const SCHEDULER_STATUS: RefPaths = Object.freeze({ jobs: ['status.activeJobId', 'status.activeJobIds[]'] })
+
+/**
  * What a thread row (`Thread`) at `at` names besides its id: the scheduled job whose run it is, the bot that started it,
  * and the computer (`runsOn`) and bot (`startedByBot`) of another computer it may name.
  */

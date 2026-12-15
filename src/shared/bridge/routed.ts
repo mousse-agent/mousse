@@ -14,7 +14,7 @@ import type { NodeCapability } from '../net/capabilities'
 import type { BotLook } from '../bots/personal/look'
 import { ROUTED_FILES_KEY, ROUTED_FILES_SINCE, ROUTED_SENT_FILES_KEY, ROUTED_SENT_FILES_SINCE, ROUTED_VIDEO_FILES_SINCE } from './threadFiles'
 import { REPLY_IMAGE_MARKUP_SINCE } from '../replyImages'
-import { JOB_BY_ID, JOB_BY_JOB_ID, KEYS, THREAD_AND_PROJECT, TRANSCRIPT, routedTargetRef, type MethodRefs } from './refDeclarations'
+import { JOB_BY_ID, ROUTED_JOB_BY_ID_WITH_JOBS, JOB_BY_JOB_ID, KEYS, ROUTED_WITH_JOBS, THREAD_AND_PROJECT, TRANSCRIPT, routedTargetRef, type MethodRefs } from './refDeclarations'
 
 /** What a row acts on. */
 export type RoutedTarget =
@@ -1190,13 +1190,13 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   // Version 2 of create, update, run, pause and delete: `agent`, an agent's schedule tool (`ROUTED_AGENT_SCHEDULE_METHODS`).
   // A marked create takes the tool's arguments as `input`, and a marked update as `patch`. An owner from before it is
   // never sent one (`RoutedClient.unsupportedKey`): an agent's change is never made as a person's.
-  'scheduled.list': read('computer', [ROUTED_AGENT_KEY], KEYS, { required: [ROUTED_AGENT_KEY] }),
-  'scheduled.create': chat('computer', ['input', ROUTED_AGENT_KEY], KEYS, { required: ['input'], version: 2, since: { [ROUTED_AGENT_KEY]: 2 } }),
-  'scheduled.update': chat('computer', ['id', 'patch', ROUTED_AGENT_KEY], JOB_BY_ID, { required: ['id', 'patch'], version: 2, since: { [ROUTED_AGENT_KEY]: 2 } }),
-  'scheduled.run': chat('computer', ['id', ROUTED_AGENT_KEY], JOB_BY_ID, { required: ['id'], version: 2, since: { [ROUTED_AGENT_KEY]: 2 } }),
-  'scheduled.pause': write('computer', ['id', 'reason', 'until', ROUTED_AGENT_KEY], JOB_BY_ID, { required: ['id'], version: 2, since: { [ROUTED_AGENT_KEY]: 2 } }),
-  'scheduled.resume': write('computer', ['id'], JOB_BY_ID, { required: ['id'] }),
-  'scheduled.delete': write('computer', ['id', ROUTED_AGENT_KEY], JOB_BY_ID, { required: ['id'], version: 2, since: { [ROUTED_AGENT_KEY]: 2 } }),
+  'scheduled.list': read('computer', [ROUTED_AGENT_KEY], ROUTED_WITH_JOBS, { required: [ROUTED_AGENT_KEY] }),
+  'scheduled.create': chat('computer', ['input', ROUTED_AGENT_KEY], ROUTED_WITH_JOBS, { required: ['input'], version: 2, since: { [ROUTED_AGENT_KEY]: 2 } }),
+  'scheduled.update': chat('computer', ['id', 'patch', ROUTED_AGENT_KEY], ROUTED_JOB_BY_ID_WITH_JOBS, { required: ['id', 'patch'], version: 2, since: { [ROUTED_AGENT_KEY]: 2 } }),
+  'scheduled.run': chat('computer', ['id', ROUTED_AGENT_KEY], ROUTED_JOB_BY_ID_WITH_JOBS, { required: ['id'], version: 2, since: { [ROUTED_AGENT_KEY]: 2 } }),
+  'scheduled.pause': write('computer', ['id', 'reason', 'until', ROUTED_AGENT_KEY], ROUTED_JOB_BY_ID_WITH_JOBS, { required: ['id'], version: 2, since: { [ROUTED_AGENT_KEY]: 2 } }),
+  'scheduled.resume': write('computer', ['id'], ROUTED_JOB_BY_ID_WITH_JOBS, { required: ['id'] }),
+  'scheduled.delete': write('computer', ['id', ROUTED_AGENT_KEY], ROUTED_JOB_BY_ID_WITH_JOBS, { required: ['id'], version: 2, since: { [ROUTED_AGENT_KEY]: 2 } }),
   // Keep and Resend are answered by the owner: Keep removes the end there, and Resend replays a request whose stored
   // body never leaves it (the caller names the delivery only). Resend starts a run, so it is chat, like Run now.
   'automations.keep': write('computer', ['jobId'], JOB_BY_JOB_ID, { via: 'domain', required: ['jobId'] }),

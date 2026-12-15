@@ -29,8 +29,21 @@ describe('method declarations', () => {
       expect(PROTOCOL_METHODS_AS_ROUTED.has(method), method).toBe(routed)
       if (routed) expect(PROTOCOL_METHOD_REFS[method], method).toBe(ROUTED_METHODS[method].refs)
     }
-    // A job by its id, as the routed rows that name one.
-    expect(PROTOCOL_METHOD_REFS['scheduled.get']).toEqual(ROUTED_METHODS['scheduled.run'].refs)
+    // A job by its id, as the routed rows that name one, and the jobs it answers with: their ids, drafts and bots.
+    expect(PROTOCOL_METHOD_REFS['scheduled.get']).toMatchObject({
+      params: { jobs: ['id'] },
+      result: {
+        jobs: ['job.id', 'job.draft.draftId', 'jobs[].id', 'jobs[].draft.draftId'],
+        bots: expect.arrayContaining(['job.bot.botId', 'jobs[].heldTo.botId', 'jobs[].draft.who.botId']),
+        threads: ['job.draft.managerThreadId', 'jobs[].draft.managerThreadId']
+      }
+    })
+    expect(PROTOCOL_METHOD_REFS['scheduled.status']).toEqual({ keys: 'routed', result: { jobs: ['status.activeJobId', 'status.activeJobIds[]'] } })
+    // A routed row declares no result thread it does not qualify today: a draft's manager thread waits for slice 10.
+    for (const method of ['scheduled.list', 'scheduled.create', 'scheduled.run'] as const) {
+      expect(PROTOCOL_METHOD_REFS[method], method).toMatchObject({ result: { bots: expect.arrayContaining(['jobs[].bot.botId']) } })
+      expect(PROTOCOL_METHOD_REFS[method], method).not.toMatchObject({ result: { threads: expect.anything() } })
+    }
   })
 
   it('every domain method a routed row or a bot row names has that row\'s declaration', () => {
