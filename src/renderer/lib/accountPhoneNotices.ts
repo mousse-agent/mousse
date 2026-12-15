@@ -13,10 +13,8 @@ export function forgetAccountPhoneNotices(): void {
   asked.clear()
 }
 
-/** The notice for a phone that joined the Plus account (design §8.3): short, and never a prompt. */
-export function accountPhoneNotice(name: string): string {
-  return `New phone on your Plus account: ${name}`
-}
+/** The notice's second line, under the phone's name: short enough to fit, and never a prompt (design §8.3). */
+export const ACCOUNT_PHONE_NOTICE = 'New on your Plus account'
 
 /**
  * One non-blocking notice per phone that joined this computer's Plus account while the daemon ran. The daemon marks
@@ -38,7 +36,8 @@ export function tellAccountPhones(status: NetEngineStatus | undefined): void {
         if (!answer?.show) return
         showToast({
           key: `account-phone-${phone.id}`,
-          message: accountPhoneNotice(phone.name),
+          title: phone.name,
+          message: ACCOUNT_PHONE_NOTICE,
           action: { label: 'Show', run: () => openSettingsSection('connections', 'devices-account-phones') }
         })
       })

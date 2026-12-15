@@ -9,10 +9,10 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { NetEngineAccount, NetEngineStatus } from '../../src/shared/netEngine/local'
 
-const toasts = vi.hoisted(() => [] as Array<{ message?: string; action?: { label: string } }>)
+const toasts = vi.hoisted(() => [] as Array<{ title?: string; message?: string; action?: { label: string } }>)
 vi.mock('../../src/renderer/components/ui/Toast', async (original) => ({
   ...(await original<typeof import('../../src/renderer/components/ui/Toast')>()),
-  showToast: (input: { message?: string; action?: { label: string } }) => {
+  showToast: (input: { title?: string; message?: string; action?: { label: string } }) => {
     toasts.push(input)
     return toasts.length
   }
@@ -148,7 +148,7 @@ describe('Phones on your account', () => {
 
     const joined = { ...IPHONE, joinedAt: Date.now() }
     await change(status({ state: 'active', phones: [ANDROID, joined] }))
-    expect(toasts.map((t) => t.message)).toEqual(['New phone on your Plus account: iPhone'])
+    expect(toasts.map((t) => `${t.title}: ${t.message}`)).toEqual(['iPhone: New on your Plus account'])
     expect(toasts[0]?.action?.label).toBe('Show')
     expect(text()).toContain('iPhoneNew')
 
@@ -175,7 +175,7 @@ describe('the new-phone notice, app-wide', () => {
         for (const cb of changed) cb({})
         await vi.advanceTimersByTimeAsync(ACCOUNT_PHONE_READ_MS + 10)
       })
-      expect(toasts.map((t) => t.message)).toEqual(['New phone on your Plus account: iPhone'])
+      expect(toasts.map((t) => `${t.title}: ${t.message}`)).toEqual(['iPhone: New on your Plus account'])
     } finally {
       vi.useRealTimers()
     }
