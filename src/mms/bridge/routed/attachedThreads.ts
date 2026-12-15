@@ -87,6 +87,8 @@ interface Attachment {
   idle?: ReturnType<typeof setTimeout>
   /** The view came from the copy kept on disk, not from the computer. */
   replica: boolean
+  /** The copy on disk is shown while the live stream is first attached (`fromSavedCopy`); cleared if that fails. */
+  savedCopy?: boolean
   /**
    * Windows were answered without the live stream (a whole routed read, or the copy on disk): what they
    * were told about prompts and the turn, so the stream's first snapshot can put right what differs.
@@ -222,6 +224,8 @@ export class AttachedThreads {
     held.add(key)
     const attachment = this.obtain(node, threadId)
     this.touch(attachment)
+    // A thread read before shows its copy on disk at once; its stream is attached behind it, not waited for.
+    if (!attachment.view.ready && !attachment.handle && !attachment.attaching && (await this.fromSavedCopy(attachment))) return
     // A computer that is offline keeps the lease; the thread is attached when it is back. Any other failure is tried
     // again while the thread stays in view.
     await this.attach(attachment).catch((error: unknown) => {
@@ -380,6 +384,7 @@ export class AttachedThreads {
 
   /** The stream could not be opened: what windows hold may be out of date, and it is tried again (`retrySoon`). */
   private attachFailed(attachment: Attachment, error: unknown): void {
+    attachment.savedCopy = false
     if (attachment.view.ready) attachment.stale = true
     const code = isRecord(error) || error instanceof Error ? (error as { code?: unknown }).code : undefined
     // An owner from before the stream API never has one: it is read whole, and not asked again.
@@ -551,6 +556,7 @@ export class AttachedThreads {
       const before = this.told(attachment)
       attachment.replica = false
       attachment.served = undefined
+      attachment.savedCopy = false
       attachment.view.install(update.value)
       attachment.markReady()
       // A thread in view is given the stream's transcript as soon as it has one: the first, which a window opening
@@ -800,7 +806,8 @@ export class AttachedThreads {
     const failed = lease !== undefined && attachment.focusFailed?.has(lease) ? { error: attachment.focusFailed.get(lease) } : undefined
     if (failed) attachment.focusFailed!.delete(lease!)
     // A thread read before answers at once from its copy on disk; the live stream replaces it when it arrives.
-    if (!failed && !attachment.view.ready && !attachment.handle && (await this.fromSavedCopy(attachment)))
+    if (!failed && attachment.savedCopy && attachment.replica) return this.savedCopyAnswer(attachment, node)
+    if (!failed && !attachment.view.ready && (await this.fromSavedCopy(attachment)))
       return this.savedCopyAnswer(attachment, node)
     try {
       if (failed && !attachment.handle && !attachment.attaching) throw failed.error
@@ -997,6 +1004,7 @@ export class AttachedThreads {
     }
     await this.fromReplica(attachment, (thread) => savedCopyAllowed(thread))
     if (!attachment.replica || !attachment.view.ready) return false
+    attachment.savedCopy = true
     // Read live from here: the stream's first snapshot replaces the copy in the windows (`onUpdate`).
     this.attach(attachment).catch((error: unknown) => this.attachFailed(attachment, error))
     return true
@@ -1004,7 +1012,7 @@ export class AttachedThreads {
 
   /** Drops the copy of a thread's stream kept on disk, unless the thread is attached now. */
   private dropSavedCopy(attachment: Attachment): void {
-    if (attachment.handle || attachment.attaching) return
+    if (attachment.handle || attachment.attaching || attachment.view.ready) return
     const options = { open: () => Promise.reject(new NetError('peer_offline')) }
     void this.options.hub.dropCopy?.({ nodeId: attachment.node, entityId: attachment.threadId }, options).catch(() => undefined)
   }

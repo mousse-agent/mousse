@@ -103,3 +103,16 @@ describe('a thread of another computer read here before', () => {
     }
   })
 })
+
+describe('a window that holds the thread before it reads it', () => {
+  it('is not kept waiting by the stream: its hold and its read both answer from the saved copy', async () => {
+    const t = fake({ row: { id: 't1' }, copy: snapshot([message('old')]) })
+    // The stream's open never returns while the test runs.
+    t.hub.attach.mockImplementation(() => new Promise(() => undefined))
+    await t.attached.focus('window', NODE, 't1')
+    const read = (await t.attached.snapshot(NODE, 't1', t.qualified, 'window')) as Loose
+    expect(read.savedCopy).toBe(true)
+    expect(read.messages.map((row: Loose) => row.id)).toEqual(['old'])
+    expect(t.hub.attach).toHaveBeenCalledTimes(1)
+  })
+})
