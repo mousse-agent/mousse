@@ -160,8 +160,24 @@ describe('Phones on your account, with Allow', () => {
   it('an allowed phone shows its level, with no Allow…', async () => {
     current = status({}, { state: 'active', phones: [{ ...phone, level: 'view' }], autoAllow: null })
     await mount(createElement(EngineAccountPhonesGroup, { status: current }))
-    expect(text()).toContain('Android · View and chat')
+    // Its level is the control on its row (release E2E, F4): View picked.
+    const group = document.querySelector('[aria-label="Access for Android phone"]')
+    expect(group?.querySelector('[aria-checked="true"], [aria-pressed="true"]')?.textContent).toBe('View')
     expect(button('Allow…')).toBeUndefined()
+  })
+
+  it('changing an allowed phone\'s level sends the preset picked, and a refusal shows on the page', async () => {
+    current = status({}, { state: 'active', phones: [{ ...phone, level: 'view' }], autoAllow: null })
+    await mount(createElement(EngineAccountPhonesGroup, { status: current }))
+    const option = (label: string) =>
+      [...document.querySelectorAll<HTMLElement>('[aria-label="Access for Android phone"] button, [aria-label="Access for Android phone"] [role="radio"]')].find(
+        (el) => el.textContent?.trim() === label
+      )
+    await click(option('Full'))
+    expect(calls).toEqual([['netEngine.account.setLevel', { id: 'aa', access: accessPreset('full').fields }]])
+    fail['netEngine.account.setLevel'] = new Error('Phones let in without asking get the level that setting names. Turn it off to set one here.')
+    await click(option('Work'))
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain('Turn it off to set one here.')
   })
 
   it('the setting is off by default; turning it on asks for the level, then sends it', async () => {

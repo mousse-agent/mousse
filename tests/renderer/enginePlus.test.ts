@@ -56,6 +56,10 @@ function daemon(
     const fail = options.fails?.[method]
     if (fail) throw fail
     switch (method) {
+      // Turning networking on brings Mousse ID up, signed out (a fresh install).
+      case 'netEngine.enable':
+        state.status = { ...state.status, on: true, helper: { state: 'running' }, plus: { configured: true, linked: false } }
+        return state.status
       case 'netEngine.plus.signIn':
         return options.signIn ?? { userCode: 'WXYZ-1234', verifyUrl: 'https://plus.test/link', expiresAt: 0 }
       case 'netEngine.removeEverywhere.plan':
@@ -640,5 +644,42 @@ describe('Mousse ID sign-in through the browser (a newer Plus)', () => {
     await mount()
     await click(button('Sign in with Mousse ID'))
     expect(document.querySelector('[role="alert"]')?.textContent).toBe(line)
+  })
+})
+
+describe('a phone let in from the Mousse ID account (release E2E, F3)', () => {
+  it('offers no Remove, and Remove from your account in the dashboard instead', async () => {
+    const d = daemon({ plus: LINKED, devices: [{ ...phone, fromAccount: true }] })
+    await mount()
+    await click(canUseActions('Phone'))
+    expect(menuItem('Remove…')).toBeUndefined()
+    expect(menuItem('Remove on all my hosts…')).toBeUndefined()
+    await click(menuItem('Remove from your account in the dashboard'))
+    expect(d.openLoginUrl).toHaveBeenCalledWith(expect.stringMatching(/^https:\/\//))
+    expect(d.called('netEngine.remove')).toEqual([])
+  })
+
+  it('a paired phone still offers Remove', async () => {
+    daemon({ plus: LINKED })
+    await mount()
+    await click(canUseActions('Phone'))
+    expect(menuItem('Remove…')).toBeTruthy()
+  })
+})
+
+describe('Sign in with networking off (release E2E, first run)', () => {
+  it('shows Sign in, which turns networking on and then starts the sign-in', async () => {
+    const d = daemon({ on: false, enabled: false, helper: { state: 'off' } as never, devices: [] })
+    await mount()
+    expect(text()).toContain('Signing in turns on networking for this computer.')
+    await click(button('Sign in'))
+    expect(d.called('netEngine.enable')).toHaveLength(1)
+    expect(d.called('netEngine.plus.signIn')).toHaveLength(1)
+  })
+
+  it('shows nothing when this build has no networking', async () => {
+    daemon({ on: false, enabled: false, helper: { state: 'not_in_build', text: 'Not in this build' }, devices: [] })
+    await mount()
+    expect(text()).not.toContain('Signing in turns on networking')
   })
 })
