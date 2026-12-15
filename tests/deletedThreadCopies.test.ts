@@ -4,8 +4,8 @@
  * 1. the folder each agent worked in while the thread had no project (`ProviderAdapter.standaloneWorkspace`), on every
  *    agent it ran on;
  * 2. the copies of files attached to it (`<temp>/mousse-attachments/<thread id>`);
- * 3. the text its effects kept in the run database (a `turn.start`'s message, a `turn.steer`'s text) and the
- *    `effect.status` events that repeat them;
+ * 3. the text the run database kept of it: its effects (a `turn.start`'s message, a `turn.steer`'s text), its subagents'
+ *    results (as parent or child), its notices, its fork records, and the events that repeat each;
  * 4. for an incognito chat, its snapshot store, at once instead of after an hour in the snapshot trash.
  *
  * Inputs, as rows below:
@@ -25,6 +25,10 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { MmsProfileServices } from '../src/mms/MmsProfileServices'
 import { stageThreadAttachment } from '../src/main/ipc/botAttachments'
 import { EffectOutbox } from '../src/mms/run/EffectOutbox'
+import { Delegations } from '../src/mms/run/Delegations'
+import { Inbox } from '../src/mms/run/Inbox'
+import { ContextTransfers } from '../src/mms/run/handoff/Transfers'
+import { forgetThreadText } from '../src/mms/run/forgetThreadText'
 import { RunStore } from '../src/mms/run/RunStore'
 import { ProfileDatabase } from '../src/mms/run/db/ProfileDatabase'
 import { ensureSnapshotWorkspaceAsync, snapshotTrashRoot, threadStorePath } from '../src/mms/workspace/SnapshotWorkspace'
@@ -54,28 +58,33 @@ async function leaveCopies(services: MmsProfileServices, threadId: string): Prom
   const runId = `run:thread:${threadId}:ordinal:1`
   services.runEngine.outbox.recordDone({ threadId, runId, kind: 'turn.start', payload: { runId, threadId, queueItemId: 'queued-1', input: { text: secret } } })
   services.runEngine.outbox.recordDone({ threadId, runId, kind: 'turn.steer', payload: { runId, threadId, text: `${secret}, and more` } })
+  // A fork of it, whose record keeps a line of text, with a `transfer.status` event on each of the two threads.
+  services.runEngine.transfers.create({ type: 'fork', sourceThreadId: threadId, targetThreadId: `${threadId}-fork`, sourceRunOrdinal: 1, payload: { sourceRunId: runId, seed: { kind: 'failed', error: secret } } })
   return { threadId, secret, workspaces, attachment }
 }
 
-/** Rows of the run database that still hold `text`, in the effects and in the thread events. */
-function rowsHolding(services: MmsProfileServices, text: string): { effects: number; events: number } {
+/** Rows of the run database that still hold `text`: effects, fork records and thread events. */
+function rowsHolding(services: MmsProfileServices, text: string): { effects: number; transfers: number; events: number } {
   const db = services.runEngine.store.db
   const count = (table: string) => Number(db.statement(`SELECT count(*) AS n FROM ${table} WHERE instr(payload, ?) > 0`).get(text)!.n)
-  return { effects: count('effects'), events: count('thread_events') }
+  return { effects: count('effects'), transfers: count('context_transfers'), events: count('thread_events') }
 }
 
 function expectGone(services: MmsProfileServices, copies: Copies): void {
   for (const folder of copies.workspaces) expect(existsSync(folder), folder).toBe(false)
   expect(existsSync(dirname(copies.attachment)), copies.attachment).toBe(false)
-  expect(rowsHolding(services, copies.secret), copies.threadId).toEqual({ effects: 0, events: 0 })
+  expect(rowsHolding(services, copies.secret), copies.threadId).toEqual({ effects: 0, transfers: 0, events: 0 })
   // The rows stay, with the ids a run's records are read by.
   const effects = services.runEngine.outbox.listForThread(copies.threadId)
   expect(effects.map((effect) => effect.kind)).toEqual(['turn.start', 'turn.steer'])
   expect(effects[0]!.payload).toEqual({ forgotten: true, runId: `run:thread:${copies.threadId}:ordinal:1`, threadId: copies.threadId, queueItemId: 'queued-1' })
 }
 
-/** Each of the two effects in its row, and in the `effect.status` events of its recording and its success. */
-const RECORDED = { effects: 2, events: 4 }
+/**
+ * Each of the two effects in its row and in the `effect.status` events of its recording and its success; the fork record
+ * in its row and in a `transfer.status` event on each of its two threads.
+ */
+const RECORDED = { effects: 2, transfers: 1, events: 6 }
 
 function expectKept(services: MmsProfileServices, copies: Copies): void {
   for (const folder of copies.workspaces) expect(readFileSync(join(folder, 'notes.txt'), 'utf8'), folder).toBe(copies.secret)
@@ -227,6 +236,52 @@ describe('the folder Pi keeps for a thread with no project', () => {
     expect(readFileSync(join(kept, 'notes.txt'), 'utf8')).toBe('scratch')
     // A folder that is not there is no failure.
     await engine.releaseStandaloneWorkspace('gone')
+  })
+})
+
+describe('the text a deleted thread\'s tasks, notices and forks kept', () => {
+  let home: string
+  beforeEach(() => { home = mkdtempSync(join(tmpdir(), 'forget-records-')) })
+  afterEach(() => rmSync(home, { recursive: true, force: true }))
+
+  it('is blanked where the thread is the parent, the child, the inbox or either end of a fork; another thread\'s stays', () => {
+    const db = new ProfileDatabase({ profileHome: home })
+    try {
+      const store = new RunStore(db)
+      const inbox = new Inbox(store)
+      const delegations = new Delegations(store, inbox)
+      const transfers = new ContextTransfers(store)
+      const task = (parent: string, child: string, text: string) => {
+        const created = delegations.create({ parentRunId: `run:thread:${parent}:ordinal:1`, parentThreadId: parent, childThreadId: child, childRunId: `run:thread:${child}:ordinal:1`, prompt: 'brief', wake: 'always' })
+        return delegations.publish(created, { runStatus: 'completed', text, runId: created.childRunId })
+      }
+      // The deleted thread as a parent (its subagent's result), and as the child of a thread that stays.
+      const asParent = task('gone', 'its-subagent', 'secret result')
+      const asChild = task('keeper', 'gone', 'secret answer')
+      inbox.append({ threadId: 'gone', kind: 'reconcile_notice', payload: { type: 'note', text: 'secret notice' } })
+      transfers.create({ type: 'fork', sourceThreadId: 'gone', targetThreadId: 'its-fork', sourceRunOrdinal: 1, payload: { sourceRunId: 'r1', seed: { kind: 'failed', error: 'secret seed' } } })
+      transfers.create({ type: 'merge_back', sourceThreadId: 'a-fork', targetThreadId: 'gone', sourceRunOrdinal: 2, payload: { forkThreadId: 'a-fork', fromOrdinal: 1, toOrdinal: 2, note: 'secret merge' } })
+      // Another thread's, of every kind.
+      task('keeper', 'other', 'kept result')
+      inbox.append({ threadId: 'other', kind: 'reconcile_notice', payload: { type: 'note', text: 'kept notice' } })
+      transfers.create({ type: 'fork', sourceThreadId: 'other', targetThreadId: 'other-fork', sourceRunOrdinal: 1, payload: { seed: { kind: 'failed', error: 'kept seed' } } })
+      const holding = (text: string) => Object.fromEntries([['delegations', 'result'], ['inbox', 'payload'], ['context_transfers', 'payload'], ['thread_events', 'payload']]
+        .map(([table, column]) => [table, Number(db.statement(`SELECT count(*) AS n FROM ${table} WHERE instr(${column}, ?) > 0`).get(text)!.n)]))
+      const kept = holding('kept ')
+      expect(holding('secret ')).toMatchObject({ delegations: 2, inbox: 3, context_transfers: 2 })
+
+      expect(forgetThreadText(store, 'gone')).toBeGreaterThan(0)
+
+      expect(holding('secret ')).toEqual({ delegations: 0, inbox: 0, context_transfers: 0, thread_events: 0 })
+      expect(holding('kept ')).toEqual(kept)
+      // The rows stay, with what says which task, notice or fork they are.
+      expect(delegations.get(asParent.delegationId)?.result).toEqual({ runStatus: 'completed', runId: asParent.childRunId, forgotten: true })
+      expect(delegations.get(asChild.delegationId)).toMatchObject({ status: 'result_available', childThreadId: 'gone' })
+      const notice = inbox.listForThread('keeper').find((row) => (row.payload as { delegationId?: string }).delegationId === asChild.delegationId)
+      expect(notice?.payload).toEqual({ delegationId: asChild.delegationId, childThreadId: 'gone', childRunId: asChild.childRunId, result: { runStatus: 'completed', runId: asChild.childRunId }, forgotten: true })
+      // Again changes nothing.
+      expect(forgetThreadText(store, 'gone')).toBe(0)
+    } finally { db.close() }
   })
 })
 
