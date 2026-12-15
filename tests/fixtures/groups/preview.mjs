@@ -23,3 +23,6 @@ console.log('Views: collapsed, general, tree, create, group, manage, channel, ac
 console.log(
   'Group creation: new-group, zero, ready, server, review, connected, signin, pending, consent'
 )
+console.log(
+  'Invitations: invite-settings, invite, invite-qr, invite-error, invite-expired, invite-revoked, invite-created'
+)

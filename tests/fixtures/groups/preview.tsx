@@ -42,7 +42,8 @@ const panels: Record<string, Panel> = {
   manage: 'manage',
   channel: 'channel',
   access: 'access',
-  offline: 'channel'
+  offline: 'channel',
+  'invite-settings': 'group'
 }
 useChatsStore.getState().activate('preview')
 const creating = [
@@ -54,13 +55,41 @@ const creating = [
   'connected',
   'signin',
   'pending',
-  'consent'
+  'consent',
+  'invite-created'
 ].includes(mode)
+const inviting = [
+  'invite',
+  'invite-qr',
+  'invite-expired',
+  'invite-error',
+  'invite-revoked',
+  'invite-settings',
+  'invite-created'
+].includes(mode)
+if (inviting) {
+  let failOnce = true
+  const invite = api.enableInvitations()
+  if (mode === 'invite-error')
+    api['groups.invite'] = async (input) => {
+      if (input.action === 'invite.issue' && failOnce) {
+        failOnce = false
+        throw { code: 'timeout' }
+      }
+      return invite(input)
+    }
+  if (mode === 'invite-expired')
+    api['groups.invite'] = async (input) => {
+      const result = await invite(input)
+      return 'locator' in result ? { ...result, expires: Date.now() - 1 } : result
+    }
+}
 if (creating) {
   const creation = api.enableCreation()
   if (mode === 'signin') creation['groups.prepare'] = async () => ({ state: 'sign_in' })
   if (mode === 'pending') creation['groups.create'] = async () => ({ state: 'pending' })
-  if (mode !== 'zero') useChatsStore.setState({ snapshot: { ...creationChoices, chats: [] } })
+  if (mode !== 'zero' && mode !== 'invite-created')
+    useChatsStore.setState({ snapshot: { ...creationChoices, chats: [] } })
   useAppStore.setState({
     projects: [{ id: 'project', name: 'Atlas', path: '', createdAt: '', order: 0 }]
   })
@@ -82,7 +111,7 @@ createRoot(document.getElementById('root')!).render(
 )
 
 // Drive the actual controls. No alternate step or draft props in the renderer.
-if (creating) {
+if (creating || inviting) {
   const frame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
   const find = async (selector: string) => {
     for (let i = 0; i < 90; i++) {
@@ -105,8 +134,11 @@ if (creating) {
     await frame()
   }
   const primary = '.group-creation .modal-footer .settings-btn:last-child'
-  await click('[aria-label="Create a new Group"]')
-  if (mode !== 'new-group' && mode !== 'zero') {
+  if (creating) await click('[aria-label="Create a new Group"]')
+  if (mode === 'invite-created') {
+    await type('Group name', 'atlas-launch')
+    await click(primary)
+  } else if (creating && mode !== 'new-group' && mode !== 'zero') {
     await type('Group name', 'atlas-launch')
     await click('.group-creation [aria-label="Project"]')
     await click('[role="option"][data-value="project"]')
@@ -121,6 +153,20 @@ if (creating) {
       }
     }
     if (['signin', 'pending', 'consent'].includes(mode)) await click(primary)
+  }
+  if (inviting) {
+    if (mode === 'invite-settings') await find('.group-info-actions')
+    else {
+      if (mode !== 'invite-created') {
+        await click('[aria-label="Group info for Atlas"]')
+        await click('.group-info-actions button')
+      }
+      if (mode === 'invite-error' || mode === 'invite-expired')
+        await find('.group-invitation [role="alert"]')
+      else await find('.group-invitation input')
+      if (mode === 'invite-qr') await click('.group-invitation [aria-pressed]')
+      if (mode === 'invite-revoked') await click('.group-invitation .danger')
+    }
   }
   document.body.dataset.preview = mode
 }

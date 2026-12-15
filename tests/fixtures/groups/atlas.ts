@@ -218,10 +218,27 @@ export function atlas() {
     api.creation = creation
     return creation
   }
+  function enableInvitations() {
+    // A public, non-redeemable example. The QR encodes the exact displayed text.
+    const invite: NonNullable<GroupsAdapter['groups.invite']> = async (request) => {
+      const current = source(request.groupId)
+      if (request.action === 'invite.revoke') return { revision: current.revision }
+      return {
+        groupId: current.groupId,
+        purpose: 'member',
+        inviteId: 'example-' + request.opId,
+        locator: 'mousse://spaces/join#msj2_ZXhhbXBsZS1vbmx5',
+        expires: request.expires
+      }
+    }
+    api['groups.invite'] = invite
+    return invite
+  }
   return Object.assign(api, {
     group,
     other,
     enableCreation,
+    enableInvitations,
     changed: () => notify.forEach((fn) => fn())
   })
 }
