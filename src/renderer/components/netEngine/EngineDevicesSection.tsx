@@ -43,6 +43,7 @@ import { aboutLine, DevicesPane, PLATFORM_WORDS, type PaneEntry, type PaneNeed, 
 import { AllowPrompt } from './AllowPrompt'
 import { EngineAccountPhonesGroup } from './EngineAccountPhonesGroup'
 import { EnginePlusGroup } from './EnginePlusGroup'
+import { openPlusDashboard } from './usePlusAccount'
 import { ActiveInvites } from './ActiveInvites'
 import { LetDeviceInDialog } from './LetDeviceInDialog'
 import { UseComputerDialog } from './UseComputerDialog'
@@ -503,7 +504,17 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
           title: `${device.name} is no longer reached through this relay.`,
           onSelect: () => void action('netEngine.relay.disallow', { node: device.node, destination })
         })
-    const removable = views.filter(({ view }) => view.actions.includes('remove')).map(({ side }) => side)
+    // A phone let in from the Mousse ID account is removed from the account, not here (the helper refuses it).
+    const removable = device.fromAccount
+      ? []
+      : views.filter(({ view }) => view.actions.includes('remove')).map(({ side }) => side)
+    if (device.fromAccount)
+      menu.push({
+        label: 'Remove from your account in the dashboard',
+        action: 'engine-account-dashboard',
+        title: 'It is on your Mousse ID account: it goes from every computer when you remove it there.',
+        onSelect: openPlusDashboard
+      })
     if (removable.length && status?.identity && !retired)
       menu.push({
         label: 'Remove on all my hosts…',

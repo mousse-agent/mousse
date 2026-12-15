@@ -1,21 +1,28 @@
 import { useEffect, useState } from 'react'
-import type { AccessPresetFields } from '../../../shared/net/accessPresets'
+import { accessPreset, type AccessPresetFields } from '../../../shared/net/accessPresets'
 import { Smartphone } from '../../lib/icons'
 import { formatAgo } from '../../lib/formatAgo'
 import type { NetEngineAccountPhone, NetEngineStatus } from '../../../shared/netEngine/local'
 import { accountPhonesShown, isNewPhone, LEVEL_NAMES, platformLabel } from './accountPhones'
 import { tellAccountPhones } from '../../lib/accountPhoneNotices'
 import { errorText } from '../devices/useDaemonCall'
-import { SettingsGroup, SettingsRow, Switch } from '../settings/SettingsRow'
+import { Segmented, SettingsGroup, SettingsRow, Switch, type SegmentedOption } from '../settings/SettingsRow'
 import { Modal } from '../ui/Modal'
 import { defaultLevel, LevelPicker } from './AllowPrompt'
 import { dismissAccountAnswerNotice, useAccountAnswerNotices } from './accountAnswerNotices'
 
+/** An allowed phone's level, changed on its row: the presets Allow offers. */
+const LEVEL_OPTIONS: ReadonlyArray<SegmentedOption<'view' | 'work' | 'full'>> = [
+  { value: 'view', label: 'View', title: 'View and chat: reads threads, uses bots.' },
+  { value: 'work', label: 'Work', title: 'Work on threads: works on threads, no shell.' },
+  { value: 'full', label: 'Full', title: 'Full control: full access, terminals, editor.' }
+]
+
 /** The row's second line: platform, its level here or that it waits for Allow, and when it was last seen. */
 function phoneLine(phone: NetEngineAccountPhone, now: number): string {
   const parts = [platformLabel(phone.platform)].filter(Boolean)
+  // An allowed phone's level shows in its control.
   if (phone.waiting) parts.push('Waiting for Allow')
-  else if (phone.level) parts.push(LEVEL_NAMES[phone.level])
   if (phone.lastSeenAt !== undefined) {
     const ago = formatAgo(phone.lastSeenAt, now)
     if (ago) parts.push(ago === 'just now' ? 'Seen just now' : `Seen ${ago}`)
@@ -50,7 +57,7 @@ export function EngineAccountPhonesGroup({ status, read }: { status: NetEngineSt
   /** A failed Turn on, shown in its dialog. */
   const [pickError, setPickError] = useState('')
   const call = async (
-    method: 'netEngine.account.reopen' | 'netEngine.account.autoAllow',
+    method: 'netEngine.account.reopen' | 'netEngine.account.autoAllow' | 'netEngine.account.setLevel',
     params: Record<string, unknown>,
     fail: (text: string) => void = setError
   ) => {
@@ -101,6 +108,16 @@ export function EngineAccountPhonesGroup({ status, read }: { status: NetEngineSt
                 >
                   Allow…
                 </button>
+              ) : phone.level ? (
+                <Segmented
+                  value={phone.level}
+                  options={LEVEL_OPTIONS}
+                  disabled={busy}
+                  ariaLabel={`Access for ${phone.name}`}
+                  onChange={(level) =>
+                    void call('netEngine.account.setLevel', { id: phone.id, access: { ...accessPreset(level).fields } })
+                  }
+                />
               ) : undefined
             }
           />
