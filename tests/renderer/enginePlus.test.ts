@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 /**
- * Settings → Devices with Mousse Plus (Phase 4, M16 and M17): sign-in with email or Google on the Plus website,
+ * Settings → Devices with Mousse ID (Phase 4, M16 and M17): sign-in with email or Google on the Plus website,
  * the plan and what is used, the Plus relay per class with copies paused by a line and never a prompt, the
  * used-up and outage lines, and "Remove on all my hosts" with each host's state (design D.1, D.3). The daemon is
  * stubbed at `platformRequest`.
@@ -17,9 +17,10 @@ import type {
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
-const { EngineDevicesSection, mousseIdPlacement } = await import(
+const { EngineDevicesSection } = await import(
   '../../src/renderer/components/netEngine/EngineDevicesSection'
 )
+const { forgetPlusSignIn } = await import('../../src/renderer/components/netEngine/EnginePlusGroup')
 const { removalText } = await import('../../src/renderer/components/netEngine/plusRows')
 
 const phone: NetEngineDevice = { node: 'n1', name: 'Phone', shortId: 'a1b2c3d4', state: 'connected', online: true }
@@ -27,11 +28,16 @@ const LINKED: NetEnginePlus = {
   configured: true,
   linked: true,
   plan: 'active',
+  planId: 'plus',
   bulk: { allowance: 50 * 1024 ** 3, available: 20 * 1024 ** 3 },
   interactive: { allowance: 1024 ** 3, available: 512 * 1024 ** 2 }
 }
 
-function daemon(initial: Partial<NetEngineStatus> = {}) {
+function daemon(
+  initial: Partial<NetEngineStatus> = {},
+  /** What `netEngine.plus.signIn` answers, and methods that fail with an error (its message is what shows). */
+  options: { signIn?: Record<string, unknown>; fails?: Record<string, Error> } = {}
+) {
   const state: { status: NetEngineStatus } = {
     status: {
       enabled: true,
@@ -47,9 +53,11 @@ function daemon(initial: Partial<NetEngineStatus> = {}) {
   const changed = new Set<(change: { profileId?: string }) => void>()
   const request = vi.fn(async (method: string, params: any) => {
     calls.push([method, params])
+    const fail = options.fails?.[method]
+    if (fail) throw fail
     switch (method) {
       case 'netEngine.plus.signIn':
-        return { userCode: 'WXYZ-1234', verifyUrl: 'https://plus.test/link', expiresAt: 0 }
+        return options.signIn ?? { userCode: 'WXYZ-1234', verifyUrl: 'https://plus.test/link', expiresAt: 0 }
       case 'netEngine.removeEverywhere.plan':
         return {
           hosts: [
@@ -93,6 +101,7 @@ function daemon(initial: Partial<NetEngineStatus> = {}) {
 let root: Root
 let host: HTMLElement
 beforeEach(() => {
+  forgetPlusSignIn()
   host = document.createElement('div')
   document.body.append(host)
   root = createRoot(host)
@@ -149,15 +158,16 @@ const typeEmail = async (value: string) => {
 const opened = (d: ReturnType<typeof daemon>) => new URL(String(d.openLoginUrl.mock.calls.at(-1)?.[0 as never]))
 const PENDING = { configured: true, linked: false, link: { userCode: 'WXYZ-1234', verifyUrl: 'https://plus.test/link', expiresAt: 0 } }
 
-describe('Mousse Plus in Settings → Devices', () => {
+describe('Mousse ID in Settings → Devices', () => {
   it('shows nothing for Plus in a build without a Plus address', async () => {
     daemon({ plus: { configured: false, linked: false } })
     await mount()
     expect(button('Continue with email')).toBeUndefined()
-    expect(text()).not.toContain('Mousse Plus')
+    expect(text()).not.toContain('Mousse ID')
   })
 
-  it('leads with Continue with email and Continue with Google, and keeps a self-hosted relay a quiet link', async () => {
+  it('on an older Plus, leads with Continue with email and Continue with Google, and keeps a self-hosted relay a quiet link', async () => {
+    forgetPlusSignIn(true)
     daemon({ plus: { configured: true, linked: false } })
     await mount()
     const card = host.querySelector('[data-settings-anchor="account-mousse-plus"]')!
@@ -175,6 +185,7 @@ describe('Mousse Plus in Settings → Devices', () => {
   })
 
   it('signs in with email: the browser opens the Plus website with the code and email in the fragment, never the query', async () => {
+    forgetPlusSignIn(true)
     const d = daemon({ plus: { configured: true, linked: false } })
     await mount()
     await typeEmail(' ada@example.com ')
@@ -187,6 +198,7 @@ describe('Mousse Plus in Settings → Devices', () => {
   })
 
   it('asks for an email address before starting, and starts nothing for a bad one', async () => {
+    forgetPlusSignIn(true)
     const d = daemon({ plus: { configured: true, linked: false } })
     await mount()
     await typeEmail('ada')
@@ -197,6 +209,7 @@ describe('Mousse Plus in Settings → Devices', () => {
   })
 
   it('signs in with Google: the fragment names the provider', async () => {
+    forgetPlusSignIn(true)
     const d = daemon({ plus: { configured: true, linked: false } })
     await mount()
     await click(button('Continue with Google'))
@@ -206,6 +219,7 @@ describe('Mousse Plus in Settings → Devices', () => {
   })
 
   it('shows Finish in your browser with the code while the helper waits, opens the same page again, and can cancel', async () => {
+    forgetPlusSignIn(true)
     const d = daemon({ plus: { configured: true, linked: false } })
     await mount()
     await click(button('Continue with Google'))
@@ -221,6 +235,7 @@ describe('Mousse Plus in Settings → Devices', () => {
   })
 
   it('opens the same page again after Settings switched sections and back', async () => {
+    forgetPlusSignIn(true)
     const d = daemon({ plus: { configured: true, linked: false } })
     await mount()
     await typeEmail('ada@example.com')
@@ -260,7 +275,7 @@ describe('Mousse Plus in Settings → Devices', () => {
     daemon({ plus: { configured: true, linked: false, linkResult } })
     await mount()
     expect(text()).toContain(line)
-    expect(button('Continue with email')).toBeTruthy()
+    expect(button('Sign in with Mousse ID')).toBeTruthy()
   })
 
   it('shows the account once the helper says the sign-in was approved', async () => {
@@ -268,9 +283,9 @@ describe('Mousse Plus in Settings → Devices', () => {
     await mount()
     await d.change({ plus: { ...LINKED, linkResult: 'approved' } })
     expect(text()).not.toContain('Finish in your browser')
-    expect(text()).toContain('Mousse Plus')
+    expect(text()).toContain('Mousse ID')
     expect(text()).toContain('Connected')
-    expect(button('Sign out of Mousse Plus')).toBeTruthy()
+    expect(button('Sign out')).toBeTruthy()
   })
 
   it('shows what is used of typing and copies separately, the reset date, and turns amber from 80%', async () => {
@@ -294,7 +309,23 @@ describe('Mousse Plus in Settings → Devices', () => {
     expect(copies.classList.contains('settings-status-warn')).toBe(true)
   })
 
-  it('shows the plan, and the Plus relay per class with its remaining time', async () => {
+  it('shows a free account as Free, never Plus or a renewal, although its free period is active', async () => {
+    daemon({
+      plus: {
+        ...LINKED,
+        planId: 'free',
+        periodEndsAt: Date.UTC(2027, 0, 1, 12) / 1000,
+        usageResetsAt: Date.UTC(2027, 0, 1, 12) / 1000
+      }
+    })
+    await mount()
+    const reset = `Allowance resets ${new Date(Date.UTC(2027, 0, 1, 12)).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}`
+    expect(text()).toContain(`Free · ${reset} · Connected`)
+    expect(text()).not.toContain('renews')
+    expect(text()).not.toMatch(/\bPlus ·/)
+  })
+
+  it('shows the plan, and the hosted relay per class with its remaining time', async () => {
     daemon({
       plus: {
         ...LINKED,
@@ -314,7 +345,7 @@ describe('Mousse Plus in Settings → Devices', () => {
     expect(statusLines()).toEqual([])
   })
 
-  it('pauses copies over the Plus relay with a line, never a prompt, while typing goes on', async () => {
+  it('pauses copies over the hosted relay with a line, never a prompt, while typing goes on', async () => {
     const d = daemon({
       plus: {
         ...LINKED,
@@ -337,7 +368,7 @@ describe('Mousse Plus in Settings → Devices', () => {
     expect(host.querySelector('[data-plus-relay]')?.textContent).toBe('Typing: about 2h left · Copies: paused')
     expect(statusLines()).toEqual([
       'Copy allowance used up for this period.',
-      'Copies over the Plus relay are paused.'
+      'Copies over the hosted relay are paused.'
     ])
     expect(document.querySelector('[role="dialog"]')).toBeNull()
     // Resumed on its own: the line goes.
@@ -358,33 +389,29 @@ describe('Mousse Plus in Settings → Devices', () => {
     await mount()
     expect(statusLines()).toEqual([
       'Typing allowance used up for this period.',
-      "Plus can't be reached. Showing what was last known."
+      "Mousse ID can't be reached. Showing what was last known."
     ])
     expect(text()).not.toMatch(/top up|paid/i)
     // What was last known still shows.
     expect(text()).toContain('Plus · Connected')
   })
 
-  it('refreshes, and signs out of Mousse Plus through the helper', async () => {
+  it('says the linked account first, and opens the Plus dashboard from Manage in dashboard', async () => {
+    const d = daemon({ plus: { ...LINKED, linkedAccount: 'ada@example.com' } })
+    await mount()
+    const line = host.querySelector('[data-settings-anchor="account-mousse-plus"] .settings-item-desc')?.textContent
+    expect(line?.startsWith('Linked to ada@example.com · ')).toBe(true)
+    await click(button('Manage in dashboard'))
+    expect(d.openLoginUrl).toHaveBeenLastCalledWith('https://dash.mousse.work')
+  })
+
+  it('refreshes, and signs out of Mousse ID through the helper', async () => {
     const d = daemon({ plus: LINKED })
     await mount()
     await click(button('Refresh'))
-    await click(button('Sign out of Mousse Plus'))
+    await click(button('Sign out'))
     expect(d.called('netEngine.plus.refresh')).toHaveLength(1)
     expect(d.called('netEngine.plus.signOut')).toHaveLength(1)
-  })
-})
-
-describe('Mousse ID (legacy) next to Mousse Plus', () => {
-  it('leaves the top to Mousse Plus, and shows Mousse ID below the devices only while signed in to it', () => {
-    expect(mousseIdPlacement({ available: true, plusFirst: true, signedIn: false })).toBe('hidden')
-    expect(mousseIdPlacement({ available: true, plusFirst: true, signedIn: true })).toBe('below')
-  })
-
-  it('keeps the top without Plus, and is never shown in a build without Mousse ID', () => {
-    expect(mousseIdPlacement({ available: true, plusFirst: false, signedIn: false })).toBe('top')
-    expect(mousseIdPlacement({ available: false, plusFirst: true, signedIn: true })).toBe('hidden')
-    expect(mousseIdPlacement({ available: false, plusFirst: false, signedIn: false })).toBe('hidden')
   })
 })
 
@@ -478,5 +505,140 @@ describe('Remove on all my hosts', () => {
     expect(d.called('netEngine.removeEverywhere.answer')).toEqual([
       { identity: 'x1', host: 'h3', grant: 12, yes: false }
     ])
+  })
+})
+
+describe('Mousse ID sign-in through the browser (a newer Plus)', () => {
+  const BROWSER_URL = 'https://dash.mousse.work/link/r/abc#v=verifier'
+  const BROWSER_PENDING: NetEnginePlus = {
+    configured: true,
+    linked: false,
+    link: { userCode: 'WXYZ-1234', verifyUrl: 'https://plus.test/link', expiresAt: 0, browserUrl: BROWSER_URL }
+  }
+  const typeCode = async (value: string) => {
+    const input = document.querySelector<HTMLInputElement>('input[aria-label="Sign-in code"]')!
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+      setter.call(input, value)
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+  }
+  const useCode = () => click(button('Use code'))
+
+  it('offers one Sign in with Mousse ID button, with no email or Google in the app', async () => {
+    daemon({ plus: { configured: true, linked: false } })
+    await mount()
+    const card = host.querySelector('[data-settings-anchor="account-mousse-plus"]')!
+    const controls = [...card.querySelectorAll('input, button')].map(
+      (item) => item.getAttribute('aria-label') ?? item.textContent?.trim()
+    )
+    expect(controls).toEqual(['Sign in with Mousse ID', 'Use a self-hosted relay'])
+    expect(button('Sign in with Mousse ID')!.classList.contains('primary')).toBe(true)
+  })
+
+  it('on an older Plus (no browser page), opens its page with the code, then offers email and Google', async () => {
+    const d = daemon({ plus: { configured: true, linked: false } })
+    await mount()
+    await click(button('Sign in with Mousse ID'))
+    expect(opened(d).hash).toBe('#code=WXYZ-1234')
+    await d.change({ plus: { configured: true, linked: false, linkResult: 'expired' } })
+    expect(button('Sign in with Mousse ID')).toBeUndefined()
+    expect(button('Continue with email')).toBeTruthy()
+    expect(button('Continue with Google')).toBeTruthy()
+  })
+
+  it('opens the page Plus gave as it is, with no code added, and shows Finish in your browser with no code to check', async () => {
+    const d = daemon(
+      { plus: { configured: true, linked: false } },
+      { signIn: { userCode: 'WXYZ-1234', verifyUrl: 'https://plus.test/link', expiresAt: 0, browserUrl: BROWSER_URL } }
+    )
+    await mount()
+    await click(button('Sign in with Mousse ID'))
+    expect(d.openLoginUrl).toHaveBeenCalledTimes(1)
+    expect(String(d.openLoginUrl.mock.calls[0]?.[0 as never])).toBe(BROWSER_URL)
+    await d.change({ plus: BROWSER_PENDING })
+    expect(text()).toContain('Finish in your browser…')
+    expect(host.querySelector('.engine-plus-code')).toBeNull()
+    expect(button('Paste code')).toBeTruthy()
+    await click(button('Open the page again'))
+    expect(String(d.openLoginUrl.mock.calls.at(-1)?.[0 as never])).toBe(BROWSER_URL)
+    await click(button('Cancel'))
+    expect(d.called('netEngine.plus.cancel')).toHaveLength(1)
+  })
+
+  it('never opens a browser page that is not https', async () => {
+    const d = daemon(
+      { plus: { configured: true, linked: false } },
+      { signIn: { userCode: 'C', verifyUrl: 'https://plus.test/link', expiresAt: 0, browserUrl: 'javascript:alert(1)' } }
+    )
+    await mount()
+    await click(button('Sign in with Mousse ID'))
+    expect(d.openLoginUrl).not.toHaveBeenCalled()
+  })
+
+  it('keeps a code that did not pass in the field, and drops its error once signed in', async () => {
+    const d = daemon({ plus: BROWSER_PENDING }, { fails: { 'netEngine.plus.code': new Error('No sign-in is waiting for a code. Sign in again.') } })
+    await mount()
+    await click(button('Paste code'))
+    await typeCode('ABCD-EFGH')
+    await useCode()
+    expect(document.querySelector<HTMLInputElement>('input[aria-label="Sign-in code"]')?.value).toBe('ABCD-EFGH')
+    expect(document.querySelector('[role="alert"]')).toBeTruthy()
+    await d.change({ plus: LINKED })
+    expect(document.querySelector('[role="alert"]')).toBeNull()
+  })
+
+  it('sends a pasted code to the helper, trimmed', async () => {
+    const d = daemon({ plus: BROWSER_PENDING })
+    await mount()
+    await click(button('Paste code'))
+    await typeCode('  abcd-efgh ')
+    await useCode()
+    expect(d.called('netEngine.plus.code')).toEqual([{ code: 'abcd-efgh' }])
+  })
+
+  it.each([
+    ['bad_code', "That isn't a sign-in code. Copy it from the Mousse ID page and try again."],
+    ['no_link', 'No sign-in is waiting for a code. Sign in again.'],
+    ['code_rejected', "Mousse ID didn't accept that code. Show a new code on the Mousse ID page and paste it."]
+  ])('says a pasted code that did not pass (%s) in a plain line', async (_code, line) => {
+    daemon({ plus: BROWSER_PENDING }, { fails: { 'netEngine.plus.code': new Error(line) } })
+    await mount()
+    await click(button('Paste code'))
+    await typeCode('ABCD-EFGH')
+    await useCode()
+    expect(document.querySelector('[role="alert"]')?.textContent).toBe(line)
+  })
+
+  it('says when Plus refused a code the browser handed back, and the sign-in goes on', async () => {
+    const d = daemon({ plus: BROWSER_PENDING })
+    await mount()
+    await d.change({ plus: { ...BROWSER_PENDING, codeRejected: true } })
+    expect(text()).toContain("Mousse ID didn't accept that code. Show a new code on the Mousse ID page and paste it.")
+    expect(button('Paste code')).toBeTruthy()
+  })
+
+  it('keeps the typed-code card for an older Plus that gives no browser page', async () => {
+    daemon({ plus: PENDING })
+    await mount()
+    expect(host.querySelector('.engine-plus-code')?.textContent).toBe('WXYZ-1234')
+    expect(button('Paste code')).toBeUndefined()
+  })
+
+  it('says which account it linked to once approved', async () => {
+    const d = daemon({ plus: BROWSER_PENDING })
+    await mount()
+    await d.change({ plus: { ...LINKED, linkResult: 'approved', linkedAccount: 'ada@example.com' } })
+    expect(text()).toContain('Linked to ada@example.com')
+    await d.change({ plus: { ...LINKED, linkResult: 'approved' } })
+    expect(text()).not.toContain('Linked to')
+  })
+
+  it("shows the keyring line for a Plus key this computer couldn't save", async () => {
+    const line = "Couldn't save the Mousse ID key in the system keyring. Try again."
+    daemon({ plus: { configured: true, linked: false } }, { fails: { 'netEngine.plus.signIn': new Error(line) } })
+    await mount()
+    await click(button('Sign in with Mousse ID'))
+    expect(document.querySelector('[role="alert"]')?.textContent).toBe(line)
   })
 })

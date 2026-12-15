@@ -4,16 +4,17 @@
  * `clientType: 'bridge'`), a phone (no connection) and any other client do not, in lists, search, the
  * pushed lists stream, the phone API, activity and turn snapshots, the trash inventory and storage usage.
  */
-import { mkdtempSync, rmSync } from 'fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MousseMainService } from '../src/mms/MousseMainService'
 import { MmsListsSource } from '../src/mms/bridge/remote/MmsListsSource'
 import { MmsRemoteBackend } from '../src/mms/bridge/remote/MmsBackend'
 import { dispatchMethod, type HandlerContext } from '../src/mms/protocol/handlers'
 import type { ProtocolClientType } from '../src/mms/protocol/types'
 import { isLocalOnlyThread } from '../src/shared/threadLineage'
+import { threadSharing } from '../src/mms/data/localOnlyThreads'
 import { PullRequestThreadService } from '../src/mms/git/PullRequestThreadService'
 import type { Thread, ThreadSearchResult } from '../src/shared/types'
 
@@ -185,5 +186,58 @@ describe('private threads', () => {
       (new PullRequestThreadService({ threads: mms.threads, hidden } as never) as unknown as { threadsOf(identity: unknown): Array<{ id: string }> }).threadsOf(identity).map((entry) => entry.id).sort()
     expect(lookup()).toEqual([shared.id, secret.id].sort())
     expect(lookup((thread) => isLocalOnlyThread(thread, mms.threads.listAllThreads()))).toEqual([shared.id])
+  })
+
+  /**
+   * One check decides what other devices see (`threadSharing`): a subagent written before children carried the flag,
+   * whose private root is in the trash, a personal bot's thread, a private thread named in a blocked legacy trash row,
+   * and a thread whose record can't be read each answer as a thread that isn't there, on every path.
+   */
+  it('answers the same on every path for a thread below a trashed private root, a bot\'s thread and an unreadable one', async () => {
+    const { shared, secret, legacyChild } = seed()
+    await mms.trashThread(secret.id)
+    // Stored on its own, the older helper is still listed here after its root went to the trash.
+    expect(mms.threads.getThread(legacyChild.id)?.id).toBe(legacyChild.id)
+    const remote = as('bridge')
+
+    // The phone API: no snapshot of it.
+    const backend = new MmsRemoteBackend(mms)
+    expect(() => backend.snapshot(legacyChild.id)).toThrow()
+    expect(backend.snapshot(shared.id)).toBeTruthy()
+    // The lists another computer and a phone read.
+    expect(ids(((await remote('threads.list')) as { threads: Thread[] }).threads)).toEqual([shared.id])
+    expect(new MmsListsSource(mms).snapshot().threads.map((row) => row.id)).toEqual([shared.id])
+    expect(ids(((await as('gui')('threads.list')) as { threads: Thread[] }).threads)).toContain(legacyChild.id)
+
+    // A reference to a personal bot's thread, or to the child, resolves like one to an id that isn't there.
+    const bot = mms.threads.ensureExecutionThread('bot:b1', 'Alpha bot', undefined, undefined, { botOwned: true })
+    const resolve = async (threadId: string) => ((await remote('chatReferences.resolve', { reference: { kind: 'thread', threadId, title: 'x' } })) as { reference: unknown }).reference
+    expect(await resolve('never-there')).toBeNull()
+    expect(await resolve(bot.id)).toBeNull()
+    expect(await resolve(legacyChild.id)).toBeNull()
+
+    // A blocked legacy trash row names a private thread to this computer only; one for a shared thread is still told.
+    const trash = join(mms.getProfileHomeDir(), 'trash', 'threads')
+    mkdirSync(trash, { recursive: true })
+    writeFileSync(join(trash, 'index.json'), JSON.stringify([{ threadId: legacyChild.id }, { threadId: shared.id }]))
+    const diagnostics = async (caller: ProtocolClientType) =>
+      ((await as(caller)('threads.inventory')) as { migrationDiagnostics: Array<{ threadId?: string }> }).migrationDiagnostics.map((entry) => entry.threadId)
+    expect(await diagnostics('gui')).toEqual([legacyChild.id, shared.id])
+    expect(await diagnostics('bridge')).toEqual([shared.id])
+    expect(JSON.stringify(await remote('threads.inventory'))).not.toContain(legacyChild.id)
+
+    // A thread whose record can't be read is left out; the rest still come back.
+    const real = mms.threads.getThread.bind(mms.threads)
+    const read = vi.spyOn(mms.threads, 'getThread').mockImplementation((id) => {
+      if (id === shared.id) throw new SyntaxError('Unexpected token in meta.json')
+      return real(id)
+    })
+    try {
+      expect(threadSharing(mms.threads)(shared.id)).toBe('hidden')
+      const inventory = (await remote('threads.inventory')) as { lifecycles: Array<{ taskId: string }> }
+      expect(inventory.lifecycles.map((record) => record.taskId)).not.toContain(shared.id)
+    } finally {
+      read.mockRestore()
+    }
   })
 })

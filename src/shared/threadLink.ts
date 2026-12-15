@@ -1,3 +1,4 @@
+import { parseRef } from './ref'
 import { parseQualifiedId } from './threadRef'
 
 /**
@@ -26,12 +27,16 @@ export function threadLink(threadId: string): string {
   return `${THREAD_LINK_PREFIX}${threadId}`
 }
 
-/** The thread a `mousse://thread/<id>` link names, else null. */
+/**
+ * The thread a `mousse://thread/<id>` link names, else null: a plain id, `<node>:<id>`, or a reference
+ * (`cmp_<computer>:<id>`, `ref.ts`), which is opened through `resolve` (`refs.openThread`).
+ */
 export function parseThreadLink(href: string): string | null {
   const value = href.trim()
   if (value.slice(0, THREAD_LINK_PREFIX.length).toLowerCase() !== THREAD_LINK_PREFIX) return null
   const id = value.slice(THREAD_LINK_PREFIX.length).replace(/\/$/, '')
   if (THREAD_ID.test(id)) return id
+  if (parseRef(id)) return id
   const remote = parseQualifiedId(id)
   return remote && THREAD_ID.test(remote.id) ? id : null
 }

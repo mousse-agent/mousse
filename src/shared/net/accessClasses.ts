@@ -41,7 +41,6 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
   // ---------------------------------------------------------------- Net itself
   'net.info': 'view',
   'net.direct.endpoints': 'view',
-  'net.direct.webrtc.offer': 'view',
   // What this computer lets the caller do here: the caller's own access, read back.
   'bridge.access.mine': 'view',
   // What the account's authority recorded each device of the account is (a phone or a computer).

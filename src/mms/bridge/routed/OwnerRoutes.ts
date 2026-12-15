@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { accessPresetOf } from '../../../shared/net/accessPresets'
 import { isLocalOnlyThread } from '../../../shared/threadLineage'
-import { threadFolderIsLocalOnly } from '../../data/localOnlyThreads'
+import { otherComputersSee } from '../../data/localOnlyThreads'
 import { isAbsolute, win32 } from 'node:path'
 import { NetError, isBlobId, isId, type BlobId, type NodeId, type RpcArtifactRef } from '../../../shared/net'
 import { busyError, logBusy } from '../../../shared/net/busy'
@@ -1193,13 +1193,13 @@ export class OwnerRoutes {
   }
 
   /**
-   * A listed thread another of the user's computers may reach: never a private one (`Thread.localOnly`)
-   * or a personal bot's (`Thread.botOwned`), which answer as if they did not exist.
+   * A listed thread another of the user's computers may reach: never a private one (`Thread.localOnly`), one below a
+   * private one through its lineage, or a personal bot's (`Thread.botOwned`), which answer as if they did not exist.
    */
   private sharedThread(threadId: string): boolean {
     const { threads } = this.options.services
     const thread = threads.getThread(threadId)
-    return Boolean(thread) && !thread!.botOwned && !isLocalOnlyThread(thread!, threads.listAllThreads())
+    return Boolean(thread) && !thread!.botOwned && !isLocalOnlyThread(thread!, threads.listAllThreads()) && otherComputersSee(threads)(threadId, thread)
   }
 
   /**
@@ -1278,18 +1278,20 @@ export class OwnerRoutes {
     const { services } = this.options
     const threadKey = row.threadIds?.[0] ?? 'threadId'
     const threadId = params[threadKey]
+    // Absent, private, below a private one, or a personal bot's: each answers the same `not_found`, listed, in the trash
+    // or being deleted alike. Trash and deletion detail go only to a caller that could see the thread.
+    const see = otherComputersSee(services.threads)
     const known = (id: string): boolean => {
       if (this.sharedThread(id)) return true
-      // A trashed thread is not listed, but its inventory can be read; a private one stays unknown.
+      // A trashed thread is not listed, but its inventory can be read; a hidden one stays unknown.
       if (method !== 'threads.inventory') return false
-      const record = services.threads.lifecycleStore?.get(id)
-      return Boolean(record) && !threadFolderIsLocalOnly(record!.location, true)
+      return Boolean(services.threads.lifecycleStore?.get(id)) && see(id)
     }
     if (typeof threadId === 'string' && !known(threadId)) {
       // As this computer's own read says it: a thread whose delete is under way (not yet purged) may still be put back,
-      // so a window showing it waits instead of leaving it. A private one stays unknown.
+      // so a window showing it waits instead of leaving it. A hidden one stays unknown.
       const record = method === 'threads.get' ? services.threads.lifecycleStore?.get(threadId) : undefined
-      const deleting = Boolean(record) && record!.state !== 'active' && record!.state !== 'purged' && !threadFolderIsLocalOnly(record!.location, true)
+      const deleting = Boolean(record) && record!.state !== 'active' && record!.state !== 'purged' && see(threadId)
       throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId, ...(deleting ? { deleting: true } : {}) })
     }
     // Every other thread the call names must be one another computer may see as well.

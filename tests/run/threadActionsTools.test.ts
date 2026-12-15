@@ -108,6 +108,40 @@ describe('tools that act on other threads (SPEC §15.1)', () => {
     })
   })
 
+  describe('incognito chats (issue #3164)', () => {
+    it('an incognito chat\'s agent sends to and acts on only the threads of its own chat', async () => {
+      // As the orchestrator answers (`incognitoRootOf`): the chat a thread is or belongs to.
+      let rootOf: (threadId: string) => string | undefined = () => undefined
+      const { call, denied, threads, host } = await world({ incognitoRootOf: (threadId) => rootOf(threadId) })
+      rootOf = (threadId) => {
+        const meta = threads.get(threadId)
+        return meta?.incognito ? meta.lineage?.rootThreadId ?? meta.id : undefined
+      }
+      threads.set('caller', thread('caller', { localOnly: true, incognito: true, projectId: undefined }))
+      // A kept private thread would keep what it is sent.
+      threads.set('target', thread('target', { localOnly: true }))
+      for (const [name, args] of ACTING) {
+        const error = await denied(call(name, { ...args }))
+        expect(error!.code, name).toBe('mousse_scope_denied')
+        expect(error!.message, name).toMatch(/incognito chat/)
+      }
+      expect((await denied(call('thread_send', { threadId: 'target', content: 'hi', intent: 'note' })))!.message).toMatch(/incognito chat/)
+      // Another incognito chat is outside this one too.
+      threads.set('target', thread('target', { localOnly: true, incognito: true, projectId: undefined }))
+      expect((await denied(call('thread_send', { threadId: 'target', content: 'hi' })))!.message).toMatch(/incognito chat/)
+      expect(host.sendToThread).not.toHaveBeenCalled()
+      // A thread of its own chat is reached as before.
+      threads.set('target', thread('target', { localOnly: true, incognito: true, projectId: undefined, lineage: { parentThreadId: 'caller', rootThreadId: 'caller', relationship: 'subagent' } }))
+      expect((await call('thread_send', { threadId: 'target', content: 'hi' })).isError).toBeUndefined()
+      expect(host.sendToThread).toHaveBeenCalledTimes(1)
+      // The control: an ordinary private thread's agent still sends to another private thread.
+      threads.set('caller', thread('caller', { localOnly: true }))
+      threads.set('target', thread('target', { localOnly: true }))
+      expect((await call('thread_send', { threadId: 'target', content: 'hi' })).isError).toBeUndefined()
+      expect(host.sendToThread).toHaveBeenCalledTimes(2)
+    })
+  })
+
   describe('which threads they reach', () => {
     it('a call reaches the host with the caller as the actor, the call id, and a key scoped to the caller thread', async () => {
       const { call, host, runs } = await world()

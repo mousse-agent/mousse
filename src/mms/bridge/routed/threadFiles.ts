@@ -23,11 +23,25 @@ import {
 import { isStageId, ROUTED_STAGE_DISK_RESERVE_BYTES } from '../../../shared/bridge/routed'
 import { stageNoRoomText } from '../../../shared/net/errors'
 import { DomainRpcError } from '../../protocol/domainRegistry'
+import { removeOwnedEntry, type RemoveOwnedResult } from '../../data/removeOwnedEntry'
 import { looksLikeSvg, readBotFilePage, type BotFilePage } from '../remote/botFiles'
 
 /** `<temp>/mousse-attachments`, where every thread's attached files are kept. */
 export function threadAttachmentsRoot(temp = tmpdir()): string {
   return join(temp, THREAD_ATTACHMENTS_FOLDER)
+}
+
+/**
+ * Removes a thread's attachment folder (`<temp>/mousse-attachments/<threadId>`) with all it holds: the thread was deleted
+ * for good. The service owns this, not the window that pasted the files: a delete can run with no window open (an
+ * incognito chat's after a crash), and the service writes and reads the same folder (`keepThreadFiles`,
+ * `thread.attachedFile`). Nothing happens when there is none; a failure throws, so the delete tries again.
+ */
+export async function removeThreadAttachments(threadId: string, temp = tmpdir()): Promise<RemoveOwnedResult> {
+  // An id that cannot name a folder there (a workflow agent's) never had one.
+  if (!THREAD_ATTACHMENTS_THREAD.test(threadId) || threadId === '.' || threadId === '..') return { result: 'absent' }
+  // Never outside the temporary folder, whatever links are on the way (`removeOwnedEntry`).
+  return removeOwnedEntry(temp, join(threadAttachmentsRoot(temp), threadId))
 }
 
 /**

@@ -36,7 +36,7 @@ import { PROJECT_SHELL_AGENT_ID } from '../../src/shared/types'
 import { qualifyId } from '../../src/shared/threadRef'
 import { fakeShells, type Spawned } from '../net/bridge/routed/terminalFixture'
 import { cleanupAll as cleanupV1, linked } from '../net/bridge/routed/routerFixture'
-import { fakeLink, type CrossedMessage } from './fakeLink'
+import { fakeLink, type CrossedMessage, sayHello } from './fakeLink'
 import { mousseVersion } from '../../src/mms/appVersion'
 import { remoteUpdatesFor } from '../../src/mms/updates/remoteUpdates'
 import { accessPreset } from '../../src/shared/net/accessPresets'
@@ -559,6 +559,8 @@ describe('Bridge over an engine session, v1 off', () => {
     }).localId
     const link = fakeLink({ ownerOnCaller: newId('node'), callerOnOwner: localId, grant, endpoint })
     await owner.netEngine.attach(link.inbound)
+    // Its plain hello first: the owner serves nothing else on the connection before it.
+    await sayHello(link.outbound)
     return link
   }
 

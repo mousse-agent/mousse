@@ -115,6 +115,8 @@ interface ThreadMeta {
   native?: ThreadNativeHelper
   /** See `Thread.localOnly`. Written only with the first `meta.json`. */
   localOnly?: true
+  /** See `Thread.incognito`. Written only with the first `meta.json`, always with `localOnly`. */
+  incognito?: true
   /** See `Thread.botOwned`. */
   botOwned?: true
   /** See `Thread.automationManager`. */
@@ -1401,6 +1403,8 @@ export class ThreadDataStore extends EventEmitter {
       native?: ThreadNativeHelper
       /** See `Thread.localOnly`. */
       localOnly?: boolean
+      /** See `Thread.incognito`: also private, and never in a project. */
+      incognito?: boolean
       /** See `Thread.expiresAt`; checked by the caller. */
       expiresAt?: string
       expiryStopsRun?: boolean
@@ -1437,7 +1441,12 @@ export class ThreadDataStore extends EventEmitter {
     if (opts?.scheduledJobId) meta.scheduledJobId = opts.scheduledJobId
     if (opts?.runsOn) meta.runsOn = structuredClone(opts.runsOn)
     if (opts?.native) meta.native = structuredClone(opts.native)
-    if (opts?.localOnly === true) meta.localOnly = true
+    if (opts?.localOnly === true || opts?.incognito === true) meta.localOnly = true
+    if (opts?.incognito === true) {
+      // A throwaway chat lives in no project: its delete takes everything it made (`Thread.incognito`).
+      if (projectId) throw new Error('An incognito thread has no project')
+      meta.incognito = true
+    }
     if (opts?.expiresAt) meta.expiresAt = opts.expiresAt
     if (opts?.expiresAt && opts.expiryStopsRun === true) meta.expiryStopsRun = true
     if (opts?.worktreeStart) {

@@ -7,7 +7,7 @@
 import { act, createElement, useRef } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { HOVER_REST_MS, KEEP_OUT_PX, SETTLE_MS, sectionAt, useSectionFocus, type SidebarSection } from '../../src/renderer/components/threadsSidebarSectionFocus'
+import { HOVER_REST_MS, KEEP_OUT_PX, SETTLE_MS, sectionAt, useSectionFocus, useWorkingCrowded, useWorkingPeek, LIST_PEEK_PX, WORKING_PEEK_PX, type SidebarSection } from '../../src/renderer/components/threadsSidebarSectionFocus'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -158,4 +158,90 @@ it('reads a row’s section only on a thread row', () => {
   expect(sectionAt($('list-row'), 500, null)).toBe('list')
   expect(sectionAt($('work-row'), 500, null)).toBe('working')
   expect(sectionAt($('list-gap'), 500, null)).toBeNull()
+})
+
+// The Working section takes part only when it holds more threads than it shows at rest (35% of the window): with every
+// thread already shown there is nothing to grow for, and shrinking it would only cut a row in half.
+function Crowded({ open = true }: { open?: boolean }) {
+  const aside = useRef<HTMLElement>(null)
+  const { crowded, full } = useWorkingCrowded(aside, open)
+  return createElement('aside', { ref: aside, 'data-crowded': String(crowded), 'data-full': String(full) },
+    createElement('section', { className: 'threads-sidebar-working', id: 'crowd-section' },
+      createElement('div', { className: 'threads-sidebar-heading' }, 'Working · 2'),
+      createElement('div', { className: 'threads-sidebar-working-scroll', id: 'crowd-scroll' })))
+}
+
+function measureCrowded(rowsHeight: number, open = true) {
+  const scrollHeight = vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (this: HTMLElement) { return this.id === 'crowd-scroll' ? rowsHeight : 0 })
+  // The section shows a 32px heading and padding over 100px of its rows.
+  const offsetHeight = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) { return this.id === 'crowd-section' ? 132 : 0 })
+  const clientHeight = vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(function (this: HTMLElement) { return this.id === 'crowd-scroll' ? 100 : 0 })
+  act(() => root.render(createElement(Crowded, { open })))
+  act(() => { window.dispatchEvent(new Event('resize')) })
+  return { crowded: () => aside().getAttribute('data-crowded'), restore: () => { scrollHeight.mockRestore(); offsetHeight.mockRestore(); clientHeight.mockRestore() } }
+}
+
+it('leaves a Working section that shows all its threads alone, and resizes one that hides some', () => {
+  window.innerHeight = 800 // a resting Working section shows 280px
+  const two = measureCrowded(2 * 52)
+  expect(two.crowded()).toBe('false')
+  two.restore()
+  // Its heading and padding count: rows that fit 280px alone, but not beside them, hide a row.
+  const nearly = measureCrowded(270)
+  expect(nearly.crowded()).toBe('true')
+  nearly.restore()
+  const many = measureCrowded(8 * 52)
+  expect(many.crowded()).toBe('true')
+  // Grown, it slides to exactly its rows' end: heading and padding plus every row.
+  expect(aside().getAttribute('data-full')).toBe(String(32 + 8 * 52))
+  many.restore()
+})
+
+it('measures again when the window changes height, and not while Working is closed', () => {
+  window.innerHeight = 800
+  const rows = measureCrowded(4 * 52)
+  expect(rows.crowded()).toBe('false')
+  act(() => { window.innerHeight = 500; window.dispatchEvent(new Event('resize')) })
+  expect(rows.crowded()).toBe('true')
+  rows.restore()
+  const closed = measureCrowded(8 * 52, false)
+  expect(closed.crowded()).toBe('false')
+  closed.restore()
+})
+
+// While the list is in use, a crowded Working section shrinks only as far as the list needs: a short list beside it
+// would otherwise leave an empty gap between its last thread and Working.
+function Peek() {
+  const aside = useRef<HTMLElement>(null)
+  const { peek, reach } = useWorkingPeek(aside, true)
+  return createElement('aside', { ref: aside, 'data-peek': String(peek), 'data-reach': String(reach) },
+    createElement('div', { className: 'threads-sidebar-scroll', id: 'peek-list' }),
+    createElement('section', { className: 'threads-sidebar-working', id: 'peek-section' }))
+}
+
+function measurePeek(listRowsHeight: number) {
+  // The list starts at 100px and Working ends at 800px: 700px for the two to share.
+  const box = (top: number, bottom: number) => ({ top, bottom, left: 0, right: 300, width: 300, height: bottom - top, x: 0, y: top, toJSON: () => ({}) })
+  const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    return this.id === 'peek-list' ? box(100, 400) : this.id === 'peek-section' ? box(500, 800) : box(0, 0)
+  })
+  const rows = vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (this: HTMLElement) { return this.id === 'peek-list' ? listRowsHeight : 0 })
+  act(() => root.render(createElement(Peek)))
+  act(() => { window.dispatchEvent(new Event('resize')) })
+  return { peek: () => aside().getAttribute('data-peek'), restore: () => { rect.mockRestore(); rows.mockRestore() } }
+}
+
+it('shrinks a crowded Working section only as far as the list needs, between a one-row peek and its resting height', () => {
+  window.innerHeight = 1000 // Working rests at 350px
+  const long = measurePeek(2000)
+  expect(long.peek()).toBe(String(WORKING_PEEK_PX))
+  // Grown, Working aims at the span less the list's one-row peek, where it will really stop.
+  expect(aside().getAttribute('data-reach')).toBe(String(700 - LIST_PEEK_PX))
+  long.restore()
+  const short = measurePeek(150) // three rows: 550px spare, more than Working shows at rest
+  expect(short.peek()).toBe('350')
+  short.restore()
+  const middle = measurePeek(450) // 250px left beside the list's rows
+  expect(middle.peek()).toBe('250')
+  middle.restore()
 })

@@ -10,8 +10,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
 const { EngineDevicesSection } = await import('../../src/renderer/components/netEngine/EngineDevicesSection')
-const { MousseIdAccount } = await import('../../src/renderer/components/MousseIdAccount')
-const { useMousseIdStore } = await import('../../src/renderer/stores/mousseIdStore')
 const { SERVICE_ANSWERED_LATE, SERVICE_STOPPED_ANSWERING } = await import('../../src/shared/errors')
 const { useAppStore } = await import('../../src/renderer/stores/appStore')
 const { NO_COMPUTERS, useComputersStore } = await import('../../src/renderer/lib/computers')
@@ -69,7 +67,6 @@ beforeEach(() => {
   daemon.finishError = undefined
   daemon.enabled = true
   daemon.initError = undefined
-  useMousseIdStore.setState({ runtimeOrigin: '' })
   // Settings shows only once the window's profile is bound; before that nothing reads the computers.
   useAppStore.setState({ profileReady: true })
   host = document.createElement('div')
@@ -128,96 +125,5 @@ describe('Settings → Devices', () => {
     await click(host.querySelector<HTMLElement>('[role="switch"][aria-label="Networking"]')!)
     expect(called('netEngine.disable')).toHaveLength(1)
     expect(called('net.disable')).toHaveLength(1)
-  })
-
-  it('a computer removed from your devices is told signing in adds it back, not that it is reconnecting', async () => {
-    daemon.error = 'bad_delegation'
-    daemon.removed = true
-    daemon.plus = { configured: true, connected: false, email: 'me@example.com' }
-    useMousseIdStore.setState({ runtimeOrigin: 'https://id.example' })
-    await act(async () => root.render(createElement(MousseIdAccount, { onSetUp: () => undefined, lapsed: true })))
-    await flush()
-    expect(host.textContent).toContain('This computer was removed from your devices. Sign in to add it back.')
-    expect(host.textContent).not.toContain('Reconnecting')
-    expect([...host.querySelectorAll('button')].map((button) => button.textContent)).toContain('Sign in')
-  })
-
-  it('a computer whose devices list was folded into the account’s one list is told to sign in again to join it', async () => {
-    daemon.plus = { configured: false, connected: false, reason: 'list_merged' }
-    useMousseIdStore.setState({ runtimeOrigin: 'https://id.example' })
-    await act(async () => root.render(createElement(MousseIdAccount, { onSetUp: () => undefined })))
-    await flush()
-    expect(host.textContent).toContain('Your devices are now on one list. Sign in again to join it.')
-    expect([...host.querySelectorAll('button')].map((button) => button.textContent)).toContain('Sign in')
-  })
-
-  it('a sign-in refused because the account keeps its devices list on another computer says so in plain words', async () => {
-    daemon.plus = { configured: false, connected: false }
-    // As the daemon's refusal reaches the window: code, message and details.
-    daemon.finishError = { code: 'conflict', message: 'The same identifier was used with different content.', details: { reason: 'account_network_kept' } }
-    useMousseIdStore.setState({ runtimeOrigin: 'https://id.example' })
-    const open = vi.spyOn(window, 'open').mockImplementation(() => null)
-    await act(async () => root.render(createElement(MousseIdAccount, { onSetUp: () => undefined })))
-    await flush()
-    await act(async () => [...host.querySelectorAll('button')].find((button) => button.textContent === 'Sign in')!.click())
-    await flush()
-    open.mockRestore()
-    const alert = host.querySelector('[role="alert"]')?.textContent ?? ''
-    expect(alert).toContain('Your Mousse ID already has a devices list on another computer.')
-    expect(alert).toContain('can’t join that list without leaving them')
-    expect(alert).not.toMatch(/binding|identifier/i)
-  })
-
-  /** Signs in from the account row and returns the alert it shows. */
-  const signInAlert = async (): Promise<HTMLElement | null> => {
-    daemon.plus = daemon.plus ?? { configured: false, connected: false }
-    useMousseIdStore.setState({ runtimeOrigin: 'https://id.example' })
-    const open = vi.spyOn(window, 'open').mockImplementation(() => null)
-    await act(async () => root.render(createElement(MousseIdAccount, { onSetUp: () => undefined })))
-    await flush()
-    await act(async () => [...host.querySelectorAll('button')].find((button) => button.textContent === 'Sign in')!.click())
-    await flush()
-    open.mockRestore()
-    return host.querySelector<HTMLElement>('[role="alert"]')
-  }
-
-  it('a sign-in whose call to the background service lost its connection says the service stopped answering', async () => {
-    // As main answers a platform request whose connection to the service dropped.
-    daemon.finishError = { code: 'service_connection_lost', message: SERVICE_STOPPED_ANSWERING }
-    expect((await signInAlert())?.textContent).toBe(SERVICE_STOPPED_ANSWERING)
-  })
-
-  it('turning networking on for sign-in tells a slow service apart from a dropped one', async () => {
-    daemon.enabled = false
-    daemon.initError = { code: 'service_timeout', message: SERVICE_ANSWERED_LATE }
-    expect((await signInAlert())?.textContent).toBe(`Couldn’t turn on networking: ${SERVICE_ANSWERED_LATE}`)
-  })
-
-  it('a generic failure shows its words with the reference in the tooltip, and Copy copies both', async () => {
-    const message = 'Something went wrong. Please try again or report this error. Reference: 0d6c1c1e-4a5b-4f43-9d6e-1b2c3d4e5f60'
-    daemon.finishError = { code: 'platform_request_failed', message }
-    const writeText = vi.fn(async () => undefined)
-    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
-    const alert = await signInAlert()
-    expect(alert?.textContent).toContain('Something went wrong. Please try again or report this error.')
-    expect(alert?.querySelector('[title*="0d6c1c1e"]')).not.toBeNull()
-    const copy = alert!.querySelector<HTMLButtonElement>('button[aria-label="Copy error"]')!
-    await act(async () => copy.click())
-    expect(writeText).toHaveBeenCalledWith(message)
-    expect(copy.textContent).toBe('Copied')
-  })
-
-  it('a disconnected account can be signed out, so signing in to a different one is never stuck', async () => {
-    daemon.plus = { configured: true, connected: false, email: 'me@example.com' }
-    useMousseIdStore.setState({ runtimeOrigin: 'https://id.example' })
-    await act(async () => root.render(createElement(MousseIdAccount, { onSetUp: () => undefined })))
-    await flush()
-    expect(host.textContent).toContain('Disconnected')
-    const buttons = [...host.querySelectorAll('button')]
-    expect(buttons.map((button) => button.textContent)).toEqual(expect.arrayContaining(['Sign out', 'Sign in']))
-    request.mockClear()
-    await act(async () => buttons.find((button) => button.textContent === 'Sign out')!.click())
-    await flush()
-    expect(request.mock.calls.map(([method]) => method)).toContain('net.plus.disconnect')
   })
 })

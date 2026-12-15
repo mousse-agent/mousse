@@ -14,6 +14,9 @@ import { useEffect, useRef, useState, type RefObject } from 'react'
 
 export type SidebarSection = 'working' | 'list'
 
+/** The open Working section's height at rest, as a share of the window (`max-height: 35vh`, threads-sidebar.css). */
+export const WORKING_REST_SHARE = 0.35
+
 export const HOVER_REST_MS = 140
 export const SETTLE_MS = 320
 export const KEEP_OUT_PX = 28
@@ -32,6 +35,82 @@ export function sectionAt(target: Element | null, y: number, heading: Element | 
   if (row.closest('.threads-sidebar-working')) return 'working'
   if (row.closest('.threads-sidebar-scroll')) return 'list'
   return null
+}
+
+/**
+ * The open Working section's full height in `aside` (heading, padding and every row), and whether it holds more
+ * threads than it shows at rest. Only then is there anything to resize for: a Working section that already shows every
+ * thread neither grows (nothing more to show) nor shrinks (it would cut a row in half to save a few pixels the list does
+ * not need). Grown, it slides to exactly that full height (`--working-full`), so the slide ends where its rows end
+ * instead of stopping short on the way to a cap above them. Null full height while Working is closed.
+ */
+export function useWorkingCrowded(asideRef: RefObject<HTMLElement | null>, open: boolean): { crowded: boolean; full: number | null } {
+  const [room, setRoom] = useState<{ crowded: boolean; full: number | null }>({ crowded: false, full: null })
+  useEffect(() => {
+    const aside = asideRef.current
+    const section = aside?.querySelector<HTMLElement>('.threads-sidebar-working')
+    const scroll = section?.querySelector<HTMLElement>('.threads-sidebar-working-scroll')
+    const keep = (crowded: boolean, full: number | null) =>
+      setRoom((last) => (last.crowded === crowded && last.full === full ? last : { crowded, full }))
+    if (!open || !section || !scroll) { keep(false, null); return }
+    // What sits around the rows (heading, padding) plus the rows' full height, which does not change with the
+    // section's cap, so growing it never ends its own reason to grow.
+    const measure = () => {
+      const full = Math.ceil(section.offsetHeight - scroll.clientHeight + scroll.scrollHeight)
+      keep(full > window.innerHeight * WORKING_REST_SHARE, full)
+    }
+    measure()
+    const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(measure) : null
+    for (const child of Array.from(scroll.children)) observer?.observe(child)
+    window.addEventListener('resize', measure)
+    return () => {
+      observer?.disconnect()
+      window.removeEventListener('resize', measure)
+    }
+  }, [asideRef, open])
+  return room
+}
+
+/** The least a shrunk Working section keeps: its heading and about one row (threads-sidebar.css, `--working-peek`). */
+export const WORKING_PEEK_PX = 116
+/** The least the list keeps while Working is grown (threads-sidebar.css, `min-height` of the list). */
+export const LIST_PEEK_PX = 72
+
+/**
+ * How far the two sections may slide in `aside`, from the span from the list's top to Working's foot, which does not
+ * change as they trade height (nor do the list's rows), so the values hold still while they slide:
+ * - `peek`: how tall Working stays while the list is in use, only as short as the list needs. A list that shows all
+ *   its threads leaves it at its resting height, and one that needs part of it takes only that part, so the shrink
+ *   never opens an empty gap between the list's last thread and Working.
+ * - `reach`: the most Working can take while grown, leaving the list its one-row peek. Its slide aims there, not past
+ *   it, so it runs its whole length and eases out instead of hitting the list mid-slide.
+ * Null while there is nothing to measure (`enabled` false).
+ */
+export function useWorkingPeek(asideRef: RefObject<HTMLElement | null>, enabled: boolean): { peek: number | null; reach: number | null } {
+  const [room, setRoom] = useState<{ peek: number | null; reach: number | null }>({ peek: null, reach: null })
+  useEffect(() => {
+    const aside = asideRef.current
+    const section = aside?.querySelector<HTMLElement>('.threads-sidebar-working')
+    const list = aside?.querySelector<HTMLElement>('.threads-sidebar-scroll')
+    const keep = (peek: number | null, reach: number | null) =>
+      setRoom((last) => (last.peek === peek && last.reach === reach ? last : { peek, reach }))
+    if (!enabled || !aside || !section || !list) { keep(null, null); return }
+    const measure = () => {
+      const shared = section.getBoundingClientRect().bottom - list.getBoundingClientRect().top
+      const rest = window.innerHeight * WORKING_REST_SHARE
+      keep(Math.round(Math.min(rest, Math.max(WORKING_PEEK_PX, shared - list.scrollHeight))), Math.floor(shared - LIST_PEEK_PX))
+    }
+    measure()
+    const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(measure) : null
+    observer?.observe(aside)
+    for (const child of Array.from(list.children)) observer?.observe(child)
+    window.addEventListener('resize', measure)
+    return () => {
+      observer?.disconnect()
+      window.removeEventListener('resize', measure)
+    }
+  }, [asideRef, enabled])
+  return room
 }
 
 /**

@@ -7,6 +7,9 @@ import {
   rmSync,
   writeFileSync
 } from 'node:fs'
+import type { ComputerIdentity } from '../identity/computer'
+import { helloProofPort } from './helloProof'
+import { EngineComputers } from './computers'
 import { connect as netConnect, createServer as createNetServer, type Socket } from 'node:net'
 import { hostname, networkInterfaces } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
@@ -123,6 +126,7 @@ import { needsUpdate, readVersionRefusals, refusalMayChange, sameRefusals, type 
 import { atomicWriteJsonSync } from '../data/AtomicFs'
 import { automatic, handedRoutes, loopbackClass, privateRoute } from './routes'
 import { EnginePeerStore, isServingState, type EnginePeerRow } from './store'
+import type { NetDatabase } from '../net/store/database'
 import { readTicket } from './ticket'
 import { SshAdd } from './ssh/add'
 import { removeRequestsOf, type PrepareEngine } from './ssh/prepare'
@@ -367,6 +371,8 @@ export class NetEngineService implements EngineDirectoryPort {
       installationHome?: string
       profileId: string
       net: NetService
+      /** This computer's key and id, which prove it in each hello (`computerProof.ts`). Absent: plain hellos only. */
+      computer?: ComputerIdentity
       bridge(): BridgeProfileService | undefined
       setPhoneBotAccess?(node: NodeId, enabled: boolean): void
       /** The name this computer gives itself in `hello` and when it bootstraps an identity. */
@@ -381,6 +387,9 @@ export class NetEngineService implements EngineDirectoryPort {
       loginStart?: LoginStartQuestion
     }
   ) {
+    // Start as a new computer: every live connection was proven under the old id. The helper starts again, so each
+    // connection goes, and every peer meets the new id through a fresh hello.
+    options.computer?.onReset(() => void this.restartHelper())
     this.statuses.onChange((node, status, before) => {
       this.callBackWhenIn(node, status, before)
       this.tellBridge(node, status, before)
@@ -511,7 +520,7 @@ export class NetEngineService implements EngineDirectoryPort {
 
   private async savePlusAddress(text: string): Promise<void> {
     if (plusUrlFromEnvironment())
-      throw new NetError('bad_request', 'MOUSSE_NET_PLUS_URL sets the Plus address on this computer.', {
+      throw new NetError('bad_request', 'MOUSSE_NET_PLUS_URL sets the Mousse ID address on this computer.', {
         details: { reason: 'plus_address_from_environment' }
       })
     const typed = text.trim()
@@ -612,6 +621,7 @@ export class NetEngineService implements EngineDirectoryPort {
           }
         : {}),
       devices: this.devices(),
+      ...(this.computerConflicts().length ? { computerConflicts: this.computerConflicts() } : {}),
       approvals: this.started?.pairing.pendingApprovals() ?? [],
       ...(this.started?.access.pending().length ? { accessAsks: this.started.access.pending() } : {}),
       ...(this.routes().length ? { routes: this.routes() } : {}),
@@ -2349,6 +2359,9 @@ export class NetEngineService implements EngineDirectoryPort {
             ? rt.policy.get(node)
             : DEFAULT_LEVEL
       )
+    const proof = this.options.computer
+      ? helloProofPort({ identity: this.options.computer, peers, endpoint: () => this.helperIdentity() })
+      : undefined
     const sessions: EngineSessions = new EngineSessions({
       name: () => this.selfName(),
       host: {
@@ -2406,6 +2419,7 @@ export class NetEngineService implements EngineDirectoryPort {
           if (deviceKind === 'phone' && !knownPhone) this.options.bridge()?.peers.changed()
         },
         isPhone: (caller) => this.phoneBotChoice(caller.node) !== undefined,
+        proof,
         features: () => access.features(),
         access: {
           open: (caller, connection, channel) => access.opened(caller.node, connection, channel),
@@ -2419,7 +2433,8 @@ export class NetEngineService implements EngineDirectoryPort {
         verify: (stream, _record, _snapshot, client) => this.verifyIngest(stream, client),
         features: () => access.features(),
         // Said in each hello, so the other computer knows what this one runs even when it never asks (`net.info`).
-        about: () => ({ version: mousseVersion(), platform: process.platform, arch: process.arch })
+        about: () => ({ version: mousseVersion(), platform: process.platform, arch: process.arch }),
+        proof
       },
       hooks: {
         // The bridge hears of the computer coming and going from its status (`tellBridge`), not from here.
@@ -2926,7 +2941,7 @@ export class NetEngineService implements EngineDirectoryPort {
   }
 
   /** Saves a pairing (the end of the ceremony in later slices; tests pair directly). */
-  pair(row: Omit<EnginePeerRow, 'localId' | 'pairedAt'> & { localId?: NodeId }): EnginePeerRow {
+  pair(row: Omit<EnginePeerRow, 'localId' | 'pairedAt' | 'ownEnrollment'> & { localId?: NodeId }): EnginePeerRow {
     const saved = this.require().peers.add({ ...row, pairedAt: Date.now() })
     // A connection the pairing brought up before it was recorded (a join's) attaches now.
     this.helper?.claim(saved.endpoint)
@@ -3369,6 +3384,32 @@ export class NetEngineService implements EngineDirectoryPort {
   private require(): Started {
     if (!this.started) throw new NetError('disabled')
     return this.started
+  }
+
+  /**
+   * The join of computer ids and pairings (`EngineComputers`) while the engine runs: references resolve through it
+   * (`refs/threadRefs.ts`). Undefined while networking is off.
+   */
+  computers(): EngineComputers | undefined {
+    if (this.started) return new EngineComputers(this.started.peers)
+    // Off: the pairings as stored, when networking's storage is open, so a reference still names its computer (each
+    // offline). Storage is never opened for this.
+    const db = this.options.net.openedRuntime?.()?.db
+    if (!db) return undefined
+    if (this.storedPeers?.db !== db) this.storedPeers = { db, peers: new EnginePeerStore(db) }
+    return new EngineComputers(this.storedPeers.peers)
+  }
+  private storedPeers?: { db: NetDatabase; peers: EnginePeerStore }
+
+  /** Computers proven from two endpoints at once (`EngineComputers.conflicts`), for Devices. */
+  private computerConflicts(): NonNullable<NetEngineStatus['computerConflicts']> {
+    return this.started ? new EngineComputers(this.started.peers).conflicts() : []
+  }
+
+  /** This computer's endpoint while its helper runs (the helper's `hello` names it). */
+  private helperIdentity(): string | undefined {
+    const identity = this.helper?.info.identity
+    return typeof identity === 'string' && identity ? identity : undefined
   }
 
   private callerOf(connection: EngineConnection): EngineCaller {

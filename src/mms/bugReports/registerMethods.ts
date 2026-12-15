@@ -2,6 +2,7 @@ import { BUG_REPORT_BODY_MAX, BUG_REPORT_TITLE_MAX, type BugReportDraft, type Bu
 import { DomainRpcError, domainObject, type DomainHandlerRegistry } from '../protocol/domainRegistry'
 import type { HandlerContext } from '../protocol/handlers'
 import { BugReportError, type BugReportService } from './BugReportService'
+import { KEYS } from '../../shared/bridge/refDeclarations'
 
 export const BUG_REPORTS_CAPABILITY = 'bugReports.v1'
 
@@ -54,7 +55,7 @@ export function registerBugReportMethods(domains: DomainHandlerRegistry, domainF
     return domainFor(binding.profileId)
   }
   domains.register({
-    method: 'bugReports.draft', scope: 'profile', capability: BUG_REPORTS_CAPABILITY,
+    method: 'bugReports.draft', refs: KEYS, scope: 'profile', capability: BUG_REPORTS_CAPABILITY,
     validate: (params) => {
       const p = domainObject(params ?? {}, ['profileId', 'source', 'app', 'view'])
       for (const key of ['app', 'view'] as const) if (p[key] !== undefined && (typeof p[key] !== 'string' || (p[key] as string).length > 200)) throw new DomainRpcError('invalid_params', `${key} must be short text`)
@@ -73,7 +74,7 @@ export function registerBugReportMethods(domains: DomainHandlerRegistry, domainF
     }
   })
   domains.register({
-    method: 'bugReports.file', scope: 'profile', capability: BUG_REPORTS_CAPABILITY,
+    method: 'bugReports.file', refs: KEYS, scope: 'profile', capability: BUG_REPORTS_CAPABILITY,
     validate: (params) => {
       const p = domainObject(params ?? {}, ['profileId', 'draft'])
       return { ...p, draft: draftOf(p.draft) }
@@ -86,7 +87,7 @@ export function registerBugReportMethods(domains: DomainHandlerRegistry, domainF
     }
   })
   domains.register({
-    method: 'bugReports.list', scope: 'profile', capability: BUG_REPORTS_CAPABILITY,
+    method: 'bugReports.list', refs: KEYS, scope: 'profile', capability: BUG_REPORTS_CAPABILITY,
     validate: (params) => domainObject(params ?? {}, ['profileId']),
     async handle(context, _params, binding) {
       fromWindow(context)
@@ -96,7 +97,7 @@ export function registerBugReportMethods(domains: DomainHandlerRegistry, domainF
     }
   })
   domains.register({
-    method: 'bugReports.revoke', scope: 'profile', capability: BUG_REPORTS_CAPABILITY,
+    method: 'bugReports.revoke', refs: KEYS, scope: 'profile', capability: BUG_REPORTS_CAPABILITY,
     validate: (params) => {
       const p = domainObject(params ?? {}, ['profileId', 'number'])
       if (typeof p.number !== 'number' || !Number.isInteger(p.number) || p.number < 1) throw new DomainRpcError('invalid_params', 'An issue number is required.')
@@ -110,7 +111,7 @@ export function registerBugReportMethods(domains: DomainHandlerRegistry, domainF
     }
   })
   domains.register({
-    method: 'bugReports.pending', scope: 'profile', capability: BUG_REPORTS_CAPABILITY,
+    method: 'bugReports.pending', refs: KEYS, scope: 'profile', capability: BUG_REPORTS_CAPABILITY,
     validate: (params) => domainObject(params ?? {}, ['profileId']),
     async handle(context, _params, binding) {
       fromWindow(context)
@@ -118,7 +119,7 @@ export function registerBugReportMethods(domains: DomainHandlerRegistry, domainF
     }
   })
   domains.register({
-    method: 'bugReports.answer', scope: 'profile', capability: BUG_REPORTS_CAPABILITY,
+    method: 'bugReports.answer', refs: KEYS, scope: 'profile', capability: BUG_REPORTS_CAPABILITY,
     validate: (params) => {
       const p = domainObject(params ?? {}, ['profileId', 'id', 'file', 'draft'])
       if (typeof p.id !== 'string' || !p.id || p.id.length > 128) throw new DomainRpcError('invalid_params', 'A report id is required.')

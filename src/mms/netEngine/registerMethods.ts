@@ -14,6 +14,7 @@ import {
 import { DomainRpcError, type DomainHandlerRegistry } from '../protocol/domainRegistry'
 import type { NetEngineService } from './NetEngineService'
 import type { SshRemote } from './ssh/remote'
+import { KEYS } from '../../shared/bridge/refDeclarations'
 
 /** The string fields each method needs. */
 const NEEDS: Partial<Record<NetEngineLocalMethod, string[]>> = {
@@ -22,6 +23,7 @@ const NEEDS: Partial<Record<NetEngineLocalMethod, string[]>> = {
   'netEngine.phoneBots.set': ['node'],
   'netEngine.join': ['ticket'],
   'netEngine.join.code': ['invitation', 'code'],
+  'netEngine.plus.code': ['code'],
   'netEngine.retry': ['node'],
   'netEngine.remove': ['node'],
   'netEngine.address.add': ['node', 'address'],
@@ -51,6 +53,7 @@ const NEEDS: Partial<Record<NetEngineLocalMethod, string[]>> = {
   'netEngine.access.answer': ['node', 'request'],
   'netEngine.access.let': ['node'],
   'netEngine.versionNotice.claim': ['node'],
+  'netEngine.accountPhoneNotice.claim': ['id'],
   'netEngine.invite.code': ['invitation'],
   'netEngine.join.direct': ['address', 'code'],
   'netEngine.join.direct.cancel': ['join'],
@@ -126,6 +129,8 @@ function validate(method: NetEngineLocalMethod, params: unknown): Record<string,
     throw new DomainRpcError('bad_request', `${method} needs start`)
   if (method === 'netEngine.plusAddress' && (typeof fields.address !== 'string' || fields.address.length > 2048))
     throw new DomainRpcError('bad_request', `${method} takes address as text (empty clears it)`)
+  if (method === 'netEngine.plus.code' && String(fields.code).length > 64)
+    throw new DomainRpcError('bad_request', `${method}: code too long`)
   if (method === 'netEngine.workOnThreads' && typeof fields.enabled !== 'boolean')
     throw new DomainRpcError('bad_request', `${method} needs enabled`)
   if (method === 'netEngine.invite' && fields.kind !== undefined && fields.kind !== 'link' && fields.kind !== 'direct')
@@ -206,7 +211,7 @@ export function registerNetEngineMethods(
 ): void {
   for (const method of NET_ENGINE_LOCAL_METHODS)
     registry.register({
-      method,
+      method, refs: KEYS,
       scope: 'profile',
       capability: NET_LOCAL_CAPABILITY,
       requiredCapabilities: [NET_LOCAL_CAPABILITY],
@@ -302,6 +307,9 @@ export function registerNetEngineMethods(
               return await engine.plus.signIn()
             case 'netEngine.plus.cancel':
               await engine.plus.cancelSignIn()
+              return engine.status()
+            case 'netEngine.plus.code':
+              await engine.plus.submitCode(p.code)
               return engine.status()
             case 'netEngine.plus.refresh':
               await engine.plus.refresh()
@@ -406,6 +414,8 @@ export function registerNetEngineMethods(
             case 'netEngine.keyNotice.dismiss':
               engine.dismissKeyNotice()
               return engine.status()
+            case 'netEngine.accountPhoneNotice.claim':
+              return engine.plus.account.claimNotice(p.id)
             case 'netEngine.versionNotice.claim':
               if (typeof p.since !== 'number' || !Number.isFinite(p.since))
                 throw new NetError('bad_request', 'since must be a number.')
@@ -440,7 +450,7 @@ export function registerNetEngineSshServe(
   remote: () => SshRemote | undefined
 ): void {
   registry.register({
-    method: 'netEngine.ssh.serve',
+    method: 'netEngine.ssh.serve', refs: KEYS,
     scope: 'installation',
     capability: NET_LOCAL_CAPABILITY,
     requiredCapabilities: [NET_LOCAL_CAPABILITY],
@@ -472,7 +482,7 @@ export function registerNetEngineBrowserProxy(
   forProfile: (id: string) => NetEngineService | Promise<NetEngineService>
 ): void {
   registry.register({
-    method: BROWSER_PROXY_METHOD,
+    method: BROWSER_PROXY_METHOD, refs: KEYS,
     scope: 'profile',
     capability: NET_LOCAL_CAPABILITY,
     requiredCapabilities: [NET_LOCAL_CAPABILITY],

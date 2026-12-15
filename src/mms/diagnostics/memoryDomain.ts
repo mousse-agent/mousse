@@ -21,6 +21,7 @@ import type { HandlerContext } from '../protocol/handlers'
 import { APP_PROCESS_KINDS, APP_PROCESS_ROLES, BREACH_KINDS, NEWER_APP_PROCESS_FIELDS, type AppGpuHints, type AppHints, type AppProcessKind, type AppProcessMemory, type AppProcessRole, type BreachKind } from '../../shared/diagnostics/memory'
 import type { AppViewInfo, ProfilerState, WindowCounters } from '../../shared/diagnostics/profiler'
 import type { MemoryMonitor } from './MemoryMonitor'
+import { KEYS } from '../../shared/bridge/refDeclarations'
 
 export const MEMORY_DIAGNOSTICS_METHODS = [
   'diagnostics.memory.state',
@@ -213,7 +214,7 @@ export function validateAppReport(params: unknown): {
 export function registerMemoryDiagnosticsMethods(registry: DomainHandlerRegistry, holder: MemoryMonitorHolder): () => void {
   const empty = (params: unknown) => (params === undefined || params === null ? {} : domainObject(params, []))
   registry.register({
-    method: 'diagnostics.memory.state',
+    method: 'diagnostics.memory.state', refs: KEYS,
     scope: 'installation',
     validate: empty,
     handle: (ctx) => {
@@ -222,13 +223,13 @@ export function registerMemoryDiagnosticsMethods(registry: DomainHandlerRegistry
     }
   })
   registry.register({
-    method: 'diagnostics.memory.status',
+    method: 'diagnostics.memory.status', refs: KEYS,
     scope: 'installation',
     validate: empty,
     handle: (ctx) => monitorOf(holder, ctx).status()
   })
   registry.register({
-    method: 'diagnostics.memory.appReport',
+    method: 'diagnostics.memory.appReport', refs: KEYS,
     scope: 'installation',
     validate: validateAppReport,
     handle: (ctx, input) => {
@@ -241,7 +242,7 @@ export function registerMemoryDiagnosticsMethods(registry: DomainHandlerRegistry
     }
   })
   registry.register({
-    method: 'diagnostics.memory.noticeShown',
+    method: 'diagnostics.memory.noticeShown', refs: KEYS,
     scope: 'installation',
     validate: (params) => {
       const raw = domainObject(params, ['kind'])
@@ -254,13 +255,13 @@ export function registerMemoryDiagnosticsMethods(registry: DomainHandlerRegistry
     }
   })
   registry.register({
-    method: 'diagnostics.memory.issue',
+    method: 'diagnostics.memory.issue', refs: KEYS,
     scope: 'installation',
     validate: empty,
     handle: async (ctx) => await monitorOf(holder, ctx).issue()
   })
   registry.register({
-    method: 'diagnostics.memory.heapSnapshot',
+    method: 'diagnostics.memory.heapSnapshot', refs: KEYS,
     scope: 'installation',
     validate: (params) => {
       const raw = domainObject(params, ['confirm'])

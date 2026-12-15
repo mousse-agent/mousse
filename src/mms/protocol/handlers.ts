@@ -131,6 +131,7 @@ import {
   isObject
 } from './validators'
 import { FIRST_SEND_BINDING_CAPABILITY, PROTOCOL_CAPABILITIES, PROTOCOL_METHODS, MMS_PROTOCOL_VERSION } from './types'
+import type { ProtocolEventType } from './types'
 import { imageAt, messagesAfter, messagesBefore, newestPage, withNewestImages, withoutImageBytes, withImageBudget } from './transcriptPaging'
 import { isOpenActivityRow } from '../run/restartNote'
 import { ROUTED_AGENT_READ, ROUTED_MESSAGES_PAGE_BYTES, ROUTED_RUN_WAIT_MAX_MS, ROUTED_SEND_WINDOW_KEY, ROUTED_SNAPSHOT_MESSAGE_BYTES } from '../../shared/bridge/routed'
@@ -140,9 +141,9 @@ import { THREAD_RESULT_MAX_CHARS } from '../run/mcp/appTools/thread'
 import { buildRemovedSubagentView, buildSubagentView } from '../run/delegation/subagentView'
 import { connectionIsLocal, listedProjectsFor, listedThreadsFor } from './threadVisibility'
 import { routeSummary } from '../../shared/harness/modelRoute'
-import { localOnlyThreadIds, threadFolderIsLocalOnly } from '../data/localOnlyThreads'
-import { threadFolderExpired } from '../data/expiredThreads'
-import { isLocalOnlyThread, isSideChatThread } from '../../shared/threadLineage'
+import { otherComputersSee } from '../data/localOnlyThreads'
+import { threadFolderGoesForGood } from '../data/expiredThreads'
+import { isSideChatThread } from '../../shared/threadLineage'
 import { isQualifiedId, parseQualifiedId } from '../../shared/threadRef'
 import { archiveBusyMessage } from '../../shared/archiveBlockers'
 import { unqualifyRoutedParams } from '../../shared/bridge/routedIds'
@@ -219,6 +220,8 @@ import { WORKFLOW_RUN_CAPABILITY } from '../../shared/workflowRunPlatform'
 import { isInstallationMethod } from '../profiles/admission'
 import { ChatReferenceMetadataResolver } from '../data/resolveChatReferenceMetadata'
 import { parseChatReference } from '../../shared/chatReferences'
+import { parseRef } from '../../shared/ref'
+import { openThreadRef, refTargets, threadRefLinkOf, threadRefPlacesOf, withRefNotFound, type ThreadRefPlaces, type ThreadRefProfile } from '../refs/threadRefs'
 import type { ReviewFilesResult, ReviewRange, ReviewScope } from '../../shared/review'
 import { repoRelativePaths } from '../git/repoPaths'
 import { isGitRepository, listChangedFiles, readFileVersions, worktreeRange } from '../git/reviewDiff'
@@ -253,15 +256,14 @@ export interface HandlerContext {
   routedAgent?: true
   globalSequence: () => number
   /** Optional: push a protocol event while a handler is running (e.g. auth prompts). */
-  emitEvent?: (type: string, data: unknown, threadId?: string) => void
+  emitEvent?: (type: ProtocolEventType, data: unknown, threadId?: string) => void
 }
 
 /** A map keyed by thread id, without private threads unless the caller is on this computer. */
 function withoutLocalOnlyKeys<T>(ctx: HandlerContext, byThread: Record<string, T>): Record<string, T> {
   if (connectionIsLocal(ctx.connection)) return byThread
-  const hidden = localOnlyThreadIds(ctx.mms.threads.listAllThreads())
-  if (!hidden.size) return byThread
-  return Object.fromEntries(Object.entries(byThread).filter(([threadId]) => !hidden.has(threadId)))
+  const see = otherComputersSee(ctx.mms.threads)
+  return Object.fromEntries(Object.entries(byThread).filter(([threadId]) => see(threadId)))
 }
 
 interface DraftCheckoutChoice {
@@ -1431,7 +1433,7 @@ function pullRequestThreadService(ctx: HandlerContext): PullRequestThreadService
     projects: ctx.mms.projects,
     threads: ctx.mms.threads,
     // Another device is never told a private thread works on a pull request.
-    ...(connectionIsLocal(ctx.connection) ? {} : { hidden: (thread: Thread) => isLocalOnlyThread(thread, ctx.mms.threads.listAllThreads()) }),
+    ...(connectionIsLocal(ctx.connection) ? {} : { hidden: (thread: Thread) => !otherComputersSee(ctx.mms.threads)(thread.id, thread) }),
     // A failed start's thread goes through the one delete; with unpublished work it stays in Archived.
     trashThread: (threadId) => ctx.mms.deleteThreadForGood(threadId, { human: false, discard: false, internal: true }),
     // Like `threads.create`: a new thread starts on the model last used.
@@ -2093,8 +2095,22 @@ const deleteByPerson = (ctx: HandlerContext): boolean =>
 export async function dispatchMethod(
   ctx: HandlerContext,
   method: string,
-  params: unknown
+  given: unknown
 ): Promise<unknown> {
+  // A thread named by its reference (`cmp_<computer>:<thread>`), in any param that names threads, lists included: its id
+  // here, or this computer's pairing with the computer that has it, which the router sends the call to. Turned once,
+  // here, so admission, a delete's preflight, the call and what runs after it all read the same ids. One that can't
+  // open fails with its reason, and a `not_found` from that computer says so in `resolve`'s words, as a window's click.
+  const targets = refTargets(threadRefPlaces(ctx), given)
+  if (!targets.notFound) return dispatchNamed(ctx, method, targets.params)
+  try {
+    return await dispatchNamed(ctx, method, targets.params)
+  } catch (error) {
+    throw withRefNotFound(error, targets.notFound)
+  }
+}
+
+async function dispatchNamed(ctx: HandlerContext, method: string, params: unknown): Promise<unknown> {
   // Git commands a method runs are checked against what it declares in GIT_ACCESS; a mismatch is logged.
   const access = gitAccessOf(method)
   // A button whose handler carries out the user's request without passing it down runs as that request.
@@ -2367,6 +2383,14 @@ function botMarksMethod(ctx: HandlerContext, method: 'bots.marks.list' | 'bots.m
   return { marks }
 }
 
+/**
+ * A Mousse window on this computer, the only caller that starts or forks an incognito chat (`Thread.incognito`). The
+ * client type is the one its hello named, as for private threads: an owner-authenticated local client is the owner.
+ */
+function fromLocalWindow(ctx: HandlerContext): boolean {
+  return ctx.connection?.clientType === 'gui' && !ctx.connection.bridgeCaller
+}
+
 /** A reservation comes from a server-owned local operation and is never read from RPC parameters. */
 async function createThread(ctx: HandlerContext, params: unknown, reservation?: { id: string; check: () => void }) {
   const p = isObject(params) ? params : {}
@@ -2380,6 +2404,13 @@ async function createThread(ctx: HandlerContext, params: unknown, reservation?: 
   const localOnly = asOptionalBoolean(p.localOnly, 'localOnly') === true
   if (localOnly && !connectionIsLocal(ctx.connection))
     throw new DomainRpcError('invalid_params', 'A private thread can only be started on its own computer')
+  // An incognito chat (`Thread.incognito`) is started by a Mousse window on this computer only: never the CLI, an agent,
+  // another computer or a phone. It is private, in no project, and never named for a bot or given an expiry.
+  const incognito = asOptionalBoolean(p.incognito, 'incognito') === true
+  if (incognito && (!fromLocalWindow(ctx) || reservation))
+    throw new DomainRpcError('invalid_params', 'An incognito chat can only be started from a Mousse window on its own computer')
+  if (incognito && (projectId || answer || p.expiresAt !== undefined || p.baseBranch !== undefined || p.worktreeEnabled === true))
+    throw new DomainRpcError('invalid_params', 'An incognito chat has no project, worktree, bot or expiry')
   const expiresAt = asOptionalString(p.expiresAt, 64)
   const expiryStopsRun = asOptionalBoolean(p.expiryStopsRun, 'expiryStopsRun') === true
   // A chat made to send a message is listed at once, instead of when that message arrives.
@@ -2420,7 +2451,8 @@ async function createThread(ctx: HandlerContext, params: unknown, reservation?: 
   reservation?.check()
   let thread = ctx.mms.threads.createThread(name, projectId, projectPath, {
     id: reservation?.id,
-    worktreeEnabled: worktreeEnabled ?? remembered.worktreeEnabled, localOnly, expiresAt, expiryStopsRun,
+    worktreeEnabled: worktreeEnabled ?? remembered.worktreeEnabled, localOnly: localOnly || incognito, expiresAt, expiryStopsRun,
+    ...(incognito ? { incognito } : {}),
     ...(started ? { started, firstSendPending: true } : {}),
     ...(worktreeStart ? { worktreeStart } : {}),
     ...(botAnswer ? { answeredAs: botAnswer.answeredAs, modelOverride: botAnswer.model } : {})
@@ -2580,6 +2612,11 @@ function callMeetings(ctx: HandlerContext, method: string, params: unknown): unk
   }
 }
 
+/** Where this computer's references open (`refs/threadRefs.ts`): its own id, its pairings, and which can be called. */
+function threadRefPlaces(ctx: HandlerContext): ThreadRefPlaces {
+  return threadRefPlacesOf(ctx.mms as ThreadRefProfile)
+}
+
 async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: unknown): Promise<unknown> {
   if (method === 'bots.marks.list' || method === 'bots.marks.set') return botMarksMethod(ctx, method, params)
   if (method.startsWith('meetings.')) return callMeetings(ctx, method, params)
@@ -2637,6 +2674,9 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const focused = asOptionalBoolean(p.focused, 'focused') !== false
       // A thread of this computer a window shows stays loaded in memory (`ThreadResidency`).
       if (!parseQualifiedId(threadId)) {
+        // An incognito chat whose delete began is gone for good (rule 2): a window that shows it late is told so, and
+        // keeps nothing of it in view.
+        if (focused && ctx.mms.incognitoChatDeleted?.(threadId)) return { routed: false, focused: false, deleted: true }
         if (ctx.connection?.clientType === 'gui') ctx.mms.orchestrator.setThreadViewed(ctx.connection.id, threadId, focused, ctx.connection.lifetime)
         // A window opened a new thread: its worktree is prepared while the first message is typed.
         if (focused && ctx.connection?.clientType === 'gui' && !ctx.connection.bridgeCaller) prepareShownNewThread(ctx, threadId)
@@ -2843,6 +2883,18 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       }
     case 'projects.list':
       return { projects: listedProjectsFor(ctx, ctx.mms.projects.listProjects()) }
+    case 'refs.threadLink': {
+      const p = isObject(params) ? params : {}
+      // `thread`, not `threadId`: the window's id of a thread on another computer is this call's own to read, not a target.
+      const threadId = asString(p.thread, 'thread', 512)
+      return { link: threadRefLinkOf(threadRefPlaces(ctx), threadId) }
+    }
+    case 'refs.openThread': {
+      const p = isObject(params) ? params : {}
+      const ref = parseRef(p.ref)
+      if (!ref) throw new DomainRpcError('invalid_params', 'ref must be a reference: cmp_<computer>:<thread>.')
+      return openThreadRef({ ...threadRefPlaces(ctx), deletedHere: (id) => !ctx.mms.threads.getThread(id) }, ref)
+    }
     case 'chatReferences.resolve': {
       const p = isObject(params) ? params : {}
       const candidate = parseChatReference(p.reference)
@@ -2855,10 +2907,9 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         ctx.mms.getProfileHomeDir()
       )
       // Another device never learns a private thread's name or project from a reference to it.
-      if (candidate.kind === 'thread' && !connectionIsLocal(ctx.connection) && candidate.threadId) {
-        const thread = ctx.mms.threads.getThread(candidate.threadId)
-        if (thread && isLocalOnlyThread(thread, ctx.mms.threads.listAllThreads())) return { reference: null }
-      }
+      // It answers as for an id that isn't there: a private thread, one below it, or a personal bot's.
+      if (candidate.kind === 'thread' && !connectionIsLocal(ctx.connection) && candidate.threadId && !otherComputersSee(ctx.mms.threads)(candidate.threadId))
+        return { reference: null }
       return { reference: resolver.resolve(candidate) }
     }
     case 'projects.open': {
@@ -3045,7 +3096,9 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const threadId = asString(p.threadId, 'threadId', 256)
       // A thread being deleted is not found; until its delete is done (purged), that delete may still put it back (`deleting`).
       const state = ctx.mms.threads.lifecycleStore.get(threadId)?.state
-      if (state && state !== 'active') throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId, ...(state !== 'purged' ? { deleting: true } : {}) })
+      // Another device hears it only of a thread it could see: a private one answers as one never there.
+      const told = state !== 'purged' && (connectionIsLocal(ctx.connection) || otherComputersSee(ctx.mms.threads)(threadId))
+      if (state && state !== 'active') throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId, ...(told ? { deleting: true } : {}) })
       const thread = ctx.mms.threads.getThread(threadId)
       if (!thread) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
       return { thread }
@@ -3225,12 +3278,12 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       // through its parent's Lineage, not as a result of its own.
       // A computer asked by another of the user's computers reads the transcripts of its newest threads only,
       // so a search typed on one computer is bounded work on the others.
-      const hidden = connectionIsLocal(ctx.connection) ? undefined : localOnlyThreadIds(ctx.mms.threads.listAllThreads())
+      const see = connectionIsLocal(ctx.connection) ? undefined : otherComputersSee(ctx.mms.threads)
       // A personal bot's threads are its chat, never a thread result (`Thread.botOwned`). Archived threads are found too.
       const results = await ctx.mms.threads.searchThreadsAsync(query, limit, {
         hideSubagents: true,
         includeArchived: true,
-        allow: (thread: Thread) => !thread.botOwned && !hidden?.has(thread.id),
+        allow: (thread: Thread) => !thread.botOwned && (!see || see(thread.id, thread)),
         ...(ctx.connection?.clientType === 'bridge' ? { maxMessageThreads: ROUTED_SEARCH_MESSAGE_THREADS } : {}),
         ...(perThread ? { perThread } : {}),
         ...(titlesOnly ? { titlesOnly } : {})
@@ -3565,6 +3618,8 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       // A checkout the person picked is remembered for the project; one a send records as it was shown is not.
       const pickedCheckout = asOptionalBoolean(p.picked, 'picked') === true
       if (!ctx.mms.threads.getThread(threadId)) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
+      // An incognito chat is in no project and has no worktree (`Thread.incognito`).
+      if (enabled && ctx.mms.orchestrator.isIncognito(threadId)) throw new DomainRpcError('invalid_params', 'An incognito chat has no worktree')
       const directory = ctx.mms.threads.getThreadDir(threadId)
       const thread = await setDraftCheckout(directory, { enabled, picked: pickedCheckout }, async ({ enabled, picked }, latest) => {
         await settledPreparation(directory)
@@ -3632,6 +3687,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const thread = ctx.mms.threads.getThread(threadId)
       if (!thread) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
       if (thread.lineage) throw new DomainRpcError('invalid_params', 'A subagent expires with the thread that started it')
+      if (thread.incognito) throw new DomainRpcError('invalid_params', 'An incognito chat is deleted when you leave it; it has no expiry')
       const expiresAt = p.expiresAt === null ? null : asString(p.expiresAt, 'expiresAt', 64)
       const problem = expiresAt === null ? undefined : expiryRefusal(expiresAt)
       if (problem) throw new DomainRpcError('invalid_params', problem)
@@ -4005,6 +4061,9 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const sideChat = p.sideChat === true
       const source = ctx.mms.threads.getThread(sourceThreadId)
       if (!source) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId: sourceThreadId })
+      // An incognito chat is forked only from a Mousse window, as one is started: the fork carries its conversation.
+      if (!fromLocalWindow(ctx) && ctx.mms.orchestrator.isIncognito(sourceThreadId))
+        throw new DomainRpcError('invalid_params', 'An incognito chat can only be forked from a Mousse window on its own computer')
       // A side chat lives in its parent's panel; a side chat has no panel of its own to hold one.
       if (sideChat && isSideChatThread(source)) throw new DomainRpcError('invalid_params', 'A side chat cannot have side chats of its own.')
       const forked = await asRpcRejection(() => ctx.mms.runEngine.forkThread({ sourceThreadId, atRunOrdinal, title, clientRequestId, seedFrom, ...(sideChat ? { sideChat } : {}) }))
@@ -6833,14 +6892,17 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
     }
     case 'threads.inventory': {
       const p = isObject(params) ? params : {}
-      const migrationDiagnostics = ctx.mms.threads.refreshLegacyTrash()
+      const local = connectionIsLocal(ctx.connection)
+      const see = otherComputersSee(ctx.mms.threads)
+      // Another device hears of a blocked legacy trash entry only for a thread it may see; one that names no thread is
+      // about the trash itself.
+      const migrationDiagnostics = ctx.mms.threads.refreshLegacyTrash().filter((entry) => local || !entry.threadId || see(entry.threadId))
       const store = ctx.mms.threads.lifecycleStore
       if (p.threadId === undefined) {
         // Another device is never told a private thread is in the trash. A thread its expiry deleted, or is
-        // deleting, is never in Recently deleted for anyone.
+        // deleting, is never in Recently deleted for anyone, nor is an incognito chat.
         const lifecycles = store.list().filter((record) =>
-          !record.purge?.expired && !threadFolderExpired(record.location) &&
-          (connectionIsLocal(ctx.connection) || !threadFolderIsLocalOnly(record.location, true)))
+          !record.purge?.expired && !threadFolderGoesForGood(record.location) && (local || see(record.taskId)))
         const taskNames: Record<string, string> = {}
         for (const record of lifecycles) {
           try {
@@ -6859,10 +6921,13 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         }
       }
       const threadId = asString(p.threadId, 'threadId', 256)
-      if (!store.get(threadId)) {
+      // A thread another device may not see answers as one that isn't here.
+      const hidden = !local && !see(threadId)
+      if (hidden || !store.get(threadId)) {
         if (migrationDiagnostics.some((entry) => !entry.threadId || entry.threadId === threadId)) {
           return { lifecycle: null, inventory: null, migrationDiagnostics }
         }
+        if (hidden) throw new Error(`Thread not found: ${threadId}`)
         ctx.mms.threads.getThreadDir(threadId)
       }
       const lifecycle = store.require(threadId)
@@ -6950,8 +7015,8 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const usage = await ctx.mms.storageUsage.measure({ refresh: asOptionalBoolean(p.refresh, 'refresh') === true })
       if (connectionIsLocal(ctx.connection)) return usage
       // Another device sees a private thread's space only as unattributed, never its name.
-      const hidden = localOnlyThreadIds(ctx.mms.threads.listAllThreads())
-      if (!hidden.size) return usage
+      const see = otherComputersSee(ctx.mms.threads)
+      const hidden = { has: (threadId: string) => !see(threadId) }
       return {
         ...usage,
         entries: usage.entries.map((entry) => {

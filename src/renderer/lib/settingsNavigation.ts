@@ -14,11 +14,8 @@ export function openSettingsSection(section: string, anchor?: string): void {
   window.dispatchEvent(new CustomEvent('mousse:settings-section', { detail: section }))
 }
 
-/**
- * Where an old link to the Account page (`account`, or the older `profile`) goes: Mousse ID sign-in
- * at the top of Devices when this build has the service, otherwise Activity, the rest of that page.
- */
-export const accountSection = (mousseId: boolean): 'connections' | 'activity' => mousseId ? 'connections' : 'activity'
+/** Where an old link to the Account page (`account`, or the older `profile`) goes: Mousse Plus at the top of Devices. */
+export const ACCOUNT_SECTION = 'connections'
 
 /** The setting to bring into view with the last requested section, consumed once. */
 export function takePendingSettingsAnchor(): string | undefined {

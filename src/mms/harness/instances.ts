@@ -53,9 +53,14 @@ export function addedInstanceId(driver: HarnessDriverKind, displayName: string |
   }
 }
 
-/** `<profileHome>/harness/<instanceId>` with characters a file name cannot hold replaced. */
+/**
+ * `<profileHome>/harness/<instanceId>` with characters a file name cannot hold replaced. Throws for an id that names no
+ * folder of its own (`.`, `..`, empty): it would name the profile's `harness` folder or the profile itself.
+ */
 export function instanceStateDir(profileHome: string, instanceId: string): string {
-  return join(profileHome, 'harness', instanceId.replace(/[^A-Za-z0-9._-]/g, '_'))
+  const name = instanceId.replace(/[^A-Za-z0-9._-]/g, '_')
+  if (!name || name === '.' || name === '..') throw new Error(`Provider instance id "${instanceId}" names no folder of its own.`)
+  return join(profileHome, 'harness', name)
 }
 
 export interface InstanceCounters {

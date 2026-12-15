@@ -6,6 +6,7 @@ import type { SettingsStore } from '../settings/SettingsStore'
 import { DomainHandlerRegistry, DomainRpcError, domainObject } from '../protocol/domainRegistry'
 import type { IntegrationCatalog } from './catalog/IntegrationCatalog'
 import type { McpManager } from './mcp/McpManager'
+import { KEYS } from '../../shared/bridge/refDeclarations'
 
 export interface IntegrationDomainServices {
   profileId: string
@@ -125,7 +126,7 @@ export function registerIntegrationMethods(domains: DomainHandlerRegistry, servi
     }
   }
   for (const method of INTEGRATION_METHODS) domains.register({
-    method, scope: 'profile', capability: INTEGRATION_CAPABILITY, requiredCapabilities: [INTEGRATION_CAPABILITY],
+    method, refs: KEYS, scope: 'profile', capability: INTEGRATION_CAPABILITY, requiredCapabilities: [INTEGRATION_CAPABILITY],
     validate: (value) => validate(method, value),
     async handle(context, p, binding) {
       if (disposed) throw new DomainRpcError('service_unavailable', 'Integration services are shutting down')

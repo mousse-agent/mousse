@@ -43,6 +43,7 @@ import type { TurnSettlement } from '../run/mcp/McpCredentials'
 import type { ProviderRef } from '../run/types'
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readdirSync, rmSync, statSync } from 'node:fs'
+import { readdir } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { INSTALL_OWNER_LABELS, type InstanceBinary, type InstanceConfigView, type NextStep, type PromptCacheHour, type RollbackOffer, type UpdateAffordance } from '../../shared/harness/status'
 import { acceptsMove, foldedInto, foldedTarget, type MoveResult } from '../../shared/harness/move'
@@ -66,6 +67,7 @@ import { SettingsFileError } from './settingsFileIo'
 import type { SetVendorSettingInput, VendorSettingsView } from '../../shared/harness/vendorSettings'
 import type { CodexModelRoute, ModelRouteView, SetModelRouteInput } from '../../shared/harness/modelRoute'
 import { addedInstanceId, defaultInstanceId, InstanceCounterStore, instanceStateDir, isBuiltInInstance } from './instances'
+import { removeOwnedEntry } from '../data/removeOwnedEntry'
 import { LatestVersionCache, type LatestVersionSource } from './latest'
 import { RuntimeFactsStore } from './facts'
 import { questionsPrompter, refusingPrompter } from './acp/permissions'
@@ -287,6 +289,11 @@ export interface HarnessGateway {
    * undefined when it has none. Where Mousse records that thread's snapshots.
    */
   standaloneWorkspace?(instanceId: string, threadId: string): string | undefined
+  /**
+   * Removes the folders every instance keeps for `threadId` as a thread with no project (`HarnessDriver.standaloneWorkspaces`):
+   * the thread was deleted for good. Throws, naming each folder left, when one could not be removed.
+   */
+  releaseStandaloneWorkspaces?(threadId: string): Promise<void>
   /**
    * Ends what a thread's process still runs in the background (`ProviderAdapter.stopThread`), on
    * whichever instance holds it: the thread may have switched instances since. 'stopped' when one did.
@@ -2359,6 +2366,58 @@ export class Harness implements HarnessGateway {
 
   standaloneWorkspace(instanceId: string, threadId: string): string | undefined {
     return this.recordOrUndefined(instanceId)?.runtime.adapter.standaloneWorkspace?.(threadId)
+  }
+
+  /**
+   * Every configured instance, turned off or not used yet since the start: a thread that switched agents has a folder on
+   * each it ran on. The folders come from paths alone (`HarnessDriver.standaloneWorkspaces`): no runtime is built, so an
+   * entry whose config does not decode, or whose runtime this build lacks, loses its folders too and never holds the
+   * delete. A removed entry whose own folder could not be removed is no longer listed: its state folder, still on disk
+   * under `harness/`, is searched with every driver's places, since nothing says which made it. An entry of a kind this
+   * build has no driver for is searched the same way. Each folder goes through `removeOwnedEntry`, so
+   * nothing outside the profile goes with it: a link on its way is refused, and reported. Only removing can fail, and a
+   * file another program holds is a failure that clears: the delete's next pass tries again.
+   */
+  async releaseStandaloneWorkspaces(threadId: string): Promise<void> {
+    const profileHome = this.options.profileHome
+    const folders = new Set<string>()
+    const listed = new Set<string>()
+    for (const [instanceId, entry] of Object.entries(this.instanceMap.list())) {
+      let stateDir: string
+      try {
+        stateDir = instanceStateDir(profileHome, instanceId)
+      } catch (error) {
+        // An id that names no folder of its own has none to remove; it never runs either.
+        console.warn('a provider entry with no folder of its own was skipped', { instanceId, error: errorText(error) })
+        continue
+      }
+      const driver = this.drivers.get(entry.driver)
+      if (!driver) continue
+      listed.add(stateDir)
+      for (const folder of driver.standaloneWorkspaces?.({ profileHome, stateDir }, threadId) ?? []) folders.add(folder)
+    }
+    // State folders no listed entry owns: a removed one's that could not be removed, or one of a kind this build lacks.
+    const harness = join(profileHome, 'harness')
+    for (const child of await readdir(harness, { withFileTypes: true }).catch(() => [])) {
+      const stateDir = join(harness, child.name)
+      if (!child.isDirectory() || listed.has(stateDir)) continue
+      for (const driver of this.drivers.values())
+        for (const folder of driver.standaloneWorkspaces?.({ profileHome, stateDir }, threadId) ?? []) folders.add(folder)
+    }
+    const left: string[] = []
+    let code: string | undefined
+    for (const folder of folders) {
+      try {
+        const removed = await removeOwnedEntry(profileHome, folder)
+        if (removed.result === 'refused') console.warn('a deleted thread\'s working folder was left: a link is on its way', { reason: removed.reason })
+      } catch (error) {
+        left.push(`${folder}: ${errorText(error)}`)
+        // A locked or protected file keeps its code, so the delete reports it as one.
+        const failed = (error as { code?: unknown } | null)?.code
+        if (typeof failed === 'string' && /^E[A-Z]+$/.test(failed)) code ??= failed
+      }
+    }
+    if (left.length) throw Object.assign(new Error(`The working folder of a deleted thread could not be removed yet (${left.join('; ')}).`), code ? { code } : {})
   }
 
   hasLiveProcess(threadId: string): boolean {

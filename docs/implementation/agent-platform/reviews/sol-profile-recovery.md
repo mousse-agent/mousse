@@ -1,3 +1,5 @@
+> Historical: Mousse ID was removed. This note describes it as it was; Mousse Plus replaces it.
+
 # Sol review: P02/P04 profile recovery
 
 Reviewed candidate: `9c13da9761942db7c5bb66270b8508797b0be9fc`

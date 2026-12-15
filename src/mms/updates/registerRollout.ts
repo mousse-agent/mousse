@@ -36,7 +36,7 @@ export function registerUpdateRolloutMethods(
 ): void {
   for (const method of ROLLOUT_METHOD_LIST)
     registry.register({
-      method,
+      method, refs: 'none',
       scope: 'profile',
       capability: NET_LOCAL_CAPABILITY,
       requiredCapabilities: [NET_LOCAL_CAPABILITY],

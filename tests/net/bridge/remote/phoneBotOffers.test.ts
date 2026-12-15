@@ -1,7 +1,7 @@
 /**
  * A phone of the account is put on every bot here when the owner says it may use bots (`offerBotsToPhones`): when its
  * bot access in Settings → Devices goes from Off to Use or Full, and the first time this computer sees a phone that
- * joined through Mousse ID with bot access on. The claim: such a phone then finds every bot, at once, without
+ * joined from another computer of the account with bot access on. The claim: such a phone then finds every bot, at once, without
  * reconnecting; a bot the owner later turns off for it stays off through reconnects, roster changes and restarts; and
  * nothing is added on a guess (bots not open yet, lists not explicit yet, the offers file unreadable).
  *
@@ -145,7 +145,7 @@ function computer(options: {
   }
 }
 
-describe('a phone that joined through Mousse ID', () => {
+describe('a phone that joined from another computer of the account', () => {
   it('finds every bot the first time it is seen with bot access on, and its lists hear it at once', () => {
     const c = computer()
     c.start()

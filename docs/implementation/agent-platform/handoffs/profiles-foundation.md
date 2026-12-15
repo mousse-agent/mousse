@@ -1,3 +1,5 @@
+> Historical: Mousse ID was removed. This note describes it as it was; Mousse Plus replaces it.
+
 # Handoff: P01/P02 profile foundation
 
 Package: P01/P02 foundation (paths, registry, staged migration)

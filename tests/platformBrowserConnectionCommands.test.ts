@@ -90,7 +90,7 @@ async function startHarness(opts: { router?: boolean } = {}) {
     requireOwnership: false,
     headless: true
   })
-  main.domains.register({
+  main.domains.register({ refs: 'none',
     method: 'fixture.inspectConnection',
     scope: 'installation',
     validate: (params) => {

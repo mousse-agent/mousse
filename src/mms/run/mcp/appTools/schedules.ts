@@ -2,7 +2,8 @@ import type { PermissionMode } from '../../../../shared/permissionMode'
 import { permissionAboveCeiling, permissionsAfterEdit } from '../../../scheduled/jobPermission'
 import type { JobSchedule, ScheduledJob } from '../../../../shared/types'
 import { AGENT_JOB_LIMIT_DEFAULTS, type AgentJobLimits } from '../../../../shared/agentJobLimits'
-import { isLocalOnlyThread } from '../../../../shared/threadLineage'
+import { isIncognitoThread, isLocalOnlyThread } from '../../../../shared/threadLineage'
+import { INCOGNITO_AUTOMATION_REFUSAL } from '../../../lifecycle/IncognitoThreadReaper'
 import { isExpired } from '../../../scheduled/agentJobLimits'
 import { runNowRefusal } from '../../../scheduled/runNowRefusal'
 import { computeNextRun, cronProblem, minCronGapMinutes } from '../../../scheduled/computeNextRun'
@@ -231,6 +232,20 @@ export function scheduleTools(host: AppToolHost, engine: RunEngine): MousseTool[
     if (!thread) return false
     return isLocalOnlyThread(thread, thread.lineage?.rootThreadId ? host.listThreads?.() ?? [] : undefined)
   }
+  /** Whether `threadId` is an incognito chat or a thread it owns: deleted when the person leaves it (`Thread.incognito`). */
+  const incognitoThread = (threadId: string | undefined): boolean => {
+    if (!threadId || isQualifiedId(threadId)) return false
+    if (host.incognitoThread) return host.incognitoThread(threadId)
+    const thread = host.threadMeta?.(threadId)
+    return Boolean(thread && isIncognitoThread(thread, thread.lineage?.rootThreadId ? host.listThreads?.() ?? [] : undefined))
+  }
+  /**
+   * An incognito chat, and every thread it owns, makes and changes no job, here or on another computer: a job outlives
+   * the chat, and a prompt it writes would keep its words. Another computer's agent (`runScheduleTool`) has no caller here.
+   */
+  const refuseIncognito = (ctx: { caller?: { threadId?: string } }): void => {
+    if (incognitoThread(ctx.caller?.threadId)) throw new McpToolError('mousse_scope_denied', INCOGNITO_AUTOMATION_REFUSAL)
+  }
   /** A job of a private thread: bound to one, waking on one's pull request, or made by one. */
   const privateJob = (job: ScheduledJob): boolean =>
     privateThread(job.threadId) || privateThread(job.trigger?.threadEvent?.threadId) || privateThread(job.createdBy?.threadId)
@@ -390,6 +405,7 @@ export function scheduleTools(host: AppToolHost, engine: RunEngine): MousseTool[
     // A private thread is refused the same way whether it exists or not.
     if (!thread || (targetPrivate && !callerPrivate)) throw new Error(`Thread ${threadId} was not found.`)
     if (callerPrivate && !targetPrivate) throw new McpToolError('mousse_scope_denied', 'This is a private thread: its agents cannot bind a job to a thread that is shared with the user\'s other devices.')
+    if (incognitoThread(threadId)) throw new McpToolError('mousse_scope_denied', `Thread ${threadId} is an incognito chat, deleted when the person leaves it; a job cannot be bound to it.`)
     if (thread.archivedAt) throw new Error(`Thread ${threadId} is archived; a job cannot be bound to it.`)
     let role: string | undefined
     try {
@@ -524,6 +540,7 @@ export function scheduleTools(host: AppToolHost, engine: RunEngine): MousseTool[
       class: 'mutation',
       handler: (given, ctx) => {
         refuseForbidden(given)
+        refuseIncognito(ctx)
         const there = computerNamed(given, 'threadId', 'projectId')
         if (there) {
           const key = toolRequestId(given, ctx)
@@ -616,6 +633,7 @@ export function scheduleTools(host: AppToolHost, engine: RunEngine): MousseTool[
       class: 'mutation',
       handler: (given, ctx) => {
         refuseForbidden(given)
+        refuseIncognito(ctx)
         const there = computerNamed(given, 'jobId')
         if (there) return onComputer(ctx, there, 'scheduled.update', { id: jobThere(given), patch: without(given, 'jobId', 'computer') }, `schedule_update:${ctx.caller.threadId}:${toolRequestId(given, ctx)}`)
         const args = idsHere(without(given, 'computer'), 'jobId', 'threadId', 'projectId')
@@ -700,6 +718,7 @@ export function scheduleTools(host: AppToolHost, engine: RunEngine): MousseTool[
       },
       class: 'mutation',
       handler: (given, ctx) => {
+        refuseIncognito(ctx)
         const there = computerNamed(given, 'jobId')
         if (there) return onComputer(ctx, there, 'scheduled.pause', { id: jobThere(given), ...(given.reason !== undefined ? { reason: given.reason } : {}) }, `schedule_pause:${ctx.caller.threadId}:${toolRequestId(given, ctx)}`)
         const args = jobIdHere(given)
@@ -724,6 +743,7 @@ export function scheduleTools(host: AppToolHost, engine: RunEngine): MousseTool[
       inputSchema: { type: 'object', properties: { jobId: { type: 'string' } }, required: ['jobId'] },
       class: 'mutation',
       handler: (given, ctx) => {
+        refuseIncognito(ctx)
         const there = computerNamed(given, 'jobId')
         if (there) return onComputer(ctx, there, 'scheduled.run', { id: jobThere(given) }, `schedule_run:${ctx.caller.threadId}:${toolRequestId(given, ctx)}`)
         const args = jobIdHere(given)
@@ -759,6 +779,7 @@ export function scheduleTools(host: AppToolHost, engine: RunEngine): MousseTool[
       inputSchema: { type: 'object', properties: { jobId: { type: 'string' }, clientRequestId: CLIENT_REQUEST_ID_SCHEMA }, required: ['jobId'] },
       class: 'mutation',
       handler: (given, ctx) => {
+        refuseIncognito(ctx)
         const there = computerNamed(given, 'jobId')
         if (there) return onComputer(ctx, there, 'scheduled.delete', { id: jobThere(given) }, `schedule_delete:${ctx.caller.threadId}:${toolRequestId(given, ctx)}`)
         const args = jobIdHere(given)

@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto'
 import { mkdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { harnessAppError, type HarnessCaps } from '../../../shared/harness/types'
@@ -18,6 +17,7 @@ import { OpencodeSessions, type SavedOpencodeSession } from '../opencode/session
 import { OPENCODE_BOT_WITHHELD, OPENCODE_NATIVE_TOOLS, opencodeBotEnv } from '../opencode/botApprovals'
 import { noCommandsBotSandbox } from '../../bots/sandbox/BotSandboxResolver'
 import { AcpAdapter, type AcpTurnClient } from './acp/adapter'
+import { ensureThreadWorkspace, threadWorkspaceFolder } from '../threadWorkspace'
 import { opencodeDatabasePath, opencodeOneShotRoute, opencodeSignIns, sealedOpencodeTransport, type OpencodeOneShotCache, type OpencodeSignIn } from '../opencode/oneShot'
 
 /**
@@ -248,6 +248,7 @@ export function opencodeDriver(options: OpencodeDriverOptions = {}): HarnessDriv
     userMcp: 'native',
     // OpenCode asks about the relay's tools through its own permission flow, which Mousse answers.
     relay: { approvals: 'runtime' },
+    standaloneWorkspaces: ({ stateDir }, threadId) => [threadWorkspaceFolder(stateDir, threadId)],
     decodeConfig: (raw) => {
       const config = decodeInstanceConfig(raw, { privateHome: false })
       // Kept for an entry moved from the ACP list: its managed copy is found under the id it was installed with.
@@ -495,11 +496,7 @@ function createOpencodeRuntime(context: DriverContext, options: OpencodeDriverOp
     return { state: 'signed_in', methodLabel: state.connected.providers.slice(0, 3).join(' · ') }
   }
 
-  const standaloneWorkspace = (threadId: string): string => {
-    const directory = join(context.stateDir, 'workspaces', createHash('sha256').update(threadId).digest('hex'))
-    mkdirSync(directory, { recursive: true, mode: 0o700 })
-    return directory
-  }
+  const standaloneWorkspace = (threadId: string): string => ensureThreadWorkspace(threadWorkspaceFolder(context.stateDir, threadId))
 
   const client: AcpTurnClient = {
     // A bot's turn runs on the bots' server; both share the entry's saved sessions, one per thread.

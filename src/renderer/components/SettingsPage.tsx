@@ -23,8 +23,7 @@ import { SpeechSettings } from '../speech/SpeechSettings'
 import { DevicesSettings } from './netEngine/DevicesSettings'
 import { ThisComputerSection } from './netEngine/ThisComputerSection'
 import { ActivitySection } from './ActivitySection'
-import { accountSection, takePendingSettingsAnchor, takePendingSettingsSection } from '../lib/settingsNavigation'
-import { mousseIdAvailable, useMousseIdAvailable, useMousseIdStore } from '../stores/mousseIdStore'
+import { ACCOUNT_SECTION, takePendingSettingsAnchor, takePendingSettingsSection } from '../lib/settingsNavigation'
 import { StorageSettings } from './StorageSettings'
 import { AgentsSettings } from './settings/AgentsSettings'
 import { GuardrailsSettings } from './settings/GuardrailsSettings'
@@ -68,8 +67,8 @@ const SETTINGS_SECTIONS = [
 
 const VISIBLE_SETTINGS_SECTIONS = SETTINGS_SECTIONS
 
-/** Words that find Devices only when this build has Mousse ID, whose sign-in sits at its top. */
-const MOUSSE_ID_KEYWORDS = ['mousse id', 'sign in', 'login', 'account', 'phone']
+/** Words that find Devices, where Mousse Plus sign-in sits at the top. */
+const PLUS_KEYWORDS = ['mousse plus', 'sign in', 'login', 'account', 'phone']
 
 /** Section ids from before the redesign, still sent by links and other surfaces. */
 const LEGACY_SETTINGS_SECTIONS: Record<string, SettingsSectionId> = {
@@ -82,8 +81,8 @@ const LEGACY_SETTINGS_SECTIONS: Record<string, SettingsSectionId> = {
 }
 
 const settingsSectionId = (value: unknown): SettingsSectionId | undefined => {
-  // The Account page is gone: its sign-in is on Devices and the rest is Activity.
-  if (value === 'account' || value === 'profile') return accountSection(mousseIdAvailable(useMousseIdStore.getState()))
+  // The Account page is gone: the account is Mousse Plus, at the top of Devices.
+  if (value === 'account' || value === 'profile') return ACCOUNT_SECTION
   return SETTINGS_SECTIONS.find((section) => section.id === value)?.id ??
     (typeof value === 'string' && Object.hasOwn(LEGACY_SETTINGS_SECTIONS, value) ? LEGACY_SETTINGS_SECTIONS[value] : undefined)
 }
@@ -95,9 +94,9 @@ const CONTEXT_COMPACTION_ANCHOR = 'agents-context-compaction'
 /** A setting to bring into view once its page shows it; `seq` makes picking the same result again count. */
 interface PendingAnchor { anchor: string; seq: number }
 
-/** The pages the search lists; Devices also answers to Mousse ID words when this build has the service. */
-const searchPages = (mousseId: boolean) => VISIBLE_SETTINGS_SECTIONS.map((section) =>
-  section.id === 'connections' && mousseId ? { ...section, keywords: [...section.keywords, ...MOUSSE_ID_KEYWORDS] } : section)
+/** The pages the search lists; Devices also answers to account words, for Mousse Plus. */
+const SEARCH_PAGES = VISIBLE_SETTINGS_SECTIONS.map((section) =>
+  section.id === 'connections' ? { ...section, keywords: [...section.keywords, ...PLUS_KEYWORDS] } : section)
 
 export function SettingsPage() {
   const settingsOpen = useAppStore((s) => s.settingsOpen)
@@ -131,7 +130,6 @@ function ProfileSettingsPage({ profileId }: { profileId: string }) {
   /** Why a search result's setting is not on its page; `focus` when nothing else took focus. */
   const [anchorNote, setAnchorNote] = useState<{ text: string; focus: boolean } | null>(null)
   const activeSection: SettingsSectionId = selectedSection
-  const mousseId = useMousseIdAvailable()
   useEffect(() => {
     const openSection = (event: Event) => {
       const requested = (event as CustomEvent).detail
@@ -390,7 +388,7 @@ function ProfileSettingsPage({ profileId }: { profileId: string }) {
   const openResult = (result: SettingsSearchResult) => goToSection(result.section, result.anchor, result.filter)
   const reviewPending = useStorageReviewPending()
   const searching = navQuery.trim() !== ''
-  const results = useMemo(() => searchSettings(navQuery, searchPages(mousseId), searchIndex(mousseId)), [navQuery, mousseId])
+  const results = useMemo(() => searchSettings(navQuery, SEARCH_PAGES, searchIndex()), [navQuery])
   const sectionOf = (id: SettingsSectionId) => SETTINGS_SECTIONS.find((section) => section.id === id)!
   // Settings grants access (devices, agents, bots, phones): outside Appearance, where themes are edited, the theme's CSS
   // is off so it cannot relabel those controls; its colours stay. Prompts on these pages still pause the whole theme.

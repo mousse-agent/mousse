@@ -233,6 +233,18 @@ export function openingThreadForSend(profileId: string, workspace: ComposerWorks
   return draft.created
 }
 
+/**
+ * Tells main the window shows the blank new-chat composer: the thread it showed is let go there (`threads.focus`), as
+ * when another thread is selected, so an incognito chat it showed is deleted. Nothing waits for it.
+ */
+function showNoThread(): void {
+  try {
+    void window.mousse.threads.showNone?.()?.catch(() => undefined)
+  } catch {
+    // What the window shows does not depend on it.
+  }
+}
+
 async function openComposerDraft(workspace: ComposerWorkspace, create: () => Promise<Thread>): Promise<void> {
   const original = useAppStore.getState()
   if (!await confirmNavigation()) return
@@ -244,6 +256,7 @@ async function openComposerDraft(workspace: ComposerWorkspace, create: () => Pro
   if (!held && openingDraft && openingDraft.token === store.openingComposerDraft?.token &&
     openingDraft.workspace.projectId === workspace.projectId && openingDraft.workspace.node === workspace.node) {
     store.showComposerDraft(openingDraft.token, store.composerWorkspaceDrafts.__blank__ ?? workspace)
+    showNoThread()
     return
   }
 
@@ -253,7 +266,10 @@ async function openComposerDraft(workspace: ComposerWorkspace, create: () => Pro
   const showNow = !held && (!blank || (blank.projectId === workspace.projectId && blank.node === workspace.node))
   const token = Symbol()
   const request = ++selectionRequest
-  if (showNow) store.showComposerDraft(token, blank ?? workspace)
+  if (showNow) {
+    store.showComposerDraft(token, blank ?? workspace)
+    showNoThread()
+  }
   const created = create()
   if (showNow) openingDraft = { token, profileId, workspace, created }
   let thread: Thread

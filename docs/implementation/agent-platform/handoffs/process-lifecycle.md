@@ -1,3 +1,5 @@
+> Historical: Mousse ID was removed. This note describes it as it was; Mousse Plus replaces it.
+
 # Handoff: bounded process lifecycle for profile isolation/deletion
 
 Package: process-lifecycle prerequisite (not P04)

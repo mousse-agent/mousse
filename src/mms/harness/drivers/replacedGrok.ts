@@ -3,6 +3,7 @@ import { GENERIC_ACP_CAPS } from '../acp/presets/generic'
 import { ACP_BASE_CAPABILITIES } from '../acp/capabilities'
 import { decodeInstanceConfig, type DriverRuntime, type HarnessDriver } from '../driver'
 import { GROK_BUILD_LABEL } from './cursor'
+import { threadWorkspaceFolder } from '../threadWorkspace'
 
 /**
  * A saved Grok CLI entry (`grok`). Grok ran over ACP until Grok Build (the `cursor` kind, on its SDK) replaced it, and
@@ -31,6 +32,8 @@ export function replacedGrokDriver(): HarnessDriver {
     customModels: false,
     replacedBy: GROK_BUILD_LABEL,
     decodeConfig: (raw) => decodeInstanceConfig(raw, { privateHome: true }),
+    // What its ACP runtime kept for threads with no project, which nothing runs in any more.
+    standaloneWorkspaces: ({ stateDir }, threadId) => [threadWorkspaceFolder(stateDir, threadId)],
     versionArgs: () => null,
     caps: () => GENERIC_ACP_CAPS,
     create: (context) => replacedRuntime(context.config.displayName ?? GROK_CLI_LABEL)

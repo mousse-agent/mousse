@@ -9,8 +9,7 @@ import projectArt from '../../assets/onboarding/project.webp'
 import welcomeArt from '../../assets/onboarding/welcome.webp'
 import { isThreadStarted } from '../../../shared/threadTitle'
 import { runWithToast } from '../../lib/actionToast'
-import { Check, ChevronLeft, ExternalLink, FolderOpen, GitFork, KeyRound, Laptop, Smartphone, X } from '../../lib/icons'
-import { formatCountdown, secondsLeft } from '../../lib/plusSignIn'
+import { Check, ChevronLeft, FolderOpen, GitFork, KeyRound, Smartphone } from '../../lib/icons'
 import { profilePreferenceKey } from '../../lib/profilePreferences'
 import { DEVICE_SCOPE, sortInstances, useProviderSnapshots, watchPendingSignIn, type ProviderSnapshotsView } from '../../lib/providerSnapshots'
 import { ProviderIcon } from '../../lib/providerIcons'
@@ -19,7 +18,9 @@ import { createAndSelectNoProjectThread, listProjectAndStartThread } from '../..
 import { useAppStore } from '../../stores/appStore'
 import { OWNER_NAME_MAX, ownerNameFieldDue } from '../../../shared/ownerAddress'
 import { claimOwnerNameField, saveSetupOwnerName, useOwnerAddress } from '../../lib/ownerAddress'
-import { mousseIdSignedIn, useMousseId, useMousseIdAvailable } from '../../stores/mousseIdStore'
+import type { NetEngineStatus } from '../../../shared/netEngine/local'
+import { EnginePlusGroup } from '../netEngine/EnginePlusGroup'
+import { useEngineStatus } from '../netEngine/useEngineStatus'
 import { MousseLogoOutline } from '../MousseLogoOutline'
 import { SignInDialog } from '../providers/SignInDialog'
 import { CommandBox } from '../providers/parts'
@@ -112,8 +113,9 @@ const ART: Partial<Record<Step, string>> = {
 function Onboarding() {
   const projectId = useOnboarding((state) => state.projectId)
   const project = useAppStore((state) => state.projects.find((entry) => entry.id === projectId))
-  // Builds without Mousse ID, or with it off in Labs, have no phone page.
-  const phone = useMousseIdAvailable()
+  // The phone page needs Mousse Plus: a build without it, or networking off, has none.
+  const engine = useEngineStatus()
+  const phone = !!(engine.status?.on && engine.status.plus?.configured)
   const providers = useProviderSnapshots(DEVICE_SCOPE)
   const anyReady = providers.snapshots?.some(ready)
   const [signIn, setSignIn] = useState<{ operationId: string; name: string; retry: () => Promise<void> }>()
@@ -125,7 +127,7 @@ function Onboarding() {
   const [experience, setExperience] = useState<Experience>()
   const steps = setupSteps(experience, phone)
   const [index, setIndex] = useState(0)
-  // Mousse ID can turn off while setup is open: stay on the last page that is left.
+  // Plus can turn off while setup is open: stay on the last page that is left.
   const at = Math.min(index, steps.length - 1)
   const step = steps[at]
   const last = step !== 'welcome' && at === steps.length - 1
@@ -192,7 +194,7 @@ function Onboarding() {
               <ConnectSection providers={providers} guided={experience === 'guided'} onSignIn={startSignIn} />
             )}
             {(step === 'project' || step === 'quick') && <ProjectSection project={project} experience={experience} />}
-            {step === 'phone' && <PhoneSection />}
+            {step === 'phone' && <PlusPhoneSection status={engine.status} read={engine.read} />}
             {last && !anyReady && (
               <p className="onb-needs">
                 To start chatting,{' '}
@@ -483,75 +485,41 @@ function ProjectSection({ project, experience }: { project: Project | undefined;
   )
 }
 
-/**
- * The optional Mousse ID sign-in and the shortcut to device pairing in Settings.
- */
-function PhoneSection() {
-  const state = useMousseId()
-  const { plus, pending, busy, error } = state
-  const signedIn = mousseIdSignedIn(plus)
-  const [now, setNow] = useState(Date.now())
-  useEffect(() => {
-    if (!pending) return
-    const timer = setInterval(() => setNow(Date.now()), 1000)
-    return () => clearInterval(timer)
-  }, [pending])
-  const who = plus?.email ?? (plus?.accountId ? `Account ${plus.accountId}` : undefined)
-  const signIn = async () => {
-    // A profile waiting to join another device's network finishes that under Settings → Devices.
-    if (await state.signIn() === 'needs-setup') openSettingsSection('connections')
-  }
+/** The Pair phone row: the shortcut to device pairing in Settings. */
+function PairPhoneRow() {
+  return (
+    <SettingsRow
+      leading={<span className="onb-lead-icon"><Smartphone size={16} /></span>}
+      title="Phone"
+      description="Scan the pairing code in the Mousse app on your phone."
+      control={
+        <button
+          type="button"
+          className="settings-btn onb-btn"
+          onClick={() => openSettingsSection('connections', 'let-device-in')}
+        >
+          Pair phone
+        </button>
+      }
+    />
+  )
+}
 
+/**
+ * The optional Mousse Plus sign-in, the same card as at the top of Settings → Devices, and the shortcut to device
+ * pairing. Start chatting does not wait for it; a sign-in in progress finishes on its own.
+ */
+function PlusPhoneSection({ status, read }: { status?: NetEngineStatus; read: () => void }) {
   return (
     <section className="onb-section" aria-label="Use Mousse on your phone">
       <SectionHead title="Use Mousse on your phone">
-        Check chats and reply from your phone while Mousse runs on this computer. You can also pair it later in Settings → Devices.
+        Sign in to Mousse ID to reach this computer from your phone, or pair it directly. You can also do this later in
+        Settings → Devices.
       </SectionHead>
+      {status && <EnginePlusGroup status={status} read={read} />}
       <SettingsGroup className="onb-group">
-        <SettingsRow
-          leading={<span className="onb-lead-icon"><Laptop size={16} /></span>}
-          title="This computer"
-          description={signedIn
-            ? <span className="onb-ok"><Check size={13} strokeWidth={2.4} />{who ? `Signed in · ${who}` : 'Signed in'}</span>
-            : pending ? 'Signing in to Mousse ID…' : 'Not signed in to Mousse ID'}
-          control={!signedIn && !pending && (
-            <button type="button" className="settings-btn onb-btn" disabled={busy} onClick={() => void signIn()}>Sign in</button>
-          )}
-        />
-        {pending && (
-          <SettingsRow
-            indent
-            title="Finish in your browser"
-            description={<>Check that it shows <strong className="onb-code">{pending.userCode}</strong> · {formatCountdown(secondsLeft(pending.expiresAt, now))} left</>}
-            control={
-              <span className="settings-icon-actions">
-                <a className="settings-icon-btn primary account-link-btn" href={pending.verificationUri} target="_blank" rel="noreferrer" title="Open page" aria-label="Open page">
-                  <ExternalLink size={14} />
-                </a>
-                <button type="button" className="settings-icon-btn" title="Cancel sign-in" aria-label="Cancel sign-in" onClick={state.cancelSignIn}>
-                  <X size={14} />
-                </button>
-              </span>
-            }
-          />
-        )}
-        <SettingsRow
-          leading={<span className="onb-lead-icon"><Smartphone size={16} /></span>}
-          title="Phone"
-          description="Scan the pairing code in the Mousse app on your phone."
-          control={
-            <button
-              type="button"
-              className="settings-btn onb-btn"
-              onClick={() => openSettingsSection('connections', 'let-device-in')}
-            >
-              Pair phone
-            </button>
-          }
-        />
+        <PairPhoneRow />
       </SettingsGroup>
-      {error && <p className="onb-error" role="alert">{error}</p>}
-      {/* Optional: Start chatting does not wait for it; a sign-in still in progress completes on its own. */}
     </section>
   )
 }

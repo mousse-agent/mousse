@@ -25,11 +25,9 @@ import {
   WORKS_ON_THREADS,
   type Device
 } from '../../lib/netDevices'
-import { phonesBlocked } from '../../lib/plusEnrollment'
 import { openSettingsSection, takePendingDevice } from '../../lib/settingsNavigation'
 import { useAppStore } from '../../stores/appStore'
 import { useUpdateStore } from '../../stores/updateStore'
-import { mousseIdSignedIn, useMousseIdAvailable, useMousseIdStore } from '../../stores/mousseIdStore'
 import { DeviceLimitsDialog } from '../devices/DeviceLimitsDialog'
 import { EditorSshSettings } from '../devices/EditorSshSettings'
 import { UndoSetupDialog, UpdateRemoteDialog } from '../devices/SshRecordDialogs'
@@ -37,14 +35,13 @@ import { RemoteUpdateDialog } from '../devices/RemoteUpdateDialog'
 import { saveDeviceNickname } from './DeviceNickname'
 import { errorText } from '../devices/useDaemonCall'
 import type { RowMenuItem } from '../integrations/RowMenu'
-import { MousseIdAccount } from '../MousseIdAccount'
-import { EnrollmentRequestRow, useEnrollmentRequests } from '../MousseIdSection'
 import { SettingsAdvanced, SettingsGroup, SettingsRow, Switch } from '../settings/SettingsRow'
 import { DelayedLoader } from '../ui/DelayedLoader'
 import { Modal } from '../ui/Modal'
 import { AccessPanel, showsLevel } from './AccessPanel'
 import { aboutLine, DevicesPane, PLATFORM_WORDS, type PaneEntry, type PaneNeed, type PaneStatus } from './DevicesPane'
 import { AllowPrompt } from './AllowPrompt'
+import { EngineAccountPhonesGroup } from './EngineAccountPhonesGroup'
 import { EnginePlusGroup } from './EnginePlusGroup'
 import { ActiveInvites } from './ActiveInvites'
 import { LetDeviceInDialog } from './LetDeviceInDialog'
@@ -111,7 +108,7 @@ export function keyReplacedNotice(lost: { relays?: boolean; plus?: boolean }): s
   const again = [
     'pair your other computers with it again',
     ...(lost.relays ? ['add your relays again'] : []),
-    ...(lost.plus ? ['sign in to Mousse Plus again'] : [])
+    ...(lost.plus ? ['sign in to Mousse ID again'] : [])
   ]
   const last = again.pop()!
   const steps = again.length ? `${again.join(', ')}${again.length > 1 ? ',' : ''} and ${last}` : last
@@ -129,21 +126,6 @@ type RowUpdate = { control?: ReactNode; hint?: ReactNode }
 
 
 /**
- * Where Mousse ID (legacy) sits on Settings → Devices. Mousse Plus leads once the helper has it; Mousse ID then shows
- * only while this computer is signed in to it, under the devices, so it can still be managed and signed out of.
- * Without Plus it keeps the top, as before.
- */
-export function mousseIdPlacement(state: {
-  available: boolean
-  plusFirst: boolean
-  signedIn: boolean
-}): 'top' | 'below' | 'hidden' {
-  if (!state.available) return 'hidden'
-  if (!state.plusFirst) return 'top'
-  return state.signedIn ? 'below' : 'hidden'
-}
-
-/**
  * Settings → Devices (design §7): one Networking switch, the devices on the left and the chosen one on the right
  * (which way the pairing works, its Mousse, its routes and its access here). What other devices may do here and how
  * they reach this computer are on This computer (`ThisComputerSection`). A pairing both ways is one device. The old networking's devices (paired before the
@@ -158,6 +140,21 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
   const { devices: nodes } = useComputers(!!status?.on || v1Ready)
   const current = useUpdateStore((s) => s.currentVersion) || undefined
   const [busy, setBusy] = useState(false)
+  /** The Start as a new computer confirmation is open. */
+  const [startingNew, setStartingNew] = useState(false)
+  /** The page itself: where focus goes when the row a dialog was opened from is gone after it. */
+  const pageRef = useRef<HTMLDivElement>(null)
+  const identityMissing = legacy.status?.computerIdentity === 'missing'
+  // The missing-identity row goes once this computer starts as a new one, and with it the button the dialog gave focus
+  // back to: focus stays on the page instead of falling to the window.
+  const wasMissing = useRef(false)
+  useEffect(() => {
+    const gone = wasMissing.current && !identityMissing
+    wasMissing.current = identityMissing
+    if (!gone) return
+    const focused = document.activeElement
+    if (!focused || focused === document.body || !focused.isConnected) pageRef.current?.focus({ preventScroll: true })
+  }, [identityMissing])
   const [error, setError] = useState('')
   // Which add dialog is open: `in`, Let a device in; `out`, Use another computer.
   const [adding, setAdding] = useState<EngineSide>()
@@ -272,16 +269,8 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
     }
   }
 
-  // Mousse ID: its account sits at the top; phones and the Mousse relay go through it.
-  const mousseId = useMousseIdAvailable()
-  const plus = useMousseIdStore((s) => s.plus)
+  // The old networking's pass to your devices, which ran out while this computer was away.
   const lapsed = passLapsed(v1)
-  const signedOut = mousseId && !!v1 && !plus?.connected && !plus?.reconnecting && !lapsed
-  const phoneBlocked = phonesBlocked(v1, plus)
-  const enrollment = useEnrollmentRequests(mousseId && !phoneBlocked, () => {
-    void legacy.reload().catch(() => undefined)
-    void useMousseIdStore.getState().refresh()
-  })
 
   // A device cut off for its version is disabled: what was open for it (its limits, Works on threads, letting it use
   // this computer, an update request) closes. Remove and its update stay.
@@ -760,7 +749,7 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
   const legacyEntry = (device: Device): PaneEntry => {
     const sides: EngineSide[] = device.kind === 'phone' ? ['in'] : ['out', 'in']
     const record = sshRecordFor(device, legacy.ssh)
-    const state = legacyLine(device, now, { signedOut })
+    const state = legacyLine(device, now)
     const step = connectStep(device)
     const computer = sides.includes('out')
     const menu: RowMenuItem[] = [
@@ -797,7 +786,7 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
           : { short: state.line, line: state.line, detail: state.detail, tone: 'off' },
       how: connected ? how : undefined,
       // Signed out, devices that are not nearby are quiet.
-      quiet: signedOut && device.state !== 'open',
+      quiet: false,
       needs: computer ? behindNeed(device.name, device) : [],
       menu,
       detail: (
@@ -872,6 +861,25 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
     unlock && (
       <LegacyUnlockRow key="unlock" busy={busy} onUnlock={(passphrase) => void action('net.unlock', { passphrase })} />
     ),
+    v1?.computerIdentity === 'missing' && (
+      <SettingsRow
+        key="identity-missing"
+        title="This computer’s identity file is missing"
+        description="Other devices can’t tell it is this computer until it starts as a new one."
+        control={
+          <button type="button" className="settings-btn" disabled={busy} onClick={() => setStartingNew(true)}>
+            Start as a new computer
+          </button>
+        }
+      />
+    ),
+    ...(status?.computerConflicts ?? []).map((conflict) => (
+      <SettingsRow
+        key={`conflict-${conflict.refused}`}
+        title={`Two computers say they are ${conflict.name}`}
+        description="Start as a new computer on one of them, then on your other devices remove it and pair it again."
+      />
+    )),
     status?.keyReplaced && (
       <SettingsRow
         key="key-replaced"
@@ -934,19 +942,6 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
         onUndo={() => setRecordDialog({ kind: 'undo', record, name: record.endpoint })}
       />
     )),
-    ...enrollment.requests.map((request) => (
-      <EnrollmentRequestRow
-        key={request.id}
-        row={request}
-        busy={enrollment.busy}
-        onDecide={(approve) => void enrollment.decide(request.id, approve)}
-      />
-    )),
-    enrollment.error && (
-      <p key="enrollment-error" role="alert" className="chat-error devices-error">
-        {enrollment.error}
-      </p>
-    ),
     ...held.map(({ device, side }) => (
       <LegacyHeldRow
         key={`held-${device.node}`}
@@ -1040,10 +1035,7 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
           type="button"
           className="settings-btn"
           disabled={busy}
-          onClick={() => {
-            reloadAll()
-            void useMousseIdStore.getState().refresh()
-          }}
+          onClick={reloadAll}
         >
           <RefreshCw size={14} />
           Check now
@@ -1051,34 +1043,16 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
       }
     />
   )
-  const focusSetUp = () => {
-    const element = document.querySelector<HTMLElement>(
-      unlock ? '[data-settings-anchor="devices-passphrase"] input' : '[data-settings-anchor="devices-list"] [role="switch"]'
-    )
-    element?.scrollIntoView?.({ block: 'center' })
-    element?.focus()
-  }
-
   const plusFirst = !!status?.on && !!status.plus?.configured
-  const placement = mousseIdPlacement({
-    available: mousseId,
-    plusFirst,
-    signedIn: mousseIdSignedIn(plus) || !!plus?.configured || !!plus?.reconnecting || lapsed
-  })
-  const mousseIdAccount =
-    placement !== 'hidden' ? (
-      <MousseIdAccount onSetUp={focusSetUp} lapsed={lapsed}>
-        {reconnectingNote}
-      </MousseIdAccount>
-    ) : (
-      lapsed && <SettingsGroup className="devices-group">{reconnectingNote}</SettingsGroup>
-    )
+  const lapsedNote = lapsed && <SettingsGroup className="devices-group">{reconnectingNote}</SettingsGroup>
 
   return (
     <>
-      {plusFirst ? <EnginePlusGroup status={status} read={read} /> : mousseIdAccount}
+      {plusFirst && <EnginePlusGroup status={status} read={read} />}
+      {plusFirst && <EngineAccountPhonesGroup status={status} />}
+      {lapsedNote}
 
-      <div className="prov-page engine-devices" data-settings-anchor="devices-list">
+      <div ref={pageRef} tabIndex={-1} className="prov-page engine-devices" data-settings-anchor="devices-list">
         <div className="prov-toolbar">
           <span className="engine-group-actions">
             {canUse && (
@@ -1151,11 +1125,33 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
       {/* Invitations stay open after their dialog closes: each with Copy, Revoke and its Allow. */}
       {status && <ActiveInvites status={status} onChanged={read} />}
 
-      {plusFirst && mousseIdAccount}
-
       <SettingsAdvanced>
         <EditorSshSettings />
+        <SettingsGroup>
+          <SettingsRow
+            title="Start as a new computer"
+            description="For a copied profile that other devices take for another computer."
+            control={
+              <button type="button" className="settings-btn" disabled={busy} onClick={() => setStartingNew(true)}>
+                Start as new
+              </button>
+            }
+          />
+        </SettingsGroup>
       </SettingsAdvanced>
+
+      {startingNew && (
+        <StartAsNewDialog
+          onClose={() => setStartingNew(false)}
+          onStart={async () => {
+            await window.mousse.platformRequest.request('net.computer.reset', {})
+          }}
+          onDone={() => {
+            setStartingNew(false)
+            reloadAll()
+          }}
+        />
+      )}
 
       {adding === 'in' && (
         <LetDeviceInDialog
@@ -1374,6 +1370,73 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
  * Remove one row: on a pairing both ways, only that direction (the other row stays); otherwise the whole pairing.
  * Where networking can't end one direction yet, it says Remove ends both.
  */
+/**
+ * Start as a new computer: what happens, said plainly, before a new id is made. While it runs there is nothing to cancel
+ * (the key may already be replaced), so the dialog says it is working and stays until it ends; a failure is told inside
+ * it, where focus is.
+ */
+function StartAsNewDialog({
+  onClose,
+  onStart,
+  onDone
+}: {
+  onClose: () => void
+  /** Makes the new key; throws when it could not. */
+  onStart: () => Promise<void>
+  onDone: () => void
+}) {
+  const [pending, setPending] = useState(false)
+  const [failure, setFailure] = useState('')
+  const start = async () => {
+    setPending(true)
+    setFailure('')
+    try {
+      await onStart()
+    } catch (cause) {
+      setFailure(errorText(cause))
+      setPending(false)
+      return
+    }
+    onDone()
+  }
+  return (
+    <Modal
+      open
+      title="Start as a new computer?"
+      onClose={() => {
+        if (!pending) onClose()
+      }}
+      closeDisabled={pending}
+      keepOnBackdrop={pending}
+    >
+      <p className="settings-muted">
+        This computer gets a new id. On your other devices, remove this computer, then pair it again.
+      </p>
+      {failure && (
+        <p role="alert" className="chat-error">
+          {failure}
+        </p>
+      )}
+      <div className="devices-dialog-actions">
+        {!pending && (
+          <button type="button" className="settings-btn" onClick={onClose}>
+            Cancel
+          </button>
+        )}
+        <button
+          type="button"
+          className="settings-btn danger-fill"
+          disabled={pending}
+          aria-busy={pending}
+          onClick={() => void start()}
+        >
+          {pending ? 'Starting…' : failure ? 'Try again' : 'Start as new'}
+        </button>
+      </div>
+    </Modal>
+  )
+}
+
 function RemoveDialog({
   device,
   side,

@@ -1,11 +1,11 @@
 /**
- * Mousse Plus and "Remove on all my hosts" on the daemon side (Phase 4, M16 and M17): what the helper says on
+ * Mousse ID and "Remove on all my hosts" on the daemon side (Phase 4, M16 and M17): what the helper says on
  * `plus.*` and `removal.*` becomes `netEngine.status`, and the window's calls reach the helper through the
  * registered `netEngine.*` handlers. The helper is stubbed at its app channel (`request` and `onEvent`).
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { NetError } from '../../src/shared/net'
-import { ENGINE_PLUS_VARIABLE, EnginePlus, PLUS_FAILED, PLUS_WEB_ORIGINS_VARIABLE, PLUS_WRONG_PAGE } from '../../src/mms/netEngine/plus'
+import { ENGINE_PLUS_VARIABLE, EnginePlus, PLUS_CODE_REJECTED, PLUS_FAILED, PLUS_WEB_ORIGINS_VARIABLE, PLUS_WRONG_PAGE } from '../../src/mms/netEngine/plus'
 import { registerNetEngineMethods } from '../../src/mms/netEngine/registerMethods'
 import type { EngineHelper } from '../../src/mms/netEngine/helper/connections'
 import type { DomainHandlerRegistry } from '../../src/mms/protocol/domainRegistry'
@@ -44,7 +44,7 @@ const LINKED = {
   configured: true,
   linked: true,
   url: 'https://plus.test',
-  account: { plan: 'active', period_ends_at: 1_800_000_000 },
+  account: { plan: 'active', plan_id: 'free', period_ends_at: 1_800_000_000 },
   usage: { bulk: { allowance: 100, available: 40 }, interactive: { allowance: 50, available: 50 } }
 }
 
@@ -56,7 +56,7 @@ afterEach(() => {
   delete process.env[ENGINE_PLUS_VARIABLE]
 })
 
-describe('Mousse Plus over the engine: on by default, 0 turns it off', () => {
+describe('Mousse ID over the engine: on by default, 0 turns it off', () => {
   it('reads the Plus state with no switch set', async () => {
     delete process.env[ENGINE_PLUS_VARIABLE]
     const h = helper({ 'plus.status': LINKED, 'removal.list': {} })
@@ -75,7 +75,7 @@ describe('Mousse Plus over the engine: on by default, 0 turns it off', () => {
     await settle()
     h.emit({ ev: 'plus.status', ...LINKED })
     h.emit({ ev: 'plus.link' })
-    await expect(plus.signIn()).rejects.toThrow("This build isn't set up for Plus.")
+    await expect(plus.signIn()).rejects.toThrow("This build isn't set up for Mousse ID.")
     await expect(plus.refresh()).rejects.toThrow()
     await settle()
     expect(h.requests.map(([op]) => op).filter((op) => op.startsWith('plus.'))).toEqual([])
@@ -120,7 +120,7 @@ describe('EnginePlus', () => {
     plus.attach(h.stub)
     await settle()
     const view = plus.view((id) => (id === 'h1' ? 'Studio' : undefined))
-    expect(view.plus).toMatchObject({ linked: true, plan: 'active', bulk: { allowance: 100, available: 40 } })
+    expect(view.plus).toMatchObject({ linked: true, plan: 'active', planId: 'free', bulk: { allowance: 100, available: 40 } })
     expect(view.plus?.usageResetsAt).toBeUndefined()
     expect(view.removals).toEqual([expect.objectContaining({ id: 'r1', state: 'sent', hostName: 'Studio' })])
     expect(view.removalAsks).toEqual([expect.objectContaining({ host: 'h2', grant: 9 })])
@@ -173,7 +173,7 @@ describe('EnginePlus', () => {
     const h = helper({ 'plus.refresh': notLinked })
     const plus = new EnginePlus(() => undefined)
     plus.attach(h.stub)
-    await expect(plus.refresh()).rejects.toThrow('Sign in to Plus first.')
+    await expect(plus.refresh()).rejects.toThrow('Sign in to Mousse ID first.')
   })
 
   it('says one fixed line for a Plus failure it has no words for, never the helper’s reason', async () => {
@@ -319,7 +319,9 @@ describe('the netEngine.* handlers for Plus and removals', () => {
     ['a look-alike of a listed website', 'https://account.plusweb.test.evil.example/link', 'https://account.plusweb.test'],
     ['a listed website over http', 'http://account.plusweb.test/link', 'https://account.plusweb.test'],
     ['a website listed over http', 'http://account.plusweb.test/link', 'http://account.plusweb.test'],
-    ['a website not listed', 'https://account.plusweb.test/link', undefined]
+    ['a website not listed', 'https://account.plusweb.test/link', undefined],
+    ['the Plus address with a user name in it', 'https://someone@plus.test/link', undefined],
+    ['a listed website with a password in it', 'https://a:b@account.plusweb.test/link', 'https://account.plusweb.test']
   ])('refuses %s, and cancels the sign-in the helper started', async (_name, page, listed) => {
     const result = await signInAt(page, listed)
     expect(result.error?.message).toBe(PLUS_WRONG_PAGE)
@@ -358,5 +360,92 @@ describe('the netEngine.* handlers for Plus and removals', () => {
     expect(() =>
       methods.get('netEngine.removeEverywhere.answer')!.validate({ identity: 'x1', host: 'h1', yes: true })
     ).toThrow(/grant/)
+  })
+})
+
+describe('sign-in through the browser (design A.3, return links)', () => {
+  const BROWSER_URL = 'https://dash.mousse.work/link/r/abc#v=verifier'
+  const START = { user_code: 'WXYZ-1234', verify_url: 'https://plus.test/link', expires_at: 99, browser_url: BROWSER_URL }
+  const STATUS = { configured: true, linked: false, url: 'https://plus.test' }
+
+  it('hands the window the browser page from the start reply and the pending link', async () => {
+    const h = helper({ 'plus.link.start': START, 'plus.status': { ...STATUS, link: START } })
+    const plus = new EnginePlus(() => undefined)
+    plus.attach(h.stub)
+    await settle()
+    expect(await plus.signIn()).toEqual({ userCode: 'WXYZ-1234', verifyUrl: 'https://plus.test/link', expiresAt: 99, browserUrl: BROWSER_URL })
+    expect(plus.view().plus?.link).toEqual({ userCode: 'WXYZ-1234', verifyUrl: 'https://plus.test/link', expiresAt: 99, browserUrl: BROWSER_URL })
+    expect(h.sent('plus.link.cancel')).toHaveLength(0)
+  })
+
+  it('refuses, and cancels, a browser page off the Plus address and its websites', async () => {
+    const evil = { ...START, browser_url: 'https://dash.mousse.work.evil.example/link/r/abc#v=x' }
+    const h = helper({ 'plus.link.start': evil, 'plus.status': STATUS })
+    const plus = new EnginePlus(() => undefined)
+    plus.attach(h.stub)
+    await settle()
+    await expect(plus.signIn()).rejects.toThrow(PLUS_WRONG_PAGE)
+    expect(h.sent('plus.link.cancel')).toHaveLength(1)
+  })
+
+  it('sends a pasted code with plus.link.code, and words its failures', async () => {
+    const h = helper({ 'plus.status': STATUS })
+    const plus = new EnginePlus(() => undefined)
+    plus.attach(h.stub)
+    await settle()
+    await plus.submitCode(' abcd-efgh ')
+    expect(h.sent('plus.link.code')).toEqual([{ code: 'abcd-efgh' }])
+    for (const [code, line] of [
+      ['bad_code', "That isn't a sign-in code. Copy it from the Mousse ID page and try again."],
+      ['no_link', 'No sign-in is waiting for a code. Sign in again.'],
+      ['code_rejected', PLUS_CODE_REJECTED]
+    ]) {
+      const failing = helper({ 'plus.link.code': new NetError('internal', 'x', { details: { helper: code } }) })
+      const other = new EnginePlus(() => undefined)
+      other.attach(failing.stub)
+      await expect(other.submitCode('ABCD-EFGH')).rejects.toMatchObject({ message: line, details: { reason: code } })
+    }
+  })
+
+  it('marks a code Plus refused on the pending link until the next code or start, and reads the linked account', async () => {
+    let status: Json = { ...STATUS, link: START }
+    const stub = {
+      onEvent: (listener: (event: Json) => void) => ((emit = listener), () => undefined),
+      request: async (op: string): Promise<Json> => (op === 'plus.status' ? status : {})
+    }
+    let emit: (event: Json) => void = () => undefined
+    const plus = new EnginePlus(() => undefined)
+    plus.attach(stub as unknown as EngineHelper)
+    await settle()
+    emit({ ev: 'plus.link', state: 'code_rejected' })
+    await settle()
+    expect(plus.view().plus?.codeRejected).toBe(true)
+    await plus.submitCode('ABCD-EFGH')
+    expect(plus.view().plus?.codeRejected).toBeUndefined()
+    status = { ...STATUS, linked: true, link_result: 'approved', linked_account: 'ada@example.com' }
+    emit({ ev: 'plus.link', state: 'approved', linked_account: 'ada@example.com' })
+    await settle()
+    expect(plus.view().plus).toMatchObject({ linked: true, linkedAccount: 'ada@example.com' })
+    expect(plus.view().plus?.codeRejected).toBeUndefined()
+  })
+
+  it.each([
+    ['plus_key_create', "Couldn't save the Mousse ID key in the system keyring. Try again."],
+    ['plus_key_load', "Couldn't read the Mousse ID key from the system keyring. Try again."],
+    ['plus_key_sign', PLUS_FAILED]
+  ])('keeps the local reason %s and says a specific line where there is one', async (local, line) => {
+    const h = helper({ 'plus.link.start': new NetError('internal', 'keyring said no', { details: { helper: 'local', local } }) })
+    const plus = new EnginePlus(() => undefined)
+    plus.attach(h.stub)
+    await expect(plus.signIn()).rejects.toMatchObject({ message: line, details: { reason: 'local', local } })
+  })
+
+  it('takes netEngine.plus.code only with a code', async () => {
+    const methods = new Map<string, { validate: (p: unknown) => unknown }>()
+    registerNetEngineMethods({ register: (m: { method: string }) => methods.set(m.method, m as never) } as unknown as DomainHandlerRegistry, () => ({}) as never)
+    const m = methods.get('netEngine.plus.code')!
+    expect(() => m.validate({})).toThrow('needs code')
+    expect(() => m.validate({ code: 'x'.repeat(65) })).toThrow('too long')
+    expect(m.validate({ code: 'ABCD-EFGH' })).toEqual({ code: 'ABCD-EFGH' })
   })
 })
