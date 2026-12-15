@@ -247,3 +247,15 @@ describe('the new-phone notice, edge cases', () => {
     expect(toasts.map((t) => t.title)).toEqual(['iPhone'])
   })
 })
+
+describe('the notice says whether the phone waits for Allow', () => {
+  it('an auto-allowed phone (with a level) is only new; one without waits for your Allow', async () => {
+    const at = Date.now()
+    tellAccountPhones(status({ state: 'active', phones: [{ ...IPHONE, joinedAt: at, level: 'work' }, { ...ANDROID, joinedAt: at }] }))
+    await flush()
+    expect(toasts.map((t) => `${t.title}: ${t.message}`).sort()).toEqual([
+      'Android phone: Waiting for your Allow',
+      'iPhone: New on your Mousse ID account'
+    ])
+  })
+})
