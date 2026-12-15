@@ -202,6 +202,14 @@ const PAGE_FIELDS = ['dialog', 'chooser', 'cursor', 'focus', 'loading', 'problem
 /** What a view keeps of the shown tab's page: it goes when another tab is shown. */
 const PAGE_STATE = ['dialog', 'chooser', 'cursor', 'focus', 'loading', 'problem', 'behind', 'asks', 'ask'] as const
 
+/**
+ * Whether `incoming` lists tabs older than `current`'s: both numbered (`tabRevision`, the host browser pilot's) and the
+ * incoming number lower. A list without a number (any other browser) is never judged by it.
+ */
+function olderTabs(current: Pick<WatchedBrowserView, 'tabRevision'>, incoming: Pick<WatchedBrowserView, 'tabs' | 'tabRevision'>): boolean {
+  return incoming.tabs !== undefined && incoming.tabRevision !== undefined && current.tabRevision !== undefined && incoming.tabRevision < current.tabRevision
+}
+
 /** Older daemons leave the key out. Keep the address and tab known when the picture arrived. */
 export function watchedPageKey(view: Pick<WatchedBrowserView, 'tab' | 'tabId'>): string {
   return view.tab?.pageKey ?? JSON.stringify([view.tabId, view.tab?.url])
@@ -377,17 +385,10 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
   const chosen = new Map<string, { tabId: string; leftKey?: string }>()
   const tabPages = new Map<string, Map<string, string>>()
   const pictured = new Map<string, string>()
-  /** Per browser closed (no tab listed): the tabs it had, so a list naming another one says it opened again. */
-  const closedTabs = new Map<string, Set<string>>()
   /** Per browser, the tab the ordered stream last named (`tabId`): an event that names none is about it. */
   const streamTab = new Map<string, string>()
   /** Per browser, when the ordered stream last said something of its page (numbered as reads are). */
   const pageAt = new Map<string, number>()
-  /**
-   * Per browser, when the ordered stream last listed its tabs. The host says a list once, when it changes: an answer to a
-   * call sent before that keeps the list the stream gave (a page an agent opened stays listed), never the older one.
-   */
-  const tabsAt = new Map<string, number>()
   /** The tab operation the store's `busy` waits for now, and its browser: only that one's end (or loss) clears it. */
   let busyFor: { key: string; turn: number } | undefined
 
@@ -809,9 +810,7 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
     } else decided.set(key, ++clock)
     // A host that offers tab operations says the browser closed (its last tab): this window holds nothing, and keeps no
     // picture or choice of the pages that closed.
-    if (view.open) closedTabs.delete(key)
     if (view.tabOperations !== undefined && !view.open) {
-      if (useStore.getState().views[key]?.open !== false) closedTabs.set(key, new Set((useStore.getState().views[key]?.tabs ?? []).map((entry) => entry.id)))
       if (useStore.getState().holds[key]) dropHold(key)
       chosen.delete(key)
       tabPages.delete(key)
@@ -860,8 +859,11 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
           else delete (rest as Record<string, unknown>)[field]
         }
       }
-      // The stream listed the tabs after this call went: its list is newer than the answer's.
-      if (sentAt !== undefined && previous?.tabs && view.tabOperations !== undefined && view.open && (tabsAt.get(key) ?? 0) > sentAt) rest.tabs = previous.tabs
+      // A list older than the one shown (the pilot numbers its lists, `tabRevision`) never replaces it.
+      if (previous && olderTabs(previous, view)) {
+        (rest as Record<string, unknown>).tabs = previous.tabs
+        ;(rest as Record<string, unknown>).tabRevision = previous.tabRevision
+      }
       const next = { ...rest, ...(frame ? { frame } : {}) } as V
       if (previous && sameView(previous, next)) return state
       return { views: { ...state.views, [key]: next } }
@@ -965,31 +967,27 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
     // shown.
     const pilot = (event.tabOperations ?? before?.tabOperations) !== undefined
     let framesTab: string | undefined
-    // The host lists no tab (its last one closed, here or in another view): closed now. Not while a tab the person
-    // opened or chose is not reached yet: the stream's empty list is then older than that choice.
-    const closing = Boolean(pilot && before && before.open !== false && event.tabs && event.tabs.length === 0 && !chosen.has(key))
-    // Closed, and the host lists a tab that was not open when it closed: another view opened one.
-    const reopening = Boolean(pilot && before && before.open === false && event.tabs?.some((entry) => !closedTabs.get(key)?.has(entry.id)))
+    // A list older than the one shown (`tabRevision`) is not taken: the newer one already says what is open.
+    if (before && event.tabs && olderTabs(before, event)) {
+      const { tabs: _older, tabRevision: _revision, ...rest } = event
+      event = rest as E
+    }
+    // The host lists no tab (its last one closed, here or in another view): closed now.
+    const closing = Boolean(pilot && before && before.open !== false && event.tabs && event.tabs.length === 0)
+    // Closed, and the host lists a page again: another view opened one.
+    const reopening = Boolean(pilot && before && before.open === false && event.tabs?.length)
     if (closing) {
-      closedTabs.set(key, new Set((before!.tabs ?? []).map((entry) => entry.id)))
       if (useStore.getState().holds[key]) dropHold(key)
       decided.set(key, ++clock)
       chosen.delete(key)
       tabPages.delete(key)
       pictured.delete(key)
     }
-    if (reopening) closedTabs.delete(key)
-    // The same empty list, older than the person's choice: its list is not taken either.
-    if (pilot && event.tabs && !event.tabs.length && chosen.has(key)) {
-      const { tabs: _older, ...rest } = event
-      event = rest as E
-    }
     // An agent's ask names its own page: the host tells it for the page it follows now, which can be before the stream
     // names that page. It is never taken for the stream's tab, nor dropped as late news of another tab (only a close).
     const namedAsk = pilot && event.ask ? { ask: event.ask, ...(event.asks !== undefined ? { asks: event.asks } : {}) } : undefined
     if (pilot && before) {
-      // An empty list while the person's choice is not reached is older than it (that tab was opened or shown since).
-      if (event.tabs && (event.tabs.length || !chosen.has(key))) forgetClosed(key, { tabs: event.tabs } as Pick<V, 'tabs'>)
+      if (event.tabs) forgetClosed(key, { tabs: event.tabs } as Pick<V, 'tabs'>)
       learnPage(key, event.tabId, event.tab?.pageKey)
       learnPage(key, event.tabId, event.frame?.pageKey)
       // The ordered stream is on the tab it names, whatever the person chose since.
@@ -1084,10 +1082,8 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
           next.frame = { ...frame, viewport, pageKey: frame.pageKey ?? pageKey }
         }
       } else if (event.viewport && previous.frame) next.frame = { ...previous.frame, viewport }
-      if (event.tabs) {
-        next.tabs = event.tabs
-        tabsAt.set(key, ++clock)
-      }
+      if (event.tabs) next.tabs = event.tabs
+      if (event.tabRevision !== undefined) next.tabRevision = event.tabRevision
       if (event.cursor === null) delete next.cursor
       else if (event.cursor) next.cursor = event.cursor
       if (event.behind === true) next.behind = true
@@ -1143,7 +1139,6 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
       // A new stream: which tab its events are about is learned from it again.
       streamTab.delete(key)
       pageAt.delete(key)
-      tabsAt.delete(key)
       unsubscribeFrames ??= subscribeFrames(onFrame)
     }
     watch.width = need.width
@@ -1236,7 +1231,6 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
     // Its stream ended: which tab it was on, and when it last spoke, go with it.
     streamTab.delete(key)
     pageAt.delete(key)
-    tabsAt.delete(key)
     if (watch.renew) clearTimeout(watch.renew)
     if (watch.poll) clearTimeout(watch.poll)
     if (watch.stopping) clearTimeout(watch.stopping)

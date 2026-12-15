@@ -872,6 +872,8 @@ describe('a read answered after a newer state', () => {
   })
 
   it.each(['a read', 'a watch renewal'] as const)('keeps a tab the stream listed after %s was sent, when it answers with the older list', async (kind) => {
+    // The pilot numbers each list (`tabRevision`): the answer's list read before the page opened is number 1.
+    view = { ...view, tabRevision: 1 }
     await openView()
     await settle()
     const watchId = calls.find((call) => call.method === 'browser.view.watch')!.params.watchId as string
@@ -889,16 +891,17 @@ describe('a read answered after a newer state', () => {
       stale = Promise.resolve()
     }
     // An agent opens a page meanwhile: the stream lists it once (the host does not say an unchanged list again).
-    view = { ...view, tabs: [tab('tab_1'), tab('tab_2'), tab('tab_3')] }
-    act(() => pushFrame!({ threadId: 'thread_a', watchId: (calls.filter((call) => call.method === 'browser.view.watch').at(-1)!.params.watchId as string), tabs: [tab('tab_1'), tab('tab_2'), tab('tab_3')], tabOperations: ['show', 'new', 'close'] }))
+    view = { ...view, tabs: [tab('tab_1'), tab('tab_2'), tab('tab_3')], tabRevision: 2 }
+    act(() => pushFrame!({ threadId: 'thread_a', watchId: (calls.filter((call) => call.method === 'browser.view.watch').at(-1)!.params.watchId as string), tabs: [tab('tab_1'), tab('tab_2'), tab('tab_3')], tabRevision: 2, tabOperations: ['show', 'new', 'close'] }))
     await settle()
     expect(state().views.thread_a?.tabs?.map((entry) => entry.id)).toEqual(['tab_1', 'tab_2', 'tab_3'])
     // The older answer (its list read before the page opened) lands now.
-    view = { ...view, tabs: [tab('tab_1'), tab('tab_2')] }
+    view = { ...view, tabs: [tab('tab_1'), tab('tab_2')], tabRevision: 1 }
     await act(async () => { finish(); await stale })
     await settle()
     await settle()
     expect(state().views.thread_a?.tabs?.map((entry) => entry.id)).toEqual(['tab_1', 'tab_2', 'tab_3'])
+    expect(state().views.thread_a?.tabRevision).toBe(2)
     expect(tabButtons().map((entry) => entry.textContent)).toEqual(expect.arrayContaining([expect.stringContaining('Page tab_3')]))
   }, 15_000)
 
@@ -1153,19 +1156,22 @@ describe('the last tab closing in another view, and a page opening there', () =>
   })
 
   it('a stale list of the closed tabs does not open it again', async () => {
-    view = { ...view, tabs: [tab('tab_1')] }
+    view = { ...view, tabs: [tab('tab_1')], tabRevision: 4 }
     await openView()
-    push({ tabs: [], tabOperations: [...offer] })
-    push({ tabs: [tab('tab_1')], tabOperations: [...offer] })
+    push({ tabs: [], tabRevision: 5, tabOperations: [...offer] })
+    // A list from before the close (number 4) comes late.
+    push({ tabs: [tab('tab_1')], tabRevision: 4, tabOperations: [...offer] })
     expect(state().views.thread_a?.open).toBe(false)
   })
 
   it('an empty list from before the person\'s New does not undo it', async () => {
-    view = { ...view, tabs: [tab('tab_1')] }
+    view = { ...view, tabs: [tab('tab_1')], tabRevision: 7 }
     await openView()
+    // The New answer lists the new page (number 9); the stream's empty list from before it (number 8) comes after.
+    view = { ...view, tabRevision: 9 }
     await act(async () => { await state().tab('thread_a', { op: 'new' }) })
     expect(state().holds.thread_a?.id).toBe('hold_new')
-    push({ tabs: [], tabOperations: [...offer] })
+    push({ tabs: [], tabRevision: 8, tabOperations: [...offer] })
     push({ frame: picture('T0xE'), tabId: 'tab_1' })
     expect(state().views.thread_a).toMatchObject({ open: true, tabId: 'tab_new' })
     expect(state().views.thread_a?.tabs?.map((entry) => entry.id)).toContain('tab_new')
@@ -1189,5 +1195,47 @@ describe('the last tab closing in another view, and a page opening there', () =>
     push({ tabs: [] })
     expect(state().views.thread_a?.open).toBe(true)
     expect(state().views.thread_a?.frame?.data).toBe('T0xE')
+  })
+})
+
+describe('lists numbered by the pilot (tabRevision)', () => {
+  const state = () => useThreadBrowserStore.getState()
+  const watchId = () => calls.find((call) => call.method === 'browser.view.watch')!.params.watchId as string
+  const push = (event: Partial<ThreadBrowserFrameEvent>) => act(() => pushFrame!({ threadId: 'thread_a', watchId: watchId(), ...event }))
+  const offer = ['show', 'new', 'close'] as const
+
+  it('takes a newer or equal list from an update or an answer, and never an older one', async () => {
+    view = { ...view, tabs: [tab('tab_1'), tab('tab_2')], tabRevision: 3 }
+    await openView()
+    push({ tabs: [tab('tab_1'), tab('tab_2'), tab('tab_3')], tabRevision: 4, tabOperations: [...offer] })
+    expect(state().views.thread_a).toMatchObject({ tabRevision: 4 })
+    push({ tabs: [tab('tab_1')], tabRevision: 2, tabOperations: [...offer] })
+    expect(state().views.thread_a?.tabs?.map((entry) => entry.id)).toEqual(['tab_1', 'tab_2', 'tab_3'])
+    // An answer with an older list keeps the newer one; its other news (the shown tab) is taken.
+    view = { ...view, tabs: [tab('tab_1'), tab('tab_2')], tabRevision: 3, tabId: 'tab_2' }
+    await act(async () => { await state().load('thread_a', false) })
+    expect(state().views.thread_a).toMatchObject({ tabId: 'tab_2', tabRevision: 4 })
+    expect(state().views.thread_a?.tabs).toHaveLength(3)
+    view = { ...view, tabs: [tab('tab_2')], tabRevision: 6 }
+    await act(async () => { await state().load('thread_a', false) })
+    expect(state().views.thread_a).toMatchObject({ tabRevision: 6, tabs: [{ id: 'tab_2' }] })
+  })
+
+  it('an older empty list never closes the browser; a newer one does', async () => {
+    view = { ...view, tabs: [tab('tab_1')], tabRevision: 10 }
+    await openView()
+    push({ tabs: [], tabRevision: 9, tabOperations: [...offer] })
+    expect(state().views.thread_a?.open).toBe(true)
+    push({ tabs: [], tabRevision: 11, tabOperations: [...offer] })
+    expect(state().views.thread_a?.open).toBe(false)
+  })
+
+  it('a host that numbers no list (pilot off, an older host) keeps taking each list as it comes', async () => {
+    const { tabOperations: _none, ...plain } = view
+    view = { ...plain, tabs: [tab('tab_1'), tab('tab_2')] }
+    await openView()
+    push({ tabs: [tab('tab_1')] })
+    expect(state().views.thread_a?.tabs).toEqual([tab('tab_1')])
+    expect(state().views.thread_a?.tabRevision).toBeUndefined()
   })
 })
