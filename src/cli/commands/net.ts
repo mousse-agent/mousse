@@ -23,15 +23,6 @@ import { isPermissionMode } from '../../shared/permissionMode'
 import { NET_HELP, BRIDGE_HELP } from '../help'
 
 type NetMethod =
-  | 'net.plus.login.begin'
-  | 'net.plus.login.finish'
-  | 'net.plus.configure'
-  | 'net.plus.renew'
-  | 'net.plus.allow'
-  | 'net.plus.status'
-  | 'net.plus.bind'
-  | 'net.plus.connect'
-  | 'net.plus.disconnect'
   | 'net.authority.status'
   | 'net.authority.transfer'
   | 'net.recovery.export'
@@ -211,28 +202,17 @@ export function prepareNetCommand(args: ParsedArgs): NetCliRequest {
   )
     invalid('Network commands do not accept chat, provider or API-key overrides.')
   const method = (
-    args.command === 'net' && args.subcommand === 'plus' && args.positional[0] === 'login'
-      ? `net.plus.login.${args.positional[1] ?? 'begin'}`
-      : args.command === 'net' && ['authority', 'recovery', 'plus'].includes(args.subcommand ?? '')
-        ? `net.${args.subcommand}.${args.positional[0]}`
-        : args.command === 'net' && args.subcommand === 'transports'
-          ? 'net.transport.list'
-          : args.command === 'net' && args.subcommand === 'transport'
-            ? 'net.transport.configure'
-            : args.command === 'bridge' && Object.hasOwn(BRIDGE_ALIASES, args.subcommand ?? '')
-              ? BRIDGE_ALIASES[args.subcommand!]
-              : `${args.command}.${args.subcommand}`
+    args.command === 'net' && ['authority', 'recovery'].includes(args.subcommand ?? '')
+      ? `net.${args.subcommand}.${args.positional[0]}`
+      : args.command === 'net' && args.subcommand === 'transports'
+        ? 'net.transport.list'
+        : args.command === 'net' && args.subcommand === 'transport'
+          ? 'net.transport.configure'
+          : args.command === 'bridge' && Object.hasOwn(BRIDGE_ALIASES, args.subcommand ?? '')
+            ? BRIDGE_ALIASES[args.subcommand!]
+            : `${args.command}.${args.subcommand}`
   ) as NetMethod
   const options: Partial<Record<NetMethod, string[]>> = {
-    'net.plus.login.begin': ['configuration-file', 'name', 'bind-root'],
-    'net.plus.login.finish': [],
-    'net.plus.configure': ['configuration-file'],
-    'net.plus.renew': [],
-    'net.plus.allow': ['ttl', 'revoke'],
-    'net.plus.status': [],
-    'net.plus.bind': ['configuration-file', 'account-token-file'],
-    'net.plus.connect': ['account-token-file'],
-    'net.plus.disconnect': [],
     'net.authority.status': [],
     'net.authority.transfer': [],
     'net.recovery.export': ['output'],
@@ -255,7 +235,10 @@ export function prepareNetCommand(args: ParsedArgs): NetCliRequest {
     'bridge.nicknames': [],
     'bridge.setCaps': ['caps'],
     'bridge.setKind': [],
-    'bridge.policy': args.subcommand === 'limits' ? ['max-mode', 'terminal', 'editor', 'bots', 'agent-reach', 'work'] : [],
+    'bridge.policy':
+      args.subcommand === 'limits'
+        ? ['max-mode', 'terminal', 'editor', 'bots', 'agent-reach', 'work']
+        : [],
     'bridge.connect': [],
     'bridge.disconnect': [],
     'bridge.allow': [],
@@ -277,7 +260,6 @@ export function prepareNetCommand(args: ParsedArgs): NetCliRequest {
         'unlock',
         'become-authority',
         'revoke',
-        'bind-root',
         'start-over',
         'clear'
       ].includes(key)
@@ -286,94 +268,33 @@ export function prepareNetCommand(args: ParsedArgs): NetCliRequest {
     } else stringFlag(args, key)
   }
   const count =
-    (method.startsWith('net.plus.') &&
-      !['net.plus.allow', 'net.plus.login.finish'].includes(method)) ||
     method === 'net.authority.status' ||
     method === 'net.recovery.export' ||
     method === 'net.recovery.import'
       ? 1
-      : method === 'net.plus.login.finish'
-        ? 3
-        : method === 'net.plus.allow' ||
-            method === 'net.authority.transfer' ||
-            method === 'net.transport.configure'
+      : method === 'net.authority.transfer' || method === 'net.transport.configure'
+        ? 2
+        : method === 'bridge.rename' || method === 'bridge.setKind'
           ? 2
-          : method === 'bridge.rename' || method === 'bridge.setKind'
-            ? 2
-            : method === 'bridge.revoke' ||
-                method === 'bridge.connect' ||
-                method === 'bridge.disconnect' ||
-                method === 'bridge.allow' ||
-                method === 'bridge.setCaps' ||
-                method === 'bridge.policy'
-              ? 1
-              : method === 'bridge.join' ||
-                  method === 'bridge.nickname' ||
-                  method === 'net.link.paste' ||
-                  method === 'bridge.workOnThreads' ||
-                  method === 'bridge.editorServer'
-                ? undefined
-                : 0
+          : method === 'bridge.revoke' ||
+              method === 'bridge.connect' ||
+              method === 'bridge.disconnect' ||
+              method === 'bridge.allow' ||
+              method === 'bridge.setCaps' ||
+              method === 'bridge.policy'
+            ? 1
+            : method === 'bridge.join' ||
+                method === 'bridge.nickname' ||
+                method === 'net.link.paste' ||
+                method === 'bridge.workOnThreads' ||
+                method === 'bridge.editorServer'
+              ? undefined
+              : 0
   if (count !== undefined && args.positional.length !== count)
     invalid(
       `${method.replace('.', ' ')} requires ${count} positional argument${count === 1 ? '' : 's'}.`
     )
   const params: Record<string, unknown> = {}
-  if (method.startsWith('net.plus.')) {
-    if (method === 'net.plus.login.finish') return { method, params: { id: args.positional[2] } }
-    if (method === 'net.plus.login.begin' || method === 'net.plus.configure') {
-      const file = stringFlag(args, 'configuration-file')
-      if (!file) invalid('--configuration-file is required.')
-      let configuration: unknown
-      try {
-        configuration = JSON.parse(readBoundedFile(file, 16384, false))
-      } catch {
-        invalid('The hosted configuration must contain bounded JSON.')
-      }
-      return {
-        method,
-        params: {
-          configuration,
-          ...(method === 'net.plus.login.begin'
-            ? {
-                deviceName: stringFlag(args, 'name') ?? 'My device',
-                bindRoot: args.flags.has('bind-root')
-              }
-            : {})
-        }
-      }
-    }
-    if (method === 'net.plus.allow') {
-      if (!isId('node', args.positional[1]))
-        invalid('A destination-approved source node is required.')
-      return {
-        method,
-        params: {
-          node: args.positional[1],
-          ttlMs: parseInviteTtl(stringFlag(args, 'ttl') ?? '1h'),
-          revoke: args.flags.has('revoke')
-        }
-      }
-    }
-    if (args.positional.length !== 1) invalid('Use net plus status, bind, connect or disconnect.')
-    if (['net.plus.bind', 'net.plus.connect'].includes(method)) {
-      const file = stringFlag(args, 'account-token-file')
-      if (!file) invalid('--account-token-file requires a private account credential file.')
-      params.accountToken = readBoundedFile(file, 16384, true).trim()
-      if (!params.accountToken || /[\r\n]/.test(String(params.accountToken)))
-        invalid('The account credential file must hold one bounded credential.')
-    }
-    if (method === 'net.plus.bind') {
-      const file = stringFlag(args, 'configuration-file')
-      if (!file) invalid('--configuration-file is required.')
-      try {
-        params.configuration = JSON.parse(readBoundedFile(file, 16384, false))
-      } catch {
-        invalid('The hosted configuration must be a bounded JSON object.')
-      }
-    }
-    return { method, params }
-  }
   if (method === 'net.authority.transfer') {
     if (!isId('node', args.positional[1]))
       invalid('Authority transfer requires a valid nod_ node identifier from bridge nodes.')
@@ -508,19 +429,21 @@ export function prepareNetCommand(args: ParsedArgs): NetCliRequest {
   ) {
     const node = args.positional[0]
     if (!isId('node', node))
-      invalid(
-        `bridge ${args.subcommand} requires a valid nod_ node identifier from bridge nodes.`
-      )
+      invalid(`bridge ${args.subcommand} requires a valid nod_ node identifier from bridge nodes.`)
     params.node = node
     if (method === 'bridge.rename') params.name = name(args.positional[1])
   }
   if (method === 'bridge.nickname') {
     const [node, nickname, extra] = args.positional
     if (node !== 'self' && !isId('node', node))
-      invalid('bridge nickname requires a nod_ node identifier from bridge nodes, or self for this computer.')
+      invalid(
+        'bridge nickname requires a nod_ node identifier from bridge nodes, or self for this computer.'
+      )
     const clear = args.flags.has('clear')
     if (extra !== undefined || (clear ? nickname !== undefined : nickname === undefined))
-      invalid('bridge nickname takes a name, or --clear to show the device under its own name again.')
+      invalid(
+        'bridge nickname takes a name, or --clear to show the device under its own name again.'
+      )
     params.node = node
     params.name = clear ? null : name(nickname)
   }
@@ -746,7 +669,9 @@ export async function executeNetCommand(
         `Expires: ${new Date(output.expiresAt).toISOString()}`,
         ...(output.reachable
           ? []
-          : ['Only this computer can reach this link. Allow Mousse through the firewall, or turn on Tailscale or SSH.'])
+          : [
+              'Only this computer can reach this link. Allow Mousse through the firewall, or turn on Tailscale or SSH.'
+            ])
       ].join('\n')
     )
   } else {
@@ -767,7 +692,6 @@ const LINK_REASONS: Record<string, string> = {
     'This computer is in another list. Two lists can’t be merged; start over on one of them first.',
   live_devices:
     'This computer keeps other devices connected. Make the link here and paste it on the other computer.',
-  mousse_id: 'This computer is signed in to Mousse ID. Sign out to start over.',
   space_host: 'This computer hosts a Space, so it can’t start over.',
   stale: 'This link was used or replaced. Make a new link.',
   link_unreachable:
@@ -962,8 +886,7 @@ export async function runNet(args: ParsedArgs): Promise<void> {
     process.stdout.write(args.command === 'bridge' ? BRIDGE_HELP : NET_HELP)
     return
   }
-  let client: DaemonClient | undefined,
-    method: NetMethod | undefined
+  let client: DaemonClient | undefined, method: NetMethod | undefined
   try {
     const request = prepareNetCommand(args)
     method = request.method

@@ -1,10 +1,7 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
-import type { PlusStatus } from '../../src/shared/net/local'
 import { nextProfileColor, paletteColorFor, PROFILE_PALETTE, PROFILE_SWATCHES, profileColor } from '../../src/renderer/lib/profilePalette'
-
-const signedIn: PlusStatus = { configured: true, connected: true, accountId: 'acct_ada', email: 'ada@example.com' }
 
 describe('profile palette', () => {
   it('is eight distinct named colours', () => {

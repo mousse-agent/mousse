@@ -1,5 +1,5 @@
 import type { NetStatus, NodeCapability, NodeId } from '../../shared/net'
-import type { AgentReach, BotLevel, BridgeAccessMine,BridgeNodeConnection, BridgeNodePolicy, NetAddonRecords, PlusStatus, SshRecordView } from '../../shared/net/local'
+import type { AgentReach, BotLevel, BridgeAccessMine,BridgeNodeConnection, BridgeNodePolicy, NetAddonRecords, SshRecordView } from '../../shared/net/local'
 import type { PlatformRequestMethod } from '../../shared/platform'
 import type { ComputerStatus } from '../../shared/netEngine/computerStatus'
 import type { TransportManifest } from '../../mms/net/contracts'
@@ -184,9 +184,7 @@ const ROUTE_LABELS: Record<string, string> = {
   tailscale: 'Tailscale',
   cloudflared: 'Cloudflare tunnel',
   relay: 'relay',
-  'plus-relay': 'Mousse ID relay',
   ssh: 'SSH',
-  'phone-webrtc': 'phone link',
   memory: 'this computer'
 }
 
@@ -334,11 +332,10 @@ export function heldDevices(devices: Device[]): Array<{ device: Device; side: 'm
     .map((device) => ({ device, side: device.keeper ? 'joiner' as const : 'maker' as const }))
 }
 
-/** What Allow does, for its tooltip; the maker's adds that Mousse ID connects the device elsewhere on its own. */
-export function allowDetail(name: string, side: 'maker' | 'joiner'): string {
+/** What Allow does, for its tooltip. */
+export function allowDetail(name: string, _side: 'maker' | 'joiner'): string {
   const work = accessPreset('work')
-  const access = `Allow connects ${name} here with ${work.label}: ${work.detail}`
-  return side === 'maker' ? `${access} Your other computers signed in to Mousse ID connect it on their own.` : access
+  return `Allow connects ${name} here with ${work.label}: ${work.detail}`
 }
 
 /**
@@ -488,31 +485,21 @@ export function bindSettings(saved: unknown): Record<string, unknown> {
   return rest
 }
 
-/**
- * Core device state for the Devices screen. Mousse ID status is read only when this build has
- * the service, and a failing read never holds up the rest.
- */
-export async function readDevices(withMousseId: boolean) {
+/** Core device state for the Devices screen. */
+export async function readDevices() {
   const request = <T>(method: PlatformRequestMethod, params: unknown) =>
     window.mousse.platformRequest.request<T>(method, params)
   const current = await request<NetStatus>('net.status', {})
-  const hosted = withMousseId
-    ? await request<PlusStatus>('net.plus.status', {}).catch(() => undefined)
-    : undefined
   // What an add-on changed outside Mousse stays listed while networking is off, so it can be undone.
   const list = () => request<AddonListing>('net.transport.list', {})
-  const listed: AddonListing = current.enabled
+  const addons: AddonListing = current.enabled
     ? await list()
     : await list().catch((): AddonListing => ({ manifests: [], records: {}, settings: {} }))
-  // The hosted relay add-on is Mousse ID too; it is offered only with the service.
-  const addons: AddonListing = withMousseId
-    ? listed
-    : { ...listed, manifests: listed.manifests.filter((manifest) => manifest.id !== 'plus-relay') }
   const nodes =
     current.enabled && current.self && current.keystore === 'unlocked'
       ? (await request<{ nodes: Device[] }>('bridge.nodes', {})).nodes
       : []
   // Remote machines set up over SSH; an older daemon without the methods has none.
   const ssh = await request<{ records: SshRecordView[] }>('net.ssh.list', {}).then((value) => value?.records ?? [], () => [])
-  return { current, hosted, addons, nodes, ssh }
+  return { current, addons, nodes, ssh }
 }

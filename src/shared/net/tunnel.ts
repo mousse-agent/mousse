@@ -160,8 +160,8 @@ export const TUNNEL_OPEN_TIMEOUT_MS = 15_000
  */
 export type TunnelPath = 'direct' | 'relay'
 
-/** Transport ids of the relays Mousse runs or lets the user run (`relay`, and the hosted `plus-relay`). */
-const RELAY_TRANSPORTS: ReadonlySet<string> = new Set(['relay', 'plus-relay'])
+/** Transport ids of the relays the user runs (`relay`). */
+const RELAY_TRANSPORTS: ReadonlySet<string> = new Set(['relay'])
 export function tunnelPathOf(transport: string | undefined): TunnelPath {
   return transport !== undefined && RELAY_TRANSPORTS.has(transport) ? 'relay' : 'direct'
 }
@@ -175,7 +175,7 @@ export interface TunnelHostKey {
 /** What a caller learns when a tunnel opens. */
 export interface EditorTunnelInfo {
   path: TunnelPath
-  /** The transport the session runs on (`direct`, `tailscale`, `relay`, `plus-relay`...), when known. */
+  /** The transport the session runs on (`direct`, `tailscale`, `relay`...), when known. */
   transport?: string
   /** What pinning the computer's host keys did: `unpinned` when this computer keeps no editor settings. */
   hostKey: 'added' | 'present' | 'replaced' | 'unpinned'

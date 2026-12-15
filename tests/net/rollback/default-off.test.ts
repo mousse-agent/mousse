@@ -35,7 +35,6 @@ it('rejects every non-opt-in Net method without composing runtime or creating an
   cleanup.push(() => net.shutdown())
   await net.start()
   expect(net.request('net.status', {})).toMatchObject({ enabled: false, routes: [], peers: [] })
-  expect(net.request('net.plus.status', {})).toEqual({ configured: false, connected: false })
   expect(net.request('net.transport.list', {})).toMatchObject({ transports: [], records: {} })
   expect(existsSync(join(path, 'net'))).toBe(false)
   expect(runtime).not.toHaveBeenCalled()
@@ -46,7 +45,6 @@ it('rejects every non-opt-in Net method without composing runtime or creating an
     if (
       [
         'net.status',
-        'net.plus.status',
         'net.init',
         'bridge.join',
         'net.link.make',
@@ -100,10 +98,6 @@ it('rejects read-only and mutating composed IPC domains without creating profile
     enabled: false,
     routes: [],
     peers: []
-  })
-  expect(await client.request('net.plus.status', {})).toEqual({
-    configured: false,
-    connected: false
   })
   expect(existsSync(path)).toBe(false)
   const calls = [

@@ -169,7 +169,6 @@ import {
 } from './integrations/profileContext'
 import { NetService } from './net/NetService'
 import { ComputerIdentity } from './identity/computer'
-import { mousseIdNetModule } from './net/plus'
 import { BridgeProfileService } from './bridge/BridgeProfileService'
 import { PeerDirectory } from './bridge/peers'
 import { DeviceNicknames } from './bridge/deviceNicknames'
@@ -1850,9 +1849,6 @@ export class MmsProfileServices {
       editorSsh: { home: homedir(), mousseHome: this.installationHome, profile: this.profileId },
       selfUpdate: () => readSelfUpdateReport(this.installationHome),
       remoteUpdates: remoteUpdatesFor(this.installationHome),
-      hosted: mousseIdNetModule,
-      // Settings → Labs → Mousse ID (legacy); a later change applies at once (below).
-      plusLegacyOff: !normalizeExperimentalSettings(this.settings.get().experimental).plusLegacy,
       onChanged: (status) => this.events.emit({ channel: 'net:updated', data: status }),
       composeRuntime: (runtime) => {
         // Net closed its earlier runtime without stopping (a removed computer's identity was set
@@ -1933,14 +1929,6 @@ export class MmsProfileServices {
         this.events.emit({
           channel: 'protocol:event',
           data: { type: 'ui.notify', data: { kind: 'net-engine', profileId: this.profileId } }
-        })
-      })
-    )
-    this.platform.onDispose(
-      onSettingsSaved(() => {
-        const on = normalizeExperimentalSettings(this.settings.get().experimental).plusLegacy
-        void this.net.setPlusLegacy(on).catch((error) => {
-          console.warn('Mousse ID (legacy) could not be switched', { error: error instanceof Error ? error.message : String(error) })
         })
       })
     )

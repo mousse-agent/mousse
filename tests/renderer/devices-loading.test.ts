@@ -17,38 +17,28 @@ describe('Devices loading', () => {
   }
   const ready = {
     'net.status': async () => ({ enabled: true, self: { node: 'n' }, keystore: 'unlocked', routes: [], peers: [] }),
-    'net.transport.list': async () => ({ manifests: [{ id: 'direct' }, { id: 'plus-relay' }] }),
+    'net.transport.list': async () => ({ manifests: [{ id: 'direct' }] }),
     'bridge.nodes': async () => ({ nodes: [{ node: 'n', name: 'This computer' }] })
   }
 
-  it('never asks for Mousse ID status when the build has no service', async () => {
-    const request = stub(ready)
-    const result = await readDevices(false)
-    expect(request.mock.calls.map(([method]) => method)).not.toContain('net.plus.status')
-    expect(result.hosted).toBeUndefined()
+  it('loads status, add-ons and devices', async () => {
+    stub(ready)
+    const result = await readDevices()
     expect(result.addons.manifests.map((row) => row.id)).toEqual(['direct'])
     expect(result.nodes).toHaveLength(1)
   })
 
-  it('still loads devices when Mousse ID status fails', async () => {
-    stub({ ...ready, 'net.plus.status': async () => Promise.reject(new Error('unavailable')) })
-    const result = await readDevices(true)
-    expect(result.hosted).toBeUndefined()
-    expect(result.addons.manifests.map((row) => row.id)).toEqual(['direct', 'plus-relay'])
-    expect(result.nodes).toHaveLength(1)
-  })
-
-  it('keeps what add-on actions changed when the build has no Mousse ID service', async () => {
+  it('keeps what add-on actions changed', async () => {
     const record = { action: 'serve', appliedAt: 1, record: { servePort: 47890, port: 47891, state: 'applied' } }
     stub({
       ...ready,
       'net.transport.list': async () => ({
-        manifests: [{ id: 'tailscale' }, { id: 'plus-relay' }],
+        manifests: [{ id: 'tailscale' }],
         records: { tailscale: record },
         settings: { tailscale: { binary: '/opt/tailscale' } }
       })
     })
-    const result = await readDevices(false)
+    const result = await readDevices()
     expect(result.addons.manifests.map((row) => row.id)).toEqual(['tailscale'])
     expect(result.addons.records).toEqual({ tailscale: record })
     expect(result.addons.settings).toEqual({ tailscale: { binary: '/opt/tailscale' } })
@@ -60,17 +50,12 @@ describe('Devices loading', () => {
       'net.status': async () => ({ enabled: false, routes: [], peers: [] }),
       'net.transport.list': async () => ({ manifests: [{ id: 'tailscale' }], records: { tailscale: record } })
     })
-    expect((await readDevices(false)).addons.records).toEqual({ tailscale: record })
+    expect((await readDevices()).addons.records).toEqual({ tailscale: record })
   })
 
   it('shows no add-on changes when the service cannot list them while networking is off', async () => {
     stub({ 'net.status': async () => ({ enabled: false, routes: [], peers: [] }) })
-    expect((await readDevices(false)).addons).toEqual({ manifests: [], records: {}, settings: {} })
-  })
-
-  it('returns Mousse ID status when the service is set', async () => {
-    stub({ ...ready, 'net.plus.status': async () => ({ configured: true, connected: true }) })
-    expect((await readDevices(true)).hosted).toEqual({ configured: true, connected: true })
+    expect((await readDevices()).addons).toEqual({ manifests: [], records: {}, settings: {} })
   })
 })
 

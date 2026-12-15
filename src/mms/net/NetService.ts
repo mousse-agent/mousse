@@ -1,13 +1,4 @@
-import { createHash, hkdfSync, randomBytes } from 'node:crypto'
-import type { RelayRendezvous } from './relay/protocol'
-import { HOSTED_RELAY_TRANSPORT } from './relay/hostedAudience'
-import {
-  hostedNotConfigured,
-  hostedUnavailable,
-  type HostedNet,
-  type HostedNetHost,
-  type HostedNetModule
-} from './hosted'
+import { hkdfSync, randomBytes } from 'node:crypto'
 import type { NodeInviteInput, NodeKind, PreparedNodeJoin } from './enrollment/service'
 import {
   LINK_INVITE_TTL_MS,
@@ -160,19 +151,10 @@ import { isListedComputer } from '../../shared/net/listedComputer'
 import {
   PHONE_ENDPOINTS_METHOD,
   PHONE_LAN_CARRIER,
-  PHONE_WEBRTC_OFFER_METHOD,
-  PHONE_WEBRTC_TRANSPORT,
-  PhoneWebRtcAcceptor,
-  classifyAddress,
   directHostAddresses,
-  nodeDataChannelFactory,
-  phoneLanAddresses,
-  normalizeAddress,
-  type AcceptedWebRtc,
-  type PeerConnectionFactory
-} from './transports/phoneWebRtc'
-import { lookup } from 'node:dns/promises'
-import { NET_PROTO_MINOR, WEBRTC_SDP_MAX_BYTES } from '../../shared/net/limits'
+  phoneLanAddresses
+} from './transports/phoneLan'
+import { NET_PROTO_MINOR } from '../../shared/net/limits'
 import { mousseVersion } from '../appVersion'
 import type { SelfUpdateReport } from '../../shared/updates'
 import { ensurePresenceTable, PeerPresence, parsePeerInfo, versionStanding, type PeerInfo, type PeerLink } from './presence'
@@ -243,7 +225,7 @@ interface NetConfiguration {
   preparedForJoin?: boolean
 }
 /** Transports that carry a session through a relay server rather than straight to the peer. */
-const RELAY_TRANSPORTS = new Set(['relay', HOSTED_RELAY_TRANSPORT])
+const RELAY_TRANSPORTS = new Set(['relay'])
 /**
  * Where a device's last address is dialled: after the live LAN hints (-10), which are fresher, and before the signed
  * routes (0 and up), since on the same network it is the likeliest to answer. A dead one delays the next only by the
@@ -386,7 +368,6 @@ export interface NetDomainComposition {
     | 'discovery'
     | 'spaceIdentity'
   >
-  hostedSpacePeerAuthorized?(user: UserId, node: NodeId): boolean
   spaceJoin?: SpaceJoinAdmissionPort
   /** The Spaces this computer hosts or belongs to, which Start over refuses or names. */
   spaces?(): Array<{ name: string; host: boolean }>
@@ -426,11 +407,6 @@ export class NetService {
   private readonly tasks = new Set<Promise<unknown>>()
   private readonly shutdownSignal = new AbortController()
   private mutation = Promise.resolve()
-  /** The WebRTC direct path for signed-in phones; created on the first offer. */
-  private webrtc?: PhoneWebRtcAcceptor
-  /** The relay's and STUN servers' addresses, which a phone candidate may never name. */
-  private webrtcBlocked: ReadonlySet<string> = new Set()
-  private webrtcBlockedFor = ''
   private stopped = false
   private disabled = false
   /** "Share bots" was off and the user's list could not be read yet: `shareBots: false` stays stored (`keepBotsUnshared`). */
@@ -444,8 +420,6 @@ export class NetService {
   private connectionsListener?: () => void
   /** This computer's user, once it has one: read on every record pushed, so not parsed from the identity each time. */
   private ownUserCache?: UserId
-  /** The list Mousse ID's devices were last connected from, while signed in. */
-  private accountSyncedFor?: string
   private domain?: NetDomainComposition
   private presenceStore?: PeerPresence
   private lanMemoryStore?: SqliteLanMemory
@@ -473,13 +447,6 @@ export class NetService {
   private readonly editorFirstOpen = new Set<(node: NodeId) => void>()
   /** Loopback listeners that exist only while a remote machine joins; never persisted. */
   private readonly enrollmentListeners = new Set<DirectTransport>()
-  /**
-   * The optional Mousse ID module; absent in builds and tests that leave it out, and while Mousse ID (legacy) is
-   * off for this profile (`setPlusLegacy`).
-   */
-  private hosted?: HostedNet
-  /** Stops the running Mousse ID module's own work when Mousse ID (legacy) is turned off. */
-  private hostedStop?: AbortController
   constructor(
     private readonly options: {
       profileDir: string
@@ -490,9 +457,6 @@ export class NetService {
       remoteUpdates?: RemoteUpdates
       onChanged?(status: NetStatus): void
       composeRuntime?(runtime: NetRuntime): NetDomainComposition | void
-      hosted?: HostedNetModule
-      /** Mousse ID (legacy) is off for this profile at start: the module above is not run (`setPlusLegacy`). */
-      plusLegacyOff?: boolean
       /** Tests replace the `ssh` executable, the user's known_hosts file and the setup's inputs. */
       ssh?: { binary?: string; userKnownHosts?: string } & Partial<
         Omit<SshBootstrapOptions, 'binary' | 'userKnownHosts'>
@@ -519,53 +483,14 @@ export class NetService {
         /** False: sessions do not offer `tunnel.v1`, like a build from before it (tests). */
         offer?: boolean
       }
-      /** Tests replace the native WebRTC stack and this computer's addresses. */
-      phoneWebRtc?: {
-        factory?: PeerConnectionFactory
-        hostAddresses?: () => ReadonlySet<string>
-        ownAddresses?: () => ReadonlySet<string>
-        gatherMs?: number
-        ticketTtlMs?: number
-      }
+      /** Tests replace this computer's addresses for the phone LAN path. */
+      phoneLan?: { hostAddresses?: () => ReadonlySet<string> }
       /** This computer's key and id, loaded by the profile at startup; a service built alone loads its own. */
       computer?: ComputerIdentity
     }
   ) {
     this.clock = options.clock ?? systemClock
     this.computer = options.computer ?? new ComputerIdentity({ profileDir: options.profileDir })
-    if (!options.plusLegacyOff) this.hosted = this.createHosted()
-  }
-  private createHosted(): HostedNet | undefined {
-    if (!this.options.hosted) return undefined
-    const stop = (this.hostedStop = new AbortController())
-    return this.options.hosted.create(this.hostedHost(AbortSignal.any([this.shutdownSignal.signal, stop.signal])))
-  }
-  /**
-   * Mousse ID (legacy), in Settings → Labs, on by default. Off: this profile's Net runs as a build without the
-   * Mousse ID module, so it signs in to nothing, runs no hosted relay and sends no request to Mousse Plus. The saved
-   * sign-in and hosted relay row stay on disk for when it is turned on again. LAN, SSH, Tailscale, tunnels and
-   * self-hosted relays keep working either way. Applied at once, running transports restarted.
-   */
-  async setPlusLegacy(on: boolean): Promise<void> {
-    if (!this.options.hosted || this.stopped || on === !!this.hosted) return
-    await this.serial(async () => {
-      if (this.stopped || on === !!this.hosted) return
-      if (on) this.hosted = this.createHosted()
-      else {
-        this.hostedStop?.abort()
-        this.hosted?.identityReset()
-        this.hosted = undefined
-      }
-      if (!this.transport) return
-      await this.transport.teardown()
-      this.transport = undefined
-      this.syncPhoneWebRtc()
-      if (this.config.enabled && !this.disabled)
-        await this.activateWithHosted().catch((error) => {
-          this.lastError = error instanceof NetError ? error.code : 'internal'
-        })
-    })
-    this.emit()
   }
   runtime(): NetRuntime {
     if (this.stopped) throw new NetError('cancelled')
@@ -643,10 +568,10 @@ export class NetService {
             throw new NetError('storage_corrupt')
           try {
             const validator = this.createTransports()
-            // Without Mousse ID a stored hosted relay row is kept as is and never started.
-            cfg.transports = cfg.transports.map((row) =>
-              row.id === HOSTED_RELAY_TRANSPORT && !this.hosted ? row : validator.validate(row)
-            )
+            // Rows of the removed Mousse ID relay are dropped.
+            cfg.transports = cfg.transports
+              .filter((row) => row.id !== 'plus-relay')
+              .map((row) => validator.validate(row))
           } catch {
             throw new NetError('storage_corrupt')
           }
@@ -760,33 +685,6 @@ export class NetService {
         // Phone routes are for v1 phones only: an engine pairing is told of none.
         handle: async (_params, context) =>
           isEngineCaller(context.caller) ? { endpoints: [] } : this.phoneEndpoints(context.carrier, context.caller)
-      })
-      rpc.register({
-        method: PHONE_WEBRTC_OFFER_METHOD,
-        capability: 'read',
-        // Never persisted: every offer is a fresh PeerConnection, and a stored answer would keep
-        // addresses and ICE credentials on disk and replay them on retry.
-        mutating: false,
-        ephemeral: true,
-        validate: (params) => {
-          const value = params as { sdp?: unknown; v?: unknown }
-          if (
-            !params ||
-            typeof params !== 'object' ||
-            Array.isArray(params) ||
-            Object.keys(params).length !== 2 ||
-            value.v !== 1 ||
-            typeof value.sdp !== 'string' ||
-            value.sdp.length > WEBRTC_SDP_MAX_BYTES
-          )
-            throw new NetError('bad_request')
-          return { sdp: value.sdp, v: 1 }
-        },
-        authorize: (_params, context) => {
-          if (policy.isBlocked(context.caller.node)) throw new NetError('forbidden')
-        },
-        handle: async (params, context) =>
-          this.phoneWebRtcOffer((params as { sdp: string }).sdp, context.carrier, v1Caller(context.caller))
       })
       rpc.register({
         method: 'authority.transfer.ready',
@@ -1030,16 +928,11 @@ export class NetService {
           }) ?? []
         )
         if (user === identity.self()?.user) {
-          // Signed in to Mousse ID, a device that joins the list is connected when it appears.
-          this.connectAccountDevices()
           // The keeper's exception follows the role: a pair that lost it keeps nothing it has no right to.
           this.enforceConnections()
         }
         this.emit()
         if (this.routes) this.refreshPeers()
-        this.closeRevokedWebRtc()
-        // Mousse ID admits relay connections against the roster it last received.
-        if (user === identity.self()?.user) this.hosted?.rosterChanged()
         // A device that joined (or a new authority): what it is was recorded by the authority, so ask it again.
         if (user === identity.self()?.user) void this.refreshNodeKinds()
       })
@@ -1140,7 +1033,7 @@ export class NetService {
       .catch(() => {})
     try {
       this.runtime()
-      if (this.config.enabled) await this.activateWithHosted()
+      if (this.config.enabled) await this.activate()
     } catch (error) {
       this.lastError = error instanceof NetError ? error.code : 'internal'
       this.emit()
@@ -1151,7 +1044,6 @@ export class NetService {
   request(method: NetLocalMethod, params: Record<string, unknown>): unknown | Promise<unknown> {
     if (this.stopped) throw new NetError('cancelled')
     if (method === 'net.status') return this.status()
-    if (method === 'net.plus.status') return this.hosted?.status() ?? hostedNotConfigured()
     if (method === 'net.disable') return this.disable()
     // What an add-on changed outside Mousse can always be seen and undone, also while networking is off.
     if (method === 'net.transport.action.undo') return this.undoAddon(params)
@@ -1161,26 +1053,6 @@ export class NetService {
     if (method === 'net.transport.list' && (this.disabled || !this.config.enabled))
       return this.transportList()
     if (this.disabled) throw new NetError('disabled')
-    // A computer removed from its devices can never reconnect with its identity: signing in sets
-    // it aside and joins again, as a computer with no identity does.
-    if (this.hosted && method === 'net.plus.login.begin' && this.selfRemoved())
-      return this.track(
-        this.serial(() => this.setAsideRemovedIdentity()).then(() =>
-          this.hosted!.joinSignIn(method, params)
-        )
-      )
-    // Signing in to Mousse ID on a computer with no network identity joins the account's network.
-    // So does a computer that can leave its network without losing anything others rely on: it
-    // joins the account's devices when there are any, since Mousse ID keeps one devices list per
-    // account. Only a computer that keeps its network signs in with its own identity.
-    if (
-      this.hosted &&
-      ['net.plus.discover', 'net.plus.login.begin', 'net.plus.login.finish'].includes(method) &&
-      ((method === 'net.plus.login.finish' && this.hosted.handlesJoin(String(params.id))) ||
-        !this.hasIdentity() ||
-        (method !== 'net.plus.login.finish' && this.aloneOnNetwork()))
-    )
-      return this.track(this.hosted.joinSignIn(method, params))
     // Joining, and finishing or giving up a join, need no network yet. The wait for the first
     // session runs outside the serial queue, so nothing else waits on another computer to answer.
     if (method === 'bridge.join')
@@ -1263,9 +1135,6 @@ export class NetService {
     if (method === 'net.update.there') return this.track(this.updateThere(validateUpdateThere(params)))
     if (method === 'net.editor.probe') return this.track(this.editorProbe(params.node as NodeId))
     if (method.startsWith('net.ssh.')) return this.track(this.sshRequest(method, params))
-    if (method.startsWith('net.plus.') && !this.hosted) throw this.plusUnavailable()
-    if (method === 'net.plus.login.cancel') return this.hosted!.cancelLogin()
-    if (method === 'net.plus.enrollment.requests') return this.hosted!.enrollmentRequests()
     if (method === 'net.authority.status') {
       const journal = this.requireEnrolled().identity.authorityTransferState()
       return journal
@@ -1273,10 +1142,6 @@ export class NetService {
         : { phase: 'none' }
     }
     return this.serial(async () => {
-      if (method.startsWith('net.plus.')) {
-        if (!this.hosted) throw this.plusUnavailable()
-        return this.hosted.request(method, params)
-      }
       switch (method) {
         case 'net.transport.configure': {
           const rt = this.requireEnrolled()
@@ -1300,7 +1165,7 @@ export class NetService {
               port: (checked.settings as { port?: number }).port ?? 0
             }
           this.saveConfig()
-          if (this.config.enabled) await this.activateWithHosted()
+          if (this.config.enabled) await this.activate()
           this.emit()
           return { transports: this.status().transports ?? [], node: rt.identity.self()!.node }
         }
@@ -1313,7 +1178,7 @@ export class NetService {
         case 'net.unlock': {
           const rt = this.runtime()
           await rt.keys.unlock(String(params.passphrase))
-          if (this.config.enabled) await this.activateWithHosted()
+          if (this.config.enabled) await this.activate()
           this.emit()
           return this.status()
         }
@@ -1656,160 +1521,11 @@ export class NetService {
       roster: hello.roster
     }
   }
-  /** Starts the transports, with the Mousse ID lease renewed first and kept current after. */
-  private async activateWithHosted(): Promise<void> {
-    await this.hosted?.recoverLease()
-    await this.activate()
-    this.hosted?.resumeRenewal()
-  }
-  hostedSpaceMembershipChanged(): void {
-    this.hosted?.membershipChanged()
-  }
-  /** Mousse ID is left out of this build, or Mousse ID (legacy) is off for this profile. */
-  private plusUnavailable(): NetError {
-    return this.options.hosted
-      ? new NetError('profile_unsupported', 'Mousse ID (legacy) is off in Settings → Labs.')
-      : hostedUnavailable()
-  }
-  /**
-   * What the Mousse ID module may use. Each entry keeps NetService's own gates and queue. `signal` also ends when
-   * Mousse ID (legacy) is turned off; a module stopped that way no longer restarts the transports.
-   */
-  private hostedHost(signal: AbortSignal): HostedNetHost {
-    return {
-      clock: this.clock,
-      signal,
-      loadedRuntime: () => this.state,
-      requireEnrolled: () => this.requireEnrolled(),
-      closed: () => this.stopped || this.disabled || signal.aborted,
-      enabled: () => this.config.enabled,
-      featureEnabled: (feature) => this.featureEnabled(feature),
-      hostedSpacePeerAuthorized: (user, node) =>
-        this.domain?.hostedSpacePeerAuthorized?.(user, node) === true,
-      serial: (work) => this.serial(work),
-      emit: () => {
-        // Signing in connects every device of the list that has no record yet.
-        this.connectAccountDevices()
-        this.emit()
-      },
-      fail: (error) => {
-        this.lastError = error instanceof NetError ? error.code : 'internal'
-      },
-      transportRows: () => this.config.transports ?? [],
-      validateTransport: (row) => this.createTransports().validate(row),
-      saveHostedTransport: (row) => {
-        if (signal.aborted) return
-        this.config.transports = [
-          ...(this.config.transports ?? []).filter((item) => item.id !== HOSTED_RELAY_TRANSPORT),
-          ...(row ? [row] : [])
-        ]
-        this.saveConfig()
-      },
-      activate: async () => {
-        if (!signal.aborted) await this.activate()
-      },
-      restartTransports: async () => {
-        if (signal.aborted) return
-        await this.transport?.teardown()
-        this.transport = undefined
-        this.syncPhoneWebRtc()
-        await this.activate()
-      },
-      reactivateIfRunning: async () => {
-        if (this.transport && !signal.aborted) await this.activate()
-      },
-      suspendHostedTransport: async () => {
-        if (!signal.aborted) await this.transport?.suspendHosted()
-      },
-      hostedListening: () => this.transport?.hasPlusRelayListener() === true,
-      directPathChanged: () => this.syncPhoneWebRtc(),
-      hostedRecovered: () => {
-        if (signal.aborted || this.stopped || this.disabled || !this.config.enabled) return
-        void this.refreshAddon(HOSTED_RELAY_TRANSPORT)
-        for (const supervisor of this.supervisors.values()) supervisor.retryIfWaiting()
-        this.emit()
-      },
-      relayIdentity: () => this.relayIdentity(),
-      issueRendezvousInvite: (input) => this.issueRendezvousInvite(input),
-      revokeUnsentInvite: (invite, error) => this.revokeUnsentInvite(invite, error),
-      createIdentity: async (name) => {
-        await this.init({ name })
-        const rt = this.runtime()
-        if (!rt.keys.protectedAtRest()) rt.keys.protect()
-        this.emit()
-      },
-      prepareJoin: async () => {
-        let rt = this.runtime()
-        if (rt.identity.self()) throw new NetError('conflict', 'This profile already has an identity.')
-        // The same rules as a join from a link: a sent one is finished or given up first, and an
-        // unsent one is replaced, keys and all, since these keys are announced to Mousse ID.
-        const leftovers = this.joinLeftovers(rt)
-        if (leftovers === 'sent') throw this.unfinishedJoinError(rt)
-        if (leftovers === 'unsent') {
-          await this.setAsideNetwork('unfinished-join')
-          rt = this.runtime()
-        }
-        await rt.keys.initialize({ asAuthority: false })
-        if (rt.keys.state() !== 'unlocked') throw new NetError('keystore_locked')
-        if (!rt.keys.protectedAtRest()) rt.keys.protect()
-        return { transportFingerprint: fingerprint(decodeBase64(rt.keys.nodeKeys().transport)) }
-      },
-      joinWithInvite: async (invite, name) => {
-        await this.firstSession(await this.serial(() => this.join(invite, name, undefined, undefined, true)))
-      },
-      dropUnsentJoin: () => this.serial(() => this.dropUnsentJoin()),
-      mayJoinAccount: () => this.aloneOnNetwork(),
-      ownNode: () => (this.hasIdentity() ? this.runtime().identity.self()?.node : undefined),
-      leaveLoneNetwork: () =>
-        this.serial(async () => {
-          if (!this.aloneOnNetwork()) throw new NetError('conflict', 'This computer can no longer leave its network.')
-          await this.setAsideNetwork('joined-account')
-        })
-    }
-  }
   /** A network identity exists for this profile; never creates the network database. */
   private hasIdentity(): boolean {
     return (
       existsSync(join(this.options.profileDir, 'net', 'net.db')) && !!this.runtime().identity.self()
     )
-  }
-  /**
-   * This computer owns a network that nobody else relies on, so it may leave it to join the
-   * account's devices list: it may start over (no Space hosted, no other device holding a pass),
-   * belongs to no Space, keeps no bots in its list and is not signed in to Mousse ID. Leaving
-   * would drop it out of any Space, so a computer in one keeps its network.
-   */
-  private aloneOnNetwork(): boolean {
-    try {
-      if (!this.hasIdentity() || this.hosted?.status().configured) return false
-      const check = this.startOverCheck()
-      return (
-        check.allowed === 'alone' &&
-        check.keeper &&
-        check.spaces.length === 0 &&
-        !this.runtime().identity.listsBots()
-      )
-    } catch {
-      return false
-    }
-  }
-  /** This computer has an identity that was removed from its devices (see `NetIdentityService.selfRemoved`). */
-  private selfRemoved(): boolean {
-    try {
-      return this.hasIdentity() && this.runtime().identity.selfRemoved()
-    } catch {
-      return false
-    }
-  }
-  /**
-   * Moves the network identity of a computer removed from its devices out of the way, so signing in
-   * joins again with new keys. `net` becomes `net.removed-<time>`; nothing is deleted, and threads,
-   * chats and the rest of the profile stay as they are. Runs in the serial queue. Checked again
-   * here, so a second sign-in (or one for an identity that is not removed) changes nothing.
-   */
-  private async setAsideRemovedIdentity(): Promise<void> {
-    if (!this.selfRemoved()) return
-    await this.setAsideNetwork('removed')
   }
   /**
    * Moves the profile's `net` folder to `net.<label>-<time>` and leaves the service with no network
@@ -1931,7 +1647,7 @@ export class NetService {
       // The folder stays where it was: load it again, as it was before.
       try {
         this.runtime()
-        if (this.config.enabled) await this.activateWithHosted()
+        if (this.config.enabled) await this.activate()
       } catch (error) {
         this.lastError = error instanceof NetError ? error.code : 'internal'
       }
@@ -1956,10 +1672,6 @@ export class NetService {
     if (attempt?.phase === 'enrolled') return 'none'
     return attempt || rt.keys.state() !== 'missing' ? 'unsent' : 'none'
   }
-  /** Sets aside what a join left when no request ever left this computer. Runs in the serial queue. */
-  private async dropUnsentJoin(): Promise<void> {
-    if (this.joinLeftovers(this.runtime()) === 'unsent') await this.setAsideNetwork('unfinished-join')
-  }
   /** Refuses a new start while a sent join waits for its answer, naming the other computer. */
   private unfinishedJoinError(rt: NetRuntime): NetError {
     const name = rt.enrollment.joinAttempt()?.name
@@ -1974,8 +1686,6 @@ export class NetService {
   private async closeRuntime(): Promise<void> {
     this.tunnels?.endAll('net_off')
     this.localTunnelStore?.closeAll()
-    this.webrtc?.stop()
-    this.webrtc = undefined
     this.transport?.admission.close()
     this.renewal?.cancel()
     this.renewal = undefined
@@ -1988,7 +1698,6 @@ export class NetService {
     this.connectionsListener?.()
     this.connectionsListener = undefined
     this.ownUserCache = undefined
-    this.accountSyncedFor = undefined
     for (const gateway of this.gateways) gateway.close()
     for (const supervisor of this.supervisors.values()) supervisor.close()
     for (const session of this.sessions) session.close()
@@ -2030,7 +1739,6 @@ export class NetService {
     this.config = defaults()
     this.lastError = undefined
     // Mousse ID's session was bound to the closed runtime; it starts again from the next one.
-    this.hosted?.identityReset()
   }
   /** Invites that a phone redeems over a relay rendezvous; the only route a phone can dial. */
   private async issueRendezvousInvite(
@@ -2045,20 +1753,10 @@ export class NetService {
       return value
     })
   }
-  /** An invite whose sealed copy never reached Mousse ID cannot be redeemed by anyone; drop it. */
-  private revokeUnsentInvite(invite: InviteId, error: unknown): void {
-    if (error instanceof NetError && error.code === 'outcome_uncertain') return
-    try {
-      this.requireEnrolled().enrollment.revokeInvite(invite)
-    } catch {
-      // The invite still expires on its own.
-    }
-  }
   private createTransports(): ProfileTransports {
     return new ProfileTransports({
       clock: this.clock,
       profileDir: this.options.profileDir,
-      hosted: this.hosted?.transports,
       identity: () => this.relayIdentity(),
       addonRecords: this.addonRecords()
     })
@@ -2093,7 +1791,7 @@ export class NetService {
       manifests: this.createTransports().manifests(),
       transports: this.status().transports ?? [],
       // The saved add-on rows, so a setup can record what it replaced and undo can restore it.
-      saved: this.transportConfigurations().filter((row) => row.id !== HOSTED_RELAY_TRANSPORT),
+      saved: this.transportConfigurations(),
       records: structuredClone(this.config.addonRecords ?? {}) satisfies NetAddonRecords,
       settings: Object.fromEntries(
         this.transportConfigurations().map((row) => [row.id, row.settings])
@@ -2194,13 +1892,7 @@ export class NetService {
     const transport = (this.transport ??= new ProfileTransports({
       clock: this.clock,
       profileDir: this.options.profileDir,
-      hosted: this.hosted?.transports,
       ssh: this.options.ssh,
-      relayRendezvous:
-        rt.enrollment.preparedNodeJoin()?.rendezvous?.transport === HOSTED_RELAY_TRANSPORT &&
-        !this.hosted?.connected()
-          ? rt.enrollment.preparedNodeJoin()!.rendezvous
-          : undefined,
       identity: () => this.relayIdentity(),
       addonRecords: this.addonRecords(),
       lanPeers: () => {
@@ -2250,7 +1942,6 @@ export class NetService {
           this.readyTransportIds = readyIds
           this.localSignedRoutes = undefined
           this.signedRoutes()
-          this.syncPhoneWebRtc()
           if (recovered) {
             this.refreshPeers()
             for (const supervisor of this.supervisors.values()) supervisor.retryIfWaiting()
@@ -2263,15 +1954,7 @@ export class NetService {
       }
     }))
     await transport.start(
-      this.transportConfigurations().flatMap((row) =>
-        row.id !== HOSTED_RELAY_TRANSPORT
-          ? [row]
-          : !this.hosted
-            ? []
-            : this.hosted.consentFenced()
-              ? [{ ...row, enabled: false }]
-              : [row]
-      ),
+      this.transportConfigurations(),
       (raw, info, deadline) => {
         if (this.stopped || this.disabled || !this.config.enabled) {
           raw.destroy()
@@ -2315,9 +1998,7 @@ export class NetService {
         .map((row) => row.id)
     )
     this.signedRoutes()
-    this.syncPhoneWebRtc()
     this.lastError = undefined
-    this.connectAccountDevices()
     this.refreshPeers()
     this.scheduleRenewal(5_000)
     this.emit()
@@ -2336,95 +2017,21 @@ export class NetService {
     return this.localSignedRoutes
   }
   /**
-   * The WebRTC direct path is offered exactly while this computer is signed in to Mousse ID and
-   * holds a relay lease (the hosted relay listener is up), unless Mousse ID configuration turns
-   * it off. Nothing in settings shows or controls it.
-   */
-  private webrtcWanted(): boolean {
-    try {
-      return (
-        !!this.hosted &&
-        !this.stopped &&
-        !this.disabled &&
-        this.config.enabled &&
-        this.featureEnabled('netBridge') &&
-        this.state?.keys.state() === 'unlocked' &&
-        // The Mousse ID relay is on, not "listening on it right now": a listener waiting to listen
-        // again (a quota refusal, a relay restart) must not close every phone's direct path.
-        this.transport?.hasPlusRelay() === true &&
-        this.hosted.directPath?.().webrtc !== false
-      )
-    } catch {
-      return false
-    }
-  }
-  /** Closes every WebRTC ticket and connection when the path is no longer wanted. */
-  private syncPhoneWebRtc(): void {
-    if (!this.webrtcWanted()) {
-      this.webrtc?.closeAll()
-      return
-    }
-    this.refreshWebRtcBlocked()
-  }
-  /** Resolves the relay and STUN host names, best effort, when they change. */
-  private refreshWebRtcBlocked(): void {
-    const hosts = new Set<string>()
-    for (const server of this.hosted?.directPath?.().stun ?? []) {
-      const host = server
-        .replace(/^stuns?:/, '')
-        .replace(/:\d+$/, '')
-        .replace(/^\[|\]$/g, '')
-      if (host) hosts.add(host)
-    }
-    for (const route of this.transport?.statuses().find((row) => row.id === HOSTED_RELAY_TRANSPORT)
-      ?.routes ?? [])
-      try {
-        hosts.add(new URL(route.address).hostname.replace(/^\[|\]$/g, ''))
-      } catch {
-        // Not a URL; nothing to resolve.
-      }
-    const key = [...hosts].sort().join(' ')
-    if (key === this.webrtcBlockedFor) return
-    this.webrtcBlockedFor = key
-    void Promise.all(
-      [...hosts].map((host) =>
-        classifyAddress(host) || host.includes(':') || /^[\d.]+$/.test(host)
-          ? Promise.resolve([host])
-          : lookup(host, { all: true }).then(
-              (rows) => rows.map((row) => row.address),
-              () => []
-            )
-      )
-    ).then((lists) => {
-      if (this.webrtcBlockedFor === key)
-        this.webrtcBlocked = new Set(lists.flat().map((address) => normalizeAddress(address)))
-    })
-  }
-  /** Open WebRTC tickets: pending ones and those with an authenticated session. */
-  phoneWebRtcCounts(): { pending: number; live: number } {
-    return this.webrtc?.counts() ?? { pending: 0, live: 0 }
-  }
-  /**
-   * What a phone learns about direct paths, only over a session that came through Mousse ID (the
-   * hosted relay, or the WebRTC path itself) or the automatic LAN listener. Everyone else learns
-   * nothing. The LAN addresses go only to another device of this account, so it can open its next
-   * session on the local network with no relay; WebRTC is offered only where the relay carried the
-   * session or its signalling.
+   * What a phone learns about direct paths, only over a session that came through the automatic
+   * LAN listener. Everyone else learns nothing. The LAN addresses go only to another device of this
+   * account, so it can open its next session on the local network with no relay.
    */
   private phoneEndpoints(
     carrier: string | undefined,
     caller: SyncSession['peer']
   ): {
     endpoints: []
-    webrtc?: { v: 1 }
     lan?: { v: 1; addresses: string[] }
   } {
-    const relayed = carrier === HOSTED_RELAY_TRANSPORT || carrier === PHONE_WEBRTC_TRANSPORT
-    if (!relayed && carrier !== PHONE_LAN_CARRIER) return { endpoints: [] }
+    if (carrier !== PHONE_LAN_CARRIER) return { endpoints: [] }
     const lan = this.phoneLan(caller)
     return {
       endpoints: [],
-      ...(relayed && this.webrtcWanted() ? { webrtc: { v: 1 as const } } : {}),
       ...(lan.length ? { lan: { v: 1 as const, addresses: lan } } : {})
     }
   }
@@ -2443,117 +2050,10 @@ export class NetService {
         return []
       return phoneLanAddresses(
         port,
-        this.options.phoneWebRtc?.hostAddresses?.() ?? directHostAddresses()
+        this.options.phoneLan?.hostAddresses?.() ?? directHostAddresses()
       )
     } catch {
       return []
-    }
-  }
-  private async phoneWebRtcOffer(
-    sdp: string,
-    carrier: string | undefined,
-    caller: SyncSession['peer']
-  ): Promise<{ sdp: string }> {
-    if (carrier !== HOSTED_RELAY_TRANSPORT && carrier !== PHONE_WEBRTC_TRANSPORT)
-      throw new NetError('forbidden')
-    if (!this.webrtcWanted()) throw new NetError('disabled')
-    const self = this.requireEnrolled().identity.self()!
-    if (caller.user !== self.user || caller.node === self.node) throw new NetError('forbidden')
-    return this.phoneWebRtc().offer({ node: caller.node, user: caller.user }, sdp)
-  }
-  private phoneWebRtc(): PhoneWebRtcAcceptor {
-    const options = this.options.phoneWebRtc
-    return (this.webrtc ??= new PhoneWebRtcAcceptor({
-      clock: this.clock,
-      factory: options?.factory ?? nodeDataChannelFactory(),
-      iceServers: () => this.hosted?.directPath?.().stun ?? [],
-      blockedAddresses: () => this.webrtcBlocked,
-      ...(options?.hostAddresses ? { hostAddresses: options.hostAddresses } : {}),
-      ...(options?.ownAddresses ? { ownAddresses: options.ownAddresses } : {}),
-      ...(options?.gatherMs !== undefined ? { gatherMs: options.gatherMs } : {}),
-      ...(options?.ticketTtlMs !== undefined ? { ticketTtlMs: options.ticketTtlMs } : {}),
-      onChannel: (accepted) => {
-        if (!this.webrtcWanted() || !this.transport) {
-          accepted.raw.destroy()
-          return
-        }
-        // The preauth deadline starts when the DataChannel opens, not at offer time.
-        const deadline = this.transport.admission.reserve(
-          accepted.raw,
-          `webrtc:${accepted.ticket.node}`
-        )
-        if (deadline === undefined) {
-          accepted.raw.destroy()
-          return
-        }
-        this.track(this.acceptPhone(accepted, deadline)).catch(() => {})
-      }
-    }))
-  }
-  /** Closes the WebRTC tickets and connections of nodes the roster no longer admits. */
-  private closeRevokedWebRtc(): void {
-    const webrtc = this.webrtc
-    if (!webrtc) return
-    for (const node of webrtc.nodes()) if (!this.nodeAdmitted(node)) webrtc.closeNode(node)
-  }
-  /** The node holds a current, unrevoked delegation in this user's roster. */
-  private nodeAdmitted(node: NodeId): boolean {
-    try {
-      const rt = this.state,
-        self = rt?.identity.self()
-      if (!rt || !self) return false
-      const signed = rt.identity.roster(),
-        root = rt.identity.pinnedRootKey(self.user)
-      if (!signed || !root) return false
-      const roster = rt.identity.verifySigned<Roster>(signed, root)
-      let epoch = -1
-      for (const row of roster.nodes) {
-        const delegation = rt.identity.verifySigned<NodeDelegation>(row, roster.rootKey)
-        if (delegation.subject === node) epoch = Math.max(epoch, delegation.keyEpoch)
-      }
-      return (
-        epoch >= 0 &&
-        !roster.revoked.some((row) => row.subject === node && row.throughKeyEpoch >= epoch)
-      )
-    } catch {
-      return false
-    }
-  }
-  /**
-   * A DataChannel that opened for a WebRTC ticket: the same pinned TLS and session checks as
-   * the relay (roster, delegation, revocation), only for the user's own nodes, and only for the
-   * node the ticket was issued to. It never enrolls or joins Spaces.
-   */
-  private async acceptPhone(accepted: AcceptedWebRtc, deadline: number): Promise<void> {
-    const raw = accepted.raw
-    try {
-      this.assertEnabled()
-      const rt = this.requireEnrolled()
-      const remaining = Math.floor(deadline - this.clock.monotonic())
-      if (remaining <= 0 || raw.destroyed) throw new NetError('deadline_exceeded')
-      const channel = await openSecureChannel(raw, {
-        role: 'server',
-        credentials: rt.keys.tlsCredentials(),
-        deadlineMs: Math.min(DIAL_TLS_DEADLINE_MS, remaining),
-        signal: this.shutdownSignal.signal
-      })
-      raw.secured()
-      try {
-        const session = this.makeSession(channel, undefined, undefined, raw, {
-          carrier: PHONE_WEBRTC_TRANSPORT,
-          sameUserOnly: true,
-          node: accepted.ticket.node,
-          onAuthenticated: () => accepted.authenticated()
-        })
-        session.onClosed(() => raw.destroy())
-      } catch (error) {
-        channel.close()
-        throw error
-      }
-    } catch (error) {
-      raw.destroy()
-      this.transport?.admission.release(raw)
-      throw error
     }
   }
   private async accept(
@@ -2589,7 +2089,6 @@ export class NetService {
                 redeem: async (request, channel) => {
                   this.assertFeature('netSpaces')
                   const response = await this.domain!.spaceJoin!.redeem(request, channel)
-                  await this.hosted?.spaceJoined(request.node, request.user)
                   return response
                 }
               }
@@ -2800,57 +2299,6 @@ export class NetService {
         this.emit()
       })
     return session
-  }
-  /** Root domain owners validate signed peer placement/routes before invoking this carrier dial. */
-  async prepareSpaceRendezvous(
-    expiresAt: number,
-    uses: number
-  ): Promise<RelayRendezvous | undefined> {
-    this.assertFeature('netSpaces')
-    return this.hosted?.prepareSpaceRendezvous(expiresAt, uses)
-  }
-  async connectSpaceInvitation(
-    peer: PeerRef,
-    signal: AbortSignal,
-    rendezvous?: RelayRendezvous
-  ): Promise<SecureChannel> {
-    if (!rendezvous) return this.connectChannel(peer, signal)
-    this.assertFeature('netSpaces')
-    if (!this.hosted?.connected() || rendezvous.expiresAt <= Date.now())
-      throw new NetError('forbidden', 'Sign in to Mousse ID before joining this hosted Space.')
-    const transport = new ProfileTransports({
-      clock: this.clock,
-      profileDir: this.options.profileDir,
-      hosted: this.hosted.transports,
-      identity: () => this.relayIdentity(),
-      relayRendezvous: rendezvous
-    })
-    const hostedSignal = AbortSignal.any([signal, this.shutdownSignal.signal])
-    try {
-      const raw = await transport.dial(
-        {
-          transport: HOSTED_RELAY_TRANSPORT,
-          address: rendezvous.relay + '?node=' + peer.node,
-          priority: 0
-        },
-        hostedSignal
-      )
-      raw.once('close', () => {
-        void transport.teardown().catch(() => {})
-      })
-      return await openSecureChannel(raw, {
-        role: 'client',
-        credentials: this.requireEnrolled().keys.tlsCredentials(),
-        expectedPeerFingerprint: createHash('sha256')
-          .update(Buffer.from(peer.transportKey, 'base64url'))
-          .digest('base64url'),
-        deadlineMs: DIAL_TLS_DEADLINE_MS,
-        signal: hostedSignal
-      })
-    } catch (error) {
-      await transport.teardown()
-      throw error
-    }
   }
   async connectChannel(peer: PeerRef, signal: AbortSignal): Promise<SecureChannel> {
     this.assertEnabled()
@@ -3108,33 +2556,6 @@ export class NetService {
   }
   private ownUser(): UserId | undefined {
     return (this.ownUserCache ??= this.state?.identity.self()?.user)
-  }
-  /** Signed in to Mousse ID (or getting back to it). */
-  private signedInToMousseId(): boolean {
-    const plus = this.hosted?.status()
-    return !!(plus?.connected || plus?.reconnecting)
-  }
-  /**
-   * Signed in to Mousse ID, every device of the list is connected here when it appears or at sign-in, except one
-   * that was disconnected. The records stay after signing out.
-   */
-  private connectAccountDevices(): void {
-    const rt = this.state
-    if (!rt || !this.signedInToMousseId()) {
-      this.accountSyncedFor = undefined
-      return
-    }
-    try {
-      // Mousse ID tells this computer of every change; the list is read again only when it changed.
-      const signed = rt.identity.roster()
-      if (!signed || signed.sig === this.accountSyncedFor) return
-      const listed = listedOwnNodes(rt.identity)
-      if (!listed) return
-      if (listed.length) rt.connections.connectUnrecorded(listed, 'account')
-      this.accountSyncedFor = signed.sig
-    } catch {
-      // A record that cannot be written now is written at the next change.
-    }
   }
   /** A connection record changed: it takes effect on the open sessions, with no redial. */
   private connectionsChanged(events: readonly ConnectionEvent[]): void {
@@ -3815,7 +3236,6 @@ export class NetService {
         const transport = new ProfileTransports({
           clock: this.clock,
           profileDir: this.options.profileDir,
-          hosted: this.hosted?.transports,
           identity: () => this.relayIdentity(prepared.node),
           relayRendezvous: prepared.rendezvous
         })
@@ -3975,21 +3395,18 @@ export class NetService {
   }
   /**
    * Whether Start over may run here, and what it would leave behind. Refused while this computer
-   * hosts a Space, is signed in to Mousse ID, or other devices still hold a pass in its list.
+   * hosts a Space, or other devices still hold a pass in its list.
    */
   private startOverCheck(): NetStartOverCheck {
     const standing = this.hasIdentity() ? this.runtime().identity.startOver() : undefined
     if (!standing) throw new NetError('not_enrolled')
     const spaces = this.domain?.spaces?.() ?? [],
-      hosted = spaces.filter((space) => space.host).map((space) => space.name),
-      plus = this.hosted?.status()
+      hosted = spaces.filter((space) => space.host).map((space) => space.name)
     const refused = hosted.length
       ? 'space_host'
-      : plus?.connected || plus?.reconnecting
-        ? 'mousse_id'
-        : standing.allowed
-          ? undefined
-          : 'live_devices'
+      : standing.allowed
+        ? undefined
+        : 'live_devices'
     return {
       ...(refused ? { refused } : { allowed: standing.allowed }),
       keeper: standing.keeper,
@@ -4650,7 +4067,6 @@ export class NetService {
     void this.sshBootstrap?.close()
     // A closed bootstrap refuses everything; enabling again needs a fresh one.
     this.sshBootstrap = undefined
-    this.webrtc?.stop()
     this.transport?.admission.close()
     this.renewal?.cancel()
     this.presenceTimer?.cancel()
@@ -5238,7 +4654,7 @@ export class NetService {
       }
       // A phone is a browser client with no daemon behind it, on any carrier: it answers no
       // requests, and ends a session that sends it one. Only a computer sends a routes record.
-      if (link.transport === PHONE_WEBRTC_TRANSPORT || !this.publishesRoutes(peer.node)) return
+      if (!this.publishesRoutes(peer.node)) return
       void this.track(this.readPeerInfo(session, peer.node))
     } catch {
       // Presence never affects a session.
@@ -5511,7 +4927,6 @@ export class NetService {
     this.localTunnelStore?.closeAll()
     this.shutdownSignal.abort()
     void this.sshBootstrap?.close()
-    this.webrtc?.stop()
     this.transport?.admission.close()
     this.renewal?.cancel()
     this.presenceTimer?.cancel()

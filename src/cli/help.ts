@@ -443,14 +443,6 @@ ssh (no arguments) is what ssh add runs on the other computer. It is not meant t
 
 export const NET_HELP = `Usage:
   mousse-cli net init [--unlock] [--name <name>] [--listen [--host <IP>] [--port <port>]]
-  mousse-cli net plus login --configuration-file <path> [--bind-root] [--name <name>]
-  mousse-cli net plus login finish <transaction-id>
-  mousse-cli net plus configure --configuration-file <path>
-  mousse-cli net plus bind --configuration-file <path> --account-token-file <private-path>
-  mousse-cli net plus connect --account-token-file <private-path>
-  mousse-cli net plus allow <source-node> [--ttl 1h] [--revoke]
-  mousse-cli net plus status
-  mousse-cli net plus disconnect
   mousse-cli net status
   mousse-cli net disable
   mousse-cli net doctor
@@ -468,16 +460,6 @@ export const NET_HELP = `Usage:
 ssh-proxy is the program an editor's ssh starts for a name in ~/.mousse/ssh/config. It carries the
 ssh connection to the other computer through Mousse, on stdin and stdout, and prints a plain line on
 stderr when it cannot. It is not meant to be run by hand.
-
-Mousse ID (net plus) bind explicitly signs an account/service-bound challenge with this
-profile's protected unlocked root. Connect uses a recent one-shot account
-credential, then stores only its connector in the encrypted profile keystore.
-The account-token file must be private (0600), regular and owned by this user.
-Tokens never enter arguments, command output, or renderer APIs. Browser sign-in uses PKCE and explicit approval. Login prints only the
-approval URL, code and transaction id; after approval, use login finish.
---bind-root explicitly authorizes binding this profile’s existing root to
-the approved Mousse ID account; member profiles omit it and connect only
-to an existing matching account binding.
 
 Commands use the selected profile's daemon-owned network identity.
 init explicitly opts in, creating an authority identity only on a fresh profile.
@@ -541,8 +523,7 @@ paste uses a link made on another computer. Without an argument it reads the lin
 prompt, or from --link-file (a private regular file). Joining through a link holds the computer
 that made it until allow; a computer that is set up alone must start over first, which
 --start-over does only after the other computer answers. A device that came in by a link made
-here waits for allow; allow connects it with the "Work on threads" access. Other computers
-signed in to Mousse ID connect the new device on their own.
+here waits for allow; allow connects it with the "Work on threads" access.
 
 editor-server chooses which SSH server answers editor connections from your other computers:
 mousse (the default) is Mousse's own, which needs no SSH server on this computer; system is this

@@ -482,8 +482,7 @@ export function commandMaxMinutes(guardrails: Pick<GuardrailSettings, 'commandMa
 }
 
 /**
- * Features that are still being tried out, each off until turned on (Mousse ID (legacy) is the exception: on until
- * turned off).
+ * Features that are still being tried out, each off until turned on.
  *
  * `subagentWorktrees`: Mousse gives every subagent it starts a worktree of its own, made when the subagent starts from the
  * parent's current HEAD, on a `mousse/` branch, whatever the main agent asked for. Off: the main agent chooses, as it
@@ -492,12 +491,6 @@ export function commandMaxMinutes(guardrails: Pick<GuardrailSettings, 'commandMa
 export interface ExperimentalSettings {
   botAsksFirstOff: boolean
   subagentWorktrees: boolean
-  /**
-   * Mousse ID (legacy), on unless turned off: today's Mousse ID sign-in, hosted relay and phone requests through
-   * Mousse Plus. Off, this profile's networking sends nothing to Mousse Plus and runs on LAN, SSH, tunnels and
-   * self-hosted relays only, as while the new networking engine and Plus are built and tried.
-   */
-  plusLegacy: boolean
   /**
    * Performance (Settings → Labs), off unless turned on: moving bot faces are a body picture drawn once per state with
    * flat 2D eyes animated over it, instead of the whole face drawn in 3D every frame.
@@ -514,7 +507,6 @@ export function normalizeExperimentalSettings(raw?: Partial<ExperimentalSettings
   return {
     botAsksFirstOff: raw?.botAsksFirstOff === true,
     subagentWorktrees: raw?.subagentWorktrees === true,
-    plusLegacy: raw?.plusLegacy !== false,
     hybridBotFaces: raw?.hybridBotFaces === true,
     sidebarAnimations: raw?.sidebarAnimations !== false,
     newChatAnimations: raw?.newChatAnimations !== false,
