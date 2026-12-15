@@ -186,11 +186,14 @@ describe('phase1b.no-rpc-without-grant (app)', () => {
   it('a granted device with its editor switch off is refused at the tunnels, and no endpoint session starts', async () => {
     const row = rowFor(owner, caller)!
     expect(owner.mms.netEngine.status().devices.find((device) => device.node === onOwner)).toBeTruthy()
-    const before = authorized()
     const { outbound, attached } = link(onOwner, row.grant)
     await attached
     // The caller's proven hello first: the owner serves nothing else before it, and this pairing was proven already.
     await provenHello(outbound)
+    // The owner's own reaction to the device saying hello (its bots' feed checks the device's grant again) settles
+    // first: the count is of what the probe reaches, from here on.
+    await new Promise((resolve) => setTimeout(resolve, 250))
+    const before = authorized()
     const answer = await step('wire_accepted', async () => {
       const heard = await probe(outbound, 'mousse.tunnel', tunnelOpen())
       return heard
