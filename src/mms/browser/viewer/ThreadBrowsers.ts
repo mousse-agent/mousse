@@ -381,11 +381,9 @@ export class ThreadBrowsers {
     const prompt = this.isHosted(state) ? state.host.closePrompt() : undefined
     // A pilot view: the asks for a person on its owner's pages (each with its page and id, for Resume), and as `asks` the
     // newest on the page this view shows, never another page's.
-    const open = this.isHosted(state) ? state.host.asks() : []
-    const shown = open.filter((ask) => ask.tabId === view.tabId).at(-1)
     const operations = this.isHosted(state) ? {
       tabOperations: this.tabOperations(state.threadId), ...(prompt ? { closePrompt: prompt } : {}),
-      hostAsks: open, ...(shown ? { asks: shown.reason, ask: { tabId: shown.tabId, requestId: shown.requestId } } : {})
+      ...this.askFields(state, view.tabId)
     } : {}
     return { ...view, ...(asks !== undefined ? { asks } : {}), ...operations } as ThreadBrowserView
   }
@@ -541,7 +539,26 @@ export class ThreadBrowsers {
     for (const view of this.hostedOf(threadId)) {
       this.hostSync(view)
       view.viewer.tabsChanged()
+      this.tellAsks(view)
     }
+  }
+
+  /**
+   * A pilot view's asks for a person: every open one on its owner's pages, oldest first (`hostAsks`, `[]` for none), and
+   * the newest on the page it shows (`ask` with its reason as `asks`; `ask: null` for none). Read from the host's list.
+   */
+  private askFields(state: HostedState, tabId: string | undefined): { hostAsks: Array<{ tabId: string; requestId: string; reason: string }>; ask: { tabId: string; requestId: string } | null; asks?: string } {
+    const open = state.host.asks()
+    const shown = tabId ? open.filter((ask) => ask.tabId === tabId).at(-1) : undefined
+    return { hostAsks: open, ask: shown ? { tabId: shown.tabId, requestId: shown.requestId } : null, ...(shown ? { asks: shown.reason } : {}) }
+  }
+
+  /** Tells a pilot view's watchers its asks when they changed (asks arriving, answered, stopped; the page it shows moved). */
+  private tellAsks(state: HostedState): void {
+    if (!state.viewer.watched()) return
+    const tabId = state.viewer.followedTab ?? state.host.firstLiveTab()
+    const fields = this.askFields(state, tabId)
+    state.viewer.setExtra({ hostAsks: fields.hostAsks, ask: fields.ask, asks: fields.asks ?? null })
   }
 
   /**
@@ -597,6 +614,8 @@ export class ThreadBrowsers {
       // Only a confirmed close moves anything; a page that asks to stay stays, followed and held as it was.
       if (answer.closed) await this.hostTabGone(state, request.tabId)
     }
+    // The page this view shows may have moved: its shown ask follows.
+    this.tellAsks(state)
     const browser = this.threadView(state, await state.viewer.viewAfterChange(viewId, connectionId))
     // New answers the view's hold (taken, or moved there).
     if (request.op === 'new' && !hold && browser.hold) hold = browser.hold

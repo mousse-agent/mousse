@@ -188,4 +188,46 @@ describe.skipIf(!chrome.ok)('asks for a person in the host browser pilot', () =>
     const owner = browser.hostOwnerOf(HOME)!
     expect(browser.hostTabs!.inventory({ owner, clientKey: 'check', access: 'read' }).tabs.flatMap((tab) => tab.asks ?? []).map((ask) => ask.requestId)).toEqual([workAsk])
   }, 60_000)
+
+  it('watching views hear asks arrive, a Resume and a Stop at once, in order, with no renewal and nothing per picture', async () => {
+    const { browser, bot, turn, url } = await harness()
+    const chat = turn('chat')
+    const work = turn('run')
+    const [a, b] = (await Promise.all([chat('browser_open', { url: `${url}?a` }), work('browser_open', { url: `${url}?b` })])).map((output) => output.observation!.tabId!)
+    type Event = { hostAsks?: Array<{ requestId: string }>; ask?: { requestId: string } | null; frame?: unknown }
+    const desk: Event[] = []
+    const phone: Event[] = []
+    const owner: Event[] = []
+    const views = browser.views
+    await views.tab(HOME, VIEW, { op: 'show', tabId: a }, CONNECTION)
+    await views.watch(HOME, 'w-desk', { width: 480, fps: 5, viewId: VIEW, connectionId: CONNECTION, emit: async (event) => void desk.push(event as Event) })
+    // A view in another window that names no page: it shows the first open page (A).
+    await views.watch(HOME, 'w-phone', { width: 480, fps: 5, viewId: 'view-phone', connectionId: 'remote:phone', emit: async (event) => void phone.push(event as Event) })
+    // The bot's own browser view.
+    await bot.watch(botId, 'w-bot', { width: 480, fps: 5, viewId: 'view-bot', connectionId: 'bot-window', emit: async (event) => void owner.push(event as Event) })
+    const last = (stream: Event[]) => [...stream].reverse().find((event) => event.hostAsks !== undefined)
+    const ids = (event: Event | undefined) => event?.hostAsks?.map((ask) => ask.requestId)
+    // Asks on B, then A, with the same reason: each its own, oldest first; A's is the one the views on A show.
+    const onB = (await work('browser_request_human', { sessionId: HOST_BROWSER_SESSION_ID, reason: 'Same' })).handoff!.requestId
+    const onA = (await chat('browser_request_human', { sessionId: HOST_BROWSER_SESSION_ID, reason: 'Same' })).handoff!.requestId
+    for (const stream of [desk, phone, owner]) await expect.poll(() => ids(last(stream)), { timeout: 3_000 }).toEqual([onB, onA])
+    expect(last(desk)?.ask).toEqual({ tabId: a, requestId: onA })
+    expect(last(phone)?.ask).toEqual({ tabId: a, requestId: onA })
+    // A held page's plain release and a lost hold change nothing.
+    const hold = (await views.hold(HOME, VIEW, { op: 'take', platform: 'other' }, CONNECTION)).hold!
+    await views.hold(HOME, VIEW, { op: 'release', holdId: hold.id }, CONNECTION)
+    // Resume A from the view holding it: both views hear it, the shown ask clears explicitly.
+    const again = (await views.hold(HOME, VIEW, { op: 'take', platform: 'other' }, CONNECTION)).hold!
+    await views.resumeAsk(HOME, VIEW, again.id, onA, CONNECTION)
+    for (const stream of [desk, phone, owner]) await expect.poll(() => ids(last(stream)), { timeout: 3_000 }).toEqual([onB])
+    expect(last(desk)?.ask).toBeNull()
+    expect(last(phone)?.ask).toBeNull()
+    // A Stop of the work run clears B: an explicit empty list.
+    bot.activationEnded({ botId, activationId: 'a-run', stopped: true })
+    for (const stream of [desk, phone, owner]) await expect.poll(() => ids(last(stream)), { timeout: 3_000 }).toEqual([])
+    // Steady: pictures may come, but no ask is told again while nothing changes.
+    const counts = [desk, phone, owner].map((stream) => stream.filter((event) => event.hostAsks !== undefined).length)
+    await new Promise((resolve) => setTimeout(resolve, 800))
+    expect([desk, phone, owner].map((stream) => stream.filter((event) => event.hostAsks !== undefined).length)).toEqual(counts)
+  }, 90_000)
 })

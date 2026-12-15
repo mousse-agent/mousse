@@ -219,6 +219,11 @@ export class HostViewSessions {
     this.tabs.resumeAsk(this.controller, tabId, requestId, holdToken)
   }
 
+  /** The page a view that names none shows: the first open one. */
+  firstLiveTab(): string | undefined {
+    return this.tabs.pages(this.reader).firstLive
+  }
+
   /** This view's pilot client key. */
   get clientKey(): string {
     return this.controller.clientKey

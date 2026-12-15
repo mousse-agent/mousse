@@ -205,7 +205,7 @@ interface Viewer extends WatchedBrowserWatcher {
   lastPictureAt: number
   timer?: { clear(): void }
   /** What it was last sent, so only changes go. */
-  sent: { focus?: string; viewport?: string; tab?: string; tabId?: string; tabs?: string; cursorAt?: number | null; behind?: boolean; stalled?: boolean; loading?: boolean; problem?: string; holder?: string; dialog?: string; chooser?: string }
+  sent: { focus?: string; viewport?: string; tab?: string; tabId?: string; tabs?: string; cursorAt?: number | null; behind?: boolean; stalled?: boolean; loading?: boolean; problem?: string; holder?: string; dialog?: string; chooser?: string; extra?: string }
   /** Updates its connection refused one after another as busy. */
   busy: number
   release?: () => void
@@ -446,6 +446,8 @@ export class WatchedBrowser {
    * Which picker the page shows now: a number that moves each time a picker opens (after none, or on another tab or
    * page). A choice made for one picker (`chooseFiles` `chooser`) never answers a later one.
    */
+  /** What `setExtra` told last. */
+  private extraKey?: string
   private chooserSeq = 0
   private chooserAt?: number
   /** The browser's own number for the opening of the picker shown now (`BrowserFileChooser.opening`), when it gives one. */
@@ -1402,6 +1404,23 @@ export class WatchedBrowser {
     // A new session opens at the default size: it takes the size a view asks for.
     this.pageSet = { ...WATCHED_BROWSER_PAGE.default }
     this.syncPage()
+  }
+
+  /**
+   * Fields its user keeps of the browser beyond its pages (a host browser pilot's asks for a person), told to every watching
+   * view when they change, in the same latest-wins slot as the rest (a view busy with a delivery gets the newest later).
+   * Nothing is told when they are as before; nothing of them is made per picture.
+   */
+  setExtra(fields: Record<string, unknown>): void {
+    const key = JSON.stringify(fields)
+    if (key === this.extraKey) return
+    this.extraKey = key
+    for (const viewer of this.viewers.values()) {
+      if (viewer.sent.extra === key) continue
+      viewer.slot = { ...viewer.slot, ...(fields as Partial<NonNullable<Viewer['slot']>>) }
+      viewer.sent.extra = key
+      this.deliver(viewer)
+    }
   }
 
   /**
