@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- After your computer wakes, threads on your other computers catch up on their own instead of waiting for you to send something, and sidebar rows hold still while your pointer is over them.
 - Copy link on a thread now makes a link that opens the same thread on any of your computers, and says why when it can't.
 - A phone or computer that forgot this computer can pair with it again through the relay, with a new link and code.
 - Your account is called Mousse ID, and a free account shows Free instead of Plus.

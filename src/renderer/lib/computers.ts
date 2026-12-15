@@ -27,7 +27,15 @@ export interface Computer {
   version?: string
   /** Its one status, for a computer of the new networking (`online` follows from it). */
   status?: ComputerStatus
+  /**
+   * When this computer began catching up after a wake (ms): set from the wake check of a computer that was online
+   * before it until the catch-up ends, fails or 10 s pass; undefined otherwise. The open thread's "Syncing…" line.
+   */
+  catchingUpSince?: number
 }
+
+/** The longest a computer reads as catching up, whatever the service last said. */
+export const CATCHING_UP_MAX_MS = 10_000
 
 export interface ComputersState {
   /** False until the first read has finished. */
@@ -93,6 +101,11 @@ export function isOtherComputer(device: Pick<Device, 'self' | 'revoked' | 'kind'
   )
 }
 
+function catchingUpOf(status: ComputerStatus | undefined): { catchingUpSince?: number } {
+  const since = status?.catchingUpSince
+  return since !== undefined && Date.now() - since < CATCHING_UP_MAX_MS ? { catchingUpSince: since } : {}
+}
+
 /**
  * The computers a thread row can name: not this one, not revoked, not a phone. A device whose kind was never recorded
  * is named too, so a thread it holds never shows as of an unknown computer.
@@ -107,7 +120,8 @@ export function computersFrom(devices: readonly Device[]): Record<string, Comput
       online: device.state === 'open',
       ...(device.lastSeenAt !== undefined ? { lastSeenAt: device.lastSeenAt } : {}),
       ...(device.version ? { version: device.version } : {}),
-      ...(device.computerStatus ? { status: device.computerStatus } : {})
+      ...(device.computerStatus ? { status: device.computerStatus } : {}),
+      ...catchingUpOf(device.computerStatus)
     }
   }
   return byNode

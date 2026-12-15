@@ -292,6 +292,8 @@ export function registerNetEngineMethods(
             case 'netEngine.join.direct.dismiss':
               engine.pairing().dismissDirect(p.join)
               return engine.status()
+            case 'netEngine.wake':
+              return engine.wake()
             case 'netEngine.retry':
               await engine.retry(p.node)
               return engine.status()

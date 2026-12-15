@@ -1,4 +1,5 @@
 import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useHeldSections } from './sidebar/heldOrder'
 import { useSectionFocus, useWorkingCrowded, useWorkingPeek, type SidebarSection } from './threadsSidebarSectionFocus'
 import { createPortal, flushSync } from 'react-dom'
 
@@ -1152,10 +1153,10 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
   const attentionOf = (threadId: string) => threadAttention(rolledUpGroupActivity[threadId] ?? groupActivity[threadId])
   // Threads that wait for an answer or an approval, from every project and computer, at the top of the list.
   const notifyBotThreads = useAppStore((s) => s.notifyBotThreads)
-  const needsMe = useMemo(() => needsMeThreads(threads, listedActivity, agentThreadIds, notifyBotThreads), [threads, listedActivity, agentThreadIds, notifyBotThreads])
+  const liveNeedsMe = useMemo(() => needsMeThreads(threads, listedActivity, agentThreadIds, notifyBotThreads), [threads, listedActivity, agentThreadIds, notifyBotThreads])
   // With one thread in all, its own row already says it: a group of it would only repeat it.
   // While the filter narrows the list, the threads it keeps list in it, Needs me or not.
-  const showNeedsMe = needsMe.length > 0 && availableThreads.length > 1 && !filtering
+  const showNeedsMe = liveNeedsMe.length > 0 && availableThreads.length > 1 && !filtering
   // The Threads tab lists a thread in one place: while "Needs me" shows it, the list below leaves it out.
   // Dragging still arranges `feedThreads`, so the thread comes back where it was. Unsent new chats list after the
   // pinned threads, where a new thread lands once sent; they are not part of the dragged order.
@@ -1170,8 +1171,8 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
   // It moves once another thread is opened.
   const heldOpenId = openSubagentParentId ?? activeThreadId
   const lastWorkingIds = useRef<ReadonlySet<string>>(new Set())
-  const { feedRows, workingRows, waitingIds } = useMemo(() => {
-    const waiting = new Set(showNeedsMe ? needsMe.map((thread) => thread.id) : [])
+  const { feedRows: liveFeedRows, workingRows: liveWorkingRows, waitingIds } = useMemo(() => {
+    const waiting = new Set(showNeedsMe ? liveNeedsMe.map((thread) => thread.id) : [])
     const listed = waiting.size ? feedThreads.filter((thread) => !waiting.has(thread.id)) : feedThreads
     if (filterArchived) return { feedRows: listed, workingRows: [] as Thread[], waitingIds: waiting }
     if (!groupByStatus) return { feedRows: withUnsentChats(listed, unsentChats), workingRows: [] as Thread[], waitingIds: waiting }
@@ -1188,7 +1189,14 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
       ;(atWork ? working : idle).push(thread)
     }
     return { feedRows: withUnsentChats(idle, unsentChats), workingRows: working, waitingIds: waiting }
-  }, [feedThreads, needsMe, showNeedsMe, filterArchived, unsentChats, groupByStatus, rolledUpActivity, listedActivity, heldRenameId, heldOpenId])
+  }, [feedThreads, liveNeedsMe, showNeedsMe, filterArchived, unsentChats, groupByStatus, rolledUpActivity, listedActivity, heldRenameId, heldOpenId])
+  // While the pointer is over the sidebar its rows stay where they are (a state caught up after a wake does not move
+  // the row under the pointer); the held moves are made when it leaves.
+  const [pointerInside, setPointerInside] = useState(false)
+  const [holdEpoch, setHoldEpoch] = useState(0)
+  const personActed = () => setHoldEpoch((epoch) => epoch + 1)
+  const liveSections = useMemo(() => ({ needsMe: liveNeedsMe, feedRows: liveFeedRows, workingRows: liveWorkingRows }), [liveNeedsMe, liveFeedRows, liveWorkingRows])
+  const { needsMe, feedRows, workingRows } = useHeldSections(liveSections, pointerInside, holdEpoch)
   // A thread that waits on the person for a while (a question asked without waiting, while its turn runs on) keeps the
   // section it came from, so the open thread goes back to Working, not up into the list, once it is answered.
   useEffect(() => {
@@ -1262,12 +1270,14 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
     const groupId = groupIdOf(projectId)
     return groupId && groupById.has(groupId) ? groupId : OTHER_THREADS_ID
   }
-  const treeThreadsByGroup = useMemo(
-    () => threadsByListGroup(treeThreads, listGroupOf),
+  const liveTreeThreadsByGroup = useMemo(
+    () => Object.fromEntries(threadsByListGroup(treeThreads, listGroupOf)),
     // listGroupOf reads groupOf and groupById, which are listed.
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [treeThreads, groupOf, groupById]
   )
+  const heldTreeGroups = useHeldSections(liveTreeThreadsByGroup, pointerInside, holdEpoch)
+  const treeThreadsByGroup = useMemo(() => new Map(Object.entries(heldTreeGroups)), [heldTreeGroups])
   const otherThreads = treeThreadsByGroup.get(OTHER_THREADS_ID) ?? NO_GROUP_THREADS
   // The group in focus: the open thread's (a draft's project too), whose header stays bright while the other
   // groups dim (threads-sidebar.css). None for a Chats thread or with nothing open, and then nothing dims.
@@ -2197,7 +2207,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
   return (
 
     // While a menu is open, the rows under the pointer do not light their actions (see threads-sidebar.css).
-    <aside ref={asideRef} data-mousse="sidebar" data-section-focus={sectionFocus ?? undefined} inert={warmOnly || undefined} className={`threads-sidebar${contextMenu || tabMenu || draftMenu ? ' menu-open' : ''}${className ? ` ${className}` : ''}`} style={{
+    <aside ref={asideRef} data-mousse="sidebar" onPointerEnter={() => setPointerInside(true)} onPointerLeave={() => setPointerInside(false)} onPointerDownCapture={personActed} onDropCapture={personActed} onKeyDownCapture={personActed} data-section-focus={sectionFocus ?? undefined} inert={warmOnly || undefined} className={`threads-sidebar${contextMenu || tabMenu || draftMenu ? ' menu-open' : ''}${className ? ` ${className}` : ''}`} style={{
       width: threadsSidebarWidth,
       ...(workingPeek === null ? {} : { '--working-peek': `${workingPeek}px` }),
       ...(workingFull === null ? {} : { '--working-full': `${workingFull}px` }),

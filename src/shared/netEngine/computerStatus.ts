@@ -41,6 +41,11 @@ interface StatusBase {
    * restart of the service): a window keeps the status with the highest one, whichever way it arrived.
    */
   revision: number
+  /**
+   * Set while this computer checks a link that was up before it slept (resume, unlock, network change) and catches up
+   * on what it missed (ms, when the check began); absent otherwise. Ends with the catch-up, its failure, or after 10 s.
+   */
+  catchingUpSince?: number
 }
 
 /** A device row's connection state (`bridge.nodes` `state`) as the status reads. */
