@@ -683,3 +683,12 @@ describe('Sign in with networking off (release E2E, first run)', () => {
     expect(text()).not.toContain('Signing in turns on networking')
   })
 })
+
+describe('signed out after Plus had unlinked this computer already', () => {
+  it('shows the signed-out card with Sign in and no error', async () => {
+    daemon({ plus: { configured: true, linked: false, linkResult: 'unlinked' } })
+    await mount()
+    expect(text()).toContain('Sign in')
+    expect(document.querySelector('[role="alert"]')).toBeNull()
+  })
+})
