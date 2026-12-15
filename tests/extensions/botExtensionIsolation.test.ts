@@ -428,6 +428,76 @@ describe('a bot\'s extension connection end to end', () => {
     expect(seen[1]).toMatchObject({ session: { extensionId: EXT, ownerKind: 'bot', ownerId: a, sessionKey: `${EXT}/editor/bot:${a}` } })
     await finish(f, turn.payload)
   })
+
+  it('a connected extension\'s tool that asks first is held for the owner and sent on Send, never refused as changed', async () => {
+    const settings = getDefaultSettings()
+    settings.experimental.botAsksFirstOff = false
+    f.host.settings = { get: () => settings, set: () => undefined } as never
+    // As the relay catalogue lists it: an extension server is a configured server with its own config digest.
+    const configured = servers.map((server) => ({ ...server, failing: false, starting: false, identity: 'identity', configDigest: `config-${server.installationId}` }))
+    const heldMcp = new BotMcp({
+      catalog: { ensure: async () => undefined, listed: () => true, servers: () => configured, listing },
+      manager: {
+        callTool: async (providerName, _args, _project, _signal, _actor, pin) => {
+          pin?.assertDispatchActive?.()
+          calls.push(providerName)
+          return { content: [{ type: 'text', text: 'rendered' }] } as never
+        }
+      },
+      enabled: () => true
+    })
+    heldMcp.setExtensionConnectionChecker((botId, extensionId) => f.store.botExtensionConnected(botId, extensionId))
+    f.host.mcp = heldMcp
+    const a = await connectedBot('Ava', [EXT])
+    // Work the owner's chat started, so a call that asks first is held as a card.
+    await f.bots.service.chatSend({ botId: a, text: 'Render it', clientRequestId: 'owner' })
+    const chat = f.store.laneActivations(a, 'chat', ['running'])[0]!
+    const talk = await start(f, chat.id)
+    const { workId } = await f.bots.tools.work.start(a, chat.id, { title: 'Render', brief: 'Render it', key: 'render' })
+    await finish(f, talk.payload)
+    const turn = await start(f, workId)
+    const render = turn.prepared.authority.mcpTools!.find((entry) => entry.name === 'Render__make')!
+
+    const held = await callForBot({ bot: turn.prepared.authority, mcp: heldMcp, name: render.name, args: { clip: 'intro' }, toolCallId: 'call-1', signal: new AbortController().signal })
+    expect(held.text).not.toContain('changed')
+    expect(held).toMatchObject({ text: 'This call is held for your owner. End your turn now.' })
+    expect(calls).toEqual([])
+    await finish(f, turn.payload)
+
+    const action = f.store.get('SELECT * FROM bot_actions') as { id: string; args_digest: string; status: string }
+    expect(action.status).toBe('open')
+    await f.bots.actions.answer({ actionId: action.id, digest: action.args_digest, answer: 'send' })
+    expect(calls).toEqual(['mcp__Render__make'])
+    expect(f.store.get('SELECT status FROM bot_actions')).toMatchObject({ status: 'done' })
+  })
+
+  it('a chat turn counts a connected extension\'s read-only tool as one that only reads', async () => {
+    const readOnly = servers.map((server) => ({ ...server, failing: false, starting: false, tools: server.tools.map((entry) => ({ ...entry, readOnlyHint: true })) }))
+    const quickMcp = new BotMcp({ catalog: { ensure: async () => undefined, listed: () => true, servers: () => readOnly, listing }, manager: { callTool: async () => ({ content: [] }) as never }, enabled: () => true })
+    quickMcp.setExtensionConnectionChecker((botId, extensionId) => f.store.botExtensionConnected(botId, extensionId))
+    f.host.mcp = quickMcp
+    const a = await connectedBot('Ava', [EXT])
+    await f.bots.service.chatSend({ botId: a, text: 'What did I render?', clientRequestId: 'owner' })
+    const chat = f.store.laneActivations(a, 'chat', ['running'])[0]!
+    const turn = await start(f, chat.id)
+    const render = turn.prepared.authority.mcpTools!.find((entry) => entry.name === 'Render__make')!
+    expect(turn.prepared.authority.quickCalls!.mcpReadOnly(render)).toBe(true)
+    await finish(f, turn.payload)
+  })
+
+  it('a held call binds to an extension\'s tool only for a bot connected to that extension', async () => {
+    const configured = servers.map((server) => ({ ...server, failing: false, starting: false, identity: 'identity', configDigest: `config-${server.installationId}` }))
+    const bound = new BotMcp({ catalog: { ensure: async () => undefined, listed: () => true, servers: () => configured, listing }, manager: { callTool: async () => ({ content: [] }) as never }, enabled: () => true })
+    bound.setExtensionConnectionChecker((botId, extensionId) => f.store.botExtensionConnected(botId, extensionId))
+    const a = await connectedBot('Ava', [EXT])
+    const b = await connectedBot('Ben')
+    const make = { server: EXT_SERVER, tool: 'make' } as Parameters<BotMcp['binding']>[0]
+    expect(bound.binding(make, a)).toMatchObject({ serverId: EXT_SERVER, tool: 'make', configDigest: `config-${EXT_SERVER}` })
+    expect(bound.binding(make, b)).toBeUndefined()
+    expect(bound.binding(make)).toBeUndefined()
+    expect(bound.where(EXT_SERVER, a)).toMatchObject({ state: 'on' })
+    expect(bound.where(EXT_SERVER, b)?.state).not.toBe('on')
+  })
 })
 
 describe('one caller-aware extension policy for relay, Pi and skills (R1, R10)', () => {
