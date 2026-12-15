@@ -383,7 +383,8 @@ export class ThreadBrowsers {
     // newest on the page this view shows, never another page's.
     const operations = this.isHosted(state) ? {
       tabOperations: this.tabOperations(state.threadId), ...(prompt ? { closePrompt: prompt } : {}),
-      ...this.askFields(state, view.tabId)
+      // A full answer leaves out an ask it does not have; updates say `null` to clear one (`tellAsks`).
+      ...(({ ask, ...rest }) => ({ ...rest, ...(ask ? { ask } : {}) }))(this.askFields(state, view.tabId))
     } : {}
     return { ...view, ...(asks !== undefined ? { asks } : {}), ...operations } as ThreadBrowserView
   }
