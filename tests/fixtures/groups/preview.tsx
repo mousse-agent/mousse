@@ -8,10 +8,14 @@ import '../../../src/renderer/styles/app.css'
 import '../../../src/renderer/styles/settings.css'
 import '../../../src/renderer/styles/specular.css'
 import { ChatsSidebar } from '../../../src/renderer/components/chats/ChatsSidebar'
-import { ChatWorkspace } from '../../../src/renderer/components/chats/ChatWorkspace'
+import {
+  ChatDialogsHost,
+  ChatWorkspace
+} from '../../../src/renderer/components/chats/ChatWorkspace'
 import { useChatsStore } from '../../../src/renderer/stores/chatsStore'
 import { useGroupsStore, type Panel } from '../../../src/renderer/stores/groupsStore'
-import { atlas } from './atlas'
+import { useAppStore } from '../../../src/renderer/stores/appStore'
+import { atlas, creationChoices } from './atlas'
 
 const params = new URLSearchParams(location.search)
 const mode = params.get('view') ?? 'channel'
@@ -41,6 +45,26 @@ const panels: Record<string, Panel> = {
   offline: 'channel'
 }
 useChatsStore.getState().activate('preview')
+const creating = [
+  'new-group',
+  'zero',
+  'ready',
+  'server',
+  'review',
+  'connected',
+  'signin',
+  'pending',
+  'consent'
+].includes(mode)
+if (creating) {
+  const creation = api.enableCreation()
+  if (mode === 'signin') creation['groups.prepare'] = async () => ({ state: 'sign_in' })
+  if (mode === 'pending') creation['groups.create'] = async () => ({ state: 'pending' })
+  if (mode !== 'zero') useChatsStore.setState({ snapshot: { ...creationChoices, chats: [] } })
+  useAppStore.setState({
+    projects: [{ id: 'project', name: 'Atlas', path: '', createdAt: '', order: 0 }]
+  })
+}
 await useGroupsStore.getState().connect('preview', api)
 await useChatsStore
   .getState()
@@ -53,5 +77,50 @@ createRoot(document.getElementById('root')!).render(
       <ChatsSidebar />
     </div>
     <ChatWorkspace />
+    <ChatDialogsHost />
   </div>
 )
+
+// Drive the actual controls. No alternate step or draft props in the renderer.
+if (creating) {
+  const frame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+  const find = async (selector: string) => {
+    for (let i = 0; i < 90; i++) {
+      const node = document.querySelector<HTMLElement>(selector)
+      if (node) return node
+      await frame()
+    }
+    throw new Error('Preview control missing: ' + selector)
+  }
+  const click = async (selector: string) => {
+    const control = await find(selector)
+    control.focus()
+    control.click()
+    await frame()
+  }
+  const type = async (label: string, value: string) => {
+    const input = await find('input[aria-label="' + label + '"]')
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value)
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await frame()
+  }
+  const primary = '.group-creation .modal-footer .settings-btn:last-child'
+  await click('[aria-label="Create a new Group"]')
+  if (mode !== 'new-group' && mode !== 'zero') {
+    await type('Group name', 'atlas-launch')
+    await click('.group-creation [aria-label="Project"]')
+    await click('[role="option"][data-value="project"]')
+    await click('.group-creation [aria-label="Pip"]')
+    await click('.group-creation [aria-label="Scout"]')
+    if (['server', 'review', 'connected'].includes(mode)) {
+      await click('.group-selfhost')
+      if (mode !== 'server') {
+        await type('Server link', crypto.randomUUID())
+        await click(primary)
+        if (mode === 'connected') await click(primary)
+      }
+    }
+    if (['signin', 'pending', 'consent'].includes(mode)) await click(primary)
+  }
+  document.body.dataset.preview = mode
+}

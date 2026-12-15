@@ -1,6 +1,8 @@
 import type {
   ChannelInfo,
   GroupInfo,
+  GroupCreationAdapter,
+  GroupCreateRequest,
   GroupsAdapter,
   GroupSummary
 } from '../../../src/shared/groups'
@@ -42,7 +44,12 @@ export function atlas() {
   ])
   const muted = new Set<string>(),
     posting = new Set<string>()
-  const source = (id: string) => (id === 'atlas' ? group : other)
+  const roster = [group, other]
+  const source = (id: string) => {
+    const entry = roster.find((g) => g.groupId === id)
+    if (!entry) throw { code: 'access_denied' }
+    return entry
+  }
   const summary = ({ members, bots, retentionDays, ...rest }: GroupInfo): GroupSummary => rest
   const notify = new Set<() => void>()
   const update = (id: string, expected: string) => {
@@ -57,7 +64,7 @@ export function atlas() {
       notify.add(fn)
       return () => notify.delete(fn)
     },
-    'groups.list': async () => structuredClone({ groups: [summary(group), summary(other)] }),
+    'groups.list': async () => structuredClone({ groups: roster.map(summary) }),
     'groups.info': async ({ groupId }) => structuredClone(source(groupId)),
     'groups.channels.info': async ({ groupId, channelId }) => {
       const g = source(groupId)
@@ -155,5 +162,78 @@ export function atlas() {
       return saved
     }
   }
-  return Object.assign(api, { group, other, changed: () => notify.forEach((fn) => fn()) })
+  function enableCreation() {
+    const operations = new Map<string, { request: GroupCreateRequest; group: GroupInfo }>()
+    const creation: GroupCreationAdapter = {
+      displayName: 'Mina',
+      protectInput: () => crypto.randomUUID(),
+      'groups.prepare': async () => ({ state: 'ready' }),
+      'groups.connect': async () => ({
+        candidateId: 'review',
+        host: 'spaces.atlas.example',
+        fingerprint: 'AB12 CD34 EF56 7890',
+        trust: 'verified',
+        capabilities: ['create']
+      }),
+      'groups.confirm': async (input) => {
+        if (input.decision === 'connect') return { state: 'ready', serverHandle: 'atlas-server' }
+        if (input.decision === 'add_agents') {
+          const op = operations.get(input.operationId)!
+          op.group.bots = (op.request.agentIds ?? []).map((botId) => ({
+            botId,
+            name: botId,
+            online: true,
+            ownerMemberId: 'mina'
+          }))
+          op.group.revision = '2'
+        }
+        return { state: 'ready' }
+      },
+      'groups.cancel': async () => ({ state: 'cancelled' }),
+      'groups.create': async (request) => {
+        if (!operations.has(request.opId)) {
+          const entry: GroupInfo = {
+            ...structuredClone(other),
+            name: request.name,
+            groupId: 'created-' + roster.length,
+            revision: '1'
+          }
+          roster.push(entry)
+          operations.set(request.opId, { request, group: entry })
+        }
+        return {
+          state: 'created',
+          groupId: operations.get(request.opId)!.group.groupId,
+          channelId: 'general'
+        }
+      },
+      'groups.status': async ({ operationId }) => {
+        const op = operations.get(operationId)
+        return op
+          ? { state: 'created', groupId: op.group.groupId, channelId: 'general' }
+          : { state: 'retry' }
+      }
+    }
+    api.creation = creation
+    return creation
+  }
+  return Object.assign(api, {
+    group,
+    other,
+    enableCreation,
+    changed: () => notify.forEach((fn) => fn())
+  })
+}
+
+export const creationChoices = {
+  devices: [{ id: 'studio', name: 'Studio PC', isLocal: true, online: true }],
+  agents: ['Pip', 'Scout', 'Olive'].map((name) => ({
+    id: name,
+    name,
+    slug: name.toLowerCase(),
+    purpose: '',
+    definitionRevision: '1',
+    deviceId: 'studio',
+    available: true
+  }))
 }
