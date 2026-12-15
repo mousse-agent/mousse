@@ -231,6 +231,17 @@
       "expiresAt": "2026-12-14T23:45:07.085Z"
     },
     {
+      "task": "issue-3182-thread-browser-routes",
+      "session": "animatrix-k-8665aa",
+      "machine": "animatrix-k",
+      "branch": "issue-3182-thread-browser-routes",
+      "paths": [
+        "src/renderer/stores/watchedBrowserStore.ts"
+      ],
+      "claimedAt": "2026-12-15T14:49:53.606Z",
+      "expiresAt": "2026-12-15T16:49:53.606Z"
+    },
+    {
       "task": "issue-3182-thread-tab-route",
       "session": "animatrix-k-8665aa",
       "machine": "animatrix-k",
