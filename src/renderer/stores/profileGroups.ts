@@ -10,21 +10,33 @@ import type {
 } from '../../shared/groups'
 import { useGroupsStore, type GroupView } from './groupsStore'
 
-type Attempt = { member: string; input: GroupSend; busy: boolean }
-const key = (view: GroupView) =>
-  JSON.stringify([view.group.groupId, view.channel.channelId, view.group.myMemberId])
+type Attempt = { input: GroupSend; busy: boolean }
+// Each profile attachment owns its own store. Display names and revisions can change.
+const channelKey = (group: GroupSummary, channelId: string) =>
+  JSON.stringify([group.groupId, channelId, group.myMemberId])
+const key = (view: GroupView) => channelKey(view.group, view.channel.channelId)
 const state = useGroupsStore.getState
 const offline = () => Object.assign(new Error(), { code: 'offline' })
 
 function conversation(
   call: <M extends GroupMethod>(method: M, input: GroupCalls[M][0]) => Promise<GroupCalls[M][1]>
 ) {
-  const store = createStore(() => ({ pending: new Map<string, Attempt>(), revision: 0 }))
+  const store = createStore(() => ({
+    drafts: new Map<string, string>(),
+    pending: new Map<string, Attempt>(),
+    revision: 0
+  }))
   function update(id: string, attempt?: Attempt) {
     const pending = new Map(store.getState().pending)
     if (attempt) pending.set(id, attempt)
     else pending.delete(id)
-    store.setState({ pending })
+    // The pending operation becomes the sole owner of submitted text, even
+    // when the response is lost and the user later dismisses the retry.
+    if (attempt && store.getState().drafts.has(id)) {
+      const drafts = new Map(store.getState().drafts)
+      drafts.delete(id)
+      store.setState({ pending, drafts })
+    } else store.setState({ pending })
   }
   function invalidate() {
     store.setState((s) => ({ revision: s.revision + 1 }))
@@ -37,11 +49,29 @@ function conversation(
     store,
     key,
     invalidate,
+    edit(view: GroupView, text: string) {
+      const id = key(view)
+      if (
+        !current(view) ||
+        store.getState().pending.has(id) ||
+        (view.channel.adminsOnly && view.group.role === 'member')
+      )
+        return
+      const drafts = new Map(store.getState().drafts)
+      if (text) drafts.set(id, text)
+      else drafts.delete(id)
+      store.setState({ drafts })
+    },
     reconcile(groups: GroupSummary[]) {
-      for (const [id, { member, input }] of store.getState().pending) {
-        const group = groups.find((g) => g.groupId === input.groupId && g.myMemberId === member)
-        if (!group?.channels.some((c) => c.channelId === input.channelId)) update(id)
-      }
+      const { drafts, pending } = store.getState()
+      if (!drafts.size && !pending.size) return
+      const allowed = new Set(
+        groups.flatMap((g) => g.channels.map((c) => channelKey(g, c.channelId)))
+      )
+      store.setState({
+        drafts: new Map([...drafts].filter(([id]) => allowed.has(id))),
+        pending: new Map([...pending].filter(([id]) => allowed.has(id)))
+      })
     },
     interrupt() {
       for (const [id, attempt] of store.getState().pending) {
@@ -93,7 +123,7 @@ function conversation(
         text: text!,
         mentions: []
       }
-      const attempt = { member: group.myMemberId, input, busy: true }
+      const attempt = { input, busy: true }
       update(id, attempt)
       try {
         const receipt = await call('groups.send', input)

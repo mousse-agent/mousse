@@ -236,6 +236,68 @@ it('reads all directory pages and advances history only at a confirmed head', as
   expect(host.textContent).not.toContain('Next message')
 })
 
+it('keeps unsent text through Refresh Groups only in its own channel and consumes it on send', async () => {
+  const { send } = profileClient()
+  await mount('profile')
+  await click('Expand Atlas')
+  await click('Open #design')
+  const note = ' \uFEFFReview\nnext steps  '
+  await typeMessage(note)
+  await click('Refresh Groups')
+  expect(host.querySelector('textarea')?.value).toBe(note)
+  await click('Open #general')
+  expect(host.querySelector('textarea')?.value).toBe('')
+  await typeMessage('General notes')
+  await click('Open #design')
+  expect(host.querySelector('textarea')?.value).toBe(note)
+  expect(send).not.toHaveBeenCalled()
+  await click('Send message')
+  expect(send).toHaveBeenCalledWith(expect.objectContaining({ text: note }))
+  await click('Refresh Groups')
+  expect(host.querySelector('textarea')?.value).toBe('')
+  await click('Open #general')
+  expect(host.querySelector('textarea')?.value).toBe('General notes')
+})
+
+it('forgets a removed channel draft even when the same ID is granted again', async () => {
+  profileClient()
+  await mount('profile')
+  await click('Expand Atlas')
+  await click('Open #design')
+  await typeMessage('Before revocation')
+  const removed = api.group.channels.shift()!
+  await click('Refresh Groups')
+  expect(find('Open #design')).toBeUndefined()
+  expect(
+    host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message #general"]')?.value
+  ).toBe('')
+  api.group.channels.unshift(removed)
+  await click('Refresh Groups')
+  await click('Open #design')
+  expect(host.querySelector('textarea')?.value).toBe('')
+})
+
+it('never revives a former membership or profile draft under matching channel IDs', async () => {
+  profileClient()
+  await mount('profile')
+  await click('Expand Atlas')
+  await click('Open #design')
+  await typeMessage('First member')
+  api.group.myMemberId = 'jo'
+  api.group.role = 'member'
+  await click('Refresh Groups')
+  expect(host.querySelector('textarea')?.value).toBe('')
+  api.group.myMemberId = 'mina'
+  api.group.role = 'owner'
+  await click('Refresh Groups')
+  expect(host.querySelector('textarea')?.value).toBe('')
+  await typeMessage('First profile')
+  await mount('profile')
+  await click('Expand Atlas')
+  await click('Open #design')
+  expect(host.querySelector('textarea')?.value).toBe('')
+})
+
 it('keeps an uncertain send across reconnect for explicit same-ID retry in its channel only', async () => {
   const { send, connection, open } = profileClient()
   send.mockRejectedValueOnce({ code: 'service_timeout' })

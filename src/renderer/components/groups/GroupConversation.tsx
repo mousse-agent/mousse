@@ -11,7 +11,7 @@ export function GroupConversation({ chat, view }: { chat: ProfileChat; view: Gro
   const canPost = !channel.adminsOnly || group.role !== 'member'
   const pending = useStore(chat.store, (s) => s.pending.get(chat.key(view)))
   const revision = useStore(chat.store, (s) => s.revision)
-  const [draft, setDraft] = useState('')
+  const draft = useStore(chat.store, (s) => s.drafts.get(chat.key(view)) ?? '')
   const [messages, setMessages] = useState<GroupPage['messages']>([])
   const [status, setStatus] = useState<'loading' | 'ready' | 'gap' | 'error'>('loading')
   const head = useRef<string | undefined>(undefined)
@@ -113,7 +113,6 @@ export function GroupConversation({ chat, view }: { chat: ProfileChat; view: Gro
             event.preventDefault()
             if (!enabled) return
             void chat.send(view, pending ? undefined : draft)
-            setDraft('')
           }}
         >
           <textarea
@@ -121,7 +120,7 @@ export function GroupConversation({ chat, view }: { chat: ProfileChat; view: Gro
             placeholder={'Message #' + channel.name}
             value={pending?.input.text ?? draft}
             readOnly={!!pending}
-            onChange={(event) => setDraft(event.target.value)}
+            onChange={(event) => chat.edit(view, event.target.value)}
             onKeyDown={(event) => {
               if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
                 event.preventDefault()
