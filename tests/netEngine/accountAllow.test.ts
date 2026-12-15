@@ -208,3 +208,52 @@ describe('the registered handlers', () => {
     expect(calls.at(-2)).toBe(`answer ${JSON.stringify({ request: REQUEST, yes: true, role: 'work' })}`)
   })
 })
+
+describe('the row an allowed phone gets (pairing)', () => {
+  /** EnginePairing over a stubbed store and helper: what reconciling the helper's grants writes, and the levels saved. */
+  async function reconcile(grants: Json[], reserved: Record<string, string> = {}) {
+    const { EnginePairing } = await import('../../src/mms/netEngine/pairing')
+    const rows: Array<{ localId: string; endpoint: string; grant: string }> = []
+    const levels: Array<[string, string]> = []
+    const peers = {
+      holdsGrant: (grant: string) => rows.some((row) => row.grant === grant),
+      byEndpoint: (endpoint: string) => rows.find((row) => row.endpoint === endpoint),
+      reserved: (key: string | undefined) => (key ? reserved[key] : undefined),
+      add: (row: { endpoint: string; grant: string }, reservedFor?: string) => {
+        const added = { ...row, localId: (reservedFor && reserved[reservedFor]) || `node-${rows.length + 1}` }
+        rows.push(added)
+        return added
+      },
+      directChoiceByGrant: () => undefined,
+      all: () => rows
+    }
+    const pairing = new EnginePairing({
+      peers,
+      helper: () => ({ request: async () => ({ grants }), claim: () => undefined, has: () => true }),
+      applyAccess: (node: string, access: { work: boolean; terminal: boolean }) =>
+        levels.push([node, access.terminal ? 'full' : access.work ? 'work' : 'view']),
+      followRole: async () => undefined,
+      changed: () => undefined
+    } as never)
+    await pairing.reconcileGrants()
+    // The account phone's card is the account module's: the pairing keeps none.
+    pairing.event({ ev: 'approval', ...CARD })
+    return { rows, levels, approvals: pairing.pendingApprovals() }
+  }
+
+  it('takes the id its Allow saved the level under', async () => {
+    const { rows, levels, approvals } = await reconcile(
+      [{ grant: 7, identity: ID, source: 'account', role: 'work', name: 'Android' }],
+      { [`account:${ID}`]: 'node-picked' }
+    )
+    expect(rows.map((row) => row.localId)).toEqual(['node-picked'])
+    // The level was saved at Allow; nothing overwrites it here.
+    expect(levels).toEqual([])
+    expect(approvals).toEqual([])
+  })
+
+  it('auto-allowed (no level picked here): takes the level its role gives, so following the role keeps it', async () => {
+    const { rows, levels } = await reconcile([{ grant: 8, identity: ID, source: 'account', role: 'owner', name: 'Android' }])
+    expect(levels).toEqual([[rows[0]!.localId, 'full']])
+  })
+})
