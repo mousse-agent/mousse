@@ -95,7 +95,8 @@ it('renders the bound profile footer and its two-column popover: stale replies, 
 
     // A narrow window keeps the menu at the trigger's width with the columns stacked, account first.
     const narrow = report.narrow
-    expect(narrow.viewport).toBe(500)
+    // Windows can round the window's frame at the display's scale and measure 501px (#3213).
+    expect(Math.abs(narrow.viewport - 500)).toBeLessThanOrEqual(1)
     expect(narrow.menu.box.width).toBe(narrow.menu.trigger.width)
     expect(narrow.menu.columns[0].box.left).toBe(narrow.menu.columns[1].box.left)
     expect(narrow.menu.columns[0].box.top).toBeLessThan(narrow.menu.columns[1].box.top)
