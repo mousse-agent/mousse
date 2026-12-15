@@ -234,7 +234,7 @@ export class IncognitoThreadReaper {
           // Whatever a window shows; a delete that was refused is tried again once its retry wait passed.
           const retry = this.retryAt.get(root) ?? 0
           if (retry > now) next = Math.min(next, retry)
-          else this.ensureDeleting(root)
+          else void this.ensureDeleting(root) // handles its own errors
           continue
         }
         if (shown.has(root) || this.deps.isViewed(root)) {
@@ -243,7 +243,7 @@ export class IncognitoThreadReaper {
         }
         const deadline = this.deadlines.get(root) ?? this.setDeadline(root, INCOGNITO_RECONNECT_MS)
         if (deadline.at > now) next = Math.min(next, deadline.at)
-        else this.ensureDeleting(root)
+        else void this.ensureDeleting(root) // handles its own errors
       } catch (error) {
         this.deps.log?.('an incognito chat could not be checked; checked again soon', { threadId: root, error: error instanceof Error ? error.message : String(error) })
       }
@@ -359,13 +359,19 @@ export class IncognitoThreadReaper {
   private ensureDeleting(rootId: string): Promise<void> {
     const running = this.active.get(rootId)
     if (running) return running
-    const deleting = this.turn.then(() => this.deleteNow(rootId)).finally(() => {
-      this.active.delete(rootId)
-      // The check decides again: the chat may be due once more (shown and left meanwhile), or gone.
-      this.nudge()
-    })
+    // Never rejects: `deleteNow` reports a refused delete itself, and anything else that throws is logged here.
+    const deleting = this.turn
+      .then(() => this.deleteNow(rootId))
+      .finally(() => {
+        this.active.delete(rootId)
+        // The check decides again: the chat may be due once more (shown and left meanwhile), or gone.
+        this.nudge()
+      })
+      .catch((error: unknown) => {
+        this.deps.log?.('an incognito chat\'s delete ended with an error; the check tries again', { threadId: rootId, error: error instanceof Error ? error.message : String(error) })
+      })
     this.active.set(rootId, deleting)
-    this.turn = deleting.catch(() => undefined)
+    this.turn = deleting
     return deleting
   }
 
