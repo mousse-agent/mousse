@@ -106,7 +106,8 @@ export const MAX_BOT_BROWSER_FILES_BYTES = MAX_WATCHED_BROWSER_FILES_BYTES
 /** What the app says when the chosen files are over the limits. */
 export const BOT_BROWSER_FILES_LIMIT_TEXT = WATCHED_BROWSER_FILES_LIMIT_TEXT
 export interface BotBrowserFilesApi {
-  params: { botId: string; viewId: string; holdId: string; paths: string[] }
+  /** `chooserId`: the picker the person saw when their file dialog opened (`WatchedBrowserChooser.id`), when the view had one. */
+  params: { botId: string; viewId: string; holdId: string; paths: string[]; chooserId?: number }
   result: { token: string; count: number }
 }
 

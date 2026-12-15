@@ -1,13 +1,11 @@
 import { create } from 'zustand'
-import { Terminal } from '@xterm/xterm'
-import { FitAddon } from '@xterm/addon-fit'
 import { computerFailureKind, type ComputerFailureKind } from '../../shared/bridge/computerErrors'
 import type { BotTerminalRef } from '../../shared/bots/personal/terminal'
 import { PROJECT_SHELL_AGENT_ID } from '../../shared/types'
 import { parseQualifiedId } from '../../shared/threadRef'
 import { useComputersStore } from '../lib/computers'
 import { errorText } from '../lib/errorText'
-import { followXtermAppearance, getXtermTheme, xtermFont } from '../lib/xtermTheme'
+import { createTerminalView, routePty, type TerminalView } from '../lib/terminalView'
 
 /**
  * A bot's terminals (the Terminal view of its side panel): each a shell in the bot's files folder, on this computer or
@@ -93,18 +91,12 @@ function failedState(error: unknown): Pick<BotTerminal, 'state' | 'failure' | 'e
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// What shows each terminal: an xterm that lives as long as the terminal, attached to whichever view shows it now.
+// What shows each terminal: the shared terminal view (`terminalView`), which lives as long as the terminal and is
+// attached to whichever view shows it now.
 
-interface View {
-  terminal: Terminal
-  fit: FitAddon
-  wrapper: HTMLDivElement
-  opened: boolean
-}
-
-const views = new Map<string, View>()
-/** Which terminal a shell is, by its id: output and the end arrive by shell id. */
-const byPty = new Map<string, string>()
+const views = new Map<string, TerminalView>()
+/** The output route of each terminal's running shell, by terminal id. */
+const routes = new Map<string, () => void>()
 /** Words to type into a terminal's shell once, by terminal id (`open`'s `type`). */
 const typing = new Map<string, string>()
 /** How long a new shell may stay silent before its words are typed anyway. */
@@ -112,39 +104,31 @@ const TYPE_AFTER_MS = 1500
 /** Each start's number: an answer for an older one (cancelled, restarted, closed) is let go of. */
 const attempts = new Map<string, number>()
 let nextId = 1
-/** Output and ends are listened for while there is a terminal to give them to. */
-let unlisten: (() => void) | undefined
 
-/** On a transparent xterm the panel's own surface shows through, whatever the theme's terminal colour. */
-const themeOf = () => ({ ...getXtermTheme(), background: '#00000000' })
-
-function viewOf(id: string): View {
-  let view = views.get(id)
-  if (view) return view
-  const terminal = new Terminal({ allowTransparency: true, cursorBlink: true, fontSize: 13, fontFamily: xtermFont(), theme: themeOf() })
-  const fit = new FitAddon()
-  terminal.loadAddon(fit)
-  const wrapper = document.createElement('div')
-  wrapper.className = 'xterm-wrapper'
-  terminal.onData((data) => {
-    const current = useBotTerminals.getState().terminals[id]
-    // Typing into a shell that has ended fails on every key; that is expected, not an error.
-    if (current?.state === 'live' && current.ptyId) void window.mousse.pty.bot.write(refOf(current), current.ptyId, data).catch(() => {})
-  })
-  view = { terminal, fit, wrapper, opened: false }
-  views.set(id, view)
-  return view
+/** The live shell of terminal `id`, with what its calls name; none while it is not running. */
+function liveShell(id: string): { ref: BotTerminalRef; ptyId: string } | null {
+  const current = useBotTerminals.getState().terminals[id]
+  return current?.state === 'live' && current.ptyId ? { ref: refOf(current), ptyId: current.ptyId } : null
 }
 
-/** Fits the shown terminal to its view and tells the shell its size. */
-function refit(id: string): void {
-  const view = views.get(id)
-  if (!view?.opened || !view.wrapper.isConnected) return
-  view.fit.fit()
-  const current = useBotTerminals.getState().terminals[id]
-  const dims = view.fit.proposeDimensions()
-  if (dims && current?.state === 'live' && current.ptyId)
-    void window.mousse.pty.bot.resize(refOf(current), current.ptyId, dims.cols, dims.rows).catch(() => {})
+function viewOf(id: string): TerminalView {
+  let view = views.get(id)
+  if (view) return view
+  view = createTerminalView({
+    transparent: true,
+    // Typing into a shell that has ended fails on every key; that is expected, not an error.
+    onInput: (data) => {
+      const shell = liveShell(id)
+      if (shell) void window.mousse.pty.bot.write(shell.ref, shell.ptyId, data).catch(() => {})
+    },
+    onResize: (cols, rows) => {
+      const shell = liveShell(id)
+      if (!shell) return false
+      void window.mousse.pty.bot.resize(shell.ref, shell.ptyId, cols, rows).catch(() => {})
+    }
+  })
+  views.set(id, view)
+  return view
 }
 
 /**
@@ -153,19 +137,14 @@ function refit(id: string): void {
  */
 export function attachBotTerminal(id: string, host: HTMLElement): () => void {
   const view = viewOf(id)
-  host.appendChild(view.wrapper)
-  if (!view.opened) {
-    view.terminal.open(view.wrapper)
-    view.opened = true
-    followXtermAppearance(view.terminal, () => refit(id), themeOf)
-  } else view.terminal.refresh(0, view.terminal.rows - 1)
-  let frame = requestAnimationFrame(() => refit(id))
+  view.mount(host)
+  let frame = requestAnimationFrame(() => view.fit())
   const observer = new ResizeObserver(() => {
     cancelAnimationFrame(frame)
-    frame = requestAnimationFrame(() => refit(id))
+    frame = requestAnimationFrame(() => view.fit())
   })
   observer.observe(host)
-  view.terminal.focus()
+  view.focus()
   return () => {
     cancelAnimationFrame(frame)
     observer.disconnect()
@@ -173,25 +152,24 @@ export function attachBotTerminal(id: string, host: HTMLElement): () => void {
   }
 }
 
-function listen(): void {
-  if (unlisten) return
-  const offData = window.mousse.pty.onData(({ ptyId, data }) => {
-    const id = byPty.get(ptyId)
-    if (!id) return
-    views.get(id)?.terminal.write(data)
-    typeOnce(id)
-  })
-  const offExit = window.mousse.pty.onExit(({ ptyId }) => {
-    const id = byPty.get(ptyId)
-    if (!id) return
-    byPty.delete(ptyId)
-    patch(id, { state: 'ended', ptyId: undefined })
-  })
-  unlisten = () => {
-    offData()
-    offExit()
-    unlisten = undefined
-  }
+/** Gives terminal `id` the output and end of shell `ptyId`. */
+function route(id: string, ptyId: string): void {
+  routes.get(id)?.()
+  routes.set(id, routePty(ptyId, {
+    data(data) {
+      views.get(id)?.write(data)
+      typeOnce(id)
+    },
+    exit() {
+      unroute(id)
+      patch(id, { state: 'ended', ptyId: undefined })
+    }
+  }))
+}
+
+function unroute(id: string): void {
+  routes.get(id)?.()
+  routes.delete(id)
 }
 
 function patch(id: string, change: Partial<BotTerminal>): void {
@@ -215,8 +193,8 @@ function typeOnce(id: string): void {
 
 /** Stops the shell a terminal runs, if it runs one; the terminal stays. */
 function stopShell(terminal: BotTerminal): void {
+  unroute(terminal.id)
   if (!terminal.ptyId) return
-  byPty.delete(terminal.ptyId)
   askToStop(refOf(terminal), terminal.ptyId)
 }
 
@@ -274,7 +252,6 @@ function watchComputers(): void {
 async function start(id: string): Promise<void> {
   const terminal = useBotTerminals.getState().terminals[id]
   if (!terminal) return
-  listen()
   const attempt = (attempts.get(id) ?? 0) + 1
   attempts.set(id, attempt)
   // A shell started again starts on a clear screen.
@@ -288,9 +265,11 @@ async function start(id: string): Promise<void> {
       askToStop(refOf(terminal), created.ptyId)
       return
     }
-    byPty.set(created.ptyId, id)
+    // The new shell has no size yet, whatever an earlier one (or a fit before it ran) was told.
+    views.get(id)?.newShell()
+    route(id, created.ptyId)
     patch(id, { state: 'live', ptyId: created.ptyId, folder: created.folder })
-    refit(id)
+    views.get(id)?.fit()
     if (typing.has(id)) window.setTimeout(() => { if (attempts.get(id) === attempt) typeOnce(id) }, TYPE_AFTER_MS)
   } catch (error) {
     if (!stale()) patch(id, failedState(error))
@@ -334,14 +313,12 @@ export const useBotTerminals = create<BotTerminalsState>((set, get) => {
       attempts.delete(id)
       typing.delete(id)
       stopShell(terminal)
-      views.get(id)?.terminal.dispose()
-      views.get(id)?.wrapper.remove()
+      views.get(id)?.dispose()
       views.delete(id)
       set((state) => {
         const { [id]: _closed, ...rest } = state.terminals
         return { terminals: rest, ...(state.front === id ? { front: null } : {}) }
       })
-      if (!Object.keys(get().terminals).length) unlisten?.()
     }
   }
 })

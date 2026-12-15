@@ -1242,11 +1242,14 @@ export class OwnerRoutes {
           // device's, as for its input, and the page asks for that many files now. Only then are they kept in the thread's
           // attachment folder under their own names, which the page sees, and the browser checks again as it answers the
           // token. A refusal takes the files back off the disk, and so does a token that goes unused.
+          // The picker the person saw when their dialog opened: checked before anything is kept, and again as it answers.
+          if (params.chooserId !== undefined && !(Number.isSafeInteger(params.chooserId) && (params.chooserId as number) >= 1)) throw new DomainRpcError('invalid_params', 'A picker id is a whole number')
+          const picker = typeof params.chooserId === 'number' ? { chooser: params.chooserId } : {}
           const checked = checkThreadFiles(params[ROUTED_FILES_KEY])
-          browsers.checkFiles(caller, threadId, params.viewId, params.holdId, checked.length)
+          browsers.checkFiles(caller, threadId, params.viewId, params.holdId, checked.length, picker)
           const kept = await keepThreadFiles(threadId, checked, { keepNames: true })
           try {
-            return await browsers.chooseFiles(caller, threadId, params.viewId, params.holdId, kept.entries.map((entry) => entry.path), kept.discard)
+            return await browsers.chooseFiles(caller, threadId, params.viewId, params.holdId, kept.entries.map((entry) => entry.path), kept.discard, picker)
           } catch (error) {
             await kept.discard()
             throw error

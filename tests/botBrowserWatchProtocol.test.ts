@@ -141,7 +141,7 @@ describe('watching a bot\'s browser over the daemon protocol', () => {
     for (const stranger of strangers(connection)) await expect(call(BOT_BROWSER_FILES_METHOD, params, stranger)).rejects.toMatchObject({ code: 'unsupported' })
     await expect(call(BOT_BROWSER_FILES_METHOD, { ...params, paths: Array(17).fill('/a') })).rejects.toMatchObject({ code: 'invalid_params' })
     expect(await call(BOT_BROWSER_FILES_METHOD, params)).toEqual({ token: 'files_0123456789ab', count: 1 })
-    expect(chooseFiles).toHaveBeenCalledWith(BOT, 'view-1', 'hold_1', ['/Users/me/note.txt'], 'conn-1')
+    expect(chooseFiles).toHaveBeenCalledWith(BOT, 'view-1', 'hold_1', ['/Users/me/note.txt'], 'conn-1', undefined, {})
   })
 
   it('takes a picture event up to its own cap, and keeps every other connection event to the smaller one', () => {

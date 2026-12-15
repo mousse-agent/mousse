@@ -1183,6 +1183,19 @@ describe('the person\'s input in the split view', () => {
     expect(sentInputs().map((sent) => sent.input)).toEqual([{ kind: 'files' }])
   })
 
+  it('Cancel names the picker on screen (its number, when the host gives one), and the dialog is asked for that picker too', async () => {
+    const choose = vi.fn(async () => ({ token: 'files_0123456789ab', count: 1 }))
+    ;(fake.events as Record<string, unknown>).chooseBrowserFiles = choose
+    const pane = await held({ chooser: { multiple: false, site: 'upload.example.com', id: 7 } })
+    const card = pane.querySelector('.watched-browser-dialog')!
+    await click([...card.querySelectorAll('button')].find((entry) => entry.textContent === 'Choose…'))
+    await settle()
+    expect(choose).toHaveBeenCalledWith(expect.objectContaining({ chooserId: 7 }))
+    await click([...pane.querySelector('.watched-browser-dialog')!.querySelectorAll('button')].find((entry) => entry.textContent === 'Cancel'))
+    await settle()
+    expect(sentInputs().map((sent) => sent.input)).toContainEqual({ kind: 'files', chooserId: 7 })
+  })
+
   it('a window shown again asks at once whether it still holds the browser, and says so when it no longer does', async () => {
     await held()
     setBotBrowserTransport((async (method: BotsBrowserMethod, params: Record<string, unknown>) => {
