@@ -248,7 +248,7 @@ export async function launchManagedChrome(options: LaunchChromeOptions): Promise
         // A browser asked to close writes what it holds (its newest cookies among it) as it goes: it has a moment to.
         if (!exited()) await Promise.race([exitPromise, new Promise((resolve) => setTimeout(resolve, GRACEFUL_EXIT_MS))])
         if (!exited()) {
-          await stopOwnedProcessTree(await captureOwnedProcessTree(pid, { parentHandleAlive: true, executablePath: options.executablePath }))
+          await stopOwnedProcessTree(await ownedTreeToStop(pid, true, options.executablePath))
         }
         await Promise.race([
           Promise.all([exitPromise, closePromise]),
@@ -286,7 +286,7 @@ function writeOwnedProcessRecord(userDataDir: string, tree: OwnedProcessTree, ex
 async function stopChildTree(child: ChildProcess, tree: OwnedProcessTree): Promise<void> {
   const pid = child.pid
   const live = pid
-    ? await captureOwnedProcessTree(pid, { parentHandleAlive: child.exitCode === null, executablePath: tree.root.executablePath })
+    ? await ownedTreeToStop(pid, child.exitCode === null, tree.root.executablePath)
     : tree
   try {
     await stopOwnedProcessTree(live)
@@ -296,6 +296,17 @@ async function stopChildTree(child: ChildProcess, tree: OwnedProcessTree): Promi
     }
     throw error
   }
+}
+
+/**
+ * The tree to stop: on Linux, with the helpers the root holds now (a quick read of `/proc`), so those it leaves behind
+ * are stopped by their own PID. Elsewhere the root alone, as before: Windows stops the whole tree (`taskkill /T`), and
+ * listing helpers there or on macOS would cost a process listing on every stop.
+ */
+async function ownedTreeToStop(pid: number, parentHandleAlive: boolean, executablePath?: string): Promise<OwnedProcessTree> {
+  return process.platform === 'linux'
+    ? captureOwnedProcessTree(pid, { parentHandleAlive, executablePath })
+    : rootOnlyTree(pid, { parentHandleAlive, executablePath })
 }
 
 async function probeBrowser(cdp: CdpConnection, signal?: AbortSignal): Promise<Record<string, unknown>> {

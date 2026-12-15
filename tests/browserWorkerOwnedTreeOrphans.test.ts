@@ -3,19 +3,23 @@
  * but only when their start time proves they are the process inventoried: a recycled PID is never signalled.
  */
 import { spawn, type ChildProcess } from 'node:child_process'
-import { readFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { isOwnedPidAlive, stopOwnedProcessTree, type OwnedProcessTree } from '../src/browser-worker/lifecycle/ownedTree'
 
 const started: ChildProcess[] = []
 afterEach(() => { for (const child of started.splice(0)) try { child.kill('SIGKILL') } catch { /* gone */ } })
 
-function sleeper(): Promise<ChildProcess> {
-  const child = spawn('sleep', ['30'], { stdio: 'ignore' })
+function sleeper(command = 'sleep'): Promise<ChildProcess> {
+  // A copy under another name still runs as sleep (a multi-call binary picks by argv[0]).
+  const child = spawn(command, ['30'], { stdio: 'ignore', argv0: 'sleep' })
   started.push(child)
   return new Promise((resolve) => child.once('spawn', () => resolve(child)))
 }
-const creationOf = (pid: number) => { const stat = readFileSync(`/proc/${pid}/stat`, 'utf8'); return stat.slice(stat.indexOf(')') + 2).split(/\s+/)[19] }
+const creationOf = (pid: number) => { const stat = readFileSync(`/proc/${pid}/stat`, 'utf8'); return stat.slice(stat.lastIndexOf(')') + 2).split(/\s+/)[19] }
 async function goneRoot(): Promise<number> {
   const root = await sleeper()
   root.kill('SIGKILL')
@@ -30,6 +34,21 @@ describe.skipIf(process.platform !== 'linux')('owned helpers left behind by thei
     const helper = await sleeper()
     await stopOwnedProcessTree(tree(await goneRoot(), { pid: helper.pid!, creation: creationOf(helper.pid!) }), 2_000)
     expect(isOwnedPidAlive(helper.pid!)).toBe(false)
+  })
+
+  it('reads the start time of a process whose name has parentheses and spaces', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'owned-'))
+    const named = join(dir, 'a) b (c')
+    copyFileSync(execFileSync('sh', ['-c', 'command -v sleep'], { encoding: 'utf8' }).trim(), named)
+    chmodSync(named, 0o755)
+    try {
+      const helper = await sleeper(named)
+      expect(readFileSync(`/proc/${helper.pid}/stat`, 'utf8')).toContain('(a) b (c)')
+      await stopOwnedProcessTree(tree(await goneRoot(), { pid: helper.pid!, creation: creationOf(helper.pid!) }), 2_000)
+      expect(isOwnedPidAlive(helper.pid!)).toBe(false)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 
   it('never signals a PID whose start time differs (recycled), and does not count it as left', async () => {

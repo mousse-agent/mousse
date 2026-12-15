@@ -209,11 +209,14 @@ function remainingAlive(tree: OwnedProcessTree): OwnedProcessIdentity[] {
   return [tree.root, ...tree.descendants].filter((item) => identityAlive(item))
 }
 
-/** When a Linux process started (its `/proc/<pid>/stat` start time), the same field `listLinuxDescendants` records. */
+/**
+ * When a Linux process started (field 22 of `/proc/<pid>/stat`), the identity `listLinuxDescendants` records. The
+ * process name before it is in parentheses and may itself contain them, so the fields start after the last one.
+ */
 function linuxCreation(pid: number): string | undefined {
   try {
     const stat = readFileSync(`/proc/${pid}/stat`, 'utf8')
-    const close = stat.indexOf(')')
+    const close = stat.lastIndexOf(')')
     return close >= 0 ? stat.slice(close + 2).split(/\s+/)[19] : undefined
   } catch { return undefined }
 }
@@ -340,10 +343,7 @@ function listLinuxDescendants(rootPid: number): OwnedProcessIdentity[] {
             let executablePath: string | undefined
             let creation: string | undefined
             try {
-              const stat = readFileSync(`/proc/${child}/stat`, 'utf8')
-              const close = stat.indexOf(')')
-              const rest = close >= 0 ? stat.slice(close + 2).split(/\s+/) : []
-              creation = rest[19]
+              creation = linuxCreation(child)
               executablePath = readFileSync(`/proc/${child}/cmdline`, 'utf8').split('\0')[0] || undefined
             } catch { /* ignore */ }
             descendants.push({ pid: child, ...(creation ? { creation } : {}), ...(executablePath ? { executablePath } : {}) })
