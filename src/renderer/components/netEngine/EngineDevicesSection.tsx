@@ -139,6 +139,8 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
   const { devices: nodes } = useComputers(!!status?.on || v1Ready)
   const current = useUpdateStore((s) => s.currentVersion) || undefined
   const [busy, setBusy] = useState(false)
+  /** The Start as a new computer confirmation is open. */
+  const [startingNew, setStartingNew] = useState(false)
   const [error, setError] = useState('')
   // Which add dialog is open: `in`, Let a device in; `out`, Use another computer.
   const [adding, setAdding] = useState<EngineSide>()
@@ -845,6 +847,25 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
     unlock && (
       <LegacyUnlockRow key="unlock" busy={busy} onUnlock={(passphrase) => void action('net.unlock', { passphrase })} />
     ),
+    v1?.computerIdentity === 'missing' && (
+      <SettingsRow
+        key="identity-missing"
+        title="This computer’s identity file is missing"
+        description="Other devices can’t tell it is this computer until it starts as a new one."
+        control={
+          <button type="button" className="settings-btn" disabled={busy} onClick={() => setStartingNew(true)}>
+            Start as a new computer
+          </button>
+        }
+      />
+    ),
+    ...(status?.computerConflicts ?? []).map((conflict) => (
+      <SettingsRow
+        key={`conflict-${conflict.refused}`}
+        title={`Two computers say they are ${conflict.name}`}
+        description="Start as a new computer on one of them."
+      />
+    )),
     status?.keyReplaced && (
       <SettingsRow
         key="key-replaced"
@@ -1091,7 +1112,31 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
 
       <SettingsAdvanced>
         <EditorSshSettings />
+        <SettingsGroup>
+          <SettingsRow
+            title="Start as a new computer"
+            description="For a copied profile that other devices take for another computer."
+            control={
+              <button type="button" className="settings-btn" disabled={busy} onClick={() => setStartingNew(true)}>
+                Start as new
+              </button>
+            }
+          />
+        </SettingsGroup>
       </SettingsAdvanced>
+
+      {startingNew && (
+        <StartAsNewDialog
+          busy={busy}
+          onClose={() => setStartingNew(false)}
+          onStart={() =>
+            void action('net.computer.reset', {}).then((done) => {
+              if (done) setStartingNew(false)
+              reloadAll()
+            })
+          }
+        />
+      )}
 
       {adding === 'in' && (
         <LetDeviceInDialog
@@ -1310,6 +1355,25 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
  * Remove one row: on a pairing both ways, only that direction (the other row stays); otherwise the whole pairing.
  * Where networking can't end one direction yet, it says Remove ends both.
  */
+/** Start as a new computer: what happens, said plainly, before a new id is made. */
+function StartAsNewDialog({ busy, onClose, onStart }: { busy: boolean; onClose: () => void; onStart: () => void }) {
+  return (
+    <Modal open title="Start as a new computer?" onClose={onClose}>
+      <p className="settings-muted">
+        This computer gets a new id. Your other devices no longer recognise it and must pair with it again.
+      </p>
+      <div className="devices-dialog-actions">
+        <button type="button" className="settings-btn" onClick={onClose}>
+          Cancel
+        </button>
+        <button type="button" className="settings-btn danger-fill" disabled={busy} onClick={onStart}>
+          Start as new
+        </button>
+      </div>
+    </Modal>
+  )
+}
+
 function RemoveDialog({
   device,
   side,

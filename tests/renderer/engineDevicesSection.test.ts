@@ -2253,3 +2253,54 @@ describe('Settings → Devices, a name on this computer only', () => {
     expect(useAppStore.getState().appInfo?.deviceName).toBe('DESK-PC')
   })
 })
+
+describe('Settings → Devices, this computer’s id', () => {
+  const ID = 'cmp_0123456789abcdefghjkmnpqrs'
+
+  it('says when two computers prove the same id, naming it, with no action of its own', async () => {
+    daemon({ computerConflicts: [{ computer: ID, name: 'Studio (Work)', holder: 'n1', refused: 'n2', at: 1 }] })
+    await mount()
+    expect(host.textContent).toContain('Two computers say they are Studio (Work)')
+    expect(host.textContent).toContain('Start as a new computer on one of them.')
+  })
+
+  it('says when this computer’s identity file is missing, and Start as a new computer goes to the daemon only after its confirmation', async () => {
+    let missing = true
+    const d = daemon({}, {
+      'net.status': () => ({ enabled: false, ...(missing ? { computer: ID, computerIdentity: 'missing' } : { computer: ID }) }),
+      'net.computer.reset': () => {
+        missing = false
+        return { enabled: false, computer: ID }
+      },
+      // The old networking's add-ons, read with its status: none.
+      'net.transport.list': () => ({ manifests: [], records: {}, settings: {} })
+    })
+    await mount()
+    expect(host.textContent).toContain('This computer’s identity file is missing')
+    await click(button('Start as a new computer'))
+    const dialog = document.querySelector('[role="dialog"]')
+    expect(dialog?.textContent).toContain('This computer gets a new id.')
+    expect(dialog?.textContent).toContain('must pair with it again')
+    expect(d.called('net.computer.reset')).toEqual([])
+    await click(button('Cancel'))
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
+    expect(d.called('net.computer.reset')).toEqual([])
+    await click(button('Start as a new computer'))
+    const confirm = [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find((item) => item.textContent?.trim() === 'Start as new')
+    await click(confirm)
+    expect(d.called('net.computer.reset')).toEqual([{}])
+    await flush()
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
+    expect(host.textContent).not.toContain('This computer’s identity file is missing')
+  })
+
+  it('offers Start as a new computer under Advanced, for a copied profile, behind the same confirmation', async () => {
+    const d = daemon()
+    await mount()
+    const advanced = [...host.querySelectorAll<HTMLElement>('button, summary')].find((item) => /Advanced/.test(item.textContent ?? ''))
+    if (advanced && !button('Start as new')) await click(advanced)
+    await click(button('Start as new'))
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain('This computer gets a new id.')
+    expect(d.called('net.computer.reset')).toEqual([])
+  })
+})

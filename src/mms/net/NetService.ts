@@ -1044,6 +1044,13 @@ export class NetService {
   request(method: NetLocalMethod, params: Record<string, unknown>): unknown | Promise<unknown> {
     if (this.stopped) throw new NetError('cancelled')
     if (method === 'net.status') return this.status()
+    // Start as a new computer: a new key and id, on or off the network (the identity file is missing, or a copied
+    // profile says it is another computer). Other devices pair with it again.
+    if (method === 'net.computer.reset') {
+      this.computer.reset()
+      this.emit()
+      return this.status()
+    }
     if (method === 'net.disable') return this.disable()
     // What an add-on changed outside Mousse can always be seen and undone, also while networking is off.
     if (method === 'net.transport.action.undo') return this.undoAddon(params)

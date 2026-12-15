@@ -182,6 +182,23 @@ describe('net.status.computer', () => {
     expect(status).toMatchObject({ computer: first.computer, computerIdentity: 'missing' })
     expect(existsSync(join(dir, COMPUTER_IDENTITY_FILE))).toBe(false)
   })
+
+  it('Start as a new computer (net.computer.reset) makes a new id from the missing state, recorded for the next start', async () => {
+    const dir = profile()
+    const first = await initialised(dir)
+    unlinkSync(join(dir, COMPUTER_IDENTITY_FILE))
+    const net = new NetService({ profileDir: dir })
+    cleanup.push(() => net.shutdown())
+    await net.start()
+    expect((net.request('net.status', {}) as NetStatus).computerIdentity).toBe('missing')
+    const after = (await net.request('net.computer.reset', {})) as NetStatus
+    expect(after.computer).toMatch(/^cmp_/)
+    expect(after.computer).not.toBe(first.computer)
+    expect(after.computerIdentity).toBeUndefined()
+    await net.shutdown()
+    expect(await statusAfterStart(dir)).toMatchObject({ computer: after.computer })
+    expect((await statusAfterStart(dir)).computerIdentity).toBeUndefined()
+  })
 })
 
 describe('a key file that cannot be used', () => {

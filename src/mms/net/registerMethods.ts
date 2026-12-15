@@ -81,6 +81,7 @@ const keys: Record<NetLocalMethod, readonly string[]> = {
   'net.join.abandon': [],
   'net.startOver.check': [],
   'net.startOver': [],
+  'net.computer.reset': [],
   'net.link.make': ['name', 'passphrase'],
   'net.link.check': ['link'],
   'net.link.paste': ['link', 'name', 'passphrase', 'startOver'],
