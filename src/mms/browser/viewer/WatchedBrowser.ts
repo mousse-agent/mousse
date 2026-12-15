@@ -89,6 +89,11 @@ export interface WatchedBrowserOptions {
    * browser), in the browser's turn: after the call under way, which it never stops. Without it, `call`.
    */
   person?<T>(call: (context: BrowserToolContext) => Promise<T>): Promise<T>
+  /**
+   * The browser's tab list says each page's title as a person sees it (the host browser pilot): a picture's title, which
+   * can lag, never replaces it while the address stays. Otherwise the followed tab's entry follows its pictures.
+   */
+  listTitles?: boolean
   /** A tab the views listed is no longer open: a page closed itself, it crashed, or the person closed it here (`closeTab`). */
   tabGone?(tabId: string): void
   /** A hold ended and nobody else took it on: the browser is its agent's again, and its user picks the tab the views follow. */
@@ -1606,10 +1611,10 @@ export class WatchedBrowser {
     const focus = update.focus ? JSON.stringify(update.focus) : undefined
     this.tab = { url: update.url, title: update.title, pageKey: key }
     // The followed tab's address and title as its page sets them: its entry in the views' list follows at once.
-    // Its title as the list read it stays while the address does: a picture's title can lag the page's (a page that
-    // retitles itself without navigating), and taking it would flip the entry back and forth with each list read.
+    // A browser whose list says each title as a person sees it (`listTitles`, the host browser pilot) keeps that title while
+    // the address stays: its pictures' titles can lag the page's, and would flip the entry back and forth with each read.
     const listed = this.tabList?.findIndex((tab) => tab.id === update.tabId) ?? -1
-    if (this.tabList && listed >= 0 && this.tabList[listed]!.url !== update.url)
+    if (this.tabList && listed >= 0 && (this.tabList[listed]!.url !== update.url || (!this.options.listTitles && this.tabList[listed]!.title !== update.title)))
       this.setTabs(this.tabList.map((tab, index) => (index === listed ? { id: tab.id, url: update.url, title: update.title } : tab)))
     this.page = update.page
     this.cursor = update.cursor

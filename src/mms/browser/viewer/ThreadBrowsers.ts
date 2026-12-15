@@ -619,6 +619,7 @@ export class ThreadBrowsers {
       person: (call) => run(call),
       // No `resize`: watching never lays a page out again.
       tabs: true,
+      listTitles: true,
       expired: () => this.expired?.(threadId),
       text: { closed: 'No page is open in this browser.', tooManyViews: 'Too many windows are watching this browser. Close one, then try again.' },
       log: { name: 'host browser', fields: { threadId } },
