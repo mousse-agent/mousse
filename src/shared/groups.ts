@@ -36,6 +36,22 @@ export type GroupPage = Channel & {
   head: string
   messages: { messageId: string; sequence: string; memberId: string; text: string }[]
 }
+const maxGroupMessageBytes = 16 * 1024
+const groupTextEncoder = new TextEncoder()
+export const groupMessageTooLong = (text: string) =>
+  text.length > maxGroupMessageBytes || groupTextEncoder.encode(text).length > maxGroupMessageBytes
+
+// Rust str::trim uses Unicode White_Space. JS trim drops U+FEFF and misses
+// U+0085. Check the original scalar values without changing the signed text.
+export function isGroupMessageText(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    /\P{White_Space}/u.test(value) &&
+    !/\p{Cs}/u.test(value) &&
+    !groupMessageTooLong(value)
+  )
+}
+
 export type GroupSend = Channel & { clientMessageId: string; text: string; mentions: [] }
 export type GroupReceipt = Channel & {
   clientMessageId: string

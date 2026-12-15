@@ -163,14 +163,37 @@ function profileClient() {
   }
 }
 
-async function composeMessage(text: string) {
+async function typeMessage(text: string) {
   const input = host.querySelector('textarea')!
   await act(async () => {
     Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(input, text)
     input.dispatchEvent(new Event('input', { bubbles: true }))
   })
+}
+
+async function composeMessage(text: string) {
+  await typeMessage(text)
   await click('Send message')
 }
+
+it('uses signed Group text rules without trimming valid messages', async () => {
+  const { send } = profileClient()
+  await mount('profile')
+  await click('Expand Atlas')
+  await click('Open #general')
+  for (const text of ['\u0085', ' \n\u0085', '\ud800', 'λ'.repeat(8193)]) {
+    await typeMessage(text)
+    expect(button('Send message').disabled).toBe(true)
+  }
+  expect(send).not.toHaveBeenCalled()
+  for (const text of ['\uFEFF', ' \u0085e\u0301 \n', 'λ'.repeat(8192)]) {
+    await typeMessage(text)
+    expect(button('Send message').disabled).toBe(false)
+    await click('Send message')
+    expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ text }))
+  }
+  expect(send).toHaveBeenCalledTimes(3)
+})
 
 it('keeps local Chats when profile discovery is unavailable', async () => {
   const { request } = profileClient()

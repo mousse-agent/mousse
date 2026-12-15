@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react'
 import { createStore } from 'zustand/vanilla'
+import { isGroupMessageText } from '../../shared/groups'
 import type {
   GroupCalls,
   GroupMethod,
@@ -84,7 +85,7 @@ function conversation(
       if (!current(view) || (channel.adminsOnly && group.role === 'member')) return
       const id = key(view)
       const previous = store.getState().pending.get(id)
-      if (previous?.busy || (previous ? text !== undefined : !text?.trim())) return
+      if (previous?.busy || (previous ? text !== undefined : !isGroupMessageText(text))) return
       const input: GroupSend = previous?.input ?? {
         groupId: group.groupId,
         channelId: channel.channelId,

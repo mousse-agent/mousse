@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useStore } from 'zustand'
-import type { GroupPage } from '../../../shared/groups'
+import { isGroupMessageText, groupMessageTooLong, type GroupPage } from '../../../shared/groups'
 import { ArrowUp, RefreshCw } from '../../lib/icons'
 import type { ProfileChat } from '../../stores/profileGroups'
 import { useGroupsStore, type GroupView } from '../../stores/groupsStore'
@@ -54,9 +54,9 @@ export function GroupConversation({ chat, view }: { chat: ProfileChat; view: Gro
   useLayoutEffect(() => {
     if (log.current) log.current.scrollTop = log.current.scrollHeight
   }, [messages])
-  const tooLong = !pending && new TextEncoder().encode(draft).length > 16384
-  const enabled =
-    status === 'ready' && canPost && !pending?.busy && !tooLong && !!(pending || draft.trim())
+  const valid = isGroupMessageText(draft)
+  const tooLong = !pending && !valid && groupMessageTooLong(draft)
+  const enabled = status === 'ready' && canPost && !pending?.busy && !!(pending || valid)
   return (
     <>
       <div

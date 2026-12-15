@@ -1,4 +1,9 @@
-import type { GroupCalls, GroupMethod, GroupSummary } from '../../shared/groups'
+import {
+  isGroupMessageText as text,
+  type GroupCalls,
+  type GroupMethod,
+  type GroupSummary
+} from '../../shared/groups'
 
 type Rule = (value: unknown) => boolean
 type Fields = Record<string, Rule>
@@ -29,13 +34,6 @@ const sequence: Rule = (v) => count(v) && v !== '0'
 const flag: Rule = (v) => typeof v === 'boolean'
 const size: Rule = (v) => typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= 0xffffffff
 const cursor: Rule = (v) => typeof v === 'string' && /^[A-Za-z0-9_-]{1,256}$/.test(v)
-// Rust str::trim uses Unicode White_Space. JS trim also removes U+FEFF
-// and misses U+0085. Preserve wire values exactly, including signed text.
-const text: Rule = (v) =>
-  typeof v === 'string' &&
-  /\P{White_Space}/u.test(v) &&
-  !/\p{Cs}/u.test(v) &&
-  Buffer.byteLength(v) <= 16384
 const name: Rule = (v) =>
   typeof v === 'string' &&
   !!v &&
