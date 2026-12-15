@@ -62,6 +62,13 @@ function conversation(
       else drafts.delete(id)
       store.setState({ drafts })
     },
+    forgetDrafts(group?: GroupSummary, channelId?: string) {
+      const drafts = new Map(store.getState().drafts)
+      if (!group) drafts.clear()
+      else if (channelId) drafts.delete(channelKey(group, channelId))
+      else for (const channel of group.channels) drafts.delete(channelKey(group, channel.channelId))
+      store.setState({ drafts })
+    },
     reconcile(groups: GroupSummary[]) {
       const { drafts, pending } = store.getState()
       if (!drafts.size && !pending.size) return

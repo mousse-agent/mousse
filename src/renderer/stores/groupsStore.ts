@@ -377,6 +377,8 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
       code === 'disconnected' ||
       code === 'timeout' ||
       (!code && (!get().online || !port.online()))
+    const lostAccess = (code?: string) =>
+      code === 'access_denied' || code === 'forbidden' || code === 'trust_failed'
     function failedRead(restore: boolean) {
       pendingTarget = restore && current() ? target : null
       navigation++
@@ -403,6 +405,7 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
         const code = codeOf(error)
         const transportFailed = listing === token
         listing = undefined
+        if (lostAccess(code)) get().chat?.forgetDrafts()
         if (code === 'access_denied' || code === 'forbidden') set({ invitationOps: new Map() })
         failedRead(transportFailed && interrupted(code))
         return
@@ -422,16 +425,30 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
       target = { groupId, channelId: channel.channelId }
       redirect(target, groups)
     }
+    // A directory entry can outlive access. A denied Group read covers all
+    // its drafts, while a denied channel read covers only that channel.
+    const chat = get().chat
+    function scoped<T>(request: Promise<T>, channelId?: string) {
+      if (!chat) return request
+      return request.catch((error) => {
+        if (current() && lostAccess(codeOf(error))) chat.forgetDrafts(group, channelId)
+        throw error
+      })
+    }
     let readingDetails = true
     try {
       const [info, detail] = await Promise.all([
-        port['groups.info']({ groupId }),
-        port['groups.channels.info']({ groupId, channelId: channel.channelId })
+        scoped(port['groups.info']({ groupId })),
+        scoped(
+          port['groups.channels.info']({ groupId, channelId: channel.channelId }),
+          channel.channelId
+        )
       ])
       if (!current()) return
       // Only a rejected read can be a disconnect. Invalid data always closes the view.
       readingDetails = false
       const view = checkDetails(group, channel.channelId, info, detail)
+      if (detail.adminsOnly && group.role === 'member') chat?.forgetDrafts(group, channel.channelId)
       prefs().last.set(group.groupId, channel.channelId)
       pendingTarget = null
       set({ target, view })

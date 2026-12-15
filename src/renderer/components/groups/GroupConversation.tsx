@@ -34,6 +34,7 @@ export function GroupConversation({ chat, view }: { chat: ProfileChat; view: Gro
       (error) => {
         if (!live || useGroupsStore.getState().view !== view) return
         if (error?.code === 'access_denied' || error?.code === 'trust_failed') {
+          chat.forgetDrafts(group, channel.channelId)
           const groups = useGroupsStore.getState()
           groups.leave()
           void groups.refresh()
@@ -50,7 +51,7 @@ export function GroupConversation({ chat, view }: { chat: ProfileChat; view: Gro
     return () => {
       live = false
     }
-  }, [chat, view, revision])
+  }, [chat, view, revision, group, channel.channelId])
   useLayoutEffect(() => {
     if (log.current) log.current.scrollTop = log.current.scrollHeight
   }, [messages])

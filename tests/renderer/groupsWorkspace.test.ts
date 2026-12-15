@@ -298,6 +298,67 @@ it('never revives a former membership or profile draft under matching channel ID
   expect(host.querySelector('textarea')?.value).toBe('')
 })
 
+it.each(['detail', 'history'])(
+  'clears a draft on %s denial even when the directory still lists the channel',
+  async (source) => {
+    const { open } = profileClient()
+    await mount('profile')
+    await click('Expand Atlas')
+    await click('Open #design')
+    await typeMessage('Restricted notes')
+    if (source === 'detail') {
+      vi.spyOn(api, 'groups.channels.info').mockRejectedValueOnce({ code: 'access_denied' })
+      await click('Refresh Groups')
+    } else {
+      open.mockRejectedValueOnce({ code: 'access_denied' })
+      await click('Refresh messages')
+    }
+    await click('Open #design')
+    expect(host.querySelector('textarea')?.value).toBe('')
+  }
+)
+
+it('does not restore a member draft after posting access is withdrawn and restored', async () => {
+  const { send } = profileClient()
+  api.group.myMemberId = 'jo'
+  api.group.role = 'member'
+  await mount('profile')
+  await click('Expand Atlas')
+  await click('Open #design')
+  await typeMessage('Before posting restriction')
+  const detail = api['groups.channels.info']
+  vi.spyOn(api, 'groups.channels.info').mockImplementationOnce(async (input) => ({
+    ...(await detail(input)),
+    adminsOnly: true
+  }))
+  await click('Refresh Groups')
+  expect(host.textContent).toContain('Only admins can post')
+  await click('Refresh Groups')
+  expect(host.querySelector('textarea')?.value).toBe('')
+  expect(send).not.toHaveBeenCalled()
+})
+
+it('ignores a stale history denial after a newer authorized refresh', async () => {
+  const { open } = profileClient()
+  await mount('profile')
+  await click('Expand Atlas')
+  await click('Open #design')
+  await typeMessage('Before refresh')
+  let deny!: () => void
+  open.mockImplementationOnce(
+    () =>
+      new Promise((_, reject) => {
+        deny = () => reject({ code: 'access_denied' })
+      })
+  )
+  await click('Refresh messages')
+  await click('Refresh Groups')
+  await typeMessage('New text')
+  await act(async () => deny())
+  await click('Refresh Groups')
+  expect(host.querySelector('textarea')?.value).toBe('New text')
+})
+
 it('keeps an uncertain send across reconnect for explicit same-ID retry in its channel only', async () => {
   const { send, connection, open } = profileClient()
   send.mockRejectedValueOnce({ code: 'service_timeout' })
