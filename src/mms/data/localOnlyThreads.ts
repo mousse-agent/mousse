@@ -43,36 +43,61 @@ export function localOnlyThreadIds(threads: readonly Thread[]): Set<string> {
 /** What a thread is to another of the user's computers: one it may see, one hidden from it, or none this computer has. */
 export type ThreadSharing = 'shared' | 'hidden' | 'absent'
 
-/**
- * How another of the user's computers sees each thread here, listed, in the trash or being deleted alike
- * (`docs/plans/computer-ids.md`, "Honest failures"). Hidden: a private thread (`Thread.localOnly`), any thread below
- * one through its lineage root (`threadLineage.ts`), whether that root is listed or in the trash, and a personal bot's
- * (`Thread.botOwned`). A record whose folder can't be read (deleted for good, mid-move, unreadable) is hidden too, so
- * what it held stays hidden as long as it is kept. Absent: no listed thread and no lifecycle record.
- */
-export function threadSharing(threads: {
+/** What `threadSharing` reads: the listed threads and their lifecycle records. */
+export interface ThreadSharingSource {
   getThread(id: string): Thread | undefined
   lifecycleStore?: { get(id: string): { location: string } | undefined }
-}): (threadId: string) => ThreadSharing {
+}
+
+/**
+ * How another of the user's computers, or a phone, sees each thread here, listed, in the trash or being deleted
+ * alike (`docs/plans/computer-ids.md`, "Honest failures"). The one check every path that answers them uses. Hidden: a
+ * private thread (`Thread.localOnly`), any thread below one through its lineage root (`threadLineage.ts`), whether that
+ * root is listed or in the trash, and a personal bot's (`Thread.botOwned`). A thread whose record can't be read (a
+ * malformed `meta.json`, a folder deleted for good, mid-move) is hidden too, and so is one whose root can't be read:
+ * it fails closed, so what it held stays hidden as long as it is kept. Absent: no listed thread and no lifecycle record.
+ * Answers are kept for the life of the returned function: make one per request. A caller that already holds the
+ * thread's listed row passes it, so only its lineage root is read.
+ */
+export function threadSharing(threads: ThreadSharingSource): (threadId: string, row?: Partial<Thread>) => ThreadSharing {
+  const metas = new Map<string, Partial<Thread> | null | undefined>()
   const metaOf = (id: string): Partial<Thread> | null | undefined => {
-    const listed = threads.getThread(id)
-    if (listed) return listed
-    const record = threads.lifecycleStore?.get(id)
-    return record ? folderMeta(record.location) : undefined
+    if (metas.has(id)) return metas.get(id)
+    let meta: Partial<Thread> | null | undefined
+    try {
+      const listed = threads.getThread(id)
+      if (listed) meta = listed
+      else {
+        const record = threads.lifecycleStore?.get(id)
+        meta = record ? folderMeta(record.location) : undefined
+      }
+    } catch {
+      meta = null
+    }
+    metas.set(id, meta)
+    return meta
   }
   const hidden = (meta: Partial<Thread>, id: string): boolean => {
     if (meta.botOwned === true || meta.localOnly === true) return true
     const root = meta.lineage?.rootThreadId
     if (!root || root === id) return false
     const rootMeta = metaOf(root)
-    // A root this computer has no record of says nothing; one it can't read counts as private.
+    // A root this computer has no record of says nothing (it may be on another computer); one it can't read counts
+    // as private.
     if (rootMeta === undefined) return false
     return rootMeta === null || rootMeta.localOnly === true || rootMeta.botOwned === true
   }
-  return (threadId) => {
+  return (threadId, row) => {
+    if (row && !metas.has(threadId)) metas.set(threadId, row)
     const meta = metaOf(threadId)
     if (meta === undefined) return 'absent'
     if (meta === null || (meta.id !== undefined && meta.id !== threadId)) return 'hidden'
     return hidden(meta, threadId) ? 'hidden' : 'shared'
   }
+}
+
+/** Whether another computer or a phone may see a thread: `threadSharing` says it is shared. Make one per request. */
+export function otherComputersSee(threads: ThreadSharingSource): (threadId: string, row?: Partial<Thread>) => boolean {
+  const sharing = threadSharing(threads)
+  return (threadId, row) => sharing(threadId, row) === 'shared'
 }
