@@ -1,0 +1,744 @@
+import { create } from 'zustand'
+import type { ChatPort, ProfileChat } from './profileGroups'
+import type {
+  ChannelInfo,
+  GroupInfo,
+  GroupsAdapter,
+  GroupSummary,
+  GroupCreationAdapter,
+  GroupJoinAdapter,
+  GroupJoinRequest,
+  GroupCreateRequest,
+  InviteRequest,
+  InviteResult
+} from '../../shared/groups'
+
+export type GroupView = { group: GroupInfo; channel: ChannelInfo }
+export type Panel = 'group' | 'channel' | 'create' | 'access' | 'manage' | 'invite' | null
+type Target = { groupId: string; channelId: string }
+export type Removal =
+  { kind: 'member.remove'; memberId: string } | { kind: 'bot.remove'; botId: string }
+type Change =
+  | Removal
+  | ({ kind: 'create' | 'access' } & Pick<ChannelInfo, 'name' | 'memberIds' | 'botIds'>)
+  | ({ kind: 'permissions' } & Pick<GroupSummary, 'membersCanAddChannels' | 'membersCanInvite'>)
+  | { kind: 'rename'; name: string }
+  | { kind: 'retention'; retentionDays: number }
+  | { kind: 'posting'; adminsOnly: boolean }
+  | { kind: 'mute'; muted: boolean }
+
+export const canCreate = (group: GroupSummary) =>
+  group.role !== 'member' || group.membersCanAddChannels
+export function canRemoveBot(group: GroupInfo, bot: GroupInfo['bots'][number]) {
+  return group.role === 'owner' || group.role === 'admin' || bot.ownerMemberId === group.myMemberId
+}
+export const canManageGroup = (group: GroupInfo) =>
+  group.role !== 'member' || group.bots.some((bot) => canRemoveBot(group, bot))
+
+export function canRemove(group: GroupInfo, member: GroupInfo['members'][number]) {
+  return (
+    member.memberId !== group.myMemberId &&
+    member.role !== 'owner' &&
+    (group.role === 'owner' || (group.role === 'admin' && member.role === 'member'))
+  )
+}
+export const normalizeName = (name: string) => name.trim().normalize('NFC')
+export function validName(value: string, channel: boolean) {
+  const name = normalizeName(value)
+  return (
+    !!name &&
+    [...name].length <= 120 &&
+    !/[\p{Cc}\p{Cs}]/u.test(value) &&
+    !(channel && name.replace(/[A-Z]/g, (c) => c.toLowerCase()) === 'general')
+  )
+}
+
+export function orderedChannels(group: GroupSummary) {
+  return [...group.channels].sort(
+    (a, b) => Number(b.isGeneral) - Number(a.isGeneral) || a.name.localeCompare(b.name)
+  )
+}
+
+const denied = () => Object.assign(new Error(), { code: 'access_denied' })
+const stale = () => Object.assign(new Error(), { code: 'stale_revision' })
+const codeOf = (error: unknown) => (error as { code?: string } | null)?.code
+
+function uniqueIds(ids: string[]) {
+  const set = new Set(ids)
+  if (set.size !== ids.length || ids.some((id) => typeof id !== 'string' || !id)) throw new Error()
+  return set
+}
+
+function checkSummary(group: GroupSummary) {
+  uniqueIds(group.channels.map((c) => c.channelId))
+  if (
+    !['owner', 'admin', 'member'].includes(group.role) ||
+    group.channels.filter((c) => c.isGeneral).length !== 1 ||
+    group.channels.some((c) => (c.isGeneral ? c.name !== 'general' : !validName(c.name, true)))
+  )
+    throw new Error()
+}
+
+function checkDetails(
+  summary: GroupSummary,
+  channelId: string,
+  group: GroupInfo,
+  channel: ChannelInfo
+): GroupView {
+  const { groupId, revision, myMemberId } = summary
+  if (
+    group.groupId !== groupId ||
+    channel.groupId !== groupId ||
+    channel.channelId !== channelId ||
+    group.myMemberId !== myMemberId
+  )
+    throw new Error()
+  if (revision !== group.revision || revision !== channel.revision) throw stale()
+  // A malformed snapshot is never a reason to fall back to another channel.
+  checkSummary(group)
+  const listed = new Map(summary.channels.map((c) => [c.channelId, c]))
+  const current = listed.get(channelId)
+  if (
+    !current ||
+    current.name !== channel.name ||
+    current.isGeneral !== channel.isGeneral ||
+    typeof channel.canManage !== 'boolean' ||
+    listed.size !== group.channels.length ||
+    group.channels.some((c) => listed.get(c.channelId)?.name !== c.name) ||
+    group.name !== summary.name ||
+    group.role !== summary.role ||
+    group.members.find((m) => m.memberId === myMemberId)?.role !== group.role ||
+    group.membersCanAddChannels !== summary.membersCanAddChannels ||
+    group.membersCanInvite !== summary.membersCanInvite
+  )
+    throw new Error()
+
+  const members = uniqueIds(group.members.map((m) => m.memberId))
+  const bots = uniqueIds(group.bots.map((b) => b.botId))
+  const people = uniqueIds(channel.memberIds)
+  const agents = uniqueIds(channel.botIds)
+  if (
+    !people.has(myMemberId) ||
+    group.bots.some((b) => !members.has(b.ownerMemberId)) ||
+    channel.memberIds.some((id) => !members.has(id)) ||
+    channel.botIds.some((id) => !bots.has(id))
+  )
+    throw new Error()
+  if (channel.isGeneral) {
+    if (channel.canManage || people.size !== members.size || agents.size !== bots.size)
+      throw new Error()
+    return { group, channel: { ...channel, memberIds: [...members], botIds: [...bots] } }
+  }
+  return { group, channel }
+}
+
+async function applyChange(api: GroupsAdapter, { group, channel }: GroupView, change: Change) {
+  const { groupId, revision: expectedRevision, role, myMemberId } = group
+  const { channelId } = channel
+  const opId = crypto.randomUUID().replaceAll('-', '')
+  const edit = { groupId, opId, expectedRevision }
+  if (change.kind === 'mute') {
+    await api['groups.channels.mute']({ groupId, channelId, opId, muted: change.muted })
+    return
+  }
+  if (change.kind === 'create' || change.kind === 'access') {
+    if (change.kind === 'create' ? !canCreate(group) : channel.isGeneral || !channel.canManage)
+      throw denied()
+    const { memberIds, botIds } = change
+    if (
+      !validName(change.name, true) ||
+      !memberIds.includes(myMemberId) ||
+      new Set(memberIds).size !== memberIds.length ||
+      new Set(botIds).size !== botIds.length ||
+      memberIds.some((id) => !group.members.some((m) => m.memberId === id)) ||
+      botIds.some((id) => !group.bots.some((b) => b.botId === id))
+    )
+      throw denied()
+    const input = { ...edit, name: normalizeName(change.name), memberIds, botIds }
+    if (change.kind === 'create') return (await api['groups.channels.create'](input)).channelId
+    await api['groups.channels.update']({ ...input, channelId })
+    return
+  }
+  if (change.kind === 'bot.remove') {
+    const bot = group.bots.find((b) => b.botId === change.botId)
+    if (!bot || !canRemoveBot(group, bot)) throw denied()
+    await api['groups.bots']({ ...edit, action: change.kind, botId: change.botId })
+    return
+  }
+  if (role === 'member') throw denied()
+  switch (change.kind) {
+    case 'member.remove':
+      if (!group.members.some((m) => m.memberId === change.memberId && canRemove(group, m)))
+        throw denied()
+      await api['groups.moderate']({ ...edit, action: change.kind, memberId: change.memberId })
+      break
+    case 'permissions':
+      await api['groups.permissions']({
+        ...edit,
+        membersCanAddChannels: change.membersCanAddChannels,
+        membersCanInvite: change.membersCanInvite
+      })
+      break
+    case 'posting':
+      await api['groups.channels.posting']({ ...edit, channelId, adminsOnly: change.adminsOnly })
+      break
+    case 'rename':
+      if (!validName(change.name, false)) throw denied()
+      await api['groups.rename']({ ...edit, name: normalizeName(change.name) })
+      break
+    case 'retention':
+      if (!Number.isSafeInteger(change.retentionDays) || change.retentionDays < 1) throw denied()
+      await api['groups.policy.set']({ ...edit, retentionDays: change.retentionDays })
+  }
+}
+
+// A new connection always has a distinct identity, even when the port is reused.
+export type CreationSession = { port: GroupCreationAdapter; scope: string }
+
+// One immutable request per Group in this connection. Never retain the
+// locator, the response or a roster in recovery state.
+export type InviteOperation = Readonly<{
+  memberId: string
+  request: Readonly<InviteRequest>
+  expires: number
+  status: 'pending' | 'ready' | 'retry' | 'unavailable'
+  retryAt?: number
+}>
+
+const canInvite = (group: GroupSummary) =>
+  group.role === 'owner' ||
+  group.role === 'admin' ||
+  (group.role === 'member' && group.membersCanInvite === true)
+
+export type JoinSession = {
+  port: GroupJoinAdapter
+  current(): boolean
+  online(): boolean
+}
+export type PendingJoin = Readonly<{
+  request: GroupJoinRequest
+  expires: number
+  comparison?: string
+  withdrawalUnconfirmed?: boolean
+  retry?: boolean
+  retryAt?: number
+  cancelRetryAt?: number
+}>
+
+interface GroupsState {
+  join: JoinSession | null
+  pendingJoin: PendingJoin | null
+  invitationOps: ReadonlyMap<string, InviteOperation>
+  invitations: {
+    allowed(view: GroupView): boolean
+    send(view: GroupView, request: InviteRequest): Promise<InviteResult>
+  } | null
+  creation: CreationSession | null
+  pendingCreation: { request: GroupCreateRequest; host?: string } | null
+  openReceipt(
+    groupId: string,
+    channelId: string | undefined,
+    current: () => boolean,
+    joinedMemberId?: string
+  ): Promise<boolean>
+  profile: string | null
+  chat: ProfileChat | null
+  connected: boolean
+  online: boolean
+  groups: GroupSummary[]
+  expanded: ReadonlySet<string>
+  target: Target | null
+  panel: Panel
+  view: GroupView | null
+  busy: boolean
+  error: string | null
+  activate(profile: string | null): void
+  connect(profile: string, session: GroupsAdapter | ChatPort | null): Promise<void>
+  refresh(): Promise<void>
+  toggle(groupId: string): void
+  open(groupId: string, channelId?: string, panel?: Panel): Promise<void>
+  show(panel: Panel): void
+  leave(): void
+  save(view: GroupView, change: Change): Promise<void>
+}
+
+const initial = {
+  join: null,
+  pendingJoin: null,
+  invitationOps: new Map<string, InviteOperation>(),
+  invitations: null,
+  creation: null,
+  pendingCreation: null,
+  chat: null,
+  connected: false,
+  online: false,
+  groups: [],
+  expanded: new Set<string>(),
+  target: null,
+  panel: null,
+  view: null,
+  busy: false,
+  error: null
+}
+
+export const useGroupsStore = create<GroupsState>((set, get) => {
+  let api: GroupsAdapter | ChatPort | null = null
+  let stop: (() => void) | undefined
+  // An interrupted read leaves no active workspace. Only this session may
+  // restore the two IDs, and only after reading fresh, authorized details.
+  let pendingTarget: Target | null = null
+  let listing: number | undefined
+  let session = 0,
+    navigation = 0,
+    read = 0
+  // Remember only opaque navigation IDs, never rosters or messages.
+  const preferences = new Map<string, { expanded: Set<string>; last: Map<string, string> }>()
+  function prefs() {
+    const key = get().profile!
+    if (!preferences.has(key)) preferences.set(key, { expanded: new Set(), last: new Map() })
+    return preferences.get(key)!
+  }
+  function expand(id: string, open: boolean) {
+    const remembered = prefs()
+    if (open) remembered.expanded.add(id)
+    else remembered.expanded.delete(id)
+    set({ expanded: new Set(remembered.expanded) })
+  }
+  function clear() {
+    session++
+    pendingTarget = null
+    navigation++
+    read++
+    stop?.()
+    stop = undefined
+    api = null
+  }
+  // Automatic navigation retires the old channel's writes just like a click.
+  // A refresh of the same target keeps its token: a change notification may
+  // arrive before the create reply that selects the new channel.
+  function redirect(target: Target | null, groups: GroupSummary[], error: string | null = null) {
+    navigation++
+    if (pendingTarget) pendingTarget = target
+    set({
+      target: pendingTarget ? null : target,
+      groups,
+      busy: false,
+      panel: null,
+      view: null,
+      error
+    })
+  }
+  // Only reconcile against a complete, accepted snapshot. Refresh temporarily
+  // clears the visible list even for an unchanged membership.
+  function retainedInvitations(groups: GroupSummary[]) {
+    const previous = get().invitationOps
+    if (!previous.size) return previous
+    const kept = new Map<string, InviteOperation>()
+    for (const group of groups) {
+      const op = previous.get(group.groupId)
+      if (op && op.memberId === group.myMemberId && canInvite(group) && op.expires > Date.now())
+        kept.set(group.groupId, op)
+    }
+    return kept
+  }
+  // Receipt verification collects a private snapshot. Only regular refreshes
+  // own the listing marker used to coordinate pending settings writes.
+  async function collectGroups(
+    port: GroupsAdapter | ChatPort,
+    current: () => boolean,
+    listToken?: number
+  ) {
+    const rows: GroupSummary[] = []
+    let cursor: string | undefined
+    const seen = new Set<string>()
+    do {
+      if (listToken !== undefined) listing = listToken
+      const page = await port['groups.list'](cursor ? { cursor } : {})
+      if (!current()) return
+      if (listToken !== undefined) listing = undefined
+      rows.push(...page.groups)
+      cursor = page.next
+      if (cursor && seen.has(cursor)) throw stale()
+      if (cursor) seen.add(cursor)
+    } while (cursor)
+    uniqueIds(rows.map((g) => g.groupId))
+    rows.forEach(checkSummary)
+    return rows
+  }
+
+  async function load(target: Target | null, list: boolean, retry = true): Promise<void> {
+    if (!api) return
+    const port = api,
+      token = ++read
+    const current = () => token === read && target === (get().target ?? pendingTarget)
+    const interrupted = (code?: string) =>
+      (code === 'unavailable' && !!get().chat) ||
+      code === 'offline' ||
+      code === 'disconnected' ||
+      code === 'timeout' ||
+      (!code && (!get().online || !port.online()))
+    const lostAccess = (code?: string) =>
+      code === 'access_denied' || code === 'forbidden' || code === 'trust_failed'
+    function failedRead(restore: boolean) {
+      pendingTarget = restore && current() ? target : null
+      navigation++
+      set({
+        online: port.online(),
+        groups: [],
+        view: null,
+        target: null,
+        panel: null,
+        busy: false,
+        error: 'Could not refresh Groups. Try again.'
+      })
+    }
+    let groups = get().groups
+    if (list) {
+      try {
+        const rows = await collectGroups(port, () => token === read, token)
+        if (!rows || token !== read) return
+        groups = rows
+        get().chat?.reconcile(groups)
+        set({ groups, invitationOps: retainedInvitations(groups) })
+      } catch (error) {
+        if (token !== read) return
+        const code = codeOf(error)
+        const transportFailed = listing === token
+        listing = undefined
+        if (lostAccess(code)) get().chat?.forgetDrafts()
+        if (code === 'access_denied' || code === 'forbidden') set({ invitationOps: new Map() })
+        failedRead(transportFailed && interrupted(code))
+        return
+      }
+    }
+    if (!target || !current()) return
+    const { groupId, channelId } = target
+    const group = groups.find((g) => g.groupId === groupId)
+    const selected = group?.channels.find((c) => c.channelId === channelId)
+    const channel = selected ?? group?.channels.find((c) => c.isGeneral)
+    if (!group || !channel) {
+      prefs().last.delete(groupId)
+      redirect(null, groups)
+      return
+    }
+    if (!selected) {
+      target = { groupId, channelId: channel.channelId }
+      redirect(target, groups)
+    }
+    // A directory entry can outlive access. A denied Group read covers all
+    // its drafts, while a denied channel read covers only that channel.
+    const chat = get().chat
+    function scoped<T>(request: Promise<T>, channelId?: string) {
+      if (!chat) return request
+      return request.catch((error) => {
+        if (current() && lostAccess(codeOf(error))) chat.forgetDrafts(group, channelId)
+        throw error
+      })
+    }
+    let readingDetails = true
+    try {
+      const [info, detail] = await Promise.all([
+        scoped(port['groups.info']({ groupId })),
+        scoped(
+          port['groups.channels.info']({ groupId, channelId: channel.channelId }),
+          channel.channelId
+        )
+      ])
+      if (!current()) return
+      // Only a rejected read can be a disconnect. Invalid data always closes the view.
+      readingDetails = false
+      const view = checkDetails(group, channel.channelId, info, detail)
+      if (detail.adminsOnly && group.role === 'member') chat?.forgetDrafts(group, channel.channelId)
+      prefs().last.set(group.groupId, channel.channelId)
+      pendingTarget = null
+      set({ target, view })
+    } catch (error) {
+      if (!current()) return
+      const code = codeOf(error)
+      if (readingDetails && interrupted(code)) return failedRead(true)
+      set({ view: null, panel: null })
+      if (retry && (code === 'stale_revision' || code === 'revision_conflict'))
+        return load(target, true, false)
+      if (retry && !channel.isGeneral && (code === 'access_denied' || code === 'forbidden')) {
+        // The restricted channel may be gone while membership remains.
+        const general = group.channels.find((c) => c.isGeneral)
+        if (general) {
+          const fallback = { groupId, channelId: general.channelId }
+          redirect(
+            fallback,
+            groups.filter((g) => g.groupId !== groupId)
+          )
+          return load(fallback, true, false)
+        }
+      }
+      if (code === 'access_denied' || code === 'forbidden') {
+        const invitationOps = new Map(get().invitationOps)
+        invitationOps.delete(groupId)
+        set({ invitationOps })
+      }
+      redirect(
+        null,
+        groups.filter((g) => g.groupId !== groupId),
+        'Could not open this channel. Refresh Groups.'
+      )
+    }
+  }
+  return {
+    ...initial,
+    profile: null,
+    activate(profile) {
+      clear()
+      set({ ...initial, profile })
+    },
+    async connect(profile, port) {
+      if (profile !== get().profile) return
+      const previous = get().creation
+      const creation = port?.creation
+        ? { port: port.creation, scope: port.creation.recoveryScope }
+        : null
+      // Reattaching retires callbacks even when the same authority can recover the receipt.
+      const pendingCreation =
+        port === api &&
+        creation?.scope &&
+        previous &&
+        previous.port === creation.port &&
+        previous.scope === creation.scope
+          ? get().pendingCreation
+          : null
+      // Check the previous attachment before clear() retires its callbacks.
+      // current() compares the applicant and its captured trust scope, even
+      // when the adapter rotates that scope in place.
+      const pendingJoin = port === api && get().join?.current() ? get().pendingJoin : null
+      clear()
+      const owner = session
+      const applicant = port?.join
+      const scope = applicant?.recoveryScope
+      const join =
+        port && applicant && scope
+          ? {
+              port: applicant,
+              current: () =>
+                owner === session && port.join === applicant && applicant.recoveryScope === scope,
+              online: () => port.online()
+            }
+          : null
+      const invite = port?.['groups.invite']
+      const allowed = (view: GroupView) => {
+        const { group } = view
+        const state = get()
+        return (
+          owner === session &&
+          state.view === view &&
+          state.profile === profile &&
+          state.target?.groupId === group.groupId &&
+          !state.busy &&
+          state.online &&
+          !!port &&
+          port['groups.invite'] === invite &&
+          port.online() &&
+          canInvite(group)
+        )
+      }
+      set({
+        ...initial,
+        chat: port && 'chat' in port ? port.chat : null,
+        connected: !!port,
+        join,
+        pendingJoin,
+        invitations: invite
+          ? {
+              allowed,
+              async send(view, request) {
+                if (
+                  !allowed(view) ||
+                  get().panel !== 'invite' ||
+                  request.groupId !== view.group.groupId
+                )
+                  throw denied()
+                return invite.call(port, request)
+              }
+            }
+          : null,
+        creation,
+        pendingCreation,
+        expanded: new Set(prefs().expanded)
+      })
+      if (!port) return
+      api = port
+      stop = port.subscribe(() => {
+        if (owner === session) void get().refresh()
+      })
+      await get().refresh()
+    },
+    async refresh() {
+      if (!api) return
+      const { join } = get()
+      if (join && !join.current()) set({ join: null, pendingJoin: null })
+      const online = api.online()
+      if (pendingTarget && !online) {
+        // A second disconnect can race a still-pending restoration.
+        read++
+        set({ online: false, groups: [], error: 'Could not refresh Groups. Try again.' })
+        return
+      }
+      const { target, panel, busy } = get()
+      if (!online && busy) navigation++
+      const editing = panel === 'create' || panel === 'access' || panel === 'manage'
+      set({
+        online,
+        busy: online && busy,
+        groups: [],
+        view: null,
+        panel: editing || panel === 'invite' ? null : panel,
+        error:
+          editing && !busy ? 'Group changed. Review the latest details before editing again.' : null
+      })
+      await load(target ?? pendingTarget, true)
+    },
+    toggle(id) {
+      expand(id, !get().expanded.has(id))
+    },
+    async openReceipt(groupId, channelId, current, joinedMemberId) {
+      const port = api
+      if (!port || !current() || !groupId) return false
+      const token = read
+      const valid = () => token === read && current() && port.online()
+      const groups = await collectGroups(port, valid)
+      if (!groups || !valid()) return false
+      const group = groups.find((g) => g.groupId === groupId)
+      const general = group?.channels.find((c) => c.isGeneral)
+      if (
+        !group ||
+        (joinedMemberId === undefined
+          ? group.role !== 'owner'
+          : !joinedMemberId || group.myMemberId !== joinedMemberId) ||
+        !general ||
+        (channelId !== undefined && channelId !== general.channelId)
+      )
+        return false
+
+      // Commit navigation only after both fresh reads agree with the receipt.
+      const [info, detail] = await Promise.all([
+        port['groups.info']({ groupId }),
+        port['groups.channels.info']({ groupId, channelId: general.channelId })
+      ])
+      if (!valid()) return false
+      const view = checkDetails(group, general.channelId, info, detail)
+      const target = { groupId, channelId: general.channelId }
+      pendingTarget = null
+      navigation++
+      read++
+      prefs().last.set(groupId, general.channelId)
+      expand(groupId, true)
+      set({
+        groups,
+        invitationOps: retainedInvitations(groups),
+        view,
+        target,
+        panel: null,
+        busy: false,
+        error: null,
+        online: true
+      })
+      return true
+    },
+    async open(groupId, channelId, panel = null) {
+      const group = get().groups.find((g) => g.groupId === groupId)
+      if (!group || !api) return
+      if ('chat' in api && panel !== 'group' && panel !== 'channel') panel = null
+      const remembered = prefs().last.get(groupId)
+      const id =
+        channelId ??
+        group.channels.find((c) => c.channelId === remembered)?.channelId ??
+        group.channels.find((c) => c.isGeneral)?.channelId
+      if (!id) return
+      navigation++
+      pendingTarget = null
+      expand(groupId, true)
+      const target = { groupId, channelId: id }
+      set({ target, panel, view: null, error: null, busy: false })
+      await load(target, false)
+    },
+    show(panel) {
+      if (get().chat && panel && panel !== 'group' && panel !== 'channel') return
+      if (!get().busy) set({ panel, error: null })
+    },
+    leave() {
+      if (!get().target && !pendingTarget) return
+      pendingTarget = null
+      navigation++
+      // A pending list must still finish after leaving Chats. Its detail read
+      // is fenced by the target as well as the read generation.
+      set({ view: null, target: null, panel: null, error: null, busy: false })
+    },
+    async save(view, change) {
+      if (
+        !api ||
+        'chat' in api ||
+        get().busy ||
+        get().view !== view ||
+        !api.online() ||
+        !get().online
+      )
+        return
+      const owner = navigation
+      set({ busy: true, error: null })
+      try {
+        const created = await applyChange(api, view, change)
+        if (owner !== navigation) return
+        const target = created ? { groupId: view.group.groupId, channelId: created } : get().target
+        if (created) expand(view.group.groupId, true)
+        const panel =
+          change.kind === 'access'
+            ? 'channel'
+            : change.kind === 'rename' ||
+                change.kind === 'retention' ||
+                change.kind === 'member.remove' ||
+                change.kind === 'bot.remove'
+              ? 'group'
+              : created
+                ? null
+                : get().panel
+        set({ view: null, target, panel, error: null })
+        await load(target, true)
+      } catch (error) {
+        if (owner !== navigation) return
+        const code = codeOf(error)
+        if (code === 'access_denied' || code === 'forbidden') {
+          // A pending list will request fresh details. Otherwise restart the
+          // read so even a successful pre-denial response cannot restore access.
+          set({ groups: [], view: null, panel: null, error: 'Could not save changes.' })
+          if (listing !== read) await load(get().target, true)
+          return
+        }
+        if (code === 'revision_conflict' || code === 'stale_revision') {
+          set({
+            view: null,
+            panel: null,
+            error: 'Group changed. Review the latest details before editing again.'
+          })
+          await load(get().target, true)
+        } else if (code === 'invalid_params' || code === 'name_unavailable' || code === 'limit') {
+          set({
+            error:
+              code === 'name_unavailable'
+                ? 'Choose another name.'
+                : 'Check your changes and try again.'
+          })
+        } else {
+          const id = view.group.groupId
+          set({
+            view: null,
+            target: null,
+            panel: null,
+            groups: get().groups.filter((g) => g.groupId !== id),
+            error: 'Could not save changes. Refresh Groups.'
+          })
+          await load(null, true)
+        }
+      } finally {
+        if (owner === navigation) set({ busy: false })
+      }
+    }
+  }
+})

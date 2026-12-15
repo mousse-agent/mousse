@@ -1,6 +1,7 @@
 import { Suspense, lazy, useEffect, useRef, useCallback, useState, startTransition, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react'
 
 import { useChatsStore } from './stores/chatsStore'
+import { useProfileGroups } from './stores/profileGroups'
 import { followPushedList } from './lib/followPushedList'
 import { OrchestratorChat } from './components/OrchestratorChat'
 import { scheduleHighlighterWarmup } from './chat/components/agent-elements/code-highlighter'
@@ -183,6 +184,7 @@ export default function App() {
       document
     })
   }, [profileId, profileReady, sidebarMode, chatsListShown])
+  useProfileGroups(profileReady ? profileId : null, sidebarMode === 'chats' || chatsListShown)
 
   const setThreadPanelWidth = useAppStore((s) => s.setMainAreaWidth)
 

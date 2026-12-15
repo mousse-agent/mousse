@@ -1,5 +1,6 @@
 import type { BotGrantMethod, BotOfferMethod } from './bots/personal/offers'
 import type { ChatMethod } from './chats'
+import type { GroupMethod } from './groups'
 import type { ChatResourceMethod } from './chatResources'
 import type { WorkflowRunMethod } from './workflowRunPlatform'
 import type { BrowserGuiMethod } from './browser/host'
@@ -28,7 +29,7 @@ import type { BugReportMethod } from './bugReports'
 import type { RolloutMethod } from './updateRollout'
 import type { RemoteDevicesMethod } from './bridge/remoteDevices'
 
-export type PlatformRequestMethod = ChatMethod | ChatResourceMethod | WorkflowRunMethod | BrowserGuiMethod | BrowserSetupMethod | BrowserTabRequestMethod
+export type PlatformRequestMethod = ChatMethod | GroupMethod | ChatResourceMethod | WorkflowRunMethod | BrowserGuiMethod | BrowserSetupMethod | BrowserTabRequestMethod
   | ChatNetworkMethod | NetLocalMethod | NetEngineLocalMethod | BridgeHubLocalMethod | BridgeActivityMethod | BridgeListsMethod | SpacesLocalMethod | BotsLocalMethod | SpaceArchiveMethod | SpeechHostMethod | SpeechRemoteMethod
   | BotsPersonalV2Method | BotsElsewhereMethod | BotMarkMethod | BotDeviceLocalMethod | BotOfferMethod | BotGrantMethod | BotsBrowserMethod | BrowserViewMethod | typeof BROWSER_VIEW_CLOSE_METHOD
   | AutomationsMethod

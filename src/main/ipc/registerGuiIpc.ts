@@ -22,6 +22,7 @@ import type { ThreadBackgroundWork } from '../../shared/backgroundWork'
 import type { SetVendorSettingInput } from '../../shared/harness/vendorSettings'
 import type { SetModelRouteInput } from '../../shared/harness/modelRoute'
 import { CHAT_METHODS } from '../../shared/chats'
+import { GROUP_CHAT_METHODS } from '../../shared/groups'
 import { CHAT_RESOURCE_METHODS } from '../../shared/chatResources'
 import { CHAT_NETWORK_METHODS } from '../../shared/chatsNetwork'
 import { NET_LOCAL_METHODS } from '../../shared/net/local'
@@ -325,6 +326,7 @@ const EARLIER_PAGE_MESSAGES = 300
  */
 export const PLATFORM_REQUEST_METHODS: ReadonlySet<PlatformRequestMethod> = new Set([
   ...CHAT_METHODS,
+  ...GROUP_CHAT_METHODS,
   ...CHAT_RESOURCE_METHODS,
   ...CHAT_NETWORK_METHODS,
   ...NET_LOCAL_METHODS,
@@ -749,7 +751,8 @@ export function registerGuiIpc(
     } catch (error) {
       const method = (request as { method?: unknown } | null)?.method
       const descriptor = guiPlatformRequestError(error, typeof method === 'string' ? method : undefined)
-      console.error('GUI platform request failed', errorDiagnostic(descriptor, 'platform.call'))
+      // A profile without a Spaces client is a normal result of opening Chats.
+      if (method !== 'groups.list') console.error('GUI platform request failed', errorDiagnostic(descriptor, 'platform.call'))
       return { ok: false, error: serializeAppError(descriptor) }
     }
   })
@@ -1698,6 +1701,13 @@ export function registerGuiIpc(
       if (win.isDestroyed()) return
       if (isMain) warmStart?.observe(binding.profileId, channel, data)
       win.webContents.send(channel, data)
+    }
+    if (event.type === 'ui.notify') {
+      const change = event.data as { kind?: unknown; reason?: unknown } | null
+      // Opening history updates the read position. Never feed it back into another open.
+      if (change?.kind === 'groups.changed' && (change.reason === 'send' || change.reason === 'disconnect')) {
+        target('groups:changed', { profileId: binding.profileId, reason: change.reason })
+      }
     }
     const activity = activityForWindow(win, binding.profileId)
     const { tracker } = activity

@@ -1,0 +1,229 @@
+export type ChannelSummary = {
+  channelId: string
+  name: string
+  isGeneral: boolean
+  unread: number
+}
+export type GroupSummary = {
+  groupId: string
+  name: string
+  revision: string
+  myMemberId: string
+  role: 'owner' | 'admin' | 'member'
+  membersCanAddChannels: boolean
+  membersCanInvite: boolean
+  channels: ChannelSummary[]
+}
+export type GroupInfo = GroupSummary & {
+  retentionDays: number
+  members: { memberId: string; name: string; role: GroupSummary['role'] }[]
+  bots: { botId: string; name: string; ownerMemberId: string; online: boolean }[]
+}
+export type ChannelInfo = ChannelSummary & {
+  groupId: string
+  revision: string
+  memberIds: string[]
+  botIds: string[]
+  canManage: boolean
+  adminsOnly: boolean
+  muted: boolean
+}
+
+type Group = { groupId: string }
+type Channel = Group & { channelId: string }
+// Profile-local read and send surface. This subset does not enable the editor.
+export type GroupPage = Channel & {
+  head: string
+  messages: { messageId: string; sequence: string; memberId: string; text: string }[]
+}
+const maxGroupMessageBytes = 16 * 1024
+const groupTextEncoder = new TextEncoder()
+export const groupMessageTooLong = (text: string) =>
+  text.length > maxGroupMessageBytes || groupTextEncoder.encode(text).length > maxGroupMessageBytes
+
+// Rust str::trim uses Unicode White_Space. JS trim drops U+FEFF and misses
+// U+0085. Check the original scalar values without changing the signed text.
+export function isGroupMessageText(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    /\P{White_Space}/u.test(value) &&
+    !/\p{Cs}/u.test(value) &&
+    !groupMessageTooLong(value)
+  )
+}
+
+export type GroupSend = Channel & { clientMessageId: string; text: string; mentions: [] }
+export type GroupReceipt = Channel & {
+  clientMessageId: string
+  messageId: string
+  sequence: string
+}
+export type GroupCalls = {
+  'groups.list': [{ cursor?: string }, { groups: GroupSummary[]; next?: string }]
+  'groups.info': [Group, GroupInfo]
+  'groups.channels.info': [Channel, ChannelInfo]
+  'groups.open': [Channel & { after?: string }, GroupPage]
+  'groups.send': [GroupSend, GroupReceipt]
+}
+export type GroupMethod = keyof GroupCalls
+export const GROUP_CHAT_METHODS = [
+  'groups.list',
+  'groups.info',
+  'groups.channels.info',
+  'groups.open',
+  'groups.send'
+] as const satisfies readonly GroupMethod[]
+
+type Operation = { opId: string }
+type Revision = { revision: string }
+type Edit = Group & Operation & { expectedRevision: string }
+type ChannelEdit = Edit & Pick<ChannelInfo, 'name' | 'memberIds' | 'botIds'>
+type SavedChannel = Revision & { channelId: string }
+
+// Single-use member invitations only. The adapter verifies the descriptor and
+// supplies its public locator. Expirations are Unix milliseconds.
+export type InviteRequest = Group &
+  Operation &
+  (
+    | { action: 'invite.issue'; purpose: 'member'; expires: number }
+    | { action: 'invite.revoke'; inviteId: string }
+  )
+export type MemberInvite = Group & {
+  inviteId: string
+  purpose: 'member'
+  locator: string
+  expires: number
+}
+export type InviteResult = MemberInvite | Revision
+type Method<Input, Output> = (input: Input) => Promise<Output>
+
+/**
+ * One negotiated session for the active profile. The transport owns operation
+ * reconciliation (including lost replies) and signals invalidation on reconnect,
+ * access changes and loss of connectivity. No fallback to local chat methods.
+ */
+export interface GroupsAdapter {
+  creation?: GroupCreationAdapter
+  join?: GroupJoinAdapter
+  'groups.invite'?: Method<InviteRequest, InviteResult>
+  online(): boolean
+  subscribe(invalidate: () => void): () => void
+  'groups.list': Method<{ cursor?: string }, { groups: GroupSummary[]; next?: string }>
+  'groups.info': Method<Group, GroupInfo>
+  'groups.channels.info': Method<Channel, ChannelInfo>
+  'groups.channels.create': Method<ChannelEdit, SavedChannel>
+  'groups.channels.update': Method<ChannelEdit & Channel, SavedChannel>
+  'groups.moderate': Method<Edit & { action: 'member.remove'; memberId: string }, Revision>
+  'groups.bots': Method<Edit & { action: 'bot.remove'; botId: string }, Revision>
+  'groups.rename': Method<Edit & { name: string }, Revision>
+  'groups.policy.set': Method<Edit & { retentionDays: number }, Revision>
+  'groups.permissions': Method<
+    Edit & Pick<GroupSummary, 'membersCanAddChannels' | 'membersCanInvite'>,
+    Revision
+  >
+  'groups.channels.posting': Method<Edit & Channel & { adminsOnly: boolean }, Revision>
+  'groups.channels.mute': Method<Channel & Operation & { muted: boolean }, { muted: boolean }>
+}
+
+export type GroupDestination = 'hosted' | { serverHandle: string }
+export type GroupCreateRequest = {
+  opId: string
+  target: GroupDestination
+  name: string
+  displayName: string
+  projectId?: string
+  agentIds?: string[]
+}
+
+export type ServerCandidate = {
+  candidateId: string
+  host: string
+  fingerprint: string
+  trust: 'verified' | 'unverified' | 'mismatch'
+  capabilities: string[]
+}
+
+export type CreationResult =
+  | { state: 'created'; groupId: string; channelId?: string }
+  | { state: 'pending' | 'retry' }
+  | { state: 'failed'; errorCode?: string }
+
+type CreationOperation = { operationId: string }
+
+export type JoinPreview = Readonly<
+  {
+    candidateId: string
+    expires: number
+  } & ({ kind: 'managed' } | { kind: 'standalone'; host: string; fingerprint: string })
+>
+
+export type GroupJoinRequest = Readonly<Operation & { candidateId: string; displayName: string }>
+type JoinBinding = { operationId: string; candidateId: string }
+export type JoinResult = JoinBinding &
+  (
+    | { state: 'joined' | 'existing'; groupId: string; memberId: string; channelId?: string }
+    | { state: 'pending'; comparison: string; expires: number }
+    | { state: 'retry' | 'cancelled' }
+    | { state: 'failed'; errorCode: string }
+  )
+
+/**
+ * Optional applicant capability. Connect consumes a protected input and parses
+ * only a member invitation, locally. No resolution, trust changes or contact
+ * until confirm. Bind the opaque candidate to the complete reviewed destination
+ * and Group. Never redirect. Sign-in is only for the configured managed route.
+ * The adapter owns key proofs, receipt verification and the operation journal.
+ * Status and cancellation are scoped to that same applicant and candidate.
+ */
+export interface GroupJoinAdapter {
+  // Rotate and reconnect when the account, trust or authenticated session changes.
+  readonly recoveryScope: string
+  protectInput(value: string): string
+  'groups.connect': Method<
+    { intent: 'join'; locator: 'invitation'; operationId: string; codeHandle: string },
+    JoinPreview
+  >
+  'groups.confirm': Method<
+    JoinBinding & ({ decision: 'connect' } | { decision: 'sign_in'; codeHandle?: string }),
+    JoinBinding & Prepared
+  >
+  'groups.join': Method<GroupJoinRequest, JoinResult>
+  // A matching 'retry' proves no application was sent and no earlier attempt
+  // can still commit. It cannot follow 'pending'. Reject the call on uncertainty.
+  // Only an explicit user retry may submit the same operation again.
+  'groups.status': Method<JoinBinding, JoinResult>
+  'groups.cancel': Method<{ operationId: string }, { state: 'cancelled'; operationId: string }>
+}
+
+type Prepared = { state: 'ready' } | { state: 'sign_in' } | { state: 'failed'; errorCode?: string }
+
+/**
+ * Optional, profile-local capability. The service binds reviewed candidates to
+ * opaque server handles and journals operations before sending them. Only an
+ * explicit retry status permits replay. Project and agent IDs stay local.
+ * Selected agents are suggestions until separate consent after creation.
+ */
+export interface GroupCreationAdapter {
+  // Opaque, non-secret identity. Rotate and reconnect on account or trust changes.
+  recoveryScope: string
+  displayName: string
+  // Consume private input once. Only the resulting one-use handle enters a request.
+  protectInput(value: string): string
+  'groups.prepare': Method<{ draftId: string; target: 'hosted' }, Prepared>
+  'groups.connect': Method<
+    { intent: 'create'; locator: 'server_link'; codeHandle: string },
+    ServerCandidate
+  >
+  'groups.confirm': Method<
+    CreationOperation &
+      (
+        | { decision: 'connect'; candidateId: string }
+        | { decision: 'sign_in'; codeHandle?: string }
+        | { decision: 'add_agents' }
+      ),
+    Prepared & { serverHandle?: string }
+  >
+  'groups.cancel': Method<CreationOperation, { state: 'cancelled' }>
+  'groups.create': Method<GroupCreateRequest, CreationResult>
+  'groups.status': Method<CreationOperation, CreationResult>
+}

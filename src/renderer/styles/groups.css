@@ -1,0 +1,339 @@
+.group-history-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 4px 20px;
+  color: var(--text-secondary);
+}
+.group-workspace .agent-chat-composer-controls {
+  flex-wrap: wrap;
+}
+.groups-tree,
+.group-details,
+.group-dialog,
+.group-workspace {
+  font-size: 13px;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+.group-line,
+.group-link,
+.group-picker h4,
+.group-details header,
+.group-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.group-line {
+  border-radius: var(--ui-row-radius);
+  padding-right: 4px;
+}
+.group-line:hover,
+.group-branches > .group-link:hover {
+  background: var(--ui-hover);
+}
+.group-line[data-selected] {
+  background: var(--ui-selected-fill);
+  color: var(--text-primary);
+  box-shadow: var(--ui-specular);
+}
+.group-link {
+  width: 100%;
+  text-align: left;
+  min-width: 0;
+  min-height: 32px;
+  padding: 4px 8px;
+  border-radius: inherit;
+}
+.group-link > span:not(.group-symbol) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.group-link svg {
+  flex: none;
+}
+.group-link small {
+  margin-left: auto;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.group-branches {
+  margin: 0 0 8px 22px;
+  padding-left: 12px;
+  border-left: 1px solid var(--ui-line);
+  color: var(--text-secondary);
+}
+.group-branches > .group-link {
+  border-radius: var(--ui-row-radius);
+}
+@media (hover: hover) {
+  .group-line:not(:hover, :focus-within, [data-selected]) .group-info-icon {
+    opacity: 0;
+  }
+}
+.group-initial,
+.group-symbol {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  flex: none;
+  background: color-mix(in srgb, var(--accent) 15%, transparent);
+  color: var(--text-primary);
+  border-radius: var(--ui-control-radius);
+}
+.group-symbol {
+  color: var(--accent);
+  box-shadow: var(--ui-specular);
+}
+.group-workspace.chat-workspace {
+  flex-direction: row;
+  container-type: inline-size;
+}
+.group-workspace .chat-conversation {
+  min-height: 0;
+  min-width: 0;
+  overflow: auto;
+}
+.group-workspace .chat-conversation-header {
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+.group-workspace .chat-conversation-header h1 {
+  color: var(--text-primary);
+}
+.group-workspace .chat-conversation-header button:hover {
+  text-decoration: underline;
+}
+.group-workspace .chat-conversation-header > button {
+  margin-left: auto;
+}
+.group-details {
+  width: min(344px, 46%);
+  padding: 16px;
+  border-left: 1px solid var(--ui-line);
+  overflow: auto;
+}
+.group-details header,
+.group-picker h4 {
+  justify-content: space-between;
+}
+.group-details h2,
+.group-identity h2,
+.group-identity h3 {
+  font-size: 17px;
+  font-weight: 600;
+}
+.group-identity {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 8px;
+  padding: 24px 0;
+}
+.group-identity .group-symbol {
+  width: 56px;
+  height: 56px;
+  border-radius: 16px;
+}
+.group-identity p,
+.group-picker small,
+.group-details > p,
+.group-dialog p,
+.group-dialog footer span {
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  font-weight: 400;
+}
+.group-identity .settings-btn {
+  margin-top: 8px;
+}
+.group-details .settings-group {
+  padding-top: 0;
+  margin-bottom: 24px;
+}
+.group-details .settings-group-title,
+.group-picker h4 {
+  font-size: 14px;
+  font-weight: 600;
+}
+.group-dialog .modal {
+  width: min(440px, 100%);
+}
+.group-dialog label,
+.group-dialog .modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.group-dialog .modal-body {
+  gap: 12px;
+  scroll-padding-block: 16px;
+}
+.group-dialog .modal-body > * {
+  flex-shrink: 0;
+  margin-block: 0;
+}
+.group-dialog .modal-footer span {
+  margin-right: auto;
+}
+.group-dialog input,
+.group-search {
+  color: var(--text-primary);
+  border-radius: var(--ui-control-radius);
+  background: var(--ui-hover);
+  padding: 8px;
+  min-width: 0;
+}
+.group-search {
+  padding: 0 8px;
+  margin: 8px 0;
+}
+.group-dialog .group-search input {
+  flex: 1;
+  height: var(--settings-control-h);
+  padding: 0;
+  border: 0;
+  box-shadow: none;
+  background: transparent;
+}
+.group-dialog .group-search:focus-within {
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+:is(.group-details, .group-picker) .settings-item {
+  --settings-row-y: 8px;
+  flex-wrap: nowrap;
+  column-gap: 12px;
+}
+:is(.group-details, .group-picker) .settings-item-lead {
+  margin-right: 0;
+}
+:is(.group-details, .group-picker) .settings-item-text {
+  flex: 1 1 0;
+  min-width: 0;
+}
+:is(.group-details, .group-picker) .settings-item-control {
+  flex: none;
+}
+.group-picker .settings-item-text {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.group-picker .settings-item-desc {
+  flex: none;
+}
+.group-picker .settings-item-desc,
+.group-details .settings-item-control {
+  text-transform: capitalize;
+}
+.group-dialog [role='alert'],
+.group-workspace [role='alert'] {
+  color: var(--danger);
+}
+.group-workspace .chat-conversation > p {
+  margin: 16px;
+}
+@container (max-width:600px) {
+  .group-workspace .chat-conversation:has(+ .group-details) {
+    display: none;
+  }
+  .group-details {
+    width: 100%;
+    border: 0;
+  }
+}
+
+.group-join .modal-body {
+  overflow-wrap: anywhere;
+}
+.group-join code {
+  display: block;
+  margin-top: 6px;
+  color: var(--text-primary);
+  user-select: text;
+}
+.group-join .modal,
+.group-creation .modal {
+  width: min(390px, 100%);
+}
+.group-creation .group-project {
+  display: grid;
+  gap: 8px;
+}
+.group-creation .ui-select,
+.group-creation input {
+  width: 100%;
+}
+.group-creation .group-selfhost {
+  margin-right: auto;
+  color: var(--text-secondary);
+  font-size: 12px;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  min-height: 32px;
+}
+.group-creation .group-selfhost:hover {
+  color: var(--text-primary);
+}
+.group-creation .group-destination {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.group-creation .group-destination button {
+  margin-left: auto;
+  flex: none;
+}
+.group-join .modal-footer .settings-btn,
+.group-creation .modal-footer .settings-btn {
+  padding: 4px var(--space-12, 12px);
+}
+.group-join .modal-footer button,
+.group-creation .modal-footer button {
+  max-width: 100%;
+  height: auto;
+  min-height: var(--settings-control-h, 28px);
+  white-space: normal;
+}
+.group-join input:focus-visible,
+.group-creation :is(input, .group-selfhost):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.group-creation .group-create-status:empty {
+  display: none;
+}
+
+.group-info-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+}
+.group-invitation .modal-footer .settings-btn,
+.group-info-actions .settings-btn {
+  padding-inline: var(--space-12, 12px);
+}
+.group-invitation .modal-footer > button:first-child {
+  margin-right: auto;
+}
+.group-invitation .invite-copy {
+  flex-direction: row;
+  align-items: center;
+  gap: 4px;
+  color: var(--btn-primary-fg);
+  cursor: pointer;
+}
+.group-invitation .modal-body > svg {
+  align-self: center;
+  max-width: 100%;
+  height: auto;
+}

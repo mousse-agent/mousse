@@ -370,6 +370,11 @@ const api = {
   },
   /** Agent chats: requests go through `platformRequest`; this is told when a chat changes (`chats.changed`). */
   chats: {
+    onGroupsChanged: (cb: (change: { profileId: string; reason: 'send' | 'disconnect' }) => void): (() => void) => {
+      const handler = (_: Electron.IpcRendererEvent, change: Parameters<typeof cb>[0]) => cb(change)
+      ipcRenderer.on('groups:changed', handler)
+      return () => ipcRenderer.removeListener('groups:changed', handler)
+    },
     onChanged: (cb: () => void): (() => void) => {
       const handler = () => cb()
       ipcRenderer.on('chats:changed', handler)
