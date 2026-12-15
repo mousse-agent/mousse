@@ -1,6 +1,7 @@
 import { screen, type BrowserWindow, type WebContents } from 'electron'
 import { centeredPopupBounds, classifyWindowOpen } from './browserPolicy'
 import { BROWSER_GUEST_FRAMES } from './browserGuestPreload'
+import { offerGoogleSignIn } from './googleSignIn'
 
 export interface WindowOpenRouting {
   /** The app window popups open over, centered and parented; `null` once it is gone (no popup then). */
@@ -21,6 +22,7 @@ export interface WindowOpenRouting {
  * next to the tab that opened the popup.
  */
 export function routeWindowOpens(contents: WebContents, routing: WindowOpenRouting, tabOpener: WebContents = contents): void {
+  if (contents === tabOpener) offerGoogleSignIn(contents, routing.parent)
   contents.setWindowOpenHandler((details) => {
     const route = classifyWindowOpen(details)
     if (route.kind === 'deny') return { action: 'deny' }
@@ -54,6 +56,7 @@ export function routeWindowOpens(contents: WebContents, routing: WindowOpenRouti
   contents.on('did-create-window', (popup) => {
     popup.removeMenu()
     routing.popupCreated?.(popup)
+    offerGoogleSignIn(popup.webContents, () => popup, tabOpener.isDestroyed() ? undefined : tabOpener.getURL())
     routeWindowOpens(popup.webContents, routing, tabOpener)
   })
 }
