@@ -3,6 +3,7 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { fakeBots, installPreload } from './fakeBotsClient'
+import type { GroupSend, GroupCalls, GroupMethod } from '../../src/shared/groups'
 import { atlas, creationChoices } from '../fixtures/groups/atlas'
 import { enableJoin, exampleInvite } from '../fixtures/groups/join'
 
@@ -43,15 +44,21 @@ const type = async (name: string, value: string) => {
     input.dispatchEvent(new Event('input', { bubbles: true }))
   })
 }
-async function mount(enabled = true) {
+const { useProfileGroups } = await import('../../src/renderer/stores/profileGroups')
+function ProfileLink({ id }: { id: string }) {
+  useProfileGroups(id, true)
+  return null
+}
+async function mount(enabled: boolean | 'profile' = true) {
   await act(async () => {
     const id = 'profile-' + ++profile
     useChatsStore.getState().activate(id)
-    if (enabled) await useGroupsStore.getState().connect(id, api)
+    if (enabled === true) await useGroupsStore.getState().connect(id, api)
     root.render(
       createElement(
         'div',
         null,
+        enabled === 'profile' ? createElement(ProfileLink, { id }) : null,
         createElement(ChatsSidebar),
         createElement(ChatWorkspace),
         createElement(ChatDialogsHost)
@@ -76,6 +83,247 @@ afterEach(() => {
   useChatsStore.setState(useChatsStore.getInitialState())
   useBotsStore.setState(useBotsStore.getInitialState())
   setBotsClient(null)
+})
+
+function profileClient() {
+  const listeners = new Set<(state: string) => void>()
+  let changed: ((change: { profileId: string; reason: 'send' | 'disconnect' }) => void) | undefined
+  const open = vi.fn(async (input: { groupId: string; channelId: string; after?: string }) => ({
+    groupId: input.groupId,
+    channelId: input.channelId,
+    head: input.after ?? '1',
+    messages: input.after
+      ? []
+      : [
+          {
+            messageId: 'first',
+            memberId: 'jo',
+            sequence: '1',
+            text: 'Notes for ' + input.channelId
+          }
+        ]
+  }))
+  const send = vi.fn(async (input: GroupSend) => ({
+    groupId: input.groupId,
+    channelId: input.channelId,
+    clientMessageId: input.clientMessageId,
+    messageId: 'reply',
+    sequence: '2'
+  }))
+  type Call = { [M in GroupMethod]: [M, GroupCalls[M][0]] }[GroupMethod]
+  const request = vi.fn(async (...[method, input]: Call) => {
+    switch (method) {
+      case 'groups.list': {
+        const { groups } = await api['groups.list']({})
+        return input.cursor
+          ? { groups: groups.slice(1) }
+          : { groups: groups.slice(0, 1), next: 'more' }
+      }
+      case 'groups.info':
+        return api['groups.info'](input)
+      case 'groups.channels.info':
+        return api['groups.channels.info'](input)
+      case 'groups.open':
+        return open(input)
+      case 'groups.send':
+        return send(input)
+      default:
+        throw Error('Unexpected method')
+    }
+  })
+  installPreload(fakeBots(), {
+    platformRequest: { request },
+    chats: {
+      onGroupsChanged: (fn: typeof changed) => {
+        changed = fn
+        return () => {
+          changed = undefined
+        }
+      }
+    },
+    app: {
+      onServiceConnectionChanged: (fn: (state: string) => void) => {
+        listeners.add(fn)
+        return () => listeners.delete(fn)
+      }
+    }
+  })
+  return {
+    open,
+    send,
+    request,
+    disconnect: (profileId: string) =>
+      act(async () => {
+        changed?.({ profileId, reason: 'disconnect' })
+      }),
+    connection: (state: string) =>
+      act(async () => {
+        for (const fn of listeners) fn(state)
+      })
+  }
+}
+
+async function composeMessage(text: string) {
+  const input = host.querySelector('textarea')!
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(input, text)
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  await click('Send message')
+}
+
+it('keeps local Chats when profile discovery is unavailable', async () => {
+  const { request } = profileClient()
+  request.mockRejectedValueOnce({ code: 'unsupported' })
+  await mount('profile')
+  expect(request).toHaveBeenCalledWith('groups.list', {})
+  expect(find('Open a Space')).toBeTruthy()
+  expect(find('Refresh Groups')).toBeUndefined()
+  expect(host.querySelector('[role="alert"]')).toBeNull()
+})
+
+it('reads all directory pages and advances history only at a confirmed head', async () => {
+  const { request, open } = profileClient()
+  await mount('profile')
+  expect(request).toHaveBeenCalledWith('groups.list', { cursor: 'more' })
+  await click('Expand Atlas')
+  for (const name of ['Create a new Group', 'Join Group', 'Add channel'])
+    expect(find(name)).toBeUndefined()
+  await click('Open #design')
+  expect(host.textContent).toContain('Notes for design')
+  expect(host.querySelector('[aria-label="2 unread"]')).toBeNull()
+  await click('Channel info')
+  expect(find('Manage access')).toBeUndefined()
+  expect(host.querySelector('[role="switch"]')).toBeNull()
+  open.mockResolvedValueOnce({
+    groupId: 'atlas',
+    channelId: 'design',
+    head: '2',
+    messages: [{ messageId: 'next', memberId: 'jo', sequence: '2', text: 'Next message' }]
+  })
+  await click('Refresh messages')
+  expect(open).toHaveBeenLastCalledWith({ groupId: 'atlas', channelId: 'design', after: '1' })
+  expect(host.textContent).toContain('Next message')
+  expect(host.textContent).toContain('Notes for design')
+  open.mockRejectedValueOnce({ code: 'limit' })
+  await click('Refresh messages')
+  expect(open).toHaveBeenLastCalledWith({ groupId: 'atlas', channelId: 'design', after: '2' })
+  await click('Show latest')
+  expect(open).toHaveBeenLastCalledWith({ groupId: 'atlas', channelId: 'design' })
+  expect(host.textContent).not.toContain('Next message')
+})
+
+it('keeps an uncertain send across reconnect for explicit same-ID retry in its channel only', async () => {
+  const { send, connection, open } = profileClient()
+  send.mockRejectedValueOnce({ code: 'service_timeout' })
+  await mount('profile')
+  await click('Expand Atlas')
+  await click('Open #design')
+  await composeMessage('Report')
+  const first = send.mock.calls[0][0]
+  expect(first).toEqual({
+    groupId: 'atlas',
+    channelId: 'design',
+    text: 'Report',
+    mentions: [],
+    clientMessageId: expect.stringMatching(/^[a-f0-9]{32}$/)
+  })
+  expect(find('Retry send')).toBeTruthy()
+  await connection('disconnected')
+  expect(host.textContent).not.toContain('Notes for design')
+  await connection('ready')
+  await click('Open #general')
+  expect(find('Retry send')).toBeUndefined()
+  await click('Open #design')
+  expect(send).toHaveBeenCalledOnce()
+  expect(host.querySelector('textarea')?.value).toBe('Report')
+  open.mockResolvedValueOnce({
+    groupId: 'atlas',
+    channelId: 'design',
+    head: '2',
+    messages: [{ messageId: 'reply', memberId: 'mina', sequence: '2', text: 'Report' }]
+  })
+  await click('Retry send')
+  expect(send.mock.calls).toEqual([[first], [first]])
+  expect(host.querySelector('[role="log"]')?.textContent).toContain('Report')
+  expect(host.querySelector('textarea')?.value).toBe('')
+})
+
+it('drops a late history page after switching channels and clears the draft on profile change', async () => {
+  const { open, send } = profileClient()
+  let release!: () => void
+  const gate = new Promise<void>((done) => {
+    release = done
+  })
+  open.mockImplementationOnce(async () => {
+    await gate
+    return {
+      groupId: 'atlas',
+      channelId: 'design',
+      head: '1',
+      messages: [{ messageId: 'held', memberId: 'jo', sequence: '1', text: 'Old notes' }]
+    }
+  })
+  await mount('profile')
+  await click('Expand Atlas')
+  await click('Open #design')
+  await click('Open #general')
+  await act(async () => release())
+  expect(host.textContent).not.toContain('Old notes')
+  expect(host.textContent).toContain('Notes for general')
+  send.mockRejectedValueOnce({ code: 'unavailable' })
+  await composeMessage('Private draft')
+  await act(async () => useChatsStore.getState().activate('other-profile'))
+  expect(find('Retry send')).toBeUndefined()
+  expect(host.textContent).not.toContain('Notes for general')
+})
+
+it('invalidates only the affected profile and fences a late send receipt', async () => {
+  const { send, disconnect } = profileClient()
+  let release!: () => void
+  const gate = new Promise<void>((done) => {
+    release = done
+  })
+  send.mockImplementationOnce(async (input) => {
+    await gate
+    return {
+      groupId: input.groupId,
+      channelId: input.channelId,
+      clientMessageId: input.clientMessageId,
+      messageId: 'delayed',
+      sequence: '2'
+    }
+  })
+  await mount('profile')
+  await click('Expand Atlas')
+  await click('Open #general')
+  await composeMessage('Held')
+  await disconnect('different')
+  expect(host.textContent).toContain('Notes for general')
+  await disconnect(useGroupsStore.getState().profile!)
+  expect(host.textContent).not.toContain('Notes for general')
+  await click('Refresh Groups')
+  await act(async () => release())
+  expect(find('Retry send')).toBeTruthy()
+  expect(send).toHaveBeenCalledOnce()
+})
+
+it('does not offer a member a composer when only admins can post', async () => {
+  api.group.role = api.group.members[0].role = 'member'
+  api.group.members[1].role = 'owner'
+  const detail = api['groups.channels.info']
+  vi.spyOn(api, 'groups.channels.info').mockImplementation(async (input) => ({
+    ...(await detail(input)),
+    adminsOnly: true
+  }))
+  const { send } = profileClient()
+  await mount('profile')
+  await click('Expand Atlas')
+  await click('Open #general')
+  expect(host.textContent).toContain('Only admins can post')
+  expect(host.textContent).toContain('Notes for general')
+  expect(find('Send message')).toBeUndefined()
+  expect(send).not.toHaveBeenCalled()
 })
 
 it('keeps the legacy Groups section without a session', async () => {
