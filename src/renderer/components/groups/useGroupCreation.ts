@@ -12,6 +12,19 @@ const failure = (code?: string) =>
     ? 'Group limit reached'
     : 'Could not create this Group. Try again.'
 
+// The adapter verifies trust. Keep the displayed host and optional port intact,
+// and let the URL parser check IPv6 syntax and the port range without dialing.
+function validServerHost(host: string) {
+  if (typeof host !== 'string' || host.length > 259) return false
+  const match = /^(\[[0-9a-f:]+\]|[a-z0-9.-]+)(?::[1-9]\d{0,4})?$/i.exec(host)
+  if (!match) return false
+  try {
+    return new URL('https://' + host).hostname === match[1].toLowerCase()
+  } catch {
+    return false
+  }
+}
+
 async function bounded<T>(reply: Promise<T>) {
   let timer: ReturnType<typeof setTimeout> | undefined
   try {
@@ -133,7 +146,7 @@ export function useGroupCreation(session: CreationSession, close: () => void) {
       if (
         result.trust !== 'verified' ||
         !result.candidateId ||
-        !/^[a-z0-9.-]+(:[0-9]+)?$/i.test(result.host) ||
+        !validServerHost(result.host) ||
         !result.fingerprint?.trim() ||
         !Array.isArray(result.capabilities) ||
         !result.capabilities.includes('create')
