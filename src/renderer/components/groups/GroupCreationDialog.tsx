@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { type KeyboardEvent, useCallback, useEffect, useRef, useState } from 'react'
 import { ArrowLeft, Check } from '../../lib/icons'
 import { useLocalProjects } from '../../hooks/useLocalProjects'
 import { useChatsStore } from '../../stores/chatsStore'
@@ -67,6 +67,13 @@ export function GroupCreationDialog({
     }
   }, [step, input])
 
+  function onEnter(event: KeyboardEvent<HTMLInputElement>, send: () => void) {
+    if (event.key !== 'Enter' || event.nativeEvent.isComposing) return
+    // Focus can return to the opener before Chromium performs Enter's default click.
+    event.preventDefault()
+    if (!disabled) send()
+  }
+
   function submit() {
     if (!valid) return nameField.current?.focus()
     if (disabled || !choicesValid) return
@@ -80,7 +87,7 @@ export function GroupCreationDialog({
     <button
       ref={firstAction}
       type="button"
-      className="settings-btn"
+      className="settings-btn ui-btn-primary"
       disabled={blocked}
       onClick={click}
     >
@@ -97,9 +104,7 @@ export function GroupCreationDialog({
         aria-label={label}
         disabled={busy}
         ref={privateField}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter' && !e.nativeEvent.isComposing && !disabled) send()
-        }}
+        onKeyDown={(e) => onEnter(e, send)}
       />
     </label>
   )
@@ -176,9 +181,7 @@ export function GroupCreationDialog({
               value={name}
               disabled={busy}
               onChange={(e) => setName(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.nativeEvent.isComposing) submit()
-              }}
+              onKeyDown={(e) => onEnter(e, submit)}
             />
           </label>
           {name && !valid && (

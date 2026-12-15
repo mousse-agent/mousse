@@ -318,6 +318,17 @@ it('discards a late create after switching profiles', async () => {
   expect(host.querySelector('[role="dialog"]')).toBeNull()
 })
 
+function pressEnter(field: HTMLInputElement, isComposing = false) {
+  const event = new KeyboardEvent('keydown', {
+    key: 'Enter',
+    bubbles: true,
+    cancelable: true,
+    isComposing
+  })
+  field.dispatchEvent(event)
+  expect(event.defaultPrevented).toBe(!isComposing)
+}
+
 async function startCreation(name = 'Launch') {
   const port = api.enableCreation()
   await mount()
@@ -333,8 +344,10 @@ it('creates with no agents from the keyboard and opens the new owner’s general
   expect(host.querySelector('[role="dialog"]')?.textContent).toContain('Operators can read')
   const field = host.querySelector<HTMLInputElement>('input[aria-label="Group name"]')!
   await act(async () => {
-    field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
-    field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    pressEnter(field, true)
+    expect(prepare).not.toHaveBeenCalled()
+    pressEnter(field)
+    pressEnter(field)
   })
   expect(create).toHaveBeenCalledTimes(1)
   const [{ opId }] = create.mock.calls[0]
@@ -370,7 +383,11 @@ it('keeps private input out of the draft and reviews the verified server before 
   await click('selfhost your spaces')
   const link = host.querySelector<HTMLInputElement>('input[type="password"]')!
   await type('Server link', crypto.randomUUID())
-  await click('Review server')
+  await act(async () => {
+    pressEnter(link, true)
+    expect(link.value).not.toBe('')
+    pressEnter(link)
+  })
   expect(link.value).toBe('')
   expect(host.textContent).toContain('spaces.atlas.example')
   expect(host.textContent).toContain('AB12 CD34')
@@ -501,7 +518,9 @@ it('resumes the prepared draft after sign-in and asks separately before adding l
   await click('Create Group')
   const opId = prepare.mock.calls[0][0].draftId
   await type('Paste code', crypto.randomUUID())
-  await click('Use code')
+  await act(async () =>
+    pressEnter(host.querySelector<HTMLInputElement>('input[aria-label="Paste code"]')!)
+  )
   expect(confirm).toHaveBeenCalledTimes(1)
   expect(confirm).toHaveBeenCalledWith({
     operationId: opId,

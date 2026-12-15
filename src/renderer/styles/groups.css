@@ -270,6 +270,9 @@
   margin-left: auto;
   flex: none;
 }
+.group-creation .modal-footer .settings-btn {
+  padding: 4px var(--space-12, 12px);
+}
 .group-creation .modal-footer button {
   max-width: 100%;
   height: auto;
