@@ -63,11 +63,14 @@ const SWITCHES: ReadonlyArray<{
 export function LevelPicker({
   fields,
   onChange,
-  busy
+  busy,
+  presetsOnly = false
 }: {
   fields: AccessPresetFields
   onChange: (fields: AccessPresetFields) => void
   busy: boolean
+  /** The three presets alone, without Customize: where only a preset can be kept (the auto-allow level). */
+  presetsOnly?: boolean
 }) {
   const [customize, setCustomize] = useState(false)
   const picked = shownPresetOf(fields)
@@ -91,7 +94,7 @@ export function LevelPicker({
           Custom
         </p>
       )}
-      {customize ? (
+      {presetsOnly ? null : customize ? (
         <div className="engine-allow-switches" role="group" aria-label="Customize">
           {SWITCHES.map((item) => (
             <label key={item.label} className="engine-allow-switch" title={item.detail}>
@@ -141,7 +144,9 @@ export function AllowPrompt({
   line,
   showDevice = false,
   fields: held,
-  onFields
+  onFields,
+  question,
+  onBlock
 }: {
   approval: Pick<NetEngineApproval, 'name'> & { device?: string }
   busy: boolean
@@ -153,6 +158,10 @@ export function AllowPrompt({
   /** The level shown, when the caller keeps it (one per request, so switching devices keeps each one's pick). */
   fields?: AccessPresetFields
   onFields?: (fields: AccessPresetFields) => void
+  /** The question, when "Let <name> use this computer?" is not it (a phone on the Plus account names its platform). */
+  question?: string
+  /** Block: it is refused here for good, until unblocked on its row (a phone on the Plus account). */
+  onBlock?: () => void
 }) {
   const [own, setOwn] = useState<AccessPresetFields>(defaultLevel)
   const fields = held ?? own
@@ -160,7 +169,7 @@ export function AllowPrompt({
   const name = approval.name || 'This device'
   return (
     <div className="engine-allow" role="group" aria-label="Pairing request" data-mousse-decision="">
-      <p className="engine-allow-title">Let {name} use this computer?</p>
+      <p className="engine-allow-title">{question ?? `Let ${name} use this computer?`}</p>
       {showDevice && approval.device && (
         <p className="settings-muted engine-allow-device" title="The id the other computer shows">
           Device <span className="engine-device-id">{groupedId(approval.device)}</span>
@@ -169,6 +178,17 @@ export function AllowPrompt({
       {line && <p className="settings-muted">{line}</p>}
       <LevelPicker fields={fields} onChange={setFields} busy={busy} />
       <div className="devices-dialog-actions">
+        {onBlock && (
+          <button
+            type="button"
+            className="settings-btn engine-allow-block"
+            disabled={busy}
+            title="It can't use this computer until you unblock it."
+            onClick={onBlock}
+          >
+            Block
+          </button>
+        )}
         <button type="button" className="settings-btn" disabled={busy} onClick={() => onAnswer(false)}>
           Not now
         </button>

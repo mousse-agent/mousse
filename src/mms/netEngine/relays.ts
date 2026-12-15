@@ -57,6 +57,8 @@ export function readRelayInfo(value: unknown, now: number): NetEngineRelay | und
     ...(typeof info.reason === 'string' && state !== 'registered' ? { reason: info.reason } : {}),
     ...(state === 'retrying' && retryMs !== undefined ? { retryAt: now + retryMs } : {}),
     callers: num(info.callers) ?? 0,
+    // Account phones waiting for Allow, listed so they can reach this computer once allowed (mousse-net de787d3).
+    ...(num(info.callers_waiting) ? { callersWaiting: num(info.callers_waiting) } : {}),
     // The helper names its own limit; none is assumed here.
     ...(num(info.callers_max) !== undefined ? { callersMax: num(info.callers_max) } : {}),
     ...(until !== undefined && until * 1000 > now ? { rotatingUntil: until * 1000 } : {}),

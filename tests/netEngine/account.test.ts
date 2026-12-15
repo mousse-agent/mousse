@@ -2,7 +2,7 @@
  * Phones on the Plus account on the daemon side (account trust, design §8.2 and §8.3): `account.status` and
  * `account.devices` become `netEngine.status`'s `account`, and a phone that joins after the first read is marked
  * new. The helper is stubbed at its app channel (`request`, `onEvent`, `features`); the shapes are the helper's at
- * mousse-net bbfe6fd (`crates/mousse-helper/src/plus/account.rs`, `app/engine_ops.rs`).
+ * mousse-net 5619268 (`crates/mousse-helper/src/plus/account.rs`, `app/engine_ops.rs`).
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { engineLimits } from '../../src/mms/netEngine/limits'
@@ -109,7 +109,9 @@ describe('a phone that joins', () => {
   it('is new only after the first read, once, and goes through the one decision', async () => {
     let members = [client('p1')]
     const told: string[] = []
-    const h = helper({ 'account.status': ACTIVE, 'account.devices': () => ({ members }) })
+    // Auto-allowed here: a phone that joins is told about (without it, its card asks; see the decision below).
+    const AUTO = { ...ACTIVE, autoAllow: 'work' }
+    const h = helper({ 'account.status': AUTO, 'account.devices': () => ({ members }) })
     const account = new EngineAccount(() => undefined, (phone) => told.push(phone.id))
     account.attach(h.stub)
     await settle()
@@ -128,11 +130,14 @@ describe('a phone that joins', () => {
     // Read again, and a new helper (a restart) in the same daemon: nothing told twice, nothing old turns new.
     h.emit({ ev: 'account' })
     await settle()
-    const again = helper({ 'account.status': ACTIVE, 'account.devices': () => ({ members }) })
+    const again = helper({ 'account.status': AUTO, 'account.devices': () => ({ members }) })
     account.attach(again.stub)
     await settle()
     expect(told).toEqual(['p2'])
-    expect(newAccountPhoneAction(p2!)).toEqual({ kind: 'notify' })
+    expect(newAccountPhoneAction(p2!, 'work')).toEqual({ kind: 'notify' })
+    // Asking is the default: the helper's card, never a bare notice.
+    expect(newAccountPhoneAction(p2!, null)).toEqual({ kind: 'ask' })
+    expect(newAccountPhoneAction(p2!, undefined)).toEqual({ kind: 'ask' })
     // One window shows its notice: the first to ask; a phone there from the start has none.
     expect(account.claimNotice('p2')).toEqual({ show: true })
     expect(account.claimNotice('p2')).toEqual({ show: false })

@@ -6,10 +6,12 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- In a narrow bot chat, the buttons under the message box stay on the right.
 - Opening a running thread no longer leaves you scrolled into blank space below its latest reply.
 - Google sign-in pages now offer to restart sign-in in your default browser.
 - Copy link on a thread now makes a link that opens the same thread on any of your computers, and says why when it can't.
 - A phone or computer that forgot this computer can pair with it again through the relay, with a new link and code.
+- A phone on your Mousse ID account now asks before it can use a computer. Allow it there with a level, or turn on letting them in without asking.
 - Your account is called Mousse ID, and a free account shows Free instead of Plus.
 - The sidebar's Working section grows on hover only when it hides threads, and slides smoothly.
 - Settings, Devices lists the phones signed in to your Mousse ID account, and tells you when a new one joins.
