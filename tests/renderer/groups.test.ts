@@ -176,6 +176,49 @@ it('invalidates a denied selection immediately and recovers only the authorized 
   expect(state().groups[0].channels.map((c) => c.name)).toEqual(['general'])
 })
 
+it.each(['revoked channel', 'removed Group', 'cancelled view'])(
+  'keeps a held refresh authoritative when the write is denied first (%s)',
+  async (mode) => {
+    const api = atlas()
+    state().activate('early-denial')
+    await state().connect('early-denial', api)
+    await state().open('atlas', 'design', 'channel')
+    let deny!: () => void
+    api['groups.channels.posting'] = () =>
+      new Promise((_, reject) => {
+        deny = () => reject({ code: 'access_denied' })
+      })
+    const saving = state().save(state().view!, { kind: 'posting', adminsOnly: true })
+    api.group.channels = api.group.channels.filter((c) => c.isGeneral)
+    let release!: () => void
+    const held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const list = api['groups.list']
+    vi.spyOn(api, 'groups.list').mockImplementationOnce(async (input) => {
+      await held
+      return mode === 'removed Group' ? { groups: [api.other] } : list(input)
+    })
+    const refreshing = state().refresh()
+    deny()
+    await saving
+    expect(state().view).toBeNull()
+    expect(state().busy).toBe(false)
+    if (mode === 'cancelled view') state().leave()
+    release()
+    await refreshing
+    expect(state().groups.some((g) => g.groupId === 'atlas')).toBe(mode !== 'removed Group')
+    if (mode === 'revoked channel') {
+      expect(state().view?.channel).toMatchObject({ groupId: 'atlas', channelId: 'general' })
+      expect(state().error).toBeNull()
+    } else {
+      expect(state().target).toBeNull()
+      expect(state().view).toBeNull()
+    }
+    expect(state().busy).toBe(false)
+  }
+)
+
 it.each(['list', 'details'])(
   'ignores a denied write after %s has redirected to general',
   async (source) => {

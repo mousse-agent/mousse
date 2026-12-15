@@ -224,6 +224,7 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
   // An interrupted read leaves no active workspace. Only this session may
   // restore the two IDs, and only after reading fresh, authorized details.
   let pendingTarget: Target | null = null
+  let listing: number | undefined
   let session = 0,
     navigation = 0,
     read = 0
@@ -284,16 +285,15 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
     }
     let groups = get().groups
     if (list) {
-      let requesting = false
       try {
         const rows: GroupSummary[] = []
         let cursor: string | undefined
         const seen = new Set<string>()
         do {
-          requesting = true
+          listing = token
           const page = await port['groups.list'](cursor ? { cursor } : {})
-          requesting = false
           if (token !== read) return
+          listing = undefined
           rows.push(...page.groups)
           cursor = page.next
           if (cursor && seen.has(cursor)) throw stale()
@@ -306,8 +306,10 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
       } catch (error) {
         if (token !== read) return
         const code = codeOf(error)
+        const transportFailed = listing === token
+        listing = undefined
         failedRead(
-          requesting && (interrupted(code) || (!code && (!get().online || !port.online())))
+          transportFailed && (interrupted(code) || (!code && (!get().online || !port.online())))
         )
         return
       }
@@ -455,6 +457,12 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
       } catch (error) {
         if (owner !== navigation) return
         const code = codeOf(error)
+        // A list-only reload would cancel the refresh that is already
+        // checking membership and selecting an authorized fallback.
+        if ((code === 'access_denied' || code === 'forbidden') && listing === read) {
+          set({ panel: null, error: 'Could not save changes.' })
+          return
+        }
         if (code === 'revision_conflict' || code === 'stale_revision') {
           set({
             view: null,
