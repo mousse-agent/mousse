@@ -1000,7 +1000,8 @@ describe('storage cleanup owns the purge', () => {
       for (const thread of [parent, child]) expect(f.services.threads.lifecycleStore.require(thread.id).state, thread.name).toBe('active')
       expect(f.services.threads.getThread(parent.id)?.archivedAt).toBeTruthy()
     } finally { await f.close() }
-  })
+    // A real service, a held check and a full cleanup pass: about 15 s alone on master, past 20 s on a loaded machine.
+  }, 60_000)
 
   it('purges only with the consent its delete recorded: work that appeared since puts it back in Archived, kept', async () => {
     const f = await lifecycleHarness()
