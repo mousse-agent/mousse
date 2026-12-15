@@ -60,24 +60,7 @@
         "tests/fixtures/groups"
       ],
       "claimedAt": "2026-12-15T09:57:04.475Z",
-      "expiresAt": "2026-12-15T14:24:04.774Z"
-    },
-    {
-      "task": "fix-computer-names-in-thread-links",
-      "session": "animatrix-k-1b1636",
-      "machine": "animatrix-k",
-      "branch": "fix-computer-names-in-thread-links",
-      "paths": [
-        "src/shared/bridge/routedIds.ts",
-        "src/shared/bridge/nodeNames.ts",
-        "src/mms/bridge/routed",
-        "src/mms/net/NetService.ts",
-        "src/mms/netEngine/NetEngineService.ts",
-        "src/mms/orchestrator/RemoteLaunchedThreads.ts",
-        "src/mms/orchestrator/RemoteSubagents.ts"
-      ],
-      "claimedAt": "2026-12-14T13:37:12.567Z",
-      "expiresAt": "2026-12-14T15:37:12.567Z"
+      "expiresAt": "2026-12-15T18:26:24.619Z"
     },
     {
       "task": "issue-3033-bot-file-roots",
@@ -148,28 +131,6 @@
       ],
       "claimedAt": "2026-12-14T15:08:55.899Z",
       "expiresAt": "2026-12-14T17:08:55.899Z"
-    },
-    {
-      "task": "issue-3164-incognito-service",
-      "session": "animatrix-k-c7c76b",
-      "machine": "animatrix-k",
-      "branch": "issue-3164-incognito-service",
-      "paths": [
-        "src/shared/types.ts",
-        "src/shared/threadLineage.ts",
-        "src/mms/data/ThreadDataStore.ts",
-        "src/mms/protocol/handlers.ts",
-        "src/mms/orchestrator/ThreadResidency.ts",
-        "src/mms/orchestrator/OrchestratorService.ts",
-        "src/mms/MmsProfileServices.ts",
-        "src/mms/lifecycle",
-        "src/main/ipc/registerGuiIpc.ts",
-        "src/main/mms/GuiMmsController.ts",
-        "src/preload/index.ts",
-        "src/mms/run/mcp/appTools"
-      ],
-      "claimedAt": "2026-12-14T13:01:38.162Z",
-      "expiresAt": "2026-12-14T15:34:47.046Z"
     },
     {
       "task": "issue-3182-browser-pipe-decoder",
