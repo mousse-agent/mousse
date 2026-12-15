@@ -111,3 +111,12 @@ it('discards a late answer when the tab has left sign-in', async () => {
   expect(ask).toHaveBeenCalledOnce()
   expect(open).not.toHaveBeenCalled()
 })
+
+it('discards an answer while navigation away is still pending', async () => {
+  const page = tab()
+  page.visit(signIn)
+  page.emit('did-start-navigation', { isMainFrame: true, url: 'https://elsewhere.example/' })
+  await Promise.resolve()
+  expect(ask).toHaveBeenCalledOnce()
+  expect(open).not.toHaveBeenCalled()
+})

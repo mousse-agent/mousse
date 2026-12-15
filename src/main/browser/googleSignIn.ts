@@ -1,23 +1,10 @@
 import { dialog, shell, type BrowserWindow, type WebContents } from 'electron'
 import { openExternalSafely } from '../safeExternalUrl'
-
-const GOOGLE = 'https://accounts.google.com'
-
-function signInPage(url: string): boolean {
-  const page = URL.parse(url)
-  return page?.origin === GOOGLE && /^\/(?:v\d+\/signin|signin|ServiceLogin|AccountChooser|o\/oauth2)(?:\/|$)/i.test(page.pathname)
-}
-
-// Restart the flow in one browser. Replaying the Google URL would leave state, cookies and the
-// popup's opener behind in Electron. Never forward a path, query, credentials or redirect parameter.
-function site(url: string): string | undefined {
-  const page = URL.parse(url)
-  return page?.protocol === 'https:' && page.origin !== GOOGLE ? page.origin : undefined
-}
+import { GOOGLE_ACCOUNTS, isGoogleSignIn, restartSite } from '../../shared/browser/googleSignIn'
 
 /** Google can refuse embedded browsers. Offer a fresh start once, when the person sees the sign-in page. */
 export function offerGoogleSignIn(contents: WebContents, parent: () => BrowserWindow | null, openerUrl?: string): void {
-  const opener = openerUrl && site(openerUrl)
+  const opener = openerUrl && restartSite(openerUrl)
   let source: string | undefined
   let visit: { origin: string; offered: boolean } | undefined
 
@@ -48,12 +35,14 @@ export function offerGoogleSignIn(contents: WebContents, parent: () => BrowserWi
   }
 
   // Page-initiated navigation (including a redirect chain), unlike typing an unrelated address.
-  contents.on('did-start-navigation', ({ isMainFrame, isSameDocument, initiator }) => {
-    if (isMainFrame && !isSameDocument) source = initiator ? site(contents.getURL()) : undefined
+  contents.on('did-start-navigation', ({ isMainFrame, isSameDocument, initiator, url }) => {
+    if (!isMainFrame || isSameDocument) return
+    if (!isGoogleSignIn(url)) visit = undefined
+    source = initiator ? restartSite(contents.getURL()) : undefined
   })
   function navigated(url: string) {
-    if (signInPage(url)) {
-      visit ??= { origin: opener || source || GOOGLE, offered: false }
+    if (isGoogleSignIn(url)) {
+      visit ??= { origin: opener || source || GOOGLE_ACCOUNTS, offered: false }
       check()
     } else {
       visit = undefined
