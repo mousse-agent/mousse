@@ -131,8 +131,7 @@ export async function runCliMain(argv: string[] = process.argv.slice(2)): Promis
         break
       case 'control':
       case 'connections':
-      case 'login':
-      case 'logout': {
+      case 'login': {
         const { runDeprecatedControl } = await import('./commands/deprecatedControl')
         runDeprecatedControl(args)
         break

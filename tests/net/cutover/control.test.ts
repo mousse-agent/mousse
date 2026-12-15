@@ -76,8 +76,7 @@ describe('retired Control backend files', () => {
     for (const argv of [
       ['control', 'connect'],
       ['connections', 'pair'],
-      ['login', '--token', 'legacy-alias'],
-      ['logout']
+      ['login', '--token', 'legacy-alias']
     ]) {
       const result = spawnSync(process.execPath, [bundle, '--home', home, ...argv], {
         cwd: root,
