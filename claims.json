@@ -27,22 +27,6 @@
       "expiresAt": "2026-12-15T03:28:22.024Z"
     },
     {
-      "task": "electron-44-upgrade",
-      "session": "animatrix-k-1bc60f",
-      "machine": "animatrix-k",
-      "branch": "electron-44-upgrade",
-      "paths": [
-        "src/main/clipboard",
-        "src/main/clipboardOriginalImage.ts",
-        "tests/fixtures",
-        "package.json",
-        "package-lock.json",
-        "scripts/mac-update-feed.mjs"
-      ],
-      "claimedAt": "2026-12-14T07:32:41.804Z",
-      "expiresAt": "2026-12-14T11:54:24.173Z"
-    },
-    {
       "task": "feat/spaces-channels",
       "session": "Aeonix-1c2985",
       "machine": "Aeonix",
@@ -61,7 +45,7 @@
         "tests/fixtures/groups"
       ],
       "claimedAt": "2026-12-15T09:57:04.475Z",
-      "expiresAt": "2026-12-15T12:24:07.500Z"
+      "expiresAt": "2026-12-15T14:24:04.774Z"
     },
     {
       "task": "fix-computer-names-in-thread-links",
