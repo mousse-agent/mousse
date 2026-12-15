@@ -1507,25 +1507,51 @@ describe('the app\'s zoom keys', () => {
 })
 
 describe('the side panel\'s width', () => {
-  it('widens past half the window, as far as the chat keeps 240 px beside it', async () => {
+  // jsdom's window is 1024px wide, so a threads sidebar up to 409px (40%) counts in full.
+  let sidebarWidth: number
+  beforeEach(() => { sidebarWidth = useAppStore.getState().threadsSidebarWidth })
+  afterEach(() => { useAppStore.setState({ threadsSidebarWidth: sidebarWidth }) })
+
+  const openPanel = async (rowWidth: number) => {
     fake.chats.noobesh = [message(1, { text: 'Here it is.', activationId: 'act1' })]
     await open()
     await click(button('Expand Noobesh\'s browser'))
-    const panel = host.querySelector<HTMLElement>('.bot-side')!
     const row = host.querySelector<HTMLElement>('.bot-side-slide')!.parentElement!
-    row.getBoundingClientRect = () => ({ left: 0, top: 0, width: 1600, height: 900, right: 1600, bottom: 900, x: 0, y: 0, toJSON: () => ({}) })
+    row.getBoundingClientRect = () => ({ left: 0, top: 0, width: rowWidth, height: 900, right: rowWidth, bottom: 900, x: 0, y: 0, toJSON: () => ({}) })
     const handle = host.querySelector<HTMLElement>('[role="separator"][aria-label="Resize side panel"]')!
-    const widen = async (times: number) => {
+    const press = async (key: 'ArrowLeft' | 'ArrowRight', times: number) => {
       for (let index = 0; index < times; index += 1) {
-        await act(async () => { handle.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true })) })
+        await act(async () => { handle.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })) })
       }
     }
+    return { panel: host.querySelector<HTMLElement>('.bot-side')!, press }
+  }
+
+  it('widens past half the window, as far as the chat keeps 240 px and its 8 px gutter beside it', async () => {
+    useAppStore.setState({ threadsSidebarWidth: 200 })
+    const { panel, press } = await openPanel(1600)
     // From 380 to 1100: over 720 (the old cap) and over half of 1600.
-    await widen(45)
+    await press('ArrowLeft', 45)
     expect(panel.style.width).toBe('1100px')
-    // Never past the chat's 240.
-    await widen(30)
-    expect(panel.style.width).toBe('1360px')
+    // Never past the chat's 240 and its gutter.
+    await press('ArrowLeft', 30)
+    expect(panel.style.width).toBe('1352px')
+  })
+
+  it('never leaves the chat narrower than a wider threads sidebar', async () => {
+    useAppStore.setState({ threadsSidebarWidth: 400 })
+    const { panel, press } = await openPanel(1600)
+    await press('ArrowLeft', 80)
+    expect(panel.style.width).toBe(`${1600 - 400 - 8}px`)
+  })
+
+  it('keeps its saved width when the row has no room for it beside the chat', async () => {
+    useAppStore.setState({ threadsSidebarWidth: 400 })
+    // 600 - 408 leaves 192px: under the panel's 300px minimum, so the panel shows only that and its edge stays put.
+    const { panel, press } = await openPanel(600)
+    await press('ArrowRight', 3)
+    await press('ArrowLeft', 3)
+    expect(panel.style.width).toBe('380px')
   })
 })
 

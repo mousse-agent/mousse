@@ -1,7 +1,7 @@
-/* A thread tab shares narrow windows evenly enough for both chats to be usable. */
+/* A thread tab shares narrow windows evenly enough for both chats to be usable; the chat keeps its room (bots.css). */
 @media (max-width: 1000px) {
   .bot-side-slide:has(> .bot-side[data-view='thread']) {
-    max-width: min(50%, calc(100% - 240px));
+    max-width: min(50%, calc(100% - var(--bot-chat-room, 248px)));
   }
 }
 

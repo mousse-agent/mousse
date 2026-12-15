@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   DEFAULT_MAIN_AREA_WIDTH,
   MIN_CONVERSATION_WIDTH,
+  conversationMinWidth,
   mainAreaStyle,
   mainAreaWidthAtPointer,
   mainAreaWidthBounds
@@ -33,6 +34,32 @@ describe('dragging the divider between the conversation and the panel area', () 
     { width: 200, available: 0 }
   ])('reserves room for the conversation in a tight row ($width)', ({ width, available }) => {
     expect(mainAreaWidthBounds({ width })).toEqual({ min: available, max: available })
+  })
+})
+
+describe('the conversation is never narrower than the threads sidebar', () => {
+  it.each([
+    { case: 'a sidebar narrower than the floor keeps the floor', sidebar: 200, window: 1600, floor: MIN_CONVERSATION_WIDTH, min: 280 },
+    { case: 'a wider sidebar sets the minimum', sidebar: 420, window: 1600, floor: MIN_CONVERSATION_WIDTH, min: 420 },
+    { case: 'a sidebar saved in a wider window is capped at 40% of this one', sidebar: 480, window: 900, floor: MIN_CONVERSATION_WIDTH, min: 360 },
+    { case: 'the cap never goes below the floor', sidebar: 480, window: 600, floor: MIN_CONVERSATION_WIDTH, min: 280 },
+    { case: "a bot chat's own floor", sidebar: 200, window: 1600, floor: 240, min: 240 },
+    { case: 'a bot chat beside a wider sidebar', sidebar: 360, window: 1600, floor: 240, min: 360 },
+    { case: 'an unknown window width uses the sidebar as it is', sidebar: 400, window: 0, floor: MIN_CONVERSATION_WIDTH, min: 400 },
+    { case: 'an unusable sidebar width keeps the floor', sidebar: Number.NaN, window: 1600, floor: MIN_CONVERSATION_WIDTH, min: 280 }
+  ])('$case', ({ sidebar, window, floor, min }) => {
+    expect(conversationMinWidth(sidebar, window, floor)).toBe(min)
+  })
+
+  it('stops the divider where the conversation reaches the sidebar width', () => {
+    const conversationMin = conversationMinWidth(420, 1600)
+    expect(mainAreaWidthAtPointer(-500, row, conversationMin)).toBe(row.width - 420)
+    // Away from that edge the divider still follows the pointer.
+    expect(mainAreaWidthAtPointer(1000, row, conversationMin)).toBe(290)
+  })
+
+  it('leaves the panel area room for the conversation in a tight row', () => {
+    expect(mainAreaWidthBounds({ width: 500 }, 420)).toEqual({ min: 80, max: 80 })
   })
 })
 

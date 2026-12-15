@@ -699,8 +699,11 @@ html[data-theme='high-contrast'][data-software-rendering='true'] .app .bot-chat-
 .bot-side-slide.is-open > .bot-side { opacity: 1; transform: none; }
 /* Also a `main-area`: its tab strip narrows as a thread's panel strip does (names cut shorter, tabs shrink), so + stays in view. */
 .bot-side { position: relative; box-sizing: border-box; display: flex; flex-direction: column; flex-shrink: 0; min-width: 0; min-height: 0; padding: 0 8px 8px 0; container-type: inline-size; container-name: bot-side main-area; }
-/* However wide it was dragged, the chat keeps 240px beside it when the window narrows (MIN_CHAT_WIDTH); full screen is the whole pane. */
-.bot-side-slide:not(.is-fullscreen) { max-width: calc(100% - 240px); }
+/* However wide it was dragged, the chat keeps 240px beside it when the window narrows (MIN_CHAT_WIDTH), and never less than the
+   threads sidebar's width, capped at 40% of the window (lib/panelSplit.ts), plus its 8px gutter (CHAT_GUTTER); full screen is
+   the whole pane. */
+.chat-workspace { --bot-chat-room: calc(8px + max(240px, min(var(--threads-sidebar-width, 0px), 40vw))); }
+.bot-side-slide:not(.is-fullscreen) { max-width: calc(100% - var(--bot-chat-room, 248px)); }
 .bot-side-slide:not(.is-fullscreen) > .bot-side { max-width: 100%; }
 /* A narrow panel shows its tabs' icons only (their names stay in the tooltips). */
 @container bot-side (max-width: 340px) { .bot-side-tabs .main-view-tab-label { display: none; } }
@@ -1082,7 +1085,8 @@ html[data-theme='high-contrast'] .bot-conversation .chat-input-area.bot-input-ar
 .bot-conversation .chat-input-area.bot-input-area .composer-input,
 .bot-conversation .chat-input-area.bot-input-area .composer-input-backdrop { padding: 11px 6px 11px 18px; font-size: 14.5px; line-height: 22px; max-height: 176px; }
 .bot-conversation .chat-input-area.bot-input-area .composer-input { height: auto; field-sizing: content; min-height: 44px; border-radius: 0; }
-.bot-conversation .chat-input-area.bot-input-area .composer-footer { flex: none; gap: 2px; padding: 7px 7px 7px 0; border-radius: 0; }
+/* In a narrow chat the buttons wrap under the field: they keep to the right edge, under the send button's usual place. */
+.bot-conversation .chat-input-area.bot-input-area .composer-footer { flex: none; gap: 2px; margin-left: auto; padding: 7px 7px 7px 0; border-radius: 0; }
 .bot-conversation .chat-input-area.bot-input-area .composer-footer-left:empty { display: none; }
 
 /* The Files pane beside a bot's chat: the file a chip opened. */

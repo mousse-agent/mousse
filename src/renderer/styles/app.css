@@ -353,13 +353,17 @@ html.platform-darwin .titlebar-left {
   color: var(--text-secondary);
 }
 
-/* The conversation takes what the panel area leaves, at least 280px; the panel area's minimum keeps it
-   within 60% of the workspace (lib/panelSplit.ts). */
+/* The conversation takes what the panel area leaves: at least 280px, and never narrower than the threads sidebar
+   (`--threads-sidebar-width`, set by App), capped like the sidebar at 40% of the window (lib/panelSplit.ts). */
+.app-workspace {
+  --conversation-min-width: max(280px, min(var(--threads-sidebar-width, 0px), 40vw));
+}
+
 .sidebar {
   display: flex;
   flex: 1 1 0;
   flex-direction: column;
-  min-width: 280px;
+  min-width: var(--conversation-min-width, 280px);
   background: var(--vscode-sideBar-background, var(--gradient-surface));
 }
 
@@ -463,7 +467,10 @@ html.platform-darwin .titlebar-left {
   margin-right: calc(-1 * var(--keep-mounted-width, 480px));
 }
 
+/* Closing, the panel keeps the width it showed: one narrowed to leave the conversation its minimum must not grow back
+   towards its saved width once the negative margin frees the room, or it would hold that room until it is parked. */
 .main-area.is-closing {
+  max-width: var(--keep-mounted-width, none);
   opacity: 0;
   pointer-events: none;
 }
