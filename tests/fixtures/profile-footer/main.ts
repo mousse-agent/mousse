@@ -39,6 +39,14 @@ async function main() {
     await click('.profile-sidebar-trigger')
     await until("!!document.querySelector('.profile-menu') && document.querySelector('.profile-menu').contains(document.activeElement)")
   }
+  // MOUSSE_PROFILE_FOOTER_SHOTS names a folder for PNGs of the sidebar (for a PR); unset, nothing is captured.
+  const shots = process.env.MOUSSE_PROFILE_FOOTER_SHOTS
+  const shot = async (name: string) => {
+    if (!shots) return
+    await delay(100)
+    const image = await window.webContents.capturePage({ x: 0, y: 0, width: 560, height: 600 })
+    writeFileSync(join(shots, `${name}.png`), image.toPNG())
+  }
   const menuIsOpen = () => execute<boolean>("!!document.querySelector('.profile-menu')")
   const actionsMenu = () => execute<string[] | null>("(()=>{const menu=document.querySelector('.profile-row-menu');return menu&&[...menu.querySelectorAll('[role=menuitem]')].map(row=>row.textContent.trim())})()")
   const openActions = async (name: string) => {
@@ -123,7 +131,9 @@ async function main() {
 
     // Signed in, three profiles: both columns, the device count and the account row.
     await load({ scenario: 'static', account: 'in', profiles: '3' })
+    await shot('footer-mousse-id')
     await openMenu()
+    await shot('menu-mousse-id')
     evidence.signedIn = { menu: await menuInfo(), requests: await execute('footerQa.requestLog'), trigger: await execute("document.querySelector('.profile-sidebar-trigger').getAttribute('aria-label')") }
 
     // The keyboard model: column by column, Home/End, Right Arrow into a row's actions, Esc one layer at a time.
@@ -201,6 +211,19 @@ async function main() {
     await load({ scenario: 'static', account: 'out', profiles: '2' })
     await openMenu()
     evidence.signedOut = { menu: await menuInfo(), requests: await execute('footerQa.requestLog'), trigger: await execute("document.querySelector('.profile-sidebar-trigger').getAttribute('aria-label')") }
+
+    // Mousse Plus, in a build that still has Mousse ID: the Plus account replaces it, signed in and out.
+    await load({ scenario: 'static', account: 'plus', profiles: '2' })
+    await until(`${footerName}==='Adithya' && document.querySelector('.profile-sidebar-trigger strong')?.textContent==='ada.lovelace@example.com'`)
+    await shot('footer-plus')
+    await openMenu()
+    await shot('menu-plus')
+    evidence.plus = { menu: await menuInfo(), requests: await execute('footerQa.requestLog'), trigger: await execute("document.querySelector('.profile-sidebar-trigger').getAttribute('aria-label')") }
+    await load({ scenario: 'static', account: 'plus-out', profiles: '2' })
+    await until("document.querySelector('.profile-sidebar-trigger strong')?.textContent==='Sign in'")
+    await openMenu()
+    await shot('menu-plus-out')
+    evidence.plusOut = { menu: await menuInfo(), trigger: await execute("document.querySelector('.profile-sidebar-trigger').getAttribute('aria-label')") }
 
     // Narrow windows keep the trigger's width and stack the columns, account on top.
     await load({ scenario: 'static', account: 'in', profiles: '3' }, { width: 500, height: 800 })

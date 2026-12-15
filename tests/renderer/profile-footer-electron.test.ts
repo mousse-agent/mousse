@@ -92,6 +92,14 @@ it('renders the bound profile footer and its two-column popover: stale replies, 
     expect(report.signedOut.menu.identity).toEqual({ avatar: 52, emptyAvatar: true })
     expect(report.signedOut.trigger).toBe('Sign in, Mousse profile: Adithya')
 
+    // Mousse Plus takes the account column's place, even in a build that still has Mousse ID.
+    expect(report.plus.trigger).toBe('Mousse Plus: ada.lovelace@example.com, Mousse profile: Adithya')
+    expect(report.plus.menu).toMatchObject({ label: 'Account and profiles', rows: ['Manage in dashboard', 'Account settings', 'Sign out', 'New profile'] })
+    expect(report.plus.menu.identity).toMatchObject({ name: 'ada.lovelace@example.com', email: expect.stringContaining('Mousse Plus · Plus') })
+    expect(report.plus.requests).not.toContain('net.plus.status')
+    expect(report.plusOut.trigger).toBe('Sign in, Mousse profile: Adithya')
+    expect(report.plusOut.menu.rows).toEqual(['Sign in with Mousse Plus', 'Account settings', 'New profile'])
+
     // A narrow window keeps the menu at the trigger's width with the columns stacked, account first.
     const narrow = report.narrow
     expect(narrow.viewport).toBe(500)
