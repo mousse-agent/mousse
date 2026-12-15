@@ -385,7 +385,7 @@ export class ThreadBrowsers {
     const shown = open.filter((ask) => ask.tabId === view.tabId).at(-1)
     const operations = this.isHosted(state) ? {
       tabOperations: this.tabOperations(state.threadId), ...(prompt ? { closePrompt: prompt } : {}),
-      hostAsks: open.slice(-64), ...(shown ? { asks: shown.reason, ask: { tabId: shown.tabId, requestId: shown.requestId } } : {})
+      hostAsks: open, ...(shown ? { asks: shown.reason, ask: { tabId: shown.tabId, requestId: shown.requestId } } : {})
     } : {}
     return { ...view, ...(asks !== undefined ? { asks } : {}), ...operations } as ThreadBrowserView
   }

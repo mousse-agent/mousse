@@ -63,7 +63,8 @@ export class HostAgentSessions {
     }
     if (operation === 'switch') {
       if (!input.tabId || !this.list(context).some((tab) => tab.id === input.tabId)) throw refusal('policy_denied', 'This run has no access to that tab')
-      // Nothing moves: the agent names the tab on its next call, and no person's view follows it.
+      // The run's own page to use from now (its next ask is about it); no person's view follows it, no other run moves.
+      this.tabs.agentSelect(context, input.tabId)
     }
     return { tabs: this.list(context) }
   }
@@ -206,7 +207,9 @@ export class HostViewSessions {
 
   /** Every open ask for a person on the owner's pages, oldest first (bounded: a few per page, pages as listed). */
   asks(): Array<{ tabId: string; requestId: string; reason: string }> {
-    return this.tabs.inventory(this.reader).tabs.flatMap((tab) => (tab.asks ?? []).map((ask) => ({ tabId: tab.id, requestId: ask.requestId, reason: ask.reason })))
+    // In the order they were asked, across pages (oldest first).
+    return this.tabs.inventory(this.reader).tabs.flatMap((tab) => (tab.asks ?? []).map((ask) => ({ tabId: tab.id, requestId: ask.requestId, reason: ask.reason, seq: ask.seq })))
+      .sort((a, b) => a.seq - b.seq).map(({ seq: _seq, ...ask }) => ask)
   }
 
   /** The person resumes one ask on the page this view holds (its own hold, the ask named). */

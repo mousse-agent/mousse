@@ -309,7 +309,7 @@ export class MmsBrowserService {
     const tab = tabs[tabs.length - 1]
     if (!tab) return undefined
     // The newest open ask for a person, on any of its pages.
-    const newest = tabs.flatMap((row) => row.asks ?? []).at(-1)
+    const newest = tabs.flatMap((row) => row.asks ?? []).reduce<{ reason: string; seq: number } | undefined>((latest, ask) => (!latest || ask.seq > latest.seq ? ask : latest), undefined)
     let site = ''
     try { site = /^https?:$/.test(new URL(tab.url).protocol) ? new URL(tab.url).host : '' } catch { site = '' }
     return { title: tab.title, site, ...(newest ? { asks: newest.reason } : {}) }

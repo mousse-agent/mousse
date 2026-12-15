@@ -37,7 +37,7 @@ afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) awai
 function ctx(runId: string, options: { threadId?: string; tools?: readonly string[] } = {}): BrowserToolContext {
   return {
     execution: { profileId, threadId: options.threadId ?? OWNER.threadId, runId, turnId: 'turn-1', cancellationId: 'c', policySnapshotId: 'policy-1', source: 'gui' },
-    policy: { id: 'policy-1', profileId, allowedTools: options.tools ?? [...BROWSER_AUTOMATION_TOOLS], allowedCapabilities: ['browser.session', 'browser.observe', 'browser.action', 'browser.extract'],
+    policy: { id: 'policy-1', profileId, allowedTools: options.tools ?? [...BROWSER_AUTOMATION_TOOLS], allowedCapabilities: ['browser.session', 'browser.observe', 'browser.action', 'browser.extract', 'browser.task'],
       allowedEffects: ['read', 'external'], approvalEffects: [], maxElapsedMs: 30_000 }
   } as unknown as BrowserToolContext
 }
@@ -663,6 +663,71 @@ describe('host browser tabs: the views of a pilot thread', () => {
     const opens = worker.opened
     await views.tab(OWNER.threadId, 'v1', { op: 'new', url: 'http://127.0.0.1/b' }, 'conn-1')
     expect(worker.opened).toBe(opens)
+  })
+
+  it('asks for a person: in order across pages, on the page a run used last (New and switch count), never dropped, never moved', async () => {
+    const worker = new ScriptedWorker()
+    const { tabs } = await service(worker)
+    tabs.beginRun(OWNER, { runId: 'run-a', threadId: OWNER.threadId })
+    tabs.beginRun(OWNER, { runId: 'run-b', threadId: OWNER.threadId })
+    const a = await tabs.agentTab(ctx('run-a'))
+    const b = await tabs.agentTab(ctx('run-b'))
+    const asks = () => tabs.inventory(desk).tabs.flatMap((tab) => (tab.asks ?? []).map((ask) => ({ tabId: tab.id, ...ask }))).sort((x, y) => x.seq - y.seq)
+    // B asks first, then A: the order is the asking order, whatever the pages' order.
+    const onB = tabs.requestHuman(ctx('run-b'), { reason: 'B' })
+    const onA = tabs.requestHuman(ctx('run-a'), { reason: 'A' })
+    expect(asks().map((ask) => [ask.tabId, ask.requestId])).toEqual([[b.id, onB.requestId], [a.id, onA.requestId]])
+    // A New page is the one the run uses now; so is a page it switches to; a refused use moves nothing.
+    const fresh = await tabs.agentOpenTab(ctx('run-a'))
+    expect(tabs.requestHuman(ctx('run-a'), { reason: 'new' }).tabId).toBe(fresh.id)
+    tabs.agentSelect(ctx('run-a'), a.id)
+    expect(tabs.requestHuman(ctx('run-a'), { reason: 'switched' }).tabId).toBe(a.id)
+    expect(() => tabs.agentSelect(ctx('run-a'), b.id)).toThrow()
+    await expect(tabs.agentCall(ctx('run-a'), b.id, 'observe')).rejects.toBeDefined()
+    expect(tabs.requestHuman(ctx('run-a'), { reason: 'still A' }).tabId).toBe(a.id)
+    // The page the run used last closed: no other page is asked about in its place.
+    const gone = await tabs.agentOpenTab(ctx('run-a'))
+    await tabs.agentCloseTab(ctx('run-a'), gone.id)
+    expect(() => tabs.requestHuman(ctx('run-a'), { reason: 'gone' })).toThrow(/Open a page first/)
+  })
+
+  it('a page takes 16 open asks and a browser 64: more are refused, none is dropped, and an answer frees room', async () => {
+    const worker = new ScriptedWorker()
+    const { tabs } = await service(worker)
+    tabs.beginRun(OWNER, { runId: 'run-a', threadId: OWNER.threadId })
+    const page = await tabs.agentTab(ctx('run-a'))
+    const ids = Array.from({ length: 16 }, (_, i) => tabs.requestHuman(ctx('run-a'), { reason: `ask ${i}` }).requestId)
+    expect(() => tabs.requestHuman(ctx('run-a'), { reason: 'one too many' })).toThrow(expect.objectContaining({ code: 'too_many_asks' }))
+    const open = () => tabs.inventory(desk).tabs.flatMap((tab) => tab.asks ?? []).map((ask) => ask.requestId)
+    expect(open()).toEqual(ids)
+    // The oldest is still there to answer, and answering it frees room for one more.
+    const { holdToken } = await tabs.takeControl(desk, page.id)
+    tabs.resumeAsk(desk, page.id, ids[0]!, holdToken)
+    expect(() => tabs.requestHuman(ctx('run-a'), { reason: 'now fits' })).not.toThrow()
+    await tabs.releaseControl(desk, page.id, holdToken)
+    // Across pages: 64 open at most.
+    for (let p = 0; p < 3; p++) {
+      await tabs.agentOpenTab(ctx('run-a'))
+      for (let i = 0; i < 16; i++) tabs.requestHuman(ctx('run-a'), { reason: `p${p} ${i}` })
+    }
+    expect(open()).toHaveLength(64)
+    await tabs.agentOpenTab(ctx('run-a'))
+    expect(() => tabs.requestHuman(ctx('run-a'), { reason: 'over the browser' })).toThrow(expect.objectContaining({ code: 'too_many_asks' }))
+    expect(open()).toHaveLength(64)
+  })
+
+  it('an ask ends with its page\'s confirmed close, and stays when the page asks to Stay', async () => {
+    const worker = new ScriptedWorker()
+    const { tabs } = await service(worker)
+    tabs.beginRun(OWNER, { runId: 'run-a', threadId: OWNER.threadId })
+    const page = await tabs.agentTab(ctx('run-a'))
+    tabs.requestHuman(ctx('run-a'), { reason: 'check' })
+    worker.closeAnswer = () => ({ closed: false, reason: 'beforeunload' })
+    await tabs.closeTab(desk, page.id)
+    expect(tabs.inventory(desk).tabs[0]?.asks).toHaveLength(1)
+    worker.closeAnswer = () => ({ closed: true })
+    await tabs.closeTab(desk, page.id)
+    expect(tabs.inventory(desk).tabs.flatMap((tab) => tab.asks ?? [])).toEqual([])
   })
 
   it('keeps at most 32 views of a thread: with all of them busy, a new view is refused', async () => {

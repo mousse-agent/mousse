@@ -50,7 +50,7 @@ export interface HostTabRow {
   defaultFor?: string
   holder?: { kind: 'run'; runId: string } | { kind: 'person'; clientKey: string }
   /** Open asks for a person on this page, oldest first. */
-  asks?: Array<{ requestId: string; reason: string; runId: string }>
+  asks?: Array<{ requestId: string; reason: string; runId: string; seq: number }>
   /** The page answered the last close with its leave-page check (`beforeunload`), or the close stalled or was cancelled: it is still open, for Stay or Leave. */
   closePrompt?: HostClosePrompt
 }
@@ -113,10 +113,12 @@ interface Grant {
 }
 
 /** A run's ask for a person on one page (`browser_request_human`), open until Resume, a Stop of that run or the page's close. */
-export interface HostAsk { requestId: string; runId: string; reason: string; at: number }
+export interface HostAsk { requestId: string; runId: string; reason: string; at: number; /** Its place among the owner's asks (later: greater). */ seq: number }
 
 /** Most asks kept open on one page (an older one goes first), and the longest reason kept. */
 const MAX_ASKS_PER_TAB = 16
+/** Most asks open at once across an owner's pages: as many as a view is told of (`hostAsks`), so none is ever left out. */
+const MAX_ASKS_PER_OWNER = 64
 const MAX_ASK_REASON = 4_096
 
 interface Owner {
@@ -129,6 +131,8 @@ interface Owner {
   closed: string[]
   /** Moves each time a tab joins or leaves the list (a read made meanwhile cannot say which tabs are open). */
   structure: number
+  /** Numbers the owner's asks for a person in the order they were made. */
+  askSeq: number
   /** Moves when a client's access is revoked: its calls still under way then get nothing. */
   clientEpochs: Map<string, number>
   queue: Promise<unknown>
@@ -251,7 +255,7 @@ export class HostBrowserTabs {
     if (input.openerId !== undefined && !this.mayUse(grant, state.tabs.get(input.openerId))) throw refusal('policy_denied', 'This run has no access to that tab')
     return this.serial(state, async () => {
       this.assertGrant(grant)
-      const tab = await this.openLocked(state, url, input.openerId, this.signal(context), () => this.assertGrant(grant), (opened) => { grant.tabs.add(opened.id); opened.runOwner = grant.runId })
+      const tab = await this.openLocked(state, url, input.openerId, this.signal(context), () => this.assertGrant(grant), (opened) => { grant.tabs.add(opened.id); opened.runOwner = grant.runId; grant.lastTab = opened.id })
       return this.row(state, tab)
     })
   }
@@ -266,12 +270,18 @@ export class HostBrowserTabs {
     this.authorize(context, 'browser_request_human', 'browser.task', 'external', input)
     const grant = this.grantOf(context)
     const state = this.requireOwner(grant.ownerId)
+    // The page it used last (a page it opened or switched to counts); a page that closed is never swapped for another.
     const tabId = grant.lastTab ?? grant.defaultTab
     const tab = tabId ? state.tabs.get(tabId) : undefined
     if (!tab || !this.mayUse(grant, tab) || tab.status !== 'live') throw refusal('invalid_action', 'Open a page first: there is no page to ask a person about.')
+    // Every ask accepted stays until it is answered: a full page or browser refuses a new one instead of dropping one.
+    if ((tab.asks?.length ?? 0) >= MAX_ASKS_PER_TAB) throw refusal('too_many_asks', `This page already has ${MAX_ASKS_PER_TAB} open asks for a person; wait for one to be answered.`)
+    const open = [...state.tabs.values()].reduce((count, other) => count + (other.asks?.length ?? 0), 0)
+    if (open >= MAX_ASKS_PER_OWNER) throw refusal('too_many_asks', `This browser already has ${MAX_ASKS_PER_OWNER} open asks for a person; wait for one to be answered.`)
     const reason = String(input.reason).slice(0, MAX_ASK_REASON)
-    const ask: HostAsk = { requestId: `ask_${randomUUID()}`, runId: grant.runId, reason, at: Date.now() }
-    tab.asks = [...(tab.asks ?? []), ask].slice(-MAX_ASKS_PER_TAB)
+    state.askSeq += 1
+    const ask: HostAsk = { requestId: `ask_${randomUUID()}`, runId: grant.runId, reason, at: Date.now(), seq: state.askSeq }
+    tab.asks = [...(tab.asks ?? []), ask]
     this.bump(state)
     return { requestId: ask.requestId, state: 'waiting-human', tabId: tab.id }
   }
@@ -289,6 +299,16 @@ export class HostBrowserTabs {
     tab.asks = tab.asks!.filter((_ask, at) => at !== index)
     this.bump(state)
     return { resumed: true, revision: state.revision }
+  }
+
+  /** A run makes one of its pages the one it uses (`browser_tabs` switch): its next ask is about that page. Nothing else moves. */
+  agentSelect(context: BrowserToolContext, tabId: string): void {
+    this.authorize(context, 'browser_tabs', 'browser.session', 'read', { tabId })
+    const grant = this.grantOf(context)
+    const state = this.requireOwner(grant.ownerId)
+    const tab = state.tabs.get(tabId)
+    if (!tab || !this.mayUse(grant, tab) || tab.status !== 'live') throw refusal('policy_denied', 'This run has no access to that tab')
+    grant.lastTab = tab.id
   }
 
   /** A run was stopped (its work cancelled): its open asks end, wherever they are. A run that just finished keeps them. */
@@ -338,7 +358,6 @@ export class HostBrowserTabs {
     const tab = this.tabOf(state, tabId)
     if (!this.mayUse(grant, tab)) throw refusal('policy_denied', 'This tab belongs to another run')
     const signal = this.signal(context)
-    grant.lastTab = tab.id
     const send = (): Promise<unknown> => {
       this.assertGrant(grant)
       const live = this.live(state, tab, input.generation)
@@ -352,7 +371,11 @@ export class HostBrowserTabs {
         tab.holder = { kind: 'run', runId: grant.runId }
         this.bump(state)
       }
-      return this.call(state, method, { ...params, sessionId: live.sessionId, tabId: live.workerTabId }, signal)
+      return this.call(state, method, { ...params, sessionId: live.sessionId, tabId: live.workerTabId }, signal).then((result) => {
+        // The page this run used last, once the use went through: what its ask for a person is about.
+        grant.lastTab = tab.id
+        return result
+      })
     }
     return method === 'act' ? this.onTab(tab, send) : send()
   }
@@ -722,7 +745,7 @@ export class HostBrowserTabs {
       if (existing.owner.threadId !== owner.threadId) throw refusal('profile_mismatch', 'This browser belongs to another home thread')
       return existing
     }
-    const state: Owner = { owner: { ...owner }, independentTabs: false, safeTabClose: false, revision: 0, tabs: new Map(), closed: [], structure: 0, clientEpochs: new Map(), queue: Promise.resolve() }
+    const state: Owner = { owner: { ...owner }, independentTabs: false, safeTabClose: false, revision: 0, tabs: new Map(), closed: [], structure: 0, askSeq: 0, clientEpochs: new Map(), queue: Promise.resolve() }
     this.owners.set(owner.ownerId, state)
     return state
   }
@@ -969,7 +992,7 @@ export class HostBrowserTabs {
       id: tab.id, title: viewer ? tab.viewerTitle ?? tab.title : tab.title, url: tab.url, status: tab.status, generation: tab.generation,
       ...(tab.openerId ? { openerId: tab.openerId } : {}),
       ...(tab.closePrompt ? { closePrompt: { ...tab.closePrompt } } : {}),
-      ...(tab.asks?.length ? { asks: tab.asks.map((ask) => ({ requestId: ask.requestId, reason: ask.reason, runId: ask.runId })) } : {}),
+      ...(tab.asks?.length ? { asks: tab.asks.map((ask) => ({ requestId: ask.requestId, reason: ask.reason, runId: ask.runId, seq: ask.seq })) } : {}),
       ...(defaultFor ? { defaultFor } : {}),
       ...(tab.holder ? { holder: tab.holder.kind === 'run' ? { kind: 'run' as const, runId: tab.holder.runId } : { kind: 'person' as const, clientKey: tab.holder.clientKey } } : {})
     }
