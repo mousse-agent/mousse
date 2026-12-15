@@ -22,6 +22,8 @@ import { botSetupBlock, botWallTitle } from '../bots/botSetup'
 import { ComputerBadgeView } from '../ComputerBadge'
 import { offlineLabel, useComputer } from '../../lib/computers'
 import { ThreadSpeechIndicator, useSpeakingBotId } from '../../readAloud/ThreadSpeechIndicator'
+import { GroupsTree } from '../groups/GroupsTree'
+import { useGroupsStore } from '../../stores/groupsStore'
 import '../../styles/chats.css'
 import '../../styles/bots.css'
 
@@ -213,6 +215,8 @@ export function ChatsSidebar() {
   const computers = useMemo(() => botComputers(bots), [bots])
   const hidden = hiddenBotCount(bots, marks)
   const [botsOpen, toggleBots] = useSectionOpen('bots')
+  const groupSession = useGroupsStore((s) => s.connected)
+  const groupCount = useGroupsStore((s) => s.groups.length)
   const [groupsOpen, toggleGroups] = useSectionOpen('groups')
   const [recentOpen, toggleRecent] = useSectionOpen('recent')
   // Recent: direct chats, the latest first. Bots are listed once, in the Bots list above, with their faces and unread counts.
@@ -242,7 +246,11 @@ export function ChatsSidebar() {
       {filterOpen && <BotsFilterMenu anchorRef={filterButton} filter={effectiveBotFilter(filter, bots)} computers={computers} hidden={hidden} onChange={(change) => useBotsStore.getState().setFilter(change)} onClose={closeFilter} />}
     </section>
     <section aria-label="Groups"><SectionHeading title="Groups" open={groupsOpen} onToggle={toggleGroups}><span className="chat-section-actions"><button aria-label="Open a Space" title="Open a Space" onClick={() => setNetworkOpen(true)}><Globe size={15} /></button>{!!snapshot.agents.length && <button aria-label="New group" title="New group" onClick={() => useChatsStore.setState({ newChatOpen: true, newChatKind: 'group' })}><Plus size={15} /></button>}</span></SectionHeading>
-      <Collapse open={groupsOpen} itemCount={groups.length}>{groups.map(row)}{!groups.length && <p className="chat-empty-hint">No groups</p>}</Collapse>
+      <Collapse open={groupsOpen} itemCount={groups.length + groupCount}>
+        {groupSession && <GroupsTree active={chatsWorkspace} />}
+        {groups.map(row)}
+        {!groups.length && !groupCount && <p className="chat-empty-hint">No groups</p>}
+      </Collapse>
     </section>
     {!!recent.length && <section className="chat-recent-section" aria-label="Recent chats"><SectionHeading title="Recent" open={recentOpen} onToggle={toggleRecent} />
       <Collapse open={recentOpen} itemCount={recent.length}>{recent.map((entry) => entry.row())}</Collapse>

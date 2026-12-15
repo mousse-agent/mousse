@@ -3,6 +3,8 @@ import { AtSign, ArrowUp, Hash, Loader2, Monitor, Square, Users } from '../../li
 import { actionError, useChatsStore } from '../../stores/chatsStore'
 import { useAppStore } from '../../stores/appStore'
 import { ChatAvatar } from './ChatsSidebar'
+import { GroupWorkspace } from '../groups/GroupWorkspace'
+import { useGroupsStore } from '../../stores/groupsStore'
 import { NewChatDialog } from './NewChatDialog'
 import { ComposerQuestionModal } from '../ComposerQuestionModal'
 import { MarkdownPreview } from '../editors/MarkdownPreview'
@@ -25,6 +27,7 @@ import '../../styles/bots.css'
 const FIRST_BOT_LOOK: BotLook = { colour: 'coral', accessory: 'headphones' }
 
 export function ChatWorkspace() {
+  const inGroup = useGroupsStore((s) => s.connected && !!s.target)
   const chat = useChatsStore((s) => s.conversation)
   const activeId = useChatsStore((s) => s.activeChatId)
   const snapshot = useChatsStore((s) => s.snapshot)
@@ -55,6 +58,7 @@ export function ChatWorkspace() {
   }, [activeId, messages?.length, network?.records.length, running])
   const setDraft = (value: string) => { if (activeId) useChatsStore.getState().setDraft(activeId, value) }
   const newBot = () => useBotsStore.getState().openNewBot()
+  if (inGroup) return <GroupWorkspace />
   if (bot) return <main className="chat-workspace" aria-label="Chats workspace"><BotChatView key={bot.id} bot={bot} /></main>
   // Nothing to talk to yet: the first bot is one click away (bot-ui §4.1).
   const firstBot = !chat && !snapshot.chats.length && !bots.length && !loading

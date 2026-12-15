@@ -1,0 +1,264 @@
+import { useState } from 'react'
+import { Search, X } from '../../lib/icons'
+import { normalizeName, useGroupsStore, validName, type GroupView } from '../../stores/groupsStore'
+import { SettingsRow, Switch } from '../settings/SettingsRow'
+import { Modal } from '../ui/Modal'
+
+type Choice = { id: string; name: string; detail: string }
+
+function Picker({
+  title,
+  items,
+  chosen,
+  onChange,
+  locked,
+  disabled
+}: {
+  title: string
+  items: Choice[]
+  chosen: string[]
+  onChange: (ids: string[]) => void
+  locked?: string
+  disabled: boolean
+}) {
+  const [query, setQuery] = useState('')
+  const filtered = items.filter((item) =>
+    item.name.toLowerCase().includes(query.trim().toLowerCase())
+  )
+  return (
+    <section className="group-picker">
+      <h4>
+        {title}
+        <small>
+          {chosen.length} of {items.length}
+        </small>
+      </h4>
+      {items.length > 1 && (
+        <div className="group-search">
+          <Search size={14} />
+          <input
+            aria-label={'Search ' + title}
+            placeholder={'Search ' + title.toLowerCase()}
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+          />
+          {query && (
+            <button
+              className="settings-icon-btn"
+              title="Clear"
+              aria-label={'Clear ' + title + ' search'}
+              onClick={() => setQuery('')}
+            >
+              <X size={14} />
+            </button>
+          )}
+        </div>
+      )}
+      {filtered.map(({ id, name, detail }) => (
+        <SettingsRow
+          key={id}
+          title={name + (id === locked ? ' (you)' : '')}
+          leading={<span className="group-initial">{[...name][0]}</span>}
+          description={detail}
+          control={
+            <Switch
+              label={name}
+              disabled={disabled || id === locked}
+              checked={chosen.includes(id)}
+              onChange={(include) =>
+                onChange(include ? [...chosen, id] : chosen.filter((current) => current !== id))
+              }
+            />
+          }
+        />
+      ))}
+      {!filtered.length && <p>{items.length ? 'No matches' : 'None'}</p>}
+    </section>
+  )
+}
+
+export function ChannelEditor({ view, creating }: { view: GroupView; creating: boolean }) {
+  const { group, channel } = view
+  const { save, show, busy, online, error } = useGroupsStore()
+  const [name, setName] = useState(creating ? '' : channel.name)
+  const [people, setPeople] = useState(creating ? [group.myMemberId] : channel.memberIds)
+  const [bots, setBots] = useState(creating ? [] : channel.botIds)
+  const [confirm, setConfirm] = useState(false)
+  const members = group.members.map((m) => ({ id: m.memberId, name: m.name, detail: m.role }))
+  const agents = group.bots.map((b) => ({
+    id: b.botId,
+    name: b.name,
+    detail: b.online ? 'Online' : 'Offline'
+  }))
+  const removed = creating
+    ? []
+    : [
+        ...members.filter((m) => channel.memberIds.includes(m.id) && !people.includes(m.id)),
+        ...agents.filter((b) => channel.botIds.includes(b.id) && !bots.includes(b.id))
+      ]
+  const valid = validName(name, true)
+  const disabled = busy || !online
+  const submit = () => {
+    if (removed.length && !confirm) {
+      setConfirm(true)
+      return
+    }
+    setConfirm(false)
+    void save(view, { kind: creating ? 'create' : 'access', name, memberIds: people, botIds: bots })
+  }
+  const close = () => {
+    if (!busy) show(creating ? null : 'channel')
+  }
+  return (
+    <Modal
+      open
+      title={creating ? 'Create channel' : 'Manage access'}
+      className="group-dialog"
+      onClose={close}
+      closeDisabled={busy}
+      keepOnBackdrop
+      footer={
+        <>
+          <span role="status">
+            {people.length} {people.length === 1 ? 'person' : 'people'} · {bots.length}{' '}
+            {bots.length === 1 ? 'bot' : 'bots'}
+          </span>
+          {confirm && (
+            <button className="settings-btn" onClick={() => setConfirm(false)}>
+              Back
+            </button>
+          )}
+          <button className="settings-btn" disabled={disabled || !valid} onClick={submit}>
+            {creating ? 'Create channel' : confirm ? 'Confirm removal' : 'Save changes'}
+          </button>
+        </>
+      }
+    >
+      {confirm ? (
+        <p role="alert">
+          Remove {removed.map((m) => m.name).join(', ')} from #{channel.name} in {group.name}? They
+          stay in the Group.
+        </p>
+      ) : (
+        <>
+          <p>
+            {group.name}
+            {!creating && ' / #' + channel.name}
+          </p>
+          <label>
+            Channel name
+            <input
+              aria-label="Channel name"
+              value={name}
+              disabled={disabled}
+              onChange={(e) => setName(e.target.value)}
+              aria-invalid={!!name && !valid}
+            />
+          </label>
+          {!!name && !valid && (
+            <p role="alert">Choose a name other than general, up to 120 characters.</p>
+          )}
+          <p>
+            Only selected people and bots can see this channel. New members can read earlier
+            messages in this channel.
+          </p>
+          <Picker
+            title="People"
+            items={members}
+            chosen={people}
+            onChange={setPeople}
+            locked={group.myMemberId}
+            disabled={disabled}
+          />
+          <Picker
+            title="Bots"
+            items={agents}
+            chosen={bots}
+            onChange={setBots}
+            disabled={disabled}
+          />
+          {!!agents.length && (
+            <p>
+              Each selected bot’s runner can process channel messages. Its owner does not get
+              access.
+            </p>
+          )}
+        </>
+      )}
+      {error && <p role="alert">{error}</p>}
+    </Modal>
+  )
+}
+
+export function ManageGroup({ view }: { view: GroupView }) {
+  const { group } = view
+  const { busy, online, show, save, error } = useGroupsStore()
+  const [name, setName] = useState(group.name)
+  const [days, setDays] = useState(String(group.retentionDays))
+  const [confirm, setConfirm] = useState(false)
+  const rename = normalizeName(name) !== group.name
+  const policy = Number(days) !== group.retentionDays
+  const disabled = busy || !online
+  const submit = () => {
+    if (rename) void save(view, { kind: 'rename', name })
+    else if (!confirm) setConfirm(true)
+    else void save(view, { kind: 'retention', retentionDays: Number(days) })
+  }
+  return (
+    <Modal
+      open
+      title="Manage Group"
+      className="group-dialog"
+      onClose={() => {
+        if (!busy) show('group')
+      }}
+      closeDisabled={busy}
+      keepOnBackdrop
+      footer={
+        <button
+          className="settings-btn"
+          disabled={
+            disabled ||
+            (!rename && !policy) ||
+            !validName(name, false) ||
+            (policy && (!Number.isSafeInteger(Number(days)) || Number(days) < 1))
+          }
+          onClick={submit}
+        >
+          {rename ? 'Rename Group' : confirm ? 'Confirm retention' : 'Change retention'}
+        </button>
+      }
+    >
+      <label>
+        Group name
+        <input
+          aria-label="Group name"
+          disabled={disabled || policy}
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+        />
+      </label>
+      <label>
+        Keep messages for (days)
+        <input
+          aria-label="Retention days"
+          type="number"
+          min="1"
+          disabled={disabled || rename}
+          value={days}
+          onChange={(e) => {
+            setDays(e.target.value)
+            setConfirm(false)
+          }}
+        />
+      </label>
+      {confirm && (
+        <p role="alert">
+          This changes every channel in {group.name}. Messages older than {days} days may be
+          deleted.
+        </p>
+      )}
+      {error && <p role="alert">{error}</p>}
+    </Modal>
+  )
+}

@@ -1,0 +1,213 @@
+.groups-tree,
+.group-details,
+.group-dialog,
+.group-workspace {
+  font-size: 13px;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+.group-line,
+.group-link,
+.group-picker h4,
+.group-details header,
+.group-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.group-line {
+  border-radius: var(--ui-row-radius);
+  padding-right: 4px;
+}
+.group-line:hover,
+.group-branches > .group-link:hover {
+  background: var(--ui-hover);
+}
+.group-line[data-selected] {
+  background: var(--ui-selected-fill);
+  color: var(--text-primary);
+  box-shadow: var(--ui-specular);
+}
+.group-link {
+  width: 100%;
+  text-align: left;
+  min-width: 0;
+  min-height: 32px;
+  padding: 4px 8px;
+  border-radius: inherit;
+}
+.group-link > span:not(.group-symbol) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.group-link svg {
+  flex: none;
+}
+.group-link small {
+  margin-left: auto;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.group-branches {
+  margin: 0 0 8px 22px;
+  padding-left: 12px;
+  border-left: 1px solid var(--ui-line);
+  color: var(--text-secondary);
+}
+.group-branches > .group-link {
+  border-radius: var(--ui-row-radius);
+}
+@media (hover: hover) {
+  .group-line:not(:hover, :focus-within, [data-selected]) .group-info-icon {
+    opacity: 0;
+  }
+}
+.group-initial,
+.group-symbol {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  flex: none;
+  background: color-mix(in srgb, var(--accent) 15%, transparent);
+  color: var(--text-primary);
+  border-radius: var(--ui-control-radius);
+}
+.group-symbol {
+  color: var(--accent);
+  box-shadow: var(--ui-specular);
+}
+.group-workspace.chat-workspace {
+  flex-direction: row;
+  container-type: inline-size;
+}
+.group-workspace .chat-conversation {
+  min-height: 0;
+  min-width: 0;
+  overflow: auto;
+}
+.group-workspace .chat-conversation-header {
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+.group-workspace .chat-conversation-header h1 {
+  color: var(--text-primary);
+}
+.group-workspace .chat-conversation-header button:hover {
+  text-decoration: underline;
+}
+.group-workspace .chat-conversation-header > button {
+  margin-left: auto;
+}
+.group-details {
+  width: min(344px, 46%);
+  padding: 16px;
+  border-left: 1px solid var(--ui-line);
+  overflow: auto;
+}
+.group-details header,
+.group-picker h4 {
+  justify-content: space-between;
+}
+.group-details h2,
+.group-identity h2,
+.group-identity h3 {
+  font-size: 17px;
+  font-weight: 600;
+}
+.group-identity {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 8px;
+  padding: 24px 0;
+}
+.group-identity .group-symbol {
+  width: 56px;
+  height: 56px;
+  border-radius: 16px;
+}
+.group-identity p,
+.group-picker small,
+.group-details > p,
+.group-dialog p,
+.group-dialog footer span {
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  font-weight: 400;
+}
+.group-identity .settings-btn {
+  margin-top: 8px;
+}
+.group-details .settings-group {
+  padding-top: 0;
+  margin-bottom: 24px;
+}
+.group-details .settings-group-title,
+.group-picker h4 {
+  font-size: 14px;
+  font-weight: 600;
+}
+.group-dialog .modal {
+  width: min(440px, 100%);
+}
+.group-dialog label,
+.group-dialog .modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.group-dialog .modal-body {
+  gap: 16px;
+}
+.group-dialog .modal-footer span {
+  margin-right: auto;
+}
+.group-dialog input,
+.group-search {
+  color: var(--text-primary);
+  border-radius: var(--ui-control-radius);
+  background: var(--ui-hover);
+  padding: 8px;
+  min-width: 0;
+}
+.group-search {
+  padding: 0 8px;
+  margin: 8px 0;
+}
+.group-search input {
+  flex: 1;
+  padding: 6px 0;
+  background: transparent;
+}
+.group-dialog .group-picker .settings-item {
+  padding: 8px 0;
+}
+.group-dialog .group-picker .settings-item-text {
+  min-width: 80px;
+}
+.group-details .settings-item {
+  column-gap: 8px;
+}
+.group-details .settings-item-text {
+  min-width: 100px;
+}
+.group-dialog [role='alert'],
+.group-workspace [role='alert'] {
+  color: var(--danger);
+}
+.group-workspace .chat-conversation > p {
+  margin: 16px;
+}
+@container (max-width:600px) {
+  .group-workspace .chat-conversation:has(+ .group-details) {
+    display: none;
+  }
+  .group-details {
+    width: 100%;
+    border: 0;
+  }
+}
