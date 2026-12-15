@@ -408,12 +408,14 @@ describe('Pair with IP', { timeout: 120_000 }, () => {
     const shown = await invite(owner)
     await typeIn(caller, shown, shown.code)
     await owner.dispatch('netEngine.approve', { request: await requestOf(owner, caller), yes: true }, true)
+    // A ceremony: a fresh row, and the SSH row gives way (rule 7), not converted in place.
     await eventually(() => {
       const row = rowFor(caller, owner)
-      expect(row?.localId).toBe(added.localId)
+      expect(row?.localId).not.toBe(added.localId)
       expect(row).toMatchObject({ state: 'connected', receipt: shown.invitation })
       expect(row?.source ?? null).toBeNull()
     })
+    await eventually(() => expect(peersOf(caller).get(added.localId)?.state ?? 'removed').toBe('removed'))
   })
   it('keeps the level picked through a restart between enrollment and commit', async () => {
     fabric.network.holdCommits = true

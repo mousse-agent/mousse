@@ -340,6 +340,10 @@ export class EnginePeerStore {
       db.database.exec(
         'CREATE TABLE IF NOT EXISTS legacy_alias(legacy_id TEXT PRIMARY KEY,computer TEXT NOT NULL,source TEXT NOT NULL) STRICT'
       )
+      // A join from a device this computer is already paired with, sent and not answered yet: what resumes it at a start.
+      db.database.exec(
+        'CREATE TABLE IF NOT EXISTS net_engine_pending_joins(invitation TEXT PRIMARY KEY,endpoint TEXT NOT NULL,older TEXT NOT NULL,journal TEXT NOT NULL) STRICT'
+      )
       // Names of the computers this one has proven, for display only, never routing; kept after Remove.
       db.database.exec(
         'CREATE TABLE IF NOT EXISTS known_computers(computer TEXT PRIMARY KEY,name TEXT NOT NULL,last_seen INTEGER NOT NULL) STRICT'
@@ -482,6 +486,64 @@ export class EnginePeerStore {
           .run(...keys.map((key) => columnValue(key, change[key])), localId, ...from).changes > 0
     })
     return changed ? this.get(localId) : undefined
+  }
+
+  /**
+   * `replace`'s commit: the older pairing stops serving (`replaced`) and the ceremony's fresh row is written, in one
+   * transaction, with the join's journal (if any) gone in the same write. A stop on either side of it leaves either
+   * the old pairing serving with the journal to resume, or the new row with the old one to finish.
+   */
+  replaceWith(
+    older: NodeId | undefined,
+    row: Omit<EnginePeerRow, 'localId' | 'ownEnrollment'> & { localId?: NodeId },
+    options: { reservedFor?: string; journal?: string } = {}
+  ): EnginePeerRow {
+    let saved!: EnginePeerRow
+    this.db.transaction(() => {
+      if (older) {
+        this.db.charge(1)
+        this.db.database
+          .prepare(`UPDATE net_engine_peers SET state='replaced' WHERE local_id=? AND state NOT IN (${NOT_SERVING})`)
+          .run(older)
+      }
+      if (options.journal) this.db.database.prepare('DELETE FROM net_engine_pending_joins WHERE invitation=?').run(options.journal)
+      saved = this.add(row, options.reservedFor)
+    })
+    return saved
+  }
+
+  /** Journals a join sent to a device this computer is already paired with (`older`), until its outcome. */
+  journalJoin(invitation: string, endpoint: string, older: NodeId, journal: Record<string, unknown>): void {
+    this.db.transaction(() => {
+      this.db.charge(1)
+      this.db.database
+        .prepare('INSERT OR REPLACE INTO net_engine_pending_joins VALUES(?,?,?,?)')
+        .run(invitation, endpoint, older, JSON.stringify(journal))
+    })
+  }
+
+  /** Drops a join's journal (answered, or ended without pairing). */
+  dropJournal(invitation: string): void {
+    this.db.transaction(() => {
+      this.db.charge(1)
+      this.db.database.prepare('DELETE FROM net_engine_pending_joins WHERE invitation=?').run(invitation)
+    })
+  }
+
+  /** The joins journaled and not answered, to resume at a start. */
+  journaledJoins(): Array<{ invitation: string; endpoint: string; older: NodeId; journal: Record<string, unknown> }> {
+    return this.db.database
+      .prepare('SELECT * FROM net_engine_pending_joins')
+      .all()
+      .map((row) => {
+        let journal: Record<string, unknown> = {}
+        try {
+          journal = JSON.parse(String(row.journal)) as Record<string, unknown>
+        } catch {
+          // Unreadable: resumed with what the row says alone.
+        }
+        return { invitation: String(row.invitation), endpoint: String(row.endpoint), older: row.older as NodeId, journal }
+      })
   }
 
   /** Deletes a row that never served (a consented link whose join ended without pairing): nothing else holds it. */

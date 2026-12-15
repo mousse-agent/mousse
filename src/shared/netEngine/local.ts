@@ -860,6 +860,11 @@ export interface NetEngineStatus {
    * One computer id proven from two endpoints at once (a copied profile): the newer pairing (`refused`) is not used for
    * it, and Devices says "Two computers say they are <name>". Start as a new computer on one of them fixes it.
    */
+  /**
+   * What stays with this computer's network key when Start as a new computer replaces it, read from the endpoint's
+   * saved settings, so it is known with networking off too: its Mousse Plus sign-in and its relays. Absent: neither.
+   */
+  resetLoses?: { plus: boolean; relays: boolean }
   computerConflicts?: Array<{ computer: string; name: string; holder?: string; refused: string; at: number }>
   /** Computers waiting for Yes or No. */
   approvals: NetEngineApproval[]

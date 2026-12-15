@@ -1142,8 +1142,9 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
 
       {startingNew && (
         <StartAsNewDialog
-          plusLinked={!!status?.plus?.linked}
-          relays={!!status?.relays?.list.length}
+          // From the settings the reset sets aside, so it is said with networking off too.
+          plusLinked={!!status?.resetLoses?.plus}
+          relays={!!status?.resetLoses?.relays}
           onClose={() => setStartingNew(false)}
           onStart={async () => {
             await window.mousse.platformRequest.request('net.computer.reset', {})

@@ -2362,12 +2362,15 @@ describe('Start as a new computer while it runs (review of #3203)', () => {
 })
 
 describe('Start as a new computer, with what stays with the old network key', () => {
+  // Read from the endpoint's saved settings (`resetLoses`), so it is said with networking off too.
   it.each([
-    ['signed in to Mousse Plus', { plus: { configured: true, linked: true } }, ' You’ll also need to sign in to Mousse Plus again.'],
-    ['with relays', { relays: { available: true, list: [{ id: 'aa11', endpoint: 'relay.example.net:443', state: 'registered', callers: 3, callersMax: 256 }] } }, ' You’ll also need to add your relays again.'],
-    ['with both', { plus: { configured: true, linked: true }, relays: { available: true, list: [{ id: 'aa11', endpoint: 'relay.example.net:443', state: 'registered', callers: 3, callersMax: 256 }] } }, ' You’ll also need to sign in to Mousse Plus and add your relays again.']
-  ])('says what needs setting up again when it is %s', async (_name, fields, line) => {
-    daemon(fields as never, { 'net.transport.list': () => ({ manifests: [], records: {}, settings: {} }) })
+    ['signed in to Mousse Plus', { plus: true, relays: false }, ' You’ll also need to sign in to Mousse Plus again.'],
+    ['with relays', { plus: false, relays: true }, ' You’ll also need to add your relays again.'],
+    ['with both', { plus: true, relays: true }, ' You’ll also need to sign in to Mousse Plus and add your relays again.']
+  ])('says what needs setting up again when it is %s, with networking off', async (_name, resetLoses, line) => {
+    daemon({ enabled: false, on: false, helper: { state: 'off' }, resetLoses } as never, {
+      'net.transport.list': () => ({ manifests: [], records: {}, settings: {} })
+    })
     await mount()
     const advanced = [...host.querySelectorAll<HTMLElement>('button, summary')].find((item) => /Advanced/.test(item.textContent ?? ''))
     if (advanced && !button('Start as new')) await click(advanced)

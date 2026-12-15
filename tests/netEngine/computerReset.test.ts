@@ -4,9 +4,9 @@
  * computer meets an endpoint it doesn't know, so the next pairing is a real ceremony on both sides: a plain "pair it
  * again" makes fresh rows there, and the new id proves on them. Two real engines over the fake helper fabric.
  */
-import { mkdirSync, writeFileSync, existsSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { afterAll, expect, it } from 'vitest'
+import { afterAll, expect, it, vi } from 'vitest'
 import { EngineComputers } from '../../src/mms/netEngine/computers'
 import type { EnginePeerStore } from '../../src/mms/netEngine/store'
 import type { ComputerId } from '../../src/shared/ref'
@@ -41,7 +41,9 @@ function newKeyOnNextStart(on: Computer, next: string): void {
   fabric.network.ports.set(next, 47100)
   on.mms.netEngine.launcher = async () => {
     if (!existsSync(join(endpointFolder(on), 'identity.json'))) write(next)
-    const fake = fabric.network.helper(next)
+    // The helper runs the key its endpoint holds, as the real one does.
+    const key = String(JSON.parse(readFileSync(join(endpointFolder(on), 'identity.json'), 'utf8')).public_key)
+    const fake = fabric.network.helper(key)
     return {
       pipe: fake.pipe,
       exited: new Promise((resolve) => fake.pipe.onClose(() => resolve({ code: 0, signal: null, stderr: '' }))),
@@ -97,4 +99,50 @@ it('a join answered "already paired" changes nothing on either side', async () =
   expect(after.caller).toMatchObject({ grant: before.caller.grant, ownEnrollment: before.caller.ownEnrollment, state: 'connected' })
   expect(peersOf(caller).all().filter((row) => row.endpoint === owner.endpoint)).toHaveLength(1)
   expect(peersOf(owner).all().filter((row) => row.endpoint === caller.endpoint)).toHaveLength(1)
+}, 120_000)
+
+it('R6: when the network key can’t be set aside, Start as new fails as a whole: both keys stay and networking runs again', async () => {
+  const caller = await computer('reset-fail-aside')
+  await caller.dispatch('netEngine.enable', {}, true).catch(() => undefined)
+  newKeyOnNextStart(caller, Buffer.from('endpoint-reset-fail-aside-new').toString('hex'))
+  const before = (await caller.dispatch('net.status', {}, true)).computer as string
+  const engine = join(caller.mms.netEngine.profileDir, 'net-engine')
+  chmodSync(engine, 0o555)
+  try {
+    await expect(caller.dispatch('net.computer.reset', {}, true)).rejects.toMatchObject({ code: 'identity_unsaved' })
+  } finally {
+    chmodSync(engine, 0o755)
+  }
+  expect((await caller.dispatch('net.status', {}, true)).computer).toBe(before)
+  expect(JSON.parse(readFileSync(join(endpointFolder(caller), 'identity.json'), 'utf8')).public_key).toBe(caller.endpoint)
+  await eventually(() => expect(caller.mms.netEngine.status().helper.state).toBe('running'))
+}, 120_000)
+
+it('R6: when the new computer key can’t be made, the network key is put back as it was', async () => {
+  const caller = await computer('reset-fail-key')
+  newKeyOnNextStart(caller, Buffer.from('endpoint-reset-fail-key-new').toString('hex'))
+  const services = await caller.mms.getProfileServices(caller.mms.getInstallationHost()!.getDefaultProfileId())
+  const before = services.computer.id()
+  const reset = vi.spyOn(services.computer, 'reset').mockImplementationOnce(() => {
+    throw new Error('database is locked')
+  })
+  try {
+    await expect(caller.dispatch('net.computer.reset', {}, true)).rejects.toMatchObject({ code: 'identity_unsaved' })
+  } finally {
+    reset.mockRestore()
+  }
+  expect(services.computer.id()).toBe(before)
+  expect(JSON.parse(readFileSync(join(endpointFolder(caller), 'identity.json'), 'utf8')).public_key).toBe(caller.endpoint)
+  expect(existsSync(join(caller.mms.netEngine.profileDir, 'net-engine', 'recovery.json'))).toBe(false)
+  await eventually(() => expect(caller.mms.netEngine.status().helper.state).toBe('running'))
+  expect(caller.mms.netEngine.status().identity).toBe(caller.endpoint)
+}, 120_000)
+
+it('R8: says what Start as new leaves with the old key from the endpoint’s settings, with networking off', async () => {
+  const caller = await computer('reset-loses')
+  newKeyOnNextStart(caller, Buffer.from('endpoint-reset-loses-new').toString('hex'))
+  writeFileSync(join(endpointFolder(caller), 'plus.json'), JSON.stringify({ endpoint_id: 'ep-1' }))
+  writeFileSync(join(endpointFolder(caller), 'relays.json'), JSON.stringify({ relays: [{ link: 'relay' }] }))
+  await caller.mms.netEngine.stop()
+  expect(caller.mms.netEngine.status()).toMatchObject({ on: false, resetLoses: { plus: true, relays: true } })
 }, 120_000)
