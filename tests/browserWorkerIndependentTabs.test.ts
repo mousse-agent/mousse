@@ -360,6 +360,46 @@ describe.skipIf(!chrome.ok)('a browser with independent tabs, on real Chromium',
     await call('session.close', { sessionId })
   }, 120_000)
 
+  it('a person\'s tab list reads the browser\'s titles once however many tabs are open, and falls back when that read fails', async () => {
+    const opened = await call<{ session: BrowserSessionRecord; observation: BrowserObservation }>('session.open', { url: `${origin}/a`, independentTabs: true })
+    const sessionId = opened.session.id
+    const tabs = [opened.observation.tabId]
+    for (let count = 0; count < 3; count += 1) tabs.push((await call<Tab>('tabs.new', { sessionId, url: `${origin}/b` })).id)
+    // Counting on the real connection to Chromium, under the lanes.
+    const owner = (manager as unknown as { sessions: Map<string, unknown> }).sessions.get(sessionId) as { chrome: { cdp: { send: (...args: unknown[]) => Promise<unknown> } } }
+    const realSend = owner.chrome.cdp.send
+    let reads = 0
+    let failReads = false
+    owner.chrome.cdp.send = function (this: unknown, ...args: unknown[]) {
+      if (args[0] === 'Target.getTargets') {
+        reads += 1
+        if (failReads) return Promise.reject(new Error('refused'))
+      }
+      return realSend.apply(this, args)
+    }
+    try {
+      await until(() => call<{ tabs: Array<{ id: string; title: string }> }>('tabs.list', { sessionId, viewer: true }), (value) => value.tabs.every((tab) => tab.title === (tab.id === tabs[0] ? 'Alpha' : 'Bravo')))
+      reads = 0
+      const listed = await call<{ tabs: Array<{ id: string; title: string }> }>('tabs.list', { sessionId, viewer: true })
+      expect(reads).toBe(1)
+      expect(listed.tabs.map((tab) => [tab.id, tab.title])).toEqual(tabs.map((id, index) => [id, index === 0 ? 'Alpha' : 'Bravo']))
+      // The agents' list reads nothing from Chromium.
+      reads = 0
+      await call('tabs.list', { sessionId })
+      expect(reads).toBe(0)
+      // A failed read: one attempt, and each tab keeps the title its page last reported.
+      failReads = true
+      reads = 0
+      const fallback = await call<{ tabs: Array<{ id: string; title: string }> }>('tabs.list', { sessionId, viewer: true })
+      expect(reads).toBe(1)
+      expect(fallback.tabs.map((tab) => tab.id)).toEqual(tabs)
+      expect(fallback.tabs.every((tab) => tab.title.length > 0)).toBe(true)
+    } finally {
+      owner.chrome.cdp.send = realSend
+    }
+    await call('session.close', { sessionId })
+  }, 120_000)
+
   it('the clipboard stays refused while any tab is held, through overlapping holds and a held tab closing', async () => {
     const opened = await call<{ session: BrowserSessionRecord; observation: BrowserObservation }>('session.open', { url: `${origin}/a`, independentTabs: true })
     const sessionId = opened.session.id

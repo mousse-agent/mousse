@@ -765,9 +765,17 @@ export class ManagedSession {
    * opened. Not an observation: nothing a model reads.
    */
   private async viewerTabList(): Promise<{ tabs: BrowserTab[] }> {
-    const titles = new Map<string, string>()
-    const infos = await this.requireChrome().cdp.send<{ targetInfos?: Array<{ targetId?: string; title?: string }> }>('Target.getTargets', {}, { timeoutMs: 5_000 }).catch(() => undefined)
-    for (const info of infos?.targetInfos ?? []) if (info.targetId && typeof info.title === 'string') titles.set(info.targetId, boundText(info.title, 512))
+    return this.viewerTabsWith(await readTargetTitles(this.requireChrome().cdp))
+  }
+
+  /**
+   * The tabs as a person watching sees them, with titles read once for the whole browser (`readTargetTitles`): a
+   * browser with independent tabs reads them once for all its lanes. Without a read (it failed), each tab's title is
+   * the one its page last reported, or the one agents are told.
+   */
+  viewerTabsWith(titles: ReadonlyMap<string, string> | undefined): { tabs: BrowserTab[] } {
+    this.requireChrome()
+    titles ??= new Map()
     return {
       tabs: [...this.tabs.values(), ...this.detachedTabs.values()].map((tab) => ({
         id: tab.publicId,
@@ -2841,6 +2849,15 @@ export class ManagedSession {
       for (const name of readdirSync(this.downloadDir)) rmSync(join(this.downloadDir, name), { recursive: true, force: true })
     } catch { /* quarantine cleanup is best effort */ }
   }
+}
+
+/** Each target's title as Chromium reports it now, bounded, by target id: one read for the whole browser (undefined when it failed). */
+export async function readTargetTitles(cdp: { send: LaunchedChrome['cdp']['send'] }, signal?: AbortSignal): Promise<Map<string, string> | undefined> {
+  const infos = await cdp.send<{ targetInfos?: Array<{ targetId?: string; title?: string }> }>('Target.getTargets', {}, { timeoutMs: 5_000, signal }).catch(() => undefined)
+  if (!infos?.targetInfos) return undefined
+  const titles = new Map<string, string>()
+  for (const info of infos.targetInfos) if (info.targetId && typeof info.title === 'string') titles.set(info.targetId, boundText(info.title, 512))
+  return titles
 }
 
 function waitForDelay(ms: number, signal: AbortSignal): Promise<void> {

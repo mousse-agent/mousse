@@ -12,7 +12,7 @@ import { readWorkspaceLock, WorkspaceLock } from '../lifecycle/lock'
 import { isProcessAlive } from '../lifecycle/process'
 import { ephemeralUserDataDir, workspaceLockPath, workspaceUserDataDir } from '../lifecycle/paths'
 import { optionalString, requiredId } from '../util'
-import { ManagedSession, type SessionConfig } from './Session'
+import { ManagedSession, readTargetTitles, type SessionConfig } from './Session'
 
 /** How long a page Chromium attached waits to be claimed by a lane before it is closed (Chromium's own first page). */
 const UNCLAIMED_PAGE_MS = 10_000
@@ -226,8 +226,16 @@ export class IndependentSession implements WorkerSession {
     switch (method) {
       case 'tabs.list': {
         for (const lane of this.lanes) this.indexLane(lane)
+        // A person's list reads the browser's titles once for every lane, not once per lane; nothing is kept after.
+        const titles = params.viewer === true && this.chrome ? await readTargetTitles(this.chrome.cdp, signal) : undefined
+        if (signal?.aborted) fail('cancelled', 'Browser session work cancelled')
         const lists = await Promise.all([...this.lanes].map(async (lane) => {
-          const listed = await lane.session.handle('tabs.list', params, signal) as { tabs: BrowserTab[] }
+          let listed: { tabs: BrowserTab[] }
+          if (params.viewer !== true) listed = await lane.session.handle('tabs.list', params, signal) as { tabs: BrowserTab[] }
+          else {
+            // A lane closing meanwhile shows no tabs rather than failing the whole list.
+            try { listed = lane.session.viewerTabsWith(titles) } catch { return [] }
+          }
           const record = lane.session.record()
           // Each tab says who holds it now, and the lease and generation its requests must carry.
           return listed.tabs.map((tab) => ({ ...tab, available: lane.session.tabAvailable(tab.id), lifecycle: record.lifecycle, controlLeaseId: record.controlLeaseId, generation: record.generation }))
