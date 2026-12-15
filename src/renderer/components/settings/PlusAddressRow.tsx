@@ -57,7 +57,7 @@ export function PlusAddressField({ status, read }: { status: NetEngineStatus | u
 
   return (
     <SettingsRow
-      title="Mousse Plus address"
+      title="Mousse ID address"
       anchor="labs-plus-address"
       htmlFor="labs-plus-address"
       description={

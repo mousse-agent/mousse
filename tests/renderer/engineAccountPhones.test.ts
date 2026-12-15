@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 /**
  * Settings → Devices, "Phones on your account" (account trust, design §8.3): the phones signed in to this computer's
- * Mousse Plus account, under the Plus card, and one non-blocking notice when a phone joins. The daemon is stubbed at
+ * Mousse ID account, under the Plus card, and one non-blocking notice when a phone joins. The daemon is stubbed at
  * `platformRequest`, answering a fake `netEngine.status`.
  */
 import { act, createElement } from 'react'
@@ -130,7 +130,7 @@ describe('Phones on your account', () => {
 
   it('says where phones come from when there are none', async () => {
     await mount(status({ state: 'active', phones: [] }))
-    expect(text()).toContain('Phones signed in to the same Mousse Plus account show up here.')
+    expect(text()).toContain('Phones signed in to the same Mousse ID account show up here.')
   })
 
   it('lists one phone with its platform and when it was last seen', async () => {
@@ -154,7 +154,7 @@ describe('Phones on your account', () => {
 
     const joined = { ...IPHONE, joinedAt: Date.now() }
     await change(status({ state: 'active', phones: [ANDROID, joined] }))
-    expect(toasts.map((t) => `${t.title}: ${t.message}`)).toEqual(['iPhone: New on your Plus account'])
+    expect(toasts.map((t) => `${t.title}: ${t.message}`)).toEqual(['iPhone: New on your Mousse ID account'])
     expect(toasts[0]?.action?.label).toBe('Show')
     expect(text()).toContain('iPhoneNew')
 
@@ -181,7 +181,7 @@ describe('the new-phone notice, app-wide', () => {
         for (const cb of changed) cb({})
         await vi.advanceTimersByTimeAsync(ACCOUNT_PHONE_READ_MS + 10)
       })
-      expect(toasts.map((t) => `${t.title}: ${t.message}`)).toEqual(['iPhone: New on your Plus account'])
+      expect(toasts.map((t) => `${t.title}: ${t.message}`)).toEqual(['iPhone: New on your Mousse ID account'])
     } finally {
       vi.useRealTimers()
     }

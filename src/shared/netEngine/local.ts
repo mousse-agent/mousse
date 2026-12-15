@@ -660,8 +660,10 @@ export interface NetEnginePlus {
   codeRejected?: boolean
   /** How the last sign-in ended: `approved`, `denied`, `expired`, `gone` (start again) or `unlinked`. */
   linkResult?: string
-  /** `active`, `past_due`, `cancelled` or `none`. */
+  /** The subscription's state: `active`, `past_due`, `cancelled` or `none`. The free plan is always `active`. */
   plan?: string
+  /** Which plan the account is on: `free`, or the id of a paid Plus plan. */
+  planId?: string
   periodEndsAt?: number
   /** When the allowances start again (Unix seconds). */
   usageResetsAt?: number

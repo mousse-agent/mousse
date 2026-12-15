@@ -25,7 +25,7 @@ Usage:
   mousse-cli control <subcommand>            Retired Control Protocol 2.0 command
   mousse-cli connections <subcommand>        Retired mobile pairing command
   mousse-cli login                           Retired Control Protocol 2.0 login
-  mousse-cli logout                          Retired Plus sign-out command
+  mousse-cli logout                          Retired Mousse ID sign-out command
   mousse-cli workspace --session <id>        Show authoritative thread workspace status
   mousse-cli publish --session <id> --target <branch>
   mousse-cli undo|redo --session <id>         Compensate the latest thread action

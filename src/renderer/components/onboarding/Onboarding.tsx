@@ -513,7 +513,7 @@ function PlusPhoneSection({ status, read }: { status?: NetEngineStatus; read: ()
   return (
     <section className="onb-section" aria-label="Use Mousse on your phone">
       <SectionHead title="Use Mousse on your phone">
-        Sign in to Mousse Plus to reach this computer from your phone, or pair it directly. You can also do this later in
+        Sign in to Mousse ID to reach this computer from your phone, or pair it directly. You can also do this later in
         Settings → Devices.
       </SectionHead>
       {status && <EnginePlusGroup status={status} read={read} />}
