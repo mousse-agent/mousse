@@ -5,6 +5,7 @@ import type { ThreadWorkspaceMetadata } from '../../shared/workspace'
 import { atomicWriteJsonSync } from '../data/AtomicFs'
 import { getMousseHomeDir } from '../data/paths'
 import { access, realpath, stat } from 'node:fs/promises'
+import { removeOwnedEntry, type RemoveOwnedResult } from '../data/removeOwnedEntry'
 import { BUILT_IN_EXCLUDES, ensureStoreRules, inHiddenStore, insideFolder, registerHiddenStore, runStoreGitAsync, type HiddenStore } from '../git/hiddenStore'
 import { repoProgramEnv } from '../git/repoPrograms'
 import { isUnsafeSnapshotRootAsync, SnapshotRefusedError } from '../actions/snapshots'
@@ -362,6 +363,16 @@ export function trashProjectStoreIfUnused(projectId: string, home = getMousseHom
 export function removeThreadSnapshots(threadId: string, home = getMousseHomeDir()): void {
   if (!STORAGE_IDENTITY.test(threadId)) return
   trashSnapshotFolder(join(home, 'thread-snapshots', threadId), `thread-${threadId}`, home)
+}
+
+/**
+ * Deletes the store of an incognito chat (`Thread.incognito`) at once instead of moving it to the trash, off the
+ * service's thread (a store holds many small files). A failure throws, so the delete tries again.
+ */
+export async function deleteThreadSnapshotsNow(threadId: string, home = getMousseHomeDir()): Promise<RemoveOwnedResult> {
+  if (!STORAGE_IDENTITY.test(threadId) || threadId === '.' || threadId === '..') return { result: 'absent' }
+  // Never outside Mousse's home, whatever links are on the way (`removeOwnedEntry`).
+  return removeOwnedEntry(home, join(home, 'thread-snapshots', threadId))
 }
 
 /** Deletes the stores that have waited in the trash for `SNAPSHOT_TRASH_QUIET_MS`. Returns what it deleted and what it kept. */

@@ -392,6 +392,11 @@ function limitMessage(limit: AgentExecutionLimit | undefined, overshoot?: number
   return 'This run reached one of its limits, so the next step was not sent.'
 }
 
+/** The folder a Pi entry whose state folder is `stateDir` runs a thread with no project in. */
+export function piChatFolder(stateDir: string, threadId: string): string {
+  return join(stateDir, 'chats', fingerprint(threadId).slice(0, 16))
+}
+
 function fingerprint(text: string): string {
   return createHash('sha256').update(text).digest('hex')
 }
@@ -1741,9 +1746,13 @@ export class PiRpcEngine implements ProviderAdapter {
 
   /** The folder a thread with no project runs in (`ProviderAdapter.standaloneWorkspace`), made when first asked for. */
   standaloneWorkspace(threadId: string): string {
-    const directory = join(this.options.stateDir, 'chats', fingerprint(threadId).slice(0, 16))
+    const directory = this.chatFolder(threadId)
     mkdirSync(directory, { recursive: true })
     return directory
+  }
+
+  private chatFolder(threadId: string): string {
+    return piChatFolder(this.options.stateDir, threadId)
   }
 
   async startTurn(input: TurnInput, sink: TurnSink, ctl: TurnControl, host: AdapterHost): Promise<TurnResult> {

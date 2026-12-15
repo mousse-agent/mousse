@@ -5,7 +5,7 @@
  * or its making. Its agents start no threads that would outlive it and no automations. Private threads made before it
  * are never touched.
  *
- * Rules of the issue covered here: 1, 2, 3, 4 (the provider's working folder is slice S2), 5 and 8. A delete with a
+ * Rules of the issue covered here: 1, 2, 3, 4 (what it leaves outside its folder: deletedThreadCopies.test.ts), 5 and 8. A delete with a
  * running turn and a question: threadDeleteRunning.test.ts. The window letting go when it shows the blank new chat:
  * guiIpcThreadRouting.test.ts and renderer/newChatLetsGoOfThread.test.ts.
  */

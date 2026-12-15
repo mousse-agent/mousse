@@ -182,7 +182,7 @@ import { randomUUID } from 'crypto'
 import { ThreadExpiryService } from './lifecycle/ThreadExpiryService'
 import { IncognitoThreadReaper, type IncognitoRootState } from './lifecycle/IncognitoThreadReaper'
 import { threadAncestors } from './secrets/threadAncestors'
-import { threadFolderExpired, threadFolderGoesForGood, threadFolderIncognitoRoot, threadFolderRoot } from './data/expiredThreads'
+import { threadFolderExpired, threadFolderGoesForGood, threadFolderIncognito, threadFolderIncognitoRoot, threadFolderRoot } from './data/expiredThreads'
 import { isThreadExpired } from '../shared/threadExpiry'
 import { DomainHandlerRegistry, DomainRpcError } from './protocol/domainRegistry'
 import type { ThreadRouterPort } from './protocol/threadRouterPort'
@@ -219,6 +219,8 @@ import { settleThreadMutationOwnership } from './queue/ThreadExecutionLease'
 import { currentLifecycleOperation, type TaskLifecycleRecord } from '../shared/resourceLifecycle'
 import { UndoRetentionSweeper } from './actions/UndoRetentionSweeper'
 import { releaseThreadSnapshots } from './actions/SnapshotRefReleaseService'
+import { removeThreadAttachments } from './bridge/routed/threadFiles'
+import { forgetThreadText } from './run/forgetThreadText'
 import { PullRequestWatchService, type PullRequestWatchRead, type PullRequestWatchUpdate } from './git/PullRequestWatchService'
 import { ThreadEventTriggers } from './automations/threadEventTriggers'
 import { buildAutomationIndex, mergeRemoteAutomations } from './automations/AutomationIndex'
@@ -275,6 +277,19 @@ function containsProfileBusy(error: unknown): boolean {
   )
     return true
   return error instanceof AggregateError && error.errors.some(containsProfileBusy)
+}
+
+/** A copy a purge pass could not remove (`MmsProfileServices.releaseDeletedThreadCopies`), and why. */
+interface LeftBehind { what: string; error: unknown }
+
+/**
+ * One error for what a purge pass could not remove, naming each part. It keeps the first file system code it was given,
+ * so a locked or protected file is reported as one (`resource_purge_io_error`) and the pass is tried again.
+ */
+function leftBehindError(left: readonly LeftBehind[]): Error {
+  const code = left.map(({ error }) => (error as { code?: unknown } | null)?.code).find((value): value is string => typeof value === 'string' && /^E[A-Z]+$/.test(value))
+  const parts = left.map(({ what, error }) => `${what}: ${error instanceof Error ? error.message : String(error)}`).join('; ')
+  return Object.assign(new Error(`What a deleted thread left could not all be removed yet; the delete will try again. ${parts}`), code ? { code } : {})
 }
 
 /** Why a piece of work keeps a delete from going ahead (`MmsProfileServices.deleteGuard`). */
@@ -2051,17 +2066,23 @@ export class MmsProfileServices {
       quiesceDisk: () => deleteStep('quiesceDisk', () => { this.threads.quiesceAllThreadStorage(); return this.storageUsage.pause() }),
       quiesceThreadStorage: (location) => this.threads.quiesceThreadStorage(location),
       beforePurgeRemoval: async (record) => {
+        // Every pass, the first and each resumed one, runs this after the purge became final and before anything of the
+        // threads' folders goes. Doing it again is harmless; a failure (a file another process holds) stops the pass, so
+        // the purge resumes and tries again instead of leaving a copy behind for good.
+        const left: LeftBehind[] = []
+        // What a deleted thread left outside its folder goes with every delete, also one that keeps its work (issue #3164).
+        for (const taskId of record.purge?.ownedTaskIds ?? [record.taskId]) left.push(...await this.releaseDeletedThreadCopies(taskId))
         // A delete that keeps the thread's work keeps its snapshots too: nothing is released, and no store is collected.
-        if (record.purge?.keptWork) return
-        const owned = this.lifecycleOwnedTasks(record.taskId)
-        // What a deleted thread holds in a snapshot store goes on every pass, while the receipts that name it still exist.
-        // Releasing again is harmless; a failure (a file another process holds) stops the pass, so the purge resumes and
-        // tries again instead of leaving the refs or the store behind for good.
-        const failures: string[] = []
-        for (const task of owned) {
-          try { await releaseThreadSnapshots(task.location, undefined, { discardAuthorized: Boolean(record.purge?.discardAuthorized) }) } catch (error) { failures.push(`${task.taskId}: ${error instanceof Error ? error.message : String(error)}`) }
+        // Otherwise what a deleted thread holds in a snapshot store goes, while the receipts that name it still exist. An
+        // incognito chat's own store is deleted at once instead of waiting in the trash.
+        if (!record.purge?.keptWork) {
+          const incognito = threadFolderIncognito(record.location)
+          for (const task of this.lifecycleOwnedTasks(record.taskId)) {
+            const removeNow = incognito || threadFolderIncognito(task.location)
+            try { await releaseThreadSnapshots(task.location, undefined, { discardAuthorized: Boolean(record.purge?.discardAuthorized), ...(removeNow ? { removeNow } : {}) }) } catch (error) { left.push({ what: `${task.taskId} snapshots`, error }) }
+          }
         }
-        if (failures.length) throw new Error(`The snapshots of a deleted thread could not be released yet; the delete will try again. ${failures.join('; ')}`)
+        if (left.length) throw leftBehindError(left)
       },
       projectPurged: async (record) => {
         // A permanent delete freed space.
@@ -2475,6 +2496,32 @@ export class MmsProfileServices {
     return this.requests.waitForIdle(Math.max(1, Math.round(budgetMs)), (label, scope) =>
       !LIFECYCLE_EXEMPT_METHODS.has(label.replace(/^rpc:/, ''))
       && (guard ??= this.deleteGuard([threadId], { removesWork: options.keepWork === false }))(scope) !== undefined)
+  }
+
+  /**
+   * Removes the copies of a thread deleted for good that live outside its folder (issue #3164): the folder each agent
+   * worked in while it had no project (`Harness.releaseStandaloneWorkspaces`), the copies of files attached to it
+   * (`removeThreadAttachments`), and the text the run database kept of it: its effects (`EffectOutbox.forgetThread`), and
+   * its subagents' results, notices and fork records (`forgetThreadText`).
+   * Returns what could not be removed; each part is tried whatever the others did.
+   */
+  private async releaseDeletedThreadCopies(taskId: string): Promise<LeftBehind[]> {
+    const left: LeftBehind[] = []
+    const remove = async (what: string, work: () => unknown): Promise<void> => {
+      try { await work() } catch (error) { left.push({ what: `${taskId} ${what}`, error }) }
+    }
+    await remove('working folder', () => {
+      if (!this.harnessImpl) throw new Error('Providers are not ready yet')
+      return this.harnessImpl.releaseStandaloneWorkspaces(taskId)
+    })
+    await remove('attached files', async () => {
+      const removed = await removeThreadAttachments(taskId)
+      // A link on the way to them is never followed; it does not clear by trying again, so the delete goes on.
+      if (removed.result === 'refused') console.warn('a deleted thread\'s attached files were left: a link is on their way', { threadId: taskId, reason: removed.reason })
+    })
+    await remove('message text', () => this.runEngine.outbox.forgetThread(taskId))
+    await remove('task results, notices and fork records', () => forgetThreadText(this.runEngine.store, taskId))
+    return left
   }
 
   private lifecycleOwnedTasks(taskId: string): TaskLifecycleRecord[] {
