@@ -897,8 +897,12 @@ export class ViewerCaptures {
     if (capture.settle) clearTimeout(capture.settle)
     capture.settle = setTimeout(() => {
       capture.settle = undefined
+      if (!capture.watchers.size || this.captures.get(capture.info.cdpSessionId) !== capture) return
+      // A picture of another address or page (the page moved since) never stands for this one.
+      const latest = capture.latest
+      const elsewhere = latest?.navigation !== undefined && (latest.navigation.url !== capture.info.url || latest.navigation.page !== capture.info.page)
       // Still held pictures: the page may still change; it is pictured when a watcher takes one.
-      if (capture.held.length || capture.latest?.sharp || !capture.watchers.size || this.captures.get(capture.info.cdpSessionId) !== capture) return
+      if (!elsewhere && (capture.held.length || latest?.sharp)) return
       // A still (or a check) under way was taken before this: this one is taken after it.
       if (capture.settling) capture.stillAgain = true
       else this.settleWith(capture, () => this.takeStill(capture))
