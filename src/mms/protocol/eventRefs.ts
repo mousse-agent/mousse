@@ -81,8 +81,8 @@ export const PROTOCOL_EVENT_REFS = Object.freeze({
   'bots.tell': BOT_RULE,
   // ---------------------------------------------------------------- automations
   'scheduled.updated': { keys: 'routed', jobs: ['jobs[].id'] },
-  'scheduled.status': KEYS,
-  'scheduled.runEnded': KEYS,
+  'scheduled.status': { keys: 'routed', jobs: ['status.activeJobId', 'status.activeJobIds[]'] },
+  'scheduled.runEnded': { keys: 'routed', jobs: ['jobId'] },
   // ---------------------------------------------------------------- the computer and the app
   'net.updated': KEYS,
   'settings.changed': KEYS,
