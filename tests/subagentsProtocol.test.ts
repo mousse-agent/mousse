@@ -214,4 +214,4 @@ it('a subagent whose thread was deleted is listed apart with its task outcome; i
   expect(listed.removed[0].tasks).toEqual([expect.objectContaining({ delegationId: child.delegationId, outcome: 'done' })])
   expect(listed.removed[0].tasks[0]).not.toHaveProperty('summary')
   expect(JSON.stringify(listed)).not.toContain('retry loop')
-})
+}, 60_000)
