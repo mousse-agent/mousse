@@ -7,6 +7,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - The sidebar's Working section resizes on hover only when it holds more threads than it shows at rest, grows instead of shrinking when hovered, shrinks only as far as a short list needs, and slides smoothly both ways.
+- Settings, Devices lists the phones signed in to your Mousse Plus account, and tells you when a new one joins.
 - A message with a file or thread link sent to a thread on another computer no longer shows twice in the chat.
 - The old Mousse ID networking is removed, with its hosted relay, phone sign-in, phone direct path, Spaces route and `net plus` commands. Mousse Plus covers it.
 - Mousse ID is gone from the app: the sidebar, setup and Settings show only Mousse Plus.

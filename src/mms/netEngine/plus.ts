@@ -1,5 +1,6 @@
 import { NetError } from '../../shared/net'
 import type {
+  NetEngineAccount,
   NetEnginePlus,
   NetEngineRelayClass,
   NetEngineRemoval,
@@ -8,6 +9,7 @@ import type {
 } from '../../shared/netEngine/local'
 import { helperCode } from './helper/appChannel'
 import type { EngineHelper } from './helper/connections'
+import { EngineAccount } from './account'
 import { engineLimits } from './limits'
 import { DEFAULT_PLUS_WEB_ORIGIN } from './plusAddress'
 import { PLUS_CODE_REJECTED } from '../../shared/netEngine/plusLink'
@@ -179,8 +181,12 @@ export class EnginePlus {
   private asks: NetEngineRemovalAsk[] = []
   private helper?: EngineHelper
   private off?: () => void
+  /** Phones on the Plus account (account trust); read again when Plus links or unlinks. */
+  readonly account: EngineAccount
 
-  constructor(private readonly changed: () => void) {}
+  constructor(private readonly changed: () => void) {
+    this.account = new EngineAccount(changed)
+  }
 
   /** A helper said hello: nothing the last one said stands; read its state, and follow its events. */
   attach(helper: EngineHelper): void {
@@ -192,6 +198,7 @@ export class EnginePlus {
     this.codeRejected = false
     this.removals = new Map()
     this.asks = []
+    this.account.attach(helper)
     this.off = helper.onEvent((event) => this.event(event))
     if (enginePlusOn()) void this.read(helper, 'plus.status', (reply) => this.status(reply))
     void this.read(helper, 'removal.list', (reply) => this.list(reply))
@@ -221,6 +228,7 @@ export class EnginePlus {
     plus?: NetEnginePlus
     removals?: NetEngineRemoval[]
     removalAsks?: NetEngineRemovalAsk[]
+    account?: NetEngineAccount
   } {
     const named = <T extends { host: string }>(item: T): T => {
       const hostName = nameOf(item.host)
@@ -229,7 +237,8 @@ export class EnginePlus {
     return {
       ...(this.plus && enginePlusOn() ? { plus: this.plus } : {}),
       ...(this.removals.size ? { removals: [...this.removals.values()].map(named) } : {}),
-      ...(this.asks.length ? { removalAsks: this.asks.map(named) } : {})
+      ...(this.asks.length ? { removalAsks: this.asks.map(named) } : {}),
+      ...this.account.view()
     }
   }
 
@@ -238,6 +247,7 @@ export class EnginePlus {
     const usage = obj(reply.usage)
     const link = obj(reply.link)
     const relay = this.relay
+    const wasLinked = this.plus?.linked
     this.origin = originOf(str(reply.url)) ?? this.origin
     this.plus = {
       configured: reply.configured !== false,
@@ -255,6 +265,7 @@ export class EnginePlus {
       ...(num(reply.unreachable_since) ? { unreachableSince: num(reply.unreachable_since) } : {}),
       ...(relay ? { relay } : {})
     }
+    if (wasLinked !== undefined && wasLinked !== this.plus.linked) this.account.plusLinkChanged()
     this.changed()
   }
 
