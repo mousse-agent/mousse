@@ -308,7 +308,7 @@ function BrowserWebview({ tab, openerOrigin, profileId, active, agentBound, park
     }
 
     const readNav = (): WebviewNavState =>
-      withWebview(
+      withWebview<WebviewNavState>(
         webview,
         (wv) => ({
           googleSignInOrigin,
