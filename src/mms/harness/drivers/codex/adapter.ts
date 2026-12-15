@@ -263,6 +263,7 @@ export class CodexAdapter implements ProviderAdapter {
       signal: input.signal,
       turnPreamble: host.bridge?.turnPreamble || undefined,
       history,
+      ...(input.persist === false ? { persist: false as const } : {}),
       // SPEC §15.2/§15.3: the Mousse MCP server in the thread's config, the session instructions as
       // developer instructions.
       mcp: host.bridge?.mcp ?? null,

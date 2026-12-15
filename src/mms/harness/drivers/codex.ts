@@ -396,6 +396,8 @@ export function codexDriver(options: CodexDriverOptions): HarnessDriver {
     // test saw nothing sent with it). Never written to the home's config.toml.
     telemetryOff: () => ({ args: ['-c', 'analytics.enabled=false'] }),
     decodeConfig: decodeCodexConfig,
+    // Its turns run on ephemeral threads, and Codex deletes a deleted thread's own (`thread/delete`).
+    incognito: true,
     // The user's own Codex (the built-in entry), an added entry's service, and a managed entry's.
     standaloneWorkspaces: ({ profileHome, stateDir }, threadId) => [codexProviderDir(profileHome), stateDir, managedCodexDir(stateDir)].map((base) => threadWorkspaceFolder(base, threadId)),
     caps: () => CODEX_CAPS,
@@ -440,7 +442,7 @@ export function codexDriver(options: CodexDriverOptions): HarnessDriver {
   }
 
   /** What every Codex runtime does with its service: turns, listings, usage, refresh. */
-  function serviceRuntime(service: CodexProviderService): Pick<DriverRuntime, 'adapter' | 'configured' | 'configuredProvider' | 'llmProvider' | 'models' | 'modelsRefreshedAt' | 'usage' | 'useLimitReset' | 'usageProxyKey' | 'permissionLimits' | 'refreshModels' | 'forgetConversation' | 'compactConversation' | 'oneShotTransport' | 'releaseExecutable' | 'holdExecutable' | 'modelRoute' | 'modelRouteChanged' | 'warm'> {
+  function serviceRuntime(service: CodexProviderService): Pick<DriverRuntime, 'adapter' | 'configured' | 'configuredProvider' | 'llmProvider' | 'models' | 'modelsRefreshedAt' | 'usage' | 'useLimitReset' | 'usageProxyKey' | 'permissionLimits' | 'refreshModels' | 'forgetConversation' | 'forgetThread' | 'compactConversation' | 'oneShotTransport' | 'releaseExecutable' | 'holdExecutable' | 'modelRoute' | 'modelRouteChanged' | 'warm'> {
     return {
       adapter: new CodexAdapter(() => service),
       configured: () => service.configured(),
@@ -458,6 +460,7 @@ export function codexDriver(options: CodexDriverOptions): HarnessDriver {
         await service.refreshModels()
       },
       forgetConversation: (threadId) => service.forgetConversation(threadId),
+      forgetThread: (threadId, sessionIds) => service.forgetThread(threadId, sessionIds),
       // Codex compacts with no focus of its own.
       compactConversation: (request) => service.compactConversation(request.threadId, request.history, request.instanceId, request.signal),
       oneShotTransport: (spec) => service.oneShotTransport(spec),

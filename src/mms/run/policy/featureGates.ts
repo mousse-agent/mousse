@@ -51,7 +51,7 @@ export interface SubagentRefusal {
    * `shared_unsupported_for_provider`: the target cannot run a read-only child (leave `readOnly` out).
    * `read_only_caller_requires_shared`: the caller is itself read-only, so its children must be too.
    */
-  code: 'shared_unsupported_for_provider' | 'read_only_caller_requires_shared'
+  code: 'shared_unsupported_for_provider' | 'read_only_caller_requires_shared' | 'incognito_agent_unsupported'
   message: string
 }
 

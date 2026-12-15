@@ -206,6 +206,12 @@ export interface InstanceSnapshot {
   instanceId: string
   driver: HarnessDriverKind
   displayName: string
+  /**
+   * An incognito chat may run on this entry: its agent keeps the chat's session out of its own storage, or Mousse removes
+   * what it keeps with the chat. False for an agent with history of its own Mousse cannot delete (OpenCode, Grok Build,
+   * ACP agents, Antigravity): the service refuses an incognito chat on it. Absent on older services.
+   */
+  incognito?: boolean
   /** The instance on the user's own setup (`claude`, `codex`, `antigravity`, `pi:<id>`); removable like any other. */
   builtIn: boolean
   scope: ProviderScope

@@ -321,6 +321,8 @@ export function claudeCodeDriver(options: ClaudeCodeDriverOptions = {}): Harness
     // telemetry, and error reports.
     telemetryOff: () => ({ env: { DISABLE_TELEMETRY: '1', DISABLE_ERROR_REPORTING: '1' } }),
     telemetryDocs: 'https://code.claude.com/docs/en/data-usage',
+    // Its turns keep no transcript (`persistSession: false`), and its transcripts go with a deleted thread.
+    incognito: true,
     // The profile's own Claude service (the built-in entry), and an entry's own service.
     standaloneWorkspaces: ({ profileHome, stateDir }, threadId) => [claudeSubscriptionDir(profileHome), stateDir].map((base) => threadWorkspaceFolder(base, threadId)),
     decodeConfig: (raw, instanceId) => {
@@ -663,6 +665,7 @@ export function claudeCodeDriver(options: ClaudeCodeDriverOptions = {}): Harness
         signOut: privateHome ? signOutOfHome : () => service.logout(),
         warm: (threadId) => service.warm(threadId),
         forgetConversation: (threadId) => service.forgetConversation(threadId),
+        forgetThread: (threadId, sessionIds) => service.forgetThread(threadId, sessionIds),
         compactConversation: (request) => service.compactConversation(request.threadId, request.history, request.instanceId, request.focus, request.signal, { cacheCold: request.cacheCold === true }),
         oneShotTransport: (spec) => service.oneShotTransport(spec),
         setLiveHost: (host) => service.setLiveHost(host),

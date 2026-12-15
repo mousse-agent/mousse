@@ -325,6 +325,13 @@ export interface HarnessGateway {
    * (a runtime compaction whose result Mousse did not take).
    */
   forgetConversation(request: { threadId: string; instanceId: string }): void
+  /**
+   * The thread was deleted for good (issue #683): each instance it ran on forgets it and removes what its agent kept
+   * of the sessions `refs` name (`DriverRuntime.forgetThread`). Throws, naming each instance, when one could not.
+   */
+  forgetDeletedThread?(threadId: string, refs: readonly ProviderRef[]): Promise<void>
+  /** Whether an incognito chat may run on an instance of `driver` (`HarnessDriver.incognito`). */
+  runsIncognito?(driver: string): boolean
   /** A turn on `instanceId` is being set up: its runtime starts what the turn will need (`DriverRuntime.warm`). */
   warm(instanceId: string, threadId?: string): void
   /** Where runtimes with live processes per thread report (every instance's, now and later). */
@@ -2476,6 +2483,48 @@ export class Harness implements HarnessGateway {
     this.recordOrUndefined(request.instanceId)?.runtime.forgetConversation?.(request.threadId)
   }
 
+  /**
+   * Only the instances the thread's runs recorded (`refs`; a ref from before instances is mapped by its provider), each
+   * with the session ids of its runs: an instance the thread never ran on holds nothing of it, and its runtime is not built
+   * for nothing. An instance whose runtime cannot be built (removed since, or this build cannot run it) is skipped, said
+   * once: nothing here can reach what it kept.
+   */
+  runsIncognito(driver: string): boolean {
+    return this.drivers.get(driver as HarnessDriverKind)?.incognito === true
+  }
+
+  async forgetDeletedThread(threadId: string, refs: readonly ProviderRef[]): Promise<void> {
+    const sessions = new Map<string, Set<string>>()
+    for (const ref of refs) {
+      let instanceId = ref.instanceId
+      if (!instanceId) {
+        try { instanceId = this.instanceMap.instanceIdOf({ llmProvider: ref.provider }) } catch { continue }
+      }
+      if (!instanceId) continue
+      const ids = sessions.get(instanceId) ?? new Set<string>()
+      if (ref.sessionId) ids.add(ref.sessionId)
+      sessions.set(instanceId, ids)
+    }
+    const left: string[] = []
+    let code: string | undefined
+    for (const [instanceId, ids] of sessions) {
+      const runtime = this.recordOrUndefined(instanceId)?.runtime
+      if (!runtime) {
+        console.warn('what a deleted thread left on a provider entry that cannot start was left', { instanceId, sessions: ids.size })
+        continue
+      }
+      try {
+        if (runtime.forgetThread) await runtime.forgetThread(threadId, [...ids])
+        else runtime.forgetConversation?.(threadId)
+      } catch (error) {
+        left.push(`${instanceId}: ${errorText(error)}`)
+        const failed = (error as { code?: unknown } | null)?.code
+        if (typeof failed === 'string' && /^E[A-Z]+$/.test(failed)) code ??= failed
+      }
+    }
+    if (left.length) throw Object.assign(new Error(`The agents' sessions of a deleted thread could not all be removed yet (${left.join('; ')}).`), code ? { code } : {})
+  }
+
   warm(instanceId: string, threadId?: string): void {
     try {
       this.recordOrUndefined(instanceId)?.runtime.warm?.(threadId)
@@ -3180,6 +3229,7 @@ export class Harness implements HarnessGateway {
       ...(rollback ? { rollback } : {}),
       ...(shown?.binary ? { binary: shown.binary } : {}),
       caps: driver.caps(config, shown?.binary?.version, this.currentFacts(instanceId), instanceId),
+      incognito: driver.incognito === true,
       ...this.toolControlReasonView(driver, config, shown?.binary?.version, instanceId),
       ...(limits ? { permissionLimits: limits } : {}),
       ...(cacheHour ? { promptCacheHour: cacheHour } : {}),

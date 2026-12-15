@@ -477,7 +477,7 @@ import {
   userMessage,
   type NativeMessageCheckpoint
 } from './nativeContext'
-import { INCOGNITO_LAUNCH_REFUSAL } from '../lifecycle/IncognitoThreadReaper'
+import { INCOGNITO_AGENT_CODE, INCOGNITO_AGENT_REFUSAL, INCOGNITO_LAUNCH_REFUSAL } from '../lifecycle/IncognitoThreadReaper'
 import { isIncognitoThread, isLocalOnlyThread, ownBotOf, sideChatsOf, subagentDescendants } from '../../shared/threadLineage'
 import { isThreadExpired } from '../../shared/threadExpiry'
 import { ComputerUseDriver } from '../computerUse/ComputerUseDriver'
@@ -10068,6 +10068,9 @@ export class OrchestratorService extends EventEmitter {
       // An unresolvable target fails loudly when the child is created, as before.
       return null
     }
+    // A subagent of an incognito chat is incognito too: it is not made on an agent that would keep its history.
+    if (this.isIncognito(parentThreadId) && !this.harness.runsIncognito?.(target.driver))
+      return { started: false as const, code: INCOGNITO_AGENT_CODE, message: INCOGNITO_AGENT_REFUSAL }
     const answer = await this.targetPreflight(target, readOnly, this.sharedWorkspaceOf(parentThreadId)?.path ?? null)
     if (!answer) return null
     return isSubagentRefusal(answer) ? { started: false as const, ...answer } : { notice: answer.notice }
@@ -18576,6 +18579,10 @@ export class OrchestratorService extends EventEmitter {
         purpose: 'turn',
         scope: this.threadScope(session.threadId)
       })
+      // An incognito chat, and its subagents and side chats, run only on an agent that keeps the chat's session out of
+      // its own storage or whose copy Mousse removes with the chat (`HarnessDriver.incognito`).
+      if (this.isIncognito(session.threadId) && !this.harness.runsIncognito?.(instance.driver))
+        throw new AppError({ code: INCOGNITO_AGENT_CODE, message: INCOGNITO_AGENT_REFUSAL, errorInfo: { category: 'unavailable', retryable: false } })
       promptCacheInstanceId = instance.instanceId
       // Issue #142: a read-only child is checked on every turn, not only when it was created. Its
       // provider may have been switched, or the user's setup changed, since then. A binding written after the session
@@ -18671,6 +18678,8 @@ export class OrchestratorService extends EventEmitter {
         // A branch forked for this very turn holds the parent's history: it stays trusted even when
         // planning failed after it was made.
         ...(planning.failed && !planning.nativeFork ? { handoffUnplanned: true } : {}),
+        // An incognito chat's session is kept in memory only, where the runtime can.
+        ...(this.isIncognito(session.threadId) ? { persist: false as const } : {}),
         signal: turn.abort.signal
       }
       // Every drain is remembered under its own token until the provider has accepted the text, so a drain

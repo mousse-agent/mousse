@@ -63,6 +63,8 @@ import { refusalText, type RefusalCode } from '../../run/mcp/appTools/refusal'
 import { mcpServersLine } from '../../run/mcp/appTools/threadCatalogue'
 import { neutralToolIdempotent, neutralToolsOf } from '../../../shared/harness/tools'
 import { sendWithPreparedImages } from '../steerImages'
+import { SESSION_ID } from '../sessionFiles'
+import { removeOwnedEntry } from '../../data/removeOwnedEntry'
 
 /**
  * The Pi RPC engine (PR 2 §4): each thread of a `pi:*` instance runs on its own Pi process
@@ -879,6 +881,30 @@ export class PiRpcEngine implements ProviderAdapter {
     if (!this.saved()[threadId]?.pendingFork) this.save(threadId, undefined)
     const thread = this.threads.get(threadId)
     if (thread && !thread.turn) void this.kill(thread)
+  }
+
+  /**
+   * The thread was deleted for good (`DriverRuntime.forgetThread`): its process ends, its record goes from
+   * `threads.json`, and the session files of `sessionIds` and the one it saved go from this entry's `sessions` folder,
+   * each by `removeOwnedEntry` inside the entry's state folder. A session another thread names stays. A failure that can
+   * clear (a file in use) throws, so the delete tries again.
+   */
+  async forgetThread(threadId: string, sessionIds: readonly string[]): Promise<void> {
+    const all = this.saved()
+    const ids = new Set(sessionIds.filter((id) => SESSION_ID.test(id)))
+    const own = all[threadId]?.sessionId
+    if (own && SESSION_ID.test(own)) ids.add(own)
+    for (const [other, entry] of Object.entries(all)) if (other !== threadId && entry.sessionId) ids.delete(entry.sessionId)
+    for (const [other, thread] of this.threads) if (other !== threadId && thread.sessionId && !thread.dead) ids.delete(thread.sessionId)
+    const thread = this.threads.get(threadId)
+    if (thread) await within(this.kill(thread), CLEANUP_DEADLINE_MS)
+    if (all[threadId]) this.save(threadId, undefined)
+    for (const id of ids) {
+      const file = sessionFileOf(this.sessionsDir, id)
+      if (!file) continue
+      const removed = await removeOwnedEntry(this.options.stateDir, file)
+      if (removed.result === 'refused') console.warn('a Pi session of a deleted thread was left: a link is on its way', { reason: removed.reason })
+    }
   }
 
   /**

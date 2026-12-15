@@ -1,6 +1,6 @@
 import { EventEmitter, getEventListeners } from 'node:events'
 import { createInterface } from 'node:readline'
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { createServer } from 'node:http'
 import { join } from 'node:path'
@@ -651,7 +651,7 @@ describe('CodexProviderService options (managed Codex)', () => {
   type Turn = { status: 'completed' | 'failed'; error?: unknown }
 
   /** A server that runs turns: threads answer with `provider`, every turn ends as `turn` says. */
-  function turnServer(options: { provider?: (method: string) => string; turn?: () => Turn | null; compact?: () => Turn | 'unknown'; resume?: 'missing' | 'another'; beforeOpen?: (message: Message) => boolean; account?: (launchIndex: number) => Reply; authStatus?: (launchIndex: number) => Reply; authStore?: string | ((launch: number) => string); unsubscribe?: (message: Message) => Reply | undefined } = {}) {
+  function turnServer(options: { provider?: (method: string) => string; turn?: () => Turn | null; compact?: () => Turn | 'unknown'; resume?: 'missing' | 'another'; beforeOpen?: (message: Message) => boolean; account?: (launchIndex: number) => Reply; authStatus?: (launchIndex: number) => Reply; authStore?: string | ((launch: number) => string); unsubscribe?: (message: Message) => Reply | undefined; other?: (message: Message) => Reply | undefined } = {}) {
     let threads = 0
     const server = scriptedServer((message, launchIndex) => {
       const method = message.method!
@@ -687,7 +687,7 @@ describe('CodexProviderService options (managed Codex)', () => {
       }
       if (method === 'thread/unsubscribe' && options.unsubscribe) return options.unsubscribe(message)
       if (method === 'thread/list') return { error: { code: -32601, message: 'unknown method' } }
-      return { result: {} }
+      return options.other?.(message) ?? { result: {} }
     })
     return { ...server, requests: (method: string) => server.messages.filter((message) => message.method === method) }
   }
@@ -708,6 +708,74 @@ describe('CodexProviderService options (managed Codex)', () => {
 
   const chat = (service: CodexProviderService, patch: Record<string, unknown> = {}) =>
     service.chat({ threadId: 't', cwd: home, model: 'gpt-x', prompt: 'hi', onText: () => {}, ...patch })
+
+  it('starts an incognito chat\'s Codex thread ephemeral, kept in Codex\'s memory only; an ordinary one is not', async () => {
+    const server = turnServer({ provider: () => MANAGED })
+    const service = managed(server)
+    await chat(service, { persist: false })
+    await chat(service, { threadId: 'u' })
+    expect(server.requests('thread/start').map((message) => (message.params as { ephemeral?: boolean }).ephemeral)).toEqual([true, undefined])
+  })
+
+  it('asks Codex to delete each Codex thread a deleted thread ran on, and forgets it; another thread\'s stays', async () => {
+    const server = turnServer({ provider: () => MANAGED })
+    const service = managed(server)
+    await chat(service)
+    service.commitConversation('t', 'h')
+    await chat(service, { threadId: 'u' })
+    service.commitConversation('u', 'h')
+    await service.forgetThread('t', ['thr-earlier'])
+    expect(server.requests('thread/delete').map((message) => (message.params as { threadId: string }).threadId).sort()).toEqual(['thr-1', 'thr-earlier'])
+    // Mousse's own record of it goes too; the other thread's stays.
+    expect(Object.keys((JSON.parse(readFileSync(join(home, 'harness', 'codex-2', 'settings.json'), 'utf8')) as { threads: object }).threads)).toEqual(['u'])
+    // Forgotten: its next turn starts a new Codex thread. The other thread's goes on in its own.
+    await chat(service, { history: 'h' })
+    expect(server.requests('thread/start')).toHaveLength(3)
+    await chat(service, { threadId: 'u', history: 'h' })
+    expect(server.requests('thread/start')).toHaveLength(3)
+  })
+
+  // Codex answers an unknown method as its request parser does (0.177: `-32600`, `unknown variant`), older ones `-32601`;
+  // any other refusal does not clear by trying again either. The session files go all the same, and the delete ends.
+  it.each([
+    ['an unknown method, as Codex 0.177 says it', { code: -32600, message: 'Invalid request: unknown variant `thread/delete`, expected one of `initialize`' }],
+    ['an unknown method, as JSON-RPC says it', { code: -32601, message: 'unknown method' }],
+    ['another refusal', { code: -32600, message: 'cannot delete thread while attached thread thr-2 exists' }]
+  ])('removes a deleted thread\'s session files itself when Codex answers %s', async (_kind, error) => {
+    const server = turnServer({ provider: () => MANAGED, other: (message) => (message.method === 'thread/delete' ? { error } : undefined) })
+    const service = managed(server)
+    await chat(service)
+    const day = join(service.codexHome(), 'sessions', '2026', '12', '15')
+    mkdirSync(day, { recursive: true })
+    writeFileSync(join(day, 'rollout-2026-12-15T10-00-00-thr-1.jsonl'), 'what the person wrote')
+    writeFileSync(join(day, 'rollout-2026-12-15T10-00-01-thr-9.jsonl'), 'what the person wrote')
+    await service.forgetThread('t', [])
+    expect(server.requests('thread/delete')).toHaveLength(1)
+    expect(readdirSync(day)).toEqual(['rollout-2026-12-15T10-00-01-thr-9.jsonl'])
+  })
+
+  it('takes an incognito chat\'s ephemeral Codex thread, which Codex never wrote, for gone', async () => {
+    const server = turnServer({ provider: () => MANAGED, other: (message) => (message.method === 'thread/delete' ? { error: { code: -32600, message: 'thread is not persisted and cannot be deleted: thr-1' } } : undefined) })
+    const service = managed(server)
+    await chat(service, { persist: false })
+    const warn = vi.spyOn(console, 'warn')
+    await expect(service.forgetThread('t', [])).resolves.toBeUndefined()
+    expect(server.requests('thread/delete')).toHaveLength(1)
+    // Not a refusal to report: there is nothing on disk to remove.
+    expect(warn.mock.calls.filter(([text]) => String(text).includes('did not delete'))).toEqual([])
+    warn.mockRestore()
+  })
+
+  it('starts an incognito chat a new ephemeral Codex thread, with the history, where an ordinary one would fork its loaded thread', async () => {
+    const server = turnServer({ provider: () => MANAGED })
+    const service = managed(server)
+    await chat(service, { persist: false, mcp: { url: 'http://127.0.0.1:9/mcp', token: 'tok-a' } })
+    service.commitConversation('t', 'h')
+    // Another MCP token on the loaded thread: an ordinary thread forks it (`allRoutes`); an ephemeral one has no rollout to fork.
+    await chat(service, { persist: false, history: 'h', mcp: { url: 'http://127.0.0.1:9/mcp', token: 'tok-b' } })
+    expect(server.requests('thread/fork')).toHaveLength(0)
+    expect(server.requests('thread/start').map((message) => (message.params as { ephemeral?: boolean }).ephemeral)).toEqual([true, true])
+  })
 
   /** Start, then fork (another MCP token on the loaded thread), then resume (a new process). */
   async function allRoutes(service: CodexProviderService, server: ReturnType<typeof turnServer>): Promise<void> {

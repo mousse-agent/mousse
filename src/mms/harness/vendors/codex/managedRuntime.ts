@@ -509,6 +509,7 @@ export function createManagedCodexRuntime(context: DriverContext, deps: ManagedC
       await stopProcesses()
     },
     forgetConversation: (threadId) => codex.forgetConversation(threadId),
+    forgetThread: (threadId, sessionIds) => codex.forgetThread(threadId, sessionIds),
     warm: () => codex.warm(),
     compactConversation: (request) => codex.compactConversation(request.threadId, request.history, request.instanceId, request.signal),
     oneShotTransport: (spec) => route() ? codex.oneShotTransport(spec) : {

@@ -172,6 +172,13 @@ export interface TurnInput {
    */
   session?: 'thread' | 'ephemeral'
   /**
+   * `false`: an incognito chat's turn (`Thread.incognito`). A runtime that can keep its session in memory only does so
+   * and writes none of it to disk (Claude Code's `persistSession: false`, Codex's ephemeral threads); the next turn
+   * continues it while its process lives, and otherwise starts again with the history in the prompt. A runtime that
+   * cannot runs as usual: what it kept goes when the thread is deleted (`DriverRuntime.forgetThread`).
+   */
+  persist?: false
+  /**
    * The turn's own instructions (an agent definition's system prompt): they replace the runtime's
    * default instructions or are appended to them. Only an `exact` runtime is given them.
    */

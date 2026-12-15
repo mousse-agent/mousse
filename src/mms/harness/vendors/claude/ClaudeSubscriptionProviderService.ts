@@ -93,6 +93,7 @@ import { claudeMaskedToolOutput } from './secretOutput'
 import { prepareSteerImages, type PrepareImages } from '../../steerImages'
 import type { SecretMasker } from '../../../secrets/secretMasking'
 import { ensureThreadWorkspace, threadWorkspaceFolder } from '../../threadWorkspace'
+import { removeClaudeSessions } from '../../sessionFiles'
 
 /**
  * How long a Claude Code process closed by Stop may take to exit by itself before its tree is killed. Claude Code ends
@@ -214,6 +215,11 @@ type SavedSession = {
   fork?: { from: string; at: string }
   /** The client name (`CLAUDE_CODE_ENTRYPOINT`) the session last ran under; absent for the Agent SDK default. A compaction resumes with it, so a warm cache still matches. */
   entrypoint?: string
+  /**
+   * An incognito chat's session (`ClaudeChatInput.persist`): Claude Code kept no file of it, and Mousse keeps this
+   * record in memory only, never in `settings.json`. Only the thread's live process continues it.
+   */
+  inMemory?: true
 }
 type Settings = {
   /**
@@ -270,6 +276,8 @@ export type ClaudeSubscriptionChatInput = {
   historyHandedOver?: boolean
   /** Planning this turn's handoffs failed (`TurnInput.handoffUnplanned`): a fork's branch is not trusted. */
   handoffUnplanned?: boolean
+  /** An incognito chat's turn (`TurnInput.persist`): Claude Code writes no session file, and Mousse saves none of it. */
+  persist?: false
   /** The session the turn ran on and the id of the prompt Mousse pushed, once the turn succeeded. */
   onSession?: (session: { sessionId: string; promptId?: string }) => void
   images?: ChatImageAttachment[]
@@ -1235,7 +1243,9 @@ export class ClaudeSubscriptionProviderService {
   private save(): void {
     if (this.settingsError || this.settingsFrozen) return
     mkdirSync(dirname(this.settingsPath), { recursive: true, mode: 0o700 })
-    atomicWriteJsonSync(this.settingsPath, this.settings)
+    // An incognito chat's session, with the prompts of its turns, never reaches the disk (`SavedSession.inMemory`).
+    const sessions = this.settings.sessions && Object.fromEntries(Object.entries(this.settings.sessions).filter(([, saved]) => !saved.inMemory))
+    atomicWriteJsonSync(this.settingsPath, sessions ? { ...this.settings, sessions } : this.settings)
     this.policyStored = true
   }
   /** How to start Claude Code: the chosen or detected executable, with an npm shim resolved. */
@@ -1312,6 +1322,24 @@ export class ClaudeSubscriptionProviderService {
     this.save()
   }
   /**
+   * The thread was deleted for good (`DriverRuntime.forgetThread`): the files Claude Code kept of each session it ran on
+   * (`sessionIds`, with the one saved here) go from this service's Claude home (`removeClaudeSessions`), and Mousse
+   * forgets its own record of it, with the prompts of its turns. A session another thread still names (a fork's
+   * source) stays. A failure that can clear (a file in use) throws, so the delete tries again.
+   */
+  async forgetThread(threadId: string, sessionIds: readonly string[]): Promise<void> {
+    const ids = new Set(sessionIds)
+    const saved = this.settings.sessions?.[threadId]
+    if (saved) ids.add(saved.sessionId)
+    for (const [other, kept] of Object.entries(this.settings.sessions ?? {})) {
+      if (other === threadId) continue
+      ids.delete(kept.sessionId)
+      if (kept.fork) ids.delete(kept.fork.from)
+    }
+    await removeClaudeSessions(claudeHomeOf(this.environment()), [...ids])
+    this.forgetConversation(threadId)
+  }
+  /**
    * Native fork (issue #360): binds `threadId` to a branch of the session that ran the turn whose
    * prompt is `prompt`, cut after that turn, and returns the branch's session id. The cut is read
    * now, so turns the source thread runs later stay out of the fork; the branch itself is made by the
@@ -1324,7 +1352,8 @@ export class ClaudeSubscriptionProviderService {
     for (const [sourceThread, saved] of Object.entries(this.settings.sessions ?? {})) {
       const turns = saved.turns ?? []
       const index = turns.findIndex((turn) => turn.prompt === source.prompt)
-      if (index < 0 || saved.fork || !sessionBoundTo(saved, instanceId)) continue
+      // A session kept in memory only has no file to branch: the fork gets the history handed over instead.
+      if (index < 0 || saved.fork || saved.inMemory || !sessionBoundTo(saved, instanceId)) continue
       if (this.activeThreads.has(sourceThread)) return null
       const home = claudeHomeOf(this.environment())
       const next = turns[index + 1]?.prompt
@@ -1359,7 +1388,8 @@ export class ClaudeSubscriptionProviderService {
    */
   async compactConversation(threadId: string, history: string, instanceId: string | undefined, focus: string | undefined, signal: AbortSignal, options: { cacheCold?: boolean } = {}): Promise<boolean> {
     const saved = this.settings.sessions?.[threadId]
-    if (!saved || !sessionBoundTo(saved, instanceId ?? CLAUDE_INSTANCE_ID) || saved.historyKey !== historyKey(history)) return false
+    // A session kept in memory only has no file to resume for the compaction: Mousse compacts its own copy.
+    if (!saved || saved.inMemory || !sessionBoundTo(saved, instanceId ?? CLAUDE_INSTANCE_ID) || saved.historyKey !== historyKey(history)) return false
     if (this.activeThreads.has(threadId)) throw new Error('A Claude turn is already running for this thread')
     // The thread is held, and a Stop heard, from here on: a Stop during the sign-in check is not lost.
     this.activeThreads.add(threadId)
@@ -4107,6 +4137,8 @@ export class ClaudeSubscriptionProviderService {
       const sameSetup = saved?.cwd === resolve(input.cwd)
       // A model change can still continue the same session (issue #359).
       if (!fresh && saved && !saved.fork && sameSetup && savedHistoryKey === historyNow) resume = saved.sessionId
+      // A session Claude Code kept no file of has nothing to resume or cut but its own live process (checked below).
+      const fileless = saved?.inMemory === true || input.persist === false
       // Issue #360: fork from a saved boundary or cut back to an earlier turn on undo or edit.
       if (saved?.fork && branching) branch = { ...saved.fork, id: saved.sessionId, turns: saved.turns ?? [], fork: true }
       else if (saved && !saved.fork && !resume && sameSetup && branching && !input.continuation && !locked) {
@@ -4153,6 +4185,10 @@ export class ClaudeSubscriptionProviderService {
         credentialKey ?? null
       ]
       const reusable = input.continuation || fresh ? undefined : this.reusableLive(input.threadId, hard, resume, historyNow)
+      if (fileless && !reusable) {
+        resume = undefined
+        branch = undefined
+      }
       /** The prompt, with the history in front when no session holds it: none resumed, cut or kept warm. */
       const contentFor = (reuse: boolean): SDKUserMessage['message']['content'] => {
         const prompt = (input.turnPreamble ? input.turnPreamble + '\n\nCurrent request:\n' : '') +
@@ -4243,6 +4279,8 @@ export class ClaudeSubscriptionProviderService {
           resume: resume ?? branch?.from,
           // Claude Code copies the session up to the cut into a new one and leaves the source as it was.
           ...(branch ? { resumeSessionAt: branch.at, forkSession: true, sessionId: branch.id } : {}),
+          // An incognito chat's turn: Claude Code writes no session file (`ClaudeChatInput.persist`).
+          ...(input.persist === false ? { persistSession: false } : {}),
           permissionMode,
           // Claude Code's own plan-mode tools never reach the model: their approval flow would hold the turn.
           disallowedTools: [...CLAUDE_PLAN_TOOLS],
@@ -4635,7 +4673,7 @@ export class ClaudeSubscriptionProviderService {
       if (!success || !sessionId) throw new Error('Claude Code ended before completing the turn')
       this.settings.sessions = {
         ...this.settings.sessions,
-        [input.threadId]: { sessionId, cwd: resolve(input.cwd), model: selected.baseId, usageBaseline: metrics.snapshot(), instanceId, credentialIdentity, turns: withTurn(sessionId), ...ranEntrypoint() }
+        [input.threadId]: { sessionId, cwd: resolve(input.cwd), model: selected.baseId, usageBaseline: metrics.snapshot(), instanceId, credentialIdentity, turns: withTurn(sessionId), ...ranEntrypoint(), ...(input.persist === false ? { inMemory: true as const } : {}) }
       }
       this.save()
       this.readyToCommit.add(input.threadId)
@@ -4726,7 +4764,9 @@ export class ClaudeSubscriptionProviderService {
               ...(baseline ? { usageBaseline: baseline } : {}),
               instanceId,
               ...(credentialIdentity !== undefined ? { credentialIdentity } : {}),
-              ...ranEntrypoint(_ranWith)
+              ...ranEntrypoint(_ranWith),
+              // A stopped or failed incognito turn's session is kept in memory only too (`SavedSession.inMemory`).
+              ...(input.persist === false ? { inMemory: true as const } : {})
             }
           }
           this.save()

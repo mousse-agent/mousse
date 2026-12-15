@@ -170,6 +170,8 @@ export function piDriver(options: { credentials?: () => PiCredentials | undefine
     // interactive mode, which Mousse never starts.
     telemetryOff: () => ({ env: { PI_TELEMETRY: '0' } }),
     decodeConfig: (raw) => decodeInstanceConfig(raw, { privateHome: false }),
+    // Its sessions are in the entry's own state folder, and they go with a deleted thread.
+    incognito: true,
     // Also for an entry this build cannot run (no Pi runtime, a provider it does not know): its folders stay otherwise.
     standaloneWorkspaces: ({ stateDir }, threadId) => [piChatFolder(stateDir, threadId)],
     // The connections that ran on the deleted loop get a one-time notice on their first turn.

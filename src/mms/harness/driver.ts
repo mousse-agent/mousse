@@ -507,6 +507,14 @@ export interface DriverRuntime {
   /** Forget the native session of a thread so its next turn hands history over instead. */
   forgetConversation?(threadId: string): void
   /**
+   * The thread was deleted for good (issue #683): forget its native session as `forgetConversation` does, and remove
+   * what the agent kept of each of its sessions (`sessionIds`, the ones Mousse recorded for its runs on this instance)
+   * in the agent's own session folders, by session id and only inside them (`sessionFiles.ts`). A session another
+   * thread names stays. A failure that can clear (a file in use) throws, so the delete tries again. Without it, the
+   * gateway only calls `forgetConversation`.
+   */
+  forgetThread?(threadId: string, sessionIds: readonly string[]): Promise<void>
+  /**
    * A turn on this instance is being set up (on `threadId`, when the turn has one): start what its turn will need (a
    * process, a sign-in check) now, while the workspace is prepared. Never waits and never fails; a runtime with
    * nothing to start leaves it out.
@@ -566,6 +574,13 @@ export interface RetiredPrompt {
 export interface HarnessDriver {
   readonly kind: HarnessDriverKind
   readonly label: string
+  /**
+   * An incognito chat (`Thread.incognito`) may run on this agent: it keeps the chat's session out of its own storage
+   * (`TurnInput.persist`), or what it keeps is removed with the chat (`DriverRuntime.forgetThread`). An agent whose own
+   * history Mousse cannot delete session by session leaves it out, and an incognito chat never runs on it
+   * (`InstanceSnapshot.incognito`).
+   */
+  readonly incognito?: true
   /**
    * Every folder a runtime of this driver may have kept for `threadId` as a thread with no project
    * (`ProviderAdapter.standaloneWorkspace`), from the profile home and the instance's state folder alone, whatever its
