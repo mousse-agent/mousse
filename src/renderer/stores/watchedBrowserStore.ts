@@ -349,6 +349,8 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
   const chosen = new Map<string, { tabId: string; leftKey?: string }>()
   const tabPages = new Map<string, Map<string, string>>()
   const pictured = new Map<string, string>()
+  /** Per browser closed (no tab listed): the tabs it had, so a list naming another one says it opened again. */
+  const closedTabs = new Map<string, Set<string>>()
   /** Per browser, the tab the ordered stream last named (`tabId`): an event that names none is about it. */
   const streamTab = new Map<string, string>()
   /** Per browser, when the ordered stream last said something of its page (numbered as reads are). */
@@ -726,7 +728,9 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
     } else decided.set(key, ++clock)
     // A host that offers tab operations says the browser closed (its last tab): this window holds nothing, and keeps no
     // picture or choice of the pages that closed.
+    if (view.open) closedTabs.delete(key)
     if (view.tabOperations !== undefined && !view.open) {
+      if (useStore.getState().views[key]?.open !== false) closedTabs.set(key, new Set((useStore.getState().views[key]?.tabs ?? []).map((entry) => entry.id)))
       if (useStore.getState().holds[key]) dropHold(key)
       chosen.delete(key)
       tabPages.delete(key)
@@ -878,8 +882,28 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
     // shown.
     const pilot = (event.tabOperations ?? before?.tabOperations) !== undefined
     let framesTab: string | undefined
+    // The host lists no tab (its last one closed, here or in another view): closed now. Not while a tab the person
+    // opened or chose is not reached yet: the stream's empty list is then older than that choice.
+    const closing = Boolean(pilot && before && before.open !== false && event.tabs && event.tabs.length === 0 && !chosen.has(key))
+    // Closed, and the host lists a tab that was not open when it closed: another view opened one.
+    const reopening = Boolean(pilot && before && before.open === false && event.tabs?.some((entry) => !closedTabs.get(key)?.has(entry.id)))
+    if (closing) {
+      closedTabs.set(key, new Set((before!.tabs ?? []).map((entry) => entry.id)))
+      if (useStore.getState().holds[key]) dropHold(key)
+      decided.set(key, ++clock)
+      chosen.delete(key)
+      tabPages.delete(key)
+      pictured.delete(key)
+    }
+    if (reopening) closedTabs.delete(key)
+    // The same empty list, older than the person's choice: its list is not taken either.
+    if (pilot && event.tabs && !event.tabs.length && chosen.has(key)) {
+      const { tabs: _older, ...rest } = event
+      event = rest as E
+    }
     if (pilot && before) {
-      if (event.tabs) forgetClosed(key, { tabs: event.tabs } as Pick<V, 'tabs'>)
+      // An empty list while the person's choice is not reached is older than it (that tab was opened or shown since).
+      if (event.tabs && (event.tabs.length || !chosen.has(key))) forgetClosed(key, { tabs: event.tabs } as Pick<V, 'tabs'>)
       learnPage(key, event.tabId, event.tab?.pageKey)
       learnPage(key, event.tabId, event.frame?.pageKey)
       // The ordered stream is on the tab it names, whatever the person chose since.
@@ -887,7 +911,7 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
       else learnPage(key, streamTab.get(key), event.tab?.pageKey)
       const want = chosen.get(key)?.tabId
       // Closed (its last tab closed, as the host answered): what the stream still says of its pages is late.
-      if (before.open === false || (want !== undefined && event.tabId !== undefined && event.tabId !== want)) {
+      if (closing || (before.open === false && !reopening) || (want !== undefined && event.tabId !== undefined && event.tabId !== want)) {
         const { frame: _late, tabId: _tabId, ...rest } = event
         for (const field of PAGE_FIELDS) delete rest[field]
         event = rest as E
@@ -939,6 +963,12 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
       if (event.tabId) next.tabId = event.tabId
       // `[]` too: the view may use no tab operation now.
       if (event.tabOperations) next.tabOperations = event.tabOperations
+      if (closing) {
+        next.open = false
+        for (const field of [...PAGE_STATE, 'tab', 'tabId', 'frame', 'closePrompt', 'hold'] as const) delete next[field as keyof V]
+        if (next.holder === 'this-view') next.holder = 'bot'
+      }
+      if (reopening) next.open = true
       if (pilot) {
         // Another tab shown: what belonged to the last tab's page goes with it, unless this event says it of the new one.
         if (previous.tabId && next.tabId !== previous.tabId)

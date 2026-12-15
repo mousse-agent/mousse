@@ -1092,3 +1092,91 @@ describe('an answer that arrives after the stream already showed the new page', 
     expect(state().views.thread_a?.frame?.data).not.toBe('QkJC')
   })
 })
+
+describe('the last tab closing in another view, and a page opening there', () => {
+  const state = () => useThreadBrowserStore.getState()
+  const offer = ['show', 'new'] as const
+  const watchId = () => calls.find((call) => call.method === 'browser.view.watch')!.params.watchId as string
+  const push = (event: Partial<ThreadBrowserFrameEvent>) => act(() => pushFrame!({ threadId: 'thread_a', watchId: watchId(), ...event }))
+  const picture = (data: string) => ({ data, mimeType: 'image/jpeg' as const, width: 1, height: 1, at: Date.now() })
+  const image = () => host.querySelector('.watched-browser-frame img')?.getAttribute('src') ?? ''
+
+  it('shows it closed at once on the stream\'s empty list: no page, hold or controls, and Open tab works', async () => {
+    view = { ...view, tabs: [tab('tab_1')] }
+    await openView()
+    await act(async () => { await state().takeOver('thread_a') })
+    push({ frame: picture('T0xE'), tabId: 'tab_1', dialog: { type: 'alert', message: 'A page' } })
+    expect(image()).toContain('T0xE')
+    view = { open: false, control: 'bot', holder: 'bot', tabs: [], tabOperations: [...offer] }
+    push({ tabs: [], tabOperations: [...offer] })
+    await settle()
+    expect(state().views.thread_a).toMatchObject({ open: false, tabs: [] })
+    expect(state().views.thread_a?.frame).toBeUndefined()
+    expect(state().views.thread_a?.tabId).toBeUndefined()
+    expect(state().views.thread_a?.dialog).toBeUndefined()
+    expect(state().holds.thread_a).toBeUndefined()
+    expect(image()).toBe('')
+    expect(button('Back')?.hasAttribute('disabled') ?? true).toBe(true)
+    expect(tabCalls()).toEqual([])
+    // Late news of the closed page shows nothing.
+    push({ frame: picture('TGF0ZQ'), tabId: 'tab_1' })
+    expect(state().views.thread_a?.frame).toBeUndefined()
+    act(() => button('Open tab')!.click())
+    await vi.waitFor(() => expect(tabCalls()).toEqual([expect.objectContaining({ op: 'new' })]))
+    await vi.waitFor(() => expect(state().holds.thread_a?.id).toBe('hold_new'))
+  })
+
+  it('shows a page another view opened, at once and passively', async () => {
+    view = { ...view, tabs: [tab('tab_1')] }
+    await openView()
+    view = { open: false, control: 'bot', holder: 'bot', tabs: [], tabOperations: [...offer] }
+    push({ tabs: [], tabOperations: [...offer] })
+    view = { open: true, control: 'bot', holder: 'another-view', tabs: [tab('tab_x')], tabId: 'tab_x', tabOperations: [...offer] }
+    push({ tabs: [tab('tab_x')], tabOperations: [...offer], holder: 'another-view', control: 'owner' })
+    push({ tabId: 'tab_x', tab: { url: 'https://example.test/tab_x', title: 'X' } })
+    push({ frame: picture('WFhY') })
+    expect(state().views.thread_a).toMatchObject({ open: true, tabId: 'tab_x' })
+    expect(image()).toContain('WFhY')
+    expect(state().holds.thread_a).toBeUndefined()
+    expect(calls.filter((call) => call.method === 'browser.view.hold')).toEqual([])
+  })
+
+  it('a stale list of the closed tabs does not open it again', async () => {
+    view = { ...view, tabs: [tab('tab_1')] }
+    await openView()
+    push({ tabs: [], tabOperations: [...offer] })
+    push({ tabs: [tab('tab_1')], tabOperations: [...offer] })
+    expect(state().views.thread_a?.open).toBe(false)
+  })
+
+  it('an empty list from before the person\'s New does not undo it', async () => {
+    view = { ...view, tabs: [tab('tab_1')] }
+    await openView()
+    await act(async () => { await state().tab('thread_a', { op: 'new' }) })
+    expect(state().holds.thread_a?.id).toBe('hold_new')
+    push({ tabs: [], tabOperations: [...offer] })
+    push({ frame: picture('T0xE'), tabId: 'tab_1' })
+    expect(state().views.thread_a).toMatchObject({ open: true, tabId: 'tab_new' })
+    expect(state().views.thread_a?.tabs?.map((entry) => entry.id)).toContain('tab_new')
+    expect(state().holds.thread_a?.id).toBe('hold_new')
+  })
+
+  it('a stall alone, or a host that offers no tab operations, closes nothing (controls)', async () => {
+    view = { ...view, tabs: [tab('tab_1')] }
+    await openView()
+    push({ frame: picture('T0xE'), tabId: 'tab_1' })
+    push({ stalled: 'offline' })
+    expect(state().views.thread_a?.open).toBe(true)
+    expect(state().views.thread_a?.frame?.data).toBe('T0xE')
+  })
+
+  it('a host that offers no tab operations keeps its page on an empty list', async () => {
+    const { tabOperations: _none, ...plain } = view
+    view = plain
+    await openView()
+    push({ frame: picture('T0xE') })
+    push({ tabs: [] })
+    expect(state().views.thread_a?.open).toBe(true)
+    expect(state().views.thread_a?.frame?.data).toBe('T0xE')
+  })
+})
