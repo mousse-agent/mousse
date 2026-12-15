@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from 'react'
-import type { JoinPreview } from '../../../shared/groups'
+import type { JoinPreview, JoinResult } from '../../../shared/groups'
 import { captureChatSelection, useChatsStore } from '../../stores/chatsStore'
 import {
   type JoinSession,
@@ -80,8 +80,7 @@ export function useGroupJoin(session: JoinSession, close: () => void) {
       await task(active)
     } catch (error) {
       if (!current()) return
-      const { code, retryAfterMs } =
-        (error as { code?: string; retryAfterMs?: number } | null) ?? {}
+      const code = (error as { code?: string } | null)?.code
       const saved = groups().pendingJoin
       if (saved) {
         if (failure(code)) {
@@ -90,9 +89,11 @@ export function useGroupJoin(session: JoinSession, close: () => void) {
           setError(failure(code) ?? unavailable)
           return
         }
-        if (typeof retryAfterMs === 'number' && Number.isFinite(retryAfterMs) && retryAfterMs > 0)
-          remember({ ...saved, retryAt: Date.now() + Math.ceil(retryAfterMs) })
-        setError('Could not confirm your request. Check status before trying again.')
+        setError(
+          (saved.retryAt ?? 0) > Date.now()
+            ? 'Could not check your request yet.'
+            : 'Could not confirm your request. Check status before trying again.'
+        )
       } else if (step === 'paste' || failure(code)) {
         back(failure(code) ?? 'Enter a valid Group invitation.')
         input.current?.focus()
@@ -199,14 +200,44 @@ export function useGroupJoin(session: JoinSession, close: () => void) {
       else back(unavailable)
     })
 
+  // Dismissing the dialog retires its UI callbacks. A server wait still
+  // applies to this request and action until its deadline or a session change.
+  function recordWait(
+    request: PendingJoin['request'],
+    action: 'retryAt' | 'cancelRetryAt',
+    error: unknown
+  ) {
+    const delay = (error as { retryAfterMs?: number } | null)?.retryAfterMs
+    const saved = groups().pendingJoin
+    if (
+      typeof delay !== 'number' ||
+      !Number.isFinite(delay) ||
+      delay <= 0 ||
+      groups().join !== session ||
+      !session.current() ||
+      !saved ||
+      saved.request !== request
+    )
+      return
+    const until = Date.now() + Math.ceil(delay)
+    if (until > (saved[action] ?? 0)) remember({ ...saved, [action]: until })
+  }
+
   async function reconcile(saved: PendingJoin, send: boolean, active: Active) {
     const { request } = saved
     const { opId: operationId, candidateId } = request
     const sameSelection = captureChatSelection()
-    const result = await bounded(
-      send ? port['groups.join'](request) : port['groups.status']({ operationId, candidateId })
-    )
-    if (!active() || !sameSelection()) return
+    let result: JoinResult
+    try {
+      result = await bounded(
+        send ? port['groups.join'](request) : port['groups.status']({ operationId, candidateId })
+      )
+    } catch (error) {
+      recordWait(request, 'retryAt', error)
+      throw error
+    }
+    const current = groups().pendingJoin
+    if (!active() || !sameSelection() || !current || current.request !== request) return
     if (result.operationId !== operationId || result.candidateId !== candidateId) throw new Error()
     switch (result.state) {
       case 'cancelled':
@@ -227,7 +258,12 @@ export function useGroupJoin(session: JoinSession, close: () => void) {
           (saved.comparison && result.comparison !== saved.comparison)
         )
           throw new Error()
-        remember({ request, expires: result.expires, comparison: result.comparison })
+        remember({
+          ...current,
+          withdrawalUnconfirmed: false,
+          expires: result.expires,
+          comparison: result.comparison
+        })
         return
       case 'retry':
         if (saved.withdrawalUnconfirmed) return
@@ -236,7 +272,7 @@ export function useGroupJoin(session: JoinSession, close: () => void) {
           remember(null)
           setStep('finished')
           setError(expired)
-        } else remember({ request, expires: saved.expires, retry: true })
+        } else remember({ ...current, retry: true })
         return
       case 'joined':
       case 'existing': {
@@ -295,15 +331,17 @@ export function useGroupJoin(session: JoinSession, close: () => void) {
     })
   const cancel = () =>
     run(async (active) => {
-      if (!pending || pending !== groups().pendingJoin) return
+      if (!pending || pending !== groups().pendingJoin || (pending.cancelRetryAt ?? 0) > Date.now())
+        return
       // Approval may have won. Only an acknowledgement for this withdrawal
       // can settle it here. A failed cancellation is never a denial of entry.
-      remember({ ...pending, retry: false, withdrawalUnconfirmed: true })
+      remember({ ...pending, retry: false, withdrawalUnconfirmed: true, cancelRetryAt: undefined })
       const operationId = pending.request.opId
       try {
         const result = await bounded(port['groups.cancel']({ operationId }))
         if (!active() || result?.operationId !== operationId || result.state !== 'cancelled') return
-      } catch {
+      } catch (error) {
+        recordWait(pending.request, 'cancelRetryAt', error)
         return
       }
       remember(null)

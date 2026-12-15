@@ -1588,6 +1588,113 @@ it('ignores an old withdrawal acknowledgement after a newer manual status check'
   expect(useGroupsStore.getState().target).toEqual(joinedTarget)
 })
 
+it.each(['status', 'cancel'])(
+  'keeps the other action available after a %s wait through reopen and reattachment',
+  async (mode) => {
+    const port = enableJoin(api)
+    const join = vi.spyOn(port, 'groups.join')
+    const status = vi.spyOn(port, 'groups.status')
+    const cancel = vi.spyOn(port, 'groups.cancel')
+    const checking = mode === 'status'
+    const delayed = checking ? 'Check status' : 'Cancel request'
+    const other = checking ? 'Cancel request' : 'Check status'
+    if (checking) status.mockRejectedValueOnce({ ...limited, retryAfterMs: 30000 })
+    else cancel.mockRejectedValueOnce({ ...limited, retryAfterMs: 30000 })
+    await prepareJoin()
+    await click('Join')
+    const [request] = join.mock.calls[0]
+    await click(delayed)
+    expect(button(delayed).disabled).toBe(true)
+    expect(button(other).disabled).toBe(false)
+    await click('Close')
+    await reattachGroups()
+    await click('Join Group')
+    expect(button(delayed).disabled).toBe(true)
+    expect(button(other).disabled).toBe(false)
+    await click(delayed)
+    await click(other)
+    expect(join).toHaveBeenCalledOnce()
+    expect(status).toHaveBeenCalledOnce()
+    expect(status).toHaveBeenCalledWith({
+      operationId: request.opId,
+      candidateId: request.candidateId
+    })
+    expect(cancel).toHaveBeenCalledOnce()
+    expect(cancel).toHaveBeenCalledWith({ operationId: request.opId })
+    expect(useGroupsStore.getState().pendingJoin).toBeNull()
+    expect(useGroupsStore.getState().target).toEqual(checking ? null : joinedTarget)
+  }
+)
+
+it('keeps overlapping waits independent when a pending status arrives before cancellation is available', async () => {
+  const port = enableJoin(api)
+  const status = vi
+    .spyOn(port, 'groups.status')
+    .mockRejectedValueOnce(limited)
+    .mockImplementationOnce(async (binding) => ({
+      ...binding,
+      state: 'pending',
+      comparison: 'A74B91F32E8D',
+      expires: Date.now() + 60000
+    }))
+  const cancel = vi
+    .spyOn(port, 'groups.cancel')
+    .mockRejectedValueOnce({ ...limited, retryAfterMs: 3000 })
+  await prepareJoin()
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+  const tick = async (ms: number) =>
+    act(async () => {
+      await vi.advanceTimersByTimeAsync(ms)
+    })
+  try {
+    await click('Join')
+    await click('Check status')
+    await tick(500)
+    await click('Cancel request')
+    expect(button('Check status').disabled).toBe(true)
+    expect(button('Cancel request').disabled).toBe(true)
+    await tick(1000)
+    expect(button('Check status').disabled).toBe(false)
+    expect(status).toHaveBeenCalledOnce()
+    await click('Check status')
+    expect(host.textContent).toContain('Waiting for approval')
+    expect(host.textContent).toContain('Try cancelling after')
+    await tick(1999)
+    expect(button('Cancel request').disabled).toBe(true)
+    await tick(1)
+    expect(button('Cancel request').disabled).toBe(false)
+    expect(cancel).toHaveBeenCalledOnce()
+    expect(status).toHaveBeenCalledTimes(2)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('applies a delayed cancellation limit only to the same application, even after dismissal', async () => {
+  const port = enableJoin(api)
+  const gate = Promise.withResolvers<never>()
+  const cancel = vi.spyOn(port, 'groups.cancel').mockImplementationOnce(() => gate.promise)
+  await prepareJoin()
+  await click('Join')
+  await click('Cancel request')
+  await click('Close')
+  await act(async () => {
+    gate.reject({ ...limited, retryAfterMs: 30000 })
+  })
+  await click('Join Group')
+  expect(button('Cancel request').disabled).toBe(true)
+  expect(button('Check status').disabled).toBe(false)
+  await click('Close')
+  Object.assign(port, { recoveryScope: 'new-account' })
+  await reattachGroups()
+  await reviewInvitation()
+  await click('Continue')
+  await type('Display name', 'Jo')
+  await click('Join')
+  expect(button('Cancel request').disabled).toBe(false)
+  expect(cancel).toHaveBeenCalledOnce()
+})
+
 it('does not shorten the status retry delay when reattaching', async () => {
   const port = enableJoin(api)
   const status = vi.spyOn(port, 'groups.status').mockRejectedValueOnce(limited)
@@ -1603,7 +1710,8 @@ it('does not shorten the status retry delay when reattaching', async () => {
       await vi.advanceTimersByTimeAsync(limited.retryAfterMs - 1)
     })
     expect(button('Check status').disabled).toBe(true)
-    expect(button('Cancel request').disabled).toBe(true)
+    expect(button('Cancel request').disabled).toBe(false)
+    expect(host.textContent).toContain('Check status after')
     await act(async () => {
       await vi.advanceTimersByTimeAsync(1)
     })

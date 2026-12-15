@@ -221,6 +221,7 @@ export type PendingJoin = Readonly<{
   withdrawalUnconfirmed?: boolean
   retry?: boolean
   retryAt?: number
+  cancelRetryAt?: number
 }>
 
 interface GroupsState {

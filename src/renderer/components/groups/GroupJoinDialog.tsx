@@ -30,6 +30,7 @@ export function GroupJoinDialog({ session, close }: { session: JoinSession; clos
     [input]
   )
   const wait = (pending?.retryAt ?? 0) > now
+  const cancelWait = (pending?.cancelRetryAt ?? 0) > now
   const expired = !!pending && pending.expires <= now
   const disabled = busy || (!online && step !== 'paste')
   const valid = validName(name, false)
@@ -39,14 +40,18 @@ export function GroupJoinDialog({ session, close }: { session: JoinSession; clos
   }, [step, input])
   useEffect(() => {
     if (!pending) return
-    const next = Math.min(wait ? pending.retryAt! : Infinity, expired ? Infinity : pending.expires)
+    const next = Math.min(
+      wait ? pending.retryAt! : Infinity,
+      cancelWait ? pending.cancelRetryAt! : Infinity,
+      expired ? Infinity : pending.expires
+    )
     if (!Number.isFinite(next)) return
     const timer = setTimeout(
       () => setNow(Date.now()),
       Math.min(86400000, Math.max(0, next - Date.now()))
     )
     return () => clearTimeout(timer)
-  }, [pending, now, expired, wait])
+  }, [pending, now, expired, wait, cancelWait])
   function enter(event: KeyboardEvent<HTMLInputElement>, action: () => void) {
     if (event.key !== 'Enter' || event.nativeEvent.isComposing) return
     event.preventDefault()
@@ -122,7 +127,11 @@ export function GroupJoinDialog({ session, close }: { session: JoinSession; clos
           {step === 'name' && action('Join', () => flow.join(name), disabled || !valid)}
           {step === 'status' && (
             <>
-              <button className="settings-btn" disabled={disabled || wait} onClick={flow.cancel}>
+              <button
+                className="settings-btn"
+                disabled={disabled || cancelWait}
+                onClick={flow.cancel}
+              >
                 Cancel request
               </button>
               {action(
@@ -222,7 +231,10 @@ export function GroupJoinDialog({ session, close }: { session: JoinSession; clos
               <code dir="ltr">{pending.comparison}</code>
             </p>
           )}
-          {wait && <p>Try again after {new Date(pending.retryAt!).toLocaleTimeString()}.</p>}
+          {wait && <p>Check status after {new Date(pending.retryAt!).toLocaleTimeString()}.</p>}
+          {cancelWait && (
+            <p>Try cancelling after {new Date(pending.cancelRetryAt!).toLocaleTimeString()}.</p>
+          )}
         </>
       )}
       {error && (
