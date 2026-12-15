@@ -9,7 +9,7 @@ import { atomicWriteJsonSync } from '../../data/AtomicFs'
  *
  *     { "version": 1, "nodes": ["nod_…"] }
  *
- * A phone that joins through Mousse ID never sees the bot access question a directly paired phone answers, so it is put
+ * A phone that joins the account from another of the owner's computers never sees the bot access question a directly paired phone answers, so it is put
  * on every bot the first time this computer sees it with bot access on (Settings → Devices), as Yes to that question
  * would. Listed here, it is never put on them again by joining or reconnecting: a bot the owner turns off for it in About
  * stays off. Turning its bot access from Off to Use or Full puts it on every bot again (`phoneBotOffers.ts`).

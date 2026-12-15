@@ -26,7 +26,7 @@ import { openSecureChannel } from './secureChannel'
 type RouteState = RouteHealth & { failures: number; retryAt: number }
 /**
  * How long local routes (priority below 0: LAN hints and remembered LAN addresses) get before a remote
- * route (priority above 0: Tailscale, the Mousse ID relay, tunnels) is dialled. A LAN dial with its pinned
+ * route (priority above 0: Tailscale, a relay, tunnels) is dialled. A LAN dial with its pinned
  * TLS finishes well within it, so two computers on one network do not touch the relay; once every local
  * route has failed, the remote routes start at once.
  */

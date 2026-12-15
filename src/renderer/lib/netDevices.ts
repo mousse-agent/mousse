@@ -353,12 +353,11 @@ export function presetLabel(device: Device): string | undefined {
 
 /**
  * The short line under a device's name in the device list: online or last seen, the route in use, whether it is
- * connected here and, for a connected computer, its preset, then only what needs attention. Signed out of Mousse ID,
- * devices reach each other only nearby, so it says that.
+ * connected here and, for a connected computer, its preset, then only what needs attention.
  */
-export function deviceListLine(device: Device, now: number, { signedOut = false }: { signedOut?: boolean } = {}): string {
+export function deviceListLine(device: Device, now: number): string {
   const online = device.state === 'open'
-  const parts = [online ? (signedOut ? 'Nearby' : 'Online') : device.state === 'connecting' ? 'Connecting' : signedOut ? 'Not nearby' : 'Offline']
+  const parts = [online ? 'Online' : device.state === 'connecting' ? 'Connecting' : 'Offline']
   if (!online) {
     const seen = lastSeenLabel(device.lastSeenAt, now)
     if (seen) parts.push(seen)

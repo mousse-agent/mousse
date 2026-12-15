@@ -147,7 +147,6 @@ export interface NetLinkCheck {
     | 'other_list'
     | 'join_unfinished'
     | 'space_host'
-    | 'mousse_id'
     | 'live_devices'
   /** For `start_over`, and for a refusal that comes from it. */
   startOver?: NetStartOverCheck
