@@ -166,17 +166,19 @@ function Crowded({ open = true }: { open?: boolean }) {
   const aside = useRef<HTMLElement>(null)
   const crowded = useWorkingCrowded(aside, open)
   return createElement('aside', { ref: aside, 'data-crowded': String(crowded) },
-    createElement('section', { className: 'threads-sidebar-working' },
-      createElement('div', { className: 'threads-sidebar-heading', id: 'crowd-heading' }, 'Working · 2'),
+    createElement('section', { className: 'threads-sidebar-working', id: 'crowd-section' },
+      createElement('div', { className: 'threads-sidebar-heading' }, 'Working · 2'),
       createElement('div', { className: 'threads-sidebar-working-scroll', id: 'crowd-scroll' })))
 }
 
 function measureCrowded(rowsHeight: number, open = true) {
   const scrollHeight = vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (this: HTMLElement) { return this.id === 'crowd-scroll' ? rowsHeight : 0 })
-  const offsetHeight = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) { return this.id === 'crowd-heading' ? 28 : 0 })
+  // The section shows a 32px heading and padding over 100px of its rows.
+  const offsetHeight = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) { return this.id === 'crowd-section' ? 132 : 0 })
+  const clientHeight = vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(function (this: HTMLElement) { return this.id === 'crowd-scroll' ? 100 : 0 })
   act(() => root.render(createElement(Crowded, { open })))
   act(() => { window.dispatchEvent(new Event('resize')) })
-  return { crowded: () => aside().getAttribute('data-crowded'), restore: () => { scrollHeight.mockRestore(); offsetHeight.mockRestore() } }
+  return { crowded: () => aside().getAttribute('data-crowded'), restore: () => { scrollHeight.mockRestore(); offsetHeight.mockRestore(); clientHeight.mockRestore() } }
 }
 
 it('leaves a Working section that shows all its threads alone, and resizes one that hides some', () => {
@@ -184,6 +186,10 @@ it('leaves a Working section that shows all its threads alone, and resizes one t
   const two = measureCrowded(2 * 52)
   expect(two.crowded()).toBe('false')
   two.restore()
+  // Its heading and padding count: rows that fit 280px alone, but not beside them, hide a row.
+  const nearly = measureCrowded(270)
+  expect(nearly.crowded()).toBe('true')
+  nearly.restore()
   const many = measureCrowded(8 * 52)
   expect(many.crowded()).toBe('true')
   many.restore()

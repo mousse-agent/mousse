@@ -49,10 +49,9 @@ export function useWorkingCrowded(asideRef: RefObject<HTMLElement | null>, open:
     const section = aside?.querySelector<HTMLElement>('.threads-sidebar-working')
     const scroll = section?.querySelector<HTMLElement>('.threads-sidebar-working-scroll')
     if (!open || !section || !scroll) { setCrowded(false); return }
-    const heading = section.querySelector<HTMLElement>('.threads-sidebar-heading')
-    // The rows' full height (scrollHeight does not change with the section's cap), so growing it never ends its own
-    // reason to grow.
-    const measure = () => setCrowded((heading?.offsetHeight ?? 0) + scroll.scrollHeight > window.innerHeight * WORKING_REST_SHARE)
+    // The section's full height: what sits around the rows (heading, padding) plus the rows' full height, which does
+    // not change with the section's cap, so growing it never ends its own reason to grow.
+    const measure = () => setCrowded(section.offsetHeight - scroll.clientHeight + scroll.scrollHeight > window.innerHeight * WORKING_REST_SHARE)
     measure()
     const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(measure) : null
     for (const child of Array.from(scroll.children)) observer?.observe(child)
