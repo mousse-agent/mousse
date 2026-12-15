@@ -937,3 +937,8 @@
   font-size: 12px;
   color: var(--success);
 }
+
+/* Block on an account phone's card: apart from Not now and Allow, at the start of the row. */
+.engine-allow-block {
+  margin-right: auto;
+}
