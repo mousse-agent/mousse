@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Mousse ID is gone from the app: the sidebar, setup and Settings show only Mousse Plus.
 - Mousse Plus now shows in the sidebar account menu and setup, with the linked email, Manage in dashboard and Sign out.
 - Signing in to Mousse Plus now finishes in your browser, with Paste code if it does not come back on its own.
 - The threads sidebar gives most of its height to the list or Working section you point at, or that holds your thread.

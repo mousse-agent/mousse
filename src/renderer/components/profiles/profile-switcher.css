@@ -62,11 +62,11 @@
 }
 .profile-avatar-large { width: 52px; height: 52px; font-size: 20px; }
 .profile-avatar img { width: 100%; height: 100%; object-fit: cover; }
-.mousse-id-avatar-empty, .plus-avatar-empty { background: color-mix(in srgb, var(--text-secondary) 18%, transparent) !important; color: var(--text-secondary); }
+.plus-avatar-empty { background: color-mix(in srgb, var(--text-secondary) 18%, transparent) !important; color: var(--text-secondary); }
 
 /* The popover: one lit surface, as wide as the trigger (set by useFloatingPosition), so it never
    spills over the conversation. Two columns split by a hairline when there is room; without a
-   Mousse ID service there is only the profiles column. */
+   Mousse Plus there is only the profiles column. */
 .profile-menu {
   container-type: inline-size;
   box-sizing: border-box;

@@ -18,7 +18,6 @@ import {
   routeDetails,
   type Device
 } from '../../lib/netDevices'
-import { mousseIdAvailable, useMousseIdStore } from '../../stores/mousseIdStore'
 import { SettingsRow } from '../settings/SettingsRow'
 
 /*
@@ -44,9 +43,8 @@ export function useLegacyNet(): LegacyNet & { reload: () => Promise<void> } {
   const alive = useRef(true)
   const reload = useCallback(async () => {
     const owner = ++generation.current
-    const { current, addons, nodes, ssh } = await readDevices(
-      mousseIdAvailable(useMousseIdStore.getState())
-    )
+    // Mousse ID is gone: the hosted relay add-on is not offered (removed with the old networking).
+    const { current, addons, nodes, ssh } = await readDevices(false)
     if (!alive.current || owner !== generation.current) return
     setState({
       status: current,

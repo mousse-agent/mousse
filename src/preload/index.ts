@@ -2047,15 +2047,7 @@ const api = {
       return () => ipcRenderer.removeListener('updates:rollout-changed', handler)
     }
   },
-  mousseId: {
-    /** Runtime service origin from `MOUSSE_ID_ORIGIN`; empty when unset. */
-    config: (): Promise<{ origin: string }> => invoke('mousseId:config'),
-    /** Starts a one-shot loopback listener for the approval page to return to. */
-    startCallback: (): Promise<{ id: string; url: string }> => invoke('mousseId:callback.start'),
-    waitCallback: (id: string): Promise<'approved' | 'denied' | 'cancelled' | 'expired'> =>
-      invoke('mousseId:callback.wait', id),
-    cancelCallback: (id: string): Promise<void> => invoke('mousseId:callback.cancel', id)
-  },
+
   profiles: {
     list: (): Promise<{ defaultProfileId: string; profiles: ProfilePublicDto[] }> =>
       invoke('profiles:list'),

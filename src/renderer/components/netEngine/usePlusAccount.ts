@@ -4,7 +4,7 @@ import { useEngineStatus } from './useEngineStatus'
 
 /**
  * The Mousse Plus account of this window's profile, as the networking helper says it: for the profile footer and
- * setup. `available` while networking is on and this build has a Plus address; Mousse ID is not shown then.
+ * setup. `available` while networking is on and this build has a Plus address.
  */
 export function usePlusAccount(): {
   available: boolean

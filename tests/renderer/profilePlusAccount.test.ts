@@ -1,8 +1,7 @@
 // @vitest-environment jsdom
 /**
  * The profile footer as the Mousse Plus account control: the email the helper says this computer is linked to, the
- * plan, Manage in dashboard and Sign out, or Sign in with Mousse Plus. Mousse ID is not shown while Plus is there,
- * even in a build that still has it. The helper is stubbed at `platformRequest` (`netEngine.status`).
+ * plan, Manage in dashboard and Sign out, or Sign in with Mousse Plus. The helper is stubbed at `platformRequest` (`netEngine.status`).
  */
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -12,12 +11,6 @@ import type { NetEnginePlus } from '../../src/shared/netEngine/local'
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
 vi.mock('../../src/renderer/services/navigationGuards', () => ({ confirmNavigation: vi.fn(async () => true) }))
-// A build that still has Mousse ID: Plus must take its place.
-vi.mock('../../src/renderer/stores/mousseIdStore', async (original) => ({
-  ...(await original<typeof import('../../src/renderer/stores/mousseIdStore')>()),
-  useMousseIdAvailable: () => true
-}))
-
 const { useAppStore } = await import('../../src/renderer/stores/appStore')
 const { ProfileSwitcher } = await import('../../src/renderer/components/profiles/ProfileSwitcher')
 

@@ -15,7 +15,7 @@ import { PLUS_ADDRESS_DESCRIPTION } from '../../src/renderer/components/settings
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
 /** The rows Labs always shows, in order. */
-const LABS_TOP = ['Mousse ID (legacy)', 'Performance', 'Sidebar animations', 'New chat animations', 'Shimmer animations', 'Profiler']
+const LABS_TOP = ['Performance', 'Sidebar animations', 'New chat animations', 'Shimmer animations', 'Profiler']
 /** With the Mousse Plus address, always under Advanced. */
 const LABS_ROWS = [...LABS_TOP, 'Mousse Plus address']
 
@@ -55,10 +55,9 @@ describe('Settings → Labs', () => {
   const toggle = (label: string) => host.querySelector<HTMLButtonElement>(`[role="switch"][aria-label="${label}"]`)
   const titles = () => Array.from(host.querySelectorAll('.settings-item-title')).map((title) => title.textContent?.trim())
 
-  it('shows Mousse ID (legacy) on and the Profiler switch off, and asks the service nothing', () => {
+  it('shows the Profiler switch off, and asks the service nothing', () => {
     show()
     expect(titles()).toEqual(LABS_ROWS)
-    expect(toggle('Mousse ID (legacy)')!.getAttribute('aria-checked')).toBe('true')
     expect(toggle('Profiler')!.getAttribute('aria-checked')).toBe('false')
     expect(memoryStatus).not.toHaveBeenCalled()
     expect(host.textContent).not.toContain('About')
@@ -122,18 +121,6 @@ describe('Settings → Labs', () => {
     expect(saved()).toMatchObject({ sidebarAnimations: true, newChatAnimations: false, shimmerAnimations: false })
   })
 
-  it('turns Mousse ID (legacy) off and on for the profile, leaving the profiler alone', () => {
-    show()
-    act(() => toggle('Mousse ID (legacy)')!.click())
-    expect(store.get().experimental.plusLegacy).toBe(false)
-    expect(toggle('Mousse ID (legacy)')!.getAttribute('aria-checked')).toBe('false')
-    expect(store.get().experimental.profiler.enabled).toBe(false)
-    // Saved with the profile: a store read again from disk keeps it off.
-    expect(new SettingsStore(MousseConfigStore.load(home)).get().experimental.plusLegacy).toBe(false)
-    act(() => toggle('Mousse ID (legacy)')!.click())
-    expect(store.get().experimental.plusLegacy).toBe(true)
-  })
-
   it('writes a heap snapshot in one click', async () => {
     store.set({ experimental: { ...store.get().experimental, profiler: { ...store.get().experimental.profiler, enabled: true } } })
     show()
@@ -145,11 +132,11 @@ describe('Settings → Labs', () => {
     expect(heapSnapshot).toHaveBeenCalledTimes(1)
   })
 
-  it('the settings search finds Mousse ID (legacy), the profiler and the Plus address on Labs, and the rows under the profiler once it is on', () => {
+  it('the settings search finds the profiler and the Plus address on Labs, and the rows under the profiler once it is on', () => {
     const labs = SETTINGS_SEARCH_INDEX.filter((entry) => entry.section === 'labs')
-    expect(labs.map((entry) => entry.anchor)).toEqual(['labs-plus-legacy', 'labs-hybrid-bot-faces', 'labs-sidebar-animations', 'labs-new-chat-animations', 'labs-shimmer-animations', 'labs-profiler', 'labs-profiler-memory', 'labs-memory-notices', 'labs-heap-snapshot', 'labs-plus-address'])
-    for (const entry of [...labs.slice(0, 6), ...labs.slice(9)]) expect(entry.needs).toBeUndefined()
-    for (const entry of labs.slice(6, 9)) expect(entry.needs?.anchor).toBe('labs-profiler')
+    expect(labs.map((entry) => entry.anchor)).toEqual(['labs-hybrid-bot-faces', 'labs-sidebar-animations', 'labs-new-chat-animations', 'labs-shimmer-animations', 'labs-profiler', 'labs-profiler-memory', 'labs-memory-notices', 'labs-heap-snapshot', 'labs-plus-address'])
+    for (const entry of [...labs.slice(0, 5), ...labs.slice(8)]) expect(entry.needs).toBeUndefined()
+    for (const entry of labs.slice(5, 8)) expect(entry.needs?.anchor).toBe('labs-profiler')
     expect(SETTINGS_SEARCH_INDEX.some((entry) => entry.anchor.startsWith('general-memory'))).toBe(false)
   })
 })

@@ -25,11 +25,9 @@ import {
   WORKS_ON_THREADS,
   type Device
 } from '../../lib/netDevices'
-import { phonesBlocked } from '../../lib/plusEnrollment'
 import { openSettingsSection, takePendingDevice } from '../../lib/settingsNavigation'
 import { useAppStore } from '../../stores/appStore'
 import { useUpdateStore } from '../../stores/updateStore'
-import { mousseIdSignedIn, useMousseIdAvailable, useMousseIdStore } from '../../stores/mousseIdStore'
 import { DeviceLimitsDialog } from '../devices/DeviceLimitsDialog'
 import { EditorSshSettings } from '../devices/EditorSshSettings'
 import { UndoSetupDialog, UpdateRemoteDialog } from '../devices/SshRecordDialogs'
@@ -37,8 +35,6 @@ import { RemoteUpdateDialog } from '../devices/RemoteUpdateDialog'
 import { saveDeviceNickname } from './DeviceNickname'
 import { errorText } from '../devices/useDaemonCall'
 import type { RowMenuItem } from '../integrations/RowMenu'
-import { MousseIdAccount } from '../MousseIdAccount'
-import { EnrollmentRequestRow, useEnrollmentRequests } from '../MousseIdSection'
 import { SettingsAdvanced, SettingsGroup, SettingsRow, Switch } from '../settings/SettingsRow'
 import { DelayedLoader } from '../ui/DelayedLoader'
 import { Modal } from '../ui/Modal'
@@ -127,21 +123,6 @@ function orList(names: string[]): string {
 /** A computer behind: Update (or Check again), and where to update it when not from here. */
 type RowUpdate = { control?: ReactNode; hint?: ReactNode }
 
-
-/**
- * Where Mousse ID (legacy) sits on Settings → Devices. Mousse Plus leads once the helper has it; Mousse ID then shows
- * only while this computer is signed in to it, under the devices, so it can still be managed and signed out of.
- * Without Plus it keeps the top, as before.
- */
-export function mousseIdPlacement(state: {
-  available: boolean
-  plusFirst: boolean
-  signedIn: boolean
-}): 'top' | 'below' | 'hidden' {
-  if (!state.available) return 'hidden'
-  if (!state.plusFirst) return 'top'
-  return state.signedIn ? 'below' : 'hidden'
-}
 
 /**
  * Settings → Devices (design §7): one Networking switch, the devices on the left and the chosen one on the right
@@ -272,16 +253,8 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
     }
   }
 
-  // Mousse ID: its account sits at the top; phones and the Mousse relay go through it.
-  const mousseId = useMousseIdAvailable()
-  const plus = useMousseIdStore((s) => s.plus)
+  // The old networking's pass to your devices, which ran out while this computer was away.
   const lapsed = passLapsed(v1)
-  const signedOut = mousseId && !!v1 && !plus?.connected && !plus?.reconnecting && !lapsed
-  const phoneBlocked = phonesBlocked(v1, plus)
-  const enrollment = useEnrollmentRequests(mousseId && !phoneBlocked, () => {
-    void legacy.reload().catch(() => undefined)
-    void useMousseIdStore.getState().refresh()
-  })
 
   // A device cut off for its version is disabled: what was open for it (its limits, Works on threads, letting it use
   // this computer, an update request) closes. Remove and its update stay.
@@ -760,7 +733,7 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
   const legacyEntry = (device: Device): PaneEntry => {
     const sides: EngineSide[] = device.kind === 'phone' ? ['in'] : ['out', 'in']
     const record = sshRecordFor(device, legacy.ssh)
-    const state = legacyLine(device, now, { signedOut })
+    const state = legacyLine(device, now)
     const step = connectStep(device)
     const computer = sides.includes('out')
     const menu: RowMenuItem[] = [
@@ -797,7 +770,7 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
           : { short: state.line, line: state.line, detail: state.detail, tone: 'off' },
       how: connected ? how : undefined,
       // Signed out, devices that are not nearby are quiet.
-      quiet: signedOut && device.state !== 'open',
+      quiet: false,
       needs: computer ? behindNeed(device.name, device) : [],
       menu,
       detail: (
@@ -934,19 +907,6 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
         onUndo={() => setRecordDialog({ kind: 'undo', record, name: record.endpoint })}
       />
     )),
-    ...enrollment.requests.map((request) => (
-      <EnrollmentRequestRow
-        key={request.id}
-        row={request}
-        busy={enrollment.busy}
-        onDecide={(approve) => void enrollment.decide(request.id, approve)}
-      />
-    )),
-    enrollment.error && (
-      <p key="enrollment-error" role="alert" className="chat-error devices-error">
-        {enrollment.error}
-      </p>
-    ),
     ...held.map(({ device, side }) => (
       <LegacyHeldRow
         key={`held-${device.node}`}
@@ -1040,10 +1000,7 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
           type="button"
           className="settings-btn"
           disabled={busy}
-          onClick={() => {
-            reloadAll()
-            void useMousseIdStore.getState().refresh()
-          }}
+          onClick={reloadAll}
         >
           <RefreshCw size={14} />
           Check now
@@ -1051,32 +1008,13 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
       }
     />
   )
-  const focusSetUp = () => {
-    const element = document.querySelector<HTMLElement>(
-      unlock ? '[data-settings-anchor="devices-passphrase"] input' : '[data-settings-anchor="devices-list"] [role="switch"]'
-    )
-    element?.scrollIntoView?.({ block: 'center' })
-    element?.focus()
-  }
-
   const plusFirst = !!status?.on && !!status.plus?.configured
-  const placement = mousseIdPlacement({
-    available: mousseId,
-    plusFirst,
-    signedIn: mousseIdSignedIn(plus) || !!plus?.configured || !!plus?.reconnecting || lapsed
-  })
-  const mousseIdAccount =
-    placement !== 'hidden' ? (
-      <MousseIdAccount onSetUp={focusSetUp} lapsed={lapsed}>
-        {reconnectingNote}
-      </MousseIdAccount>
-    ) : (
-      lapsed && <SettingsGroup className="devices-group">{reconnectingNote}</SettingsGroup>
-    )
+  const lapsedNote = lapsed && <SettingsGroup className="devices-group">{reconnectingNote}</SettingsGroup>
 
   return (
     <>
-      {plusFirst ? <EnginePlusGroup status={status} read={read} /> : mousseIdAccount}
+      {plusFirst && <EnginePlusGroup status={status} read={read} />}
+      {lapsedNote}
 
       <div className="prov-page engine-devices" data-settings-anchor="devices-list">
         <div className="prov-toolbar">
@@ -1150,8 +1088,6 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
 
       {/* Invitations stay open after their dialog closes: each with Copy, Revoke and its Allow. */}
       {status && <ActiveInvites status={status} onChanged={read} />}
-
-      {plusFirst && mousseIdAccount}
 
       <SettingsAdvanced>
         <EditorSshSettings />

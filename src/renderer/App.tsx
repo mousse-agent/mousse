@@ -57,7 +57,6 @@ import { usePanelClosing } from './lib/panelPresence'
 import { useMemoryNotices } from './hooks/useMemoryNotices'
 import { useWindowCounters } from './lib/windowCounters'
 import { normalizeRunSettings } from '../shared/settings'
-import { applyPlusLegacy } from './stores/mousseIdStore'
 import { isOlderThreadList, threadRowAction, type ThreadListVersion, type ThreadRowPayload } from '../shared/types'
 import { useAppCommands } from './commands/useAppCommands'
 import { useBotsStore } from './stores/botsStore'
@@ -388,7 +387,6 @@ export default function App() {
       useAppStore.getState().setNotifyBotThreads(settings.notifications?.botThreads === true)
       useAppStore.getState().setRunDefaults(normalizeRunSettings(settings.runs))
       useBugReportStore.getState().setSettings(settings.errorReports)
-      applyPlusLegacy(settings)
     })).catch(() => {})
     void window.mousse.threads.getActivity().then(applyIfCurrent(setThreadActivity))
     window.mousse.turn.getSnapshot().then(applyIfCurrent(setTurnSnapshot)).catch(() => {})
@@ -519,7 +517,6 @@ export default function App() {
         useAppStore.getState().setNotifyBotThreads(settings?.notifications?.botThreads === true)
         useAppStore.getState().setRunDefaults(normalizeRunSettings(settings?.runs))
         useBugReportStore.getState().setSettings(settings?.errorReports)
-        applyPlusLegacy(settings)
       })),
       // A turn that ends shows with its last text, never a frame before it.
       // Only flush held transcript frames when the selected thread's own turn state changes;

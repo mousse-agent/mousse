@@ -367,11 +367,10 @@ describe('the settings sidebar', () => {
 })
 
 describe('the search results list', () => {
-  it('leaves Mousse ID out when this build has no Mousse ID service', () => {
-    const titles = (available: boolean) => searchSettings('mousse id', PAGES, searchIndex(available)).map((result) => result.title)
-    expect(titles(true)).toContain('Mousse ID')
-    expect(titles(false)).not.toContain('Mousse ID')
-    expect(searchSettings('phones', PAGES, searchIndex(false))).toEqual([
+  it('has no Mousse ID entry, and finds Mousse Plus and letting a phone in', () => {
+    expect(searchIndex().some((entry) => /mousse id/i.test(entry.title))).toBe(false)
+    expect(searchSettings('mousse plus', PAGES, searchIndex()).map((result) => result.title)).toContain('Mousse Plus')
+    expect(searchSettings('phones', PAGES, searchIndex())).toEqual([
       { title: 'Let a device in', section: 'connections', anchor: 'let-device-in' }
     ])
   })
