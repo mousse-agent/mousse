@@ -66,6 +66,7 @@ export function useGroupCreation(session: CreationSession, close: () => void) {
     const active = () =>
       generation.current === token &&
       groups().creation === session &&
+      port.recoveryScope === session.scope &&
       useChatsStore.getState().newChatOpen &&
       useChatsStore.getState().newChatKind === 'createGroup'
     if (!active()) return

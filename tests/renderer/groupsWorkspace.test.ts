@@ -586,3 +586,61 @@ it('does not open a late authorized receipt when dismissed during channel verifi
   expect(useGroupsStore.getState().view).toBeNull()
   expect(button('Check Group creation')).toBeTruthy()
 })
+
+it('recovers the original operation on trusted reattachment and retires the old status reply', async () => {
+  const port = await startCreation()
+  const submit = port['groups.create']
+  const create = vi.spyOn(port, 'groups.create').mockImplementationOnce(async (request) => {
+    await submit(request)
+    throw new Error('Lost reply')
+  })
+  const held = Promise.withResolvers<void>()
+  const lookup = port['groups.status']
+  const status = vi.spyOn(port, 'groups.status').mockImplementationOnce(async (request) => {
+    const result = await lookup(request)
+    await held.promise
+    return result
+  })
+  await click('Create Group')
+  const [request] = create.mock.calls[0]
+  await click('Close')
+  const reconnect = () => useGroupsStore.getState().connect(useGroupsStore.getState().profile!, api)
+  await act(reconnect)
+  await click('Check Group creation')
+  await click('Check status')
+  expect(button('Check status').disabled).toBe(true)
+  await act(reconnect)
+  await act(async () => {
+    held.resolve()
+  })
+  expect(useGroupsStore.getState().view).toBeNull()
+  expect(useGroupsStore.getState().pendingCreation?.request).toBe(request)
+  await click('Check Group creation')
+  await click('Check status')
+  expect(status).toHaveBeenCalledTimes(2)
+  expect(status).toHaveBeenLastCalledWith({ operationId: request.opId })
+  expect(create).toHaveBeenCalledTimes(1)
+  expect(useGroupsStore.getState().view?.channel.isGeneral).toBe(true)
+  expect(useGroupsStore.getState().pendingCreation).toBeNull()
+})
+
+it.each(['adapter', 'creation capability', 'account or trust', 'profile', 'disconnect'])(
+  'drops pending creation on a change of %s',
+  async (mode) => {
+    const port = await startCreation()
+    port['groups.create'] = async () => ({ state: 'pending' })
+    await click('Create Group')
+    expect(useGroupsStore.getState().pendingCreation).toBeTruthy()
+    await act(async () => {
+      if (mode === 'profile') useChatsStore.getState().activate('other')
+      const profileId = useGroupsStore.getState().profile!
+      if (mode === 'account or trust') port.recoveryScope = crypto.randomUUID()
+      if (mode === 'creation capability') api.creation = { ...port }
+      if (mode === 'disconnect') await useGroupsStore.getState().connect(profileId, null)
+      await useGroupsStore.getState().connect(profileId, mode === 'adapter' ? { ...api } : api)
+    })
+    expect(useGroupsStore.getState().pendingCreation).toBeNull()
+    expect(find('Check Group creation')).toBeUndefined()
+    expect(host.querySelector('[role="dialog"]')).toBeNull()
+  }
+)

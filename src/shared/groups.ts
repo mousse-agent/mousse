@@ -97,6 +97,8 @@ type Prepared = { state: 'ready' } | { state: 'sign_in' } | { state: 'failed'; e
  * Selected agents are suggestions until separate consent after creation.
  */
 export interface GroupCreationAdapter {
+  // Opaque, non-secret identity. Rotate and reconnect on account or trust changes.
+  recoveryScope: string
   displayName: string
   // Consume private input once. Only the resulting one-use handle enters a request.
   protectInput(value: string): string

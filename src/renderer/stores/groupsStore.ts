@@ -188,7 +188,7 @@ async function applyChange(api: GroupsAdapter, { group, channel }: GroupView, ch
 }
 
 // A new connection always has a distinct identity, even when the port is reused.
-export type CreationSession = { port: GroupCreationAdapter }
+export type CreationSession = { port: GroupCreationAdapter; scope: string }
 interface GroupsState {
   creation: CreationSession | null
   pendingCreation: { request: GroupCreateRequest; host?: string } | null
@@ -392,11 +392,25 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
     },
     async connect(profile, port) {
       if (profile !== get().profile) return
+      const previous = get().creation
+      const creation = port?.creation
+        ? { port: port.creation, scope: port.creation.recoveryScope }
+        : null
+      // Reattaching retires callbacks even when the same authority can recover the receipt.
+      const pendingCreation =
+        port === api &&
+        creation?.scope &&
+        previous &&
+        previous.port === creation.port &&
+        previous.scope === creation.scope
+          ? get().pendingCreation
+          : null
       clear()
       set({
         ...initial,
         connected: !!port,
-        creation: port?.creation ? { port: port.creation } : null,
+        creation,
+        pendingCreation,
         expanded: new Set(prefs().expanded)
       })
       if (!port) return

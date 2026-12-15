@@ -165,6 +165,7 @@ export function atlas() {
   function enableCreation() {
     const operations = new Map<string, { request: GroupCreateRequest; group: GroupInfo }>()
     const creation: GroupCreationAdapter = {
+      recoveryScope: crypto.randomUUID(),
       displayName: 'Mina',
       protectInput: () => crypto.randomUUID(),
       'groups.prepare': async () => ({ state: 'ready' }),
