@@ -350,7 +350,8 @@ describe('selecting a thread on another computer', () => {
   })
 
   // An incognito chat is deleted once no window shows it: a page that reloads with one in its side panel lets go of it.
-  it('lets go of the threads a window showed, side panel included, when its page reloads', async () => {
+  // The selection stays for the new page, which catches up on it and focuses it again once loaded.
+  it('lets go of the threads a window showed, side panel included, when its page reloads, and the new page focuses its selection again', async () => {
     const contents = Object.assign(new EventEmitter(), { id: 43, send: () => undefined })
     const win = Object.assign(new EventEmitter(), { webContents: contents, isDestroyed: () => false })
     appListeners.get('browser-window-created')?.({}, win)
@@ -368,14 +369,25 @@ describe('selecting a thread on another computer', () => {
         { threadId: 'local-a', focused: false },
         { threadId: 'side-b', focused: false }
       ]))
-      // The new page starts from nothing: the thread it selects lets go of no other.
+      // The new page shows the selection, not the side panel's thread: once loaded, the selection alone is focused again.
+      calls.length = 0
+      contents.emit('did-finish-load')
+      await vi.waitFor(() => expect(sent('threads.focus').map((call) => call.params)).toEqual([{ threadId: 'local-a', focused: true }]))
       calls.length = 0
       await invoke('threads:select', 'local-c')
-      expect(sent('threads.focus').map((call) => call.params)).toEqual([{ threadId: 'local-c', focused: true }])
-      // A crashed page lets go too.
+      expect(sent('threads.focus').map((call) => call.params)).toEqual([{ threadId: 'local-a', focused: false }, { threadId: 'local-c', focused: true }])
+      // A crashed page lets go too, and its replacement focuses the selection again once loaded.
       calls.length = 0
       contents.emit('render-process-gone', {}, { reason: 'crashed', exitCode: 1 })
       await vi.waitFor(() => expect(sent('threads.focus').map((call) => call.params)).toEqual([{ threadId: 'local-c', focused: false }]))
+      calls.length = 0
+      contents.emit('did-finish-load')
+      await vi.waitFor(() => expect(sent('threads.focus').map((call) => call.params)).toEqual([{ threadId: 'local-c', focused: true }]))
+      // A load with nothing let go focuses nothing.
+      calls.length = 0
+      contents.emit('did-finish-load')
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      expect(sent('threads.focus')).toEqual([])
     } finally {
       fromWindow(null)
     }

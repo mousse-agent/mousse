@@ -2414,15 +2414,17 @@ export function registerGuiIpc(
       linkLog.write('window.responsive', { window: senderId })
       requestCheck(senderId, 'responsive-again')
     })
-    // A new page (a reload, a navigation) or a crashed one shows no thread until it selects one: the threads the old page
-    // showed, selected or in its side panel, are let go as a selection of another thread lets go. An incognito chat is
-    // deleted once no window shows it.
-    const forgetShownThreads = (): void => {
+    // A new page (a reload, a navigation) or a crashed one lets go of what the old page showed: the service is told for
+    // the selected thread and the side panel's (an incognito chat is deleted once no window shows it), and the side
+    // panel's focus goes with the page. The selection itself stays: the new page catches up on it and shows it, and
+    // focuses it again once it has loaded (`did-finish-load`), as its start also does (`bootstrapPresentation`).
+    let refocusOnLoad = false
+    const releaseShownThreads = (): void => {
       const presentation = presentationForSender(senderId)
       const shown = presentation.getShownThreadIds()
       if (!shown.length) return
-      presentation.setActiveThreadId(null)
       for (const threadId of shown) presentation.setSideThreadFocused(threadId, false)
+      refocusOnLoad = presentation.getActiveThreadId() !== null
       for (const threadId of shown) {
         try {
           // Through this window's own connection, which holds what it shows.
@@ -2432,15 +2434,27 @@ export function registerGuiIpc(
         }
       }
     }
+    const refocusSelection = (): void => {
+      if (!refocusOnLoad) return
+      refocusOnLoad = false
+      const threadId = presentationForSender(senderId).getActiveThreadId()
+      if (!threadId) return
+      try {
+        void guiMms.runWithSender(win.webContents, () => guiMms.request('threads.focus', { threadId, focused: true })).catch(() => undefined)
+      } catch {
+        // The window is gone.
+      }
+    }
     win.webContents.on('did-start-navigation', (details: { isMainFrame: boolean; isSameDocument: boolean }) => {
-      if (details.isMainFrame && !details.isSameDocument) forgetShownThreads()
+      if (details.isMainFrame && !details.isSameDocument) releaseShownThreads()
     })
     win.webContents.on('render-process-gone', (_event, details) => {
       rendererGone = true
       linkLog.write('renderer.gone', { window: senderId, reason: details?.reason, exitCode: details?.exitCode })
-      forgetShownThreads()
+      releaseShownThreads()
     })
     win.webContents.on('did-finish-load', () => {
+      refocusSelection()
       refreshSoftwareRendering(
         () => readGpuFeatureStatus(app),
         (software) => applySoftwareRenderingToWindow(win, software),
