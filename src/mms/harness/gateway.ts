@@ -326,7 +326,7 @@ export interface HarnessGateway {
    */
   forgetConversation(request: { threadId: string; instanceId: string }): void
   /**
-   * The thread was deleted for good (issue #683): every configured instance forgets it and removes what its agent kept
+   * The thread was deleted for good (issue #683): each instance it ran on forgets it and removes what its agent kept
    * of the sessions `refs` name (`DriverRuntime.forgetThread`). Throws, naming each instance, when one could not.
    */
   forgetDeletedThread?(threadId: string, refs: readonly ProviderRef[]): Promise<void>
@@ -2482,35 +2482,33 @@ export class Harness implements HarnessGateway {
   }
 
   /**
-   * Every configured instance, also one turned off: the thread may have run on any, and each runtime keeps its own record
-   * of the thread's session (a turned-off one too). Each is given the session ids recorded for its runs (`refs`; a ref from
-   * before instances is mapped by its provider). An instance whose runtime cannot be built is skipped, said once if it had
-   * sessions of the thread: nothing here can find them.
+   * Only the instances the thread's runs recorded (`refs`; a ref from before instances is mapped by its provider), each
+   * with the session ids of its runs: an instance the thread never ran on holds nothing of it, and its runtime is not built
+   * for nothing. An instance whose runtime cannot be built (removed since, or this build cannot run it) is skipped, said
+   * once: nothing here can reach what it kept.
    */
   async forgetDeletedThread(threadId: string, refs: readonly ProviderRef[]): Promise<void> {
     const sessions = new Map<string, Set<string>>()
     for (const ref of refs) {
-      if (!ref.sessionId) continue
       let instanceId = ref.instanceId
       if (!instanceId) {
         try { instanceId = this.instanceMap.instanceIdOf({ llmProvider: ref.provider }) } catch { continue }
       }
       if (!instanceId) continue
       const ids = sessions.get(instanceId) ?? new Set<string>()
-      ids.add(ref.sessionId)
+      if (ref.sessionId) ids.add(ref.sessionId)
       sessions.set(instanceId, ids)
     }
     const left: string[] = []
     let code: string | undefined
-    for (const instanceId of Object.keys(this.instanceMap.list())) {
-      const ids = [...(sessions.get(instanceId) ?? [])]
+    for (const [instanceId, ids] of sessions) {
       const runtime = this.recordOrUndefined(instanceId)?.runtime
       if (!runtime) {
-        if (ids.length) console.warn('the sessions of a deleted thread on a provider entry that cannot start were left', { instanceId, sessions: ids.length })
+        console.warn('what a deleted thread left on a provider entry that cannot start was left', { instanceId, sessions: ids.size })
         continue
       }
       try {
-        if (runtime.forgetThread) await runtime.forgetThread(threadId, ids)
+        if (runtime.forgetThread) await runtime.forgetThread(threadId, [...ids])
         else runtime.forgetConversation?.(threadId)
       } catch (error) {
         left.push(`${instanceId}: ${errorText(error)}`)
