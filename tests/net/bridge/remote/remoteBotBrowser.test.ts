@@ -43,11 +43,13 @@ function browsers() {
       if (next) push(next)
     })
   }
+  /** What a watch answers beside `VIEW` (a long tab list). */
+  const answer: { view?: Partial<BotBrowserView> } = {}
   const port: RemoteBrowsersPort = {
     view: async () => VIEW,
     watch: async (botId, watchId, input) => {
       watches.push({ botId, watchId, width: input.width, fps: input.fps, connectionId: input.connectionId, emit: input.emit })
-      return VIEW
+      return { ...VIEW, ...answer.view }
     },
     unwatch: (botId, watchId) => void unwatched.push(`${botId}/${watchId}`),
     hold: async (botId, _viewId, request, connectionId) => {
@@ -58,7 +60,7 @@ function browsers() {
     open: async () => ({ browser: VIEW }),
     endHoldsOf: async (botId, connectionId) => void ended.push(`${botId} ${connectionId}`)
   }
-  return { port, watches, unwatched, holds, ended, push }
+  return { port, watches, unwatched, holds, ended, push, answer }
 }
 
 /** A picture of `bytes` bytes, numbered `at`. */
@@ -414,5 +416,20 @@ describe('a device the bot’s computer lets go of', () => {
       .rejects.toMatchObject({ code, message })
     expect(open).not.toHaveBeenCalled()
     expect(viewer.viewCount).toBe(0)
+  })
+
+  it('keeps a long tab list under the message size, every tab by id and in order and the shown one whole, with and without a picture', async () => {
+    const { viewer, owner, window, shown, ownerNode } = setup()
+    const tabs = Array.from({ length: 64 }, (_, at) => ({ id: `tab_${at + 1}`, url: `https://example.test/${at}/${'b'.repeat(3_920)}`, title: '漢'.repeat(512) }))
+    owner.answer.view = { tabs, tabId: 'tab_3' }
+    const answer = await viewer.watch(window, ownerNode, BOT, { watchId: 'w1', width: 960, fps: 15 })
+    expect(answer.browser.tabs!.map((tab) => tab.id)).toEqual(tabs.map((tab) => tab.id))
+    expect(answer.browser.tabs![2]).toEqual(tabs[2])
+    owner.push({ botId: BOT, watchId: 'w1', tabs: [...tabs].reverse(), tabId: 'tab_64', frame: { data: Buffer.alloc(150 * 1024, 7).toString('base64'), mimeType: 'image/jpeg', width: 1280, height: 720, at: 9 } })
+    await vi.waitFor(() => expect(shown.some((event) => event.frame?.at === 9)).toBe(true))
+    const listed = shown.findLast((event) => event.tabs)!
+    expect(listed.tabs!.map((tab) => tab.id)).toEqual([...tabs].reverse().map((tab) => tab.id))
+    expect(listed.tabs![0]).toEqual(tabs[63])
+    expect(shown.filter((event) => event.stalled)).toEqual([])
   })
 })

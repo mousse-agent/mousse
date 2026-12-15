@@ -8,6 +8,7 @@ import type { BotReachPort } from '../../protocol/botReachPort'
 import { Channel, toWireError, type EngineStream } from '../../netEngine/session/transport'
 import { engineLimits } from '../../netEngine/limits'
 import type { EngineMessage } from '../../netEngine/session/frame'
+import { fitUpdate, fitViewMessage, splitPictureUpdate } from './viewWire'
 import { ViewSender } from '../../netEngine/session/viewFrames'
 
 /**
@@ -95,6 +96,8 @@ interface View {
   /** Its pictures, numbered and paced. */
   sender: ViewSender
   startedAt: number
+  /** The tab the viewer was last told it shows: its address is never cut short (`viewWire`). */
+  shownTab?: string
   frames: number
   bytes: number
 }
@@ -247,7 +250,9 @@ export class RemoteBotBrowsers {
         emit: (event) => this.emit(view, event)
       })
       if (view.ended) return
-      view.channel.send({ t: 'view', browser: withoutFrame(await this.withHold(view.node, botId, watch.viewId, browser)), ...(view.sender.paced ? { acks: true as const } : {}) } satisfies BotViewMessage)
+      const told = withoutFrame(await this.withHold(view.node, botId, watch.viewId, browser))
+      view.shownTab = told.tabId
+      view.channel.send(fitViewMessage({ t: 'view' as const, browser: told, ...(view.sender.paced ? { acks: true as const } : {}) }) satisfies BotViewMessage)
     } catch (error) {
       if (view.ended) return
       try {
@@ -294,8 +299,9 @@ export class RemoteBotBrowsers {
   private async emit(view: View, event: BotBrowserFrameEvent): Promise<void> {
     if (view.ended || !view.channel.isOpen()) throw new NetError('peer_offline')
     const { botId: _botId, frame, ...rest } = event
+    if (rest.tabId) view.shownTab = rest.tabId
     if (!frame) {
-      view.channel.send({ t: 'update', event: rest } satisfies BotViewMessage)
+      view.channel.send({ t: 'update', event: fitUpdate(rest, view.shownTab) } satisfies BotViewMessage)
       await view.channel.drained()
       return
     }
@@ -303,7 +309,10 @@ export class RemoteBotBrowsers {
     const bytes = Buffer.from(data, 'base64')
     view.frames += 1
     view.bytes += bytes.length
-    await view.sender.picture(bytes, (pieces, n) => ({ t: 'update', event: { ...rest, frame: meta }, pieces, n }) satisfies BotViewMessage, { t: 'part' } satisfies BotViewMessage)
+    // Long keys that would not fit beside the picture's first part go just before it, on the same stream.
+    const { before, head } = splitPictureUpdate(rest, meta, REMOTE_VIEW_PART_BYTES, view.shownTab)
+    if (before) view.channel.send({ t: 'update', event: before } satisfies BotViewMessage)
+    await view.sender.picture(bytes, (pieces, n) => ({ t: 'update', event: { ...head, frame: meta }, pieces, n }) satisfies BotViewMessage, { t: 'part' } satisfies BotViewMessage)
   }
 
   private reset(view: View, reason: string): void {

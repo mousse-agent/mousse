@@ -27,7 +27,7 @@ const VIEW: ThreadBrowserView = { open: true, control: 'bot', holder: 'bot' }
 /** The thread browsers on the thread's computer: each watch, hold and input, and what ended. */
 function browsers(options: { paintsFirst?: boolean } = {}) {
   /** The tab operations the host offers each view (none: an older or non-pilot host). */
-  const offered: { list?: Array<'show' | 'new' | 'close'> } = {}
+  const offered: { list?: Array<'show' | 'new' | 'close'>; view?: Partial<ThreadBrowserView> } = {}
   const watches: Array<{ threadId: string; watchId: string; width: number; fps: number; connectionId: string; page?: unknown; emit(event: ThreadBrowserFrameEvent): Promise<void> }> = []
   const unwatched: string[] = []
   const holds: string[] = []
@@ -59,7 +59,7 @@ function browsers(options: { paintsFirst?: boolean } = {}) {
         push(picture(1))
         await new Promise((resolve) => setTimeout(resolve, 10))
       }
-      return offered.list ? { ...VIEW, tabOperations: [...offered.list] } : VIEW
+      return { ...(offered.list ? { ...VIEW, tabOperations: [...offered.list] } : VIEW), ...offered.view }
     },
     unwatch: (threadId, watchId) => void unwatched.push(`${threadId}/${watchId}`),
     hold: async (threadId, _viewId, request, connectionId) => {
@@ -393,6 +393,48 @@ describe('a thread agent\'s browser watched from another computer', () => {
       expect(owner.holds).toEqual([`${THREAD} take remote:${viewerNode}`])
       // Its passive watch goes on; only a new Take over holds it again.
       expect(owner.watches.length).toBeGreaterThanOrEqual(1)
+    })
+  })
+
+  describe('a long tab list', () => {
+    // 64 tabs (the most a view is told of), each with an address of 3,938 characters and a title of 512 CJK ones.
+    const long = (id: number) => ({ id: `tab_${id}`, url: `https://example.test/${id}/${'a'.repeat(3_900)}?q=${'%E6%BC%A2'.repeat(3)}`, title: `${id} ${'漢'.repeat(510)}` })
+    const tabs = Array.from({ length: 64 }, (_, at) => long(at + 1))
+
+    it('keeps every tab by id and in order, and the shown tab whole, in the first view and in each update with or without a picture', async () => {
+      const { viewer, owner, window, shown, ownerNode, link } = setup()
+      owner.offered.view = { tabs, tabId: 'tab_5', tabOperations: ['show', 'new', 'close'] }
+      const answer = await viewer.watch(window, ownerNode, THREAD, { watchId: 'w1', width: 960, fps: 15, viewId: 'view-1' })
+      expect(answer.browser.tabs!.map((tab) => tab.id)).toEqual(tabs.map((tab) => tab.id))
+      expect(answer.browser.tabs![4]).toEqual(tabs[4])
+      expect(answer.browser.tabs![0]!.url.length).toBeLessThan(tabs[0]!.url.length)
+      // A list change with the tab shown changing, then a picture with a new list: each crosses, under the message size.
+      const changed = tabs.map((tab, at) => ({ ...tab, title: `${tab.title}!${at}` })).reverse()
+      owner.push({ threadId: THREAD, watchId: 'w1', tabs: changed, tabId: 'tab_60' })
+      await vi.waitFor(() => expect(shown.at(-1)?.tabs?.map((tab) => tab.id)).toEqual(changed.map((tab) => tab.id)))
+      expect(shown.at(-1)!.tabs!.find((tab) => tab.id === 'tab_60')).toEqual(changed.find((tab) => tab.id === 'tab_60'))
+      owner.push({ ...picture(1, 200 * 1024), tabs, tab: { url: tabs[1]!.url, title: tabs[1]!.title, pageKey: 'p2' }, tabId: 'tab_2' })
+      await vi.waitFor(() => expect(shown.some((event) => event.frame?.at === 1)).toBe(true))
+      const withList = shown.findLast((event) => event.tabs)!
+      expect(withList.tabs!.map((tab) => tab.id)).toEqual(tabs.map((tab) => tab.id))
+      expect(withList.tabs![1]).toEqual(tabs[1])
+      expect(withList).toMatchObject({ tabId: 'tab_2', tab: { url: tabs[1]!.url, pageKey: 'p2' } })
+      // In order: the list and the page before its picture, and the picture whole.
+      expect(shown.indexOf(withList)).toBeLessThan(shown.findIndex((event) => event.frame?.at === 1))
+      expect(shown.find((event) => event.frame?.at === 1)!.frame!.data).toBe(picture(1, 200 * 1024).frame!.data)
+      // Nothing ended the stream.
+      expect(shown.filter((event) => event.stalled)).toEqual([])
+      expect(viewStreams(link.crossed).every((row) => Buffer.byteLength(JSON.stringify(row.header)) + row.parts.reduce((sum, part) => sum + part.byteLength, 0) <= 64 * 1024)).toBe(true)
+    })
+
+    it('sends a small state and a normal picture as before (control)', async () => {
+      const { viewer, owner, window, ownerNode, link } = setup()
+      owner.offered.view = { tabs: tabs.slice(0, 2).map((tab) => ({ ...tab, url: 'https://example.test/', title: 'Short' })), tabId: 'tab_1' }
+      const answer = await viewer.watch(window, ownerNode, THREAD, { watchId: 'w1', width: 960, fps: 15, viewId: 'view-1' })
+      expect(answer.browser.tabs).toEqual([{ id: 'tab_1', url: 'https://example.test/', title: 'Short' }, { id: 'tab_2', url: 'https://example.test/', title: 'Short' }])
+      owner.push({ ...picture(1), tab: { url: 'https://example.test/', title: 'Short' } })
+      await vi.waitFor(() => expect(viewStreams(link.crossed).filter((row) => row.header.t === 'update')).toHaveLength(1))
+      expect(viewStreams(link.crossed).find((row) => row.header.t === 'update')!.header).toMatchObject({ pieces: 1, event: { tab: { title: 'Short' } } })
     })
   })
 })

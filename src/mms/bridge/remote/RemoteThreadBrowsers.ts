@@ -9,6 +9,7 @@ import { isCount, isWatchId, pageSize, requireCloseAnswer, requireTabOperation }
 import { toWireError, type Channel } from '../../netEngine/session/transport'
 import { engineLimits } from '../../netEngine/limits'
 import type { EngineMessage } from '../../netEngine/session/frame'
+import { fitUpdate, fitViewMessage, splitPictureUpdate } from './viewWire'
 import { ViewSender } from '../../netEngine/session/viewFrames'
 import { REMOTE_VIEW_MAX_FPS, REMOTE_VIEW_MAX_WIDTH, REMOTE_VIEW_PART_BYTES, UNPACED_VIEW_MAX_FPS, UNPACED_VIEW_MAX_WIDTH, type BotViewCount, type ViewAck } from './RemoteBotBrowsers'
 
@@ -66,6 +67,8 @@ interface View {
   lifetime: AbortController
   sender: ViewSender
   startedAt: number
+  /** The tab the viewer was last told it shows: its address is never cut short (`viewWire`). */
+  shownTab?: string
   /**
    * What the device's view was told of tab operations: none yet (an older host names none, and the view is never told
    * any), the host's, or `[]` because the device may not use the browser now.
@@ -263,7 +266,9 @@ export class RemoteThreadBrowsers {
         emit: (event) => this.emit(view, event)
       })
       if (view.ended) return
-      view.channel.send({ t: 'view', browser: this.toldView(view, await this.withHold(view.node, threadId, watch.viewId, browser)), ...(view.sender.paced ? { acks: true as const } : {}) })
+      const told = this.toldView(view, await this.withHold(view.node, threadId, watch.viewId, browser))
+      view.shownTab = told.tabId
+      view.channel.send(fitViewMessage({ t: 'view' as const, browser: told, ...(view.sender.paced ? { acks: true as const } : {}) }))
     } catch (error) {
       if (view.ended) return
       try {
@@ -292,8 +297,9 @@ export class RemoteThreadBrowsers {
     const { threadId: _threadId, frame, ...told } = event
     // Tab operations reach a device only while it may use the browser.
     const rest = told.tabOperations ? { ...told, tabOperations: this.toldOperations(view, told.tabOperations) } : told
+    if (rest.tabId) view.shownTab = rest.tabId
     if (!frame) {
-      view.channel.send({ t: 'update', event: rest })
+      view.channel.send({ t: 'update', event: fitUpdate(rest, view.shownTab) })
       await view.channel.drained()
       return
     }
@@ -301,7 +307,10 @@ export class RemoteThreadBrowsers {
     const bytes = Buffer.from(data, 'base64')
     view.frames += 1
     view.bytes += bytes.length
-    await view.sender.picture(bytes, (pieces, n) => ({ t: 'update', event: { ...rest, frame: meta }, pieces, n }), { t: 'part' })
+    // Long keys that would not fit beside the picture's first part go just before it, on the same stream.
+    const { before, head } = splitPictureUpdate(rest, meta, REMOTE_VIEW_PART_BYTES, view.shownTab)
+    if (before) view.channel.send({ t: 'update', event: before })
+    await view.sender.picture(bytes, (pieces, n) => ({ t: 'update', event: { ...head, frame: meta }, pieces, n }), { t: 'part' })
   }
 
   private reset(view: View, reason: string): void {
