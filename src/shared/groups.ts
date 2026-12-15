@@ -31,6 +31,26 @@ export type ChannelInfo = ChannelSummary & {
 
 type Group = { groupId: string }
 type Channel = Group & { channelId: string }
+// Profile-local read and send surface. This subset does not enable the editor.
+export type GroupPage = Channel & {
+  head: string
+  messages: { messageId: string; sequence: string; memberId: string; text: string }[]
+}
+export type GroupSend = Channel & { clientMessageId: string; text: string; mentions: [] }
+export type GroupReceipt = Channel & {
+  clientMessageId: string
+  messageId: string
+  sequence: string
+}
+export type GroupCalls = {
+  'groups.list': [{ cursor?: string }, { groups: GroupSummary[]; next?: string }]
+  'groups.info': [Group, GroupInfo]
+  'groups.channels.info': [Channel, ChannelInfo]
+  'groups.open': [Channel & { after?: string }, GroupPage]
+  'groups.send': [GroupSend, GroupReceipt]
+}
+export type GroupMethod = keyof GroupCalls
+
 type Operation = { opId: string }
 type Revision = { revision: string }
 type Edit = Group & Operation & { expectedRevision: string }
