@@ -7,6 +7,8 @@ import {
   rmSync,
   writeFileSync
 } from 'node:fs'
+import type { ComputerIdentity } from '../identity/computer'
+import { helloProofPort } from './helloProof'
 import { connect as netConnect, createServer as createNetServer, type Socket } from 'node:net'
 import { hostname, networkInterfaces } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
@@ -367,6 +369,8 @@ export class NetEngineService implements EngineDirectoryPort {
       installationHome?: string
       profileId: string
       net: NetService
+      /** This computer's key and id, which prove it in each hello (`computerProof.ts`). Absent: plain hellos only. */
+      computer?: ComputerIdentity
       bridge(): BridgeProfileService | undefined
       setPhoneBotAccess?(node: NodeId, enabled: boolean): void
       /** The name this computer gives itself in `hello` and when it bootstraps an identity. */
@@ -2349,6 +2353,9 @@ export class NetEngineService implements EngineDirectoryPort {
             ? rt.policy.get(node)
             : DEFAULT_LEVEL
       )
+    const proof = this.options.computer
+      ? helloProofPort({ identity: this.options.computer, peers, endpoint: () => this.helperIdentity() })
+      : undefined
     const sessions: EngineSessions = new EngineSessions({
       name: () => this.selfName(),
       host: {
@@ -2406,6 +2413,7 @@ export class NetEngineService implements EngineDirectoryPort {
           if (deviceKind === 'phone' && !knownPhone) this.options.bridge()?.peers.changed()
         },
         isPhone: (caller) => this.phoneBotChoice(caller.node) !== undefined,
+        proof,
         features: () => access.features(),
         access: {
           open: (caller, connection, channel) => access.opened(caller.node, connection, channel),
@@ -2419,7 +2427,8 @@ export class NetEngineService implements EngineDirectoryPort {
         verify: (stream, _record, _snapshot, client) => this.verifyIngest(stream, client),
         features: () => access.features(),
         // Said in each hello, so the other computer knows what this one runs even when it never asks (`net.info`).
-        about: () => ({ version: mousseVersion(), platform: process.platform, arch: process.arch })
+        about: () => ({ version: mousseVersion(), platform: process.platform, arch: process.arch }),
+        proof
       },
       hooks: {
         // The bridge hears of the computer coming and going from its status (`tellBridge`), not from here.
@@ -3369,6 +3378,12 @@ export class NetEngineService implements EngineDirectoryPort {
   private require(): Started {
     if (!this.started) throw new NetError('disabled')
     return this.started
+  }
+
+  /** This computer's endpoint while its helper runs (the helper's `hello` names it). */
+  private helperIdentity(): string | undefined {
+    const identity = this.helper?.info.identity
+    return typeof identity === 'string' && identity ? identity : undefined
   }
 
   private callerOf(connection: EngineConnection): EngineCaller {

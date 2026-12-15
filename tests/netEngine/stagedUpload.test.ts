@@ -19,7 +19,7 @@ import { engineLimits } from '../../src/mms/netEngine/limits'
 import { ROUTED_STAGE_ITEM_BYTES, ROUTED_STAGE_PART_BYTES, type RoutedReply } from '../../src/shared/bridge/routed'
 import { SEND_READ_BYTES, sendWithValues, valueOfBytes, valueOfFile, type SendDeps } from '../../src/mms/bridge/routed/sendUpload'
 import type { EngineConnection } from '../../src/mms/netEngine/session/transport'
-import { fakeLink } from './fakeLink'
+import { fakeLink, helloFirst } from './fakeLink'
 
 const cleanups: Array<() => void> = []
 const limits = { ...engineLimits() }
@@ -74,7 +74,7 @@ function pair(
   const inbound: EngineConnection = Object.create(link.inbound)
   // `refuse`: the owner refuses a stream before reading it, as a full connection does.
   const refuse = options.refuse
-  if (refuse) inbound.onStream = (listener) => link.inbound.onStream((stream) => (refuse() ? stream.reset('refused_stream') : listener(stream)))
+  if (refuse) inbound.onStream = (listener) => link.inbound.onStream((stream) => (stream.label !== 'mousse.hello' && refuse() ? stream.reset('refused_stream') : listener(stream)))
   // `unread`: the owner never reads what comes (it stopped answering, the link with it still up).
   if (options.unread) inbound.onStream = () => undefined
   // `slowMs`: a slow link, each chunk reaching the owner that long after the one before.
@@ -96,6 +96,7 @@ function pair(
         })
       })
   new EngineHost(inbound, port as EngineHostPort)
+  helloFirst(link.outbound)
   const client = new EngineClient(link.outbound, { store: {} as never, verify: () => undefined })
   const open = (bytes: Buffer) => {
     const reply = staging.openSend({ send: `snd_${'a'.repeat(32)}`, method: 'orchestrator.send', items: [{ size: bytes.length, blob: digest(bytes) }] }, caller)
@@ -117,7 +118,7 @@ describe('a value sent with a message, on the bulk lane', () => {
     expect(held).toEqual([2 * P, 4 * P, 6 * P, bytes.length])
     expect((await staging.resolve(caller, [stage], 'orchestrator.send')).get(stage)!.equals(bytes)).toBe(true)
     // It rode the bulk lane alone: no routed call carried any of it.
-    expect(new Set(crossed.map((message) => message.label))).toEqual(new Set(['mousse.put']))
+    expect(new Set(crossed.filter((message) => message.label !== 'mousse.hello').map((message) => message.label))).toEqual(new Set(['mousse.put']))
   })
 
   it('goes on from what the owner holds, and is refused from another offset', async () => {
