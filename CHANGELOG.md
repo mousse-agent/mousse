@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- A phone or computer that forgot this computer can pair with it again through the relay, with a new link and code.
 - Your account is called Mousse ID, and a free account shows Free instead of Plus.
 - The sidebar's Working section resizes on hover only when it holds more threads than it shows at rest, grows instead of shrinking when hovered, shrinks only as far as a short list needs, and slides smoothly both ways.
 - Settings, Devices lists the phones signed in to your Mousse ID account, and tells you when a new one joins.
