@@ -6,11 +6,12 @@
  * same hold. Give back, a message or hiding the view never answers an ask; a refused or late Resume is never sent again
  * and never releases a hold this window took since.
  */
-import { act, createElement, useEffect } from 'react'
+import { act, createElement, Fragment, useEffect } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { BrowserPanel } from '../../src/renderer/components/BrowserPanel'
 import { BotSidePanel, useBotSidePanel } from '../../src/renderer/components/bots/BotSidePanel'
+import { BotPanelSlot } from '../../src/renderer/components/bots/BotPanelSlot'
 import { useAppStore } from '../../src/renderer/stores/appStore'
 import { setThreadBrowserTransport, useThreadBrowserStore } from '../../src/renderer/stores/threadBrowserStore'
 import { setBotBrowserTransport, useBotBrowser, useBotBrowserStore } from '../../src/renderer/stores/botBrowserStore'
@@ -239,7 +240,7 @@ describe('Resume in a bot\'s browser', () => {
     const side = useBotSidePanel(bot.id)
     const browser = useBotBrowser(bot.id)
     useEffect(() => { side.show('browser') }, [])
-    return createElement(BotSidePanel, { bot, state: side, browser, folder: null, file: null, onFile: () => undefined })
+    return createElement(Fragment, null, createElement(BotSidePanel, { bot, state: side, browser, folder: null, file: null, onFile: () => undefined } as never), createElement(BotPanelSlot))
   }
   beforeEach(() => {
     botView = { open: true, control: 'bot', activations: ['act_1'], tabId: 'tab_1', tab: { url: 'https://example.test/tab_1', title: 'Page tab_1' }, tabs: [tab('tab_1')], tabOperations: ['show', 'new', 'close'], hostAsks: [ASKS[1]!], ask: { tabId: 'tab_1', requestId: 'ask_1' }, asks: REASON } as BotBrowserView
@@ -261,6 +262,7 @@ describe('Resume in a bot\'s browser', () => {
   })
 
   it('offers Resume for the held page\'s ask, answers that ask, then gives back that hold', async () => {
+    useAppStore.setState({ sidebarMode: 'chats' })
     act(() => root.render(createElement(Harness)))
     await vi.waitFor(() => expect(host.querySelector('aside.watched-browser-pane')).not.toBeNull())
     await vi.waitFor(() => expect(note()).toContain(`Helper asks: ${REASON}`))
