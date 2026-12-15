@@ -144,14 +144,16 @@ export function useGroupJoin(session: JoinSession, close: () => void) {
       )
       if (!active()) return
       if (!sameSelection()) return dismiss()
+      // The v2 preview window is (now, now + 24 hours], without clock skew.
+      const now = Date.now()
       if (
         typeof candidate.candidateId !== 'string' ||
         !candidate.candidateId ||
         !Number.isSafeInteger(candidate.expires) ||
-        candidate.expires > Date.now() + 86400000
+        candidate.expires > now + 86400000
       )
         throw new Error()
-      if (candidate.expires <= Date.now()) return back(expired)
+      if (candidate.expires <= now) return back(expired)
       const { candidateId, expires } = candidate
       if (candidate.kind === 'standalone') {
         const host = displayServerHost(candidate.host)

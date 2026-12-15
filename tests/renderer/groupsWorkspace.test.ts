@@ -1302,6 +1302,46 @@ it('rejects other purposes before protected input and clears malformed or expire
   expect(confirm).not.toHaveBeenCalled()
 })
 
+it.each([
+  { remaining: -1, accepted: false },
+  { remaining: 0, accepted: false },
+  { remaining: 1, accepted: true },
+  { remaining: 86400000, accepted: true },
+  { remaining: 86400001, accepted: false }
+])(
+  'reviews a Group invitation with $remaining ms left only within the strict window',
+  async ({ remaining, accepted }) => {
+    const port = enableJoin(api)
+    const preview = port['groups.connect']
+    port['groups.connect'] = async (input) => ({
+      ...(await preview(input)),
+      expires: Date.now() + remaining
+    })
+    const confirm = vi.spyOn(port, 'groups.confirm')
+    const join = vi.spyOn(port, 'groups.join')
+    const status = vi.spyOn(port, 'groups.status')
+    await mount()
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+    try {
+      await reviewInvitation()
+      expect(!!find('Continue')).toBe(accepted)
+      if (!accepted) expect(host.querySelector('.group-join [role="alert"]')).toBeTruthy()
+      if (remaining === 1) {
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(1)
+        })
+        expect(find('Continue')).toBeUndefined()
+        expect(host.textContent).toContain('has expired')
+      }
+      expect(confirm).not.toHaveBeenCalled()
+      expect(join).not.toHaveBeenCalled()
+      expect(status).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  }
+)
+
 it('requires explicit hosted sign-in, cancels Back and ignores a late browser reply', async () => {
   const port = enableJoin(api, 'join-signin')
   const cancel = vi.spyOn(port, 'groups.cancel')
