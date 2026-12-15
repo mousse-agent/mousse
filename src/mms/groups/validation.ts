@@ -29,12 +29,17 @@ const sequence: Rule = (v) => count(v) && v !== '0'
 const flag: Rule = (v) => typeof v === 'boolean'
 const size: Rule = (v) => typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= 0xffffffff
 const cursor: Rule = (v) => typeof v === 'string' && /^[A-Za-z0-9_-]{1,256}$/.test(v)
+// Rust str::trim uses Unicode White_Space. JS trim also removes U+FEFF
+// and misses U+0085. Preserve wire values exactly, including signed text.
 const text: Rule = (v) =>
-  typeof v === 'string' && !!v.trim() && !/\p{Cs}/u.test(v) && Buffer.byteLength(v) <= 16384
+  typeof v === 'string' &&
+  /\P{White_Space}/u.test(v) &&
+  !/\p{Cs}/u.test(v) &&
+  Buffer.byteLength(v) <= 16384
 const name: Rule = (v) =>
   typeof v === 'string' &&
   !!v &&
-  v.trim() === v &&
+  !/^\p{White_Space}|\p{White_Space}$/u.test(v) &&
   v.normalize() === v &&
   [...v].length <= 120 &&
   !/[\p{Cc}\p{Cs}]/u.test(v)

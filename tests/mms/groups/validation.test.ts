@@ -45,6 +45,24 @@ describe('Groups v1 validation', () => {
     expect(validInput('groups.info', Object.create({ groupId }))).toBe(false)
     expect(validInput('groups.channels.info', { groupId })).toBe(false)
   })
+  it('uses Rust Unicode whitespace without trimming signed data', () => {
+    const name = '\uFEFFStudio\uFEFF'
+    const text = '\uFEFF'
+    expect(validReply('groups.list', {}, { groups: [{ ...summary, name }] })).toBe(true)
+    expect(validInput('groups.send', { ...send, text })).toBe(true)
+    expect(
+      validReply('groups.open', channel, {
+        ...channel,
+        head: message.sequence,
+        messages: [{ ...message, text }]
+      })
+    ).toBe(true)
+    for (const whitespace of ['\u0085', '\u00A0', '\u2003', '\u3000']) {
+      expect(validInput('groups.send', { ...send, text: whitespace })).toBe(false)
+      for (const name of [whitespace + 'Studio', 'Studio' + whitespace])
+        expect(validReply('groups.list', {}, { groups: [{ ...summary, name }] })).toBe(false)
+    }
+  })
   it('checks nested directory fields, duplicate identities and authority', () => {
     expect(validReply('groups.list', {}, { groups: [summary] })).toBe(true)
     const info = {
