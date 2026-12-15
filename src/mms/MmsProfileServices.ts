@@ -179,8 +179,9 @@ import type { SpaceProfileService } from './spaces/SpaceProfileService'
 import type { BotProfileService } from './bots/space/BotProfileService'
 import { randomUUID } from 'crypto'
 import { ThreadExpiryService } from './lifecycle/ThreadExpiryService'
+import { IncognitoThreadReaper, type IncognitoRootState } from './lifecycle/IncognitoThreadReaper'
 import { threadAncestors } from './secrets/threadAncestors'
-import { threadFolderExpired, threadFolderRoot } from './data/expiredThreads'
+import { threadFolderExpired, threadFolderGoesForGood, threadFolderIncognitoRoot, threadFolderRoot } from './data/expiredThreads'
 import { isThreadExpired } from '../shared/threadExpiry'
 import { DomainHandlerRegistry, DomainRpcError } from './protocol/domainRegistry'
 import type { ThreadRouterPort } from './protocol/threadRouterPort'
@@ -378,6 +379,8 @@ export class MmsProfileServices {
   readonly storageUsage: StorageUsageService
   /** Deletes threads whose expiry passed (`Thread.expiresAt`). */
   readonly threadExpiry: ThreadExpiryService
+  /** Deletes incognito chats no window shows (`Thread.incognito`). */
+  readonly incognitoReaper: IncognitoThreadReaper
   readonly orchestrator: OrchestratorService
   readonly scheduled: ScheduledJobService
   readonly agents: AgentRegistry
@@ -1732,6 +1735,8 @@ export class MmsProfileServices {
       ordinaryThread: (threadId) => {
         const thread = this.threads.getThread(threadId)
         if (!thread || thread.automationManager || thread.botOwned || thread.scheduledJobId || thread.archivedAt) return false
+        // An incognito chat is deleted when the person leaves it: it makes no automation that would outlive it.
+        if (this.orchestrator.isIncognito(threadId)) return false
         if (this.personalBots?.tools.activationOf(threadId)) return false
         return !runs?.liveRunFor({ threadId })
       },
@@ -2100,6 +2105,41 @@ export class MmsProfileServices {
         return () => { this.orchestrator.off('run-event', handler) }
       },
       log: (message, details) => console.warn(message, details)
+    })
+    this.incognitoReaper = new IncognitoThreadReaper({
+      scanRoots: () => this.incognitoRoots(),
+      rootState: (rootId) => this.incognitoRootState(rootId),
+      rootOf: (threadId) => this.orchestrator.incognitoRootOf(threadId),
+      commit: (threadId) => this.threadDeletes.commit(threadId),
+      listThreads: () => this.threads.listAllThreads(),
+      isViewed: (threadId) => this.orchestrator.residency.isViewed(threadId),
+      stop: (threadId) => this.stopIncognitoFamily(threadId),
+      // What the delete would refuse, ended as an expiry ends it: launches on other computers, questions, terminals, and
+      // the workflow runs started on it (one waiting for input or an approval would refuse it for good). First, a move
+      // into or out of the trash that stopped halfway (a failure, a quit) is finished, for the chat and every thread of
+      // it, after the start's lifecycle pass, which finishes the moves a crash left and reads the same records.
+      quiesce: async (threadId) => {
+        await this.startupLifecycleDone
+        await this.finishIncognitoMoves(threadId)
+        const family = this.incognitoFamily(threadId)
+        this.orchestrator.stopRemoteLaunches(family, 'deleted')
+        for (const taskId of family) {
+          this.questions.dismissAllForThread(taskId, 'stopped')
+          this.ptyManager.killByThreadId(taskId)
+        }
+        await this.platform.workflowRuns.cancelForThreads(new Set(family), 'deleted')
+      },
+      // It goes as an expired thread goes: where it is, never archived, with its subagent threads and all it made. The
+      // purge has an expiry's authority only while the chat is still incognito (`lifecycleRecordExpired`).
+      deleteForGood: (threadId) => this.deleteExpiredThread(threadId),
+      log: (message, details) => console.warn(message, details)
+    })
+    this.orchestrator.residency.onViewChange((threadId, viewed, cause) => this.incognitoReaper.viewChanged(threadId, viewed, cause))
+    this.threads.on('created', (thread: Thread) => this.incognitoReaper.created(thread))
+    // A thread that goes to or comes back from the trash, or is purged, is announced with the whole list (`ThreadDataStore`,
+    // `wholeList`): the reaper learns of an incognito chat it names, whatever step of the move it is at, and checks soon.
+    this.threads.on('list-changed', (change: { id?: string; wholeList?: boolean }) => {
+      if (change?.wholeList) this.incognitoReaper.listChanged(change.id)
     })
     this.pullRequestWatch = new PullRequestWatchService({
       threads: this.threads,
@@ -2493,7 +2533,8 @@ export class MmsProfileServices {
 
   /**
    * Finishes the delete of a thread an expiry started before expiry archived instead (it is in the trash or half
-   * purged), with its subagent threads (`ThreadDeleter`, with the expiry's intent and authority).
+   * purged), with its subagent threads (`ThreadDeleter`, with the expiry's intent and authority). Also deletes an
+   * incognito chat no window shows (`IncognitoThreadReaper`), which has that authority while it is incognito.
    */
   private async deleteExpiredThread(taskId: string): Promise<void> {
     const record = await this.deleteThreadForGood(taskId, { human: false, discard: false, expiry: true })
@@ -2503,19 +2544,20 @@ export class MmsProfileServices {
 
   /**
    * The expiry that lets a purge stand in for a person's Discard has passed for this thread: its own, or for a
-   * subagent its owner's (a subagent has no expiry of its own; see `Thread.expiresAt`).
+   * subagent its owner's (a subagent has no expiry of its own; see `Thread.expiresAt`). An incognito chat
+   * (`Thread.incognito`) and the threads below it carry that authority for as long as they are incognito.
    */
   private lifecycleRecordExpired(record: TaskLifecycleRecord): boolean {
     const seen = new Set<string>()
     const expired = (current: TaskLifecycleRecord | undefined): boolean => {
       if (!current || seen.has(current.taskId)) return false
       seen.add(current.taskId)
-      if (threadFolderExpired(current.location)) return true
+      if (threadFolderGoesForGood(current.location)) return true
       // A subagent thread that is not owned by its root follows the root's expiry all the same.
       const root = threadFolderRoot(current.location)
       if (root) {
         const listed = this.threads.getThread(root)
-        if (listed) return isThreadExpired(listed)
+        if (listed) return isThreadExpired(listed) || listed.incognito === true
         if (expired(this.threads.lifecycleStore.get(root))) return true
       }
       return expired(current.parentTaskId ? this.threads.lifecycleStore.get(current.parentTaskId) : undefined)
@@ -2636,6 +2678,122 @@ export class MmsProfileServices {
       if (why) blocked.push({ label: 'turn', why })
     }
     if (blocked.length) throw deleteBusy(blocked)
+  }
+
+  /**
+   * Every incognito chat that is not purged (`IncognitoThreadReaper.scanRoots`), read once at start: the listed ones,
+   * archived included, and those on their way into or out of the trash, which are not listed and are known by the
+   * `meta.json` in their folder (`incognitoRootFolder`).
+   */
+  private incognitoRoots(): string[] {
+    const roots = new Set(this.threads.listAllThreads().filter((thread) => thread.incognito === true && !thread.lineage).map((thread) => thread.id))
+    for (const record of this.threads.lifecycleStore.list()) {
+      if (record.state === 'active' || record.state === 'purged' || record.parentTaskId || roots.has(record.taskId)) continue
+      if (this.incognitoRootFolder(record)) roots.add(record.taskId)
+    }
+    return [...roots]
+  }
+
+  /**
+   * Where the incognito chat `rootId` is (`IncognitoThreadReaper.rootState`), read by its id alone. It is `committed` once
+   * its delete was recorded for the whole family (`ThreadDeleter.committed`), wherever its threads are: listed, moving or
+   * in the trash. One not listed and not committed is on its way out of the trash, or in a move someone else started.
+   */
+  private incognitoRootState(rootId: string): IncognitoRootState {
+    const record = this.threads.lifecycleStore.get(rootId)
+    if (record?.state === 'purged') return 'gone'
+    if (this.threadDeletes.committed(rootId)) return 'committed'
+    const listed = this.threads.getThread(rootId)
+    if (listed) return listed.incognito === true && !listed.lineage ? 'listed' : 'gone'
+    if (!record || !this.incognitoRootFolder(record)) return 'gone'
+    return 'returning'
+  }
+
+  /**
+   * Whether the thread of `record` is an incognito chat, by the `meta.json` in its folder. A move whose folder was renamed
+   * but whose record was not written yet still names the folder it left: both ends of the move are looked at.
+   */
+  private incognitoRootFolder(record: TaskLifecycleRecord): boolean {
+    const operation = currentLifecycleOperation(record)
+    const moving = operation && !['completed', 'rejected'].includes(operation.phase)
+    return [record.location, ...(moving ? [operation.to, operation.from] : [])].some((folder) => threadFolderIncognitoRoot(folder))
+  }
+
+  /**
+   * Finishes a move into or out of the trash that stopped halfway (`ResourceLifecycleCoordinator.recover`) for the
+   * incognito chat `rootId` and every thread of it, owned or below it, so its delete finds each where a delete can take
+   * it: listed, or in the trash. One still running elsewhere refuses this delete, which is tried again.
+   */
+  private async finishIncognitoMoves(rootId: string): Promise<void> {
+    const family = new Set(this.incognitoFamily(rootId))
+    for (const record of this.threads.lifecycleStore.list()) {
+      if (!['draining', 'trash-moving', 'restore-moving'].includes(record.state)) continue
+      if (!family.has(record.taskId) && threadFolderRoot(record.location) !== rootId) continue
+      await this.lifecycle.recover(record.taskId)
+    }
+  }
+
+  /**
+   * An incognito chat and every thread of it, in any lifecycle state but purged: those it owns (subagents, side chats,
+   * workflow agents), however deep, and those whose lineage names it (`Thread.incognito`). Unlike `lifecycleOwnedTasks`,
+   * which the trash relies on, a thread halfway through a move is listed, not refused: the delete finishes its move.
+   */
+  private incognitoFamily(threadId: string): string[] {
+    const records = this.threads.lifecycleStore.list().filter((record) => record.state !== 'purged')
+    const family = new Set([threadId])
+    for (let added = true; added;) {
+      added = false
+      for (const record of records)
+        if (record.parentTaskId && family.has(record.parentTaskId) && !family.has(record.taskId)) {
+          family.add(record.taskId)
+          added = true
+        }
+    }
+    for (const thread of this.threads.listAllThreads()) if (thread.lineage?.rootThreadId === threadId) family.add(thread.id)
+    return [...family]
+  }
+
+  /**
+   * Whether `threadId` is an incognito chat, or a thread of one, whose delete has begun (it is in the trash, or on its
+   * way): a window that shows it late is told it is deleted, and does not hold its purge (rule 2).
+   */
+  incognitoChatDeleted(threadId: string): boolean {
+    try {
+      // A listed thread by its chat (a subagent, a side chat, a workflow agent: `incognitoRootOf`); one already in the
+      // trash by the folder it was moved to.
+      const listed = this.threads.getThread(threadId)
+      const record = listed ? undefined : this.threads.lifecycleStore.get(threadId)
+      if (!listed && !record) return false
+      const rootId = listed ? this.orchestrator.incognitoRootOf(threadId) : (threadFolderRoot(record!.location) ?? threadId)
+      return rootId !== undefined && this.incognitoRootState(rootId) === 'committed'
+    } catch {
+      return false
+    }
+  }
+
+  /**
+   * Before an incognito chat's delete: every thread of it that has work not finished (a run that runs, waits in the
+   * queue or is paused, or a turn) is stopped with its queue. A parent's Stop reaches only its subagents and a delete's
+   * Stop only running turns, so a side chat running a goal would otherwise go on, and refuse the delete for good. Waits
+   * for the turns to end as a delete's Stop does.
+   */
+  private async stopIncognitoFamily(threadId: string): Promise<void> {
+    const family = this.incognitoFamily(threadId)
+    const unfinished = new Set(this.runEngine.store.listNonTerminalRuns().map((run) => run.threadId))
+    const stops = (async () => {
+      for (const id of family.filter((member) => unfinished.has(member) || this.orchestrator.isTurnActive(member))) {
+        await this.orchestrator.stopThread(id, 'deleted', { clearQueue: true }).catch((error: unknown) => {
+          console.warn('an incognito chat\'s thread could not be stopped', { threadId: id, error: error instanceof Error ? error.message : String(error) })
+        })
+      }
+    })()
+    // As a delete's Stop: a Stop that does not answer (a provider, a setup) holds the delete, and every incognito delete
+    // queued behind it, for `deleteStopWaitMs` at most. The Stops go on after the wait; the trash refuses what still runs.
+    let timer: ReturnType<typeof setTimeout> | undefined
+    await Promise.race([stops, new Promise((resolve) => { timer = setTimeout(resolve, this.deleteStopWaitMs) })])
+    clearTimeout(timer)
+    const until = Date.now() + this.deleteStopWaitMs
+    while (this.runningForDelete(family).length && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 50))
   }
 
   /**
@@ -3146,6 +3304,7 @@ export class MmsProfileServices {
     this.finishStartupLifecycle()
     void this.undoRetention.stop()
     void this.threadExpiry.stop()
+    void this.incognitoReaper.stop()
     void this.pullRequestWatch.stop()
     this.stopProjectFolderWatch?.()
     void this.storageCleanup.stop()
@@ -3188,6 +3347,8 @@ export class MmsProfileServices {
   returnTrashToArchive(): ReturnType<typeof returnTrashedThreadsToArchive> {
     return returnTrashedThreadsToArchive({
       store: this.threads.lifecycleStore,
+      // A committed incognito delete only goes forward: it is never brought back to Archived.
+      stays: (taskId) => this.threadDeletes.committed(taskId),
       restore: (taskId) => this.restoreThread(taskId),
       archive: (taskId) => this.archiveIfStartedByPerson(taskId)
     })
@@ -3781,6 +3942,9 @@ export class MmsProfileServices {
     // Threads that expired, also while the daemon was not running, are deleted once the start's own request
     // ended (a delete waits for the profile to be idle). Until then no turn starts in them: the orchestrator refuses.
     this.threadExpiry.start()
+    // Incognito chats left behind (a crash, a power loss, a forced quit) are deleted unless a window shows them again
+    // within the grace windows get to reconnect.
+    this.incognitoReaper.start()
     // Bot deletions a crash or a refused trash left unfinished, once the start's own request ended,
     // then every day: a deleted bot is purged 30 days after its delete, also while schedules are off.
     void this.personalBots?.finishDeletions().catch(() => {})
@@ -4129,6 +4293,8 @@ export class MmsProfileServices {
       () => this.extensions?.ready,
       () => this.deferredStartupWork,
       () => this.undoRetention.stop(),
+      // An incognito chat's delete on its way reads and writes the thread databases: it ends before they close.
+      () => this.incognitoReaper.stop(),
       () => this.pullRequestWatch.stop(),
       () => this.stopProjectFolderWatch?.(),
       () => this.storageCleanup.stop(),

@@ -42,6 +42,21 @@ export function isLocalOnlyThread(
 }
 
 /**
+ * True for an incognito chat (`Thread.incognito`) and for any thread below one. Like `isLocalOnlyThread`, the root in
+ * `inventory` is a second check for a child that has no flag of its own.
+ */
+export function isIncognitoThread(
+  thread: Pick<Thread, 'incognito' | 'lineage'>,
+  inventory?: readonly Pick<Thread, 'id' | 'incognito'>[] | ReadonlyMap<string, Pick<Thread, 'id' | 'incognito'>>
+): boolean {
+  if (thread.incognito === true) return true
+  const rootId = thread.lineage?.rootThreadId
+  if (!rootId || !inventory) return false
+  if (inventory instanceof Map) return inventory.get(rootId)?.incognito === true
+  return (inventory as readonly Pick<Thread, 'id' | 'incognito'>[]).some((candidate) => candidate.id === rootId && candidate.incognito === true)
+}
+
+/**
  * True for a thread shown under a parent: a subagent the parent started, or a mirror of a helper its runtime started
  * (`isNativeHelperThread`). Lists fold both under the parent, and both take the root's visibility. Delegation rules
  * read the run store's lineage, which never holds a mirror.

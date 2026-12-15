@@ -2412,11 +2412,47 @@ export function registerGuiIpc(
       linkLog.write('window.responsive', { window: senderId })
       requestCheck(senderId, 'responsive-again')
     })
+    // A new page (a reload, a navigation) or a crashed one lets go of what the old page showed: the service is told for
+    // the selected thread and the side panel's (an incognito chat is deleted once no window shows it), and the side
+    // panel's focus goes with the page. The selection itself stays: the new page catches up on it and shows it, and
+    // focuses it again once it has loaded (`did-finish-load`), as its start also does (`bootstrapPresentation`).
+    let refocusOnLoad = false
+    const releaseShownThreads = (): void => {
+      const presentation = presentationForSender(senderId)
+      const shown = presentation.getShownThreadIds()
+      if (!shown.length) return
+      for (const threadId of shown) presentation.setSideThreadFocused(threadId, false)
+      refocusOnLoad = presentation.getActiveThreadId() !== null
+      for (const threadId of shown) {
+        try {
+          // Through this window's own connection, which holds what it shows.
+          void guiMms.runWithSender(win.webContents, () => guiMms.request('threads.focus', { threadId, focused: false })).catch(() => undefined)
+        } catch {
+          // The window is gone: its connection closing lets go of the rest.
+        }
+      }
+    }
+    const refocusSelection = (): void => {
+      if (!refocusOnLoad) return
+      refocusOnLoad = false
+      const threadId = presentationForSender(senderId).getActiveThreadId()
+      if (!threadId) return
+      try {
+        void guiMms.runWithSender(win.webContents, () => guiMms.request('threads.focus', { threadId, focused: true })).catch(() => undefined)
+      } catch {
+        // The window is gone.
+      }
+    }
+    win.webContents.on('did-start-navigation', (details: { isMainFrame: boolean; isSameDocument: boolean }) => {
+      if (details.isMainFrame && !details.isSameDocument) releaseShownThreads()
+    })
     win.webContents.on('render-process-gone', (_event, details) => {
       rendererGone = true
       linkLog.write('renderer.gone', { window: senderId, reason: details?.reason, exitCode: details?.exitCode })
+      releaseShownThreads()
     })
     win.webContents.on('did-finish-load', () => {
+      refocusSelection()
       refreshSoftwareRendering(
         () => readGpuFeatureStatus(app),
         (software) => applySoftwareRenderingToWindow(win, software),
@@ -3246,13 +3282,16 @@ export function registerGuiIpc(
   }
 
   /** `opts.node`: create the chat on another of the user's computers; the daemon sends the call there. */
-  const createParams = (name: string | undefined, projectId: string | undefined, opts: { worktreeEnabled?: boolean; node?: string; localOnly?: boolean; answeredAs?: ThreadAnsweredAsInput; expiresAt?: string; expiryStopsRun?: boolean; baseBranch?: string; started?: boolean; prepare?: boolean; rememberedChoices?: boolean; model?: { instanceId?: string; llmProvider: string; model: string; effort?: string }; permissionMode?: PermissionMode; picked?: Array<'model' | 'permissionMode' | 'worktreeEnabled'> } | undefined) => ({
+  const createParams = (name: string | undefined, projectId: string | undefined, opts: { worktreeEnabled?: boolean; node?: string; localOnly?: boolean; incognito?: boolean; answeredAs?: ThreadAnsweredAsInput; expiresAt?: string; expiryStopsRun?: boolean; baseBranch?: string; started?: boolean; prepare?: boolean; rememberedChoices?: boolean; model?: { instanceId?: string; llmProvider: string; model: string; effort?: string }; permissionMode?: PermissionMode; picked?: Array<'model' | 'permissionMode' | 'worktreeEnabled'> } | undefined) => ({
     name: name?.trim() || 'New Chat',
     projectId,
     ...(typeof opts?.worktreeEnabled === 'boolean' ? { worktreeEnabled: opts.worktreeEnabled } : {}),
     ...(typeof opts?.node === 'string' && opts.node ? { node: opts.node } : {}),
     // A private thread stays on this computer; the daemon refuses one sent to another computer.
     ...(opts?.localOnly === true ? { localOnly: true } : {}),
+    // An incognito chat (`Thread.incognito`): private, in no project, deleted once no window shows it. Only this window's
+    // own computer makes one.
+    ...(opts?.incognito === true ? { incognito: true } : {}),
     ...(opts?.answeredAs !== undefined ? { answeredAs: opts.answeredAs } : {}),
     ...(typeof opts?.expiresAt === 'string' ? { expiresAt: opts.expiresAt, ...(opts.expiryStopsRun === true ? { expiryStopsRun: true } : {}) } : {}),
     // A new worktree started from another branch, on this computer or another (one too old to take it refuses the create).
@@ -3270,7 +3309,7 @@ export function registerGuiIpc(
     ...(opts?.prepare === true && opts.node ? { prepare: true } : {})
   })
 
-  registerHandler('threads:create', async (_e, name?: string, projectId?: string, opts?: { worktreeEnabled?: boolean; node?: string; localOnly?: boolean; answeredAs?: ThreadAnsweredAsInput; expiresAt?: string; expiryStopsRun?: boolean; baseBranch?: string; started?: boolean; prepare?: boolean; rememberedChoices?: boolean; model?: { instanceId?: string; llmProvider: string; model: string; effort?: string }; permissionMode?: PermissionMode; picked?: Array<'model' | 'permissionMode' | 'worktreeEnabled'> }) => {
+  registerHandler('threads:create', async (_e, name?: string, projectId?: string, opts?: { worktreeEnabled?: boolean; node?: string; localOnly?: boolean; incognito?: boolean; answeredAs?: ThreadAnsweredAsInput; expiresAt?: string; expiryStopsRun?: boolean; baseBranch?: string; started?: boolean; prepare?: boolean; rememberedChoices?: boolean; model?: { instanceId?: string; llmProvider: string; model: string; effort?: string }; permissionMode?: PermissionMode; picked?: Array<'model' | 'permissionMode' | 'worktreeEnabled'> }) => {
     const res = await guiMms.request<{ thread: unknown; threads: unknown[] }>(
       'threads.create',
       createParams(name, projectId, opts)
@@ -3282,7 +3321,7 @@ export function registerGuiIpc(
 
   registerHandler(
     'threads:createAndSelect',
-    async (event, name?: string, projectId?: string, opts?: { worktreeEnabled?: boolean; node?: string; localOnly?: boolean; answeredAs?: ThreadAnsweredAsInput; expiresAt?: string; expiryStopsRun?: boolean; baseBranch?: string; started?: boolean; prepare?: boolean; rememberedChoices?: boolean; model?: { instanceId?: string; llmProvider: string; model: string; effort?: string }; permissionMode?: PermissionMode; picked?: Array<'model' | 'permissionMode' | 'worktreeEnabled'> }) => {
+    async (event, name?: string, projectId?: string, opts?: { worktreeEnabled?: boolean; node?: string; localOnly?: boolean; incognito?: boolean; answeredAs?: ThreadAnsweredAsInput; expiresAt?: string; expiryStopsRun?: boolean; baseBranch?: string; started?: boolean; prepare?: boolean; rememberedChoices?: boolean; model?: { instanceId?: string; llmProvider: string; model: string; effort?: string }; permissionMode?: PermissionMode; picked?: Array<'model' | 'permissionMode' | 'worktreeEnabled'> }) => {
       assertCanSelectThread(event.sender.id)
       const res = await guiMms.request<{ thread: { id: string }; threads: unknown[] }>(
         'threads.create',
@@ -3297,6 +3336,20 @@ export function registerGuiIpc(
 
   registerHandler('threads:select', async (_event, threadId: string) => {
     await selectThread(threadId)
+  })
+
+  // The window shows the blank new-chat composer, which is no thread: the thread it showed is let go as a selection of
+  // another thread lets it go, unless the side panel still shows it. An incognito chat is deleted once no window shows it.
+  registerHandler('threads:showNone', async (event) => {
+    assertCanSelectThread(event.sender.id)
+    // A reply still on its way for the thread this window selected before is dropped, since the window no longer shows
+    // that thread (`selectThread`); other windows' selections are left alone.
+    const presentation = currentPresentation()
+    const previous = presentation.getActiveThreadId()
+    presentation.setActiveThreadId(null)
+    if (previous && !presentation.showsSideThread(previous)) {
+      await guiMms.request('threads.focus', { threadId: previous, focused: false }).catch(() => undefined)
+    }
   })
 
   // A long thread of another computer arrives as its newest part. These read the rest: a page of the
