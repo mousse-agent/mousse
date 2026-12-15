@@ -303,6 +303,20 @@
       ],
       "claimedAt": "2026-12-15T05:27:04.230Z",
       "expiresAt": "2026-12-15T07:27:04.230Z"
+    },
+    {
+      "task": "steer-waits-for-tool-calls",
+      "session": "animatrix-k-6543b5",
+      "machine": "animatrix-k",
+      "branch": "steer-waits-for-tool-calls",
+      "paths": [
+        "src/mms/run/CommandPolicy.ts",
+        "src/mms/orchestrator/steerHold.ts",
+        "src/mms/harness/vendors/claude",
+        "docs/design/steer-and-interruptions.md"
+      ],
+      "claimedAt": "2026-12-15T19:37:41.945Z",
+      "expiresAt": "2026-12-15T21:37:41.945Z"
     }
   ]
 }
