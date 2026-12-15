@@ -161,6 +161,33 @@ it('can grant an offline bot access without its owner, and leaves local chats re
   expect(button('Open #Ops').hasAttribute('aria-current')).toBe(false)
 })
 
+it('keeps a direct chat chosen during a disconnect when Groups reconnect', async () => {
+  await mount()
+  await click('Expand Atlas')
+  await click('Open #design')
+  api.online = () => false
+  vi.spyOn(api, 'groups.list').mockRejectedValueOnce(new Error('offline'))
+  await act(async () => api.changed())
+  expect(host.textContent).not.toContain('#design')
+
+  Object.assign(window.mousse, {
+    platformRequest: {
+      request: async () => ({
+        id: 'direct',
+        name: 'Local chat',
+        kind: 'direct',
+        participants: [],
+        messages: []
+      })
+    }
+  })
+  await act(async () => useChatsStore.getState().openChat('direct'))
+  api.online = () => true
+  await act(async () => api.changed())
+  expect(button('Open #design').hasAttribute('aria-current')).toBe(false)
+  expect(host.querySelector('main h1')?.textContent).toContain('Local chat')
+})
+
 it('separates Group policy, channel posting and private mute, and protects general', async () => {
   const mute = vi.spyOn(api, 'groups.channels.mute')
   await mount()

@@ -28,6 +28,71 @@ it('keeps the last channel choice when an earlier read completes late, even with
   expect(state().view?.channel.memberIds).toEqual(['mina'])
 })
 
+async function disconnected() {
+  const api = atlas()
+  state().activate('reconnect')
+  await state().connect('reconnect', api)
+  await state().open('atlas', 'design', 'access')
+  expect(state().view?.channel.name).toBe('design')
+  api.online = () => false
+  vi.spyOn(api, 'groups.list').mockRejectedValueOnce(new Error('offline'))
+  await state().refresh()
+  expect(state()).toMatchObject({
+    online: false,
+    groups: [],
+    target: null,
+    panel: null,
+    view: null,
+    busy: false
+  })
+  api.online = () => true
+  return api
+}
+
+it.each(['retained', 'revoked', 'removed'])(
+  'revalidates a %s selection after an offline list failure',
+  async (mode) => {
+    const api = await disconnected()
+    api.group.revision = '42'
+    if (mode === 'revoked') api.group.channels = api.group.channels.filter((c) => c.isGeneral)
+    if (mode === 'removed') api['groups.list'] = async () => ({ groups: [api.other] })
+    await state().refresh()
+    if (mode === 'removed') {
+      expect(state().view).toBeNull()
+      expect(state().target).toBeNull()
+    } else {
+      expect(state().view?.channel).toMatchObject({
+        groupId: 'atlas',
+        channelId: mode === 'retained' ? 'design' : 'general',
+        revision: '42'
+      })
+      expect(state().panel).toBeNull()
+    }
+  }
+)
+
+it.each(['leave', 'profile', 'new session', 'adapter removed'])(
+  'cancels reconnect restoration on %s',
+  async (mode) => {
+    const api = await disconnected()
+    if (mode === 'leave') {
+      const refreshing = state().refresh()
+      state().leave()
+      await refreshing
+    } else if (mode === 'profile') {
+      state().activate('other')
+      await state().connect('other', api)
+    } else {
+      if (mode === 'adapter removed') await state().connect('reconnect', null)
+      await state().connect('reconnect', atlas())
+    }
+    await state().refresh()
+    expect(state().groups).toHaveLength(2)
+    expect(state().target).toBeNull()
+    expect(state().view).toBeNull()
+  }
+)
+
 it('forgets a revoked selection, then closes a removed Group', async () => {
   const api = atlas()
   state().activate('p')

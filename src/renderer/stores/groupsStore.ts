@@ -219,6 +219,9 @@ const initial = {
 export const useGroupsStore = create<GroupsState>((set, get) => {
   let api: GroupsAdapter | null = null
   let stop: (() => void) | undefined
+  // A failed offline list leaves no active workspace. Only this session may
+  // restore the two IDs, and only after reading fresh, authorized details.
+  let pendingTarget: Target | null = null
   let session = 0,
     navigation = 0,
     read = 0
@@ -237,6 +240,7 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
   }
   function clear() {
     session++
+    pendingTarget = null
     navigation++
     read++
     stop?.()
@@ -247,6 +251,7 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
     if (!api) return
     const port = api,
       token = ++read
+    const current = () => token === read && target === (get().target ?? pendingTarget)
     let groups = get().groups
     if (list) {
       try {
@@ -265,36 +270,48 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
         rows.forEach(checkSummary)
         groups = rows
         set({ groups })
-      } catch {
-        if (token === read)
-          set({
-            groups: [],
-            view: null,
-            target: null,
-            panel: null,
-            error: 'Could not refresh Groups. Try again.'
-          })
+      } catch (error) {
+        if (token !== read) return
+        const online = port.online()
+        const denied = ['access_denied', 'forbidden'].includes(codeOf(error) ?? '')
+        pendingTarget = current() && !denied && (!online || pendingTarget) ? target : null
+        navigation++
+        set({
+          online,
+          groups: [],
+          view: null,
+          target: null,
+          panel: null,
+          busy: false,
+          error: 'Could not refresh Groups. Try again.'
+        })
         return
       }
     }
-    if (!target || !get().target) return
-    const group = groups.find((g) => g.groupId === target.groupId)
-    const selected = group?.channels.find((c) => c.channelId === target.channelId)
+    if (!target || !current()) return
+    const { groupId, channelId } = target
+    const group = groups.find((g) => g.groupId === groupId)
+    const selected = group?.channels.find((c) => c.channelId === channelId)
     const channel = selected ?? group?.channels.find((c) => c.isGeneral)
     if (!group || !channel) {
+      pendingTarget = null
       prefs().last.delete(target.groupId)
       set({ target: null, view: null, panel: null })
       return
     }
-    if (!selected)
-      set({ panel: null, target: { groupId: group.groupId, channelId: channel.channelId } })
+    if (!selected) {
+      target = { groupId: group.groupId, channelId: channel.channelId }
+      if (pendingTarget) pendingTarget = target
+      else set({ panel: null, target })
+    }
     try {
       const view = await details(port, group, channel.channelId)
-      if (token !== read || !get().target) return
+      if (!current()) return
       prefs().last.set(group.groupId, channel.channelId)
-      set({ view })
+      pendingTarget = null
+      set({ target, view })
     } catch (error) {
-      if (token !== read || !get().target) return
+      if (!current()) return
       set({ view: null, panel: null })
       const code = codeOf(error)
       if (retry && (code === 'stale_revision' || code === 'revision_conflict'))
@@ -304,13 +321,18 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
         const general = group.channels.find((c) => c.isGeneral)
         if (general) {
           const fallback = { groupId: group.groupId, channelId: general.channelId }
-          set({ target: fallback, groups: groups.filter((g) => g.groupId !== group.groupId) })
+          if (pendingTarget) pendingTarget = fallback
+          set({
+            target: pendingTarget ? null : fallback,
+            groups: groups.filter((g) => g.groupId !== group.groupId)
+          })
           return load(fallback, true, false)
         }
       }
+      pendingTarget = null
       set({
         target: null,
-        groups: groups.filter((g) => g.groupId !== target.groupId),
+        groups: groups.filter((g) => g.groupId !== groupId),
         error: 'Could not open this channel. Refresh Groups.'
       })
     }
@@ -336,6 +358,12 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
     },
     async refresh() {
       if (!api) return
+      if (pendingTarget && !api.online()) {
+        // A second disconnect can race a still-pending restoration.
+        read++
+        set({ online: false, groups: [], error: 'Could not refresh Groups. Try again.' })
+        return
+      }
       const { target, panel } = get()
       const editing = panel === 'create' || panel === 'access' || panel === 'manage'
       set({
@@ -345,7 +373,7 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
         panel: editing ? null : panel,
         error: editing ? 'Group changed. Review the latest details before editing again.' : null
       })
-      await load(target, true)
+      await load(target ?? pendingTarget, true)
     },
     toggle(id) {
       expand(id, !get().expanded.has(id))
@@ -360,6 +388,7 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
         group.channels.find((c) => c.isGeneral)?.channelId
       if (!id) return
       navigation++
+      pendingTarget = null
       expand(groupId, true)
       const target = { groupId, channelId: id }
       set({ target, panel, view: null, error: null, busy: false })
@@ -369,6 +398,8 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
       if (!get().busy) set({ panel, error: null })
     },
     leave() {
+      if (!get().target && !pendingTarget) return
+      pendingTarget = null
       navigation++
       // A pending list must still finish after leaving Chats. Its detail read
       // is fenced by the target as well as the read generation.

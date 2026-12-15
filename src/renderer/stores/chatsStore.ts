@@ -140,7 +140,7 @@ export const useChatsStore = create<ChatsState>((set, get) => ({
     const owner = epoch, choice = beginChoice()
     if (chatId !== get().activeChatId && !await confirmNavigation()) return
     if (choice !== selection) return
-    if (useGroupsStore.getState().target) useGroupsStore.getState().leave()
+    useGroupsStore.getState().leave()
     useAppStore.getState().setSidebarMode('chats')
     set({ activeChatId: chatId, activeBotId: null, openingBotId: null, botThread: null, conversation: null, error: null, errorSource: null, loading: true })
     try {
@@ -152,7 +152,7 @@ export const useChatsStore = create<ChatsState>((set, get) => ({
     const choice = beginChoice()
     if (botId !== get().activeBotId && !await confirmNavigation()) return
     if (choice !== selection) return
-    if (useGroupsStore.getState().target) useGroupsStore.getState().leave()
+    useGroupsStore.getState().leave()
     useAppStore.getState().setSidebarMode('chats')
     // Marked unread lasts until the chat is opened here.
     if (useBotsStore.getState().marks[botId]?.unread) void useBotsStore.getState().setMark(botId, 'unread', false)
@@ -182,7 +182,7 @@ export const useChatsStore = create<ChatsState>((set, get) => ({
     try {
       const conversation = await window.mousse.platformRequest.request<ChatConversation>('chats.create', input)
       if (owner !== epoch || choice !== selection) return
-      if (useGroupsStore.getState().target) useGroupsStore.getState().leave()
+      useGroupsStore.getState().leave()
       set({ conversation, activeChatId: conversation.id, activeBotId: null, openingBotId: null, botThread: null, newChatOpen: false, loading: false })
       useAppStore.getState().setSidebarMode('chats')
       await get().refresh()
