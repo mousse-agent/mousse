@@ -117,7 +117,7 @@ import { ONE_SHOT_TASK_TEXT, type OneShotSpec } from '../../driver'
 import { harnessAppError } from '../../../../shared/harness/types'
 import { prepareSteerImages, type PrepareImages } from '../../steerImages'
 import { QUESTIONS_REFUSED_MESSAGE } from '../../acp/permissions'
-import { ensureThreadWorkspace, removeThreadWorkspace, threadWorkspaceFolder } from '../../threadWorkspace'
+import { ensureThreadWorkspace, threadWorkspaceFolder } from '../../threadWorkspace'
 
 export const CODEX_PROVIDER_ID = 'codex'
 /** How long a live `account/read` result stands before it is checked again. */
@@ -1542,6 +1542,11 @@ class TurnRun {
  * matches; command, patch and user-input requests go to Mousse's question service. Disconnect
  * only clears Mousse's state: `account/logout` is never sent, so the terminal sign-in survives.
  */
+/** The folder of the profile's own Codex service: its settings, and its folders for threads with no project. */
+export function codexProviderDir(profileHome: string): string {
+  return join(profileHome, 'providers', CODEX_PROVIDER_ID)
+}
+
 export class CodexProviderService {
   private readonly dir: string
   private readonly settingsPath: string
@@ -1637,7 +1642,7 @@ export class CodexProviderService {
     private readonly dependencies: CodexServiceDependencies = {},
     private readonly options: CodexServiceOptions = {}
   ) {
-    this.dir = options.dir ?? join(profileHome, 'providers', CODEX_PROVIDER_ID)
+    this.dir = options.dir ?? codexProviderDir(profileHome)
     this.baseProvider = options.modelProvider ?? CODEX_MODEL_PROVIDER
     this.settingsPath = join(this.dir, 'settings.json')
     try {
@@ -1855,11 +1860,6 @@ export class CodexProviderService {
 
   standaloneWorkspace(threadId: string): string {
     return ensureThreadWorkspace(threadWorkspaceFolder(this.dir, threadId))
-  }
-
-  /** Removes the folder `standaloneWorkspace` made for a thread deleted for good. */
-  releaseStandaloneWorkspace(threadId: string): Promise<void> {
-    return removeThreadWorkspace(threadWorkspaceFolder(this.dir, threadId))
   }
 
   // -------------------------------------------------------------------------------------------

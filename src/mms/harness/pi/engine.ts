@@ -63,7 +63,6 @@ import { refusalText, type RefusalCode } from '../../run/mcp/appTools/refusal'
 import { mcpServersLine } from '../../run/mcp/appTools/threadCatalogue'
 import { neutralToolIdempotent, neutralToolsOf } from '../../../shared/harness/tools'
 import { sendWithPreparedImages } from '../steerImages'
-import { removeThreadWorkspace } from '../threadWorkspace'
 
 /**
  * The Pi RPC engine (PR 2 §4): each thread of a `pi:*` instance runs on its own Pi process
@@ -391,6 +390,11 @@ function limitMessage(limit: AgentExecutionLimit | undefined, overshoot?: number
   if (limit?.kind === 'output_tokens') return `Too little of this run's limit of ${limit.limit} output tokens is left for the next model request at this effort, so it was not sent.`
   if (limit?.kind === 'cost_usd') return `The next model request could go over this run's cost limit of $${limit.limit}, so it was not sent.`
   return 'This run reached one of its limits, so the next step was not sent.'
+}
+
+/** The folder a Pi entry whose state folder is `stateDir` runs a thread with no project in. */
+export function piChatFolder(stateDir: string, threadId: string): string {
+  return join(stateDir, 'chats', fingerprint(threadId).slice(0, 16))
 }
 
 function fingerprint(text: string): string {
@@ -1747,13 +1751,8 @@ export class PiRpcEngine implements ProviderAdapter {
     return directory
   }
 
-  /** Removes that folder for a thread deleted for good (`ProviderAdapter.releaseStandaloneWorkspace`). */
-  releaseStandaloneWorkspace(threadId: string): Promise<void> {
-    return removeThreadWorkspace(this.chatFolder(threadId))
-  }
-
   private chatFolder(threadId: string): string {
-    return join(this.options.stateDir, 'chats', fingerprint(threadId).slice(0, 16))
+    return piChatFolder(this.options.stateDir, threadId)
   }
 
   async startTurn(input: TurnInput, sink: TurnSink, ctl: TurnControl, host: AdapterHost): Promise<TurnResult> {

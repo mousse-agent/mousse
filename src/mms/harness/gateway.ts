@@ -66,6 +66,7 @@ import { SettingsFileError } from './settingsFileIo'
 import type { SetVendorSettingInput, VendorSettingsView } from '../../shared/harness/vendorSettings'
 import type { CodexModelRoute, ModelRouteView, SetModelRouteInput } from '../../shared/harness/modelRoute'
 import { addedInstanceId, defaultInstanceId, InstanceCounterStore, instanceStateDir, isBuiltInInstance } from './instances'
+import { removeThreadWorkspace } from './threadWorkspace'
 import { LatestVersionCache, type LatestVersionSource } from './latest'
 import { RuntimeFactsStore } from './facts'
 import { questionsPrompter, refusingPrompter } from './acp/permissions'
@@ -288,8 +289,8 @@ export interface HarnessGateway {
    */
   standaloneWorkspace?(instanceId: string, threadId: string): string | undefined
   /**
-   * Removes the folder every instance keeps for `threadId` as a thread with no project (`ProviderAdapter.releaseStandaloneWorkspace`):
-   * the thread was deleted for good. Throws, naming each instance whose folder is left, when one could not be removed.
+   * Removes the folders every instance keeps for `threadId` as a thread with no project (`HarnessDriver.standaloneWorkspaces`):
+   * the thread was deleted for good. Throws, naming each folder left, when one could not be removed.
    */
   releaseStandaloneWorkspaces?(threadId: string): Promise<void>
   /**
@@ -2368,16 +2369,24 @@ export class Harness implements HarnessGateway {
 
   /**
    * Every configured instance, turned off or not used yet since the start: a thread that switched agents has a folder on
-   * each it ran on. An instance this build cannot run (no driver for it) is skipped: it never made a folder here.
+   * each it ran on. The folders come from paths alone (`HarnessDriver.standaloneWorkspaces`): no runtime is built, so an
+   * entry whose config does not decode, or whose runtime this build lacks, loses its folders too and never holds the
+   * delete. An entry of a kind this build has no driver for is skipped. Only removing can fail, and a file another
+   * program holds is a failure that clears: the delete's next pass tries again.
    */
   async releaseStandaloneWorkspaces(threadId: string): Promise<void> {
+    const folders = new Set<string>()
+    for (const [instanceId, entry] of Object.entries(this.instanceMap.list())) {
+      const paths = { profileHome: this.options.profileHome, stateDir: instanceStateDir(this.options.profileHome, instanceId) }
+      for (const folder of this.drivers.get(entry.driver)?.standaloneWorkspaces?.(paths, threadId) ?? []) folders.add(folder)
+    }
     const left: string[] = []
     let code: string | undefined
-    for (const instanceId of Object.keys(this.instanceMap.list())) {
+    for (const folder of folders) {
       try {
-        await this.recordOrUndefined(instanceId)?.runtime.adapter.releaseStandaloneWorkspace?.(threadId)
+        await removeThreadWorkspace(folder)
       } catch (error) {
-        left.push(`${instanceId}: ${errorText(error)}`)
+        left.push(`${folder}: ${errorText(error)}`)
         // A locked or protected file keeps its code, so the delete reports it as one.
         const failed = (error as { code?: unknown } | null)?.code
         if (typeof failed === 'string' && /^E[A-Z]+$/.test(failed)) code ??= failed

@@ -18,7 +18,7 @@ export function ensureThreadWorkspace(folder: string): string {
 }
 
 /**
- * Removes a thread's folder with all it holds: the thread was deleted for good (`ProviderAdapter.releaseStandaloneWorkspace`).
+ * Removes a thread's folder with all it holds: the thread was deleted for good (`Harness.releaseStandaloneWorkspaces`).
  * Nothing happens when there is none. A file that cannot be removed (one another program holds open) throws, so the
  * delete tries again.
  */

@@ -15,7 +15,8 @@
  *   deleted, which keeps everything;
  * - a removal that fails: the purge stays unfinished and says why, and the next pass finishes it;
  * - an effect written again after its text was forgotten (a late Stop's cancel) copies only the blank payload;
- * - an agent entry nothing used since the start, whose folder is found all the same;
+ * - an agent entry nothing used since the start, and one whose runtime cannot be built, whose folders are found by
+ *   their paths all the same;
  * - an ordinary thread's snapshot store, which still waits in the trash.
  */
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -34,6 +35,8 @@ import { ProfileDatabase } from '../src/mms/run/db/ProfileDatabase'
 import { ensureSnapshotWorkspaceAsync, snapshotTrashRoot, threadStorePath } from '../src/mms/workspace/SnapshotWorkspace'
 import { lifecycleHarness } from './fixtures/resource-lifecycle-harness'
 import { setup } from './harness/piRpcEngineFixture'
+import { piDriver } from '../src/mms/harness/drivers/pi'
+import { piChatFolder } from '../src/mms/harness/pi/engine'
 import { instanceStateDir } from '../src/mms/harness/instances'
 import { threadWorkspaceFolder } from '../src/mms/harness/threadWorkspace'
 
@@ -129,6 +132,14 @@ describe('a deleted thread leaves no copies behind', () => {
       mkdirSync(unused, { recursive: true })
       writeFileSync(join(unused, 'notes.txt'), deleted[0]!.secret)
       deleted[0]!.workspaces.push(unused)
+      // An entry the gateway cannot build a runtime for (a provider it does not know), with a folder an earlier runtime
+      // made: found by its path all the same, and it holds nothing up.
+      f.services.providerInstances.setEntry('pi:not-a-provider', { driver: 'pi', enabled: true, config: {} })
+      expect(f.services.harness!.standaloneWorkspace!('pi:not-a-provider', thread.id)).toBeUndefined()
+      const unbuildable = piChatFolder(instanceStateDir(f.services.threads.lifecycleStore.profileHome, 'pi:not-a-provider'), thread.id)
+      mkdirSync(unbuildable, { recursive: true })
+      writeFileSync(join(unbuildable, 'notes.txt'), deleted[0]!.secret)
+      deleted[0]!.workspaces.push(unbuildable)
       for (const copies of [...deleted, ...kept]) expectKept(f.services, copies)
       await f.rpc.request('threads.archive', { threadId: archived.id, archived: true })
       await f.rpc.request('threads.archive', { threadId: thread.id, archived: true })
@@ -225,17 +236,12 @@ describe('the folder Pi keeps for a thread with no project', () => {
   const cleanups: Array<() => unknown> = []
   afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup() })
 
-  it('goes when the thread is deleted, and another thread\'s stays', async () => {
-    const { engine } = await setup(cleanups)
+  it('is the one Pi\'s driver names for the delete, and no other thread\'s', async () => {
+    const { engine, stateDir, scratch } = await setup(cleanups)
     const gone = engine.standaloneWorkspace('gone')
     const kept = engine.standaloneWorkspace('kept')
-    writeFileSync(join(gone, 'notes.txt'), 'scratch')
-    writeFileSync(join(kept, 'notes.txt'), 'scratch')
-    await engine.releaseStandaloneWorkspace('gone')
-    expect(existsSync(gone)).toBe(false)
-    expect(readFileSync(join(kept, 'notes.txt'), 'utf8')).toBe('scratch')
-    // A folder that is not there is no failure.
-    await engine.releaseStandaloneWorkspace('gone')
+    expect(piDriver().standaloneWorkspaces!({ profileHome: scratch, stateDir }, 'gone')).toEqual([gone])
+    expect(gone).not.toBe(kept)
   })
 })
 

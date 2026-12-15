@@ -28,7 +28,7 @@ import { GENERIC_ACP_ARGUMENTS, sealedEnv } from '../oneShot/launch'
 import { releasePlace, reservePlace, spawnInPlace, type Place, type PlaceProcess } from '../oneShot/places'
 import type { OneShotRouteDecision, OneShotRouteId } from '../oneShot/route'
 import { GENERIC_ACP_FACTS } from '../oneShot/routes'
-import { ensureThreadWorkspace, removeThreadWorkspace, threadWorkspaceFolder } from '../threadWorkspace'
+import { ensureThreadWorkspace, threadWorkspaceFolder } from '../threadWorkspace'
 
 /**
  * Any agent that speaks the Agent Client Protocol, run from a command the user chose
@@ -168,6 +168,7 @@ export function acpDriver(options: AcpDriverOptions = {}): HarnessDriver {
     userMcp: 'native',
     // The agent's own `session/request_permission` flow decides (when it asks at all).
     relay: { approvals: 'runtime' },
+    standaloneWorkspaces: ({ stateDir }, threadId) => [threadWorkspaceFolder(stateDir, threadId)],
     decodeConfig: decodeAcpConfig,
     versionArgs: (config) => preset.versionArgs?.(config) ?? null,
     caps: (): HarnessCaps => ({ ...preset.staticCaps }),
@@ -576,13 +577,11 @@ export function createAcpRuntime(context: DriverContext, preset: AcpPreset, opti
     capabilities: preset.staticCaps
   })
   const standaloneWorkspace = (threadId: string): string => ensureThreadWorkspace(threadWorkspaceFolder(context.stateDir, threadId))
-  const releaseStandaloneWorkspace = (threadId: string): Promise<void> => removeThreadWorkspace(threadWorkspaceFolder(context.stateDir, threadId))
   const client = {
     chat: (input: Parameters<AcpSessions['chat']>[0]) => sessions.chat(input),
     commitConversation: (threadId: string, history: string) => sessions.commitConversation(threadId, history),
     commitInterrupted: (threadId: string, history: string) => sessions.commitInterrupted(threadId, history),
     standaloneWorkspace,
-    releaseStandaloneWorkspace,
     configured: () => runtime.configured(),
     interrupt: (sessionId: string | undefined) => sessions.interrupt(sessionId)
   }
