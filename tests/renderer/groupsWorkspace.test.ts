@@ -175,6 +175,30 @@ it('keeps a rejected name editable and drops a stale roster before another save'
   expect(find('Sam')).toBeUndefined()
 })
 
+it('requires a Group confirmation before removing a member and their bots', async () => {
+  const moderate = vi.spyOn(api, 'groups.moderate')
+  await mount()
+  await click('Group info for Atlas')
+  await click('Manage Group')
+  expect(button('Mina').disabled).toBe(true)
+  await click('Jo')
+  expect(moderate).not.toHaveBeenCalled()
+  expect(host.querySelector('[role="dialog"]')?.textContent).toContain('Build')
+  await click('Remove from Group')
+  expect(moderate).toHaveBeenCalledWith(
+    expect.objectContaining({
+      groupId: 'atlas',
+      action: 'member.remove',
+      memberId: 'jo',
+      expectedRevision: '9007199254740993'
+    })
+  )
+  expect(host.querySelector('aside')?.textContent).not.toContain('Jo')
+  expect(host.querySelector('aside')?.textContent).not.toContain('Build')
+  await click('Channel info for design')
+  expect(host.querySelector('aside')?.textContent).toContain('Notes')
+})
+
 it('discards a late create after switching profiles', async () => {
   let finish!: () => void
   api['groups.channels.create'] = () =>

@@ -38,7 +38,7 @@ export function atlas() {
     bots: []
   }
   const channels = new Map<string, Pick<ChannelInfo, 'memberIds' | 'botIds'>>([
-    ['design', { memberIds: ['mina', 'jo'], botIds: ['notes'] }]
+    ['atlas/design', { memberIds: ['mina', 'jo'], botIds: ['notes'] }]
   ])
   const muted = new Set<string>(),
     posting = new Set<string>()
@@ -68,7 +68,7 @@ export function atlas() {
         ...c,
         groupId,
         revision: g.revision,
-        ...(channels.get(key) ?? channels.get(channelId) ?? { memberIds: [], botIds: [] }),
+        ...(channels.get(key) ?? { memberIds: [], botIds: [] }),
         canManage: g.role !== 'member',
         adminsOnly: posting.has(key),
         muted: muted.has(key)
@@ -118,6 +118,29 @@ export function atlas() {
       if (next) muted.add(id)
       else muted.delete(id)
       return { muted: next }
+    },
+    'groups.moderate': async ({ groupId, expectedRevision, memberId }) => {
+      const saved = update(groupId, expectedRevision)
+      const g = source(groupId)
+      g.members = g.members.filter((m) => m.memberId !== memberId)
+      g.bots = g.bots.filter((b) => b.ownerMemberId !== memberId)
+      for (const channel of g.channels) {
+        const grants = channels.get(groupId + '/' + channel.channelId)
+        if (!grants) continue
+        grants.memberIds = grants.memberIds.filter((id) => id !== memberId)
+        grants.botIds = grants.botIds.filter((id) => g.bots.some((b) => b.botId === id))
+      }
+      return saved
+    },
+    'groups.bots': async ({ groupId, expectedRevision, botId }) => {
+      const saved = update(groupId, expectedRevision)
+      const g = source(groupId)
+      g.bots = g.bots.filter((b) => b.botId !== botId)
+      for (const channel of g.channels) {
+        const grants = channels.get(groupId + '/' + channel.channelId)
+        if (grants) grants.botIds = grants.botIds.filter((id) => id !== botId)
+      }
+      return saved
     },
     'groups.rename': async ({ groupId, expectedRevision, name }) => {
       const saved = update(groupId, expectedRevision)

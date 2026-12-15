@@ -51,6 +51,8 @@ export interface GroupsAdapter {
   'groups.channels.info': Method<Channel, ChannelInfo>
   'groups.channels.create': Method<ChannelEdit, SavedChannel>
   'groups.channels.update': Method<ChannelEdit & Channel, SavedChannel>
+  'groups.moderate': Method<Edit & { action: 'member.remove'; memberId: string }, Revision>
+  'groups.bots': Method<Edit & { action: 'bot.remove'; botId: string }, Revision>
   'groups.rename': Method<Edit & { name: string }, Revision>
   'groups.policy.set': Method<Edit & { retentionDays: number }, Revision>
   'groups.permissions': Method<
