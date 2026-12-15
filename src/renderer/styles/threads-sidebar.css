@@ -837,8 +837,9 @@ html[data-theme='high-contrast'] .threads-sidebar-thread.threads-sidebar-card.pr
   min-height: 72px;
 }
 
+/* Shrunk only as far as the list needs (useWorkingPeek), never below a heading and about one row. */
 .threads-sidebar[data-section-focus='list'] .threads-sidebar-working {
-  max-height: 116px;
+  max-height: var(--working-peek, 116px);
 }
 
 .threads-sidebar[data-section-focus] .threads-sidebar-working-scroll,

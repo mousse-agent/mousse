@@ -7,7 +7,7 @@
 import { act, createElement, useRef } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { HOVER_REST_MS, KEEP_OUT_PX, SETTLE_MS, sectionAt, useSectionFocus, useWorkingCrowded, type SidebarSection } from '../../src/renderer/components/threadsSidebarSectionFocus'
+import { HOVER_REST_MS, KEEP_OUT_PX, SETTLE_MS, sectionAt, useSectionFocus, useWorkingCrowded, useWorkingPeek, WORKING_PEEK_PX, type SidebarSection } from '../../src/renderer/components/threadsSidebarSectionFocus'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -205,4 +205,39 @@ it('measures again when the window changes height, and not while Working is clos
   const closed = measureCrowded(8 * 52, false)
   expect(closed.crowded()).toBe('false')
   closed.restore()
+})
+
+// While the list is in use, a crowded Working section shrinks only as far as the list needs: a short list beside it
+// would otherwise leave an empty gap between its last thread and Working.
+function Peek() {
+  const aside = useRef<HTMLElement>(null)
+  const peek = useWorkingPeek(aside, true)
+  return createElement('aside', { ref: aside, 'data-peek': String(peek) },
+    createElement('div', { className: 'threads-sidebar-scroll', id: 'peek-list' }),
+    createElement('section', { className: 'threads-sidebar-working', id: 'peek-section' }))
+}
+
+function measurePeek(listRowsHeight: number) {
+  // The list starts at 100px and Working ends at 800px: 700px for the two to share.
+  const box = (top: number, bottom: number) => ({ top, bottom, left: 0, right: 300, width: 300, height: bottom - top, x: 0, y: top, toJSON: () => ({}) })
+  const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    return this.id === 'peek-list' ? box(100, 400) : this.id === 'peek-section' ? box(500, 800) : box(0, 0)
+  })
+  const rows = vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (this: HTMLElement) { return this.id === 'peek-list' ? listRowsHeight : 0 })
+  act(() => root.render(createElement(Peek)))
+  act(() => { window.dispatchEvent(new Event('resize')) })
+  return { peek: () => aside().getAttribute('data-peek'), restore: () => { rect.mockRestore(); rows.mockRestore() } }
+}
+
+it('shrinks a crowded Working section only as far as the list needs, between a one-row peek and its resting height', () => {
+  window.innerHeight = 1000 // Working rests at 350px
+  const long = measurePeek(2000)
+  expect(long.peek()).toBe(String(WORKING_PEEK_PX))
+  long.restore()
+  const short = measurePeek(150) // three rows: 550px spare, more than Working shows at rest
+  expect(short.peek()).toBe('350')
+  short.restore()
+  const middle = measurePeek(450) // 250px left beside the list's rows
+  expect(middle.peek()).toBe('250')
+  middle.restore()
 })

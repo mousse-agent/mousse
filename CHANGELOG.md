@@ -6,7 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
-- The sidebar's Working section resizes on hover only when it holds more threads than it shows at rest, and grows instead of shrinking when hovered.
+- The sidebar's Working section resizes on hover only when it holds more threads than it shows at rest, grows instead of shrinking when hovered, and shrinks only as far as a short list needs.
 - The old Mousse ID networking is removed, with its hosted relay, phone sign-in, phone direct path, Spaces route and `net plus` commands. Mousse Plus covers it.
 - Mousse ID is gone from the app: the sidebar, setup and Settings show only Mousse Plus.
 - Mousse Plus now shows in the sidebar account menu and setup, with the linked email, Manage in dashboard and Sign out.

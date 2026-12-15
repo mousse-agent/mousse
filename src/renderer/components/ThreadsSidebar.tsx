@@ -1,5 +1,5 @@
 import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { useSectionFocus, useWorkingCrowded, type SidebarSection } from './threadsSidebarSectionFocus'
+import { useSectionFocus, useWorkingCrowded, useWorkingPeek, type SidebarSection } from './threadsSidebarSectionFocus'
 import { createPortal, flushSync } from 'react-dom'
 
 import { openProjectSettings } from '../lib/settingsNavigation'
@@ -1203,6 +1203,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
   const workingShown = contentView === 'threads' && workingOpen && workingRows.length > 0 && feedRows.length > 0
   const workingCrowded = useWorkingCrowded(asideRef, workingShown)
   const sectionFocus = useSectionFocus(asideRef, workingShown && workingCrowded, openedSection)
+  const workingPeek = useWorkingPeek(asideRef, workingShown && workingCrowded)
 
   const threadProjectColors = useThreadProjectColors()
   const hueByGroup = useMemo(
@@ -2196,7 +2197,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
   return (
 
     // While a menu is open, the rows under the pointer do not light their actions (see threads-sidebar.css).
-    <aside ref={asideRef} data-mousse="sidebar" data-section-focus={sectionFocus ?? undefined} inert={warmOnly || undefined} className={`threads-sidebar${contextMenu || tabMenu || draftMenu ? ' menu-open' : ''}${className ? ` ${className}` : ''}`} style={{ width: threadsSidebarWidth }}>
+    <aside ref={asideRef} data-mousse="sidebar" data-section-focus={sectionFocus ?? undefined} inert={warmOnly || undefined} className={`threads-sidebar${contextMenu || tabMenu || draftMenu ? ' menu-open' : ''}${className ? ` ${className}` : ''}`} style={{ width: threadsSidebarWidth, ...(workingPeek === null ? {} : { '--working-peek': `${workingPeek}px` }) } as CSSProperties}>
 
       <div className="threads-sidebar-tabs-row">
         <PillTabs

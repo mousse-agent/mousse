@@ -64,6 +64,41 @@ export function useWorkingCrowded(asideRef: RefObject<HTMLElement | null>, open:
   return crowded
 }
 
+/** The least a shrunk Working section keeps: its heading and about one row (threads-sidebar.css, `--working-peek`). */
+export const WORKING_PEEK_PX = 116
+
+/**
+ * How tall the Working section in `aside` stays while the list is in use: only as short as the list needs. A list that
+ * shows all its threads beside a bigger Working section leaves it at its resting height, and one that needs part of it
+ * takes only that part, so the shrink never opens an empty gap between the list's last thread and Working. Null while
+ * there is nothing to measure (`enabled` false). The span from the list's top to Working's foot does not change as the
+ * two trade height, nor do the list's rows, so the value holds still while the sections slide.
+ */
+export function useWorkingPeek(asideRef: RefObject<HTMLElement | null>, enabled: boolean): number | null {
+  const [peek, setPeek] = useState<number | null>(null)
+  useEffect(() => {
+    const aside = asideRef.current
+    const section = aside?.querySelector<HTMLElement>('.threads-sidebar-working')
+    const list = aside?.querySelector<HTMLElement>('.threads-sidebar-scroll')
+    if (!enabled || !aside || !section || !list) { setPeek(null); return }
+    const measure = () => {
+      const shared = section.getBoundingClientRect().bottom - list.getBoundingClientRect().top
+      const rest = window.innerHeight * WORKING_REST_SHARE
+      setPeek(Math.round(Math.min(rest, Math.max(WORKING_PEEK_PX, shared - list.scrollHeight))))
+    }
+    measure()
+    const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(measure) : null
+    observer?.observe(aside)
+    for (const child of Array.from(list.children)) observer?.observe(child)
+    window.addEventListener('resize', measure)
+    return () => {
+      observer?.disconnect()
+      window.removeEventListener('resize', measure)
+    }
+  }, [asideRef, enabled])
+  return peek
+}
+
 /**
  * The section to bring forward in `aside`, or null while there is nothing to choose between (`enabled` false: no open
  * Working section beside the list). `opened` is the section of the open thread, kept while the pointer is away.
