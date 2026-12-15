@@ -16,6 +16,7 @@ import { summarizeMemoryLog } from '../src/cli/commands/diagnostics'
 import { resolveMemoryThresholds, type MemoryNotice } from '../src/shared/diagnostics/memory'
 import type { MmsProfileServices } from '../src/mms/MmsProfileServices'
 import type { HandlerContext } from '../src/mms/protocol/handlers'
+import type { ProtocolEventType } from '../src/mms/protocol/types'
 
 const MIN = 60_000
 const T0 = Date.UTC(2026, 10, 11, 8, 0, 0)
@@ -399,18 +400,21 @@ describe('memory log', () => {
   })
 })
 
+/** A ring takes any name; these tests use short ones that no daemon event has. */
+const named = (type: string): ProtocolEventType => type as ProtocolEventType
+
 describe('replay buffer size', () => {
   it('keeps a running total that events take with them when they leave', () => {
     const ring = new EventSequenceRing(3)
-    ring.push('a', { text: 'x'.repeat(100) })
-    ring.push('b', { text: 'y'.repeat(200) })
+    ring.push(named('a'), { text: 'x'.repeat(100) })
+    ring.push(named('b'), { text: 'y'.repeat(200) })
     const first = ring.approximateBytes()
     expect(first).toBeGreaterThan(300)
     expect(first).toBeLessThan(340)
     // Measured once: asking again walks nothing new and gives the same.
     expect(ring.approximateBytes()).toBe(first)
-    ring.push('c', { text: 'z'.repeat(50) })
-    ring.push('d', { text: 'w'.repeat(10) })
+    ring.push(named('c'), { text: 'z'.repeat(50) })
+    ring.push(named('d'), { text: 'w'.repeat(10) })
     // 'a' was evicted: its 100 characters left with it.
     const after = ring.approximateBytes()
     expect(after).toBeGreaterThan(260)

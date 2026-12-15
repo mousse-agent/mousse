@@ -198,11 +198,11 @@ export const OUTBOUND: readonly OutboundEntry[] = [
     sources: ['src/shared/computerUse.ts', 'src/mms/computerUse/ComputerUseDriver.ts']
   },
   {
-    label: 'Mousse Plus',
+    label: 'Mousse ID',
     kind: 'contacted',
-    hosts: ['mousse.work'],
-    when: 'When you sign in to Mousse Plus under Settings, Devices, and while you stay signed in: the networking helper asks Plus for your plan and hosted relay access. MOUSSE_NET_PLUS_URL=off turns it off.',
-    sends: 'your Plus sign-in and requests for your plan and hosted relay access; never your threads, messages or files.',
+    hosts: ['api.mousse.work'],
+    when: 'When you sign in to Mousse ID under Settings, Devices, and while you stay signed in: the networking helper asks Mousse ID for your plan and hosted relay access. MOUSSE_NET_PLUS_URL=off turns it off.',
+    sends: 'your Mousse ID sign-in and requests for your plan and hosted relay access; never your threads, messages or files.',
     sources: ['src/mms/netEngine/plusAddress.ts']
   },
   {

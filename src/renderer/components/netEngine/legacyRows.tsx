@@ -18,7 +18,6 @@ import {
   routeDetails,
   type Device
 } from '../../lib/netDevices'
-import { mousseIdAvailable, useMousseIdStore } from '../../stores/mousseIdStore'
 import { SettingsRow } from '../settings/SettingsRow'
 
 /*
@@ -44,9 +43,7 @@ export function useLegacyNet(): LegacyNet & { reload: () => Promise<void> } {
   const alive = useRef(true)
   const reload = useCallback(async () => {
     const owner = ++generation.current
-    const { current, addons, nodes, ssh } = await readDevices(
-      mousseIdAvailable(useMousseIdStore.getState())
-    )
+    const { current, addons, nodes, ssh } = await readDevices()
     if (!alive.current || owner !== generation.current) return
     setState({
       status: current,
@@ -86,9 +83,7 @@ const V1_HOW: Record<string, string> = {
   tailscale: 'via Tailscale',
   ssh: 'over SSH',
   relay: 'via relay',
-  'plus-relay': 'via relay',
-  cloudflared: 'over the internet',
-  'phone-webrtc': 'directly'
+  cloudflared: 'over the internet'
 }
 
 export const legacyHow = (device: Device): string | undefined =>

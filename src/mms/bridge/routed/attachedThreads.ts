@@ -1,5 +1,6 @@
 import { computerFailureKindOfCode, isUnreachedCode } from '../../../shared/bridge/computerErrors'
 import { qualifyRoutedEvent, qualifyRoutedResult, type QualifyContext } from '../../../shared/bridge/routedIds'
+import type { QualifiedEventType } from '../../../shared/bridge/refDeclarations'
 import { NetError, type NodeId, type StreamDescriptor } from '../../../shared/net'
 import { qualifyId } from '../../../shared/threadRef'
 import type { MmsProfileServices } from '../../MmsProfileServices'
@@ -9,6 +10,7 @@ import type { ThreadDisplayUpdate } from '../remote/ThreadDisplayProjection'
 import { computerOffline, translateNetError, type ComputerRef } from './computerErrors'
 import type { RoutedClient } from './RoutedClient'
 import { RemoteThreadView, type ViewChange } from './threadView'
+import type { ProtocolEventType } from '../../protocol/types'
 
 type Json = Record<string, unknown>
 const isRecord = (value: unknown): value is Json =>
@@ -154,7 +156,7 @@ const RESYNCED = new Set([
 
 /** A local protocol event for a thread of another computer. */
 interface LocalEvent {
-  type: string
+  type: ProtocolEventType
   data: unknown
   threadId?: string
 }
@@ -646,7 +648,7 @@ export class AttachedThreads {
   ): LocalEvent[] {
     const context = this.context(attachment.node)
     const owner = attachment.threadId
-    const qualified = (eventType: string, value: unknown): unknown =>
+    const qualified = (eventType: QualifiedEventType, value: unknown): unknown =>
       qualifyRoutedEvent(eventType, value, context)
     switch (type) {
       case 'thread.message':

@@ -310,7 +310,7 @@ export class SyncSupervisor implements SyncSession {
         'outcome_uncertain'
       ].includes(error.code)
     // A lapsed delegation (this computer's or the peer's) clears once either side gets a renewed
-    // roster, which can arrive from another device or Mousse ID. A roster change retries at once;
+    // roster, which can arrive from another device. A roster change retries at once;
     // this slow retry covers a renewal this computer cannot see coming.
     // A device that has not connected this one yet may connect it at any time, and says nothing when it does: the
     // same slow retry, never a final refusal. Connecting here wakes the attempt at once.

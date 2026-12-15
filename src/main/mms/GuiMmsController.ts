@@ -72,6 +72,8 @@ import { describeLinkError, type GuiConnectionLogSink } from './guiConnectionLog
 
 /** A window opens a thread at its newest messages; older ones load as it scrolls back (`thread.messages`). */
 const GUI_SNAPSHOT_NEWEST = MMS_TRANSCRIPT_NEWEST_MESSAGES
+/** How long a closing window waits for the service to hear it left the threads it showed (`leaveShownThreads`). */
+const LEAVE_ON_CLOSE_MS = 1_000
 
 /** First wait before a window's lost service connection is opened again; it doubles up to `WINDOW_REOPEN_MAX_MS`. */
 export const WINDOW_REOPEN_BASE_MS = 500
@@ -1209,10 +1211,29 @@ export class GuiMmsController extends EventEmitter {
     }
   }
 
+  /**
+   * A window that closes (or a quit) first lets go of the threads of this computer it shows, so the service counts them
+   * as left now rather than once the connection closes, which can wait for the window's commands to end. An incognito
+   * chat is deleted once no window shows it (`Thread.incognito`). Waits at most `LEAVE_ON_CLOSE_MS`; undefined when
+   * there is nothing to leave, so a close that leaves nothing goes on at once.
+   */
+  private leaveShownThreads(senderId: number, session: WindowSession): Promise<void> | undefined {
+    if (!session.client.connected) return undefined
+    const shown = (this.shownThreadsOf?.(senderId) ?? []).filter((threadId) => !isQualifiedId(threadId))
+    if (!shown.length) return undefined
+    let timer: ReturnType<typeof setTimeout> | undefined
+    return Promise.race([
+      Promise.allSettled(shown.map((threadId) => session.client.request('threads.focus', { threadId, focused: false }))).then(() => undefined),
+      new Promise<void>((resolve) => { timer = setTimeout(resolve, LEAVE_ON_CLOSE_MS) })
+    ]).finally(() => clearTimeout(timer))
+  }
+
   private async closeWindowSession(senderId: number, session: WindowSession): Promise<void> {
     this.emit('window-profile-changing', {senderId})
     if (session.closing) return session.closing
     const operation = (async () => {
+      const leaving = this.leaveShownThreads(senderId, session)
+      if (leaving) await leaving
       await this.attachedBrowserHost?.releaseWindow(session.sender)
       await session.client.awaitCommandShutdown(30_000)
       await session.client.close()

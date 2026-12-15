@@ -63,11 +63,11 @@ describe('a thread link in the transcript of a thread on another computer', () =
   const plain = `See ${link('t-plan')}.`
   const named = `See ${link(`${OWNER}:t-plan`)}.`
   it.each([
-    ['a reply', 'thread.message', { message: { id: 'm', role: 'assistant', content: plain } }, (out: Loose) => out.message.content],
-    ['its thinking', 'thread.message-updated', { message: { id: 'm', role: 'assistant', kind: 'thinking', content: '', thinking: { content: plain } } }, (out: Loose) => out.message.thinking.content],
-    ['its words beside an applet', 'thread.messages', { messages: [{ id: 'm', role: 'assistant', content: plain, presentationParts: [{ type: 'text', text: plain }] }] }, (out: Loose) => out.messages[0].presentationParts[0].text],
-    ['a queued message', 'queue.updated', { items: [{ id: 'q', threadId: 't', content: plain }] }, (out: Loose) => out.items[0].content],
-    ['a steer', 'turn.steered', { text: plain }, (out: Loose) => out.text]
+    ['a reply', 'thread.message' as const, { message: { id: 'm', role: 'assistant', content: plain } }, (out: Loose) => out.message.content],
+    ['its thinking', 'thread.message-updated' as const, { message: { id: 'm', role: 'assistant', kind: 'thinking', content: '', thinking: { content: plain } } }, (out: Loose) => out.message.thinking.content],
+    ['its words beside an applet', 'thread.messages' as const, { messages: [{ id: 'm', role: 'assistant', content: plain, presentationParts: [{ type: 'text', text: plain }] }] }, (out: Loose) => out.messages[0].presentationParts[0].text],
+    ['a queued message', 'queue.updated' as const, { items: [{ id: 'q', threadId: 't', content: plain }] }, (out: Loose) => out.items[0].content],
+    ['a steer', 'turn.steered' as const, { text: plain }, (out: Loose) => out.text]
   ])('names the thread in %s', (_case, type, data, read) => {
     expect(read(qualifyRoutedEvent(type, data, context))).toBe(named)
   })

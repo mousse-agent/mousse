@@ -168,6 +168,9 @@ export interface ProtocolEvent {
   ts: string
 }
 
+/** An event this daemon sends: its type is declared (`PROTOCOL_EVENT_REFS`). A client reads `type` as any string. */
+export type DaemonProtocolEvent = ProtocolEvent & { type: ProtocolEventType }
+
 /**
  * What a connection event can carry: bridge display, MCP sign-in, the live output of the Git action this socket started,
  * the pictures of a bot's browser, or of a thread's browser without a window, this socket watches, and extension panel
@@ -212,6 +215,13 @@ export const FIRST_SEND_BINDING_CAPABILITY = 'threads.firstSendBinding.v1'
 
 /** A local editor can bind reads and saves to the resolved thread workspace. */
 export const FILE_WORKSPACE_BINDING_CAPABILITY = 'files.workspaceBinding.v1'
+
+/**
+ * Granted to every session by a service that makes and deletes incognito chats (`threads.create` with `incognito`,
+ * `Thread.incognito`, issue #3164). An older service ignores the flag and keeps the chat as an ordinary one, so a window
+ * offers Incognito only when its connection was granted this.
+ */
+export const INCOGNITO_THREADS_CAPABILITY = 'threads.incognito.v1'
 
 /**
  * Asked for by a window that applies `threads.row`: a change to one thread is sent as that thread's row (or its
@@ -341,6 +351,8 @@ export const PROTOCOL_METHODS = [
   'capabilities',
   'projects.list',
   'chatReferences.resolve',
+  'refs.threadLink',
+  'refs.openThread',
   'projects.open',
   'projects.identity',
   'projects.remove',
@@ -684,6 +696,7 @@ export type ProtocolMethod = (typeof PROTOCOL_METHODS)[number]
 
 export const PROTOCOL_CAPABILITIES = [
   FILE_WORKSPACE_BINDING_CAPABILITY,
+  INCOGNITO_THREADS_CAPABILITY,
   KEEP_AWAKE_CAPABILITY,
   BOT_TELLING_CAPABILITY,
   MMS_PROTOCOL_CHUNK_CAPABILITY,
@@ -709,7 +722,9 @@ export const PROTOCOL_CAPABILITIES = [
   GIT_OPERATIONS_CAPABILITY
 ] as const
 
+/** Every event a daemon raises to its clients (`EventRing.push`); an event that is not here does not compile. */
 export type ProtocolEventType =
+  | 'thread.message-appended'
   | 'net.updated'
   | 'bots.changed'
   | 'chats.changed'
@@ -772,32 +787,18 @@ export type ProtocolEventType =
   | 'providers.usage'
   | 'mcp.changed'
   | 'extensions.changed'
-  | 'turn.interrupted'
-  | 'turn.aborted'
-  | 'turn.steered'
-  | 'connection.failed'
-  | 'activity'
-  | 'activity.snapshot'
-  | 'agents.updated'
-  | 'tasks.updated'
-  | 'agent.spawned'
-  | 'terminal.activated'
-  | 'questions.pending'
-  | 'questions.cleared'
-  | 'secrets.requests.changed'
-  | 'secrets.shares.changed'
-  | 'computerUse.setupRequest.changed'
-  | 'secrets.changed'
-  | 'pty.data'
-  | 'pty.exit'
-  | 'pty.created'
-  | 'scheduled.updated'
-  | 'scheduled.status'
-  | 'settings.changed'
-  | 'mcp.changed'
   | 'ui.focus-intent'
   | 'ui.quick-action-created'
   | 'quickActions.updated'
   | 'ui.open-path'
   | 'ui.notify'
   | 'server.shutdown'
+  | 'turn.state'
+  | 'bots.tell'
+  | 'actions.updated'
+  | 'workspace.updated'
+  | 'updates.remote.changed'
+  | 'power.activeRuns'
+  | 'diagnostics.memory.notice'
+  | 'diagnostics.memory.state'
+  | 'diagnostics.memory.collect'

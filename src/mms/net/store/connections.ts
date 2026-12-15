@@ -5,7 +5,7 @@ import { CONNECTIONS_MARKER, type NetDatabase } from './database'
 
 /**
  * Whether another device of this user's own list is connected here, on this computer alone. `none`: no record, so
- * not connected and open to the automatic rules (an invitation, Mousse ID). `connected` and `disconnected` are
+ * not connected and open to the automatic rules (an invitation). `connected` and `disconnected` are
  * records a person or a rule wrote; a disconnected device stays so until someone connects it again. `held`: it came
  * in by a connect link (made here, or pasted here to join), so it is not connected until someone answers Allow here.
  * A stored state this build does not know reads as `other`: not connected, and still a record the automatic rules
@@ -14,7 +14,7 @@ import { CONNECTIONS_MARKER, type NetDatabase } from './database'
 export type ConnectionState = 'none' | 'connected' | 'disconnected' | 'held' | 'other'
 /**
  * What wrote a record: a person here, Allow for a held device, an invitation either side, a connect link either
- * side, Mousse ID, or the one-time step for older stores.
+ * side, or the one-time step for older stores.
  */
 export type ConnectionSource = 'person' | 'allow' | 'invite' | 'join' | 'link' | 'account' | 'migration'
 type Written = 'connected' | 'disconnected' | 'held'

@@ -1,6 +1,7 @@
 import type { NodeCapability } from './capabilities'
 import type { PermissionMode } from '../permissionMode'
 import type { NodeId, UserId } from './ids'
+import type { ComputerId } from '../ref'
 import type { Route } from './identity'
 import type { KeystoreState, RosterState } from './identity'
 import type { NetErrorCode } from './errors'
@@ -8,21 +9,6 @@ import type { TunnelFailure, TunnelPath } from './tunnel'
 
 export const NET_LOCAL_CAPABILITY = 'net.v1'
 export const NET_LOCAL_METHODS = [
-  'net.plus.discover',
-  'net.plus.login.begin',
-  'net.plus.login.finish',
-  'net.plus.configure',
-  'net.plus.renew',
-  'net.plus.allow',
-  'net.plus.status',
-  'net.plus.bind',
-  'net.plus.connect',
-  'net.plus.disconnect',
-  'net.plus.login.cancel',
-  'net.plus.enrollment.requests',
-  'net.plus.enrollment.approve',
-  'net.plus.enrollment.deny',
-  'net.plus.enrollment.offer',
   'net.transport.list',
   'net.transport.configure',
   'net.transport.action.describe',
@@ -61,6 +47,7 @@ export const NET_LOCAL_METHODS = [
   'net.join.abandon',
   'net.startOver.check',
   'net.startOver',
+  'net.computer.reset',
   'net.link.make',
   'net.link.check',
   'net.link.paste',
@@ -161,7 +148,6 @@ export interface NetLinkCheck {
     | 'other_list'
     | 'join_unfinished'
     | 'space_host'
-    | 'mousse_id'
     | 'live_devices'
   /** For `start_over`, and for a refusal that comes from it. */
   startOver?: NetStartOverCheck
@@ -294,9 +280,17 @@ export interface NetStatus {
   vaultUnavailable?: boolean
   /**
    * `removed`: this computer was removed from the user's devices and cannot reconnect with this
-   * identity. Signing in to Mousse ID sets it aside and adds the computer back as a new one.
+   * identity. It starts over as a new one.
    */
   self?: { node: NodeId; user: UserId; isAuthority: boolean; removed?: true }
+  /**
+   * This computer's id (`cmp_…`, `src/mms/identity/computer.ts`), the same on every device, unlike `self.node`. With
+   * `computerIdentity: 'missing'` it is the id the net database recorded, whose key file is gone or unusable; then it is
+   * absent when nothing was recorded. Present only while networking's storage is open.
+   */
+  computer?: ComputerId
+  /** The key file behind `computer` is gone, unreadable or holds another key; none was made in its place. */
+  computerIdentity?: 'missing'
   rosterState?: RosterState
   /**
    * A join sent to another computer whose answer never came back (no identity yet). `name` is that
@@ -307,23 +301,14 @@ export interface NetStatus {
   peers: Array<{ node: NodeId; state: 'connecting' | 'open' | 'closed'; error?: NetErrorCode }>
   error?: NetErrorCode
 }
-/** One Mousse ID service binding for this computer, as `net.plus.configure` takes it. */
-export interface PlusConfiguration {
-  apiOrigin: string
-  audience: string
-  installationId: string
-  accountId: string
-  gatewayId: string
-}
-/** `net.plus.status`. Not configured (and never connected) when the Mousse ID module is absent. */
 /**
  * Whether this computer may start over with a new identity, as `net.startOver.check` answers.
  */
 export interface NetStartOverCheck {
   /** It was removed, no other device holds a pass in its list, or its own pass lapsed past renewal. */
   allowed?: 'removed' | 'alone' | 'lapsed'
-  /** It hosts a Space, is signed in to Mousse ID, or other devices still hold a pass in its list. */
-  refused?: 'space_host' | 'mousse_id' | 'live_devices'
+  /** It hosts a Space, or other devices still hold a pass in its list. */
+  refused?: 'space_host' | 'live_devices'
   /** It keeps the list; its key stays in the set-aside folder. */
   keeper: boolean
   /** The Spaces it hosts, when that is why it is refused. */
@@ -332,52 +317,6 @@ export interface NetStartOverCheck {
   live?: string[]
   /** The Spaces it belongs to, to join again afterwards. */
   spaces: string[]
-}
-export interface PlusStatus {
-  configured: boolean
-  connected: boolean
-  /**
-   * Still signed in, but the short relay registration lapsed (after sleep or time offline) and the
-   * daemon is renewing it. Only a computer Mousse ID refused, with this unset, needs a new sign-in.
-   */
-  reconnecting?: boolean
-  accountId?: string
-  /** Display-only, from the sign-in grant when Mousse ID sends it. */
-  email?: string
-  plan?: string
-  audience?: string
-  expiresAt?: number
-  registrationId?: string
-  generation?: number
-  /**
-   * Computers and phones on this account against the plan's limit, read from Mousse ID when this
-   * computer signed in. Display-only; it can be out of date until the next sign-in.
-   */
-  devices?: { used: number; limit: number }
-  /**
-   * Why this computer is not signed in. `list_merged`: Mousse ID moved the account's devices onto
-   * one list and this computer's list was folded into it; signing in again joins that list.
-   */
-  reason?: 'list_merged'
-}
-/** A phone asking to join through Mousse ID, as `net.plus.enrollment.requests` returns it. */
-export interface PlusEnrollmentRequestView {
-  id: string
-  deviceName: string
-  kind: 'phone' | 'computer'
-  boxPublicKey: string
-  transportFingerprint: string
-  createdAt: number
-  expiresAt: number
-  /** Six digits the phone also shows; computed locally, never by Mousse ID. */
-  matchCode: string
-}
-export interface PlusEnrollmentOffer {
-  offerId: string
-  /** `mousse://net/join?...` payload for the QR code. Contains the one-time key. */
-  url: string
-  inviteId: string
-  expiresAt: number
 }
 /** Why a remote machine check stopped; the dialog shows `detail` and picks its remedy from this. */
 export type SshCheckProblem =

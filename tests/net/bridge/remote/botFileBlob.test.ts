@@ -27,7 +27,7 @@ import {
   shownFileRef
 } from '../../../../src/shared/bots/personal/remoteFiles'
 import type { BotReachPort } from '../../../../src/mms/protocol/botReachPort'
-import { fakeLink } from '../../../netEngine/fakeLink'
+import { fakeLink, helloFirst, acceptHello } from '../../../netEngine/fakeLink'
 import { botFixture, chatOf, createBot, type BotFixture } from '../../../bots/botFixture'
 
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
@@ -102,6 +102,7 @@ async function owner(options: { reply?: string } = {}) {
     },
     rpc: { dispatch: async () => null, result: async () => null, cancel: async () => undefined }
   } as never)
+  helloFirst(link.outbound)
   const session = new EngineClient(link.outbound, { store: {} as never, verify: () => undefined })
   const folder = f.bots.service.filesFolderOf(botId)
   mkdirSync(folder, { recursive: true })
@@ -239,9 +240,11 @@ function hostServing(read: Omit<BotFileRead, 'release'> & { release: () => void 
     } as never,
     {
       caller: () => ({}) as never,
+      name: () => 'Owner',
       botFile: async () => read
     } as never
   )
+  acceptHello(accept)
   accept(stream)
   data(encodeMessage({ t: 'botFile', botId: 'bot-0123456789ab', path: 'a.png' }))
   // The reader cancels: the stream ends from its side.
@@ -315,6 +318,7 @@ describe('a reader that stops taking a bot file', () => {
         } as never,
         {
           caller: () => ({}) as never,
+      name: () => 'Owner',
           botFile: async () => ({
             bytes: 1024 * 1024,
             mime: 'image/png',
@@ -325,6 +329,7 @@ describe('a reader that stops taking a bot file', () => {
           })
         } as never
       )
+      acceptHello(accept)
       accept(stream)
       data(encodeMessage({ t: 'botFile', botId: 'bot-0123456789ab', path: 'a.png' }))
       await vi.advanceTimersByTimeAsync(blobDeadlineMs - 1)
@@ -426,6 +431,7 @@ describe('a reader that stops taking a bot file', () => {
         } as never,
         {
           caller: () => ({}) as never,
+      name: () => 'Owner',
           botFile: async () => ({
             bytes,
             mime: 'image/png',
@@ -436,6 +442,7 @@ describe('a reader that stops taking a bot file', () => {
           })
         } as never
       )
+      acceptHello(accept)
       accept(stream)
       data(encodeMessage({ t: 'botFile', botId: 'bot-0123456789ab', path: 'a.png' }))
       await vi.advanceTimersByTimeAsync(blobDeadlineMs * 3)

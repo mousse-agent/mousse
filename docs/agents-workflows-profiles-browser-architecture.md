@@ -1,3 +1,5 @@
+> Note: Mousse ID was removed; Mousse Plus replaces it. Passages about Mousse ID below are historical; the rest of this document is current.
+
 # Mousse Agents, Workflows, Profiles, Integrations, and Browser Use Architecture
 
 ## 1. Purpose and design status

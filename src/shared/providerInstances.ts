@@ -185,12 +185,20 @@ export function isProviderInstanceConfig(value: unknown): value is ProviderInsta
   )
 }
 
-/** Well-formed entries of a stored map; malformed ones are ignored (and left untouched on disk). */
+/**
+ * Whether `id` can name an entry: not empty, not an object key every object has, and one plain path segment once it is a
+ * folder name (`instanceStateDir`), so never `.` or `..`, which would name the profile's own folders.
+ */
+export function isPlainInstanceId(id: string): boolean {
+  return Boolean(id) && id !== '.' && id !== '..' && id !== '__proto__' && id !== 'constructor' && id !== 'prototype'
+}
+
+/** Well-formed entries of a stored map; malformed ones (and ids `isPlainInstanceId` refuses) are ignored, and left untouched on disk. */
 export function readProviderInstances(raw: unknown): ProviderInstanceMap {
   const instances: ProviderInstanceMap = {}
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return instances
   for (const [id, entry] of Object.entries(raw as Record<string, unknown>)) {
-    if (!id || id === '__proto__' || id === 'constructor' || id === 'prototype') continue
+    if (!isPlainInstanceId(id)) continue
     // An OpenCode added as an ACP agent reads as an OpenCode entry; it stays stored as it was (`acpEntryForOpencode`).
     const read = opencodeEntryFromAcp(entry) ?? entry
     // An entry of a kind Mousse no longer runs reads as turned off (`REPLACED_DRIVER_KINDS`); the stored one is unchanged.

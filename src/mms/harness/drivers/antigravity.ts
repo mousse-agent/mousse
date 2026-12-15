@@ -1,7 +1,8 @@
 import { join } from 'node:path'
 import type { InstallOwner } from '../../../shared/harness/status'
 import type { HarnessCaps } from '../../../shared/harness/types'
-import { AntigravityProviderService, type AntigravityEntry } from '../acp/presets/antigravity/AntigravityProviderService'
+import { antigravityProviderDir, AntigravityProviderService, type AntigravityEntry } from '../acp/presets/antigravity/AntigravityProviderService'
+import { threadWorkspaceFolder } from '../threadWorkspace'
 import { manualAntigravityRuntime } from '../acp/presets/antigravity/installation'
 import { AcpAdapter, type AcpTurnClient } from './acp/adapter'
 import { ANTIGRAVITY_CAPABILITIES, ANTIGRAVITY_LABEL } from '../acp/presets/antigravity'
@@ -122,6 +123,8 @@ export function antigravityDriver(options: {
     botSandbox: () => antigravityBotSandbox(),
     nativeToolNames: (neutral) => ACP_NATIVE_TOOLS[neutral] ?? [],
     decodeConfig: (raw) => decodeInstanceConfig(raw, { privateHome: true }),
+    // The profile's own service (the built-in entry), and an added entry's.
+    standaloneWorkspaces: ({ profileHome, stateDir }, threadId) => [antigravityProviderDir(profileHome), stateDir].map((base) => threadWorkspaceFolder(base, threadId)),
     // Listed by `agy acp --help`.
     telemetryOff: () => ({ args: ['--disable-telemetry'] }),
     caps: () => ANTIGRAVITY_CAPS,

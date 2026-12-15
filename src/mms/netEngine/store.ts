@@ -4,6 +4,8 @@ import { parsePrivateKey } from '../bridge/remote/privateStreams'
 import type { NetDatabase } from '../net/store/database'
 import type { AccessPresetFields } from '../../shared/net/accessPresets'
 import { ENGINE_PRESENCE_TABLE } from '../net/presence'
+import { isComputerId, type ComputerId } from '../../shared/ref'
+import { newEnrollment } from './computerProof'
 
 /**
  * Where a pairing is in its life. Only the serving states may call, be served or be read from disk. The `ssh_*`
@@ -57,6 +59,11 @@ export interface EngineSshJournal {
 export interface EnginePeerRow {
   /** This computer's own id for the pairing (`newId('node')`); a re-pair after Remove gets a new one. */
   localId: NodeId
+  /**
+   * This row's own enrollment: random per row (`newEnrollment`), sent and signed in the hello (`computerProof.ts`). A
+   * re-pair makes a new row with a new one, so the other side can tell it from this pairing.
+   */
+  ownEnrollment: string
   endpoint: string
   fingerprint: string
   /** The grant the other computer holds here (its `owner` role on this profile). */
@@ -120,6 +127,17 @@ export interface EnginePeerRow {
    * a `key_replaced` row, and on a tombstone of the old key.
    */
   retired?: EngineRetired
+  /**
+   * The last hello proof this computer refused on the pairing, and why (`computerProof.ts` `ProofRefusal`). `computer`:
+   * the id it claimed, when that is what was refused (`computer_taken`: another serving pairing is proven by it).
+   */
+  proofRefused?: ProofRefused
+}
+
+export interface ProofRefused {
+  reason: string
+  at: number
+  computer?: ComputerId
 }
 
 /** What a row held when this computer's key was replaced, kept off the columns the new key's grants are matched on. */
@@ -175,6 +193,7 @@ export type EnginePeerChange = Partial<
   revoking?: string | null
   stoppedUsing?: true | null
   phoneBots?: EnginePeerRow['phoneBots']
+  proofRefused?: ProofRefused | null
 }
 
 const COLUMNS: Record<keyof EnginePeerChange, string> = {
@@ -198,11 +217,12 @@ const COLUMNS: Record<keyof EnginePeerChange, string> = {
   oneWay: 'one_way',
   revoking: 'revoking',
   stoppedUsing: 'stopped_using',
-  phoneBots: 'phone_bots'
+  phoneBots: 'phone_bots',
+  proofRefused: 'proof_refused'
 }
 
 /** Columns kept as JSON text; an empty list is stored as NULL. */
-const JSON_COLUMNS = new Set<keyof EnginePeerChange>(['approved', 'share', 'offered', 'ssh', 'link'])
+const JSON_COLUMNS = new Set<keyof EnginePeerChange>(['approved', 'share', 'offered', 'ssh', 'link', 'proofRefused'])
 
 /** A change's value as its column stores it. */
 function columnValue(key: keyof EnginePeerChange, value: unknown): string | null {
@@ -229,11 +249,16 @@ const ADDED_COLUMNS = [
   'one_way',
   'revoking',
   'stopped_using',
-  'retired'
+  'retired',
+  'own_enrollment',
+  'computer',
+  'proof_refused'
 ]
 
 export const isServingState = (state: EnginePeerState): boolean =>
   state !== 'removing' && state !== 'removed' && state !== 'key_replaced'
+/** The states `isServingState` refuses, as an SQL list. */
+const NOT_SERVING = "'removing','removed','key_replaced'"
 
 /** The refusal of a subscribe to a stream another pairing (or v1) already reads. */
 export const streamBoundElsewhere = (): NetError =>
@@ -292,6 +317,30 @@ export class EnginePeerStore {
       for (const column of ADDED_COLUMNS)
         if (!columns.has(column))
           db.database.exec(`ALTER TABLE net_engine_peers ADD COLUMN ${column} TEXT`)
+      // Rows from before enrollments get one each, before any hello signs it.
+      const unenrolled = db.database
+        .prepare('SELECT local_id FROM net_engine_peers WHERE own_enrollment IS NULL')
+        .all()
+      for (const row of unenrolled)
+        db.database
+          .prepare('UPDATE net_engine_peers SET own_enrollment=? WHERE local_id=?')
+          .run(newEnrollment(), String(row.local_id))
+      // At most one serving row per computer (`computers.ts` checks first; this is the backstop).
+      db.database.exec(
+        `CREATE UNIQUE INDEX IF NOT EXISTS net_engine_peers_computer ON net_engine_peers(computer) WHERE computer IS NOT NULL AND state NOT IN (${NOT_SERVING})`
+      )
+      db.database.exec(
+        'CREATE TABLE IF NOT EXISTS legacy_alias(legacy_id TEXT PRIMARY KEY,computer TEXT NOT NULL,source TEXT NOT NULL) STRICT'
+      )
+      // Names of the computers this one has proven, for display only, never routing; kept after Remove.
+      db.database.exec(
+        'CREATE TABLE IF NOT EXISTS known_computers(computer TEXT PRIMARY KEY,name TEXT NOT NULL,last_seen INTEGER NOT NULL) STRICT'
+      )
+      // A store from before the table: every computer already proven here is known by its newest pairing's name, so
+      // removing it before its next hello still leaves its name. Its time is that pairing's, not a later proof's.
+      db.database.exec(
+        'INSERT OR IGNORE INTO known_computers SELECT computer,name,paired_at FROM net_engine_peers WHERE computer IS NOT NULL ORDER BY paired_at DESC,rowid DESC'
+      )
     })
   }
 
@@ -300,8 +349,11 @@ export class EnginePeerStore {
    * takes the id `pendingAccess` reserved for it (and the access saved under it), released in the same transaction,
    * so a stop at any point leaves either the reservation or the row.
    */
-  add(row: Omit<EnginePeerRow, 'localId'> & { localId?: NodeId }, reservedFor?: string): EnginePeerRow {
-    let saved: EnginePeerRow = { ...row, localId: row.localId ?? newId('node') }
+  add(
+    row: Omit<EnginePeerRow, 'localId' | 'ownEnrollment'> & { localId?: NodeId },
+    reservedFor?: string
+  ): EnginePeerRow {
+    let saved: EnginePeerRow = { ...row, localId: row.localId ?? newId('node'), ownEnrollment: newEnrollment() }
     this.db.transaction(() => {
       this.db.charge(1)
       const reserved = reservedFor ? this.reserved(reservedFor) : undefined
@@ -311,7 +363,7 @@ export class EnginePeerStore {
       }
       this.db.database
         .prepare(
-          'INSERT INTO net_engine_peers(local_id,endpoint,fingerprint,grant,name,state,receipt,paired_at,invitation,ticket,arrival,confirmed,addresses,source,approved,share,offered,ssh,link,ways,one_way,revoking,stopped_using) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)'
+          'INSERT INTO net_engine_peers(local_id,endpoint,fingerprint,grant,name,state,receipt,paired_at,invitation,ticket,arrival,confirmed,addresses,source,approved,share,offered,ssh,link,ways,one_way,revoking,stopped_using,own_enrollment) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)'
         )
         .run(
           saved.localId,
@@ -336,7 +388,8 @@ export class EnginePeerStore {
           saved.ways ?? null,
           columnValue('oneWay', saved.oneWay || null),
           saved.revoking ?? null,
-          columnValue('stoppedUsing', saved.stoppedUsing || null)
+          columnValue('stoppedUsing', saved.stoppedUsing || null),
+          saved.ownEnrollment
         )
     })
     return saved
@@ -675,6 +728,93 @@ export class EnginePeerStore {
     return swept
   }
 
+  /**
+   * The computer a row was proven by. Only `computers.ts` reads and writes the `computer` column and `legacy_alias`, so
+   * pairing ids and computer ids are joined in one place.
+   */
+  computerColumn(localId: NodeId): ComputerId | undefined {
+    const row = this.db.database.prepare('SELECT computer FROM net_engine_peers WHERE local_id=?').get(localId)
+    return typeof row?.computer === 'string' ? (row.computer as ComputerId) : undefined
+  }
+
+  /** Every row, in any state, a computer proved (`computers.ts` only): a removed or key-replaced one keeps its computer. */
+  rowsOfComputer(
+    computer: ComputerId
+  ): Array<{ localId: NodeId; state: EnginePeerState; name: string; pairedAt: number; retiredAt?: number }> {
+    return this.db.database
+      .prepare('SELECT local_id,state,name,paired_at,retired FROM net_engine_peers WHERE computer=? ORDER BY paired_at,rowid')
+      .all(computer)
+      .map((row) => {
+        const retired = readRetired(row.retired)
+        return {
+          localId: row.local_id as NodeId,
+          state: row.state as EnginePeerState,
+          name: String(row.name),
+          pairedAt: Number(row.paired_at),
+          ...(retired ? { retiredAt: retired.at } : {})
+        }
+      })
+  }
+
+  /** A computer's display name and when it was last proven here (`computers.ts` only). */
+  knownComputer(computer: ComputerId): { name: string; lastSeen: number } | undefined {
+    const row = this.db.database.prepare('SELECT name,last_seen FROM known_computers WHERE computer=?').get(computer)
+    return row ? { name: String(row.name), lastSeen: Number(row.last_seen) } : undefined
+  }
+
+  /** Records a computer proven now, under `name` (an empty name keeps the one it had) (`computers.ts` only). */
+  rememberComputer(computer: ComputerId, name: string, at: number): void {
+    this.db.transaction(() => {
+      this.db.charge(1)
+      this.db.database
+        .prepare(
+          "INSERT INTO known_computers VALUES(?,?,?) ON CONFLICT(computer) DO UPDATE SET name=CASE WHEN excluded.name='' THEN known_computers.name ELSE excluded.name END,last_seen=excluded.last_seen"
+        )
+        .run(computer, name, Math.floor(at))
+    })
+  }
+
+  /** The computer `legacy_alias` names for an old id (`computers.ts` only). */
+  legacyAlias(legacyId: string): ComputerId | undefined {
+    const row = this.db.database.prepare('SELECT computer FROM legacy_alias WHERE legacy_id=?').get(legacyId)
+    return row ? (row.computer as ComputerId) : undefined
+  }
+
+  /** The serving row proven by `computer` (`computers.ts` only). */
+  servingByComputer(computer: ComputerId): NodeId | undefined {
+    const row = this.db.database
+      .prepare(`SELECT local_id FROM net_engine_peers WHERE computer=? AND state NOT IN (${NOT_SERVING})`)
+      .get(computer)
+    return row ? (row.local_id as NodeId) : undefined
+  }
+
+  /**
+   * Runs `work` in one transaction with the `computer` column and `legacy_alias` (`computers.ts` only): `set` pins a
+   * row's computer, `alias` reads and inserts an alias.
+   */
+  computerTransaction<T>(
+    work: (tx: {
+      set(localId: NodeId, computer: ComputerId): void
+      alias(legacyId: string): { computer: ComputerId; source: string } | undefined
+      addAlias(legacyId: string, computer: ComputerId, source: string): void
+    }) => T
+  ): T {
+    const database = this.db.database
+    return this.db.transaction(() => {
+      this.db.charge(3)
+      return work({
+        set: (localId, computer) =>
+          void database.prepare('UPDATE net_engine_peers SET computer=? WHERE local_id=?').run(computer, localId),
+        alias: (legacyId) => {
+          const row = database.prepare('SELECT computer,source FROM legacy_alias WHERE legacy_id=?').get(legacyId)
+          return row ? { computer: row.computer as ComputerId, source: String(row.source) } : undefined
+        },
+        addAlias: (legacyId, computer, source) =>
+          void database.prepare('INSERT INTO legacy_alias VALUES(?,?,?)').run(legacyId, computer, source)
+      })
+    })
+  }
+
   /** The pairing a stream is read from, if it is bound to one. */
   binding(stream: StreamId): NodeId | undefined {
     return this.db.database
@@ -767,9 +907,11 @@ function toRow(row: Record<string, unknown>): EnginePeerRow {
     offered = readAddresses(row.offered),
     ssh = readJournal(row.ssh),
     link = readLink(row.link),
-    retired = readRetired(row.retired)
+    retired = readRetired(row.retired),
+    proofRefused = readProofRefused(row.proof_refused)
   return {
     localId: row.local_id as NodeId,
+    ownEnrollment: String(row.own_enrollment ?? ''),
     endpoint: String(row.endpoint),
     fingerprint: String(row.fingerprint),
     grant: String(row.grant),
@@ -793,7 +935,19 @@ function toRow(row: Record<string, unknown>): EnginePeerRow {
     ...(row.one_way === 'true' ? { oneWay: true } : {}),
     ...(typeof row.revoking === 'string' ? { revoking: row.revoking } : {}),
     ...(row.stopped_using === 'true' ? { stoppedUsing: true } : {}),
-    ...(retired ? { retired } : {})
+    ...(retired ? { retired } : {}),
+    ...(proofRefused ? { proofRefused } : {})
+  }
+}
+
+function readProofRefused(value: unknown): ProofRefused | undefined {
+  if (typeof value !== 'string') return undefined
+  try {
+    const parsed = JSON.parse(value) as { reason?: unknown; at?: unknown; computer?: unknown }
+    if (typeof parsed.reason !== 'string' || typeof parsed.at !== 'number') return undefined
+    return { reason: parsed.reason, at: parsed.at, ...(isComputerId(parsed.computer) ? { computer: parsed.computer } : {}) }
+  } catch {
+    return undefined
   }
 }
 

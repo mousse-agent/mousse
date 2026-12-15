@@ -4,7 +4,7 @@ import { errorText } from '../devices/useDaemonCall'
 import { useEngineStatus } from '../netEngine/useEngineStatus'
 import { SettingsRow } from './SettingsRow'
 
-export const PLUS_ADDRESS_DESCRIPTION = 'For testing. Leave empty to use https://mousse.work.'
+export const PLUS_ADDRESS_DESCRIPTION = 'For testing. Leave empty to use https://api.mousse.work.'
 
 /**
  * Labs → Advanced → Mousse Plus address: the Plus server this profile's networking helper uses, for testing one.
@@ -57,7 +57,7 @@ export function PlusAddressField({ status, read }: { status: NetEngineStatus | u
 
   return (
     <SettingsRow
-      title="Mousse Plus address"
+      title="Mousse ID address"
       anchor="labs-plus-address"
       htmlFor="labs-plus-address"
       description={

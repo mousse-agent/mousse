@@ -254,6 +254,11 @@ export interface ManagedCodexDependencies {
   responsesStream?: CodexResponsesStream
 }
 
+/** The folder of a managed Codex entry's service, inside the entry's state folder (`stateDir`). */
+export function managedCodexDir(stateDir: string): string {
+  return join(stateDir, 'codex')
+}
+
 export function createManagedCodexRuntime(context: DriverContext, deps: ManagedCodexDependencies = {}): DriverRuntime {
   const installation = deps.installation ?? sharedCodexInstallation(context.installationHome)
   /** The install a launch may use: none while it is broken. */
@@ -313,7 +318,7 @@ export function createManagedCodexRuntime(context: DriverContext, deps: ManagedC
     return { kind: 'signed_in', planType: 'chatgpt', email: null, ...(status.label ? { label: status.label } : {}), ...(auth.identity() ? { subject: auth.identity() } : {}) }
   }
   service = new CodexProviderService(context.profileHome, context.questions, { tokenBroker: broker, tokenHelper: helper, ...deps.service, findBinary: () => runnableInstall()?.path }, {
-    dir: join(context.stateDir, 'codex'),
+    dir: managedCodexDir(context.stateDir),
     // The entry's own variables apply on top, except the ones that hold or move the sign-in (`ownedLaunchEnv`).
     env: () => codexEnvironment(ownedLaunchEnv('codex', context.env, context.config.env)),
     // Off by default for a managed entry; the user may give it back to Codex's own setting.

@@ -30,7 +30,7 @@ import type { EngineCaller } from '../src/mms/net/contracts'
 import { RemoteThreadBrowsers } from '../src/mms/bridge/remote/RemoteThreadBrowsers'
 import { RemoteThreadViews } from '../src/mms/bridge/routed/remoteThreadViews'
 import { EngineHost, type EngineHostPort } from '../src/mms/netEngine/session/host'
-import { fakeLink } from './netEngine/fakeLink'
+import { fakeLink, helloFirst } from './netEngine/fakeLink'
 import { MANAGED_BROWSER_ROOT, ensureManagedChrome, startFixtureSite } from './fixtures/browser/harness'
 
 const chrome = await ensureManagedChrome()
@@ -59,9 +59,10 @@ async function fixture() {
   const viewerNode = newId('node') as NodeId
   const ownerNode = newId('node') as NodeId
   const link = fakeLink({ ownerOnCaller: ownerNode, callerOnOwner: viewerNode, grant: '1', endpoint: 'e' })
+  helloFirst(link.outbound)
   const caller = { source: 'engine', node: viewerNode, role: 'owner', grant: '1', endpoint: 'e' } as unknown as EngineCaller
   const host = new RemoteThreadBrowsers({ browsers: () => browser.views, admit: () => undefined, mayUse: () => undefined })
-  new EngineHost(link.inbound, { caller: () => caller, threadview: (who, channel) => host.accept(who, channel) } as unknown as EngineHostPort)
+  new EngineHost(link.inbound, { caller: () => caller, name: () => 'Owner', threadview: (who, channel) => host.accept(who, channel) } as unknown as EngineHostPort)
   const shown: ThreadBrowserFrameEvent[] = []
   const window = { id: 'phone-1', emit: (_type: string, data: unknown) => void shown.push(data as ThreadBrowserFrameEvent) }
   const viewer = new RemoteThreadViews({

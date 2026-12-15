@@ -7,6 +7,16 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - A bot's side panel is now the same panel as a thread's, with the same tabs, + menu and resizing; hiding its browser preview no longer closes the page.
+- Copy link on a thread now makes a link that opens the same thread on any of your computers, and says why when it can't.
+- A phone or computer that forgot this computer can pair with it again through the relay, with a new link and code.
+- Your account is called Mousse ID, and a free account shows Free instead of Plus.
+- The sidebar's Working section resizes on hover only when it holds more threads than it shows at rest, grows instead of shrinking when hovered, shrinks only as far as a short list needs, and slides smoothly both ways.
+- Settings, Devices lists the phones signed in to your Mousse ID account, and tells you when a new one joins.
+- A message with a file or thread link sent to a thread on another computer no longer shows twice in the chat.
+- The old networking account is removed, with its hosted relay, phone sign-in, phone direct path, Spaces route and `net plus` commands. The new Mousse ID covers it.
+- Mousse ID now shows in the sidebar account menu and setup, with the linked email, Manage in dashboard and Sign out.
+- Signing in to Mousse ID now finishes in your browser, with Paste code if it does not come back on its own.
+- Devices tells you when two computers claim to be the same one, and lets a computer start again as a new one.
 - The threads sidebar gives most of its height to the list or Working section you point at, or that holds your thread.
 - Pi threads now load rarely used tools only when they need them, so every new thread starts with a much smaller prompt.
 - Tagging a bot on another computer no longer makes the bot offer it to the bots of the computer you wrote from.
@@ -22,8 +32,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Picking a second account of a provider now runs the chat on it, and the model button names the account.
 - Typing from a phone into a bot's page is refused once the focused field changes, as in a thread's browser.
 - A thread link in the chat of a bot on another computer opens that thread, or says which computer it looked on.
-- Sign in to Mousse Plus in Settings, Devices with email or Google, and see how much of your free allowance is used.
-- Settings, Labs, Advanced has a Mousse Plus address field, for testing another Plus server.
+- Sign in to Mousse ID in Settings, Devices with email or Google, and see how much of your free allowance is used.
+- Settings, Labs, Advanced has a Mousse ID address field, for testing another server.
 - Stop shows progress immediately and clears when the thread stops, even if its activity updates late.
 - A direct link to a phone stays up through short pauses, and reconnects at once after a quick switch back.
 - Closing a bot's browser tab or dismissing its floating preview now closes it at once, even from another computer.
@@ -66,6 +76,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - The window no longer keeps reconnecting and retrying many times a second.
 - A bot's reply time no longer covers its copy and reply buttons.
 - The To-dos card no longer fails for a thread on another computer with a long task list.
+- Deleting a thread now also removes its agents' scratch folders, the copies of files pasted into it, and the message text Mousse kept for its turns.
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
 

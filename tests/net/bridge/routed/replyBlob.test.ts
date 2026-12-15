@@ -14,7 +14,7 @@ import { RoutedClient } from '../../../../src/mms/bridge/routed/RoutedClient'
 import { ReplyPages, readPagedReply } from '../../../../src/mms/bridge/routed/pages'
 import { EngineClient } from '../../../../src/mms/netEngine/session/client'
 import { EngineHost, type HeldReplyRead } from '../../../../src/mms/netEngine/session/host'
-import { fakeLink } from '../../../netEngine/fakeLink'
+import { acceptHello, fakeLink, helloFirst } from '../../../netEngine/fakeLink'
 import { engineLimits } from '../../../../src/mms/netEngine/limits'
 import { encodeMessage } from '../../../../src/mms/netEngine/session/frame'
 import { Channel, type EngineStream } from '../../../../src/mms/netEngine/session/transport'
@@ -84,6 +84,7 @@ function computer(options: { blob: boolean; serves: boolean; forget?: boolean; b
       cancel: async () => undefined
     }
   } as never)
+  helloFirst(link.outbound)
   const session = new EngineClient(link.outbound, { store: {} as never, verify: () => undefined })
   const routed = new RoutedClient({
     session: () => session,
@@ -197,6 +198,7 @@ describe('the bulk read of a held reply', () => {
         }
       })
     })
+    helloFirst(link.outbound)
     const session = new EngineClient(link.outbound, { store: {} as never, verify: () => undefined })
     // Refused at the second chunk, which goes past 100,000, not at the end: no `done` ever comes, and the read would
     // otherwise wait out its two minutes.
@@ -269,8 +271,10 @@ describe('a reader that stops taking bytes', () => {
       const release = vi.fn()
       new EngineHost({ id: '1', peer: 'node', direction: 'inbound', onStream: (listener: typeof accept) => void (accept = listener), onClose: () => undefined } as never, {
         caller: () => ({}) as never,
+        name: () => 'Owner',
         heldReply: () => ({ bytes: new Uint8Array(1024 * 1024), check: () => undefined, release })
       } as never)
+      acceptHello(accept)
       accept(stream)
       data(encodeMessage({ t: 'reply', id: 'r1' }))
       await vi.advanceTimersByTimeAsync(blobDeadlineMs - 1)

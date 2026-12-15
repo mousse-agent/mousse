@@ -9,7 +9,7 @@ import '../../../src/renderer/styles/geist-fonts.css'
 import { xtermFont } from '../../../src/renderer/lib/xtermTheme'
 
 // ?scenario=switching holds the profile list back so stale replies can be checked; any other scenario answers at once.
-// ?account=none is a build without MOUSSE_ID_ORIGIN, in is signed in to Mousse ID, out is signed out.
+// ?account=none is networking without Mousse ID, in is signed in to Mousse ID, out is signed out of it.
 // ?profiles=1|2|3 sets how many profiles exist (the switching scenario always has two).
 const query = new URLSearchParams(location.search)
 const scenario = query.get('scenario') ?? 'switching'
@@ -32,20 +32,23 @@ window.addEventListener('error', event => errors.push(event.message))
 window.addEventListener('unhandledrejection', event => errors.push(String(event.reason)))
 const find = (id: string) => roster.find(profile => profile.id === id) ?? alpha
 
-const plus = account === 'in'
-  ? { configured: true, connected: true, accountId: 'acct_ada', email: 'ada.lovelace@example.com', plan: 'plus', devices: { used: 3, limit: 5 } }
-  : { configured: false, connected: false }
+const enginePlus = account === 'in'
+  ? { configured: true, linked: true, plan: 'active', planId: 'plus', periodEndsAt: 1_800_000_000, linkedAccount: 'ada.lovelace@example.com' }
+  : { configured: true, linked: false }
 ;(window as any).mousse = {
-  ...(account === 'none' ? {} : { mousseId: { config: async () => ({ origin: 'https://id.example' }), startCallback: async () => undefined, cancelCallback: async () => undefined } }),
   platformRequest: {
     request: async (method: string) => {
       // The Chats sidebar lists the bots itself, this computer's and its other computers'; the log holds account
       // requests only.
       if (method === 'bots.personal.list') return { bots: [] }
       if (method === 'bots.remote.list') return { bots: [], computers: [] }
+      // The networking engine: Mousse ID signed in or out; with none, networking is off and nothing is logged.
+      if (method === 'netEngine.status') {
+        if (account === 'none') throw new Error('networking is off')
+        requestLog.push(method)
+        return { enabled: true, on: true, helper: { state: 'running' }, devices: [], approvals: [], plus: enginePlus }
+      }
       requestLog.push(method)
-      if (method === 'net.status') return { enabled: false, routes: [], peers: [] }
-      if (method === 'net.plus.status') return plus
       throw new Error(`unexpected ${method}`)
     }
   },

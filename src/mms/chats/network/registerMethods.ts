@@ -6,9 +6,10 @@ import type { ChatNetworkBindingService } from './ChatNetworkBindingService'
 import { chatId } from '../ChatStore'
 import { chatNetworkError } from './errors'
 import { chatPrivateClientKey } from './ChatPrivateAsideService'
+import { KEYS } from '../../../shared/bridge/refDeclarations'
 
 export function registerChatNetworkMethods(domains: DomainHandlerRegistry, forProfile: (id: string) => ChatNetworkBindingService | Promise<ChatNetworkBindingService>): void {
-  for (const method of CHAT_NETWORK_METHODS) domains.register({ method, scope: 'profile', capability: CHAT_CAPABILITY,
+  for (const method of CHAT_NETWORK_METHODS) domains.register({ method, refs: KEYS, scope: 'profile', capability: CHAT_CAPABILITY,
     requiredCapabilities: [CHAT_CAPABILITY, 'net.v1'], validate(value) {
       const row = domainObject(value ?? {}, method === 'chats.publish' ? ['profileId', 'chatId', 'publicationId', 'name'] : method==='chats.bind'?['profileId','bindingId','space','channel']:method==='chats.work.get'||method==='chats.aside.get'?['profileId','chatId','stream','after','limit']:method==='chats.dispatch'?['profileId','chatId','taskId']:method==='chats.tasks'?['profileId','chatId','after','limit']:method==='chats.task.get'?['profileId','chatId','taskId','result']:method==='chats.aside.create'?['profileId','chatId','asideId','participants']:method==='chats.aside.send'?['profileId','chatId','stream','text','clientMessageId']:['profileId', 'chatId'])
       if (method==='chats.bind') {

@@ -33,6 +33,9 @@ export interface ResidencyHost {
   releaseIdleRuntimes?(idleMs: number, now: number): void
 }
 
+/** See `ThreadResidency.onViewChange`. */
+export type ViewChangeListener = (threadId: string, viewed: boolean, cause: 'left' | 'connection-closed') => void
+
 export interface ResidencyOptions {
   now?: () => number
   idleReleaseMs?: number
@@ -62,6 +65,7 @@ export class ThreadResidency {
   private readonly viewers = new Map<string, Set<string>>()
   private readonly viewed = new Map<string, Set<string>>()
   private readonly watchedLifetimes = new WeakSet<AbortSignal>()
+  private readonly viewListeners = new Set<ViewChangeListener>()
   private timer: ReturnType<typeof setInterval> | null = null
   private enabled: () => boolean = () => true
   now: () => number
@@ -137,6 +141,7 @@ export class ThreadResidency {
    * (`lifetime` aborts when it closes or switches profile).
    */
   setViewed(connectionId: string, threadId: string, focused: boolean, lifetime?: AbortSignal): void {
+    const wasViewed = this.isViewed(threadId)
     if (focused) {
       if (lifetime?.aborted) return
       let viewers = this.viewers.get(threadId)
@@ -156,15 +161,41 @@ export class ThreadResidency {
     }
     // Showing or leaving a thread is a use: it stays for the full idle time after a window leaves it.
     this.touch(threadId)
+    if (wasViewed !== this.isViewed(threadId)) this.notifyView(threadId, !wasViewed, 'left')
   }
 
   connectionClosed(connectionId: string): void {
+    const released: Array<{ threadId: string; stillViewed: boolean }> = []
     for (const threadId of this.viewed.get(connectionId) ?? []) {
       this.viewers.get(threadId)?.delete(connectionId)
-      if (this.viewers.get(threadId)?.size === 0) this.viewers.delete(threadId)
+      const stillViewed = (this.viewers.get(threadId)?.size ?? 0) > 0
+      if (!stillViewed) this.viewers.delete(threadId)
+      released.push({ threadId, stillViewed })
       this.touch(threadId)
     }
     this.viewed.delete(connectionId)
+    for (const { threadId, stillViewed } of released) this.notifyView(threadId, stillViewed, 'connection-closed')
+  }
+
+  /**
+   * Calls `listener` when a thread goes from no window showing it to one (`viewed`), or back. `cause` says how the last
+   * window let go: it left the thread, or its connection closed (it may reconnect and show it again). A connection that
+   * closes is told for every thread it showed, also one another window still shows (`viewed` true), so what is owed to
+   * a window that may come back is known. Returns the unsubscribe.
+   */
+  onViewChange(listener: ViewChangeListener): () => void {
+    this.viewListeners.add(listener)
+    return () => { this.viewListeners.delete(listener) }
+  }
+
+  private notifyView(threadId: string, viewed: boolean, cause: 'left' | 'connection-closed'): void {
+    for (const listener of this.viewListeners) {
+      try {
+        listener(threadId, viewed, cause)
+      } catch (error) {
+        console.warn('a thread view listener failed', error instanceof Error ? error.message : String(error))
+      }
+    }
   }
 
   isViewed(threadId: string): boolean {

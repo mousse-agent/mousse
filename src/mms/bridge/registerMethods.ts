@@ -10,6 +10,7 @@ import type { DomainConnectionContext, TrustedProfileBinding } from '../protocol
 import type { BridgeProfileService } from './BridgeProfileService'
 import { BridgeDisplayEmitter, executeBridgeHubLocal, validateBridgeHubLocal } from './hub'
 import { isWordedRefusal } from './hub/engine'
+import { KEYS } from '../../shared/bridge/refDeclarations'
 
 interface Owner {
   profile: string
@@ -108,7 +109,7 @@ export function registerBridgeMethods(
   }
   for (const method of BRIDGE_HUB_LOCAL_METHODS)
     registry.register({
-      method,
+      method, refs: KEYS,
       scope: 'profile',
       capability: NET_LOCAL_CAPABILITY,
       requiredCapabilities: [NET_LOCAL_CAPABILITY],
@@ -136,7 +137,7 @@ export function registerBridgeMethods(
   // What other computers did on this one: read from this computer's own records, never forwarded anywhere.
   for (const method of BRIDGE_ACTIVITY_METHODS)
     registry.register({
-      method,
+      method, refs: KEYS,
       scope: 'profile',
       capability: NET_LOCAL_CAPABILITY,
       requiredCapabilities: [NET_LOCAL_CAPABILITY],
@@ -160,7 +161,7 @@ export function registerBridgeMethods(
   // Where this computer is with each other computer's project list (`MergedLists`), and reading one again now.
   for (const method of BRIDGE_LISTS_METHODS)
     registry.register({
-      method,
+      method, refs: KEYS,
       scope: 'profile',
       capability: NET_LOCAL_CAPABILITY,
       requiredCapabilities: [NET_LOCAL_CAPABILITY],

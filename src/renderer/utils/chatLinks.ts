@@ -10,6 +10,7 @@ import { openBotMessage } from '../lib/botMessageLink'
 import { useChatsStore } from '../stores/chatsStore'
 import { UNKNOWN_COMPUTER_NAME, refreshComputers, threadIdOfHere, useComputersStore } from '../lib/computers'
 import { isQualifiedId, parseQualifiedId } from '../../shared/threadRef'
+import { parseRef } from '../../shared/ref'
 import { readUnlistedThread } from '../lib/unlistedThreads'
 import { selectOrSettle, selectThread } from '../lib/threadActions'
 import { showToast } from '../components/ui/Toast'
@@ -203,8 +204,10 @@ export function openLinkedThread(linked: string): void {
   const shown = navigationMark()
   const sameProfile = (): boolean => useAppStore.getState().profileId === profileId
   // Both say which computer the thread was looked for on: a link names a thread there or here.
+  // A reference's computer answered `not_found`: said as `resolve` words it (absent, private and no access alike).
+  let notFound: string | undefined
   const missing = (threadId: string): void => {
-    if (sameProfile()) showToast({ key: 'thread-link-missing', message: threadMissingText(threadId) })
+    if (sameProfile()) showToast({ key: 'thread-link-missing', message: notFound ?? threadMissingText(threadId) })
   }
   const unreachable = (threadId: string): void => {
     if (sameProfile()) showToast({ key: 'thread-link-missing', message: `${threadUnreachableText(threadId)} Try again in a moment.` })
@@ -236,12 +239,36 @@ export function openLinkedThread(linked: string): void {
       () => { if (current()) unreachable(threadId) }
     )
   }
+  // A reference (`cmp_<computer>:<id>`) opens through `resolve`: here, through this computer's pairing with the one that
+  // has it, or not, with its sentence. "Not connected" comes only from the pairing join, never from the link's form.
+  if (parseRef(linked)) {
+    void openThreadRefLink(linked).then(
+      (opening) => {
+        if (!current()) return
+        if ('failed' in opening) {
+          if (sameProfile()) showToast({ key: 'thread-link-missing', message: opening.failed.sentence })
+          return
+        }
+        notFound = opening.notFound
+        resolve(opening.threadId)
+      },
+      () => { if (current()) showToast({ key: 'thread-link-missing', message: 'Couldn’t open that link. Try again in a moment.' }) }
+    )
+    return
+  }
   const threadId = threadIdOfHere(linked)
   if (isQualifiedId(threadId) && !useComputersStore.getState().loaded) {
     void refreshComputers().then(() => { if (current()) resolve(threadIdOfHere(linked)) })
     return
   }
   resolve(threadId)
+}
+
+/** Where a reference opens, as the service resolves it (`refs.openThread`). */
+type ThreadRefOpening = { threadId: string; notFound?: string } | { failed: { reason: string; sentence: string } }
+
+function openThreadRefLink(ref: string): Promise<ThreadRefOpening> {
+  return window.mousse.platformRequest.request<ThreadRefOpening>('refs.openThread', { ref })
 }
 
 /** What a link to a thread its service no longer has says, naming the computer it was looked for on. */

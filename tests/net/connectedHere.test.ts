@@ -18,7 +18,6 @@ import {
   type StreamDescriptor,
   type UserId
 } from '../../src/shared/net'
-import type { HostedNetHost } from '../../src/mms/net/hosted'
 import type { Device } from '../../src/renderer/lib/netDevices'
 
 /**
@@ -42,45 +41,17 @@ function composeSpaces(net: NetService, rt: NetRuntime) {
   spaceProfiles.set(net, spaces)
   return spaces.composition(new NodeStreamAuthority(rt.identity, spaces.store, rt.blobs, systemClock))
 }
-function service(path: string, options: { spaces?: boolean; hosted?: ReturnType<typeof signedIn> } = {}): NetService {
+function service(path: string, options: { spaces?: boolean } = {}): NetService {
   const net: NetService = new NetService({
     profileDir: path,
-    ...(options.spaces ? { composeRuntime: (rt) => composeSpaces(net, rt) } : {}),
-    ...(options.hosted ? { hosted: options.hosted.factory } : {})
+    ...(options.spaces ? { composeRuntime: (rt) => composeSpaces(net, rt) } : {})
   })
   cleanups.push(() => net.shutdown())
   return net
 }
-/** Mousse ID, as far as Net asks: signed in or not, and a way to say it changed. Nothing else does anything. */
-function signedIn(initially: boolean) {
-  const state = { connected: initially, host: undefined as HostedNetHost | undefined }
-  const hosted = new Proxy({} as Record<string, unknown>, {
-    get: (_target, name) =>
-      name === 'status'
-        ? () => ({ configured: true, connected: state.connected, accountId: 'acct_one' })
-        : name === 'transports'
-          ? undefined
-          : ['connected', 'consentFenced', 'handlesJoin'].includes(String(name))
-            ? () => false
-            : async () => undefined
-  })
-  return {
-    state,
-    factory: {
-      create: (host: HostedNetHost) => {
-        state.host = host
-        return hosted as never
-      }
-    },
-    set(connected: boolean) {
-      state.connected = connected
-      state.host?.emit()
-    }
-  }
-}
 
 type Computer = { path: string; net: NetService; node: NodeId; user: UserId }
-async function keeper(name = 'Studio Mac', options: { spaces?: boolean; hosted?: ReturnType<typeof signedIn> } = {}): Promise<Computer> {
+async function keeper(name = 'Studio Mac', options: { spaces?: boolean } = {}): Promise<Computer> {
   const path = directory(),
     net = service(path, options)
   await net.request('net.init', { name, listen: true, port: 0 })
@@ -89,7 +60,7 @@ async function keeper(name = 'Studio Mac', options: { spaces?: boolean; hosted?:
   return { path, net, node: self.node, user: self.user }
 }
 /** A computer that joins `to` with a link it made, and listens so others can dial it. */
-async function member(to: Computer, name: string, options: { spaces?: boolean; path?: string; hosted?: ReturnType<typeof signedIn> } = {}): Promise<Computer> {
+async function member(to: Computer, name: string, options: { spaces?: boolean; path?: string } = {}): Promise<Computer> {
   const path = options.path ?? directory(),
     net = service(path, options)
   const link = (await to.net.request('bridge.invite', {})) as { invite: string }
@@ -119,7 +90,7 @@ describe('two members of one keeper', () => {
     const a = await keeper(),
       b = await member(a, 'Laptop'),
       c = await member(a, 'Desk PC')
-    // B learns C's routes (as from Mousse ID or another device): they are kept, and never dialled.
+    // B learns C's routes (as from another device): they are kept, and never dialled.
     b.net.adoptRoutes(c.net.signedRoutes(), c.node)
     internals(b.net).refreshPeers()
     expect(internals(b.net).supervisors.has(c.node)).toBe(false)
@@ -324,37 +295,6 @@ describe('how a device becomes connected', () => {
     // The records take no schema step of their own: the version is the one this build writes anyway.
     expect(again.runtime().db.database.prepare('PRAGMA user_version').get()!.user_version).toBe(NET_SCHEMA_VERSION)
   }, 90_000)
-
-  it('signed in to Mousse ID, a device of the account is connected when it appears, and one disconnected stays so across sign-out and sign-in', async () => {
-    const account = signedIn(true)
-    const a = await keeper('Studio Mac', { hosted: account })
-    const b = await member(a, 'Laptop'),
-      c = await member(a, 'Desk PC')
-    expect(a.net.runtime().connections.state(b.node)).toBe('connected')
-    // B and C joined through A; signed out, B has no record of C.
-    expect(b.net.runtime().connections.state(c.node)).toBe('none')
-    await a.net.request('bridge.disconnect', { node: c.node })
-    account.set(false)
-    const d = await member(a, 'Old Mac')
-    expect(a.net.runtime().connections.state(d.node)).toBe('connected')
-    account.set(true)
-    // Signing in again does not undo a Disconnect.
-    expect(a.net.runtime().connections.state(c.node)).toBe('disconnected')
-    expect(a.net.runtime().connections.state(b.node)).toBe('connected')
-
-    // A computer that joins while signed in connects every device of the list, as each appears.
-    const signed = signedIn(true)
-    const e = await member(a, 'Mini', { hosted: signed })
-    for (const node of [a.node, b.node, c.node, d.node]) expect(e.net.runtime().connections.state(node)).toBe('connected')
-    const f = await member(a, 'Tablet PC')
-    await vi.waitFor(() => expect(e.net.runtime().connections.state(f.node)).toBe('connected'), { timeout: 15_000 })
-    await e.net.request('bridge.disconnect', { node: b.node })
-    // Signed out, the records stay; signed in again, a Disconnect stays.
-    signed.set(false)
-    expect(e.net.runtime().connections.state(f.node)).toBe('connected')
-    signed.set(true)
-    expect(e.net.runtime().connections.state(b.node)).toBe('disconnected')
-  }, 120_000)
 
   it('an invitation as SSH setup issues it ends with the two connected in both directions, and calls pass', async () => {
     const a = await keeper()

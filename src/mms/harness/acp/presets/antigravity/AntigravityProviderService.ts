@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
 import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, statSync, unlinkSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import { isAbsolute, join, relative } from 'node:path'
@@ -30,6 +30,7 @@ import { ANTIGRAVITY_LEFTOVER_RULES, sessionLeftovers, settingsLeftover } from '
 import { addLeftover, releasePlace, reservePlace, spawnInPlace, type Place, type PlaceProcess } from '../../../oneShot/places'
 import type { OneShotTransport } from '../../../oneShot/route'
 import { AgyUsageTurnError, agyUsageRefusal, parseAgyUsage, runAgy, type AgyRunner } from './usage'
+import { ensureThreadWorkspace, threadWorkspaceFolder } from '../../../threadWorkspace'
 
 /** The 1.1.1 ACP server's version, as Mousse reports it. */
 const LEGACY_VERSION = ANTIGRAVITY_RELEASE.replace(/^agy_acp_server_/, '')
@@ -154,6 +155,11 @@ export interface AntigravityServiceOptions {
  * The profile's Antigravity: its settings, the agent that runs and its Google sign-in. Turns run
  * on the ACP core (`harness/acp`) with the Antigravity preset.
  */
+/** The folder of the profile's own Antigravity service: its settings, and its folders for threads with no project. */
+export function antigravityProviderDir(profileHome: string): string {
+  return join(profileHome, 'providers', 'antigravity')
+}
+
 export class AntigravityProviderService {
   private readonly settingsPath: string
   private readonly profileDir: string
@@ -195,7 +201,7 @@ export class AntigravityProviderService {
 
   constructor(private readonly profileHome: string, private readonly installationHome: string, questions: UserQuestionService,
     private readonly versions: CliVersionCache = sharedCliVersions, private readonly options: AntigravityServiceOptions = {}) {
-    this.profileDir = options.entry?.stateDir ?? join(profileHome, 'providers', 'antigravity')
+    this.profileDir = options.entry?.stateDir ?? antigravityProviderDir(profileHome)
     this.geminiRoot = options.entry?.home ?? this.profileDir
     this.instanceId = options.entry?.instanceId ?? ANTIGRAVITY_INSTANCE_ID
     this.settingsPath = join(this.profileDir, 'settings.json')
@@ -769,9 +775,7 @@ export class AntigravityProviderService {
 
   /** Per-thread private working directory for standalone ("No Project") chats. */
   standaloneWorkspace(threadId: string): string {
-    const directory = join(this.profileDir, 'workspaces', createHash('sha256').update(threadId).digest('hex'))
-    mkdirSync(directory, { recursive: true, mode: 0o700 })
-    return directory
+    return ensureThreadWorkspace(threadWorkspaceFolder(this.profileDir, threadId))
   }
 
   /** The native agy CLI can run with only the bot's ACP tool servers and approvals. */

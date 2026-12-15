@@ -2,6 +2,7 @@ import type { HandlerContext } from './handlers'
 import { MMS_PROTOCOL_MAX_TEXT_LENGTH, PROTOCOL_METHODS } from './types'
 import type { ProtocolClientType, ProtocolConnectionEventType } from './types'
 import type { PermissionMode } from '../../shared/permissionMode'
+import type { MethodRefs } from '../../shared/bridge/refDeclarations'
 
 export interface TrustedProfileBinding {
   readonly profileId: string
@@ -60,6 +61,11 @@ export interface DomainMethod<T = unknown> {
   readonly requiredCapabilities?: readonly string[]
   validate: (params: unknown) => T
   handle: (context: HandlerContext, params: T, binding?: TrustedProfileBinding) => unknown | Promise<unknown>
+  /**
+   * The fields of the call and its result that carry references to threads, projects, bots or jobs
+   * (`refDeclarations.ts`). Required, so a method that forgets them does not compile.
+   */
+  readonly refs: MethodRefs
 }
 
 /** Per-daemon registration. Legacy handlers keep their existing dispatch behavior. */
@@ -79,6 +85,8 @@ export class DomainHandlerRegistry {
   seal(): void { this.sealed = true }
   has(method: string): boolean { return this.entries.has(method) }
   methods(): ReadonlySet<string> { return new Set(this.entries.keys()) }
+  /** What `method` declares of its references (`DomainMethod.refs`); undefined when it is not registered. */
+  refsOf(method: string): MethodRefs | undefined { return this.entries.get(method)?.refs }
   capabilities(): string[] {
     return [...new Set([...this.entries.values()].flatMap((entry) => entry.capability ? [entry.capability] : []))].sort()
   }

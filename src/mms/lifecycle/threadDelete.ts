@@ -42,6 +42,12 @@ export interface DeleteIntent {
    */
   tries?: number
   triedAtStart?: number
+  /**
+   * An incognito chat's delete (`ThreadDeleter.commit`), recorded for the whole family at once before anything of it ends
+   * or moves: from then on it only goes forward. Any later delete of it reuses this record, nothing of it is put back,
+   * and a failure leaves it for the next try (`ThreadDeleter.committed`).
+   */
+  committed?: true
 }
 
 /** What a pass did with one delete left in the trash (`ThreadDeleter.finishPending`). */
@@ -146,14 +152,17 @@ export interface DeleteOptions {
    * and one that holds unpublished work stays in Archived instead of failing.
    */
   internal?: boolean
-  /** The thread's expiry passed (`DeleteIntent.expiry`); the daemon's own expiry pass is the only caller. */
+  /**
+   * The thread's expiry passed (`DeleteIntent.expiry`); the daemon's own expiry pass is the only caller, and its
+   * incognito pass (`IncognitoThreadReaper`), whose chats hold the same authority while they are incognito.
+   */
   expiry?: boolean
 }
 
 /** A delete keeps the thread's worktrees, branches and Git refs; only its expiry takes them (`Thread.expiresAt`). */
 const keepsWork = (intent: DeleteIntent): boolean => !intent.expiry
 
-interface ThreadMeta { id: string; archivedAt?: string; lineage?: Thread['lineage'] }
+interface ThreadMeta { id: string; archivedAt?: string; lineage?: Thread['lineage']; incognito?: Thread['incognito'] }
 
 export class ThreadDeleter {
   constructor(private readonly deps: ThreadDeleteDeps, private readonly busyRetryMs = BUSY_RETRY_MS) {}
@@ -267,6 +276,24 @@ export class ThreadDeleter {
     this.writeIntents(intents)
   }
 
+  /** Whether an incognito chat's delete of `taskId` was recorded (`DeleteIntent.committed`): it only goes forward. */
+  committed(taskId: string): boolean {
+    return this.readIntents()[taskId]?.committed === true
+  }
+
+  /**
+   * Records an incognito chat's delete for its whole family (`DeleteIntent.committed`), with an expiry's authority: the
+   * commit point, before anything of it ends or moves (`IncognitoThreadReaper`). One already recorded stays as it is.
+   */
+  commit(threadId: string): void {
+    if (this.committed(threadId)) return
+    const intent: DeleteIntent = { human: false, discard: false, at: new Date().toISOString(), expiry: true, committed: true }
+    const intents = this.readIntents()
+    for (const id of [threadId, ...this.subagentsOf(threadId)])
+      if (!['purge-started', 'purged'].includes(this.deps.store.get(id)?.state ?? '')) intents[id] = intent
+    this.writeIntents(intents)
+  }
+
   /** A thread's meta, also for one that is in the trash and so not listed. */
   private metaOf(taskId: string): ThreadMeta | undefined {
     const listed = this.deps.getThread(taskId)
@@ -280,6 +307,19 @@ export class ThreadDeleter {
       const meta = withArchivedAt(JSON.parse(readFileSync(path, 'utf8')) as ThreadMeta)
       return meta.id === taskId ? meta : undefined
     } catch { return undefined }
+  }
+
+  /**
+   * An incognito chat or a thread of one (`Thread.incognito`): a delete of it that keeps failing stays in the trash and
+   * is tried at every pass until it is gone, and one in the trash is never put back in Archived, with or without a
+   * recorded delete (`IncognitoThreadReaper` deletes it).
+   */
+  private goesForGood(taskId: string): boolean {
+    const meta = this.metaOf(taskId)
+    if (!meta) return false
+    if (meta.incognito === true) return true
+    const root = meta.lineage?.rootThreadId
+    return Boolean(root && root !== taskId && this.metaOf(root)?.incognito === true)
   }
 
   private isArchived(meta: ThreadMeta): boolean {
@@ -358,9 +398,11 @@ export class ThreadDeleter {
     const record = this.deps.store.get(threadId)
     const listed = this.deps.getThread(threadId)
     const continuing = !listed && (record?.state === 'trashed' || record?.state === 'purge-started')
-    if (listed && options.internal && !options.expiry && !listed.archivedAt) this.deps.archive(threadId)
+    // A committed delete (an incognito chat's) goes on as it was recorded, whoever asks for it again.
+    const committed = this.committed(threadId)
+    if (listed && options.internal && !options.expiry && !committed && !listed.archivedAt) this.deps.archive(threadId)
     // An expired thread is deleted where it is: it is never archived on its way out.
-    if (listed && !options.expiry && !this.isArchived(this.deps.getThread(threadId) ?? listed)) throw new DomainRpcError('thread_not_archived', ARCHIVE_BEFORE_DELETE, { threadId })
+    if (listed && !options.expiry && !committed && !this.isArchived(this.deps.getThread(threadId) ?? listed)) throw new DomainRpcError('thread_not_archived', ARCHIVE_BEFORE_DELETE, { threadId })
     const pendingChats = this.readChatIntents()
     const pendingRoot = Object.entries(pendingChats).find(([, pending]) => pending.members.some((member) => member.id === threadId))?.[0]
     if (pendingRoot) {
@@ -372,14 +414,18 @@ export class ThreadDeleter {
     }
     if (!listed && !continuing) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
     const intent: DeleteIntent = { human: options.human, discard: options.human && options.discard, at: new Date().toISOString(), ...(options.expiry ? { expiry: true as const } : {}) }
-    if (listed && intent.discard && !options.expiry && !options.internal)
+    if (listed && intent.discard && !options.expiry && !options.internal && !committed)
       return this.startChatDelete(threadId, options, intent)
     const members = [threadId, ...this.subagentsOf(threadId)]
     this.assertNotFinishing(members, threadId)
     return this.whileRequesting(members, () => this.deleteMembers(threadId, members, listed, continuing, intent, options))
   }
 
-  private async deleteMembers(threadId: string, members: readonly string[], listed: Thread | undefined, continuing: boolean, intent: DeleteIntent, options: DeleteOptions): Promise<TaskLifecycleRecord> {
+  private async deleteMembers(threadId: string, members: readonly string[], listed: Thread | undefined, continuing: boolean, requested: DeleteIntent, options: DeleteOptions): Promise<TaskLifecycleRecord> {
+    // A committed delete is finished with the record it was committed with (an expiry's authority), never put back.
+    const recorded = this.readIntents()[threadId]
+    const committing = recorded?.committed === true
+    const intent: DeleteIntent = committing ? recorded : requested
     const preparedAt = this.prepared.get(threadId)
     this.prepared.delete(threadId)
     const trashedHere: string[] = []
@@ -395,7 +441,7 @@ export class ThreadDeleter {
         if (!current || current.state === 'active') {
           await this.whenSettled(id, intent, (attempt) => {
             // Unarchived while the delete waited: the thread is in use again, and stays.
-            if (id === threadId && listed && !options.expiry && !this.isArchived(this.deps.getThread(threadId) ?? { id: threadId }))
+            if (id === threadId && listed && !options.expiry && !committing && !this.isArchived(this.deps.getThread(threadId) ?? { id: threadId }))
               throw new DomainRpcError('thread_not_archived', ARCHIVE_BEFORE_DELETE, { threadId })
             return this.deps.trash(id, id === threadId && attempt === 0 ? options.operationId : undefined, id === threadId ? options.expectedGeneration : undefined, keepsWork(intent))
           })
@@ -404,6 +450,8 @@ export class ThreadDeleter {
         await this.whenSettled(id, intent, () => this.check(id, intent))
       }
     } catch (error) {
+      // A committed delete puts nothing back: what moved stays in the trash, with the delete recorded, for the next try.
+      if (committing) throw error
       // Only what this delete trashed goes back, and the thread itself when it was left by an earlier one: a member
       // another delete is working on stays with that delete.
       const back = continuing && !trashedHere.includes(threadId) ? [threadId, ...trashedHere] : trashedHere
@@ -634,7 +682,10 @@ export class ThreadDeleter {
 
   private dropIntentUnlessTrashed(taskId: string): void {
     const state = this.deps.store.get(taskId)?.state
-    if (state !== 'trashed' && state !== 'purge-started') this.forgetIntent(taskId)
+    if (state === 'trashed' || state === 'purge-started') return
+    // A committed delete (an incognito chat's) stays recorded until its thread is gone, wherever a failure left it.
+    if (this.committed(taskId) && state && state !== 'purged') return
+    this.forgetIntent(taskId)
   }
 
   /** Changes the record of the chat delete `plan` in place (its tries); a record that is gone, or another delete's, stays as it is. */
@@ -666,11 +717,12 @@ export class ThreadDeleter {
   private async refusedInPass(taskId: string, intent: DeleteIntent, error: unknown): Promise<PendingDeleteOutcome> {
     const reason = messageOf(error)
     const tried = triesOf(intent) + 1
-    if (tried < CUT_SHORT_TRIES) {
+    const forGood = this.goesForGood(taskId)
+    if (tried < CUT_SHORT_TRIES || forGood) {
       // The purge may have started meanwhile; the intent is still this delete's.
       const current = this.readIntents()[taskId]
       if (current) this.setIntent(taskId, { ...current, tries: tried, triedAtStart: undefined })
-      return { taskId, outcome: 'kept', reason: `${reason} (tried ${tried} of ${CUT_SHORT_TRIES} times; then it goes back to Archived)` }
+      return { taskId, outcome: 'kept', reason: forGood ? `${reason} (an incognito chat is tried again until it is gone)` : `${reason} (tried ${tried} of ${CUT_SHORT_TRIES} times; then it goes back to Archived)` }
     }
     // A purge that started can't be undone: the next pass finishes it, as before.
     if (this.deps.store.get(taskId)?.state !== 'trashed') return { taskId, outcome: 'kept', reason }
@@ -686,9 +738,10 @@ export class ThreadDeleter {
     const tried = triesOf(plan) + 1
     const records = plan.members.map(({ id }) => this.deps.store.get(id))
     const nothingRemoved = records.every((record) => !record || record.state === 'active' || record.state === 'trashed')
-    if (tried < CUT_SHORT_TRIES || !nothingRemoved) {
+    const forGood = this.goesForGood(root)
+    if (tried < CUT_SHORT_TRIES || !nothingRemoved || forGood) {
       this.updateChatIntent(root, plan, (intent) => { intent.tries = tried })
-      return { taskId: root, outcome: 'kept', reason: tried < CUT_SHORT_TRIES ? `${reason} (tried ${tried} of ${CUT_SHORT_TRIES} times; then it goes back to Archived)` : reason }
+      return { taskId: root, outcome: 'kept', reason: forGood ? `${reason} (an incognito chat is tried again until it is gone)` : tried < CUT_SHORT_TRIES ? `${reason} (tried ${tried} of ${CUT_SHORT_TRIES} times; then it goes back to Archived)` : reason }
     }
     const fencedHere = records.filter((record): record is TaskLifecycleRecord =>
       record?.state === 'trashed' && currentLifecycleOperation(record)?.chatOnly === true
@@ -750,6 +803,11 @@ export class ThreadDeleter {
         const intent = this.readIntents()[record.taskId]
         if (!intent) {
           if (!options.atStart) continue
+          // An incognito chat is never put back: its own pass deletes it from here (`IncognitoThreadReaper`).
+          if (this.goesForGood(record.taskId)) {
+            results.push({ taskId: record.taskId, outcome: 'kept', reason: 'an incognito chat is deleted by its own pass' })
+            continue
+          }
           await this.putBack([record.taskId])
           if (this.deps.store.get(record.taskId)?.state === 'active') {
             try { this.deps.archive(record.taskId) } catch { /* It is listed again either way. */ }
@@ -775,7 +833,7 @@ export class ThreadDeleter {
       try {
         await this.check(taskId, intent)
       } catch (error) {
-        if (!(error instanceof DomainRpcError && error.code === 'thread_has_unpublished_work')) return this.refusedInPass(taskId, intent, error)
+        if (!(error instanceof DomainRpcError && error.code === 'thread_has_unpublished_work') || this.goesForGood(taskId)) return this.refusedInPass(taskId, intent, error)
         await this.putBack([taskId])
         if (this.deps.store.get(taskId)?.state !== 'active') return { taskId, outcome: 'kept', reason: 'could not be put back' }
         try { this.deps.archive(taskId) } catch { /* It is listed again either way. */ }

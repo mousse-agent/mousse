@@ -1,4 +1,3 @@
-import { canonicalHostedRelayAudience } from '../relay/hostedAudience'
 import { createHash, createHmac, hkdfSync, randomBytes, timingSafeEqual } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import type {
@@ -59,7 +58,7 @@ export interface NodeInviteInput {
   caps?: NodeCapability[]
   /**
    * Base64url SHA-256 of the joiner's transport public key. When set, only that key can redeem
-   * the invite (phones that enroll through Mousse ID announce it ahead of time).
+   * the invite.
    */
   joinerTransportFingerprint?: string
   /**
@@ -298,32 +297,21 @@ function validateRendezvous(
     !value ||
     typeof value !== 'object' ||
     Object.keys(value).sort().join(',') !== 'expiresAt,relay,ticket,transport' ||
-    !['relay', 'plus-relay'].includes(value.transport) ||
+    value.transport !== 'relay' ||
     value.expiresAt !== expiresAt ||
     typeof value.ticket !== 'string' ||
     !/^[A-Za-z0-9_-]{43}$/.test(value.ticket)
   )
     return invalid()
   decodeBase64(value.ticket, 32)
-  const address =
-    value.transport === 'plus-relay'
-      ? new URL(canonicalHostedRelayAudience(value.relay))
-      : relayUrl(value.relay)
+  const address = relayUrl(value.relay)
   if (address.search || address.toString() !== value.relay) return invalid()
   if (
     !routes.routes.some((route) => {
       if (route.transport !== value.transport) return false
-      const endpoint =
-          value.transport === 'plus-relay' ? new URL(route.address) : relayUrl(route.address),
+      const endpoint = relayUrl(route.address),
         target = endpoint.searchParams.get('node')
-      if (
-        value.transport === 'plus-relay' &&
-        ([...endpoint.searchParams.keys()].some((key) => key !== 'node') ||
-          endpoint.searchParams.getAll('node').length !== 1)
-      )
-        return false
       endpoint.search = ''
-      if (value.transport === 'plus-relay') canonicalHostedRelayAudience(endpoint.toString())
       return target === node && endpoint.toString() === value.relay
     })
   )
@@ -840,16 +828,14 @@ export class EnrollmentService {
     return this.localHello()
   }
   /**
-   * This computer's hello. `allowLapsed` accepts its own delegation after it expired, for Mousse ID
-   * sign-in, which only proves this computer's keys and then fetches a renewed roster.
-   */
-  localHello(allowLapsed = false): HelloMessage {
+   * This computer's hello. */
+  localHello(): HelloMessage {
     const identity = this.options.identity,
       self = identity.self()
     if (!self) throw new NetError('not_enrolled')
     const roster = identity.roster()!,
       current = verifyDocument<Roster>(roster, identity.pinnedRootKey(self.user)!, 'roster'),
-      delegation = currentNode(current, self.node, this.options.clock.now(), allowLapsed)
+      delegation = currentNode(current, self.node, this.options.clock.now())
     if (!same(delegation.delegation.keys, this.options.keys.nodeKeys()))
       throw new NetError('bad_delegation')
     return {
