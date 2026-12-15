@@ -271,9 +271,17 @@ export class HostViewSessions {
     }
   }
 
-  async viewerTabs(): Promise<BrowserTab[]> {
+  /** The open pages, with the revision of the list they are (`WatchedBrowser` tells it to the views as `tabRevision`). */
+  async viewerTabs(): Promise<BrowserTab[] & { revision: number }> {
     // As the browser has them now: a page that navigated since it opened (blank, then an address) is listed at its address.
-    return (await this.tabs.freshInventory(this.reader)).tabs.filter((tab) => tab.status === 'live').map((tab) => ({ id: tab.id, title: tab.title, url: tab.url }))
+    const listed = await this.tabs.freshInventory(this.reader)
+    const tabs = listed.tabs.filter((tab) => tab.status === 'live').map((tab) => ({ id: tab.id, title: tab.title, url: tab.url }))
+    return Object.assign(tabs, { revision: listed.revision })
+  }
+
+  /** The revision of the owner's tab list now. */
+  tabRevision(): number {
+    return this.tabs.inventory(this.reader).revision
   }
 
   async frame(_context: BrowserToolContext, input: { tabId?: string; maxWidth?: number }): Promise<BrowserViewerFrame> {

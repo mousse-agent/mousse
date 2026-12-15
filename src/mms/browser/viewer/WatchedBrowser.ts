@@ -425,6 +425,8 @@ export class WatchedBrowser {
   private stalled?: string
   /** When a picture was last taken for `view` (an older app asks each time). */
   private frameAt?: number
+  /** The revision of `tabList`, when the browser numbers its list (the host browser pilot): told with the list. */
+  private tabRevision?: number
   /**
    * One-shot pictures in order of asking. A reply asked at or before `supersededThrough` is older news and dropped: another
    * tab followed, the session closed and a live update supersede every one asked so far; an accepted reply only those asked
@@ -523,7 +525,7 @@ export class WatchedBrowser {
       ...(open && this.chooser && holder === 'this-view' ? { chooser: { ...this.chooser } } : {}),
       ...(this.tab ? { tab: { ...this.tab } } : {}),
       ...(open && tabId ? { tabId } : {}),
-      ...(open && this.tabList ? { tabs: this.tabList.map((tab) => ({ ...tab })) } : {}),
+      ...(open && this.tabList ? { tabs: this.tabList.map((tab) => ({ ...tab })), ...(this.tabRevision !== undefined ? { tabRevision: this.tabRevision } : {}) } : {}),
       ...(frame && (options.frame || options.last || !open) ? { frame } : {}),
       ...(open && this.cursor && agentCursorLive(this.cursor, this.now()) ? { cursor: this.cursor } : {}),
       ...(open && this.behind ? { behind: true } : {}),
@@ -1305,11 +1307,13 @@ export class WatchedBrowser {
     const from = this.tabChanges
     const reading = (async () => {
       try {
-        const listed = await this.options.call((context) => this.sessions().viewerTabs(context, { sessionId }), AbortSignal.timeout(BROWSER_SIDE_CALL_MS))
+        const listed: WatchedBrowserTab[] & { revision?: number } = await this.options.call((context) => this.sessions().viewerTabs(context, { sessionId }), AbortSignal.timeout(BROWSER_SIDE_CALL_MS))
         if (this.liveSession() !== sessionId) return
         const next = listed.slice(0, MAX_WATCHED_BROWSER_TABS).map((tab) => ({ id: tab.id, url: tab.url, title: tab.title }))
         const gone = (this.tabList ?? []).filter((tab) => !next.some((entry) => entry.id === tab.id))
         this.tabsListedAt = Math.max(this.tabsListedAt, from)
+        // A browser that numbers its list (the host browser pilot) says which revision this read is.
+        if (typeof listed.revision === 'number') this.tabRevision = Math.max(this.tabRevision ?? 0, listed.revision)
         this.setTabs(next)
         for (const tab of gone) this.options.tabGone?.(tab.id)
       } catch {
@@ -1351,6 +1355,7 @@ export class WatchedBrowser {
       }
       if (tabs !== undefined && viewer.sent.tabs !== tabs) {
         next.tabs = this.tabList!.map((tab) => ({ ...tab }))
+        if (this.tabRevision !== undefined) next.tabRevision = this.tabRevision
         changed = true
       }
       if (this.tab && viewer.sent.tab !== JSON.stringify(this.tab)) {
@@ -1471,7 +1476,8 @@ export class WatchedBrowser {
    * hears at once that no tab is open, and nothing of the last page stays (picture, page, hold, dialog, picker). Its
    * capture ends, and a late answer of it is dropped.
    */
-  emptied(): void {
+  /** `revision`: the tab list's revision with no page in it (a browser that numbers its list). */
+  emptied(revision?: number): void {
     this.closed()
     const capture = this.capture
     this.capture = undefined
@@ -1488,8 +1494,9 @@ export class WatchedBrowser {
     this.problem = undefined
     this.pictures.length = 0
     this.tabList = []
+    if (revision !== undefined) this.tabRevision = Math.max(this.tabRevision ?? 0, revision)
     for (const viewer of this.viewers.values()) {
-      viewer.slot = { tabs: [], control: 'bot', holder: 'bot', dialog: null, chooser: null }
+      viewer.slot = { tabs: [], ...(this.tabRevision !== undefined ? { tabRevision: this.tabRevision } : {}), control: 'bot', holder: 'bot', dialog: null, chooser: null }
       viewer.sent = {}
       this.deliver(viewer)
     }

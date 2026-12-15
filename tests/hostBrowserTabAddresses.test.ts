@@ -127,7 +127,7 @@ describe.skipIf(!chrome.ok)('a pilot browser\'s tab addresses', () => {
     const before = reads()
     const rows = await Promise.all(Array.from({ length: 10 }, () => other.viewerTabs()))
     expect(reads() - before).toBe(1)
-    for (const row of rows) expect(row).toEqual([{ id: start.browser.tabId, url: committed, title }])
+    for (const row of rows) expect([...row]).toEqual([{ id: start.browser.tabId, url: committed, title }])
     // The watch goes on after that list: still no reads, and its renewal lists the same title (no flicker back).
     const later = await steady()
     expect(later.pictures).toBeGreaterThan(5)

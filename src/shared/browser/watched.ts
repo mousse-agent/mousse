@@ -176,6 +176,11 @@ export interface WatchedBrowserView {
   tabId?: string
   /** Every open tab, in the order they opened, while the browser lists them (a bot's). */
   tabs?: WatchedBrowserTab[]
+  /**
+   * The revision of `tabs` (the host browser pilot's tab list, which moves on every change): a view drops a list older
+   * than the one it has. Absent for every other browser.
+   */
+  tabRevision?: number
   /** The latest picture, when asked for (`frame: true`), or the last one once it closed. */
   frame?: WatchedBrowserFrame
   /** Where the agent acted last, while it is recent: drawn over the picture, never in the page. */
@@ -229,6 +234,8 @@ export interface WatchedBrowserUpdate {
   tabId?: string
   /** Every open tab, when the list changed (a tab opened, closed, or one's address or title changed). */
   tabs?: WatchedBrowserTab[]
+  /** The revision of `tabs`, with it (the host browser pilot's; see `WatchedBrowserView.tabRevision`). */
+  tabRevision?: number
   /** Where the agent acts; null clears it. */
   cursor?: BrowserAgentCursor | null
   /** The followed tab went behind (true) or came to the front (false). */

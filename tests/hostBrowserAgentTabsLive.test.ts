@@ -1,7 +1,8 @@
 /**
  * A pilot thread's watching view while its agent works, on real managed Chromium against a local fixture site (skipped
  * without it): a tab the agent opens reaches the view's tab list, and the view always names the page it shows, so the
- * ask on that page is the view's own (after the agent opens a tab, and after another page with an ask closes).
+ * ask on that page is the view's own (after the agent opens a tab, and after another page with an ask closes). Every
+ * tab list it is told carries the list's revision (`tabRevision`), so a view can drop an older one.
  */
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -100,5 +101,34 @@ describe.skipIf(!chrome.ok)('a pilot view while the thread\'s agent works', () =
     expect(shut, JSON.stringify(shut)).toMatchObject({ ok: true })
     const now = await views.view(THREAD, { viewId: VIEW, connectionId: CONNECTION })
     expect({ tabs: ids(now.tabs), tabId: now.tabId, ask: now.ask?.tabId }).toEqual({ tabs: [alpha], tabId: alpha, ask: alpha })
+  }, 60_000)
+
+  // The tab list's revision (`tabRevision`): with every full answer and every update that lists the tabs, as the host
+  // numbers its list, never moving back; an answer read before an agent opened a page carries the older revision.
+  it('tells the tab list\'s revision with every list, and an answer read before a change carries the older one', async () => {
+    const { browser, views, run, origin } = await setup()
+    const owner = browser.hostOwnerOf(THREAD)!
+    const hostRevision = () => browser.hostTabs!.inventory({ owner, clientKey: 'check', access: 'read' }).revision
+    const first = run('run-alpha')
+    const alpha = tabIdOf(await first('browser_open', { url: `${origin}/form.html?alpha` }))
+    const lists: Array<{ tabs: string[]; revision?: number }> = []
+    const watched = await views.watch(THREAD, 'panel', { width: 480, fps: 5, viewId: VIEW, connectionId: CONNECTION, emit: async (event) => {
+      if (event.tabs) lists.push({ tabs: ids(event.tabs), ...(event.tabRevision !== undefined ? { revision: event.tabRevision } : {}) })
+    } })
+    expect(ids(watched.tabs)).toEqual([alpha])
+    expect(watched.tabRevision).toBe(hostRevision())
+    // Read now, answered before the next page opens: what a late answer would bring.
+    const before = await views.view(THREAD, { viewId: VIEW, connectionId: CONNECTION })
+    expect(before.tabRevision).toBe(hostRevision())
+    const beta = tabIdOf(await run('run-beta')('browser_open', { url: `${origin}/form.html?beta` }))
+    await expect.poll(() => lists.at(-1)?.tabs, { timeout: 5_000 }).toEqual([alpha, beta])
+    const newer = lists.at(-1)!.revision!
+    expect(newer).toBeGreaterThan(before.tabRevision!)
+    // Every list told carries its revision, in order.
+    expect(lists.every((list) => list.revision !== undefined)).toBe(true)
+    expect(lists.map((list) => list.revision)).toEqual([...lists.map((list) => list.revision!)].sort((x, y) => x - y))
+    // A full answer now has the newer one.
+    expect((await views.view(THREAD, { viewId: VIEW, connectionId: CONNECTION })).tabRevision).toBe(newer)
+    await views.unwatch(THREAD, 'panel', CONNECTION)
   }, 60_000)
 })

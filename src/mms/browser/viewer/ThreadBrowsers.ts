@@ -706,7 +706,7 @@ export class ThreadBrowsers {
     // (An interrupted browser keeps its pages listed, to reopen: its views close as before.)
     if (state.sessionId) {
       if (state.host.anyPage()) state.viewer.closed()
-      else state.viewer.emptied()
+      else state.viewer.emptied(state.host.tabRevision())
     }
     state.sessionId = next
     if (next) state.viewer.opened(undefined)
