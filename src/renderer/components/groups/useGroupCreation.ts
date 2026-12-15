@@ -108,7 +108,7 @@ export function useGroupCreation(session: CreationSession, close: () => void) {
     }
   }
   const discover = () =>
-    run(async (active) => {
+    void run(async (active) => {
       const result = await bounded(
         port['groups.connect']({
           intent: 'create',
@@ -133,7 +133,7 @@ export function useGroupCreation(session: CreationSession, close: () => void) {
       setStep('review')
     })
   const confirm = () =>
-    run(async (active) => {
+    void run(async (active) => {
       if (!candidate) return
       const operationId = (preparing.current ??= id())
       const result = await bounded(
@@ -246,7 +246,7 @@ export function useGroupCreation(session: CreationSession, close: () => void) {
       await submit(request, active, sameSelection)
     })
   const signIn = (paste: boolean) =>
-    run(async (active) => {
+    void run(async (active) => {
       if (!draft || draft.target !== 'hosted') return
       const sameSelection = captureChatSelection()
       if (!paste && input.current) input.current.value = ''
@@ -262,12 +262,12 @@ export function useGroupCreation(session: CreationSession, close: () => void) {
       await submit(draft, active, sameSelection)
     })
   const check = () =>
-    run(async (active) => {
+    void run(async (active) => {
       const pending = groups().pendingCreation
       if (pending) await submit(pending.request, active, captureChatSelection(), true)
     })
   const addAgents = () =>
-    run(async (active) => {
+    void run(async (active) => {
       if (!draft?.agentIds?.length) return
       const result = await bounded(
         port['groups.confirm']({ operationId: draft.opId, decision: 'add_agents' })

@@ -162,7 +162,7 @@ export function useGroupJoin(session: JoinSession, close: () => void) {
     }
   }
   const review = () =>
-    run(async (active) => {
+    void run(async (active) => {
       const sameSelection = captureChatSelection()
       const codeHandle = protect(true)
       const operationId = (draft.current = crypto.randomUUID().replaceAll('-', ''))
@@ -202,7 +202,7 @@ export function useGroupJoin(session: JoinSession, close: () => void) {
       setStep('review')
     })
   const confirm = (paste = false) =>
-    run(async (active) => {
+    void run(async (active) => {
       const operationId = draft.current
       if (!operationId || !preview || preview.expires <= Date.now()) return back(expired)
       const { candidateId } = preview
@@ -334,7 +334,7 @@ export function useGroupJoin(session: JoinSession, close: () => void) {
     }
   }
   const join = (name: string) =>
-    run(async (active) => {
+    void run(async (active) => {
       const opId = draft.current
       if (!opId || !preview || groups().pendingJoin || !validName(name, false)) return
       if (preview.expires <= Date.now()) return back(expired)
@@ -351,7 +351,7 @@ export function useGroupJoin(session: JoinSession, close: () => void) {
       await reconcile(saved, true, active)
     })
   const check = () =>
-    run(async (active) => {
+    void run(async (active) => {
       if (!pending || pending !== groups().pendingJoin || (pending.retryAt ?? 0) > Date.now())
         return
       const send = !!pending.retry && !pending.withdrawalUnconfirmed && pending.expires > Date.now()
@@ -360,7 +360,7 @@ export function useGroupJoin(session: JoinSession, close: () => void) {
       await reconcile(saved, send, active)
     })
   const cancel = () =>
-    run(async () => {
+    void run(async () => {
       if (!pending || pending !== groups().pendingJoin || (pending.cancelRetryAt ?? 0) > Date.now())
         return
       // Approval may have won. Only an acknowledgement for this withdrawal
