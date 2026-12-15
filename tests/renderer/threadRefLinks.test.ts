@@ -133,3 +133,37 @@ describe('a reference in a bot’s reply', () => {
     expect(chatThreadId('thread-1', `${PAIRING}:bot-1`, true, false)).toBe(`${PAIRING}:thread-1`)
   })
 })
+
+describe('a reference chip to a computer not known yet', () => {
+  it('finds its thread once that computer is paired', async () => {
+    const { act, createElement } = await import('react')
+    const { createRoot } = await import('react-dom/client')
+    const { ThreadChip } = await import('../../src/renderer/components/ThreadChip')
+    const { useComputersStore, NO_COMPUTERS } = await import('../../src/renderer/lib/computers')
+    ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+    let paired = false
+    request.mockImplementation(async (method: string) => {
+      if (method === 'refs.openThread') return paired ? { threadId: `${PAIRING}:t9` } : { failed: { reason: 'unknown_computer', sentence: 'x' } }
+      if (method === 'net.status') return { enabled: false }
+      throw new Error(`not here: ${method}`)
+    })
+    useComputersStore.setState({ ...NO_COMPUTERS, loaded: true })
+    useAppStore.setState({ threads: [thread('t1'), { ...thread(`${PAIRING}:t9`), name: 'On the laptop', node: PAIRING }] })
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    try {
+      await act(async () => { root.render(createElement(ThreadChip, { threadId: `${A}:t9` })) })
+      await act(async () => { await flush(); await flush() })
+      expect(host.textContent).not.toContain('On the laptop')
+      // The computer is paired: the window's computers change.
+      paired = true
+      await act(async () => { useComputersStore.setState({ listed: [{ node: PAIRING } as never] }); await flush(); await flush() })
+      expect(host.textContent).toContain('On the laptop')
+    } finally {
+      act(() => root.unmount())
+      host.remove()
+      useComputersStore.setState(NO_COMPUTERS)
+    }
+  })
+})

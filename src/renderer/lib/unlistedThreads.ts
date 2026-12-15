@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import type { Thread } from '../../shared/types'
 import { useAppStore } from '../stores/appStore'
+import { useComputersStore } from './computers'
 
 /**
  * A thread a link names that this window does not list, read from the service that runs it (`threads.get`, routed to
@@ -80,13 +81,20 @@ function resolveThreadRef(ref: string): Promise<string | null> {
  */
 export function useThreadRefTarget(linked: string, isRef: boolean): string {
   const profileId = useAppStore((state) => state.profileId)
+  // The user's computers as last read: a reference that could not be opened is asked again once they change (a computer
+  // paired since, or one that came online), so its chip finds the thread.
+  const computers = useComputersStore((state) => state.listed)
+  const statuses = useComputersStore((state) => state.statuses)
   const [read, setRead] = useState<{ profileId: string; linked: string; threadId: string | null } | null>(null)
+  const failed = read?.linked === linked && read.profileId === profileId && read.threadId === null
   useEffect(() => {
     if (!isRef) return
     let live = true
     void resolveThreadRef(linked).then((threadId) => { if (live) setRead({ profileId, linked, threadId }) })
     return () => { live = false }
-  }, [linked, isRef, profileId])
+    // `computers` asks again only for a reference that failed; an opened one keeps its answer.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [linked, isRef, profileId, failed ? computers : undefined, failed ? statuses : undefined])
   if (!isRef || read?.linked !== linked || read.profileId !== profileId) return linked
   return read.threadId ?? linked
 }

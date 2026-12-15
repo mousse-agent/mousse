@@ -89,7 +89,7 @@ import {
 import { threadLinkStatus } from '../../shared/threadAttention'
 import { threadLink } from '../../shared/threadLink'
 import { parseQualifiedId } from '../../shared/threadRef'
-import { threadComputerState, threadIdOfHere, useComputers, useSelfComputerKnown } from '../lib/computers'
+import { threadComputerState, threadIdOfHere, useComputers, useComputersStore, useSelfComputerKnown } from '../lib/computers'
 import { threadTagDetail, threadTagFooter, threadTagRows, useThreadTagSearch, type ThreadTagRow } from '../lib/threadTags'
 import { openFileInPanel, openLinkedThread } from '../utils/chatLinks'
 import {
@@ -743,6 +743,9 @@ export function ChatComposer({
   const threadChips = useMemo(() => findThreadChips(input, threadChipRegistry()), [input])
   // A link copied on this computer names it by its id (`cmp_…`): knowing that id turns such a pasted link into its chip.
   useSelfComputerKnown()
+  const selfComputer = useComputersStore((state) => state.selfComputer)
+  // The computer id the text's links were last turned into chips with: a draft read before it was known is read again.
+  const chippedWithComputerRef = useRef(selfComputer)
   // Attachment chips: an attachment or reference placed among the text, at its place (`lib/composerAttachmentChips.ts`).
   const attachmentChips = useMemo(() => findAttachmentChips(input, attachmentChipRegistry()), [input])
   // Bot chips: a bot tagged with `@`, its face and name at its place (`lib/composerBotChips.ts`).
@@ -1346,6 +1349,11 @@ export function ChatComposer({
     const node = composerInputRef.current
     const pending = pendingChipRef.current
     pendingChipRef.current = null
+    // This computer's id came in: links to its threads (`cmp_<this computer>:…`) left as text become chips now.
+    if (chippedWithComputerRef.current !== selfComputer) {
+      chippedWithComputerRef.current = selfComputer
+      if (input === nativeValueRef.current) nativeValueRef.current = null
+    }
     if (!node || !hasChipLinks(input)) {
       nativeValueRef.current = input
       return
@@ -1381,9 +1389,9 @@ export function ChatComposer({
       editRange(target, head, value.length - tail, chipped.value.slice(head, chipped.value.length - tail))
       target.setSelectionRange(caretAt, caretAt)
     })
-    // Runs for a new `input` only: the helpers it calls are rebuilt every render.
+    // Runs for a new `input`, or once this computer's id is known: the helpers it calls are rebuilt every render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [input])
+  }, [input, selfComputer])
 
   // The chip under the pointer: a thread chip (and whether the pointer is on its remove mark) or an attachment chip.
   const chipAt = (x: number, y: number): ChipHit | null => {

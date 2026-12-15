@@ -114,18 +114,27 @@ export function refTargets(places: ThreadRefPlaces, params: unknown): { params: 
   if (!params || typeof params !== 'object' || Array.isArray(params)) return { params }
   let out: Record<string, unknown> | undefined
   let notFound: string | undefined
-  for (const key of ROUTED_KEY_RULE.params.threads) {
-    const value = (params as Record<string, unknown>)[key]
+  const opened = (value: unknown): unknown => {
     const ref = parseRef(value)
-    if (!ref) continue
+    if (!ref) return value
     const opening = openThreadRef(places, ref)
     if ('failed' in opening) throw refFailure(opening.failed, value as string)
-    out ??= { ...(params as Record<string, unknown>) }
-    out[key] = opening.threadId
     notFound ??= opening.notFound
+    return opening.threadId
+  }
+  for (const [key, value] of Object.entries(params as Record<string, unknown>)) {
+    if (!isThreadParam(key)) continue
+    const next = Array.isArray(value) ? value.map(opened) : opened(value)
+    if (Array.isArray(value) ? (next as unknown[]).every((entry, index) => entry === value[index]) : next === value) continue
+    out ??= { ...(params as Record<string, unknown>) }
+    out[key] = next
   }
   return { params: out ?? params, ...(notFound ? { notFound } : {}) }
 }
+
+/** A param that names a thread by its id, or a list of them (`threadIds`): the declared ones and their kin. */
+const isThreadParam = (key: string): boolean =>
+  ROUTED_KEY_RULE.params.threads.includes(key) || ROUTED_KEY_RULE.threads.includes(key) || /(^t|T)hreadIds?$/.test(key)
 
 /** `refTargets`' params alone. */
 export function refTargetsToIds(places: ThreadRefPlaces, params: unknown): unknown {

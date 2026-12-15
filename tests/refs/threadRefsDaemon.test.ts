@@ -2,7 +2,7 @@
  * Copy link and a link click at the service, with networking off (`docs/plans/computer-ids.md`, slice 6): the link
  * names this computer by its id, and the same text opens the thread here, from a window and from the command line.
  */
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -106,5 +106,73 @@ describe('a reference to a thread another computer no longer shares', () => {
       message: "Deleted, or A desk doesn't share it with this device."
     })
     expect(routed).toEqual([{ threadId: `${b.rows.get('A')}:missing` }])
+  }, 60_000)
+})
+
+describe('a call that names threads here by their references', () => {
+  let f: ReturnType<typeof import('../fixtures/gitFoundation').gitFoundationFixture>
+  let mms: MousseMainService
+
+  beforeEach(async () => {
+    const { git, gitFoundationFixture } = await import('../fixtures/gitFoundation')
+    f = gitFoundationFixture()
+    git(f.repo, 'config', 'core.hooksPath', join(f.root, 'no-hooks'))
+    git(f.repo, 'config', 'commit.gpgsign', 'false')
+    writeFileSync(join(f.repo, 'a.txt'), 'one\ntwo\n')
+    git(f.repo, 'add', 'a.txt')
+    git(f.repo, 'commit', '-qm', 'lines')
+    mms = await MousseMainService.create({ homeDir: f.home, headless: true, ownerKind: 'test' })
+    await mms.start()
+  }, 30_000)
+
+  afterEach(async () => {
+    await mms.stop()
+    f.dispose()
+  })
+
+  /** A window's call, with what it emits and what the service is asked to stop before a delete. */
+  function window() {
+    const events: Array<[string, unknown]> = []
+    const stopped: string[] = []
+    const real = mms as unknown as { stopThreadBeforeDelete?: (id: string, options: unknown) => Promise<void> }
+    const service = new Proxy(mms, {
+      get(target, key, receiver) {
+        if (key === 'stopThreadBeforeDelete') return async (id: string, options: unknown) => { stopped.push(id); await real.stopThreadBeforeDelete?.(id, options) }
+        const value = Reflect.get(target, key, receiver)
+        return typeof value === 'function' ? value.bind(target) : value
+      }
+    })
+    const ctx = { mms: service, globalSequence: () => 0, connection: { id: 'c-gui', clientType: 'gui' }, emitEvent: (type: string, data: unknown) => events.push([type, data]) } as unknown as HandlerContext
+    return { call: (method: string, params: Record<string, unknown>) => dispatchMethod(ctx, method, params), events, stopped }
+  }
+  const refOf = (threadId: string) => `${mms.computer.id()}:${threadId}`
+
+  it('Undo by reference undoes, and the project folder is told, by the thread’s id here', async () => {
+    const project = mms.projects.openProject(f.repo)
+    const thread = mms.threads.createThread('In the folder', project.id, undefined, { worktreeEnabled: false })
+    const { call, events } = window()
+    writeFileSync(join(f.repo, 'a.txt'), 'one\nTWO\n')
+    const { files } = (await call('git.changes', { threadId: thread.id })) as { files: Array<{ path: string; version: string }> }
+    await call('git.revert', { threadId: thread.id, path: 'a.txt', version: files.find((file) => file.path === 'a.txt')!.version })
+    events.length = 0
+    await expect(call('actions.undoLatest', { threadId: refOf(thread.id) })).resolves.toMatchObject({ actionId: expect.any(String) })
+    expect(events).toContainEqual(['git.selectionChanged', { projectId: project.id, threadId: thread.id }])
+  }, 60_000)
+
+  it('Delete by reference stops the thread first, as Delete by its id does', async () => {
+    const thread = mms.threads.createThread('Archived', undefined, undefined, { started: true })
+    await window().call('threads.archive', { threadId: thread.id, archived: true })
+    const { call, stopped } = window()
+    await call('threads.delete', { threadId: refOf(thread.id) })
+    expect(stopped).toEqual([thread.id])
+  }, 60_000)
+
+  it('reorders threads named by their references', async () => {
+    const a = mms.threads.createThread('A', undefined, undefined, { started: true })
+    const b = mms.threads.createThread('B', undefined, undefined, { started: true })
+    const { call } = window()
+    await call('threads.reorder', { threadIds: [refOf(b.id), refOf(a.id)] })
+    const order = (id: string) => mms.threads.getThread(id)!.order
+    expect(order(b.id)).toBeLessThan(order(a.id))
   }, 60_000)
 })
