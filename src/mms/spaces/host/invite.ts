@@ -24,7 +24,6 @@ export interface SpaceInviteContainer {
   issuerRootKey: string
   issuerRoster: Signed
   token: string
-  rendezvous?: Signed
 }
 export interface ParsedSpaceInvite {
   container: SpaceInviteContainer
@@ -45,7 +44,6 @@ export function parseSpaceInvite(text: string): ParsedSpaceInvite {
     if (
       container.v !== 1 ||
       Object.keys(container)
-        .filter((key) => key !== 'rendezvous')
         .sort()
         .join(',') !==
         'authorization,descriptor,issuerRootKey,issuerRoster,ownerRootKey,ownerRoster,token,v'
@@ -107,8 +105,6 @@ export function parseSpaceInvite(text: string): ParsedSpaceInvite {
       )
     )
       throw new NetError('invite_invalid')
-    // Relay discovery came only through the removed Mousse ID route.
-    if (container.rendezvous) throw new NetError('invite_invalid')
     return { container, descriptor, authorization, token: decodeBase64(container.token, 32) }
   } catch (error) {
     if (error instanceof NetError && error.code === 'too_large') throw error
@@ -162,21 +158,6 @@ export function spaceJoinRequest(
   return request
 }
 
-export interface SpaceRelayDiscovery {
-  v: 1
-  kind: 'spaceRelayDiscovery'
-  node: SpaceDescriptor['hostNode']
-  authorizationHash: string
-  descriptorHash: string
-  rendezvous: RelayRendezvous
-}
 export function spaceInviteDigest(value: Signed): string {
   return createHash('sha256').update(canonicalJson(value)).digest('base64url')
-}
-export function spaceInviteRendezvous(
-  container: SpaceInviteContainer
-): RelayRendezvous | undefined {
-  if (!container.rendezvous) return
-  return (parseProtocolJson(decodeBase64(container.rendezvous.payload)) as SpaceRelayDiscovery)
-    .rendezvous
 }

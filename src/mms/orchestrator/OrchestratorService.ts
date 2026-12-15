@@ -475,7 +475,8 @@ import {
   userMessage,
   type NativeMessageCheckpoint
 } from './nativeContext'
-import { isLocalOnlyThread, ownBotOf, sideChatsOf, subagentDescendants } from '../../shared/threadLineage'
+import { INCOGNITO_LAUNCH_REFUSAL } from '../lifecycle/IncognitoThreadReaper'
+import { isIncognitoThread, isLocalOnlyThread, ownBotOf, sideChatsOf, subagentDescendants } from '../../shared/threadLineage'
 import { isThreadExpired } from '../../shared/threadExpiry'
 import { ComputerUseDriver } from '../computerUse/ComputerUseDriver'
 import { ComputerUseSetupRequests } from '../computerUse/ComputerUseSetupRequests'
@@ -3040,6 +3041,7 @@ export class OrchestratorService extends EventEmitter {
           ownerThreadId: owner,
           native,
           ...(host.localOnly ? { localOnly: true } : {}),
+          ...(host.incognito ? { incognito: true } : {}),
           ...(host.hidden ? { hidden: true } : {})
         })
       },
@@ -5980,6 +5982,8 @@ export class OrchestratorService extends EventEmitter {
         turnActive: (threadId) => this.isTurnActive(threadId)
       }),
       threadMeta: (threadId) => this.threadStore?.getThread(threadId),
+      incognitoThread: (threadId) => this.isIncognito(threadId),
+      incognitoRootOf: (threadId) => this.incognitoRootOf(threadId),
       waitForSetup: (threadId, runId) => this.waitForSetup(threadId, runId),
       listThreads: () => this.threadStore?.listAllThreads() ?? [],
       listProjects: () => (this.threadStore?.listProjects() ?? []).map(({ id, name }) => ({ id, name })),
@@ -6996,6 +7000,8 @@ export class OrchestratorService extends EventEmitter {
   ): Promise<AgentCreatedThread> {
     const engine = this.requireRunEngine()
     if (!this.threadStore || !this.projectManager) throw new Error('Creating threads needs the thread store and the project manager.')
+    // An incognito chat is deleted when the person leaves it: a thread it started would outlive it. Its subagents go with it.
+    if (this.isIncognito(options.actor.threadId)) throw new McpToolError('mousse_scope_denied', INCOGNITO_LAUNCH_REFUSAL)
     // A bot's thread starts threads only as the owner's bot, from a chat turn the owner's own message started, with "use
     // your threads" held by that turn and on on this computer. Any other thread of a bot starts none.
     let bot = this.botSenderOf(options.actor, 'thread_create')
@@ -9834,6 +9840,42 @@ export class OrchestratorService extends EventEmitter {
     return Boolean(thread && isThreadExpired(thread, thread.lineage ? store!.listAllThreads() : undefined))
   }
 
+  /**
+   * The incognito chat (`Thread.incognito`) `threadId` is, or belongs to: a subagent or side chat (by its lineage's root),
+   * or a thread a workflow runs an agent in, which has no lineage and is owned through the lifecycle store
+   * (`ensureExecutionThread`). Those are deleted with the chat, so they start nothing that would outlive it and send
+   * nothing outside it. A fork a person makes of one is a chat of its own. Undefined for every other thread.
+   */
+  incognitoRootOf(threadId: string): string | undefined {
+    const store = this.threadStore
+    if (!store) return undefined
+    const seen = new Set<string>()
+    // A flagged thread whose chat is gone still counts as incognito, as a chat of its own.
+    let flagged: string | undefined
+    for (let id: string | undefined = threadId; id && !seen.has(id) && seen.size < 32;) {
+      seen.add(id)
+      const thread = store.getThread(id)
+      if (!thread) break
+      if (isIncognitoThread(thread)) {
+        if (!thread.lineage) return id
+        flagged ??= id
+      }
+      const root = thread.lineage?.rootThreadId
+      if (root && !seen.has(root)) { id = root; continue }
+      try {
+        id = store.lifecycleStore.get(id)?.parentTaskId
+      } catch {
+        break
+      }
+    }
+    return flagged
+  }
+
+  /** Whether `threadId` is an incognito chat or a thread it owns (`incognitoRootOf`). */
+  isIncognito(threadId: string): boolean {
+    return this.incognitoRootOf(threadId) !== undefined
+  }
+
   /** Whether `threadId` is a private thread or below one (`Thread.localOnly`). */
   isLocalOnly(threadId: string): boolean {
     const store = this.threadStore
@@ -9898,8 +9940,9 @@ export class OrchestratorService extends EventEmitter {
       // delegated it, and it keeps that mode for its later turns and its own subagents.
       permissionMode: narrowPermissionMode(this.requestedPermissionMode(request.parentThreadId), this.runPermissionMode(request.parentRunId)),
       ...(model ? { modelOverride: model } : {}),
-      // A subagent of a private thread is private too.
-      localOnly: this.isLocalOnly(parentThread.id)
+      // A subagent of a private thread is private too, and one of an incognito chat is deleted with it.
+      localOnly: this.isLocalOnly(parentThread.id),
+      ...(this.isIncognito(parentThread.id) ? { incognito: true } : {})
     })
     const session = this.getOrCreateSession(child.id)
     session.modelOverride = model ? structuredClone(model) : undefined
@@ -10167,8 +10210,10 @@ export class OrchestratorService extends EventEmitter {
         ...(starter.bot ? { startedByBot: starter.bot } : {}),
         ...(starter.hidden ? { hidden: true } : {})
       } : {}),
-      // A fork carries the conversation, so a private thread's fork is private too.
-      localOnly: this.isLocalOnly(sourceThread.id)
+      // A fork carries the conversation, so a private thread's fork is private too. A side chat of an incognito chat
+      // goes with it; any other fork of one is a throwaway chat of its own, deleted once no window shows it.
+      localOnly: this.isLocalOnly(sourceThread.id),
+      ...(this.isIncognito(sourceThread.id) ? { incognito: true } : {})
     })
     return { threadId: fork.id }
   }

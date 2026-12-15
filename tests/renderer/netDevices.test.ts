@@ -236,10 +236,6 @@ describe('deviceListLine', () => {
     expect(deviceListLine(device({ sshOffer: { endpoint: 'me@box' } }), NOW)).toBe('Online · offers an SSH route')
   })
 
-  it('says Nearby or Not nearby while signed out of Mousse ID', () => {
-    expect(deviceListLine(device(), NOW, { signedOut: true })).toBe('Nearby')
-    expect(deviceListLine(device({ state: 'closed', lastSeenAt: NOW - 3 * 3600_000 }), NOW, { signedOut: true })).toBe('Not nearby · last seen 3h ago')
-  })
 })
 
 describe('passLapsed', () => {

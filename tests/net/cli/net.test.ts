@@ -821,7 +821,7 @@ it('validates authority selectors and recovery command arity without accepting c
     expect(() => prepareNetCommand(value)).toThrow()
 })
 
-it('refuses the removed Mousse ID commands', () => {
+it('refuses the removed net plus commands', () => {
   for (const value of [
     args('net', 'plus', ['status']),
     args('net', 'plus', ['login']),

@@ -1,3 +1,5 @@
+> Historical: Mousse ID was removed. This note describes it as it was; Mousse Plus replaces it.
+
 # Mousse Net stack reconciliation
 
 I resumed the existing issue #44 stack without creating another PR. I retained

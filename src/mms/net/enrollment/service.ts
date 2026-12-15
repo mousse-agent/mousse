@@ -828,16 +828,14 @@ export class EnrollmentService {
     return this.localHello()
   }
   /**
-   * This computer's hello. `allowLapsed` accepts its own delegation after it expired, for Mousse ID
-   * sign-in, which only proves this computer's keys and then fetches a renewed roster.
-   */
-  localHello(allowLapsed = false): HelloMessage {
+   * This computer's hello. */
+  localHello(): HelloMessage {
     const identity = this.options.identity,
       self = identity.self()
     if (!self) throw new NetError('not_enrolled')
     const roster = identity.roster()!,
       current = verifyDocument<Roster>(roster, identity.pinnedRootKey(self.user)!, 'roster'),
-      delegation = currentNode(current, self.node, this.options.clock.now(), allowLapsed)
+      delegation = currentNode(current, self.node, this.options.clock.now())
     if (!same(delegation.delegation.keys, this.options.keys.nodeKeys()))
       throw new NetError('bad_delegation')
     return {
