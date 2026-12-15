@@ -88,7 +88,7 @@ export class SteerHold {
   private heldKeys: Set<string> | undefined
   private heldSince: string | undefined
   /** The hold a drain took, so a hand-back of the same steers resumes it in the same generation. */
-  private released: { keys: Set<string>; generation: number } | undefined
+  private released: { keys: Set<string>; generation: number; forced: boolean } | undefined
   /** The last tool the hold named: kept while the release window is open after its result. */
   private lastWaitsFor: { name: string; detail?: string } | undefined
   /** Send now requests not yet consumed. */
@@ -291,6 +291,9 @@ export class SteerHold {
       const resumed = this.released && sameSet(this.released.keys, pending.keys)
       if (!resumed) this.generation++
       if (!resumed || this.waitingSince === undefined) this.waitingSince = this.now()
+      // Send now's force outlives a hand-back of the same steers (an agent that refused the steer's prompt): the next
+      // decision cuts again, rather than waiting for the call the person asked to stop.
+      if (resumed && this.released!.forced) this.forcedGeneration = this.generation
       this.heldSince = new Date(this.now()).toISOString()
     } else if (!sameSet(this.heldKeys, pending.keys)) {
       this.generation++
@@ -321,7 +324,7 @@ export class SteerHold {
       this.forcedTokens.add(token)
       this.forcedGeneration = undefined
     }
-    if (this.heldKeys) this.released = { keys: this.heldKeys, generation: this.generation }
+    if (this.heldKeys) this.released = { keys: this.heldKeys, generation: this.generation, forced }
     this.heldKeys = undefined
     this.heldSince = undefined
   }
