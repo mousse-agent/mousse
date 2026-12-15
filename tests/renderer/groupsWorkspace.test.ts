@@ -756,3 +756,236 @@ it.each(['prepare', 'create', 'status', 'retry'])(
     expect(useChatsStore.getState().activeBotId).toBeNull()
   }
 )
+
+function enableInvites() {
+  const invite = vi.fn(api.enableInvitations())
+  api['groups.invite'] = invite
+  return invite
+}
+
+const inviteLink = () => host.querySelector<HTMLInputElement>('input[aria-label="Invite link"]')
+const inviteQR = () => host.querySelector('svg[aria-label="Group invitation QR code"] path')
+
+it.each(['no agents', 'Not now', 'Add agents'])(
+  'invites once after verified creation and the agent decision (%s)',
+  async (choice) => {
+    const invite = enableInvites()
+    await startCreation()
+    if (choice !== 'no agents') {
+      act(() => useChatsStore.setState({ snapshot: { chats: [], ...creationChoices } }))
+      await click('Pip')
+    }
+    await click('Create Group')
+    if (choice !== 'no agents') {
+      expect(invite).not.toHaveBeenCalled()
+      await click(choice)
+    }
+    expect(invite).toHaveBeenCalledTimes(1)
+    expect(invite).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: 'invite.issue',
+        groupId: 'created-2',
+        purpose: 'member',
+        opId: expect.stringMatching(/^[a-f0-9]{32}$/)
+      })
+    )
+    expect(inviteLink()?.value).toMatch(/^mousse:\/\/spaces\/join#msj2_/)
+    await click('Done')
+    expect(host.querySelector('[role="dialog"]')).toBeNull()
+    expect(useGroupsStore.getState().view?.channel.isGeneral).toBe(true)
+  }
+)
+
+it('retries a lost issuance with the identical operation while general stays open', async () => {
+  const invite = enableInvites().mockRejectedValueOnce(new Error('raw server text'))
+  await startCreation()
+  await click('Create Group')
+  expect(host.textContent).not.toContain('raw server text')
+  expect(host.querySelector('.group-workspace header')?.textContent).toContain('#general')
+  expect(inviteLink()).toBeNull()
+  await click('Try creating the link again')
+  expect(invite.mock.calls[1][0]).toEqual(invite.mock.calls[0][0])
+  expect(inviteLink()).toBeTruthy()
+})
+
+it('copies and encodes the same invitation and retires it immediately on revoke', async () => {
+  const invite = enableInvites()
+  await mount()
+  await click('Group info for Atlas')
+  await click('Invite people')
+  const locator = inviteLink()!.value
+  expect(host.textContent).toContain('One use')
+  expect(host.textContent).toContain('Expires')
+  const before = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
+  const writeText = vi.fn(async () => undefined)
+  Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
+  try {
+    await click('Copy link')
+    expect(writeText).toHaveBeenCalledWith(locator)
+  } finally {
+    if (before) Object.defineProperty(navigator, 'clipboard', before)
+    else Reflect.deleteProperty(navigator, 'clipboard')
+  }
+  await click('Show QR')
+  const { qrSvgPath } = await import('../../src/renderer/lib/plusQr')
+  expect(inviteQR()?.getAttribute('d')).toBe(qrSvgPath(locator).path)
+  expect(invite).toHaveBeenCalledTimes(1)
+  const issued = invite.mock.calls[0][0]
+  invite.mockRejectedValueOnce({ code: 'timeout' })
+  await click('Revoke link')
+  expect(inviteQR()).toBeNull()
+  expect(inviteLink()).toBeNull()
+  expect(find('Copy link')).toBeUndefined()
+  const revoke = invite.mock.calls[1][0]
+  expect(revoke).toMatchObject({
+    action: 'invite.revoke',
+    groupId: 'atlas',
+    inviteId: 'example-' + issued.opId
+  })
+  expect(revoke.opId).not.toBe(issued.opId)
+  await click('Try revoking again')
+  expect(invite.mock.calls[2][0]).toEqual(revoke)
+  expect(host.textContent).toContain('Link revoked')
+})
+
+it.each(['admin', 'permitted', 'blocked', 'offline', 'absent'])(
+  'only exposes invitation controls to authorized connected people (%s)',
+  async (mode) => {
+    const invite = mode === 'absent' ? undefined : enableInvites()
+    api.group.role = api.group.members[0].role = mode === 'admin' ? 'admin' : 'member'
+    api.group.members[1].role = 'owner'
+    api.group.membersCanInvite = mode !== 'blocked' && mode !== 'admin'
+    api.online = () => mode !== 'offline'
+    await mount()
+    await click('Group info for Atlas')
+    if (mode === 'admin' || mode === 'permitted') {
+      await click('Invite people')
+      expect(inviteLink()).toBeTruthy()
+    } else {
+      expect(find('Invite people')).toBeUndefined()
+      if (invite) expect(invite).not.toHaveBeenCalled()
+    }
+  }
+)
+
+it.each(['Done', 'navigation', 'session', 'profile', 'permission loss', 'disconnect'])(
+  'does not display late invitation data after %s',
+  async (mode) => {
+    const gate = Promise.withResolvers<void>()
+    const issue = api.enableInvitations()
+    api['groups.invite'] = async (request) => {
+      const result = await issue(request)
+      await gate.promise
+      return result
+    }
+    await mount()
+    await click('Group info for Atlas')
+    await click('Invite people')
+    expect(host.textContent).toContain('Creating link')
+    if (mode === 'Done') await click('Done')
+    else
+      await act(async () => {
+        const state = useGroupsStore.getState()
+        if (mode === 'navigation') await useChatsStore.getState().openGroup('second', 'general')
+        if (mode === 'session') await state.connect(state.profile!, api)
+        if (mode === 'profile') useChatsStore.getState().activate('other')
+        if (mode === 'permission loss') {
+          api.group.role = api.group.members[0].role = 'member'
+          api.group.members[1].role = 'owner'
+          await state.refresh()
+        }
+        if (mode === 'disconnect') {
+          api.online = () => false
+          await state.refresh()
+        }
+      })
+    await act(async () => {
+      gate.resolve()
+    })
+    expect(inviteLink()).toBeNull()
+    expect(find('Copy link')).toBeUndefined()
+    expect(host.querySelector('.group-invitation')).toBeNull()
+  }
+)
+
+it('clears an expired link and its QR without another request', async () => {
+  const issue = api.enableInvitations()
+  api['groups.invite'] = async (request) => {
+    const result = await issue(request)
+    return 'locator' in result ? { ...result, expires: Date.now() + 1000 } : result
+  }
+  await mount()
+  await click('Group info for Atlas')
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+  try {
+    await click('Invite people')
+    await click('Show QR')
+    expect(inviteQR()).toBeTruthy()
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000)
+    })
+    expect(inviteLink()).toBeNull()
+    expect(inviteQR()).toBeNull()
+    expect(host.textContent).toContain('expired')
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it.each(['wrong Group', 'web address', 'device link'])(
+  'rejects a mismatched invitation (%s)',
+  async (mode) => {
+    const issue = api.enableInvitations()
+    api['groups.invite'] = async (request) => {
+      const result = await issue(request)
+      if (!('locator' in result)) return result
+      if (mode === 'wrong Group') return { ...result, groupId: 'second' }
+      return {
+        ...result,
+        locator:
+          mode === 'web address'
+            ? 'https://example.invalid/'
+            : 'mousse://spaces/device#msd2_example'
+      }
+    }
+    await mount()
+    await click('Group info for Atlas')
+    await click('Invite people')
+    expect(host.textContent).toContain('invitation is unavailable')
+    expect(inviteLink()).toBeNull()
+    expect(find('Show QR')).toBeUndefined()
+  }
+)
+
+it('reconciles the same operation when reopening Group info and clears the link on invalidation', async () => {
+  const invite = enableInvites()
+  await mount()
+  await click('Group info for Atlas')
+  await click('Invite people')
+  const original = inviteLink()!.value
+  await click('Done')
+  await click('Group info for Atlas')
+  await click('Invite people')
+  expect(invite.mock.calls[1][0]).toEqual(invite.mock.calls[0][0])
+  expect(inviteLink()?.value).toBe(original)
+  await click('Show QR')
+  expect(inviteQR()).toBeTruthy()
+  await act(async () => {
+    api.changed()
+  })
+  expect(inviteLink()).toBeNull()
+  expect(inviteQR()).toBeNull()
+  expect(find('Revoke link')).toBeUndefined()
+})
+
+it('does not invite into another Group selected during agent consent', async () => {
+  const invite = enableInvites()
+  await startCreation()
+  act(() => useChatsStore.setState({ snapshot: { chats: [], ...creationChoices } }))
+  await click('Pip')
+  await click('Create Group')
+  await act(async () => useChatsStore.getState().openGroup('second', 'general'))
+  await click('Not now')
+  expect(invite).not.toHaveBeenCalled()
+  expect(useGroupsStore.getState().view?.group.groupId).toBe('second')
+})

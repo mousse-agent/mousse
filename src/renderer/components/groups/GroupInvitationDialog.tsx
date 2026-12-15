@@ -1,14 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import type { InviteRequest, MemberInvite } from '../../../shared/groups'
+import type { GroupSummary, InviteRequest, MemberInvite } from '../../../shared/groups'
 import { qrSvgPath } from '../../lib/plusQr'
 import { type GroupView, useGroupsStore } from '../../stores/groupsStore'
 import { CopyButton } from '../settings/IconButtons'
 import { Modal } from '../ui/Modal'
 
-type Operation = { request: InviteRequest; expires: number }
+type Operation = { request: InviteRequest; expires: number; authority: object }
 // Remember only the operation for this authorized snapshot, never the link.
 // Reopening or retrying reconciles the same issue or revoke.
-const operations = new WeakMap<GroupView, Operation>()
+const operations = new WeakMap<GroupSummary, Operation>()
 const id = () => crypto.randomUUID().replaceAll('-', '')
 const groups = useGroupsStore.getState
 type Phase = 'working' | 'ready' | 'retry' | 'expired' | 'revoked' | 'unavailable'
@@ -45,7 +45,12 @@ export function GroupInvitationDialog({ view }: { view: GroupView }) {
   const generation = useRef(0)
   const busy = useRef(false)
   const field = useRef<HTMLInputElement>(null)
-  const operation = operations.get(view)
+  // Opening Group info again fetches fresh details, but retains the same
+  // authorized list row until a session or access notification replaces it.
+  const scope =
+    useGroupsStore((s) => s.groups.find((group) => group.groupId === groupId)) ?? view.group
+  const previous = operations.get(scope)
+  const operation = previous?.authority === groups().invitations ? previous : undefined
   const revoking = operation?.request.action === 'invite.revoke'
   function current() {
     return groups().panel === 'invite' && groups().invitations?.allowed(view)
@@ -55,7 +60,7 @@ export function GroupInvitationDialog({ view }: { view: GroupView }) {
     if (groups().view === view && groups().panel === 'invite') groups().show(null)
   }
   function end(next: Phase) {
-    operations.delete(view)
+    operations.delete(scope)
     setLink(undefined)
     setPhase(next)
   }
@@ -64,21 +69,23 @@ export function GroupInvitationDialog({ view }: { view: GroupView }) {
     if (!port || !current()) return close()
     if (busy.current) return
     const token = ++generation.current
-    let op = operations.get(view)
+    let op = operation
     if (revoke) {
       op = {
+        authority: port,
         request: { groupId, opId: id(), action: 'invite.revoke', inviteId: revoke.inviteId },
         expires: revoke.expires
       }
     } else if (!op) {
       const expires = Date.now() + 86400000
       op = {
+        authority: port,
         request: { groupId, opId: id(), action: 'invite.issue', purpose: 'member', expires },
         expires
       }
     }
     if (op.expires <= Date.now()) return end('expired')
-    operations.set(view, op)
+    operations.set(scope, op)
     busy.current = true
     setPhase('working')
     setLink(undefined)
