@@ -4,7 +4,7 @@ import { AlertTriangle, Cloud, ExternalLink, Logout, RefreshCw, X } from '../../
 import { formatCountdown, secondsLeft } from '../../lib/plusSignIn'
 import { openSettingsSection } from '../../lib/settingsNavigation'
 import type { NetEngineStatus } from '../../../shared/netEngine/local'
-import { plausibleEmail, plusSignInUrl, type PlusSignInWay } from '../../../shared/netEngine/plusLink'
+import { PLUS_CODE_REJECTED, plausibleEmail, plusSignInUrl, type PlusSignInWay } from '../../../shared/netEngine/plusLink'
 import type { PlatformRequestMethod } from '../../../shared/platform'
 import { errorText } from '../devices/useDaemonCall'
 import { SettingsGroup, SettingsRow } from '../settings/SettingsRow'
@@ -21,6 +21,19 @@ export const OWN_RELAY_ANCHOR = 'devices-own-relay'
  */
 const signInWays = new Map<string, PlusSignInWay>()
 
+/**
+ * Whether this Plus finishes sign-in only with a typed code (an older Plus, whose start gave no browser page).
+ * Learned from a start or a pending sign-in, and kept outside the component like `signInWays`. Until then the card
+ * offers one Sign in with Mousse Plus button: a newer Plus's page asks for the email or Google itself.
+ */
+let typedCodePlus = false
+
+/** Forgets what the card learned about the sign-in, or starts it as for an older Plus (tests). */
+export function forgetPlusSignIn(typedCode = false): void {
+  typedCodePlus = typedCode
+  signInWays.clear()
+}
+
 /** Ticks once a second while `active`, for the code's countdown. */
 function useNow(active: boolean): number {
   const [now, setNow] = useState(Date.now())
@@ -34,28 +47,38 @@ function useNow(active: boolean): number {
 }
 
 /**
- * Mousse Plus at the top of Settings → Devices. Signed out, it leads with Continue with email and Continue with
- * Google: the helper asks Plus for a code, the browser opens the Plus website with the code (and the email, or
- * Google) in the link's fragment, and the helper waits for the answer. Signed in, it shows the plan, what is used
+ * Mousse Plus at the top of Settings → Devices. Signed out, it offers Sign in with Mousse Plus. A newer Plus
+ * answers a sign-in page: the browser opens it, the person signs in with email or Google and approves there, and
+ * the page hands the code back to the helper on its own, or the person uses Paste code. An older Plus answers only a
+ * code; once one has, the card leads with Continue with email and Continue with Google instead, and the browser opens the Plus website with the code (and the email, or Google) in the link's fragment, and the
+ * helper waits for the answer. Signed in, it shows the plan, what is used
  * of each allowance and when it resets, and Sign out of Mousse Plus. A self-hosted relay is the quiet alternative.
  */
 export function EnginePlusGroup({ status, read }: { status: NetEngineStatus; read: () => void }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [email, setEmail] = useState('')
+  const [pasting, setPasting] = useState(false)
+  const [code, setCode] = useState('')
   const plus = status.plus
   const expiresAt = plus?.link?.expiresAt ? plus.link.expiresAt * 1000 : undefined
   const now = useNow(expiresAt !== undefined)
+  const pending = !!plus?.link
+  const linked = !!plus?.linked
+  // A sign-in that ended or went through leaves no error from its attempts behind.
+  useEffect(() => {
+    if (!pending || linked) setError('')
+  }, [pending, linked])
   if (!status.on || !plus?.configured) return null
   // The code stops working at its expiry: the card turns back to sign-in then, without waiting for the helper.
   const expired = expiresAt !== undefined && expiresAt <= now
   const link = expired ? undefined : plus.link
 
-  const call = async <T,>(method: PlatformRequestMethod): Promise<T | undefined> => {
+  const call = async <T,>(method: PlatformRequestMethod, params: Record<string, unknown> = {}): Promise<T | undefined> => {
     setBusy(true)
     setError('')
     try {
-      return await window.mousse.platformRequest.request<T>(method, {})
+      return await window.mousse.platformRequest.request<T>(method, params)
     } catch (cause) {
       setError(errorText(cause))
       return undefined
@@ -68,12 +91,33 @@ export function EnginePlusGroup({ status, read }: { status: NetEngineStatus; rea
     const url = plusSignInUrl(verifyUrl, code, via)
     if (url) void window.mousse.providers?.openLoginUrl?.(url)
   }
-  const signIn = async (via: PlusSignInWay) => {
-    const started = await call<{ userCode: string; verifyUrl: string }>('netEngine.plus.signIn')
+  /** A newer Plus's sign-in page, opened as Plus gave it: the page asks for the email or Google itself. */
+  const openBrowserPage = (browserUrl: string) => {
+    if (/^https:\/\//.test(browserUrl) || /^http:\/\/(127\.0\.0\.1|localhost|\[::1\])[:/]/.test(browserUrl))
+      void window.mousse.providers?.openLoginUrl?.(browserUrl)
+  }
+  const signIn = async (via?: PlusSignInWay) => {
+    setPasting(false)
+    setCode('')
+    const started = await call<{ userCode: string; verifyUrl: string; browserUrl?: string }>('netEngine.plus.signIn')
+    if (started?.browserUrl) {
+      typedCodePlus = false
+      return openBrowserPage(started.browserUrl)
+    }
     if (!started?.verifyUrl) return
+    typedCodePlus = true
     signInWays.clear()
-    signInWays.set(started.userCode, via)
+    if (via) signInWays.set(started.userCode, via)
     open(started.verifyUrl, started.userCode, via)
+  }
+  const submitCode = async (event: FormEvent) => {
+    event.preventDefault()
+    if (!code.trim()) {
+      setError('Paste the code the Plus page shows.')
+      return
+    }
+    // A code that did not pass stays in the field, to fix and try again.
+    if ((await call('netEngine.plus.code', { code: code.trim() })) !== undefined) setCode('')
   }
   const submitEmail = (event: FormEvent) => {
     event.preventDefault()
@@ -100,6 +144,87 @@ export function EnginePlusGroup({ status, read }: { status: NetEngineStatus; rea
       <AlertTriangle size={12} aria-hidden="true" /> {notice.line}
     </p>
   ))
+
+  if (link) typedCodePlus = !link.browserUrl
+
+  if (link?.browserUrl) {
+    const browserUrl = link.browserUrl
+    return (
+      <SettingsGroup anchor="account-mousse-plus" className="account-group plus-signin">
+        <SettingsRow
+          leading={<Cloud size={18} aria-hidden="true" />}
+          title="Finish in your browser…"
+          description={
+            <span className="engine-plus-link">
+              Mousse finishes on its own once you approve. If it doesn't, copy the code the page shows and paste it
+              here · {formatCountdown(secondsLeft(link.expiresAt * 1000, now))} left
+            </span>
+          }
+          control={
+            <span className="settings-icon-actions">
+              <button
+                type="button"
+                className="settings-icon-btn"
+                title="Open the page again"
+                aria-label="Open the page again"
+                onClick={() => openBrowserPage(browserUrl)}
+              >
+                <ExternalLink size={14} />
+              </button>
+              <button
+                type="button"
+                className="settings-btn"
+                disabled={busy}
+                aria-expanded={pasting}
+                onClick={() => setPasting((open) => !open)}
+              >
+                Paste code
+              </button>
+              <button
+                type="button"
+                className="settings-btn"
+                disabled={busy}
+                onClick={() => {
+                  setPasting(false)
+                  void call('netEngine.plus.cancel')
+                }}
+              >
+                Cancel
+              </button>
+            </span>
+          }
+        />
+        {pasting && (
+          <form className="plus-signin-email plus-signin-code" onSubmit={(event) => void submitCode(event)} noValidate>
+            <input
+              className="settings-input plus-signin-input"
+              autoComplete="one-time-code"
+              autoCapitalize="characters"
+              spellCheck={false}
+              placeholder="ABCD-EFGH"
+              aria-label="Sign-in code"
+              maxLength={64}
+              value={code}
+              disabled={busy}
+              onChange={(event) => {
+                setCode(event.target.value)
+                if (error) setError('')
+              }}
+            />
+            <button type="submit" className="settings-btn primary plus-signin-btn" disabled={busy}>
+              Use code
+            </button>
+          </form>
+        )}
+        {plus.codeRejected && !error && (
+          <p role="alert" className="chat-error devices-error">
+            {PLUS_CODE_REJECTED}
+          </p>
+        )}
+        {errorLine}
+      </SettingsGroup>
+    )
+  }
 
   if (link) {
     return (
@@ -161,6 +286,7 @@ export function EnginePlusGroup({ status, read }: { status: NetEngineStatus; rea
             <>
               {[planLine(plus), reset].filter(Boolean).join(' · ')} ·{' '}
               <span className="settings-status-ok">Connected</span>
+              {plus.linkedAccount && <span data-plus-account=""> · Linked to {plus.linkedAccount}</span>}
             </>
           }
           control={
@@ -223,37 +349,50 @@ export function EnginePlusGroup({ status, read }: { status: NetEngineStatus; rea
         <p className="settings-muted plus-signin-lead">
           Reach your devices from anywhere and add your phone. Free to start.
         </p>
-        <form className="plus-signin-email" onSubmit={submitEmail} noValidate>
-          <input
-            className="settings-input plus-signin-input"
-            type="email"
-            autoComplete="email"
-            inputMode="email"
-            placeholder="you@example.com"
-            aria-label="Email"
-            value={email}
+        {typedCodePlus ? (
+          <>
+            <form className="plus-signin-email" onSubmit={submitEmail} noValidate>
+              <input
+                className="settings-input plus-signin-input"
+                type="email"
+                autoComplete="email"
+                inputMode="email"
+                placeholder="you@example.com"
+                aria-label="Email"
+                value={email}
+                disabled={busy}
+                onChange={(event) => {
+                  setEmail(event.target.value)
+                  if (error) setError('')
+                }}
+              />
+              <button type="submit" className="settings-btn primary plus-signin-btn" disabled={busy}>
+                Continue with email
+              </button>
+            </form>
+            <div className="plus-signin-or" aria-hidden="true">
+              or
+            </div>
+            <button
+              type="button"
+              className="settings-btn plus-signin-btn plus-signin-google"
+              disabled={busy}
+              onClick={() => void signIn({ provider: 'google' })}
+            >
+              <img src={googleLogo} alt="" width={14} height={14} />
+              Continue with Google
+            </button>
+          </>
+        ) : (
+          <button
+            type="button"
+            className="settings-btn primary plus-signin-btn"
             disabled={busy}
-            onChange={(event) => {
-              setEmail(event.target.value)
-              if (error) setError('')
-            }}
-          />
-          <button type="submit" className="settings-btn primary plus-signin-btn" disabled={busy}>
-            Continue with email
+            onClick={() => void signIn()}
+          >
+            Sign in with Mousse Plus
           </button>
-        </form>
-        <div className="plus-signin-or" aria-hidden="true">
-          or
-        </div>
-        <button
-          type="button"
-          className="settings-btn plus-signin-btn plus-signin-google"
-          disabled={busy}
-          onClick={() => void signIn({ provider: 'google' })}
-        >
-          <img src={googleLogo} alt="" width={14} height={14} />
-          Continue with Google
-        </button>
+        )}
         {result && (
           <p role="status" className="settings-muted plus-signin-result">
             {result}
