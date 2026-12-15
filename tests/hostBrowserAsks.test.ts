@@ -22,6 +22,8 @@ import { ExecutionPolicyService } from '../src/mms/execution/ExecutionPolicyServ
 import { browserToolCapability } from '../src/mms/orchestrator/browser/tools'
 import { BotTabs } from '../src/mms/bots/browser/BotTabs'
 import { BROWSER_AUTOMATION_TOOLS, type BrowserAutomationTool, type BrowserToolContext } from '../src/shared/browser/automation'
+import { encodeMessage } from '../src/mms/netEngine/session/frame'
+import { askDisplay } from '../src/mms/browser/host/HostBrowserTabs'
 import { MANAGED_BROWSER_ROOT, ensureManagedChrome, startFixtureSite } from './fixtures/browser/harness'
 
 const chrome = await ensureManagedChrome()
@@ -128,4 +130,44 @@ describe.skipIf(!chrome.ok)('asks for a person in the host browser pilot', () =>
     await browser.runEnded('run-a', THREAD, { stopped: true })
     expect(listed()).toHaveLength(0)
   }, 60_000)
+
+  it.each([
+    ['ascii', 'x'.repeat(4096)],
+    ['cjk', '漢'.repeat(4096)],
+    ['emoji', '😀'.repeat(2048)],
+    ['escapes', `x${'\u0001'.repeat(2000)}"\\`.repeat(2)],
+    ['mixed', ['漢', '😀', 'x', '\u0001', '"'].join('').repeat(600)]
+  ])('64 open asks with long %s reasons fit one message to a watching view, all of them, in order', async (_kind, reason) => {
+    const { browser, turn, url } = await harness()
+    const run = turn('chat')
+    await run('browser_open', { url })
+    const ids: string[] = []
+    for (let index = 0; index < 64; index++) {
+      if (index > 0 && index % 16 === 0) await run('browser_tabs', { sessionId: HOST_BROWSER_SESSION_ID, operation: 'new', url: `${url}?n=${index}` })
+      ids.push((await run('browser_request_human', { sessionId: HOST_BROWSER_SESSION_ID, reason: index === 0 ? 'Please review the address.' : reason })).handoff!.requestId)
+    }
+    const { frame: _frame, ...view } = await browser.views.watch(HOME, 'w-size', { width: 720, fps: 5, viewId: VIEW, connectionId: CONNECTION, emit: async () => undefined }) as { frame?: unknown; hostAsks: Array<{ requestId: string; reason: string }> }
+    // Every ask, in the order asked; a short reason whole, a long one cut with an ellipsis, never broken mid-character.
+    expect(view.hostAsks.map((ask) => ask.requestId)).toEqual(ids)
+    expect(view.hostAsks[0]!.reason).toBe('Please review the address.')
+    for (const ask of view.hostAsks.slice(1)) {
+      expect(ask.reason.endsWith('…')).toBe(true)
+      expect(reason.startsWith(ask.reason.slice(0, -1))).toBe(true)
+      expect(ask.reason).toBe(ask.reason.toWellFormed())
+    }
+    // The whole view, as the engine sends it, fits one message.
+    expect(() => encodeMessage({ t: 'view', browser: view, acks: true })).not.toThrow()
+    // The host keeps each whole reason, and the oldest ask is still there to answer.
+    const owner = browser.hostOwnerOf(HOME)!
+    const kept = browser.hostTabs!.inventory({ owner, clientKey: 'check', access: 'read' }).tabs.flatMap((tab) => tab.asks ?? [])
+    expect(kept.find((ask) => ask.requestId === ids[1])?.reason).toBe(reason)
+    const firstPage = browser.hostTabs!.inventory({ owner, clientKey: 'check', access: 'read' }).tabs.find((tab) => tab.asks?.some((ask) => ask.requestId === ids[0]))!
+    await browser.views.tab(HOME, VIEW, { op: 'show', tabId: firstPage.id }, CONNECTION)
+    const hold = (await browser.views.hold(HOME, VIEW, { op: 'take', platform: 'other' }, CONNECTION)).hold!
+    await browser.views.resumeAsk(HOME, VIEW, hold.id, ids[0]!, CONNECTION)
+    const after = browser.hostTabs!.inventory({ owner, clientKey: 'check', access: 'read' }).tabs.flatMap((tab) => tab.asks ?? []).map((ask) => ask.requestId)
+    expect(after).toEqual(ids.slice(1))
+    browser.views.unwatch(HOME, 'w-size', CONNECTION)
+    expect(askDisplay('short')).toBe('short')
+  }, 120_000)
 })

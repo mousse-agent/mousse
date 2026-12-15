@@ -1,3 +1,4 @@
+import { MAX_BROWSER_VIEW_ASK_CHARS } from '../../../shared/browser/threadView'
 import { randomUUID } from 'node:crypto'
 import type { BrowserAutomationTool, BrowserToolContext } from '../../../shared/browser/automation'
 import type { BrowserWorkerRequest, BrowserWorkerResponse } from '../../../shared/browser/types'
@@ -50,7 +51,7 @@ export interface HostTabRow {
   defaultFor?: string
   holder?: { kind: 'run'; runId: string } | { kind: 'person'; clientKey: string }
   /** Open asks for a person on this page, oldest first. */
-  asks?: Array<{ requestId: string; reason: string; runId: string; seq: number }>
+  asks?: Array<{ requestId: string; reason: string; display: string; runId: string; seq: number }>
   /** The page answered the last close with its leave-page check (`beforeunload`), or the close stalled or was cancelled: it is still open, for Stay or Leave. */
   closePrompt?: HostClosePrompt
 }
@@ -113,9 +114,18 @@ interface Grant {
 }
 
 /** A run's ask for a person on one page (`browser_request_human`), open until Resume, a Stop of that run or the page's close. */
-export interface HostAsk { requestId: string; runId: string; reason: string; at: number; /** Its place among the owner's asks (later: greater). */ seq: number }
+export interface HostAsk {
+  requestId: string; runId: string
+  /** The whole reason, as the run gave it (up to `MAX_ASK_REASON`). */
+  reason: string
+  /** The reason as views and lists show it (`askDisplay`): short enough that every open ask fits one message. */
+  display: string
+  at: number
+  /** Its place among the owner's asks (later: greater). */
+  seq: number
+}
 
-/** Most asks kept open on one page (an older one goes first), and the longest reason kept. */
+/** Most asks open on one page (a new one past it is refused; none is dropped), and the longest reason kept. */
 const MAX_ASKS_PER_TAB = 16
 /** Most asks open at once across an owner's pages: as many as a view is told of (`hostAsks`), so none is ever left out. */
 const MAX_ASKS_PER_OWNER = 64
@@ -280,7 +290,7 @@ export class HostBrowserTabs {
     if (open >= MAX_ASKS_PER_OWNER) throw refusal('too_many_asks', `This browser already has ${MAX_ASKS_PER_OWNER} open asks for a person; wait for one to be answered.`)
     const reason = String(input.reason).slice(0, MAX_ASK_REASON)
     state.askSeq += 1
-    const ask: HostAsk = { requestId: `ask_${randomUUID()}`, runId: grant.runId, reason, at: Date.now(), seq: state.askSeq }
+    const ask: HostAsk = { requestId: `ask_${randomUUID()}`, runId: grant.runId, reason, display: askDisplay(reason), at: Date.now(), seq: state.askSeq }
     tab.asks = [...(tab.asks ?? []), ask]
     this.bump(state)
     return { requestId: ask.requestId, state: 'waiting-human', tabId: tab.id }
@@ -992,7 +1002,7 @@ export class HostBrowserTabs {
       id: tab.id, title: viewer ? tab.viewerTitle ?? tab.title : tab.title, url: tab.url, status: tab.status, generation: tab.generation,
       ...(tab.openerId ? { openerId: tab.openerId } : {}),
       ...(tab.closePrompt ? { closePrompt: { ...tab.closePrompt } } : {}),
-      ...(tab.asks?.length ? { asks: tab.asks.map((ask) => ({ requestId: ask.requestId, reason: ask.reason, runId: ask.runId, seq: ask.seq })) } : {}),
+      ...(tab.asks?.length ? { asks: tab.asks.map((ask) => ({ requestId: ask.requestId, reason: ask.reason, display: ask.display, runId: ask.runId, seq: ask.seq })) } : {}),
       ...(defaultFor ? { defaultFor } : {}),
       ...(tab.holder ? { holder: tab.holder.kind === 'run' ? { kind: 'run' as const, runId: tab.holder.runId } : { kind: 'person' as const, clientKey: tab.holder.clientKey } } : {})
     }
@@ -1013,6 +1023,30 @@ export function hostGrantKey(execution: { runId?: string; turnId?: string }): st
 }
 
 type Listed = { tabs?: Array<{ id: string; title?: string; url?: string }> }
+
+/** A shown reason's most UTF-16 units (as a thread's ask is cut), and most bytes it takes in a message as JSON text. */
+const ASK_DISPLAY_UNITS = MAX_BROWSER_VIEW_ASK_CHARS
+const ASK_DISPLAY_JSON_BYTES = 384
+
+/**
+ * A reason as views show it: whole when short enough, else cut at a character's boundary (never inside a surrogate pair)
+ * with an ellipsis, within `ASK_DISPLAY_UNITS` units and `ASK_DISPLAY_JSON_BYTES` bytes of JSON (escapes counted), so 64
+ * open asks with their ids fit one message whatever they are written in. Made once, when the ask is.
+ */
+export function askDisplay(text: string): string {
+  if (text.length <= ASK_DISPLAY_UNITS && Buffer.byteLength(JSON.stringify(text)) <= ASK_DISPLAY_JSON_BYTES) return text
+  const ellipsis = '…'
+  // Room for the text: the quotes and the ellipsis come off the byte budget, the ellipsis off the units.
+  let bytes = 2 + Buffer.byteLength(ellipsis)
+  let units = 0
+  for (const char of text) {
+    const size = Buffer.byteLength(JSON.stringify(char)) - 2
+    if (units + char.length > ASK_DISPLAY_UNITS - 1 || bytes + size > ASK_DISPLAY_JSON_BYTES) break
+    units += char.length
+    bytes += size
+  }
+  return text.slice(0, units) + ellipsis
+}
 
 function refusal(code: string, message: string): BrowserAutomationError {
   return new BrowserAutomationError({ code, message })

@@ -22,8 +22,8 @@ function refusal(code: string, message: string): BrowserAutomationError {
 /**
  * What `BrowserToolDispatcher` calls on its sessions, for runs of pilot owners. A run is admitted on its first call
  * (`beginRun`): the host already checked the run's browser access (`MmsBrowserService.requestAccess`) and each call
- * passes the turn's own policy (`authorizeBrowserCall`). Screenshots, uploads, saved passwords and asking for a person
- * are not offered in the pilot yet.
+ * passes the turn's own policy (`authorizeBrowserCall`). Screenshots, uploads and saved passwords are not offered in the
+ * pilot yet; asking for a person is (`HostBrowserTabs.requestHuman`).
  */
 export class HostAgentSessions {
   constructor(private readonly tabs: HostBrowserTabs, private readonly ownerOf: (threadId: string) => HostBrowserOwner | undefined,
@@ -208,7 +208,7 @@ export class HostViewSessions {
   /** Every open ask for a person on the owner's pages, oldest first (bounded: a few per page, pages as listed). */
   asks(): Array<{ tabId: string; requestId: string; reason: string }> {
     // In the order they were asked, across pages (oldest first).
-    return this.tabs.inventory(this.reader).tabs.flatMap((tab) => (tab.asks ?? []).map((ask) => ({ tabId: tab.id, requestId: ask.requestId, reason: ask.reason, seq: ask.seq })))
+    return this.tabs.inventory(this.reader).tabs.flatMap((tab) => (tab.asks ?? []).map((ask) => ({ tabId: tab.id, requestId: ask.requestId, reason: ask.display, seq: ask.seq })))
       .sort((a, b) => a.seq - b.seq).map(({ seq: _seq, ...ask }) => ask)
   }
 
