@@ -2511,7 +2511,11 @@ export class MmsProfileServices {
       if (!this.harnessImpl) throw new Error('Providers are not ready yet')
       return this.harnessImpl.releaseStandaloneWorkspaces(taskId)
     })
-    await remove('attached files', () => removeThreadAttachments(taskId))
+    await remove('attached files', async () => {
+      const removed = await removeThreadAttachments(taskId)
+      // A link on the way to them is never followed; it does not clear by trying again, so the delete goes on.
+      if (removed.result === 'refused') console.warn('a deleted thread\'s attached files were left: a link is on their way', { threadId: taskId, reason: removed.reason })
+    })
     await remove('message text', () => this.runEngine.outbox.forgetThread(taskId))
     await remove('task results, notices and fork records', () => forgetThreadText(this.runEngine.store, taskId))
     return left

@@ -66,7 +66,7 @@ import { SettingsFileError } from './settingsFileIo'
 import type { SetVendorSettingInput, VendorSettingsView } from '../../shared/harness/vendorSettings'
 import type { CodexModelRoute, ModelRouteView, SetModelRouteInput } from '../../shared/harness/modelRoute'
 import { addedInstanceId, defaultInstanceId, InstanceCounterStore, instanceStateDir, isBuiltInInstance } from './instances'
-import { removeThreadWorkspace } from './threadWorkspace'
+import { removeOwnedEntry } from '../data/removeOwnedEntry'
 import { LatestVersionCache, type LatestVersionSource } from './latest'
 import { RuntimeFactsStore } from './facts'
 import { questionsPrompter, refusingPrompter } from './acp/permissions'
@@ -2371,20 +2371,30 @@ export class Harness implements HarnessGateway {
    * Every configured instance, turned off or not used yet since the start: a thread that switched agents has a folder on
    * each it ran on. The folders come from paths alone (`HarnessDriver.standaloneWorkspaces`): no runtime is built, so an
    * entry whose config does not decode, or whose runtime this build lacks, loses its folders too and never holds the
-   * delete. An entry of a kind this build has no driver for is skipped. Only removing can fail, and a file another
-   * program holds is a failure that clears: the delete's next pass tries again.
+   * delete. An entry of a kind this build has no driver for is skipped. Each folder goes through `removeOwnedEntry`, so
+   * nothing outside the profile goes with it: a link on its way is refused, and reported. Only removing can fail, and a
+   * file another program holds is a failure that clears: the delete's next pass tries again.
    */
   async releaseStandaloneWorkspaces(threadId: string): Promise<void> {
+    const profileHome = this.options.profileHome
     const folders = new Set<string>()
     for (const [instanceId, entry] of Object.entries(this.instanceMap.list())) {
-      const paths = { profileHome: this.options.profileHome, stateDir: instanceStateDir(this.options.profileHome, instanceId) }
-      for (const folder of this.drivers.get(entry.driver)?.standaloneWorkspaces?.(paths, threadId) ?? []) folders.add(folder)
+      let stateDir: string
+      try {
+        stateDir = instanceStateDir(profileHome, instanceId)
+      } catch (error) {
+        // An id that names no folder of its own has none to remove; it never runs either.
+        console.warn('a provider entry with no folder of its own was skipped', { instanceId, error: errorText(error) })
+        continue
+      }
+      for (const folder of this.drivers.get(entry.driver)?.standaloneWorkspaces?.({ profileHome, stateDir }, threadId) ?? []) folders.add(folder)
     }
     const left: string[] = []
     let code: string | undefined
     for (const folder of folders) {
       try {
-        await removeThreadWorkspace(folder)
+        const removed = await removeOwnedEntry(profileHome, folder)
+        if (removed.result === 'refused') console.warn('a deleted thread\'s working folder was left: a link is on its way', { reason: removed.reason })
       } catch (error) {
         left.push(`${folder}: ${errorText(error)}`)
         // A locked or protected file keeps its code, so the delete reports it as one.

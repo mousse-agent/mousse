@@ -107,7 +107,10 @@ export async function releaseThreadSnapshots(threadDirectory: string, signal?: A
   if (young.length) throw new Error(`Files set aside before a restore or an abort may be the only copy (${young.map((item) => item.ref).join(', ')}); deleting this thread for good needs them discarded.`)
   const record = readSnapshotWorkspaceRecord(threadDirectory)
   if (record?.kind === 'standalone') {
-    if (options.removeNow) await deleteThreadSnapshotsNow(record.threadId)
+    if (options.removeNow) {
+      const removed = await deleteThreadSnapshotsNow(record.threadId)
+      if (removed.result === 'refused') console.warn('a deleted chat\'s snapshot store was left: a link is on its way', { threadId: record.threadId, reason: removed.reason })
+    }
     else removeThreadSnapshots(record.threadId)
     return []
   }

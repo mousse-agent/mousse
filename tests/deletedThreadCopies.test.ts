@@ -19,10 +19,10 @@
  *   their paths all the same;
  * - an ordinary thread's snapshot store, which still waits in the trash.
  */
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { MmsProfileServices } from '../src/mms/MmsProfileServices'
 import { stageThreadAttachment } from '../src/main/ipc/botAttachments'
 import { EffectOutbox } from '../src/mms/run/EffectOutbox'
@@ -32,8 +32,12 @@ import { ContextTransfers } from '../src/mms/run/handoff/Transfers'
 import { forgetThreadText } from '../src/mms/run/forgetThreadText'
 import { RunStore } from '../src/mms/run/RunStore'
 import { ProfileDatabase } from '../src/mms/run/db/ProfileDatabase'
-import { ensureSnapshotWorkspaceAsync, snapshotTrashRoot, threadStorePath } from '../src/mms/workspace/SnapshotWorkspace'
+import { deleteThreadSnapshotsNow, ensureSnapshotWorkspaceAsync, snapshotTrashRoot, threadStorePath } from '../src/mms/workspace/SnapshotWorkspace'
 import { lifecycleHarness } from './fixtures/resource-lifecycle-harness'
+import { removeOwnedEntry } from '../src/mms/data/removeOwnedEntry'
+import { removeThreadAttachments } from '../src/mms/bridge/routed/threadFiles'
+import { readProviderInstances } from '../src/shared/providerInstances'
+import { ProviderInstanceService } from '../src/mms/harness/instanceMap'
 import { setup } from './harness/piRpcEngineFixture'
 import { piDriver } from '../src/mms/harness/drivers/pi'
 import { piChatFolder } from '../src/mms/harness/pi/engine'
@@ -179,6 +183,27 @@ describe('a deleted thread leaves no copies behind', () => {
     } finally { await f.close() }
   }, 60_000)
 
+  it.skipIf(process.platform === 'win32')('a link where an agent keeps its folders is not followed, and the delete still finishes', async () => {
+    const f = await lifecycleHarness()
+    try {
+      const thread = f.services.threads.createThread('No project')
+      f.services.providerInstances.setEntry('cursor', { driver: 'cursor', enabled: true, config: {} })
+      // Cursor's `workspaces` folder is a link to a folder outside the profile, which holds a folder by the thread's name.
+      const elsewhere = join(f.root, 'elsewhere')
+      const precious = join(threadWorkspaceFolder(elsewhere, thread.id), 'precious.txt')
+      mkdirSync(dirname(precious), { recursive: true })
+      writeFileSync(precious, 'kept')
+      const stateDir = instanceStateDir(f.services.threads.lifecycleStore.profileHome, 'cursor')
+      mkdirSync(stateDir, { recursive: true })
+      symlinkSync(join(elsewhere, 'workspaces'), join(stateDir, 'workspaces'))
+      await f.rpc.request('threads.archive', { threadId: thread.id, archived: true })
+      await f.rpc.request('threads.delete', { threadId: thread.id, discard: true })
+      await purgeDone(f.services)
+      expect(f.services.threads.lifecycleStore.require(thread.id).state).toBe('purged')
+      expect(readFileSync(precious, 'utf8')).toBe('kept')
+    } finally { await f.close() }
+  }, 60_000)
+
   it('an ordinary thread\'s delete still leaves its snapshot store in the snapshot trash for its hour', async () => {
     const f = await lifecycleHarness()
     try {
@@ -267,14 +292,19 @@ describe('the text a deleted thread\'s tasks, notices and forks kept', () => {
       inbox.append({ threadId: 'gone', kind: 'reconcile_notice', payload: { type: 'note', text: 'secret notice' } })
       transfers.create({ type: 'fork', sourceThreadId: 'gone', targetThreadId: 'its-fork', sourceRunOrdinal: 1, payload: { sourceRunId: 'r1', seed: { kind: 'failed', error: 'secret seed' } } })
       transfers.create({ type: 'merge_back', sourceThreadId: 'a-fork', targetThreadId: 'gone', sourceRunOrdinal: 2, payload: { forkThreadId: 'a-fork', fromOrdinal: 1, toOrdinal: 2, note: 'secret merge' } })
+      // What its parent was told it lacks, and a notice on the parent's run that cannot be read (it would stop a
+      // `json_extract` over that run's notices at every try).
+      inbox.append({ threadId: 'keeper', kind: 'reconcile_notice', payload: { kind: 'child_lacks', childThreadId: 'gone', childRunId: asChild.childRunId, tool: 'secret tool', lacks: 'secret lacks' } })
+      db.statement(`INSERT INTO inbox(inbox_id, thread_id, run_id, kind, payload, status, created_at) VALUES('inbox:broken', 'keeper', ?, 'child_result', 'secret {broken', 'pending', ?)`).run(asChild.parentRunId, new Date().toISOString())
       // Another thread's, of every kind.
       task('keeper', 'other', 'kept result')
       inbox.append({ threadId: 'other', kind: 'reconcile_notice', payload: { type: 'note', text: 'kept notice' } })
+      inbox.append({ threadId: 'keeper', kind: 'reconcile_notice', payload: { kind: 'child_lacks', childThreadId: 'other', tool: 'kept tool', lacks: 'kept lacks' } })
       transfers.create({ type: 'fork', sourceThreadId: 'other', targetThreadId: 'other-fork', sourceRunOrdinal: 1, payload: { seed: { kind: 'failed', error: 'kept seed' } } })
       const holding = (text: string) => Object.fromEntries([['delegations', 'result'], ['inbox', 'payload'], ['context_transfers', 'payload'], ['thread_events', 'payload']]
         .map(([table, column]) => [table, Number(db.statement(`SELECT count(*) AS n FROM ${table} WHERE instr(${column}, ?) > 0`).get(text)!.n)]))
       const kept = holding('kept ')
-      expect(holding('secret ')).toMatchObject({ delegations: 2, inbox: 3, context_transfers: 2 })
+      expect(holding('secret ')).toMatchObject({ delegations: 2, inbox: 5, context_transfers: 2 })
 
       expect(await forgetThreadText(store, 'gone')).toBeGreaterThan(0)
 
@@ -351,5 +381,104 @@ describe('the text a deleted thread\'s effects kept', () => {
       expect(holding('secret ')).toBe(0)
       expect(holding('kept words')).toBe(turns * 3)
     } finally { db.close() }
+  })
+
+  it('reads no more text in a batch than its byte budget, beyond a single row larger than it', async () => {
+    const db = new ProfileDatabase({ profileHome: home })
+    try {
+      const store = new RunStore(db)
+      const outbox = new EffectOutbox(store)
+      const long = (n: number) => `secret ${n} ${'x'.repeat(3_000)}`
+      for (let n = 1; n <= 6; n++) {
+        const runId = `run:thread:gone:ordinal:${n}`
+        outbox.recordDone({ threadId: 'gone', runId, kind: 'turn.start', payload: { runId, input: long(n) } })
+      }
+      // Every stored text the database hands back, counted per batch.
+      const read = { batch: 0, most: 0 }
+      const statement = db.statement.bind(db)
+      const count = (row: unknown) => {
+        for (const value of Object.values((row ?? {}) as Record<string, unknown>)) if (typeof value === 'string' && value.length > 100) read.batch += value.length
+      }
+      vi.spyOn(db, 'statement').mockImplementation((sql: string) => {
+        const real = statement(sql)
+        return new Proxy(real, {
+          get(target, property) {
+            if (property === 'get') return (...args: Parameters<typeof real.get>) => { const row = target.get(...args); count(row); return row }
+            if (property === 'all') return (...args: Parameters<typeof real.all>) => { const rows = target.all(...args); rows.forEach(count); return rows }
+            const value = Reflect.get(target, property) as unknown
+            return typeof value === 'function' ? value.bind(target) : value
+          }
+        })
+      })
+      const yieldBetween = async (): Promise<void> => { read.most = Math.max(read.most, read.batch); read.batch = 0 }
+      await outbox.forgetThread('gone', { batch: { rows: 200, bytes: 4_000 }, yieldBetween })
+      await yieldBetween()
+      expect(read.most).toBeGreaterThan(3_000)
+      expect(read.most).toBeLessThanOrEqual(4_000)
+      vi.restoreAllMocks()
+      expect(Number(db.statement(`SELECT count(*) AS n FROM thread_events WHERE instr(payload, 'secret ') > 0`).get()!.n)).toBe(0)
+    } finally { db.close() }
+  })
+})
+
+describe('removing a deleted thread\'s folder never leaves its owner', () => {
+  let root: string
+  beforeEach(() => { root = mkdtempSync(join(tmpdir(), 'owned-entry-')) })
+  afterEach(() => rmSync(root, { recursive: true, force: true }))
+  const hash = 'a'.repeat(64)
+  const owner = () => join(root, 'profile')
+  const folder = () => join(owner(), 'harness', 'cursor', 'workspaces')
+  const place = (dir: string, file = 'notes.txt') => { mkdirSync(dir, { recursive: true }); writeFileSync(join(dir, file), 'kept') }
+
+  it('removes the thread\'s folder and nothing beside it', async () => {
+    place(join(folder(), hash))
+    place(join(folder(), 'b'.repeat(64)))
+    expect(await removeOwnedEntry(owner(), join(folder(), hash))).toEqual({ result: 'removed' })
+    expect(existsSync(join(folder(), hash))).toBe(false)
+    expect(existsSync(join(folder(), 'b'.repeat(64), 'notes.txt'))).toBe(true)
+    expect(await removeOwnedEntry(owner(), join(folder(), hash))).toEqual({ result: 'absent' })
+  })
+
+  it.skipIf(process.platform === 'win32')('refuses a link on the way: the folder it points to stays', async () => {
+    place(join(root, 'elsewhere', hash), 'precious.txt')
+    mkdirSync(join(owner(), 'harness', 'cursor'), { recursive: true })
+    symlinkSync(join(root, 'elsewhere'), folder())
+    expect(await removeOwnedEntry(owner(), join(folder(), hash))).toMatchObject({ result: 'refused' })
+    expect(readFileSync(join(root, 'elsewhere', hash, 'precious.txt'), 'utf8')).toBe('kept')
+    // Also a link to another folder of the same profile: another agent's folder for the thread stays.
+    place(join(owner(), 'providers', 'codex', 'workspaces', hash), 'precious.txt')
+    mkdirSync(join(owner(), 'harness', 'opencode'), { recursive: true })
+    symlinkSync(join(owner(), 'providers', 'codex', 'workspaces'), join(owner(), 'harness', 'opencode', 'workspaces'))
+    expect(await removeOwnedEntry(owner(), join(owner(), 'harness', 'opencode', 'workspaces', hash))).toMatchObject({ result: 'refused' })
+    expect(readFileSync(join(owner(), 'providers', 'codex', 'workspaces', hash, 'precious.txt'), 'utf8')).toBe('kept')
+    // The same for each caller: the attachment folder, and an incognito chat's snapshot store.
+    place(join(root, 'elsewhere', 'thread-1'), 'precious.txt')
+    mkdirSync(join(root, 'temp'))
+    symlinkSync(join(root, 'elsewhere'), join(root, 'temp', 'mousse-attachments'))
+    expect(await removeThreadAttachments('thread-1', join(root, 'temp'))).toMatchObject({ result: 'refused' })
+    mkdirSync(join(root, 'home'))
+    symlinkSync(join(root, 'elsewhere'), join(root, 'home', 'thread-snapshots'))
+    expect(await deleteThreadSnapshotsNow('thread-1', join(root, 'home'))).toMatchObject({ result: 'refused' })
+    expect(readFileSync(join(root, 'elsewhere', 'thread-1', 'precious.txt'), 'utf8')).toBe('kept')
+  })
+
+  it.skipIf(process.platform === 'win32')('removes a link in the thread\'s place, and not what it points to', async () => {
+    place(join(root, 'elsewhere'), 'precious.txt')
+    mkdirSync(folder(), { recursive: true })
+    symlinkSync(join(root, 'elsewhere'), join(folder(), hash))
+    expect(await removeOwnedEntry(owner(), join(folder(), hash))).toEqual({ result: 'removed' })
+    expect(existsSync(join(folder(), hash))).toBe(false)
+    expect(readFileSync(join(root, 'elsewhere', 'precious.txt'), 'utf8')).toBe('kept')
+  })
+
+  it('refuses a place outside its owner, and an entry id that would name the profile\'s own folders', async () => {
+    place(join(root, 'outside'))
+    expect(await removeOwnedEntry(owner(), join(owner(), '..', 'outside'))).toMatchObject({ result: 'refused' })
+    expect(existsSync(join(root, 'outside', 'notes.txt'))).toBe(true)
+    expect(() => instanceStateDir(owner(), '..')).toThrow()
+    expect(() => instanceStateDir(owner(), '.')).toThrow()
+    expect(instanceStateDir(owner(), 'pi:openai')).toBe(join(owner(), 'harness', 'pi_openai'))
+    expect(Object.keys(readProviderInstances({ '..': { driver: 'cursor', enabled: true }, cursor: { driver: 'cursor', enabled: true } }))).toEqual(['cursor'])
+    expect(() => new ProviderInstanceService().setEntry('..', { driver: 'cursor', enabled: true })).toThrow(/Invalid provider instance id/)
   })
 })

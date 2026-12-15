@@ -59,12 +59,16 @@ export function rowsPass(db: ProfileDatabase, table: string, key: string, column
       let index = typeof cursor === 'number' ? cursor : 0
       let changed = 0
       let bytes = 0
+      // A row's size is read first: one past the budget waits for the next batch, unless it is the batch's first.
+      const size = db.statement(`SELECT length(${column}) AS size FROM ${table} WHERE ${key} = ?`)
       const read = db.statement(`SELECT ${column} AS value FROM ${table} WHERE ${key} = ?`)
       const write = db.statement(`UPDATE ${table} SET ${column} = ? WHERE ${key} = ?`)
-      for (let rows = 0; index < ids.length && rows < budget.rows && bytes < budget.bytes; index++, rows++) {
+      for (let rows = 0; index < ids.length && rows < budget.rows; index++, rows++) {
+        const length = Number(size.get(ids[index]!)?.size ?? 0)
+        if (rows > 0 && bytes + length > budget.bytes) break
+        bytes += length
         const row = read.get(ids[index]!)
         if (!row || row.value === null || row.value === undefined) continue
-        bytes += String(row.value).length
         const next = blank(parsed(row.value))
         if (next === undefined) continue
         write.run(stableStringify(next), ids[index]!)
@@ -84,28 +88,30 @@ export function eventsPass(db: ProfileDatabase, threadId: string, type: string, 
   return {
     step(cursor, budget) {
       const after = typeof cursor === 'number' ? cursor : 0
-      const rows = db.statement('SELECT seq, payload FROM thread_events WHERE thread_id = ? AND type = ? AND seq > ? ORDER BY seq LIMIT ?').all(threadId, type, after, budget.rows)
+      // Ids and sizes first: a page of large payloads is never read whole, only as many as fit the budget, one at a time.
+      const page = db.statement('SELECT seq, length(payload) AS size FROM thread_events WHERE thread_id = ? AND type = ? AND seq > ? ORDER BY seq LIMIT ?').all(threadId, type, after, budget.rows)
+      const read = db.statement('SELECT payload FROM thread_events WHERE seq = ?')
       const write = db.statement('UPDATE thread_events SET payload = ? WHERE seq = ?')
       let changed = 0
       let bytes = 0
+      let taken = 0
       let last = after
-      for (const row of rows) {
-        last = Number(row.seq)
-        bytes += String(row.payload).length
-        const event = parsed(row.payload)
+      for (const entry of page) {
+        const size = Number(entry.size ?? 0)
+        if (taken > 0 && bytes + size > budget.bytes) break
+        taken++
+        bytes += size
+        last = Number(entry.seq)
+        const event = parsed(read.get(last)?.payload)
         const record = event && typeof event === 'object' && !Array.isArray(event) ? event as Record<string, unknown> : undefined
-        if (!record ? options.unreadable === 'blank' : !options.matches || options.matches(record)) {
-          const value = record?.[field]
-          const next = record && (value === null || value === undefined) ? undefined : blank(value)
-          if (next !== undefined) {
-            write.run(stableStringify({ ...(record ?? {}), [field]: next }), last)
-            changed++
-          }
-        }
-        if (bytes >= budget.bytes) break
+        if (!record ? options.unreadable !== 'blank' : options.matches && !options.matches(record)) continue
+        const value = record?.[field]
+        const next = record && (value === null || value === undefined) ? undefined : blank(value)
+        if (next === undefined) continue
+        write.run(stableStringify({ ...(record ?? {}), [field]: next }), last)
+        changed++
       }
-      const done = last === after || (rows.length < budget.rows && last === Number(rows.at(-1)?.seq))
-      return { next: last, done, changed }
+      return { next: last, done: page.length === 0 || (taken === page.length && page.length < budget.rows), changed }
     }
   }
 }
