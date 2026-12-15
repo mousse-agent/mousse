@@ -268,8 +268,13 @@ export function useGroupJoin(session: JoinSession, close: () => void) {
         })
         return
       case 'retry':
-        if (saved.withdrawalUnconfirmed) return
-        if (saved.comparison) throw new Error()
+        if (current.comparison) throw new Error()
+        if (current.withdrawalUnconfirmed) {
+          // Status proved there is nothing left to withdraw, even after expiry.
+          remember(null)
+          dismiss()
+          return
+        }
         if (saved.expires <= Date.now()) {
           remember(null)
           setStep('finished')

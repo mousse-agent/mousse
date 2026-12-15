@@ -145,6 +145,9 @@ export interface GroupJoinAdapter {
     JoinBinding & Prepared
   >
   'groups.join': Method<GroupJoinRequest, JoinResult>
+  // A matching 'retry' proves no application was sent and no earlier attempt
+  // can still commit. It cannot follow 'pending'. Reject the call on uncertainty.
+  // Only an explicit user retry may submit the same operation again.
   'groups.status': Method<JoinBinding, JoinResult>
   'groups.cancel': Method<{ operationId: string }, { state: 'cancelled'; operationId: string }>
 }
