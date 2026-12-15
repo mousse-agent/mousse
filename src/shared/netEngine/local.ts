@@ -66,6 +66,11 @@ export const NET_ENGINE_LOCAL_METHODS = [
   'netEngine.versionNotice.claim',
   // A phone joined the Plus account: a window asks to be the one that shows its notice
   'netEngine.accountPhoneNotice.claim',
+  // A phone on the Plus account waiting for Allow: Allow (with its level), Not now or Block; Allow… on a waiting
+  // phone's row opens its card again; and "Let phones on my Plus account in without asking" (a level, or null)
+  'netEngine.account.answer',
+  'netEngine.account.reopen',
+  'netEngine.account.autoAllow',
   // This computer's network key was replaced: Dismiss on its one notice
   'netEngine.keyNotice.dismiss',
   // Pair with IP, joiner side (pair-with-IP design §4): an address and a code typed here, its Cancel, and the

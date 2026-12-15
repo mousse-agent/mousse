@@ -100,6 +100,7 @@ import {
 } from './helper/supervisor'
 import { ManagedCloudflare } from './cloudflare/service'
 import { EnginePlus } from './plus'
+import { accountReservation } from './account'
 import { checkPlusAddress, plusUrlFromEnvironment } from './plusAddress'
 import type { LoginStartQuestion } from './loginStart'
 import { EnginePairing, fingerprintOf, shortDeviceId, type PairingStep } from './pairing'
@@ -622,7 +623,7 @@ export class NetEngineService implements EngineDirectoryPort {
         : {}),
       devices: this.devices(),
       ...(this.computerConflicts().length ? { computerConflicts: this.computerConflicts() } : {}),
-      approvals: this.started?.pairing.pendingApprovals() ?? [],
+      approvals: [...(this.started?.pairing.pendingApprovals() ?? []), ...(this.helper ? this.plus.account.approvals() : [])],
       ...(this.started?.access.pending().length ? { accessAsks: this.started.access.pending() } : {}),
       ...(this.routes().length ? { routes: this.routes() } : {}),
       ...(this.sharedAccount() ? { sharedAccount: true } : {}),
@@ -2576,6 +2577,13 @@ export class NetEngineService implements EngineDirectoryPort {
           }
         })
       }
+    })
+    // Phones on the Plus account: Allow saves the level picked, as an invitation's does, and writes the row at once.
+    this.plus.account.connect({
+      role: (access) => grantRole(undefined, access),
+      saveLevel: (identity, access) =>
+        rt.policy.set(peers.byEndpoint(identity)?.localId ?? peers.pendingAccess(accountReservation(identity)), access),
+      allowed: () => void pairing.reconcileGrants().catch(() => undefined)
     })
     const access: EngineAccess = new EngineAccess({
       peers,
