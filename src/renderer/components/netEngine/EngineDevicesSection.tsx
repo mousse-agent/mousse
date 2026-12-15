@@ -141,6 +141,8 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
   const [busy, setBusy] = useState(false)
   /** The Start as a new computer confirmation is open. */
   const [startingNew, setStartingNew] = useState(false)
+  /** The page itself: where focus goes when the row a dialog was opened from is gone after it. */
+  const pageRef = useRef<HTMLDivElement>(null)
   const [error, setError] = useState('')
   // Which add dialog is open: `in`, Let a device in; `out`, Use another computer.
   const [adding, setAdding] = useState<EngineSide>()
@@ -1037,7 +1039,7 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
       {plusFirst && <EnginePlusGroup status={status} read={read} />}
       {lapsedNote}
 
-      <div className="prov-page engine-devices" data-settings-anchor="devices-list">
+      <div ref={pageRef} tabIndex={-1} className="prov-page engine-devices" data-settings-anchor="devices-list">
         <div className="prov-toolbar">
           <span className="engine-group-actions">
             {canUse && (
@@ -1127,14 +1129,17 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
 
       {startingNew && (
         <StartAsNewDialog
-          busy={busy}
           onClose={() => setStartingNew(false)}
-          onStart={() =>
-            void action('net.computer.reset', {}).then((done) => {
-              if (done) setStartingNew(false)
-              reloadAll()
-            })
-          }
+          onStart={async () => {
+            await window.mousse.platformRequest.request('net.computer.reset', {})
+          }}
+          onDone={() => {
+            setStartingNew(false)
+            reloadAll()
+            // The row Start was pressed on goes with the missing identity: focus stays on the page, after the dialog
+            // gave it back.
+            window.setTimeout(() => pageRef.current?.focus({ preventScroll: true }), 0)
+          }}
         />
       )}
 
@@ -1355,19 +1360,67 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
  * Remove one row: on a pairing both ways, only that direction (the other row stays); otherwise the whole pairing.
  * Where networking can't end one direction yet, it says Remove ends both.
  */
-/** Start as a new computer: what happens, said plainly, before a new id is made. */
-function StartAsNewDialog({ busy, onClose, onStart }: { busy: boolean; onClose: () => void; onStart: () => void }) {
+/**
+ * Start as a new computer: what happens, said plainly, before a new id is made. While it runs there is nothing to cancel
+ * (the key may already be replaced), so the dialog says it is working and stays until it ends; a failure is told inside
+ * it, where focus is.
+ */
+function StartAsNewDialog({
+  onClose,
+  onStart,
+  onDone
+}: {
+  onClose: () => void
+  /** Makes the new key; throws when it could not. */
+  onStart: () => Promise<void>
+  onDone: () => void
+}) {
+  const [pending, setPending] = useState(false)
+  const [failure, setFailure] = useState('')
+  const start = async () => {
+    setPending(true)
+    setFailure('')
+    try {
+      await onStart()
+    } catch (cause) {
+      setFailure(errorText(cause))
+      setPending(false)
+      return
+    }
+    onDone()
+  }
   return (
-    <Modal open title="Start as a new computer?" onClose={onClose}>
+    <Modal
+      open
+      title="Start as a new computer?"
+      onClose={() => {
+        if (!pending) onClose()
+      }}
+      closeDisabled={pending}
+      keepOnBackdrop={pending}
+    >
       <p className="settings-muted">
         This computer gets a new id. Your other devices no longer recognise it and must pair with it again.
       </p>
+      {failure && (
+        <p role="alert" className="chat-error">
+          {failure}
+        </p>
+      )}
       <div className="devices-dialog-actions">
-        <button type="button" className="settings-btn" onClick={onClose}>
-          Cancel
-        </button>
-        <button type="button" className="settings-btn danger-fill" disabled={busy} onClick={onStart}>
-          Start as new
+        {!pending && (
+          <button type="button" className="settings-btn" onClick={onClose}>
+            Cancel
+          </button>
+        )}
+        <button
+          type="button"
+          className="settings-btn danger-fill"
+          disabled={pending}
+          aria-busy={pending}
+          onClick={() => void start()}
+        >
+          {pending ? 'Starting…' : failure ? 'Try again' : 'Start as new'}
         </button>
       </div>
     </Modal>

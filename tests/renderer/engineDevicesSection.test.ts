@@ -2304,3 +2304,56 @@ describe('Settings → Devices, this computer’s id', () => {
     expect(d.called('net.computer.reset')).toEqual([])
   })
 })
+
+describe('Start as a new computer while it runs (review of #3203)', () => {
+  const ID = 'cmp_0123456789abcdefghjkmnpqrs'
+  const confirmButton = () =>
+    [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] .devices-dialog-actions button')].at(-1)
+  const missingDaemon = (reset: () => unknown) => {
+    let missing = true
+    return daemon({}, {
+      'net.status': () => ({ enabled: false, computer: ID, ...(missing ? { computerIdentity: 'missing' } : {}) }),
+      'net.computer.reset': async () => {
+        const answer = await reset()
+        missing = false
+        return answer
+      },
+      'net.transport.list': () => ({ manifests: [], records: {}, settings: {} })
+    })
+  }
+
+  it('says it is working, offers no Cancel and stays open through Escape until it ends; then focus stays on the page (R4, R6)', async () => {
+    let finish!: () => void
+    missingDaemon(() => new Promise<unknown>((resolve) => (finish = () => resolve({ enabled: false, computer: ID }))))
+    await mount()
+    await click(button('Start as a new computer'))
+    await click(confirmButton())
+    const dialog = document.querySelector('[role="dialog"]')!
+    expect(confirmButton()?.textContent).toBe('Starting…')
+    expect(confirmButton()?.disabled).toBe(true)
+    expect([...dialog.querySelectorAll('button')].some((item) => item.textContent?.trim() === 'Cancel')).toBe(false)
+    await act(async () => {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+      dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    })
+    await flush()
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull()
+    await act(async () => finish())
+    await flush()
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
+    expect(host.textContent).not.toContain('This computer’s identity file is missing')
+    expect(document.activeElement?.classList.contains('engine-devices')).toBe(true)
+  })
+
+  it('tells a failure inside the dialog, where focus is, and offers to try again (R5)', async () => {
+    missingDaemon(() => Promise.reject(new Error('The new key could not be saved.')))
+    await mount()
+    await click(button('Start as a new computer'))
+    await click(confirmButton())
+    const alert = document.querySelector('[role="dialog"] [role="alert"]')
+    expect(alert?.textContent).toContain('The new key could not be saved.')
+    expect(confirmButton()?.textContent).toBe('Try again')
+    expect([...document.querySelectorAll('[role="dialog"] button')].some((item) => item.textContent?.trim() === 'Cancel')).toBe(true)
+    expect(host.querySelector('.devices-error')).toBeNull()
+  })
+})

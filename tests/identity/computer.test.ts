@@ -46,6 +46,7 @@ vi.mock('../../src/mms/data/privateAcl', async (importOriginal) => {
 
 import {
   COMPUTER_IDENTITY_FILE,
+  COMPUTER_IDENTITY_STAGED_FILE,
   ComputerIdentity,
   computerIdOf
 } from '../../src/mms/identity/computer'
@@ -253,6 +254,54 @@ describe('reset', () => {
     expect(open(dir).identity.load()).toEqual(fresh)
     if (process.platform !== 'win32')
       expect(statSync(join(dir, COMPUTER_IDENTITY_FILE)).mode & 0o777).toBe(0o600)
+  })
+
+  // A reset is three steps: stage the new key, record its id, move the staged key into place. A stop at each step.
+  const seed = vectors.cases[1]!
+  const stage = (dir: string) => writeFileSync(join(dir, COMPUTER_IDENTITY_STAGED_FILE), keyFile(seed.seed!))
+
+  it('a record that fails leaves the old key and id as they were, and no staged key', () => {
+    const dir = profile()
+    const { identity } = open(dir)
+    const before = identity.id()
+    const failing = new ComputerIdentity({
+      profileDir: dir,
+      record: { read: () => before, write: () => { throw new Error('database is locked') } }
+    })
+    expect(failing.id()).toBe(before)
+    expect(() => failing.reset()).toThrow(/locked/)
+    expect(existsSync(join(dir, COMPUTER_IDENTITY_STAGED_FILE))).toBe(false)
+    expect(open(dir).identity.id()).toBe(before)
+  })
+
+  it('stopped after staging the new key, before its record: the next start keeps the old key and drops the staged one', () => {
+    const dir = profile()
+    const before = open(dir).identity.id()
+    stage(dir)
+    expect(open(dir).identity.load()).toEqual({ state: 'ready', computer: before })
+    expect(existsSync(join(dir, COMPUTER_IDENTITY_STAGED_FILE))).toBe(false)
+  })
+
+  it('stopped after recording the new id, before the move: the next start finishes the reset with the staged key', () => {
+    const dir = profile()
+    const first = open(dir)
+    first.identity.load()
+    const db = first.db
+    stage(dir)
+    db.database.prepare('UPDATE net_computer_identity SET computer=?').run(seed.computer)
+    const { identity } = open(dir)
+    expect(identity.load()).toEqual({ state: 'ready', computer: seed.computer })
+    expect(existsSync(join(dir, COMPUTER_IDENTITY_STAGED_FILE))).toBe(false)
+    expect(open(dir).identity.id()).toBe(seed.computer)
+  })
+
+  it('tells its listeners the new id, so live sessions start again', () => {
+    const dir = profile()
+    const { identity } = open(dir)
+    const heard: string[] = []
+    identity.onReset((computer) => void heard.push(computer))
+    const fresh = identity.reset()
+    expect(heard).toEqual([fresh.computer])
   })
 })
 

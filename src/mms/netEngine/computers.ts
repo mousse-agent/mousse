@@ -135,13 +135,16 @@ export class EngineComputers {
   conflicts(): ComputerConflict[] {
     return this.peers
       .all()
-      // Two live claims at once: the refused pairing still serves, and so does the one holding the computer. A retired
-      // or removed pairing claims nothing.
+      // Two live claims at once: the refused pairing still serves, and so does the one holding the computer, whose
+      // peer last proved it. A retired or removed pairing claims nothing.
       .filter((row) => isServingState(row.state) && row.proofRefused?.reason === 'computer_taken' && row.proofRefused.computer)
       .flatMap((row) => {
         const computer = row.proofRefused!.computer!
         const holder = this.pairingOf(computer)
         if (!holder || holder === row.localId) return []
+        // The holder's pin is a live claim only while its peer's last hello proved it: a refused one (that computer
+        // started as a new one and now says another id) claims the old id no more.
+        if (this.peers.get(holder)?.proofRefused) return []
         return [{ computer, name: this.nameOf(computer), holder, refused: row.localId, at: row.proofRefused!.at }]
       })
   }

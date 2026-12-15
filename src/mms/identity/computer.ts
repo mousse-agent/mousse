@@ -1,5 +1,5 @@
 import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, randomUUID, sign as cryptoSign, type KeyObject } from 'node:crypto'
-import { closeSync, existsSync, fsyncSync, linkSync, lstatSync, openSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
+import { closeSync, existsSync, fsyncSync, linkSync, lstatSync, openSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { atomicWriteJsonSync, fsyncDirectorySync } from '../data/AtomicFs'
@@ -22,6 +22,11 @@ import type { ComputerId } from '../../shared/ref'
  */
 export const COMPUTER_IDENTITY_DIRECTORY = 'computer-identity'
 export const COMPUTER_IDENTITY_FILE = join(COMPUTER_IDENTITY_DIRECTORY, 'key.json')
+/**
+ * A reset's new key, staged until its id is recorded (`ComputerIdentity.reset`). The next load finishes the reset when
+ * the database records the staged key's id, and discards it otherwise.
+ */
+export const COMPUTER_IDENTITY_STAGED_FILE = join(COMPUTER_IDENTITY_DIRECTORY, 'key.next.json')
 const FORMAT_VERSION = 1
 
 /**
@@ -90,7 +95,9 @@ type Loaded = { kind: 'ok'; publicKey: Buffer; privateKey: KeyObject } | { kind:
 export class ComputerIdentity {
   private readonly directory: string
   private readonly file: string
+  private readonly staged: string
   private readonly record: ComputerRecord
+  private readonly resetListeners = new Set<(computer: ComputerId) => void>()
   private current?: ComputerIdentityState
   /** The key behind a ready state. The private half never leaves this object: `sign` uses it. */
   private key?: { publicKey: Buffer; privateKey: KeyObject }
@@ -98,6 +105,7 @@ export class ComputerIdentity {
   constructor(options: { profileDir: string; record?: ComputerRecord }) {
     this.directory = join(options.profileDir, COMPUTER_IDENTITY_DIRECTORY)
     this.file = join(options.profileDir, COMPUTER_IDENTITY_FILE)
+    this.staged = join(options.profileDir, COMPUTER_IDENTITY_STAGED_FILE)
     this.record = options.record ?? netComputerRecord(options.profileDir)
   }
 
@@ -115,13 +123,14 @@ export class ComputerIdentity {
   load(): ComputerIdentityState {
     if (this.current) return this.current
     const recorded = this.record.read()
-    let loaded = this.read()
+    this.settleStaged(recorded)
+    let loaded = this.read(this.file)
     if (loaded.kind === 'absent') {
       if (recorded) return (this.current = { state: 'missing', recorded, reason: 'absent' })
-      const made = this.make(false)
+      const made = this.make()
       if (made) return made
       // Another start made the key first: its key is this computer's.
-      loaded = this.read()
+      loaded = this.read(this.file)
       if (loaded.kind === 'absent') loaded = { kind: 'unreadable' }
     }
     if (loaded.kind === 'unreadable')
@@ -152,27 +161,68 @@ export class ComputerIdentity {
     return cryptoSign(null, data, this.key.privateKey)
   }
 
-  /** Makes a new key over whatever is there and records its id: "Start as a new computer". */
+  /**
+   * "Start as a new computer": a new key in place of whatever is there, with its id recorded. Crash-safe across the key
+   * file and the database: the new key is staged first, its id recorded, and only then moved into place; a stop at any
+   * step leaves either the old key with the old id, or a staged key whose recorded id the next load finishes with.
+   * A record that fails leaves the old key and id as they were. Listeners hear the new id (live sessions start again).
+   */
   reset(): ComputerIdentityState & { state: 'ready' } {
-    return this.make(true)!
+    const { publicKey, privateKey } = generateKeyPairSync('ed25519')
+    const raw = rawPublicKey(publicKey)
+    ensurePrivateDirectory(this.directory)
+    atomicWriteJsonSync(this.staged, storedOf(raw, privateKey), { mode: 0o600 })
+    const computer = computerIdOf(raw)
+    try {
+      this.record.write(computer)
+    } catch (error) {
+      rmSync(this.staged, { force: true })
+      throw error
+    }
+    renameSync(this.staged, this.file)
+    fsyncDirectorySync(this.directory)
+    this.key = { publicKey: raw, privateKey }
+    const ready = { state: 'ready' as const, computer }
+    this.current = ready
+    for (const listener of [...this.resetListeners]) {
+      try {
+        listener(computer)
+      } catch {
+        /* Independent listeners. */
+      }
+    }
+    return ready
+  }
+
+  /** Hears each reset's new id; answers the way to stop hearing. */
+  onReset(listener: (computer: ComputerId) => void): () => void {
+    this.resetListeners.add(listener)
+    return () => this.resetListeners.delete(listener)
   }
 
   /**
-   * Writes a new key and records its id. `replace: false` creates the file only where none exists, and returns null
-   * when one appeared since it was read: a key is never written over another.
+   * A reset a stop cut short: its staged key takes the place of the old one when the database records the staged key's
+   * id (the record was the reset's commit), and is discarded otherwise (the reset never happened).
    */
-  private make(replace: boolean): (ComputerIdentityState & { state: 'ready' }) | null {
+  private settleStaged(recorded: ComputerId | null): void {
+    const staged = this.read(this.staged)
+    if (staged.kind === 'absent') return
+    if (staged.kind === 'ok' && recorded === computerIdOf(staged.publicKey)) {
+      renameSync(this.staged, this.file)
+      fsyncDirectorySync(this.directory)
+    } else rmSync(this.staged, { force: true })
+  }
+
+  /**
+   * Writes the first key and records its id. The file is created only where none exists; null when one appeared since
+   * it was read: a key is never written over another.
+   */
+  private make(): (ComputerIdentityState & { state: 'ready' }) | null {
     const { publicKey, privateKey } = generateKeyPairSync('ed25519')
     const raw = rawPublicKey(publicKey)
-    const stored: StoredIdentity = {
-      v: FORMAT_VERSION,
-      publicKey: raw.toString('base64url'),
-      privateKey: privateKey.export({ format: 'der', type: 'pkcs8' }).toString('base64url')
-    }
     // The file first: a stop before the record leaves a key the next load records, never a record with no key.
     ensurePrivateDirectory(this.directory)
-    if (replace) atomicWriteJsonSync(this.file, stored, { mode: 0o600 })
-    else if (!createExclusive(this.file, `${JSON.stringify(stored, null, 2)}\n`)) return null
+    if (!createExclusive(this.file, `${JSON.stringify(storedOf(raw, privateKey), null, 2)}\n`)) return null
     const computer = computerIdOf(raw)
     this.record.write(computer)
     this.key = { publicKey: raw, privateKey }
@@ -181,10 +231,10 @@ export class ComputerIdentity {
     return ready
   }
 
-  private read(): Loaded {
+  private read(file: string): Loaded {
     let text: string
     try {
-      text = readFileSync(this.file, 'utf8')
+      text = readFileSync(file, 'utf8')
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { kind: 'absent' }
       return { kind: 'unreadable' }
@@ -238,6 +288,14 @@ function createExclusive(file: string, text: string): boolean {
     } catch {
       // Left behind only if removing it failed; it is never read.
     }
+  }
+}
+
+function storedOf(raw: Buffer, privateKey: KeyObject): StoredIdentity {
+  return {
+    v: FORMAT_VERSION,
+    publicKey: raw.toString('base64url'),
+    privateKey: privateKey.export({ format: 'der', type: 'pkcs8' }).toString('base64url')
   }
 }
 
