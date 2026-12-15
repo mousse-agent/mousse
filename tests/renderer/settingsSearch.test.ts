@@ -370,6 +370,7 @@ describe('the search results list', () => {
   it('finds Mousse Plus and letting a phone in', () => {
     expect(searchSettings('mousse plus', PAGES, searchIndex()).map((result) => result.title)).toContain('Mousse Plus')
     expect(searchSettings('phones', PAGES, searchIndex())).toEqual([
+      { title: 'Phones on your account', section: 'connections', anchor: 'devices-account-phones' },
       { title: 'Let a device in', section: 'connections', anchor: 'let-device-in' }
     ])
   })
