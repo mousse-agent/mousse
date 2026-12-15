@@ -8,6 +8,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 - Start as a new computer also gives this computer a new network key, so pairing it again just works.
 - Pairing again with a device makes a fresh pairing, and the old one's access goes with it.
+- A thread on another computer that you read before opens at once from the copy saved here, then updates. A slow update says "Syncing…" instead of "Connecting…".
+- The app no longer freezes for seconds on long threads while the disk is busy.
 - With a connected Groups profile, you can read and send channel messages in Chats.
 - A watched browser page keeps moving after a click instead of freezing for up to ten seconds, and shows the new page after it loads.
 - A thread's shared browser pages are tabs of its side panel, next to your own pages, and opening the panel never opens a page by itself.

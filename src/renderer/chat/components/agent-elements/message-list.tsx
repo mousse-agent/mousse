@@ -48,7 +48,8 @@ import { threadOpenMemory, type ThreadOpenMemory } from "./thread-open-memory";
 import { Collapse } from "../../../components/ui/Collapse";
 import { ToolRenderer as DefaultToolRenderer } from "./tools/tool-renderer";
 import { ToolCallsGroup } from "./tools/tool-calls-group";
-import { callTitle, TurnProgressRow, useTurnProgressState, type LiveRun } from "./turn-progress";
+import { callTitle, TurnProgressRow, useTurnProgressState, type LiveRun, type ThreadSyncLine } from "./turn-progress";
+import { useThreadCatchUp } from "../../../hooks/useThreadCatchUp";
 import { ToolIcon } from "./tools/tool-icon";
 import {
   PermissionRequestRow,
@@ -2499,6 +2500,70 @@ export const MessageList = memo(function MessageList({
   }, [dispatchFollow]);
 
   const showJumpButton = !isPinned && normalizedMessages.length > 0;
+
+  // Catching up with the thread's computer (`useThreadCatchUp`): "Syncing…" on the live line when slow, and what the
+  // live thread brought arrives in one render. New turns fade in; a reader scrolled up keeps their place and the jump
+  // control says what arrived ("New reply", "3 new messages"), taking them to the first new message.
+  const catchUp = useThreadCatchUp(threadId);
+  const syncLine = useMemo<ThreadSyncLine | undefined>(
+    () => (catchUp.phase === "shown" || catchUp.phase === "leaving" ? { phase: catchUp.phase, name: catchUp.name, named: catchUp.named } : undefined),
+    [catchUp.phase, catchUp.name, catchUp.named],
+  );
+  const catching = catchUp.phase === "waiting" || catchUp.phase === "shown";
+  const syncSeenRef = useRef<Set<string> | null>(null);
+  // How far the reader was from the end while catching up, before what arrived moved it.
+  const syncDistanceRef = useRef(0);
+  const [arrived, setArrived] = useState<{ messageId: string; turnKey: string; count: number; reply: boolean } | null>(null);
+  useEffect(() => {
+    const container = chatContainerRef.current;
+    if (!catching || !container) return;
+    const measure = () => {
+      syncDistanceRef.current = container.scrollHeight - container.scrollTop - container.clientHeight;
+    };
+    measure();
+    container.addEventListener("scroll", measure, { passive: true });
+    return () => container.removeEventListener("scroll", measure);
+  }, [catching]);
+  useLayoutEffect(() => {
+    if (catching) {
+      if (!syncSeenRef.current) syncSeenRef.current = new Set(normalizedMessages.map((message) => message.id));
+      return;
+    }
+    const seen = syncSeenRef.current;
+    if (!seen) return;
+    syncSeenRef.current = null;
+    const fresh = normalizedMessages.filter((message) => !seen.has(message.id));
+    if (!fresh.length) return;
+    const freshIds = new Set(fresh.map((message) => message.id));
+    const rows = rowsRef.current;
+    if (rows) markArrived(rows, turns.map((turn, index) => ({ key: keyOfTurn(turn, index), turn })), freshIds);
+    if (syncDistanceRef.current <= ARRIVED_SCROLLED_UP_PX) return;
+    const first = fresh[0]!;
+    const index = turns.findIndex((turn) => turn.userMsg?.id === first.id || turn.assistantMsgs.some((message) => message.id === first.id));
+    if (index < 0) return;
+    setArrived({ messageId: first.id, turnKey: keyOfTurn(turns[index]!, index), count: fresh.length, reply: fresh.length === 1 && first.role === "assistant" });
+  }, [catching, normalizedMessages, turns]);
+  // At the end again, the reader has seen what arrived.
+  useEffect(() => {
+    if (isPinned) setArrived(null);
+  }, [isPinned]);
+  const jumpToArrived = useCallback(() => {
+    const target = arrived;
+    setArrived(null);
+    const container = chatContainerRef.current;
+    const rows = rowsRef.current;
+    const virtualization = virtualizationRef.current;
+    if (!target || !container || !rows || !virtualization) return;
+    dispatchFollow({ type: "navigate" });
+    const navigation = virtualization.beginNavigation();
+    void revealMessage({ turnKey: target.turnKey, messageId: target.messageId }, navigation, {
+      container,
+      rows,
+      scrollToKey: windowed ? (key, at) => virtualization.scrollToKey(key, at, navigation) : undefined,
+      onProgrammaticScroll: markProgrammaticScroll,
+    });
+  }, [arrived, windowed, dispatchFollow, markProgrammaticScroll]);
+  const jumpShown = showJumpButton || arrived !== null;
   // When the reply in progress started, as the work clock saw it (the clock is set in an effect). An open clock whose
   // prompt id left the transcript (`__starting__`, or a swapped optimistic copy) carries into the new id on render,
   // before the effect moves it, so the time never jumps back — while a previous saved turn's clock never carries over.
@@ -2581,6 +2646,7 @@ export const MessageList = memo(function MessageList({
                 rowRef={windowed ? virtualization.rowRef(turnKey) : undefined}
                 isLastTurn={isLastTurn}
                 replyActive={isLastTurn && lastTurnLive}
+                syncing={isLastTurn ? syncLine : undefined}
                 isStreaming={isLastTurn && lastTurnStreaming}
                 showPlanning={isLastTurn && showPlanning}
                 showAwaitingReply={isLastTurn && showAwaitingReply}
@@ -2611,6 +2677,11 @@ export const MessageList = memo(function MessageList({
             );
           })}
           {startingShown && <StartingTurnRow startedAt={startingStartedAt} />}
+          {!startingShown && turns.length === 0 && syncLine && (
+            <div className="turn-answer flex flex-col gap-3">
+              <TurnProgressRow messages={EMPTY_UI_MESSAGES} standalone quiet syncing={syncLine} />
+            </div>
+          )}
         </div>
         {afterTurns != null && (
           // Clear of the last turn's toolbar, which reaches into the space below the rows.
@@ -2643,16 +2714,17 @@ export const MessageList = memo(function MessageList({
     {normalizedMessages.length > 0 && (
       <button
         type="button"
-        onClick={handleJumpToLatest}
+        onClick={arrived ? jumpToArrived : handleJumpToLatest}
         data-find-ignore
-        data-hidden={showJumpButton ? undefined : "true"}
-        inert={!showJumpButton}
-        aria-hidden={!showJumpButton || undefined}
+        data-hidden={jumpShown ? undefined : "true"}
+        data-arrived={arrived ? "" : undefined}
+        inert={!jumpShown}
+        aria-hidden={!jumpShown || undefined}
         className="chat-jump absolute left-1/2 z-10 -translate-x-1/2"
       >
         {isStreaming && <span aria-hidden="true" className="chat-jump-live" />}
         <IconChevronDown className="chat-jump-icon" aria-hidden="true" />
-        <span>Go to latest</span>
+        <span>{arrived ? arrivedLabel(arrived.count, arrived.reply) : "Go to latest"}</span>
       </button>
     )}
     </div>
@@ -2661,6 +2733,32 @@ export const MessageList = memo(function MessageList({
     </ToolOpenContext.Provider>
   );
 });
+
+/** A reader further than this from the end when the live thread arrives is told what arrived, and not moved. */
+const ARRIVED_SCROLLED_UP_PX = 48;
+/** The most new turns that arrive with a stagger; later ones arrive with the last of them. */
+const ARRIVE_STAGGER_MAX = 4;
+
+/** The jump control's words for what the live thread brought while the reader was scrolled up. */
+export function arrivedLabel(count: number, reply: boolean): string {
+  return reply ? "New reply" : count === 1 ? "1 new message" : `${count} new messages`;
+}
+
+/** Turns holding a message that just arrived fade in and rise, 25ms apart (`turn-arrived` in turn-progress.css). */
+function markArrived(rows: HTMLElement, turns: Array<{ key: string; turn: Turn }>, fresh: ReadonlySet<string>): void {
+  const keys = new Set(
+    turns
+      .filter(({ turn }) => (turn.userMsg && fresh.has(turn.userMsg.id)) || turn.assistantMsgs.some((message) => fresh.has(message.id)))
+      .map(({ key }) => key),
+  );
+  let index = 0;
+  for (const element of rows.querySelectorAll<HTMLElement>("[data-turn-key]")) {
+    if (!keys.has(element.dataset.turnKey ?? "")) continue;
+    element.style.setProperty("--arrive-index", String(Math.min(index++, ARRIVE_STAGGER_MAX - 1)));
+    element.classList.add("turn-arrived");
+    element.addEventListener("animationend", () => element.classList.remove("turn-arrived"), { once: true });
+  }
+}
 
 /** The key of a finished turn's fold: the turn's key for its first part, then one per steered message. */
 function foldKey(turnKey: string, part: number): string {
@@ -2715,6 +2813,8 @@ type TurnRowProps = {
   isLastTurn: boolean;
   /** The flags below describe the reply in progress; they are false on every turn but the last. */
   replyActive: boolean;
+  /** "Syncing…" on the last turn's live line while the thread catches up (`ThreadSyncLine`); undefined otherwise. */
+  syncing?: ThreadSyncLine;
   isStreaming: boolean;
   showPlanning: boolean;
   showAwaitingReply: boolean;
@@ -2823,6 +2923,7 @@ const TurnRow = memo(function TurnRow({
   rowRef,
   isLastTurn,
   replyActive,
+  syncing,
   isStreaming,
   showPlanning,
   showAwaitingReply,
@@ -3477,13 +3578,15 @@ const TurnRow = memo(function TurnRow({
                 <TurnIdContext.Provider value={(turn.userMsg as { turnId?: string } | undefined)?.turnId}>
                   {drawn}
                 </TurnIdContext.Provider>
-                {(isTurnStreaming || liveBeforeOutput) && (
+                {(isTurnStreaming || liveBeforeOutput || syncing) && (
                   <TurnProgressRow
+                    syncing={syncing}
+                    quiet={!isTurnStreaming && !liveBeforeOutput}
                     messages={turn.assistantMsgs}
                     awaitingSubagents={isTurnStreaming && !isStreaming}
                     standalone={liveBeforeOutput || !isTurnStreaming}
-                    thought={runThought}
-                    run={liveRun}
+                    thought={isTurnStreaming || liveBeforeOutput ? runThought : undefined}
+                    run={isTurnStreaming || liveBeforeOutput ? liveRun : undefined}
                   />
                 )}
               </div>
