@@ -105,7 +105,7 @@ export class Inbox {
   listForDelegation(delegationId: string): InboxRecord[] {
     return this.db
       .statement(
-        `SELECT * FROM inbox WHERE kind = 'child_result'
+        `SELECT * FROM inbox WHERE kind = 'child_result' AND json_valid(payload)
            AND json_extract(payload, '$.delegationId') = ? ORDER BY created_at, rowid`
       )
       .all(delegationId)
