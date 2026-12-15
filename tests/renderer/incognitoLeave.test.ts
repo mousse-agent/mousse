@@ -133,14 +133,25 @@ describe('an incognito chat in the sidebar', () => {
     expect(toast()).toBeDefined()
   })
 
-  it('is gone from back and forward once left, and its toast once the service deleted it', async () => {
+  it('is gone from back and forward once left', async () => {
     await click(row('other'))
     viewArrives('other')
     const { entries } = useThreadHistoryStore.getState()
     expect(entries).not.toContain('inc')
     expect(entries.at(-1)).toBe('other')
+  })
+
+  it('keeps its toast after the service deleted it; Undo then says it is gone and opens nothing', async () => {
+    await click(row('other'))
+    viewArrives('other')
     await act(async () => { useAppStore.getState().setThreads([other, oldPrivate]) })
-    expect(toast()).toBeUndefined()
+    expect(toast()).toBeDefined()
+    // A chat purged for good: the service no longer knows it, so its take-back does not say deleted.
+    select.mockClear()
+    await click(undo())
+    expect(select).not.toHaveBeenCalled()
+    expect(useAppStore.getState().activeThreadId).toBe('other')
+    expect([...document.querySelectorAll('[role="status"]')].some((element) => element.textContent?.includes('That incognito chat is already gone'))).toBe(true)
   })
 })
 

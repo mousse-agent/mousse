@@ -24,7 +24,8 @@ function familyIds(rootId: string, threads: readonly ThreadRef[]): Set<string> {
 /**
  * Watches the window leave incognito chats: selecting another thread, or the blank new chat. The chat's row goes (the
  * sidebar lists it no longer, `withoutHiddenIncognito`), back and forward forget it, and a toast says it was deleted,
- * with Undo, which shows it again. The toast closes once the service has deleted it, or when it is shown again. A new
+ * with Undo, which shows it again; once the service has deleted it, Undo says it is gone. The toast closes when it is
+ * shown again. A new
  * chat left with Incognito on and nothing sent starts without it next time. Returns what stops it.
  */
 export function watchIncognitoLeaves(): () => void {
@@ -44,12 +45,9 @@ export function watchIncognitoLeaves(): () => void {
       shownChat = incognitoChatOf(shown, state.threads)
       return
     }
-    // A left chat the service deleted has nothing to undo.
-    for (const id of left) {
-      if (state.threads.some((thread) => thread.id === id)) continue
-      left.delete(id)
-      dismissToastByKey(incognitoLeftToastKey(id))
-    }
+    // A left chat the service deleted keeps its toast for its time: an Undo then says the chat is gone (`undoLeave`),
+    // rather than the toast going from under the pointer.
+    for (const id of left) if (!state.threads.some((thread) => thread.id === id)) left.delete(id)
     const nextShown = shownThreadId(state)
     // A chat made for a send is listed after it is shown: it is known as incognito then.
     const nextChat = incognitoChatOf(nextShown, state.threads)
