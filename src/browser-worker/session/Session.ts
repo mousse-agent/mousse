@@ -99,6 +99,8 @@ interface TabState {
   page: string
   /** Counts same-document route changes: a screenshot taken before one has no known geometry. */
   routeSeq: number
+  /** Counts main-frame commits heard for it, so an older read of its page never overrides a newer commit. */
+  commits?: number
 }
 
 interface AttachedFrameState {
@@ -219,6 +221,8 @@ export class ManagedSession {
   private lock: WorkspaceLock | null = null
   private refs: BrowserReferenceStore
   private tabs = new Map<string, TabState>()
+  /** Pages a site opened, being set up as tabs (`adoptOpened`), by page session: their commits are not missed meanwhile. */
+  private readonly adopting = new Map<string, TabState>()
   /**
    * Tabs whose page Chromium detached from the session while the page lives on (independent tabs only): still listed,
    * temporarily unavailable, and attached again (`recoverTab`). Gone only once Chromium destroyed the page.
@@ -510,7 +514,7 @@ export class ManagedSession {
     })
     cdp.on('Page.frameNavigated', (params: unknown, sessionId?: string) => {
       if (!live()) return
-      const frame = (params as { frame?: { id?: string; parentId?: string; loaderId?: string; url?: string; unreachableUrl?: string } })?.frame
+      const frame = (params as { frame?: { id?: string; parentId?: string; loaderId?: string; url?: string; urlFragment?: string; unreachableUrl?: string } })?.frame
       if (!frame) return
       if (sessionId && this.frames.has(sessionId)) {
         const child = this.frames.get(sessionId)!
@@ -524,12 +528,13 @@ export class ManagedSession {
         return
       }
       if (frame.parentId) return
-      const navigated = [...this.tabs.values()].find((entry) => entry.cdpSessionId === sessionId)
+      const navigated = [...this.tabs.values()].find((entry) => entry.cdpSessionId === sessionId) ?? (sessionId ? this.adopting.get(sessionId) : undefined)
       if (!navigated) return
+      navigated.commits = (navigated.commits ?? 0) + 1
       navigated.loaderId = frame.loaderId ?? navigated.loaderId
       navigated.frameId = frame.id ?? navigated.frameId
       // Chromium's error page is at `chrome-error://`: the tab is where it tried to go, so the person can correct it.
-      navigated.url = sanitizeUrl(frame.unreachableUrl || frame.url || navigated.url)
+      navigated.url = sanitizeUrl(frame.unreachableUrl || (frame.url ? frame.url + (frame.urlFragment ?? '') : '') || navigated.url)
       navigated.documentId = 'doc_' + randomUUID()
       navigated.page = 'doc_' + randomUUID()
       // A file picker of the page before is no longer waiting.
@@ -1542,10 +1547,25 @@ export class ManagedSession {
       frameId: '',
       routeSeq: 0
     }
+    // Its commits from here on reach it (`Page.frameNavigated`) before it is one of the session's tabs.
+    this.adopting.set(target.sessionId, tab)
     try {
       await this.enableTab(tab, this.sessionAbort.signal)
+      // What it committed before its events were on (a pop-up may load first): one read of its main frame, unless a
+      // newer commit was heard meanwhile. A failed read keeps the tab as it is.
+      const heard = tab.commits ?? 0
+      const read = await this.requireChrome().cdp.send<{ frameTree?: { frame?: { id?: string; loaderId?: string; url?: string; urlFragment?: string; unreachableUrl?: string } } }>('Page.getFrameTree', {}, { sessionId: tab.cdpSessionId, signal: this.sessionAbort.signal, timeoutMs: 5_000 }).catch(() => undefined)
+      const frame = read?.frameTree?.frame
+      if (frame && (tab.commits ?? 0) === heard) {
+        tab.frameId = frame.id ?? tab.frameId
+        tab.loaderId = frame.loaderId ?? tab.loaderId
+        const committed = sanitizeUrl(frame.unreachableUrl || (frame.url ? frame.url + (frame.urlFragment ?? '') : ''))
+        if (committed) tab.url = committed
+      }
     } catch {
       return
+    } finally {
+      if (this.adopting.get(target.sessionId) === tab) this.adopting.delete(target.sessionId)
     }
     // It closed, or the browser did, while it was being set up.
     if (this.closed || this.closing || this.marked.get(target.sessionId) !== target) return

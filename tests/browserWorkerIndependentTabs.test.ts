@@ -185,6 +185,8 @@ describe.skipIf(!chrome.ok)('a browser with independent tabs, on real Chromium',
     const listed = await until(() => call<{ tabs: Tab[] }>('tabs.list', { sessionId }), (value) => value.tabs.length === 3)
     const popup = listed.tabs.find((tab) => tab.id !== a && tab.id !== b)!
     expect(popup.controlLeaseId).toBe(bTab.controlLeaseId)
+    // Listed at the address it loaded, even when it committed before its tab was set up.
+    await until(async () => (await call<{ tabs: Array<{ id: string; url: string }> }>('tabs.list', { sessionId })).tabs.find((tab) => tab.id === popup.id)?.url, (url) => url === `${origin}/b?popup`)
     expect(await call('tabs.close', { sessionId, tabId: popup.id })).toEqual({ closed: true })
     expect(await ids(sessionId)).toEqual([a, b])
 
