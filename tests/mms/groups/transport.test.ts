@@ -52,7 +52,7 @@ afterEach(() => {
 })
 
 describe('profile child transport', () => {
-  it('shares one handshake, accepts split frames and matches coalesced out-of-order answers', async () => {
+  it('shares one handshake, accepts split frames and sends one request at a time', async () => {
     const { child, groups, start, changed } = setup()
     const first = groups.call('groups.list', {})
     const next = groups.call('groups.send', send)
@@ -60,14 +60,11 @@ describe('profile child transport', () => {
     expect(child.requests).toEqual([{ id: 1, op: 'hello', input: { version: 1 } }])
     for (const byte of hello) child.receive(Buffer.from([byte]))
     await Promise.resolve()
-    expect(child.requests.slice(1)).toEqual([
-      { id: 2, op: 'groups.list', input: {} },
-      { id: 3, op: 'groups.send', input: send }
-    ])
-    child.receive(
-      Buffer.concat([frame({ re: 3, result: receipt }), frame({ re: 2, result: page })])
-    )
+    expect(child.requests.slice(1)).toEqual([{ id: 2, op: 'groups.list', input: {} }])
+    child.receive(frame({ re: 2, result: page }))
     await expect(first).resolves.toEqual(page)
+    expect(child.requests.slice(2)).toEqual([{ id: 3, op: 'groups.send', input: send }])
+    child.receive(frame({ re: 3, result: receipt }))
     await expect(next).resolves.toEqual(receipt)
     expect(changed).toHaveBeenCalledOnce()
     await expect(groups.call('groups.info', { groupId: send.groupId })).rejects.toMatchObject({
@@ -79,6 +76,55 @@ describe('profile child transport', () => {
     expect(child.kill).toHaveBeenCalledOnce()
     await expect(groups.call('groups.list', {})).rejects.toMatchObject({ code: 'unavailable' })
     expect(start).toHaveBeenCalledOnce()
+  })
+  it('starts each deadline when the sequential child receives the call', async () => {
+    vi.useFakeTimers()
+    const { child, groups } = setup()
+    const first = groups.call('groups.list', {})
+    const next = groups.call('groups.send', send)
+    const settled = Promise.allSettled([first, next])
+    child.receive(hello)
+    await vi.advanceTimersByTimeAsync(20000)
+    const beforeReply = child.requests.length
+    child.receive(frame({ re: 2, result: page }))
+    await vi.advanceTimersByTimeAsync(20000)
+    child.receive(frame({ re: 3, result: receipt }))
+    expect(await settled).toEqual([
+      { status: 'fulfilled', value: page },
+      { status: 'fulfilled', value: receipt }
+    ])
+    expect(beforeReply).toBe(2)
+    expect(child.kill).not.toHaveBeenCalled()
+    await groups.close()
+  })
+  it('rejects a coalesced reply for a send that has not been dispatched', async () => {
+    const { child, groups } = setup()
+    const results = Promise.allSettled([
+      groups.call('groups.list', {}),
+      groups.call('groups.send', send)
+    ])
+    child.receive(hello)
+    await Promise.resolve()
+    child.receive(
+      Buffer.concat([frame({ re: 2, result: page }), frame({ re: 3, result: receipt })])
+    )
+    expect((await results).every((r) => r.status === 'rejected')).toBe(true)
+    expect(child.requests).toHaveLength(2)
+    expect(child.kill).toHaveBeenCalledOnce()
+  })
+  it('bounds the live queue and rejects every waiter on a stalled first request', async () => {
+    vi.useFakeTimers()
+    const { child, groups } = setup()
+    const results = Promise.allSettled(
+      Array.from({ length: 8 }, () => groups.call('groups.list', {}))
+    )
+    child.receive(hello)
+    await Promise.resolve()
+    await expect(groups.call('groups.list', {})).rejects.toMatchObject({ code: 'busy' })
+    await vi.advanceTimersByTimeAsync(35000)
+    expect((await results).every((r) => r.status === 'rejected')).toBe(true)
+    expect(child.requests).toHaveLength(2)
+    expect(child.kill).toHaveBeenCalledOnce()
   })
   it('retiring one profile during hello never closes another or sends queued work', async () => {
     const first = new Child()

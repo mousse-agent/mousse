@@ -39,15 +39,19 @@ function hello(value: unknown): value is { version: 1; capabilities: GroupMethod
 }
 
 type Pending = {
+  id: number
+  write: () => void
   accept: (result: unknown) => void
   reject: (error: DomainRpcError) => void
-  timer: NodeJS.Timeout
 }
 
 // All request IDs and callbacks belong to one process, including its handshake.
 class Session {
   private readonly replies = new Replies()
-  private readonly pending = new Map<number, Pending>()
+  // GroupService bounds all outstanding calls (including handshake waiters).
+  // Only the first queued call can have a live deadline and receive a reply.
+  private readonly queue: Pending[] = []
+  private timer?: NodeJS.Timeout
   private next = 1
   private readonly ready: Promise<{ capabilities: GroupMethod[] }>
   private stopped = false
@@ -106,20 +110,28 @@ class Session {
     }
     const id = this.next++
     return new Promise<T>((resolve, reject) => {
-      this.pending.set(id, {
-        timer: setTimeout(this.stop, op === 'hello' ? 5000 : 35000),
+      this.queue.push({
+        id,
+        write: () => this.child.stdin.write(command(id, op, input)),
         accept(value) {
           if (!valid(value)) throw failure()
           resolve(value)
         },
         reject
       })
-      try {
-        this.child.stdin.write(command(id, op, input))
-      } catch {
-        this.stop()
-      }
+      this.dispatch()
     })
+  }
+
+  private dispatch() {
+    const request = this.queue[0]
+    if (this.stopped || this.timer || !request) return
+    this.timer = setTimeout(this.stop, request.id === 1 ? 5000 : 35000)
+    try {
+      request.write()
+    } catch {
+      this.stop()
+    }
   }
 
   private receive(value: unknown) {
@@ -131,25 +143,26 @@ class Session {
       typeof value.re !== 'number'
     )
       throw failure()
-    const request = this.pending.get(value.re)
-    if (!request) throw failure()
+    const request = this.queue[0]
+    if (!this.timer || !request || request.id !== value.re) throw failure()
     if ('result' in value) request.accept(value.result)
     else if ('error' in value && typeof value.error === 'string' && errors.has(value.error))
       request.reject(failure(value.error))
     else throw failure()
-    clearTimeout(request.timer)
-    this.pending.delete(value.re)
+    clearTimeout(this.timer)
+    this.timer = undefined
+    this.queue.shift()
     if (value.re === 1 && 'error' in value) this.stop()
+    // Finish parsing this batch before another ID becomes eligible for a reply.
+    else if (this.queue.length) queueMicrotask(() => this.dispatch())
   }
 
   private retire() {
     if (this.stopped) return
     this.stopped = true
-    for (const request of this.pending.values()) {
-      clearTimeout(request.timer)
-      request.reject(failure())
-    }
-    this.pending.clear()
+    clearTimeout(this.timer)
+    for (const request of this.queue) request.reject(failure())
+    this.queue.length = 0
     this.invalidate()
   }
 
