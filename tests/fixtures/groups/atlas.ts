@@ -47,7 +47,7 @@ export function atlas() {
   const notify = new Set<() => void>()
   const update = (id: string, expected: string) => {
     const g = source(id)
-    if (g.revision !== expected) throw { code: 'revision_conflict' }
+    if (g.revision !== expected) throw { code: 'stale_revision' }
     g.revision = (BigInt(expected) + 1n).toString()
     return { revision: g.revision }
   }
@@ -62,14 +62,16 @@ export function atlas() {
     'groups.channels.info': async ({ groupId, channelId }) => {
       const g = source(groupId)
       const c = g.channels.find((item) => item.channelId === channelId)
-      if (!c) throw { code: 'forbidden' }
+      if (!c) throw { code: 'access_denied' }
       const key = groupId + '/' + channelId
       return structuredClone({
         ...c,
         groupId,
         revision: g.revision,
-        ...(channels.get(key) ?? { memberIds: [], botIds: [] }),
-        canManage: g.role !== 'member',
+        ...(c.isGeneral
+          ? { memberIds: g.members.map((m) => m.memberId), botIds: g.bots.map((b) => b.botId) }
+          : channels.get(key)!),
+        canManage: !c.isGeneral && g.role !== 'member',
         adminsOnly: posting.has(key),
         muted: muted.has(key)
       })

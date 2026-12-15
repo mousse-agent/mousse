@@ -1,4 +1,4 @@
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 import { atlas } from '../fixtures/groups/atlas'
 import { useGroupsStore, validName } from '../../src/renderer/stores/groupsStore'
 
@@ -42,6 +42,107 @@ it('forgets a revoked selection, then closes a removed Group', async () => {
   await state().refresh()
   expect(state().view).toBeNull()
   expect(state().groups).toEqual([])
+})
+
+it('invalidates a denied selection immediately and recovers only the authorized general channel', async () => {
+  const api = atlas()
+  state().activate('access')
+  await state().connect('access', api)
+  await state().open('atlas', 'design', 'access')
+  const getChannel = api['groups.channels.info']
+  api['groups.channels.info'] = async (input) => {
+    if (input.channelId === 'design') {
+      api.group.channels = api.group.channels.filter((c) => c.isGeneral)
+      throw { code: 'access_denied' }
+    }
+    return getChannel(input)
+  }
+  const pending = state().refresh()
+  expect(state().view).toBeNull()
+  expect(state().panel).toBeNull()
+  await pending
+  expect(state().view?.channel.isGeneral).toBe(true)
+  expect(state().groups[0].channels.map((c) => c.name)).toEqual(['general'])
+})
+
+it('rejects a mixed-revision view and never applies a stale edit to a newly selected channel', async () => {
+  const api = atlas()
+  state().activate('newer')
+  await state().connect('newer', api)
+  await state().open('atlas', 'design')
+  const old = state().view!
+  api.group.revision = '9007199254740994'
+  await state().open('atlas', 'general')
+  expect(state().view?.channel.revision).toBe(api.group.revision)
+  await state().save(old, { kind: 'posting', adminsOnly: true })
+  expect(
+    (await api['groups.channels.info']({ groupId: 'atlas', channelId: 'design' })).adminsOnly
+  ).toBe(false)
+  expect(state().view?.channel.isGeneral).toBe(true)
+})
+
+it.each([
+  'duplicate member',
+  'duplicate bot',
+  'duplicate channel',
+  'duplicate grant',
+  'wrong role',
+  'unknown bot owner',
+  'renamed channel',
+  'changed scope',
+  'narrow general',
+  'editable general',
+  'wrong general name'
+])('rejects an inconsistent projection: %s', async (problem) => {
+  const api = atlas()
+  state().activate('invalid')
+  await state().connect('invalid', api)
+  const g = api.group
+  if (problem === 'duplicate member') g.members.push(g.members[1])
+  if (problem === 'duplicate bot') g.bots.push(g.bots[0])
+  if (problem === 'duplicate channel') g.channels.push(g.channels[0])
+  if (problem === 'wrong role') g.members[0].role = 'member'
+  if (problem === 'unknown bot owner') g.bots[0].ownerMemberId = 'unknown'
+  const info = api['groups.channels.info']
+  api['groups.channels.info'] = async (input) => {
+    const c = await info(input)
+    if (problem === 'duplicate grant') c.botIds.push('notes')
+    if (problem === 'renamed channel') c.name = 'other'
+    if (problem === 'changed scope') c.isGeneral = true
+    if (problem === 'narrow general') c.memberIds.pop()
+    if (problem === 'editable general') c.canManage = true
+    if (problem === 'wrong general name') c.name = 'private'
+    return c
+  }
+  await state().open('atlas', problem.includes('general') ? 'general' : 'design', 'access')
+  expect(state().view).toBeNull()
+  expect(state().panel).toBeNull()
+})
+
+it('rejects duplicate Groups across pages', async () => {
+  const api = atlas()
+  api['groups.list'] = async ({ cursor }) => ({
+    groups: [api.group],
+    next: cursor ? undefined : 'page2'
+  })
+  state().activate('pages')
+  await state().connect('pages', api)
+  expect(state().groups).toEqual([])
+  expect(state().error).toBeTruthy()
+})
+
+it('rejects another member’s bot removal even when invoked outside the panel', async () => {
+  const api = atlas()
+  api.group.role = api.group.members[0].role = 'member'
+  api.group.members[1].role = 'owner'
+  const remove = vi.spyOn(api, 'groups.bots')
+  state().activate('member')
+  await state().connect('member', api)
+  await state().open('atlas', 'general')
+  const current = state().view!
+  expect(current.group.role).toBe('member')
+  await state().save(current, { kind: 'bot.remove', botId: 'build' })
+  expect(remove).not.toHaveBeenCalled()
 })
 
 it('drops an old session even after switching back to the same profile', async () => {

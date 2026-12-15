@@ -47,9 +47,25 @@ export function orderedChannels(group: GroupSummary) {
   )
 }
 
-const denied = () => Object.assign(new Error(), { code: 'forbidden' })
-const stale = () => Object.assign(new Error(), { code: 'revision_conflict' })
+const denied = () => Object.assign(new Error(), { code: 'access_denied' })
+const stale = () => Object.assign(new Error(), { code: 'stale_revision' })
 const codeOf = (error: unknown) => (error as { code?: string } | null)?.code
+
+function uniqueIds(ids: string[]) {
+  const set = new Set(ids)
+  if (set.size !== ids.length || ids.some((id) => typeof id !== 'string' || !id)) throw new Error()
+  return set
+}
+
+function checkSummary(group: GroupSummary) {
+  uniqueIds(group.channels.map((c) => c.channelId))
+  if (
+    !['owner', 'admin', 'member'].includes(group.role) ||
+    group.channels.filter((c) => c.isGeneral).length !== 1 ||
+    group.channels.some((c) => (c.isGeneral ? c.name !== 'general' : !validName(c.name, true)))
+  )
+    throw new Error()
+}
 
 async function details(
   api: GroupsAdapter,
@@ -65,23 +81,45 @@ async function details(
     group.groupId !== groupId ||
     channel.groupId !== groupId ||
     channel.channelId !== channelId ||
-    group.myMemberId !== myMemberId ||
-    !group.members.some((m) => m.memberId === myMemberId)
+    group.myMemberId !== myMemberId
   )
-    throw denied()
+    throw new Error()
   if (revision !== group.revision || revision !== channel.revision) throw stale()
-  const current = group.channels.find((c) => c.channelId === channelId)
-  if (!current || current.isGeneral !== channel.isGeneral) throw denied()
-  const memberIds = group.members.map((m) => m.memberId)
-  const botIds = group.bots.map((b) => b.botId)
-  if (channel.isGeneral)
-    return { group, channel: { ...channel, canManage: false, memberIds, botIds } }
+  // A malformed snapshot is never a reason to fall back to another channel.
+  checkSummary(group)
+  const listed = new Map(summary.channels.map((c) => [c.channelId, c]))
+  const current = listed.get(channelId)
   if (
-    !channel.memberIds.includes(myMemberId) ||
-    channel.memberIds.some((id) => !memberIds.includes(id)) ||
-    channel.botIds.some((id) => !botIds.includes(id))
+    !current ||
+    current.name !== channel.name ||
+    current.isGeneral !== channel.isGeneral ||
+    typeof channel.canManage !== 'boolean' ||
+    listed.size !== group.channels.length ||
+    group.channels.some((c) => listed.get(c.channelId)?.name !== c.name) ||
+    group.name !== summary.name ||
+    group.role !== summary.role ||
+    group.members.find((m) => m.memberId === myMemberId)?.role !== group.role ||
+    group.membersCanAddChannels !== summary.membersCanAddChannels ||
+    group.membersCanInvite !== summary.membersCanInvite
   )
-    throw denied()
+    throw new Error()
+
+  const members = uniqueIds(group.members.map((m) => m.memberId))
+  const bots = uniqueIds(group.bots.map((b) => b.botId))
+  const people = uniqueIds(channel.memberIds)
+  const agents = uniqueIds(channel.botIds)
+  if (
+    !people.has(myMemberId) ||
+    group.bots.some((b) => !members.has(b.ownerMemberId)) ||
+    channel.memberIds.some((id) => !members.has(id)) ||
+    channel.botIds.some((id) => !bots.has(id))
+  )
+    throw new Error()
+  if (channel.isGeneral) {
+    if (channel.canManage || people.size !== members.size || agents.size !== bots.size)
+      throw new Error()
+    return { group, channel: { ...channel, memberIds: [...members], botIds: [...bots] } }
+  }
   return { group, channel }
 }
 
@@ -223,6 +261,8 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
           if (cursor && seen.has(cursor)) throw stale()
           if (cursor) seen.add(cursor)
         } while (cursor)
+        uniqueIds(rows.map((g) => g.groupId))
+        rows.forEach(checkSummary)
         groups = rows
         set({ groups })
       } catch {
@@ -237,7 +277,7 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
         return
       }
     }
-    if (!target) return
+    if (!target || !get().target) return
     const group = groups.find((g) => g.groupId === target.groupId)
     const selected = group?.channels.find((c) => c.channelId === target.channelId)
     const channel = selected ?? group?.channels.find((c) => c.isGeneral)
@@ -250,19 +290,29 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
       set({ panel: null, target: { groupId: group.groupId, channelId: channel.channelId } })
     try {
       const view = await details(port, group, channel.channelId)
-      if (token !== read) return
+      if (token !== read || !get().target) return
       prefs().last.set(group.groupId, channel.channelId)
       set({ view })
     } catch (error) {
-      if (token !== read) return
+      if (token !== read || !get().target) return
       set({ view: null, panel: null })
-      if (retry && codeOf(error) === 'revision_conflict') return load(target, true, false)
+      const code = codeOf(error)
+      if (retry && (code === 'stale_revision' || code === 'revision_conflict'))
+        return load(target, true, false)
+      if (retry && !channel.isGeneral && (code === 'access_denied' || code === 'forbidden')) {
+        // The restricted channel may be gone while membership remains.
+        const general = group.channels.find((c) => c.isGeneral)
+        if (general) {
+          const fallback = { groupId: group.groupId, channelId: general.channelId }
+          set({ target: fallback, groups: groups.filter((g) => g.groupId !== group.groupId) })
+          return load(fallback, true, false)
+        }
+      }
       set({
         target: null,
         groups: groups.filter((g) => g.groupId !== target.groupId),
         error: 'Could not open this channel. Refresh Groups.'
       })
-      if (retry && codeOf(error) === 'forbidden') await load(null, true, false)
     }
   }
   return {
@@ -290,6 +340,7 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
       const editing = panel === 'create' || panel === 'access' || panel === 'manage'
       set({
         online: api.online(),
+        groups: [],
         view: null,
         panel: editing ? null : panel,
         error: editing ? 'Group changed. Review the latest details before editing again.' : null
@@ -302,8 +353,11 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
     async open(groupId, channelId, panel = null) {
       const group = get().groups.find((g) => g.groupId === groupId)
       if (!group || !api) return
+      const remembered = prefs().last.get(groupId)
       const id =
-        channelId ?? prefs().last.get(groupId) ?? group.channels.find((c) => c.isGeneral)?.channelId
+        channelId ??
+        group.channels.find((c) => c.channelId === remembered)?.channelId ??
+        group.channels.find((c) => c.isGeneral)?.channelId
       if (!id) return
       navigation++
       expand(groupId, true)
@@ -316,7 +370,8 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
     },
     leave() {
       navigation++
-      read++
+      // A pending list must still finish after leaving Chats. Its detail read
+      // is fenced by the target as well as the read generation.
       set({ view: null, target: null, panel: null, error: null, busy: false })
     },
     async save(view, change) {
@@ -351,7 +406,7 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
             error: 'Group changed. Review the latest details before editing again.'
           })
           await load(get().target, true)
-        } else if (code === 'invalid_params' || code === 'name_unavailable') {
+        } else if (code === 'invalid_params' || code === 'name_unavailable' || code === 'limit') {
           set({
             error:
               code === 'name_unavailable'
