@@ -61,7 +61,15 @@ export function ProfileSwitcher({ onSwitched, variant = 'sidebar' }: ProfileSwit
   const withAccount = withPlus || legacyAvailable
   const account = useMousseId(!withPlus && legacyAvailable)
   const plusLinked = withPlus && !!plusAccount.plus?.linked
-  const plusPending = withPlus && !plusLinked && !!plusAccount.plus?.link
+  // A sign-in stops waiting at its code's expiry, as in Settings, without waiting for the helper to say so.
+  const linkExpiresAt = withPlus && !plusLinked && plusAccount.plus?.link ? plusAccount.plus.link.expiresAt * 1000 : undefined
+  const [, setExpiryTick] = useState(0)
+  useEffect(() => {
+    if (!linkExpiresAt) return
+    const timer = setTimeout(() => setExpiryTick((tick) => tick + 1), Math.max(0, linkExpiresAt - Date.now()) + 50)
+    return () => clearTimeout(timer)
+  }, [linkExpiresAt])
+  const plusPending = linkExpiresAt !== undefined && (linkExpiresAt === 0 || linkExpiresAt > Date.now())
   const signedIn = withPlus ? plusLinked : withAccount && mousseIdSignedIn(account.plus)
   const accountName = withPlus ? plusAccountName(plusAccount.plus) : mousseIdName(account.plus)
   const accountPending = withPlus ? plusPending : !!account.pending

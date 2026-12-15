@@ -122,4 +122,25 @@ describe('the profile footer with Mousse Plus', () => {
     await render()
     expect(trigger().querySelector('strong')?.textContent).toBe('Mousse Plus')
   })
+
+  it('offers Sign in with Mousse Plus again once the pending link expires, and a click starts a new sign-in', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    try {
+      const expiresAt = Math.floor(Date.now() / 1000) + 60
+      plus = { configured: true, linked: false, link: { userCode: 'C', verifyUrl: 'https://plus.test/link', expiresAt, browserUrl: 'https://dash.mousse.work/link/r/h' } }
+      await act(async () => root.render(createElement(ProfileSwitcher, { onSwitched: () => undefined })))
+      for (let i = 0; i < 6; i++) await act(async () => vi.advanceTimersByTime(0))
+      expect(trigger().querySelector('strong')?.textContent).toBe('Signing in…')
+      await act(async () => vi.advanceTimersByTime(61_000))
+      expect(trigger().querySelector('strong')?.textContent).toBe('Sign in')
+      await act(async () => trigger().click())
+      for (let i = 0; i < 6; i++) await act(async () => vi.advanceTimersByTime(0))
+      expect(accountRows()[0]).toBe('Sign in with Mousse Plus')
+      await act(async () => row('Sign in with Mousse Plus')!.click())
+      for (let i = 0; i < 6; i++) await act(async () => vi.advanceTimersByTime(0))
+      expect(request.mock.calls.filter(([method]) => method === 'netEngine.plus.signIn')).toHaveLength(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

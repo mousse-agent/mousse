@@ -45,7 +45,7 @@ let root: Root
 let entries: InstanceSnapshot[]
 let net: unknown
 let plus: unknown
-/** The networking engine's status (`netEngine.status`); undefined: a build without it answers nothing. */
+/** The networking engine's status (`netEngine.status`); undefined: networking off, so no Plus. */
 let engine: unknown
 let requests: string[]
 const created = vi.fn()
@@ -106,7 +106,8 @@ function bridge(options: { openFolder?: Project | null } = {}) {
     platformRequest: {
       request: async (method: string) => {
         requests.push(method)
-        if (method === 'netEngine.status' && engine) return engine
+        // A build without Plus answers with networking off.
+        if (method === 'netEngine.status') return engine ?? { enabled: false, on: false, helper: { state: 'stopped' }, devices: [], approvals: [] }
         if (method === 'netEngine.plus.signIn') return { userCode: 'C', verifyUrl: 'https://plus.test/link', expiresAt: 0, browserUrl: 'https://dash.mousse.work/link/r/h#v=x' }
         if (method === 'net.status') return net
         if (method === 'net.plus.status') return plus
@@ -721,5 +722,27 @@ describe('Your phone with Mousse Plus', () => {
     expect(document.body.textContent).toContain('Linked to ada@example.com')
     expect(button('Manage in dashboard')).toBeTruthy()
     expect(document.body.textContent).not.toContain('Mousse ID')
+  })
+
+  it('never shows the Mousse ID sign-in while the helper status is unread or its read failed', async () => {
+    // A build that still has Mousse ID, where the helper does not answer: the phone page stays on Plus.
+    engine = undefined
+    let answer: (value: unknown) => void = () => undefined
+    const mousse = window.mousse as unknown as { platformRequest: { request: (method: string, params?: unknown) => Promise<unknown> } }
+    const base = mousse.platformRequest.request
+    let statusReads = 0
+    mousse.platformRequest.request = async (method, params) => {
+      if (method !== 'netEngine.status') return base(method, params)
+      statusReads++
+      // The first read fails; the next one waits.
+      if (statusReads === 1) throw new Error('helper not answering')
+      return new Promise((resolve) => { answer = resolve })
+    }
+    await mount()
+    await toPage('Use Mousse on your phone')
+    expect(document.body.textContent).not.toContain('Mousse ID')
+    expect(rowOf('This computer')).toBeNull()
+    expect(button('Pair phone')?.disabled).toBe(false)
+    void answer
   })
 })

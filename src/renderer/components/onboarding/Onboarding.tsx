@@ -23,7 +23,6 @@ import { mousseIdSignedIn, useMousseId, useMousseIdAvailable } from '../../store
 import type { NetEngineStatus } from '../../../shared/netEngine/local'
 import { EnginePlusGroup } from '../netEngine/EnginePlusGroup'
 import { useEngineStatus } from '../netEngine/useEngineStatus'
-import { usePlusAccount } from '../netEngine/usePlusAccount'
 import { MousseLogoOutline } from '../MousseLogoOutline'
 import { SignInDialog } from '../providers/SignInDialog'
 import { CommandBox } from '../providers/parts'
@@ -117,9 +116,10 @@ function Onboarding() {
   const projectId = useOnboarding((state) => state.projectId)
   const project = useAppStore((state) => state.projects.find((entry) => entry.id === projectId))
   // The phone page needs Mousse Plus, or in a build without it the legacy Mousse ID (not off in Labs).
-  const plusAccount = usePlusAccount()
+  const engine = useEngineStatus()
+  const plusAvailable = !!(engine.status?.on && engine.status.plus?.configured)
   const legacyPhone = useMousseIdAvailable()
-  const phone = plusAccount.available || legacyPhone
+  const phone = plusAvailable || legacyPhone
   const providers = useProviderSnapshots(DEVICE_SCOPE)
   const anyReady = providers.snapshots?.some(ready)
   const [signIn, setSignIn] = useState<{ operationId: string; name: string; retry: () => Promise<void> }>()
@@ -198,7 +198,7 @@ function Onboarding() {
               <ConnectSection providers={providers} guided={experience === 'guided'} onSignIn={startSignIn} />
             )}
             {(step === 'project' || step === 'quick') && <ProjectSection project={project} experience={experience} />}
-            {step === 'phone' && <PhoneSection />}
+            {step === 'phone' && <PhoneSection status={engine.status} read={engine.read} legacy={legacyPhone} />}
             {last && !anyReady && (
               <p className="onb-needs">
                 To start chatting,{' '}
@@ -489,11 +489,14 @@ function ProjectSection({ project, experience }: { project: Project | undefined;
   )
 }
 
-/** The phone page: Mousse Plus when this build has it, else the legacy Mousse ID. */
-function PhoneSection() {
-  const { status, read } = useEngineStatus()
+/**
+ * The phone page: Mousse Plus when this build has it, else the legacy Mousse ID. `status` is the setup's own read of
+ * the helper: Mousse ID shows only once that read says there is no Plus, never while it is pending or after it failed.
+ */
+function PhoneSection({ status, read, legacy }: { status?: NetEngineStatus; read: () => void; legacy: boolean }) {
   if (status?.on && status.plus?.configured) return <PlusPhoneSection status={status} read={read} />
-  return <MousseIdPhoneSection />
+  if (status && legacy) return <MousseIdPhoneSection />
+  return <PlusPhoneSection read={read} />
 }
 
 /** The Pair phone row: the shortcut to device pairing in Settings. */
@@ -520,14 +523,14 @@ function PairPhoneRow() {
  * The optional Mousse Plus sign-in, the same card as at the top of Settings → Devices, and the shortcut to device
  * pairing. Start chatting does not wait for it; a sign-in in progress finishes on its own.
  */
-function PlusPhoneSection({ status, read }: { status: NetEngineStatus; read: () => void }) {
+function PlusPhoneSection({ status, read }: { status?: NetEngineStatus; read: () => void }) {
   return (
     <section className="onb-section" aria-label="Use Mousse on your phone">
       <SectionHead title="Use Mousse on your phone">
         Sign in to Mousse Plus to reach this computer from your phone, or pair it directly. You can also do this later in
         Settings → Devices.
       </SectionHead>
-      <EnginePlusGroup status={status} read={read} />
+      {status && <EnginePlusGroup status={status} read={read} />}
       <SettingsGroup className="onb-group">
         <PairPhoneRow />
       </SettingsGroup>
