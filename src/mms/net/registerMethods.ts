@@ -18,6 +18,7 @@ import { validateUpdateThere, type UpdateThereParams } from '../updates/askUpdat
 import { AppError } from '../../shared/errors'
 import { isPermissionMode } from '../../shared/permissionMode'
 import { DomainHandlerRegistry, DomainRpcError, domainObject } from '../protocol/domainRegistry'
+import { KEYS } from '../../shared/bridge/refDeclarations'
 
 export interface NetLocalService {
   request(method: NetLocalMethod, params: Record<string, unknown>): unknown | Promise<unknown>
@@ -370,7 +371,7 @@ export function registerEditorTunnelMethods(
   // A connection's tunnels also end with its lifetime signal, which aborts when its profile binding changes.
   for (const method of EDITOR_TUNNEL_LOCAL_METHODS)
     registry.register({
-      method,
+      method, refs: KEYS,
       scope: 'profile',
       capability: NET_LOCAL_CAPABILITY,
       requiredCapabilities: [NET_LOCAL_CAPABILITY],
@@ -447,7 +448,7 @@ export function registerNetMethods(
 ): void {
   for (const method of NET_LOCAL_METHODS)
     registry.register({
-      method,
+      method, refs: KEYS,
       scope: 'profile',
       capability: NET_LOCAL_CAPABILITY,
       requiredCapabilities: [NET_LOCAL_CAPABILITY],

@@ -1,3 +1,5 @@
+> Historical: Mousse ID was removed. This note describes it as it was; Mousse Plus replaces it.
+
 # Mousse: shared collaboration with explicit agent requests
 
 Planning baseline: September 22, 2026. Inspected `mousse-agent/mousse`, default branch `master`, commit `0db2721a6244db53208db27d540767ed4aa5c764`.

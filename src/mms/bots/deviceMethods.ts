@@ -11,6 +11,7 @@ import { assertLocalCaller } from './localCallers'
 import { BotDefinitionError, isBotId } from './definitions/BotDefinitionStore'
 import type { BotDeviceAccessStore } from './definitions/BotDeviceAccessStore'
 import type { BotOfferAccessStore } from './definitions/BotOfferAccessStore'
+import { BOT_METHODS } from '../../shared/bots/personal/methodTable'
 
 /** What About's Devices row reads and changes, for one profile. */
 export interface BotDevicesSource {
@@ -72,7 +73,7 @@ export function registerBotDeviceMethods(
 ): void {
   for (const method of localBotMethods('devices'))
     domains.register({
-      method,
+      method, refs: BOT_METHODS[method].refs,
       scope: 'profile',
       capability: localBotMethod(method).capability,
       validate: (params) => validate(method, params),

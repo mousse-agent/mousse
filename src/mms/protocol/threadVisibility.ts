@@ -1,6 +1,7 @@
 import type { Project, Thread, ThreadActivitySnapshot } from '../../shared/types'
 import { isLocalOnlyThread, visibleThreads } from '../../shared/threadLineage'
 import { withProjectOrigin } from '../sourceControl/projectOrigin'
+import { otherComputersSee, type ThreadSharingSource } from '../data/localOnlyThreads'
 import type { RemoteListsPort } from './remoteListsPort'
 import type { ProtocolClientType, DaemonProtocolEvent, ThreadRowEventData } from './types'
 
@@ -25,13 +26,18 @@ export function connectionIsLocal(connection: { readonly clientType?: ProtocolCl
   return connection?.clientType === 'gui' || connection?.clientType === 'cli'
 }
 
-/** `threads` without the private ones unless the caller is on this computer. */
-export function withoutLocalOnlyFor<T extends Pick<Thread, 'localOnly' | 'lineage'>>(
+/**
+ * `threads` without the private ones unless the caller is on this computer. `see` is the store's own check
+ * (`otherComputersSee`), which also finds a private root in the trash; without it only `inventory` is looked in.
+ */
+export function withoutLocalOnlyFor<T extends Pick<Thread, 'id' | 'localOnly' | 'lineage'>>(
   connection: { readonly clientType?: ProtocolClientType } | undefined,
   threads: readonly T[],
-  inventory: readonly Pick<Thread, 'id' | 'localOnly'>[] = threads as unknown as readonly Pick<Thread, 'id' | 'localOnly'>[]
+  inventory: readonly Pick<Thread, 'id' | 'localOnly'>[] = threads as unknown as readonly Pick<Thread, 'id' | 'localOnly'>[],
+  see?: (threadId: string, row?: Partial<Thread>) => boolean
 ): T[] {
-  return connectionIsLocal(connection) ? [...threads] : threads.filter((thread) => !isLocalOnlyThread(thread, inventory))
+  if (connectionIsLocal(connection)) return [...threads]
+  return threads.filter((thread) => !isLocalOnlyThread(thread, inventory) && (!see || see(thread.id, thread)))
 }
 
 /** `threads` without a personal bot's threads (`Thread.botOwned`): no client lists them; the bot's chat shows them. */
@@ -47,16 +53,17 @@ export function withoutBotThreads<T extends Pick<Thread, 'botOwned'>>(threads: r
 export function visibleThreadsFor(
   connection: { readonly clientType?: ProtocolClientType } | undefined,
   threads: readonly Thread[],
-  inventory: readonly Thread[] = threads
+  inventory: readonly Thread[] = threads,
+  see?: (threadId: string, row?: Partial<Thread>) => boolean
 ): Thread[] {
-  const shared = withoutLocalOnlyFor(connection, withoutBotThreads(threads), inventory)
+  const shared = withoutLocalOnlyFor(connection, withoutBotThreads(threads), inventory, see)
   return connectionSeesSubagents(connection) ? shared : visibleThreads(shared, inventory)
 }
 
 /** What a handler knows of its caller: who it is, and the merged lists of the profile it runs in. */
 export interface ListedContext {
   readonly connection?: { readonly clientType?: ProtocolClientType }
-  readonly mms?: { readonly remoteLists?: RemoteListsPort }
+  readonly mms?: { readonly remoteLists?: RemoteListsPort; readonly threads?: ThreadSharingSource }
 }
 
 /**
@@ -74,7 +81,8 @@ export function listedThreadsFor(
   scope?: { projectId: string | null },
   options: { otherComputers?: boolean } = {}
 ): Thread[] {
-  const local = visibleThreadsFor(ctx.connection, threads, inventory)
+  const store = ctx.mms?.threads
+  const local = visibleThreadsFor(ctx.connection, threads, inventory, store && !connectionIsLocal(ctx.connection) ? otherComputersSee(store) : undefined)
   const type = ctx.connection?.clientType
   if (type !== 'gui' && !(type === 'cli' && options.otherComputers)) return local
   const remote = ctx.mms?.remoteLists?.threads(scope)

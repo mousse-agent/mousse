@@ -13,7 +13,7 @@ import type { NetStartOverCheck } from '../../src/shared/net/local'
 /**
  * Start over sets this computer's network folder aside so it can join or start other devices. It is
  * allowed when this computer was removed, when no other device holds an unexpired pass in its list,
- * or when its own pass lapsed past renewal; refused while it hosts a Space, is signed in to Mousse ID,
+ * or when its own pass lapsed past renewal; refused while it hosts a Space,
  * or other devices still rely on its list.
  */
 const cleanups: Array<() => Promise<void> | void> = []

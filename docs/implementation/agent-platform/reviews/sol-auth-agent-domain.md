@@ -1,3 +1,5 @@
+> Historical: Mousse ID was removed. This note describes it as it was; Mousse Plus replaces it.
+
 # Sol review: Mousse ID authentication and Agent definition domain
 
 ## Reviewed range

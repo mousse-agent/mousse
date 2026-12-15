@@ -1,3 +1,5 @@
+> Historical: Mousse ID was removed. This note describes it as it was; Mousse Plus replaces it.
+
 # Sol review: MCP, Skills, and integration lifecycle bridge
 
 ## Reviewed range

@@ -141,9 +141,9 @@ import { THREAD_RESULT_MAX_CHARS } from '../run/mcp/appTools/thread'
 import { buildRemovedSubagentView, buildSubagentView } from '../run/delegation/subagentView'
 import { connectionIsLocal, listedProjectsFor, listedThreadsFor } from './threadVisibility'
 import { routeSummary } from '../../shared/harness/modelRoute'
-import { localOnlyThreadIds, threadFolderIsLocalOnly } from '../data/localOnlyThreads'
+import { otherComputersSee } from '../data/localOnlyThreads'
 import { threadFolderGoesForGood } from '../data/expiredThreads'
-import { isLocalOnlyThread, isSideChatThread } from '../../shared/threadLineage'
+import { isSideChatThread } from '../../shared/threadLineage'
 import { isQualifiedId, parseQualifiedId } from '../../shared/threadRef'
 import { archiveBusyMessage } from '../../shared/archiveBlockers'
 import { unqualifyRoutedParams } from '../../shared/bridge/routedIds'
@@ -260,9 +260,8 @@ export interface HandlerContext {
 /** A map keyed by thread id, without private threads unless the caller is on this computer. */
 function withoutLocalOnlyKeys<T>(ctx: HandlerContext, byThread: Record<string, T>): Record<string, T> {
   if (connectionIsLocal(ctx.connection)) return byThread
-  const hidden = localOnlyThreadIds(ctx.mms.threads.listAllThreads())
-  if (!hidden.size) return byThread
-  return Object.fromEntries(Object.entries(byThread).filter(([threadId]) => !hidden.has(threadId)))
+  const see = otherComputersSee(ctx.mms.threads)
+  return Object.fromEntries(Object.entries(byThread).filter(([threadId]) => see(threadId)))
 }
 
 interface DraftCheckoutChoice {
@@ -1432,7 +1431,7 @@ function pullRequestThreadService(ctx: HandlerContext): PullRequestThreadService
     projects: ctx.mms.projects,
     threads: ctx.mms.threads,
     // Another device is never told a private thread works on a pull request.
-    ...(connectionIsLocal(ctx.connection) ? {} : { hidden: (thread: Thread) => isLocalOnlyThread(thread, ctx.mms.threads.listAllThreads()) }),
+    ...(connectionIsLocal(ctx.connection) ? {} : { hidden: (thread: Thread) => !otherComputersSee(ctx.mms.threads)(thread.id, thread) }),
     // A failed start's thread goes through the one delete; with unpublished work it stays in Archived.
     trashThread: (threadId) => ctx.mms.deleteThreadForGood(threadId, { human: false, discard: false, internal: true }),
     // Like `threads.create`: a new thread starts on the model last used.
@@ -2875,10 +2874,9 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         ctx.mms.getProfileHomeDir()
       )
       // Another device never learns a private thread's name or project from a reference to it.
-      if (candidate.kind === 'thread' && !connectionIsLocal(ctx.connection) && candidate.threadId) {
-        const thread = ctx.mms.threads.getThread(candidate.threadId)
-        if (thread && isLocalOnlyThread(thread, ctx.mms.threads.listAllThreads())) return { reference: null }
-      }
+      // It answers as for an id that isn't there: a private thread, one below it, or a personal bot's.
+      if (candidate.kind === 'thread' && !connectionIsLocal(ctx.connection) && candidate.threadId && !otherComputersSee(ctx.mms.threads)(candidate.threadId))
+        return { reference: null }
       return { reference: resolver.resolve(candidate) }
     }
     case 'projects.open': {
@@ -3065,7 +3063,9 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const threadId = asString(p.threadId, 'threadId', 256)
       // A thread being deleted is not found; until its delete is done (purged), that delete may still put it back (`deleting`).
       const state = ctx.mms.threads.lifecycleStore.get(threadId)?.state
-      if (state && state !== 'active') throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId, ...(state !== 'purged' ? { deleting: true } : {}) })
+      // Another device hears it only of a thread it could see: a private one answers as one never there.
+      const told = state !== 'purged' && (connectionIsLocal(ctx.connection) || otherComputersSee(ctx.mms.threads)(threadId))
+      if (state && state !== 'active') throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId, ...(told ? { deleting: true } : {}) })
       const thread = ctx.mms.threads.getThread(threadId)
       if (!thread) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
       return { thread }
@@ -3245,12 +3245,12 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       // through its parent's Lineage, not as a result of its own.
       // A computer asked by another of the user's computers reads the transcripts of its newest threads only,
       // so a search typed on one computer is bounded work on the others.
-      const hidden = connectionIsLocal(ctx.connection) ? undefined : localOnlyThreadIds(ctx.mms.threads.listAllThreads())
+      const see = connectionIsLocal(ctx.connection) ? undefined : otherComputersSee(ctx.mms.threads)
       // A personal bot's threads are its chat, never a thread result (`Thread.botOwned`). Archived threads are found too.
       const results = await ctx.mms.threads.searchThreadsAsync(query, limit, {
         hideSubagents: true,
         includeArchived: true,
-        allow: (thread: Thread) => !thread.botOwned && !hidden?.has(thread.id),
+        allow: (thread: Thread) => !thread.botOwned && (!see || see(thread.id, thread)),
         ...(ctx.connection?.clientType === 'bridge' ? { maxMessageThreads: ROUTED_SEARCH_MESSAGE_THREADS } : {}),
         ...(perThread ? { perThread } : {}),
         ...(titlesOnly ? { titlesOnly } : {})
@@ -6859,14 +6859,17 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
     }
     case 'threads.inventory': {
       const p = isObject(params) ? params : {}
-      const migrationDiagnostics = ctx.mms.threads.refreshLegacyTrash()
+      const local = connectionIsLocal(ctx.connection)
+      const see = otherComputersSee(ctx.mms.threads)
+      // Another device hears of a blocked legacy trash entry only for a thread it may see; one that names no thread is
+      // about the trash itself.
+      const migrationDiagnostics = ctx.mms.threads.refreshLegacyTrash().filter((entry) => local || !entry.threadId || see(entry.threadId))
       const store = ctx.mms.threads.lifecycleStore
       if (p.threadId === undefined) {
         // Another device is never told a private thread is in the trash. A thread its expiry deleted, or is
         // deleting, is never in Recently deleted for anyone, nor is an incognito chat.
         const lifecycles = store.list().filter((record) =>
-          !record.purge?.expired && !threadFolderGoesForGood(record.location) &&
-          (connectionIsLocal(ctx.connection) || !threadFolderIsLocalOnly(record.location, true)))
+          !record.purge?.expired && !threadFolderGoesForGood(record.location) && (local || see(record.taskId)))
         const taskNames: Record<string, string> = {}
         for (const record of lifecycles) {
           try {
@@ -6885,10 +6888,13 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         }
       }
       const threadId = asString(p.threadId, 'threadId', 256)
-      if (!store.get(threadId)) {
+      // A thread another device may not see answers as one that isn't here.
+      const hidden = !local && !see(threadId)
+      if (hidden || !store.get(threadId)) {
         if (migrationDiagnostics.some((entry) => !entry.threadId || entry.threadId === threadId)) {
           return { lifecycle: null, inventory: null, migrationDiagnostics }
         }
+        if (hidden) throw new Error(`Thread not found: ${threadId}`)
         ctx.mms.threads.getThreadDir(threadId)
       }
       const lifecycle = store.require(threadId)
@@ -6976,8 +6982,8 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const usage = await ctx.mms.storageUsage.measure({ refresh: asOptionalBoolean(p.refresh, 'refresh') === true })
       if (connectionIsLocal(ctx.connection)) return usage
       // Another device sees a private thread's space only as unattributed, never its name.
-      const hidden = localOnlyThreadIds(ctx.mms.threads.listAllThreads())
-      if (!hidden.size) return usage
+      const see = otherComputersSee(ctx.mms.threads)
+      const hidden = { has: (threadId: string) => !see(threadId) }
       return {
         ...usage,
         entries: usage.entries.map((entry) => {

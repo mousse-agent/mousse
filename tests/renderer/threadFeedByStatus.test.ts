@@ -152,16 +152,27 @@ describe('Group by status', () => {
     expect(useAppStore.getState().threadFeedWorkingOpen).toBe(true)
   })
 
-  it('gives most of the height to the open Working section while a thread in it is open, and to the list otherwise', async () => {
+  it('gives most of the height to a crowded open Working section while a thread in it is open, and to the list otherwise', async () => {
     await show({ byStatus: true })
     const sidebarFocus = () => host.querySelector('[data-mousse="sidebar"]')!.getAttribute('data-section-focus')
     // Closed, the Working section takes no share to give.
     act(() => useAppStore.setState({ activeThreadId: 'build' }))
     expect(sidebarFocus()).toBeNull()
+    // Open but showing every thread at rest, there is nothing to resize for.
     act(() => workingToggle().click())
-    expect(sidebarFocus()).toBe('working')
-    act(() => useAppStore.setState({ activeThreadId: 'fix' }))
-    expect(sidebarFocus()).toBe('list')
+    expect(sidebarFocus()).toBeNull()
+    // More threads than it shows at rest: the open thread's section takes the height.
+    const rowsHeight = vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains('threads-sidebar-working-scroll') ? window.innerHeight : 0
+    })
+    try {
+      act(() => { window.dispatchEvent(new Event('resize')) })
+      expect(sidebarFocus()).toBe('working')
+      act(() => useAppStore.setState({ activeThreadId: 'fix' }))
+      expect(sidebarFocus()).toBe('list')
+    } finally {
+      rowsHeight.mockRestore()
+    }
   })
 
   it('moves a thread back up to its place in the list once its work ends', async () => {

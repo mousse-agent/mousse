@@ -1,3 +1,5 @@
+> Historical: Mousse ID was removed. This note describes it as it was; Mousse Plus replaces it.
+
 # Channel and control awaited shutdown
 
 This checkpoint adds a permanent, awaited shutdown path for one profile's channel and Mousse ID/control work. Ordinary disconnect/stop UI behavior stays reversible. Profile archive/removal integration remains root work; this does not close P04.

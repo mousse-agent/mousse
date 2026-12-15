@@ -1,3 +1,5 @@
+> Historical: Mousse ID was removed. This note describes it as it was; Mousse Plus replaces it.
+
 # Hosted device invitation rejection and recovery
 
 I reproduced the one-hour Devices invitation failure with native Mousse ID head

@@ -1,7 +1,9 @@
 import {
   BOT_EVENT_REFS,
+  jobPaths,
   KEYS,
   ROUTED_EVENT_REFS,
+  SCHEDULER_STATUS,
   type EventRefFields,
   type EventRefs
 } from '../../shared/bridge/refDeclarations'
@@ -9,8 +11,6 @@ import type { ProtocolConnectionEventType, ProtocolEventType } from './types'
 
 /** Read by the bot rule (`BOT_KEY_RULE`): records that name bots and their threads. */
 const BOT_RULE: EventRefFields = Object.freeze<EventRefFields>({ keys: 'bot' })
-/** The bots a scheduled job (`ScheduledJob`) names, in a list of jobs. */
-const SCHEDULED_JOB_BOTS = ['jobs[].bot.botId', 'jobs[].heldTo.botId', 'jobs[].draft.botId', 'jobs[].draft.who.botId']
 
 /**
  * The reference fields of every event a daemon raises to its clients (`EventRing.push`) and of every event it sends one
@@ -86,8 +86,8 @@ export const PROTOCOL_EVENT_REFS = Object.freeze({
   'bots.tell': BOT_RULE,
   // ---------------------------------------------------------------- automations
   // Every job: its bot (`bot`, `heldTo`), and a draft's id, its bot and the manager's thread.
-  'scheduled.updated': { keys: 'routed', jobs: ['jobs[].id', 'jobs[].draft.draftId'], bots: SCHEDULED_JOB_BOTS, threads: ['jobs[].draft.managerThreadId'] },
-  'scheduled.status': { keys: 'routed', jobs: ['status.activeJobId', 'status.activeJobIds[]'] },
+  'scheduled.updated': { keys: 'routed', ...jobPaths('jobs[]') },
+  'scheduled.status': { keys: 'routed', ...SCHEDULER_STATUS },
   'scheduled.runEnded': { keys: 'routed', jobs: ['jobId'] },
   // ---------------------------------------------------------------- the computer and the app
   'net.updated': KEYS,

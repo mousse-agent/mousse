@@ -31,7 +31,7 @@ it('delivers 5 MiB through actual MMS with awaited backpressure, no audience lea
   })
   const chunk = 'x'.repeat(32 * 1024),
     count = 160
-  main.domains.register({
+  main.domains.register({ refs: 'none',
     method: 'fixture.display',
     scope: 'profile',
     capability: 'net.v1',
@@ -46,7 +46,7 @@ it('delivers 5 MiB through actual MMS with awaited backpressure, no audience lea
       return { sent: flushed }
     }
   })
-  main.domains.register({
+  main.domains.register({ refs: 'none',
     method: 'fixture.captureDisplay',
     scope: 'profile',
     requiredCapabilities: ['net.v1'],

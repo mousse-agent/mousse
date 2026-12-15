@@ -79,7 +79,7 @@ describe('which devices work on threads', () => {
     const laptop = await join(await inviteText(a), 'laptop')
     expect((await device(laptop.node)).caps).toEqual([...COMPUTER_NODE_CAPABILITIES])
 
-    // A Mousse ID approval carries the kind of the request.
+    // An approved request carries the kind of the request.
     const phone = await join(
       a.runtime().enrollment.issueNodeInvite({ name: 'pocket', kind: 'phone' }).text,
       'pocket'

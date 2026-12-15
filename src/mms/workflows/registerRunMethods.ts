@@ -5,6 +5,8 @@ import type { ApprovalService } from '../execution/ApprovalService'
 import { DomainHandlerRegistry, DomainRpcError } from '../protocol/domainRegistry'
 import { decodeWorkflowRunCursor, validateWorkflowRunParams } from './runDomainValidation'
 import { boundWorkflowRunResponse, workflowRunEventView, workflowRunSummary, workflowRunView, WORKFLOW_RUN_VIEW_LIMITS } from './runView'
+import { KEYS } from '../../shared/bridge/refDeclarations'
+import { routedRefsOr } from '../../shared/bridge/routed'
 
 type RunOwner = { profileId: string; deferExecution?: boolean }
 export interface WorkflowRunDomainRuntime extends Pick<WorkflowRuntimePort, 'get' | 'list' | 'trace' | 'pause' | 'cancel'> {
@@ -33,7 +35,7 @@ function assertOwner(snapshot: WorkflowRunSnapshot, profileId: string, runId?: s
 /** Kept separate from definition CRUD so execution is advertised only after host composition. */
 export function registerWorkflowRunMethods(domains: DomainHandlerRegistry, servicesForProfile: (profileId: string) => WorkflowRunDomainServices | Promise<WorkflowRunDomainServices>): void {
   for (const method of WORKFLOW_RUN_METHODS) domains.register({
-    method, scope: 'profile', capability: WORKFLOW_RUN_CAPABILITY, requiredCapabilities: [WORKFLOW_RUN_CAPABILITY],
+    method, refs: routedRefsOr(method, KEYS), scope: 'profile', capability: WORKFLOW_RUN_CAPABILITY, requiredCapabilities: [WORKFLOW_RUN_CAPABILITY],
     validate: (value) => validateWorkflowRunParams(method, value),
     async handle(context, params, binding) {
       const profileId = binding!.profileId

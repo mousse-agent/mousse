@@ -7,6 +7,7 @@ import {
   type SpaceArchiveParams
 } from '../../../shared/spaces/archive'
 import { DomainHandlerRegistry, domainObject } from '../../protocol/domainRegistry'
+import { KEYS } from '../../../shared/bridge/refDeclarations'
 export interface SpaceArchiveLocalPort {
   request<K extends SpaceArchiveMethod>(
     method: K,
@@ -93,7 +94,7 @@ export function registerSpaceArchiveMethods(
 ): void {
   for (const method of SPACE_ARCHIVE_METHODS)
     registry.register({
-      method,
+      method, refs: KEYS,
       scope: 'profile',
       capability: 'net.v1',
       requiredCapabilities: ['net.v1'],

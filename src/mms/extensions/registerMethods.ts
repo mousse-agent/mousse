@@ -27,6 +27,7 @@ import { ExtensionSecretError, type ExtensionSecrets } from './extensionSecrets'
 import { ExtensionStoreError, type ExtensionStateStore } from './ExtensionStateStore'
 import { ExtensionTrustError } from './trust'
 import { isBotId } from '../../shared/bots/personal/remoteFiles'
+import { KEYS, type MethodRefs } from '../../shared/bridge/refDeclarations'
 
 export const EXTENSIONS_CAPABILITY = 'extensions.v1'
 
@@ -216,6 +217,19 @@ async function mediaView(services: ExtensionDomainServices, extensionId: string,
   return { ...(iconDataUrl ? { iconDataUrl } : {}), screenshots }
 }
 
+/** Extensions, with the bots each is connected to (`connectedBotIds`). */
+const LIST_REFS: MethodRefs = { keys: 'routed', result: { bots: ['extensions[].connectedBotIds[]'] } }
+/** One extension's connections: the projects it is turned on or off in, the threads it is muted in, the bots it serves. */
+const CONNECTIONS_REFS: MethodRefs = {
+  keys: 'routed',
+  result: { threads: ['mutedThreadIds[]'], projects: ['projectOverrides[].projectId'], bots: ['bots[].botId'] }
+}
+/** A change of one connection (a project, a thread or a bot), answered with all of them. */
+const SET_CONNECTION_REFS: MethodRefs = { ...CONNECTIONS_REFS, params: { threads: ['threadId'], projects: ['projectId'], bots: ['botId'] } }
+
+/** One `extensions.*` method as `registerExtensionMethods` registers it: its references are declared, as every domain method's. */
+export type ExtensionMethodHandler<P> = { method: string; refs: MethodRefs; write?: boolean; validate: (params: unknown) => P; handle: (services: ExtensionDomainServices, params: P, context: HandlerContext) => Promise<unknown> }
+
 export function registerExtensionMethods(domains: DomainHandlerRegistry, domainFor: (profileId: string) => Promise<ExtensionDomainServices | undefined>): void {
   const bound = async (binding: { profileId: string } | undefined): Promise<ExtensionDomainServices> => {
     if (!binding) throw new DomainRpcError('profile_required', 'Extensions need a profile')
@@ -223,10 +237,11 @@ export function registerExtensionMethods(domains: DomainHandlerRegistry, domainF
     if (!services) throw new DomainRpcError('extensions_unavailable', 'Extensions are not available in this profile.')
     return services
   }
-  type Handler<P> = { method: string; write?: boolean; validate: (params: unknown) => P; handle: (services: ExtensionDomainServices, params: P, context: HandlerContext) => Promise<unknown> }
+  type Handler<P> = ExtensionMethodHandler<P>
   const register = <P>(handler: Handler<P>): void => {
     domains.register({
       method: handler.method,
+      refs: handler.refs,
       scope: 'profile',
       capability: EXTENSIONS_CAPABILITY,
       validate: handler.validate,
@@ -238,16 +253,18 @@ export function registerExtensionMethods(domains: DomainHandlerRegistry, domainF
           refusal(error)
         }
       }
-    } as Parameters<DomainHandlerRegistry['register']>[0])
+    })
   }
 
   register({
     method: 'extensions.list',
+    refs: LIST_REFS,
     validate: (params) => domainObject(params ?? {}, ['profileId']),
     handle: (services) => listView(services)
   })
   register({
     method: 'extensions.catalog',
+    refs: KEYS,
     validate: (params) => {
       const p = domainObject(params ?? {}, ['profileId', 'registryId', 'query', 'cursor'])
       return { registryId: text(p.registryId, 'registryId', { optional: true }), query: text(p.query, 'query', { optional: true, max: 200 }), cursor: text(p.cursor, 'cursor', { optional: true, max: 64 }) }
@@ -256,6 +273,7 @@ export function registerExtensionMethods(domains: DomainHandlerRegistry, domainF
   })
   register({
     method: 'extensions.media',
+    refs: KEYS,
     validate: (params) => {
       const p = domainObject(params, ['profileId', 'extensionId', 'registryId'])
       return { extensionId: extensionId(p.extensionId), registryId: text(p.registryId, 'registryId', { optional: true }) }
@@ -264,6 +282,7 @@ export function registerExtensionMethods(domains: DomainHandlerRegistry, domainF
   })
   register({
     method: 'extensions.syncCatalog',
+    refs: KEYS,
     write: true,
     validate: (params) => ({ registryId: text(domainObject(params ?? {}, ['profileId', 'registryId']).registryId, 'registryId', { optional: true }) }),
     handle: async (services, params) => {
@@ -277,12 +296,14 @@ export function registerExtensionMethods(domains: DomainHandlerRegistry, domainF
   })
   register({
     method: 'extensions.inspectLocal',
+    refs: KEYS,
     write: true,
     validate: (params) => ({ path: text(domainObject(params, ['profileId', 'path']).path, 'path')! }),
     handle: (services, params) => services.installer.inspectLocalPackage(params.path)
   })
   register({
     method: 'extensions.install',
+    refs: KEYS,
     write: true,
     validate: (params): ExtensionInstallRequest => {
       const p = domainObject(params, ['profileId', 'source', 'registryId', 'extensionId', 'version', 'approvedAuthority', 'path', 'expectedSha256', 'developerOverride'])
@@ -302,6 +323,7 @@ export function registerExtensionMethods(domains: DomainHandlerRegistry, domainF
   })
   register({
     method: 'extensions.update',
+    refs: KEYS,
     write: true,
     validate: (params) => {
       const p = domainObject(params, ['profileId', 'extensionId', 'expectedGeneration', 'approvedAuthority', 'expectedSha256'])
@@ -313,6 +335,7 @@ export function registerExtensionMethods(domains: DomainHandlerRegistry, domainF
   })
   register({
     method: 'extensions.setEnabled',
+    refs: KEYS,
     write: true,
     validate: (params) => {
       const p = domainObject(params, ['profileId', 'extensionId', 'expectedGeneration', 'enabled'])
@@ -322,6 +345,7 @@ export function registerExtensionMethods(domains: DomainHandlerRegistry, domainF
   })
   register({
     method: 'extensions.rollback',
+    refs: KEYS,
     write: true,
     validate: (params) => {
       const p = domainObject(params, ['profileId', 'extensionId', 'expectedGeneration'])
@@ -331,6 +355,7 @@ export function registerExtensionMethods(domains: DomainHandlerRegistry, domainF
   })
   register({
     method: 'extensions.uninstall',
+    refs: KEYS,
     write: true,
     validate: (params) => {
       const p = domainObject(params, ['profileId', 'extensionId', 'expectedGeneration', 'removeData'])
@@ -340,6 +365,7 @@ export function registerExtensionMethods(domains: DomainHandlerRegistry, domainF
   })
   register({
     method: 'extensions.addRegistry',
+    refs: KEYS,
     write: true,
     validate: (params) => {
       const p = domainObject(params, ['profileId', 'name', 'catalogUrl', 'signatureUrl', 'publicKeys'])
@@ -363,6 +389,7 @@ export function registerExtensionMethods(domains: DomainHandlerRegistry, domainF
   })
   register({
     method: 'extensions.removeRegistry',
+    refs: KEYS,
     write: true,
     validate: (params) => ({ registryId: text(domainObject(params, ['profileId', 'registryId']).registryId, 'registryId')! }),
     handle: async (services, params) => {
@@ -373,11 +400,13 @@ export function registerExtensionMethods(domains: DomainHandlerRegistry, domainF
   })
   register({
     method: 'extensions.connections',
+    refs: CONNECTIONS_REFS,
     validate: (params) => ({ extensionId: extensionId(domainObject(params, ['profileId', 'extensionId']).extensionId) }),
     handle: (services, params) => connectionsView(services, requireRecord(services, params.extensionId))
   })
   register({
     method: 'extensions.setConnection',
+    refs: SET_CONNECTION_REFS,
     write: true,
     validate: (params) => {
       const p = domainObject(params, ['profileId', 'extensionId', 'kind', 'threadPolicy', 'projectId', 'enabled', 'threadId', 'muted', 'botId', 'connected'])
@@ -438,11 +467,13 @@ export function registerExtensionMethods(domains: DomainHandlerRegistry, domainF
   })
   register({
     method: 'extensions.settings',
+    refs: KEYS,
     validate: (params) => ({ extensionId: extensionId(domainObject(params, ['profileId', 'extensionId']).extensionId) }),
     handle: (services, params) => settingsView(services, requireRecord(services, params.extensionId))
   })
   register({
     method: 'extensions.updateSettings',
+    refs: KEYS,
     write: true,
     validate: (params) => {
       const p = domainObject(params, ['profileId', 'extensionId', 'values'])
@@ -466,6 +497,7 @@ export function registerExtensionMethods(domains: DomainHandlerRegistry, domainF
   })
   register({
     method: 'extensions.setSecret',
+    refs: KEYS,
     write: true,
     validate: (params) => {
       const p = domainObject(params, ['profileId', 'extensionId', 'slot', 'value'])
@@ -481,6 +513,7 @@ export function registerExtensionMethods(domains: DomainHandlerRegistry, domainF
   })
   register({
     method: 'extensions.deleteSecret',
+    refs: KEYS,
     write: true,
     validate: (params) => {
       const p = domainObject(params, ['profileId', 'extensionId', 'slot'])

@@ -31,7 +31,7 @@ it('lists a device approved as a phone with kind phone and every device invited 
     invite: plain.invite,
     name: 'laptop'
   })) as { node: string }
-  // `bridge.invite` cannot name a kind; only an approved Mousse ID request records one.
+  // `bridge.invite` cannot name a kind; only `bridge.setKind` or an approved request records one.
   const asked = (await a.request('bridge.invite', { kind: 'phone' })) as { invite: string }
   const claimed = (await service().request('bridge.join', {
     invite: asked.invite,
