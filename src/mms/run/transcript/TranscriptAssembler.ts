@@ -417,8 +417,9 @@ export class TranscriptAssembler {
           this.endStream(messageId)
           this.hooks.updateMessage(updated)
           this.hooks.emitUpdated(updated)
-          // Saved with the turn's next timed save, not on its own: a busy turn ends dozens of tool calls, and a save
-          // each held the service for the disk's flush every time. The turn's end still saves at once.
+          // Saved with the turn's next timed save (started 500 ms on, finished when the database worker answers), not on
+          // its own: a busy turn ends dozens of tool calls, and a save each held the service for the disk's flush every
+          // time. The turn's end still saves at once.
           this.hooks.persist(false)
         }
         this.state.activeToolCallMessageIds.delete(event.callId)

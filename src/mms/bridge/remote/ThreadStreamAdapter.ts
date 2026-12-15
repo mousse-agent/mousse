@@ -594,8 +594,14 @@ export class ThreadStreamAdapter {
         thread.spec.kind === 'thread' &&
         thread.spec.subject === threadId
       ) {
-        // Records still waiting to be stored count: the head covers everything the thread has said.
-        this.flushBatch(thread)
+        // Records still waiting to be stored count: the head covers everything the thread has said. A flush that fails
+        // has dropped them, so the stream ends, as a failed timed flush ends it.
+        try {
+          this.flushBatch(thread)
+        } catch (error) {
+          this.failThread(thread, error)
+          throw error
+        }
         const head = this.options.store.head(thread.stream)
         return { stream: thread.stream, ...head }
       }
