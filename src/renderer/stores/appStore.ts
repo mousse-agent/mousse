@@ -1075,6 +1075,19 @@ function scheduleDraftWorkspaceSave(state: AppState): void {
   if (draftSaveTimer === null) draftSaveTimer = setTimeout(flushPersonalWorkspaceSave, DRAFT_PERSIST_THROTTLE_MS)
 }
 
+/** The composer drafts of incognito chats (issue #3164) and of new chats with Incognito on: kept only in memory. */
+function unsavedIncognitoDrafts(state: AppState): ReadonlySet<string> {
+  const keys = new Set<string>()
+  for (const [key, workspace] of Object.entries(state.composerWorkspaceDrafts)) if (workspace?.incognito) keys.add(key)
+  for (const thread of state.threads) if (thread.incognito) keys.add(thread.id)
+  return keys
+}
+
+function withoutKeys<T>(entries: Record<string, T>, keys: ReadonlySet<string>): Record<string, T> {
+  if (!Object.keys(entries).some((key) => keys.has(key))) return entries
+  return Object.fromEntries(Object.entries(entries).filter(([key]) => !keys.has(key)))
+}
+
 function savePersonalWorkspace(state: AppState): void {
   if (draftSaveTimer !== null) {
     clearTimeout(draftSaveTimer)
@@ -1083,8 +1096,14 @@ function savePersonalWorkspace(state: AppState): void {
   draftSaveState = null
   if (typeof window === 'undefined') return
   try {
-    // Open edits are saved without their images, which could be too large for this storage.
-    const workspace = Object.fromEntries(personalWorkspaceKeys.map((key) => [key, key === 'queueEditDrafts' ? queueEditDraftsForStorage(state.queueEditDrafts) : state[key]]))
+    // Open edits are saved without their images, which could be too large for this storage. What is typed in an
+    // incognito chat, or a new chat with Incognito on, is never saved (`unsavedIncognitoDrafts`).
+    const incognito = unsavedIncognitoDrafts(state)
+    const workspace = Object.fromEntries(personalWorkspaceKeys.map((key) => [key,
+      key === 'queueEditDrafts' ? queueEditDraftsForStorage(state.queueEditDrafts)
+        : key === 'composerDrafts' ? withoutKeys(state.composerDrafts, incognito)
+          : key === 'composerReferences' ? withoutKeys(state.composerReferences, incognito)
+            : state[key]]))
     // The panel fields at the top level belong to the thread on screen at the time of the write.
     const active = state.activeThreadId
     const panelThreadId = active && (hasThreadPanel(state) || state.panelByThread[active]) ? active : null

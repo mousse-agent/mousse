@@ -76,8 +76,8 @@ export function watchIncognitoLeaves(): () => void {
 }
 
 /**
- * A new chat (an empty thread or the blank composer) left with Incognito on and nothing sent: its draft goes back to
- * what it was, so the next New chat there starts without Incognito.
+ * A new chat (an empty thread or the blank composer) left with Incognito on and nothing sent: what was typed goes, as
+ * its placeholder says, and its draft goes back to what it was, so the next New chat there starts without Incognito.
  */
 function resetUnsentIncognito(threadId: string | null): void {
   const state = useAppStore.getState()
@@ -86,7 +86,19 @@ function resetUnsentIncognito(threadId: string | null): void {
   const thread = threadId ? state.threads.find((entry) => entry.id === threadId) : undefined
   // The chat's own thread keeps what it is.
   if (thread?.incognito) return
+  discardTyped(threadId)
   state.setComposerWorkspaceDraft(threadId, workspaceWithIncognito(draft, false))
+  // The composer gives back text typed just before a switch by keyboard once it has drawn the next chat, after this.
+  setTimeout(() => {
+    const now = useAppStore.getState()
+    if (shownThreadId(now) !== threadId && !now.composerWorkspaceDrafts[threadId ?? '__blank__']?.incognito) discardTyped(threadId)
+  }, 0)
+}
+
+function discardTyped(threadId: string | null): void {
+  const state = useAppStore.getState()
+  state.clearComposerDraft(threadId)
+  state.clearComposerReferences(threadId)
 }
 
 function forgetInHistory(ids: ReadonlySet<string>): void {

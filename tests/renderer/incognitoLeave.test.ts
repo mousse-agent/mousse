@@ -28,7 +28,7 @@ const incognito = thread('inc', 'Quick question', { localOnly: true, incognito: 
 const other = thread('other', 'Fix the build')
 const oldPrivate = thread('priv', 'Kept private', { localOnly: true })
 
-const appKeys = ['projects', 'threads', 'threadActivity', 'activeThreadId', 'openingThreadId', 'threadsSidebarView', 'sidebarMode', 'messages', 'transcriptPending', 'composerWorkspaceDrafts'] as const
+const appKeys = ['projects', 'threads', 'threadActivity', 'activeThreadId', 'openingThreadId', 'threadsSidebarView', 'sidebarMode', 'messages', 'transcriptPending', 'composerWorkspaceDrafts', 'composerDrafts', 'composerReferences'] as const
 const appOriginal = Object.fromEntries(appKeys.map((key) => [key, useAppStore.getInitialState()[key]]))
 
 let root: Root
@@ -171,6 +171,65 @@ describe('a new chat left with Incognito on and nothing sent', () => {
     await act(async () => { useAppStore.setState({ activeThreadId: null, composerWorkspaceDrafts: { __blank__: workspaceWithIncognito(blank, true) } }) })
     await click(row('other'))
     expect(useAppStore.getState().composerWorkspaceDrafts.__blank__).toEqual(blank)
+  })
+
+  // A new chat made by New chat is an empty thread: its unsent text titles a row of its own, unless Incognito is on.
+  const empty = thread('empty', 'New Chat', { startedAt: undefined })
+  const typeInto = async (incognitoOn: boolean) => {
+    const { workspaceWithIncognito } = await import('../../src/renderer/lib/newThread')
+    const blank = { projectId: undefined, worktreeEnabled: false }
+    await act(async () => {
+      useAppStore.setState({
+        threads: [incognito, other, oldPrivate, empty], activeThreadId: 'empty',
+        composerDrafts: { empty: 'secret plans' }, composerReferences: {},
+        composerWorkspaceDrafts: { empty: workspaceWithIncognito(blank, incognitoOn) }
+      })
+    })
+  }
+
+  it('is not listed by what is typed in it; an ordinary new chat is', async () => {
+    await typeInto(false)
+    expect(row('empty')?.textContent).toContain('secret plans')
+    await typeInto(true)
+    expect(row('empty')).toBeNull()
+  })
+
+  it('loses what was typed when it is left', async () => {
+    await typeInto(true)
+    await click(row('other'))
+    expect(useAppStore.getState().composerDrafts.empty).toBeUndefined()
+    expect(row('empty')).toBeNull()
+  })
+
+  it('loses text the composer gives back just after the switch, too', async () => {
+    await typeInto(true)
+    act(() => {
+      useAppStore.setState({ activeThreadId: 'other' })
+      // A switch by keyboard: the composer gives back what was typed since typing last rested, once it has drawn.
+      useAppStore.getState().setComposerDraft('empty', 'secret plans, more')
+    })
+    expect(useAppStore.getState().composerDrafts.empty).toBe('secret plans, more')
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)))
+    expect(useAppStore.getState().composerDrafts.empty).toBeUndefined()
+    expect(row('empty')).toBeNull()
+  })
+})
+
+describe('what is typed under Incognito', () => {
+  it('is never saved with the profile, in a new chat or in an incognito chat', async () => {
+    const { workspaceWithIncognito } = await import('../../src/renderer/lib/newThread')
+    act(() => { useAppStore.getState().activateProfile('incognito-drafts') })
+    act(() => {
+      useAppStore.setState({
+        threads: [incognito, other],
+        composerDrafts: { __blank__: 'blank secret', inc: 'follow-up secret', other: 'kept draft' },
+        composerReferences: { __blank__: [], inc: [], other: [] },
+        composerWorkspaceDrafts: { __blank__: workspaceWithIncognito({ projectId: undefined, worktreeEnabled: false }, true) }
+      })
+    })
+    const saved = JSON.parse(window.localStorage.getItem('mousse-profile-incognito-drafts-workspace') ?? '{}') as { composerDrafts?: Record<string, string>; composerReferences?: Record<string, unknown> }
+    expect(saved.composerDrafts).toEqual({ other: 'kept draft' })
+    expect(Object.keys(saved.composerReferences ?? {})).toEqual(['other'])
   })
 })
 

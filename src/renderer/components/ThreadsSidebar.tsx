@@ -1139,7 +1139,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
   // project, and in the Threads tab where a chat sent from it would land. A started thread's draft only marks its own
   // row (`TreeRowStatusIcon`), so typing into it does not redraw the list.
   const unstartedIds = useMemo(() => new Set(threads.flatMap((thread) => (isThreadStarted(thread) ? [] : [thread.id]))), [threads])
-  const draftedKey = useAppStore((s) => draftedThreadsKey(s.composerDrafts, unstartedIds))
+  const draftedKey = useAppStore((s) => draftedThreadsKey(s.composerDrafts, unstartedIds, s.composerWorkspaceDrafts))
   const draftedIds = useMemo(() => draftedThreadIds(draftedKey), [draftedKey])
   const unsentChats = useMemo(
     () => sortSidebarThreads(unarchivedListThreads.filter((thread) => !thread.archivedAt && !isThreadStarted(thread) && !agentThreadIds.has(thread.id) && draftedIds.has(thread.id))),
