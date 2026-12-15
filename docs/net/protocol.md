@@ -216,7 +216,7 @@ The compliant host verifies the token proof and independently signed issuer-auth
 
 A connect link is `ml1_` followed by base64url (no padding) of canonicalJson `{v:1,a,f,k,l,o,r}`, at most 4096 characters: `a` is true when the link adds a computer (made on the user authority) and false when it only connects devices already in the list; `f` is the maker's transport fingerprint (SHA-256 of its certificate SPKI); `k` is a 32-byte random link key; `l` is the list id, base64url SHA-256 of the 32-byte root key; `o` is an `ofr_` offer id; `r` lists up to 8 `[transport,address]` pairs, `direct` or `cloudflared`, each a ws/wss URL with path `/mousse-net` and no credentials or query. The paster dials every address at once with TLS pinned to `f`; another computer answering an address fails that address alone. On the connection that answered, before any hello, it sends one link.claim. `linkProofKey=HKDF-SHA256(ikm=k,salt=empty,info=UTF8('mousse-net/link/v1'),length=32)`; the TLS exporter label is exactly `EXPORTER-mousse-net-link`, length 32, explicit empty context. Let C be canonicalJson of the link.claim without proof. Proof is base64url `HMAC-SHA256(linkProofKey, exporter32 || UTF8(offer) || SHA256(C))`, compared in constant time. The maker keeps the proof key in its key store, never `k`. The claim and its one link.result run under the pre-auth limits of an enrollment (the joiner byte budget and the 10-second deadline) and the connection ends after the answer; a connection that sends nothing, or a claim whose proof fails, stores and pins nothing.
 
-An offer is `unused`, `claimed`, `consumed` or `cancelled`. `want:'add'` needs an add link on the authority: a proven claim on an unused, unexpired offer issues a computer invitation at that moment, pinned to the claimer's TLS key and allowed to carry no published routes, and marks the offer claimed by that key; the same key claiming again (its answer was lost) gets a fresh invitation and the earlier one is revoked, while any other key gets invite_invalid. Redeeming that invitation consumes the offer in the same transaction, and the new device is recorded as held on the authority. The joiner then enrolls as in node enrollment above, dialling first the address that answered the claim, and holds the authority too. A new link, expiry, or an authority restart cancels unused and claimed offers and revokes their invitations; a consumed offer and its invitation stay, so a retry of a sent enroll.request still collects its stored result. `want:'connect'` is answered only for a current device of the same list identified by the TLS key it presented: the maker records that device as connected unless it already holds a record (held or disconnected stay), consumes the offer, and returns its own node id and signed routes. Nothing is enrolled on that path. Held means the device's sessions open but application calls and subscriptions are refused with forbidden/`not_connected` until Allow writes the connection and the access preset together; Mousse ID's automatic connection does not lift it.
+An offer is `unused`, `claimed`, `consumed` or `cancelled`. `want:'add'` needs an add link on the authority: a proven claim on an unused, unexpired offer issues a computer invitation at that moment, pinned to the claimer's TLS key and allowed to carry no published routes, and marks the offer claimed by that key; the same key claiming again (its answer was lost) gets a fresh invitation and the earlier one is revoked, while any other key gets invite_invalid. Redeeming that invitation consumes the offer in the same transaction, and the new device is recorded as held on the authority. The joiner then enrolls as in node enrollment above, dialling first the address that answered the claim, and holds the authority too. A new link, expiry, or an authority restart cancels unused and claimed offers and revokes their invitations; a consumed offer and its invitation stay, so a retry of a sent enroll.request still collects its stored result. `want:'connect'` is answered only for a current device of the same list identified by the TLS key it presented: the maker records that device as connected unless it already holds a record (held or disconnected stay), consumes the offer, and returns its own node id and signed routes. Nothing is enrolled on that path. Held means the device's sessions open but application calls and subscriptions are refused with forbidden/`not_connected` until Allow writes the connection and the access preset together.
 
 IdentityService.verifyAuthor uses explicit purpose history or newWork. History verification can return verifyOnly/revoked metadata while cryptographically verifying stored old records; that result never authorizes execution. NewWork rejects expired/revoked/noncurrent author epochs.
 
@@ -255,109 +255,17 @@ The exhaustive stable codes are: unsupported_version, incompatible_peer, upgrade
 
 Schema/codec fixtures and focused tests establish encoding and rejection behavior only. They do not establish a working distributed session or a security-qualified runtime; P0 independent review and P1 integration gates remain required.
 
-## 10. Phone enrollment through Mousse ID
+## 10. Phone enrollment
 
-A phone joins as a leaf node of the same user. It receives an ordinary `mj1_` node invite from the user authority and redeems it with the enrollment exchange in §8. Mousse ID only carries sealed invites and relays bytes. It never sees an invite, a proof key or a match code. There is no account-level shortcut: after enrollment, the authority's RPC dispatcher still requires the caller's node to belong to the same user, at a current epoch, with the needed capability (`src/mms/net/sync/rpcDispatcher.ts` `authorize`). The Mousse ID HTTP contract is in the Mousse ID repository's phone contract. Frozen vectors for everything below are in `test-vectors/net/plus/enrollment-seal.json`, implemented in `src/mms/net/plus/enrollmentSeal.ts`.
-
-**Phone invites need a relay rendezvous.** The desktop issues phone invites only with a Mousse ID relay rendezvous (`route_unreachable` without a relay listener). The rendezvous ticket inside the invite lets the phone dial the authority through the relay as registration `rendezvous_` + base64url(SHA-256(ticket)), generation 1.
-
-**Request path (phone asks, desktop approves).** The phone posts an enrollment request to Mousse ID with its device name, a fresh X25519 `boxPublicKey` and its `transportFingerprint` (base64url SHA-256 of its P-256 SPKI DER). The authority's daemon polls the mailbox every 15 seconds while it is connected to Mousse ID and approves each request itself: signing in to the same Mousse ID account is the consent. A request whose approval fails stays in Settings with its device name and match code, for the person to approve or deny. On approval, the daemon:
-
-1. issues a node invite named after the device, pinned to the requested transport fingerprint;
-2. seals the invite to `boxPublicKey` for that request ID;
-3. posts it to the request's approve route. If posting fails, the unsent invite is revoked.
-
-Deny posts to the deny route.
-
-**Computers on the same account.** A computer with no network identity signs in to Mousse ID without one: its sign-in carries a throwaway signing key instead of a user, root and node, and the account grant it gets may read the account's inventory, post a computer enrollment request, read its own requests and then bind or register (Mousse ID contract, join sign-in). The computer then:
-
-1. picks the authority of the account's network with the most devices (the oldest on a tie) from the inventory. With no network on the account it creates its own identity, binds its root and registers, as a first computer does. When that authority is not online it stops with `authority_offline`;
-2. creates its node keys, protects them, and posts a `kind: 'computer'` request to that authority with a fresh `boxPublicKey` and its transport fingerprint;
-3. reads the request every 2 seconds until it is approved, opens the sealed invite, and joins with it (§8, through the invite's relay rendezvous);
-4. registers its new node with the same grant.
-
-The authority approves computer requests itself, like phone requests. The invite is a computer invite (computer capabilities, kind recorded as computer) pinned to the requested transport fingerprint.
-
-**Request seal.** The sender generates an ephemeral X25519 key `e`. Let `box` be the 32-byte raw `boxPublicKey`.
-
-- `shared = X25519(e, box)`
-- `key = HKDF-SHA256(ikm=shared, salt=ePub || box, info=UTF8('mousse-net/enroll-seal/v1'), length=32)`
-- `sealed = ChaCha20-Poly1305(key, nonce12, invite UTF-8, aad=UTF8('mousse-net/enroll-seal/v1:' || requestId))`
-
-The posted `sealedInvite` is base64url of `ePub32 || nonce12 || ciphertext || tag16`. A different request ID, box key or any flipped byte fails to open.
-
-**Offer path (QR code).** Add phone issues the same kind of invite with no pin. It draws a fresh 32-byte key `K` and seals the invite as base64url of `nonce12 || ChaCha20-Poly1305(K, nonce12, invite, aad=UTF8('mousse-net/enroll-offer/v1'))`. It posts the result as an enrollment offer, which returns `{id, expiresAt}`. The QR code carries `mousse://net/join?v=1&plus=<Mousse ID origin>&offer=<offer id>&key=<base64url K>`. `K` never leaves the QR code and is zeroed after sealing. The code expires at the earlier of the offer and the invite expiry, and the client rejects offers that claim more than 15 minutes. Sealed invites are at most 64 KiB, which covers every roster a normal hello can carry. Mousse ID and phones before this limit accept 16 KiB, about four devices.
-
-**Match code.** Both screens show `SHA-256(UTF8('mousse-net/enroll-match/v1') || 0x00 || box32 || 0x00 || UTF8(transportFingerprint))`, read as uint32 big-endian, mod 1,000,000, zero-padded to six digits. The person approves only when the codes agree, so a swapped box key or fingerprint is visible. Mousse ID never computes it.
+A phone joins as a leaf node of the same user with an ordinary `mj1_` node invite from the user authority, redeemed with the enrollment exchange in §8. It pairs by invite, QR code or code over the LAN, SSH or a person's own relay, or through Mousse Plus in the networking engine. The older hosted account path (sealed enrollment requests, hosted offers and relay rendezvous) was removed.
 
 **Transport pin.** A pinned invite stores the expected joiner fingerprint as the keystore secret `enrollment/<inviteId>/joiner`. `redeemNode` compares it, in constant time, with SHA-256 of the presented certificate SPKI right after the existing key check. A mismatch returns `peer_key_mismatch` and leaves the invite unused, so a relay or mailbox that substitutes its own key cannot enroll it.
 
-**Redeeming the invite.** The phone:
-
-1. parses the `mj1_` invite and validates its rendezvous;
-2. authenticates to the relay as a dialer for the rendezvous registration and waits for `paired`;
-3. runs inner TLS 1.3 with its self-signed P-256 client certificate, pinning the server SPKI to the delegation's `keys.transport`, with no resumption;
-4. opens the mux (§3) and exchanges hello and helloAck;
-5. sends `enroll.request` with the exporter-bound proof from §8 (`EXPORTER-mousse-net-enroll`, 32 bytes, empty context);
-6. verifies `enroll.result` against the inviter pin, then stores the delegation and roster.
-
-Default phone capabilities are read, chat and write.
-
 **Refresh.** Node delegations last 7 days (§9). The authority renews delegations near expiry every hour and sends the new roster as `rosterUpdate` on open sessions. A phone that does not connect at least once a week must enroll again.
 
-## 11. Direct path for signed-in phones
+## 11. Direct path for phones (removed)
 
-A phone that reached a computer through Mousse ID may switch to a WebRTC peer-to-peer path when the networks allow it: the same Wi-Fi, a tailnet, IPv6 between both ends, or IPv4 through STUN hole punching. When no direct path works, the phone stays on the Mousse ID relay. There is no TURN. Nothing in either app shows or controls it. The computer never keeps a listening TCP port for it; its UDP sockets live only as long as one accepted offer (`src/mms/net/transports/phoneWebRtc.ts`).
-
-**When it is offered.** Only while the computer is signed in to Mousse ID (a live registration; a relay listener waiting to listen again does not end direct paths), Net is on with Bridge enabled, the key store is unlocked, and the Mousse ID configuration document (`GET /v1/net/config`) does not set `directWebrtc: false`. That field is the kill switch. The document's `stun: string[]` (at most 4 `stun:host[:port]` URLs; `stuns:` entries are ignored) becomes the ICE servers, and an empty list means host candidates only. The computer reads the document when it signs in, when it starts, and at most every 10 minutes while it renews the relay lease. It keeps the last value while Mousse ID is unreachable.
-
-**Discovery.** `net.direct.endpoints` takes `{}` (capability `read`, not mutating, never stored). Over a session that arrived on the `plus-relay` or `phone-webrtc` carrier, and while the path is offered, it returns `{endpoints: [], webrtc: {v: 1}}`. Over those carriers and over the automatic LAN listener (carrier `lan`), a caller of the same account other than this computer also gets `lan: {v: 1, addresses}`: the LAN listener as `ws://<private IPv4>:<port>/mousse-net`, at most eight (see `lan.md`). Otherwise it returns `{endpoints: []}`. An older computer omits `webrtc` and `lan`, and the phone then never tries them; an older phone ignores `lan`.
-
-**Signaling.** `net.direct.webrtc.offer` takes `{sdp, v: 1}` and returns `{sdp}` (capability `read`, not mutating). It is accepted only on the `plus-relay` and `phone-webrtc` carriers, so a phone can offer again over a direct session after a Wi-Fi change. Neither method writes a request alias, an execution record or its result to disk; a retried offer is simply a new offer. Signaling is not trickled. The phone gathers for up to 1.5 s and sends what it has; the computer:
-
-1. validates the offer in JavaScript before any native code sees it (below);
-2. issues a ticket bound to the calling session's authenticated node and user and the offer's DTLS fingerprint;
-3. creates a fresh PeerConnection (UDP ports 50000 to 50999, no TCP candidates), sets the remote offer and then its own answer, so its ICE checks toward the phone start before the RPC returns, and every check from the phone arrives on a flow the computer opened (no inbound firewall rule or prompt);
-4. gathers for up to 1.5 s, removes every answer candidate outside its own direct host addresses (private LAN, Tailscale, unique local and global IPv6 on real interfaces, and public server-reflexive ones when STUN is configured), and returns the answer.
-
-**Offer validator.** At most 16 KiB and 100 lines of printable ASCII. Exactly one `m=application <port> UDP/DTLS/SCTP webrtc-datachannel`. Lines `v o s t c m` and the attributes `group:BUNDLE`, `msid-semantic`, `ice-ufrag`, `ice-pwd`, `ice-options`, `fingerprint:sha-256` (exactly one), `setup:actpass`, `mid`, `sctp-port`, `max-message-size`, `candidate`, `end-of-candidates`, `extmap-allow-mixed` and `sendrecv` only; anything else, including `ice-lite`, `rtcp*` and any other media section, rejects the offer. Origin and connection lines name IP literals. Only the first 8 usable candidates are kept; the rest are dropped. A candidate reaches the native stack only if it is UDP, component 1, on port 1024 to 65535, names an IP literal (never `.local` or a host name, so the native resolver never runs), and is `typ host` in RFC 1918, Tailscale `100.64/10`, unique local `fc00::/7` (including Tailscale `fd7a:115c:a1e0::/48`) or global unicast `2000::/3`, or `typ srflx` on a public IPv4 or global IPv6 address while STUN is configured. Loopback, link-local, multicast, unspecified, broadcast, IPv4-mapped, documentation and benchmark ranges, the computer's own addresses and the relay's and STUN servers' addresses are dropped. An offer with no usable candidate fails with `route_unreachable`.
-
-**Channel and session.** The phone opens one in-band DataChannel labelled `mousse-net/1`, ordered and reliable, without a subprotocol. It carries binary messages of at most 64 KiB in each direction; a text message closes it. Any other label, a second channel, or a remote DTLS certificate other than the offered fingerprint closes the PeerConnection. When the channel opens, the computer reserves a preauth lease for the ticket's node and runs the ordinary server side: inner TLS 1.3 with the pinned keys, then the session hello with roster, delegation, key epoch and revocation checks, on carrier `phone-webrtc`. It accepts only the computer's own user, never enrolls a node, never joins a Space, and closes the session with `forbidden` when the authenticated node is not the ticket's node.
-
-**Teardown.** The PeerConnection closes and the ticket is dropped when the session ends, ICE fails, the ticket does not reach an authenticated session in 15 s, the node is revoked (pending tickets too), the relay listener goes down, the kill switch flips, Net is disabled or the app quits. ICE consent checks keep NAT and connection-tracking entries alive on idle sessions.
-
-| Limit | Value |
-|---|---|
-| Offer size | ≤ 16 KiB, ≤ 100 lines; first 8 usable candidates kept |
-| Answer size | ≤ 16 KiB |
-| Computer's gathering before it answers | ≤ 1.5 s |
-| Ticket lifetime until an authenticated session | 15 s |
-| Offers | 6 per minute per node |
-| Pending tickets | 2 per node, 8 in total |
-| Live WebRTC sessions | 4 per node, 16 in total |
-| Preauth deadline | 10 s, from the moment the DataChannel opens |
-| Raw bytes before inner TLS completes | 64 KiB |
-| DataChannel message | ≤ 64 KiB, binary only |
-| Outbound buffering | writes wait while more than 1 MiB is queued in the channel |
-| Inbound buffering | the stream closes with `too_large` when an unread reader falls 8 MiB behind; the SCTP receive window is 1 MiB |
-| STUN servers | ≤ 4, from Mousse ID configuration |
-| UDP ports | 50000 to 50999, only while a ticket's PeerConnection exists |
-
-**Security model.**
-
-| Layer | Provides | Keys |
-|---|---|---|
-| Signaling, inside the existing session | Confidentiality and integrity of SDP and candidates; authenticated both ways | Long-term node keys: inner TLS and delegation |
-| ICE | Connectivity only; checks authenticated with the ufrag and password from the encrypted SDP | Random, per connection |
-| DTLS 1.2 | Encrypts SCTP; man-in-the-middle-proof because the fingerprints travel through the pinned session | Ephemeral, per connection |
-| Inner TLS 1.3 (unchanged) | End-to-end confidentiality and integrity; SPKI pinned; client certificate | Long-term transport keys |
-| Session hello (unchanged) | Delegation, roster, key epoch, revocation, same user | User root key |
-| RPC authorization (unchanged) | Capability per method, same user, current delegation | Roster |
-| STUN | Address reflection only; never sees payload or account data | none |
-
-A downgrade only costs latency: the fallback is the relay, still inner TLS end to end. SDP, candidates and addresses are never logged above debug level, and errors from the native stack are replaced by plain `NetError` codes before they reach a reply or `lastError`. Private, Tailscale and global IPv6 host addresses and the public reflexive address are shared only with the user's own authenticated devices, inside the encrypted session. The native stack (libdatachannel, libjuice, usrsctp and its bundled OpenSSL, through `node-datachannel` pinned to an exact version) is reachable only after an authenticated, rate-limited exchange that passed the validator. The native binding cannot report a channel's reliability settings; an unordered or partially reliable channel breaks the inner TLS record layer, which then fails closed.
-
-**Phone behaviour.** The phone keeps its Mousse ID registration renewed on every path. It opens a full session on the WebRTC path before it moves streams and new requests there, and keeps the old session until the requests in flight on it finish. If the direct path stops answering, the phone falls back to the relay.
+The WebRTC direct path for phones depended on the removed hosted account service and was removed with it.
 
 ## 12. Device information
 

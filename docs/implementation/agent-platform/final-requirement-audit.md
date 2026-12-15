@@ -1,3 +1,5 @@
+> Historical: Mousse ID was removed. This note describes it as it was; Mousse Plus replaces it.
+
 # Agent platform requirement audit
 
 Audit updated: 2026-09-12. Integrated production source remains `778aa39`; qualification-only changes and final fixture corrections are integrated in the original checkout through `11184d0`, with the user's dependency overlay preserved. Architecture and plan: [design](../../agents-workflows-profiles-browser-architecture.md), [parallel AI workgroups](../../parallel-worktree-implementation-plan.md).
