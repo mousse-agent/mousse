@@ -180,6 +180,26 @@ describe('Phones on your account, with Allow', () => {
     expect(document.querySelector('[role="alert"]')?.textContent).toContain('Turn it off to set one here.')
   })
 
+  it('an allowed phone offers no Remove and no Block, but the dashboard, with why', async () => {
+    current = status({}, { state: 'active', phones: [{ ...phone, level: 'work' }], autoAllow: null })
+    const openLoginUrl = vi.fn(async () => ({ ok: true }))
+    ;(window as unknown as { mousse: { providers: unknown } }).mousse.providers = { openLoginUrl }
+    await mount(createElement(EngineAccountPhonesGroup, { status: current }))
+    expect(button('Remove…')).toBeUndefined()
+    expect(button('Block')).toBeUndefined()
+    expect(text()).toContain('To remove a phone, remove it from your Mousse ID account in the dashboard.')
+    await click(button('Remove from your account in the dashboard'))
+    expect(openLoginUrl).toHaveBeenCalledWith(expect.stringMatching(/^https:\/\//))
+  })
+
+  it('a phone let in without asking shows the setting\'s level, fixed, with why', async () => {
+    current = status({}, { state: 'active', phones: [{ ...phone, level: 'view' }], autoAllow: 'view' })
+    await mount(createElement(EngineAccountPhonesGroup, { status: current }))
+    expect(document.querySelector('[aria-label="Access for Android phone"]')).toBeNull()
+    expect(text()).toContain('Android · Set by Let phones in without asking')
+    expect(text()).toContain('View and chat')
+  })
+
   it('the setting is off by default; turning it on asks for the level, then sends it', async () => {
     current = status({}, { state: 'active', phones: [], autoAllow: null })
     await mount(createElement(EngineAccountPhonesGroup, { status: current }))

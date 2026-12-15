@@ -9,7 +9,11 @@ import { errorText } from '../devices/useDaemonCall'
 import { Segmented, SettingsGroup, SettingsRow, Switch, type SegmentedOption } from '../settings/SettingsRow'
 import { Modal } from '../ui/Modal'
 import { defaultLevel, LevelPicker } from './AllowPrompt'
+import { openPlusDashboard } from './usePlusAccount'
 import { dismissAccountAnswerNotice, useAccountAnswerNotices } from './accountAnswerNotices'
+
+/** Why an allowed phone has no Remove here. */
+const MANAGED_LINE = 'To remove a phone, remove it from your Mousse ID account in the dashboard.'
 
 /** An allowed phone's level, changed on its row: the presets Allow offers. */
 const LEVEL_OPTIONS: ReadonlyArray<SegmentedOption<'view' | 'work' | 'full'>> = [
@@ -19,10 +23,11 @@ const LEVEL_OPTIONS: ReadonlyArray<SegmentedOption<'view' | 'work' | 'full'>> = 
 ]
 
 /** The row's second line: platform, its level here or that it waits for Allow, and when it was last seen. */
-function phoneLine(phone: NetEngineAccountPhone, now: number): string {
+function phoneLine(phone: NetEngineAccountPhone, now: number, auto: boolean): string {
   const parts = [platformLabel(phone.platform)].filter(Boolean)
-  // An allowed phone's level shows in its control.
+  // An allowed phone's level shows in its control; one let in without asking has the setting's.
   if (phone.waiting) parts.push('Waiting for Allow')
+  else if (phone.level && auto) parts.push('Set by Let phones in without asking')
   if (phone.lastSeenAt !== undefined) {
     const ago = formatAgo(phone.lastSeenAt, now)
     if (ago) parts.push(ago === 'just now' ? 'Seen just now' : `Seen ${ago}`)
@@ -97,7 +102,7 @@ export function EngineAccountPhonesGroup({ status, read }: { status: NetEngineSt
                 {isNewPhone(phone, now) && <span className="engine-account-new">New</span>}
               </>
             }
-            description={phoneLine(phone, now) || undefined}
+            description={phoneLine(phone, now, !!account.autoAllow) || undefined}
             control={
               phone.waiting ? (
                 <button
@@ -108,6 +113,11 @@ export function EngineAccountPhonesGroup({ status, read }: { status: NetEngineSt
                 >
                   Allow…
                 </button>
+              ) : phone.level && account.autoAllow ? (
+                // Let in by "without asking": the helper keeps the setting's level and refuses another here.
+                <span className="settings-muted" title="Set by Let phones in without asking">
+                  {LEVEL_NAMES[phone.level]}
+                </span>
               ) : phone.level ? (
                 <Segmented
                   value={phone.level}
@@ -122,6 +132,17 @@ export function EngineAccountPhonesGroup({ status, read }: { status: NetEngineSt
             }
           />
         ))
+      )}
+      {account.phones.some((phone) => phone.level) && (
+        // An allowed phone is removed from the account, not here: the helper refuses Remove and has no Block for it.
+        <SettingsRow
+          description={MANAGED_LINE}
+          control={
+            <button type="button" className="settings-btn" onClick={openPlusDashboard}>
+              Remove from your account in the dashboard
+            </button>
+          }
+        />
       )}
       {account.autoAllow !== undefined && (
         <SettingsRow
