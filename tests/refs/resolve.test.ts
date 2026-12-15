@@ -252,3 +252,17 @@ describe('rows of one computer across a key replacement and a re-pair (review fi
     expect(c.computers.resolve(ref, { self: c.id, online })).toMatchObject({ reason: 'removed' })
   })
 })
+
+describe('a conflict its holder resolves (review of the Devices UI)', () => {
+  it('the computer that held the id starts as a new one: its old pin claims the old id no more (R3)', async () => {
+    const { a, c } = await three()
+    const copy = computer('A2', 'd'.repeat(64), { copyOf: a })
+    pairRows(copy, c)
+    await expect(hello(copy, c)).rejects.toMatchObject({ details: { reason: 'computer_taken' } })
+    expect(c.computers.conflicts()).toHaveLength(1)
+    // As the row advises, the original starts as a new computer, and says hello to C with its new id.
+    a.identity.reset()
+    await expect(hello(a, c)).rejects.toMatchObject({ details: { reason: 'computer_changed' } })
+    expect(c.computers.conflicts()).toEqual([])
+  })
+})

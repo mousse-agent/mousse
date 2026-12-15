@@ -245,6 +245,12 @@ export class EngineClient implements BridgeClient {
         if (refusal) refuse(refusal, checked.computer)
       }
       await this.confirmProof(channel!, proving.self.sign(proofTranscript(transcript, 'initiator')), Math.max(1, deadlineMs - (Date.now() - startedAt)))
+      // This computer started as a new one while the hello was proving: what it proved is the old id, so this connection
+      // is not used, and the next one says hello with the new id.
+      if (port?.self()?.computer !== proving.self.computer) {
+        this.close('identity_reset')
+        throw new NetError('peer_offline', 'This computer started as a new one during the hello.')
+      }
     }
     // A plain answer: the row as it is now, since another connection may have pinned it while this hello was out.
     else if (port?.row(peer)?.pinned) refuse('proof_required')

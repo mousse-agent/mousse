@@ -47,6 +47,7 @@ export const NET_LOCAL_METHODS = [
   'net.join.abandon',
   'net.startOver.check',
   'net.startOver',
+  'net.computer.reset',
   'net.link.make',
   'net.link.check',
   'net.link.paste',

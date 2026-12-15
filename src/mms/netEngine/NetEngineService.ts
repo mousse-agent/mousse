@@ -386,6 +386,9 @@ export class NetEngineService implements EngineDirectoryPort {
       loginStart?: LoginStartQuestion
     }
   ) {
+    // Start as a new computer: every live connection was proven under the old id. The helper starts again, so each
+    // connection goes, and every peer meets the new id through a fresh hello.
+    options.computer?.onReset(() => void this.restartHelper())
     this.statuses.onChange((node, status, before) => {
       this.callBackWhenIn(node, status, before)
       this.tellBridge(node, status, before)
