@@ -278,6 +278,27 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
       error
     })
   }
+  // Receipt verification collects a private snapshot. Only regular refreshes
+  // own the listing marker used to coordinate pending settings writes.
+  async function collectGroups(port: GroupsAdapter, current: () => boolean, listToken?: number) {
+    const rows: GroupSummary[] = []
+    let cursor: string | undefined
+    const seen = new Set<string>()
+    do {
+      if (listToken !== undefined) listing = listToken
+      const page = await port['groups.list'](cursor ? { cursor } : {})
+      if (!current()) return
+      if (listToken !== undefined) listing = undefined
+      rows.push(...page.groups)
+      cursor = page.next
+      if (cursor && seen.has(cursor)) throw stale()
+      if (cursor) seen.add(cursor)
+    } while (cursor)
+    uniqueIds(rows.map((g) => g.groupId))
+    rows.forEach(checkSummary)
+    return rows
+  }
+
   async function load(target: Target | null, list: boolean, retry = true): Promise<void> {
     if (!api) return
     const port = api,
@@ -304,21 +325,8 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
     let groups = get().groups
     if (list) {
       try {
-        const rows: GroupSummary[] = []
-        let cursor: string | undefined
-        const seen = new Set<string>()
-        do {
-          listing = token
-          const page = await port['groups.list'](cursor ? { cursor } : {})
-          if (token !== read) return
-          listing = undefined
-          rows.push(...page.groups)
-          cursor = page.next
-          if (cursor && seen.has(cursor)) throw stale()
-          if (cursor) seen.add(cursor)
-        } while (cursor)
-        uniqueIds(rows.map((g) => g.groupId))
-        rows.forEach(checkSummary)
+        const rows = await collectGroups(port, () => token === read, token)
+        if (!rows || token !== read) return
         groups = rows
         set({ groups })
       } catch (error) {
@@ -450,9 +458,11 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
     async openCreated(groupId, channelId, current) {
       const port = api
       if (!port || !current() || !groupId) return false
-      await get().refresh()
-      if (!current() || api !== port || !port.online()) return false
-      const group = get().groups.find((g) => g.groupId === groupId)
+      const token = read
+      const valid = () => token === read && current() && port.online()
+      const groups = await collectGroups(port, valid)
+      if (!groups || !valid()) return false
+      const group = groups.find((g) => g.groupId === groupId)
       const general = group?.channels.find((c) => c.isGeneral)
       if (
         !group ||
@@ -463,12 +473,11 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
         return false
 
       // Commit navigation only after both fresh reads agree with the receipt.
-      const token = read
       const [info, detail] = await Promise.all([
         port['groups.info']({ groupId }),
         port['groups.channels.info']({ groupId, channelId: general.channelId })
       ])
-      if (!current() || token !== read || !port.online()) return false
+      if (!valid()) return false
       const view = checkDetails(group, general.channelId, info, detail)
       const target = { groupId, channelId: general.channelId }
       pendingTarget = null
@@ -476,7 +485,7 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
       read++
       prefs().last.set(groupId, general.channelId)
       expand(groupId, true)
-      set({ view, target, panel: null, busy: false, error: null })
+      set({ groups, view, target, panel: null, busy: false, error: null, online: true })
       return true
     },
     async open(groupId, channelId, panel = null) {

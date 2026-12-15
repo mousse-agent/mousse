@@ -644,3 +644,63 @@ it.each(['adapter', 'creation capability', 'account or trust', 'profile', 'disco
     expect(host.querySelector('[role="dialog"]')).toBeNull()
   }
 )
+
+it.each(['list', 'group', 'channel'])(
+  'bounds the whole creation verification when the %s read stalls and ignores late data',
+  async (stalled) => {
+    const port = await startCreation()
+    const create = vi.spyOn(port, 'groups.create')
+    const status = vi.spyOn(port, 'groups.status')
+    const held = Promise.withResolvers<void>()
+    const list = api['groups.list']
+    const info = api['groups.info']
+    const channel = api['groups.channels.info']
+    let waiting = false
+    const pause = async () => {
+      waiting = true
+      await held.promise
+    }
+    api['groups.list'] = async (input) => {
+      const page = await list(input)
+      if (stalled === 'list') await pause()
+      else await new Promise((resolve) => setTimeout(resolve, 4000))
+      return page
+    }
+    if (stalled === 'group')
+      api['groups.info'] = async (input) => {
+        await pause()
+        return info(input)
+      }
+    if (stalled === 'channel')
+      api['groups.channels.info'] = async (input) => {
+        await pause()
+        return channel(input)
+      }
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      await click('Create Group')
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(9999)
+      })
+      expect(waiting).toBe(true)
+      expect(button('Check status').disabled).toBe(true)
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1)
+      })
+      expect(button('Check status').disabled).toBe(false)
+      await act(async () => {
+        held.resolve()
+      })
+      expect(useGroupsStore.getState().target).toBeNull()
+      expect(useGroupsStore.getState().groups.map((g) => g.groupId)).toEqual(['atlas', 'second'])
+      expect(useGroupsStore.getState().pendingCreation?.request).toBe(create.mock.calls[0][0])
+    } finally {
+      vi.useRealTimers()
+    }
+    api['groups.list'] = list
+    await click('Check status')
+    expect(status).toHaveBeenCalledWith({ operationId: create.mock.calls[0][0].opId })
+    expect(create).toHaveBeenCalledTimes(1)
+    expect(useGroupsStore.getState().view?.channel.isGeneral).toBe(true)
+  }
+)

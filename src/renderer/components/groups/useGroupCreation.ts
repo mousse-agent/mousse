@@ -180,9 +180,16 @@ export function useGroupCreation(session: CreationSession, close: () => void) {
       return
     }
     if (result.state !== 'created') return
-    const opened = await useChatsStore
-      .getState()
-      .openCreatedGroup(result.groupId, result.channelId, active)
+    // One deadline covers the list and both details. The dialog stays live
+    // for Check status, but the expired read can no longer commit navigation.
+    let verifying = true
+    const opened = await bounded(
+      useChatsStore
+        .getState()
+        .openCreatedGroup(result.groupId, result.channelId, () => verifying && active())
+    ).finally(() => {
+      verifying = false
+    })
     if (!active()) return
     if (!opened) {
       setError('Your Group is not available yet. Check again to open it.')
