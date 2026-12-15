@@ -5,7 +5,8 @@
  * whose card Allow… shows again; `account.auto_allow` is the setting. The helper is stubbed at its app channel; the
  * shapes are the helper's at mousse-net 5619268 (`plus/account.rs`, `app/engine_ops.rs`, `app/pairing.rs`).
  */
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import { engineLimits } from '../../src/mms/netEngine/limits'
 import { accessPreset } from '../../src/shared/net/accessPresets'
 import { NetError } from '../../src/shared/net'
 import { EngineAccount, type AccountPort } from '../../src/mms/netEngine/account'
@@ -155,7 +156,69 @@ describe('waiting phones and their level', () => {
     expect(account.approvals()).toEqual([])
     expect(account.view().account?.phones[0]).toMatchObject({ id: ID, waiting: REQUEST })
     account.reopen(REQUEST)
-    expect(account.approvals()).toEqual([CARD])
+    // Opened again: marked, so a window that closed it shows it again.
+    expect(account.approvals()).toEqual([{ ...CARD, opened: expect.any(Number) }])
+  })
+
+  it('a start does not bring back a card approval.ended closed while the first read ran', async () => {
+    let release!: () => void
+    const held = new Promise<void>((resolve) => (release = resolve))
+    const calls: string[] = []
+    const h = helper({
+      'account.status': ACTIVE,
+      'account.devices': { members: [MEMBER] },
+      // The first read's pending list is taken before the card ends, and answers after.
+      'account.pending': () => ({ pending: [CARD] }),
+      'grants.list': () => {
+        calls.push('grants')
+        return { grants: [] }
+      }
+    })
+    const slow = h.stub.request
+    ;(h.stub as unknown as { request: typeof slow }).request = async (op: string, fields?: Json) => {
+      const reply = await slow(op, fields)
+      if (op === 'account.pending' && calls.length === 0) await held
+      return reply
+    }
+    const account = new EngineAccount(() => undefined)
+    account.attach(h.stub)
+    await settle()
+    h.emit({ ev: 'approval.ended', kind: 'account', request: REQUEST, reason: 'denied' })
+    release()
+    await settle()
+    expect(account.approvals()).toEqual([])
+  })
+
+  it('a failed pending or grants read keeps what the last read said, and is read again', async () => {
+    vi.useFakeTimers()
+    try {
+      let failing = false
+      const h = helper({
+        'account.status': ACTIVE,
+        'account.devices': { members: [MEMBER] },
+        'account.pending': () => (failing ? new NetError('internal', 'busy', { details: { helper: 'busy' } }) : { pending: [CARD] }),
+        'grants.list': () => (failing ? new NetError('internal', 'busy', { details: { helper: 'busy' } }) : { grants: [] })
+      })
+      const account = new EngineAccount(() => undefined)
+      account.attach(h.stub)
+      await vi.advanceTimersByTimeAsync(0)
+      failing = true
+      h.emit({ ev: 'account' })
+      await vi.advanceTimersByTimeAsync(0)
+      // Still waiting: the failed read did not empty the list.
+      expect(account.view().account?.phones[0]).toMatchObject({ waiting: REQUEST })
+      const before = h.sent('account.pending').length
+      failing = false
+      await vi.advanceTimersByTimeAsync(engineLimits().plusReadRetryMs + 10)
+      expect(h.sent('account.pending').length).toBeGreaterThan(before)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('a helper without account.pending (unknown_op) reads as none waiting', async () => {
+    const { account } = await setup({ 'account.pending': helperError('unknown_op') })
+    expect(account.view().account?.phones[0]).not.toHaveProperty('waiting')
   })
 
   it('an allowed phone shows the level its grant role gives', async () => {
@@ -211,15 +274,18 @@ describe('the registered handlers', () => {
 
 describe('the row an allowed phone gets (pairing)', () => {
   /** EnginePairing over a stubbed store and helper: what reconciling the helper's grants writes, and the levels saved. */
-  async function reconcile(grants: Json[], reserved: Record<string, string> = {}) {
+  async function reconcile(grants: Json[], reserved: Record<string, string> = {}, saveFails = false) {
     const { EnginePairing } = await import('../../src/mms/netEngine/pairing')
     const rows: Array<{ localId: string; endpoint: string; grant: string }> = []
     const levels: Array<[string, string]> = []
+    const order: string[] = []
     const peers = {
       holdsGrant: (grant: string) => rows.some((row) => row.grant === grant),
       byEndpoint: (endpoint: string) => rows.find((row) => row.endpoint === endpoint),
       reserved: (key: string | undefined) => (key ? reserved[key] : undefined),
+      pendingAccess: (key: string) => (reserved[key] ??= `node-reserved-${key.slice(0, 12)}`),
       add: (row: { endpoint: string; grant: string }, reservedFor?: string) => {
+        order.push('row')
         const added = { ...row, localId: (reservedFor && reserved[reservedFor]) || `node-${rows.length + 1}` }
         rows.push(added)
         return added
@@ -230,15 +296,18 @@ describe('the row an allowed phone gets (pairing)', () => {
     const pairing = new EnginePairing({
       peers,
       helper: () => ({ request: async () => ({ grants }), claim: () => undefined, has: () => true }),
-      applyAccess: (node: string, access: { work: boolean; terminal: boolean }) =>
-        levels.push([node, access.terminal ? 'full' : access.work ? 'work' : 'view']),
+      applyAccess: (node: string, access: { work: boolean; terminal: boolean }) => {
+        if (saveFails) throw new Error('disk full')
+        order.push('level')
+        levels.push([node, access.terminal ? 'full' : access.work ? 'work' : 'view'])
+      },
       followRole: async () => undefined,
       changed: () => undefined
     } as never)
     await pairing.reconcileGrants()
     // The account phone's card is the account module's: the pairing keeps none.
     pairing.event({ ev: 'approval', ...CARD })
-    return { rows, levels, approvals: pairing.pendingApprovals() }
+    return { rows, levels, order, approvals: pairing.pendingApprovals() }
   }
 
   it('takes the id its Allow saved the level under', async () => {
@@ -253,7 +322,14 @@ describe('the row an allowed phone gets (pairing)', () => {
   })
 
   it('auto-allowed (no level picked here): takes the level its role gives, so following the role keeps it', async () => {
-    const { rows, levels } = await reconcile([{ grant: 8, identity: ID, source: 'account', role: 'owner', name: 'Android' }])
+    const { rows, levels, order } = await reconcile([{ grant: 8, identity: ID, source: 'account', role: 'owner', name: 'Android' }])
     expect(levels).toEqual([[rows[0]!.localId, 'full']])
+    // Saved before the row exists: it never serves at the default level.
+    expect(order).toEqual(['level', 'row'])
+  })
+
+  it('a View grant whose level cannot be saved gets no row (never the default Work); the next reconciliation retries', async () => {
+    const { rows } = await reconcile([{ grant: 9, identity: ID, source: 'account', role: 'view', name: 'Android' }], {}, true)
+    expect(rows).toEqual([])
   })
 })

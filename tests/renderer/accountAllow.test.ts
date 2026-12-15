@@ -12,6 +12,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { accessPreset } from '../../src/shared/net/accessPresets'
 import type { NetEngineAccount, NetEngineAccountApproval, NetEngineStatus } from '../../src/shared/netEngine/local'
 
+const toasts = vi.hoisted(() => [] as Array<{ title?: string; message?: string; tone?: string; durationMs?: number }>)
+vi.mock('../../src/renderer/components/ui/Toast', async (original) => ({
+  ...(await original<typeof import('../../src/renderer/components/ui/Toast')>()),
+  showToast: (input: { title?: string; message?: string }) => toasts.push(input)
+}))
+
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
 const { AccountAllowHost } = await import('../../src/renderer/components/netEngine/AccountAllowHost')
@@ -51,6 +57,7 @@ let host: HTMLElement
 
 beforeEach(() => {
   calls.length = 0
+  toasts.length = 0
   fail = {}
   useAppStore.setState({ profileId: 'prf_a', profileReady: true })
   ;(window as unknown as { mousse: unknown }).mousse = {
@@ -179,5 +186,83 @@ describe('Phones on your account, with Allow', () => {
     current = status({}, { state: 'active', phones: [] })
     await mount(createElement(EngineAccountPhonesGroup, { status: current }))
     expect(document.querySelector('[role="switch"]')).toBeNull()
+  })
+})
+
+describe('the card after a failed answer, and reopening', () => {
+  const OTHER: NetEngineAccountApproval = { ...CARD, request: 'account-cc-dd', identity: 'cc', name: 'iOS', platform: 'ios' }
+  const changed = new Set<(change: { profileId?: string }) => void>()
+  const refresh = async (next: NetEngineStatus) => {
+    current = next
+    await act(async () => {
+      for (const cb of changed) cb({})
+    })
+    await flush()
+  }
+  beforeEach(() => {
+    changed.clear()
+    ;(window as unknown as { mousse: { netEngine: unknown } }).mousse.netEngine = {
+      onChanged: (cb: (change: { profileId?: string }) => void) => {
+        changed.add(cb)
+        return () => changed.delete(cb)
+      }
+    }
+  })
+  const alert = () => document.querySelector('[role="alert"]')?.textContent ?? ''
+
+  it("shows an answer's error on its own card only, never on the next phone's", async () => {
+    current = status({ approvals: [CARD, OTHER] })
+    fail['netEngine.account.answer'] = new Error("That answer didn't go through. Try again.")
+    await mount(createElement(AccountAllowHost))
+    await click(button('Allow'))
+    expect(alert()).toContain("didn't go through")
+    // Closed: the next phone's card shows, without the first one's error.
+    await click(document.querySelector<HTMLElement>('[aria-label="Close"]'))
+    expect(text()).toContain('Let iOS use this computer?')
+    expect(alert()).toBe('')
+  })
+
+  it('an error whose card is gone (stale, no_request, store_failed) stays as a notice', async () => {
+    current = status({ approvals: [CARD] })
+    fail['netEngine.account.answer'] = new Error("This phone isn't waiting anymore.")
+    // The daemon drops the card with that answer: the next status has none.
+    const request = (window as unknown as { mousse: { platformRequest: { request: ReturnType<typeof vi.fn> } } }).mousse
+      .platformRequest.request
+    request.mockImplementation(async (method: string, params: Record<string, unknown>) => {
+      if (method !== 'netEngine.status') calls.push([method, params])
+      if (fail[method]) {
+        current = status({ approvals: [] })
+        throw fail[method]
+      }
+      return current
+    })
+    await mount(createElement(AccountAllowHost))
+    await click(button('Allow'))
+    expect(text()).not.toContain('use this computer?')
+    expect(toasts).toMatchObject([{ tone: 'error', message: "This phone isn't waiting anymore.", durationMs: Infinity }])
+  })
+
+  it('a closed card stays closed on refresh, and Allow… (opened) shows it again', async () => {
+    current = status({ approvals: [CARD] })
+    await mount(createElement(AccountAllowHost))
+    await click(document.querySelector<HTMLElement>('[aria-label="Close"]'))
+    await refresh(status({ approvals: [{ ...CARD }] }))
+    expect(text()).not.toContain('use this computer?')
+    await refresh(status({ approvals: [{ ...CARD, opened: Date.now() }] }))
+    expect(text()).toContain('Let Mousse app (Android) use this computer?')
+  })
+})
+
+describe('the auto-allow level', () => {
+  it('offers only the presets (no Customize), and a failed Turn on shows in its dialog', async () => {
+    current = status({}, { state: 'active', phones: [], autoAllow: null })
+    fail['netEngine.account.autoAllow'] = new Error("That didn't go through.")
+    await mount(createElement(EngineAccountPhonesGroup, { status: current }))
+    await click(document.querySelector<HTMLElement>('[role="switch"]'))
+    const dialog = () => document.querySelector('[role="dialog"]')
+    expect(dialog()?.textContent).not.toContain('Customize')
+    expect(dialog()?.textContent).toContain('Every phone gets this level.')
+    await click(button('Turn on'))
+    expect(dialog()?.querySelector('[role="alert"]')?.textContent).toContain("That didn't go through.")
   })
 })
