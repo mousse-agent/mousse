@@ -5,6 +5,7 @@ import type { ChatNetworkBinding } from '../../shared/chatsNetwork'
 import { confirmNavigation } from '../services/navigationGuards'
 import { useAppStore } from './appStore'
 import { useBotsStore } from './botsStore'
+import { useGroupsStore, type Panel } from './groupsStore'
 import { keepEqual } from '../lib/keepEqual'
 
 const EMPTY: ChatsSnapshot = { agents: [], chats: [], devices: [] }
@@ -32,10 +33,12 @@ interface ChatsState {
   errorSource: 'refresh' | 'action' | null
   loading: boolean
   newChatOpen: boolean
-  newChatKind: 'direct' | 'group'
+  newChatKind: 'direct' | 'group' | 'createGroup'
   drafts: Record<string, string>
   activate(profileId: string): void
   refresh(): Promise<void>
+  openGroup(groupId: string, channelId?: string, panel?: Panel): Promise<void>
+  openGroupReceipt(groupId: string, channelId: string | undefined, active: () => boolean, joinedMemberId?: string): Promise<boolean>
   openChat(chatId: string): Promise<void>
   openBot(botId: string): Promise<void>
   create(input: ChatCreateInput): Promise<void>
@@ -48,6 +51,14 @@ interface ChatsState {
 const pendingSends = new Map<string, { text: string; clientMessageId: string; mentions?: BotId[] }>()
 const pendingPublications = new Map<string, string>()
 let epoch = 0
+// Fence async navigation into or out of a Group. Legacy-only sessions keep their own ordering.
+let selection = 0
+/** Snapshot intent without starting another navigation until a receipt is ready. */
+export function captureChatSelection() {
+  const choice = selection
+  return () => choice === selection
+}
+const beginChoice = () => useGroupsStore.getState().connected ? ++selection : selection
 let stopOpenBot: (() => void) | undefined
 let refreshOperation: Promise<void> | undefined
 /** A refresh was asked for while one ran: it may have read the chats before the change that asked, so it runs once more. */
@@ -74,6 +85,8 @@ export const useChatsStore = create<ChatsState>((set, get) => ({
   activate(profileId) {
     if (get().profileId === profileId) return
     epoch += 1
+    selection++
+    useGroupsStore.getState().activate(profileId)
     pendingSends.clear()
     pendingPublications.clear()
     refreshOperation = undefined
@@ -120,9 +133,32 @@ export const useChatsStore = create<ChatsState>((set, get) => ({
       }
     }
   },
+  async openGroup(groupId, channelId, panel) {
+    const groups = useGroupsStore.getState()
+    if (!groups.connected || groups.profile !== get().profileId) return
+    const choice = beginChoice()
+    if (!await confirmNavigation() || choice !== selection || groups.groups !== useGroupsStore.getState().groups) return
+    useAppStore.getState().setSidebarMode('chats')
+    set({ activeChatId: null, activeBotId: null, openingBotId: null, botThread: null, conversation: null, error: null, errorSource: null, loading: false })
+    await groups.open(groupId, channelId, panel)
+  },
+  async openGroupReceipt(groupId, channelId, active, joinedMemberId) {
+    const groups = useGroupsStore.getState()
+    const choice = beginChoice()
+    const current = () => active() && choice === selection && groups.profile === get().profileId
+    if (joinedMemberId === undefined ? !groups.creation : !groups.join?.current()) return false
+    if (!current() || !await confirmNavigation()) return false
+    if (!await groups.openReceipt(groupId, channelId, current, joinedMemberId) || !current()) return false
+    useAppStore.getState().setChatsSidebarSectionCollapsed('groups', false)
+    useAppStore.getState().setSidebarMode('chats')
+    set({ activeChatId: null, activeBotId: null, openingBotId: null, botThread: null, conversation: null, error: null, errorSource: null, loading: false })
+    return true
+  },
   async openChat(chatId) {
+    const owner = epoch, choice = beginChoice()
     if (chatId !== get().activeChatId && !await confirmNavigation()) return
-    const owner = epoch
+    if (choice !== selection) return
+    useGroupsStore.getState().leave()
     useAppStore.getState().setSidebarMode('chats')
     set({ activeChatId: chatId, activeBotId: null, openingBotId: null, botThread: null, conversation: null, error: null, errorSource: null, loading: true })
     try {
@@ -131,7 +167,10 @@ export const useChatsStore = create<ChatsState>((set, get) => ({
     } catch (error) { if (owner === epoch && get().activeChatId === chatId) set({ ...actionError(error), loading: false }) }
   },
   async openBot(botId) {
+    const choice = beginChoice()
     if (botId !== get().activeBotId && !await confirmNavigation()) return
+    if (choice !== selection) return
+    useGroupsStore.getState().leave()
     useAppStore.getState().setSidebarMode('chats')
     // Marked unread lasts until the chat is opened here.
     if (useBotsStore.getState().marks[botId]?.unread) void useBotsStore.getState().setMark(botId, 'unread', false)
@@ -154,16 +193,18 @@ export const useChatsStore = create<ChatsState>((set, get) => ({
     await load
   },
   async create(input) {
-    if (!await confirmNavigation()) return
+    const choice = beginChoice()
+    if (!await confirmNavigation() || choice !== selection) return
     const owner = epoch, from = get().activeChatId
     set({ loading: true, error: null, errorSource: null })
     try {
       const conversation = await window.mousse.platformRequest.request<ChatConversation>('chats.create', input)
-      if (owner !== epoch) return
+      if (owner !== epoch || choice !== selection) return
+      useGroupsStore.getState().leave()
       set({ conversation, activeChatId: conversation.id, activeBotId: null, openingBotId: null, botThread: null, newChatOpen: false, loading: false })
       useAppStore.getState().setSidebarMode('chats')
       await get().refresh()
-    } catch (error) { if (owner === epoch && get().activeChatId === from) set({ loading: false, ...actionError(error) }) }
+    } catch (error) { if (owner === epoch && choice === selection && get().activeChatId === from) set({ loading: false, ...actionError(error) }) }
   },
   async send(text, mentions) {
     const chatId = get().activeChatId

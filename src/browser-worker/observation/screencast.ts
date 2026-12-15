@@ -328,6 +328,11 @@ export class ViewerCaptures {
     if (watcher.waiting) watcher.waiting.resolve(this.update(capture, watcher.waiting, false, true))
     this.describe(capture, info)
     await this.start(capture)
+    // Stopped while its screencast started (the view moved to another tab, or stopped asking), or the viewer closed:
+    // answered now with nothing new, never left waiting on a capture nobody watches. A new watcher under the same key
+    // is another watcher and is left alone.
+    if (this.disposed || this.watchers.get(request.watchKey) !== watcher || !capture.watchers.has(watcher))
+      return this.update(capture, { afterFrame: request.afterFrame, afterState: request.afterState, timers: [], resolve: () => undefined, cancel: () => undefined }, false, true)
     this.refreshBehind(capture)
     return new Promise<ViewerUpdate>((resolve) => {
       const waiting: Waiting = {
@@ -898,10 +903,11 @@ export class ViewerCaptures {
     capture.settle = setTimeout(() => {
       capture.settle = undefined
       if (!capture.watchers.size || this.captures.get(capture.info.cdpSessionId) !== capture) return
-      // A picture of another address or page (the page moved since) never stands for this one.
+      // A picture of another address or page (the page moved since, maybe to the same address with the same pixels)
+      // never stands for this one: it gets its own still, even while pictures are held.
       const latest = capture.latest
-      const elsewhere = latest?.navigation !== undefined && (latest.navigation.url !== capture.info.url || latest.navigation.page !== capture.info.page)
-      // Still held pictures: the page may still change; it is pictured when a watcher takes one.
+      const elsewhere = latest?.navigation !== undefined && !this.showsPage(capture, latest.navigation)
+      // Otherwise, still held pictures: the page may still change; it is pictured when a watcher takes one.
       if (!elsewhere && (capture.held.length || latest?.sharp)) return
       // A still (or a check) under way was taken before this: this one is taken after it.
       if (capture.settling) capture.stillAgain = true
@@ -938,6 +944,8 @@ export class ViewerCaptures {
     const resizingAt = this.resizing
     try {
       const metrics = await this.cdp.send<LayoutMetrics>('Page.getLayoutMetrics', {}, { sessionId, timeoutMs: 5_000 })
+      // A new page committed while its layout was read: that layout, and a still taken now, may be the page before.
+      if (this.movedOn(capture, { url, page }, before)) return
       const viewportChanged = this.applyViewport(capture, metrics)
       const visual = metrics.cssVisualViewport ?? {}
       const { width, height } = capture.viewport
@@ -967,12 +975,10 @@ export class ViewerCaptures {
         }
       }
       if (this.captures.get(sessionId) !== capture) return
-      // The page moved to another address as it was taken: it is taken again there, never sent under either.
-      if (capture.info.url !== url || capture.info.page !== page) {
-        capture.stillAgain = true
-        return
-      }
       if (shot && capture.frameSeq === before) await this.readHits(capture)
+      // A new page committed while the still was taken: its pixels may be the page before (identical, even, at the same
+      // address), so it is not published as the new page; the picture shown keeps its own page until one of the new comes.
+      if (this.movedOn(capture, { url, page }, before)) return
       // The page painted meanwhile: that newer picture stands, and this one is not sent.
       if (capture.frameSeq !== before || !shot || this.captures.get(sessionId) !== capture) {
         if (viewportChanged) this.pump(capture)
@@ -1002,9 +1008,29 @@ export class ViewerCaptures {
     }
   }
 
-  /** One screenshot; the screencast pictures it makes Chromium send meanwhile and just after are its echo. */
+  /** Whether a picture of `shown` is of the page the tab has now (no new page committed since). */
+  private showsPage(capture: TabCapture, shown: Pick<ViewerTabInfo, 'url' | 'page'> | undefined): boolean {
+    return !shown || (shown.url === capture.info.url && shown.page === capture.info.page)
+  }
+
+  /**
+   * A still or check begun on page `taken` is given up when another page committed since. When nothing newer was painted
+   * meanwhile, another still follows (`stillAgain`), so the new page gets its own even when it paints nothing more.
+   */
+  private movedOn(capture: TabCapture, taken: Pick<ViewerTabInfo, 'url' | 'page'>, before: number): boolean {
+    if (this.showsPage(capture, taken)) return false
+    if (capture.frameSeq === before && this.captures.get(capture.info.cdpSessionId) === capture) capture.stillAgain = true
+    return true
+  }
+
+  /**
+   * One screenshot; the screencast pictures it makes Chromium send as it is asked for and just after are its echo.
+   * The echo comes within `ECHO_MS` of each: a screenshot that takes longer (one that does not answer until its timeout,
+   * as the page navigates or right after input) does not hold back the page's own pictures meanwhile. A late answer
+   * never replaces a newer picture (`takeStill`).
+   */
   private async screenshot(capture: TabCapture, params: Record<string, unknown>): Promise<string> {
-    capture.echoUntil = Number.POSITIVE_INFINITY
+    capture.echoUntil = this.now() + ECHO_MS
     try {
       return (await this.cdp.send<{ data: string }>('Page.captureScreenshot', params, { sessionId: capture.info.cdpSessionId, timeoutMs: 10_000 })).data
     } finally {
@@ -1032,6 +1058,7 @@ export class ViewerCaptures {
       // The page changed as the still was taken: this picture is placed on its own scroll and grid, not the still's.
       await Promise.all([this.readScroll(capture), this.readHits(capture)])
       if (capture.frameSeq !== before || this.captures.get(capture.info.cdpSessionId) !== capture) return
+      if (this.movedOn(capture, { url, page }, before)) return
       const { spot: _stillSpot, ...rest } = capture.latest
       const kept = capture.latestSize === (this.options.page?.().seq ?? 0) && !this.resizing
       if (!kept) capture.latestSize = -1

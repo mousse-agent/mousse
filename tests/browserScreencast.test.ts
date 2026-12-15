@@ -344,6 +344,155 @@ describe('the pictures of a watched tab', () => {
     captures.dispose()
   })
 
+  // Seen on real Chromium (fast A -> B -> A tab switches): a view asked for tab B's next picture, its screencast was still
+  // starting, and the view stopped watching B meanwhile. The request then waited on a capture nobody watched until its
+  // own timeout, so the view never asked for A's picture again. Inputs: stopped while the screencast starts (slowly) or
+  // while waiting (control), and the same key reused at once for another tab.
+  it.each(['while its screencast starts', 'while it waits'] as const)('a watcher stopped %s is answered at once, without a picture, and its key serves a new watcher', async (when) => {
+    const fake = fakeCdp({ sendsOnStart: false })
+    const slowStart = when === 'while its screencast starts'
+    const cdp: CdpTransport = {
+      ...fake.cdp,
+      async send<T>(method: string, params?: Record<string, unknown>, options?: { sessionId?: string; timeoutMs?: number }): Promise<T> {
+        // A screencast that takes a while to start, as on a loaded machine.
+        if (method === 'Page.startScreencast' && options?.sessionId === 'cdp-b' && slowStart) await new Promise((resolve) => setTimeout(resolve, 500))
+        return fake.cdp.send<T>(method, params, options)
+      }
+    }
+    const captures = new ViewerCaptures(cdp, { behind: () => false })
+    const seen = when === 'while it waits' ? await join(captures, TAB_B, 'w1') : undefined
+    let answered: ViewerUpdate | undefined
+    const pending = ask(captures, TAB_B, 'w1', seen).then((update) => { answered = update; return update })
+    await vi.advanceTimersByTimeAsync(when === 'while it waits' ? 0 : 100)
+    expect(answered).toBeUndefined()
+    captures.stop('w1')
+    // The same key, at once, on the other tab: a new watcher, answered for that tab.
+    const replacement = join(captures, TAB_A, 'w1')
+    await vi.advanceTimersByTimeAsync(600)
+    expect(answered).toMatchObject({ tabId: 'tab_b' })
+    expect(answered!.picture).toBeUndefined()
+    expect((await replacement).tabId).toBe('tab_a')
+    // The replacement goes on watching tab A: its next picture comes.
+    const next = ask(captures, TAB_A, 'w1', await replacement)
+    fake.paint('cdp-a', 'AAA')
+    expect((await after(next)).picture).toMatchObject({ data: 'AAA@70' })
+    await pending
+    captures.dispose()
+    // Nothing of the stopped request is left to fire.
+    await vi.advanceTimersByTimeAsync(25_000)
+    expect(answered!.tabId).toBe('tab_b')
+  })
+
+  // Seen on real Chromium (tests/botBrowserInput.test.ts): a new page commits while its tab's still is under way, or just
+  // after it, and the page paints nothing new (or the same pixels). The still of the page before was published as the
+  // page, and no other came, so the view kept showing about:blank. Inputs: when the commit lands (while the layout is
+  // read, while the screenshot is taken, after the sharp still), what the new page is (another address, the same address
+  // reloaded) and whether it paints, and no commit at all.
+  it.each([
+    { when: 'while its layout is read', commit: 'other' },
+    { when: 'while it is taken', commit: 'other' },
+    { when: 'while it is taken, and the new page paints', commit: 'other' },
+    { when: 'after its sharp still', commit: 'other' },
+    { when: 'after its sharp still', commit: 'reload' },
+    { when: 'after its sharp still', commit: 'none' }
+  ] as const)('a new page that commits $when ($commit) gets a still of its own; the old one keeps its page until then', async ({ when, commit }) => {
+    const old = { ...TAB_A, url: 'about:blank', page: 'doc-old' }
+    const next = commit === 'none' ? old : { ...old, url: commit === 'reload' ? old.url : 'https://a.example/', page: 'doc-new' }
+    const fake = fakeCdp({ sendsOnStart: false })
+    let shots = 0
+    let release: (() => void) | undefined
+    // Armed once the old page has painted: the still that follows is the one held.
+    let armed = false
+    const gate = (step: 'layout' | 'shot') => armed && !release && (when.startsWith('while its layout') ? step === 'layout' : when.startsWith('while it is taken') && step === 'shot')
+    const cdp: CdpTransport = {
+      ...fake.cdp,
+      async send<T>(method: string, params?: Record<string, unknown>, options?: { sessionId?: string; timeoutMs?: number }): Promise<T> {
+        if (method === 'Page.getLayoutMetrics' && gate('layout')) await new Promise<void>((resolve) => { release = resolve })
+        if (method === 'Page.captureScreenshot') {
+          if (gate('shot')) await new Promise<void>((resolve) => { release = resolve })
+          shots += 1
+          // The same pixels either side of the commit: only the document tells them apart.
+          return { data: 'SAME-PIXELS' } as T
+        }
+        return fake.cdp.send<T>(method, params, options)
+      }
+    }
+    const captures = new ViewerCaptures(cdp, { behind: () => false })
+    let seen: ViewerUpdate = await join(captures, old, 'w1')
+    const first = ask(captures, old, 'w1', seen)
+    fake.paint('cdp-a', 'OLD')
+    seen = await after(first)
+    armed = true
+    await vi.advanceTimersByTimeAsync(SETTLE_MS + 10)
+    if (when.startsWith('after')) {
+      const sharp = await after(ask(captures, old, 'w1', seen, { waitMs: 50 }), 60)
+      expect(sharp.picture).toMatchObject({ sharp: true, navigation: { url: old.url, page: old.page } })
+      seen = sharp
+    } else expect(release).toBeDefined()
+    if (commit !== 'none') captures.committed('cdp-a', next.url, next.page)
+    if (when.endsWith('paints')) fake.paint('cdp-a', 'NEW')
+    release?.()
+    await vi.advanceTimersByTimeAsync(SETTLE_MS * 4)
+    const shown = await after(ask(captures, next, 'w1', seen, { waitMs: 50 }), 60)
+    const latest = shown.picture ?? undefined
+    // What the view shows is of the page the tab has now, never the page before under the new page's name.
+    expect(shown.page).toBe(next.page)
+    if (latest) expect(latest.navigation).toEqual({ url: next.url, page: next.page })
+    // Nothing new for the same page; otherwise the new page's own still (the same pixels), or what it painted.
+    if (commit === 'none') expect(latest).toBeUndefined()
+    else if (!when.endsWith('paints')) expect(latest).toMatchObject({ sharp: true, data: 'SAME-PIXELS' })
+    else expect(latest).toBeDefined()
+    // No loop: an idle page gets no more stills.
+    const settled = shots
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(shots).toBe(settled)
+    expect(shots).toBeLessThanOrEqual(commit === 'none' ? 1 : 3)
+    captures.dispose()
+  })
+
+  // Seen on real Chromium (#2239): a screenshot taken as the page navigates, or right after input, may not answer until
+  // its 10 s timeout. Its echo window held back every picture the page painted meanwhile, so the view stood still.
+  it.each(['fails at its timeout', 'answers late'] as const)('a still that does not answer (%s) holds back none of the page\'s moving pictures, and never replaces a newer one', async (ending) => {
+    const fake = fakeCdp()
+    let hang = true
+    const cdp: CdpTransport = {
+      ...fake.cdp,
+      async send<T>(method: string, params?: Record<string, unknown>, options?: { sessionId?: string; timeoutMs?: number }): Promise<T> {
+        if (method === 'Page.captureScreenshot' && hang) {
+          hang = false
+          await new Promise((resolve) => setTimeout(resolve, 10_000))
+          if (ending === 'fails at its timeout') throw new Error('CDP timeout: Page.captureScreenshot')
+          return { data: 'LATE-STILL' } as T
+        }
+        return fake.cdp.send<T>(method, params, options)
+      }
+    }
+    const captures = new ViewerCaptures(cdp, { behind: () => false })
+    let seen: ViewerUpdate = await join(captures, TAB_A, 'w1')
+    const first = ask(captures, TAB_A, 'w1', seen)
+    fake.paint('cdp-a', 'STILL-PAGE')
+    seen = await after(first)
+    // The page stops changing: its still is asked for, and does not answer.
+    await vi.advanceTimersByTimeAsync(SETTLE_MS + 10)
+    expect(fake.count('Page.getLayoutMetrics')).toBeGreaterThan(0)
+    // The page moves on (it navigated, or the person's click changed it): each picture it paints reaches the view.
+    const shown: Array<{ at: number; data: string }> = []
+    for (let index = 0; index < 120; index += 1) {
+      const read = ask(captures, TAB_A, 'w1', seen, { waitMs: 95 })
+      fake.paint('cdp-a', `MOVING-${index}`)
+      const update = await after(read, 100)
+      if (update.picture) shown.push({ at: index * 100, data: update.picture.data })
+      seen = update.picture ? update : { ...update, frameSeq: seen.frameSeq }
+    }
+    // Within the echo window and a picture: not after the screenshot's 10 s.
+    expect(shown[0]!.at).toBeLessThan(1_000)
+    expect(shown.length).toBeGreaterThan(100)
+    // The late still came after newer pictures: it is never shown over them.
+    expect(shown.map((picture) => picture.data)).not.toContain('LATE-STILL')
+    expect(shown.at(-1)!.data).toMatch(/^MOVING-/)
+    captures.dispose()
+  })
+
   it('a page that changes a little every second costs its changes: no restart, and stills stop once each is replaced at once', async () => {
     let clock = ''
     const { cdp, paint: paintPage, count } = fakeCdp({ screenshotRepaints: 'variant', shot: () => `SHOT-${clock}` })

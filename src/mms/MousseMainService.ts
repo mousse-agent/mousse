@@ -1,6 +1,7 @@
 import { registerUpdateRolloutMethods } from './updates/registerRollout'
 import type { DaemonEndCause } from './run/types'
 import { registerChatMethods } from './chats/registerMethods'
+import { registerGroupMethods } from './groups/registerMethods'
 import { registerChatNetworkMethods } from './chats/network/registerMethods'
 import { registerChatResourceMethods } from './chats/resources/registerMethods'
 import { homedir } from 'os'
@@ -355,6 +356,7 @@ export class MousseMainService extends MmsProfileServices {
       }
       return local
     })
+    registerGroupMethods(this.domains, async (profileId) => (await profile(profileId)).groups)
     registerChatMethods(this.domains, async (profileId) => (await profile(profileId)).platform.chats, async profileId => (await profile(profileId)).chatNetwork)
     registerChatNetworkMethods(this.domains, async profileId => (await profile(profileId)).chatNetwork)
     const chatResourceDomains = registerChatResourceMethods(this.domains, async (profileId) => (await profile(profileId)).platform.chatResources)

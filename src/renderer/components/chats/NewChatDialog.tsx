@@ -3,14 +3,28 @@ import { X } from '../../lib/icons'
 import { useChatsStore } from '../../stores/chatsStore'
 import { useLocalProjects } from '../../hooks/useLocalProjects'
 import { ChatAvatar } from './ChatsSidebar'
+import { GroupCreationDialog } from '../groups/GroupCreationDialog'
+import { useGroupsStore } from '../../stores/groupsStore'
 
 export function NewChatDialog() {
+  const kind = useChatsStore((s) => s.newChatKind)
+  const session = useGroupsStore((s) => s.creation)
+  const [initial] = useState(session)
+  const close = () => useChatsStore.setState({ newChatOpen: false })
+  const expired = kind === 'createGroup' && (!session || session !== initial)
+  useEffect(() => {
+    if (expired) close()
+  }, [expired])
+  if (kind !== 'createGroup') return <LegacyChatDialog initialKind={kind} />
+  return !expired && session ? <GroupCreationDialog session={session} close={close} /> : null
+}
+
+function LegacyChatDialog({ initialKind }: { initialKind: 'direct' | 'group' }) {
   const snapshot = useChatsStore((s) => s.snapshot)
   const create = useChatsStore((s) => s.create)
   const loading = useChatsStore((s) => s.loading)
   const error = useChatsStore((s) => s.error)
   const projects = useLocalProjects()
-  const initialKind = useChatsStore((s) => s.newChatKind)
   const [kind, setKind] = useState<'direct' | 'group'>(initialKind)
   const [selected, setSelected] = useState<string[]>([])
   const [name, setName] = useState('')
