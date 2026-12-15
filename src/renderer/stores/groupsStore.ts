@@ -41,8 +41,8 @@ export function orderedChannels(group: GroupSummary) {
   )
 }
 
-const denied = () => Object.assign(new Error(), { code: 'forbidden' })
-const stale = () => Object.assign(new Error(), { code: 'revision_conflict' })
+const denied = () => Object.assign(new Error(), { code: 'access_denied' })
+const stale = () => Object.assign(new Error(), { code: 'stale_revision' })
 const codeOf = (error: unknown) => (error as { code?: string } | null)?.code
 
 async function details(
@@ -229,7 +229,7 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
         return
       }
     }
-    if (!target) return
+    if (!target || !get().target) return
     const group = groups.find((g) => g.groupId === target.groupId)
     const selected = group?.channels.find((c) => c.channelId === target.channelId)
     const channel = selected ?? group?.channels.find((c) => c.isGeneral)
@@ -242,19 +242,29 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
       set({ panel: null, target: { groupId: group.groupId, channelId: channel.channelId } })
     try {
       const view = await details(port, group, channel.channelId)
-      if (token !== read) return
+      if (token !== read || !get().target) return
       prefs().last.set(group.groupId, channel.channelId)
       set({ view })
     } catch (error) {
-      if (token !== read) return
+      if (token !== read || !get().target) return
       set({ view: null, panel: null })
-      if (retry && codeOf(error) === 'revision_conflict') return load(target, true, false)
+      const code = codeOf(error)
+      if (retry && (code === 'stale_revision' || code === 'revision_conflict'))
+        return load(target, true, false)
+      if (retry && !channel.isGeneral && (code === 'access_denied' || code === 'forbidden')) {
+        // The restricted channel may be gone while membership remains.
+        const general = group.channels.find((c) => c.isGeneral)
+        if (general) {
+          const fallback = { groupId: group.groupId, channelId: general.channelId }
+          set({ target: fallback, groups: groups.filter((g) => g.groupId !== group.groupId) })
+          return load(fallback, true, false)
+        }
+      }
       set({
         target: null,
         groups: groups.filter((g) => g.groupId !== target.groupId),
         error: 'Could not open this channel. Refresh Groups.'
       })
-      if (retry && codeOf(error) === 'forbidden') await load(null, true, false)
     }
   }
   return {
@@ -282,6 +292,7 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
       const editing = panel === 'create' || panel === 'access' || panel === 'manage'
       set({
         online: api.online(),
+        groups: [],
         view: null,
         panel: editing ? null : panel,
         error: editing ? 'Group changed. Review the latest details before editing again.' : null
@@ -294,8 +305,11 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
     async open(groupId, channelId, panel = null) {
       const group = get().groups.find((g) => g.groupId === groupId)
       if (!group || !api) return
+      const remembered = prefs().last.get(groupId)
       const id =
-        channelId ?? prefs().last.get(groupId) ?? group.channels.find((c) => c.isGeneral)?.channelId
+        channelId ??
+        group.channels.find((c) => c.channelId === remembered)?.channelId ??
+        group.channels.find((c) => c.isGeneral)?.channelId
       if (!id) return
       navigation++
       expand(groupId, true)
@@ -308,7 +322,8 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
     },
     leave() {
       navigation++
-      read++
+      // A pending list must still finish after leaving Chats. Its detail read
+      // is fenced by the target as well as the read generation.
       set({ view: null, target: null, panel: null, error: null, busy: false })
     },
     async save(view, change) {
@@ -343,7 +358,7 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
             error: 'Group changed. Review the latest details before editing again.'
           })
           await load(get().target, true)
-        } else if (code === 'invalid_params' || code === 'name_unavailable') {
+        } else if (code === 'invalid_params' || code === 'name_unavailable' || code === 'limit') {
           set({
             error:
               code === 'name_unavailable'

@@ -118,6 +118,49 @@ it('opens a keyboard-selected channel, creates a subset and confirms scoped remo
   expect(panel()).toContain('Offline')
 })
 
+it('can grant an offline bot access without its owner, and leaves local chats reachable', async () => {
+  await mount()
+  await click('Expand Atlas')
+  await click('Add channel')
+  await type('Channel name', 'Ops')
+  await type('Search Bots', 'bui')
+  expect(find('Notes')).toBeUndefined()
+  await click('Build')
+  await click('Create channel')
+  await click('Channel info for Ops')
+  const panel = host.querySelector('aside')!
+  expect(panel.textContent).toContain('Build')
+  expect(panel.textContent).not.toContain('Jo')
+  const local = {
+    id: 'local',
+    kind: 'direct' as const,
+    name: 'Local chat',
+    threadId: 't',
+    participants: [],
+    createdAt: '',
+    updatedAt: '',
+    messages: []
+  }
+  Object.assign(window.mousse, {
+    platformRequest: {
+      request: async (method: string) => {
+        if (method !== 'chats.get') throw new Error('Unexpected chat method')
+        return local
+      }
+    }
+  })
+  await act(async () => {
+    useChatsStore.setState({ snapshot: { agents: [], devices: [], chats: [local] } })
+  })
+  const row = [...host.querySelectorAll('button')].find((b) =>
+    b.textContent?.includes('Local chat')
+  )!
+  await act(async () => row.click())
+  expect(host.querySelector('main h1')?.textContent).toContain('Local chat')
+  expect(host.querySelector('aside')).toBeNull()
+  expect(button('Open #Ops').hasAttribute('aria-current')).toBe(false)
+})
+
 it('separates Group policy, channel posting and private mute, and protects general', async () => {
   const mute = vi.spyOn(api, 'groups.channels.mute')
   await mount()

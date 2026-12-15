@@ -44,6 +44,43 @@ it('forgets a revoked selection, then closes a removed Group', async () => {
   expect(state().groups).toEqual([])
 })
 
+it('invalidates a denied selection immediately and recovers only the authorized general channel', async () => {
+  const api = atlas()
+  state().activate('access')
+  await state().connect('access', api)
+  await state().open('atlas', 'design', 'access')
+  const getChannel = api['groups.channels.info']
+  api['groups.channels.info'] = async (input) => {
+    if (input.channelId === 'design') {
+      api.group.channels = api.group.channels.filter((c) => c.isGeneral)
+      throw { code: 'access_denied' }
+    }
+    return getChannel(input)
+  }
+  const pending = state().refresh()
+  expect(state().view).toBeNull()
+  expect(state().panel).toBeNull()
+  await pending
+  expect(state().view?.channel.isGeneral).toBe(true)
+  expect(state().groups[0].channels.map((c) => c.name)).toEqual(['general'])
+})
+
+it('rejects a mixed-revision view and never applies a stale edit to a newly selected channel', async () => {
+  const api = atlas()
+  state().activate('newer')
+  await state().connect('newer', api)
+  await state().open('atlas', 'design')
+  const old = state().view!
+  api.group.revision = '9007199254740994'
+  await state().open('atlas', 'general')
+  expect(state().view?.channel.revision).toBe(api.group.revision)
+  await state().save(old, { kind: 'posting', adminsOnly: true })
+  expect(
+    (await api['groups.channels.info']({ groupId: 'atlas', channelId: 'design' })).adminsOnly
+  ).toBe(false)
+  expect(state().view?.channel.isGeneral).toBe(true)
+})
+
 it('drops an old session even after switching back to the same profile', async () => {
   const api = atlas()
   state().activate('p')
