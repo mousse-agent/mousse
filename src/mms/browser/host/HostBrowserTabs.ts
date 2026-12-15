@@ -94,6 +94,8 @@ interface Tab {
    * agent's own list says (`Session` keeps the two apart on purpose).
    */
   viewerTitle?: string
+  /** Moves each time a picture told this tab's address: a list read before then is older news for this tab. */
+  addressSeq?: number
   /** The run that opened it (only it may close it, and no other run uses it); none: a person's or a shared page. */
   runOwner?: string
   holder?: Holder
@@ -389,15 +391,21 @@ export class HostBrowserTabs {
     const sessionId = state.sessionId
     if (!sessionId) return
     const changes = state.structure
+    const marks = this.addressMarks(state)
     const listed = await this.call(state, 'tabs.list', { sessionId, viewer: true }, AbortSignal.timeout(2_000)).catch(() => undefined) as Listed | undefined
     if (!listed || state.sessionId !== sessionId) return
     // Applied in the owner's order: an open or close under way when it was read has finished, and is seen to have moved.
     await this.serial(state, async () => {
       if (state.sessionId !== sessionId) return
       const whole = state.structure === changes
-      this.applyListing(state, listed, true, whole)
+      this.applyListing(state, listed, true, whole, marks)
       if (whole) await this.stopIfIdle(state)
     })
+  }
+
+  /** Each tab's picture-told address count as a list read starts (`applyListing` compares it when the read answers). */
+  private addressMarks(state: Owner): Map<Tab, number | undefined> {
+    return new Map([...state.tabs.values()].map((tab) => [tab, tab.addressSeq]))
   }
 
   /** A tab's committed address and title changed: the list says so (a new revision, only when something changed). */
@@ -406,6 +414,7 @@ export class HostBrowserTabs {
     // says the newer one), so it never changes the list by itself, and nothing is read again for it.
     if (typeof url !== 'string' || !url || url === tab.url) return
     tab.url = url
+    tab.addressSeq = (tab.addressSeq ?? 0) + 1
     if (typeof title === 'string') tab.viewerTitle = title
     this.bump(state)
   }
@@ -502,9 +511,10 @@ export class HostBrowserTabs {
     await this.serial(state, async () => {
       const sessionId = state.sessionId
       if (!sessionId) return
+      const marks = this.addressMarks(state)
       const listed = await this.call(state, 'tabs.list', { sessionId }, signal).catch(() => undefined) as Listed | undefined
       if (!listed || state.sessionId !== sessionId) return
-      this.applyListing(state, listed, false, true)
+      this.applyListing(state, listed, false, true, marks)
       await this.stopIfIdle(state)
     })
   }
@@ -513,13 +523,16 @@ export class HostBrowserTabs {
    * What the browser listed, applied: each tab's address (and, from the viewer's list, `titled`, the title a person
    * sees); with `structure`, tabs it no longer has leave and ones it has that are not listed here join.
    */
-  private applyListing(state: Owner, listed: Listed, titled: boolean, structure: boolean): void {
+  private applyListing(state: Owner, listed: Listed, titled: boolean, structure: boolean, marks: Map<Tab, number | undefined>): void {
     const live = new Map((listed.tabs ?? []).map((tab) => [tab.id, tab]))
     let changed = false
     for (const tab of [...state.tabs.values()]) {
       if (tab.status !== 'live' || !tab.workerTabId) continue
       const seen = live.get(tab.workerTabId)
       if (!seen) { if (structure) this.forgetTab(state, tab.id); continue }
+      // A picture told this tab's address after the list was read: the list is older news for it (A, then B, then A
+      // again included), so it keeps what the picture said.
+      if (marks.get(tab) !== tab.addressSeq) continue
       const url = seen.url ?? tab.url
       if (url !== tab.url) { tab.url = url; changed = true }
       if (titled && typeof seen.title === 'string' && seen.title !== tab.viewerTitle) { tab.viewerTitle = seen.title; changed = true }
@@ -529,7 +542,9 @@ export class HostBrowserTabs {
       for (const [workerTabId, seen] of live) {
         if (known.has(workerTabId)) continue
         const id = `htab_${randomUUID()}`
-        state.tabs.set(id, { id, workerTabId, generation: 1, status: 'live', title: seen.title ?? '', ...(titled && seen.title !== undefined ? { viewerTitle: seen.title } : {}), url: seen.url ?? '', queue: Promise.resolve() })
+        // A page found by a view's list: its title is a person's, never told to an agent as the agent list's.
+        state.tabs.set(id, { id, workerTabId, generation: 1, status: 'live', title: titled ? '' : seen.title ?? '', ...(titled && seen.title !== undefined ? { viewerTitle: seen.title } : {}), url: seen.url ?? '', queue: Promise.resolve() })
+        state.structure += 1
         changed = true
       }
     }

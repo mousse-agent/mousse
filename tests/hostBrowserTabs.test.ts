@@ -588,6 +588,59 @@ describe('host browser tabs: the views of a pilot thread', () => {
     expect(worker.calls.filter((call) => call.method === 'tabs.list' && (call.params as { viewer?: boolean }).viewer === true)).toHaveLength(1)
   })
 
+  it.each([
+    ['before', ['http://127.0.0.1/two']],
+    ['after', ['http://127.0.0.1/two']],
+    ['after, then back', ['http://127.0.0.1/two', 'http://127.0.0.1/one']]
+  ] as const)('a list read older than a picture\'s address never takes the tab back (navigation %s the read)', async (order, moves) => {
+    const worker = new ScriptedWorker()
+    const { tabs } = await service(worker)
+    const first = await tabs.openTab(desk, { url: 'http://127.0.0.1/one' })
+    const workerTab = worker.workerTabOf('http://127.0.0.1/one')
+    // The browser reads its list, and its answer arrives late.
+    const go = deferred(); const captured = deferred()
+    const call = worker.call.bind(worker)
+    worker.call = async (request) => {
+      const answer = await call(request)
+      if (request.method === 'tabs.list') { captured.resolve(); await go.promise }
+      return answer
+    }
+    const navigate = async () => {
+      for (const url of moves) {
+        ;[...worker.sessions.values()][0]!.tabs.get(workerTab)!.url = url
+        await tabs.viewCall(desk, first.id, 'frame')
+      }
+    }
+    if (order === 'before') await navigate()
+    const pending = tabs.freshInventory(phone)
+    await captured.promise
+    if (order !== 'before') await navigate()
+    go.resolve()
+    const latest = moves.at(-1)!
+    // A→B→A: the read said A, the pictures said B then A; what the pictures said last stands either way.
+    expect((await pending).tabs[0]!.url).toBe(latest)
+    expect(tabs.inventory(desk).tabs[0]!.url).toBe(latest)
+    worker.call = call
+    expect((await tabs.freshInventory(phone)).tabs[0]!.url).toBe(latest)
+  })
+
+  it('a page first found by a view\'s list keeps its person\'s title from agents', async () => {
+    const worker = new ScriptedWorker()
+    const { tabs } = await service(worker)
+    tabs.beginRun(OWNER, { runId: 'run-a', threadId: OWNER.threadId })
+    await tabs.openTab(desk, { url: 'http://127.0.0.1/one' })
+    ;[...worker.sessions.values()][0]!.tabs.set('popup', { url: 'http://127.0.0.1/popup' })
+    const call = worker.call.bind(worker)
+    worker.call = async (request) => {
+      const answer = await call(request)
+      if (request.method === 'tabs.list' && (request.params as { viewer?: boolean }).viewer && answer.ok) for (const tab of (answer.result as { tabs: Array<{ id: string; title: string }> }).tabs) if (tab.id === 'popup') tab.title = 'Window title'
+      return answer
+    }
+    const listed = await tabs.freshInventory(phone)
+    expect(listed.tabs.find((tab) => tab.url.endsWith('/popup'))?.title).toBe('Window title')
+    expect(tabs.agentInventory(ctx('run-a')).tabs.find((tab) => tab.url.endsWith('/popup'))?.title).not.toBe('Window title')
+  })
+
   it('keeps at most 32 views of a thread: with all of them busy, a new view is refused', async () => {
     const worker = new ScriptedWorker()
     const { browser } = await service(worker)
