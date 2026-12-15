@@ -3249,6 +3249,8 @@ export class OrchestratorService extends EventEmitter {
   private steerSettleMs: number | undefined
   /** Replaces how long a steer waits for the turn's calls at most (`STEER_HOLD_LIMIT_MS`); tests shorten it. */
   private steerHoldLimitMs: number | undefined
+  /** Replaces whether a steer waits for the model's first output (`waitsForOutput`); tests of other hold rules turn it off. */
+  private steerWaitsForOutput: boolean | undefined
   /** Each thread's running `/compact`, so a Stop can end it (`stopCompaction`). */
   private readonly compactions = new Map<string, AbortController>()
   /** Running compactions whose result was taken: a Stop or Send now comes too late for them. */
@@ -18722,6 +18724,7 @@ export class OrchestratorService extends EventEmitter {
         },
         settleMs: this.steerSettleMs ?? release.settleMs,
         ...(this.steerHoldLimitMs !== undefined ? { holdLimitMs: this.steerHoldLimitMs } : {}),
+        ...(this.steerWaitsForOutput !== undefined ? { waitsForOutput: this.steerWaitsForOutput } : {}),
         // A bot's note waits for a compaction only so long: one whose end is never reported never holds it to the end.
         ...(opts?.bot?.steer ? { compactionLimitMs: BOT_COMPACTION_HOLD_MS } : {})
       })
@@ -18787,7 +18790,8 @@ export class OrchestratorService extends EventEmitter {
           // a tool is never forced (§2.2), so a click on it would do nothing.
           if (decision.delivery === 'hold') {
             const shown = hold.hold(facts, decision.tools, engineRunId)
-            this.setHeldSteer(session.threadId, facts.person ? shown : undefined)
+            // A steer that waits only for the model's first words is not shown as waiting: nothing runs to stop.
+            this.setHeldSteer(session.threadId, facts.person && !decision.quietOnly ? shown : undefined)
             // What the agent writes while the steer waits reads above it: the Steer block stays after the newest row,
             // so it sits where the steer went in once it does.
             this.keepHeldEchoesLast(session, pendingEntries)

@@ -100,6 +100,18 @@ describe('steerDelivery (docs/design/steer-and-interruptions.md §2.2)', () => {
     }
   )
 
+  it('quiet (nothing written since the turn began or the last tool event, on a provider that asks for it) holds a steer; Send now and the limit still cut', () => {
+    for (const boundary of ['announce', 'start'] as const) {
+      expect(steerDelivery(hold(boundary), turn({ quiet: true }), person)).toBe('hold')
+      expect(steerDelivery(hold(boundary), turn({ quiet: true }), agent)).toBe('hold')
+      expect(steerDelivery(hold(boundary), turn({ quiet: true, forced: true }), person)).toBe('cut')
+      expect(steerDelivery(hold(boundary), turn({ quiet: true, expired: true }), agent)).toBe('cut')
+      expect(steerDelivery(hold(boundary), turn({ quiet: true, atBoundary: true }), person)).toBe('native')
+    }
+    // A native provider takes an agent's steer at its next step by itself.
+    expect(steerDelivery(hold('start', 'native'), turn({ quiet: true }), agent)).toBe('native')
+  })
+
   it('an agent\'s steer held past the limit cuts in, on every provider that holds it', () => {
     for (const boundary of ['announce', 'start'] as const) {
       expect(steerDelivery(hold(boundary), turn({ foreground: 1 }), agent)).toBe('hold')

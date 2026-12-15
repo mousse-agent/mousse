@@ -1709,7 +1709,7 @@ describe('the hold: a steer never cancels a tool call; it waits for every call\'
     home = undefined
   })
 
-  const world = async (boundary: 'announce' | 'start' = 'announce', options: { strict?: boolean; settleMs?: number | null; release?: (instanceId: string, d: Phase6Daemon) => Promise<void>; holdLimitMs?: number } = {}) => {
+  const world = async (boundary: 'announce' | 'start' = 'announce', options: { strict?: boolean; settleMs?: number | null; release?: (instanceId: string, d: Phase6Daemon) => Promise<void>; holdLimitMs?: number; waitsForOutput?: boolean } = {}) => {
     home = mkdtempSync(join(tmpdir(), 'mousse-steer-hold-'))
     previousHome = process.env.MOUSSE_HOME
     process.env.MOUSSE_HOME = home
@@ -1718,6 +1718,8 @@ describe('the hold: a steer never cancels a tool call; it waits for every call\'
     const d = phase6Daemon(home, [adapter])
     daemons.push(d)
     if (options.holdLimitMs !== undefined) (d.orch as unknown as { steerHoldLimitMs: number }).steerHoldLimitMs = options.holdLimitMs
+    // The hold's other rules: a steer may cut before the model's first output unless a test turns that wait on.
+    ;(d.orch as unknown as { steerWaitsForOutput: boolean }).steerWaitsForOutput = options.waitsForOutput === true
     const project = d.projects.openProject(join(home, 'project'))
     const thread = d.store.createThread('Hold', project.id)
     d.orch.setThreadModelOverride(thread.id, MODEL)
@@ -1858,6 +1860,57 @@ describe('the hold: a steer never cancels a tool call; it waits for every call\'
     await waitFor(() => w.delivered().length > 0, 'past the limit', 5_000)
     expect(w.delivered()).toEqual([expect.stringMatching(/^forced:still there\?\n\n\[Mousse: This message waited \d+ minutes for your call Bash, so Mousse stopped it to deliver it\. Nobody declined it/)])
     w.adapter.toolDone('b1')
+    await w.finish()
+  })
+
+  it('Claude Code (waits for output): a steer sent before the model wrote anything waits; a call that comes first holds it to its result, and it cuts in at the model\'s first words', async () => {
+    const w = await world('announce', { waitsForOutput: true })
+    await w.steer('Good night')
+    await sleep(150)
+    // Nothing written yet: the first output may be a call Claude Code already runs. Not shown as waiting: nothing runs.
+    expect(w.delivered()).toEqual([])
+    expect(w.held()).toBeUndefined()
+    expect(w.holding()).toBe(true)
+    // The call comes first: the steer waits for its result, shown.
+    w.adapter.toolStart('t1', 'mcp__mousse__thread_create', { toolName: 'mcp__mousse__thread_create', kind: 'generic' } as ActivityPatch)
+    await waitFor(() => w.held() !== undefined, 'shown as waiting for the call')
+    w.adapter.toolDone('t1', 'mcp__mousse__thread_create')
+    // Its result is in; the model's next output may be another call: still waiting, not shown.
+    await sleep(150)
+    expect(w.delivered()).toEqual([])
+    expect(w.held()).toBeUndefined()
+    w.adapter.writes('Started the coordinator.')
+    await waitFor(() => w.delivered().length > 0, 'cut at the first words')
+    expect(w.delivered()).toEqual(['cut:Good night'])
+    await w.finish()
+    expect(w.inContext('Good night')).toBe(1)
+  })
+
+  it('Claude Code (waits for output): a call announced between the drain and the cut keeps the steer, even with no output before it', async () => {
+    const w = await world('announce', { waitsForOutput: true })
+    w.adapter.writes('Let me start it.')
+    w.adapter.beforeCut = () => w.adapter.toolStart('t1', 'mcp__mousse__thread_create', { toolName: 'mcp__mousse__thread_create', kind: 'generic' } as ActivityPatch)
+    await w.steer('Good night')
+    await waitFor(() => w.adapter.log.includes('held again:Good night'), 'handed back')
+    w.adapter.toolDone('t1', 'mcp__mousse__thread_create')
+    w.adapter.writes('Done.')
+    await waitFor(() => w.delivered().length > 0, 'released')
+    expect(w.delivered()).toEqual(['cut:Good night'])
+    await w.finish()
+  })
+
+  it('Claude Code (waits for output): Send now does not wait for output, and a question for the person lets the steer answer it', async () => {
+    const w = await world('announce', { waitsForOutput: true })
+    w.adapter.toolStart('b1')
+    const id = await w.steer('stop that')
+    await waitFor(() => w.held() !== undefined, 'held')
+    w.adapter.toolDone('b1')
+    w.adapter.toolStart('b2')
+    await waitFor(() => w.held()?.itemIds.includes(id) === true, 'held for the next call')
+    expect(await sendNow(w, { clientRequestId: 'now-quiet' })).toMatchObject({ status: 'accepted' })
+    await waitFor(() => w.delivered().length > 0, 'sent now')
+    expect(w.delivered()[0]).toMatch(/^forced:stop that/)
+    w.adapter.toolDone('b2')
     await w.finish()
   })
 

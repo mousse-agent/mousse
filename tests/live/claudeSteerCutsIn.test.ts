@@ -75,7 +75,20 @@ describe.skipIf(!live || !existsSync(binary))("a person's steer on the real Clau
         if (!main) return text('ok')
         if (steer) return text(`ACK ${STEER}`)
         // A model takes a moment to answer a tool's result: a steer released at the result lands while it writes.
-        if (toolResult) { setTimeout(() => text('The command finished.'), 1_500); return }
+        if (toolResult) {
+          // Streamed a word at a time, as a model writes: a steer that waits for the model's first words cuts in here.
+          send('content_block_start', { index: 0, content_block: { type: 'text', text: '' } })
+          let n = 0
+          const words = setInterval(() => {
+            if (res.destroyed || ++n > 15) {
+              clearInterval(words)
+              if (!res.destroyed) { send('content_block_stop', { index: 0 }); end('end_turn') }
+              return
+            }
+            send('content_block_delta', { index: 0, delta: { type: 'text_delta', text: n === 1 ? 'The command finished' : '.' } })
+          }, 100)
+          return
+        }
         if (scenario === 'tool') {
           send('content_block_start', { index: 0, content_block: { type: 'tool_use', id: `toolu_${Date.now()}`, name: 'Bash', input: {} } })
           send('content_block_delta', { index: 0, delta: { type: 'input_json_delta', partial_json: JSON.stringify({ command: 'sleep 12 && echo slept', description: 'Wait' }) } })

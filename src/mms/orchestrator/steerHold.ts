@@ -56,6 +56,8 @@ export interface SteerHoldOptions {
   compactionLimitMs?: number
   /** How long a steer waits for the turn's calls at most (`STEER_HOLD_LIMIT_MS`); past it, it goes in as Send now would. */
   holdLimitMs?: number
+  /** Replaces `waitsForOutput(caps)` (tests of the hold's other rules turn it off). */
+  waitsForOutput?: boolean
   now?: () => number
 }
 
@@ -66,6 +68,8 @@ export interface SteerDecision {
   forced: boolean
   /** Why a forced cut stops the turn's calls: the person's Send now, or the hold's limit. */
   forcedBy?: 'send_now' | 'limit'
+  /** Held only because the model has written nothing yet (no call runs): not shown as waiting. */
+  quietOnly?: true
   tools: ForegroundTool[]
 }
 
@@ -78,6 +82,12 @@ export class SteerHold {
   /** A model response began after the last tool event, and wrote: the release window is closed. */
   private responseSinceTool = false
   private outputSinceTool = false
+  /**
+   * The model has written nothing since the turn (or the provider's turn) began or since the last tool event: its next
+   * output may be a call the provider has not reported yet, so a cut now could cancel it. A steer waits for its first
+   * words (or a call, which it then waits for).
+   */
+  private quietNow = true
   private atBoundary = false
   /** The provider compacts its context: a steer waits for it, and never stops it (§3.1). */
   private compactingNow = false
@@ -118,6 +128,7 @@ export class SteerHold {
 
   /** Any tool event of the turn (a start, an update, a result): the release window starts again. */
   toolEvent(): void {
+    this.quietNow = true
     this.lastToolEventAt = this.now()
     this.responseSinceTool = false
     this.outputSinceTool = false
@@ -130,6 +141,7 @@ export class SteerHold {
    */
   modelOutput(phase: 'start' | 'delta' | 'complete'): void {
     this.atBoundary = false
+    if (phase !== 'start') this.quietNow = false
     if (this.lastToolEventAt === undefined) return
     if (phase === 'start') this.responseSinceTool = true
     else if (phase === 'delta' && this.responseSinceTool) this.outputSinceTool = true
@@ -143,6 +155,7 @@ export class SteerHold {
   /** The provider began another turn of its own (`TurnSink.providerTurn`): the boundary is over. */
   providerTurn(): void {
     this.atBoundary = false
+    this.quietNow = true
   }
 
   /** A person is asked about `callId`: it is not a foreground tool while they are. */
@@ -267,14 +280,18 @@ export class SteerHold {
       atBoundary: this.atBoundary,
       forced,
       compacting: this.adopted && this.compactionHolds(),
+      quiet: this.quiet() && !asking,
       expired
     }, { person: pending.person })
     // Only Send now and the limit stop a call: any other cut goes in once no call runs, and the adapter's check right
     // before it (`mayCut`) keeps it back from a call announced meanwhile.
     const sentNow = forced && delivery === 'cut'
     const limit = expired && delivery === 'cut'
+    // Held only until the model's first words: nothing runs, so windows show no wait line and offer no Send now.
+    const quietOnly = delivery === 'hold' && tools.length === 0 && !this.releaseOpen() && this.quiet() && !(this.options.strict && this.heldKeys !== undefined && this.options.caps.steerBoundary === 'start')
     return {
       delivery,
+      ...(quietOnly ? { quietOnly: true } : {}),
       forced: sentNow || limit,
       ...(sentNow ? { forcedBy: 'send_now' as const } : limit ? { forcedBy: 'limit' as const } : {}),
       tools,
@@ -342,7 +359,16 @@ export class SteerHold {
     if (this.forcedTokens.has(token)) return true
     if (!this.adopted) return true
     const tools = this.foregroundTools()
-    return tools.length === 0 && (this.askingOnly(tools) || !this.releaseOpen())
+    return tools.length === 0 && (this.askingOnly(tools) || (!this.releaseOpen() && !this.quiet()))
+  }
+
+  /**
+   * The model has written nothing yet, on a provider whose cut cancels a call it already runs: an `announce` provider
+   * that cuts by interrupting (Claude Code). It may run a call it has just read before Mousse reads the frame that
+   * announces it, and a pushed message then cancels that call ("The user doesn't want to take this action right now").
+   */
+  private quiet(): boolean {
+    return this.adopted && (this.options.waitsForOutput ?? waitsForOutput(this.options.caps)) && this.quietNow
   }
 
   /** A person is asked about a call (or Mousse asks them for one of its own tools), and no foreground tool runs besides. */
@@ -371,4 +397,9 @@ export function steerCutNote(calls: ReadonlyArray<Pick<ForegroundTool, 'toolName
       : `This message arrived while ${subject} ${one ? 'was' : 'were'} still open, which may have stopped ${it}.`
   const tail = `Nobody declined ${it}: a result saying the user doesn't want ${it}, or that ${one ? 'it was' : 'they were'} interrupted, means only that. Run ${it} again if ${one ? 'it is' : 'they are'} still needed.`
   return `[Mousse: ${why} ${tail}]`
+}
+
+/** Whether a steer waits for the model's first output after the turn's start or a tool event (`SteerHold.quiet`). */
+export function waitsForOutput(caps: Pick<HarnessCaps, 'steer' | 'steerBoundary'>): boolean {
+  return caps.steerBoundary === 'announce' && caps.steer === 'interrupt_restart'
 }
