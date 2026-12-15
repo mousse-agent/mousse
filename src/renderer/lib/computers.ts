@@ -27,6 +27,8 @@ export interface Computer {
   version?: string
   /** Its one status, for a computer of the new networking (`online` follows from it). */
   status?: ComputerStatus
+  /** Since when (ms) it has been catching up after waking; undefined while it is not. */
+  catchingUpSince?: number
 }
 
 export interface ComputersState {

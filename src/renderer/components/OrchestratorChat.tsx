@@ -122,7 +122,7 @@ import { localProjectsOf } from '../hooks/useLocalProjects'
 import { localDeviceName, runOnLabel } from './sideCard/deviceMenu'
 import { ComputerNotice, composerFailure, type ComposerFailure } from './ComputerNotice'
 import { ThreadComputerBar } from './ThreadComputerBar'
-import { ThreadOpeningView, useOpenFailedShown, useThreadLoadingShown } from './ThreadOpening'
+import { ThreadOpeningView, useOpenFailedShown } from './ThreadOpening'
 import { ThreadStartedByBar } from './ThreadStartedByBar'
 import { ThreadModeBar } from './ThreadModeBar'
 import { EarlierMessagesBar, loadEarlierPage } from './EarlierMessagesBar'
@@ -322,8 +322,6 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   const mainOpenFailed = useOpenFailedShown()
   const openFailed = !sidePanel && mainOpenFailed
   // A thread still loading shows the composer's connecting dots, as while the app connects to its service.
-  const mainThreadLoading = useThreadLoadingShown()
-  const threadLoading = sidePanel ? transcriptPending : mainThreadLoading
   const setLoading = usePane((s) => s.setLoading)
   const chatMode = usePane((s) => s.chatMode)
   const activeThreadId = usePane((s) => s.activeThreadId)
@@ -3009,7 +3007,6 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
           />
         )}
             <ChatComposer
-              connecting={threadLoading || undefined}
               disabled={workspacePending || !workspaceReady || isWatchOnlyThread(activeThread)}
               input={composerHeld ? '' : input}
               onInputChange={takeComposerDraft}

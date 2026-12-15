@@ -18,7 +18,7 @@ import {
 } from './agent-elements/tools/quick-action-approval'
 import { PermissionRequestContext, type PermissionRequestControls } from './agent-elements/tools/permission-request'
 import { TurnActionsContext, type TurnActions } from './agent-elements/turn-actions'
-import { TurnProgressContext, type TurnProgressState } from './agent-elements/turn-progress'
+import { ThreadSyncingRow, TurnProgressContext, type TurnProgressState } from './agent-elements/turn-progress'
 import { HeldSteerContext, newestSteerMessageId, type HeldSteerState } from './agent-elements/steer-hold'
 import { QueuedMessages } from '../../components/QueuedMessages'
 import type { ThreadQueue } from '../../hooks/useThreadQueue'
@@ -249,7 +249,7 @@ export function MousseAgentChatShell({
           toolRenderers={toolRenderers}
           slots={slots}
           lastTurnNotice={lastTurnNotice}
-          afterTurns={queued}
+          afterTurns={<>{queued}<ThreadSyncingRow threadId={threadId} /></>}
           beforeTurns={beforeTurns}
           showCopyToolbar
           enableImagePreview

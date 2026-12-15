@@ -19,6 +19,7 @@ import { ToolIcon } from "./tools/tool-icon";
 import { TextShimmer } from "./text-shimmer";
 import { useOffscreenPause } from "../../../lib/offscreenMotion";
 import { countRender } from "./render-counts";
+import { useThreadCatchUp } from "../../../hooks/useThreadCatchUp";
 import "./turn-progress.css";
 
 /**
@@ -420,7 +421,7 @@ export function announcementOf(progress: TurnProgress | null): string {
  * that interval, and only the latest text by then is said. The region's text is set directly, so a step change
  * renders nothing more than it did. An empty text clears it at once and does not count as speaking.
  */
-function useCalmAnnouncement(ref: { current: HTMLElement | null }, text: string): void {
+export function useCalmAnnouncement(ref: { current: HTMLElement | null }, text: string): void {
   const saidAt = useRef(-Infinity);
   useEffect(() => {
     const region = ref.current;
@@ -633,4 +634,65 @@ export function TurnProgressRow({
     <span ref={statusRef} className="sr-only" role="status" data-live-announce data-find-ignore />
     </>
   );
+}
+
+/** The most new blocks that arrive with a stagger; later ones arrive with the fourth. */
+const ARRIVE_STAGGER_MAX = 4;
+
+/**
+ * The open thread's status line while it catches up with its computer (`useThreadCatchUp`): silent at first, then
+ * "Syncing…" with the computer's name after a while. It is not a turn: the composer's Send stays Send. When the live
+ * thread arrives, the blocks it brought fade in, a few at a time (`turn-arrived` in turn-progress.css); a turn that
+ * runs shows its own live line in its place.
+ */
+export function ThreadSyncingRow({ threadId }: { threadId: string | null | undefined }) {
+  const { phase, name, named } = useThreadCatchUp(threadId);
+  const rowRef = useRef<HTMLDivElement>(null);
+  const statusRef = useRef<HTMLSpanElement>(null);
+  // The turns shown when catching up began, so the ones the live thread brings can arrive with a fade.
+  const seenRef = useRef<{ content: Element; keys: Set<string> } | null>(null);
+  const catching = phase === "waiting" || phase === "shown";
+  useLayoutEffect(() => {
+    if (catching && !seenRef.current) {
+      const content = rowRef.current?.closest("[data-after-turns]")?.parentElement;
+      if (content) seenRef.current = { content, keys: new Set(turnElements(content).map((element) => element.dataset.turnKey ?? "")) };
+    }
+    if (catching || !seenRef.current) return;
+    const { content, keys: seen } = seenRef.current;
+    seenRef.current = null;
+    let index = 0;
+    for (const element of turnElements(content)) {
+      const key = element.dataset.turnKey;
+      if (!key || seen.has(key)) continue;
+      element.style.setProperty("--arrive-index", String(Math.min(index++, ARRIVE_STAGGER_MAX - 1)));
+      element.classList.add("turn-arrived");
+      element.addEventListener("animationend", () => element.classList.remove("turn-arrived"), { once: true });
+    }
+  }, [catching]);
+  const visible = phase === "shown" || phase === "leaving";
+  const computer = name ?? "its computer";
+  useCalmAnnouncement(statusRef, phase === "shown" ? `Syncing with ${computer}` : "");
+  // Nothing at all while there is nothing to catch up, so the space under the turns stays as it was.
+  if (phase === "idle" && !seenRef.current) return null;
+  return (
+    <>
+      <div ref={rowRef} className="turn-live turn-syncing" data-find-ignore data-thread-syncing={phase}
+        hidden={!visible} title={`Checking ${computer} for new messages`}>
+        <div className="turn-progress flex items-center gap-2 min-w-0 max-w-full" data-turn-progress="syncing">
+          <span className="turn-progress-dots" aria-hidden="true">
+            <span />
+            <span />
+            <span />
+          </span>
+          <TextShimmer as="span" className="turn-progress-label">Syncing…</TextShimmer>
+          {named && name && <span className="turn-progress-detail">{name}</span>}
+        </div>
+      </div>
+      <span ref={statusRef} className="sr-only" role="status" data-live-announce data-find-ignore />
+    </>
+  );
+}
+
+function turnElements(content: Element): HTMLElement[] {
+  return [...content.querySelectorAll<HTMLElement>("[data-turn-key]")];
 }
