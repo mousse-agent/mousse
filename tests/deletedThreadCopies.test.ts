@@ -21,7 +21,7 @@
  */
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, isAbsolute, join, relative, sep } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { MmsProfileServices } from '../src/mms/MmsProfileServices'
 import { stageThreadAttachment } from '../src/main/ipc/botAttachments'
@@ -383,21 +383,23 @@ describe('the text a deleted thread\'s effects kept', () => {
     } finally { db.close() }
   })
 
-  it('reads no more text in a batch than its byte budget, beyond a single row larger than it', async () => {
+  // About 3,000 bytes a row either way: one character a byte, and three bytes a character, which a count of characters
+  // would take for a third of their size.
+  it.each([['plain', 'x'.repeat(3_000)], ['multibyte', '日'.repeat(1_000)]])('reads no more %s text in a batch than its byte budget', async (_kind, text) => {
     const db = new ProfileDatabase({ profileHome: home })
     try {
       const store = new RunStore(db)
       const outbox = new EffectOutbox(store)
-      const long = (n: number) => `secret ${n} ${'x'.repeat(3_000)}`
+      const long = (n: number) => `secret ${n} ${text}`
       for (let n = 1; n <= 6; n++) {
         const runId = `run:thread:gone:ordinal:${n}`
         outbox.recordDone({ threadId: 'gone', runId, kind: 'turn.start', payload: { runId, input: long(n) } })
       }
-      // Every stored text the database hands back, counted per batch.
+      // Every stored text the database hands back, counted in bytes per batch.
       const read = { batch: 0, most: 0 }
       const statement = db.statement.bind(db)
       const count = (row: unknown) => {
-        for (const value of Object.values((row ?? {}) as Record<string, unknown>)) if (typeof value === 'string' && value.length > 100) read.batch += value.length
+        for (const value of Object.values((row ?? {}) as Record<string, unknown>)) if (typeof value === 'string' && value.length > 100) read.batch += Buffer.byteLength(value)
       }
       vi.spyOn(db, 'statement').mockImplementation((sql: string) => {
         const real = statement(sql)
@@ -469,6 +471,27 @@ describe('removing a deleted thread\'s folder never leaves its owner', () => {
     expect(await removeOwnedEntry(owner(), join(folder(), hash))).toEqual({ result: 'removed' })
     expect(existsSync(join(folder(), hash))).toBe(false)
     expect(readFileSync(join(root, 'elsewhere', 'precious.txt'), 'utf8')).toBe('kept')
+  })
+
+  it.skipIf(process.platform === 'win32')('reads the owner as the writer does: a `..` past a link, and a relative owner', async () => {
+    // `<root>/link` leads to `<root>/real/deep`, so `<root>/link/../owner` is `<root>/owner` by name, as `join` writes
+    // to it, and `<root>/real/owner` by following the link.
+    mkdirSync(join(root, 'real', 'deep'), { recursive: true })
+    symlinkSync(join(root, 'real', 'deep'), join(root, 'link'))
+    const spelled = `${join(root, 'link')}${sep}..${sep}owner`
+    const written = join(spelled, 'mousse-attachments', 'thread-1')
+    expect(written).toBe(join(root, 'owner', 'mousse-attachments', 'thread-1'))
+    place(written, 'pasted.txt')
+    place(join(root, 'real', 'owner', 'mousse-attachments', 'thread-1'), 'other.txt')
+    expect(await removeThreadAttachments('thread-1', spelled)).toEqual({ result: 'removed' })
+    expect(existsSync(written)).toBe(false)
+    expect(readFileSync(join(root, 'real', 'owner', 'mousse-attachments', 'thread-1', 'other.txt'), 'utf8')).toBe('kept')
+    // A relative owner, read from where the service runs.
+    place(join(root, 'relative', 'thread-snapshots', 'thread-2'))
+    const relativeOwner = relative(process.cwd(), join(root, 'relative'))
+    expect(isAbsolute(relativeOwner)).toBe(false)
+    expect(await deleteThreadSnapshotsNow('thread-2', relativeOwner)).toEqual({ result: 'removed' })
+    expect(existsSync(join(root, 'relative', 'thread-snapshots', 'thread-2'))).toBe(false)
   })
 
   it('refuses a place outside its owner, and an entry id that would name the profile\'s own folders', async () => {

@@ -9,7 +9,7 @@ import type { ProfileDatabase } from './db/ProfileDatabase'
  * whole again finishes the rest, and changes nothing that is blank already.
  */
 
-/** The most rows, and about the most bytes of stored JSON, one batch reads and writes. */
+/** The most rows, and the most bytes of stored JSON (UTF-8, `length(CAST(… AS BLOB))`), one batch reads and writes. */
 export const FORGET_BATCH = { rows: 200, bytes: 1_000_000 }
 
 /** What a batch rewrites a value to; undefined when it is blank already. */
@@ -60,7 +60,7 @@ export function rowsPass(db: ProfileDatabase, table: string, key: string, column
       let changed = 0
       let bytes = 0
       // A row's size is read first: one past the budget waits for the next batch, unless it is the batch's first.
-      const size = db.statement(`SELECT length(${column}) AS size FROM ${table} WHERE ${key} = ?`)
+      const size = db.statement(`SELECT length(CAST(${column} AS BLOB)) AS size FROM ${table} WHERE ${key} = ?`)
       const read = db.statement(`SELECT ${column} AS value FROM ${table} WHERE ${key} = ?`)
       const write = db.statement(`UPDATE ${table} SET ${column} = ? WHERE ${key} = ?`)
       for (let rows = 0; index < ids.length && rows < budget.rows; index++, rows++) {
@@ -89,7 +89,7 @@ export function eventsPass(db: ProfileDatabase, threadId: string, type: string, 
     step(cursor, budget) {
       const after = typeof cursor === 'number' ? cursor : 0
       // Ids and sizes first: a page of large payloads is never read whole, only as many as fit the budget, one at a time.
-      const page = db.statement('SELECT seq, length(payload) AS size FROM thread_events WHERE thread_id = ? AND type = ? AND seq > ? ORDER BY seq LIMIT ?').all(threadId, type, after, budget.rows)
+      const page = db.statement('SELECT seq, length(CAST(payload AS BLOB)) AS size FROM thread_events WHERE thread_id = ? AND type = ? AND seq > ? ORDER BY seq LIMIT ?').all(threadId, type, after, budget.rows)
       const read = db.statement('SELECT payload FROM thread_events WHERE seq = ?')
       const write = db.statement('UPDATE thread_events SET payload = ? WHERE seq = ?')
       let changed = 0
