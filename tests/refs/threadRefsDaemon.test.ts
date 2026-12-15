@@ -5,11 +5,23 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MousseMainService } from '../../src/mms/MousseMainService'
 import { dispatchMethod, type HandlerContext } from '../../src/mms/protocol/handlers'
 import type { ProtocolClientType } from '../../src/mms/protocol/types'
 import { parseThreadLink } from '../../src/shared/threadLink'
+
+// The services started here make no outside fetches (a model catalog, package versions): refused at once, so none is
+// left open when a test ends (#3201). Calls to this computer go through.
+const realFetch = globalThis.fetch
+beforeAll(() => {
+  vi.stubGlobal('fetch', (input: string | URL | Request, init?: RequestInit) => {
+    const url = new URL(typeof input === 'string' || input instanceof URL ? input : input.url)
+    if (url.hostname === 'localhost' || url.hostname === '127.0.0.1' || url.hostname === '::1') return realFetch(input, init)
+    return Promise.reject(new TypeError(`No outside fetches in this test: ${url.hostname}`))
+  })
+})
+afterAll(() => vi.unstubAllGlobals())
 
 describe('a link copied with networking off', () => {
   let home: string
