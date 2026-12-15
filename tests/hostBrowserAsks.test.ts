@@ -32,7 +32,8 @@ if (process.env.MOUSSE_REQUIRE_REAL_BROWSER === '1' && !chrome.ok) throw new Err
 const profileId = '77777777-7777-4777-8777-77777777777f'
 const HOME = 'bot-home'
 const THREAD = 'pilot-thread'
-const botId = 'bot_1'
+/** A bot id as the bots routes accept it (lower-case letters, digits and hyphens). */
+const botId = 'helper-bot'
 const VIEW = 'view-desk'
 const CONNECTION = 'gui-window'
 const cleanups: Array<() => Promise<void>> = []
@@ -170,4 +171,21 @@ describe.skipIf(!chrome.ok)('asks for a person in the host browser pilot', () =>
     browser.views.unwatch(HOME, 'w-size', CONNECTION)
     expect(askDisplay('short')).toBe('short')
   }, 120_000)
+
+  it('the bot\'s owner resumes one ask through the bot\'s own browser (its home and view), and only that one', async () => {
+    const { browser, bot, turn, url } = await harness()
+    const chat = turn('chat')
+    const work = turn('run')
+    const opened = await Promise.all([chat('browser_open', { url: `${url}?chat` }), work('browser_open', { url: `${url}?work` })])
+    const [chatPage] = opened.map((output) => output.observation!.tabId)
+    const [chatAsk, workAsk] = (await Promise.all([chat, work].map((call) => call('browser_request_human', { sessionId: HOST_BROWSER_SESSION_ID, reason: 'Same reason' })))).map((output) => output.handoff!.requestId)
+    await bot.tab(botId, VIEW, { op: 'show', tabId: chatPage! }, CONNECTION)
+    const hold = (await bot.hold(botId, VIEW, { op: 'take', platform: 'other' }, CONNECTION)).hold!
+    // Another page's ask, under this hold: refused; this page's: only it ends.
+    await expect(bot.resumeAsk(botId, VIEW, hold.id, workAsk!, CONNECTION)).rejects.toMatchObject({ code: 'stale_request' })
+    const answer = await bot.resumeAsk(botId, VIEW, hold.id, chatAsk!, CONNECTION)
+    expect((answer.browser as { hostAsks?: Array<{ requestId: string }> }).hostAsks?.map((ask) => ask.requestId)).toEqual([workAsk])
+    const owner = browser.hostOwnerOf(HOME)!
+    expect(browser.hostTabs!.inventory({ owner, clientKey: 'check', access: 'read' }).tabs.flatMap((tab) => tab.asks ?? []).map((ask) => ask.requestId)).toEqual([workAsk])
+  }, 60_000)
 })

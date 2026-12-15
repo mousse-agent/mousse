@@ -1017,6 +1017,16 @@ export class BotTabs implements BotBrowserHost {
     return { browser: this.botView(state, answer.browser), ...(answer.hold ? { hold: answer.hold } : {}) }
   }
 
+  /**
+   * The owner lets the bot go on from its ask on the page their view holds (`bots.browser.resume`): the bot's home thread's
+   * Resume, as that view (`viewConnection`), under the same checks as a thread's.
+   */
+  async resumeAsk(botId: string, viewId: string, holdId: string, requestId: string, connectionId = 'local'): Promise<{ browser: BotBrowserView }> {
+    const state = this.stateFor(botId)
+    const answer = await this.service().views.resumeAsk(state.homeThreadId, viewId, holdId, requestId, viewConnection(connectionId)!)
+    return { browser: this.botView(state, answer.browser) }
+  }
+
   /** The owner closes the bot's browser: its runs let go of it, and the tabs opened for them close (never the owner's). */
   async close(botId: string): Promise<BotBrowserView> {
     const state = this.stateFor(botId)
