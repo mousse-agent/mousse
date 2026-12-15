@@ -23,6 +23,7 @@ vi.mock('../../src/renderer/components/ui/Toast', async (original) => ({
 const { AccountAllowHost } = await import('../../src/renderer/components/netEngine/AccountAllowHost')
 const { EngineAccountPhonesGroup } = await import('../../src/renderer/components/netEngine/EngineAccountPhonesGroup')
 const { useAppStore } = await import('../../src/renderer/stores/appStore')
+const { useAccountAnswerNotices } = await import('../../src/renderer/components/netEngine/accountAnswerNotices')
 
 const CARD: NetEngineAccountApproval = {
   kind: 'account',
@@ -58,6 +59,7 @@ let host: HTMLElement
 beforeEach(() => {
   calls.length = 0
   toasts.length = 0
+  useAccountAnswerNotices.setState({ notices: [] })
   fail = {}
   useAppStore.setState({ profileId: 'prf_a', profileReady: true })
   ;(window as unknown as { mousse: unknown }).mousse = {
@@ -240,6 +242,15 @@ describe('the card after a failed answer, and reopening', () => {
     await click(button('Allow'))
     expect(text()).not.toContain('use this computer?')
     expect(toasts).toMatchObject([{ tone: 'error', message: "This phone isn't waiting anymore.", durationMs: Infinity }])
+    // Kept in Phones on your account until dismissed, whatever happens to the toast (newer ones push it out).
+    toasts.length = 0
+    current = status({}, { state: 'active', phones: [], autoAllow: null })
+    await mount(createElement(EngineAccountPhonesGroup, { status: current }))
+    expect(text()).toContain("This phone isn't waiting anymore.")
+    await mount(createElement(EngineAccountPhonesGroup, { status: current }))
+    expect(text()).toContain("This phone isn't waiting anymore.")
+    await click(button('Dismiss'))
+    expect(text()).not.toContain("This phone isn't waiting anymore.")
   })
 
   it('a closed card stays closed on refresh, and Allow… (opened) shows it again', async () => {

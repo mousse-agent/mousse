@@ -216,6 +216,50 @@ describe('waiting phones and their level', () => {
     }
   })
 
+  it('a start whose first pending read fails still shows the waiting cards once a retry succeeds', async () => {
+    vi.useFakeTimers()
+    try {
+      let failing = true
+      const h = helper({
+        'account.status': ACTIVE,
+        'account.devices': { members: [MEMBER] },
+        'account.pending': () => (failing ? new NetError('internal', 'busy', { details: { helper: 'busy' } }) : { pending: [CARD] }),
+        'grants.list': { grants: [] }
+      })
+      const account = new EngineAccount(() => undefined)
+      account.attach(h.stub)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(account.approvals()).toEqual([])
+      failing = false
+      await vi.advanceTimersByTimeAsync(engineLimits().plusReadRetryMs + 10)
+      expect(account.approvals()).toEqual([CARD])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('a retried start still leaves out a card approval.ended closed meanwhile', async () => {
+    vi.useFakeTimers()
+    try {
+      let failing = true
+      const h = helper({
+        'account.status': ACTIVE,
+        'account.devices': { members: [MEMBER] },
+        'account.pending': () => (failing ? new NetError('internal', 'busy', { details: { helper: 'busy' } }) : { pending: [CARD] }),
+        'grants.list': { grants: [] }
+      })
+      const account = new EngineAccount(() => undefined)
+      account.attach(h.stub)
+      await vi.advanceTimersByTimeAsync(0)
+      h.emit({ ev: 'approval.ended', kind: 'account', request: REQUEST, reason: 'denied' })
+      failing = false
+      await vi.advanceTimersByTimeAsync(engineLimits().plusReadRetryMs + 10)
+      expect(account.approvals()).toEqual([])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('a helper without account.pending (unknown_op) reads as none waiting', async () => {
     const { account } = await setup({ 'account.pending': helperError('unknown_op') })
     expect(account.view().account?.phones[0]).not.toHaveProperty('waiting')
@@ -281,7 +325,13 @@ describe('the registered handlers', () => {
 
 describe('the row an allowed phone gets (pairing)', () => {
   /** EnginePairing over a stubbed store and helper: what reconciling the helper's grants writes, and the levels saved. */
-  async function reconcile(grants: Json[], reserved: Record<string, string> = {}, saveFails = false) {
+  async function reconcile(
+    grants: Json[],
+    reserved: Record<string, string> = {},
+    saveFails = false,
+    /** Nodes with a saved level (the store's `net_node_policy`); a reservation alone is not one. */
+    saved = new Set<string>()
+  ) {
     const { EnginePairing } = await import('../../src/mms/netEngine/pairing')
     const rows: Array<{ localId: string; endpoint: string; grant: string }> = []
     const levels: Array<[string, string]> = []
@@ -305,9 +355,11 @@ describe('the row an allowed phone gets (pairing)', () => {
       helper: () => ({ request: async () => ({ grants }), claim: () => undefined, has: () => true }),
       applyAccess: (node: string, access: { work: boolean; terminal: boolean }) => {
         if (saveFails) throw new Error('disk full')
+        saved.add(node)
         order.push('level')
         levels.push([node, access.terminal ? 'full' : access.work ? 'work' : 'view'])
       },
+      levelSaved: (node: string) => saved.has(node),
       followRole: async () => undefined,
       changed: () => undefined
     } as never)
@@ -320,7 +372,9 @@ describe('the row an allowed phone gets (pairing)', () => {
   it('takes the id its Allow saved the level under', async () => {
     const { rows, levels, approvals } = await reconcile(
       [{ grant: 7, identity: ID, source: 'account', role: 'work', name: 'Android' }],
-      { [`account:${ID}`]: 'node-picked' }
+      { [`account:${ID}`]: 'node-picked' },
+      false,
+      new Set(['node-picked'])
     )
     expect(rows.map((row) => row.localId)).toEqual(['node-picked'])
     // The level was saved at Allow; nothing overwrites it here.
@@ -333,6 +387,21 @@ describe('the row an allowed phone gets (pairing)', () => {
     expect(levels).toEqual([[rows[0]!.localId, 'full']])
     // Saved before the row exists: it never serves at the default level.
     expect(order).toEqual(['level', 'row'])
+  })
+
+  it('a retry on the same store after a failed or cut-short level write still writes View before the row', async () => {
+    const grants = [{ grant: 9, identity: ID, source: 'account', role: 'view', name: 'Android' }]
+    const reserved: Record<string, string> = {}
+    const saved = new Set<string>()
+    // The write fails after the reservation is made (or the process stops between the two).
+    const first = await reconcile(grants, reserved, true, saved)
+    expect(first.rows).toEqual([])
+    expect(reserved[`account:${ID}`]).toBeDefined()
+    // The next reconciliation sees the reservation but no saved level: it writes View first.
+    const second = await reconcile(grants, reserved, false, saved)
+    expect(second.levels).toEqual([[reserved[`account:${ID}`], 'view']])
+    expect(second.order).toEqual(['level', 'row'])
+    expect(second.rows.map((row) => row.localId)).toEqual([reserved[`account:${ID}`]])
   })
 
   it('a View grant whose level cannot be saved gets no row (never the default Work); the next reconciliation retries', async () => {
