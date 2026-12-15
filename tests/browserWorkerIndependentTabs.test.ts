@@ -235,8 +235,15 @@ describe.skipIf(!chrome.ok)('a browser with independent tabs, on real Chromium',
   it('closing while the browser is still starting stops the browser it was launching', async () => {
     const roots = await createBrokerHome()
     const resolution = resolveCertifiedBrowser(MANAGED_BROWSER_ROOT)
-    for (const delayMs of [0, 30, 150, 400]) {
-      const profileId = `profile_race_${delayMs}_${Date.now()}`
+    // Three launches at once, each closed at points across startup: early ones catch helpers forked before the root
+    // is signalled (zygotes), which must be gone with it.
+    await Promise.all([0, 1, 2].map((lane) => closeWhileStarting(roots, resolution.executablePath!, lane)))
+  }, 120_000)
+
+  const closeWhileStarting = async (roots: { browserRoot: string; artifactRoot: string }, executablePath: string, lane: number) => {
+    for (const delayMs of [0, 30, 45, 75, 105, 150, 210, 290, 400]) {
+      const profileId = `profile_race_${lane}_${delayMs}_${Date.now()}`
+      const resolution = { executablePath }
       const session = new IndependentSession({ profileId, browserRoot: roots.browserRoot, artifactRoot: roots.artifactRoot, executablePath: resolution.executablePath!, browserVersion: '' }, { persistent: false })
       const starting = session.start(`${origin}/a`).then(() => 'started', () => 'refused')
       await new Promise((resolve) => setTimeout(resolve, delayMs))
@@ -246,7 +253,7 @@ describe.skipIf(!chrome.ok)('a browser with independent tabs, on real Chromium',
       expect(browserProcesses(profileId)).toEqual([])
       expect(existsSync(ephemeralUserDataDir(roots.browserRoot, profileId, session.id))).toBe(false)
     }
-  }, 120_000)
+  }
 
   it('a browser that dies by itself is let go of: process, profile and session', async () => {
     const roots = await createBrokerHome()

@@ -7,6 +7,7 @@ import { CdpConnection } from './connection'
 import { processRecordPath } from '../lifecycle/paths'
 import {
   consumeInjectedStopFailureForTests,
+  captureOwnedProcessTree,
   rootOnlyTree,
   stopOwnedProcessTree,
   type OwnedProcessTree
@@ -247,7 +248,7 @@ export async function launchManagedChrome(options: LaunchChromeOptions): Promise
         // A browser asked to close writes what it holds (its newest cookies among it) as it goes: it has a moment to.
         if (!exited()) await Promise.race([exitPromise, new Promise((resolve) => setTimeout(resolve, GRACEFUL_EXIT_MS))])
         if (!exited()) {
-          await stopOwnedProcessTree(tree)
+          await stopOwnedProcessTree(await captureOwnedProcessTree(pid, { parentHandleAlive: true, executablePath: options.executablePath }))
         }
         await Promise.race([
           Promise.all([exitPromise, closePromise]),
@@ -278,10 +279,14 @@ function writeOwnedProcessRecord(userDataDir: string, tree: OwnedProcessTree, ex
   }, null, 2))
 }
 
+/**
+ * Stops a browser whose launch did not complete. Its helpers (zygotes, a utility) may already run and may outlive the
+ * root when it is signalled early, so they are inventoried first, while the root still holds them, and stopped too.
+ */
 async function stopChildTree(child: ChildProcess, tree: OwnedProcessTree): Promise<void> {
   const pid = child.pid
   const live = pid
-    ? rootOnlyTree(pid, { parentHandleAlive: child.exitCode === null, executablePath: tree.root.executablePath })
+    ? await captureOwnedProcessTree(pid, { parentHandleAlive: child.exitCode === null, executablePath: tree.root.executablePath })
     : tree
   try {
     await stopOwnedProcessTree(live)

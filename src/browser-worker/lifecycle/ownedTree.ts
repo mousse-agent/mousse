@@ -169,6 +169,7 @@ export async function stopOwnedProcessTree(
 
   const parentAliveAtStop = isOwnedPidAlive(rootPid)
   if (!parentAliveAtStop && !tree.parentHandleAlive) {
+    await stopOrphanedDescendants(tree, Date.now() + Math.max(250, timeoutMs))
     const remaining = remainingAlive(tree)
     if (remaining.length === 0) return
     throw new OwnedProcessStopError(
@@ -190,9 +191,11 @@ export async function stopOwnedProcessTree(
   let remaining = remainingAlive(tree)
   if (remaining.length > 0 && Date.now() < deadline && isOwnedPidAlive(rootPid)) {
     await signalOwnedTree(rootPid, 'kill')
-    await waitUntil(deadline, () => remainingAlive(tree).length === 0)
-    remaining = remainingAlive(tree)
+    await waitUntil(deadline, () => !isOwnedPidAlive(rootPid) || remainingAlive(tree).length === 0)
   }
+  // The root is gone and took its descendants' signal with it: those still running are stopped by their own PID.
+  if (!isOwnedPidAlive(rootPid)) await stopOrphanedDescendants(tree, deadline)
+  remaining = remainingAlive(tree)
   if (remaining.length > 0) {
     throw new OwnedProcessStopError(
       `Owned Chromium tree did not exit (root ${rootPid}; remaining ${remaining.map((item) => item.pid).join(', ')})`,
@@ -203,7 +206,38 @@ export async function stopOwnedProcessTree(
 }
 
 function remainingAlive(tree: OwnedProcessTree): OwnedProcessIdentity[] {
-  return [tree.root, ...tree.descendants].filter((item) => isOwnedPidAlive(item.pid))
+  return [tree.root, ...tree.descendants].filter((item) => identityAlive(item))
+}
+
+/** When a Linux process started (its `/proc/<pid>/stat` start time), the same field `listLinuxDescendants` records. */
+function linuxCreation(pid: number): string | undefined {
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, 'utf8')
+    const close = stat.indexOf(')')
+    return close >= 0 ? stat.slice(close + 2).split(/\s+/)[19] : undefined
+  } catch { return undefined }
+}
+
+/** Whether this very process still runs: a recycled PID with another start time is not it (where the start time is known). */
+function identityAlive(item: OwnedProcessIdentity): boolean {
+  if (!isOwnedPidAlive(item.pid)) return false
+  if (process.platform === 'linux' && item.creation) return linuxCreation(item.pid) === item.creation
+  return true
+}
+
+/**
+ * Descendants left once the root is gone (a zygote forked during startup, a utility): each is signalled by its own
+ * PID, only when its start time proves it is still the process inventoried, never a recycled PID or a group.
+ */
+async function stopOrphanedDescendants(tree: OwnedProcessTree, deadline: number): Promise<void> {
+  if (process.platform !== 'linux') return
+  const verified = () => tree.descendants.filter((item) => item.creation && identityAlive(item))
+  for (const mode of ['term', 'kill'] as const) {
+    const left = verified()
+    if (left.length === 0 || Date.now() >= deadline) return
+    for (const item of left) try { process.kill(item.pid, mode === 'kill' ? 'SIGKILL' : 'SIGTERM') } catch { /* already gone */ }
+    await waitUntil(mode === 'term' ? Math.min(deadline, Date.now() + 500) : deadline, () => verified().length === 0)
+  }
 }
 
 async function signalOwnedTree(pid: number, mode: OwnedTreeSignal): Promise<void> {
