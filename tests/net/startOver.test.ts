@@ -143,27 +143,6 @@ it('is refused on a computer that hosts a Space, naming it; a member names the S
   expect(await check(guest.net)).toEqual({ allowed: 'alone', keeper: true, spaces: ['Design review'] })
 }, 30_000)
 
-it('is refused while signed in to Mousse ID', async () => {
-  const path = directory()
-  // Signed in, as the Mousse ID module reports it; every other part of the module does nothing.
-  const signedIn = new Proxy({} as Record<string, unknown>, {
-    get: (_target, name) =>
-      name === 'status'
-        ? () => ({ configured: true, connected: true, accountId: 'acct_one' })
-        : name === 'transports'
-          ? undefined
-          : ['connected', 'consentFenced', 'handlesJoin'].includes(String(name))
-            ? () => false
-            : async () => undefined
-  })
-  const net = new NetService({ profileDir: path, clock, hosted: { create: () => signedIn as never } })
-  cleanups.push(() => net.shutdown())
-  await net.request('net.init', { name: 'Studio Mac' })
-  expect(await check(net)).toMatchObject({ refused: 'mousse_id' })
-  await expect(net.request('net.startOver', {})).rejects.toMatchObject({ details: { reason: 'mousse_id' } })
-  expect(asides(path)).toEqual([])
-}, 30_000)
-
 it('a join queued after Start over joins as a fresh computer', async () => {
   const solo = await computer('Laptop'),
     other = await computer('Studio Mac')

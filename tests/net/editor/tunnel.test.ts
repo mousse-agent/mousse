@@ -162,7 +162,6 @@ describe('the messages of a tunnel', () => {
 
   it('is a path through a Mousse relay only for the relay transports', () => {
     expect(tunnelPathOf('relay')).toBe('relay')
-    expect(tunnelPathOf('plus-relay')).toBe('relay')
     for (const transport of ['direct', 'tailscale', 'cloudflared', 'ssh', 'memory', undefined])
       expect(tunnelPathOf(transport)).toBe('direct')
   })
@@ -987,10 +986,10 @@ describe('what ends a tunnel at once', () => {
 
 describe('what the owner can see afterwards', () => {
   it('writes a row for each open and each end, with the path and the bytes each way', async () => {
-    const t = await bed({ transport: 'plus-relay' })
+    const t = await bed({ transport: 'relay' })
     const tunnel = await t.open()
     expect(tunnel.path).toBe('relay')
-    expect(tunnel.transport).toBe('plus-relay')
+    expect(tunnel.transport).toBe('relay')
     const out = randomBytes(70_000)
     const back = readAll(tunnel.stream, out.length)
     tunnel.stream.write(out)
@@ -1001,7 +1000,7 @@ describe('what the owner can see afterwards', () => {
     expect(rows[0]).toEqual({
       node: CALLER,
       method: 'editor.open',
-      outcome: 'relay; plus-relay',
+      outcome: 'relay; relay',
       kind: 'change'
     })
     expect(rows[1]).toMatchObject({ node: CALLER, method: 'editor.close', kind: 'change' })

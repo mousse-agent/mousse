@@ -71,7 +71,7 @@ describe('a failed platform request, as the window is answered', () => {
   ])('%s: plain words, no reference', async (_name, cause, code, message) => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined)
     failure = cause
-    const answer = await call('net.plus.login.finish')
+    const answer = await call('net.link.paste')
     expect(answer.ok).toBe(false)
     expect(answer.error).toMatchObject({ code, message })
   })
@@ -79,7 +79,7 @@ describe('a failed platform request, as the window is answered', () => {
   it('a refusal from the service keeps its own code and words', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined)
     failure = new MmsProtocolError('forbidden', 'Mousse ID refused the sign-in.')
-    expect((await call('net.plus.login.begin')).error).toMatchObject({ code: 'forbidden', message: 'Mousse ID refused the sign-in.' })
+    expect((await call('net.link.paste')).error).toMatchObject({ code: 'forbidden', message: 'Mousse ID refused the sign-in.' })
   })
 
   it('anything else is the generic message with a reference, whose redacted cause is in gui-connection.log', async () => {

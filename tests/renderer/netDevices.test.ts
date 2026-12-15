@@ -68,7 +68,6 @@ describe('routeLabel', () => {
     expect(routeLabel('tailscale')).toBe('Tailscale')
     expect(routeLabel('cloudflared')).toBe('Cloudflare tunnel')
     expect(routeLabel('direct')).toBe('direct connection')
-    expect(routeLabel('plus-relay')).toBe('Mousse ID relay')
     expect(routeLabel('carrier-pigeon')).toBe('carrier-pigeon')
     expect(routeLabel(undefined)).toBe('unknown route')
   })

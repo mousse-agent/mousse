@@ -43,8 +43,7 @@ export function useLegacyNet(): LegacyNet & { reload: () => Promise<void> } {
   const alive = useRef(true)
   const reload = useCallback(async () => {
     const owner = ++generation.current
-    // Mousse ID is gone: the hosted relay add-on is not offered (removed with the old networking).
-    const { current, addons, nodes, ssh } = await readDevices(false)
+    const { current, addons, nodes, ssh } = await readDevices()
     if (!alive.current || owner !== generation.current) return
     setState({
       status: current,
@@ -84,9 +83,7 @@ const V1_HOW: Record<string, string> = {
   tailscale: 'via Tailscale',
   ssh: 'over SSH',
   relay: 'via relay',
-  'plus-relay': 'via relay',
-  cloudflared: 'over the internet',
-  'phone-webrtc': 'directly'
+  cloudflared: 'over the internet'
 }
 
 export const legacyHow = (device: Device): string | undefined =>
