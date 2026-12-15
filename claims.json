@@ -168,6 +168,21 @@
       "expiresAt": "2026-12-14T23:39:51.395Z"
     },
     {
+      "task": "issue-3182-host-browser-pilot",
+      "session": "animatrix-k-314604",
+      "machine": "animatrix-k",
+      "branch": "issue-3182-host-tab-inventory",
+      "paths": [
+        "src/mms/browser/host",
+        "src/mms/browser/viewer",
+        "src/mms/browser/MmsBrowserService.ts",
+        "src/mms/bots/browser",
+        "src/shared/browser"
+      ],
+      "claimedAt": "2026-12-15T13:11:53.474Z",
+      "expiresAt": "2026-12-15T15:11:53.474Z"
+    },
+    {
       "task": "issue-3182-host-tab-inventory",
       "session": "animatrix-k-314604",
       "machine": "animatrix-k",
