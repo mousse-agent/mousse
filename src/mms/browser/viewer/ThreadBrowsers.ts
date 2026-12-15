@@ -379,7 +379,14 @@ export class ThreadBrowsers {
     const asks = view.open ? browserAskOf(state.viewer.record(), state.viewer.held) : undefined
     // A pilot view's answers say which tab operations it may send (`tabOperations`, the route's field on the view).
     const prompt = this.isHosted(state) ? state.host.closePrompt() : undefined
-    const operations = this.isHosted(state) ? { tabOperations: this.tabOperations(state.threadId), ...(prompt ? { closePrompt: prompt } : {}) } : {}
+    // A pilot view: the asks for a person on its owner's pages (each with its page and id, for Resume), and as `asks` the
+    // newest on the page this view shows, never another page's.
+    const open = this.isHosted(state) ? state.host.asks() : []
+    const shown = open.filter((ask) => ask.tabId === view.tabId).at(-1)
+    const operations = this.isHosted(state) ? {
+      tabOperations: this.tabOperations(state.threadId), ...(prompt ? { closePrompt: prompt } : {}),
+      hostAsks: open.slice(-64), ...(shown ? { asks: shown.reason, ask: { tabId: shown.tabId, requestId: shown.requestId } } : {})
+    } : {}
     return { ...view, ...(asks !== undefined ? { asks } : {}), ...operations } as ThreadBrowserView
   }
 
@@ -535,6 +542,20 @@ export class ThreadBrowsers {
       this.hostSync(view)
       view.viewer.tabsChanged()
     }
+  }
+
+  /**
+   * The person resumes one ask for a person, deliberately: from the view that holds the page it is on, with that hold and
+   * the ask's id. Anything else (no hold or another's, a stale or another page's id) is refused and nothing is answered.
+   */
+  async resumeAsk(threadId: string, viewId: string, holdId: string, requestId: string, connectionId: string): Promise<{ browser: ThreadBrowserView }> {
+    const state = this.stateFor(threadId, connectionId, viewId)
+    if (!this.isHosted(state)) throw new BrowserAutomationError({ code: 'unsupported', message: 'This browser resumes its agent as before.' })
+    const current = await state.viewer.view({ viewId, connectionId })
+    const tabId = state.viewer.heldTab
+    if (current.hold?.id !== holdId || !tabId) throw new BrowserAutomationError({ code: 'hold_ended', message: 'You don\'t hold this page now.' })
+    state.host.resumeAsk(tabId, requestId)
+    return { browser: this.threadView(state, await state.viewer.viewAfterChange(viewId, connectionId)) }
   }
 
   /** Another view took over the page this view (`clientKey`) held: its hold ends now and its view is told. */

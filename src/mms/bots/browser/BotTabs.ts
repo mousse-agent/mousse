@@ -482,7 +482,8 @@ export class BotTabs implements BotBrowserHost {
       return
     }
     run.ended = true
-    this.hostRunEnded(run)
+    // A Stop ends what the run asked of its owner; work that just finished leaves its asks open.
+    this.hostRunEnded(run, input.stopped === true)
     state.runs.delete(input.activationId)
     void this.closeRun(state, run).then(() => this.afterRun(state, run.uiTabId)).catch(() => undefined)
       .finally(() => { if (run.headlessPages?.size || run.asked?.size) this.listedChanged(state.botId) })
@@ -632,6 +633,8 @@ export class BotTabs implements BotBrowserHost {
     const browser = this.service()
     const signal = original.signal ? AbortSignal.any([original.signal, turnSignal]) : turnSignal
     this.markUsed(state, activationId)
+    // A bot home in the host browser pilot: every call goes to the host's tabs (its asks for a person included), window or not.
+    if (this.pilot(state)) return unwrap(await browser.dispatch({ ...original, signal, target: { backend: 'managed-chromium' } }, name, params))
     // Acting on its browser ends its asks of the owner: an earlier run's (its browser closes), and this run's own on the
     // session it acts in (the browser is the bot's again), unless its owner holds it now.
     if (actsOrLoads(name, params)) await this.endAsks(state, run, name === 'browser_open' ? undefined : params.sessionId)
@@ -656,8 +659,6 @@ export class BotTabs implements BotBrowserHost {
       if (before?.size) await this.confirmTabClosed(state, before, signal)
       return output
     }
-    // A bot home in the host browser pilot opens in the host's tabs, window or not: no in-app tab is asked for.
-    if (this.pilot(state)) return unwrap(await browser.dispatch({ ...original, signal, target: { backend: 'managed-chromium' } }, name, params))
     // Opening: in a bot tab of the window when one is on screen, else in a browser without a window.
     let inApp = browser.windowPresent() || this.liveRunTab(state, run) !== undefined
     while (inApp) {
@@ -1050,8 +1051,8 @@ export class BotTabs implements BotBrowserHost {
   }
 
   /** A run's end, as the bot's lifecycle says it: its access to the host browser pilot's tabs ends (its pages stay). */
-  private hostRunEnded(run: RunBrowser): void {
-    void this.options.browser()?.runEnded?.(run.runId).catch(() => undefined)
+  private hostRunEnded(run: RunBrowser, stopped = false): void {
+    void this.options.browser()?.runEnded?.(run.runId, undefined, { stopped }).catch(() => undefined)
   }
 
   private botView(state: BotState, view: WatchedBrowserView): BotBrowserView {
@@ -1060,7 +1061,8 @@ export class BotTabs implements BotBrowserHost {
     // What the bot asks of its owner: its own request alone (never a page's problem or dialog), and only over the page it
     // asked about: the view's own session asks it (`shownAsk`, that session's record), and that ask is one of the bot's.
     const { asks: shownAsk, ...shown } = view as WatchedBrowserView & { asks?: string }
-    const asks = shownAsk !== undefined && this.openAsks(state).some((open) => open.asks === shownAsk) ? shownAsk : undefined
+    // (A host browser pilot home: the view's own page's ask, as the host keeps it.)
+    const asks = shownAsk !== undefined && (this.pilot(state) || this.openAsks(state).some((open) => open.asks === shownAsk)) ? shownAsk : undefined
     return {
       ...shown,
       activations: [...state.used],

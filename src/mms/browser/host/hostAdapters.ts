@@ -114,9 +114,12 @@ export class HostAgentSessions {
     return { extraction: await this.tabs.agentCall(context, input.tabId, 'extract', input.ref ? { ref: input.ref } : {}) }
   }
 
-  assertHumanHandoffOwned(): void {
-    throw refusal('unsupported', 'Asking for a person is not available in this browser yet; ask in your reply.')
+  /** A run's ask for a person names the pilot's session; it is the run's own (admitted, and its grant decides the page). */
+  assertHumanHandoffOwned(context: BrowserToolContext, request: { sessionId: string }): void {
+    this.requireSession(request.sessionId)
+    this.admit(context)
   }
+
 
   /** The dispatcher, typed as the session manager it calls (only the methods above are reached). */
   asSessions(): BrowserSessionManager {
@@ -199,6 +202,18 @@ export class HostViewSessions {
   /** Stay or Leave on a page that asked this view when it closed it (`promptId` as it was told). */
   answerClosePrompt(tabId: string, promptId: string, leave: boolean): Promise<HostCloseAnswer> {
     return this.tabs.answerClosePrompt(this.controller, tabId, promptId, leave)
+  }
+
+  /** Every open ask for a person on the owner's pages, oldest first (bounded: a few per page, pages as listed). */
+  asks(): Array<{ tabId: string; requestId: string; reason: string }> {
+    return this.tabs.inventory(this.reader).tabs.flatMap((tab) => (tab.asks ?? []).map((ask) => ({ tabId: tab.id, requestId: ask.requestId, reason: ask.reason })))
+  }
+
+  /** The person resumes one ask on the page this view holds (its own hold, the ask named). */
+  resumeAsk(tabId: string, requestId: string): void {
+    const holdToken = this.tabs.holdOf(this.controller, tabId)
+    if (!holdToken) throw refusal('human_controlled', 'Take control of that page first')
+    this.tabs.resumeAsk(this.controller, tabId, requestId, holdToken)
   }
 
   /** This view's pilot client key. */

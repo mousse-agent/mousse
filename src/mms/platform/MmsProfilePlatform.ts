@@ -230,8 +230,8 @@ export class MmsProfilePlatform {
   }
 
   /** A run ended: the browser composition, when it exists, lets go of what the run held (`MmsBrowserService.runEnded`). */
-  browserRunEnded(runId: string, threadId: string): void {
-    void this.browserAssembly?.runEnded(runId, threadId).catch(() => undefined)
+  browserRunEnded(runId: string, threadId: string, options: { stopped?: boolean } = {}): void {
+    void this.browserAssembly?.runEnded(runId, threadId, options).catch(() => undefined)
   }
 
   private ensureBrowser(): MmsBrowserService {

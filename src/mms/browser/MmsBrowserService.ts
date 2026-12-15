@@ -236,7 +236,11 @@ export class MmsBrowserService {
         keys.add(key)
         this.hostTurnGrants.set(threadId, keys)
       })
-      this.hostTools = new BrowserToolDispatcher({ sessions: agents.asSessions() })
+      // A run's ask for a person: an open ask on the page it used last (`HostBrowserTabs.requestHuman`).
+      this.hostTools = new BrowserToolDispatcher({ sessions: agents.asSessions(), requestHuman: async ({ context, request }) => {
+        const asked = this.hostTabs!.requestHuman(context, { reason: request.reason })
+        return { requestId: asked.requestId, state: asked.state }
+      } })
     }
     this.tools = new BrowserToolDispatcher({ sessions: this.sessions,
       requestHuman: ({ context, request }) => this.sessions.requestHuman(context, request) })
@@ -298,15 +302,17 @@ export class MmsBrowserService {
    * A bot home's pilot browser as its entry in the bots list names it: the newest open page, its title as a person sees
    * it and its host alone (never the address). Read from the host's list in memory: it asks the browser nothing.
    */
-  hostListed(homeThreadId: string): { title: string; site: string } | undefined {
+  hostListed(homeThreadId: string): { title: string; site: string; asks?: string } | undefined {
     const owner = this.hostOwnerOf(homeThreadId)
     if (!owner || !this.hostTabs) return undefined
     const tabs = this.hostTabs.inventory({ owner, clientKey: 'bots-list', access: 'read' }).tabs.filter((tab) => tab.status === 'live')
     const tab = tabs[tabs.length - 1]
     if (!tab) return undefined
+    // The newest open ask for a person, on any of its pages.
+    const newest = tabs.flatMap((row) => row.asks ?? []).at(-1)
     let site = ''
     try { site = /^https?:$/.test(new URL(tab.url).protocol) ? new URL(tab.url).host : '' } catch { site = '' }
-    return { title: tab.title, site }
+    return { title: tab.title, site, ...(newest ? { asks: newest.reason } : {}) }
   }
 
   /** One view's adapter for a pilot thread's browser (`ThreadBrowsers`), as pilot client `clientKey`; undefined for every other thread. */
@@ -320,10 +326,12 @@ export class MmsBrowserService {
    * turn (a thread runs one main turn at a time, and its end is told before the next turn starts). Its pages stay open.
    * Nothing for other browsers.
    */
-  async runEnded(runId: string, threadId?: string): Promise<void> {
+  async runEnded(runId: string, threadId?: string, options: { stopped?: boolean } = {}): Promise<void> {
     if (!this.hostTabs) return
     const turns = threadId ? this.hostTurnGrants.get(threadId) : undefined
     if (threadId) this.hostTurnGrants.delete(threadId)
+    // A Stop of the work ends what it asked of a person; a run that just finished leaves its asks for the person.
+    if (options.stopped) for (const key of [runId, ...(turns ?? [])]) this.hostTabs.cancelAsks(key)
     await Promise.all([runId, ...(turns ?? [])].map((key) => this.hostTabs!.endRun(key)))
   }
 

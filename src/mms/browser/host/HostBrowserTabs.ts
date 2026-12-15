@@ -49,6 +49,8 @@ export interface HostTabRow {
   /** The run whose default tab this is. */
   defaultFor?: string
   holder?: { kind: 'run'; runId: string } | { kind: 'person'; clientKey: string }
+  /** Open asks for a person on this page, oldest first. */
+  asks?: Array<{ requestId: string; reason: string; runId: string }>
   /** The page answered the last close with its leave-page check (`beforeunload`), or the close stalled or was cancelled: it is still open, for Stay or Leave. */
   closePrompt?: HostClosePrompt
 }
@@ -94,6 +96,8 @@ interface Tab {
    * agent's own list says (`Session` keeps the two apart on purpose).
    */
   viewerTitle?: string
+  /** Open asks for a person on this page, oldest first: each its own, even with the same reason. */
+  asks?: HostAsk[]
   /** Moves each time a picture told this tab's address: a list read before then is older news for this tab. */
   addressSeq?: number
   /** The run that opened it (only it may close it, and no other run uses it); none: a person's or a shared page. */
@@ -102,7 +106,18 @@ interface Tab {
   queue: Promise<unknown>
 }
 
-interface Grant { runId: string; threadId: string; ownerId: string; defaultTab?: string; defaultClosed?: boolean; tabs: Set<string> }
+interface Grant {
+  runId: string; threadId: string; ownerId: string; defaultTab?: string; defaultClosed?: boolean; tabs: Set<string>
+  /** The page this run used last: the one its ask for a person is about. */
+  lastTab?: string
+}
+
+/** A run's ask for a person on one page (`browser_request_human`), open until Resume, a Stop of that run or the page's close. */
+export interface HostAsk { requestId: string; runId: string; reason: string; at: number }
+
+/** Most asks kept open on one page (an older one goes first), and the longest reason kept. */
+const MAX_ASKS_PER_TAB = 16
+const MAX_ASK_REASON = 4_096
 
 interface Owner {
   owner: HostBrowserOwner
@@ -241,6 +256,54 @@ export class HostBrowserTabs {
     })
   }
 
+  /**
+   * A run asks a person to act on the page it used last (`browser_request_human`): a new open ask on that page, its own
+   * even with the same reason as another. A run with no page of its own to ask about is refused (nothing is opened for it).
+   * Only that page pauses for agents; the ask stays through the run's end, until a person resumes it on that page, a Stop
+   * of the run, or the page's confirmed close.
+   */
+  requestHuman(context: BrowserToolContext, input: { reason: string }): { requestId: string; state: 'waiting-human'; tabId: string } {
+    this.authorize(context, 'browser_request_human', 'browser.task', 'external', input)
+    const grant = this.grantOf(context)
+    const state = this.requireOwner(grant.ownerId)
+    const tabId = grant.lastTab ?? grant.defaultTab
+    const tab = tabId ? state.tabs.get(tabId) : undefined
+    if (!tab || !this.mayUse(grant, tab) || tab.status !== 'live') throw refusal('invalid_action', 'Open a page first: there is no page to ask a person about.')
+    const reason = String(input.reason).slice(0, MAX_ASK_REASON)
+    const ask: HostAsk = { requestId: `ask_${randomUUID()}`, runId: grant.runId, reason, at: Date.now() }
+    tab.asks = [...(tab.asks ?? []), ask].slice(-MAX_ASKS_PER_TAB)
+    this.bump(state)
+    return { requestId: ask.requestId, state: 'waiting-human', tabId: tab.id }
+  }
+
+  /**
+   * A person resumes one ask, deliberately: from a view that holds that page now (its hold token), naming that ask. Any
+   * other (another page, a stale or unknown request, no hold) is refused and nothing is answered.
+   */
+  resumeAsk(client: HostTabClient, tabId: string, requestId: string, holdToken: string): { resumed: true; revision: number } {
+    const state = this.clientOwner(client, 'control')
+    const tab = this.tabOf(state, tabId)
+    this.requireHold(tab, client, holdToken)
+    const index = tab.asks?.findIndex((ask) => ask.requestId === requestId) ?? -1
+    if (index < 0) throw refusal('stale_request', 'This page is not asking that now')
+    tab.asks = tab.asks!.filter((_ask, at) => at !== index)
+    this.bump(state)
+    return { resumed: true, revision: state.revision }
+  }
+
+  /** A run was stopped (its work cancelled): its open asks end, wherever they are. A run that just finished keeps them. */
+  cancelAsks(runId: string): void {
+    for (const state of this.owners.values()) {
+      let changed = false
+      for (const tab of state.tabs.values()) {
+        if (!tab.asks?.some((ask) => ask.runId === runId)) continue
+        tab.asks = tab.asks.filter((ask) => ask.runId !== runId)
+        changed = true
+      }
+      if (changed) this.bump(state)
+    }
+  }
+
   /** The run's tabs (its grant), with the owner's revision. */
   agentInventory(context: BrowserToolContext): HostTabInventory {
     this.authorize(context, 'browser_tabs', 'browser.session', 'read')
@@ -275,10 +338,13 @@ export class HostBrowserTabs {
     const tab = this.tabOf(state, tabId)
     if (!this.mayUse(grant, tab)) throw refusal('policy_denied', 'This tab belongs to another run')
     const signal = this.signal(context)
+    grant.lastTab = tab.id
     const send = (): Promise<unknown> => {
       this.assertGrant(grant)
       const live = this.live(state, tab, input.generation)
       if (tab.holder?.kind === 'person') throw refusal('human_controlled', 'A person is using this tab')
+      // A page waiting for a person: no action of an agent there until a person resumes (reads go on).
+      if (method === 'act' && tab.asks?.length) throw refusal('human_controlled', 'This page waits for a person to act and resume; carry on elsewhere or wait.')
       if (method === 'act' && !state.independentTabs && [...state.tabs.values()].some((other) => other.holder?.kind === 'person')) {
         throw refusal('human_controlled', 'A person is using this browser')
       }
@@ -903,6 +969,7 @@ export class HostBrowserTabs {
       id: tab.id, title: viewer ? tab.viewerTitle ?? tab.title : tab.title, url: tab.url, status: tab.status, generation: tab.generation,
       ...(tab.openerId ? { openerId: tab.openerId } : {}),
       ...(tab.closePrompt ? { closePrompt: { ...tab.closePrompt } } : {}),
+      ...(tab.asks?.length ? { asks: tab.asks.map((ask) => ({ requestId: ask.requestId, reason: ask.reason, runId: ask.runId })) } : {}),
       ...(defaultFor ? { defaultFor } : {}),
       ...(tab.holder ? { holder: tab.holder.kind === 'run' ? { kind: 'run' as const, runId: tab.holder.runId } : { kind: 'person' as const, clientKey: tab.holder.clientKey } } : {})
     }
