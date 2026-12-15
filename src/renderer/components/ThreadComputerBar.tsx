@@ -5,6 +5,7 @@ import { forgetMessageImageRequests } from '../lib/messageImages'
 import { useAppStore } from '../stores/appStore'
 import { cachedCopyLabel, useThreadFreshness } from '../hooks/useThreadFreshness'
 import { useOpenFailedShown } from './ThreadOpening'
+import { useThreadCatchUp } from '../hooks/useThreadCatchUp'
 import '../styles/computers.css'
 
 interface ThreadComputerBarViewProps {
@@ -54,6 +55,9 @@ export function ThreadComputerBar() {
   const [retrying, setRetrying] = useState(false)
   // A thread that could not be read says so in its transcript, with its own Retry.
   const failedShown = useOpenFailedShown()
+  // While it catches up, the thread's status line says "Syncing…" instead; the bar speaks if that takes too long.
+  const catchUp = useThreadCatchUp(thread?.node ? thread.id : undefined).phase
+  const syncing = catchUp === 'waiting' || catchUp === 'shown' || catchUp === 'leaving'
   // Another thread asked for since: selecting this one again would cancel that choice.
   const otherOpening = useAppStore((state) => state.openingThreadId !== null && state.openingThreadId !== state.activeThreadId)
   if (!thread?.node || failedShown) return null
@@ -69,7 +73,7 @@ export function ThreadComputerBar() {
       name={computer?.name ?? UNKNOWN_COMPUTER_NAME}
       state={threadComputerState(thread, computer)}
       offline={offlineLabel(computer, Date.now())}
-      cached={cached}
+      cached={syncing ? undefined : cached}
       retrying={retrying || otherOpening}
       onRetry={retry}
     />

@@ -148,3 +148,54 @@
     transform: scale(1);
   }
 }
+
+/* "Syncing…" on the live line while the open thread catches up with its computer: fades in and out, never grows. */
+.turn-syncing {
+  animation: turn-syncing-in calc(160ms * var(--ui-motion-scale, 1)) var(--ui-collapse-ease, ease-out) both;
+}
+
+.turn-syncing[data-thread-syncing='leaving'] {
+  animation: turn-syncing-out calc(160ms * var(--ui-motion-scale, 1)) var(--ui-collapse-ease, ease-out) both;
+}
+
+/* The turn's own step, taking the place of "Syncing…" on the same line. */
+.turn-progress[data-swap-in] {
+  animation: turn-syncing-in calc(160ms * var(--ui-motion-scale, 1)) var(--ui-collapse-ease, ease-out) both;
+}
+
+.turn-syncing .turn-progress-detail {
+  opacity: 0.6;
+}
+
+@keyframes turn-syncing-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes turn-syncing-out {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+
+/* Blocks the live thread brought: they fade in and rise 6px, 25ms apart (a few at most); their height never moves. */
+.turn-arrived {
+  animation: turn-arrive calc(200ms * var(--ui-motion-scale, 1)) var(--ui-collapse-ease, ease-out) both;
+  animation-delay: calc(var(--arrive-index, 0) * 25ms * var(--ui-motion-scale, 1));
+}
+
+@keyframes turn-arrive {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .turn-syncing,
+  .turn-syncing[data-thread-syncing='leaving'],
+  .turn-progress[data-swap-in],
+  .turn-arrived {
+    animation: none;
+  }
+  .turn-syncing .turn-progress-dots > span {
+    animation: none;
+  }
+}

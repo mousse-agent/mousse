@@ -180,6 +180,7 @@ export class ThreadRouter implements ThreadRouterPort {
       maxTotal: options.maxTotal,
       onGit: (node, data) => this.gitProgress(data),
       onMetadata: (node, thread) => this.lists?.applyMetadata(node, thread),
+      listed: (qualified) => this.lists?.row(qualified) as Record<string, unknown> | undefined,
       computer: (node) => this.computer(node)
     })
     this.terminals = new AttachedTerminals({ services, hub: options.hub, client: this.client })

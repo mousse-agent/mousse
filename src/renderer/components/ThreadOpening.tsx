@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { parseQualifiedId } from '../../shared/threadRef'
+import { useThreadNode } from '../hooks/useThreadCatchUp'
 import { DelayedLoader } from './ui/DelayedLoader'
 import { RefreshCw } from '../lib/icons'
 import { UNKNOWN_COMPUTER_NAME, offlineLabel, refreshComputers, useComputer } from '../lib/computers'
@@ -15,11 +15,6 @@ export function useOpeningCue(): string | null {
   return useAppStore(openingCueOf)
 }
 
-/** The computer a thread runs on, by its row or its qualified id; undefined for this computer. */
-function useThreadNode(threadId: string | null): string | undefined {
-  const node = useAppStore((s) => (threadId ? s.threads.find((thread) => thread.id === threadId)?.node : undefined))
-  return node ?? parseQualifiedId(threadId)?.node
-}
 
 function useComputerName(node: string | undefined): string {
   return useComputer(node)?.name ?? UNKNOWN_COMPUTER_NAME
@@ -60,7 +55,8 @@ function ThreadOpeningTitleView({ threadId }: { threadId: string }) {
 /**
  * The transcript of the shown thread while it has none to show: "Couldn't reach <computer>" with Retry when it could
  * not be read, or when its computer can't be reached (never an empty new-thread screen). While it is still loading
- * nothing is drawn here: the composer shows it is connecting instead (`useThreadLoadingShown`). Null otherwise.
+ * nothing is drawn here, and the composer does not say "Connecting…" either: that means this app lost its own service.
+ * A slow catch-up says "Syncing…" in the thread's status line instead (`TurnProgressRow` with `syncing`). Null otherwise.
  */
 export function ThreadOpeningView() {
   const activeThreadId = useAppStore((s) => s.activeThreadId)
@@ -71,22 +67,6 @@ export function ThreadOpeningView() {
   if (failed) return <ThreadOpenFailed threadId={activeThreadId} reason={failed.reason} kind={failed.kind} />
   if (node && unreachable) return <ThreadOpenFailed threadId={activeThreadId} reason={undefined} kind={unreachable} />
   return null
-}
-
-/**
- * Whether the shown thread is still loading with nothing to show: slow to open (`openingCueOf`), or of another
- * computer that is still connecting. Its composer then shows the same connecting dots as while the app connects to
- * its service, rather than a ring over the transcript or on its row.
- */
-export function useThreadLoadingShown(): boolean {
-  const activeThreadId = useAppStore((s) => s.activeThreadId)
-  const { node, status, unreachable } = useThreadComputerStatus(activeThreadId)
-  return useAppStore((s) => {
-    // Nothing is loading while the failure view says it could not be read (ThreadOpeningView).
-    if (s.activeThreadId === null || s.messages.length > 0 || (node && unreachable)) return false
-    if (s.transcriptFailed !== null && s.transcriptFailed.threadId === s.activeThreadId) return false
-    return openingCueOf(s) === s.activeThreadId || (!!node && status === 'connecting')
-  })
 }
 
 /** The status of the computer a thread runs on; `unreachable` is its kind when nothing can be asked of it (the window's problem names). */

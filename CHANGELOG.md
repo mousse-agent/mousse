@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- A thread on another computer that you read before opens at once from the copy saved here, then updates. A slow update says "Syncing…" instead of "Connecting…".
 - The app no longer freezes for seconds on long threads while the disk is busy.
 - With a connected Groups profile, you can read and send channel messages in Chats.
 - A watched browser page keeps moving after a click instead of freezing for up to ten seconds, and shows the new page after it loads.
