@@ -111,7 +111,7 @@ export function EnginePlusGroup({ status, read }: { status: NetEngineStatus; rea
   const submitCode = async (event: FormEvent) => {
     event.preventDefault()
     if (!code.trim()) {
-      setError('Paste the code the Plus page shows.')
+      setError('Paste the code the Mousse ID page shows.')
       return
     }
     // A code that did not pass stays in the field, to fix and try again.
@@ -279,7 +279,7 @@ export function EnginePlusGroup({ status, read }: { status: NetEngineStatus; rea
       <SettingsGroup anchor="account-mousse-plus" className="account-group plus-signin">
         <SettingsRow
           leading={<Cloud size={18} aria-hidden="true" />}
-          title="Mousse Plus"
+          title="Mousse ID"
           description={
             <>
               {plus.linkedAccount && <span data-plus-account="">Linked to {plus.linkedAccount} · </span>}
@@ -333,7 +333,7 @@ export function EnginePlusGroup({ status, read }: { status: NetEngineStatus; rea
         {relayParts.length > 0 && (
           <SettingsRow
             indent
-            title="Plus relay"
+            title="Hosted relay"
             description={<span data-plus-relay="">{relayParts.join(' · ')}</span>}
           />
         )}
@@ -347,7 +347,7 @@ export function EnginePlusGroup({ status, read }: { status: NetEngineStatus; rea
   return (
     <SettingsGroup anchor="account-mousse-plus" className="account-group plus-signin">
       <div className="plus-signin-hero">
-        <h3 className="plus-signin-title">Sign in to Mousse Plus</h3>
+        <h3 className="plus-signin-title">Sign in to Mousse ID</h3>
         <p className="settings-muted plus-signin-lead">
           Reach your devices from anywhere and add your phone. Free to start.
         </p>
@@ -392,7 +392,7 @@ export function EnginePlusGroup({ status, read }: { status: NetEngineStatus; rea
             disabled={busy}
             onClick={() => void signIn()}
           >
-            Sign in with Mousse Plus
+            Sign in with Mousse ID
           </button>
         )}
         {result && (

@@ -121,7 +121,7 @@ async function main() {
     })()`)
     Object.assign(evidence, { loading, first, afterLate, switched, updates, headings, binds, fonts, defaultActions, renameDialog, noAccountRequests })
 
-    // Networking without Mousse Plus: the profiles column alone, 330px wide, one profile.
+    // Networking without Mousse ID: the profiles column alone, 330px wide, one profile.
     await load({ scenario: 'static', account: 'none', profiles: '1' })
     await openMenu()
     const single = { menu: await menuInfo() }

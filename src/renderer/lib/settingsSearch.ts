@@ -157,7 +157,8 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
   { title: 'Let my other devices work here', section: 'this-computer', anchor: 'devices-inbound', keywords: ['remote', 'sharing', 'computers', "let my other devices work on this device's threads"] },
   { title: 'Unlock to reach older devices', section: 'connections', anchor: 'devices-passphrase', keywords: ['unlock', 'passphrase', 'network keys'], needs: { anchor: 'devices-list', reason: 'Appears only while the passphrase is needed after a restart.' } },
   { title: 'Your devices', section: 'connections', anchor: 'devices-list', keywords: ['networking', 'network', 'pair', 'add device', 'my devices', 'use another computer', 'let a device in', 'scan', 'link', 'ssh', 'qr', 'code', 'access', 'phone', 'computers', 'both ways', 'bots', 'bots on this computer', 'personal bots'] },
-  { title: 'Mousse Plus', section: 'connections', anchor: 'account-mousse-plus', keywords: ['plus', 'relay', 'sign in', 'login', 'account', 'email', 'google', 'hosts'] },
+  { title: 'Mousse ID', section: 'connections', anchor: 'account-mousse-plus', keywords: ['mousse plus', 'plus', 'free', 'plan', 'relay', 'sign in', 'login', 'account', 'email', 'google', 'hosts'] },
+  { title: 'Phones on your account', section: 'connections', anchor: 'devices-account-phones', keywords: ['phone', 'phones', 'mobile', 'account', 'mousse id', 'signed in'], needs: { anchor: 'account-mousse-plus', reason: 'Appears only while signed in to Mousse ID with account access on.' } },
   { title: 'Your own relay', section: 'this-computer', anchor: 'devices-own-relay', keywords: ['self-hosted relay', 'relay', 'mousse-relay'] },
   { title: 'Reach this computer', section: 'this-computer', anchor: 'devices-engine-reach', keywords: ['same network', 'wi-fi', 'lan', 'tailscale', 'port forward', 'tunnel', 'relay', 'internet'] },
   { title: 'Let my editor reach my other devices', section: 'connections', anchor: 'devices-editors', keywords: ['editors', 'ssh', 'computers'] },
@@ -181,7 +182,7 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
   { title: 'Memory', section: 'labs', anchor: 'labs-profiler-memory', keywords: ['ram', 'diagnostics', 'report', 'leak', 'processes'], needs: { anchor: 'labs-profiler', reason: 'This appears once the profiler is on.' } },
   { title: 'Memory notices', section: 'labs', anchor: 'labs-memory-notices', keywords: ['ram', 'diagnostics', 'notification'], needs: { anchor: 'labs-profiler', reason: 'This appears once the profiler is on.' } },
   { title: 'Heap snapshot', section: 'labs', anchor: 'labs-heap-snapshot', keywords: ['memory', 'diagnostics'], needs: { anchor: 'labs-profiler', reason: 'This appears once the profiler is on.' } },
-  { title: 'Mousse Plus address', section: 'labs', anchor: 'labs-plus-address', keywords: ['mousse plus', 'plus server', 'url', 'testing', 'networking', 'experimental'] }
+  { title: 'Mousse ID address', section: 'labs', anchor: 'labs-plus-address', keywords: ['mousse plus', 'plus server', 'url', 'testing', 'networking', 'experimental'] }
 ]
 
 /**

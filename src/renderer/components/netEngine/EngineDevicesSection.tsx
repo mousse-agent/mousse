@@ -41,6 +41,7 @@ import { Modal } from '../ui/Modal'
 import { AccessPanel, showsLevel } from './AccessPanel'
 import { aboutLine, DevicesPane, PLATFORM_WORDS, type PaneEntry, type PaneNeed, type PaneStatus } from './DevicesPane'
 import { AllowPrompt } from './AllowPrompt'
+import { EngineAccountPhonesGroup } from './EngineAccountPhonesGroup'
 import { EnginePlusGroup } from './EnginePlusGroup'
 import { ActiveInvites } from './ActiveInvites'
 import { LetDeviceInDialog } from './LetDeviceInDialog'
@@ -107,7 +108,7 @@ export function keyReplacedNotice(lost: { relays?: boolean; plus?: boolean }): s
   const again = [
     'pair your other computers with it again',
     ...(lost.relays ? ['add your relays again'] : []),
-    ...(lost.plus ? ['sign in to Mousse Plus again'] : [])
+    ...(lost.plus ? ['sign in to Mousse ID again'] : [])
   ]
   const last = again.pop()!
   const steps = again.length ? `${again.join(', ')}${again.length > 1 ? ',' : ''} and ${last}` : last
@@ -1048,6 +1049,7 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
   return (
     <>
       {plusFirst && <EnginePlusGroup status={status} read={read} />}
+      {plusFirst && <EngineAccountPhonesGroup status={status} />}
       {lapsedNote}
 
       <div ref={pageRef} tabIndex={-1} className="prov-page engine-devices" data-settings-anchor="devices-list">

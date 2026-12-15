@@ -324,12 +324,12 @@ describe('Settings → Devices, new networking', () => {
 
   it.each([
     [{ relays: true }, 'Pair your other computers with it again and add your relays again.'],
-    [{ plus: true }, 'Pair your other computers with it again and sign in to Mousse Plus again.'],
+    [{ plus: true }, 'Pair your other computers with it again and sign in to Mousse ID again.'],
     [
       { relays: true, plus: true },
-      'Pair your other computers with it again, add your relays again, and sign in to Mousse Plus again.'
+      'Pair your other computers with it again, add your relays again, and sign in to Mousse ID again.'
     ]
-  ])('names the relays and Mousse Plus sign-in the old key took with it (%o)', async (lost, steps) => {
+  ])('names the relays and Mousse ID sign-in the old key took with it (%o)', async (lost, steps) => {
     daemon({ keyReplaced: { at: 1, ...lost } })
     await mount()
     expect(host.textContent).toContain(`This computer has a new network key. ${steps}`)

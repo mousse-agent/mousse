@@ -55,6 +55,7 @@ import { applyStreamedUpdates, landMessage } from './stores/liveTextStore'
 import { useViewSwap } from './lib/motion'
 import { usePanelClosing } from './lib/panelPresence'
 import { useMemoryNotices } from './hooks/useMemoryNotices'
+import { useAccountPhoneNotices } from './lib/accountPhoneNotices'
 import { useWindowCounters } from './lib/windowCounters'
 import { normalizeRunSettings } from '../shared/settings'
 import { isOlderThreadList, threadRowAction, type ThreadListVersion, type ThreadRowPayload } from '../shared/types'
@@ -112,6 +113,7 @@ export default function App() {
   useCommandShortcuts()
   useAppCommands()
   useMemoryNotices()
+  useAccountPhoneNotices()
   useWindowCounters()
   const setShortcuts = useAppStore((s) => s.setShortcuts)
   const usageOpen = useAppStore((s) => s.usageOpen)

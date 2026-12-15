@@ -41,7 +41,7 @@ it('renders the bound profile footer and its two-column popover: stale replies, 
     expect(report.fonts.faces).toHaveLength(4)
     for (const face of report.fonts.faces) expect(face).toMatchObject({ status: 'loaded', weight: '100 900' })
 
-    // Networking without Mousse Plus shows only the profiles column and never asks for account state.
+    // Networking without Mousse ID shows only the profiles column and never asks for account state.
     expect(report.noAccountRequests).toEqual([])
     expect(report.single.requests).toEqual([])
     expect(report.single.menu).toMatchObject({ role: 'menu', label: 'Profiles', wide: false, heading: 'Profiles', identity: null, rows: ['New profile'], kebabs: ['Adithya profile actions'] })
@@ -52,20 +52,20 @@ it('renders the bound profile footer and its two-column popover: stale replies, 
     expect(report.single.menu.profiles).toEqual([expect.objectContaining({ name: 'Adithya', checked: 'true', check: true, dotSize: 12 })])
     expect(report.single.actions).toEqual(['Rename', 'Colour'])
 
-    // Signed in to Mousse Plus: account above profiles in this 260px sidebar, with the plan.
+    // Signed in to Mousse ID: account above profiles in this 260px sidebar, with the plan.
     const { menu } = report.signedIn
     expect(menu).toMatchObject({ role: 'menu', label: 'Account and profiles', wide: true, heading: 'Profiles', rows: ['Manage in dashboard', 'Account settings', 'Sign out', 'New profile'] })
     expect(menu.box.width).toBe(menu.trigger.width)
     expect(menu.columns.map((column: any) => column.label)).toEqual(['Account', 'Profiles'])
     expect(menu.columns[0].box.left).toBe(menu.columns[1].box.left)
     expect(menu.columns[0].box.top).toBeLessThan(menu.columns[1].box.top)
-    expect(menu.identity).toMatchObject({ name: 'ada.lovelace@example.com', email: expect.stringContaining('Mousse Plus · Plus'), avatar: 52, emptyAvatar: false })
+    expect(menu.identity).toMatchObject({ name: 'ada.lovelace@example.com', email: expect.stringContaining('Mousse ID · Plus'), avatar: 52, emptyAvatar: false })
     expect(menu.profiles.map((row: any) => [row.name, row.checked, row.check])).toEqual([['Adithya', 'true', true], ['Studio', 'false', false], ['Design', 'false', false]])
     expect(menu.kebabs).toEqual(['Adithya profile actions', 'Studio profile actions', 'Design profile actions'])
     expect(new Set(menu.profiles.map((row: any) => row.dot)).size).toBe(3)
     expect(report.signedIn.requests).toEqual(expect.arrayContaining(['netEngine.status']))
     expect(report.signedIn.requests).not.toContain('net.plus.status')
-    expect(report.signedIn.trigger).toBe('Mousse Plus: ada.lovelace@example.com, Mousse profile: Adithya')
+    expect(report.signedIn.trigger).toBe('Mousse ID: ada.lovelace@example.com, Mousse profile: Adithya')
 
     // Arrow keys run column by column and wrap, Right Arrow opens a row's actions, Esc closes one layer at a time.
     expect(report.keyboard.walk).toEqual(['Manage in dashboard', 'Account settings', 'Sign out', 'Adithya', 'Studio', 'Design', 'New profile', 'New profile', 'Manage in dashboard', 'New profile'])
@@ -89,13 +89,14 @@ it('renders the bound profile footer and its two-column popover: stale replies, 
     expect(actions.errors).toEqual([])
 
     // Signed out: a sign-in row and the empty avatar, no Sign out.
-    expect(report.signedOut.menu).toMatchObject({ wide: true, rows: ['Sign in with Mousse Plus', 'Account settings', 'New profile'] })
+    expect(report.signedOut.menu).toMatchObject({ wide: true, rows: ['Sign in with Mousse ID', 'Account settings', 'New profile'] })
     expect(report.signedOut.menu.identity).toEqual({ avatar: 52, emptyAvatar: true })
     expect(report.signedOut.trigger).toBe('Sign in, Mousse profile: Adithya')
 
     // A narrow window keeps the menu at the trigger's width with the columns stacked, account first.
     const narrow = report.narrow
-    expect(narrow.viewport).toBe(500)
+    // Windows can round the window's frame at the display's scale and measure 501px (#3213).
+    expect(Math.abs(narrow.viewport - 500)).toBeLessThanOrEqual(1)
     expect(narrow.menu.box.width).toBe(narrow.menu.trigger.width)
     expect(narrow.menu.columns[0].box.left).toBe(narrow.menu.columns[1].box.left)
     expect(narrow.menu.columns[0].box.top).toBeLessThan(narrow.menu.columns[1].box.top)

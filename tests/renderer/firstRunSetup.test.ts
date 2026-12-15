@@ -642,7 +642,7 @@ describe('Set up Mousse', () => {
     expect(button('Start chatting')?.disabled).toBe(false)
   })
 
-  it('has no phone page without Mousse Plus (networking off)', async () => {
+  it('has no phone page without Mousse ID (networking off)', async () => {
     engine = undefined
     await mount()
     await signIn()
@@ -660,16 +660,16 @@ describe('Set up Mousse', () => {
   })
 })
 
-describe('Your phone with Mousse Plus', () => {
-  it('offers Sign in with Mousse Plus and Pair phone', async () => {
+describe('Your phone with Mousse ID', () => {
+  it('offers Sign in with Mousse ID and Pair phone', async () => {
     engine = plusEngine({ linked: false })
     await mount()
     await toPage('Use Mousse on your phone')
-    expect(document.body.textContent).toContain('Sign in to Mousse Plus')
-    expect(button('Sign in with Mousse Plus')).toBeTruthy()
+    expect(document.body.textContent).toContain('Sign in to Mousse ID')
+    expect(button('Sign in with Mousse ID')).toBeTruthy()
     expect(requests).not.toContain('net.plus.status')
     expect(button('Pair phone')?.disabled).toBe(false)
-    await click('Sign in with Mousse Plus')
+    await click('Sign in with Mousse ID')
     expect(requests).toContain('netEngine.plus.signIn')
   })
 

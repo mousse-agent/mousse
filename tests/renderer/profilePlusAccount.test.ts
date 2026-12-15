@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 /**
- * The profile footer as the Mousse Plus account control: the email the helper says this computer is linked to, the
- * plan, Manage in dashboard and Sign out, or Sign in with Mousse Plus. The helper is stubbed at `platformRequest` (`netEngine.status`).
+ * The profile footer as the Mousse ID account control: the email the helper says this computer is linked to, the
+ * plan, Manage in dashboard and Sign out, or Sign in with Mousse ID. The helper is stubbed at `platformRequest` (`netEngine.status`).
  */
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -15,7 +15,7 @@ const { useAppStore } = await import('../../src/renderer/stores/appStore')
 const { ProfileSwitcher } = await import('../../src/renderer/components/profiles/ProfileSwitcher')
 
 const profiles = [{ id: 'prf_alpha', displayName: 'Work', status: 'active', isDefault: true, revision: 1 }]
-const LINKED: NetEnginePlus = { configured: true, linked: true, plan: 'active', linkedAccount: 'ada@example.com' }
+const LINKED: NetEnginePlus = { configured: true, linked: true, plan: 'active', planId: 'plus', linkedAccount: 'ada@example.com' }
 
 let host: HTMLDivElement
 let root: Root
@@ -70,15 +70,15 @@ const accountRows = () =>
 const row = (label: string) =>
   [...document.querySelectorAll<HTMLButtonElement>('[role=menuitem]')].find((item) => item.textContent?.trim() === label)
 
-describe('the profile footer with Mousse Plus', () => {
+describe('the profile footer with Mousse ID', () => {
   it('shows the linked email, the plan, Manage in dashboard and Sign out', async () => {
     await render()
-    expect(trigger().getAttribute('aria-label')).toBe('Mousse Plus: ada@example.com, Mousse profile: Work')
+    expect(trigger().getAttribute('aria-label')).toBe('Mousse ID: ada@example.com, Mousse profile: Work')
     expect(trigger().querySelector('strong')?.textContent).toBe('ada@example.com')
     await openMenu()
     const identity = document.querySelector('.profile-account-identity')?.textContent
     expect(identity).toContain('ada@example.com')
-    expect(identity).toContain('Mousse Plus · Plus')
+    expect(identity).toContain('Mousse ID · Plus')
     expect(accountRows()).toEqual(['Manage in dashboard', 'Account settings', 'Sign out'])
   })
 
@@ -93,18 +93,18 @@ describe('the profile footer with Mousse Plus', () => {
     expect(request.mock.calls.filter(([method]) => method === 'netEngine.plus.signOut')).toHaveLength(1)
   })
 
-  it('offers Sign in with Mousse Plus when signed out, which opens the Plus page and Devices', async () => {
+  it('offers Sign in with Mousse ID when signed out, which opens the Plus page and Devices', async () => {
     plus = { configured: true, linked: false }
     await render()
     expect(trigger().querySelector('strong')?.textContent).toBe('Sign in')
     await openMenu()
-    expect(accountRows()).toEqual(['Sign in with Mousse Plus', 'Account settings'])
-    await act(async () => row('Sign in with Mousse Plus')!.click())
+    expect(accountRows()).toEqual(['Sign in with Mousse ID', 'Account settings'])
+    await act(async () => row('Sign in with Mousse ID')!.click())
     await flush()
     expect(openLoginUrl).toHaveBeenCalledWith('https://dash.mousse.work/link/r/h#v=x')
   })
 
-  it('says Signing in… while a sign-in waits, and Mousse Plus when Plus named no email', async () => {
+  it('says Signing in… while a sign-in waits, and Mousse ID when Plus named no email', async () => {
     plus = { configured: true, linked: false, link: { userCode: 'C', verifyUrl: 'https://plus.test/link', expiresAt: 0, browserUrl: 'https://dash.mousse.work/link/r/h' } }
     await render()
     expect(trigger().querySelector('strong')?.textContent).toBe('Signing in…')
@@ -112,10 +112,10 @@ describe('the profile footer with Mousse Plus', () => {
     act(() => root.unmount())
     root = createRoot(host)
     await render()
-    expect(trigger().querySelector('strong')?.textContent).toBe('Mousse Plus')
+    expect(trigger().querySelector('strong')?.textContent).toBe('Mousse ID')
   })
 
-  it('offers Sign in with Mousse Plus again once the pending link expires, and a click starts a new sign-in', async () => {
+  it('offers Sign in with Mousse ID again once the pending link expires, and a click starts a new sign-in', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
     try {
       const expiresAt = Math.floor(Date.now() / 1000) + 60
@@ -127,8 +127,8 @@ describe('the profile footer with Mousse Plus', () => {
       expect(trigger().querySelector('strong')?.textContent).toBe('Sign in')
       await act(async () => trigger().click())
       for (let i = 0; i < 6; i++) await act(async () => vi.advanceTimersByTime(0))
-      expect(accountRows()[0]).toBe('Sign in with Mousse Plus')
-      await act(async () => row('Sign in with Mousse Plus')!.click())
+      expect(accountRows()[0]).toBe('Sign in with Mousse ID')
+      await act(async () => row('Sign in with Mousse ID')!.click())
       for (let i = 0; i < 6; i++) await act(async () => vi.advanceTimersByTime(0))
       expect(request.mock.calls.filter(([method]) => method === 'netEngine.plus.signIn')).toHaveLength(1)
     } finally {

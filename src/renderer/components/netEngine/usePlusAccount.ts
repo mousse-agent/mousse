@@ -16,8 +16,8 @@ export function usePlusAccount(): {
   return { available: !!plus?.configured, plus: plus?.configured ? plus : undefined, read }
 }
 
-/** The name the account shows by: its email, or Mousse Plus when Plus did not name it. */
-export const plusAccountName = (plus: NetEnginePlus | undefined): string => plus?.linkedAccount ?? 'Mousse Plus'
+/** The name the account shows by: its email, or Mousse ID when Plus did not name it. */
+export const plusAccountName = (plus: NetEnginePlus | undefined): string => plus?.linkedAccount ?? 'Mousse ID'
 
 /** Opens a page in the system browser: only an https page (or http on loopback, for a local stand-in). */
 export function openPlusPage(url: string): void {
