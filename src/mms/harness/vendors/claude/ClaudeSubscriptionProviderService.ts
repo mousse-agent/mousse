@@ -92,6 +92,7 @@ import { claudeHomeOf, cutBefore, cutRefused, KEPT_TURNS, sessionEnd, type Sessi
 import { claudeMaskedToolOutput } from './secretOutput'
 import { prepareSteerImages, type PrepareImages } from '../../steerImages'
 import type { SecretMasker } from '../../../secrets/secretMasking'
+import { ensureThreadWorkspace, removeThreadWorkspace, threadWorkspaceFolder } from '../../threadWorkspace'
 
 /**
  * How long a Claude Code process closed by Stop may take to exit by itself before its tree is killed. Claude Code ends
@@ -1223,9 +1224,12 @@ export class ClaudeSubscriptionProviderService {
     delete this.settings.signedIn
   }
   standaloneWorkspace(threadId: string): string {
-    const directory = join(this.dir, 'workspaces', historyKey(threadId))
-    mkdirSync(directory, { recursive: true, mode: 0o700 })
-    return directory
+    return ensureThreadWorkspace(threadWorkspaceFolder(this.dir, threadId))
+  }
+
+  /** Removes the folder `standaloneWorkspace` made for a thread deleted for good. */
+  releaseStandaloneWorkspace(threadId: string): Promise<void> {
+    return removeThreadWorkspace(threadWorkspaceFolder(this.dir, threadId))
   }
 
   private save(): void {

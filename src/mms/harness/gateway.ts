@@ -288,6 +288,11 @@ export interface HarnessGateway {
    */
   standaloneWorkspace?(instanceId: string, threadId: string): string | undefined
   /**
+   * Removes the folder every instance keeps for `threadId` as a thread with no project (`ProviderAdapter.releaseStandaloneWorkspace`):
+   * the thread was deleted for good. Throws, naming each instance whose folder is left, when one could not be removed.
+   */
+  releaseStandaloneWorkspaces?(threadId: string): Promise<void>
+  /**
    * Ends what a thread's process still runs in the background (`ProviderAdapter.stopThread`), on
    * whichever instance holds it: the thread may have switched instances since. 'stopped' when one did.
    * With `instanceId`, only that instance's process ends (a turn on another instance is left alone).
@@ -2359,6 +2364,26 @@ export class Harness implements HarnessGateway {
 
   standaloneWorkspace(instanceId: string, threadId: string): string | undefined {
     return this.recordOrUndefined(instanceId)?.runtime.adapter.standaloneWorkspace?.(threadId)
+  }
+
+  /**
+   * Every configured instance, turned off or not used yet since the start: a thread that switched agents has a folder on
+   * each it ran on. An instance this build cannot run (no driver for it) is skipped: it never made a folder here.
+   */
+  async releaseStandaloneWorkspaces(threadId: string): Promise<void> {
+    const left: string[] = []
+    let code: string | undefined
+    for (const instanceId of Object.keys(this.instanceMap.list())) {
+      try {
+        await this.recordOrUndefined(instanceId)?.runtime.adapter.releaseStandaloneWorkspace?.(threadId)
+      } catch (error) {
+        left.push(`${instanceId}: ${errorText(error)}`)
+        // A locked or protected file keeps its code, so the delete reports it as one.
+        const failed = (error as { code?: unknown } | null)?.code
+        if (typeof failed === 'string' && /^E[A-Z]+$/.test(failed)) code ??= failed
+      }
+    }
+    if (left.length) throw Object.assign(new Error(`The working folder of a deleted thread could not be removed yet (${left.join('; ')}).`), code ? { code } : {})
   }
 
   hasLiveProcess(threadId: string): boolean {

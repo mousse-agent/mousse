@@ -1,4 +1,4 @@
-import { createHash, createHmac, randomUUID } from 'node:crypto'
+import { createHmac, randomUUID } from 'node:crypto'
 import { mkdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { HarnessCaps } from '../../../shared/harness/types'
@@ -14,6 +14,7 @@ import { CURSOR_DEFAULT_MODEL, CursorSessions, type SavedCursorAgent } from '../
 import { decodeInstanceConfig, type AuthReading, type DriverContext, type DriverRuntime, type HarnessDriver, type LiveProcessHost } from '../driver'
 import type { CursorModel } from '../hosts/cursorProtocol'
 import { InstanceVault } from '../vault'
+import { ensureThreadWorkspace, removeThreadWorkspace, threadWorkspaceFolder } from '../threadWorkspace'
 
 /**
  * Grok Build (formerly Cursor) through `@cursor/sdk`, hosted out of process (`hosts/cursorHost.ts`): one host per
@@ -360,15 +361,13 @@ function createCursorRuntime(context: DriverContext, options: CursorDriverOption
     }
   }
 
-  const standaloneWorkspace = (threadId: string): string => {
-    const directory = join(context.stateDir, 'workspaces', createHash('sha256').update(threadId).digest('hex'))
-    mkdirSync(directory, { recursive: true, mode: 0o700 })
-    return directory
-  }
+  const standaloneWorkspace = (threadId: string): string => ensureThreadWorkspace(threadWorkspaceFolder(context.stateDir, threadId))
+  const releaseStandaloneWorkspace = (threadId: string): Promise<void> => removeThreadWorkspace(threadWorkspaceFolder(context.stateDir, threadId))
   const client: CursorTurnClient = {
     chat: (input) => sessions.chat(input),
     commitConversation: (threadId, history) => sessions.commitConversation(threadId, history),
     standaloneWorkspace,
+    releaseStandaloneWorkspace,
     configured: () => runtime.configured(),
     interrupt: (agentId) => sessions.interrupt(agentId)
   }

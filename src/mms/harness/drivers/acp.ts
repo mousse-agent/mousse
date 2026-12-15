@@ -28,6 +28,7 @@ import { GENERIC_ACP_ARGUMENTS, sealedEnv } from '../oneShot/launch'
 import { releasePlace, reservePlace, spawnInPlace, type Place, type PlaceProcess } from '../oneShot/places'
 import type { OneShotRouteDecision, OneShotRouteId } from '../oneShot/route'
 import { GENERIC_ACP_FACTS } from '../oneShot/routes'
+import { ensureThreadWorkspace, removeThreadWorkspace, threadWorkspaceFolder } from '../threadWorkspace'
 
 /**
  * Any agent that speaks the Agent Client Protocol, run from a command the user chose
@@ -574,16 +575,14 @@ export function createAcpRuntime(context: DriverContext, preset: AcpPreset, opti
     label,
     capabilities: preset.staticCaps
   })
-  const standaloneWorkspace = (threadId: string): string => {
-    const directory = join(context.stateDir, 'workspaces', createHash('sha256').update(threadId).digest('hex'))
-    mkdirSync(directory, { recursive: true, mode: 0o700 })
-    return directory
-  }
+  const standaloneWorkspace = (threadId: string): string => ensureThreadWorkspace(threadWorkspaceFolder(context.stateDir, threadId))
+  const releaseStandaloneWorkspace = (threadId: string): Promise<void> => removeThreadWorkspace(threadWorkspaceFolder(context.stateDir, threadId))
   const client = {
     chat: (input: Parameters<AcpSessions['chat']>[0]) => sessions.chat(input),
     commitConversation: (threadId: string, history: string) => sessions.commitConversation(threadId, history),
     commitInterrupted: (threadId: string, history: string) => sessions.commitInterrupted(threadId, history),
     standaloneWorkspace,
+    releaseStandaloneWorkspace,
     configured: () => runtime.configured(),
     interrupt: (sessionId: string | undefined) => sessions.interrupt(sessionId)
   }

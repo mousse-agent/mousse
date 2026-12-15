@@ -63,6 +63,7 @@ import { refusalText, type RefusalCode } from '../../run/mcp/appTools/refusal'
 import { mcpServersLine } from '../../run/mcp/appTools/threadCatalogue'
 import { neutralToolIdempotent, neutralToolsOf } from '../../../shared/harness/tools'
 import { sendWithPreparedImages } from '../steerImages'
+import { removeThreadWorkspace } from '../threadWorkspace'
 
 /**
  * The Pi RPC engine (PR 2 §4): each thread of a `pi:*` instance runs on its own Pi process
@@ -1741,9 +1742,18 @@ export class PiRpcEngine implements ProviderAdapter {
 
   /** The folder a thread with no project runs in (`ProviderAdapter.standaloneWorkspace`), made when first asked for. */
   standaloneWorkspace(threadId: string): string {
-    const directory = join(this.options.stateDir, 'chats', fingerprint(threadId).slice(0, 16))
+    const directory = this.chatFolder(threadId)
     mkdirSync(directory, { recursive: true })
     return directory
+  }
+
+  /** Removes that folder for a thread deleted for good (`ProviderAdapter.releaseStandaloneWorkspace`). */
+  releaseStandaloneWorkspace(threadId: string): Promise<void> {
+    return removeThreadWorkspace(this.chatFolder(threadId))
+  }
+
+  private chatFolder(threadId: string): string {
+    return join(this.options.stateDir, 'chats', fingerprint(threadId).slice(0, 16))
   }
 
   async startTurn(input: TurnInput, sink: TurnSink, ctl: TurnControl, host: AdapterHost): Promise<TurnResult> {

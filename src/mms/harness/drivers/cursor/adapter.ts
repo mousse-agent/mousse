@@ -32,6 +32,8 @@ export interface CursorTurnClient {
   commitConversation(threadId: string, history: string): void
   /** Per-thread private working directory when a chat has no project workspace. */
   standaloneWorkspace?(threadId: string): string
+  /** Removes that folder for a thread deleted for good (`ProviderAdapter.releaseStandaloneWorkspace`). */
+  releaseStandaloneWorkspace?(threadId: string): Promise<void>
   configured(): boolean
   interrupt(agentId: string | undefined): Promise<'interrupted' | 'not_active'>
 }
@@ -53,6 +55,10 @@ export class CursorAdapter implements ProviderAdapter {
 
   standaloneWorkspace(threadId: string): string | undefined {
     return this.client()?.standaloneWorkspace?.(threadId)
+  }
+
+  async releaseStandaloneWorkspace(threadId: string): Promise<void> {
+    await this.client()?.releaseStandaloneWorkspace?.(threadId)
   }
 
   async startTurn(input: TurnInput, sink: TurnSink, ctl: TurnControl, host: AdapterHost): Promise<TurnResult> {

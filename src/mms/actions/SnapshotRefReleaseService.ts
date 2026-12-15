@@ -97,16 +97,17 @@ export async function threadStoreKeptFilesAsync(threadDirectory: string, now = D
  * which is removed. A thread of a project that is not a Git repository shares the project's store: its
  * latest-snapshot pin, its receipts' pairs and its conversation branches' pins are dropped and the store's garbage is
  * collected, while another thread's pins, and so the snapshots they hold, stay. Kept files still within their Undo
- * window go only with `discardAuthorized`, the person's discard in the purge; otherwise nothing is released. Returns the
- * refs dropped.
+ * window go only with `discardAuthorized`, the person's discard in the purge; otherwise nothing is released. `removeNow`:
+ * the store of a thread with no project is deleted at once rather than waiting in the trash (an incognito chat's).
+ * Returns the refs dropped.
  */
-export async function releaseThreadSnapshots(threadDirectory: string, signal?: AbortSignal, options: { discardAuthorized?: boolean } = {}): Promise<string[]> {
+export async function releaseThreadSnapshots(threadDirectory: string, signal?: AbortSignal, options: { discardAuthorized?: boolean; removeNow?: boolean } = {}): Promise<string[]> {
   // Kept files that may be the only copy of a file leave only with the person's discard (the purge preview lists them).
   const young = options.discardAuthorized ? [] : (await threadStoreKeptFilesAsync(threadDirectory))?.refs.filter((item) => item.discardReason) ?? []
   if (young.length) throw new Error(`Files set aside before a restore or an abort may be the only copy (${young.map((item) => item.ref).join(', ')}); deleting this thread for good needs them discarded.`)
   const record = readSnapshotWorkspaceRecord(threadDirectory)
   if (record?.kind === 'standalone') {
-    removeThreadSnapshots(record.threadId)
+    removeThreadSnapshots(record.threadId, undefined, { now: options.removeNow === true })
     return []
   }
   const workspace = await loadSnapshotWorkspaceAsync(threadDirectory)

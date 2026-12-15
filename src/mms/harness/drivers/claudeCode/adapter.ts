@@ -43,7 +43,7 @@ export interface ClaudeLockedProfile {
 export type ClaudeSubscriptionClient = Pick<
   ClaudeSubscriptionProviderService,
   'chat' | 'commitConversation' | 'standaloneWorkspace' | 'configured'
-> & Partial<Pick<ClaudeSubscriptionProviderService, 'commitInterrupted' | 'commitFailed' | 'stopThread' | 'stopThreadAndWait' | 'stopThreadHelpers' | 'stopBackgroundTask' | 'forkConversation' | 'hasLiveProcess' | 'releaseBotProcess'>>
+> & Partial<Pick<ClaudeSubscriptionProviderService, 'commitInterrupted' | 'commitFailed' | 'stopThread' | 'stopThreadAndWait' | 'stopThreadHelpers' | 'stopBackgroundTask' | 'forkConversation' | 'hasLiveProcess' | 'releaseBotProcess' | 'releaseStandaloneWorkspace'>>
 
 export const CLAUDE_SUBSCRIPTION_CAPABILITIES: ProviderCapabilities = Object.freeze({
   steer: 'interrupt_restart',
@@ -172,6 +172,11 @@ export class ClaudeSubscriptionAdapter implements ProviderAdapter {
   /** A locked runtime runs bot turns in their own folders, never in a thread's. */
   standaloneWorkspace(threadId: string): string | undefined {
     return this.locked ? undefined : this.service()?.standaloneWorkspace(threadId)
+  }
+
+  /** Also on a locked runtime: a folder it never made is no folder to remove. */
+  async releaseStandaloneWorkspace(threadId: string): Promise<void> {
+    await this.service()?.releaseStandaloneWorkspace?.(threadId)
   }
 
   async startTurn(

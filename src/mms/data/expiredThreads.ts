@@ -42,6 +42,11 @@ export function threadFolderGoesForGood(location: string, now = Date.now()): boo
   return meta?.incognito === true || metaExpired(meta, now)
 }
 
+/** Whether the thread whose folder is `location` is an incognito chat or a thread of one (`Thread.incognito`). */
+export function threadFolderIncognito(location: string): boolean {
+  return folderMeta(location)?.incognito === true
+}
+
 /** Whether the thread whose folder is `location` is an incognito chat itself, not a thread below one (`Thread.incognito`). */
 export function threadFolderIncognitoRoot(location: string): boolean {
   const meta = folderMeta(location)

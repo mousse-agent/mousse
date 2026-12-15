@@ -42,7 +42,7 @@ function sinkUsage(usage: CodexTurnUsage): Parameters<TurnSink['usage']>[0] {
 export type CodexClient = Pick<
   CodexProviderService,
   'chat' | 'commitConversation' | 'standaloneWorkspace' | 'configured' | 'interrupt' | 'userSetup'
-> & Partial<Pick<CodexProviderService, 'commitInterrupted' | 'failedThreadKept' | 'stopThread' | 'stopThreadHelpers' | 'stopHelper' | 'botSandboxProgram'>>
+> & Partial<Pick<CodexProviderService, 'commitInterrupted' | 'failedThreadKept' | 'stopThread' | 'stopThreadHelpers' | 'stopHelper' | 'botSandboxProgram' | 'releaseStandaloneWorkspace'>>
 
 /** How Codex 0.162.1 begins the message of a turn its `auth.command` failed (wire test). */
 const TOKEN_COMMAND_FAILED = 'provider auth command '
@@ -202,6 +202,10 @@ export class CodexAdapter implements ProviderAdapter {
 
   standaloneWorkspace(threadId: string): string | undefined {
     return this.service()?.standaloneWorkspace(threadId)
+  }
+
+  async releaseStandaloneWorkspace(threadId: string): Promise<void> {
+    await this.service()?.releaseStandaloneWorkspace?.(threadId)
   }
 
   /**

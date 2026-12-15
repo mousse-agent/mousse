@@ -117,6 +117,7 @@ import { ONE_SHOT_TASK_TEXT, type OneShotSpec } from '../../driver'
 import { harnessAppError } from '../../../../shared/harness/types'
 import { prepareSteerImages, type PrepareImages } from '../../steerImages'
 import { QUESTIONS_REFUSED_MESSAGE } from '../../acp/permissions'
+import { ensureThreadWorkspace, removeThreadWorkspace, threadWorkspaceFolder } from '../../threadWorkspace'
 
 export const CODEX_PROVIDER_ID = 'codex'
 /** How long a live `account/read` result stands before it is checked again. */
@@ -1853,9 +1854,12 @@ export class CodexProviderService {
   }
 
   standaloneWorkspace(threadId: string): string {
-    const directory = join(this.dir, 'workspaces', historyKey(threadId))
-    mkdirSync(directory, { recursive: true, mode: 0o700 })
-    return directory
+    return ensureThreadWorkspace(threadWorkspaceFolder(this.dir, threadId))
+  }
+
+  /** Removes the folder `standaloneWorkspace` made for a thread deleted for good. */
+  releaseStandaloneWorkspace(threadId: string): Promise<void> {
+    return removeThreadWorkspace(threadWorkspaceFolder(this.dir, threadId))
   }
 
   // -------------------------------------------------------------------------------------------

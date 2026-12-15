@@ -1,0 +1,237 @@
+/**
+ * A deleted thread leaves no copies behind (issue #3164, slice S2). Once a delete has purged a thread, nothing it left
+ * outside its own folder remains:
+ * 1. the folder each agent worked in while the thread had no project (`ProviderAdapter.standaloneWorkspace`), on every
+ *    agent it ran on;
+ * 2. the copies of files attached to it (`<temp>/mousse-attachments/<thread id>`);
+ * 3. the text its effects kept in the run database (a `turn.start`'s message, a `turn.steer`'s text) and the
+ *    `effect.status` events that repeat them;
+ * 4. for an incognito chat, its snapshot store, at once instead of after an hour in the snapshot trash.
+ *
+ * Inputs, as rows below:
+ * - which delete: a person's Delete in the app (it keeps the work), an incognito chat's delete by the reaper (it keeps
+ *   nothing), a subagent deleted with its parent;
+ * - which thread: the deleted one and its subagent; another thread, never touched; an archived thread that is not
+ *   deleted, which keeps everything;
+ * - a removal that fails: the purge stays unfinished and says why, and the next pass finishes it;
+ * - an effect written again after its text was forgotten (a late Stop's cancel) copies only the blank payload.
+ * An ordinary thread's snapshot store still waits in the trash: snapshotWorkspace.test.ts.
+ */
+import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import type { MmsProfileServices } from '../src/mms/MmsProfileServices'
+import { stageThreadAttachment } from '../src/main/ipc/botAttachments'
+import { EffectOutbox } from '../src/mms/run/EffectOutbox'
+import { RunStore } from '../src/mms/run/RunStore'
+import { ProfileDatabase } from '../src/mms/run/db/ProfileDatabase'
+import { ensureSnapshotWorkspaceAsync, snapshotTrashRoot, threadStorePath } from '../src/mms/workspace/SnapshotWorkspace'
+import { lifecycleHarness } from './fixtures/resource-lifecycle-harness'
+import { setup } from './harness/piRpcEngineFixture'
+
+/** Delete answers once the thread is in the trash; this waits for the purge storage cleanup then runs in the background. */
+const purgeDone = (services: MmsProfileServices): Promise<void> => services.storageCleanup.deletesSettled()
+
+const subagentOf = (parentThreadId: string) => ({ parentThreadId, rootThreadId: parentThreadId, relationship: 'subagent' as const })
+
+/** What a thread leaves outside its folder, made the way the app makes it. */
+interface Copies { threadId: string; secret: string; workspaces: string[]; attachment: string }
+
+async function leaveCopies(services: MmsProfileServices, threadId: string): Promise<Copies> {
+  const secret = `what the person wrote in ${threadId}`
+  // The folder of every agent the thread could run on with no project: a thread that switched agents has one on each.
+  const workspaces = Object.keys(services.providerInstances.list())
+    .map((instanceId) => services.harness!.standaloneWorkspace!(instanceId, threadId))
+    .filter((folder): folder is string => typeof folder === 'string')
+  for (const folder of workspaces) writeFileSync(join(folder, 'notes.txt'), secret)
+  // A file pasted into its composer, staged where the window stages it.
+  const attachment = await stageThreadAttachment(tmpdir(), threadId, 'pasted.txt', new TextEncoder().encode(secret))
+  // A turn and a steer, as the outbox records them, with their `effect.status` events.
+  const runId = `run:thread:${threadId}:ordinal:1`
+  services.runEngine.outbox.recordDone({ threadId, runId, kind: 'turn.start', payload: { runId, threadId, queueItemId: 'queued-1', input: { text: secret } } })
+  services.runEngine.outbox.recordDone({ threadId, runId, kind: 'turn.steer', payload: { runId, threadId, text: `${secret}, and more` } })
+  return { threadId, secret, workspaces, attachment }
+}
+
+/** Rows of the run database that still hold `text`, in the effects and in the thread events. */
+function rowsHolding(services: MmsProfileServices, text: string): { effects: number; events: number } {
+  const db = services.runEngine.store.db
+  const count = (table: string) => Number(db.statement(`SELECT count(*) AS n FROM ${table} WHERE instr(payload, ?) > 0`).get(text)!.n)
+  return { effects: count('effects'), events: count('thread_events') }
+}
+
+function expectGone(services: MmsProfileServices, copies: Copies): void {
+  for (const folder of copies.workspaces) expect(existsSync(folder), folder).toBe(false)
+  expect(existsSync(dirname(copies.attachment)), copies.attachment).toBe(false)
+  expect(rowsHolding(services, copies.secret), copies.threadId).toEqual({ effects: 0, events: 0 })
+  // The rows stay, with the ids a run's records are read by.
+  const effects = services.runEngine.outbox.listForThread(copies.threadId)
+  expect(effects.map((effect) => effect.kind)).toEqual(['turn.start', 'turn.steer'])
+  expect(effects[0]!.payload).toEqual({ forgotten: true, runId: `run:thread:${copies.threadId}:ordinal:1`, threadId: copies.threadId, queueItemId: 'queued-1' })
+}
+
+/** Each of the two effects in its row, and in the `effect.status` events of its recording and its success. */
+const RECORDED = { effects: 2, events: 4 }
+
+function expectKept(services: MmsProfileServices, copies: Copies): void {
+  for (const folder of copies.workspaces) expect(readFileSync(join(folder, 'notes.txt'), 'utf8'), folder).toBe(copies.secret)
+  expect(readFileSync(copies.attachment, 'utf8')).toBe(copies.secret)
+  expect(rowsHolding(services, copies.secret), copies.threadId).toEqual(RECORDED)
+}
+
+describe('a deleted thread leaves no copies behind', () => {
+  let temp: string
+  let previousTemp: string | undefined
+
+  // The attachment folder is the system's temporary folder's (`os.tmpdir`), as for the app: one of the test's own.
+  beforeEach(() => {
+    previousTemp = process.env.TMPDIR
+    temp = mkdtempSync(join(tmpdir(), 'deleted-thread-copies-'))
+    process.env.TMPDIR = temp
+  })
+  afterEach(() => {
+    if (previousTemp === undefined) delete process.env.TMPDIR
+    else process.env.TMPDIR = previousTemp
+    rmSync(temp, { recursive: true, force: true })
+  })
+
+  it('a person\'s Delete removes, for the thread and its subagent, the folder of every agent it ran on, its attached files and its text in the run database; no other thread loses anything', async () => {
+    const f = await lifecycleHarness()
+    try {
+      // Beside the built-in Claude, Codex and Antigravity: an added Claude entry (its own state folder), Cursor, OpenCode
+      // and an ACP agent. Pi's own folder: the Pi row below.
+      for (const [id, entry] of [['claude:work', { driver: 'claude', config: { home: 'private' } }], ['cursor', { driver: 'cursor' }], ['opencode', { driver: 'opencode' }], ['acp:grok', { driver: 'acp', config: { displayName: 'grok' } }]] as const)
+        f.services.providerInstances.setEntry(id, { enabled: true, config: {}, ...entry })
+      const thread = f.services.threads.createThread('No project')
+      const child = f.services.threads.createThread('Its subagent', undefined, undefined, { lineage: subagentOf(thread.id) })
+      const other = f.services.threads.createThread('Another thread')
+      const archived = f.services.threads.createThread('Archived, not deleted')
+      const deleted = [await leaveCopies(f.services, thread.id), await leaveCopies(f.services, child.id)]
+      const kept = [await leaveCopies(f.services, other.id), await leaveCopies(f.services, archived.id)]
+      // A thread that switched agents has a folder on each: one under each of the seven entries.
+      expect(new Set(deleted[0]!.workspaces.map((folder) => dirname(dirname(folder)))).size).toBe(7)
+      for (const copies of [...deleted, ...kept]) expectKept(f.services, copies)
+      await f.rpc.request('threads.archive', { threadId: archived.id, archived: true })
+      await f.rpc.request('threads.archive', { threadId: thread.id, archived: true })
+
+      await f.rpc.request('threads.delete', { threadId: thread.id, discard: true })
+      await purgeDone(f.services)
+
+      for (const copies of deleted) {
+        expect(f.services.threads.lifecycleStore.require(copies.threadId).state).toBe('purged')
+        expectGone(f.services, copies)
+      }
+      for (const copies of kept) expectKept(f.services, copies)
+      expect(f.services.threads.getThread(archived.id)?.archivedAt).toBeTruthy()
+    } finally { await f.close() }
+  }, 60_000)
+
+  it('an incognito chat\'s delete removes the same, and its snapshot store at once, never into the snapshot trash', async () => {
+    const f = await lifecycleHarness()
+    try {
+      const chat = f.services.threads.createThread('Throwaway', undefined, undefined, { incognito: true, started: true })
+      const copies = await leaveCopies(f.services, chat.id)
+      // Its turns are recorded in a store of its own, over the folder its agent works in.
+      const workTree = copies.workspaces[0]!
+      await ensureSnapshotWorkspaceAsync({ threadDirectory: f.services.threads.getThreadDir(chat.id), threadId: chat.id, workTree })
+      const store = threadStorePath(chat.id, f.home)
+      expect(existsSync(store)).toBe(true)
+
+      // No window shows it: its wait ends (the reaper runs from the service's start, which this fixture does not run).
+      f.services.incognitoReaper.start()
+      await f.services.incognitoReaper.reap(chat.id)
+
+      expect(f.services.threads.lifecycleStore.require(chat.id).state).toBe('purged')
+      expectGone(f.services, copies)
+      expect(existsSync(dirname(store))).toBe(false)
+      const trashed = existsSync(snapshotTrashRoot(f.home)) ? readdirSync(snapshotTrashRoot(f.home)) : []
+      expect(trashed.filter((name) => name.startsWith(`thread-${chat.id}`))).toEqual([])
+    } finally { await f.close() }
+  }, 60_000)
+
+  // A folder whose parent cannot be written to cannot be removed; root and Windows remove it anyway.
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('a removal that fails leaves the delete unfinished, saying why, and the next pass finishes it', async () => {
+    const f = await lifecycleHarness()
+    const locked: string[] = []
+    try {
+      const thread = f.services.threads.createThread('No project')
+      const copies = await leaveCopies(f.services, thread.id)
+      await f.rpc.request('threads.archive', { threadId: thread.id, archived: true })
+      // One agent's folder is held: its parent cannot be written to.
+      const held = dirname(copies.workspaces[0]!)
+      chmodSync(held, 0o500)
+      locked.push(held)
+
+      await f.rpc.request('threads.delete', { threadId: thread.id, discard: true })
+      await purgeDone(f.services)
+
+      // Not done, and not put back: the delete is final, and it says what is left.
+      const record = f.services.threads.lifecycleStore.require(thread.id)
+      expect(record.state).toBe('purge-started')
+      expect(record.blockedReason).toMatch(/locked or permission-protected/)
+      expect(existsSync(copies.workspaces[0]!)).toBe(true)
+      expect(f.services.threads.getThread(thread.id)).toBeUndefined()
+
+      chmodSync(held, 0o700)
+      locked.pop()
+      await f.services.storageCleanup.run('manual')
+
+      expect(f.services.threads.lifecycleStore.require(thread.id).state).toBe('purged')
+      expectGone(f.services, copies)
+    } finally {
+      for (const folder of locked) chmodSync(folder, 0o700)
+      await f.close()
+    }
+  }, 60_000)
+})
+
+describe('the folder Pi keeps for a thread with no project', () => {
+  const cleanups: Array<() => unknown> = []
+  afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup() })
+
+  it('goes when the thread is deleted, and another thread\'s stays', async () => {
+    const { engine } = await setup(cleanups)
+    const gone = engine.standaloneWorkspace('gone')
+    const kept = engine.standaloneWorkspace('kept')
+    writeFileSync(join(gone, 'notes.txt'), 'scratch')
+    writeFileSync(join(kept, 'notes.txt'), 'scratch')
+    await engine.releaseStandaloneWorkspace('gone')
+    expect(existsSync(gone)).toBe(false)
+    expect(readFileSync(join(kept, 'notes.txt'), 'utf8')).toBe('scratch')
+    // A folder that is not there is no failure.
+    await engine.releaseStandaloneWorkspace('gone')
+  })
+})
+
+describe('the text a deleted thread\'s effects kept', () => {
+  let home: string
+  beforeEach(() => { home = mkdtempSync(join(tmpdir(), 'forget-effects-')) })
+  afterEach(() => rmSync(home, { recursive: true, force: true }))
+
+  it('is blanked in every row and event of that thread only, and a later write of one copies the blank', () => {
+    const db = new ProfileDatabase({ profileHome: home })
+    try {
+      const outbox = new EffectOutbox(new RunStore(db))
+      const runId = 'run:thread:gone:ordinal:1'
+      const pending = outbox.enqueue({ threadId: 'gone', runId, kind: 'turn.start', payload: { runId, threadId: 'gone', input: 'secret words', forgotten: true } })
+      outbox.recordDone({ threadId: 'gone', runId, kind: 'turn.steer', payload: { text: 'secret words' } })
+      outbox.recordDone({ threadId: 'kept', runId: 'run:thread:kept:ordinal:1', kind: 'turn.start', payload: { input: 'kept words' } })
+      const holding = (text: string) => ['effects', 'thread_events'].map((table) => Number(db.statement(`SELECT count(*) AS n FROM ${table} WHERE instr(payload, ?) > 0`).get(text)!.n))
+      // The pending one's recording, and the done one's recording and success.
+      expect(holding('secret words')).toEqual([2, 3])
+
+      // A payload that only says it is forgotten is blanked all the same.
+      expect(outbox.forgetThread('gone')).toBe(5)
+      expect(holding('secret words')).toEqual([0, 0])
+      // Again changes nothing.
+      expect(outbox.forgetThread('gone')).toBe(0)
+      // A Stop that cancels it afterwards writes its event from the row, which holds no text any more.
+      expect(outbox.cancel(pending.effectId, new Date().toISOString(), 'thread_deleted').settled).toBe(true)
+      expect(holding('secret words')).toEqual([0, 0])
+      expect(outbox.get(pending.effectId)?.payload).toEqual({ forgotten: true, runId, threadId: 'gone' })
+      // Another thread's are left as they were.
+      expect(holding('kept words')).toEqual([1, 2])
+    } finally { db.close() }
+  })
+})

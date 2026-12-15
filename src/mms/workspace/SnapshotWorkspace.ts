@@ -358,10 +358,16 @@ export function trashProjectStoreIfUnused(projectId: string, home = getMousseHom
   return Boolean(trashSnapshotFolder(join(home, 'project-data', projectId), `project-${projectId}`, home))
 }
 
-/** Moves the store of a thread with no project to the trash when the thread is deleted for good. */
-export function removeThreadSnapshots(threadId: string, home = getMousseHomeDir()): void {
+/**
+ * Moves the store of a thread with no project to the trash when the thread is deleted for good. `now`: an incognito
+ * chat's store (`Thread.incognito`) is deleted at once instead of waiting in the trash; a failure throws, so the delete
+ * tries again.
+ */
+export function removeThreadSnapshots(threadId: string, home = getMousseHomeDir(), options: { now?: boolean } = {}): void {
   if (!STORAGE_IDENTITY.test(threadId)) return
-  trashSnapshotFolder(join(home, 'thread-snapshots', threadId), `thread-${threadId}`, home)
+  const folder = join(home, 'thread-snapshots', threadId)
+  if (options.now) rmSync(folder, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 })
+  else trashSnapshotFolder(folder, `thread-${threadId}`, home)
 }
 
 /** Deletes the stores that have waited in the trash for `SNAPSHOT_TRASH_QUIET_MS`. Returns what it deleted and what it kept. */

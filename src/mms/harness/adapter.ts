@@ -582,6 +582,11 @@ export interface ProviderAdapter {
    */
   standaloneWorkspace?(threadId: string): string | undefined
   /**
+   * Removes the folder `standaloneWorkspace` keeps for `threadId`, with all it holds: the thread was deleted for good.
+   * Nothing happens when there is none; a failure throws, so the delete tries again.
+   */
+  releaseStandaloneWorkspace?(threadId: string): Promise<void>
+  /**
    * Issue #142: a check of the user's own setup before a child is created on this adapter, for
    * shared and isolated children alike. Returns why the child cannot be held to its policy (the
    * runtime's native subagents are enabled, or the user's setup can't be read), what the child runs

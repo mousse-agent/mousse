@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Deleting a thread now also removes its agents' scratch folders, the copies of files pasted into it, and the message text Mousse kept for its turns.
 - A message with a file or thread link sent to a thread on another computer no longer shows twice in the chat.
 - The old Mousse ID networking is removed, with its hosted relay, phone sign-in, phone direct path, Spaces route and `net plus` commands. Mousse Plus covers it.
 - Mousse ID is gone from the app: the sidebar, setup and Settings show only Mousse Plus.
