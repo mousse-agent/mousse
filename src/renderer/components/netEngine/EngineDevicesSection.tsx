@@ -108,7 +108,7 @@ export function keyReplacedNotice(lost: { relays?: boolean; plus?: boolean }): s
   const again = [
     'pair your other computers with it again',
     ...(lost.relays ? ['add your relays again'] : []),
-    ...(lost.plus ? ['sign in to Mousse Plus again'] : [])
+    ...(lost.plus ? ['sign in to Mousse ID again'] : [])
   ]
   const last = again.pop()!
   const steps = again.length ? `${again.join(', ')}${again.length > 1 ? ',' : ''} and ${last}` : last

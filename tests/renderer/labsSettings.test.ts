@@ -16,8 +16,8 @@ import { PLUS_ADDRESS_DESCRIPTION } from '../../src/renderer/components/settings
 
 /** The rows Labs always shows, in order. */
 const LABS_TOP = ['Performance', 'Sidebar animations', 'New chat animations', 'Shimmer animations', 'Profiler']
-/** With the Mousse Plus address, always under Advanced. */
-const LABS_ROWS = [...LABS_TOP, 'Mousse Plus address']
+/** With the Mousse ID address, always under Advanced. */
+const LABS_ROWS = [...LABS_TOP, 'Mousse ID address']
 
 describe('Settings → Labs', () => {
   let root: Root
@@ -67,7 +67,7 @@ describe('Settings → Labs', () => {
     show()
     act(() => toggle('Profiler')!.click())
     expect(store.get().experimental.profiler.enabled).toBe(true)
-    expect(titles()).toEqual([...LABS_TOP, 'Memory', 'Mousse Plus address', 'Memory notices', 'Heap snapshot'])
+    expect(titles()).toEqual([...LABS_TOP, 'Memory', 'Mousse ID address', 'Memory notices', 'Heap snapshot'])
     expect(memoryStatus).toHaveBeenCalled()
     // Memory sits under the switch; the rest is in a closed Advanced disclosure.
     expect(host.querySelector('[data-settings-anchor="labs-profiler-memory"]')!.closest('details')).toBeNull()
@@ -141,7 +141,7 @@ describe('Settings → Labs', () => {
   })
 })
 
-describe('Settings → Labs → Advanced → Mousse Plus address', () => {
+describe('Settings → Labs → Advanced → Mousse ID address', () => {
   let root: Root
   let host: HTMLElement
   /** What the service holds: the saved address, and the environment's when it sets one. */

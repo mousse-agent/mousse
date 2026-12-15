@@ -1,5 +1,5 @@
 /**
- * Mousse Plus and "Remove on all my hosts" on the daemon side (Phase 4, M16 and M17): what the helper says on
+ * Mousse ID and "Remove on all my hosts" on the daemon side (Phase 4, M16 and M17): what the helper says on
  * `plus.*` and `removal.*` becomes `netEngine.status`, and the window's calls reach the helper through the
  * registered `netEngine.*` handlers. The helper is stubbed at its app channel (`request` and `onEvent`).
  */
@@ -56,7 +56,7 @@ afterEach(() => {
   delete process.env[ENGINE_PLUS_VARIABLE]
 })
 
-describe('Mousse Plus over the engine: on by default, 0 turns it off', () => {
+describe('Mousse ID over the engine: on by default, 0 turns it off', () => {
   it('reads the Plus state with no switch set', async () => {
     delete process.env[ENGINE_PLUS_VARIABLE]
     const h = helper({ 'plus.status': LINKED, 'removal.list': {} })
@@ -75,7 +75,7 @@ describe('Mousse Plus over the engine: on by default, 0 turns it off', () => {
     await settle()
     h.emit({ ev: 'plus.status', ...LINKED })
     h.emit({ ev: 'plus.link' })
-    await expect(plus.signIn()).rejects.toThrow("This build isn't set up for Plus.")
+    await expect(plus.signIn()).rejects.toThrow("This build isn't set up for Mousse ID.")
     await expect(plus.refresh()).rejects.toThrow()
     await settle()
     expect(h.requests.map(([op]) => op).filter((op) => op.startsWith('plus.'))).toEqual([])
@@ -173,7 +173,7 @@ describe('EnginePlus', () => {
     const h = helper({ 'plus.refresh': notLinked })
     const plus = new EnginePlus(() => undefined)
     plus.attach(h.stub)
-    await expect(plus.refresh()).rejects.toThrow('Sign in to Plus first.')
+    await expect(plus.refresh()).rejects.toThrow('Sign in to Mousse ID first.')
   })
 
   it('says one fixed line for a Plus failure it has no words for, never the helper’s reason', async () => {
@@ -396,7 +396,7 @@ describe('sign-in through the browser (design A.3, return links)', () => {
     await plus.submitCode(' abcd-efgh ')
     expect(h.sent('plus.link.code')).toEqual([{ code: 'abcd-efgh' }])
     for (const [code, line] of [
-      ['bad_code', "That isn't a sign-in code. Copy it from the Plus page and try again."],
+      ['bad_code', "That isn't a sign-in code. Copy it from the Mousse ID page and try again."],
       ['no_link', 'No sign-in is waiting for a code. Sign in again.'],
       ['code_rejected', PLUS_CODE_REJECTED]
     ]) {
@@ -430,8 +430,8 @@ describe('sign-in through the browser (design A.3, return links)', () => {
   })
 
   it.each([
-    ['plus_key_create', "Couldn't save the Mousse Plus key in the system keyring. Try again."],
-    ['plus_key_load', "Couldn't read the Mousse Plus key from the system keyring. Try again."],
+    ['plus_key_create', "Couldn't save the Mousse ID key in the system keyring. Try again."],
+    ['plus_key_load', "Couldn't read the Mousse ID key from the system keyring. Try again."],
     ['plus_key_sign', PLUS_FAILED]
   ])('keeps the local reason %s and says a specific line where there is one', async (local, line) => {
     const h = helper({ 'plus.link.start': new NetError('internal', 'keyring said no', { details: { helper: 'local', local } }) })

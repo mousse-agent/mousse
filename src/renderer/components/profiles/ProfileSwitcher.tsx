@@ -357,12 +357,12 @@ export function ProfileSwitcher({ onSwitched, variant = 'sidebar' }: ProfileSwit
   const plusSignIn = async () => {
     // Devices shows how the sign-in goes: Finish in your browser, Paste code, or an older Plus's code.
     openAccount()
-    await runWithToast('sign in to Mousse Plus', startPlusSignIn)
+    await runWithToast('sign in to Mousse ID', startPlusSignIn)
     plusAccount.read()
   }
   const plusSignOut = async () => {
     setOpen(false)
-    await runWithToast('sign out of Mousse Plus', signOutOfPlus)
+    await runWithToast('sign out of Mousse ID', signOutOfPlus)
     plusAccount.read()
   }
 
@@ -372,12 +372,12 @@ export function ProfileSwitcher({ onSwitched, variant = 'sidebar' }: ProfileSwit
       <PlusAvatar plus={plusAccount.plus} large />
       {plusLinked && <>
         <strong>{accountName}</strong>
-        <span>{plusPlan ? `Mousse Plus · ${plusPlan}` : 'Mousse Plus'}</span>
+        <span>{plusPlan ? `Mousse ID · ${plusPlan}` : 'Mousse ID'}</span>
       </>}
     </div>
     {!plusLinked && (
       <button className="profile-menu-row" type="button" role="menuitem" onClick={() => plusPending ? openAccount() : void plusSignIn()}>
-        <UserCircle size={16} /><span>{plusPending ? 'Signing in…' : 'Sign in with Mousse Plus'}</span>
+        <UserCircle size={16} /><span>{plusPending ? 'Signing in…' : 'Sign in with Mousse ID'}</span>
       </button>
     )}
     {plusLinked && (
@@ -439,7 +439,7 @@ export function ProfileSwitcher({ onSwitched, variant = 'sidebar' }: ProfileSwit
       {avatar(selected)}
     </button>
     : <button ref={triggerRef} className="profile-sidebar-trigger"
-        type="button" aria-label={withAccount ? `${signedIn ? `Mousse Plus: ${accountName}` : 'Sign in'}, Mousse profile: ${selected.displayName}` : `Mousse profile: ${selected.displayName}`}
+        type="button" aria-label={withAccount ? `${signedIn ? `Mousse ID: ${accountName}` : 'Sign in'}, Mousse profile: ${selected.displayName}` : `Mousse profile: ${selected.displayName}`}
         title={withAccount ? (signedIn ? accountName : selected.displayName) : selected.displayName} aria-haspopup="menu" aria-expanded={open}
         onClick={() => { if (!warmPending) setOpen((value) => !value) }}>
         {withAccount ? <>

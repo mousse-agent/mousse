@@ -519,7 +519,7 @@ export class NetEngineService implements EngineDirectoryPort {
 
   private async savePlusAddress(text: string): Promise<void> {
     if (plusUrlFromEnvironment())
-      throw new NetError('bad_request', 'MOUSSE_NET_PLUS_URL sets the Plus address on this computer.', {
+      throw new NetError('bad_request', 'MOUSSE_NET_PLUS_URL sets the Mousse ID address on this computer.', {
         details: { reason: 'plus_address_from_environment' }
       })
     const typed = text.trim()

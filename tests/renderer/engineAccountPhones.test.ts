@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 /**
  * Settings → Devices, "Phones on your account" (account trust, design §8.3): the phones signed in to this computer's
- * Mousse Plus account, under the Plus card, and one non-blocking notice when a phone joins. The daemon is stubbed at
+ * Mousse ID account, under the Plus card, and one non-blocking notice when a phone joins. The daemon is stubbed at
  * `platformRequest`, answering a fake `netEngine.status`.
  */
 import { act, createElement } from 'react'
@@ -130,7 +130,7 @@ describe('Phones on your account', () => {
 
   it('says where phones come from when there are none', async () => {
     await mount(status({ state: 'active', phones: [] }))
-    expect(text()).toContain('Phones signed in to the same Mousse Plus account show up here.')
+    expect(text()).toContain('Phones signed in to the same Mousse ID account show up here.')
   })
 
   it('lists one phone with its platform and when it was last seen', async () => {

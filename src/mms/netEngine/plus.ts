@@ -20,28 +20,28 @@ export { PLUS_CODE_REJECTED }
 
 /** What the helper's Plus failures read as (design A.2). A code with none here reads as `PLUS_FAILED`. */
 const PLUS_TEXT: Record<string, string> = {
-  plus_off: "This build isn't set up for Plus.",
-  not_linked: 'Sign in to Plus first.',
-  unreachable: "Plus can't be reached. Try again later.",
+  plus_off: "This build isn't set up for Mousse ID.",
+  not_linked: 'Sign in to Mousse ID first.',
+  unreachable: "Mousse ID can't be reached. Try again later.",
   not_plus: 'No active Plus plan.',
   rate_limited: 'Too many tries. Wait a moment.',
   // `plus.link.code` (sign-in through the browser, design A.3 "Return links").
-  bad_code: "That isn't a sign-in code. Copy it from the Plus page and try again.",
+  bad_code: "That isn't a sign-in code. Copy it from the Mousse ID page and try again.",
   no_link: 'No sign-in is waiting for a code. Sign in again.',
   code_rejected: PLUS_CODE_REJECTED
 }
 
 /** What a helper failure on this computer (`error: "local"`) reads as, by its `local` reason code. */
 const PLUS_LOCAL_TEXT: Record<string, string> = {
-  plus_key_create: "Couldn't save the Mousse Plus key in the system keyring. Try again.",
-  plus_key_load: "Couldn't read the Mousse Plus key from the system keyring. Try again."
+  plus_key_create: "Couldn't save the Mousse ID key in the system keyring. Try again.",
+  plus_key_load: "Couldn't read the Mousse ID key from the system keyring. Try again."
 }
 
 /** What a Plus failure with no words here reads as: the helper's own reason never shows. */
-export const PLUS_FAILED = "The Plus request didn't go through."
+export const PLUS_FAILED = "The Mousse ID request didn't go through."
 
 /** What a sign-in reads as when Plus names a page that is neither on the Plus address nor a listed website. */
-export const PLUS_WRONG_PAGE = "Plus named a sign-in page that isn't on its address."
+export const PLUS_WRONG_PAGE = "Mousse ID named a sign-in page that isn't on its address."
 
 /**
  * The setting naming the Plus website's origins when they differ from the Plus address: `https://host[:port]`

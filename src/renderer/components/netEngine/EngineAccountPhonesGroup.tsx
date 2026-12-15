@@ -44,7 +44,7 @@ export function EngineAccountPhonesGroup({ status }: { status: NetEngineStatus }
       className="devices-group engine-account-phones"
     >
       {account.phones.length === 0 ? (
-        <SettingsRow description="Phones signed in to the same Mousse Plus account show up here." />
+        <SettingsRow description="Phones signed in to the same Mousse ID account show up here." />
       ) : (
         account.phones.map((phone) => (
           <SettingsRow
