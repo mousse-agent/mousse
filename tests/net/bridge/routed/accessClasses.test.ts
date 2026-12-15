@@ -165,6 +165,8 @@ describe('a device that may view threads only, at bot level Use', () => {
         // `routed.browser.view.get`).
         ['routed.browser.view.hold', { threadId: thread.id, viewId: 'view-1', request: { op: 'take' } }],
         ['routed.browser.view.send', { threadId: thread.id, viewId: 'view-1', holdId: 'hold_1', inputs: [] }],
+        ['routed.browser.view.tab', { threadId: thread.id, viewId: 'view-1', request: { op: 'close', tabId: 'tab_1' } }],
+        ['routed.browser.view.resume', { threadId: thread.id, viewId: 'view-1', holdId: 'hold_1', requestId: 'ask_1' }],
         ['routed.browser.view.files', { threadId: thread.id, viewId: 'view-1', holdId: 'hold_1', files: [{ name: 'a.txt', data: 'aGk=' }] }],
         ['threads.create', { name: 'From a phone' }],
         ['orchestrator.send', { threadId: thread.id, content: 'From a phone' }]

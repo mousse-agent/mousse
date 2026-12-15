@@ -15,6 +15,7 @@ afterEach(cleanup)
 function browsers() {
   const calls: string[] = []
   const callers: RpcCaller[] = []
+  const requests: unknown[] = []
   const port = {
     view: async (caller: RpcCaller, threadId: string, viewId?: string) => {
       callers.push(caller)
@@ -25,12 +26,21 @@ function browsers() {
       calls.push(`hold ${threadId} ${viewId} ${request.op}`)
       return { browser: { open: true, control: 'owner' as const }, hold: { id: 'hold_1', lastSeq: 0, computer: 'Owner' } }
     },
+    tab: async (caller: RpcCaller, threadId: string, viewId: string, request: { op: string; tabId?: string; url?: string }) => {
+      calls.push(`tab ${threadId} ${viewId} ${request.op} ${request.tabId ?? request.url ?? ''}`)
+      requests.push(request)
+      return { browser: { open: true, control: 'bot' as const } }
+    },
+    resume: async (caller: RpcCaller, threadId: string, viewId: string, holdId: string, requestId: string) => {
+      calls.push(`resume ${threadId} ${viewId} ${holdId} ${requestId}`)
+      return { browser: { open: true, control: 'bot' as const } }
+    },
     send: async (caller: RpcCaller, threadId: string, viewId: string, holdId: string, inputs: Array<{ seq: number }>) => {
       calls.push(`send ${threadId} ${viewId} ${holdId} ${inputs.map((input) => input.seq).join(',')}`)
       return { acks: [], lastSeq: 0 }
     }
   }
-  return { port, calls, callers }
+  return { port, calls, callers, requests }
 }
 
 describe('the rows of a thread agent\'s browser', () => {
@@ -75,4 +85,47 @@ describe('the rows of a thread agent\'s browser', () => {
     expect(() => t.routes.admitThreadView(caller, thread.id)).toThrow(expect.objectContaining({ code: 'forbidden' }))
     expect(() => t.routes.mayUseThreadBrowser(caller)).toThrow(expect.objectContaining({ code: 'forbidden' }))
   })
+
+  it('carries a device\'s tab operation to the browser, checked first, and never for a private or a bot\'s thread', async () => {
+    const owned = browsers()
+    const t = await routedOwner({ threadBrowsers: owned.port })
+    const thread = t.thread()
+    await t.ok('browser.view.tab', { threadId: thread.id, viewId: 'view-1', request: { op: 'close', tabId: 'tab_1' } })
+    await t.ok('browser.view.tab', { threadId: thread.id, viewId: 'view-1', request: { op: 'show', tabId: 'tab_2' } })
+    await t.ok('browser.view.tab', { threadId: thread.id, viewId: 'view-1', request: { op: 'new', url: 'https://example.test/' } })
+    expect(owned.calls).toEqual([`tab ${thread.id} view-1 close tab_1`, `tab ${thread.id} view-1 show tab_2`, `tab ${thread.id} view-1 new https://example.test/`])
+    // A close that answers the page's question goes through whole; a malformed answer never reaches the browser.
+    await t.ok('browser.view.tab', { threadId: thread.id, viewId: 'view-1', request: { op: 'close', tabId: 'tab_1', answer: { promptId: 'prompt_1', leave: false } } })
+    expect(owned.requests.at(-1)).toEqual({ op: 'close', tabId: 'tab_1', answer: { promptId: 'prompt_1', leave: false } })
+    expect(await t.call('browser.view.tab', { threadId: thread.id, viewId: 'view-1', request: { op: 'close', tabId: 'tab_1', answer: { promptId: 'prompt_1', leave: false, force: true } } })).toMatchObject({ ok: false })
+    owned.calls.pop()
+    for (const params of [
+      { threadId: thread.id, viewId: 'view-1', request: { op: 'steal', tabId: 'tab_1' } },
+      { threadId: thread.id, viewId: 'view-1', request: { op: 'close' } },
+      { threadId: thread.id, viewId: 'view-1', request: { op: 'new', url: 'javascript:alert(1)' } },
+      { threadId: thread.id, viewId: 'view 1', request: { op: 'close', tabId: 'tab_1' } }
+    ]) {
+      const reply = await t.call('browser.view.tab', params)
+      expect(reply, JSON.stringify(params)).toMatchObject({ ok: false })
+    }
+    // A view id is required: the row refuses the call before any handler runs.
+    await expect(t.call('browser.view.tab', { threadId: thread.id, request: { op: 'close', tabId: 'tab_1' } })).rejects.toMatchObject({ code: 'bad_request' })
+    const secret = t.f.mms.threads.createThread('Secret', undefined, undefined, { started: true, localOnly: true })
+    const bot = t.f.mms.threads.ensureExecutionThread('bot:b1', 'Alpha bot', undefined, undefined, { botOwned: true })
+    for (const threadId of [secret.id, bot.id, 'missing'])
+      expect(await t.call('browser.view.tab', { threadId, viewId: 'view-1', request: { op: 'close', tabId: 'tab_1' } }), threadId).toMatchObject({ ok: false, error: { code: 'thread_not_found' } })
+    expect(owned.calls).toHaveLength(3)
+  }, 60_000)
+
+  it('carries a device\'s Resume to the browser, checked first, and never for a private or a bot\'s thread', async () => {
+    const owned = browsers()
+    const t = await routedOwner({ threadBrowsers: owned.port })
+    const thread = t.thread()
+    await t.ok('browser.view.resume', { threadId: thread.id, viewId: 'view-1', holdId: 'hold_1', requestId: 'ask_1' })
+    expect(owned.calls).toEqual([`resume ${thread.id} view-1 hold_1 ask_1`])
+    expect(await t.call('browser.view.resume', { threadId: thread.id, viewId: 'view-1', holdId: 'hold_1', requestId: 'ask 1' })).toMatchObject({ ok: false })
+    const secret = t.f.mms.threads.createThread('Secret', undefined, undefined, { started: true, localOnly: true })
+    expect(await t.call('browser.view.resume', { threadId: secret.id, viewId: 'view-1', holdId: 'hold_1', requestId: 'ask_1' })).toMatchObject({ ok: false, error: { code: 'thread_not_found' } })
+    expect(owned.calls).toHaveLength(1)
+  }, 60_000)
 })
