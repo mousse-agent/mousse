@@ -35,6 +35,7 @@ export function useGroupCreation(session: CreationSession, close: () => void) {
   const [server, setServer] = useState<{ host: string; serverHandle: string }>()
   const [draft, setDraft] = useState<GroupCreateRequest>()
   const input = useRef<HTMLInputElement>(null)
+  const offerInvite = useRef<(() => void) | undefined>(undefined)
   const preparing = useRef<string | undefined>(undefined)
   const generation = useRef(0)
   const running = useRef(false)
@@ -51,6 +52,11 @@ export function useGroupCreation(session: CreationSession, close: () => void) {
   function dismiss() {
     cancel()
     close()
+  }
+  function finish() {
+    const offer = offerInvite.current
+    dismiss()
+    offer?.()
   }
   function back() {
     cancel()
@@ -202,10 +208,25 @@ export function useGroupCreation(session: CreationSession, close: () => void) {
       return
     }
     useGroupsStore.setState({ pendingCreation: null })
+    const { target, invitations } = groups()
+    if (invitations && target?.groupId === result.groupId) {
+      const selected = captureChatSelection()
+      offerInvite.current = () => {
+        const state = groups()
+        if (
+          selected() &&
+          state.target === target &&
+          state.view &&
+          state.invitations === invitations &&
+          invitations.allowed(state.view)
+        )
+          state.show('invite')
+      }
+    }
     if (request.agentIds?.length) {
       setDraft(request)
       setStep('consent')
-    } else dismiss()
+    } else finish()
   }
 
   const create = (choices: Pick<GroupCreateRequest, 'name' | 'agentIds' | 'projectId'>) =>
@@ -268,8 +289,15 @@ export function useGroupCreation(session: CreationSession, close: () => void) {
         setError('Your Group is ready. Could not add agents.')
         return
       }
-      void groups().refresh()
-      dismiss()
+      if (!offerInvite.current) {
+        void groups().refresh()
+        dismiss()
+        return
+      }
+      // The consent write already succeeded. A stalled roster refresh must not
+      // prompt another write or offer an invite against the previous snapshot.
+      await bounded(groups().refresh()).catch(() => undefined)
+      if (active()) finish()
     })
   function chooseServer() {
     cancel()
@@ -285,6 +313,7 @@ export function useGroupCreation(session: CreationSession, close: () => void) {
     input,
     draft,
     dismiss,
+    finish,
     back,
     chooseServer,
     discover,

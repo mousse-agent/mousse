@@ -155,7 +155,7 @@ export function GroupCreationDialog({
           {step === 'check' && action('Check status', flow.check)}
           {step === 'consent' && (
             <>
-              <button className="settings-btn" onClick={flow.dismiss}>
+              <button className="settings-btn" onClick={busy ? flow.dismiss : flow.finish}>
                 {busy ? 'Close' : 'Not now'}
               </button>
               {action(
