@@ -13,7 +13,7 @@ import type { HandlerContext } from '../protocol/handlers'
 import { EXTENSIONS_CAPABILITY } from './registerMethods'
 import { ExtensionMediaLeaseError, type ExtensionMediaLeaseStore } from './ExtensionMediaLeaseStore'
 import { ExtensionPanelError, jsonBytes, type ExtensionPanelGuiConnection, type ExtensionPanelSessionService } from './ExtensionPanelSessionService'
-import { KEYS } from '../../shared/bridge/refDeclarations'
+import { KEYS, type MethodRefs } from '../../shared/bridge/refDeclarations'
 
 /** What the panel methods need from one profile. */
 export interface ExtensionPanelDomainServices {
@@ -79,6 +79,20 @@ function leaseCheck(context: HandlerContext): { connectionId: string; bindingEpo
   return { connectionId: context.connection!.id, ...(context.connection?.binding ? { bindingEpoch: context.connection.binding.epoch } : {}) }
 }
 
+/** One `extensions.panel.*` method as `registerPanelMethods` registers it: its references are declared. */
+export type ExtensionPanelMethodHandler<P> = {
+  method: (typeof EXTENSION_PANEL_METHODS)[number]
+  validate: (params: unknown) => P
+  handle: (services: ExtensionPanelDomainServices, params: P, context: HandlerContext, connection: ExtensionPanelGuiConnection) => Promise<unknown>
+  refs: MethodRefs
+}
+
+/**
+ * A panel's owner is a thread or a bot of this computer (`ownerKind`, `ownerId`): the key rule finds threads only, so an
+ * owner that is a bot is read by its kind (left to the codec that reads `ownerKind`).
+ */
+const PANEL_REFS: MethodRefs = KEYS
+
 export function registerPanelMethods(domains: DomainHandlerRegistry, domainFor: (profileId: string) => Promise<ExtensionPanelDomainServices | undefined>): void {
   const bound = async (binding: { profileId: string } | undefined): Promise<ExtensionPanelDomainServices> => {
     if (!binding) throw new DomainRpcError('profile_required', 'Extension panels need a profile')
@@ -86,16 +100,11 @@ export function registerPanelMethods(domains: DomainHandlerRegistry, domainFor: 
     if (!services) throw new DomainRpcError('extensions_unavailable', 'Extensions are not available in this profile.')
     return services
   }
-  type Handler<P> = {
-    method: (typeof EXTENSION_PANEL_METHODS)[number]
-    validate: (params: unknown) => P
-    handle: (services: ExtensionPanelDomainServices, params: P, context: HandlerContext, connection: ExtensionPanelGuiConnection) => Promise<unknown>
-  }
+  type Handler<P> = ExtensionPanelMethodHandler<P>
   const register = <P>(handler: Handler<P>): void => {
     domains.register({
       method: handler.method,
-      // A panel's owner (`ownerKind`, `ownerId`) is a thread or a bot of this computer; the key rule finds the threads.
-      refs: KEYS,
+      refs: handler.refs,
       scope: 'profile',
       capability: EXTENSIONS_CAPABILITY,
       validate: handler.validate,
@@ -109,11 +118,12 @@ export function registerPanelMethods(domains: DomainHandlerRegistry, domainFor: 
           refusal(error)
         }
       }
-    } as Parameters<DomainHandlerRegistry['register']>[0])
+    })
   }
 
   register({
     method: 'extensions.panel.listSessions',
+    refs: PANEL_REFS,
     validate: (params) => {
       const p = domainObject(params ?? {}, ['profileId', 'ownerKind', 'ownerId'])
       if (p.ownerKind === undefined && p.ownerId === undefined) return {}
@@ -123,6 +133,7 @@ export function registerPanelMethods(domains: DomainHandlerRegistry, domainFor: 
   })
   register({
     method: 'extensions.panel.open',
+    refs: PANEL_REFS,
     validate: (params) => {
       const p = domainObject(params, ['profileId', 'extensionId', 'panelId', 'ownerKind', 'ownerId', 'focus', 'payload'])
       if (p.focus !== undefined && typeof p.focus !== 'boolean') throw new DomainRpcError('invalid_params', 'focus must be true or false')
@@ -139,11 +150,13 @@ export function registerPanelMethods(domains: DomainHandlerRegistry, domainFor: 
   })
   register({
     method: 'extensions.panel.close',
+    refs: PANEL_REFS,
     validate: (params) => ({ sessionKey: text(domainObject(params, ['profileId', 'sessionKey']).sessionKey, 'sessionKey', 1024) }),
     handle: ({ panels }, params) => panels.closePanel(params.sessionKey)
   })
   register({
     method: 'extensions.panel.attach',
+    refs: PANEL_REFS,
     validate: (params) => {
       const p = domainObject(params, ['profileId', 'extensionId', 'panelId', 'ownerKind', 'ownerId', 'windowId', 'bindingEpoch', 'sinceSeq'])
       return {
@@ -168,6 +181,7 @@ export function registerPanelMethods(domains: DomainHandlerRegistry, domainFor: 
   })
   register({
     method: 'extensions.panel.detach',
+    refs: PANEL_REFS,
     validate: (params) => ({ leaseId: text(domainObject(params, ['profileId', 'leaseId']).leaseId, 'leaseId', 128) }),
     handle: async ({ panels }, params, context) => {
       panels.detach(params.leaseId, context.connection!.id)
@@ -176,6 +190,7 @@ export function registerPanelMethods(domains: DomainHandlerRegistry, domainFor: 
   })
   register({
     method: 'extensions.panel.readPackageAsset',
+    refs: PANEL_REFS,
     validate: (params) => {
       const p = domainObject(params, ['profileId', 'leaseId', 'path'])
       return { leaseId: text(p.leaseId, 'leaseId', 128), path: text(p.path, 'path', 1024) }
@@ -184,6 +199,7 @@ export function registerPanelMethods(domains: DomainHandlerRegistry, domainFor: 
   })
   register({
     method: 'extensions.panel.readMediaPiece',
+    refs: PANEL_REFS,
     validate: (params) => {
       const p = domainObject(params, ['profileId', 'leaseId', 'assetId', 'offset', 'length'])
       return { leaseId: text(p.leaseId, 'leaseId', 128), assetId: text(p.assetId, 'assetId', 128), offset: whole(p.offset, 'offset'), length: whole(p.length, 'length') }
@@ -195,6 +211,7 @@ export function registerPanelMethods(domains: DomainHandlerRegistry, domainFor: 
   })
   register({
     method: 'extensions.panel.registerMediaFiles',
+    refs: PANEL_REFS,
     validate: (params) => {
       const p = domainObject(params, ['profileId', 'leaseId', 'paths'])
       if (!Array.isArray(p.paths) || p.paths.length > MAX_MEDIA_PATHS) throw new DomainRpcError('invalid_params', 'paths must be a short list')
@@ -212,6 +229,7 @@ export function registerPanelMethods(domains: DomainHandlerRegistry, domainFor: 
   })
   register({
     method: 'extensions.panel.saveState',
+    refs: PANEL_REFS,
     validate: (params) => {
       const p = domainObject(params, ['profileId', 'leaseId', 'state'])
       if (jsonBytes(p.state) > EXTENSION_PANEL_SNAPSHOT_MAX_BYTES) throw new DomainRpcError('too_large', 'The panel state is too large.')
@@ -224,6 +242,7 @@ export function registerPanelMethods(domains: DomainHandlerRegistry, domainFor: 
   })
   register({
     method: 'extensions.panel.invokeTool',
+    refs: PANEL_REFS,
     validate: (params) => {
       const p = domainObject(params, ['profileId', 'leaseId', 'serverId', 'toolName', 'args', 'userGesture'])
       const args = p.args ?? {}

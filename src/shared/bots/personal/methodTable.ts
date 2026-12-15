@@ -129,7 +129,7 @@ const writes = (required: readonly string[], optional?: readonly string[], versi
  */
 export const BOT_METHODS = {
   // ---------------------------------------------------------------- the Bot UI (`bots.personal.v2`)
-  'bots.personal.list': { level: 'use', local: chat([]), refs: BOT_KEYS },
+  'bots.personal.list': { level: 'use', local: chat([]), refs: { ...BOT_KEYS, result: { bots: ['bots[].id'] } } },
   'bots.create': {
     level: 'full',
     // `extensions`: New bot's Extensions step (installed extensions to connect), on this computer only.

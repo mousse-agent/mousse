@@ -98,7 +98,7 @@ describe('reference declarations', () => {
     expect(PROTOCOL_EVENT_REFS['scheduled.status']).toMatchObject({ jobs: ['status.activeJobId', 'status.activeJobIds[]'] })
     expect(PROTOCOL_EVENT_REFS['scheduled.runEnded']).toMatchObject({ jobs: ['jobId'] })
     expect(PROTOCOL_EVENT_REFS['bots.changed']).toMatchObject({ bots: ['botId', 'bot.id', 'grant'] })
-    expect(PROTOCOL_EVENT_REFS['threads.updated']).toMatchObject({ jobs: ['threads[].scheduledJobId'], bots: ['threads[].startedByBot.botId'] })
+    expect(PROTOCOL_EVENT_REFS['threads.updated']).toMatchObject({ jobs: ['threads[].scheduledJobId'], bots: ['threads[].startedByBot.botId', 'threads[].answeredAs.botId'] })
     const rows = BOT_METHODS as Record<string, BotMethodRow>
     expect(rows['bots.threadMessage.send'].refs).toMatchObject({ params: { threads: ['thread.id'], pointers: ['thread.id'] } })
     expect(rows['bots.botMessage.send'].refs).toMatchObject({ params: { bots: ['from.botId'], pointers: ['from.botId'] } })
@@ -132,6 +132,8 @@ import type { RoutedTransportRow } from ${from('src/shared/bridge/routed.ts')}
 import type { EventSequenceRing } from ${from('src/mms/protocol/eventRing.ts')}
 import type { DaemonProtocolEvent } from ${from('src/mms/protocol/types.ts')}
 import type { DomainHandlerRegistry } from ${from('src/mms/protocol/domainRegistry.ts')}
+import type { ExtensionMethodHandler } from ${from('src/mms/extensions/registerMethods.ts')}
+import type { ExtensionPanelMethodHandler } from ${from('src/mms/extensions/registerPanelMethods.ts')}
 
 export const declared: RoutedRow = { capability: 'read', durable: false, version: 1, target: 'thread', keys: ['threadId'], via: 'protocol', refs: KEYS }
 export const none: RoutedRow = { capability: 'read', durable: false, version: 1, target: 'thread', keys: ['threadId'], via: 'protocol', refs: 'none' }
@@ -159,6 +161,12 @@ declare const registry: DomainHandlerRegistry
 registry.register({ method: 'probe.declared', scope: 'profile', validate: () => ({}), handle: () => null, refs: 'none' })
 // @ts-expect-error a domain method must declare its references
 registry.register({ method: 'probe.undeclared', scope: 'profile', validate: () => ({}), handle: () => null })
+export const extension: ExtensionMethodHandler<{}> = { method: 'extensions.list', refs: KEYS, validate: () => ({}), handle: async () => null }
+// @ts-expect-error an extension method must declare its references
+export const undeclaredExtension: ExtensionMethodHandler<{}> = { method: 'extensions.list', validate: () => ({}), handle: async () => null }
+export const panel: ExtensionPanelMethodHandler<{}> = { method: 'extensions.panel.open', refs: KEYS, validate: () => ({}), handle: async () => null }
+// @ts-expect-error an extension panel method must declare its references
+export const undeclaredPanel: ExtensionPanelMethodHandler<{}> = { method: 'extensions.panel.open', validate: () => ({}), handle: async () => null }
 declare const ring: EventSequenceRing
 ring.push('threads.updated', {})
 // @ts-expect-error a daemon event must be a ProtocolEventType, each declared in PROTOCOL_EVENT_REFS

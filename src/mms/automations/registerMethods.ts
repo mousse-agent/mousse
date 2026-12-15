@@ -6,7 +6,7 @@ import type { PermissionMode } from '../../shared/permissionMode'
 import type { AutomationInbox, InboxCounts, TuningNote } from '../../shared/automationInbox'
 import type { DraftWho } from './AutomationDrafts'
 import { DomainRpcError, domainObject, type DomainHandlerRegistry } from '../protocol/domainRegistry'
-import { KEYS } from '../../shared/bridge/refDeclarations'
+import { KEYS, jobPaths, type MethodRefs } from '../../shared/bridge/refDeclarations'
 import { routedRefsOr } from '../../shared/bridge/routed'
 
 /** What the Automations methods need from the profile. */
@@ -68,6 +68,17 @@ export interface AutomationsDomain {
  * page refreshes it when the scheduler or a bot changes, and every 15 seconds while it is open), `automations.keep` and
  * `automations.request.resend`. Another computer calls these three on the computer that owns the automation (routed).
  */
+/** A call about one draft: its `draftId` is the id of the job it is stored as. */
+const BY_DRAFT: MethodRefs = { ...KEYS, params: { jobs: ['draftId'] } }
+/** A draft turned on, answered with the job it became. */
+const DRAFT_TO_JOB: MethodRefs = { ...BY_DRAFT, result: jobPaths('job') }
+/** Who does a draft's work (`who.botId`), answered with the draft's job. */
+const DRAFT_WHO_TO_JOB: MethodRefs = { ...KEYS, params: { jobs: ['draftId'], bots: ['who.botId'] }, result: jobPaths('job') }
+/** Who the next draft a bot (`botId`) or the manager writes is for. */
+const NEXT_WHO: MethodRefs = { ...KEYS, params: { bots: ['botId', 'who.botId'] } }
+/** A blank draft, answered with its job. */
+const NEW_DRAFT: MethodRefs = { ...KEYS, result: jobPaths('job') }
+
 export function registerAutomationMethods(
   domains: DomainHandlerRegistry,
   domainFor: (profileId: string) => Promise<AutomationsDomain>
@@ -148,7 +159,7 @@ export function registerAutomationMethods(
     throw new DomainRpcError('draft_refused', error instanceof Error ? error.message : String(error))
   }
   domains.register({
-    method: 'automations.drafts.turnOn', refs: routedRefsOr('automations.drafts.turnOn', KEYS),
+    method: 'automations.drafts.turnOn', refs: DRAFT_TO_JOB,
     scope: 'profile',
     capability: AUTOMATIONS_CAPABILITY,
     validate: draftId,
@@ -162,7 +173,7 @@ export function registerAutomationMethods(
     }
   })
   domains.register({
-    method: 'automations.drafts.discard', refs: routedRefsOr('automations.drafts.discard', KEYS),
+    method: 'automations.drafts.discard', refs: BY_DRAFT,
     scope: 'profile',
     capability: AUTOMATIONS_CAPABILITY,
     validate: draftId,
@@ -177,7 +188,7 @@ export function registerAutomationMethods(
     }
   })
   domains.register({
-    method: 'automations.drafts.answered', refs: routedRefsOr('automations.drafts.answered', KEYS),
+    method: 'automations.drafts.answered', refs: BY_DRAFT,
     scope: 'profile',
     capability: AUTOMATIONS_CAPABILITY,
     validate: draftId,
@@ -198,7 +209,7 @@ export function registerAutomationMethods(
     throw new DomainRpcError('invalid_params', 'who is { kind: "default" } or { kind: "bot", botId }')
   }
   domains.register({
-    method: 'automations.drafts.setWho', refs: routedRefsOr('automations.drafts.setWho', KEYS),
+    method: 'automations.drafts.setWho', refs: DRAFT_WHO_TO_JOB,
     scope: 'profile',
     capability: AUTOMATIONS_CAPABILITY,
     validate: (params): Record<string, unknown> => {
@@ -216,7 +227,7 @@ export function registerAutomationMethods(
     }
   })
   domains.register({
-    method: 'automations.drafts.nextWho', refs: routedRefsOr('automations.drafts.nextWho', KEYS),
+    method: 'automations.drafts.nextWho', refs: NEXT_WHO,
     scope: 'profile',
     capability: AUTOMATIONS_CAPABILITY,
     validate: (params): Record<string, unknown> => {
@@ -231,7 +242,7 @@ export function registerAutomationMethods(
     }
   })
   domains.register({
-    method: 'automations.drafts.create', refs: routedRefsOr('automations.drafts.create', KEYS),
+    method: 'automations.drafts.create', refs: NEW_DRAFT,
     scope: 'profile',
     capability: AUTOMATIONS_CAPABILITY,
     validate: (params) => {

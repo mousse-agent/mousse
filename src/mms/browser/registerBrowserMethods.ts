@@ -195,7 +195,8 @@ export function registerBrowserMethods(
 
   for (const method of BROWSER_ATTACHMENT_METHODS) {
     domains.register({
-      method, refs: KEYS,
+      // A tab attached to a thread, or to a bot's home thread (`botHomeThreadId`).
+      method, refs: method === 'browser.attachments.register' ? { ...KEYS, params: { threads: ['botHomeThreadId'] } } : KEYS,
       scope: 'profile',
       capability: BROWSER_ATTACHED_V1_CAPABILITY,
       requiredCapabilities: [BROWSER_ATTACHED_V1_CAPABILITY],

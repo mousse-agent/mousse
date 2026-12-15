@@ -14,7 +14,7 @@ import type { NodeCapability } from '../net/capabilities'
 import type { BotLook } from '../bots/personal/look'
 import { ROUTED_FILES_KEY, ROUTED_FILES_SINCE, ROUTED_SENT_FILES_KEY, ROUTED_SENT_FILES_SINCE, ROUTED_VIDEO_FILES_SINCE } from './threadFiles'
 import { REPLY_IMAGE_MARKUP_SINCE } from '../replyImages'
-import { JOB_BY_ID, ROUTED_JOB_BY_ID_WITH_JOBS, JOB_BY_JOB_ID, KEYS, ROUTED_WITH_JOBS, THREAD_AND_PROJECT, TRANSCRIPT, routedTargetRef, type MethodRefs } from './refDeclarations'
+import { JOB_BY_ID, ROUTED_JOB_BY_ID_WITH_JOBS, JOB_BY_JOB_ID, KEYS, ROUTED_WITH_JOBS, THREAD_AND_PROJECT, THREAD_ROWS, TRANSCRIPT, AUTOMATION_INBOX, AUTOMATION_INDEX, routedTargetRef, type MethodRefs } from './refDeclarations'
 
 /** What a row acts on. */
 export type RoutedTarget =
@@ -1038,7 +1038,9 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   // chat is made at Send as before.
   'threads.create': write(
     'computer',
-    ['name', 'projectId', 'worktreeEnabled', 'startedFromProjectId', ROUTED_AGENT_KEY, 'hidden', 'subagent', 'inheritDefault', 'baseBranch', 'readOnly', 'prepare'], THREAD_AND_PROJECT,
+    ['name', 'projectId', 'worktreeEnabled', 'startedFromProjectId', ROUTED_AGENT_KEY, 'hidden', 'subagent', 'inheritDefault', 'baseBranch', 'readOnly', 'prepare'],
+    // A window here may also say which bot answers (`answeredAs`); another computer may not (it is not a key here).
+    { ...THREAD_AND_PROJECT, params: { bots: ['answeredAs.botId'] } },
     {
       via: 'backend',
       required: ['name'],
@@ -1083,7 +1085,7 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   // The Usage page's Limit trends of another computer: the 5-hour and weekly readings it kept, as its own page draws them.
   'providers.limitTrends': read('computer', ['range'], KEYS, { required: ['range'] }),
   'projects.list': read('computer', [], { keys: 'routed', result: { projects: ['projects[].id'] } }),
-  'threads.list': read('computer', ['projectId'], KEYS),
+  'threads.list': read('computer', ['projectId'], THREAD_ROWS),
   // Version 2: `perThread`, one message hit per thread (the sidebar's filter on another computer). Version 3:
   // `titlesOnly`, thread titles only, archived ones too (the composer's `#` list); an owner from before it answers with
   // every hit, of which the caller keeps the title matches.
@@ -1186,7 +1188,7 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   // there, never in its own store. The list answers only automations another computer may see: no bot's, and none
   // bound to (or added by) a private thread. Adding or editing one starts turns on the owner, so it is chat, like a
   // send; the owner holds the job's ceiling to the limit it set for the calling computer.
-  'automations.list': read('computer', [], KEYS, { via: 'domain' }),
+  'automations.list': read('computer', [], AUTOMATION_INDEX, { via: 'domain' }),
   // Version 2 of create, update, run, pause and delete: `agent`, an agent's schedule tool (`ROUTED_AGENT_SCHEDULE_METHODS`).
   // A marked create takes the tool's arguments as `input`, and a marked update as `patch`. An owner from before it is
   // never sent one (`RoutedClient.unsupportedKey`): an agent's change is never made as a person's.
@@ -1199,17 +1201,17 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   'scheduled.delete': write('computer', ['id', ROUTED_AGENT_KEY], ROUTED_JOB_BY_ID_WITH_JOBS, { required: ['id'], version: 2, since: { [ROUTED_AGENT_KEY]: 2 } }),
   // Keep and Resend are answered by the owner: Keep removes the end there, and Resend replays a request whose stored
   // body never leaves it (the caller names the delivery only). Resend starts a run, so it is chat, like Run now.
-  'automations.keep': write('computer', ['jobId'], JOB_BY_JOB_ID, { via: 'domain', required: ['jobId'] }),
+  'automations.keep': write('computer', ['jobId'], { ...JOB_BY_JOB_ID, result: { jobs: ['job.id'] } }, { via: 'domain', required: ['jobId'] }),
   'automations.request.resend': chat('computer', ['jobId', 'occurrenceId'], JOB_BY_JOB_ID, { via: 'domain', required: ['jobId', 'occurrenceId'] }),
   // The inbox stays with the computer that ran the runs: another computer reads its runs, Needs you and Tuning notes
   // (only those of automations it may see, `automationInboxForComputer`) and resolves, calibrates and undoes there, by
   // the run's or note's qualified id. Undo names the run whose Resolve the window offered: the owner takes back its last
   // Resolve only when it is that run's, and one the caller may see.
-  'automations.inbox.list': read('computer', [], KEYS, { via: 'domain' }),
+  'automations.inbox.list': read('computer', [], { keys: 'routed', result: AUTOMATION_INBOX }, { via: 'domain' }),
   'automations.inbox.counts': read('computer', [], KEYS, { via: 'domain' }),
   'automations.inbox.resolve': write('computer', ['runId'], KEYS, { via: 'domain', required: ['runId'] }),
   'automations.inbox.undo': write('computer', ['runId'], KEYS, { via: 'domain' }),
-  'automations.inbox.calibrate': write('computer', ['runId', 'kind'], KEYS, { via: 'domain', required: ['runId', 'kind'] }),
+  'automations.inbox.calibrate': write('computer', ['runId', 'kind'], { keys: 'routed', result: { jobs: ['note.jobId'] } }, { via: 'domain', required: ['runId', 'kind'] }),
   'automations.tuning.remove': write('computer', ['noteId'], KEYS, { via: 'domain', required: ['noteId'] })
 } as Record<string, RoutedRow>)
 

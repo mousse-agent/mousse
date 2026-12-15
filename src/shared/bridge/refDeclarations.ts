@@ -181,11 +181,13 @@ export const JOB_BY_JOB_ID: MethodRefFields = Object.freeze<MethodRefFields>({ k
  * What a scheduled job (`ScheduledJob`) at each of `at` names besides the threads and projects the key rule finds: its id
  * and its draft's, its bot (`bot`, `heldTo`, a draft's `botId` and `who`), and the hidden thread of a draft's manager.
  */
-export function jobPaths(...at: string[]): Pick<RefPaths, 'jobs' | 'bots' | 'threads'> {
+export function jobPaths(...at: string[]): Pick<RefPaths, 'jobs' | 'bots' | 'threads' | 'pointers'> {
   return {
     jobs: at.flatMap((job) => [`${job}.id`, `${job}.draft.draftId`]),
     bots: at.flatMap((job) => [`${job}.bot.botId`, `${job}.heldTo.botId`, `${job}.draft.botId`, `${job}.draft.who.botId`]),
-    threads: at.map((job) => `${job}.draft.managerThreadId`)
+    threads: at.map((job) => `${job}.draft.managerThreadId`),
+    // The thread that made it (`createdBy`, with its computer), and as an agent's schedule tools name it (`createdByThread`).
+    pointers: at.flatMap((job) => [`${job}.createdBy`, `${job}.createdByThread`])
   }
 }
 /** A result with the job a call acted on (`job`) and every job (`jobs`). */
@@ -195,7 +197,7 @@ export const JOB_RESULTS: RefPaths = Object.freeze(jobPaths('job', 'jobs[]'))
  * this declaration (it reads a result's `threads` paths). Declaring it on the rows is left to the slice that changes what
  * the router reads.
  */
-const ROUTED_JOB_RESULTS: RefPaths = Object.freeze({ jobs: JOB_RESULTS.jobs, bots: JOB_RESULTS.bots })
+const ROUTED_JOB_RESULTS: RefPaths = Object.freeze({ jobs: JOB_RESULTS.jobs, bots: JOB_RESULTS.bots, pointers: JOB_RESULTS.pointers })
 /** A call that names one scheduled job by `id`, and answers with it and every job. */
 export const JOB_BY_ID_WITH_JOBS: MethodRefFields = Object.freeze<MethodRefFields>({ ...JOB_BY_ID, result: JOB_RESULTS })
 /** A routed row that names one scheduled job by `id`, and answers with it and every job (`ROUTED_JOB_RESULTS`). */
@@ -210,8 +212,14 @@ export const SCHEDULER_STATUS: RefPaths = Object.freeze({ jobs: ['status.activeJ
  * and the computer (`runsOn`) and bot (`startedByBot`) of another computer it may name.
  */
 function threadRow(at: string): Pick<RefPaths, 'jobs' | 'bots' | 'pointers'> {
-  return { jobs: [`${at}.scheduledJobId`], bots: [`${at}.startedByBot.botId`], pointers: [`${at}.runsOn`, `${at}.startedByBot`] }
+  return {
+    jobs: [`${at}.scheduledJobId`],
+    bots: [`${at}.startedByBot.botId`, `${at}.answeredAs.botId`],
+    pointers: [`${at}.runsOn`, `${at}.startedByBot`, `${at}.startedFrom.agent.thread`]
+  }
 }
+/** A list of thread rows (`threads[]`): each row's job, bots and pointers (`threadRow`). */
+export const THREAD_ROWS: MethodRefFields = Object.freeze<MethodRefFields>({ keys: 'routed', result: threadRow('threads[]') })
 
 /** A result that is (or carries) a thread and its project. */
 export const THREAD_AND_PROJECT: MethodRefFields = Object.freeze<MethodRefFields>({
@@ -342,3 +350,38 @@ export function routedTargetRef(
       return undefined
   }
 }
+
+// ------------------------------------------------------------------------------------------------ automations
+
+/** A routed row's job paths at `at`, without a draft's manager thread (`ROUTED_JOB_RESULTS`). */
+function routedJobPaths(...at: string[]): RefPaths {
+  const { jobs, bots, pointers } = jobPaths(...at)
+  return { jobs, bots, pointers }
+}
+
+/**
+ * The Automations list (`AutomationIndex`): each item's link (a job and its bot), the bot an open ask is answered by, and
+ * the full jobs, this computer's (`jobs`) and the other computers' (`remoteJobs`). An item's own `id` is its job's or
+ * its watched thread's, by `kind`, so it is read through `link`.
+ */
+export const AUTOMATION_INDEX: MethodRefFields = Object.freeze<MethodRefFields>({
+  keys: 'routed',
+  result: (() => {
+    const jobs = routedJobPaths('jobs[]', 'remoteJobs[]')
+    return {
+      ...jobs,
+      jobs: ['items[].link.jobId', ...(jobs.jobs ?? [])],
+      bots: ['items[].link.botId', 'items[].attention.answer.botId', ...(jobs.bots ?? [])]
+    }
+  })()
+})
+/**
+ * The automations inbox (`AutomationInbox`): each run's job and bot, a Needs you item's bot, the Tuning notes' and
+ * the automations' jobs, and the month's use by job. Its counts by project (`byProject{}`) are declared on
+ * `automations.inbox.counts`' row only once the router may read them (slice 10).
+ */
+export const AUTOMATION_INBOX: RefPaths = Object.freeze({
+  jobs: ['runs[].jobId', 'tuning[].jobId', 'meta[].jobId', 'month.byJob{}'],
+  bots: ['runs[].botId', 'runs[].items[].assignee.botId']
+})
+
