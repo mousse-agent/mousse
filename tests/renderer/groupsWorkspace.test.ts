@@ -1012,6 +1012,209 @@ it('reconciles the same operation when reopening Group info and clears the link 
   expect(find('Revoke link')).toBeUndefined()
 })
 
+async function openInvitations(name = 'Atlas') {
+  await click('Group info for ' + name)
+  await click('Invite people')
+}
+
+it('recovers a committed issue after a cloned list refresh without sending on refresh or reopen', async () => {
+  const issue = api.enableInvitations()
+  const invite = enableInvites().mockImplementationOnce(async (request) => {
+    await issue(request)
+    throw { code: 'timeout' }
+  })
+  await mount()
+  await openInvitations()
+  const before = useGroupsStore.getState().groups[0]
+  await act(async () => useGroupsStore.getState().refresh())
+  const after = useGroupsStore.getState().groups[0]
+  expect(after).toEqual(before)
+  expect(after).not.toBe(before)
+  expect(host.querySelector('.group-invitation')).toBeNull()
+  await openInvitations()
+  expect(invite).toHaveBeenCalledTimes(1)
+  expect(inviteLink()).toBeNull()
+  await click('Try creating the link again')
+  expect(invite.mock.calls[1][0]).toEqual(invite.mock.calls[0][0])
+  expect(inviteLink()).toBeTruthy()
+})
+
+const limited = { code: 'rate_limited', canRetry: true, retryAfterMs: 1500 }
+
+it.each(['issue', 'revoke', 'reopen revoke', 'refresh issue'])(
+  'waits for manual retry of the identical rate-limited operation (%s)',
+  async (mode) => {
+    const invite = enableInvites()
+    await mount()
+    const revoke = mode.includes('revoke')
+    const retry = revoke ? 'Try revoking again' : 'Try creating the link again'
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+    try {
+      if (!revoke) invite.mockRejectedValueOnce(limited)
+      await openInvitations()
+      if (revoke) {
+        await click('Show QR')
+        invite.mockRejectedValueOnce(limited)
+        await click('Revoke link')
+      }
+      const attempts = revoke ? 2 : 1
+      const request = structuredClone(invite.mock.calls[attempts - 1][0])
+      expect(request.action).toBe(revoke ? 'invite.revoke' : 'invite.issue')
+      expect(button(retry).disabled).toBe(true)
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(500)
+      })
+      if (mode === 'reopen revoke') {
+        await click('Done')
+        await openInvitations()
+      }
+      if (mode === 'refresh issue') {
+        await act(async () => useGroupsStore.getState().refresh())
+        await openInvitations()
+      }
+      expect(inviteLink()).toBeNull()
+      expect(inviteQR()).toBeNull()
+      expect(find('Copy link')).toBeUndefined()
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(999)
+      })
+      expect(button(retry).disabled).toBe(true)
+      await click(retry)
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1)
+      })
+      expect(button(retry).disabled).toBe(false)
+      expect(invite).toHaveBeenCalledTimes(attempts)
+      await click(retry)
+      expect(invite).toHaveBeenCalledTimes(attempts + 1)
+      expect(invite.mock.calls[attempts][0]).toEqual(request)
+      if (revoke) expect(host.textContent).toContain('Link revoked.')
+      else expect(inviteLink()).toBeTruthy()
+    } finally {
+      vi.useRealTimers()
+    }
+  }
+)
+
+it('ignores a timed-out success while the same issue is awaiting manual retry', async () => {
+  const gate = Promise.withResolvers<void>()
+  const issue = api.enableInvitations()
+  const invite = enableInvites().mockImplementationOnce(async (request) => {
+    const result = await issue(request)
+    await gate.promise
+    return result
+  })
+  await mount()
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+  try {
+    await openInvitations()
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10000)
+      gate.resolve()
+    })
+    expect(inviteLink()).toBeNull()
+    expect(invite).toHaveBeenCalledTimes(1)
+    await click('Try creating the link again')
+    expect(invite.mock.calls[1][0]).toEqual(invite.mock.calls[0][0])
+    expect(inviteLink()).toBeTruthy()
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('keeps a late no-retry decision after closing and refreshing a pending revoke', async () => {
+  const invite = enableInvites()
+  await mount()
+  await openInvitations()
+  const gate = Promise.withResolvers<never>()
+  invite.mockImplementationOnce(() => gate.promise)
+  await click('Revoke link')
+  await click('Done')
+  await openInvitations()
+  expect(host.textContent).toContain('Revoking link')
+  await act(async () => {
+    gate.reject({ ...limited, canRetry: false })
+  })
+  await act(async () => useGroupsStore.getState().refresh())
+  await openInvitations()
+  expect(invite).toHaveBeenCalledTimes(2)
+  expect(inviteLink()).toBeNull()
+  expect(find('Try revoking again')).toBeUndefined()
+  expect(host.textContent).toContain('invitation is unavailable')
+})
+
+it('expires a rate-limited revoke at the actual link expiry before retry is available', async () => {
+  const issue = api.enableInvitations()
+  const invite = enableInvites().mockImplementationOnce(async (request) => {
+    const result = await issue(request)
+    return 'locator' in result ? { ...result, expires: Date.now() + 1000 } : result
+  })
+  await mount()
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+  try {
+    await openInvitations()
+    invite.mockRejectedValueOnce(limited)
+    await click('Revoke link')
+    await click('Done')
+    await openInvitations()
+    expect(button('Try revoking again').disabled).toBe(true)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000)
+    })
+    expect(host.textContent).toContain('expired')
+    expect(find('Try revoking again')).toBeUndefined()
+    expect(inviteLink()).toBeNull()
+    expect(invite).toHaveBeenCalledTimes(2)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('isolates pending requests by Group, even for the same member', async () => {
+  api.other.name = 'Orbit'
+  const invite = enableInvites().mockRejectedValueOnce({ code: 'timeout' })
+  await mount()
+  await openInvitations()
+  await click('Done')
+  await openInvitations('Orbit')
+  expect(invite.mock.calls[1][0].groupId).toBe('second')
+  expect(invite.mock.calls[1][0].opId).not.toBe(invite.mock.calls[0][0].opId)
+  await click('Done')
+  await openInvitations()
+  await click('Try creating the link again')
+  expect(invite.mock.calls[2][0]).toEqual(invite.mock.calls[0][0])
+})
+
+it.each(['member', 'permission', 'profile', 'session'])(
+  'retires invitation recovery after a change of %s',
+  async (mode) => {
+    const invite = enableInvites().mockRejectedValueOnce(limited)
+    await mount()
+    await openInvitations()
+    await click('Done')
+    if (mode === 'profile') await mount()
+    else
+      await act(async () => {
+        const state = useGroupsStore.getState()
+        if (mode === 'session') return state.connect(state.profile!, api)
+        api.group.role = api.group.members[0].role = 'member'
+        api.group.members[1].role = 'owner'
+        if (mode === 'member') {
+          api.group.myMemberId = 'jo'
+          api.group.role = 'owner'
+        } else {
+          await state.refresh()
+          api.group.membersCanInvite = true
+        }
+        await state.refresh()
+      })
+    await openInvitations()
+    expect(invite).toHaveBeenCalledTimes(2)
+    expect(invite.mock.calls[1][0].opId).not.toBe(invite.mock.calls[0][0].opId)
+    expect(inviteLink()).toBeTruthy()
+  }
+)
+
 it('does not invite into another Group selected during agent consent', async () => {
   const invite = enableInvites()
   await startCreation()
