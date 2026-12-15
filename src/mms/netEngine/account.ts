@@ -61,8 +61,13 @@ export class EngineAccount {
     private readonly notify: (phone: NetEngineAccountPhone) => void = () => undefined
   ) {}
 
+  private off?: () => void
+
+  /** A helper said hello: read its account state, and follow its `account` events. */
   attach(helper: EngineHelper): void {
+    this.off?.()
     this.helper = helper
+    this.off = helper.onEvent((event) => this.event(event))
     this.state = undefined
     this.phones = []
     void this.readAtHello(helper)
@@ -76,11 +81,8 @@ export class EngineAccount {
     return { account: { state: this.state, phones: this.phones } }
   }
 
-  /** A helper event; true when it was an account one. */
-  event(event: Json): boolean {
-    if (event.ev !== 'account' && event.ev !== 'account.joined') return false
-    void this.reread()
-    return true
+  private event(event: Json): void {
+    if (event.ev === 'account' || event.ev === 'account.joined') void this.reread()
   }
 
   /** Plus linked or unlinked: the account behind this computer changed. */

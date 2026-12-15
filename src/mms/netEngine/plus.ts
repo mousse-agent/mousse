@@ -198,10 +198,10 @@ export class EnginePlus {
     this.codeRejected = false
     this.removals = new Map()
     this.asks = []
+    this.account.attach(helper)
     this.off = helper.onEvent((event) => this.event(event))
     if (enginePlusOn()) void this.read(helper, 'plus.status', (reply) => this.status(reply))
     void this.read(helper, 'removal.list', (reply) => this.list(reply))
-    this.account.attach(helper)
   }
 
   /**
@@ -280,7 +280,6 @@ export class EnginePlus {
   }
 
   private event(event: Json): void {
-    if (this.account.event(event)) return
     if (typeof event.ev === 'string' && event.ev.startsWith('plus.') && !enginePlusOn()) return
     switch (event.ev) {
       case 'plus.status':
