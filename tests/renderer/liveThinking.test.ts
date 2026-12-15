@@ -16,6 +16,7 @@ import { mousseToUIMessages, reuseUIMessages } from '../../src/renderer/chat/ada
 import { useAppStore } from '../../src/renderer/stores/appStore'
 import { applyStreamedUpdates, clearAllLiveText, hasLiveText, isLiveThoughtUpdate, landMessage } from '../../src/renderer/stores/liveTextStore'
 import { setReplyPacing } from '../../src/renderer/lib/replyPacingSetting'
+import { withSentFileNames } from '../../src/renderer/lib/routedSendContent'
 import type { ChatMessage } from '../../src/shared/types'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -305,6 +306,27 @@ describe('the end of a thought', () => {
     const ids = useAppStore.getState().messages.map((m) => m.id)
     expect(ids).not.toContain('optimistic:1')
     expect(ids.at(-1)).toBe('u-real')
+  })
+
+  // A message to another computer's thread is shown as sent (`withSentFileNames`) and saved as that computer names it.
+  const VIDEO = '20261215-0520-41.9849638.mp4'
+  const SAVED_VIDEO = `[Attached files: ${VIDEO} (/tmp/mousse-attachments/thread-1/b66bd465-${VIDEO})]`
+  it.each([
+    { input: 'files: the saved copy names each file by its path there', shown: withSentFileNames('see for yourself', [VIDEO]), saved: `see for yourself\n\n${SAVED_VIDEO}`, replaced: true },
+    { input: 'a thread link: the saved copy names the link\'s computer', shown: 'see mousse://thread/abc', saved: 'see mousse://thread/nod_3sgqzw1bm3zhskkjv5bza33apt:abc', replaced: true },
+    { input: 'another message with the same file', shown: withSentFileNames('see for yourself', [VIDEO]), saved: `and this\n\n${SAVED_VIDEO}`, replaced: false },
+    { input: 'the same words with another file', shown: withSentFileNames('see for yourself', [VIDEO]), saved: 'see for yourself\n\n[Attached files: other.mp4 (/tmp/mousse-attachments/thread-1/0a1b2c3d-other.mp4)]', replaced: false }
+  ])('a message to another computer\'s thread lands in place of its copy only when it is that message ($input)', ({ shown, saved, replaced }) => {
+    mount([...thread(1, 'Done', []), user('optimistic:1', 10, shown)])
+    land(user('u-real', 10, saved))
+    const users = useAppStore.getState().messages.filter((m) => m.role === 'user' && m.timestamp === at(10)).map((m) => m.id)
+    expect(users).toEqual(replaced ? ['u-real'] : ['optimistic:1', 'u-real'])
+  })
+
+  it('a video sent to another computer\'s thread shows once in the transcript when its saved copy lands', () => {
+    mount([...thread(1, 'Done', []), user('optimistic:1', 10, withSentFileNames('see for yourself', [VIDEO]))])
+    land(user('u-real', 10, `see for yourself\n\n${SAVED_VIDEO}`))
+    expect(host.textContent!.split('see for yourself').length - 1).toBe(1)
   })
 
   it('a row that lands through the update channel gives the thought\'s row its full text, in one write', () => {
