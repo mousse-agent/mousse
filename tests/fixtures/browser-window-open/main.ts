@@ -1,4 +1,4 @@
-import { app, BrowserWindow, type WebContents } from 'electron'
+import { app, BrowserWindow, dialog, shell, type WebContents } from 'electron'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { writeFileSync } from 'node:fs'
@@ -104,10 +104,33 @@ app.whenReady().then(async () => {
   const sameTabUrl = await until(() => guest.getURL(), (url) => url.endsWith('/plain'))
   await loaded(guest)
 
+  const sameTab = { url: sameTabUrl, tabsAfter: tabs.length, windowsAfter: windows.length }
+  // Hand-authored pages in this test session only. Exercise Chromium's actual popup and redirect events
+  // without contacting Google, showing an OS dialog or launching the user's browser.
+  const external: string[] = []
+  const prompts: string[] = []
+  guest.session.protocol.handle('https', ({ url }) => {
+    if (new URL(url).pathname === '/start') return Response.redirect('https://accounts.google.com/v3/signin/identifier?state=private')
+    return new Response('<!doctype html><title>Fixture</title>', { headers: { 'Content-Type': 'text/html' } })
+  })
+  dialog.showMessageBox = async (owner, options) => {
+    prompts.push(owner === host ? 'tab' : 'popup')
+    return { response: options!.buttons!.indexOf('Open in browser'), checkboxChecked: false }
+  }
+  shell.openExternal = async (url) => { external.push(url) }
+  // The host is hidden, so simulate only the focus state.
+  guest.isFocused = () => true
+  guest.on('did-create-window', (child) => { child.webContents.isFocused = () => true })
+  await guest.loadURL('https://shop.example/login?private=1')
+  await guest.executeJavaScript("void window.open('/start', 'google', 'width=450,height=600')", true)
+  await until(() => external.length, (n) => n === 1)
+  windows.at(-1)!.destroy()
+  await guest.executeJavaScript("void (location.href = '/start')", true)
+  await until(() => external.length, (n) => n === 2)
+
   writeFileSync(join(directory, 'evidence.json'), JSON.stringify({
     origin, tabs, popup: popupEvidence, received, openerSeesClosed,
-    windowsCreated: windows.length, guestUrl, openWindows,
-    sameTab: { url: sameTabUrl, tabsAfter: tabs.length, windowsAfter: windows.length }
+    windowsCreated: sameTab.windowsAfter, guestUrl, openWindows, sameTab, external, prompts
   }))
   host.destroy()
   server.close()
