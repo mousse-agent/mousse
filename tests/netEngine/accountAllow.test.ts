@@ -248,6 +248,13 @@ describe('auto-allow', () => {
     expect(account.view().account).not.toHaveProperty('autoAllow')
   })
 
+  it('a setting the helper could not save says so as a setting, not as an answer', async () => {
+    const { account } = await setup({ 'account.auto_allow': helperError('store_failed') })
+    await expect(account.setAutoAllow(accessPreset('work').fields)).rejects.toThrow(
+      "This computer couldn't save that setting. Try again."
+    )
+  })
+
   it('a helper that does not say autoAllow shows no setting', async () => {
     const { account } = await setup({ 'account.status': { state: 'active' } })
     expect(account.view().account).not.toHaveProperty('autoAllow')

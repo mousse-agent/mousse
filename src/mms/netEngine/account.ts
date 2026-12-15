@@ -44,6 +44,11 @@ const ANSWER_TEXT: Record<string, string> = {
   account_off: 'Phones on your Mousse ID account are off on this computer.'
 }
 
+/** What turning "Let phones in without asking" on or off fails with, where it differs from an answer. */
+export const AUTO_ALLOW_TEXT: Record<string, string> = {
+  store_failed: "This computer couldn't save that setting. Try again."
+}
+
 /** The level a grant's role gives: `owner` is Full control. */
 export function levelOfRole(role: unknown): NetEngineAccountPhone['level'] {
   if (role === 'owner') return 'full'
@@ -243,7 +248,7 @@ export class EngineAccount {
       // Account access is off here: no setting to show.
       if (helperCode(error) === 'account_off') this.autoAllow = undefined
       this.changed()
-      throw accountError(error)
+      throw accountError(error, AUTO_ALLOW_TEXT)
     }
     this.changed()
     void this.reread()
@@ -432,9 +437,9 @@ export class EngineAccount {
 }
 
 /** A helper failure on an account answer or setting, in plain words; its code stays in `details.reason`. */
-function accountError(error: unknown): NetError {
+function accountError(error: unknown, overrides: Record<string, string> = {}): NetError {
   const code = helperCode(error)
-  const words = code ? ANSWER_TEXT[code] : undefined
+  const words = code ? (overrides[code] ?? ANSWER_TEXT[code]) : undefined
   if (!words) return error instanceof NetError ? error : new NetError('internal', "That didn't go through.")
   return new NetError(code === 'store_failed' ? 'internal' : 'bad_request', words, { details: { reason: code } })
 }
