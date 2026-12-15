@@ -19,11 +19,14 @@ export function newAccountPhoneAction(_phone: NetEngineAccountPhone): AccountPho
   return { kind: 'notify' }
 }
 
-const PLATFORM_NAMES: Record<string, string> = { android: 'Android phone', ios: 'iPhone' }
+const PLATFORM_NAMES = new Map([
+  ['android', 'Android phone'],
+  ['ios', 'iPhone']
+])
 
 /** What a phone's row calls it, from its platform. */
 export function accountPhoneName(platform: string): string {
-  return PLATFORM_NAMES[platform.trim().toLowerCase()] ?? 'Phone'
+  return PLATFORM_NAMES.get(platform.trim().toLowerCase()) ?? 'Phone'
 }
 
 /** The client apps in an `account.devices` reply (`{members: [{identity, kind, platform, endpoint}]}`). */

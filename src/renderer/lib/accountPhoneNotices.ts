@@ -30,10 +30,12 @@ export function tellAccountPhones(status: NetEngineStatus | undefined): void {
     const key = `${phone.id}@${phone.joinedAt}`
     if (asked.has(key)) continue
     asked.add(key)
+    // The answer is for the profile asked under: a window that switched meanwhile shows nothing.
+    const profile = useAppStore.getState().profileId
     void window.mousse.platformRequest
       .request<{ show?: boolean }>('netEngine.accountPhoneNotice.claim', { id: phone.id })
       .then((answer) => {
-        if (!answer?.show) return
+        if (!answer?.show || useAppStore.getState().profileId !== profile) return
         showToast({
           key: `account-phone-${phone.id}`,
           title: phone.name,
@@ -41,8 +43,22 @@ export function tellAccountPhones(status: NetEngineStatus | undefined): void {
           action: { label: 'Show', run: () => openSettingsSection('connections', 'devices-account-phones') }
         })
       })
-      .catch(() => undefined)
+      // A claim that did not go through (not connected, say) is asked again on a later status.
+      .catch(() => asked.delete(key))
   }
+}
+
+/** Reads `netEngine.status` and tells its new phones, if the window's profile is still the one read for. */
+function readAccountPhones(): void {
+  const platform = window.mousse?.platformRequest
+  if (!platform) return
+  const profile = useAppStore.getState().profileId
+  void platform
+    .request<NetEngineStatus>('netEngine.status', {})
+    .then((status) => {
+      if (useAppStore.getState().profileId === profile) tellAccountPhones(status)
+    })
+    .catch(() => undefined)
 }
 
 /** How long after networking's last change the window reads its status for new phones. */
@@ -53,19 +69,19 @@ export const ACCOUNT_PHONE_READ_MS = 1_000
  * `ACCOUNT_PHONE_READ_MS`) and tells about phones that joined, wherever the window is.
  */
 export function useAccountPhoneNotices(): void {
+  const profileId = useAppStore((state) => state.profileId)
+  const profileReady = useAppStore((state) => state.profileReady)
+  // Once the window's profile is active: a phone that joined while the window started is told too.
+  useEffect(() => {
+    if (profileReady) readAccountPhones()
+  }, [profileId, profileReady])
   useEffect(() => {
     const platform = window.mousse?.platformRequest
     if (!platform) return
     let timer: ReturnType<typeof setTimeout> | undefined
     const read = () => {
       timer = undefined
-      const profile = useAppStore.getState().profileId
-      void platform
-        .request<NetEngineStatus>('netEngine.status', {})
-        .then((status) => {
-          if (useAppStore.getState().profileId === profile) tellAccountPhones(status)
-        })
-        .catch(() => undefined)
+      readAccountPhones()
     }
     const off = window.mousse?.netEngine?.onChanged?.((change) => {
       if (change.profileId && change.profileId !== useAppStore.getState().profileId) return

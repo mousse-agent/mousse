@@ -20,8 +20,9 @@ vi.mock('../../src/renderer/components/ui/Toast', async (original) => ({
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
+const { useAppStore } = await import('../../src/renderer/stores/appStore')
 const { EngineDevicesSection } = await import('../../src/renderer/components/netEngine/EngineDevicesSection')
-const { forgetAccountPhoneNotices, useAccountPhoneNotices, ACCOUNT_PHONE_READ_MS } = await import(
+const { forgetAccountPhoneNotices, tellAccountPhones, useAccountPhoneNotices, ACCOUNT_PHONE_READ_MS } = await import(
   '../../src/renderer/lib/accountPhoneNotices'
 )
 
@@ -45,6 +46,8 @@ function status(account: NetEngineAccount | undefined, extra: Partial<NetEngineS
 let current: NetEngineStatus
 /** Phones whose notice the daemon already granted to a window (`netEngine.accountPhoneNotice.claim`). */
 let claimed: Set<string>
+/** When set, answers `netEngine.accountPhoneNotice.claim` instead (a held or failing claim). */
+let claim: (() => Promise<unknown>) | undefined
 const changed = new Set<(change: { profileId?: string }) => void>()
 let root: Root
 let host: HTMLElement
@@ -53,12 +56,15 @@ beforeEach(() => {
   toasts.length = 0
   forgetAccountPhoneNotices()
   claimed = new Set()
+  claim = undefined
+  useAppStore.setState({ profileId: 'prf_a', profileReady: true })
   ;(window as unknown as { mousse: unknown }).mousse = {
     platformRequest: {
       request: vi.fn(async (method: string, params: Record<string, unknown>) => {
         if (method === 'bridge.nodes') return { nodes: [] }
         if (method === 'net.status') return { enabled: false }
         if (method === 'netEngine.accountPhoneNotice.claim') {
+          if (claim) return claim()
           const id = params.id as string
           const show = !claimed.has(id)
           claimed.add(id)
@@ -195,5 +201,49 @@ describe('the new-phone notice, app-wide', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+})
+
+describe('the new-phone notice, edge cases', () => {
+  const joined = { ...IPHONE, joinedAt: Date.now() }
+  const withJoined = () => status({ state: 'active', phones: [ANDROID, joined] })
+
+  it('shows nothing when the window switched profile while the claim was pending', async () => {
+    let answer!: (value: unknown) => void
+    claim = () => new Promise((resolve) => (answer = resolve))
+    tellAccountPhones(withJoined())
+    useAppStore.setState({ profileId: 'prf_b' })
+    answer({ show: true })
+    await flush()
+    expect(toasts).toHaveLength(0)
+  })
+
+  it('asks again after a claim that failed, and only once after one that went through', async () => {
+    claim = () => Promise.reject(new Error('Not connected'))
+    tellAccountPhones(withJoined())
+    await flush()
+    expect(toasts).toHaveLength(0)
+    claim = undefined
+    tellAccountPhones(withJoined())
+    await flush()
+    expect(toasts).toHaveLength(1)
+    tellAccountPhones(withJoined())
+    await flush()
+    expect(toasts).toHaveLength(1)
+  })
+
+  it('reads once when the window\'s profile becomes active, with no change event', async () => {
+    function Shell() {
+      useAccountPhoneNotices()
+      return null
+    }
+    useAppStore.setState({ profileId: 'prf_b', profileReady: false })
+    current = withJoined()
+    await act(async () => root.render(createElement(Shell)))
+    await flush()
+    expect(toasts).toHaveLength(0)
+    await act(async () => useAppStore.setState({ profileReady: true }))
+    await flush()
+    expect(toasts.map((t) => t.title)).toEqual(['iPhone'])
   })
 })

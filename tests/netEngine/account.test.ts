@@ -4,9 +4,10 @@
  * new. The helper is stubbed at its app channel (`request`, `onEvent`, `features`); the shapes are the helper's at
  * mousse-net bbfe6fd (`crates/mousse-helper/src/plus/account.rs`, `app/engine_ops.rs`).
  */
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { engineLimits } from '../../src/mms/netEngine/limits'
 import { NetError } from '../../src/shared/net'
-import { EngineAccount, newAccountPhoneAction } from '../../src/mms/netEngine/account'
+import { accountPhoneName, EngineAccount, newAccountPhoneAction } from '../../src/mms/netEngine/account'
 import { ENGINE_PLUS_VARIABLE, EnginePlus } from '../../src/mms/netEngine/plus'
 import type { EngineHelper } from '../../src/mms/netEngine/helper/connections'
 
@@ -77,17 +78,32 @@ describe('account phones at hello', () => {
     // A helper that says a state other than off is read whether or not it advertised the feature.
     ['signed out, not advertised', { 'account.status': { state: 'signed_out' }, 'account.devices': { members: [] } }, [], 'signed_out', true],
     // An older helper without the ops.
-    ['unknown op', { 'account.status': new NetError('bad_request', 'x', { details: { reason: 'unknown_op' } }) }, [], undefined, false]
+    ['unknown op', { 'account.status': new NetError('bad_request', 'x', { details: { helper: 'unknown_op' } }) }, [], undefined, false]
   ])('%s', async (_case, replies, features, state, readDevices) => {
-    const h = helper(replies as Record<string, Json | Error>, features)
-    const account = new EngineAccount(() => undefined)
-    account.attach(h.stub)
-    await settle()
-    expect(account.view().account?.state).toBe(state)
-    expect(h.requests.includes('account.devices')).toBe(readDevices)
-    expect(h.requests.filter((op) => op === 'account.status')).toHaveLength(1)
+    vi.useFakeTimers()
+    try {
+      const h = helper(replies as Record<string, Json | Error>, features)
+      const account = new EngineAccount(() => undefined)
+      account.attach(h.stub)
+      // Past the retry delay: a helper without the ops is asked once, not again.
+      await vi.advanceTimersByTimeAsync(engineLimits().plusReadRetryMs * (engineLimits().plusReadTries + 1))
+      checkRead(account, h, state, readDevices)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('names a phone from its own platforms only, never from inherited keys', () => {
+    expect(accountPhoneName('Android')).toBe('Android phone')
+    for (const odd of ['__proto__', 'constructor', 'toString', 'hasOwnProperty', '', 'windows']) expect(accountPhoneName(odd)).toBe('Phone')
   })
 })
+
+function checkRead(account: EngineAccount, h: ReturnType<typeof helper>, state: string | undefined, readDevices: boolean) {
+  expect(account.view().account?.state).toBe(state)
+  expect(h.requests.includes('account.devices')).toBe(readDevices)
+  expect(h.requests.filter((op) => op === 'account.status')).toHaveLength(1)
+}
 
 describe('a phone that joins', () => {
   it('is new only after the first read, once, and goes through the one decision', async () => {
