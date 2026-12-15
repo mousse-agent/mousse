@@ -942,3 +942,8 @@
 .engine-allow-block {
   margin-right: auto;
 }
+
+/* An answer that failed after its phone's card was gone: kept on the group until dismissed. */
+.engine-account-notice-text {
+  color: var(--error, #e79090);
+}

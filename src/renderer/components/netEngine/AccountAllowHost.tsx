@@ -4,6 +4,7 @@ import type { NetEngineAccountApproval } from '../../../shared/netEngine/local'
 import { errorText } from '../devices/useDaemonCall'
 import { showToast } from '../ui/Toast'
 import { Modal } from '../ui/Modal'
+import { addAccountAnswerNotice } from './accountAnswerNotices'
 import { accountQuestion } from './accountPhones'
 import { AllowPrompt } from './AllowPrompt'
 import { useEngineStatus } from './useEngineStatus'
@@ -36,6 +37,8 @@ export function AccountAllowHost() {
   // An error whose card is gone stays as a notice: never an actionable card for an ended request.
   useEffect(() => {
     if (!gone || !error) return
+    // Kept in Phones on your account until dismissed (a toast alone can be pushed out by newer ones).
+    addAccountAnswerNotice(error)
     showToast({ key: `account-answer-${error.request}`, tone: 'error', title: error.name, message: error.text, durationMs: Infinity })
     setError(undefined)
   }, [gone, error])

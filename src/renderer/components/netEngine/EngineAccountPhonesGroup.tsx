@@ -9,6 +9,7 @@ import { errorText } from '../devices/useDaemonCall'
 import { SettingsGroup, SettingsRow, Switch } from '../settings/SettingsRow'
 import { Modal } from '../ui/Modal'
 import { defaultLevel, LevelPicker } from './AllowPrompt'
+import { dismissAccountAnswerNotice, useAccountAnswerNotices } from './accountAnswerNotices'
 
 /** The row's second line: platform, its level here or that it waits for Allow, and when it was last seen. */
 function phoneLine(phone: NetEngineAccountPhone, now: number): string {
@@ -44,6 +45,7 @@ export function EngineAccountPhonesGroup({ status, read }: { status: NetEngineSt
   const account = accountPhonesShown(status)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const notices = useAccountAnswerNotices((state) => state.notices)
   const [picking, setPicking] = useState<AccessPresetFields>()
   /** A failed Turn on, shown in its dialog. */
   const [pickError, setPickError] = useState('')
@@ -127,6 +129,19 @@ export function EngineAccountPhonesGroup({ status, read }: { status: NetEngineSt
           {error}
         </p>
       )}
+      {notices.map((notice) => (
+        <SettingsRow
+          key={notice.request}
+          className="engine-account-notice"
+          title={notice.name}
+          description={<span role="alert" className="engine-account-notice-text">{notice.text}</span>}
+          control={
+            <button type="button" className="settings-btn" onClick={() => dismissAccountAnswerNotice(notice.request)}>
+              Dismiss
+            </button>
+          }
+        />
+      ))}
       {picking && (
         <Modal
           open
