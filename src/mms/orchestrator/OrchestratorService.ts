@@ -18671,6 +18671,8 @@ export class OrchestratorService extends EventEmitter {
         // A branch forked for this very turn holds the parent's history: it stays trusted even when
         // planning failed after it was made.
         ...(planning.failed && !planning.nativeFork ? { handoffUnplanned: true } : {}),
+        // An incognito chat's session is kept in memory only, where the runtime can.
+        ...(this.isIncognito(session.threadId) ? { persist: false as const } : {}),
         signal: turn.abort.signal
       }
       // Every drain is remembered under its own token until the provider has accepted the text, so a drain

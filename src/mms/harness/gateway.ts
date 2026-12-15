@@ -325,6 +325,11 @@ export interface HarnessGateway {
    * (a runtime compaction whose result Mousse did not take).
    */
   forgetConversation(request: { threadId: string; instanceId: string }): void
+  /**
+   * The thread was deleted for good (issue #683): every configured instance forgets it and removes what its agent kept
+   * of the sessions `refs` name (`DriverRuntime.forgetThread`). Throws, naming each instance, when one could not.
+   */
+  forgetDeletedThread?(threadId: string, refs: readonly ProviderRef[]): Promise<void>
   /** A turn on `instanceId` is being set up: its runtime starts what the turn will need (`DriverRuntime.warm`). */
   warm(instanceId: string, threadId?: string): void
   /** Where runtimes with live processes per thread report (every instance's, now and later). */
@@ -2474,6 +2479,46 @@ export class Harness implements HarnessGateway {
 
   forgetConversation(request: { threadId: string; instanceId: string }): void {
     this.recordOrUndefined(request.instanceId)?.runtime.forgetConversation?.(request.threadId)
+  }
+
+  /**
+   * Every configured instance, also one turned off: the thread may have run on any, and each runtime keeps its own record
+   * of the thread's session (a turned-off one too). Each is given the session ids recorded for its runs (`refs`; a ref from
+   * before instances is mapped by its provider). An instance whose runtime cannot be built is skipped, said once if it had
+   * sessions of the thread: nothing here can find them.
+   */
+  async forgetDeletedThread(threadId: string, refs: readonly ProviderRef[]): Promise<void> {
+    const sessions = new Map<string, Set<string>>()
+    for (const ref of refs) {
+      if (!ref.sessionId) continue
+      let instanceId = ref.instanceId
+      if (!instanceId) {
+        try { instanceId = this.instanceMap.instanceIdOf({ llmProvider: ref.provider }) } catch { continue }
+      }
+      if (!instanceId) continue
+      const ids = sessions.get(instanceId) ?? new Set<string>()
+      ids.add(ref.sessionId)
+      sessions.set(instanceId, ids)
+    }
+    const left: string[] = []
+    let code: string | undefined
+    for (const instanceId of Object.keys(this.instanceMap.list())) {
+      const ids = [...(sessions.get(instanceId) ?? [])]
+      const runtime = this.recordOrUndefined(instanceId)?.runtime
+      if (!runtime) {
+        if (ids.length) console.warn('the sessions of a deleted thread on a provider entry that cannot start were left', { instanceId, sessions: ids.length })
+        continue
+      }
+      try {
+        if (runtime.forgetThread) await runtime.forgetThread(threadId, ids)
+        else runtime.forgetConversation?.(threadId)
+      } catch (error) {
+        left.push(`${instanceId}: ${errorText(error)}`)
+        const failed = (error as { code?: unknown } | null)?.code
+        if (typeof failed === 'string' && /^E[A-Z]+$/.test(failed)) code ??= failed
+      }
+    }
+    if (left.length) throw Object.assign(new Error(`The agents' sessions of a deleted thread could not all be removed yet (${left.join('; ')}).`), code ? { code } : {})
   }
 
   warm(instanceId: string, threadId?: string): void {

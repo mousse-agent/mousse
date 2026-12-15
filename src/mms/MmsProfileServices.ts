@@ -221,6 +221,7 @@ import { UndoRetentionSweeper } from './actions/UndoRetentionSweeper'
 import { releaseThreadSnapshots } from './actions/SnapshotRefReleaseService'
 import { removeThreadAttachments } from './bridge/routed/threadFiles'
 import { forgetThreadText } from './run/forgetThreadText'
+import { threadSessionRefs } from './run/threadSessionRefs'
 import { PullRequestWatchService, type PullRequestWatchRead, type PullRequestWatchUpdate } from './git/PullRequestWatchService'
 import { ThreadEventTriggers } from './automations/threadEventTriggers'
 import { buildAutomationIndex, mergeRemoteAutomations } from './automations/AutomationIndex'
@@ -2521,6 +2522,11 @@ export class MmsProfileServices {
     })
     await remove('message text', () => this.runEngine.outbox.forgetThread(taskId))
     await remove('task results, notices and fork records', () => forgetThreadText(this.runEngine.store, taskId))
+    // What each agent kept of the sessions it ran the thread in, in its own folders (issue #683).
+    await remove('agent sessions', () => {
+      if (!this.harnessImpl) throw new Error('Providers are not ready yet')
+      return this.harnessImpl.forgetDeletedThread(taskId, threadSessionRefs(this.runEngine.store, taskId))
+    })
     return left
   }
 

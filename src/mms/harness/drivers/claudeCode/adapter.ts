@@ -243,6 +243,7 @@ export class ClaudeSubscriptionAdapter implements ProviderAdapter {
       history,
       ...(input.historyHandedOver ? { historyHandedOver: true } : {}),
       ...(input.handoffUnplanned ? { handoffUnplanned: true } : {}),
+      ...(input.persist === false ? { persist: false as const } : {}),
       onSession: ({ sessionId, promptId }) => {
         providerRef = { ...providerRef, sessionId, ...(promptId ? { nativeTurnId: promptId } : {}) }
         sink.providerRef(providerRef)

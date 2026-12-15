@@ -1,6 +1,6 @@
 import { EventEmitter, getEventListeners } from 'node:events'
 import { createInterface } from 'node:readline'
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { createServer } from 'node:http'
 import { join } from 'node:path'
@@ -651,7 +651,7 @@ describe('CodexProviderService options (managed Codex)', () => {
   type Turn = { status: 'completed' | 'failed'; error?: unknown }
 
   /** A server that runs turns: threads answer with `provider`, every turn ends as `turn` says. */
-  function turnServer(options: { provider?: (method: string) => string; turn?: () => Turn | null; compact?: () => Turn | 'unknown'; resume?: 'missing' | 'another'; beforeOpen?: (message: Message) => boolean; account?: (launchIndex: number) => Reply; authStatus?: (launchIndex: number) => Reply; authStore?: string | ((launch: number) => string); unsubscribe?: (message: Message) => Reply | undefined } = {}) {
+  function turnServer(options: { provider?: (method: string) => string; turn?: () => Turn | null; compact?: () => Turn | 'unknown'; resume?: 'missing' | 'another'; beforeOpen?: (message: Message) => boolean; account?: (launchIndex: number) => Reply; authStatus?: (launchIndex: number) => Reply; authStore?: string | ((launch: number) => string); unsubscribe?: (message: Message) => Reply | undefined; other?: (message: Message) => Reply | undefined } = {}) {
     let threads = 0
     const server = scriptedServer((message, launchIndex) => {
       const method = message.method!
@@ -687,7 +687,7 @@ describe('CodexProviderService options (managed Codex)', () => {
       }
       if (method === 'thread/unsubscribe' && options.unsubscribe) return options.unsubscribe(message)
       if (method === 'thread/list') return { error: { code: -32601, message: 'unknown method' } }
-      return { result: {} }
+      return options.other?.(message) ?? { result: {} }
     })
     return { ...server, requests: (method: string) => server.messages.filter((message) => message.method === method) }
   }
@@ -708,6 +708,39 @@ describe('CodexProviderService options (managed Codex)', () => {
 
   const chat = (service: CodexProviderService, patch: Record<string, unknown> = {}) =>
     service.chat({ threadId: 't', cwd: home, model: 'gpt-x', prompt: 'hi', onText: () => {}, ...patch })
+
+  it('starts an incognito chat\'s Codex thread ephemeral, kept in Codex\'s memory only; an ordinary one is not', async () => {
+    const server = turnServer({ provider: () => MANAGED })
+    const service = managed(server)
+    await chat(service, { persist: false })
+    await chat(service, { threadId: 'u' })
+    expect(server.requests('thread/start').map((message) => (message.params as { ephemeral?: boolean }).ephemeral)).toEqual([true, undefined])
+  })
+
+  it('asks Codex to delete each Codex thread a deleted thread ran on, and forgets it; another thread\'s stays', async () => {
+    const server = turnServer({ provider: () => MANAGED })
+    const service = managed(server)
+    await chat(service)
+    await chat(service, { threadId: 'u' })
+    await service.forgetThread('t', ['thr-earlier'])
+    expect(server.requests('thread/delete').map((message) => (message.params as { threadId: string }).threadId).sort()).toEqual(['thr-1', 'thr-earlier'])
+    // Forgotten: its next turn starts a new Codex thread; the other thread's is still resumed.
+    await chat(service, { history: 'h' })
+    expect(server.requests('thread/start')).toHaveLength(3)
+  })
+
+  it('removes the session files of a deleted thread itself when its Codex cannot delete threads', async () => {
+    const server = turnServer({ provider: () => MANAGED, other: (message) => (message.method === 'thread/delete' ? { error: { code: -32601, message: 'unknown method' } } : undefined) })
+    const service = managed(server)
+    await chat(service)
+    const day = join(service.codexHome(), 'sessions', '2026', '12', '15')
+    mkdirSync(day, { recursive: true })
+    writeFileSync(join(day, 'rollout-2026-12-15T10-00-00-thr-1.jsonl'), 'what the person wrote')
+    writeFileSync(join(day, 'rollout-2026-12-15T10-00-01-thr-9.jsonl'), 'what the person wrote')
+    await service.forgetThread('t', [])
+    expect(server.requests('thread/delete')).toHaveLength(1)
+    expect(readdirSync(day)).toEqual(['rollout-2026-12-15T10-00-01-thr-9.jsonl'])
+  })
 
   /** Start, then fork (another MCP token on the loaded thread), then resume (a new process). */
   async function allRoutes(service: CodexProviderService, server: ReturnType<typeof turnServer>): Promise<void> {

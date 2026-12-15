@@ -118,6 +118,7 @@ import { harnessAppError } from '../../../../shared/harness/types'
 import { prepareSteerImages, type PrepareImages } from '../../steerImages'
 import { QUESTIONS_REFUSED_MESSAGE } from '../../acp/permissions'
 import { ensureThreadWorkspace, threadWorkspaceFolder } from '../../threadWorkspace'
+import { removeCodexRollouts, SESSION_ID } from '../../sessionFiles'
 
 export const CODEX_PROVIDER_ID = 'codex'
 /** How long a live `account/read` result stands before it is checked again. */
@@ -543,6 +544,17 @@ export const CODEX_STOP_KILL_AFTER_MS = 3_000
 /** `stopAll`: after the tree kill, how long the exit may take before the stop fails. */
 export const CODEX_STOP_EXIT_DEADLINE_MS = 5_000
 
+/** How long deleting a thread's sessions waits for Codex to start before their files go without it. */
+const CODEX_DELETE_CONNECT_MS = 15_000
+
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`Codex did not start within ${ms / 1000} s`)), ms)
+    timer.unref?.()
+    promise.then((value) => { clearTimeout(timer); resolve(value) }, (error: unknown) => { clearTimeout(timer); reject(error) })
+  })
+}
+
 function missingCodexThread(error: unknown): boolean {
   return error instanceof CodexRpcError && error.code === -32600 && /^(?:no rollout found for thread id\b|thread not found:)/i.test(error.message)
 }
@@ -675,6 +687,12 @@ export type CodexChatInput = {
   history?: string
   images?: ChatImageAttachment[]
   signal?: AbortSignal
+  /**
+   * An incognito chat's turn (`TurnInput.persist`): a new Codex thread is ephemeral, kept by the app-server in memory
+   * and never written to its session files or its thread records. Once the app-server lets it go, the next turn starts
+   * a new one with the history in the prompt (`missingCodexThread`).
+   */
+  persist?: false
   /**
    * The thread's permission mode for this turn; absent reads as the default (`accept_edits`). It
    * sets Codex's approval policy and sandbox (`codexTurnPolicy`) and decides which approvals Mousse
@@ -2557,6 +2575,46 @@ export class CodexProviderService {
   }
 
   /**
+   * The thread was deleted for good (`DriverRuntime.forgetThread`): the Codex threads it ran on (`codexThreadIds`, with
+   * the one saved here) are deleted, and Mousse forgets its own. Codex deletes each itself (`thread/delete`: its session
+   * file and its own records of it). A Codex that cannot be started here, or one too old for that, leaves only its
+   * session files to go, from this service's Codex home (`removeCodexRollouts`); its own records of them stay. A failure
+   * that can clear (a file in use) throws, so the delete tries again.
+   */
+  async forgetThread(threadId: string, codexThreadIds: readonly string[]): Promise<void> {
+    const ids = new Set(codexThreadIds.filter((id) => SESSION_ID.test(id)))
+    const saved = this.settings.threads?.[threadId]
+    if (saved && SESSION_ID.test(saved.codexThreadId)) ids.add(saved.codexThreadId)
+    let conn: CodexConnection | undefined
+    if (ids.size) {
+      try {
+        conn = await withTimeout(this.connection(), CODEX_DELETE_CONNECT_MS)
+      } catch (error) {
+        console.warn('[codex] Codex could not be started to delete a deleted thread\'s sessions; their files go without it', { error: error instanceof Error ? error.message : String(error) })
+      }
+    }
+    const byPath: string[] = []
+    for (const id of ids) {
+      if (!conn) {
+        byPath.push(id)
+        continue
+      }
+      try {
+        if (this.loaded.has(id)) await this.unloadThread(conn, id).catch(() => undefined)
+        await conn.request('thread/delete', { threadId: id })
+      } catch (error) {
+        // Gone already: nothing is left of it.
+        if (missingCodexThread(error)) continue
+        // A Codex without `thread/delete`.
+        if (error instanceof CodexRpcError && error.code === -32601) byPath.push(id)
+        else throw error
+      }
+    }
+    await removeCodexRollouts(this.codexHome(), byPath)
+    this.forgetConversation(threadId)
+  }
+
+  /**
    * `/compact`: Codex's own compaction (`thread/compact/start`) of the thread's saved Codex thread, outside a
    * turn. False when no saved thread holds this history (the next turn starts a new one anyway) or this
    * Codex has no compaction, so the caller compacts Mousse's copy instead. The thread keeps its
@@ -4257,7 +4315,9 @@ export class CodexProviderService {
       // Pinned twice: the request field and the config layer above user and workspace config.
       modelProvider: this.modelProvider,
       config: { ...overrides, model_provider: this.modelProvider },
-      ...(input.developerInstructions ? { developerInstructions: input.developerInstructions } : {})
+      ...(input.developerInstructions ? { developerInstructions: input.developerInstructions } : {}),
+      // An incognito chat's Codex thread, and a fork of it, live in the app-server's memory only.
+      ...(input.persist === false ? { ephemeral: true } : {})
     }
     const saved = this.settings.threads?.[input.threadId]
     const resumable = saved && (saved.instanceId ?? CODEX_INSTANCE_ID) === (input.instanceId ?? CODEX_INSTANCE_ID) &&
