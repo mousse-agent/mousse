@@ -42,6 +42,23 @@
       "expiresAt": "2026-12-15T03:28:22.024Z"
     },
     {
+      "task": "feat/enrolled-group-chats",
+      "session": "Aeonix-4ff747",
+      "machine": "Aeonix",
+      "branch": "feat/enrolled-group-chats",
+      "paths": [
+        "src/main/ipc/registerGuiIpc.ts",
+        "src/preload/index.ts",
+        "src/renderer/App.tsx",
+        "src/renderer/stores/profileGroups.ts",
+        "src/shared/platform.ts",
+        "docs/group-chats.md",
+        "src/renderer/styles/groups.css"
+      ],
+      "claimedAt": "2026-12-15T17:32:59.980Z",
+      "expiresAt": "2026-12-15T19:32:59.980Z"
+    },
+    {
       "task": "feat/groups-mms",
       "session": "Aeonix-9bafec",
       "machine": "Aeonix",
