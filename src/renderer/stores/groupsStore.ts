@@ -49,8 +49,6 @@ export function orderedChannels(group: GroupSummary) {
 
 const denied = () => Object.assign(new Error(), { code: 'access_denied' })
 const stale = () => Object.assign(new Error(), { code: 'stale_revision' })
-const interrupted = (code?: string) =>
-  code === 'offline' || code === 'disconnected' || code === 'timeout'
 const codeOf = (error: unknown) => (error as { code?: string } | null)?.code
 
 function uniqueIds(ids: string[]) {
@@ -69,16 +67,13 @@ function checkSummary(group: GroupSummary) {
     throw new Error()
 }
 
-async function details(
-  api: GroupsAdapter,
+function checkDetails(
   summary: GroupSummary,
-  channelId: string
-): Promise<GroupView> {
+  channelId: string,
+  group: GroupInfo,
+  channel: ChannelInfo
+): GroupView {
   const { groupId, revision, myMemberId } = summary
-  const [group, channel] = await Promise.all([
-    api['groups.info']({ groupId }),
-    api['groups.channels.info']({ groupId, channelId })
-  ])
   if (
     group.groupId !== groupId ||
     channel.groupId !== groupId ||
@@ -270,6 +265,11 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
     const port = api,
       token = ++read
     const current = () => token === read && target === (get().target ?? pendingTarget)
+    const interrupted = (code?: string) =>
+      code === 'offline' ||
+      code === 'disconnected' ||
+      code === 'timeout' ||
+      (!code && (!get().online || !port.online()))
     function failedRead(restore: boolean) {
       pendingTarget = restore && current() ? target : null
       navigation++
@@ -308,9 +308,7 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
         const code = codeOf(error)
         const transportFailed = listing === token
         listing = undefined
-        failedRead(
-          transportFailed && (interrupted(code) || (!code && (!get().online || !port.online())))
-        )
+        failedRead(transportFailed && interrupted(code))
         return
       }
     }
@@ -328,16 +326,23 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
       target = { groupId, channelId: channel.channelId }
       redirect(target, groups)
     }
+    let readingDetails = true
     try {
-      const view = await details(port, group, channel.channelId)
+      const [info, detail] = await Promise.all([
+        port['groups.info']({ groupId }),
+        port['groups.channels.info']({ groupId, channelId: channel.channelId })
+      ])
       if (!current()) return
+      // Only a rejected read can be a disconnect. Invalid data always closes the view.
+      readingDetails = false
+      const view = checkDetails(group, channel.channelId, info, detail)
       prefs().last.set(group.groupId, channel.channelId)
       pendingTarget = null
       set({ target, view })
     } catch (error) {
       if (!current()) return
       const code = codeOf(error)
-      if (interrupted(code)) return failedRead(true)
+      if (readingDetails && interrupted(code)) return failedRead(true)
       set({ view: null, panel: null })
       if (retry && (code === 'stale_revision' || code === 'revision_conflict'))
         return load(target, true, false)
@@ -457,10 +462,11 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
       } catch (error) {
         if (owner !== navigation) return
         const code = codeOf(error)
-        // A list-only reload would cancel the refresh that is already
-        // checking membership and selecting an authorized fallback.
-        if ((code === 'access_denied' || code === 'forbidden') && listing === read) {
-          set({ panel: null, error: 'Could not save changes.' })
+        if (code === 'access_denied' || code === 'forbidden') {
+          // A pending list will request fresh details. Otherwise restart the
+          // read so even a successful pre-denial response cannot restore access.
+          set({ groups: [], view: null, panel: null, error: 'Could not save changes.' })
+          if (listing !== read) await load(get().target, true)
           return
         }
         if (code === 'revision_conflict' || code === 'stale_revision') {

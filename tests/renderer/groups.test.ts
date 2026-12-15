@@ -72,14 +72,17 @@ it.each(['retained', 'revoked', 'removed'])(
 )
 
 it.each([
-  ['groups.channels.info', 'design'],
-  ['groups.info', 'general']
-] as const)('revalidates after %s loses the link while restoring %s', async (method, expected) => {
+  ['groups.channels.info', 'design', 'coded'],
+  ['groups.info', 'general', 'coded'],
+  ['groups.channels.info', 'design', 'plain'],
+  ['groups.info', 'general', 'plain']
+] as const)('retries %s for #%s after a %s offline error', async (method, expected, kind) => {
   const api = await disconnected()
   const channels = api.group.channels
   if (expected === 'general') api.group.channels = channels.filter((c) => c.isGeneral)
   const drop = async (): Promise<never> => {
     api.online = () => false
+    if (kind === 'plain') throw new Error('Lost link during detail')
     throw { code: 'offline' }
   }
   vi.spyOn(api, method).mockImplementationOnce(drop)
@@ -218,6 +221,72 @@ it.each(['revoked channel', 'removed Group', 'cancelled view'])(
     expect(state().busy).toBe(false)
   }
 )
+
+it.each(['late denial', 'late success', 'removed Group', 'same channel'])(
+  'rechecks access when a write is denied during a detail read (%s)',
+  async (mode) => {
+    const api = atlas()
+    state().activate('detail-denial')
+    await state().connect('detail-denial', api)
+    await state().open('atlas', 'design', 'channel')
+    const write = Promise.withResolvers<never>()
+    api['groups.channels.posting'] = () => write.promise
+    const saving = state().save(state().view!, { kind: 'posting', adminsOnly: true })
+
+    const started = Promise.withResolvers<void>()
+    const held = Promise.withResolvers<void>()
+    const read = api['groups.channels.info']
+    vi.spyOn(api, 'groups.channels.info').mockImplementationOnce(async (input) => {
+      const snapshot = await read(input)
+      started.resolve()
+      await held.promise
+      if (mode === 'late denial') throw { code: 'access_denied' }
+      return snapshot
+    })
+    const refreshing = state().refresh()
+    await started.promise
+    api.group.revision = '45'
+    if (mode === 'removed Group') api['groups.list'] = async () => ({ groups: [api.other] })
+    else if (mode !== 'same channel')
+      api.group.channels = api.group.channels.filter((c) => c.isGeneral)
+    write.reject({ code: 'access_denied' })
+    await saving
+    const recovered = state().view
+    held.resolve()
+    await refreshing
+    expect(state().view).toBe(recovered)
+    expect(state()).toMatchObject({ busy: false, panel: null })
+    if (mode === 'removed Group') {
+      expect(state().target).toBeNull()
+      expect(recovered).toBeNull()
+    } else {
+      expect(recovered?.channel).toMatchObject({
+        groupId: 'atlas',
+        channelId: mode === 'same channel' ? 'design' : 'general',
+        revision: '45'
+      })
+    }
+  }
+)
+
+it('revalidates a denied edit without a refresh and keeps a still-readable channel', async () => {
+  const api = atlas()
+  state().activate('denied-edit')
+  await state().connect('denied-edit', api)
+  await state().open('atlas', 'design', 'channel')
+  api['groups.channels.posting'] = async () => {
+    api.group.revision = '44'
+    throw { code: 'forbidden' }
+  }
+  await state().save(state().view!, { kind: 'posting', adminsOnly: true })
+  expect(state().view?.channel).toMatchObject({
+    channelId: 'design',
+    revision: '44',
+    adminsOnly: false
+  })
+  expect(state()).toMatchObject({ busy: false, panel: null })
+  expect(state().error).toBeTruthy()
+})
 
 it.each(['list', 'details'])(
   'ignores a denied write after %s has redirected to general',
