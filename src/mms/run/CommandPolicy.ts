@@ -28,8 +28,8 @@ export function steerStrategy(caps: ProviderCapabilities, run: RunRecord | null)
  * What a drain of pending steers would do now (docs/design/steer-and-interruptions.md §2.2):
  * - `cut`: end the provider's current reply now and continue the turn with the text;
  * - `native`: the provider's own steer, or the next provider turn of the same run at a boundary;
- * - `hold`: take nothing; the steers stay pending (an agent's steer or a notice until a foreground tool has its
- *   result, anything during a compaction).
+ * - `hold`: take nothing; the steers stay pending until every foreground tool has its result (and a compaction has
+ *   ended), or until Send now or the hold's limit.
  */
 export type SteerDelivery = 'cut' | 'native' | 'hold'
 
@@ -52,15 +52,30 @@ export interface SteerTurnFacts {
   forced: boolean
   /** The provider compacts the turn's context: nothing goes in until it ends (a steer never stops a compaction). */
   compacting?: boolean
+  /** The steer has been held for `STEER_HOLD_LIMIT_MS`: it goes in now, as Send now would. */
+  expired?: boolean
 }
 
 /**
- * How pending steers reach a live turn.
- * - A person's steer goes in now: it cuts whatever the turn does (the model writing or thinking, a running command),
- *   and the adapter stops a running tool so the turn goes on with the steer at once. It waits only for a compaction,
- *   which a steer never stops, unless the person sent it now. At the provider's own turn end it goes in natively.
- * - An agent's steer or a subagent notice never ends a command: it follows the provider's `steer` capability and, on an
- *   `interrupt_restart` provider, waits for a foreground tool's result (and the release window after it).
+ * How long a steer waits for the turn's tool calls at most (`SteerHold`). Past it, the steer goes in as Send now would:
+ * the adapter stops the calls it waits for, and the model is told they were stopped, not declined. Only a call that
+ * hangs reaches it: Claude Code ends a command after 10 minutes at most, and a call a person is asked about, a wait
+ * (`thread_wait`), a subagent and a background call never hold.
+ */
+export const STEER_HOLD_LIMIT_MS = 30 * 60_000
+
+/**
+ * How pending steers reach a live turn. No steer cancels a tool call: a call the model has written (announced, waiting
+ * for its permission check or dispatch, or running) ends with its own result, and the steer goes in after it.
+ * - A person's steer waits for every foreground tool's result (and, on a `start` provider, the release window after
+ *   it), and for a compaction. Otherwise it cuts in at once (the model writing or thinking); at the provider's own turn
+ *   end it goes in natively. Send now (`forced`) is the person's way to cut in during a call: the adapter stops the
+ *   call, and the model is told why.
+ * - An agent's steer or a subagent notice follows the provider's `steer` capability: a `native` provider takes it at
+ *   its next step by itself; on an `interrupt_restart` provider it waits as a person's does. It is never forced.
+ * - A call a person is asked about does not hold (`SteerHold`): the steer goes in and answers it.
+ * - A steer held for `STEER_HOLD_LIMIT_MS` (`expired`) goes in as Send now would, so a call that never ends cannot keep
+ *   it out for good.
  * A provider at `steerBoundary: 'none'` has not adopted the hold: a person's steer cuts, anything else follows the
  * capability.
  */
@@ -69,19 +84,16 @@ export function steerDelivery(caps: Pick<ProviderCapabilities, 'steer' | 'steerB
   // Caps saved before the key existed read as `none`.
   const boundary: SteerBoundary = caps.steerBoundary ?? 'none'
   if (boundary === 'none') return steer.person ? 'cut' : capability
-  if (steer.person) {
-    if (turn.forced) return 'cut'
-    if (turn.compacting) return 'hold'
-    return turn.atBoundary && turn.foreground === 0 ? 'native' : 'cut'
-  }
+  if (turn.expired) return turn.atBoundary && turn.foreground === 0 ? 'native' : 'cut'
+  if (steer.person && turn.forced) return 'cut'
   // A `native` provider takes an agent's steer at its next step by itself: it waits for the tool.
-  if (caps.steer === 'native') return 'native'
+  if (!steer.person && caps.steer === 'native') return 'native'
   if (turn.compacting || turn.foreground > 0 || turn.releaseOpen) return 'hold'
   // Strict release keeps a steer that is already held held until the provider's turn ends. On an
   // `announce` provider every tool is known before it runs, so there is nothing to wait out.
   if (turn.strict && turn.held && boundary === 'start' && !turn.atBoundary) return 'hold'
   if (turn.atBoundary) return 'native'
-  return capability
+  return steer.person ? 'cut' : capability
 }
 
 /**

@@ -1,6 +1,6 @@
 import type { HarnessCaps } from '../../shared/harness/types'
 import type { HeldSteer } from '../../shared/types'
-import { STEER_SETTLE_MS, steerDelivery, type SteerDelivery } from '../run/CommandPolicy'
+import { STEER_HOLD_LIMIT_MS, STEER_SETTLE_MS, steerDelivery, type SteerDelivery } from '../run/CommandPolicy'
 import type { ForegroundTool } from '../run/transcript/TranscriptAssembler'
 
 /**
@@ -39,6 +39,8 @@ export interface SteerHoldOptions {
   strict: boolean
   /** The turn's foreground tools now, leaving out the calls a person is asked about. */
   foreground: (waitingOnPerson: ReadonlySet<string>) => ForegroundTool[]
+  /** The turn's open calls a cut would end (its foreground tools and its waits), leaving out those a person is asked about. */
+  openCalls?: (waitingOnPerson: ReadonlySet<string>) => ForegroundTool[]
   /**
    * One of the turn's own (root) calls asks the person a question no call reported (`awaiting`): Mousse asks it for
    * its own tools (`question_ask`, a quick action's or a relayed tool's approval). Like a reported one, it means the turn
@@ -52,6 +54,8 @@ export interface SteerHoldOptions {
    * its end (a bot's turn sets it, so a note never waits for the whole dispatch).
    */
   compactionLimitMs?: number
+  /** How long a steer waits for the turn's calls at most (`STEER_HOLD_LIMIT_MS`); past it, it goes in as Send now would. */
+  holdLimitMs?: number
   now?: () => number
 }
 
@@ -60,6 +64,8 @@ export interface SteerDecision {
   /** The hold a click was shown for: set while the decision is `hold`, and for a forced cut. */
   holdGeneration?: number
   forced: boolean
+  /** Why a forced cut stops the turn's calls: the person's Send now, or the hold's limit. */
+  forcedBy?: 'send_now' | 'limit'
   tools: ForegroundTool[]
 }
 
@@ -94,10 +100,14 @@ export class SteerHold {
   /** Drains made under a force: they may always cut. */
   private readonly forcedTokens = new Set<string>()
   private readonly settleMs: number
+  private readonly holdLimitMs: number
   private readonly now: () => number
+  /** When the steers held now began to wait (kept across a hand-back of the same steers), for `holdLimitMs`. */
+  private waitingSince: number | undefined
 
   constructor(private readonly options: SteerHoldOptions) {
     this.settleMs = options.settleMs ?? STEER_SETTLE_MS
+    this.holdLimitMs = options.holdLimitMs ?? STEER_HOLD_LIMIT_MS
     this.now = options.now ?? Date.now
   }
 
@@ -156,6 +166,11 @@ export class SteerHold {
   private compactionHolds(): boolean {
     const limit = this.options.compactionLimitMs
     return this.compactingNow && (limit === undefined || this.now() - (this.compactingSince ?? 0) < limit)
+  }
+
+  /** The turn's open calls a cut would end now (`steerCutNote`). */
+  openCalls(): ForegroundTool[] {
+    return this.options.openCalls?.(this.waitingOnPerson) ?? []
   }
 
   /** The window after the last foreground tool's result is still open (`start` providers only). */
@@ -242,6 +257,8 @@ export class SteerHold {
     // The turn waits for a person's answer and no other tool runs: nothing can start until they answer, so neither the
     // window nor strict release keeps the steer back. It cuts, and answers the ask (§2.1).
     const asking = this.askingOnly(tools)
+    // Held for the limit: it goes in as Send now would, so a call that never ends cannot keep it out for good.
+    const expired = this.adopted && this.heldKeys !== undefined && this.waitingSince !== undefined && this.now() - this.waitingSince >= this.holdLimitMs
     const delivery = steerDelivery(this.options.caps, {
       foreground: tools.length,
       releaseOpen: this.adopted && !asking && this.releaseOpen(),
@@ -249,13 +266,20 @@ export class SteerHold {
       held: this.heldKeys !== undefined && !asking,
       atBoundary: this.atBoundary,
       forced,
-      compacting: this.adopted && this.compactionHolds()
+      compacting: this.adopted && this.compactionHolds(),
+      expired
     }, { person: pending.person })
-    // A person's steer that cuts in is sent now, as Send now does: the adapter stops the tool the turn runs, so the turn
-    // goes on with the steer at once rather than after the command (an immediate message waits for a running command on
-    // Claude Code). The check at dispatch lets it through.
-    const sentNow = this.adopted && pending.person && delivery === 'cut'
-    return { delivery, forced: sentNow || (forced && delivery === 'cut'), tools, ...(delivery === 'hold' || forced ? { holdGeneration: this.generation } : {}) }
+    // Only Send now and the limit stop a call: any other cut goes in once no call runs, and the adapter's check right
+    // before it (`mayCut`) keeps it back from a call announced meanwhile.
+    const sentNow = forced && delivery === 'cut'
+    const limit = expired && delivery === 'cut'
+    return {
+      delivery,
+      forced: sentNow || limit,
+      ...(sentNow ? { forcedBy: 'send_now' as const } : limit ? { forcedBy: 'limit' as const } : {}),
+      tools,
+      ...(delivery === 'hold' || forced || limit ? { holdGeneration: this.generation } : {})
+    }
   }
 
   /**
@@ -266,6 +290,7 @@ export class SteerHold {
     if (!this.heldKeys) {
       const resumed = this.released && sameSet(this.released.keys, pending.keys)
       if (!resumed) this.generation++
+      if (!resumed || this.waitingSince === undefined) this.waitingSince = this.now()
       this.heldSince = new Date(this.now()).toISOString()
     } else if (!sameSet(this.heldKeys, pending.keys)) {
       this.generation++
@@ -305,6 +330,7 @@ export class SteerHold {
   clear(): void {
     this.heldKeys = undefined
     this.heldSince = undefined
+    this.waitingSince = undefined
     this.forcedGeneration = undefined
   }
 
@@ -320,4 +346,26 @@ export class SteerHold {
   private askingOnly(tools: ForegroundTool[]): boolean {
     return tools.length === 0 && (this.waitingOnPerson.size > 0 || this.options.asking?.() === true)
   }
+}
+
+/**
+ * What the model is told when a steer cuts in while some of the turn's calls are still open (`openCalls`): Send now or
+ * the hold's limit stopped them, or (a wait such as `thread_wait`, which never holds a steer) the cut may have. The
+ * runtime ends such a call with its own words ("The user doesn't want to take this action right now", "interrupted"),
+ * which read as a refusal: this says it was not one. Undefined when no call is open.
+ */
+export function steerCutNote(calls: ReadonlyArray<Pick<ForegroundTool, 'toolName'>>, forcedBy?: 'send_now' | 'limit'): string | undefined {
+  const names = [...new Set(calls.map((call) => call.toolName).filter(Boolean))]
+  if (names.length === 0) return undefined
+  const one = names.length === 1
+  const shown = names.length > 3 ? `${names.slice(0, 3).join(', ')} and ${names.length - 3} more` : names.join(', ')
+  const subject = `your ${one ? 'call' : 'calls'} ${shown}`
+  const it = one ? 'it' : 'them'
+  const why = forcedBy === 'send_now'
+    ? `This message was sent with Send now, so Mousse stopped ${subject} to deliver it at once.`
+    : forcedBy === 'limit'
+      ? `This message waited ${Math.round(STEER_HOLD_LIMIT_MS / 60_000)} minutes for ${subject}, so Mousse stopped ${it} to deliver it.`
+      : `This message arrived while ${subject} ${one ? 'was' : 'were'} still open, which may have stopped ${it}.`
+  const tail = `Nobody declined ${it}: a result saying the user doesn't want ${it}, or that ${one ? 'it was' : 'they were'} interrupted, means only that. Run ${it} again if ${one ? 'it is' : 'they are'} still needed.`
+  return `[Mousse: ${why} ${tail}]`
 }

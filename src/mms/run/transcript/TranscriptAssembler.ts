@@ -132,10 +132,14 @@ function shownToolName(message: ChatMessage): string {
 
 /** A subagent call (Claude's Task or Agent, Mousse's subagent tools) or a call that runs in the background. */
 function isBackgroundOrSubagent(message: ChatMessage): boolean {
+  return isNativeSubagentOrBackground(message) || subagentToolName(toolNameOf(message), message.toolCall?.input) !== null
+}
+
+/** A runtime's own subagent (Claude Code's `Agent`, a Codex helper) or a background call; not Mousse's subagent tools. */
+function isNativeSubagentOrBackground(message: ChatMessage): boolean {
   const activity = message.activity
   if (activity?.kind === 'subagent') return true
-  if (activity && 'background' in activity && activity.background === true) return true
-  return subagentToolName(toolNameOf(message), message.toolCall?.input) !== null
+  return Boolean(activity && 'background' in activity && activity.background === true)
 }
 
 /**
@@ -805,10 +809,32 @@ export class TranscriptAssembler {
     return !message || this.ownsForeground(message)
   }
 
-  /** The call is the turn's own foreground call: not excluded itself, and no subagent or background call above it. */
-  private ownsForeground(message: ChatMessage): boolean {
-    if (isBackgroundOrSubagent(message) && !message.activity?.notMovable) return false
-    if (isWaitTool(toolNameOf(message))) return false
+  /**
+   * The turn's own open calls a cut would end, by name: its foreground calls and the waits (`thread_wait`) that do not
+   * hold a steer. A steer that cuts in names them to the model, so a call ended by the cut never reads as declined.
+   */
+  openCalls(waitingOnPerson: ReadonlySet<string> = new Set(), asksPerson?: (toolName: string) => boolean): ForegroundTool[] {
+    const calls: ForegroundTool[] = []
+    for (const [callId, messageId] of this.state.activeToolCallMessageIds) {
+      // A call a person is asked about is answered by the steer: it is not stopped by it.
+      if (waitingOnPerson.has(callId)) continue
+      const message = this.hooks.getMessage(messageId)
+      if (!message || !this.ownsForeground(message, { waits: true })) continue
+      if (asksPerson?.(toolNameOf(message))) continue
+      calls.push({ callId, toolName: shownToolName(message) })
+    }
+    return calls
+  }
+
+  /**
+   * The call is the turn's own foreground call: not excluded itself, and no subagent or background call above it.
+   * Mousse's own subagent tools (`thread_create` with `kind: subagent`, `delegate_task`) are calls like any other: they
+   * return at once, and the runtime cancels one a steer cuts into. Only a native subagent (Claude Code's `Agent`, a
+   * Codex helper) or a background call is left out: it is moved to the background, or keeps running, when a steer goes in.
+   */
+  private ownsForeground(message: ChatMessage, opts: { waits?: boolean } = {}): boolean {
+    if (isNativeSubagentOrBackground(message) && !message.activity?.notMovable) return false
+    if (!opts.waits && isWaitTool(toolNameOf(message))) return false
     // A plan row (Codex's `turn/plan/updated`) stays open for the whole provider turn, and nothing runs in it.
     if (message.activity?.kind === 'plan') return false
     const seen = new Set<string>([message.id])

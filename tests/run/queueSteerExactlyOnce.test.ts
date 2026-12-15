@@ -1645,6 +1645,11 @@ class HoldingAdapter implements ProviderAdapter {
     }))
   }
 
+  /** The call's arguments, complete (a repeated start, as Claude Code's assistant message gives them). */
+  toolInput(callId: string, name: string, input: Record<string, unknown>): void {
+    this.emit((sink) => sink.tool({ kind: 'mcp_tool_call', phase: 'start', callId, title: name, summary: '', details: [], input }))
+  }
+
   toolDone(callId: string, name = 'Bash'): void {
     this.log.push(`result:${callId}`)
     this.emit((sink) => sink.tool({ kind: 'mcp_tool_result', phase: 'complete', callId, title: name, summary: '', details: [], response: 'ok' }))
@@ -1689,7 +1694,7 @@ class HoldingAdapter implements ProviderAdapter {
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
-describe('the hold: a person\'s steer goes in at once and waits only for a compaction; an agent\'s steer waits for a running tool; each goes in once', () => {
+describe('the hold: a steer never cancels a tool call; it waits for every call\'s result (and a compaction), and goes in once', () => {
   let home: string | undefined
   let previousHome: string | undefined
   const daemons: Phase6Daemon[] = []
@@ -1704,7 +1709,7 @@ describe('the hold: a person\'s steer goes in at once and waits only for a compa
     home = undefined
   })
 
-  const world = async (boundary: 'announce' | 'start' = 'announce', options: { strict?: boolean; settleMs?: number | null; release?: (instanceId: string, d: Phase6Daemon) => Promise<void> } = {}) => {
+  const world = async (boundary: 'announce' | 'start' = 'announce', options: { strict?: boolean; settleMs?: number | null; release?: (instanceId: string, d: Phase6Daemon) => Promise<void>; holdLimitMs?: number } = {}) => {
     home = mkdtempSync(join(tmpdir(), 'mousse-steer-hold-'))
     previousHome = process.env.MOUSSE_HOME
     process.env.MOUSSE_HOME = home
@@ -1712,6 +1717,7 @@ describe('the hold: a person\'s steer goes in at once and waits only for a compa
     const adapter = new HoldingAdapter(boundary, options.settleMs === undefined ? undefined : options.settleMs)
     const d = phase6Daemon(home, [adapter])
     daemons.push(d)
+    if (options.holdLimitMs !== undefined) (d.orch as unknown as { steerHoldLimitMs: number }).steerHoldLimitMs = options.holdLimitMs
     const project = d.projects.openProject(join(home, 'project'))
     const thread = d.store.createThread('Hold', project.id)
     d.orch.setThreadModelOverride(thread.id, MODEL)
@@ -1765,20 +1771,94 @@ describe('the hold: a person\'s steer goes in at once and waits only for a compa
 
   // -------- A person's steer --------
 
-  it('a person\'s steer during a running command goes in at once, forced, before the command\'s result: nothing is held, and no new turn runs', async () => {
+  it('a person\'s steer during a running command waits for its result: it is held, shown, and goes in once after it, in the same turn', async () => {
     const w = await world()
     w.adapter.toolStart('b1')
-    // Even a command that starts while the cut is on its way does not hold it back: the cut stops what runs.
-    w.adapter.beforeCut = () => w.adapter.toolStart('b2')
-    await w.steer('use pnpm')
-    await waitFor(() => w.delivered().length > 0, 'cut in')
-    expect(w.adapter.log).toEqual(['start:b1', 'start:b2', 'forced:use pnpm'])
-    expect(w.held()).toBeUndefined()
+    const id = await w.steer('use pnpm')
+    await waitFor(() => w.held() !== undefined, 'held')
+    expect(w.held()).toMatchObject({ waitsFor: 'Bash', detail: 'sleep 30 # b1', itemIds: [id], runId: w.runId })
+    await sleep(100)
+    expect(w.delivered()).toEqual([])
     w.adapter.toolDone('b1')
-    w.adapter.toolDone('b2')
+    await waitFor(() => w.delivered().length > 0, 'released')
+    expect(w.adapter.log).toEqual(['start:b1', 'result:b1', 'cut:use pnpm'])
+    expect(w.held()).toBeUndefined()
     await w.finish()
     expect(w.adapter.prompts).toEqual(['first'])
     expect(w.inContext('use pnpm')).toBe(1)
+  })
+
+  it('a command that starts between the drain and the cut keeps a person\'s steer held, and it goes in once that command ends', async () => {
+    const w = await world()
+    w.adapter.beforeCut = () => w.adapter.toolStart('b2')
+    await w.steer('use pnpm')
+    await waitFor(() => w.adapter.log.includes('held again:use pnpm'), 'handed back')
+    await waitFor(() => w.held() !== undefined, 'held')
+    expect(w.delivered()).toEqual([])
+    w.adapter.toolDone('b2')
+    await waitFor(() => w.delivered().length > 0, 'released')
+    expect(w.delivered()).toEqual(['cut:use pnpm'])
+    await w.finish()
+    expect(w.inContext('use pnpm')).toBe(1)
+  })
+
+  it('a person\'s steer waits for a Mousse subagent call (thread_create, kind subagent) from its announcement to its result', async () => {
+    const w = await world()
+    // Announced: the runtime has the call, its arguments still streaming.
+    w.adapter.toolStart('t1', 'mcp__mousse__thread_create', { toolName: 'mcp__mousse__thread_create', kind: 'generic' } as ActivityPatch)
+    await w.steer('Good night')
+    await waitFor(() => w.held() !== undefined, 'held at the announcement')
+    // Its arguments are complete: it starts a subagent, and still holds.
+    w.adapter.toolInput('t1', 'mcp__mousse__thread_create', { kind: 'subagent', title: 'Coordinator', prompt: 'coordinate' })
+    await sleep(100)
+    expect(w.delivered()).toEqual([])
+    expect(w.held()).toMatchObject({ itemIds: expect.any(Array) })
+    w.adapter.toolDone('t1', 'mcp__mousse__thread_create')
+    await waitFor(() => w.delivered().length > 0, 'released')
+    expect(w.delivered()).toEqual(['cut:Good night'])
+    await w.finish()
+  })
+
+  it('an agent\'s steer (a bot\'s owner message) waits for a Mousse subagent call too', async () => {
+    const w = await world()
+    w.adapter.toolStart('t1', 'mcp__mousse__thread_create', { toolName: 'mcp__mousse__thread_create', kind: 'generic' } as ActivityPatch)
+    w.adapter.toolInput('t1', 'mcp__mousse__thread_create', { kind: 'subagent', title: 'Coordinator', prompt: 'coordinate' })
+    w.agentSteer('Good night')
+    await waitFor(() => w.holding(), 'held')
+    await sleep(100)
+    expect(w.delivered()).toEqual([])
+    w.adapter.toolDone('t1', 'mcp__mousse__thread_create')
+    await waitFor(() => w.delivered().length > 0, 'released')
+    expect(w.delivered()).toEqual(['cut:Good night'])
+    await w.finish()
+  })
+
+  it('Send now during a command cuts in at once, and tells the model the command was stopped, not declined', async () => {
+    const w = await world()
+    w.adapter.toolStart('b1')
+    const id = await w.steer('stop that')
+    await waitFor(() => w.held() !== undefined, 'held')
+    const generation = w.held()!.holdGeneration
+    expect(w.held()!.itemIds).toEqual([id])
+    expect(await sendNow(w, { holdGeneration: generation })).toMatchObject({ status: 'accepted' })
+    await waitFor(() => w.delivered().length > 0, 'sent now')
+    expect(w.delivered()).toEqual([`forced:stop that${NL}${NL}[Mousse: This message was sent with Send now, so Mousse stopped your call Bash to deliver it at once. Nobody declined it: a result saying the user doesn't want it, or that it was interrupted, means only that. Run it again if it is still needed.]`])
+    // The note is only the model's: the saved message keeps the person's words.
+    expect(w.inContext('stop that')).toBe(1)
+    expect(w.inContext('Nobody declined')).toBe(0)
+    w.adapter.toolDone('b1')
+    await w.finish()
+  })
+
+  it('a steer held past the limit goes in as Send now would, and the model is told why the call stopped', async () => {
+    const w = await world('announce', { holdLimitMs: 300 })
+    w.adapter.toolStart('b1')
+    await w.steer('still there?')
+    await waitFor(() => w.held() !== undefined, 'held')
+    await waitFor(() => w.delivered().length > 0, 'past the limit', 5_000)
+    expect(w.delivered()).toEqual([expect.stringMatching(/^forced:still there\?\n\n\[Mousse: This message waited \d+ minutes for your call Bash, so Mousse stopped it to deliver it\. Nobody declined it/)])
+    w.adapter.toolDone('b1')
+    await w.finish()
   })
 
   it('while the model writes and no tool runs, a person\'s steer cuts in at once', async () => {
@@ -1786,8 +1866,18 @@ describe('the hold: a person\'s steer goes in at once and waits only for a compa
     w.adapter.writes('thinking out loud')
     await w.steer('stop and listen')
     await waitFor(() => w.delivered().length > 0, 'cut')
-    expect(w.delivered()).toEqual(['forced:stop and listen'])
+    expect(w.delivered()).toEqual(['cut:stop and listen'])
     expect(w.held()).toBeUndefined()
+    await w.finish()
+  })
+
+  it('a wait (thread_wait) does not hold a steer: it cuts in, and the model is told the wait was stopped, not declined', async () => {
+    const w = await world()
+    w.adapter.toolStart('w1', 'mcp__mousse__thread_wait', { toolName: 'mcp__mousse__thread_wait', kind: 'generic' } as ActivityPatch)
+    await w.steer('any news?')
+    await waitFor(() => w.delivered().length > 0, 'cut')
+    expect(w.delivered()).toEqual([expect.stringMatching(/^cut:any news\?\n\n\[Mousse: This message arrived while your call .+ was still open, which may have stopped it\. Nobody declined it/)])
+    w.adapter.toolDone('w1', 'mcp__mousse__thread_wait')
     await w.finish()
   })
 
@@ -1805,7 +1895,7 @@ describe('the hold: a person\'s steer goes in at once and waits only for a compa
     expect(w.delivered()).toEqual([])
     w.adapter.compacting(false)
     await waitFor(() => w.delivered().length > 0, 'released')
-    expect(w.adapter.log).toEqual(['compaction:start', 'compaction:end', 'forced:from the CLI'])
+    expect(w.adapter.log).toEqual(['compaction:start', 'compaction:end', 'cut:from the CLI'])
     await w.finish()
     expect(w.adapter.prompts).toEqual(['first'])
     expect(w.inContext('from the CLI')).toBe(1)
@@ -1819,7 +1909,7 @@ describe('the hold: a person\'s steer goes in at once and waits only for a compa
     expect(w.held()!.itemIds).toEqual(ids)
     w.adapter.compacting(false)
     await waitFor(() => w.delivered().length > 0, 'released')
-    expect(w.delivered()).toEqual(['forced:one' + NL + 'two' + NL + 'three'])
+    expect(w.delivered()).toEqual(['cut:one' + NL + 'two' + NL + 'three'])
     await w.finish()
     expect(w.adapter.prompts).toEqual(['first'])
   })
@@ -1835,7 +1925,7 @@ describe('the hold: a person\'s steer goes in at once and waits only for a compa
     expect(w.held()!.holdGeneration).toBeGreaterThan(g1)
     w.adapter.compacting(false)
     await waitFor(() => w.delivered().length > 0, 'released')
-    expect(w.delivered()).toEqual(['forced:one' + NL + 'two'])
+    expect(w.delivered()).toEqual(['cut:one' + NL + 'two'])
     await w.finish()
   })
 
@@ -1922,7 +2012,7 @@ describe('the hold: a person\'s steer goes in at once and waits only for a compa
     expect(w.events('steer.now_requested')).toHaveLength(0)
     w.adapter.compacting(false)
     await waitFor(() => w.delivered().length > 0, 'released at the compaction\'s end')
-    expect(w.adapter.log).toEqual(['compaction:start', 'compaction:end', 'forced:not recorded'])
+    expect(w.adapter.log).toEqual(['compaction:start', 'compaction:end', 'cut:not recorded'])
     await w.finish()
   })
 
@@ -1969,7 +2059,7 @@ describe('the hold: a person\'s steer goes in at once and waits only for a compa
     expect(w.held()).toBeDefined()
     w.adapter.compacting(false)
     await waitFor(() => w.delivered().length > 0, 'released at the compaction\'s end')
-    expect(w.adapter.log).toEqual(['compaction:start', 'compaction:end', 'forced:one' + NL + 'two'])
+    expect(w.adapter.log).toEqual(['compaction:start', 'compaction:end', 'cut:one' + NL + 'two'])
     await w.finish()
   })
 
@@ -2118,7 +2208,7 @@ describe('the hold: a person\'s steer goes in at once and waits only for a compa
     expect(w.delivered()).toEqual([])
     w.adapter.compacting(false)
     await waitFor(() => w.delivered().length > 0, 'released at the compaction\'s end')
-    expect(w.adapter.log.slice(-3)).toEqual(['compaction:start', 'compaction:end', 'forced:re-steered'])
+    expect(w.adapter.log.slice(-3)).toEqual(['compaction:start', 'compaction:end', 'cut:re-steered'])
     expect(w.events('steer.now_applied')).toHaveLength(0)
     w.adapter.end()
     await second

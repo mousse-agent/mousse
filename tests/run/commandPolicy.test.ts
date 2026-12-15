@@ -76,24 +76,36 @@ describe('steerDelivery (docs/design/steer-and-interruptions.md §2.2)', () => {
   const agent = { person: false }
   const hold = (steerBoundary: 'announce' | 'start', steer: ProviderCapabilities['steer'] = 'interrupt_restart') => caps({ steer, steerBoundary })
 
-  // A person's steer goes in now, whatever the turn does; it waits only for a compaction, unless sent now.
-  const PERSON: Array<[string, Partial<SteerTurnFacts>, 'cut' | 'native' | 'hold']> = [
+  // A person's steer never cancels a tool call: it waits for every call's result and a compaction, unless sent now or
+  // held past the limit. Strict release keeps one already held until the turn's end on a `start` provider only.
+  type Want = 'cut' | 'native' | 'hold'
+  const PERSON: Array<[string, Partial<SteerTurnFacts>, Want, Want?]> = [
     ['the model writes or thinks', {}, 'cut'],
-    ['a foreground tool runs', { foreground: 1 }, 'cut'],
-    ['two foreground tools run', { foreground: 2 }, 'cut'],
-    ['the release window after a tool is open', { releaseOpen: true }, 'cut'],
-    ['strict release holds a steer already', { strict: true, held: true }, 'cut'],
+    ['a foreground tool runs', { foreground: 1 }, 'hold'],
+    ['two foreground tools run', { foreground: 2 }, 'hold'],
+    ['the release window after a tool is open', { releaseOpen: true }, 'hold'],
+    ['strict release holds a steer already', { strict: true, held: true }, 'cut', 'hold'],
     ['the provider\'s own turn ended', { atBoundary: true }, 'native'],
     ['the provider compacts', { compacting: true }, 'hold'],
     ['the provider compacts, and Send now', { compacting: true, forced: true }, 'cut'],
-    ['Send now during a tool', { forced: true, foreground: 2 }, 'cut']
+    ['Send now during a tool', { forced: true, foreground: 2 }, 'cut'],
+    ['a tool runs past the hold\'s limit', { foreground: 1, expired: true }, 'cut'],
+    ['the provider compacts past the hold\'s limit', { compacting: true, expired: true }, 'cut'],
+    ['the limit passed at the provider\'s own turn end', { atBoundary: true, expired: true }, 'native']
   ]
-  it.each((['announce', 'start'] as const).flatMap((boundary) => PERSON.map(([what, facts, want]) => [boundary, what, facts, want] as const)))(
+  it.each((['announce', 'start'] as const).flatMap((boundary) => PERSON.map(([what, facts, want, onStart]) => [boundary, what, facts, boundary === 'start' ? onStart ?? want : want] as const)))(
     'a person\'s steer on a %s provider when %s: %s',
     (boundary, _what, facts, want) => {
       for (const steer of ['interrupt_restart', 'native'] as const) expect(steerDelivery(hold(boundary, steer), turn(facts), person)).toBe(want)
     }
   )
+
+  it('an agent\'s steer held past the limit cuts in, on every provider that holds it', () => {
+    for (const boundary of ['announce', 'start'] as const) {
+      expect(steerDelivery(hold(boundary), turn({ foreground: 1 }), agent)).toBe('hold')
+      expect(steerDelivery(hold(boundary), turn({ foreground: 1, expired: true }), agent)).toBe('cut')
+    }
+  })
 
   it('an agent\'s steer or a notice on a native provider is always native, during a tool too, and never forced', () => {
     const c = hold('start', 'native')

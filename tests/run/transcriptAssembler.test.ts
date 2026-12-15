@@ -681,16 +681,40 @@ describe('TranscriptAssembler.foregroundTools (the calls a held steer waits for)
     expect(assembler.foregroundTools()).toEqual([])
   })
 
-  it('leaves out background calls, subagent calls, wait-only tools and calls a person is asked about', () => {
+  it('leaves out background calls, native subagent calls, wait-only tools and calls a person is asked about', () => {
     const { assembler } = harness()
     assembler.tool(agent('a1'))
     assembler.tool(agent('a2', { background: true }))
     assembler.tool(start('w1', 'TaskOutput', { toolName: 'TaskOutput', kind: 'generic' }))
     assembler.tool(start('q1', 'Bash'))
-    assembler.tool(start('mcp', 'mcp__mousse__delegate_task', { toolName: 'mcp__mousse__delegate_task', kind: 'generic' }))
     expect(ids(assembler, new Set(['q1']))).toEqual([])
     // Once the person answered, the call runs: it holds.
     expect(ids(assembler)).toEqual(['q1'])
+  })
+
+  it('Mousse\'s subagent tools are calls like any other: thread_create with kind subagent holds from its announcement to its result', () => {
+    const { assembler } = harness()
+    // Announced, its arguments still streaming.
+    assembler.tool(start('t1', 'mcp__mousse__thread_create', { toolName: 'mcp__mousse__thread_create', kind: 'generic' }))
+    expect(ids(assembler)).toEqual(['t1'])
+    // Its arguments complete: it starts a subagent, and the runtime would still cancel it if a steer cut in.
+    assembler.tool({ ...start('t1', 'mcp__mousse__thread_create'), activity: undefined, input: { kind: 'subagent', title: 'Coordinator', prompt: 'coordinate' } } as StreamingLlmToolEvent)
+    expect(ids(assembler)).toEqual(['t1'])
+    assembler.tool(start('d1', 'mcp__mousse__delegate_task', { toolName: 'mcp__mousse__delegate_task', kind: 'generic' }))
+    expect(ids(assembler)).toEqual(['t1', 'd1'])
+    assembler.tool(done('t1', 'mcp__mousse__thread_create'))
+    assembler.tool(done('d1', 'mcp__mousse__delegate_task'))
+    expect(ids(assembler)).toEqual([])
+  })
+
+  it('openCalls: the foreground calls and the waits a cut would end, never a subagent, a background call or one a person is asked about', () => {
+    const { assembler } = harness()
+    assembler.tool(agent('a1'))
+    assembler.tool(start('w1', 'mcp__mousse__thread_wait', { toolName: 'mcp__mousse__thread_wait', kind: 'generic' }))
+    assembler.tool(start('b1', 'Bash'))
+    assembler.tool(start('q1', 'Bash'))
+    expect(assembler.openCalls(new Set(['q1'])).map((call) => call.callId)).toEqual(['w1', 'b1'])
+    expect(assembler.openCalls(new Set(), (name) => name === 'mcp__mousse__thread_wait').map((call) => call.callId)).toEqual(['b1', 'q1'])
   })
 
   it('a plan row (open for the whole provider turn, nothing runs in it) holds nothing', () => {
