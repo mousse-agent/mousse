@@ -217,11 +217,18 @@ export class MmsBrowserService {
     if (options.hostBrowserPilot) {
       const pilot = options.hostBrowserPilot
       this.hostTabs = new HostBrowserTabs({ profileId: options.profileId, broker: this.router, ...pilot,
+        // The views of the owner's thread re-read its tabs.
         onChanged: (ownerId, revision) => {
           const threadId = this.hostOwners.get(ownerId)
+          if (threadId) this.views?.hostChanged(threadId)
           // A bot's list entry follows its browser's tabs.
           if (threadId && this.isBotHome(threadId)) this.botTabsChanged(threadId)
           pilot.onChanged?.(ownerId, revision)
+        },
+        // Another view took over a page a view held: that view hears its hold ended at once.
+        onHoldTaken: (ownerId, _tabId, clientKey) => {
+          const threadId = this.hostOwners.get(ownerId)
+          if (threadId) void this.views?.hostHoldTaken(threadId, clientKey)
         } })
       const agents = new HostAgentSessions(this.hostTabs, (threadId) => this.hostOwnerOf(threadId), (key, threadId) => {
         if (!key.startsWith('turn_')) return
