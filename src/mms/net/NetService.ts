@@ -492,6 +492,11 @@ export class NetService {
     this.clock = options.clock ?? systemClock
     this.computer = options.computer ?? new ComputerIdentity({ profileDir: options.profileDir })
   }
+  /** Networking's storage if it is open now, without opening it (`runtime` makes it). */
+  openedRuntime(): NetRuntime | undefined {
+    return this.stopped ? undefined : this.state
+  }
+
   runtime(): NetRuntime {
     if (this.stopped) throw new NetError('cancelled')
     if (this.state) return this.state

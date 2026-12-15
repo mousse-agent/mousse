@@ -20,9 +20,17 @@ export function referenceIdOf(threadId: string, node?: string): string {
   return node ? qualifyId(node, threadId) : homeThreadId(threadId)
 }
 
-/** Puts the thread's reference on the clipboard. */
-export function copyThreadReference(threadId: string, node?: string): Promise<void> {
-  return navigator.clipboard.writeText(threadLink(referenceIdOf(threadId, node)))
+/**
+ * Puts the thread's link on the clipboard: `mousse://thread/cmp_<computer>:<id>`, which opens the same thread on every
+ * one of the owner's devices (`refs.threadLink`). A thread of a computer whose id isn't known yet, or a service that
+ * can't say, keeps the link as before.
+ */
+export async function copyThreadReference(threadId: string, node?: string): Promise<void> {
+  const windowId = isQualifiedId(threadId) || !node ? threadId : qualifyId(node, threadId)
+  const link = await window.mousse.platformRequest
+    .request<{ link?: unknown }>('refs.threadLink', { thread: windowId })
+    .then((answer) => (typeof answer?.link === 'string' && parseThreadLink(answer.link) ? answer.link : null), () => null)
+  return navigator.clipboard.writeText(link ?? threadLink(referenceIdOf(threadId, node)))
 }
 
 /** A thread link in text, its id checked by `parseThreadLink`. */
