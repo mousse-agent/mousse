@@ -164,8 +164,8 @@ it('reads a row’s section only on a thread row', () => {
 // thread already shown there is nothing to grow for, and shrinking it would only cut a row in half.
 function Crowded({ open = true }: { open?: boolean }) {
   const aside = useRef<HTMLElement>(null)
-  const crowded = useWorkingCrowded(aside, open)
-  return createElement('aside', { ref: aside, 'data-crowded': String(crowded) },
+  const { crowded, full } = useWorkingCrowded(aside, open)
+  return createElement('aside', { ref: aside, 'data-crowded': String(crowded), 'data-full': String(full) },
     createElement('section', { className: 'threads-sidebar-working', id: 'crowd-section' },
       createElement('div', { className: 'threads-sidebar-heading' }, 'Working · 2'),
       createElement('div', { className: 'threads-sidebar-working-scroll', id: 'crowd-scroll' })))
@@ -192,6 +192,8 @@ it('leaves a Working section that shows all its threads alone, and resizes one t
   nearly.restore()
   const many = measureCrowded(8 * 52)
   expect(many.crowded()).toBe('true')
+  // Grown, it slides to exactly its rows' end: heading and padding plus every row.
+  expect(aside().getAttribute('data-full')).toBe(String(32 + 8 * 52))
   many.restore()
 })
 

@@ -1201,7 +1201,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
     ? (workingRows.some((thread) => thread.id === heldOpenId) ? 'working' : feedRows.some((thread) => thread.id === heldOpenId) ? 'list' : null)
     : null
   const workingShown = contentView === 'threads' && workingOpen && workingRows.length > 0 && feedRows.length > 0
-  const workingCrowded = useWorkingCrowded(asideRef, workingShown)
+  const { crowded: workingCrowded, full: workingFull } = useWorkingCrowded(asideRef, workingShown)
   const sectionFocus = useSectionFocus(asideRef, workingShown && workingCrowded, openedSection)
   const workingPeek = useWorkingPeek(asideRef, workingShown && workingCrowded)
 
@@ -2197,7 +2197,11 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
   return (
 
     // While a menu is open, the rows under the pointer do not light their actions (see threads-sidebar.css).
-    <aside ref={asideRef} data-mousse="sidebar" data-section-focus={sectionFocus ?? undefined} inert={warmOnly || undefined} className={`threads-sidebar${contextMenu || tabMenu || draftMenu ? ' menu-open' : ''}${className ? ` ${className}` : ''}`} style={{ width: threadsSidebarWidth, ...(workingPeek === null ? {} : { '--working-peek': `${workingPeek}px` }) } as CSSProperties}>
+    <aside ref={asideRef} data-mousse="sidebar" data-section-focus={sectionFocus ?? undefined} inert={warmOnly || undefined} className={`threads-sidebar${contextMenu || tabMenu || draftMenu ? ' menu-open' : ''}${className ? ` ${className}` : ''}`} style={{
+      width: threadsSidebarWidth,
+      ...(workingPeek === null ? {} : { '--working-peek': `${workingPeek}px` }),
+      ...(workingFull === null ? {} : { '--working-full': `${workingFull}px` }),
+    } as CSSProperties}>
 
       <div className="threads-sidebar-tabs-row">
         <PillTabs

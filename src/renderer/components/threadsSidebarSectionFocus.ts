@@ -38,20 +38,27 @@ export function sectionAt(target: Element | null, y: number, heading: Element | 
 }
 
 /**
- * Whether the open Working section in `aside` holds more threads than it shows at rest. Only then is there anything to
- * resize for: a Working section that already shows every thread neither grows (nothing more to show) nor shrinks (it
- * would cut a row in half to save a few pixels the list does not need).
+ * The open Working section's full height in `aside` (heading, padding and every row), and whether it holds more
+ * threads than it shows at rest. Only then is there anything to resize for: a Working section that already shows every
+ * thread neither grows (nothing more to show) nor shrinks (it would cut a row in half to save a few pixels the list does
+ * not need). Grown, it slides to exactly that full height (`--working-full`), so the slide ends where its rows end
+ * instead of stopping short on the way to a cap above them. Null full height while Working is closed.
  */
-export function useWorkingCrowded(asideRef: RefObject<HTMLElement | null>, open: boolean): boolean {
-  const [crowded, setCrowded] = useState(false)
+export function useWorkingCrowded(asideRef: RefObject<HTMLElement | null>, open: boolean): { crowded: boolean; full: number | null } {
+  const [room, setRoom] = useState<{ crowded: boolean; full: number | null }>({ crowded: false, full: null })
   useEffect(() => {
     const aside = asideRef.current
     const section = aside?.querySelector<HTMLElement>('.threads-sidebar-working')
     const scroll = section?.querySelector<HTMLElement>('.threads-sidebar-working-scroll')
-    if (!open || !section || !scroll) { setCrowded(false); return }
-    // The section's full height: what sits around the rows (heading, padding) plus the rows' full height, which does
-    // not change with the section's cap, so growing it never ends its own reason to grow.
-    const measure = () => setCrowded(section.offsetHeight - scroll.clientHeight + scroll.scrollHeight > window.innerHeight * WORKING_REST_SHARE)
+    const keep = (crowded: boolean, full: number | null) =>
+      setRoom((last) => (last.crowded === crowded && last.full === full ? last : { crowded, full }))
+    if (!open || !section || !scroll) { keep(false, null); return }
+    // What sits around the rows (heading, padding) plus the rows' full height, which does not change with the
+    // section's cap, so growing it never ends its own reason to grow.
+    const measure = () => {
+      const full = Math.ceil(section.offsetHeight - scroll.clientHeight + scroll.scrollHeight)
+      keep(full > window.innerHeight * WORKING_REST_SHARE, full)
+    }
     measure()
     const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(measure) : null
     for (const child of Array.from(scroll.children)) observer?.observe(child)
@@ -61,7 +68,7 @@ export function useWorkingCrowded(asideRef: RefObject<HTMLElement | null>, open:
       window.removeEventListener('resize', measure)
     }
   }, [asideRef, open])
-  return crowded
+  return room
 }
 
 /** The least a shrunk Working section keeps: its heading and about one row (threads-sidebar.css, `--working-peek`). */

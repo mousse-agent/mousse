@@ -819,12 +819,14 @@ html[data-theme='high-contrast'] .threads-sidebar-thread.threads-sidebar-card.pr
    or holding the open thread, takes most of it, and the other shrinks to a faded peek of about one row, since it is not
    what the person is working with. Only a Working section with more threads than it shows at rest takes part. Only the
    Working section's cap moves; the list takes what is left. */
-.threads-sidebar[data-section-focus] .threads-sidebar-working {
+/* The slides are set on the plain sections, not only on a focused sidebar, so they also run on the way back to rest. */
+.threads-sidebar-working {
   transition: max-height 0.28s ease;
 }
 
+/* Grown only as far as its rows reach (useWorkingCrowded), so the slide ends where they end. */
 .threads-sidebar[data-section-focus='working'] .threads-sidebar-working {
-  max-height: 78%;
+  max-height: min(78%, var(--working-full, 78%));
   /* It gives way before the list does (an open Archived also takes room), so the list keeps its peek below. */
   flex-shrink: 1;
 }
@@ -842,8 +844,8 @@ html[data-theme='high-contrast'] .threads-sidebar-thread.threads-sidebar-card.pr
   max-height: var(--working-peek, 116px);
 }
 
-.threads-sidebar[data-section-focus] .threads-sidebar-working-scroll,
-.threads-sidebar[data-section-focus] .threads-sidebar-scroll {
+.threads-sidebar-working-scroll,
+.threads-sidebar-scroll {
   transition: opacity 0.28s ease;
 }
 
@@ -887,9 +889,9 @@ html[data-theme='high-contrast'] .threads-sidebar-thread.threads-sidebar-card.pr
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .threads-sidebar[data-section-focus] .threads-sidebar-working,
-  .threads-sidebar[data-section-focus] .threads-sidebar-working-scroll,
-  .threads-sidebar[data-section-focus] .threads-sidebar-scroll { transition: none; }
+  .threads-sidebar-working,
+  .threads-sidebar-working-scroll,
+  .threads-sidebar-scroll { transition: none; }
 }
 
 .threads-sidebar-card-status,
