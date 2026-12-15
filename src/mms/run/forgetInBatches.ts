@@ -88,8 +88,10 @@ export function eventsPass(db: ProfileDatabase, threadId: string, type: string, 
   return {
     step(cursor, budget) {
       const after = typeof cursor === 'number' ? cursor : 0
-      // Ids and sizes first: a page of large payloads is never read whole, only as many as fit the budget, one at a time.
-      const page = db.statement('SELECT seq, length(CAST(payload AS BLOB)) AS size FROM thread_events WHERE thread_id = ? AND type = ? AND seq > ? ORDER BY seq LIMIT ?').all(threadId, type, after, budget.rows)
+      // Ids first, then each payload sized as it comes up, as `rowsPass` does: neither the sizing nor the reading ever goes
+      // past the budget by more than the one row that does not fit.
+      const page = db.statement('SELECT seq FROM thread_events WHERE thread_id = ? AND type = ? AND seq > ? ORDER BY seq LIMIT ?').all(threadId, type, after, budget.rows)
+      const sizeOf = db.statement('SELECT length(CAST(payload AS BLOB)) AS size FROM thread_events WHERE seq = ?')
       const read = db.statement('SELECT payload FROM thread_events WHERE seq = ?')
       const write = db.statement('UPDATE thread_events SET payload = ? WHERE seq = ?')
       let changed = 0
@@ -97,7 +99,7 @@ export function eventsPass(db: ProfileDatabase, threadId: string, type: string, 
       let taken = 0
       let last = after
       for (const entry of page) {
-        const size = Number(entry.size ?? 0)
+        const size = Number(sizeOf.get(Number(entry.seq))?.size ?? 0)
         if (taken > 0 && bytes + size > budget.bytes) break
         taken++
         bytes += size

@@ -43,6 +43,7 @@ import type { TurnSettlement } from '../run/mcp/McpCredentials'
 import type { ProviderRef } from '../run/types'
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readdirSync, rmSync, statSync } from 'node:fs'
+import { readdir } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { INSTALL_OWNER_LABELS, type InstanceBinary, type InstanceConfigView, type NextStep, type PromptCacheHour, type RollbackOffer, type UpdateAffordance } from '../../shared/harness/status'
 import { acceptsMove, foldedInto, foldedTarget, type MoveResult } from '../../shared/harness/move'
@@ -2371,13 +2372,16 @@ export class Harness implements HarnessGateway {
    * Every configured instance, turned off or not used yet since the start: a thread that switched agents has a folder on
    * each it ran on. The folders come from paths alone (`HarnessDriver.standaloneWorkspaces`): no runtime is built, so an
    * entry whose config does not decode, or whose runtime this build lacks, loses its folders too and never holds the
-   * delete. An entry of a kind this build has no driver for is skipped. Each folder goes through `removeOwnedEntry`, so
+   * delete. A removed entry whose own folder could not be removed is no longer listed: its state folder, still on disk
+   * under `harness/`, is searched with every driver's places, since nothing says which made it. An entry of a kind this
+   * build has no driver for is searched the same way. Each folder goes through `removeOwnedEntry`, so
    * nothing outside the profile goes with it: a link on its way is refused, and reported. Only removing can fail, and a
    * file another program holds is a failure that clears: the delete's next pass tries again.
    */
   async releaseStandaloneWorkspaces(threadId: string): Promise<void> {
     const profileHome = this.options.profileHome
     const folders = new Set<string>()
+    const listed = new Set<string>()
     for (const [instanceId, entry] of Object.entries(this.instanceMap.list())) {
       let stateDir: string
       try {
@@ -2387,7 +2391,18 @@ export class Harness implements HarnessGateway {
         console.warn('a provider entry with no folder of its own was skipped', { instanceId, error: errorText(error) })
         continue
       }
-      for (const folder of this.drivers.get(entry.driver)?.standaloneWorkspaces?.({ profileHome, stateDir }, threadId) ?? []) folders.add(folder)
+      const driver = this.drivers.get(entry.driver)
+      if (!driver) continue
+      listed.add(stateDir)
+      for (const folder of driver.standaloneWorkspaces?.({ profileHome, stateDir }, threadId) ?? []) folders.add(folder)
+    }
+    // State folders no listed entry owns: a removed one's that could not be removed, or one of a kind this build lacks.
+    const harness = join(profileHome, 'harness')
+    for (const child of await readdir(harness, { withFileTypes: true }).catch(() => [])) {
+      const stateDir = join(harness, child.name)
+      if (!child.isDirectory() || listed.has(stateDir)) continue
+      for (const driver of this.drivers.values())
+        for (const folder of driver.standaloneWorkspaces?.({ profileHome, stateDir }, threadId) ?? []) folders.add(folder)
     }
     const left: string[] = []
     let code: string | undefined

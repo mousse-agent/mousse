@@ -34,7 +34,8 @@ import { RunStore } from '../src/mms/run/RunStore'
 import { ProfileDatabase } from '../src/mms/run/db/ProfileDatabase'
 import { deleteThreadSnapshotsNow, ensureSnapshotWorkspaceAsync, snapshotTrashRoot, threadStorePath } from '../src/mms/workspace/SnapshotWorkspace'
 import { lifecycleHarness } from './fixtures/resource-lifecycle-harness'
-import { removeOwnedEntry } from '../src/mms/data/removeOwnedEntry'
+import { removeOwnedEntry, type OwnedEntryFs } from '../src/mms/data/removeOwnedEntry'
+import * as fsPromises from 'node:fs/promises'
 import { removeThreadAttachments } from '../src/mms/bridge/routed/threadFiles'
 import { readProviderInstances } from '../src/shared/providerInstances'
 import { ProviderInstanceService } from '../src/mms/harness/instanceMap'
@@ -101,17 +102,22 @@ function expectKept(services: MmsProfileServices, copies: Copies): void {
 
 describe('a deleted thread leaves no copies behind', () => {
   let temp: string
-  let previousTemp: string | undefined
+  const TEMP_VARIABLES = ['TMPDIR', 'TEMP', 'TMP'] as const
+  let previousTemp: Partial<Record<(typeof TEMP_VARIABLES)[number], string>> = {}
 
-  // The attachment folder is the system's temporary folder's (`os.tmpdir`), as for the app: one of the test's own.
+  // The attachment folder is the system's temporary folder's (`os.tmpdir`), as for the app: one of the test's own. POSIX
+  // reads `TMPDIR`, Windows `TEMP` then `TMP`: all three point at it, so staging and its sweep stay inside it.
   beforeEach(() => {
-    previousTemp = process.env.TMPDIR
+    previousTemp = Object.fromEntries(TEMP_VARIABLES.filter((name) => process.env[name] !== undefined).map((name) => [name, process.env[name]]))
     temp = mkdtempSync(join(tmpdir(), 'deleted-thread-copies-'))
-    process.env.TMPDIR = temp
+    for (const name of TEMP_VARIABLES) process.env[name] = temp
+    expect(tmpdir()).toBe(temp)
   })
   afterEach(() => {
-    if (previousTemp === undefined) delete process.env.TMPDIR
-    else process.env.TMPDIR = previousTemp
+    for (const name of TEMP_VARIABLES) {
+      if (previousTemp[name] === undefined) delete process.env[name]
+      else process.env[name] = previousTemp[name]
+    }
     rmSync(temp, { recursive: true, force: true })
   })
 
@@ -144,6 +150,12 @@ describe('a deleted thread leaves no copies behind', () => {
       mkdirSync(unbuildable, { recursive: true })
       writeFileSync(join(unbuildable, 'notes.txt'), deleted[0]!.secret)
       deleted[0]!.workspaces.push(unbuildable)
+      // A removed entry whose own folder could not be removed: no longer listed, its state folder still on disk.
+      const leftover = threadWorkspaceFolder(join(f.services.threads.lifecycleStore.profileHome, 'harness', 'cursor_removed'), thread.id)
+      mkdirSync(leftover, { recursive: true })
+      writeFileSync(join(leftover, 'notes.txt'), deleted[0]!.secret)
+      expect(Object.keys(f.services.providerInstances.list())).not.toContain('cursor:removed')
+      deleted[0]!.workspaces.push(leftover)
       for (const copies of [...deleted, ...kept]) expectKept(f.services, copies)
       await f.rpc.request('threads.archive', { threadId: archived.id, archived: true })
       await f.rpc.request('threads.archive', { threadId: thread.id, archived: true })
@@ -396,27 +408,36 @@ describe('the text a deleted thread\'s effects kept', () => {
         outbox.recordDone({ threadId: 'gone', runId, kind: 'turn.start', payload: { runId, input: long(n) } })
       }
       // Every stored text the database hands back, counted in bytes per batch.
-      const read = { batch: 0, most: 0 }
+      const read = { batch: 0, most: 0, sized: 0, mostSized: 0 }
       const statement = db.statement.bind(db)
       const count = (row: unknown) => {
         for (const value of Object.values((row ?? {}) as Record<string, unknown>)) if (typeof value === 'string' && value.length > 100) read.batch += Buffer.byteLength(value)
       }
       vi.spyOn(db, 'statement').mockImplementation((sql: string) => {
         const real = statement(sql)
+        // A row sized is a payload SQLite reads whole, even when only its size comes back.
+        const sizing = sql.includes('length(')
         return new Proxy(real, {
           get(target, property) {
-            if (property === 'get') return (...args: Parameters<typeof real.get>) => { const row = target.get(...args); count(row); return row }
-            if (property === 'all') return (...args: Parameters<typeof real.all>) => { const rows = target.all(...args); rows.forEach(count); return rows }
+            if (property === 'get') return (...args: Parameters<typeof real.get>) => { const row = target.get(...args); count(row); if (sizing && row) read.sized++; return row }
+            if (property === 'all') return (...args: Parameters<typeof real.all>) => { const rows = target.all(...args); rows.forEach(count); if (sizing) read.sized += rows.length; return rows }
             const value = Reflect.get(target, property) as unknown
             return typeof value === 'function' ? value.bind(target) : value
           }
         })
       })
-      const yieldBetween = async (): Promise<void> => { read.most = Math.max(read.most, read.batch); read.batch = 0 }
+      const yieldBetween = async (): Promise<void> => {
+        read.most = Math.max(read.most, read.batch)
+        read.mostSized = Math.max(read.mostSized, read.sized)
+        read.batch = 0
+        read.sized = 0
+      }
       await outbox.forgetThread('gone', { batch: { rows: 200, bytes: 4_000 }, yieldBetween })
       await yieldBetween()
       expect(read.most).toBeGreaterThan(3_000)
       expect(read.most).toBeLessThanOrEqual(4_000)
+      // One row fits; the next is sized, found too large, and left for the next batch. Never a whole page.
+      expect(read.mostSized).toBeLessThanOrEqual(2)
       vi.restoreAllMocks()
       expect(Number(db.statement(`SELECT count(*) AS n FROM thread_events WHERE instr(payload, 'secret ') > 0`).get()!.n)).toBe(0)
     } finally { db.close() }
@@ -431,6 +452,31 @@ describe('removing a deleted thread\'s folder never leaves its owner', () => {
   const owner = () => join(root, 'profile')
   const folder = () => join(owner(), 'harness', 'cursor', 'workspaces')
   const place = (dir: string, file = 'notes.txt') => { mkdirSync(dir, { recursive: true }); writeFileSync(join(dir, file), 'kept') }
+
+  it('takes an entry that goes while it runs for gone, not a failure', async () => {
+    place(join(folder(), hash))
+    // Its folder goes after its check, before its real path is read.
+    const parentGoes = { ...fsPromises, realpath: async (path: string) => {
+      if (path === folder()) await fsPromises.rm(folder(), { recursive: true, force: true })
+      return fsPromises.realpath(path)
+    } } as OwnedEntryFs
+    expect(await removeOwnedEntry(owner(), join(folder(), hash), parentGoes)).toEqual({ result: 'absent' })
+    // A file in the thread's place goes after its check, before it is unlinked.
+    mkdirSync(folder(), { recursive: true })
+    writeFileSync(join(folder(), hash), 'scratch')
+    const fileGoes = { ...fsPromises, unlink: async (path: string) => {
+      await fsPromises.rm(path, { force: true })
+      return fsPromises.unlink(path)
+    } } as OwnedEntryFs
+    expect(await removeOwnedEntry(owner(), join(folder(), hash), fileGoes)).toEqual({ result: 'removed' })
+    // A failure that can clear is still one.
+    place(join(folder(), hash))
+    const locked = { ...fsPromises, realpath: async (path: string) => {
+      if (path === folder()) throw Object.assign(new Error('locked'), { code: 'EACCES' })
+      return fsPromises.realpath(path)
+    } } as OwnedEntryFs
+    await expect(removeOwnedEntry(owner(), join(folder(), hash), locked)).rejects.toThrow('locked')
+  })
 
   it('removes the thread\'s folder and nothing beside it', async () => {
     place(join(folder(), hash))
