@@ -22,7 +22,8 @@ export interface WindowOpenRouting {
  * next to the tab that opened the popup.
  */
 export function routeWindowOpens(contents: WebContents, routing: WindowOpenRouting, tabOpener: WebContents = contents): void {
-  if (contents === tabOpener) offerGoogleSignIn(contents, routing.parent)
+  // Attached tabs share host focus. BrowserPanel shows the action only on the visible tab.
+  if (contents === tabOpener && !contents.hostWebContents) offerGoogleSignIn(contents, routing.parent)
   contents.setWindowOpenHandler((details) => {
     const route = classifyWindowOpen(details)
     if (route.kind === 'deny') return { action: 'deny' }
