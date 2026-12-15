@@ -12,16 +12,18 @@ const failure = (code?: string) =>
     ? 'Group limit reached'
     : 'Could not create this Group. Try again.'
 
-// The adapter verifies trust. Keep the displayed host and optional port intact,
-// and let the URL parser check IPv6 syntax and the port range without dialing.
-function validServerHost(host: string) {
-  if (typeof host !== 'string' || host.length > 259) return false
-  const match = /^(\[[0-9a-f:]+\]|[a-z0-9.-]+)(?::[1-9]\d{0,4})?$/i.exec(host)
-  if (!match) return false
+// Only normalize bracketed IPv6. Preserve explicit ports, including :443,
+// and reject alternate numeric host spellings that the URL parser rewrites.
+function displayServerHost(host: string) {
+  if (typeof host !== 'string' || host.length > 259) return
+  const match = /^(\[[0-9a-f:]+\]|[a-z0-9.-]+)(:[1-9]\d{0,4})?$/i.exec(host)
+  if (!match) return
   try {
-    return new URL('https://' + host).hostname === match[1].toLowerCase()
+    const { hostname } = new URL('https://' + host)
+    if (host.startsWith('[')) return hostname + (match[2] ?? '')
+    return hostname === match[1].toLowerCase() ? host : undefined
   } catch {
-    return false
+    return
   }
 }
 
@@ -143,10 +145,11 @@ export function useGroupCreation(session: CreationSession, close: () => void) {
         })
       )
       if (!active()) return
+      const host = displayServerHost(result.host)
       if (
         result.trust !== 'verified' ||
         !result.candidateId ||
-        !validServerHost(result.host) ||
+        !host ||
         !result.fingerprint?.trim() ||
         !Array.isArray(result.capabilities) ||
         !result.capabilities.includes('create')
@@ -154,7 +157,7 @@ export function useGroupCreation(session: CreationSession, close: () => void) {
         setError('Use a verified server link with permission to create Groups.')
         return
       }
-      setCandidate(result)
+      setCandidate({ ...result, host })
       setStep('review')
     })
   const confirm = () =>

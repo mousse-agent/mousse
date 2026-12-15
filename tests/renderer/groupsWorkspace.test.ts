@@ -408,22 +408,25 @@ it('keeps private input out of the draft and reviews the verified server before 
   expect(button('Create Group').disabled).toBe(true)
 })
 
-it.each(['[fd00::5]', '[fd00::5]:8443', '[fd00::5]:443'])(
-  'shows the verified IPv6 destination %s before connecting',
-  async (address) => {
-    const port = await startCreation()
-    const read = port['groups.connect']
-    port['groups.connect'] = async (input) => ({ ...(await read(input)), host: address })
-    const confirm = vi.spyOn(port, 'groups.confirm')
-    await click('selfhost your spaces')
-    await type('Server link', crypto.randomUUID())
-    await click('Review server')
-    expect(host.querySelector('[role="dialog"]')?.textContent).toContain(address)
-    expect(confirm).not.toHaveBeenCalled()
-    await click('Connect')
-    expect(button('Create on ' + address).disabled).toBe(false)
-  }
-)
+it.each([
+  ['[fd00::5]', '[fd00::5]'],
+  ['[fd00::5]:8443', '[fd00::5]:8443'],
+  ['[fd00::5]:443', '[fd00::5]:443'],
+  ['[2001:db8:0:0:0:0:0:1]:8443', '[2001:db8::1]:8443'],
+  ['[FD00:0:0:0:0:0:0:5]:443', '[fd00::5]:443']
+])('shows the verified IPv6 destination %s before connecting', async (address, displayed) => {
+  const port = await startCreation()
+  const read = port['groups.connect']
+  port['groups.connect'] = async (input) => ({ ...(await read(input)), host: address })
+  const confirm = vi.spyOn(port, 'groups.confirm')
+  await click('selfhost your spaces')
+  await type('Server link', crypto.randomUUID())
+  await click('Review server')
+  expect(host.querySelector('[role="dialog"]')?.textContent).toContain(displayed)
+  expect(confirm).not.toHaveBeenCalled()
+  await click('Connect')
+  expect(button('Create on ' + displayed).disabled).toBe(false)
+})
 
 it.each(['fd00::5', '[fd00:::5]', '[fd00::5]:0', '[fd00::5]:65536', '[fd00::5]/', 'a@[fd00::5]'])(
   'does not offer confirmation for a malformed server address %s',
