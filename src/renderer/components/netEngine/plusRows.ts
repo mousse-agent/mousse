@@ -57,20 +57,28 @@ export function linkResultText(result: string | undefined): string | undefined {
   }
 }
 
-/** The plan as the account row says it. An account with no plan is on the free allowance. */
-const PLAN_TEXT: Record<string, string> = {
+/** The id Plus gives the free plan. Every other plan id is a paid Plus plan. */
+export const FREE_PLAN_ID = 'free'
+
+/** A paid plan as the account row says it, by the subscription's state. */
+const PAID_PLAN_TEXT: Record<string, string> = {
   active: 'Plus',
   past_due: 'Plus · payment due',
-  cancelled: 'Plus · cancelled',
-  none: 'Free'
+  cancelled: 'Plus · cancelled'
 }
 
 const shortDate = (secs: number): string =>
   new Date(secs * 1000).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })
 
-/** "Free", "Plus · renews 3 Dec". */
+/**
+ * "Free", "Plus · renews 3 Dec". `plan` is the subscription's state and `planId` the plan: the free plan is always
+ * `active` with a monthly period end, so only `planId` tells it from Plus. Without a plan id the row claims no plan.
+ */
 export function planLine(plus: NetEnginePlus): string {
-  const parts = [PLAN_TEXT[plus.plan ?? ''] ?? 'Signed in']
+  if (plus.planId === FREE_PLAN_ID || plus.plan === 'none') return 'Free'
+  const paid = plus.planId ? PAID_PLAN_TEXT[plus.plan ?? ''] : undefined
+  if (!paid) return 'Signed in'
+  const parts = [paid]
   if (plus.periodEndsAt && plus.plan === 'active') parts.push(`renews ${shortDate(plus.periodEndsAt)}`)
   return parts.join(' · ')
 }

@@ -28,6 +28,7 @@ const LINKED: NetEnginePlus = {
   configured: true,
   linked: true,
   plan: 'active',
+  planId: 'plus',
   bulk: { allowance: 50 * 1024 ** 3, available: 20 * 1024 ** 3 },
   interactive: { allowance: 1024 ** 3, available: 512 * 1024 ** 2 }
 }
@@ -306,6 +307,22 @@ describe('Mousse Plus in Settings → Devices', () => {
     expect(typing.classList.contains('settings-status-warn')).toBe(false)
     expect(copies.textContent).toBe('8.00 GB of 10.00 GB used')
     expect(copies.classList.contains('settings-status-warn')).toBe(true)
+  })
+
+  it('shows a free account as Free, never Plus or a renewal, although its free period is active', async () => {
+    daemon({
+      plus: {
+        ...LINKED,
+        planId: 'free',
+        periodEndsAt: Date.UTC(2027, 0, 1, 12) / 1000,
+        usageResetsAt: Date.UTC(2027, 0, 1, 12) / 1000
+      }
+    })
+    await mount()
+    const reset = `Allowance resets ${new Date(Date.UTC(2027, 0, 1, 12)).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}`
+    expect(text()).toContain(`Free · ${reset} · Connected`)
+    expect(text()).not.toContain('renews')
+    expect(text()).not.toMatch(/\bPlus ·/)
   })
 
   it('shows the plan, and the Plus relay per class with its remaining time', async () => {

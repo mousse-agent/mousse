@@ -258,6 +258,7 @@ export class EnginePlus {
       ...(str(reply.linked_account) ? { linkedAccount: str(reply.linked_account) } : {}),
       ...(this.codeRejected && link ? { codeRejected: true } : {}),
       ...(str(account?.plan) ? { plan: str(account?.plan) } : {}),
+      ...(str(account?.plan_id) ? { planId: str(account?.plan_id) } : {}),
       ...(num(account?.period_ends_at) ? { periodEndsAt: num(account?.period_ends_at) } : {}),
       ...(pool(usage?.bulk) ? { bulk: pool(usage?.bulk) } : {}),
       ...(pool(usage?.interactive) ? { interactive: pool(usage?.interactive) } : {}),

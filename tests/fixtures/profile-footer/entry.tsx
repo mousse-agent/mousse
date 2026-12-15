@@ -33,7 +33,7 @@ window.addEventListener('unhandledrejection', event => errors.push(String(event.
 const find = (id: string) => roster.find(profile => profile.id === id) ?? alpha
 
 const enginePlus = account === 'in'
-  ? { configured: true, linked: true, plan: 'active', periodEndsAt: 1_800_000_000, linkedAccount: 'ada.lovelace@example.com' }
+  ? { configured: true, linked: true, plan: 'active', planId: 'plus', periodEndsAt: 1_800_000_000, linkedAccount: 'ada.lovelace@example.com' }
   : { configured: true, linked: false }
 ;(window as any).mousse = {
   platformRequest: {

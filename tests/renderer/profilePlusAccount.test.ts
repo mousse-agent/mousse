@@ -15,7 +15,7 @@ const { useAppStore } = await import('../../src/renderer/stores/appStore')
 const { ProfileSwitcher } = await import('../../src/renderer/components/profiles/ProfileSwitcher')
 
 const profiles = [{ id: 'prf_alpha', displayName: 'Work', status: 'active', isDefault: true, revision: 1 }]
-const LINKED: NetEnginePlus = { configured: true, linked: true, plan: 'active', linkedAccount: 'ada@example.com' }
+const LINKED: NetEnginePlus = { configured: true, linked: true, plan: 'active', planId: 'plus', linkedAccount: 'ada@example.com' }
 
 let host: HTMLDivElement
 let root: Root

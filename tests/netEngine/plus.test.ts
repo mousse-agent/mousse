@@ -44,7 +44,7 @@ const LINKED = {
   configured: true,
   linked: true,
   url: 'https://plus.test',
-  account: { plan: 'active', period_ends_at: 1_800_000_000 },
+  account: { plan: 'active', plan_id: 'free', period_ends_at: 1_800_000_000 },
   usage: { bulk: { allowance: 100, available: 40 }, interactive: { allowance: 50, available: 50 } }
 }
 
@@ -120,7 +120,7 @@ describe('EnginePlus', () => {
     plus.attach(h.stub)
     await settle()
     const view = plus.view((id) => (id === 'h1' ? 'Studio' : undefined))
-    expect(view.plus).toMatchObject({ linked: true, plan: 'active', bulk: { allowance: 100, available: 40 } })
+    expect(view.plus).toMatchObject({ linked: true, plan: 'active', planId: 'free', bulk: { allowance: 100, available: 40 } })
     expect(view.plus?.usageResetsAt).toBeUndefined()
     expect(view.removals).toEqual([expect.objectContaining({ id: 'r1', state: 'sent', hostName: 'Studio' })])
     expect(view.removalAsks).toEqual([expect.objectContaining({ host: 'h2', grant: 9 })])
