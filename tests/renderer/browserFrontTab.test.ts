@@ -22,11 +22,11 @@ const tab = (id: string, ownerThreadId: string | null): BrowserTabState => ({
 } as BrowserTabState)
 
 /** The tab's webview, made ready as a guest is, and told so. */
-function ready(id: string): void {
+function ready(id: string, url = 'http://127.0.0.1/'): void {
   const webview = host.querySelector<HTMLElement>(`webview[data-browser-tab-id="${id}"]`)
   if (!webview) return
   Object.assign(webview, {
-    getURL: () => 'http://127.0.0.1/', getTitle: () => id, canGoBack: () => false, canGoForward: () => false,
+    getURL: () => url, getTitle: () => id, canGoBack: () => false, canGoForward: () => false,
     isLoading: () => false, setZoomFactor: () => {}, getWebContentsId: () => 7
   })
   act(() => { webview.dispatchEvent(new Event('dom-ready')) })
@@ -51,6 +51,37 @@ afterEach(() => {
 })
 
 describe("a thread's front browser tab", () => {
+  it('shows a background Google redirect only on selection and restarts from the original opener', async () => {
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
+    const shop = 'https://shop.example/login?private=1'
+    let send!: (command: { kind: 'open'; openerLocalTabId: string; url: string; activate: boolean }) => void
+    window.mousse.inAppBrowser.onTabCommand = (handler) => { send = handler; return () => {} }
+    useAppStore.setState({
+      profileId: 'profile_a', activeThreadId: 'thread_1', sidebarMode: 'projects', mainView: 'browser', mainAreaOpen: true,
+      openedSurfaceKinds: ['browser'], browserTabs: [{ ...tab('shop', 'thread_1'), url: shop }],
+      browserActiveTabByThread: { thread_1: 'shop' }, turnStates: {}
+    })
+    act(() => root.render(createElement(BrowserPanel)))
+    ready('shop', shop)
+    act(() => send({ kind: 'open', openerLocalTabId: 'shop', url: 'https://broker.example/start', activate: false }))
+    const id = useAppStore.getState().browserTabs[1].id
+    const google = 'https://accounts.google.com/v3/signin/identifier?state=private'
+    ready(id, google)
+    const action = () => Array.from(host.querySelectorAll('button')).find((el) => el.textContent === 'Open in browser')
+    expect(action()).toBeUndefined()
+    ready('shop', 'https://unrelated.example/')
+    act(() => useAppStore.getState().setActiveBrowserTab('thread_1', id))
+    ready(id, google)
+    await settle()
+    expect(open).not.toHaveBeenCalled()
+    expect(action()).toBeDefined()
+    act(() => action()!.click())
+    expect(open).toHaveBeenCalledWith('https://shop.example/', '_blank', 'noopener,noreferrer')
+    act(() => host.querySelector(`webview[data-browser-tab-id="${id}"]`)!.dispatchEvent(new Event('did-start-loading')))
+    expect(action()).toBeUndefined()
+    open.mockRestore()
+  })
+
   it('is reported for the thread when it loads and again when the person switches tabs', async () => {
     useAppStore.setState({
       profileId: 'profile_a', activeThreadId: 'thread_1', sidebarMode: 'projects', mainView: 'browser', mainAreaOpen: true,

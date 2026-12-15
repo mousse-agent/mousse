@@ -1067,7 +1067,8 @@ html[data-theme='high-contrast'] .bot-conversation .chat-input-area.bot-input-ar
 .bot-conversation .chat-input-area.bot-input-area .composer-input,
 .bot-conversation .chat-input-area.bot-input-area .composer-input-backdrop { padding: 11px 6px 11px 18px; font-size: 14.5px; line-height: 22px; max-height: 176px; }
 .bot-conversation .chat-input-area.bot-input-area .composer-input { height: auto; field-sizing: content; min-height: 44px; border-radius: 0; }
-.bot-conversation .chat-input-area.bot-input-area .composer-footer { flex: none; gap: 2px; padding: 7px 7px 7px 0; border-radius: 0; }
+/* In a narrow chat the buttons wrap under the field: they keep to the right edge, under the send button's usual place. */
+.bot-conversation .chat-input-area.bot-input-area .composer-footer { flex: none; gap: 2px; margin-left: auto; padding: 7px 7px 7px 0; border-radius: 0; }
 .bot-conversation .chat-input-area.bot-input-area .composer-footer-left:empty { display: none; }
 
 /* The Files pane beside a bot's chat: the file a chip opened. */
