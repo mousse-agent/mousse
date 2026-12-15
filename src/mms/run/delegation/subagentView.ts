@@ -100,8 +100,9 @@ export const REMOVED_SUMMARY_CHARS = 400
 
 /**
  * One row per subagent of `parentThreadId` whose thread is gone (deleted), oldest first: what its tasks left in the
- * delegation records, so the parent's transcript still shows each task's card with its outcome and the start of its
- * result. Each row is `removed`, has no title (the name went with the thread) and waits on nothing.
+ * delegation records, so the parent's transcript still shows each task's card with its outcome, and the start of its
+ * result while the thread is in the trash (once its delete is final, `forgetThreadText` blanks that text). Each row is
+ * `removed`, has no title (the name went with the thread) and waits on nothing.
  */
 export function buildRemovedSubagentView(sources: SubagentViewSources, parentThreadId: string): SubagentSummary[] {
   const rows: SubagentSummary[] = []

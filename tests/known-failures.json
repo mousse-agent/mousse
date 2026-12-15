@@ -106,5 +106,6 @@
   {"file": "tests/netEngine/activeInvites.test.ts", "test": "keeps the level of the first Allow when a second window answers the same request while it is on its way", "issue": 3231, "how": "under load the owner shows two invite asks where one is expected, on master too"},
   {"file": "tests/netEngine/askOtherDirection.test.ts", "test": "never prompts twice for one request id, however many others come after it", "issue": 3231, "how": "times out at 60 s under heavy load, on master too"},
   {"file": "tests/netEngine/askOtherDirection.test.ts", "test": "is not used on a message saying it grants, and a direction removed here stays removed until asked again", "issue": 3231, "how": "times out at 60 s under heavy load, on master too"},
-  {"file": "tests/netEngine/oneWayPairing.test.ts", "test": "finishes with no grant back and no pairback: the joiner uses the host, the host cannot use the joiner", "issue": 3231, "how": "times out under heavy load, on master too"}
+  {"file": "tests/netEngine/oneWayPairing.test.ts", "test": "finishes with no grant back and no pairback: the joiner uses the host, the host cannot use the joiner", "issue": 3231, "how": "times out under heavy load, on master too"},
+  { "file": "tests/net/bridge/routed/openAtNewest.test.ts", "test": "shows what the thread printed while nobody read it in the first view", "issue": 3241, "how": "some runs (about 1 in 5) the window gets two transcript replacements instead of at most one, on master too" }
 ]

@@ -45,6 +45,13 @@ import { piChatFolder } from '../src/mms/harness/pi/engine'
 import { instanceStateDir } from '../src/mms/harness/instances'
 import { threadWorkspaceFolder } from '../src/mms/harness/threadWorkspace'
 
+// This build has no Pi runtime, whether or not `npm run build` made `out/pi-runtime`: a Pi entry is one the gateway
+// cannot build a runtime for.
+vi.mock('../src/mms/harness/drivers/pi/profile', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../src/mms/harness/drivers/pi/profile')>()),
+  findPiRuntime: () => undefined
+}))
+
 /** Delete answers once the thread is in the trash; this waits for the purge storage cleanup then runs in the background. */
 const purgeDone = (services: MmsProfileServices): Promise<void> => services.storageCleanup.deletesSettled()
 
@@ -142,8 +149,8 @@ describe('a deleted thread leaves no copies behind', () => {
       mkdirSync(unused, { recursive: true })
       writeFileSync(join(unused, 'notes.txt'), deleted[0]!.secret)
       deleted[0]!.workspaces.push(unused)
-      // An entry the gateway cannot build a runtime for (a provider it does not know), with a folder an earlier runtime
-      // made: found by its path all the same, and it holds nothing up.
+      // An entry the gateway cannot build a runtime for (a Pi entry in a build with no Pi runtime), with a folder an
+      // earlier runtime made: found by its path all the same, and it holds nothing up.
       f.services.providerInstances.setEntry('pi:not-a-provider', { driver: 'pi', enabled: true, config: {} })
       expect(f.services.harness!.standaloneWorkspace!('pi:not-a-provider', thread.id)).toBeUndefined()
       const unbuildable = piChatFolder(instanceStateDir(f.services.threads.lifecycleStore.profileHome, 'pi:not-a-provider'), thread.id)

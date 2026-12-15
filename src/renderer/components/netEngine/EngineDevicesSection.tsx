@@ -1049,7 +1049,7 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
   return (
     <>
       {plusFirst && <EnginePlusGroup status={status} read={read} />}
-      {plusFirst && <EngineAccountPhonesGroup status={status} />}
+      {plusFirst && <EngineAccountPhonesGroup status={status} read={read} />}
       {lapsedNote}
 
       <div ref={pageRef} tabIndex={-1} className="prov-page engine-devices" data-settings-anchor="devices-list">
@@ -1384,7 +1384,7 @@ function StartAsNewDialog({
   onStart,
   onDone
 }: {
-  /** This computer is signed in to Mousse ID, a sign-in that stays with the old network key. */
+  /** This computer is signed in to Mousse Plus, a sign-in that stays with the old network key. */
   plusLinked: boolean
   /** This computer has relays, which stay with the old network key too. */
   relays: boolean
@@ -1420,7 +1420,7 @@ function StartAsNewDialog({
       <p className="settings-muted">
         This computer gets a new id and a new network key. Pair your other devices with it again.
         {plusLinked || relays
-          ? ` You’ll also need to ${[plusLinked && 'sign in to Mousse ID', relays && 'add your relays'].filter(Boolean).join(' and ')} again.`
+          ? ` You’ll also need to ${[plusLinked && 'sign in to Mousse Plus', relays && 'add your relays'].filter(Boolean).join(' and ')} again.`
           : ''}
       </p>
       {failure && (
