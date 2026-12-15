@@ -4,12 +4,12 @@ import type { PhoneBotOffers } from '../../bots/definitions/PhoneBotOffers'
 /**
  * Puts a phone on every bot here (each bot's About → Devices) at the two moments the owner said it may use bots:
  *
- * - **Its bot access turns on.** Settings → Devices goes from Off to Use or Full for a phone (one that joined through
- *   Mousse ID, or a paired phone whose bot access question is answered): it is put on every bot then, as Yes to that
+ * - **Its bot access turns on.** Settings → Devices goes from Off to Use or Full for a phone (one that joined the
+ *   account elsewhere, or a paired phone whose bot access question is answered): it is put on every bot then, as Yes to that
  *   question does. Off to Off, Use to Full and the other way, or any other setting, change nothing. A device not known
  *   here as a phone yet is looked up first (`resolveKind`: the authority's record), and put on the bots once that says
  *   phone, if its bot access is still on.
- * - **It joins with bot access on.** A phone of the account that joined through Mousse ID never sees that question, so
+ * - **It joins with bot access on.** A phone that joined the account from another computer never sees that question, so
  *   the first time this computer sees it (`phones`) with bot access on, it is put on every bot. A phone seen with bot
  *   access off is only remembered; turning it on later is the first case. A blocked phone waits until it is unblocked.
  *

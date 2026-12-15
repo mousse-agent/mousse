@@ -568,7 +568,7 @@ export class NetService {
             throw new NetError('storage_corrupt')
           try {
             const validator = this.createTransports()
-            // Rows of the removed Mousse ID relay are dropped.
+            // Rows of the removed hosted relay are dropped.
             cfg.transports = cfg.transports
               .filter((row) => row.id !== 'plus-relay')
               .map((row) => validator.validate(row))
@@ -1216,10 +1216,9 @@ export class NetService {
         case 'bridge.invite': {
           const runtime = this.requireEnrolled()
           if (!this.routes) await this.activate()
-          // The device kind is recorded only when a Mousse ID request is approved, never on request.
+          // An invite made here is for another computer and is recorded as one, whatever kind the
+          // request names; a phone pairs through "Add phone" and never gets `settings`.
           const { kind: _kind, ...rest } = params
-          // An invite made here is for another computer, and is recorded as one; a phone joins
-          // through Mousse ID, where its kind is known, and never gets `settings`.
           const input = {
             ...rest,
             kind: 'computer' as const,
@@ -1243,8 +1242,7 @@ export class NetService {
         case 'bridge.revoke': {
           const rt = this.requireEnrolled(),
             node = params.node as NodeId
-          // Open sessions with the node send it the new roster and then close themselves;
-          // the roster change also sends the roster to Mousse ID.
+          // Open sessions with the node send it the new roster and then close themselves.
           rt.identity.revoke(node)
           this.closeHandshakingSessions(node)
           this.emit()
@@ -1750,7 +1748,6 @@ export class NetService {
     this.lanMemoryStore = undefined
     this.config = defaults()
     this.lastError = undefined
-    // Mousse ID's session was bound to the closed runtime; it starts again from the next one.
   }
   /** Invites that a phone redeems over a relay rendezvous; the only route a phone can dial. */
   private async issueRendezvousInvite(
@@ -3184,7 +3181,7 @@ export class NetService {
    * computer already sent: the same claims and keys, with a fresh proof bound to the new channel.
    * A join that fails before its request leaves this computer is dropped at once; one that fails
    * after keeps everything for Retry or Give up, unless the other computer refused it outright.
-   * `keepKeys`: the keys were made for this join and already shown to the other side (announced to Mousse ID, or
+   * `keepKeys`: the keys were made for this join and already shown to the other side (announced to the other side, or
    * pinned by a connect link's invitation), so they are kept. `link`: the invitation came from a connect link's offer
    * path, answered on these addresses; they are dialled first, and the first one is where the first ordinary session
    * is tried.

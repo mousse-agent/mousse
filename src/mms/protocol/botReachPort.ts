@@ -16,7 +16,7 @@ export interface BotReachPort {
   isPhone?(node: string): boolean
   /**
    * Whether `node` is a phone by its enrollment, not by what it says of itself: a phone the account's authority enrolled
-   * as one (`NetService.recordedNodeKind`, from the invite it issued, a Mousse ID phone's request or the owner's own
+   * as one (`NetService.recordedNodeKind`, from the invite it issued, a phone's pairing or the owner's own
    * statement), or a phone paired with this computer whose bot access the owner answered as a phone's
    * (`netEngine.phoneBots.set`). A phone carries only its person, so it answers what only a person answers.
    */
