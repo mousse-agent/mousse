@@ -25,6 +25,21 @@ function remember(pending: PendingJoin | null) {
   useGroupsStore.setState({ pendingJoin: pending && Object.freeze(pending) })
 }
 
+// A confirmed cancellation can outlive the dialog and its wait deadline.
+// Only a trusted reattachment preserves the original frozen request.
+async function withdraw(port: JoinSession['port'], request: PendingJoin['request']) {
+  const result = await port['groups.cancel']({ operationId: request.opId })
+  const { join, pendingJoin } = groups()
+  if (
+    result?.state === 'cancelled' &&
+    result.operationId === request.opId &&
+    pendingJoin?.request === request &&
+    join?.port === port &&
+    join.current()
+  )
+    remember(null)
+}
+
 export function useGroupJoin(session: JoinSession, close: () => void) {
   const { port } = session
   const pending = useGroupsStore((s) => s.pendingJoin)
@@ -36,6 +51,7 @@ export function useGroupJoin(session: JoinSession, close: () => void) {
   const draft = useRef<string | undefined>(undefined)
   const generation = useRef(0)
   const running = useRef(false)
+  const reportingFailure = useRef(false)
 
   function release() {
     generation.current++
@@ -52,6 +68,17 @@ export function useGroupJoin(session: JoinSession, close: () => void) {
     release()
     close()
   }
+  function finishWithError(message: string) {
+    reportingFailure.current = true
+    setStep('finished')
+    setError(message)
+    remember(null)
+  }
+  // A withdrawal started by a previous dialog may settle while this one
+  // displays status. Only the mounted dialog may close itself.
+  useLayoutEffect(() => {
+    if (step === 'status' && !pending && !reportingFailure.current) dismiss()
+  }, [step, pending])
   function back(message = '') {
     release()
     setBusy(false)
@@ -71,7 +98,9 @@ export function useGroupJoin(session: JoinSession, close: () => void) {
     const current = () =>
       token === generation.current && groups().join === session && session.current()
     if (!current()) return dismiss()
-    const active = () => current() && (step === 'paste' || (groups().online && session.online()))
+    const ownsRequest = () => !pending || groups().pendingJoin?.request === pending.request
+    const active = () =>
+      current() && ownsRequest() && (step === 'paste' || (groups().online && session.online()))
     if (!active()) return setError('Reconnect to continue.')
     running.current = true
     setBusy(true)
@@ -79,14 +108,12 @@ export function useGroupJoin(session: JoinSession, close: () => void) {
     try {
       await task(active)
     } catch (error) {
-      if (!current()) return
+      if (!current() || !ownsRequest()) return
       const code = (error as { code?: string } | null)?.code
       const saved = groups().pendingJoin
       if (saved) {
         if (failure(code)) {
-          remember(null)
-          setStep('finished')
-          setError(failure(code) ?? unavailable)
+          finishWithError(failure(code) ?? unavailable)
           return
         }
         setError(
@@ -247,9 +274,7 @@ export function useGroupJoin(session: JoinSession, close: () => void) {
         dismiss()
         return
       case 'failed':
-        remember(null)
-        setStep('finished')
-        setError(failure(result.errorCode) ?? unavailable)
+        finishWithError(failure(result.errorCode) ?? unavailable)
         return
       case 'pending':
         if (
@@ -276,9 +301,7 @@ export function useGroupJoin(session: JoinSession, close: () => void) {
           return
         }
         if (saved.expires <= Date.now()) {
-          remember(null)
-          setStep('finished')
-          setError(expired)
+          finishWithError(expired)
         } else remember({ ...current, retry: true })
         return
       case 'joined':
@@ -337,22 +360,17 @@ export function useGroupJoin(session: JoinSession, close: () => void) {
       await reconcile(saved, send, active)
     })
   const cancel = () =>
-    run(async (active) => {
+    run(async () => {
       if (!pending || pending !== groups().pendingJoin || (pending.cancelRetryAt ?? 0) > Date.now())
         return
       // Approval may have won. Only an acknowledgement for this withdrawal
       // can settle it here. A failed cancellation is never a denial of entry.
       remember({ ...pending, retry: false, withdrawalUnconfirmed: true, cancelRetryAt: undefined })
-      const operationId = pending.request.opId
       try {
-        const result = await bounded(port['groups.cancel']({ operationId }))
-        if (!active() || result?.operationId !== operationId || result.state !== 'cancelled') return
+        await bounded(withdraw(port, pending.request))
       } catch (error) {
         recordWait(pending.request, 'cancelRetryAt', error)
-        return
       }
-      remember(null)
-      dismiss()
     })
   return {
     step,

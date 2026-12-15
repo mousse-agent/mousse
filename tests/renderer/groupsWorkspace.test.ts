@@ -1652,34 +1652,145 @@ it('rejects a contradictory unsent result after approval was requested', async (
   expect(join).toHaveBeenCalledOnce()
 })
 
-it('ignores an old withdrawal acknowledgement after a newer manual status check', async () => {
+async function delayedWithdrawal() {
   const port = enableJoin(api)
   const gate = Promise.withResolvers<void>()
-  const cancel = port['groups.cancel']
-  port['groups.cancel'] = async (input) => {
+  const withdraw = port['groups.cancel']
+  const cancel = vi.spyOn(port, 'groups.cancel').mockImplementationOnce(async (input) => {
     await gate.promise
-    return cancel(input)
-  }
-  vi.spyOn(port, 'groups.status').mockImplementationOnce(async (binding) => ({
-    ...binding,
-    state: 'pending',
-    comparison: 'A74B91F32E8D',
-    expires: Date.now() + 10000
-  }))
+    return withdraw(input)
+  })
+  const join = vi.spyOn(port, 'groups.join')
   await prepareJoin()
   await click('Join')
   await click('Cancel request')
+  expect(cancel).toHaveBeenCalledWith({ operationId: join.mock.calls[0][0].opId })
+  return {
+    port,
+    join,
+    cancel,
+    acknowledge: async () =>
+      act(async () => {
+        gate.resolve()
+      })
+  }
+}
+
+it.each([
+  { reattach: false, first: 'pending' },
+  { reattach: true, first: 'pending' },
+  { reattach: false, first: 'cancelled' },
+  { reattach: true, first: 'cancelled' }
+])(
+  'retires the comparison when $first arrives first after reopening (reattach $reattach)',
+  async ({ reattach, first }) => {
+    const { port, join, cancel, acknowledge } = await delayedWithdrawal()
+    const gate = Promise.withResolvers<void>()
+    const status = vi.spyOn(port, 'groups.status').mockImplementationOnce(async (binding) => {
+      await gate.promise
+      return {
+        ...binding,
+        state: 'pending',
+        comparison: 'A74B91F32E8D',
+        expires: Date.now() + 10000
+      }
+    })
+    await click('Close')
+    if (reattach) await reattachGroups()
+    await click('Join Group')
+    await click('Check status')
+    expect(status).toHaveBeenCalledOnce()
+    if (first === 'pending') {
+      await act(async () => {
+        gate.resolve()
+      })
+      expect(host.textContent).toContain('A74B91F32E8D')
+    }
+    await acknowledge()
+    expect(host.querySelector('.group-join')).toBeNull()
+    expect(useGroupsStore.getState().pendingJoin).toBeNull()
+    await click('Join Group')
+    if (first === 'cancelled')
+      await act(async () => {
+        gate.resolve()
+      })
+    expect(host.querySelector('input[aria-label="Group invitation"]')).toBeTruthy()
+    expect(host.textContent).not.toContain('A74B91F32E8D')
+    expect(useGroupsStore.getState().pendingJoin).toBeNull()
+    expect(useGroupsStore.getState().target).toBeNull()
+    expect(join).toHaveBeenCalledOnce()
+    expect(cancel).toHaveBeenCalledOnce()
+  }
+)
+
+it('keeps the application at the cancellation deadline and settles a later confirmation', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    const { acknowledge, join } = await delayedWithdrawal()
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10000)
+    })
+    expect(host.textContent).toContain('Cancellation is unconfirmed')
+    expect(useGroupsStore.getState().pendingJoin?.request).toBe(join.mock.calls[0][0])
+    expect(button('Check status').disabled).toBe(false)
+    await acknowledge()
+    expect(useGroupsStore.getState().pendingJoin).toBeNull()
+    expect(host.querySelector('.group-join')).toBeNull()
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('fences a held membership read when cancellation wins and leaves the selected chat alone', async () => {
+  const { acknowledge } = await delayedWithdrawal()
   await click('Close')
+  await act(async () => useChatsStore.getState().openGroup('atlas', 'design'))
+  const gate = Promise.withResolvers<void>()
+  const read = api['groups.channels.info']
+  const detail = vi.spyOn(api, 'groups.channels.info').mockImplementationOnce(async (input) => {
+    const result = await read(input)
+    await gate.promise
+    return result
+  })
   await click('Join Group')
   await click('Check status')
+  expect(detail).toHaveBeenCalledWith(joinedTarget)
+  await acknowledge()
   await act(async () => {
     gate.resolve()
   })
-  expect(host.textContent).toContain('Waiting for approval')
-  expect(useGroupsStore.getState().pendingJoin).toBeTruthy()
-  await click('Check status')
-  expect(useGroupsStore.getState().target).toEqual(joinedTarget)
+  expect(host.querySelector('.group-join')).toBeNull()
+  expect(useGroupsStore.getState().pendingJoin).toBeNull()
+  expect(useGroupsStore.getState().target).toEqual({ groupId: 'atlas', channelId: 'design' })
 })
+
+it.each(['same account', 'new scope'])(
+  'does not apply an older cancellation to a new application (%s)',
+  async (mode) => {
+    const { port, join, acknowledge } = await delayedWithdrawal()
+    if (mode === 'new scope') {
+      await click('Close')
+      Object.assign(port, { recoveryScope: 'another-account' })
+      await reattachGroups()
+    } else {
+      vi.spyOn(port, 'groups.status').mockImplementationOnce(async (binding) => ({
+        ...binding,
+        state: 'cancelled'
+      }))
+      await click('Close')
+      await click('Join Group')
+      await click('Check status')
+    }
+    await reviewInvitation()
+    await click('Continue')
+    await type('Display name', 'Jo')
+    await click('Join')
+    expect(join.mock.calls[1][0].opId).not.toBe(join.mock.calls[0][0].opId)
+    await acknowledge()
+    expect(useGroupsStore.getState().pendingJoin?.request).toBe(join.mock.calls[1][0])
+    expect(host.textContent).toContain('Waiting for approval')
+  }
+)
 
 it.each(['status', 'cancel'])(
   'keeps the other action available after a %s wait through reopen and reattachment',
