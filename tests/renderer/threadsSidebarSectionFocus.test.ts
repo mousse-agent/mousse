@@ -7,7 +7,7 @@
 import { act, createElement, useRef } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { HOVER_REST_MS, KEEP_OUT_PX, SETTLE_MS, sectionAt, useSectionFocus, type SidebarSection } from '../../src/renderer/components/threadsSidebarSectionFocus'
+import { HOVER_REST_MS, KEEP_OUT_PX, SETTLE_MS, sectionAt, useSectionFocus, useWorkingCrowded, type SidebarSection } from '../../src/renderer/components/threadsSidebarSectionFocus'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -158,4 +158,45 @@ it('reads a row’s section only on a thread row', () => {
   expect(sectionAt($('list-row'), 500, null)).toBe('list')
   expect(sectionAt($('work-row'), 500, null)).toBe('working')
   expect(sectionAt($('list-gap'), 500, null)).toBeNull()
+})
+
+// The Working section takes part only when it holds more threads than it shows at rest (35% of the window): with every
+// thread already shown there is nothing to grow for, and shrinking it would only cut a row in half.
+function Crowded({ open = true }: { open?: boolean }) {
+  const aside = useRef<HTMLElement>(null)
+  const crowded = useWorkingCrowded(aside, open)
+  return createElement('aside', { ref: aside, 'data-crowded': String(crowded) },
+    createElement('section', { className: 'threads-sidebar-working' },
+      createElement('div', { className: 'threads-sidebar-heading', id: 'crowd-heading' }, 'Working · 2'),
+      createElement('div', { className: 'threads-sidebar-working-scroll', id: 'crowd-scroll' })))
+}
+
+function measureCrowded(rowsHeight: number, open = true) {
+  const scrollHeight = vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (this: HTMLElement) { return this.id === 'crowd-scroll' ? rowsHeight : 0 })
+  const offsetHeight = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) { return this.id === 'crowd-heading' ? 28 : 0 })
+  act(() => root.render(createElement(Crowded, { open })))
+  act(() => { window.dispatchEvent(new Event('resize')) })
+  return { crowded: () => aside().getAttribute('data-crowded'), restore: () => { scrollHeight.mockRestore(); offsetHeight.mockRestore() } }
+}
+
+it('leaves a Working section that shows all its threads alone, and resizes one that hides some', () => {
+  window.innerHeight = 800 // a resting Working section shows 280px
+  const two = measureCrowded(2 * 52)
+  expect(two.crowded()).toBe('false')
+  two.restore()
+  const many = measureCrowded(8 * 52)
+  expect(many.crowded()).toBe('true')
+  many.restore()
+})
+
+it('measures again when the window changes height, and not while Working is closed', () => {
+  window.innerHeight = 800
+  const rows = measureCrowded(4 * 52)
+  expect(rows.crowded()).toBe('false')
+  act(() => { window.innerHeight = 500; window.dispatchEvent(new Event('resize')) })
+  expect(rows.crowded()).toBe('true')
+  rows.restore()
+  const closed = measureCrowded(8 * 52, false)
+  expect(closed.crowded()).toBe('false')
+  closed.restore()
 })

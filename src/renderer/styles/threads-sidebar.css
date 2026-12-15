@@ -817,7 +817,8 @@ html[data-theme='high-contrast'] .threads-sidebar-thread.threads-sidebar-card.pr
 
 /* The open Working section and the list share the height (threadsSidebarSectionFocus.ts): the one in use, pointed at
    or holding the open thread, takes most of it, and the other shrinks to a faded peek of about one row, since it is not
-   what the person is working with. Only the Working section's cap moves; the list takes what is left. */
+   what the person is working with. Only a Working section with more threads than it shows at rest takes part. Only the
+   Working section's cap moves; the list takes what is left. */
 .threads-sidebar[data-section-focus] .threads-sidebar-working {
   transition: max-height 0.28s ease;
 }
@@ -828,8 +829,11 @@ html[data-theme='high-contrast'] .threads-sidebar-thread.threads-sidebar-card.pr
   flex-shrink: 1;
 }
 
-/* The list never drops below a peek of about one row, so there is always a row to point at to bring it back. */
+/* The list takes only what Working leaves (no basis of its own, or a long list would make Working give up height in
+   proportion and end up shorter than at rest), and never drops below a peek of about one row, so there is always a
+   row to point at to bring it back. */
 .threads-sidebar[data-section-focus='working'] .threads-sidebar-scroll {
+  flex: 1 1 0;
   min-height: 72px;
 }
 

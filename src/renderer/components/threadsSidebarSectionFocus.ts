@@ -14,6 +14,9 @@ import { useEffect, useRef, useState, type RefObject } from 'react'
 
 export type SidebarSection = 'working' | 'list'
 
+/** The open Working section's height at rest, as a share of the window (`max-height: 35vh`, threads-sidebar.css). */
+export const WORKING_REST_SHARE = 0.35
+
 export const HOVER_REST_MS = 140
 export const SETTLE_MS = 320
 export const KEEP_OUT_PX = 28
@@ -32,6 +35,34 @@ export function sectionAt(target: Element | null, y: number, heading: Element | 
   if (row.closest('.threads-sidebar-working')) return 'working'
   if (row.closest('.threads-sidebar-scroll')) return 'list'
   return null
+}
+
+/**
+ * Whether the open Working section in `aside` holds more threads than it shows at rest. Only then is there anything to
+ * resize for: a Working section that already shows every thread neither grows (nothing more to show) nor shrinks (it
+ * would cut a row in half to save a few pixels the list does not need).
+ */
+export function useWorkingCrowded(asideRef: RefObject<HTMLElement | null>, open: boolean): boolean {
+  const [crowded, setCrowded] = useState(false)
+  useEffect(() => {
+    const aside = asideRef.current
+    const section = aside?.querySelector<HTMLElement>('.threads-sidebar-working')
+    const scroll = section?.querySelector<HTMLElement>('.threads-sidebar-working-scroll')
+    if (!open || !section || !scroll) { setCrowded(false); return }
+    const heading = section.querySelector<HTMLElement>('.threads-sidebar-heading')
+    // The rows' full height (scrollHeight does not change with the section's cap), so growing it never ends its own
+    // reason to grow.
+    const measure = () => setCrowded((heading?.offsetHeight ?? 0) + scroll.scrollHeight > window.innerHeight * WORKING_REST_SHARE)
+    measure()
+    const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(measure) : null
+    for (const child of Array.from(scroll.children)) observer?.observe(child)
+    window.addEventListener('resize', measure)
+    return () => {
+      observer?.disconnect()
+      window.removeEventListener('resize', measure)
+    }
+  }, [asideRef, open])
+  return crowded
 }
 
 /**

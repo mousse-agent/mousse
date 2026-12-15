@@ -1,5 +1,5 @@
 import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { useSectionFocus, type SidebarSection } from './threadsSidebarSectionFocus'
+import { useSectionFocus, useWorkingCrowded, type SidebarSection } from './threadsSidebarSectionFocus'
 import { createPortal, flushSync } from 'react-dom'
 
 import { openProjectSettings } from '../lib/settingsNavigation'
@@ -1200,7 +1200,9 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
   const openedSection: SidebarSection | null = heldOpenId
     ? (workingRows.some((thread) => thread.id === heldOpenId) ? 'working' : feedRows.some((thread) => thread.id === heldOpenId) ? 'list' : null)
     : null
-  const sectionFocus = useSectionFocus(asideRef, contentView === 'threads' && workingOpen && workingRows.length > 0 && feedRows.length > 0, openedSection)
+  const workingShown = contentView === 'threads' && workingOpen && workingRows.length > 0 && feedRows.length > 0
+  const workingCrowded = useWorkingCrowded(asideRef, workingShown)
+  const sectionFocus = useSectionFocus(asideRef, workingShown && workingCrowded, openedSection)
 
   const threadProjectColors = useThreadProjectColors()
   const hueByGroup = useMemo(
