@@ -226,6 +226,19 @@
       "expiresAt": "2026-12-14T23:19:13.942Z"
     },
     {
+      "task": "issue-683-delete-agent-sessions",
+      "session": "animatrix-k-d3f4fb",
+      "machine": "animatrix-k",
+      "branch": "issue-683-delete-agent-sessions",
+      "paths": [
+        "src/mms/harness",
+        "src/mms/MmsProfileServices.ts",
+        "src/mms/orchestrator/OrchestratorService.ts"
+      ],
+      "claimedAt": "2026-12-15T12:57:12.488Z",
+      "expiresAt": "2026-12-15T14:57:12.488Z"
+    },
+    {
       "task": "mousse/fix-duplicate-video-message-bubble",
       "session": "animatrix-k-d83a8b",
       "machine": "animatrix-k",
