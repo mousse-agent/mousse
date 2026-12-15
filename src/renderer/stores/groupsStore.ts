@@ -191,7 +191,24 @@ async function applyChange(api: GroupsAdapter, { group, channel }: GroupView, ch
 
 // A new connection always has a distinct identity, even when the port is reused.
 export type CreationSession = { port: GroupCreationAdapter; scope: string }
+
+// One immutable request per Group in this connection. Never retain the
+// locator, the response or a roster in recovery state.
+export type InviteOperation = Readonly<{
+  memberId: string
+  request: Readonly<InviteRequest>
+  expires: number
+  status: 'pending' | 'ready' | 'retry' | 'unavailable'
+  retryAt?: number
+}>
+
+const canInvite = (group: GroupSummary) =>
+  group.role === 'owner' ||
+  group.role === 'admin' ||
+  (group.role === 'member' && group.membersCanInvite === true)
+
 interface GroupsState {
+  invitationOps: ReadonlyMap<string, InviteOperation>
   invitations: {
     allowed(view: GroupView): boolean
     send(view: GroupView, request: InviteRequest): Promise<InviteResult>
@@ -224,6 +241,7 @@ interface GroupsState {
 }
 
 const initial = {
+  invitationOps: new Map<string, InviteOperation>(),
   invitations: null,
   creation: null,
   pendingCreation: null,
@@ -285,6 +303,19 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
       error
     })
   }
+  // Only reconcile against a complete, accepted snapshot. Refresh temporarily
+  // clears the visible list even for an unchanged membership.
+  function retainedInvitations(groups: GroupSummary[]) {
+    const previous = get().invitationOps
+    if (!previous.size) return previous
+    const kept = new Map<string, InviteOperation>()
+    for (const group of groups) {
+      const op = previous.get(group.groupId)
+      if (op && op.memberId === group.myMemberId && canInvite(group) && op.expires > Date.now())
+        kept.set(group.groupId, op)
+    }
+    return kept
+  }
   // Receipt verification collects a private snapshot. Only regular refreshes
   // own the listing marker used to coordinate pending settings writes.
   async function collectGroups(port: GroupsAdapter, current: () => boolean, listToken?: number) {
@@ -335,12 +366,13 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
         const rows = await collectGroups(port, () => token === read, token)
         if (!rows || token !== read) return
         groups = rows
-        set({ groups })
+        set({ groups, invitationOps: retainedInvitations(groups) })
       } catch (error) {
         if (token !== read) return
         const code = codeOf(error)
         const transportFailed = listing === token
         listing = undefined
+        if (code === 'access_denied' || code === 'forbidden') set({ invitationOps: new Map() })
         failedRead(transportFailed && interrupted(code))
         return
       }
@@ -391,6 +423,11 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
           return load(fallback, true, false)
         }
       }
+      if (code === 'access_denied' || code === 'forbidden') {
+        const invitationOps = new Map(get().invitationOps)
+        invitationOps.delete(groupId)
+        set({ invitationOps })
+      }
       redirect(
         null,
         groups.filter((g) => g.groupId !== groupId),
@@ -436,9 +473,7 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
           !!port &&
           port['groups.invite'] === invite &&
           port.online() &&
-          (group.role === 'owner' ||
-            group.role === 'admin' ||
-            (group.role === 'member' && group.membersCanInvite === true))
+          canInvite(group)
         )
       }
       set({
@@ -525,7 +560,16 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
       read++
       prefs().last.set(groupId, general.channelId)
       expand(groupId, true)
-      set({ groups, view, target, panel: null, busy: false, error: null, online: true })
+      set({
+        groups,
+        invitationOps: retainedInvitations(groups),
+        view,
+        target,
+        panel: null,
+        busy: false,
+        error: null,
+        online: true
+      })
       return true
     },
     async open(groupId, channelId, panel = null) {

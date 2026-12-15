@@ -1,17 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import type { GroupSummary, InviteRequest, MemberInvite } from '../../../shared/groups'
+import type { InviteRequest, MemberInvite } from '../../../shared/groups'
 import { qrSvgPath } from '../../lib/plusQr'
-import { type GroupView, useGroupsStore } from '../../stores/groupsStore'
+import { type GroupView, type InviteOperation, useGroupsStore } from '../../stores/groupsStore'
 import { CopyButton } from '../settings/IconButtons'
 import { Modal } from '../ui/Modal'
 
-type Operation = { request: InviteRequest; expires: number; authority: object }
-// Remember only the operation for this authorized snapshot, never the link.
-// Reopening or retrying reconciles the same issue or revoke.
-const operations = new WeakMap<GroupSummary, Operation>()
 const id = () => crypto.randomUUID().replaceAll('-', '')
 const groups = useGroupsStore.getState
-type Phase = 'working' | 'ready' | 'retry' | 'expired' | 'revoked' | 'unavailable'
+type Notice = 'pending' | 'expired' | 'revoked' | 'unavailable'
 
 function InviteQR({ locator }: { locator: string }) {
   const qr = useMemo(() => {
@@ -38,56 +34,71 @@ function InviteQR({ locator }: { locator: string }) {
 }
 
 export function GroupInvitationDialog({ view }: { view: GroupView }) {
-  const { groupId, name } = view.group
-  const [link, setLink] = useState<MemberInvite>()
-  const [phase, setPhase] = useState<Phase>('working')
+  const { groupId, name, myMemberId } = view.group
+  const port = useGroupsStore((s) => s.invitations)
+  const operation = useGroupsStore((s) => s.invitationOps.get(groupId))
+  const [confirmed, setLink] = useState<MemberInvite>()
+  const link = operation?.status === 'ready' ? confirmed : undefined
+  const [notice, setNotice] = useState<Notice>(operation ? 'unavailable' : 'pending')
+  const [now, setNow] = useState(Date.now)
   const [qr, setQR] = useState(false)
   const generation = useRef(0)
-  const busy = useRef(false)
   const field = useRef<HTMLInputElement>(null)
-  // Opening Group info again fetches fresh details, but retains the same
-  // authorized list row until a session or access notification replaces it.
-  const scope =
-    useGroupsStore((s) => s.groups.find((group) => group.groupId === groupId)) ?? view.group
-  const previous = operations.get(scope)
-  const operation = previous?.authority === groups().invitations ? previous : undefined
   const revoking = operation?.request.action === 'invite.revoke'
+  const waiting = !!operation?.retryAt && operation.retryAt > now
+  const phase = operation?.status === 'ready' && !link ? 'pending' : (operation?.status ?? notice)
   function current() {
-    return groups().panel === 'invite' && groups().invitations?.allowed(view)
+    return groups().panel === 'invite' && groups().invitations === port && port?.allowed(view)
   }
   function close() {
     generation.current++
     if (groups().view === view && groups().panel === 'invite') groups().show(null)
   }
-  function end(next: Phase) {
-    operations.delete(scope)
+  // A dismissed attempt may still settle its retry policy, never a link.
+  // A new connection, lost authority or another attempt retires it entirely.
+  function replace(previous: InviteOperation | undefined, next?: InviteOperation) {
+    const state = groups()
+    if (state.invitations !== port || state.invitationOps.get(groupId) !== previous) return false
+    const invitationOps = new Map(state.invitationOps)
+    if (next) invitationOps.set(groupId, Object.freeze(next))
+    else invitationOps.delete(groupId)
+    useGroupsStore.setState({ invitationOps })
+    return true
+  }
+  function end(op: InviteOperation, next: Notice) {
+    if (!replace(op)) return
     setLink(undefined)
-    setPhase(next)
+    setNotice(next)
   }
   async function send(revoke?: MemberInvite) {
-    const port = groups().invitations
     if (!port || !current()) return close()
-    if (busy.current) return
-    const token = ++generation.current
-    let op = operation
-    if (revoke) {
-      op = {
-        authority: port,
-        request: { groupId, opId: id(), action: 'invite.revoke', inviteId: revoke.inviteId },
-        expires: revoke.expires
-      }
-    } else if (!op) {
-      const expires = Date.now() + 86400000
-      op = {
-        authority: port,
-        request: { groupId, opId: id(), action: 'invite.issue', purpose: 'member', expires },
-        expires
-      }
+    if (operation && operation.memberId !== myMemberId) return end(operation, 'unavailable')
+    if (operation && operation.expires <= Date.now()) return end(operation, 'expired')
+    if (
+      operation?.status === 'pending' ||
+      operation?.status === 'unavailable' ||
+      (operation?.retryAt && Date.now() < operation.retryAt)
+    )
+      return
+    const expires = revoke?.expires ?? operation?.expires ?? Date.now() + 86400000
+    const request: InviteRequest = revoke
+      ? { groupId, opId: id(), action: 'invite.revoke', inviteId: revoke.inviteId }
+      : (operation?.request ?? {
+          groupId,
+          opId: id(),
+          action: 'invite.issue',
+          purpose: 'member',
+          expires
+        })
+    const op: InviteOperation = {
+      memberId: myMemberId,
+      request: Object.freeze(request),
+      expires,
+      status: 'pending'
     }
-    if (op.expires <= Date.now()) return end('expired')
-    operations.set(scope, op)
-    busy.current = true
-    setPhase('working')
+    if (!replace(operation, op)) return
+    const token = ++generation.current
+    const visible = () => token === generation.current && current()
     setLink(undefined)
     setQR(false)
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -98,11 +109,14 @@ export function GroupInvitationDialog({ view }: { view: GroupView }) {
           timer = setTimeout(() => reject(new Error()), 10000)
         })
       ])
-      if (token !== generation.current) return
-      if (!current()) return close()
+      if (!visible()) {
+        replace(op, { ...op, status: 'retry' })
+        return
+      }
+      if (op.expires <= Date.now()) return end(op, 'expired')
       if (op.request.action === 'invite.revoke') {
         if (!('revision' in result) || !result.revision) throw new Error()
-        end('revoked')
+        end(op, 'revoked')
         return
       }
       if (
@@ -117,53 +131,71 @@ export function GroupInvitationDialog({ view }: { view: GroupView }) {
         result.locator.length > 4096 ||
         !/^mousse:\/\/spaces\/join#msj2_[A-Za-z0-9_-]+$/.test(result.locator)
       ) {
-        end('unavailable')
+        end(op, 'unavailable')
         return
       }
-      if (result.expires <= Date.now()) return end('expired')
-      op.expires = result.expires
-      setLink(result)
-      setPhase('ready')
+      if (result.expires <= Date.now()) return end(op, 'expired')
+      if (replace(op, { ...op, status: 'ready', expires: result.expires })) setLink(result)
     } catch (error) {
-      if (token !== generation.current) return
-      if (!current()) return close()
-      const code = (error as { code?: string } | null)?.code
-      if (code === 'access_denied' || code === 'forbidden' || code === 'stale_revision') {
-        end('unavailable')
-        void groups().refresh()
-      } else if (
-        code &&
-        !['offline', 'disconnected', 'timeout', 'busy', 'storage_unavailable'].includes(code)
-      )
-        end('unavailable')
-      else setPhase('retry')
+      const { code, canRetry, retryAfterMs } =
+        (error as { code?: string; canRetry?: boolean; retryAfterMs?: number } | null) ?? {}
+      if (code === 'access_denied' || code === 'forbidden') {
+        if (replace(op) && visible()) {
+          setNotice('unavailable')
+          void groups().refresh()
+        }
+        return
+      }
+      const retry =
+        canRetry ??
+        (!code ||
+          [
+            'offline',
+            'disconnected',
+            'timeout',
+            'busy',
+            'storage_unavailable',
+            'rate_limited',
+            'stale_revision'
+          ].includes(code))
+      const delay =
+        typeof retryAfterMs === 'number' && retryAfterMs > 0 ? Math.ceil(retryAfterMs) : 0
+      const recorded = replace(op, {
+        ...op,
+        status: retry ? 'retry' : 'unavailable',
+        retryAt: retry && delay ? Math.min(op.expires, Date.now() + delay) : undefined
+      })
+      if (recorded && code === 'stale_revision' && visible()) void groups().refresh()
     } finally {
       clearTimeout(timer)
-      if (token === generation.current) busy.current = false
     }
   }
   useEffect(() => {
-    // Wait for the committed mount, including Strict Mode's effect replay.
+    // Only a new request or an explicitly reopened confirmed issue starts
+    // here. Uncertain requests always require a manual retry.
     const token = generation.current
     queueMicrotask(() => {
-      if (token === generation.current) void send()
+      if (token === generation.current && (!operation || operation.status === 'ready')) void send()
     })
     return () => {
       generation.current++
-      busy.current = false
     }
   }, [view])
   useEffect(() => {
-    if (!link) return
-    const token = generation.current
-    const timer = setTimeout(
-      () => {
-        if (generation.current === token) end('expired')
-      },
-      Math.max(0, link.expires - Date.now())
+    if (!operation) return
+    const expiry = setTimeout(
+      () => end(operation, 'expired'),
+      Math.max(0, operation.expires - Date.now())
     )
-    return () => clearTimeout(timer)
-  }, [link])
+    const retry =
+      operation.retryAt && waiting
+        ? setTimeout(() => setNow(Date.now()), Math.max(0, operation.retryAt - Date.now()))
+        : undefined
+    return () => {
+      clearTimeout(expiry)
+      clearTimeout(retry)
+    }
+  }, [operation, now, waiting])
   return (
     <Modal
       open
@@ -203,7 +235,11 @@ export function GroupInvitationDialog({ view }: { view: GroupView }) {
             </>
           )}
           {phase === 'retry' && (
-            <button className="settings-btn ui-btn-primary" onClick={() => void send()}>
+            <button
+              className="settings-btn ui-btn-primary"
+              disabled={waiting}
+              onClick={() => void send()}
+            >
               {revoking ? 'Try revoking again' : 'Try creating the link again'}
             </button>
           )}
@@ -211,10 +247,11 @@ export function GroupInvitationDialog({ view }: { view: GroupView }) {
       }
     >
       <strong>{name}</strong>
-      {phase === 'working' && <p role="status">{revoking ? 'Revoking link…' : 'Creating link…'}</p>}
+      {phase === 'pending' && <p role="status">{revoking ? 'Revoking link…' : 'Creating link…'}</p>}
       {phase === 'retry' && (
         <p role="alert">
-          {revoking ? 'Could not confirm revocation.' : 'Could not create the link.'}
+          {revoking ? 'Could not confirm revocation.' : 'Could not confirm link creation.'}
+          {waiting && ' Please wait before trying again.'}
         </p>
       )}
       {phase === 'revoked' && <p role="status">Link revoked.</p>}
