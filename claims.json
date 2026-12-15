@@ -236,22 +236,6 @@
       ],
       "claimedAt": "2026-12-15T05:27:04.230Z",
       "expiresAt": "2026-12-15T07:27:04.230Z"
-    },
-    {
-      "task": "mousse/incognito-thread-purge-removes-all-copies",
-      "session": "animatrix-k-c1d488",
-      "machine": "animatrix-k",
-      "branch": "mousse/incognito-thread-purge-removes-all-copies",
-      "paths": [
-        "src/mms/harness",
-        "src/mms/MmsProfileServices.ts",
-        "src/mms/run/EffectOutbox.ts",
-        "src/mms/workspace/SnapshotWorkspace.ts",
-        "src/mms/actions/SnapshotRefReleaseService.ts",
-        "src/mms/lifecycle"
-      ],
-      "claimedAt": "2026-12-15T06:18:36.062Z",
-      "expiresAt": "2026-12-15T08:18:36.062Z"
     }
   ]
 }
