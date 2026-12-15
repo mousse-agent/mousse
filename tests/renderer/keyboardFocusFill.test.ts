@@ -68,7 +68,8 @@ const TEXT_FIELD_BORDERS = new Set([
   '.threads-sidebar-rename-input:focus',
   '.secform-name:focus',
   '.doc-viewer-page-input:focus',
-  '.doc-viewer-password input:focus'
+  '.doc-viewer-password input:focus',
+  '.group-dialog input:focus-visible'
 ])
 
 const where = (rule: FocusRule) => `${rule.file}:${rule.line} ${rule.selectors.join(', ')}`
