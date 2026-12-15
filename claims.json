@@ -275,6 +275,21 @@
       ],
       "claimedAt": "2026-12-15T05:27:04.230Z",
       "expiresAt": "2026-12-15T07:27:04.230Z"
+    },
+    {
+      "task": "mousse/fix-google-signin-blocked-electron-browser",
+      "session": "Aeonix-6dc5c6",
+      "machine": "Aeonix",
+      "branch": "mousse/fix-google-signin-blocked-electron-browser",
+      "paths": [
+        "src/main/browser/windowOpen.ts",
+        "src/main/browser/googleSignIn.ts",
+        "tests/fixtures/browser-window-open/main.ts",
+        "tests/browser-window-open-electron.test.ts",
+        "tests/googleSignIn.test.ts"
+      ],
+      "claimedAt": "2026-12-15T16:40:16.342Z",
+      "expiresAt": "2026-12-15T18:40:16.342Z"
     }
   ]
 }
