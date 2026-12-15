@@ -42,7 +42,7 @@ export function tellAccountPhones(status: NetEngineStatus | undefined): void {
         showToast({
           key: `account-phone-${phone.id}`,
           title: phone.name,
-          message: phone.level ? ACCOUNT_PHONE_NOTICE : ACCOUNT_PHONE_WAITING,
+          message: phone.waiting ? ACCOUNT_PHONE_WAITING : ACCOUNT_PHONE_NOTICE,
           action: { label: 'Show', run: () => openSettingsSection('connections', 'devices-account-phones') }
         })
       })

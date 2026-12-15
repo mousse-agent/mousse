@@ -131,6 +131,11 @@ export class EngineAccount {
   private autoAllow?: string | null
   /** Answers on their way, by request: a second window's answer is refused. */
   private answering = new Set<string>()
+  /** Requests `approval.ended` closed in this helper's run: a start's stale pending list never shows them again. */
+  private ended = new Set<string>()
+  /** Reads of `account.pending` or `grants.list` that failed in a row (their cached answer stands meanwhile). */
+  private failedReads = 0
+  private retryTimer?: ReturnType<typeof setTimeout>
   private port?: AccountPort
 
   /** The daemon's side: levels, roles and rows. */
@@ -157,6 +162,9 @@ export class EngineAccount {
     this.waiting = []
     this.roles = new Map()
     this.autoAllow = undefined
+    this.ended = new Set()
+    this.failedReads = 0
+    clearTimeout(this.retryTimer)
     void this.readAtHello(helper)
   }
 
@@ -217,7 +225,7 @@ export class EngineAccount {
   reopen(request: string): void {
     const card = this.waiting.find((item) => item.request === request)
     if (!card) throw new NetError('bad_request', ANSWER_TEXT.no_request!, { details: { reason: 'no_request' } })
-    this.cards.set(request, card)
+    this.cards.set(request, { ...card, opened: Date.now() })
     this.changed()
   }
 
@@ -266,12 +274,14 @@ export class EngineAccount {
     if (event.ev === 'approval') {
       const card = cardOf(event)
       if (!card) return
+      this.ended.delete(card.request)
       this.cards.set(card.request, card)
       this.changed()
       void this.reread()
     } else if (event.ev === 'approval.ended' && typeof event.request === 'string') {
       // allowed, denied, not_now or left: the card goes; a phone still waiting shows on its row.
       this.cards.delete(event.request)
+      this.ended.add(event.request)
       this.changed()
       void this.reread()
     }
@@ -290,7 +300,8 @@ export class EngineAccount {
         await this.readOnce(helper)
         // A start shows the card of every phone still waiting, "Not now" ones included (§8.2).
         if (this.helper === helper && this.waiting.length) {
-          for (const card of this.waiting) if (!this.cards.has(card.request)) this.cards.set(card.request, card)
+          for (const card of this.waiting)
+            if (!this.cards.has(card.request) && !this.ended.has(card.request)) this.cards.set(card.request, card)
           this.changed()
         }
         return
@@ -333,17 +344,48 @@ export class EngineAccount {
     const supported = helper.features?.().includes(ACCOUNT_FEATURE) === true
     const reading = supported || state !== 'off'
     const devices = reading ? await helper.request('account.devices') : { members: [] }
-    // Waiting phones and allowed ones' levels; a helper from before Allow has neither.
-    const pending = reading ? await helper.request('account.pending').catch(() => ({ pending: [] })) : { pending: [] }
-    const grants = reading ? await helper.request('grants.list').catch(() => ({ grants: [] })) : { grants: [] }
+    // Waiting phones and allowed ones' levels. A helper from before Allow has neither (`unknown_op`); any other
+    // failure keeps what the last read said, and the read is tried again.
+    let failed = false
+    const optional = async (op: string): Promise<Json | undefined> => {
+      if (!reading) return {}
+      try {
+        return await helper.request(op)
+      } catch (error) {
+        if (helperCode(error) === 'unknown_op') return {}
+        failed = true
+        return undefined
+      }
+    }
+    const pending = await optional('account.pending')
+    const grants = await optional('grants.list')
     if (this.helper !== helper) return
     this.autoAllow = 'autoAllow' in status ? (typeof status.autoAllow === 'string' ? status.autoAllow : null) : undefined
-    this.waiting = (Array.isArray(pending.pending) ? pending.pending : []).flatMap((item) => cardOf(item) ?? [])
-    this.roles = new Map()
-    for (const grant of Array.isArray(grants.grants) ? grants.grants : [])
-      if (grant && grant.source === 'account' && typeof grant.identity === 'string')
-        this.roles.set(grant.identity, String(grant.role))
+    if (pending)
+      this.waiting = (Array.isArray(pending.pending) ? pending.pending : []).flatMap((item) => cardOf(item) ?? [])
+    if (grants) {
+      this.roles = new Map()
+      for (const grant of Array.isArray(grants.grants) ? grants.grants : [])
+        if (grant && grant.source === 'account' && typeof grant.identity === 'string')
+          this.roles.set(grant.identity, String(grant.role))
+    }
     this.apply(state, clientsOf(devices))
+    this.retryLater(helper, failed)
+  }
+
+  /** After a read with a failed part: read again `plusReadRetryMs` later, at most `plusReadTries` times in a row. */
+  private retryLater(helper: EngineHelper, failed: boolean): void {
+    if (!failed) {
+      this.failedReads = 0
+      return
+    }
+    const { plusReadTries, plusReadRetryMs } = engineLimits()
+    if (++this.failedReads >= plusReadTries) return
+    clearTimeout(this.retryTimer)
+    this.retryTimer = setTimeout(() => {
+      if (this.helper === helper) void this.reread()
+    }, plusReadRetryMs)
+    this.retryTimer.unref?.()
   }
 
   private apply(state: string, clients: Array<{ id: string; platform: string }>): void {

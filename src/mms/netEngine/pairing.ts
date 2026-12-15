@@ -1693,7 +1693,18 @@ export class EnginePairing {
       if (letIn) void this.port.followRole?.(existing.localId)
       return
     }
-    const picked = !!peers.reserved(reservedFor)
+    // An account phone let in with no level picked here (auto-allowed) takes the level its role gives, saved under
+    // the id its row will take BEFORE the row is written: the row never serves at the default level, so following
+    // the role never moves the grant the owner's setting made. A save that fails writes no row; the next
+    // reconciliation tries again.
+    if (account && reservedFor && !peers.reserved(reservedFor)) {
+      if (!this.port.applyAccess) return
+      try {
+        this.port.applyAccess(peers.pendingAccess(reservedFor), { ...accessPreset(presetOfRole(account.role)).fields })
+      } catch {
+        return
+      }
+    }
     // The row takes the id reserved with the owner's level in the same write: a stop before it leaves the
     // reservation for the next start's reconciliation.
     const row = peers.add(
@@ -1709,14 +1720,6 @@ export class EnginePairing {
       },
       reservedFor
     )
-    // An account phone let in with no level picked here (auto-allowed): its row's level is the one its role gives,
-    // so following the role never narrows the grant the owner's setting made.
-    if (account && !picked && this.port.applyAccess)
-      try {
-        this.port.applyAccess(row.localId, { ...accessPreset(presetOfRole(account.role)).fields })
-      } catch {
-        // It keeps the default level.
-      }
     this.helper().claim(identity)
     void this.port.followRole?.(row.localId)
     this.port.changed()

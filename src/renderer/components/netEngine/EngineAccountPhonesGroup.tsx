@@ -45,14 +45,21 @@ export function EngineAccountPhonesGroup({ status, read }: { status: NetEngineSt
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [picking, setPicking] = useState<AccessPresetFields>()
-  const call = async (method: 'netEngine.account.reopen' | 'netEngine.account.autoAllow', params: Record<string, unknown>) => {
+  /** A failed Turn on, shown in its dialog. */
+  const [pickError, setPickError] = useState('')
+  const call = async (
+    method: 'netEngine.account.reopen' | 'netEngine.account.autoAllow',
+    params: Record<string, unknown>,
+    fail: (text: string) => void = setError
+  ) => {
     setBusy(true)
     setError('')
+    setPickError('')
     try {
       await window.mousse.platformRequest.request(method, params)
       return true
     } catch (cause) {
-      setError(errorText(cause))
+      fail(errorText(cause))
       return false
     } finally {
       setBusy(false)
@@ -121,10 +128,23 @@ export function EngineAccountPhonesGroup({ status, read }: { status: NetEngineSt
         </p>
       )}
       {picking && (
-        <Modal open title="What may these phones do here?" onClose={() => setPicking(undefined)}>
-          <LevelPicker fields={picking} onChange={setPicking} busy={busy} />
+        <Modal
+          open
+          title="What may these phones do here?"
+          onClose={() => {
+            setPicking(undefined)
+            setPickError('')
+          }}
+        >
+          <LevelPicker fields={picking} onChange={setPicking} busy={busy} presetsOnly />
+          <p className="engine-hint">Every phone gets this level. Change one phone's level on its row.</p>
+          {pickError && (
+            <p role="alert" className="chat-error">
+              {pickError}
+            </p>
+          )}
           <div className="devices-dialog-actions">
-            <button type="button" className="settings-btn" disabled={busy} onClick={() => setPicking(undefined)}>
+            <button type="button" className="settings-btn" disabled={busy} onClick={() => (setPicking(undefined), setPickError(""))}>
               Cancel
             </button>
             <button
@@ -132,7 +152,9 @@ export function EngineAccountPhonesGroup({ status, read }: { status: NetEngineSt
               className="settings-btn ui-btn-primary"
               disabled={busy}
               onClick={() =>
-                void call('netEngine.account.autoAllow', { access: picking }).then((done) => done && setPicking(undefined))
+                void call('netEngine.account.autoAllow', { access: picking }, setPickError).then(
+                  (done) => done && setPicking(undefined)
+                )
               }
             >
               Turn on

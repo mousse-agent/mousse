@@ -63,11 +63,14 @@ const SWITCHES: ReadonlyArray<{
 export function LevelPicker({
   fields,
   onChange,
-  busy
+  busy,
+  presetsOnly = false
 }: {
   fields: AccessPresetFields
   onChange: (fields: AccessPresetFields) => void
   busy: boolean
+  /** The three presets alone, without Customize: where only a preset can be kept (the auto-allow level). */
+  presetsOnly?: boolean
 }) {
   const [customize, setCustomize] = useState(false)
   const picked = shownPresetOf(fields)
@@ -91,7 +94,7 @@ export function LevelPicker({
           Custom
         </p>
       )}
-      {customize ? (
+      {presetsOnly ? null : customize ? (
         <div className="engine-allow-switches" role="group" aria-label="Customize">
           {SWITCHES.map((item) => (
             <label key={item.label} className="engine-allow-switch" title={item.detail}>

@@ -545,6 +545,8 @@ export interface NetEngineAccountApproval {
   endpoint: string
   /** Since when it waits, seconds since 1970. */
   since: number
+  /** Opened again with Allow… (ms since 1970): a window shows it again even if it closed it before. */
+  opened?: number
 }
 
 /** A request for Allow on this computer: a device on an invitation, or a phone on the Plus account. */
