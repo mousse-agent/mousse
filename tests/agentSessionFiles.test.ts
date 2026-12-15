@@ -117,6 +117,25 @@ describe('Claude Code', () => {
     expect(settingsText()).not.toContain('what the person wrote')
   })
 
+  it('an incognito chat\'s stopped turn keeps its session record in memory only too, and nothing compacts it from a file', async () => {
+    const stop = new AbortController()
+    const inputs: Array<{ options: Options }> = []
+    const { service, home, settingsText } = claudeService((input) => {
+      inputs.push(input)
+      const events = (async function* () {
+        yield { type: 'stream_event', session_id: 'vendor-session', parent_tool_use_id: null, event: { type: 'message_start' } }
+        stop.abort()
+        yield { type: 'stream_event', session_id: 'vendor-session', parent_tool_use_id: null, event: { type: 'message_stop' } }
+      })()
+      return Object.assign(events, { close: vi.fn(), interrupt: vi.fn(async () => {}) }) as unknown as Query
+    })
+    await expect(service.chat({ ...chatInput(home), persist: false, signal: stop.signal })).rejects.toThrow()
+    service.commitInterrupted('thread', 'what the stopped turn left')
+    expect(settingsText()).not.toContain('vendor-session')
+    expect(await service.compactConversation('thread', 'what the stopped turn left', undefined, undefined, new AbortController().signal)).toBe(false)
+    expect(inputs).toHaveLength(1)
+  })
+
   it.each([
     ['an ordinary', undefined, { persistSession: undefined, resume: 'vendor-session', saved: true }],
     ['an incognito', false as const, { persistSession: false, resume: undefined, saved: false }]

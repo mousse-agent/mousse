@@ -4764,7 +4764,9 @@ export class ClaudeSubscriptionProviderService {
               ...(baseline ? { usageBaseline: baseline } : {}),
               instanceId,
               ...(credentialIdentity !== undefined ? { credentialIdentity } : {}),
-              ...ranEntrypoint(_ranWith)
+              ...ranEntrypoint(_ranWith),
+              // A stopped or failed incognito turn's session is kept in memory only too (`SavedSession.inMemory`).
+              ...(input.persist === false ? { inMemory: true as const } : {})
             }
           }
           this.save()
