@@ -891,6 +891,37 @@ describe('a read answered after a newer state', () => {
     if (kind === 'close') expect(state().views.thread_a?.tabs?.map((entry) => entry.id)).toEqual(['tab_2'])
   })
 
+  it.each(['a read', 'a watch renewal'] as const)('keeps a tab the stream listed after %s was sent, when it answers with the older list', async (kind) => {
+    await openView()
+    await settle()
+    const watchId = calls.find((call) => call.method === 'browser.view.watch')!.params.watchId as string
+    let finish!: () => void
+    const gate = new Promise<void>((resolve) => { finish = resolve })
+    let stale: Promise<unknown>
+    if (kind === 'a read') {
+      blockNextRead = gate
+      stale = state().load('thread_a', false)
+    } else {
+      blockNextWatch = gate
+      // The watch is renewed every few seconds while it runs: its answer is held back.
+      const renewed = calls.filter((call) => call.method === 'browser.view.watch').length
+      await vi.waitFor(() => expect(calls.filter((call) => call.method === 'browser.view.watch').length).toBeGreaterThan(renewed), { timeout: 8000 })
+      stale = Promise.resolve()
+    }
+    // An agent opens a page meanwhile: the stream lists it once (the host does not say an unchanged list again).
+    view = { ...view, tabs: [tab('tab_1'), tab('tab_2'), tab('tab_3')] }
+    act(() => pushFrame!({ threadId: 'thread_a', watchId: (calls.filter((call) => call.method === 'browser.view.watch').at(-1)!.params.watchId as string), tabs: [tab('tab_1'), tab('tab_2'), tab('tab_3')], tabOperations: ['show', 'new', 'close'] }))
+    await settle()
+    expect(state().views.thread_a?.tabs?.map((entry) => entry.id)).toEqual(['tab_1', 'tab_2', 'tab_3'])
+    // The older answer (its list read before the page opened) lands now.
+    view = { ...view, tabs: [tab('tab_1'), tab('tab_2')] }
+    await act(async () => { finish(); await stale })
+    await settle()
+    await settle()
+    expect(state().views.thread_a?.tabs?.map((entry) => entry.id)).toEqual(['tab_1', 'tab_2', 'tab_3'])
+    expect(tabButtons().map((entry) => entry.textContent)).toEqual(expect.arrayContaining([expect.stringContaining('Page tab_3')]))
+  }, 15_000)
+
   it('takes a read answered before the next decision, and a newer read after it (controls)', async () => {
     await openView()
     view = { ...view, tabId: 'tab_2' }

@@ -383,6 +383,11 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
   const streamTab = new Map<string, string>()
   /** Per browser, when the ordered stream last said something of its page (numbered as reads are). */
   const pageAt = new Map<string, number>()
+  /**
+   * Per browser, when the ordered stream last listed its tabs. The host says a list once, when it changes: an answer to a
+   * call sent before that keeps the list the stream gave (a page an agent opened stays listed), never the older one.
+   */
+  const tabsAt = new Map<string, number>()
   /** The tab operation the store's `busy` waits for now, and its browser: only that one's end (or loss) clears it. */
   let busyFor: { key: string; turn: number } | undefined
 
@@ -854,6 +859,8 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
           else delete (rest as Record<string, unknown>)[field]
         }
       }
+      // The stream listed the tabs after this call went: its list is newer than the answer's.
+      if (sentAt !== undefined && previous?.tabs && view.tabOperations !== undefined && view.open && (tabsAt.get(key) ?? 0) > sentAt) rest.tabs = previous.tabs
       const next = { ...rest, ...(frame ? { frame } : {}) } as V
       if (previous && sameView(previous, next)) return state
       return { views: { ...state.views, [key]: next } }
@@ -1076,7 +1083,10 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
           next.frame = { ...frame, viewport, pageKey: frame.pageKey ?? pageKey }
         }
       } else if (event.viewport && previous.frame) next.frame = { ...previous.frame, viewport }
-      if (event.tabs) next.tabs = event.tabs
+      if (event.tabs) {
+        next.tabs = event.tabs
+        tabsAt.set(key, ++clock)
+      }
       if (event.cursor === null) delete next.cursor
       else if (event.cursor) next.cursor = event.cursor
       if (event.behind === true) next.behind = true
@@ -1132,6 +1142,7 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
       // A new stream: which tab its events are about is learned from it again.
       streamTab.delete(key)
       pageAt.delete(key)
+      tabsAt.delete(key)
       unsubscribeFrames ??= subscribeFrames(onFrame)
     }
     watch.width = need.width
@@ -1224,6 +1235,7 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
     // Its stream ended: which tab it was on, and when it last spoke, go with it.
     streamTab.delete(key)
     pageAt.delete(key)
+    tabsAt.delete(key)
     if (watch.renew) clearTimeout(watch.renew)
     if (watch.poll) clearTimeout(watch.poll)
     if (watch.stopping) clearTimeout(watch.stopping)
