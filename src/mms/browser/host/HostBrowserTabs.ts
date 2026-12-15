@@ -577,6 +577,27 @@ export class HostBrowserTabs {
     await this.call(state, 'frame.stop', { sessionId: state.sessionId, watchKey: params.watchKey }).catch(() => undefined)
   }
 
+  /**
+   * What a view's capture checks on each picture, read straight from the list (no rows built, nothing asked of the
+   * browser): whether any page is listed (an interrupted one included), the first open one, the page this client holds,
+   * and a page's generation.
+   */
+  pages(client: HostTabClient): { any: boolean; firstLive?: string; held?: string } {
+    const state = this.clientOwner(client, 'read')
+    let firstLive: string | undefined
+    let held: string | undefined
+    for (const tab of state.tabs.values()) {
+      if (firstLive === undefined && tab.status === 'live') firstLive = tab.id
+      if (held === undefined && tab.holder?.kind === 'person' && tab.holder.clientKey === client.clientKey) held = tab.id
+    }
+    return { any: state.tabs.size > 0, ...(firstLive ? { firstLive } : {}), ...(held ? { held } : {}) }
+  }
+
+  /** A page's generation now (0 when it is not listed). */
+  generationOf(client: HostTabClient, tabId: string): number {
+    return this.clientOwner(client, 'read').tabs.get(tabId)?.generation ?? 0
+  }
+
   /** Whether `holdToken` is the client's current hold of a tab (for adapters keeping one hold per view). */
   holdOf(client: HostTabClient, tabId: string): string | undefined {
     const holder = this.owners.get(client.owner.ownerId)?.tabs.get(tabId)?.holder

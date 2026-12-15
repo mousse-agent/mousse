@@ -175,6 +175,8 @@ export class HostAgentSessions {
 export class HostViewSessions {
   private readonly reader: HostTabClient
   private readonly controller: HostTabClient
+  /** The page each watch that names no tab saw last, by watch (one entry per watch, gone when it stops). */
+  private readonly implicit = new Map<string, string>()
 
   constructor(private readonly tabs: HostBrowserTabs, private readonly owner: HostBrowserOwner, private readonly profileId: string, clientKey: string) {
     this.reader = { owner, clientKey, access: 'read' }
@@ -217,12 +219,12 @@ export class HostViewSessions {
   sessionId(): string | undefined {
     // A browser with no page open (its last closed; a run may still open another) is no page for the views to follow.
     const sessionId = this.tabs.browserOf(this.owner.ownerId)?.sessionId
-    return sessionId && this.tabs.inventory(this.reader).tabs.some((tab) => tab.status === 'live') ? sessionId : undefined
+    return sessionId && this.tabs.pages(this.reader).firstLive !== undefined ? sessionId : undefined
   }
 
   /** Whether any page is listed at all (an interrupted one included): none once the last closed for good. */
   anyPage(): boolean {
-    return this.tabs.inventory(this.reader).tabs.length > 0
+    return this.tabs.pages(this.reader).any
   }
 
   trustedSessionScope(input: { sessionId: string }): { threadId: string; record: BrowserSessionRecord } {
@@ -251,7 +253,13 @@ export class HostViewSessions {
 
   async viewerNext(_context: BrowserToolContext, input: { tabId?: string; watchKey: string; maxWidth: number; maxFps: number; afterFrame: number; afterState: number; waitMs: number }): Promise<BrowserViewerUpdate> {
     const tabId = input.tabId ?? this.firstTab()
-    const { tabId: _tabId, ...params } = input
+    const { tabId: _tabId, ...asked } = input
+    // A watch that names no tab sees the first open page: when that page is another than last time (the first closed,
+    // the next one is first now), the counters it sends are the old page's, and the new page is asked from its start.
+    const implicitMoved = input.tabId === undefined && this.implicit.get(input.watchKey) !== undefined && this.implicit.get(input.watchKey) !== tabId
+    if (input.tabId === undefined) this.implicit.set(input.watchKey, tabId)
+    else this.implicit.delete(input.watchKey)
+    const params = implicitMoved ? { ...asked, afterFrame: 0, afterState: 0 } : asked
     const update = await this.tabs.viewCall(this.reader, tabId, 'frame.next', params) as BrowserViewerUpdate
     const opened = update.opened ? await this.logical(update.opened) : undefined
     const openedBy = update.openedBy ? await this.logical(update.openedBy) : undefined
@@ -260,6 +268,7 @@ export class HostViewSessions {
   }
 
   async viewerStop(_context: BrowserToolContext, input: { watchKey: string }): Promise<void> {
+    this.implicit.delete(input.watchKey)
     await this.tabs.viewStop(this.reader, { watchKey: input.watchKey })
   }
 
@@ -317,18 +326,18 @@ export class HostViewSessions {
     const tab = tabId ?? this.heldTab()
     const holdToken = tab ? this.tabs.holdOf(this.controller, tab) : undefined
     if (!tab || !holdToken) throw refusal('human_controlled', 'Take control of the browser first')
-    const generation = this.tabs.inventory(this.reader).tabs.find((row) => row.id === tab)?.generation ?? 0
+    const generation = this.tabs.generationOf(this.reader, tab)
     return this.tabs.personInput(this.controller, tab, { holdToken, generation, params })
   }
 
   private heldTab(): string | undefined {
-    return this.tabs.inventory(this.reader).tabs.find((tab) => this.tabs.holdOf(this.controller, tab.id))?.id
+    return this.tabs.pages(this.controller).held
   }
 
   private firstTab(): string {
-    const first = this.tabs.inventory(this.reader).tabs.find((tab) => tab.status === 'live')
+    const first = this.tabs.pages(this.reader).firstLive
     if (!first) throw refusal('session_closed', 'No page is open in this browser')
-    return first.id
+    return first
   }
 
   /** A worker tab the page opened by itself: the list learns it first, so the view names it by its logical id. */
