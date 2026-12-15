@@ -214,6 +214,13 @@ export const FIRST_SEND_BINDING_CAPABILITY = 'threads.firstSendBinding.v1'
 export const FILE_WORKSPACE_BINDING_CAPABILITY = 'files.workspaceBinding.v1'
 
 /**
+ * Granted to every session by a service that makes and deletes incognito chats (`threads.create` with `incognito`,
+ * `Thread.incognito`, issue #3164). An older service ignores the flag and keeps the chat as an ordinary one, so a window
+ * offers Incognito only when its connection was granted this.
+ */
+export const INCOGNITO_THREADS_CAPABILITY = 'threads.incognito.v1'
+
+/**
  * Asked for by a window that applies `threads.row`: a change to one thread is sent as that thread's row (or its
  * removal), with the list version it belongs to, instead of the whole list. A session without it is sent the whole
  * list (`threads.updated`) for every such change, as before.
@@ -684,6 +691,7 @@ export type ProtocolMethod = (typeof PROTOCOL_METHODS)[number]
 
 export const PROTOCOL_CAPABILITIES = [
   FILE_WORKSPACE_BINDING_CAPABILITY,
+  INCOGNITO_THREADS_CAPABILITY,
   KEEP_AWAKE_CAPABILITY,
   BOT_TELLING_CAPABILITY,
   MMS_PROTOCOL_CHUNK_CAPABILITY,

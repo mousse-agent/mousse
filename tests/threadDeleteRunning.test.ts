@@ -286,7 +286,7 @@ describe('deleting a thread while its turn runs', () => {
     }
   })
 
-  it('cancels a workflow run of an incognito chat that waits for an approval, before the delete', async () => {
+  it('cancels a workflow run of an incognito chat that waits for an approval, before the delete (one from before workflows were refused there)', async () => {
     const p = await profile()
     let runId: string | undefined
     try {
@@ -294,7 +294,15 @@ describe('deleting a thread while its turn runs', () => {
       const chat = (await p.f.rpc.request<{ thread: Thread }>('threads.create', { name: 'throwaway', incognito: true })).thread
       const draft = await p.f.rpc.request<{ id: string; semanticHash: string }>('workflows.create', { profileId: p.f.alice.id, bundle: lifecycleApprovalWorkflow() })
       await p.f.rpc.request('workflows.publish', { profileId: p.f.alice.id, id: draft.id, expectedDraftSemanticHash: draft.semanticHash })
-      runId = (await p.f.rpc.request<{ runId: string }>('workflowRuns.start', { profileId: p.f.alice.id, threadId: chat.id, definitionId: draft.id, requestId: randomUUID(), input: {} })).runId
+      const start = () => p.f.rpc.request<{ runId: string }>('workflowRuns.start', { profileId: p.f.alice.id, threadId: chat.id, definitionId: draft.id, requestId: randomUUID(), input: {} })
+      // No workflow starts on an incognito chat now; one an older version started is still ended before the delete.
+      await expect(start()).rejects.toThrow('cannot run workflows')
+      const incognito = vi.spyOn(p.f.services.orchestrator, 'isIncognito').mockReturnValue(false)
+      try {
+        runId = (await start()).runId
+      } finally {
+        incognito.mockRestore()
+      }
       const stateOf = async () => (await p.f.rpc.request<{ state: string }>('workflowRuns.get', { profileId: p.f.alice.id, runId })).state
       await vi.waitFor(async () => expect(await stateOf()).toBe('waiting-approval'), { timeout: 10_000 })
       const cancel = vi.spyOn(p.f.services.platform.workflowRuns.runtime, 'cancel')

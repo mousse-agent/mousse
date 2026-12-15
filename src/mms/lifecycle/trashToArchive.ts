@@ -53,6 +53,8 @@ export async function returnTrashedThreadsToArchive(deps: {
   restore(taskId: string): Promise<unknown>
   /** Archives a thread a person started; decides itself which those are. */
   archive(taskId: string): void
+  /** A thread that stays in the trash, never brought back (a committed incognito delete, `ThreadDeleter.committed`). */
+  stays?(taskId: string): boolean
 }): Promise<TrashToArchiveResult> {
   const path = join(deps.store.root, TRASH_TO_ARCHIVE_MARKER)
   assertLifecyclePath(deps.store.root, path)
@@ -67,13 +69,13 @@ export async function returnTrashedThreadsToArchive(deps: {
   if (marker?.status === 'done') return { done: true, skipped: true, restored: [], failed: [], waiting: [], gaveUp: [] }
   const write = (next: Marker): void => { mkdirSync(deps.store.root, { recursive: true }); atomicWriteJsonSync(path, next) }
   if (!marker) {
-    marker = { schemaVersion: 1, status: 'pending', taskIds: ownersFirst(deps.store.list().filter((record) => record.state === 'trashed' && !record.chatDelete)).map((record) => record.taskId) }
+    marker = { schemaVersion: 1, status: 'pending', taskIds: ownersFirst(deps.store.list().filter((record) => record.state === 'trashed' && !record.chatDelete && !deps.stays?.(record.taskId))).map((record) => record.taskId) }
     write(marker)
   }
   const wanted = new Set(marker.taskIds)
   const restored: string[] = [], failed: TrashToArchiveResult['failed'] = []
   for (const record of ownersFirst(deps.store.list().filter((entry) => wanted.has(entry.taskId)))) {
-    if (deps.store.get(record.taskId)?.state !== 'trashed') continue
+    if (deps.store.get(record.taskId)?.state !== 'trashed' || deps.stays?.(record.taskId)) continue
     try {
       await deps.restore(record.taskId)
       restored.push(record.taskId)

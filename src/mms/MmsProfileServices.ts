@@ -2109,7 +2109,8 @@ export class MmsProfileServices {
     this.incognitoReaper = new IncognitoThreadReaper({
       scanRoots: () => this.incognitoRoots(),
       rootState: (rootId) => this.incognitoRootState(rootId),
-      getThread: (threadId) => this.threads.getThread(threadId) ?? undefined,
+      rootOf: (threadId) => this.orchestrator.incognitoRootOf(threadId),
+      commit: (threadId) => this.threadDeletes.commit(threadId),
       listThreads: () => this.threads.listAllThreads(),
       isViewed: (threadId) => this.orchestrator.residency.isViewed(threadId),
       stop: (threadId) => this.stopIncognitoFamily(threadId),
@@ -2130,7 +2131,7 @@ export class MmsProfileServices {
       },
       // It goes as an expired thread goes: where it is, never archived, with its subagent threads and all it made. The
       // purge has an expiry's authority only while the chat is still incognito (`lifecycleRecordExpired`).
-      deleteForGood: (threadId, keep) => this.deleteExpiredThread(threadId, keep),
+      deleteForGood: (threadId) => this.deleteExpiredThread(threadId),
       log: (message, details) => console.warn(message, details)
     })
     this.orchestrator.residency.onViewChange((threadId, viewed, cause) => this.incognitoReaper.viewChanged(threadId, viewed, cause))
@@ -2535,8 +2536,8 @@ export class MmsProfileServices {
    * purged), with its subagent threads (`ThreadDeleter`, with the expiry's intent and authority). Also deletes an
    * incognito chat no window shows (`IncognitoThreadReaper`), which has that authority while it is incognito.
    */
-  private async deleteExpiredThread(taskId: string, keep?: () => boolean): Promise<void> {
-    const record = await this.deleteThreadForGood(taskId, { human: false, discard: false, expiry: true, ...(keep ? { keep } : {}) })
+  private async deleteExpiredThread(taskId: string): Promise<void> {
+    const record = await this.deleteThreadForGood(taskId, { human: false, discard: false, expiry: true })
     if (record.state !== 'purged') throw new Error(record.blockedReason ?? `The delete stopped with the thread ${record.state}`)
     this.events.emit({ channel: 'threads:updated', data: this.threads.listAllThreads() })
   }
@@ -2758,13 +2759,13 @@ export class MmsProfileServices {
    */
   incognitoChatDeleted(threadId: string): boolean {
     try {
+      // A listed thread by its chat (a subagent, a side chat, a workflow agent: `incognitoRootOf`); one already in the
+      // trash by the folder it was moved to.
       const listed = this.threads.getThread(threadId)
-      // Every window's focus comes here: an ordinary thread answers from the list alone.
-      if (listed && listed.incognito !== true) return false
       const record = listed ? undefined : this.threads.lifecycleStore.get(threadId)
       if (!listed && !record) return false
-      const rootId = listed ? (listed.lineage?.rootThreadId ?? listed.id) : (threadFolderRoot(record!.location) ?? threadId)
-      return this.incognitoRootState(rootId) === 'committed'
+      const rootId = listed ? this.orchestrator.incognitoRootOf(threadId) : (threadFolderRoot(record!.location) ?? threadId)
+      return rootId !== undefined && this.incognitoRootState(rootId) === 'committed'
     } catch {
       return false
     }
@@ -2779,11 +2780,18 @@ export class MmsProfileServices {
   private async stopIncognitoFamily(threadId: string): Promise<void> {
     const family = this.incognitoFamily(threadId)
     const unfinished = new Set(this.runEngine.store.listNonTerminalRuns().map((run) => run.threadId))
-    for (const id of family.filter((member) => unfinished.has(member) || this.orchestrator.isTurnActive(member))) {
-      await this.orchestrator.stopThread(id, 'deleted', { clearQueue: true }).catch((error: unknown) => {
-        console.warn('an incognito chat\'s thread could not be stopped', { threadId: id, error: error instanceof Error ? error.message : String(error) })
-      })
-    }
+    const stops = (async () => {
+      for (const id of family.filter((member) => unfinished.has(member) || this.orchestrator.isTurnActive(member))) {
+        await this.orchestrator.stopThread(id, 'deleted', { clearQueue: true }).catch((error: unknown) => {
+          console.warn('an incognito chat\'s thread could not be stopped', { threadId: id, error: error instanceof Error ? error.message : String(error) })
+        })
+      }
+    })()
+    // As a delete's Stop: a Stop that does not answer (a provider, a setup) holds the delete, and every incognito delete
+    // queued behind it, for `deleteStopWaitMs` at most. The Stops go on after the wait; the trash refuses what still runs.
+    let timer: ReturnType<typeof setTimeout> | undefined
+    await Promise.race([stops, new Promise((resolve) => { timer = setTimeout(resolve, this.deleteStopWaitMs) })])
+    clearTimeout(timer)
     const until = Date.now() + this.deleteStopWaitMs
     while (this.runningForDelete(family).length && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 50))
   }
@@ -3339,6 +3347,8 @@ export class MmsProfileServices {
   returnTrashToArchive(): ReturnType<typeof returnTrashedThreadsToArchive> {
     return returnTrashedThreadsToArchive({
       store: this.threads.lifecycleStore,
+      // A committed incognito delete only goes forward: it is never brought back to Archived.
+      stays: (taskId) => this.threadDeletes.committed(taskId),
       restore: (taskId) => this.restoreThread(taskId),
       archive: (taskId) => this.archiveIfStartedByPerson(taskId)
     })
