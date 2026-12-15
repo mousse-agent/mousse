@@ -1,0 +1,239 @@
+import type { GroupCalls, GroupMethod } from '../../shared/groups'
+import { DomainRpcError } from '../protocol/domainRegistry'
+import { command, Replies, spawnGroupClient, type GroupChild } from './pipe'
+import { methods, validInput, validReply } from './validation'
+
+const errors = new Set([
+  'invalid_request',
+  'unavailable',
+  'unsupported',
+  'access_denied',
+  'busy',
+  'stale_revision',
+  'id_conflict',
+  'limit',
+  'trust_failed',
+  'storage_unavailable'
+])
+function failure(code = 'unavailable') {
+  return new DomainRpcError(code, 'Group request could not be completed')
+}
+
+function hello(value: unknown): value is { version: 1; capabilities: GroupMethod[] } {
+  if (
+    !value ||
+    typeof value !== 'object' ||
+    Object.keys(value).length !== 2 ||
+    !('version' in value) ||
+    value.version !== 1 ||
+    !('capabilities' in value)
+  )
+    return false
+  const caps = value.capabilities
+  return (
+    Array.isArray(caps) &&
+    caps.length <= methods.length &&
+    caps.every((cap) => methods.includes(cap)) &&
+    new Set(caps).size === caps.length
+  )
+}
+
+type Pending = {
+  accept: (result: unknown) => void
+  reject: (error: DomainRpcError) => void
+  timer: NodeJS.Timeout
+}
+
+// All request IDs and callbacks belong to one process, including its handshake.
+class Session {
+  private readonly replies = new Replies()
+  private readonly pending = new Map<number, Pending>()
+  private next = 1
+  private readonly ready: Promise<{ capabilities: GroupMethod[] }>
+  private stopped = false
+  private finish!: () => void
+  private readonly done = new Promise<void>((resolve) => {
+    this.finish = resolve
+  })
+  private deadline?: NodeJS.Timeout
+
+  constructor(
+    private readonly child: GroupChild,
+    private readonly invalidate: () => void,
+    released: () => void
+  ) {
+    child.on('error', this.stop)
+    child.stdin.on('error', this.stop)
+    child.stdout.on('error', this.stop)
+    child.stdout.once('end', this.stop)
+    child.stdout.once('close', this.stop)
+    child.stdout.on('data', (bytes: Buffer) => {
+      if (this.stopped) return
+      try {
+        this.replies.push(bytes, (value) => this.receive(value))
+      } catch {
+        this.stop()
+      }
+    })
+    child.once('close', () => {
+      this.retire()
+      clearTimeout(this.deadline)
+      this.finish()
+      released()
+    })
+    this.ready = this.exchange('hello', { version: 1 }, hello)
+  }
+
+  async call<M extends GroupMethod>(method: M, input: GroupCalls[M][0]): Promise<GroupCalls[M][1]> {
+    const { capabilities } = await this.ready
+    if (this.stopped) throw failure()
+    if (!capabilities.includes(method)) throw failure('unsupported')
+    const result = await this.exchange(method, input, (value): value is GroupCalls[M][1] =>
+      validReply(method, input, value)
+    )
+    if (this.stopped) throw failure()
+    return result
+  }
+
+  private exchange<T>(
+    op: GroupMethod | 'hello',
+    input: unknown,
+    valid: (value: unknown) => value is T
+  ): Promise<T> {
+    if (this.next > 0xffffffff) {
+      this.stop()
+      return Promise.reject(failure())
+    }
+    const id = this.next++
+    return new Promise<T>((resolve, reject) => {
+      this.pending.set(id, {
+        timer: setTimeout(this.stop, op === 'hello' ? 5000 : 35000),
+        accept(value) {
+          if (!valid(value)) throw failure()
+          resolve(value)
+        },
+        reject
+      })
+      try {
+        this.child.stdin.write(command(id, op, input))
+      } catch {
+        this.stop()
+      }
+    })
+  }
+
+  private receive(value: unknown) {
+    if (
+      !value ||
+      typeof value !== 'object' ||
+      Object.keys(value).length !== 2 ||
+      !('re' in value) ||
+      typeof value.re !== 'number'
+    )
+      throw failure()
+    const request = this.pending.get(value.re)
+    if (!request) throw failure()
+    if ('result' in value) request.accept(value.result)
+    else if ('error' in value && typeof value.error === 'string' && errors.has(value.error))
+      request.reject(failure(value.error))
+    else throw failure()
+    clearTimeout(request.timer)
+    this.pending.delete(value.re)
+    if (value.re === 1 && 'error' in value) this.stop()
+  }
+
+  private retire() {
+    if (this.stopped) return
+    this.stopped = true
+    for (const request of this.pending.values()) {
+      clearTimeout(request.timer)
+      request.reject(failure())
+    }
+    this.pending.clear()
+    this.invalidate()
+  }
+
+  // A lost send is uncertain. Never replay it or generate another message ID.
+  readonly stop = () => {
+    if (this.stopped) return
+    this.retire()
+    this.deadline = setTimeout(() => {
+      try {
+        this.child.kill('SIGKILL')
+      } catch {
+        /* already gone */
+      }
+      this.finish()
+    }, 1000)
+    this.child.stdin.destroy()
+    try {
+      this.child.kill()
+    } catch {
+      /* force termination at the shutdown deadline */
+    }
+  }
+
+  close() {
+    this.stop()
+    return this.done
+  }
+}
+
+export class GroupService {
+  private session?: Session
+  private disposed = false
+  private active = 0
+
+  constructor(
+    readonly profileId: string,
+    private readonly home: string,
+    private readonly invalidate: () => void,
+    private readonly start: (home: string) => GroupChild | undefined = spawnGroupClient
+  ) {}
+
+  private connect(): Session {
+    if (!this.session) {
+      const child = this.start(this.home)
+      if (!child) throw failure()
+      this.session = new Session(child, this.invalidate, () => {
+        this.session = undefined
+      })
+    }
+    return this.session
+  }
+
+  async call<M extends GroupMethod>(
+    method: M,
+    params: GroupCalls[M][0],
+    signal?: AbortSignal
+  ): Promise<GroupCalls[M][1]> {
+    if (this.disposed || signal?.aborted) throw failure()
+    if (!validInput(method, params)) throw failure('invalid_params')
+    if (this.active >= 8) throw failure('busy')
+    const input = structuredClone(params)
+    let session: Session
+    try {
+      session = this.connect()
+    } catch {
+      throw failure()
+    }
+    this.active++
+    const cancel = () => session.stop()
+    signal?.addEventListener('abort', cancel)
+    try {
+      const result = await session.call(method, input)
+      if (this.disposed || signal?.aborted || this.session !== session) throw failure()
+      // Opening history advances the local read position.
+      if (method === 'groups.send' || method === 'groups.open') this.invalidate()
+      return result
+    } finally {
+      signal?.removeEventListener('abort', cancel)
+      this.active--
+    }
+  }
+
+  async close(): Promise<void> {
+    this.disposed = true
+    await this.session?.close()
+  }
+}
