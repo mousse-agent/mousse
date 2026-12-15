@@ -250,6 +250,10 @@ export class HelloGate {
       ...(proving.pinned ? { pinned: proving.pinned } : {})
     })
     if (!checked.ok) return this.refuseProof(channel, checked.reason)
+    // This computer started as a new one while the hello was proving: its proof was made with the old key, so the hello
+    // fails and the caller says hello again to the new id. The pairing is not at fault and is not marked.
+    if (this.port.proof?.self()?.computer !== proving.self)
+      return this.fail(channel, 'identity_reset', new NetError('peer_offline'))
     let caller: EngineCaller
     try {
       caller = this.port.caller()

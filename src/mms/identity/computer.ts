@@ -168,19 +168,36 @@ export class ComputerIdentity {
    * A record that fails leaves the old key and id as they were. Listeners hear the new id (live sessions start again).
    */
   reset(): ComputerIdentityState & { state: 'ready' } {
-    const { publicKey, privateKey } = generateKeyPairSync('ed25519')
-    const raw = rawPublicKey(publicKey)
-    ensurePrivateDirectory(this.directory)
-    atomicWriteJsonSync(this.staged, storedOf(raw, privateKey), { mode: 0o600 })
+    // A reset cut short after its record committed is finished, not replaced: retrying never makes a third key.
+    const pending = this.read(this.staged)
+    let raw: Buffer, privateKey: KeyObject
+    if (pending.kind === 'ok' && this.record.read() === computerIdOf(pending.publicKey)) {
+      raw = pending.publicKey
+      privateKey = pending.privateKey
+    } else {
+      const made = generateKeyPairSync('ed25519')
+      raw = rawPublicKey(made.publicKey)
+      privateKey = made.privateKey
+      ensurePrivateDirectory(this.directory)
+      atomicWriteJsonSync(this.staged, storedOf(raw, privateKey), { mode: 0o600 })
+      try {
+        this.record.write(computerIdOf(raw))
+      } catch (error) {
+        // The old key and id stay this computer's.
+        rmSync(this.staged, { force: true })
+        throw error
+      }
+    }
     const computer = computerIdOf(raw)
     try {
-      this.record.write(computer)
+      renameSync(this.staged, this.file)
+      fsyncDirectorySync(this.directory)
     } catch (error) {
-      rmSync(this.staged, { force: true })
+      // The new id is committed: the next load (or a retry) finishes the move; until then this computer has no key.
+      this.current = undefined
+      this.key = undefined
       throw error
     }
-    renameSync(this.staged, this.file)
-    fsyncDirectorySync(this.directory)
     this.key = { publicKey: raw, privateKey }
     const ready = { state: 'ready' as const, computer }
     this.current = ready

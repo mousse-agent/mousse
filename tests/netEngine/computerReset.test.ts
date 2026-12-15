@@ -29,3 +29,19 @@ it('a reset closes every live connection, and the paired computer meets the new 
   await eventually(() => expect(ownerPeers.get(callerOnOwner)?.proofRefused).toMatchObject({ reason: 'computer_changed' }))
   expect(new EngineComputers(ownerPeers).computerOf(callerOnOwner)).toBe(old)
 }, 120_000)
+
+it('after a reset, removing the computer on the other one and pairing again makes a fresh row, which the new id proves', async () => {
+  const owner = await fabric.computer('repair-owner'),
+    caller = await fabric.computer('repair-caller')
+  const first = await fabric.pair(owner, caller)
+  const ownerPeers = peersOf(owner)
+  await eventually(() => expect(new EngineComputers(ownerPeers).computerOf(first.callerOnOwner)).toMatch(/^cmp_/))
+  const fresh = (await caller.dispatch('net.computer.reset', {}, true)).computer as string
+  await eventually(() => expect(ownerPeers.get(first.callerOnOwner)?.proofRefused).toMatchObject({ reason: 'computer_changed' }))
+  // What the dialog says to do: on the other device, remove this computer, then pair it again.
+  await owner.dispatch('netEngine.remove', { node: first.callerOnOwner }, true)
+  const again = await fabric.pair(owner, caller)
+  expect(again.callerOnOwner).not.toBe(first.callerOnOwner)
+  await eventually(() => expect(new EngineComputers(ownerPeers).computerOf(again.callerOnOwner)).toBe(fresh))
+  expect(new EngineComputers(ownerPeers).pairingOf(fresh as never)).toBe(again.callerOnOwner)
+}, 180_000)

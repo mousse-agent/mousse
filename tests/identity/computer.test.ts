@@ -295,6 +295,17 @@ describe('reset', () => {
     expect(open(dir).identity.id()).toBe(seed.computer)
   })
 
+  it('a retry after the record committed finishes that reset instead of making a third key', () => {
+    const dir = profile()
+    const first = open(dir)
+    first.identity.load()
+    stage(dir)
+    first.db.database.prepare('UPDATE net_computer_identity SET computer=?').run(seed.computer)
+    expect(new ComputerIdentity({ profileDir: dir }).reset()).toEqual({ state: 'ready', computer: seed.computer })
+    expect(existsSync(join(dir, COMPUTER_IDENTITY_STAGED_FILE))).toBe(false)
+    expect(open(dir).identity.id()).toBe(seed.computer)
+  })
+
   it('tells its listeners the new id, so live sessions start again', () => {
     const dir = profile()
     const { identity } = open(dir)

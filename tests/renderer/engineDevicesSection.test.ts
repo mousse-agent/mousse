@@ -2261,7 +2261,7 @@ describe('Settings → Devices, this computer’s id', () => {
     daemon({ computerConflicts: [{ computer: ID, name: 'Studio (Work)', holder: 'n1', refused: 'n2', at: 1 }] })
     await mount()
     expect(host.textContent).toContain('Two computers say they are Studio (Work)')
-    expect(host.textContent).toContain('Start as a new computer on one of them.')
+    expect(host.textContent).toContain('Start as a new computer on one of them, then on your other devices remove it and pair it again.')
   })
 
   it('says when this computer’s identity file is missing, and Start as a new computer goes to the daemon only after its confirmation', async () => {
@@ -2280,7 +2280,7 @@ describe('Settings → Devices, this computer’s id', () => {
     await click(button('Start as a new computer'))
     const dialog = document.querySelector('[role="dialog"]')
     expect(dialog?.textContent).toContain('This computer gets a new id.')
-    expect(dialog?.textContent).toContain('must pair with it again')
+    expect(dialog?.textContent).toContain('On your other devices, remove this computer, then pair it again.')
     expect(d.called('net.computer.reset')).toEqual([])
     await click(button('Cancel'))
     expect(document.querySelector('[role="dialog"]')).toBeNull()

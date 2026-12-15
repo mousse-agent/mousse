@@ -545,3 +545,38 @@ describe('streams waiting for the hello (the CodeRabbit cases)', () => {
     expect(writes.map((write) => write.stage)).toEqual([stage(4)])
   })
 })
+
+describe('this computer starts as a new one while a hello is proving (CodeRabbit on #3203)', () => {
+  it('the owner fails a hello whose proof it made with the old key, and marks nothing', async () => {
+    const { caller, owner } = pair()
+    const { link, dispatched } = connect(caller, owner)
+    const hello = provingHello(caller)
+    const handshake = raw(link.outbound, 'mousse.hello', hello.header)
+    const reply = (await handshake.answer).header!
+    owner.identity.reset()
+    const answer = new Promise<EngineMessage['header']>((resolve) => handshake.channel.onMessage((message) => resolve(message.header)))
+    handshake.channel.send({ t: 'hello.proof', proof: signedProof(caller, hello, reply) })
+    expect(await answer).toMatchObject({ t: 'error', error: { code: 'peer_offline' } })
+    expect(owner.computers.computerOf(owner.row)).toBeUndefined()
+    expect(owner.peers.get(owner.row)?.proofRefused).toBeUndefined()
+    const after = raw(link.outbound, 'mousse.rpc', { t: 'call', id: `rpc_${'9'.repeat(26)}`, method: 'pullRequests.list', params: null, deadline: 5_000 })
+    expect((await after.answer).header).toMatchObject({ t: 'error', error: { code: 'forbidden' } })
+    expect(dispatched).toEqual([])
+  })
+
+  it('the caller does not use a connection whose hello proved its old id', async () => {
+    const { caller, owner } = pair()
+    // The caller starts as a new computer just as the owner takes its proof, before hello.ok comes back.
+    const resetting: HelloProofPort = {
+      ...owner.proof,
+      proven: (pairing, computer, name) => {
+        caller.identity.reset()
+        return owner.proof.proven(pairing, computer, name)
+      }
+    }
+    const { link } = connect(caller, owner, { ownerProof: resetting })
+    const client = new EngineClient(link.outbound, { store: {} as never, verify: () => undefined, proof: caller.proof })
+    await expect(client.hello('Caller')).rejects.toMatchObject({ code: 'peer_offline' })
+    expect(client.state()).toBe('closed')
+  })
+})

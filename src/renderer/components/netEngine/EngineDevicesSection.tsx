@@ -865,7 +865,7 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
       <SettingsRow
         key={`conflict-${conflict.refused}`}
         title={`Two computers say they are ${conflict.name}`}
-        description="Start as a new computer on one of them."
+        description="Start as a new computer on one of them, then on your other devices remove it and pair it again."
       />
     )),
     status?.keyReplaced && (
@@ -1400,7 +1400,7 @@ function StartAsNewDialog({
       keepOnBackdrop={pending}
     >
       <p className="settings-muted">
-        This computer gets a new id. Your other devices no longer recognise it and must pair with it again.
+        This computer gets a new id. On your other devices, remove this computer, then pair it again.
       </p>
       {failure && (
         <p role="alert" className="chat-error">
