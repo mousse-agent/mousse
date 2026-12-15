@@ -2114,6 +2114,7 @@ export class NetEngineService implements EngineDirectoryPort {
             : {}),
           state,
           online,
+          ...(this.plus.account.isAccountGrant(row.endpoint) ? { fromAccount: true as const } : {}),
           ...(row.phoneBots
             ? { deviceKind: 'phone' as const, ...(row.invitation ? { phoneInvitation: row.invitation } : {}) }
             : {}),
@@ -2542,6 +2543,7 @@ export class NetEngineService implements EngineDirectoryPort {
         rt.policy.set(node, access)
       },
       levelSaved: (node) => rt.policy.list().some((policy) => policy.node === node),
+      fromAccount: (endpoint) => this.plus.account.isAccountGrant(endpoint),
       copyAccess: (from, to) => {
         const saved = rt.policy.list().find((policy) => policy.node === from)
         if (saved)
@@ -2959,6 +2961,32 @@ export class NetEngineService implements EngineDirectoryPort {
             details: { reason: 'role_pending' }
           })
     return { policy: policyView(saved!) }
+  }
+
+  /**
+   * The level of a phone let in from the Mousse ID account, from Phones on your account: saved and followed by its
+   * grant's role (`grant.set_role`, the role `roleForLevel` gives), as `setPolicy` does. A phone let in by "without
+   * asking" has no choice of its own here: the helper refuses the role (`managed_by_account`), and its level goes back.
+   */
+  async setAccountLevel(identity: string, access: AccessPresetFields): Promise<void> {
+    const started = this.require()
+    const row = started.peers.byEndpoint(identity)
+    if (!row || !started.peers.serving(row.localId) || !this.plus.account.isAccountGrant(identity))
+      throw new NetError('bad_request', "This phone isn't allowed here yet.")
+    const before = started.rt.policy.get(row.localId)
+    try {
+      await this.setPolicy(row.localId, access)
+    } catch (error) {
+      if (started.roles.reason(row.localId) !== 'managed_by_account') throw error
+      const { work, terminal, editor, maxPermissionMode, agentReach, bots } = before
+      started.rt.policy.set(row.localId, { work, terminal, editor, maxPermissionMode, agentReach, bots })
+      await started.roles.follow(row.localId)
+      throw new NetError(
+        'forbidden',
+        'Phones let in without asking get the level that setting names. Turn it off to set one here.',
+        { details: { reason: 'managed_by_account' } }
+      )
+    }
   }
 
   /** Saves a pairing (the end of the ceremony in later slices; tests pair directly). */
