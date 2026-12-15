@@ -16,13 +16,28 @@ import { useChatsStore } from '../../../src/renderer/stores/chatsStore'
 import { useGroupsStore, type Panel } from '../../../src/renderer/stores/groupsStore'
 import { useAppStore } from '../../../src/renderer/stores/appStore'
 import { atlas, creationChoices } from './atlas'
+import { enableJoin, exampleInvite } from './join'
 
 const params = new URLSearchParams(location.search)
 const mode = params.get('view') ?? 'channel'
 document.documentElement.dataset.theme = params.get('theme') ?? 'dark'
 const api = atlas()
 api.other.name = 'Studio'
-api.online = () => mode !== 'offline'
+api.online = () => mode !== 'offline' && mode !== 'join-offline'
+const joining = [
+  'join',
+  'join-offline',
+  'join-private',
+  'join-managed',
+  'join-expired',
+  'join-signin',
+  'join-name',
+  'join-pending',
+  'join-denied',
+  'join-returning',
+  'join-approved'
+].includes(mode)
+if (joining) enableJoin(api, mode)
 Object.assign(window, {
   mousse: {
     platformRequest: {
@@ -111,7 +126,7 @@ createRoot(document.getElementById('root')!).render(
 )
 
 // Drive the actual controls. No alternate step or draft props in the renderer.
-if (creating || inviting) {
+if (creating || inviting || joining) {
   const frame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
   const find = async (selector: string) => {
     for (let i = 0; i < 90; i++) {
@@ -166,6 +181,31 @@ if (creating || inviting) {
       else await find('.group-invitation input')
       if (mode === 'invite-qr') await click('.group-invitation [aria-pressed]')
       if (mode === 'invite-revoked') await click('.group-invitation .danger')
+    }
+  }
+  if (joining) {
+    const next = '.group-join .ui-btn-primary'
+    await click('[aria-label="Join Group"]')
+    if (mode !== 'join') {
+      await type('Group invitation', exampleInvite)
+      await click(next)
+    }
+    if (
+      [
+        'join-signin',
+        'join-name',
+        'join-pending',
+        'join-denied',
+        'join-returning',
+        'join-approved'
+      ].includes(mode)
+    ) {
+      await click(next)
+      if (mode !== 'join-signin') {
+        await type('Display name', 'Jo')
+        if (mode !== 'join-name') await click(next)
+        if (mode === 'join-approved') await click(next)
+      }
     }
   }
   document.body.dataset.preview = mode

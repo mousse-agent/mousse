@@ -26,3 +26,6 @@ console.log(
 console.log(
   'Invitations: invite-settings, invite, invite-qr, invite-error, invite-expired, invite-revoked, invite-created'
 )
+console.log(
+  'Join: join, join-offline, join-private, join-managed, join-expired, join-signin, join-name, join-pending, join-denied, join-returning, join-approved'
+)
