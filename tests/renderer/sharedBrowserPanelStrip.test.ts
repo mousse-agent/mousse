@@ -27,7 +27,7 @@ const { useAppStore } = await import('../../src/renderer/stores/appStore')
 const { setThreadBrowserTransport, useThreadBrowserStore, useThreadBrowser } = await import('../../src/renderer/stores/threadBrowserStore')
 const { BotSidePanel, useBotSidePanel, forgetBotSides } = await import('../../src/renderer/components/bots/BotSidePanel')
 const { BotPanelSlot } = await import('../../src/renderer/components/bots/BotPanelSlot')
-const { openSurface } = await import('../../src/renderer/lib/surfaces')
+const { openSurface, BROWSER_READ_CAP_MS } = await import('../../src/renderer/lib/surfaces')
 
 const THREAD = 'thread_a'
 const page = (id: string): WatchedBrowserTab => ({ id, url: `https://example.test/${id}`, title: `Page ${id}` })
@@ -333,5 +333,119 @@ describe('the shared pages while pictures stream, and when what they list change
     await settle()
     expect(pages()[0]!.title).toContain('On Studio PC')
     act(() => useComputersStore.setState(computersInitial, true))
+  })
+})
+
+/**
+ * Show panel > Browser (the picker's Browser, its command, a link to the Browser view): for a thread whose browser offers
+ * tab operations it shows the shared pages, and never opens a private page of this window by itself. A private page
+ * comes only from an explicit New tab (the + menu). A thread whose browser offers none keeps opening one, as before.
+ */
+describe('Browser chosen for a thread whose browser lists its pages', () => {
+  const ownTabs = () => useAppStore.getState().browserTabs.filter((tab) => tab.ownerThreadId === THREAD)
+  const noOwnPage = () => useAppStore.setState({ browserTabs: [], browserActiveTabByThread: {}, openedSurfaceKinds: [], mainView: 'files', mainAreaOpen: false })
+
+  it('with pages: shows the page the host follows, adds no private tab and asks the host nothing', async () => {
+    noOwnPage()
+    act(() => root.render(createElement(Workspace)))
+    await vi.waitFor(async () => { await settle(); expect(useThreadBrowserStore.getState().views[THREAD]?.tabs).toHaveLength(2) })
+    act(() => openSurface('browser'))
+    await settle()
+    expect(ownTabs()).toEqual([])
+    expect(useAppStore.getState()).toMatchObject({ mainView: 'browser', mainAreaOpen: true })
+    expect(useThreadBrowserStore.getState().pane).toBe(THREAD)
+    expect(current()).toEqual(['Page p1'])
+    expect([...host.querySelectorAll('nav.main-view-tabs .main-view-tab-label')].map((entry) => entry.textContent)).toEqual(['Page p1', 'Page p2'])
+    expect(tabCalls()).toEqual([])
+  })
+
+  it('with no page: the picker\'s Browser adds no private tab, and Open tab stays the explicit way to a page', async () => {
+    noOwnPage()
+    view = { open: false, control: 'bot', tabOperations: ['show', 'new', 'close'] }
+    act(() => root.render(createElement(Workspace)))
+    act(() => useAppStore.setState({ mainAreaOpen: true }))
+    await vi.waitFor(async () => { await settle(); expect(host.querySelector('.surface-picker')).not.toBeNull() })
+    act(() => [...host.querySelectorAll<HTMLButtonElement>('.surface-picker .surface-menu-row')].find((row) => row.textContent?.startsWith('Browser'))!.click())
+    await settle()
+    expect(ownTabs()).toEqual([])
+    expect(tabCalls()).toEqual([])
+    expect([...host.querySelectorAll('.surface-picker .surface-menu-row')].some((row) => row.textContent?.startsWith('Open tab'))).toBe(true)
+  })
+
+  it('a thread whose browser offers no tab operations: Browser opens a private page, as before', async () => {
+    noOwnPage()
+    const { tabOperations: _none, ...plain } = view
+    view = plain
+    act(() => root.render(createElement(Workspace)))
+    await vi.waitFor(async () => { await settle(); expect(useThreadBrowserStore.getState().views[THREAD]).toBeDefined() })
+    act(() => openSurface('browser'))
+    await settle()
+    expect(ownTabs()).toHaveLength(1)
+    expect(tabCalls()).toEqual([])
+  })
+})
+
+/**
+ * The same choice on a fresh thread, whose chat shows no preview, so nothing has read its browser yet. The panel opens at
+ * once; only whether to add a private page waits for the host's read, for at most `BROWSER_READ_CAP_MS`. A pilot thread
+ * never gets one; a thread whose read is slow, fails or is offline gets today's private page once the wait is over.
+ */
+describe('Browser chosen on a fresh thread, before its browser was read', () => {
+  const ownTabs = () => useAppStore.getState().browserTabs.filter((tab) => tab.ownerThreadId === THREAD)
+  const FreshWorkspace = () => createElement('div', { className: 'app-workspace' },
+    createElement('main', { className: 'main-area' }, createElement(MainViewTabs), createElement(MainViewPanel, { open: true })),
+    createElement(BrowserPanelDock))
+  let release: () => void = () => {}
+  /** Mounts the fresh thread with the panel closed and its browser unread, then chooses Browser. */
+  const choose = async (read: 'held' | 'answered' | 'refused') => {
+    useAppStore.setState({ browserTabs: [], browserActiveTabByThread: {}, openedSurfaceKinds: [], mainView: 'files', mainAreaOpen: false })
+    if (read === 'held') getGate = new Promise((resolve) => { release = resolve })
+    if (read === 'refused') getGate = Promise.reject(Object.assign(new Error('Mac mini is offline.'), { code: 'computer_offline' }))
+    getGate?.catch(() => {})
+    act(() => root.render(createElement(FreshWorkspace)))
+    await settle()
+    expect(useThreadBrowserStore.getState().views[THREAD]).toBeUndefined()
+    act(() => openSurface('browser'))
+  }
+
+  it('a slow read: the panel opens at once and no private page opens while the host has not answered', async () => {
+    await choose('held')
+    expect(useAppStore.getState().mainAreaOpen).toBe(true)
+    expect(ownTabs()).toEqual([])
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)) })
+    expect(ownTabs()).toEqual([])
+    release()
+    await settle()
+  })
+
+  it('a pilot thread whose read answers in time: its shared pages, and no private page', async () => {
+    await choose('answered')
+    expect(useAppStore.getState().mainAreaOpen).toBe(true)
+    await vi.waitFor(async () => { await settle(); expect(useThreadBrowserStore.getState().pane).toBe(THREAD) })
+    expect(ownTabs()).toEqual([])
+    expect(useAppStore.getState().mainView).toBe('browser')
+    expect([...host.querySelectorAll('nav.main-view-tabs .main-view-tab-label')].map((entry) => entry.textContent)).toEqual(['Page p1', 'Page p2'])
+    expect(tabCalls()).toEqual([])
+  })
+
+  it('a pilot thread with no page: the panel offers Open tab, and no private page', async () => {
+    view = { open: false, control: 'bot', tabOperations: ['show', 'new', 'close'] }
+    await choose('answered')
+    await vi.waitFor(async () => { await settle(); expect(useThreadBrowserStore.getState().views[THREAD]).toBeDefined() })
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, BROWSER_READ_CAP_MS + 50)) })
+    expect(ownTabs()).toEqual([])
+    expect([...host.querySelectorAll('.surface-picker .surface-menu-row')].some((row) => row.textContent?.startsWith('Open tab'))).toBe(true)
+  })
+
+  it.each([['an offline read', 'refused'], ['a read slower than the wait', 'held']] as const)('%s: a thread not known to list its pages gets its private page once the wait is over', async (_name, read) => {
+    const { tabOperations: _none, ...plain } = view
+    view = plain
+    await choose(read)
+    expect(useAppStore.getState().mainAreaOpen).toBe(true)
+    expect(ownTabs()).toEqual([])
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, BROWSER_READ_CAP_MS + 50)) })
+    expect(ownTabs()).toHaveLength(1)
+    release()
+    await settle()
   })
 })

@@ -2,6 +2,7 @@ import type { CommandId } from '../../shared/commands'
 import type { MainView } from '../../shared/types'
 import type { BrowserTabState, ProjectTerminalTab } from '../../shared/types'
 import { useAppStore } from '../stores/appStore'
+import { useThreadBrowserStore } from '../stores/threadBrowserStore'
 import { fileWorkspaceScope, useFileWorkspaceStore } from '../stores/filesStore'
 import type { TerminalLocation } from './folderLabel'
 import { isPrivateBrowserTab } from './localTabs'
@@ -216,6 +217,26 @@ export function openSurface(kind: MainView, another = false, options: { local?: 
     )
     if (another || visible.length === 0) store.addProjectTerminalTab(threadId, options.local ? { local: true } : undefined)
   }
+  if (kind === 'browser' && !another && threadId) {
+    const view = useThreadBrowserStore.getState().views[threadId]
+    if (view === undefined) {
+      // Nothing has read this thread's browser yet (a fresh thread, whose chat shows no preview). The panel opens at
+      // once; only whether to add a private page waits for the host's answer, and not for long.
+      store.setMainAreaOpen(true)
+      if (!readingBrowser.has(threadId)) {
+        readingBrowser.add(threadId)
+        const read = useThreadBrowserStore.getState().load(threadId, false).catch(() => undefined)
+        void Promise.race([read, new Promise((resolve) => setTimeout(resolve, BROWSER_READ_CAP_MS))]).then(() => {
+          readingBrowser.delete(threadId)
+          // The person moved on to another thread meanwhile: nothing opens there.
+          if (useAppStore.getState().activeThreadId === threadId) openBrowser(threadId, options)
+        })
+      }
+      return
+    }
+    openBrowser(threadId, options)
+    return
+  }
   if (kind === 'browser') {
     const visible = store.browserTabs.filter(
       (tab) => tab.ownerThreadId === threadId || tab.ownerThreadId === null
@@ -223,6 +244,34 @@ export function openSurface(kind: MainView, another = false, options: { local?: 
     if (another || visible.length === 0) store.addBrowserTab(threadId, options.local ? { local: true } : undefined)
   }
   store.openSurfaceKind(kind)
+}
+
+/** How long Browser waits for a thread's browser to be read before it opens a private page as before. */
+export const BROWSER_READ_CAP_MS = 400
+/** Threads whose browser is being read for a Browser choice. */
+const readingBrowser = new Set<string>()
+
+/**
+ * Browser for a thread whose browser state is known (or could not be read in time). A thread whose browser lists its
+ * pages (offers tab operations) shows those, the one its host follows in front, and with none the panel's explicit
+ * Open tab: it never gets a private page this way. Any other thread opens a private page when it has none, as before.
+ */
+function openBrowser(threadId: string, options: { local?: boolean }): void {
+  const store = useAppStore.getState()
+  const shared = useThreadBrowserStore.getState().views[threadId]
+  if (shared?.tabOperations !== undefined) {
+    const pages = shared.open ? shared.tabs ?? [] : []
+    if (pages.length) {
+      if (useThreadBrowserStore.getState().pane !== threadId) useThreadBrowserStore.getState().openPane(threadId)
+      store.openSurfaceKind('browser')
+      store.setMainView('browser')
+    }
+    store.setMainAreaOpen(true)
+    return
+  }
+  const visible = store.browserTabs.filter((tab) => tab.ownerThreadId === threadId || tab.ownerThreadId === null)
+  if (visible.length === 0) store.addBrowserTab(threadId, options.local ? { local: true } : undefined)
+  store.openSurfaceKind('browser')
 }
 
 /**
