@@ -5,6 +5,7 @@ import { useAppStore } from '../stores/appStore'
 import { fileWorkspaceScope, useFileWorkspaceStore } from '../stores/filesStore'
 import type { TerminalLocation } from './folderLabel'
 import { isPrivateBrowserTab } from './localTabs'
+import { browserTabOwner, incognitoTabOwner, tabShownIn } from './incognitoTabs'
 
 export interface SurfaceChoice {
   id: Exclude<MainView, 'subagent' | 'extensionPanel'>
@@ -183,6 +184,33 @@ export function tabDevices(input: {
 const THIS_COMPUTER = 'This computer'
 
 /**
+ * Opens `url` in a new tab of the incognito chat on screen (`incognitoTabOwner`), shown in its place. False when the chat
+ * on screen is not incognito: the caller opens it as before.
+ */
+export function openIncognitoPage(url: string): boolean {
+  const store = useAppStore.getState()
+  const owner = incognitoTabOwner(store)
+  if (!owner) return false
+  const tabId = store.addBrowserTab(owner)
+  store.updateBrowserTab(tabId, { url, title: url })
+  store.openSurfaceKind('browser')
+  return true
+}
+
+/** Tells main whether the window shows an incognito chat (`inAppBrowser.setIncognito`). Returns what stops it. */
+export function watchIncognitoBrowsing(): () => void {
+  let on = Boolean(incognitoTabOwner(useAppStore.getState()))
+  const tell = (value: boolean) => void window.mousse?.inAppBrowser?.setIncognito?.(value)?.catch(() => undefined)
+  if (on) tell(true)
+  return useAppStore.subscribe((state) => {
+    const next = Boolean(incognitoTabOwner(state))
+    if (next === on) return
+    on = next
+    tell(next)
+  })
+}
+
+/**
  * Opens a panel of the active thread, or adds a tab to it (`another`). `local` opens this computer's terminal or browser
  * tab in a thread of another computer, beside the thread's own.
  */
@@ -200,10 +228,9 @@ export function openSurface(kind: MainView, another = false, options: { local?: 
     if (another || visible.length === 0) store.addProjectTerminalTab(threadId, options.local ? { local: true } : undefined)
   }
   if (kind === 'browser') {
-    const visible = store.browserTabs.filter(
-      (tab) => tab.ownerThreadId === threadId || tab.ownerThreadId === null
-    )
-    if (another || visible.length === 0) store.addBrowserTab(threadId, options.local ? { local: true } : undefined)
+    const visible = store.browserTabs.filter((tab) => tabShownIn(tab, threadId))
+    // An incognito chat's new tab is its own, never one kept in every thread (`browserTabOwner`).
+    if (another || visible.length === 0) store.addBrowserTab(options.local ? threadId : browserTabOwner(store), options.local ? { local: true } : undefined)
   }
   store.openSurfaceKind(kind)
 }

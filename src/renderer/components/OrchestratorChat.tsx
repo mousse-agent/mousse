@@ -154,6 +154,7 @@ import { AddRemoteProjectDialog, ComposerProjectPicker, ComposerThreadSettings, 
 import { INCOGNITO_COMPOSER_PLACEHOLDER, useIncognitoSupport } from '../lib/incognitoList'
 import { isIncognitoThread, onIncognitoGone } from '../lib/incognitoIds'
 import { turnIncognitoOff } from '../lib/incognitoDrafts'
+import { BLANK_INCOGNITO_OWNER } from '../lib/incognitoTabs'
 import { addTargets, draftProjectPlaces, HERE } from '../lib/addToMachine'
 import { groupProjects, newThreadCheckout, withProjectReplyOrigin } from '../lib/projectGroups'
 import { AddToMachineDialog } from './AddToMachineDialog'
@@ -2314,6 +2315,8 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
         store.clearComposerReferences(activeThreadId)
         browserElements.forEach((element) => store.addBrowserElementAttachment(thread.id, element))
         store.clearBrowserElementAttachments(activeThreadId)
+        // The tabs a new chat with Incognito on opened are the incognito chat's it makes (`incognitoTabs`).
+        if (chatIncognito) store.moveOwnedBrowserTabs(activeThreadId ?? BLANK_INCOGNITO_OWNER, thread.id)
         store.setComposerWorkspaceDraft(activeThreadId)
         mediaByThreadRef.current[thread.id] = { files: attachedFiles, voice: voiceMessages }
         mediaByThreadRef.current[composerMediaKey(activeThreadId)] = { files: [], voice: [] }

@@ -405,6 +405,46 @@ describe('AttachedBrowserHost tabs and the person using them', () => {
     await w.host.shutdown()
   })
 
+  // An incognito chat (issue #3164): a tab kept in every thread is saved with the window, so it never takes the chat's pages.
+  it('offers an incognito chat\'s agent only its own tabs, never one kept in every thread', async () => {
+    const { incognitoThreads } = await import('../src/main/incognitoThreads')
+    incognitoThreads.note('prof_host', { id: 'thread_inc', incognito: true })
+    const w = await window()
+    const own = await w.tab('local_inc', 'thread_inc')
+    const shared = await w.tab('local_shared')
+    const refused = await w.invoke(shared.uiTabId, 'session.open', { uiTabId: shared.uiTabId, threadId: 'thread_inc' })
+    expect(refused.error?.code).toBe('policy_denied')
+    const opened = await w.invoke(own.uiTabId, 'session.open', { uiTabId: own.uiTabId, threadId: 'thread_inc' })
+    expect(opened.error).toBeUndefined()
+    const sessionId = (opened.result as { session: BrowserSessionRecord }).session.id
+    const listed = await w.invoke(own.uiTabId, 'tabs.list', { sessionId })
+    expect((listed.result as { tabs: Array<{ title: string }> }).tabs.map((tab) => tab.title)).toEqual(['local_inc'])
+    await w.host.shutdown()
+  })
+
+  it('stops a page of a tab kept in every thread while the window shows an incognito chat, and has the chat open it in its own tab', async () => {
+    const w = await window()
+    const shared = await w.tab('local_shared')
+    const own = await w.tab('local_own', 'thread_host')
+    const navigate = (guest: Contents, url: string) => {
+      const event = { preventDefault: vi.fn() }
+      guest.emit('will-navigate', event, url)
+      return event.preventDefault
+    }
+    const commands = () => w.owner.sent.filter((event) => event.channel === 'browser:tab-command').map((event) => event.payload)
+    // An ordinary chat on screen: the kept tab goes where its page goes, as before.
+    expect(navigate(shared.guest, 'https://docs.example/next')).not.toHaveBeenCalled()
+    w.host.setIncognito(w.owner as never, true)
+    expect(navigate(shared.guest, 'https://bank.example/login')).toHaveBeenCalled()
+    expect(commands()).toEqual([{ kind: 'incognito-open', url: 'https://bank.example/login' }])
+    // A thread's own tab goes where its page goes.
+    expect(navigate(own.guest, 'https://bank.example/next')).not.toHaveBeenCalled()
+    w.host.setIncognito(w.owner as never, false)
+    expect(navigate(shared.guest, 'https://docs.example/again')).not.toHaveBeenCalled()
+    expect(commands()).toHaveLength(1)
+    await w.host.shutdown()
+  })
+
   it('asks the window that owns a page\'s tab to open the page\'s new tab next to it; a page with no tab gets none', async () => {
     const w = await window()
     const a = await w.tab('local_a', 'thread_host')

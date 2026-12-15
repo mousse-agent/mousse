@@ -42,6 +42,7 @@ import { cursorIndex, parseCursor } from '../../shared/pageCursor'
 import { isThreadStarted } from '../../shared/threadTitle'
 import { withHeldModelPicks } from '../lib/modelPicks'
 import { incognitoGone, isIncognitoThread, noteIncognitoThreads, onIncognitoGone } from '../lib/incognitoIds'
+import { BLANK_INCOGNITO_OWNER, incognitoTabOwner, tabSelectionKey, tabShownIn } from '../lib/incognitoTabs'
 import { tabFollowing, type SidebarTab, type ThreadListTab, type WorkspaceMode } from './sidebarTabFollow'
 import { hasThreadPanel, threadPanels, type SavedThreadPanel } from './threadPanels'
 import type { ComputerFailureKind } from '../../shared/bridge/computerErrors'
@@ -813,6 +814,8 @@ export interface AppState {
   closeBrowserTab: (id: string) => void
   /** Closes the tabs these threads own; tabs kept in every thread stay. */
   closeThreadBrowserTabs: (threadIds: readonly string[]) => void
+  /** Gives the browser tabs `from` owns to thread `to` (an incognito chat made by its new chat's send). */
+  moveOwnedBrowserTabs: (from: string, to: string) => void
   updateBrowserTab: (id: string, patch: Partial<Omit<BrowserTabState, 'id'>>) => void
   setActiveBrowserTab: (threadId: string | null, id: string) => void
   addBrowserElementAttachment: (threadId: string | null, attachment: BrowserElementAttachment) => void
@@ -1135,8 +1138,10 @@ function workspaceFieldForStorage(state: AppState, key: (typeof personalWorkspac
   const value = key === 'queueEditDrafts' ? queueEditDraftsForStorage(state.queueEditDrafts) : state[key]
   if (THREAD_KEYED_WORKSPACE.has(key)) return withoutKeys(value as Record<string, unknown>, skip)
   if (key === 'browserTabs' || key === 'projectTerminalTabs') {
+    // The blank new chat's incognito tabs (`BLANK_INCOGNITO_OWNER`) never, whatever its draft says now.
+    const unsaved = (owner: string | null) => owner === BLANK_INCOGNITO_OWNER || skip(owner)
     const tabs = value as Array<{ ownerThreadId: string | null }>
-    return tabs.some((tab) => skip(tab.ownerThreadId)) ? tabs.filter((tab) => !skip(tab.ownerThreadId)) : tabs
+    return tabs.some((tab) => unsaved(tab.ownerThreadId)) ? tabs.filter((tab) => !unsaved(tab.ownerThreadId)) : tabs
   }
   if (key === 'threadFeedOrder') return (value as string[]).filter((id) => !skip(id))
   return value
@@ -1741,7 +1746,8 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
       composerDrafts: moveComposerDraftEntry(s.composerDrafts, '__blank__', id),
       composerReferences: moveComposerDraftEntry(s.composerReferences, '__blank__', id),
       composerWorkspaceDrafts: moveComposerDraftEntry(s.composerWorkspaceDrafts, '__blank__', id),
-      browserElementAttachmentsByThread: moveComposerDraftEntry(s.browserElementAttachmentsByThread, '__standalone__', id)
+      browserElementAttachmentsByThread: moveComposerDraftEntry(s.browserElementAttachmentsByThread, '__standalone__', id),
+      ...ownedTabsMoved(s, BLANK_INCOGNITO_OWNER, id)
     })
     return show
   },
@@ -2046,7 +2052,7 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
   addBrowserTab: (ownerThreadId, options) => {
     const id = crypto.randomUUID()
     browserTabsOpenedThisSession.add(id)
-    const key = ownerThreadId ?? '__standalone__'
+    const key = tabSelectionKey(ownerThreadId)
     set((s) => ({
       browserTabs: [...s.browserTabs, {
         id,
@@ -2107,6 +2113,8 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
       const at = s.browserTabs.findIndex((tab) => tab.id === openerId)
       if (at === -1) return s
       const opener = s.browserTabs[at]
+      // A tab kept in every thread does not take an incognito chat's pages: the page it opens is that chat's own tab.
+      const incognitoOwner = opener.ownerThreadId === null && !opener.local ? incognitoTabOwner(s) : null
       // After the opener and the run of tabs it opened before, as a browser places a link's new tab.
       let insert = at + 1
       while (insert < s.browserTabs.length && s.browserTabs[insert].openerTabId === openerId) insert += 1
@@ -2115,7 +2123,7 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
       browserTabsOpenedThisSession.add(id)
       const tab: BrowserTabState = {
         id,
-        ownerThreadId: opener.ownerThreadId,
+        ownerThreadId: incognitoOwner ?? opener.ownerThreadId,
         url: input.url,
         title: input.url,
         zoomFactor: 1,
@@ -2128,6 +2136,7 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
       }
       const browserTabs = [...s.browserTabs.slice(0, insert), tab, ...s.browserTabs.slice(insert)]
       if (!input.activate) return { browserTabs }
+      if (incognitoOwner) return { browserTabs, browserActiveTabByThread: { ...s.browserActiveTabByThread, [tabSelectionKey(incognitoOwner)]: id } }
       // Shown wherever its opener is on screen; an opener out of sight (an agent's page) opens it behind.
       const browserActiveTabByThread = { ...s.browserActiveTabByThread }
       for (const [key, activeId] of Object.entries(browserActiveTabByThread)) if (activeId === openerId) browserActiveTabByThread[key] = id
@@ -2144,11 +2153,12 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
       for (const [key, activeId] of Object.entries(browserActiveTabByThread)) {
         if (activeId !== id) continue
         const owner = key === '__standalone__' ? null : key
-        const shows = (tab: BrowserTabState) => tab.ownerThreadId === owner || tab.ownerThreadId === null
+        const shows = (tab: BrowserTabState) => tabShownIn(tab, owner)
         browserActiveTabByThread[key] = (opener && shows(opener) ? opener.id : browserTabs.find(shows)?.id) ?? ''
       }
       return { browserTabs, browserActiveTabByThread }
     }),
+  moveOwnedBrowserTabs: (from, to) => set((s) => ownedTabsMoved(s, from, to)),
   closeThreadBrowserTabs: (threadIds) =>
     set((s) => {
       const owners = new Set(threadIds)
@@ -2163,8 +2173,13 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
       const index = s.browserTabs.findIndex((tab) => tab.id === id)
       if (index === -1) return s
       const current = s.browserTabs[index]
-      const next = { ...current, ...patch }
-      const unchanged = (Object.keys(patch) as Array<keyof typeof patch>).every(
+      // A tab kept in every thread notes no page while an incognito chat is on screen: what it keeps (and saves) is
+      // never a page of that chat's.
+      const applied: typeof patch = current.ownerThreadId === null && incognitoTabOwner(s)
+        ? Object.fromEntries(Object.entries(patch).filter(([key]) => key !== 'url' && key !== 'title'))
+        : patch
+      const next = { ...current, ...applied }
+      const unchanged = (Object.keys(applied) as Array<keyof typeof applied>).every(
         (key) => Object.is(current[key], next[key])
       )
       if (unchanged) return s
@@ -2319,8 +2334,25 @@ function withoutKey(state: AppState, key: string): Partial<AppState> {
     browserElementAttachmentsByThread: drop(state.browserElementAttachmentsByThread),
     panelByThread: drop(state.panelByThread),
     threadActivity: drop(state.threadActivity),
-    ...(key !== '__blank__' ? ownTabsDropped(state, key) : {})
+    ...ownTabsDropped(state, key === '__blank__' ? BLANK_INCOGNITO_OWNER : key)
   }
+}
+
+/**
+ * The store with the browser tabs `from` owns given to thread `to`, and the tab `from` showed shown by `to`: an
+ * incognito chat made by its new chat's send takes the tabs that new chat opened (`BLANK_INCOGNITO_OWNER`, or the empty
+ * thread it was typed in).
+ */
+function ownedTabsMoved(state: Pick<AppState, 'browserTabs' | 'browserActiveTabByThread'>, from: string, to: string): Partial<AppState> {
+  if (!state.browserTabs.some((tab) => tab.ownerThreadId === from)) return {}
+  const browserTabs = state.browserTabs.map((tab) => (tab.ownerThreadId === from ? { ...tab, ownerThreadId: to } : tab))
+  const shown = state.browserActiveTabByThread[tabSelectionKey(from)]
+  const browserActiveTabByThread = { ...state.browserActiveTabByThread }
+  if (shown && state.browserTabs.some((tab) => tab.id === shown && tab.ownerThreadId === from)) {
+    browserActiveTabByThread[to] = shown
+    if (from !== BLANK_INCOGNITO_OWNER) delete browserActiveTabByThread[from]
+  }
+  return { browserTabs, browserActiveTabByThread }
 }
 
 /** The store without the browser and terminal tabs `threadId` owns, and its tab selections. */
@@ -2333,11 +2365,17 @@ function ownTabsDropped(state: AppState, threadId: string): Partial<AppState> {
     delete next[threadId]
     return next
   }
+  // The blank new chat's tabs are selected under `__standalone__`, which may show a tab kept in every thread instead.
+  const closed = new Set(state.browserTabs.filter((tab) => tab.ownerThreadId === threadId).map((tab) => tab.id))
+  const blankShown = state.browserActiveTabByThread.__standalone__
+  const browserActiveTabByThread = threadId === BLANK_INCOGNITO_OWNER
+    ? (blankShown && closed.has(blankShown) ? { ...state.browserActiveTabByThread, __standalone__: browserTabs.find((tab) => tab.ownerThreadId === null)?.id ?? '' } : state.browserActiveTabByThread)
+    : dropSelection(state.browserActiveTabByThread)
   return {
     ...(browserTabs.length !== state.browserTabs.length ? { browserTabs } : {}),
     ...(projectTerminalTabs.length !== state.projectTerminalTabs.length ? { projectTerminalTabs } : {}),
-    browserActiveTabByThread: dropSelection(state.browserActiveTabByThread),
-    activeProjectTerminalTabByThread: dropSelection(state.activeProjectTerminalTabByThread)
+    browserActiveTabByThread,
+    activeProjectTerminalTabByThread: threadId === BLANK_INCOGNITO_OWNER ? state.activeProjectTerminalTabByThread : dropSelection(state.activeProjectTerminalTabByThread)
   }
 }
 

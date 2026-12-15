@@ -682,6 +682,7 @@ export function registerGuiIpc(
     const input = domainObject(raw, ['localTabId', 'threadId'])
     browserHost(event).setTabOwner(event.sender, input.localTabId as string, input.threadId === null ? null : input.threadId as string)
   })
+  registerHandler('browser:incognito', async (event, on: unknown) => browserHost(event).setIncognito(event.sender, on as boolean))
   registerHandler('browser:bot-tab', async (event, raw: unknown) => {
     const input = domainObject(raw, ['localTabId', 'blank', 'kept'])
     await browserHost(event).setBotTab(event.sender, input.localTabId as string, { ...(input.blank === undefined ? {} : { blank: input.blank as boolean }), ...(input.kept === undefined ? {} : { kept: input.kept as boolean }) })

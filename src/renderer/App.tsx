@@ -44,7 +44,7 @@ import { readIncognitoSupport } from './lib/incognitoList'
 import { showLocalOnlyRefusal } from './lib/actionToast'
 import { watchDeletedShownThread } from './lib/leaveDeletedThread'
 
-import { openSurface } from './lib/surfaces'
+import { openSurface, watchIncognitoBrowsing } from './lib/surfaces'
 import { DEFAULT_THREADS_SIDEBAR_WIDTH, resizerKeyTarget } from './lib/resizerKeys'
 import { mainAreaStyle, mainAreaWidthAtPointer, mainAreaWidthBounds } from './lib/panelSplit'
 import { selectThread } from './lib/threadActions'
@@ -556,6 +556,7 @@ export default function App() {
       watchOpenedThreadToasts(),
       // Leaving an incognito chat: its row goes, and a toast offers Undo while the service waits to delete it.
       watchIncognitoLeaves(),
+      watchIncognitoBrowsing(),
       window.mousse.providers.onServiceRestarted?.(() => void readIncognitoSupport()) ?? (() => undefined),
       // The shown thread deleted anywhere (here, another window, the CLI, its expiry, its parent's delete): leave it.
       watchDeletedShownThread()

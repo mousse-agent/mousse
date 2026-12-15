@@ -45,6 +45,8 @@ import { browserTabPartition, tabLoopbackNode } from '../../shared/browser/remot
 import { BOT_TAB_REGISTER_WAIT_MS, botBrowserTabs, botTabFacts, botTabRequestAnswer, type BotBrowserScope } from '../lib/botNativeBrowser'
 import { BotTabHandover } from './bots/BotTabHandover'
 import type { WatchedBrowserFullScreen } from './browser/WatchedBrowserPane'
+import { tabShownIn } from '../lib/incognitoTabs'
+import { openIncognitoPage } from '../lib/surfaces'
 
 const BLANK_URL = 'about:blank'
 
@@ -508,7 +510,7 @@ function ProfileBrowserPanel({ profileId, active, botBrowser, fullScreen }: { pr
   const menuRef = useRef<HTMLDivElement>(null)
   const key = activeThreadId ?? '__standalone__'
   const visibleTabs = useMemo(
-    () => forBot ? botBrowserTabs(tabs, activeThreadId!) : tabs.filter((tab) => tab.ownerThreadId === activeThreadId || tab.ownerThreadId === null),
+    () => forBot ? botBrowserTabs(tabs, activeThreadId!) : tabs.filter((tab) => tabShownIn(tab, activeThreadId)),
     [activeThreadId, forBot, tabs]
   )
   const hasVisibleTabs = visibleTabs.length > 0
@@ -604,6 +606,11 @@ function ProfileBrowserPanel({ profileId, active, botBrowser, fullScreen }: { pr
     const store = useAppStore.getState()
     if (command.kind === 'close') {
       if (store.browserTabs.some((tab) => tab.id === command.localTabId)) store.closeBrowserTab(command.localTabId)
+      return
+    }
+    // A page of a tab kept in every thread, stopped by main while an incognito chat shows: the chat's own tab opens it.
+    if (command.kind === 'incognito-open') {
+      openIncognitoPage(command.url)
       return
     }
     // A page opened a new tab: next to its own, in its thread and session; never an agent's tab.
@@ -880,6 +887,8 @@ function ProfileBrowserPanel({ profileId, active, botBrowser, fullScreen }: { pr
     const url = normalizeUrl(inputUrl)
     editingAddress.current = false
     setNotice(null)
+    // A tab kept in every thread does not take an incognito chat's pages: the address opens in the chat's own tab.
+    if (activeTab.ownerThreadId === null && !activeTab.local && !activeTab.bot && openIncognitoPage(url)) return
     const navigation = withWebview(webview, (wv) => wv.loadURL(url), undefined)
     void navigation?.catch((error: unknown) => {
       // A newer navigation or a redirect can intentionally cancel this load.

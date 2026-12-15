@@ -25,6 +25,7 @@ import { panelOwnerKey, useExtensionsStore } from '../stores/extensionsStore'
 import { Puzzle } from './extensions/extensionIcons'
 import { openExtensionPanel, ownerPanelTabs, threadPanelChoices, useProfilePanelOwners } from './extensions/panelHosts'
 import './extensions/extensionPanels.css'
+import { tabShownIn } from '../lib/incognitoTabs'
 
 const TAB_ICONS = {
   browser: Globe,
@@ -84,9 +85,7 @@ function ThreadViewTabs() {
   const visibleTerminals = terminals.filter(
     (tab) => tab.ownerThreadId === activeThreadId || tab.ownerThreadId === null
   )
-  const visibleBrowsers = browsers.filter(
-    (tab) => tab.ownerThreadId === activeThreadId || tab.ownerThreadId === null
-  )
+  const visibleBrowsers = browsers.filter((tab) => tabShownIn(tab, activeThreadId))
   // A terminal runs on its thread's computer, unless it was opened as this computer's; its folder is the one the app
   // started it in.
   const terminalNodes = visibleTerminals.map((tab) => ({
@@ -208,9 +207,7 @@ function ThreadViewTabs() {
     }
     if (item.view === 'browser' && item.resourceId) {
       store.closeBrowserTab(item.resourceId)
-      const remaining = store.browserTabs.filter(
-        (tab) => tab.id !== item.resourceId && (tab.ownerThreadId === store.activeThreadId || tab.ownerThreadId === null)
-      )
+      const remaining = store.browserTabs.filter((tab) => tab.id !== item.resourceId && tabShownIn(tab, store.activeThreadId))
       if (remaining.length === 0) store.closeSurfaceKind('browser')
       closePanelIfLast()
       return

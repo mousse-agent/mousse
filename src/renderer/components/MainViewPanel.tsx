@@ -16,6 +16,7 @@ import { ComputerSurfaceNote } from './ComputerSurfaceNote'
 import { panelOwnerKey, useExtensionsStore } from '../stores/extensionsStore'
 import { ExtensionPanelView } from './extensions/ExtensionPanelView'
 import { followPanelCommandOwners, ownerPanelTabs, panelInputText, sessionPanel, useProfilePanelOwners } from './extensions/panelHosts'
+import { tabShownIn } from '../lib/incognitoTabs'
 
 /**
  * An agent's summon of a panel in the thread on screen, with focus, brings the panel forward with that tab in front. One
@@ -70,7 +71,7 @@ export function MainViewPanel({ open = true, closing = false }: { open?: boolean
     files: workspace?.openPaths,
     opened,
     terminals: terminals.filter((tab) => tab.ownerThreadId === activeThreadId || tab.ownerThreadId === null),
-    browsers: browsers.filter((tab) => tab.ownerThreadId === activeThreadId || tab.ownerThreadId === null),
+    browsers: browsers.filter((tab) => tabShownIn(tab, activeThreadId)),
     documents,
     ...(openSubagent ? { openSubagent: { id: openSubagent.id, title: openSubagent.title } } : {}),
     extensionPanels

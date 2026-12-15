@@ -18,6 +18,7 @@ import { TabActivity, type ActivityClock } from './automation/tabActivity'
 import type { AttachedControlState } from '../../shared/browser/attached'
 import type { InAppBrowserActivity, InAppBrowserCursor, InAppBrowserTabCommand, InAppBrowserThumbnail } from '../../shared/browser/inApp'
 import { botTabPage } from '../../shared/browser/host'
+import { incognitoThreads } from '../incognitoThreads'
 
 /** How wide the chat's preview picture of a bot's tab is, at most (`captureTab`). */
 const THUMBNAIL_WIDTH = 480
@@ -140,6 +141,8 @@ function sameBinding(a: TrustedProfileBinding | null, b: TrustedProfileBinding):
 export class AttachedBrowserHost {
   private readonly observed = new Map<number, Map<number, WebContents>>()
   private readonly windows = new Map<number, WindowHost>()
+  /** The windows that show an incognito chat (`setIncognito`): their tabs kept in every thread take none of its pages. */
+  private readonly incognitoWindows = new Set<number>()
   private readonly context = new AsyncLocalStorage<{ host: WindowHost; record: Registration; command: AttachedBrowserCommand }>()
   private readonly orphaned = new Map<string, OrphanedRegistration>()
   private readonly pendingOpens = new Map<string, PendingOpen>()
@@ -158,6 +161,15 @@ export class AttachedBrowserHost {
       })
     }
     guests.set(guest.id, guest)
+    // While the window shows an incognito chat, a page of a tab kept in every thread does not go there: the chat opens
+    // it in a tab of its own (issue #3164), so the kept tab, which is saved, never shows the chat's pages.
+    guest.on('will-navigate', (event, url) => {
+      if (!this.incognitoWindows.has(sender.id)) return
+      const record = [...(this.windows.get(sender.id)?.records.values() ?? [])].find((item) => item.guest === guest && !item.stopping)
+      if (!record || record.ownerThreadId !== null || record.botHomeThreadId || sender.isDestroyed()) return
+      event.preventDefault()
+      sender.send('browser:tab-command', { kind: 'incognito-open', url } satisfies InAppBrowserTabCommand)
+    })
     guest.once('destroyed', () => {
       guests!.delete(guest.id)
       const host = this.windows.get(sender.id)
@@ -311,6 +323,8 @@ export class AttachedBrowserHost {
     if (request.method === 'session.open') {
       // Another thread's tab is never opened for an agent, whatever the daemon chose.
       if (record.ownerThreadId !== null && record.ownerThreadId !== request.params.threadId) return denied('Browser tab belongs to another thread')
+      // An incognito chat's agent browses in its chat's own tabs, never one kept in every thread (which is saved).
+      if (record.ownerThreadId === null && incognitoThreads.has(record.binding.profileId, request.params.threadId)) return denied('An incognito chat uses only its own browser tabs')
       if (record.botHomeThreadId && record.botHomeThreadId !== request.params.threadId) return denied('Browser tab belongs to a bot')
       // A bot's thread drives only tabs in its own session, never a tab of the owner's.
       if (!record.botHomeThreadId && isBotHome(host, request.params.threadId)) return denied('A bot uses only its own browser tabs')
@@ -362,6 +376,14 @@ export class AttachedBrowserHost {
     else if (input.kind === 'pin') record.activity.pin(input.pin)
     else if (input.kind === 'unpin') record.activity.unpin(input.pin)
     else invalid('Invalid browser activity')
+  }
+
+  /** Whether the window shows an incognito chat (issue #3164): its tabs kept in every thread then take none of its pages. */
+  setIncognito(sender: WebContents, on: boolean): void {
+    if (typeof on !== 'boolean') invalid('Invalid incognito')
+    if (!on) { this.incognitoWindows.delete(sender.id); return }
+    if (!this.incognitoWindows.has(sender.id)) sender.once('destroyed', () => this.incognitoWindows.delete(sender.id))
+    this.incognitoWindows.add(sender.id)
   }
 
   /** The window moved a tab to another thread, or kept it in every thread (`null`). */
@@ -601,7 +623,8 @@ export class AttachedBrowserHost {
     return {
       // A bot's home thread sees only its own tabs: never one kept in every thread, which is in the owner's session.
       visible: (threadId, ownOnly) => {
-        const own = ownOnly || botHomeIn(records, threadId)
+        // A bot's home thread, and an incognito chat (whose tabs kept in every thread would keep its pages), own only.
+        const own = ownOnly || botHomeIn(records, threadId) || incognitoThreads.has(host().binding.profileId, threadId)
         return [...records.values()]
           .filter((record) => live(record) && (record.ownerThreadId === threadId || (!own && record.ownerThreadId === null)))
           .filter((record) => !record.botHomeThreadId || (record.botHomeThreadId === threadId && !record.kept))
@@ -615,6 +638,7 @@ export class AttachedBrowserHost {
         if (!record.botHomeThreadId && botHomeIn(records, threadId)) invalid('A bot uses only its own browser tabs')
         if (record.ownerThreadId !== null && record.ownerThreadId !== threadId) invalid('Browser tab belongs to another thread')
         if (ownOnly && record.ownerThreadId !== threadId) invalid('This run uses only its thread\'s own tabs')
+        if (record.ownerThreadId !== threadId && incognitoThreads.has(host().binding.profileId, threadId)) invalid('An incognito chat uses only its own browser tabs')
         if (record.threadId === threadId) return
         // A tab kept in every thread is driven by the agent that last took it.
         host().registry.reassignThread(record.uiTabId, identifier(threadId))

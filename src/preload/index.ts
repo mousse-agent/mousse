@@ -1014,6 +1014,7 @@ const api = {
     resumeAgent: (localTabId) => invoke('browser:resume-agent', localTabId),
     reportActivity: (activity) => invoke('browser:user-activity', activity),
     setTabOwner: (input) => invoke('browser:tab-owner', input),
+    setIncognito: (on) => invoke('browser:incognito', on),
     setBotTab: (input) => invoke('browser:bot-tab', input),
     captureTab: (localTabId) => invoke('browser:capture-tab', localTabId),
     onState: (listener) => {
