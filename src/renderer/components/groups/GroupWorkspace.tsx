@@ -1,0 +1,260 @@
+import { useLayoutEffect, useRef } from 'react'
+import { Hash, Lock, Users, X } from '../../lib/icons'
+import { canCreate, canManageGroup, useGroupsStore, type GroupView } from '../../stores/groupsStore'
+import { SettingsGroup, SettingsRow, Switch } from '../settings/SettingsRow'
+import { ChannelEditor, ManageGroup, RosterAvatar } from './GroupEditors'
+import { GroupInvitationDialog } from './GroupInvitationDialog'
+import { GroupConversation } from './GroupConversation'
+import '../../styles/groups.css'
+
+function totals(people: number, bots: number) {
+  return (
+    people +
+    ' ' +
+    (people === 1 ? 'person' : 'people') +
+    ' · ' +
+    bots +
+    ' ' +
+    (bots === 1 ? 'bot' : 'bots')
+  )
+}
+
+function InfoPanel({ view, whole }: { view: GroupView; whole: boolean }) {
+  const { group, channel } = view
+  const { show, save, online, busy, invitations, chat } = useGroupsStore()
+  const disabled = busy || !online
+  const admin = group.role !== 'member'
+  const members = group.members.filter((m) => whole || channel.memberIds.includes(m.memberId))
+  const bots = group.bots.filter((b) => whole || channel.botIds.includes(b.botId))
+  const Icon = whole || channel.isGeneral ? Hash : Lock
+  const title = whole ? 'Group info' : 'Channel info'
+  const close = useRef<HTMLButtonElement>(null)
+  useLayoutEffect(() => {
+    const previous = document.activeElement
+    close.current?.focus()
+    return () => {
+      if (previous instanceof HTMLElement && previous.isConnected) previous.focus()
+    }
+  }, [])
+  function setting(
+    label: string,
+    checked: boolean,
+    change: (next: boolean) => void,
+    allowed = admin
+  ) {
+    if (chat) return <SettingsRow title={label} control={checked ? 'On' : 'Off'} />
+    return (
+      <SettingsRow
+        title={label}
+        control={
+          <Switch
+            label={label}
+            checked={checked}
+            onChange={change}
+            disabled={disabled || !allowed}
+          />
+        }
+      />
+    )
+  }
+  return (
+    <aside
+      className="group-details"
+      aria-label={title}
+      onKeyDown={(event) => {
+        if (event.key === 'Escape') {
+          event.stopPropagation()
+          show(null)
+        }
+      }}
+    >
+      <header>
+        <h2>{title}</h2>
+        <button
+          ref={close}
+          className="settings-icon-btn"
+          aria-label={'Close ' + title}
+          title="Close"
+          onClick={() => show(null)}
+        >
+          <X size={16} />
+        </button>
+      </header>
+      <div className="group-identity">
+        <span className="group-symbol">
+          <Icon size={24} />
+        </span>
+        <h3>{whole ? group.name : '#' + channel.name}</h3>
+        <p>
+          {whole
+            ? group.channels.length + (group.channels.length === 1 ? ' channel' : ' channels')
+            : group.name}{' '}
+          · {totals(members.length, bots.length)}
+        </p>
+        {whole && !chat && (invitations?.allowed(view) || canManageGroup(group)) && (
+          <div className="group-info-actions">
+            {invitations?.allowed(view) && (
+              <button className="settings-btn" onClick={() => show('invite')}>
+                Invite people
+              </button>
+            )}
+            {canManageGroup(group) && (
+              <button className="settings-btn" disabled={disabled} onClick={() => show('manage')}>
+                {admin ? 'Manage Group' : 'Manage your bots'}
+              </button>
+            )}
+          </div>
+        )}
+        {!whole && !chat && channel.canManage && !channel.isGeneral && (
+          <button className="settings-btn" disabled={disabled} onClick={() => show('access')}>
+            Manage access
+          </button>
+        )}
+        {!whole && channel.isGeneral && (
+          <>
+            <p>Everyone in this Group</p>
+            <button className="settings-btn" onClick={() => show('group')}>
+              Group info
+            </button>
+          </>
+        )}
+      </div>
+      {whole ? (
+        <SettingsGroup>
+          {setting(
+            'Members can add channels',
+            group.membersCanAddChannels,
+            (next) =>
+              void save(view, {
+                kind: 'permissions',
+                membersCanAddChannels: next,
+                membersCanInvite: group.membersCanInvite
+              })
+          )}
+          {setting(
+            'Members can invite people',
+            group.membersCanInvite,
+            (next) =>
+              void save(view, {
+                kind: 'permissions',
+                membersCanAddChannels: group.membersCanAddChannels,
+                membersCanInvite: next
+              })
+          )}
+          <SettingsRow title="Message retention" control={group.retentionDays + ' days'} />
+        </SettingsGroup>
+      ) : (
+        <SettingsGroup>
+          {setting(
+            'Mute notifications',
+            channel.muted,
+            (next) => void save(view, { kind: 'mute', muted: next }),
+            true
+          )}
+          {setting(
+            'Only admins can post',
+            channel.adminsOnly,
+            (next) => void save(view, { kind: 'posting', adminsOnly: next })
+          )}
+        </SettingsGroup>
+      )}
+      <SettingsGroup title={'People · ' + members.length}>
+        {members.map((m) => (
+          <SettingsRow
+            key={m.memberId}
+            leading={<RosterAvatar name={m.name} />}
+            title={m.name + (m.memberId === group.myMemberId ? ' (you)' : '')}
+            control={m.role === 'member' ? null : m.role}
+          />
+        ))}
+      </SettingsGroup>
+      <SettingsGroup title={'Bots · ' + bots.length}>
+        {bots.map((b) => (
+          <SettingsRow
+            key={b.botId}
+            leading={<RosterAvatar name={b.name} bot />}
+            title={b.name}
+            description={
+              whole ? group.members.find((m) => m.memberId === b.ownerMemberId)?.name : undefined
+            }
+            control={b.online ? 'Online' : 'Offline'}
+          />
+        ))}
+      </SettingsGroup>
+      <p>
+        {whole
+          ? 'Everyone in the Group joins #general.'
+          : !channel.isGeneral
+            ? 'Only these people and bots have access.'
+            : null}
+      </p>
+    </aside>
+  )
+}
+
+export function GroupWorkspace() {
+  const { view, panel, show, error, online, chat } = useGroupsStore()
+  if (!view)
+    return <main className="chat-workspace" aria-label="Chats workspace" aria-busy="true" />
+  const { group, channel } = view
+  const Icon = channel.isGeneral ? Hash : Lock
+  const whole = panel === 'group' || panel === 'manage'
+  const members = group.members.filter((m) => channel.memberIds.includes(m.memberId))
+  const bots = group.bots.filter((b) => channel.botIds.includes(b.botId))
+  return (
+    <main className="chat-workspace group-workspace settings-scope" aria-label="Chats workspace">
+      <section className="chat-conversation">
+        <header className="chat-conversation-header">
+          <span className="group-symbol">
+            <Icon size={16} />
+          </span>
+          <div>
+            <h1>
+              <button onClick={() => show('channel')}>#{channel.name}</button>
+            </h1>
+            <button onClick={() => show('group')}>{group.name}</button> ·{' '}
+            {totals(members.length, bots.length)}
+          </div>
+          <button
+            className="settings-icon-btn"
+            title="Channel info"
+            aria-label="Channel info"
+            onClick={() => show('channel')}
+          >
+            <Users size={16} />
+          </button>
+        </header>
+        {!online && <p role="status">Offline. Reconnect to edit settings.</p>}
+        {error && <p role="alert">{error}</p>}
+        {chat ? (
+          <GroupConversation key={chat.key(view)} chat={chat} view={view} />
+        ) : (
+          <div className="chat-workspace-empty group-identity">
+            <span className="group-symbol">
+              <Icon size={24} />
+            </span>
+            <h2>#{channel.name}</h2>
+            <p>
+              {channel.isGeneral ? 'Everyone in this Group' : members.map((m) => m.name).join(', ')}
+            </p>
+            {!!bots.length && (
+              <p>{bots.map((b) => b.name + (b.online ? '' : ' (Offline)')).join(', ')}</p>
+            )}
+            <button className="settings-btn" onClick={() => show('channel')}>
+              View channel info
+            </button>
+          </div>
+        )}
+      </section>
+      {(whole || panel === 'channel' || panel === 'access') && (
+        <InfoPanel view={view} whole={whole} />
+      )}
+      {panel === 'create' && canCreate(group) && <ChannelEditor view={view} creating />}
+      {panel === 'access' && channel.canManage && !channel.isGeneral && (
+        <ChannelEditor view={view} creating={false} />
+      )}
+      {panel === 'manage' && canManageGroup(group) && <ManageGroup view={view} />}
+      {panel === 'invite' && <GroupInvitationDialog view={view} />}
+    </main>
+  )
+}

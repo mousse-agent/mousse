@@ -2,6 +2,7 @@ import type { CommandId } from '../../shared/commands'
 import type { MainView } from '../../shared/types'
 import type { BrowserTabState, ProjectTerminalTab } from '../../shared/types'
 import { useAppStore } from '../stores/appStore'
+import { useThreadBrowserStore } from '../stores/threadBrowserStore'
 import { fileWorkspaceScope, useFileWorkspaceStore } from '../stores/filesStore'
 import type { TerminalLocation } from './folderLabel'
 import { isPrivateBrowserTab } from './localTabs'
@@ -36,7 +37,16 @@ export interface SurfaceTabItem {
   title?: string
   /** Side chats with one open: the tab reads its title, and a click on the shown tab goes back to the list. */
   back?: boolean
+  /** A page of the thread's shared browser (on its host), by the host's tab id; `resourceId` is `shared:<id>`. */
+  sharedPage?: string
+  /** A close of that page the person asked for has not finished. */
+  closing?: boolean
+  /** Its host does not offer Show for it now (another page is on screen): listed, not chosen. */
+  unshowable?: boolean
 }
+
+/** The id a shared browser page's strip tab carries (`SurfaceTabItem.resourceId`), apart from the window's own tabs. */
+export const sharedPageResource = (tabId: string) => `shared:${tabId}`
 
 /** One open extension panel session, as a tab strip names it. */
 export interface ExtensionPanelTab {
@@ -69,8 +79,14 @@ export function surfaceTabItems(input: {
   openSubagent?: { id: string; title: string }
   /** Extension panels open in the active thread, each a tab of its own (`extensionPanel`, by session). */
   extensionPanels?: ReadonlyArray<ExtensionPanelTab>
+  /** The thread browser's pages on its host (`sharedBrowserPages`): Browser tabs after the window's own. */
+  sharedPages?: ReadonlyArray<{ tabId: string; label: string; title: string; host: string; closable: boolean; closing: boolean; showable: boolean; current: boolean }>
 }): SurfaceTabItem[] {
   const items: SurfaceTabItem[] = []
+  const appendShared = () => input.sharedPages?.forEach((page) => items.push({
+    key: `shared:${page.tabId}`, view: 'browser', label: page.label, resourceId: sharedPageResource(page.tabId), sharedPage: page.tabId,
+    closable: page.closable, detail: page.host, title: page.title, ...(page.closing ? { closing: true } : {}), ...(!page.showable ? { unshowable: true } : {})
+  }))
   const appendFiles = () => input.files?.forEach((path) => items.push({
     key: `files:${path}`, view: 'files', label: path.replace(/\\/g, '/').split('/').pop() || path,
     title: path, resourceId: path, closable: true
@@ -113,6 +129,7 @@ export function surfaceTabItems(input: {
           ...(device ? { detail: device, title: `${label} · ${device}` } : {})
         })
       })
+      appendShared()
     } else if (kind === 'files') {
       items.push({ key: 'files', view: 'files', label: 'Files', closable: true })
       appendFiles()
@@ -126,6 +143,7 @@ export function surfaceTabItems(input: {
     }
   }
   if (!input.opened.includes('files')) appendFiles()
+  if (!input.opened.includes('browser')) appendShared()
   input.documents.forEach((tab) => {
     items.push({
       key: `documents:${tab.id}`,
@@ -199,6 +217,26 @@ export function openSurface(kind: MainView, another = false, options: { local?: 
     )
     if (another || visible.length === 0) store.addProjectTerminalTab(threadId, options.local ? { local: true } : undefined)
   }
+  if (kind === 'browser' && !another && threadId) {
+    const view = useThreadBrowserStore.getState().views[threadId]
+    if (view === undefined) {
+      // Nothing has read this thread's browser yet (a fresh thread, whose chat shows no preview). The panel opens at
+      // once; only whether to add a private page waits for the host's answer, and not for long.
+      store.setMainAreaOpen(true)
+      if (!readingBrowser.has(threadId)) {
+        readingBrowser.add(threadId)
+        const read = useThreadBrowserStore.getState().load(threadId, false).catch(() => undefined)
+        void Promise.race([read, new Promise((resolve) => setTimeout(resolve, BROWSER_READ_CAP_MS))]).then(() => {
+          readingBrowser.delete(threadId)
+          // The person moved on to another thread meanwhile: nothing opens there.
+          if (useAppStore.getState().activeThreadId === threadId) openBrowser(threadId, options)
+        })
+      }
+      return
+    }
+    openBrowser(threadId, options)
+    return
+  }
   if (kind === 'browser') {
     const visible = store.browserTabs.filter(
       (tab) => tab.ownerThreadId === threadId || tab.ownerThreadId === null
@@ -206,6 +244,34 @@ export function openSurface(kind: MainView, another = false, options: { local?: 
     if (another || visible.length === 0) store.addBrowserTab(threadId, options.local ? { local: true } : undefined)
   }
   store.openSurfaceKind(kind)
+}
+
+/** How long Browser waits for a thread's browser to be read before it opens a private page as before. */
+export const BROWSER_READ_CAP_MS = 400
+/** Threads whose browser is being read for a Browser choice. */
+const readingBrowser = new Set<string>()
+
+/**
+ * Browser for a thread whose browser state is known (or could not be read in time). A thread whose browser lists its
+ * pages (offers tab operations) shows those, the one its host follows in front, and with none the panel's explicit
+ * Open tab: it never gets a private page this way. Any other thread opens a private page when it has none, as before.
+ */
+function openBrowser(threadId: string, options: { local?: boolean }): void {
+  const store = useAppStore.getState()
+  const shared = useThreadBrowserStore.getState().views[threadId]
+  if (shared?.tabOperations !== undefined) {
+    const pages = shared.open ? shared.tabs ?? [] : []
+    if (pages.length) {
+      if (useThreadBrowserStore.getState().pane !== threadId) useThreadBrowserStore.getState().openPane(threadId)
+      store.openSurfaceKind('browser')
+      store.setMainView('browser')
+    }
+    store.setMainAreaOpen(true)
+    return
+  }
+  const visible = store.browserTabs.filter((tab) => tab.ownerThreadId === threadId || tab.ownerThreadId === null)
+  if (visible.length === 0) store.addBrowserTab(threadId, options.local ? { local: true } : undefined)
+  store.openSurfaceKind('browser')
 }
 
 /**

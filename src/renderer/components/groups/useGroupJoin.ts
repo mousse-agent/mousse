@@ -1,0 +1,390 @@
+import { useLayoutEffect, useRef, useState } from 'react'
+import type { JoinPreview, JoinResult } from '../../../shared/groups'
+import { captureChatSelection, useChatsStore } from '../../stores/chatsStore'
+import {
+  type JoinSession,
+  type PendingJoin,
+  normalizeName,
+  validName,
+  useGroupsStore
+} from '../../stores/groupsStore'
+import { bounded, displayServerHost } from './groupReview'
+
+type Step = 'paste' | 'review' | 'signIn' | 'name' | 'status' | 'finished'
+type Active = () => boolean
+const groups = useGroupsStore.getState
+const expired = 'This invitation has expired. Ask for a new link.'
+const unavailable = 'This invitation is unavailable. Ask for a new link.'
+const failure = (code?: string) => {
+  if (code === 'expired' || code === 'invite_expired') return expired
+  if (code === 'denied' || code === 'access_denied') return 'Your request to join was denied.'
+  if (code === 'revoked' || code === 'used' || code === 'invite_unavailable') return unavailable
+}
+
+function remember(pending: PendingJoin | null) {
+  useGroupsStore.setState({ pendingJoin: pending && Object.freeze(pending) })
+}
+
+// A confirmed cancellation can outlive the dialog and its wait deadline.
+// Only a trusted reattachment preserves the original frozen request.
+async function withdraw(port: JoinSession['port'], request: PendingJoin['request']) {
+  const result = await port['groups.cancel']({ operationId: request.opId })
+  const { join, pendingJoin } = groups()
+  if (
+    result?.state === 'cancelled' &&
+    result.operationId === request.opId &&
+    pendingJoin?.request === request &&
+    join?.port === port &&
+    join.current()
+  )
+    remember(null)
+}
+
+export function useGroupJoin(session: JoinSession, close: () => void) {
+  const { port } = session
+  const pending = useGroupsStore((s) => s.pendingJoin)
+  const [step, setStep] = useState<Step>(pending ? 'status' : 'paste')
+  const [preview, setPreview] = useState<JoinPreview>()
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const input = useRef<HTMLInputElement>(null)
+  const draft = useRef<string | undefined>(undefined)
+  const generation = useRef(0)
+  const running = useRef(false)
+  const reportingFailure = useRef(false)
+
+  function release() {
+    generation.current++
+    running.current = false
+    if (input.current) input.current.value = ''
+    const operationId = draft.current
+    draft.current = undefined
+    // Before submission this only releases the preview or cancels sign-in.
+    // A submitted application survives dismissal until explicitly cancelled.
+    if (operationId) void port['groups.cancel']({ operationId }).catch(() => {})
+  }
+  useLayoutEffect(() => release, [session])
+  function dismiss() {
+    release()
+    close()
+  }
+  function finishWithError(message: string) {
+    reportingFailure.current = true
+    setStep('finished')
+    setError(message)
+    remember(null)
+  }
+  // A withdrawal started by a previous dialog may settle while this one
+  // displays status. Only the mounted dialog may close itself.
+  useLayoutEffect(() => {
+    if (step === 'status' && !pending && !reportingFailure.current) dismiss()
+  }, [step, pending])
+  function back(message = '') {
+    release()
+    setBusy(false)
+    setError(message)
+    setPreview(undefined)
+    setStep('paste')
+  }
+  useLayoutEffect(() => {
+    if (!preview) return
+    const timer = setTimeout(() => back(expired), Math.max(0, preview.expires - Date.now()))
+    return () => clearTimeout(timer)
+  }, [preview])
+
+  async function run(task: (active: Active) => Promise<void>) {
+    if (running.current) return
+    const token = ++generation.current
+    const current = () =>
+      token === generation.current && groups().join === session && session.current()
+    if (!current()) return dismiss()
+    const ownsRequest = () => !pending || groups().pendingJoin?.request === pending.request
+    const active = () =>
+      current() && ownsRequest() && (step === 'paste' || (groups().online && session.online()))
+    if (!active()) return setError('Reconnect to continue.')
+    running.current = true
+    setBusy(true)
+    setError('')
+    try {
+      await task(active)
+    } catch (error) {
+      if (!current() || !ownsRequest()) return
+      const code = (error as { code?: string } | null)?.code
+      const saved = groups().pendingJoin
+      if (saved) {
+        if (failure(code)) {
+          finishWithError(failure(code) ?? unavailable)
+          return
+        }
+        setError(
+          (saved.retryAt ?? 0) > Date.now()
+            ? 'Could not check your request yet.'
+            : 'Could not confirm your request. Check status before trying again.'
+        )
+      } else if (step === 'paste' || failure(code)) {
+        back(failure(code) ?? 'Enter a valid Group invitation.')
+        input.current?.focus()
+      } else {
+        setError(
+          step === 'signIn'
+            ? 'Sign-in unavailable. Try again.'
+            : 'Could not verify this destination. Check the invitation.'
+        )
+      }
+    } finally {
+      if (token === generation.current) {
+        if (!current()) dismiss()
+        else {
+          running.current = false
+          setBusy(false)
+        }
+      }
+    }
+  }
+
+  function protect(invitation: boolean) {
+    const field = input.current
+    if (!field?.value) throw new Error()
+    try {
+      // Do not trim or coerce legacy, setup or device inputs. The adapter
+      // performs strict decoding and owns all protected input.
+      if (
+        invitation &&
+        (field.value.length > 4096 ||
+          !/^(?:mousse:\/\/spaces\/join#)?msj2_[A-Za-z0-9_-]+$/.test(field.value))
+      )
+        throw new Error()
+      const handle = port.protectInput(field.value)
+      if (!handle) throw new Error()
+      return handle
+    } finally {
+      field.value = ''
+    }
+  }
+  const review = () =>
+    void run(async (active) => {
+      const sameSelection = captureChatSelection()
+      const codeHandle = protect(true)
+      const operationId = (draft.current = crypto.randomUUID().replaceAll('-', ''))
+      const candidate = await bounded(
+        port['groups.connect']({ intent: 'join', locator: 'invitation', operationId, codeHandle })
+      )
+      if (!active()) return
+      if (!sameSelection()) return dismiss()
+      // The v2 preview window is (now, now + 24 hours], without clock skew.
+      const now = Date.now()
+      if (
+        typeof candidate.candidateId !== 'string' ||
+        !candidate.candidateId ||
+        !Number.isSafeInteger(candidate.expires) ||
+        candidate.expires > now + 86400000
+      )
+        throw new Error()
+      if (candidate.expires <= now) return back(expired)
+      const { candidateId, expires } = candidate
+      if (candidate.kind === 'standalone') {
+        const host = displayServerHost(candidate.host)
+        if (!host || !/^[a-f0-9]{64}$/i.test(candidate.fingerprint)) throw new Error()
+        setPreview({
+          kind: 'standalone',
+          candidateId,
+          expires,
+          host,
+          fingerprint: candidate.fingerprint
+        })
+      } else if (
+        candidate.kind === 'managed' &&
+        !('host' in candidate) &&
+        !('fingerprint' in candidate)
+      ) {
+        setPreview({ kind: 'managed', candidateId, expires })
+      } else throw new Error()
+      setStep('review')
+    })
+  const confirm = (paste = false) =>
+    void run(async (active) => {
+      const operationId = draft.current
+      if (!operationId || !preview || preview.expires <= Date.now()) return back(expired)
+      const { candidateId } = preview
+      const sameSelection = captureChatSelection()
+      const signIn = step === 'signIn'
+      if (signIn && preview.kind !== 'managed') throw new Error()
+      if (!paste && input.current) input.current.value = ''
+      const result = await bounded(
+        port['groups.confirm']({
+          operationId,
+          candidateId,
+          ...(signIn
+            ? { decision: 'sign_in' as const, ...(paste ? { codeHandle: protect(false) } : {}) }
+            : { decision: 'connect' as const })
+        })
+      )
+      if (!active()) return
+      if (!sameSelection()) return dismiss()
+      if (result.operationId !== operationId || result.candidateId !== candidateId)
+        return back(unavailable)
+      if (result.state === 'sign_in' && !signIn && preview.kind === 'managed') setStep('signIn')
+      else if (result.state === 'ready') setStep('name')
+      else if (result.state === 'failed') back(failure(result.errorCode) ?? unavailable)
+      else back(unavailable)
+    })
+
+  // Dismissing the dialog retires its UI callbacks. A server wait still
+  // applies to this request and action until its deadline or a session change.
+  function recordWait(
+    request: PendingJoin['request'],
+    action: 'retryAt' | 'cancelRetryAt',
+    error: unknown
+  ) {
+    const delay = (error as { retryAfterMs?: number } | null)?.retryAfterMs
+    const saved = groups().pendingJoin
+    if (
+      typeof delay !== 'number' ||
+      !Number.isFinite(delay) ||
+      delay <= 0 ||
+      groups().join !== session ||
+      !session.current() ||
+      !saved ||
+      saved.request !== request
+    )
+      return
+    const until = Date.now() + Math.ceil(delay)
+    if (until > (saved[action] ?? 0)) remember({ ...saved, [action]: until })
+  }
+
+  async function reconcile(saved: PendingJoin, send: boolean, active: Active) {
+    const { request } = saved
+    const { opId: operationId, candidateId } = request
+    const sameSelection = captureChatSelection()
+    let result: JoinResult
+    try {
+      result = await bounded(
+        send ? port['groups.join'](request) : port['groups.status']({ operationId, candidateId })
+      )
+    } catch (error) {
+      recordWait(request, 'retryAt', error)
+      throw error
+    }
+    const current = groups().pendingJoin
+    if (!active() || !sameSelection() || !current || current.request !== request) return
+    if (result.operationId !== operationId || result.candidateId !== candidateId) throw new Error()
+    switch (result.state) {
+      case 'cancelled':
+        remember(null)
+        dismiss()
+        return
+      case 'failed':
+        finishWithError(failure(result.errorCode) ?? unavailable)
+        return
+      case 'pending':
+        if (
+          typeof result.comparison !== 'string' ||
+          !/^[a-f0-9]{12,64}$/i.test(result.comparison) ||
+          !Number.isSafeInteger(result.expires) ||
+          result.expires > saved.expires ||
+          (saved.comparison && result.comparison !== saved.comparison)
+        )
+          throw new Error()
+        remember({
+          ...current,
+          withdrawalUnconfirmed: false,
+          expires: result.expires,
+          comparison: result.comparison
+        })
+        return
+      case 'retry':
+        if (current.comparison) throw new Error()
+        if (current.withdrawalUnconfirmed) {
+          // Status proved there is nothing left to withdraw, even after expiry.
+          remember(null)
+          dismiss()
+          return
+        }
+        if (saved.expires <= Date.now()) {
+          finishWithError(expired)
+        } else remember({ ...current, retry: true })
+        return
+      case 'joined':
+      case 'existing': {
+        if (typeof result.memberId !== 'string' || !result.memberId || !result.groupId)
+          throw new Error()
+        let verifying = true
+        const opened = await bounded(
+          useChatsStore
+            .getState()
+            .openGroupReceipt(
+              result.groupId,
+              result.channelId,
+              () => verifying && active(),
+              result.memberId
+            )
+        )
+          .catch(() => false)
+          .finally(() => {
+            verifying = false
+          })
+        if (!active()) return
+        if (!opened) throw new Error()
+        remember(null)
+        dismiss()
+        return
+      }
+      default:
+        throw new Error()
+    }
+  }
+  const join = (name: string) =>
+    void run(async (active) => {
+      const opId = draft.current
+      if (!opId || !preview || groups().pendingJoin || !validName(name, false)) return
+      if (preview.expires <= Date.now()) return back(expired)
+      const request = Object.freeze({
+        opId,
+        candidateId: preview.candidateId,
+        displayName: normalizeName(name)
+      })
+      const saved = { request, expires: preview.expires }
+      draft.current = undefined
+      remember(saved)
+      setPreview(undefined)
+      setStep('status')
+      await reconcile(saved, true, active)
+    })
+  const check = () =>
+    void run(async (active) => {
+      if (!pending || pending !== groups().pendingJoin || (pending.retryAt ?? 0) > Date.now())
+        return
+      const send = !!pending.retry && !pending.withdrawalUnconfirmed && pending.expires > Date.now()
+      const saved = { ...pending, retry: false, retryAt: undefined }
+      remember(saved)
+      await reconcile(saved, send, active)
+    })
+  const cancel = () =>
+    void run(async () => {
+      if (!pending || pending !== groups().pendingJoin || (pending.cancelRetryAt ?? 0) > Date.now())
+        return
+      // Approval may have won. Only an acknowledgement for this withdrawal
+      // can settle it here. A failed cancellation is never a denial of entry.
+      remember({ ...pending, retry: false, withdrawalUnconfirmed: true, cancelRetryAt: undefined })
+      try {
+        await bounded(withdraw(port, pending.request))
+      } catch (error) {
+        recordWait(pending.request, 'cancelRetryAt', error)
+      }
+    })
+  return {
+    step,
+    busy,
+    error,
+    input,
+    pending,
+    preview,
+    dismiss,
+    back,
+    review,
+    confirm,
+    join,
+    check,
+    cancel
+  }
+}

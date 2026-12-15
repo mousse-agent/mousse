@@ -112,7 +112,7 @@ export interface BotBrowserFilesApi {
 }
 
 /** The bot-browser methods (`bots.browser.*`), apart from the required Bot UI set: an older daemon lacks them. */
-export const BOTS_BROWSER_METHODS = ['bots.browser.get', 'bots.browser.control', 'bots.browser.input', 'bots.browser.open', 'bots.browser.close', 'bots.browser.watch', 'bots.browser.unwatch', 'bots.browser.hold', 'bots.browser.send', 'bots.browser.tab'] as const
+export const BOTS_BROWSER_METHODS = ['bots.browser.get', 'bots.browser.control', 'bots.browser.input', 'bots.browser.open', 'bots.browser.close', 'bots.browser.watch', 'bots.browser.unwatch', 'bots.browser.hold', 'bots.browser.send', 'bots.browser.tab', 'bots.browser.resume'] as const
 export type BotsBrowserMethod = (typeof BOTS_BROWSER_METHODS)[number]
 
 /** What a view asks of its hold: take it (`force`: from another view), say it is still there, or give it back. */
@@ -157,4 +157,6 @@ export interface BotsBrowserApi {
    * `held_elsewhere`.
    */
   'bots.browser.tab': { params: { botId: string; viewId: string; request: BotBrowserTabRequest }; result: { browser: BotBrowserView; hold?: BotBrowserHold } }
+  /** As `browser.view.resume`, for the bot's browser: the owner lets the bot go on from its ask on the page they hold. */
+  'bots.browser.resume': { params: { botId: string; viewId: string; holdId: string; requestId: string }; result: { browser: BotBrowserView } }
 }
