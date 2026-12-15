@@ -1,3 +1,4 @@
+import { create } from 'zustand'
 import type { Thread } from '../../shared/types'
 
 /**
@@ -45,4 +46,21 @@ export function withoutHiddenIncognito<T extends ThreadRef>(threads: readonly T[
   if (!threads.some((thread) => thread.incognito === true)) return threads as T[]
   const shown = incognitoChatOf(shownId, threads)
   return threads.filter((thread) => thread.incognito !== true || (thread.lineage?.rootThreadId ?? thread.id) === shown)
+}
+
+/**
+ * Whether this window's service makes incognito chats (`INCOGNITO_THREADS_CAPABILITY`). An older one would keep the chat
+ * as an ordinary thread, so Incognito is offered only while this is true; false until the service has answered.
+ */
+export const useIncognitoSupport = create<{ supported: boolean }>(() => ({ supported: false }))
+
+/** Asks main whether this window's service makes incognito chats; read at start and when the service restarts. */
+export async function readIncognitoSupport(): Promise<void> {
+  let supported = false
+  try {
+    supported = (await window.mousse.threads.incognitoSupported?.()) === true
+  } catch {
+    // Not known: not offered.
+  }
+  useIncognitoSupport.setState({ supported })
 }

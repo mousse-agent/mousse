@@ -151,7 +151,7 @@ import { addPendingThreadRow, afterNextPaint, claimPendingThreadRow, dropPending
 import { newThreadPickFor } from '../lib/newThreadPicks'
 import { type ComposerWorkspace, composerWorkspaceFor, isComposerWorkspaceLocked, workspaceOnOtherComputer, isNewEmptyThread, isOtherComputersThread, isWorkspacePending, newThreadWorktree, rememberedChoiceOf, withoutPicks, workspaceWithExpiry, workspaceWithIncognito, workspaceWithProject } from '../lib/newThread'
 import { AddRemoteProjectDialog, ComposerProjectPicker, ComposerThreadSettings, IncognitoToggle, type ComposerDeviceProps } from './ComposerWorkspaceToolbar'
-import { INCOGNITO_COMPOSER_PLACEHOLDER } from '../lib/incognitoList'
+import { INCOGNITO_COMPOSER_PLACEHOLDER, useIncognitoSupport } from '../lib/incognitoList'
 import { addTargets, draftProjectPlaces, HERE } from '../lib/addToMachine'
 import { groupProjects, newThreadCheckout, withProjectReplyOrigin } from '../lib/projectGroups'
 import { AddToMachineDialog } from './AddToMachineDialog'
@@ -397,6 +397,9 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   const newChat = !sidePanel && !hasAdmittedTurn && !firstSendShown && !ownSubagent && isNewEmptyThread(activeThreadId, activeThread, messages.length)
   // An incognito chat (`Thread.incognito`), or a new chat with Incognito on: deleted once no window shows it.
   const chatIncognito = !sidePanel && (activeThread?.incognito === true || workspace.incognito === true)
+  // Offered only by a service that makes incognito chats; a draft that has it on can still turn it off.
+  const incognitoSupported = useIncognitoSupport((s) => s.supported)
+  const offersIncognito = incognitoSupported || workspace.incognito === true
   // A new chat whose thread a send still has to make (none yet, or the empty one shown is of another project or
   // computer): it shows what its project remembers from the last pick there, and a pick waits with the draft.
   const createsThread = newChat && composerCreatesThread(activeThread, workspace)
@@ -3104,7 +3107,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
             device={composerDevice}
             checkouts={checkoutChoices}
             onChange={pickDraftProject}
-            onIncognitoChange={(on) => setComposerWorkspaceDraft(activeThreadId, workspaceWithIncognito(workspace, on))}
+            {...(offersIncognito ? { onIncognitoChange: (on: boolean) => setComposerWorkspaceDraft(activeThreadId, workspaceWithIncognito(workspace, on)) } : {})}
             onExpiryChange={(ms, stopsRun) => setComposerWorkspaceDraft(activeThreadId, workspaceWithExpiry(workspace, ms, stopsRun))}
           />
         )}

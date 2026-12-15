@@ -34,13 +34,16 @@ const appOriginal = Object.fromEntries(appKeys.map((key) => [key, useAppStore.ge
 let root: Root
 let host: HTMLElement
 let select: ReturnType<typeof vi.fn>
+/** The service's answer to Undo's take-back (`threads.focus`): `deleted` once the chat's delete has begun. */
+let reopen: ReturnType<typeof vi.fn>
 const stops: Array<() => void> = []
 
 beforeEach(() => {
   select = vi.fn(async () => undefined)
+  reopen = vi.fn(async () => ({ deleted: false }))
   const call = (name: string) => (name.startsWith('on') ? () => () => {} : async () => undefined)
   const group = (own: Record<string, unknown> = {}) => new Proxy(own, { get: (target, key: string) => target[key] ?? call(key) })
-  ;(window as unknown as { mousse: unknown }).mousse = new Proxy({ platform: 'linux', threads: group({ select }) } as Record<string, unknown>, {
+  ;(window as unknown as { mousse: unknown }).mousse = new Proxy({ platform: 'linux', threads: group({ select, reopen }) } as Record<string, unknown>, {
     get: (target, key: string) => target[key] ?? group()
   })
   ;(globalThis as { ResizeObserver?: unknown }).ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} }
@@ -99,10 +102,29 @@ describe('an incognito chat in the sidebar', () => {
     await click(row('other'))
     select.mockClear()
     await click(undo())
+    // Taken back before it is shown, so the service cancels its delete.
+    expect(reopen).toHaveBeenCalledWith('inc')
     expect(select).toHaveBeenCalledWith('inc')
     expect(useAppStore.getState().openingThreadId ?? useAppStore.getState().activeThreadId).toBe('inc')
     expect(row('inc')).not.toBeNull()
     expect(toast()).toBeUndefined()
+  })
+
+  it('says it is already gone when Undo comes after its delete began, and opens nothing', async () => {
+    await click(row('other'))
+    viewArrives('other')
+    reopen.mockImplementation(async () => ({ deleted: true }))
+    select.mockClear()
+    await click(undo())
+    expect(select).not.toHaveBeenCalled()
+    expect(useAppStore.getState().activeThreadId).toBe('other')
+    expect(row('inc')).toBeNull()
+    const gone = [...document.querySelectorAll<HTMLElement>('[role="status"]')].find((element) => element.textContent?.includes('That incognito chat is already gone'))
+    expect(gone).toBeDefined()
+    expect(document.querySelector('[role="alert"]')).toBeNull()
+    // The service's delete then reaches the list: the message stays until its time is up.
+    await act(async () => { useAppStore.getState().setThreads([other, oldPrivate]) })
+    expect([...document.querySelectorAll('[role="status"]')].some((element) => element.textContent?.includes('already gone'))).toBe(true)
   })
 
   it('loses its row when the blank new chat is shown, too', async () => {

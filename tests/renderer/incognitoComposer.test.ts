@@ -20,6 +20,7 @@ vi.mock('../../src/renderer/dictation/microphone', () => ({}))
 const { useAppStore } = await import('../../src/renderer/stores/appStore')
 const { usePendingThreadRows } = await import('../../src/renderer/lib/pendingThreadRows')
 const { useGitStatusStore } = await import('../../src/renderer/stores/gitStatusStore')
+const { useIncognitoSupport } = await import('../../src/renderer/lib/incognitoList')
 
 let root: Root
 let host: HTMLElement
@@ -105,6 +106,8 @@ beforeEach(() => {
   vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => { frames.push(callback); return frames.length })
   create = vi.fn(async () => madeThread('t1', { localOnly: true, incognito: true }))
   usePendingThreadRows.setState({ rows: [], rowKeys: new Map() })
+  // The connected service makes incognito chats (`INCOGNITO_THREADS_CAPABILITY`), unless a test says otherwise.
+  useIncognitoSupport.setState({ supported: true })
   useGitStatusStore.setState({ entries: {} })
   host = document.createElement('div')
   document.body.append(host)
@@ -198,6 +201,35 @@ describe('New incognito chat (Mod+Shift+N)', () => {
     expect(projectPicker()).toBeNull()
     // The empty thread is only the composer's: Send makes the incognito chat.
     expect(create).toHaveBeenCalledWith()
+  })
+})
+
+describe('a service too old for incognito chats', () => {
+  it('offers no Incognito toggle, and New incognito chat makes nothing and says why', async () => {
+    useIncognitoSupport.setState({ supported: false })
+    await showChat({})
+    expect(projectPicker()).not.toBeNull()
+    expect(toggle()).toBeNull()
+    const { createAndSelectIncognitoChat } = await import('../../src/renderer/lib/threadActions')
+    const { ToastHost } = await import('../../src/renderer/components/ui/Toast')
+    const toasts = document.body.appendChild(document.createElement('div'))
+    const toastRoot = createRoot(toasts)
+    act(() => toastRoot.render(createElement(ToastHost)))
+    await act(async () => { await createAndSelectIncognitoChat() })
+    expect(create).not.toHaveBeenCalled()
+    expect(useAppStore.getState().composerWorkspaceDrafts.__blank__?.incognito).toBeUndefined()
+    expect(document.body.textContent).toContain('Incognito chats need an updated Mousse service')
+    act(() => toastRoot.unmount())
+  })
+
+  it('offers the toggle once the service answers that it makes them', async () => {
+    useIncognitoSupport.setState({ supported: false })
+    await showChat({})
+    expect(toggle()).toBeNull()
+    const { readIncognitoSupport } = await import('../../src/renderer/lib/incognitoList')
+    ;(window as unknown as { mousse: { threads: Record<string, unknown> } }).mousse.threads.incognitoSupported = async () => true
+    await act(async () => { await readIncognitoSupport() })
+    expect(toggle()).not.toBeNull()
   })
 })
 

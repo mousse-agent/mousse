@@ -2,7 +2,8 @@ import type { StartPullRequestThreadInput } from '../../shared/pullRequests'
 import type { NodeId } from '../../shared/net'
 import { isQualifiedId } from '../../shared/threadRef'
 import { newThreadWorktree, rememberedChoiceOf, workspacePendingKey, workspaceWithIncognito, type ComposerWorkspace } from './newThread'
-import { withoutHiddenIncognito } from './incognitoList'
+import { useIncognitoSupport, withoutHiddenIncognito } from './incognitoList'
+import { INCOGNITO_UNSUPPORTED_MESSAGE } from '../../shared/incognitoChats'
 import { openSubagentParentRow, rollUpActivities, visibleThreads } from '../../shared/threadLineage'
 import { findUnstartedThread, isThreadStarted } from '../../shared/threadTitle'
 import { isTurnActivePhase, type NewThreadChoice, type Project, type Thread } from '../../shared/types'
@@ -308,6 +309,11 @@ async function openComposerDraft(workspace: ComposerWorkspace, create: () => Pro
  * (`Thread.incognito`) is made by its first send.
  */
 export async function createAndSelectIncognitoChat(): Promise<void> {
+  // An older service would keep the chat as an ordinary thread.
+  if (!useIncognitoSupport.getState().supported) {
+    showToast({ key: 'incognito-unsupported', message: INCOGNITO_UNSUPPORTED_MESSAGE })
+    return
+  }
   const store = useAppStore.getState()
   const incognito = workspaceWithIncognito({ worktreeEnabled: false }, true)
   const thread = findUnstartedThread(draftCandidates(store).filter((entry) => !entry.localOnly))

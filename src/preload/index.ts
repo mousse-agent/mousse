@@ -1363,6 +1363,13 @@ const api = {
     select: (threadId: string): Promise<void> => invoke('threads:select', threadId),
     /** The window shows the blank new-chat composer: it lets go of the thread it showed. */
     showNone: (): Promise<void> => invoke('threads:showNone'),
+    /** Whether this window's service makes incognito chats (`INCOGNITO_THREADS_CAPABILITY`). */
+    incognitoSupported: (): Promise<boolean> => invoke('threads:incognitoSupported'),
+    /**
+     * Undo of a left incognito chat: takes it back before it is shown again, which cancels its delete. `deleted`: its
+     * delete had begun, and it is gone.
+     */
+    reopen: (threadId: string): Promise<{ deleted: boolean }> => invoke('threads:reopen', threadId),
     /** A page of the messages before `before` of a long thread of another computer. */
     loadEarlier: (threadId: string, before: string): Promise<{ messages: ChatMessage[]; earlier?: { before: string; count: number } }> =>
       invoke('threads:loadEarlier', threadId, before),

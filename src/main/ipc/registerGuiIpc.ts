@@ -9,6 +9,7 @@ import type { PillShapeRect, PillShortcutStatus, PillSizeRequest } from '../../s
 import type { PasteResult, UndoHandle, UndoResult } from '../../shared/pillTextDelivery'
 import { ROLLOUT_METHOD_LIST } from '../../shared/updateRollout'
 import { PROMPT_HISTORY_VIEW } from '../../shared/promptHistory'
+import { INCOGNITO_UNSUPPORTED_MESSAGE } from '../../shared/incognitoChats'
 import type { BotTelling } from '../../shared/bots/personal/telling'
 import { registerAppletIpc } from '../applets/registerAppletIpc'
 import { registerMemoryDiagnosticsIpc } from '../diagnostics/memoryIpc'
@@ -3310,7 +3311,19 @@ export function registerGuiIpc(
     ...(opts?.prepare === true && opts.node ? { prepare: true } : {})
   })
 
-  registerHandler('threads:create', async (_e, name?: string, projectId?: string, opts?: { worktreeEnabled?: boolean; node?: string; localOnly?: boolean; incognito?: boolean; answeredAs?: ThreadAnsweredAsInput; expiresAt?: string; expiryStopsRun?: boolean; baseBranch?: string; started?: boolean; prepare?: boolean; rememberedChoices?: boolean; model?: { instanceId?: string; llmProvider: string; model: string; effort?: string }; permissionMode?: PermissionMode; picked?: Array<'model' | 'permissionMode' | 'worktreeEnabled'> }) => {
+  /** Whether this window's service makes incognito chats (`INCOGNITO_THREADS_CAPABILITY`): the composer offers Incognito then. */
+  const incognitoSupported = (senderId: number): boolean => guiMms.incognitoForSender?.(senderId) === true
+  /**
+   * An older service ignores `incognito` and would keep the chat as an ordinary thread, which other devices then see:
+   * the create is refused instead.
+   */
+  const assertIncognitoSupported = (senderId: number, opts: { incognito?: boolean } | undefined): void => {
+    if (opts?.incognito === true && !incognitoSupported(senderId)) throw new Error(INCOGNITO_UNSUPPORTED_MESSAGE)
+  }
+  registerHandler('threads:incognitoSupported', (event) => incognitoSupported(event.sender.id))
+
+  registerHandler('threads:create', async (event, name?: string, projectId?: string, opts?: { worktreeEnabled?: boolean; node?: string; localOnly?: boolean; incognito?: boolean; answeredAs?: ThreadAnsweredAsInput; expiresAt?: string; expiryStopsRun?: boolean; baseBranch?: string; started?: boolean; prepare?: boolean; rememberedChoices?: boolean; model?: { instanceId?: string; llmProvider: string; model: string; effort?: string }; permissionMode?: PermissionMode; picked?: Array<'model' | 'permissionMode' | 'worktreeEnabled'> }) => {
+    assertIncognitoSupported(event.sender.id, opts)
     const res = await guiMms.request<{ thread: unknown; threads: unknown[] }>(
       'threads.create',
       createParams(name, projectId, opts)
@@ -3324,6 +3337,7 @@ export function registerGuiIpc(
     'threads:createAndSelect',
     async (event, name?: string, projectId?: string, opts?: { worktreeEnabled?: boolean; node?: string; localOnly?: boolean; incognito?: boolean; answeredAs?: ThreadAnsweredAsInput; expiresAt?: string; expiryStopsRun?: boolean; baseBranch?: string; started?: boolean; prepare?: boolean; rememberedChoices?: boolean; model?: { instanceId?: string; llmProvider: string; model: string; effort?: string }; permissionMode?: PermissionMode; picked?: Array<'model' | 'permissionMode' | 'worktreeEnabled'> }) => {
       assertCanSelectThread(event.sender.id)
+      assertIncognitoSupported(event.sender.id, opts)
       const res = await guiMms.request<{ thread: { id: string }; threads: unknown[] }>(
         'threads.create',
         createParams(name, projectId, opts)
@@ -3334,6 +3348,15 @@ export function registerGuiIpc(
       return res.thread
     }
   )
+
+  // Undo of a left incognito chat: the window takes it back before it shows it again, so the service cancels its delete.
+  // A delete that has begun is not undone (rule 2): the answer says the chat is gone, and nothing of it is held.
+  registerHandler('threads:reopen', async (event, threadId: string) => {
+    assertCanSelectThread(event.sender.id)
+    if (typeof threadId !== 'string' || !threadId) return { deleted: false }
+    const answer = await guiMms.request<{ deleted?: boolean } | undefined>('threads.focus', { threadId, focused: true })
+    return { deleted: answer?.deleted === true }
+  })
 
   registerHandler('threads:select', async (_event, threadId: string) => {
     await selectThread(threadId)

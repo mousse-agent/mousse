@@ -54,7 +54,7 @@ import {
 } from '../../mms/ownership/MmsOwnerLease'
 import { HELLO_TIMEOUT_CODE, HELLO_TIMEOUT_MS, LocalMmsClient } from '../../mms/protocol/client'
 import { MESSAGE_APPEND_CAPABILITY } from '../../mms/protocol/messageAppend'
-import { FIRST_SEND_BINDING_CAPABILITY, MMS_TRANSCRIPT_NEWEST_MESSAGES, PARTIAL_MESSAGES_CAPABILITY, THREAD_ROWS_CAPABILITY, type ProtocolEvent, type ProtocolHelloOk } from '../../mms/protocol/types'
+import { FIRST_SEND_BINDING_CAPABILITY, INCOGNITO_THREADS_CAPABILITY, MMS_TRANSCRIPT_NEWEST_MESSAGES, PARTIAL_MESSAGES_CAPABILITY, THREAD_ROWS_CAPABILITY, type ProtocolEvent, type ProtocolHelloOk } from '../../mms/protocol/types'
 import { PROFILES_V1_CAPABILITY } from '../../shared/profiles/types'
 import { AGENT_DEFINITION_CAPABILITY } from '../../shared/agentPlatform'
 import { WORKFLOW_DEFINITIONS_CAPABILITY } from '../../shared/workflowPlatform'
@@ -850,6 +850,15 @@ export class GuiMmsController extends EventEmitter {
   /** The service a window's connection talks to: answers and updates are numbered per service instance. */
   tellsForSender(senderId: number): boolean {
     return this.windowSessions.get(senderId)?.client.hello?.capabilities.includes(BOT_TELLING_CAPABILITY) ?? false
+  }
+
+  /**
+   * Whether the service a window's connection talks to makes incognito chats (`INCOGNITO_THREADS_CAPABILITY`). An older
+   * one would keep the chat as an ordinary thread, so the window offers Incognito only when this is true.
+   */
+  incognitoForSender(senderId: number): boolean {
+    const hello = this.windowSessions.get(senderId)?.client.hello ?? this.lastHello
+    return hello?.capabilities.includes(INCOGNITO_THREADS_CAPABILITY) ?? false
   }
 
   instanceForSender(senderId: number): string | undefined {

@@ -89,6 +89,33 @@ describe('subscribed window presentation bootstrap', () => {
     })
   })
 
+  // The window leaves an incognito chat (the blank new chat, `threads:showNone`) while a bootstrap still waits for the
+  // thread list: the bootstrap, finishing late, reads the cleared selection and never takes the chat back, so the
+  // service still deletes it (#3164). A reload keeps the selection, and the new page shows that chat again.
+  it('finishing after the window left an incognito chat, never selects or focuses it again', async () => {
+    const list = deferred<{ threads: unknown[] }>()
+    const gui = controller()
+    gui.request.mockImplementation(async (method: string) => {
+      if (method === 'threads.list') return list.promise
+      if (method === 'projects.list') return { projects: [] }
+      return {}
+    })
+    const state = new PresentationState()
+    state.setActiveThreadId('inc')
+    const selected: unknown[] = []
+    const boot = bootstrapPresentation(gui as unknown as GuiMmsController, state, (channel, data) => {
+      if (channel === 'thread:selected') selected.push((data as { id: unknown }).id)
+    }, { preferThreadId: 'inc' })
+    // The window shows the blank new chat.
+    state.setActiveThreadId(null)
+    list.resolve({ threads: [{ id: 'inc', incognito: true, localOnly: true }, { id: 'other' }] })
+    await boot
+    expect(selected).toEqual(['other'])
+    expect(state.getActiveThreadId()).toBe('other')
+    const focused = gui.request.mock.calls.filter(([method, params]) => method === 'threads.focus' && (params as { focused?: boolean }).focused === true)
+    expect(focused.map(([, params]) => (params as { threadId: string }).threadId)).toEqual(['other'])
+  })
+
   it('does not overwrite a manual selection while restoration is in flight', async () => {
     const pending = deferred<typeof snapshot>()
     const requested = deferred<void>()

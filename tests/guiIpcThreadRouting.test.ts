@@ -81,8 +81,11 @@ const inert = (base: object = {}): object => new Proxy(base, { get: (target, key
 let legacyClient: LocalMmsClient | undefined
 /** The editor's reads and saves as `GuiMmsController` makes them, over a service that binds this computer's files. */
 const editorClient = { hello: { capabilities: [FILE_WORKSPACE_BINDING_CAPABILITY] }, request } as unknown as Pick<LocalMmsClient, 'hello' | 'request'>
+/** Whether the window's service granted `INCOGNITO_THREADS_CAPABILITY` (`GuiMmsController.incognitoForSender`). */
+let incognitoGranted = true
 const guiMms = {
   request,
+  incognitoForSender: () => incognitoGranted,
   readThreadEditorFile: (params: Record<string, unknown>, expectedRoot?: string) => readThreadEditorFile(editorClient, params, expectedRoot),
   writeThreadEditorFile: (params: Record<string, unknown>, expectedRoot?: string) => writeThreadEditorFile(editorClient, params, expectedRoot),
   supports: async (method: string) => legacyClient ? daemonSupports(legacyClient, method) : true,
@@ -112,7 +115,7 @@ beforeAll(() => {
   registerGuiIpc({ guiMms: inert(guiMms), presentation, settings: inert(), browserView: inert(), repoRoot: '' } as unknown as GuiIpcServices, new WindowRoles())
 })
 beforeEach(() => { calls.length = 0; windows.length = 0; presentation.setActiveThreadId(null) })
-afterEach(() => { legacyClient = undefined; vi.restoreAllMocks() })
+afterEach(() => { legacyClient = undefined; incognitoGranted = true; vi.restoreAllMocks() })
 
 it('forwards the selected bot and answer kind through the thread-create handler', async () => {
   const answeredAs = { botId: 'garden-helper', kind: 'quick_chat' }
@@ -123,6 +126,47 @@ it('forwards the selected bot and answer kind through the thread-create handler'
   })
   await expect(invoke('threads:create', 'Garden', undefined, { answeredAs })).resolves.toEqual(thread)
   expect(sent('threads.create')).toEqual([{ method: 'threads.create', params: { name: 'Garden', projectId: undefined, answeredAs } }])
+})
+
+describe('incognito chats and the service the window talks to (#3164)', () => {
+  const usual = request.getMockImplementation()!
+  afterEach(() => { request.mockImplementation(usual) })
+
+  it('says whether the service makes them, and makes one only when it does', async () => {
+    const thread = { id: 'inc', name: 'New Chat', localOnly: true, incognito: true }
+    request.mockImplementation(async (method, params) => {
+      calls.push({ method, params })
+      return method === 'threads.create' ? { thread, threads: [thread] } : {}
+    })
+    await expect(invoke('threads:incognitoSupported')).resolves.toBe(true)
+    await expect(invoke('threads:create', undefined, undefined, { worktreeEnabled: false, incognito: true })).resolves.toEqual(thread)
+    expect(sent('threads.create')).toEqual([{ method: 'threads.create', params: { name: 'New Chat', projectId: undefined, worktreeEnabled: false, incognito: true } }])
+
+    // An older service would keep it as an ordinary thread, which other devices see: nothing is made.
+    calls.length = 0
+    incognitoGranted = false
+    await expect(invoke('threads:incognitoSupported')).resolves.toBe(false)
+    await expect(invoke('threads:create', undefined, undefined, { worktreeEnabled: false, incognito: true })).rejects.toThrow(/Incognito chats need an updated Mousse service/)
+    await expect(invoke('threads:createAndSelect', undefined, undefined, { worktreeEnabled: false, incognito: true })).rejects.toThrow(/Incognito chats need an updated Mousse service/)
+    expect(sent('threads.create')).toEqual([])
+    // An ordinary chat is made as before.
+    await invoke('threads:create', undefined, undefined, { worktreeEnabled: false })
+    expect(sent('threads.create')).toHaveLength(1)
+  })
+
+  it('takes a left chat back for Undo, and says when its delete has begun', async () => {
+    request.mockImplementation(async (method, params) => {
+      calls.push({ method, params })
+      return method === 'threads.focus' ? { routed: false, focused: false, deleted: true } : {}
+    })
+    await expect(invoke('threads:reopen', 'inc')).resolves.toEqual({ deleted: true })
+    expect(sent('threads.focus')).toEqual([{ method: 'threads.focus', params: { threadId: 'inc', focused: true } }])
+    request.mockImplementation(async (method, params) => {
+      calls.push({ method, params })
+      return method === 'threads.focus' ? { routed: false, focused: true } : {}
+    })
+    await expect(invoke('threads:reopen', 'inc')).resolves.toEqual({ deleted: false })
+  })
 })
 
 describe('calls about a request name the thread for the router', () => {

@@ -40,6 +40,7 @@ import { useBugReportStore } from './stores/bugReportStore'
 import { ThreadRenameDialog } from './components/ThreadRenameDialog'
 import { showThreadToast, watchOpenedThreadToasts } from './lib/threadToasts'
 import { watchIncognitoLeaves } from './lib/incognitoChats'
+import { readIncognitoSupport } from './lib/incognitoList'
 import { showLocalOnlyRefusal } from './lib/actionToast'
 import { watchDeletedShownThread } from './lib/leaveDeletedThread'
 
@@ -392,6 +393,8 @@ export default function App() {
       useBugReportStore.getState().setSettings(settings.errorReports)
     })).catch(() => {})
     void window.mousse.threads.getActivity().then(applyIfCurrent(setThreadActivity))
+    // Incognito is offered only by a service that makes incognito chats; a restarted service may be another version.
+    void readIncognitoSupport()
     window.mousse.turn.getSnapshot().then(applyIfCurrent(setTurnSnapshot)).catch(() => {})
 
     const isSelectedThread = (threadId: string): boolean => {
@@ -553,6 +556,7 @@ export default function App() {
       watchOpenedThreadToasts(),
       // Leaving an incognito chat: its row goes, and a toast offers Undo while the service waits to delete it.
       watchIncognitoLeaves(),
+      window.mousse.providers.onServiceRestarted?.(() => void readIncognitoSupport()) ?? (() => undefined),
       // The shown thread deleted anywhere (here, another window, the CLI, its expiry, its parent's delete): leave it.
       watchDeletedShownThread()
     ]

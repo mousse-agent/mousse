@@ -5,6 +5,8 @@ import { INCOGNITO_UNDO_MS, incognitoChatOf, incognitoLeftToastKey, shownThreadI
 import { workspaceWithIncognito } from './newThread'
 import { useThreadHistoryStore } from './threadHistory'
 import { selectThread } from './threadActions'
+import { isThreadShownOrOpening } from './openThread'
+import { errorCodeOf } from './threadSetup'
 
 type ThreadRef = Pick<Thread, 'id' | 'incognito' | 'lineage'>
 
@@ -70,7 +72,7 @@ export function watchIncognitoLeaves(): () => void {
       key: incognitoLeftToastKey(previousChat),
       message: 'Incognito chat deleted',
       durationMs: INCOGNITO_UNDO_MS,
-      action: { label: 'Undo', run: () => void selectThread(previousChat).catch(() => undefined) }
+      action: { label: 'Undo', run: () => void undoLeave(previousChat) }
     })
   })
 }
@@ -92,3 +94,35 @@ function resetUnsentIncognito(threadId: string | null): void {
 function forgetInHistory(ids: ReadonlySet<string>): void {
   useThreadHistoryStore.getState().forget(ids)
 }
+
+/** Says a left chat could not be taken back: its delete had begun when Undo was pressed. */
+function sayGone(threadId: string): void {
+  showToast({ key: `incognito-gone:${threadId}`, message: 'That incognito chat is already gone' })
+}
+
+/**
+ * Undo: the window takes the chat back first, which cancels its delete, then shows it. A delete that had begun is
+ * final (the service answers `deleted`): the chat is said to be gone, and nothing opens. Taken back but not shown (a
+ * navigation refused), it is let go again, so it is still deleted.
+ */
+async function undoLeave(threadId: string): Promise<void> {
+  let deleted = false
+  try {
+    deleted = (await window.mousse.threads.reopen?.(threadId))?.deleted === true
+  } catch (error) {
+    deleted = errorCodeOf(error) === 'thread_not_found'
+  }
+  const letGo = () => void window.mousse.threads.focus?.(threadId, false)?.catch(() => undefined)
+  if (deleted) {
+    sayGone(threadId)
+    return
+  }
+  if (!useAppStore.getState().threads.some((thread) => thread.id === threadId)) {
+    letGo()
+    sayGone(threadId)
+    return
+  }
+  await selectThread(threadId).catch(() => undefined)
+  if (!isThreadShownOrOpening(threadId)) letGo()
+}
+

@@ -130,7 +130,7 @@ export function WarmChat({ error, onRetry }: { error?: string | null; onRetry?: 
               sendsWhenConnected
             />
             {newChat && <div inert style={{ display: 'contents' }}>
-              <ComposerThreadSettings workspace={workspace} disabled={false} readsGit={false} onChange={noop} onIncognitoChange={noop} onExpiryChange={noop} />
+              <ComposerThreadSettings workspace={workspace} disabled={false} readsGit={false} onChange={noop} onExpiryChange={noop} />
               {offersAddProject(projects.length) &&<EmptyThreadAddProject onAdd={noop} />}
             </div>}
           </div>
