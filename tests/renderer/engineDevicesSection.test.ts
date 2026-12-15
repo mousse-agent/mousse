@@ -2283,7 +2283,7 @@ describe('Settings → Devices, this computer’s id', () => {
     const dialog = document.querySelector('[role="dialog"]')
     expect(dialog?.textContent).toContain('This computer gets a new id and a new network key.')
     expect(dialog?.textContent).toContain('This computer gets a new id and a new network key. Pair your other devices with it again.')
-    expect(dialog?.textContent).not.toContain('Mousse Plus')
+    expect(dialog?.textContent).not.toContain('Mousse ID')
     expect(d.called('net.computer.reset')).toEqual([])
     await click(button('Cancel'))
     expect(document.querySelector('[role="dialog"]')).toBeNull()
@@ -2363,9 +2363,9 @@ describe('Start as a new computer while it runs (review of #3203)', () => {
 
 describe('Start as a new computer, with what stays with the old network key', () => {
   it.each([
-    ['signed in to Mousse Plus', { plus: { configured: true, linked: true } }, ' You’ll also need to sign in to Mousse Plus again.'],
+    ['signed in to Mousse ID', { plus: { configured: true, linked: true } }, ' You’ll also need to sign in to Mousse ID again.'],
     ['with relays', { relays: { available: true, list: [{ id: 'aa11', endpoint: 'relay.example.net:443', state: 'registered', callers: 3, callersMax: 256 }] } }, ' You’ll also need to add your relays again.'],
-    ['with both', { plus: { configured: true, linked: true }, relays: { available: true, list: [{ id: 'aa11', endpoint: 'relay.example.net:443', state: 'registered', callers: 3, callersMax: 256 }] } }, ' You’ll also need to sign in to Mousse Plus and add your relays again.']
+    ['with both', { plus: { configured: true, linked: true }, relays: { available: true, list: [{ id: 'aa11', endpoint: 'relay.example.net:443', state: 'registered', callers: 3, callersMax: 256 }] } }, ' You’ll also need to sign in to Mousse ID and add your relays again.']
   ])('says what needs setting up again when it is %s', async (_name, fields, line) => {
     daemon(fields as never, { 'net.transport.list': () => ({ manifests: [], records: {}, settings: {} }) })
     await mount()
