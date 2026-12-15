@@ -16,6 +16,8 @@ import { ManagedSession, readTargetTitles, type SessionConfig } from './Session'
 
 /** How long a page Chromium attached waits to be claimed by a lane before it is closed (Chromium's own first page). */
 const UNCLAIMED_PAGE_MS = 10_000
+/** Chromium starts without a window of its own (independent tabs only). */
+export const NO_STARTUP_WINDOW = '--no-startup-window'
 /** How many confirmed closes are remembered. */
 const CONFIRMED_CLOSES = 256
 
@@ -161,7 +163,8 @@ export class IndependentSession implements WorkerSession {
       headless: true,
       browserVersion: this.config.browserVersion,
       automationMarkedPerPage: true,
-      extraArgs: [...(this.config.chromeExtraArgs ?? [])],
+      // No window of Chromium's own at start: every page is a lane's window, so the blank one only cost memory.
+      extraArgs: [...new Set([...(this.config.chromeExtraArgs ?? []), NO_STARTUP_WINDOW])],
       signal: abort
     })
     // Kept even when close came meanwhile: close joins startup, then stops it.

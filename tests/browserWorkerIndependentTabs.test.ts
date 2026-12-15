@@ -8,12 +8,12 @@ import { mkdirSync } from 'node:fs'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import type { BrowserObservation, BrowserSessionRecord, BrowserViewerUpdate } from '../src/shared/browser/types'
 import { execFileSync } from 'node:child_process'
-import { existsSync } from 'node:fs'
+import { existsSync, rmSync } from 'node:fs'
 import { SessionManager } from '../src/browser-worker/session/SessionManager'
 import { IndependentSession } from '../src/browser-worker/session/IndependentSession'
 import { resolveCertifiedBrowser } from '../src/browser-worker/binary/resolver'
 import { isProcessAlive } from '../src/browser-worker/lifecycle/process'
-import { ephemeralUserDataDir } from '../src/browser-worker/lifecycle/paths'
+import { ephemeralUserDataDir, profileBrowserRoot } from '../src/browser-worker/lifecycle/paths'
 import { createBrokerHome, ensureManagedChrome, MANAGED_BROWSER_ROOT, workerRequest } from './fixtures/browser/harness'
 
 const chrome = await ensureManagedChrome()
@@ -47,6 +47,13 @@ describe.skipIf(!chrome.ok)('a browser with independent tabs, on real Chromium',
     server = createServer((req, res) => {
       res.setHeader('content-type', 'text/html; charset=utf-8')
       // A page whose leave-page handler keeps it busy: a close neither finishes nor asks for a while.
+      // A harmless local marker: /marker/set sets it, every /marker page says whether the browser sent it.
+      if (req.url?.startsWith('/marker')) {
+        const known = (req.headers.cookie ?? '').split('; ').includes('fixture_test=marker')
+        if (req.url === '/marker/set') res.setHeader('Set-Cookie', 'fixture_test=marker; Max-Age=600; Path=/; SameSite=Strict')
+        res.setHeader('Cache-Control', 'no-store')
+        return res.end(`<!doctype html><title>${known ? 'present' : 'absent'}</title><p>local fixture</p>`)
+      }
       if (req.url === '/hang') return res.end(`<!doctype html><title>Hang</title><p>Hang</p><script>addEventListener('beforeunload', () => { const t = Date.now(); while (Date.now() - t < 12000) {} })</script>`)
       res.end(PAGE(req.url?.includes('b') ? 'Bravo' : 'Alpha'))
     })
@@ -420,6 +427,70 @@ describe.skipIf(!chrome.ok)('a browser with independent tabs, on real Chromium',
     expect(await call('tabs.close', { sessionId, tabId: a })).toEqual({ closed: true })
     await read(sessionId, b, /clip=(prompt|granted)/)
     await call('session.close', { sessionId })
+  }, 120_000)
+
+  type Owner = { chrome: { process: { spawnargs: string[] }; cdp: { send: <T>(method: string, params?: Record<string, unknown>) => Promise<T> } } }
+  const ownerOf = (sessionId: string) => (manager as unknown as { sessions: Map<string, unknown> }).sessions.get(sessionId) as Owner
+  const pages = async (owner: Owner) => (await owner.chrome.cdp.send<{ targetInfos: Array<{ type: string }> }>('Target.getTargets')).targetInfos.filter((info) => info.type === 'page').length
+
+  it('starts without a window of its own: one page per tab, the first and last close, and New again in the same session', async () => {
+    const opened = await call<{ session: BrowserSessionRecord; observation: BrowserObservation }>('session.open', { url: `${origin}/b`, independentTabs: true })
+    const sessionId = opened.session.id
+    const owner = ownerOf(sessionId)
+    expect(owner.chrome.process.spawnargs.filter((arg) => arg === '--no-startup-window')).toHaveLength(1)
+    // Nothing besides the tab: no blank page of Chromium's own, now or after the unclaimed-page wait would have passed.
+    expect(await pages(owner)).toBe(1)
+    const second = (await call<Tab>('tabs.new', { sessionId, url: `${origin}/b` })).id
+    expect(await pages(owner)).toBe(2)
+    expect(await call('tabs.close', { sessionId, tabId: opened.observation.tabId })).toEqual({ closed: true })
+    expect(await call('tabs.close', { sessionId, tabId: second })).toEqual({ closed: true })
+    expect(await ids(sessionId)).toEqual([])
+    await until(() => pages(owner), (count) => count === 0)
+    // The browser stays up with no page, and opens one again later.
+    await new Promise((resolve) => setTimeout(resolve, 1_500))
+    const again = await call<Tab>('tabs.new', { sessionId, url: `${origin}/b` })
+    expect(await ids(sessionId)).toEqual([again.id])
+    expect(await pages(owner)).toBe(1)
+    await read(sessionId, again.id, /Bravo\|value=\|/)
+    await call('session.close', { sessionId })
+
+    // A browser without independent tabs keeps Chromium's own start.
+    const plain = await call<{ session: BrowserSessionRecord }>('session.open', { url: `${origin}/b` })
+    const managed = (manager as unknown as { sessions: Map<string, { chrome: Owner['chrome'] }> }).sessions.get(plain.session.id)!
+    expect(managed.chrome.process.spawnargs).not.toContain('--no-startup-window')
+    await call('session.close', { sessionId: plain.session.id })
+  }, 120_000)
+
+  it('keeps an owner\'s site data across its pages and an orderly restart, apart from another workspace, with one writer', async () => {
+    const profileId = `profile_persist_${Date.now()}`
+    const roots = await createBrokerHome()
+    mkdirSync(roots.profileRoot, { recursive: true })
+    mkdirSync(roots.artifactRoot, { recursive: true })
+    const first = new SessionManager(roots)
+    const second = new SessionManager(roots)
+    const open = (target: SessionManager, workspaceId: string, path: string) =>
+      target.handle(workerRequest(profileId, 'session.open', { workspaceId, persistent: true, independentTabs: true, url: origin + path })) as Promise<{ session: BrowserSessionRecord; observation: BrowserObservation }>
+    try {
+      const initial = await open(first, 'alpha', '/marker/set')
+      expect(initial.observation.title).toBe('absent')
+      const sessionId = initial.session.id
+      const tab = await first.handle(workerRequest(profileId, 'tabs.new', { sessionId, url: `${origin}/marker/check` })) as Tab
+      expect((await first.handle(workerRequest(profileId, 'observe', { sessionId, tabId: tab.id })) as BrowserObservation).title).toBe('present')
+      // The same workspace from elsewhere is refused while it is open; another workspace has none of its data.
+      await expect(open(second, 'alpha', '/marker/check')).rejects.toMatchObject({ code: 'browser_cannot_start' })
+      expect((await open(second, 'beta', '/marker/check')).observation.title).toBe('absent')
+      await first.closeAll()
+      const restarted = new SessionManager(roots)
+      try {
+        expect((await open(restarted, 'alpha', '/marker/check')).observation.title).toBe('present')
+      } finally {
+        await restarted.closeAll()
+      }
+    } finally {
+      await first.closeAll().catch(() => undefined)
+      await second.closeAll().catch(() => undefined)
+      rmSync(profileBrowserRoot(roots.browserRoot, profileId), { recursive: true, force: true })
+    }
   }, 120_000)
 
   it('without independentTabs a person taking the browser still fences the agent everywhere', async () => {
