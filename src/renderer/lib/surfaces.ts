@@ -36,7 +36,16 @@ export interface SurfaceTabItem {
   title?: string
   /** Side chats with one open: the tab reads its title, and a click on the shown tab goes back to the list. */
   back?: boolean
+  /** A page of the thread's shared browser (on its host), by the host's tab id; `resourceId` is `shared:<id>`. */
+  sharedPage?: string
+  /** A close of that page the person asked for has not finished. */
+  closing?: boolean
+  /** Its host does not offer Show for it now (another page is on screen): listed, not chosen. */
+  unshowable?: boolean
 }
+
+/** The id a shared browser page's strip tab carries (`SurfaceTabItem.resourceId`), apart from the window's own tabs. */
+export const sharedPageResource = (tabId: string) => `shared:${tabId}`
 
 /** One open extension panel session, as a tab strip names it. */
 export interface ExtensionPanelTab {
@@ -69,8 +78,14 @@ export function surfaceTabItems(input: {
   openSubagent?: { id: string; title: string }
   /** Extension panels open in the active thread, each a tab of its own (`extensionPanel`, by session). */
   extensionPanels?: ReadonlyArray<ExtensionPanelTab>
+  /** The thread browser's pages on its host (`sharedBrowserPages`): Browser tabs after the window's own. */
+  sharedPages?: ReadonlyArray<{ tabId: string; label: string; title: string; host: string; closable: boolean; closing: boolean; showable: boolean; current: boolean }>
 }): SurfaceTabItem[] {
   const items: SurfaceTabItem[] = []
+  const appendShared = () => input.sharedPages?.forEach((page) => items.push({
+    key: `shared:${page.tabId}`, view: 'browser', label: page.label, resourceId: sharedPageResource(page.tabId), sharedPage: page.tabId,
+    closable: page.closable, detail: page.host, title: page.title, ...(page.closing ? { closing: true } : {}), ...(!page.showable ? { unshowable: true } : {})
+  }))
   const appendFiles = () => input.files?.forEach((path) => items.push({
     key: `files:${path}`, view: 'files', label: path.replace(/\\/g, '/').split('/').pop() || path,
     title: path, resourceId: path, closable: true
@@ -113,6 +128,7 @@ export function surfaceTabItems(input: {
           ...(device ? { detail: device, title: `${label} · ${device}` } : {})
         })
       })
+      appendShared()
     } else if (kind === 'files') {
       items.push({ key: 'files', view: 'files', label: 'Files', closable: true })
       appendFiles()
@@ -126,6 +142,7 @@ export function surfaceTabItems(input: {
     }
   }
   if (!input.opened.includes('files')) appendFiles()
+  if (!input.opened.includes('browser')) appendShared()
   input.documents.forEach((tab) => {
     items.push({
       key: `documents:${tab.id}`,

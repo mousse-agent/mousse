@@ -1,12 +1,14 @@
-import { useEffect, useRef, useState, type RefObject } from 'react'
+import { useEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import { Globe, X } from '../../lib/icons'
-import { isQualifiedId } from '../../../shared/threadRef'
+import { isQualifiedId, parseQualifiedId } from '../../../shared/threadRef'
 import type { ThreadBrowserView as View } from '../../../shared/browser/threadView'
 import { WATCHED_BROWSER_PREVIEW, offeredTabOperations } from '../../../shared/browser/watched'
 import { threadBrowserKit, useThreadBrowser, useThreadBrowserStore, useThreadBrowserStream, useThreadBrowserWatch } from '../../stores/threadBrowserStore'
 import { openSurface } from '../../lib/surfaces'
 import { useAppStore } from '../../stores/appStore'
 import { BrowserPreview } from './BrowserPreview'
+import { useComputer, useComputers } from '../../lib/computers'
+import { useShallow } from 'zustand/react/shallow'
 import { WatchedBrowserPane, watchedBrowserStatus, type WatchedBrowserFullScreen, type WatchedBrowserHolding } from './WatchedBrowserPane'
 import './threadBrowser.css'
 
@@ -43,6 +45,145 @@ export function threadBrowserClosable(threadId: string, view: Pick<View, 'open' 
 /** The person closes the thread's browser: every page its agents opened there closes. */
 export function closeThreadBrowser(threadId: string): Promise<void> {
   return useThreadBrowserStore.getState().close(threadId)
+}
+
+/**
+ * One page of a thread browser whose host lists its tabs and offers operations on them (`tabOperations`): a tab of the
+ * app panel's own strip (`PanelTabStrip`), beside the person's private local tabs, in a thread's panel and in a bot's
+ * for a thread it started. The host decides what it is: it is listed, shown and closed only as the host says.
+ */
+export interface SharedBrowserPage {
+  tabId: string
+  /** The page's title, else its site, else "New tab". */
+  label: string
+  /** The tooltip: the page, its address and the computer it runs on. */
+  title: string
+  /** The computer it runs on, in a few words ("This computer", a computer's name). */
+  host: string
+  /** The page the host follows now: the one the view shows. */
+  current: boolean
+  /** Close is offered for it now. */
+  closable: boolean
+  /** Show is offered for it now (the page on screen can always be looked at). */
+  showable: boolean
+  /** A close the person asked for has not finished (the page asks to leave, or did not answer). */
+  closing: boolean
+}
+
+/** The host's name for a thread's browser: this computer, or the computer the thread runs on. */
+export function useBrowserHost(threadId: string | null): string {
+  const node = threadId ? parseQualifiedId(threadId)?.node : undefined
+  const computer = useComputer(node)
+  return browserHostName(node, computer?.name)
+}
+
+/** The words for where a thread's pages run: this computer, the thread's computer by name, or "Another computer". */
+function browserHostName(node: string | undefined, name: string | undefined): string {
+  return node ? name || 'Another computer' : 'This computer'
+}
+
+/**
+ * What a thread's shared pages depend on, and nothing else: whether the browser is open, its tab list (the same array
+ * while the host's list is unchanged), the page it follows, the operations offered (as one short word list) and the page
+ * a close is asking about. Read per store update in O(1): no walk of the tabs, so a picture alone costs nothing here.
+ */
+type PageInputs = readonly [open: boolean, tabs: View['tabs'], tabId: string | undefined, operations: string | undefined, closing: string | undefined]
+const NO_PAGE_INPUTS: PageInputs = [false, undefined, undefined, undefined, undefined]
+function pageInputs(view: View | undefined): PageInputs {
+  if (!view) return NO_PAGE_INPUTS
+  return [view.open, view.tabs, view.tabId, view.tabOperations?.join(','), view.closePrompt?.tabId]
+}
+
+/**
+ * The shared pages of a thread's browser, in the host's order: none while it is closed, and none for a host that does
+ * not list its tabs with operations (it keeps its one-line view). One mapping for every strip that shows them.
+ */
+export function sharedBrowserPages(view: View | undefined, host: string): SharedBrowserPage[] {
+  return sharedPagesOf(pageInputs(view), host)
+}
+
+function sharedPagesOf([open, tabs, tabId, operations, closingId]: PageInputs, host: string): SharedBrowserPage[] {
+  if (!open || operations === undefined) return []
+  const offered = offeredTabOperations({ tabOperations: operations ? operations.split(',') as View['tabOperations'] : [] }, true)
+  return (tabs ?? []).map((tab) => {
+    const label = tab.title || hostOf(tab.url) || 'New tab'
+    const closing = closingId === tab.id
+    return {
+      tabId: tab.id, label, host, current: tab.id === tabId, closable: offered.has('close'), showable: offered.has('show'), closing,
+      title: `${label}${tab.url && tab.url !== 'about:blank' ? `\n${tab.url}` : ''}\nOn ${host}${closing ? '\nClosing…' : ''}`
+    }
+  })
+}
+
+/** `sharedBrowserPages` for a thread, worked out again only when what it lists changes: a new picture redraws no strip. */
+export function useSharedBrowserPages(threadId: string | null): SharedBrowserPage[] {
+  const host = useBrowserHost(threadId)
+  const inputs = useThreadBrowserStore(useShallow((state) => (threadId ? pageInputs(state.views[threadId]) : NO_PAGE_INPUTS)))
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- the inputs' own fields are the dependencies
+  return useMemo(() => sharedPagesOf(inputs, host), [...inputs, host])
+}
+
+/**
+ * The shared pages of several threads (those a bot started), each named by the computer it runs on, by the same
+ * mapping and on the same terms as `useSharedBrowserPages`. One list per thread, in the order given.
+ */
+export function useStartedBrowserPages(threadIds: readonly string[]): SharedBrowserPage[][] {
+  const nodes = threadIds.map((threadId) => parseQualifiedId(threadId)?.node)
+  const { byNode } = useComputers(nodes.some(Boolean))
+  const hosts = nodes.map((node) => browserHostName(node, node ? byNode[node]?.name : undefined))
+  const inputs = useThreadBrowserStore(useShallow((state) => threadIds.flatMap((threadId) => pageInputs(state.views[threadId]))))
+  const hostKey = hosts.join('\n')
+  return useMemo(() => threadIds.map((_, index) => sharedPagesOf(inputs.slice(index * 5, index * 5 + 5) as unknown as PageInputs, hosts[index]!)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the inputs' own fields and the hosts are the dependencies
+    [threadIds.join('\n'), hostKey, ...inputs])
+}
+
+/**
+ * Shows a shared page: in its thread's panel the agent's view opens over the panel's tabs on that page. The host is
+ * asked to show it only when it is not the one it follows, and only as the person's click; it never opens a page.
+ */
+export function showSharedBrowserPage(threadId: string, tabId: string, inThreadPanel = true): void {
+  const store = useThreadBrowserStore.getState()
+  // In a bot's panel the page shows in its own Browser view; the thread's panel opens the agent's view over its tabs.
+  if (inThreadPanel && store.pane !== threadId) store.openPane(threadId)
+  const view = store.views[threadId]
+  if (view?.tabId !== tabId && offeredTabOperations(view, true).has('show')) void store.tab(threadId, { op: 'show', tabId })
+}
+
+/** Asks the host to close a shared page: it leaves every strip once the host lists it gone. */
+export function closeSharedBrowserPage(threadId: string, tabId: string): void {
+  const store = useThreadBrowserStore.getState()
+  if (offeredTabOperations(store.views[threadId], true).has('close')) void store.tab(threadId, { op: 'close', tabId })
+}
+
+/** Asks the host for a new page of the thread's browser, shown over the panel's tabs; only as the person's click. */
+export async function openSharedBrowserPage(threadId: string): Promise<void> {
+  const store = useThreadBrowserStore.getState()
+  store.openPane(threadId)
+  await store.tab(threadId, { op: 'new' })
+}
+
+/**
+ * The empty panel's row for a new shared page, where the thread browser's host offers New: how the person opens the
+ * first page again after closing the last one. Nothing opens until they pick it.
+ */
+export function SharedPagePickerRow({ threadId }: { threadId: string }) {
+  const offered = useThreadBrowserStore((state) => offeredTabOperations(state.views[threadId], true).has('new'))
+  const busy = useThreadBrowserStore((state) => state.busy)
+  const host = useBrowserHost(threadId)
+  if (!offered) return null
+  return <li>
+    <button type="button" className="surface-menu-row" disabled={busy} title={`A page the agent can use too, on ${host}`}
+      onClick={() => void openSharedBrowserPage(threadId).then(() => {
+        const store = useAppStore.getState()
+        if (store.activeThreadId !== threadId) return
+        store.setMainView('browser')
+        store.setMainAreaOpen(true)
+      })}>
+      <span className="surface-menu-row-label"><Globe size={16} strokeWidth={1.8} />Open tab</span>
+      <span className="surface-menu-state">{host}</span>
+    </button>
+  </li>
 }
 
 /** The line in the panel while the thread's agent has a browser without a window open; nothing otherwise. */
@@ -116,30 +257,56 @@ export function ThreadBrowserPane({ threadId, view, label, fullScreen }: { threa
   }
   // One view per browser: switching to another thread's never carries this one's pending input, menu or zoom state over.
   return <WatchedBrowserPane key={threadId} kit={threadBrowserKit} browserKey={threadId} label={label} user="The agent" view={view}
-    notice={<ThreadBrowserPageNotice threadId={threadId} />}
+    notice={<ThreadBrowserClosing threadId={threadId} />}
     {...(fullScreen ? { fullScreen } : {})}
-    closed={() => <p>No browser open</p>}
+    closed={() => <ThreadBrowserClosed threadId={threadId} />}
     line={line}
     lineDetail={(holding) => holding === 'another-window' && asks ? `${view.asks ? `${view.asks.replace(/[.!?\s]+$/, '')}. ` : ''}Use the page; the agent has it again when you reply.` : undefined} />
 }
 
 /**
- * Above the thread's browser, where its host offers tab operations (`tabOperations`): a close the person asked for that has
- * not finished (the page's leave question, or why it did not close). The pages themselves are tabs of the panel's strip.
+ * The browser with no page open: an explicit Open tab where its host offers New, else one line. Showing the view
+ * never opens a page by itself.
  */
-export function ThreadBrowserPageNotice({ threadId }: { threadId: string }) {
-  const view = useThreadBrowserStore((state) => state.views[threadId])
+function ThreadBrowserClosed({ threadId }: { threadId: string }) {
+  const offersNew = useThreadBrowserStore((state) => Boolean(state.views[threadId]?.tabOperations?.includes('new')))
+  const busy = useThreadBrowserStore((state) => state.busy)
+  const host = useBrowserHost(threadId)
+  if (!offersNew) return <p>No browser open</p>
+  return <>
+    <p>No page open on {host}</p>
+    <button type="button" disabled={busy} onClick={() => void openSharedBrowserPage(threadId)}>Open tab</button>
+  </>
+}
+
+/**
+ * Over the shown page: a close the person asked for that has not finished (the page's leave question with Stay and
+ * Leave, or why it did not close), or, with no page left, Open tab. The page's own tab is in the panel's strip (`sharedBrowserPages`).
+ */
+export function ThreadBrowserClosing({ threadId }: { threadId: string }) {
+  // Only what it shows: a picture alone redraws nothing here.
+  const [open, listed, closePrompt, operationsKey, holder] = useThreadBrowserStore(useShallow((state) => {
+    const view = state.views[threadId]
+    return [Boolean(view?.open), view?.tabs, view?.closePrompt, view?.tabOperations?.join(','), view?.holder] as const
+  }))
+  const view = operationsKey === undefined ? undefined
+    : { open, tabs: listed, closePrompt, holder, tabOperations: (operationsKey ? operationsKey.split(',') : []) as View['tabOperations'] }
   const busy = useThreadBrowserStore((state) => state.busy)
   const stream = useThreadBrowserStream(threadId)
-  if (view?.tabOperations === undefined || !view.closePrompt) return null
+  if (view?.tabOperations === undefined) return null
   const operations = offeredTabOperations(view, true)
+  // The last page closed: an empty browser, with Open tab where the host offers New. Nothing opens by itself.
+  if (view.open && !(view.tabs?.length) && !view.closePrompt) return operations.has('new')
+    ? <div className="thread-browser-close-prompt" role="status"><span>No page open</span><button type="button" disabled={busy} onClick={() => void openSharedBrowserPage(threadId)}>Open tab</button></div>
+    : null
+  if (!view.closePrompt) return null
   const tab = (request: Parameters<ReturnType<typeof useThreadBrowserStore.getState>['tab']>[1]) => { void useThreadBrowserStore.getState().tab(threadId, request) }
-  const prompt = view.closePrompt
-  return <ThreadBrowserClosePrompt prompt={prompt} tabs={view.open ? view.tabs ?? [] : []} busy={busy}
+  const tabs = view.open ? view.tabs ?? [] : []
+  return <ThreadBrowserClosePrompt prompt={view.closePrompt} tabs={tabs} busy={busy}
     // Answering or closing again needs Close offered now, the connection, and the browser not taken in another window.
     canClose={operations.has('close') && stream?.live !== false && view.holder !== 'another-view'}
-    answer={(promptId, leave) => tab({ op: 'close', tabId: prompt.tabId, answer: { promptId, leave } })}
-    retry={() => tab({ op: 'close', tabId: prompt.tabId })} />
+    answer={(promptId, leave) => tab({ op: 'close', tabId: view.closePrompt!.tabId, answer: { promptId, leave } })}
+    retry={() => tab({ op: 'close', tabId: view.closePrompt!.tabId })} />
 }
 
 /**
@@ -264,6 +431,15 @@ export function ThreadBrowserPreview({ threadId, remote, area, composer }: {
       status={status} dismissed={eligible && dismissed} positionKey={PREVIEW_POSITION_KEY}
       onExpand={() => {
         useThreadBrowserStore.getState().openPane(threadId)
+        // A host that lists its pages has them as tabs of the panel's strip: the Browser view opens on them, and no
+        // private page of this window opens with it.
+        if (useThreadBrowserStore.getState().views[threadId]?.tabOperations !== undefined) {
+          const app = useAppStore.getState()
+          app.openSurfaceKind('browser')
+          app.setMainView('browser')
+          app.setMainAreaOpen(true)
+          return
+        }
         // As the panel's own Browser choice opens it: a Browser view with no tab of its own is an empty panel (its
         // picker), which would hide the agent's browser shown over its tabs.
         openSurface('browser')

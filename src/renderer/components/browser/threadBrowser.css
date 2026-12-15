@@ -26,3 +26,6 @@
 .thread-browser-close-prompt > button { height: 28px; padding: 0 10px; border-radius: 6px; font-size: 12px; color: var(--text-primary); background: color-mix(in srgb, var(--text-secondary) 12%, transparent); }
 .thread-browser-close-prompt > button:hover { background: color-mix(in srgb, var(--text-secondary) 20%, transparent); }
 .thread-browser-close-prompt > button:disabled { opacity: .5; }
+
+/* A shared page the person asked to close, until its host says it closed (or it stays, on Stay). */
+.main-view-tab.is-closing .main-view-tab-label { opacity: 0.6; }
