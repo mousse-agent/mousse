@@ -43,24 +43,10 @@
       "expiresAt": "2026-12-14T11:54:24.173Z"
     },
     {
-      "task": "feat/labs-plus-address",
-      "session": "animatrix-k-d4406c",
-      "machine": "animatrix-k",
-      "branch": "feat/labs-plus-address",
-      "paths": [
-        "src/mms/netEngine/plusAddress.ts",
-        "src/mms/netEngine/helper/process.ts",
-        "src/mms/netEngine/NetEngineService.ts",
-        "src/renderer/components/settings/LabsSettings.tsx"
-      ],
-      "claimedAt": "2026-12-14T07:28:41.285Z",
-      "expiresAt": "2026-12-14T09:58:03.012Z"
-    },
-    {
       "task": "feat/spaces-channels",
       "session": "Aeonix-1c2985",
       "machine": "Aeonix",
-      "branch": "feat/spaces-channels",
+      "branch": "feat/desktop-group-access",
       "paths": [
         "src/renderer/components/chats/ChatsSidebar.tsx",
         "src/renderer/components/chats/NewChatDialog.tsx",
@@ -75,7 +61,7 @@
         "tests/fixtures/groups"
       ],
       "claimedAt": "2026-12-15T09:57:04.475Z",
-      "expiresAt": "2026-12-15T11:57:04.475Z"
+      "expiresAt": "2026-12-15T12:24:07.500Z"
     },
     {
       "task": "fix-computer-names-in-thread-links",
