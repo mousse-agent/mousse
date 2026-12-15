@@ -41,6 +41,7 @@ import { Modal } from '../ui/Modal'
 import { AccessPanel, showsLevel } from './AccessPanel'
 import { aboutLine, DevicesPane, PLATFORM_WORDS, type PaneEntry, type PaneNeed, type PaneStatus } from './DevicesPane'
 import { AllowPrompt } from './AllowPrompt'
+import { EngineAccountPhonesGroup } from './EngineAccountPhonesGroup'
 import { EnginePlusGroup } from './EnginePlusGroup'
 import { ActiveInvites } from './ActiveInvites'
 import { LetDeviceInDialog } from './LetDeviceInDialog'
@@ -1048,6 +1049,7 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
   return (
     <>
       {plusFirst && <EnginePlusGroup status={status} read={read} />}
+      {plusFirst && <EngineAccountPhonesGroup status={status} />}
       {lapsedNote}
 
       <div ref={pageRef} tabIndex={-1} className="prov-page engine-devices" data-settings-anchor="devices-list">
