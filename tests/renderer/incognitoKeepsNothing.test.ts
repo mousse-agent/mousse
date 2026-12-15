@@ -192,24 +192,30 @@ describe('a new chat with Incognito on, on disk', () => {
     expect(saved()).not.toContain('salary-review')
   })
 
-  it("loses its own browser tabs in the same change that turns Incognito off, and keeps the window's pinned ones", async () => {
+  it("loses the browser tabs made under Incognito in the same change that turns it off; its ordinary and pinned tabs stay", async () => {
     const saved = activate()
     const { createAndSelectProjectThread } = await import('../../src/renderer/lib/threadActions')
-    const tab = (id: string, ownerThreadId: string | null, url: string) => ({ id, ownerThreadId, url, title: url, zoomFactor: 1, deviceToolbarOpen: false, devicePreset: '' })
+    const tab = (id: string, ownerThreadId: string | null, url: string, incognitoKey?: string) =>
+      ({ id, ownerThreadId, url, title: url, zoomFactor: 1, deviceToolbarOpen: false, devicePreset: '', ...(incognitoKey ? { incognitoKey } : {}) })
     act(() => {
       useAppStore.setState({
         projects: [project], threads: [empty], activeThreadId: 'empty', composerDrafts: {},
         composerWorkspaceDrafts: { empty: workspaceWithIncognito({ projectId: 'p1', worktreeEnabled: false }, true) },
-        browserTabs: [tab('b1', 'empty', 'https://bank.example/statement') as never, tab('b2', null, 'https://docs.example') as never],
+        browserTabs: [
+          tab('b1', 'empty', 'https://bank.example/statement', 'draft-1') as never,
+          tab('b2', null, 'https://docs.example') as never,
+          tab('b3', 'empty', 'https://ci.example/run') as never
+        ],
         browserActiveTabByThread: { empty: 'b1' }
       })
     })
     await act(async () => { await createAndSelectProjectThread('p1') })
     const state = useAppStore.getState()
-    expect(state.browserTabs.map((entry) => entry.id)).toEqual(['b2'])
+    expect(state.browserTabs.map((entry) => entry.id)).toEqual(['b2', 'b3'])
     expect(state.browserActiveTabByThread.empty).toBeUndefined()
     expect(saved()).not.toContain('bank.example')
     expect(saved()).toContain('docs.example')
+    expect(saved()).toContain('ci.example')
   })
 
   // The panel fields at the top level are the chat on screen's: a pull request it views names its repository.

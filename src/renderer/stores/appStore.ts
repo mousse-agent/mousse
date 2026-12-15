@@ -42,7 +42,7 @@ import { cursorIndex, parseCursor } from '../../shared/pageCursor'
 import { isThreadStarted } from '../../shared/threadTitle'
 import { withHeldModelPicks } from '../lib/modelPicks'
 import { incognitoGone, isIncognitoThread, noteIncognitoThreads, onIncognitoGone } from '../lib/incognitoIds'
-import { BLANK_INCOGNITO_OWNER, incognitoTabOwner, tabSelectionKey, tabShownIn } from '../lib/incognitoTabs'
+import { BLANK_INCOGNITO_OWNER, incognitoTabOwner, isIncognitoTabOwner, tabSelectionKey, tabShownIn } from '../lib/incognitoTabs'
 import { tabFollowing, type SidebarTab, type ThreadListTab, type WorkspaceMode } from './sidebarTabFollow'
 import { hasThreadPanel, threadPanels, type SavedThreadPanel } from './threadPanels'
 import type { ComputerFailureKind } from '../../shared/bridge/computerErrors'
@@ -625,6 +625,11 @@ export interface AppState {
   browserTabs: BrowserTabState[]
   browserActiveTabByThread: Record<string, string>
   browserElementAttachmentsByThread: Record<string, BrowserElementAttachment[]>
+  /**
+   * The in-memory browser session of each incognito chat and new chat with Incognito on, by tab owner
+   * (`BrowserTabState.incognitoKey`). Never saved; an owner's entry goes when its chat is discarded.
+   */
+  incognitoSessions: Record<string, string>
   /** Workspace choices for each new-chat draft, isolated by profile. */
   composerWorkspaceDrafts: Record<string, ComposerWorkspace>
   /** The project last picked for a new thread here (none: no project), so New thread opens in it again. */
@@ -1138,10 +1143,11 @@ function workspaceFieldForStorage(state: AppState, key: (typeof personalWorkspac
   const value = key === 'queueEditDrafts' ? queueEditDraftsForStorage(state.queueEditDrafts) : state[key]
   if (THREAD_KEYED_WORKSPACE.has(key)) return withoutKeys(value as Record<string, unknown>, skip)
   if (key === 'browserTabs' || key === 'projectTerminalTabs') {
-    // The blank new chat's incognito tabs (`BLANK_INCOGNITO_OWNER`) never, whatever its draft says now.
-    const unsaved = (owner: string | null) => owner === BLANK_INCOGNITO_OWNER || skip(owner)
-    const tabs = value as Array<{ ownerThreadId: string | null }>
-    return tabs.some((tab) => unsaved(tab.ownerThreadId)) ? tabs.filter((tab) => !unsaved(tab.ownerThreadId)) : tabs
+    // A tab made under Incognito never, whoever owns it now; nor the blank new chat's (`BLANK_INCOGNITO_OWNER`).
+    const unsaved = (tab: { ownerThreadId: string | null; incognitoKey?: string; incognito?: true }) =>
+      Boolean(tab.incognitoKey || tab.incognito) || tab.ownerThreadId === BLANK_INCOGNITO_OWNER || skip(tab.ownerThreadId)
+    const tabs = value as Array<{ ownerThreadId: string | null; incognitoKey?: string; incognito?: true }>
+    return tabs.some(unsaved) ? tabs.filter((tab) => !unsaved(tab)) : tabs
   }
   if (key === 'threadFeedOrder') return (value as string[]).filter((id) => !skip(id))
   return value
@@ -1468,6 +1474,7 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
   chatMode: DEFAULT_CHAT_MODE,
   browserTabs: [],
   browserActiveTabByThread: {},
+  incognitoSessions: {},
   browserElementAttachmentsByThread: {},
   reviewIgnoreWhitespace: false,
   setReviewIgnoreWhitespace: (reviewIgnoreWhitespace) => set({ reviewIgnoreWhitespace }),
@@ -1862,7 +1869,7 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
     set((s) => ({
       projectTerminalTabs: [
         ...s.projectTerminalTabs,
-        { id, ownerThreadId, ptyId: null, title: 'Terminal', exited: false, ...(options?.local ? { local: true as const } : {}) }
+        { id, ownerThreadId, ptyId: null, title: 'Terminal', exited: false, ...(options?.local ? { local: true as const } : {}), ...(isIncognitoTabOwner(s, ownerThreadId) ? { incognito: true as const } : {}) }
       ],
       activeProjectTerminalTabByThread: {
         ...s.activeProjectTerminalTabByThread,
@@ -2053,7 +2060,10 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
     const id = crypto.randomUUID()
     browserTabsOpenedThisSession.add(id)
     const key = tabSelectionKey(ownerThreadId)
+    // A tab made in an incognito chat browses in that chat's own in-memory session.
+    const incognitoKey = options?.local || options?.bot ? undefined : incognitoSessionKey(get(), ownerThreadId)
     set((s) => ({
+      ...(incognitoKey && ownerThreadId ? { incognitoSessions: { ...s.incognitoSessions, [ownerThreadId]: incognitoKey } } : {}),
       browserTabs: [...s.browserTabs, {
         id,
         ownerThreadId,
@@ -2064,7 +2074,8 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
         devicePreset: 'responsive',
         ...(options?.local ? { local: true as const } : {}),
         ...(options?.bot && ownerThreadId ? { bot: true as const, ...(options.botHolder ? { botHolder: options.botHolder } : {}) } : {}),
-        ...(options?.agentOpened && ownerThreadId ? { agentOpened: true as const } : {})
+        ...(options?.agentOpened && ownerThreadId ? { agentOpened: true as const } : {}),
+        ...(incognitoKey ? { incognitoKey } : {})
       }],
       browserActiveTabByThread: { ...s.browserActiveTabByThread, [key]: id }
     }))
@@ -2113,8 +2124,6 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
       const at = s.browserTabs.findIndex((tab) => tab.id === openerId)
       if (at === -1) return s
       const opener = s.browserTabs[at]
-      // A tab kept in every thread does not take an incognito chat's pages: the page it opens is that chat's own tab.
-      const incognitoOwner = opener.ownerThreadId === null && !opener.local ? incognitoTabOwner(s) : null
       // After the opener and the run of tabs it opened before, as a browser places a link's new tab.
       let insert = at + 1
       while (insert < s.browserTabs.length && s.browserTabs[insert].openerTabId === openerId) insert += 1
@@ -2123,7 +2132,7 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
       browserTabsOpenedThisSession.add(id)
       const tab: BrowserTabState = {
         id,
-        ownerThreadId: incognitoOwner ?? opener.ownerThreadId,
+        ownerThreadId: opener.ownerThreadId,
         url: input.url,
         title: input.url,
         zoomFactor: 1,
@@ -2132,11 +2141,12 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
         ...(opener.local ? { local: true as const } : {}),
         // A page the bot drives opened it: the bot has it too.
         ...(opener.bot ? { bot: true as const, ...(opener.botHolder === 'bot' ? { botHolder: 'bot' as const } : {}) } : {}),
-        openerTabId: openerId
+        openerTabId: openerId,
+        // An incognito tab's page opens in the same chat and session.
+        ...(opener.incognitoKey ? { incognitoKey: opener.incognitoKey } : {})
       }
       const browserTabs = [...s.browserTabs.slice(0, insert), tab, ...s.browserTabs.slice(insert)]
       if (!input.activate) return { browserTabs }
-      if (incognitoOwner) return { browserTabs, browserActiveTabByThread: { ...s.browserActiveTabByThread, [tabSelectionKey(incognitoOwner)]: id } }
       // Shown wherever its opener is on screen; an opener out of sight (an agent's page) opens it behind.
       const browserActiveTabByThread = { ...s.browserActiveTabByThread }
       for (const [key, activeId] of Object.entries(browserActiveTabByThread)) if (activeId === openerId) browserActiveTabByThread[key] = id
@@ -2153,7 +2163,8 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
       for (const [key, activeId] of Object.entries(browserActiveTabByThread)) {
         if (activeId !== id) continue
         const owner = key === '__standalone__' ? null : key
-        const shows = (tab: BrowserTabState) => tabShownIn(tab, owner)
+        const incognitoShown = owner === null ? s.composerWorkspaceDrafts.__blank__?.incognito === true : isIncognitoTabOwner(s, owner)
+        const shows = (tab: BrowserTabState) => tabShownIn(tab, owner, incognitoShown)
         browserActiveTabByThread[key] = (opener && shows(opener) ? opener.id : browserTabs.find(shows)?.id) ?? ''
       }
       return { browserTabs, browserActiveTabByThread }
@@ -2175,8 +2186,12 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
       const current = s.browserTabs[index]
       // A tab kept in every thread notes no page while an incognito chat is on screen: what it keeps (and saves) is
       // never a page of that chat's.
-      const applied: typeof patch = current.ownerThreadId === null && incognitoTabOwner(s)
-        ? Object.fromEntries(Object.entries(patch).filter(([key]) => key !== 'url' && key !== 'title'))
+      // Nothing moves a tab across an incognito chat's boundary: its own tab is never kept in every thread nor given to
+      // another thread, and no other tab becomes its own (only its new chat's send moves its tabs, `moveOwnedBrowserTabs`).
+      const crossing = patch.ownerThreadId !== undefined && patch.ownerThreadId !== current.ownerThreadId &&
+        (Boolean(current.incognitoKey) || isIncognitoTabOwner(s, patch.ownerThreadId))
+      const applied: typeof patch = crossing
+        ? Object.fromEntries(Object.entries(patch).filter(([key]) => key !== 'ownerThreadId'))
         : patch
       const next = { ...current, ...applied }
       const unchanged = (Object.keys(applied) as Array<keyof typeof applied>).every(
@@ -2339,44 +2354,76 @@ function withoutKey(state: AppState, key: string): Partial<AppState> {
 }
 
 /**
+ * The incognito session a tab made now by `owner` browses in, or undefined when `owner` is no incognito chat's: the one
+ * its tabs already use, else a started chat's own id, else a new key for a new chat with Incognito on (so turning it
+ * off and on again starts afresh).
+ */
+function incognitoSessionKey(state: AppState, owner: string | null): string | undefined {
+  if (!isIncognitoTabOwner(state, owner)) return undefined
+  return state.incognitoSessions[owner] ?? (isIncognitoThread(owner, state.threads) ? owner : `draft-${crypto.randomUUID()}`)
+}
+
+/**
  * The store with the browser tabs `from` owns given to thread `to`, and the tab `from` showed shown by `to`: an
  * incognito chat made by its new chat's send takes the tabs that new chat opened (`BLANK_INCOGNITO_OWNER`, or the empty
  * thread it was typed in).
  */
-function ownedTabsMoved(state: Pick<AppState, 'browserTabs' | 'browserActiveTabByThread'>, from: string, to: string): Partial<AppState> {
-  if (!state.browserTabs.some((tab) => tab.ownerThreadId === from)) return {}
-  const browserTabs = state.browserTabs.map((tab) => (tab.ownerThreadId === from ? { ...tab, ownerThreadId: to } : tab))
+function ownedTabsMoved(state: Pick<AppState, 'browserTabs' | 'browserActiveTabByThread' | 'projectTerminalTabs' | 'incognitoSessions'>, from: string, to: string): Partial<AppState> {
+  // Only tabs made under Incognito move: an ordinary tab opened before it was turned on stays with the ordinary chat.
+  const moves = (tab: { ownerThreadId: string | null }) => tab.ownerThreadId === from
+  if (!state.browserTabs.some((tab) => moves(tab) && tab.incognitoKey) && !state.projectTerminalTabs.some((tab) => moves(tab) && tab.incognito)) return {}
+  const browserTabs = state.browserTabs.map((tab) => (moves(tab) && tab.incognitoKey ? { ...tab, ownerThreadId: to } : tab))
+  const projectTerminalTabs = state.projectTerminalTabs.map((tab) => (moves(tab) && tab.incognito ? { ...tab, ownerThreadId: to } : tab))
   const shown = state.browserActiveTabByThread[tabSelectionKey(from)]
   const browserActiveTabByThread = { ...state.browserActiveTabByThread }
-  if (shown && state.browserTabs.some((tab) => tab.id === shown && tab.ownerThreadId === from)) {
+  if (shown && state.browserTabs.some((tab) => tab.id === shown && moves(tab) && tab.incognitoKey)) {
     browserActiveTabByThread[to] = shown
     if (from !== BLANK_INCOGNITO_OWNER) delete browserActiveTabByThread[from]
   }
-  return { browserTabs, browserActiveTabByThread }
+  // The chat takes the new chat's session: a sign-in made before the send stays signed in.
+  const incognitoSessions = { ...state.incognitoSessions }
+  if (incognitoSessions[from]) incognitoSessions[to] = incognitoSessions[from]
+  delete incognitoSessions[from]
+  return { browserTabs, projectTerminalTabs, browserActiveTabByThread, incognitoSessions }
 }
 
-/** The store without the browser and terminal tabs `threadId` owns, and its tab selections. */
-function ownTabsDropped(state: AppState, threadId: string): Partial<AppState> {
-  const browserTabs = state.browserTabs.filter((tab) => tab.ownerThreadId !== threadId)
-  const projectTerminalTabs = state.projectTerminalTabs.filter((tab) => tab.ownerThreadId !== threadId)
-  const dropSelection = (entries: Record<string, string>) => {
-    if (!(threadId in entries)) return entries
+/**
+ * The store without the tabs `owner` made under Incognito and their selections, and without its session (which main
+ * clears). Ordinary tabs it has (opened before Incognito was turned on) stay.
+ */
+function ownTabsDropped(state: AppState, owner: string): Partial<AppState> {
+  const dropped = (tab: { ownerThreadId: string | null; incognitoKey?: string; incognito?: true }) =>
+    tab.ownerThreadId === owner && Boolean(tab.incognitoKey || tab.incognito)
+  const sessions = new Set(state.browserTabs.flatMap((tab) => (dropped(tab) && tab.incognitoKey ? [tab.incognitoKey] : [])))
+  if (state.incognitoSessions[owner]) sessions.add(state.incognitoSessions[owner])
+  for (const key of sessions) clearIncognitoSession(key)
+  const browserTabs = state.browserTabs.filter((tab) => !dropped(tab))
+  const projectTerminalTabs = state.projectTerminalTabs.filter((tab) => !dropped(tab))
+  const closed = new Set([...state.browserTabs, ...state.projectTerminalTabs].filter(dropped).map((tab) => tab.id))
+  // A selection that showed a closed tab goes; the blank new chat's (`__standalone__`) shows a tab kept in every thread.
+  const reselect = (entries: Record<string, string>, tabs: ReadonlyArray<{ id: string; ownerThreadId: string | null }>) => {
+    const key = tabSelectionKey(owner)
+    if (!entries[key] || !closed.has(entries[key]!)) return entries
     const next = { ...entries }
-    delete next[threadId]
+    if (key === '__standalone__') next[key] = tabs.find((tab) => tab.ownerThreadId === null)?.id ?? ''
+    else delete next[key]
     return next
   }
-  // The blank new chat's tabs are selected under `__standalone__`, which may show a tab kept in every thread instead.
-  const closed = new Set(state.browserTabs.filter((tab) => tab.ownerThreadId === threadId).map((tab) => tab.id))
-  const blankShown = state.browserActiveTabByThread.__standalone__
-  const browserActiveTabByThread = threadId === BLANK_INCOGNITO_OWNER
-    ? (blankShown && closed.has(blankShown) ? { ...state.browserActiveTabByThread, __standalone__: browserTabs.find((tab) => tab.ownerThreadId === null)?.id ?? '' } : state.browserActiveTabByThread)
-    : dropSelection(state.browserActiveTabByThread)
+  const incognitoSessions = { ...state.incognitoSessions }
+  delete incognitoSessions[owner]
   return {
     ...(browserTabs.length !== state.browserTabs.length ? { browserTabs } : {}),
     ...(projectTerminalTabs.length !== state.projectTerminalTabs.length ? { projectTerminalTabs } : {}),
-    browserActiveTabByThread,
-    activeProjectTerminalTabByThread: threadId === BLANK_INCOGNITO_OWNER ? state.activeProjectTerminalTabByThread : dropSelection(state.activeProjectTerminalTabByThread)
+    browserActiveTabByThread: reselect(state.browserActiveTabByThread, browserTabs),
+    activeProjectTerminalTabByThread: reselect(state.activeProjectTerminalTabByThread, projectTerminalTabs),
+    incognitoSessions
   }
+}
+
+/** Has main clear an incognito session's cookies, storage and cache (`browser.clearIncognito`). */
+function clearIncognitoSession(key: string): void {
+  if (typeof window === 'undefined') return
+  void window.mousse?.browser?.clearIncognito?.(key)?.catch(() => undefined)
 }
 
 // An incognito chat deleted, or a new chat with Incognito on left unsent: what the store keeps under its key goes.

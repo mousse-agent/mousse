@@ -101,7 +101,7 @@ import { BrowserViewManager } from '../browser/BrowserViewManager'
 import type { AttachedBrowserHost } from '../browser/AttachedBrowserHost'
 import { DomainRpcError, domainObject, type TrustedProfileBinding } from '../../mms/protocol/domainRegistry'
 import { ipcFailure, type IpcFailure } from '../../shared/ipcFailure'
-import { clearedPartition } from '../../shared/browser/remoteTabs'
+import { clearedPartition, incognitoBrowserPartition, isIncognitoSessionKey } from '../../shared/browser/remoteTabs'
 import { ThreadActivityTracker } from '../data/ThreadActivityTracker'
 import { LOCAL_TTS_MODELS, type KokoroTtsModel, type ProviderSpeechRequest, type ProviderSpeechResult } from '../../shared/readAloud'
 import { SPEECH_HOST_METHODS, SPEECH_REMOTE_METHODS } from '../../shared/speechRelay'
@@ -682,7 +682,6 @@ export function registerGuiIpc(
     const input = domainObject(raw, ['localTabId', 'threadId'])
     browserHost(event).setTabOwner(event.sender, input.localTabId as string, input.threadId === null ? null : input.threadId as string)
   })
-  registerHandler('browser:incognito', async (event, on: unknown) => browserHost(event).setIncognito(event.sender, on as boolean))
   registerHandler('browser:bot-tab', async (event, raw: unknown) => {
     const input = domainObject(raw, ['localTabId', 'blank', 'kept'])
     await browserHost(event).setBotTab(event.sender, input.localTabId as string, { ...(input.blank === undefined ? {} : { blank: input.blank as boolean }), ...(input.kept === undefined ? {} : { kept: input.kept as boolean }) })
@@ -4891,18 +4890,25 @@ export function registerGuiIpc(
     return browserView.getState()
   })
   // A tab of a thread on another computer browses in that computer's session; the window names the computer (`node`).
-  const clearedSession = (node: unknown) => {
-    const partition = clearedPartition(boundBrowserProfile(), node)
-    if (!partition) throw new Error('Unknown computer for this browser tab')
+  // An incognito tab names its chat's own session (`incognitoKey`): clearing it never reaches the profile's.
+  const clearedSession = (node: unknown, incognitoKey?: unknown) => {
+    const partition = clearedPartition(boundBrowserProfile(), node, incognitoKey)
+    if (!partition) throw new Error('Unknown session for this browser tab')
     return session.fromPartition(partition)
   }
-  registerHandler('browser:clearCookies', async (_e, node?: unknown) => {
-    await clearedSession(node).clearStorageData({
+  registerHandler('browser:clearCookies', async (_e, node?: unknown, incognitoKey?: unknown) => {
+    await clearedSession(node, incognitoKey).clearStorageData({
       storages: ['cookies']
     })
   })
-  registerHandler('browser:clearCache', async (_e, node?: unknown) => {
-    await clearedSession(node).clearCache()
+  registerHandler('browser:clearCache', async (_e, node?: unknown, incognitoKey?: unknown) => {
+    await clearedSession(node, incognitoKey).clearCache()
+  })
+  // An incognito chat discarded or deleted: its own session's cookies, storage and cache go with it (issue #3164).
+  registerHandler('browser:clearIncognito', async (_e, key: unknown) => {
+    if (!isIncognitoSessionKey(key)) throw new Error('Unknown incognito session')
+    const incognito = session.fromPartition(incognitoBrowserPartition(boundBrowserProfile(), key))
+    await Promise.all([incognito.clearStorageData(), incognito.clearCache(), incognito.clearAuthCache()])
   })
   // A deleted bot's in-app browser data: the service names the partitions (never the page), each checked to be a bot
   // partition of this window's profile before anything is cleared; the folder goes at the next start.

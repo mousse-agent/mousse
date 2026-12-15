@@ -312,11 +312,14 @@ describe('AttachedBrowserHost tabs and the person using them', () => {
         }
         return { ok: true }
       }
-    }, { activityClock: clock, sleep: async (ms) => { sleeps.push(ms); clock.advance(ms) } })
+    }, { activityClock: clock, sleep: async (ms) => { sleeps.push(ms); clock.advance(ms) }, incognitoKeyOf: (guest) => incognitoGuests.get(guest.id) })
     const owner = new Contents(30, null, page('owner'))
     let nextId = 31
-    const tab = async (localTabId: string, threadId?: string, openRequestId?: string, agentOpened?: boolean) => {
+    /** The guests in an incognito chat's own session (`incognitoSessions.ts`), by guest id. */
+    const incognitoGuests = new Map<number, string>()
+    const tab = async (localTabId: string, threadId?: string, openRequestId?: string, agentOpened?: boolean, incognitoKey?: string) => {
       const guest = new Contents(nextId++, owner, page(localTabId))
+      if (incognitoKey) incognitoGuests.set(guest.id, incognitoKey)
       host.observeGuest(owner as never, guest as never)
       const { uiTabId } = await host.registerTab(owner as never, { localTabId, webContentsId: guest.id, ...(threadId ? { threadId } : {}), ...(openRequestId ? { openRequestId } : {}), ...(agentOpened ? { agentOpened } : {}) })
       return { guest, uiTabId }
@@ -410,7 +413,7 @@ describe('AttachedBrowserHost tabs and the person using them', () => {
     const { incognitoThreads } = await import('../src/main/incognitoThreads')
     incognitoThreads.note('prof_host', { id: 'thread_inc', incognito: true })
     const w = await window()
-    const own = await w.tab('local_inc', 'thread_inc')
+    const own = await w.tab('local_inc', 'thread_inc', undefined, undefined, 'thread_inc')
     const shared = await w.tab('local_shared')
     const refused = await w.invoke(shared.uiTabId, 'session.open', { uiTabId: shared.uiTabId, threadId: 'thread_inc' })
     expect(refused.error?.code).toBe('policy_denied')
@@ -422,26 +425,46 @@ describe('AttachedBrowserHost tabs and the person using them', () => {
     await w.host.shutdown()
   })
 
-  it('stops a page of a tab kept in every thread while the window shows an incognito chat, and has the chat open it in its own tab', async () => {
+  it('keeps every tab on its side of the incognito boundary: registering, moving and opening', async () => {
+    const { incognitoThreads } = await import('../src/main/incognitoThreads')
+    incognitoThreads.note('prof_host', { id: 'thread_inc', incognito: true })
+    incognitoThreads.note('prof_host', { id: 'thread_made', incognito: true })
     const w = await window()
-    const shared = await w.tab('local_shared')
-    const own = await w.tab('local_own', 'thread_host')
-    const navigate = (guest: Contents, url: string) => {
-      const event = { preventDefault: vi.fn() }
-      guest.emit('will-navigate', event, url)
-      return event.preventDefault
-    }
-    const commands = () => w.owner.sent.filter((event) => event.channel === 'browser:tab-command').map((event) => event.payload)
-    // An ordinary chat on screen: the kept tab goes where its page goes, as before.
-    expect(navigate(shared.guest, 'https://docs.example/next')).not.toHaveBeenCalled()
-    w.host.setIncognito(w.owner as never, true)
-    expect(navigate(shared.guest, 'https://bank.example/login')).toHaveBeenCalled()
-    expect(commands()).toEqual([{ kind: 'incognito-open', url: 'https://bank.example/login' }])
-    // A thread's own tab goes where its page goes.
-    expect(navigate(own.guest, 'https://bank.example/next')).not.toHaveBeenCalled()
-    w.host.setIncognito(w.owner as never, false)
-    expect(navigate(shared.guest, 'https://docs.example/again')).not.toHaveBeenCalled()
-    expect(commands()).toHaveLength(1)
+    // A tab in an incognito session is never kept in every thread; an ordinary tab is never an incognito chat's.
+    await expect(w.tab('local_free_inc', undefined, undefined, undefined, 'draft-1')).rejects.toThrow(/stays in its chat/)
+    await expect(w.tab('local_plain_in', 'thread_inc')).rejects.toThrow(/only its own browser tabs/)
+    const plain = await w.tab('local_plain', 'thread_host')
+    const own = await w.tab('local_own', 'thread_inc', undefined, undefined, 'thread_inc')
+    // Nothing moves across: an incognito tab not to every thread nor to an ordinary thread, an ordinary tab not in.
+    expect(() => w.host.setTabOwner(w.owner as never, 'local_own', null)).toThrow(/boundary/)
+    expect(() => w.host.setTabOwner(w.owner as never, 'local_own', 'thread_host')).toThrow(/boundary/)
+    expect(() => w.host.setTabOwner(w.owner as never, 'local_plain', 'thread_inc')).toThrow(/boundary/)
+    // An ordinary tab is kept in every thread, as before.
+    w.host.setTabOwner(w.owner as never, 'local_plain', null)
+    // Another thread's agent never opens an incognito tab.
+    const refused = await w.invoke(own.uiTabId, 'session.open', { uiTabId: own.uiTabId, threadId: 'thread_host' })
+    expect(refused.error?.code).toBe('policy_denied')
+    // A new chat's tab (in the new chat's session, owned by its empty thread) goes to the incognito chat its send makes,
+    // registered as it is, and that chat's agent may use it at once.
+    const drafted = await w.tab('local_drafted', 'thread_empty', undefined, undefined, 'draft-2')
+    w.host.setTabOwner(w.owner as never, 'local_drafted', 'thread_made')
+    const opened = await w.invoke(drafted.uiTabId, 'session.open', { uiTabId: drafted.uiTabId, threadId: 'thread_made' })
+    expect(opened.error).toBeUndefined()
+    expect(plain.uiTabId).toBeTruthy()
+    await w.host.shutdown()
+  })
+
+  it('checks the incognito boundary on every action of an agent, not only when it opens a tab', async () => {
+    const { incognitoThreads } = await import('../src/main/incognitoThreads')
+    const w = await window()
+    const plain = await w.tab('local_plain', 'thread_later')
+    const opened = await w.invoke(plain.uiTabId, 'session.open', { uiTabId: plain.uiTabId, threadId: 'thread_later' })
+    expect(opened.error).toBeUndefined()
+    const sessionId = (opened.result as { session: BrowserSessionRecord }).session.id
+    expect((await w.invoke(plain.uiTabId, 'tabs.list', { sessionId })).error).toBeUndefined()
+    // The thread turns out to be an incognito chat: its agent's next step on an ordinary tab is refused.
+    incognitoThreads.note('prof_host', { id: 'thread_later', incognito: true })
+    expect((await w.invoke(plain.uiTabId, 'tabs.list', { sessionId })).error?.code).toBe('policy_denied')
     await w.host.shutdown()
   })
 

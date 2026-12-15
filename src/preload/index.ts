@@ -1014,7 +1014,6 @@ const api = {
     resumeAgent: (localTabId) => invoke('browser:resume-agent', localTabId),
     reportActivity: (activity) => invoke('browser:user-activity', activity),
     setTabOwner: (input) => invoke('browser:tab-owner', input),
-    setIncognito: (on) => invoke('browser:incognito', on),
     setBotTab: (input) => invoke('browser:bot-tab', input),
     captureTab: (localTabId) => invoke('browser:capture-tab', localTabId),
     onState: (listener) => {
@@ -1040,8 +1039,11 @@ const api = {
     reload: (): Promise<BrowserState> => invoke('browser:reload'),
     getState: (): Promise<BrowserState> => invoke('browser:getState'),
     /** Clears the session of the tab's computer (`node`, for a tab of a thread on another computer), else this computer's. */
-    clearCookies: (node?: string): Promise<void> => invoke('browser:clearCookies', node),
-    clearCache: (node?: string): Promise<void> => invoke('browser:clearCache', node),
+    /** `incognitoKey`: an incognito tab's own session (`BrowserTabState.incognitoKey`), never the profile's. */
+    clearCookies: (node?: string, incognitoKey?: string): Promise<void> => invoke('browser:clearCookies', node, incognitoKey),
+    clearCache: (node?: string, incognitoKey?: string): Promise<void> => invoke('browser:clearCache', node, incognitoKey),
+    /** Clears an incognito chat's own session (cookies, storage, cache): its chat was discarded or deleted. */
+    clearIncognito: (key: string): Promise<void> => invoke('browser:clearIncognito', key),
     /** Erases the sign-ins and site data of the profile's deleted bots that the service still lists; how many went. */
     purgeDeletedBots: (): Promise<number> => invoke('browser:purgeDeletedBots'),
     setVisible: (visible: boolean): Promise<void> =>

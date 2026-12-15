@@ -3,12 +3,12 @@ import type { ComposerWorkspace } from './newThread'
 import { isIncognitoThread } from './incognitoIds'
 
 /**
- * Browser tabs of an incognito chat (issue #3164). A tab the person or the agent opens while an incognito chat, or a new
- * chat with Incognito on, is on screen is that chat's own: never a tab kept in every thread. The blank new chat has no
- * thread yet, so its tabs are owned by `BLANK_INCOGNITO_OWNER` until its send makes the chat, which takes them. Such
- * tabs are never saved and close when the chat is discarded or deleted (`appStore`). A tab kept in every thread may
- * still show there, but it does not take the chat's pages: a page it would open there opens in a tab of the chat's
- * instead, and what it shows is not noted for it meanwhile.
+ * Browser tabs of an incognito chat (issue #3164). A tab opened while an incognito chat, or a new chat with Incognito
+ * on, is on screen is that chat's own and browses in its own in-memory session (`BrowserTabState.incognitoKey`), never
+ * the profile's. The blank new chat has no thread yet, so its tabs are owned by `BLANK_INCOGNITO_OWNER` until its send
+ * makes the chat, which takes them and their session. While such a chat is on screen, the window's tabs kept in every
+ * thread are neither shown nor offered there. Its tabs are never saved and close, with their session cleared, when the
+ * chat is discarded or deleted (`appStore`).
  */
 
 /** The owner of the blank new chat's tabs while Incognito is on in it. */
@@ -18,6 +18,12 @@ interface ShownChat {
   activeThreadId: string | null
   threads: readonly Pick<Thread, 'id' | 'incognito'>[]
   composerWorkspaceDrafts: Readonly<Record<string, ComposerWorkspace | undefined>>
+}
+
+/** Whether tabs owned by `owner` are an incognito chat's (or a new chat's with Incognito on). */
+export function isIncognitoTabOwner(state: ShownChat, owner: string | null): owner is string {
+  if (!owner) return false
+  return owner === BLANK_INCOGNITO_OWNER || state.composerWorkspaceDrafts[owner]?.incognito === true || isIncognitoThread(owner, state.threads)
 }
 
 /** The owner of the tabs of the chat on screen when it is incognito (or a new chat with Incognito on); else null. */
@@ -31,9 +37,13 @@ export function browserTabOwner(state: ShownChat): string | null {
   return incognitoTabOwner(state) ?? state.activeThreadId
 }
 
-/** Whether a tab shows in the chat on screen (`activeThreadId`): its own, or one kept in every thread. */
-export function tabShownIn(tab: Pick<BrowserTabState, 'ownerThreadId'>, activeThreadId: string | null): boolean {
-  return tab.ownerThreadId === null || tab.ownerThreadId === (activeThreadId ?? BLANK_INCOGNITO_OWNER)
+/**
+ * Whether a tab shows in the chat on screen (`activeThreadId`): its own, or one kept in every thread, except in an
+ * incognito chat (`incognitoShown`), which shows only its own.
+ */
+export function tabShownIn(tab: Pick<BrowserTabState, 'ownerThreadId'>, activeThreadId: string | null, incognitoShown = false): boolean {
+  const own = activeThreadId ?? BLANK_INCOGNITO_OWNER
+  return tab.ownerThreadId === own || (!incognitoShown && tab.ownerThreadId === null)
 }
 
 /** The key of a tab owner's selected tab (`browserActiveTabByThread`): the blank new chat's is `__standalone__`. */

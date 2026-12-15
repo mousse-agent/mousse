@@ -27,11 +27,6 @@ export type InAppBrowserTabCommand =
    */
   | { kind: 'open'; openerLocalTabId: string; url: string; activate: boolean }
   | { kind: 'close'; localTabId: string }
-  /**
-   * A page of a tab kept in every thread went to `url` while the window shows an incognito chat: main stopped it there,
-   * and the chat opens it in a tab of its own (`setIncognito`).
-   */
-  | { kind: 'incognito-open'; url: string }
 
 /** A JPEG picture of an in-app tab, scaled down (`captureTab`). */
 export interface InAppBrowserThumbnail {
@@ -52,11 +47,7 @@ export interface InAppBrowserApi {
   reportActivity(activity: InAppBrowserActivity): Promise<void>
   /** The thread a tab belongs to changed (`null`: kept in every thread). */
   setTabOwner(input: { localTabId: string; threadId: string | null }): Promise<void>
-  /**
-   * Whether the window shows an incognito chat (issue #3164): a page of a tab kept in every thread then opens in a tab
-   * of that chat's instead of in place (`incognito-open`).
-   */
-  setIncognito?(on: boolean): Promise<void>
+
   /**
    * A bot's tab: whether it shows no page yet (`blank`), and whether its owner took it back from the bot (`kept`), so the
    * bot's runs choose among its tabs and leave a taken-back one alone.

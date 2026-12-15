@@ -55,6 +55,7 @@ import { startBrowserWindowPresence } from './browser/windowPresence'
 import { BROWSER_GUEST_FRAMES, prepareBrowserGuestSession } from './browser/browserGuestPreload'
 import { reducedChromeUserAgent } from '../shared/browser/chromeIdentity'
 import { drainBotPartitionPurges, markBotSession } from './browser/botPartitions'
+import { markIncognitoSession } from './browser/incognitoSessions'
 import { MOUSSE_BROWSER_PARTITION } from './browser/browserPolicy'
 import { routeWindowOpens } from './browser/windowOpen'
 import { answerProxyLogin, RemoteBrowserSessions, type BrowserProxyAccess } from './browser/remoteBrowserSessions'
@@ -556,6 +557,8 @@ function startGuiApp(): void {
       prepareBrowserGuestSession(guestSession)
       // A bot's own session: its tabs are bound to the bot's home thread from this, never from the page.
       if (chosen.botHomeThreadId) markBotSession(guestSession, chosen.botHomeThreadId)
+      // An incognito chat's own in-memory session: its tabs stay that chat's (issue #3164).
+      if (chosen.incognitoKey) markIncognitoSession(guestSession, chosen.incognitoKey)
       params.useragent = guestSession.getUserAgent()
     })
     browserOwner.webContents.on('did-attach-webview', (_event, guest) => {

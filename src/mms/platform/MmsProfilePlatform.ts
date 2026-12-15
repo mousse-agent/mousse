@@ -244,6 +244,7 @@ export class MmsProfilePlatform {
       admitManagedLaunch: this.browserConfig?.admitManagedLaunch,
       threadExists: (threadId) => Boolean(this.services.threads.getThread(threadId)),
       isBotHomeThread: (threadId) => this.services.isBotHomeThread?.(threadId) ?? false,
+      isIncognitoThread: (threadId) => this.services.threads.getThread(threadId)?.incognito === true,
       commandRouter: this.commandRouter,
       signInSecrets: vaultSignInSecrets(() => this.services.secretVault)
     })

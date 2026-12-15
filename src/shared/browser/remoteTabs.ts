@@ -16,6 +16,34 @@ function profilePartition(profileId: string): string {
 
 const REMOTE_INFIX = '-on-'
 
+/**
+ * An incognito chat's own browser session (issue #3164): in memory only (no `persist:`), one per chat (or per new chat
+ * with Incognito on, carried to the chat its send makes), so its cookies, storage and cache never reach another tab and
+ * go with it. `key` is the chat's id, or a draft's own key.
+ */
+const INCOGNITO_PREFIX = 'mousse-incognito-'
+const INCOGNITO_KEY = /^[A-Za-z0-9_-]{1,128}$/
+
+/** Whether `key` may name an incognito session (`incognitoBrowserPartition`). */
+export function isIncognitoSessionKey(key: unknown): key is string {
+  return typeof key === 'string' && INCOGNITO_KEY.test(key)
+}
+
+/** The in-memory partition of `profileId`'s incognito session `key`. */
+export function incognitoBrowserPartition(profileId: string, key: string): string {
+  const id = profileId.trim().toLowerCase() || 'browser'
+  return `${INCOGNITO_PREFIX}${id}--${key}`
+}
+
+/** The incognito session `partition` names for `profileId`, or undefined for any other partition. */
+export function incognitoPartitionKey(profileId: string, partition: unknown): string | undefined {
+  if (typeof partition !== 'string') return undefined
+  const prefix = incognitoBrowserPartition(profileId, '')
+  if (!partition.startsWith(prefix)) return undefined
+  const key = partition.slice(prefix.length)
+  return isIncognitoSessionKey(key) ? key : undefined
+}
+
 /** The partition of `profileId`'s tabs whose loopback is `node`'s. */
 export function remoteBrowserPartition(profileId: string, node: string): string {
   return `${profilePartition(profileId)}${REMOTE_INFIX}${node}`
@@ -39,7 +67,12 @@ export function remotePartitionNode(profileId: string, partition: unknown): stri
 export function guestPartition(
   boundProfile: string,
   requested: unknown
-): { partition: string; node?: string; botHomeThreadId?: string } | undefined {
+): { partition: string; node?: string; botHomeThreadId?: string; incognitoKey?: string } | undefined {
+  // An incognito chat's own in-memory session: only a valid one of this profile; any other that looks like one is
+  // refused, never widened to the profile's own session, which is saved.
+  const incognitoKey = incognitoPartitionKey(boundProfile, requested)
+  if (incognitoKey) return { partition: requested as string, incognitoKey }
+  if (typeof requested === 'string' && requested.startsWith(INCOGNITO_PREFIX)) return undefined
   // A bot's own session: only a valid one of this profile; a malformed or another profile's is refused, never widened
   // to the profile's own session, where the owner's sign-ins are.
   const botHomeThreadId = botPartitionHomeThread(boundProfile, requested)
@@ -64,8 +97,10 @@ export function tabLoopbackNode(tab: { ownerThreadId?: string | null; local?: bo
 /** The partition a tab's page loads in. */
 export function browserTabPartition(
   profileId: string,
-  tab: { ownerThreadId?: string | null; local?: boolean; bot?: boolean }
+  tab: { ownerThreadId?: string | null; local?: boolean; bot?: boolean; incognitoKey?: string }
 ): string {
+  // A tab made in an incognito chat browses in that chat's own in-memory session.
+  if (tab.incognitoKey) return incognitoBrowserPartition(profileId, tab.incognitoKey)
   // A bot's tab loads only in that bot's partition: a malformed one names a bot partition main refuses, never the
   // profile's own session, where the owner's sign-ins are.
   if (tab.bot) return (tab.ownerThreadId ? botBrowserPartition(profileId, tab.ownerThreadId) : undefined) ?? `${profilePartition(profileId)}-bot-invalid`
@@ -78,7 +113,9 @@ export function browserTabPartition(
  * `node`'s, else the profile's own. Undefined when `node` is given but is not a node id, so a window can only name a
  * session Mousse makes for its own profile.
  */
-export function clearedPartition(profileId: string, node: unknown): string | undefined {
+export function clearedPartition(profileId: string, node: unknown, incognitoKey?: unknown): string | undefined {
+  // An incognito tab's own session, never the profile's.
+  if (incognitoKey !== undefined) return isIncognitoSessionKey(incognitoKey) ? incognitoBrowserPartition(profileId, incognitoKey) : undefined
   if (node === undefined) return profilePartition(profileId)
   return isId('node', node) ? remoteBrowserPartition(profileId, node) : undefined
 }

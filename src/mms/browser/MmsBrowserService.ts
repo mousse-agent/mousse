@@ -94,6 +94,11 @@ export interface MmsBrowserServiceOptions {
   threadExists: (threadId: string) => boolean
   /** The thread is a bot's home thread: its runs use only tabs in that bot's own session, never a free owner tab. */
   isBotHomeThread?: (threadId: string) => boolean
+  /**
+   * The thread is an incognito chat, or of one (issue #3164): its runs use only its own tabs (in its own session), never
+   * a tab kept in every thread.
+   */
+  isIncognitoThread?: (threadId: string) => boolean
   commandRouter?: AttachedCommandDispatchPort
   /** Saved sign-in passwords a bot's `fill` may name (`BrowserSignInSecrets`). */
   signInSecrets?: BrowserSignInSecrets
@@ -509,8 +514,8 @@ export class MmsBrowserService {
   }
 
   selectedTarget(threadId: string, options: { borrow?: boolean } = {}): BrowserSelectedTarget | undefined {
-    // A bot never borrows: its runs use only tabs in its own session.
-    if (this.isBotHome(threadId)) options = { ...options, borrow: false }
+    // A bot never borrows: its runs use only tabs in its own session. Nor does an incognito chat (issue #3164).
+    if (this.isBotHome(threadId) || this.options.isIncognitoThread?.(threadId)) options = { ...options, borrow: false }
     let uiTabId = this.selectedByThread.get(threadId)
     // A run that may not borrow never inherits a shared tab another run of its thread borrowed: it needs the thread's own.
     const cached = uiTabId ? this.liveByUiTab(uiTabId) : undefined

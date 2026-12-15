@@ -2875,6 +2875,12 @@ export interface BrowserTabState {
   agentOpened?: true
   /** The tab whose page opened this one as a new tab (`target=_blank`, `window.open(url)`): closing this one shows it. */
   openerTabId?: string
+  /**
+   * Made in an incognito chat, or a new chat with Incognito on (issue #3164): the key of that chat's own in-memory session
+   * (`incognitoBrowserPartition`). Such a tab is never saved, never kept in every thread, moves with the chat its new
+   * chat's send makes, and closes with the chat.
+   */
+  incognitoKey?: string
 }
 
 export interface BrowserState {
@@ -2911,5 +2917,7 @@ export interface ProjectTerminalTab {
    * shows it but did not start it: closing the tab here leaves it running there.
    */
   attached?: true
+  /** Opened in an incognito chat, or a new chat with Incognito on (issue #3164): never saved, and goes with the chat. */
+  incognito?: true
 }
 export type { PlatformRequestApi, PlatformRequestErrorShape, PlatformRequestMethod, PlatformResponse } from './platform'

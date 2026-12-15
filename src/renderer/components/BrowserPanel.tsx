@@ -45,8 +45,7 @@ import { browserTabPartition, tabLoopbackNode } from '../../shared/browser/remot
 import { BOT_TAB_REGISTER_WAIT_MS, botBrowserTabs, botTabFacts, botTabRequestAnswer, type BotBrowserScope } from '../lib/botNativeBrowser'
 import { BotTabHandover } from './bots/BotTabHandover'
 import type { WatchedBrowserFullScreen } from './browser/WatchedBrowserPane'
-import { tabShownIn } from '../lib/incognitoTabs'
-import { openIncognitoPage } from '../lib/surfaces'
+import { BLANK_INCOGNITO_OWNER, incognitoTabOwner, tabShownIn } from '../lib/incognitoTabs'
 
 const BLANK_URL = 'about:blank'
 
@@ -509,9 +508,11 @@ function ProfileBrowserPanel({ profileId, active, botBrowser, fullScreen }: { pr
   const menuButtonRef = useRef<HTMLButtonElement>(null)
   const menuRef = useRef<HTMLDivElement>(null)
   const key = activeThreadId ?? '__standalone__'
+  // An incognito chat shows only its own tabs, never one kept in every thread.
+  const incognitoShown = useAppStore((s) => !forBot && Boolean(incognitoTabOwner(s)))
   const visibleTabs = useMemo(
-    () => forBot ? botBrowserTabs(tabs, activeThreadId!) : tabs.filter((tab) => tabShownIn(tab, activeThreadId)),
-    [activeThreadId, forBot, tabs]
+    () => forBot ? botBrowserTabs(tabs, activeThreadId!) : tabs.filter((tab) => tabShownIn(tab, activeThreadId, incognitoShown)),
+    [activeThreadId, forBot, tabs, incognitoShown]
   )
   const hasVisibleTabs = visibleTabs.length > 0
   const requestedActiveId = activeByThread[key]
@@ -542,7 +543,7 @@ function ProfileBrowserPanel({ profileId, active, botBrowser, fullScreen }: { pr
   const [notice, setNotice] = useState<BrowserNoticeState | null>(null)
   // The tab's computer (`node`, undefined for this computer's session) as the confirmation opened: an agent may open
   // another tab while it is asked, and confirming still clears the session the person saw.
-  const [confirmClearCookies, setConfirmClearCookies] = useState<{ node?: string } | null>(null)
+  const [confirmClearCookies, setConfirmClearCookies] = useState<{ node?: string; incognitoKey?: string } | null>(null)
   const setBrowserError = useCallback((error: unknown) => setNotice({ kind: 'error', text: browserErrorMessage(error) }), [])
   const activeControl = activeTab ? controlByTab[activeTab.id] : undefined
   const activity = browserTabActivity(activeControl)
@@ -606,11 +607,6 @@ function ProfileBrowserPanel({ profileId, active, botBrowser, fullScreen }: { pr
     const store = useAppStore.getState()
     if (command.kind === 'close') {
       if (store.browserTabs.some((tab) => tab.id === command.localTabId)) store.closeBrowserTab(command.localTabId)
-      return
-    }
-    // A page of a tab kept in every thread, stopped by main while an incognito chat shows: the chat's own tab opens it.
-    if (command.kind === 'incognito-open') {
-      openIncognitoPage(command.url)
       return
     }
     // A page opened a new tab: next to its own, in its thread and session; never an agent's tab.
@@ -779,7 +775,8 @@ function ProfileBrowserPanel({ profileId, active, botBrowser, fullScreen }: { pr
       // A tab of a thread of another computer is no agent's here: one whose localhost is that computer's browses in its
       // session, and this computer's own tab there ("Local browser") browses as any tab does. Neither is registered,
       // since a tab registered with no thread would be free for any agent here to take.
-      if (!registrations.current.has(id) && !(tab && isPrivateBrowserTab(tab))) {
+      // The blank new chat's incognito tab has no chat yet: it registers once its send gives it one (below).
+      if (!registrations.current.has(id) && !(tab && isPrivateBrowserTab(tab)) && tab?.ownerThreadId !== BLANK_INCOGNITO_OWNER) {
         // A thread's own tab is offered only to that thread's agent, so it never drives a tab hidden from its thread.
         const threadId = tab?.ownerThreadId
         const openRequestId = openRequests.current.get(id)
@@ -812,6 +809,15 @@ function ProfileBrowserPanel({ profileId, active, botBrowser, fullScreen }: { pr
       for (const [threadId, tabId] of reportedFront.current) if (tabId === id) reportedFront.current.delete(threadId)
     }
   }, [reportFront, reportBotTab, setBrowserError])
+  // A blank new chat's incognito tab registers once its send gives it a chat (`moveOwnedBrowserTabs`), loaded as it is,
+  // so that chat's agent can use it without a reload.
+  useEffect(() => {
+    for (const tab of tabs) {
+      if (!tab.incognitoKey || tab.ownerThreadId === BLANK_INCOGNITO_OWNER || registrations.current.has(tab.id)) continue
+      const webview = webviews.current.get(tab.id)
+      if (webview) registerWebview(tab.id, webview)
+    }
+  }, [tabs, registerWebview])
   const handleMedia = useCallback((id: string, playing: boolean) => {
     setMediaTabs((previous) => {
       if (previous.has(id) === playing) return previous
@@ -887,8 +893,6 @@ function ProfileBrowserPanel({ profileId, active, botBrowser, fullScreen }: { pr
     const url = normalizeUrl(inputUrl)
     editingAddress.current = false
     setNotice(null)
-    // A tab kept in every thread does not take an incognito chat's pages: the address opens in the chat's own tab.
-    if (activeTab.ownerThreadId === null && !activeTab.local && !activeTab.bot && openIncognitoPage(url)) return
     const navigation = withWebview(webview, (wv) => wv.loadURL(url), undefined)
     void navigation?.catch((error: unknown) => {
       // A newer navigation or a redirect can intentionally cancel this load.
@@ -959,11 +963,13 @@ function ProfileBrowserPanel({ profileId, active, botBrowser, fullScreen }: { pr
 
   // A tab of a thread on another computer has its own session: clear that one (`node`), not this computer's.
   const activeTabNode = () => (activeTab ? tabLoopbackNode(activeTab) : undefined)
-  const clearBrowserData = async (what: 'cookies' | 'cache', node: string | undefined) => {
+  // An incognito tab clears its chat's own session (`incognitoKey`), never the profile's.
+  const clearBrowserData = async (what: 'cookies' | 'cache', node: string | undefined, incognitoKey?: string) => {
     setNotice(null)
     try {
-      if (what === 'cookies') await window.mousse.browser.clearCookies(node)
-      else await window.mousse.browser.clearCache(node)
+      const own = incognitoKey ? [incognitoKey] as const : [] as const
+      if (what === 'cookies') await window.mousse.browser.clearCookies(node, ...own)
+      else await window.mousse.browser.clearCache(node, ...own)
       setNotice({ kind: 'done', text: what === 'cookies' ? 'Cookies cleared' : 'Cache cleared' })
     } catch (error) {
       setNotice({ kind: 'error', text: `Couldn’t clear ${what}`, detail: browserErrorMessage(error) })
@@ -1039,17 +1045,18 @@ function ProfileBrowserPanel({ profileId, active, botBrowser, fullScreen }: { pr
                     <div className="browser-menu-zoom"><span>Zoom</span><button type="button" aria-label="Zoom out" title="Zoom out" onClick={() => changeZoom(-0.1)}><Minus size={14} aria-hidden="true" /></button><span>{Math.round(activeTab.zoomFactor * 100)}%</span><button type="button" aria-label="Zoom in" title="Zoom in" onClick={() => changeZoom(0.1)}><Plus size={14} aria-hidden="true" /></button></div>
                     {/* This computer's tab in a thread of another computer stays in that thread, private to it. */}
                     {/* A bot's tab stays the bot's: main refuses to share it with other threads. */}
-                    {!isPrivateBrowserTab(activeTab) && !activeTab.bot && !forBot && <button type="button" role="menuitemcheckbox" aria-checked={activeTab.ownerThreadId === null} onClick={() => { updateTab(activeTab.id, { ownerThreadId: activeTab.ownerThreadId === null ? activeThreadId : null }); setMenuOpen(false) }}>
+                    {/* An incognito chat's tab stays in that chat: it is never kept in every thread. */}
+                    {!isPrivateBrowserTab(activeTab) && !activeTab.bot && !activeTab.incognitoKey && !forBot && <button type="button" role="menuitemcheckbox" aria-checked={activeTab.ownerThreadId === null} onClick={() => { updateTab(activeTab.id, { ownerThreadId: activeTab.ownerThreadId === null ? activeThreadId : null }); setMenuOpen(false) }}>
                       <span className="browser-menu-label"><BrowserTab size={14} />Keep tab in every thread</span>{activeTab.ownerThreadId === null && <Check size={14} />}
                     </button>}
                     {/* Clearing reaches the profile's session (or a thread computer's), never a bot's partition: a bot's tab
                         offers neither, so clearing never signs the owner out while the bot stays signed in. */}
                     {!activeTab.bot && <>
                     <div className="browser-menu-separator" />
-                    <button type="button" role="menuitem" onClick={() => { setMenuOpen(false); setConfirmClearCookies({ node: activeTabNode() }) }}>
+                    <button type="button" role="menuitem" onClick={() => { setMenuOpen(false); setConfirmClearCookies({ node: activeTabNode(), incognitoKey: activeTab.incognitoKey }) }}>
                       <span className="browser-menu-label"><Cookie size={14} />Clear cookies…</span>
                     </button>
-                    <button type="button" role="menuitem" onClick={() => { setMenuOpen(false); void clearBrowserData('cache', activeTabNode()) }}>
+                    <button type="button" role="menuitem" onClick={() => { setMenuOpen(false); void clearBrowserData('cache', activeTabNode(), activeTab.incognitoKey) }}>
                       <span className="browser-menu-label"><Clean size={14} />Clear cache</span>
                     </button>
                     </>}
@@ -1114,7 +1121,7 @@ function ProfileBrowserPanel({ profileId, active, botBrowser, fullScreen }: { pr
           <ClearCookiesDialog
             open
             onCancel={() => setConfirmClearCookies(null)}
-            onConfirm={() => { setConfirmClearCookies(null); void clearBrowserData('cookies', confirmClearCookies.node) }}
+            onConfirm={() => { setConfirmClearCookies(null); void clearBrowserData('cookies', confirmClearCookies.node, confirmClearCookies.incognitoKey) }}
           />
         </FloatingPortal>
       )}
