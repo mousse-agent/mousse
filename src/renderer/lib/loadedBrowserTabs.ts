@@ -71,12 +71,14 @@ export interface RenderedBrowserTab<T> {
  * The tabs whose pages are drawn, in a fixed order: the loaded tabs, and for `graceMs` each tab that stopped being
  * loaded or closed (with the last state it had). A tab drawn before keeps its place, and a new one comes last, so no
  * page moves in the document (moving a `<webview>` reloads it). `nextExpiry`: when the next grace ends, to draw again then.
+ * A tab `goesAtOnce` names gets no grace: an incognito chat's closed tab, whose session main is clearing.
  */
 export function nextRenderedBrowserTabs<T extends { readonly id: string }>(
   previous: readonly RenderedBrowserTab<T>[],
   loadedTabs: readonly T[],
   now: number,
-  graceMs = BROWSER_TAB_UNLOAD_GRACE_MS
+  graceMs = BROWSER_TAB_UNLOAD_GRACE_MS,
+  goesAtOnce?: (tab: T) => boolean
 ): { rendered: RenderedBrowserTab<T>[]; nextExpiry?: number } {
   const loadedById = new Map(loadedTabs.map((tab) => [tab.id, tab]))
   const rendered: RenderedBrowserTab<T>[] = []
@@ -88,6 +90,7 @@ export function nextRenderedBrowserTabs<T extends { readonly id: string }>(
       loadedById.delete(tab.id)
       continue
     }
+    if (goesAtOnce?.(entry.tab)) continue
     const leftAt = entry.leftAt ?? now
     const expiry = leftAt + graceMs
     if (expiry <= now) continue

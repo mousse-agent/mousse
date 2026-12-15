@@ -1,5 +1,7 @@
 import { ipcErrorLine } from './errorText'
+import { isIncognitoDraftKey } from '../../shared/incognitoChats'
 import { isInlineCandidate } from './attachmentPreparation'
+import { onIncognitoGone } from './incognitoIds'
 
 /** What a thread's composer says when a message is longer than a thread takes. */
 export const MESSAGE_TOO_LONG = 'This message is too long to send. Shorten it, or paste the long text so it goes as a file.'
@@ -81,20 +83,91 @@ export function discardComposerCopies(files: readonly ComposerFile[], threadId: 
  * again at send; a failed one is asked again.
  */
 const staged = new WeakMap<File, Map<string, Promise<string>>>()
+/**
+ * The paths asked for each draft (`''` is the blank new chat): a chat made from it takes them into its own folder
+ * (`adoptStagedFiles`), and an incognito draft left unsent removes them (`discardStagedFiles`).
+ */
+const stagedByDraft = new Map<string, Set<Promise<string>>>()
+/** Paths moved or removed since they were asked: a file asked again is staged again. */
+const retired = new WeakSet<Promise<string>>()
 
 function stagedPath(file: File, threadId: string | null): Promise<string> {
   const byThread = staged.get(file) ?? new Map<string, Promise<string>>()
   staged.set(file, byThread)
   const key = threadId ?? ''
   let path = byThread.get(key)
-  if (!path) {
+  if (!path || retired.has(path)) {
     const stage = window.mousse.threads.attachmentPath as (file: File, threadId?: string | null) => Promise<string>
-    path = stage(file, threadId)
-    byThread.set(key, path)
-    path.catch(() => { if (byThread.get(key) === path) byThread.delete(key) })
+    // A new incognito chat has no thread yet: its files are written where the blank composer's are, kept by its own key.
+    const asked = stage(file, isIncognitoDraftKey(threadId) ? null : threadId)
+    path = asked
+    byThread.set(key, asked)
+    const forDraft = stagedByDraft.get(key) ?? new Set<Promise<string>>()
+    stagedByDraft.set(key, forDraft.add(asked))
+    asked.catch(() => {
+      if (byThread.get(key) === asked) byThread.delete(key)
+      forDraft.delete(asked)
+    })
   }
   return path
 }
+
+/** The paths asked for a draft, taken from the registry; the files they name are the caller's to move or remove. */
+async function takeDraftPaths(threadId: string | null | undefined): Promise<string[]> {
+  const key = threadId ?? ''
+  const asked = stagedByDraft.get(key)
+  stagedByDraft.delete(key)
+  if (!asked?.size) return []
+  for (const path of asked) retired.add(path)
+  const settled = await Promise.allSettled(asked)
+  return settled.flatMap((result) => (result.status === 'fulfilled' ? [result.value] : []))
+}
+
+/**
+ * A chat made on send from a draft (the blank new chat, or an empty thread of another id): the files staged for that
+ * draft move to the chat's own folder, which goes with the chat (an incognito chat's delete removes only that folder,
+ * issue #3164). Answers the old path → new path of each file moved, for the message to name.
+ */
+export async function adoptStagedFiles(from: string | null | undefined, threadId: string): Promise<Map<string, string>> {
+  const moved = new Map<string, string>()
+  if ((from ?? '') === threadId) return moved
+  const move = window.mousse?.threads?.moveStagedFiles as ((paths: string[], threadId: string) => Promise<string[]>) | undefined
+  if (typeof move !== 'function' || !stagedByDraft.get(from ?? '')?.size) return moved
+  const paths = await takeDraftPaths(from)
+  if (!paths.length) return moved
+  const now = await move(paths, threadId).catch(() => paths)
+  const left: string[] = []
+  paths.forEach((path, index) => {
+    const after = now[index]
+    if (after && after !== path) moved.set(path, after)
+    else left.push(path)
+  })
+  // A file that could not be moved stays where it was: it is the chat's from now on, so the chat's discard removes it
+  // (`discardStagedFiles`, when an incognito chat goes).
+  if (left.length) {
+    const forChat = stagedByDraft.get(threadId) ?? new Set<Promise<string>>()
+    for (const path of left) forChat.add(Promise.resolve(path))
+    stagedByDraft.set(threadId, forChat)
+  }
+  return moved
+}
+
+/** `text` naming each moved file where it is now (an `[Attached files: name (path)]` entry). */
+export function withMovedFilePaths(text: string, moved: ReadonlyMap<string, string>): string {
+  let out = text
+  for (const [from, to] of moved) out = out.split(` (${from})`).join(` (${to})`)
+  return out
+}
+
+/** An incognito draft thrown away unsent, or an incognito chat deleted: the files staged for it are removed at once. */
+export function discardStagedFiles(threadId: string | null | undefined): void {
+  const discard = window.mousse?.threads?.discardStagedFiles as ((paths: string[]) => Promise<void>) | undefined
+  if (typeof discard !== 'function' || !stagedByDraft.get(threadId ?? '')?.size) return
+  void takeDraftPaths(threadId).then((paths) => (paths.length ? discard(paths) : undefined)).catch(() => undefined)
+}
+
+// What is kept for an incognito chat, or a new chat with Incognito on, goes (`incognitoGone`): its staged files too.
+onIncognitoGone((key) => discardStagedFiles(key))
 
 /**
  * Writes the attached images that have no path of their own (pasted ones) to temporary files as they are attached,

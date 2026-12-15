@@ -1039,8 +1039,11 @@ const api = {
     reload: (): Promise<BrowserState> => invoke('browser:reload'),
     getState: (): Promise<BrowserState> => invoke('browser:getState'),
     /** Clears the session of the tab's computer (`node`, for a tab of a thread on another computer), else this computer's. */
-    clearCookies: (node?: string): Promise<void> => invoke('browser:clearCookies', node),
-    clearCache: (node?: string): Promise<void> => invoke('browser:clearCache', node),
+    /** `incognitoKey`: an incognito tab's own session (`BrowserTabState.incognitoKey`), never the profile's. */
+    clearCookies: (node?: string, incognitoKey?: string): Promise<void> => invoke('browser:clearCookies', node, incognitoKey),
+    clearCache: (node?: string, incognitoKey?: string): Promise<void> => invoke('browser:clearCache', node, incognitoKey),
+    /** Clears an incognito chat's own session (cookies, storage, cache): its chat was discarded or deleted. */
+    discardIncognito: (keys: string[]): Promise<void> => invoke('browser:discardIncognito', keys),
     /** Erases the sign-ins and site data of the profile's deleted bots that the service still lists; how many went. */
     purgeDeletedBots: (): Promise<number> => invoke('browser:purgeDeletedBots'),
     setVisible: (visible: boolean): Promise<void> =>
@@ -1340,6 +1343,10 @@ const api = {
     },
     /** Removes a copy `attachmentPath` kept, for a message that was certainly not sent. False for any other file. */
     discardAttachmentCopy: (path: string): Promise<boolean> => invoke('attachments:discard', path) as Promise<boolean>,
+    /** Moves files staged before a chat had an id into its folder; each path where its file is now, in order. */
+    moveStagedFiles: (paths: string[], threadId: string): Promise<string[]> => invoke('attachments:moveStaged', paths, threadId) as Promise<string[]>,
+    /** Removes files staged for a draft thrown away unsent. Any path that is not a staged file is left alone. */
+    discardStagedFiles: (paths: string[]): Promise<void> => invoke('attachments:discardStaged', paths) as Promise<void>,
     initialize: (): Promise<void> => invoke('threads:initialize'),
     list: (): Promise<Thread[]> => invoke('threads:list'),
     listAll: (): Promise<Thread[]> => invoke('threads:listAll'),
@@ -1356,13 +1363,20 @@ const api = {
      * `opts.model` and `opts.permissionMode`: what the composer shows, so the thread is made with them.
      * `opts.started` lists it in the sidebar at once, for a chat created to send a message (ignored with `node`).
      */
-    create: (name?: string, projectId?: string, opts?: { worktreeEnabled?: boolean; node?: string; localOnly?: boolean; incognito?: boolean; answeredAs?: ThreadAnsweredAsInput; expiresAt?: string; expiryStopsRun?: boolean; baseBranch?: string; started?: boolean; prepare?: boolean; rememberedChoices?: boolean; model?: { instanceId?: string; llmProvider: string; model: string; effort?: string }; permissionMode?: PermissionMode; picked?: Array<'model' | 'permissionMode' | 'worktreeEnabled'> }): Promise<Thread> =>
+    create: (name?: string, projectId?: string, opts?: { worktreeEnabled?: boolean; node?: string; localOnly?: boolean; incognito?: boolean; incognitoDraft?: string; answeredAs?: ThreadAnsweredAsInput; expiresAt?: string; expiryStopsRun?: boolean; baseBranch?: string; started?: boolean; prepare?: boolean; rememberedChoices?: boolean; model?: { instanceId?: string; llmProvider: string; model: string; effort?: string }; permissionMode?: PermissionMode; picked?: Array<'model' | 'permissionMode' | 'worktreeEnabled'> }): Promise<Thread> =>
       invoke('threads:create', name, projectId, opts),
-    createAndSelect: (name?: string, projectId?: string, opts?: { worktreeEnabled?: boolean; node?: string; localOnly?: boolean; incognito?: boolean; answeredAs?: ThreadAnsweredAsInput; expiresAt?: string; expiryStopsRun?: boolean; baseBranch?: string; rememberedChoices?: boolean; model?: { instanceId?: string; llmProvider: string; model: string; effort?: string }; permissionMode?: PermissionMode; picked?: Array<'model' | 'permissionMode' | 'worktreeEnabled'> }): Promise<Thread> =>
+    createAndSelect: (name?: string, projectId?: string, opts?: { worktreeEnabled?: boolean; node?: string; localOnly?: boolean; incognito?: boolean; incognitoDraft?: string; answeredAs?: ThreadAnsweredAsInput; expiresAt?: string; expiryStopsRun?: boolean; baseBranch?: string; rememberedChoices?: boolean; model?: { instanceId?: string; llmProvider: string; model: string; effort?: string }; permissionMode?: PermissionMode; picked?: Array<'model' | 'permissionMode' | 'worktreeEnabled'> }): Promise<Thread> =>
       invoke('threads:createAndSelect', name, projectId, opts),
     select: (threadId: string): Promise<void> => invoke('threads:select', threadId),
     /** The window shows the blank new-chat composer: it lets go of the thread it showed. */
     showNone: (): Promise<void> => invoke('threads:showNone'),
+    /** Whether this window's service makes incognito chats (`INCOGNITO_THREADS_CAPABILITY`). */
+    incognitoSupported: (): Promise<boolean> => invoke('threads:incognitoSupported'),
+    /**
+     * Undo of a left incognito chat: takes it back before it is shown again, which cancels its delete. `deleted`: its
+     * delete had begun, and it is gone.
+     */
+    reopen: (threadId: string): Promise<{ deleted: boolean }> => invoke('threads:reopen', threadId),
     /** A page of the messages before `before` of a long thread of another computer. */
     loadEarlier: (threadId: string, before: string): Promise<{ messages: ChatMessage[]; earlier?: { before: string; count: number } }> =>
       invoke('threads:loadEarlier', threadId, before),

@@ -32,6 +32,21 @@ export function pushVisit(history: ThreadHistory, threadId: string, limit = THRE
 }
 
 /**
+ * The history without the entries of `ids` (an incognito chat left, which is deleted). The window stays on the entry it
+ * was on, or, when that one goes, on the nearest one before it.
+ */
+export function withoutEntries(history: ThreadHistory, ids: ReadonlySet<string>): ThreadHistory {
+  if (!history.entries.some((entry) => ids.has(entry))) return history
+  const entries: string[] = []
+  let index = -1
+  history.entries.forEach((entry, at) => {
+    if (!ids.has(entry)) entries.push(entry)
+    if (at === history.index) index = entries.length - 1
+  })
+  return { entries, index }
+}
+
+/**
  * The index one step back (`-1`) or forward (`1`) that can still be opened, or null. Threads that were
  * deleted, archived or never started since are skipped, and so is the one the window is on.
  */
@@ -68,6 +83,8 @@ export function openableThread(thread: Pick<Thread, 'archivedAt' | 'startedAt' |
 interface ThreadHistoryState extends ThreadHistory {
   /** Records a thread the window opened. */
   visit(threadId: string): void
+  /** Drops the entries of threads that cannot be opened again (`withoutEntries`). */
+  forget(ids: ReadonlySet<string>): void
   /** Forgets everything, as when the window switches profile. */
   reset(): void
 }
@@ -75,6 +92,7 @@ interface ThreadHistoryState extends ThreadHistory {
 export const useThreadHistoryStore = create<ThreadHistoryState>((set) => ({
   ...EMPTY_THREAD_HISTORY,
   visit: (threadId) => set((state) => pushVisit(state, threadId)),
+  forget: (ids) => set((state) => withoutEntries(state, ids)),
   reset: () => set(EMPTY_THREAD_HISTORY)
 }))
 

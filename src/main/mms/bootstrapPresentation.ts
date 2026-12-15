@@ -21,7 +21,7 @@ export async function bootstrapPresentation(
   const isCurrent = opts?.isCurrent ?? (() => true)
   const initialActiveId = presentation.getActiveThreadId()
   const [threadsRes, projectsRes] = await Promise.all([
-    guiMms.request<{ threads: Pick<Thread, 'id' | 'archivedAt' | 'name' | 'lineage'>[] }>('threads.list'),
+    guiMms.request<{ threads: Pick<Thread, 'id' | 'archivedAt' | 'name' | 'lineage' | 'incognito'>[] }>('threads.list'),
     guiMms.request<{ projects: unknown[] }>('projects.list')
   ])
   if (!isCurrent()) return
@@ -32,8 +32,9 @@ export async function bootstrapPresentation(
   const usable = threadsRes.threads.filter((t) => !t.archivedAt)
   if (activeId === initialActiveId && activeId && !usable.some((t) => t.id === activeId)) activeId = null
   if (!activeId) {
-    // Startup never opens a subagent: it sits under its parent, which is what the sidebar lists.
-    const selectable = visibleThreads(usable, threadsRes.threads)
+    // Startup never opens a subagent: it sits under its parent, which is what the sidebar lists. Nor an incognito chat,
+    // which is deleted once no window shows it (one left over from a crash waits for the service's startup pass).
+    const selectable = visibleThreads(usable, threadsRes.threads).filter((t) => t.incognito !== true)
     const preferred = opts?.preferThreadId ? selectable.find((t) => t.id === opts.preferThreadId) : undefined
     if (selectable.length > 0) {
       activeId = (preferred ?? selectable[0]).id

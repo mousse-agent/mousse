@@ -14,6 +14,7 @@ import { parseRef } from '../../shared/ref'
 import { readUnlistedThread } from '../lib/unlistedThreads'
 import { selectOrSettle, selectThread } from '../lib/threadActions'
 import { showToast } from '../components/ui/Toast'
+import { browserTabOwner } from '../lib/incognitoTabs'
 
 const UNSAFE_SCHEME = /^(?:javascript|data|vbscript|blob):/i
 
@@ -174,7 +175,8 @@ export function routeLink(href: string, context?: { threadId?: string; projectId
       openViewedPullRequest(node && linkThreadId ? { ...pullRequest, threadId: linkThreadId } : pullRequest)
       return true
     }
-    const tabId = store.addBrowserTab(store.activeThreadId)
+    // In an incognito chat, its own tab (`browserTabOwner`).
+    const tabId = store.addBrowserTab(browserTabOwner(store))
     store.updateBrowserTab(tabId, { url: route.url, title: route.url })
     store.setActiveBrowserTab(store.activeThreadId, tabId)
     store.openSurfaceKind('browser')

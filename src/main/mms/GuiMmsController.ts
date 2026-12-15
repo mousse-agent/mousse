@@ -54,7 +54,7 @@ import {
 } from '../../mms/ownership/MmsOwnerLease'
 import { HELLO_TIMEOUT_CODE, HELLO_TIMEOUT_MS, LocalMmsClient } from '../../mms/protocol/client'
 import { MESSAGE_APPEND_CAPABILITY } from '../../mms/protocol/messageAppend'
-import { FIRST_SEND_BINDING_CAPABILITY, MMS_TRANSCRIPT_NEWEST_MESSAGES, PARTIAL_MESSAGES_CAPABILITY, THREAD_ROWS_CAPABILITY, type ProtocolEvent, type ProtocolHelloOk } from '../../mms/protocol/types'
+import { FIRST_SEND_BINDING_CAPABILITY, INCOGNITO_THREADS_CAPABILITY, MMS_TRANSCRIPT_NEWEST_MESSAGES, PARTIAL_MESSAGES_CAPABILITY, THREAD_ROWS_CAPABILITY, type ProtocolEvent, type ProtocolHelloOk } from '../../mms/protocol/types'
 import { PROFILES_V1_CAPABILITY } from '../../shared/profiles/types'
 import { AGENT_DEFINITION_CAPABILITY } from '../../shared/agentPlatform'
 import { WORKFLOW_DEFINITIONS_CAPABILITY } from '../../shared/workflowPlatform'
@@ -733,7 +733,12 @@ export class GuiMmsController extends EventEmitter {
   }
 
   /** `timeoutMs` overrides the client's per-method default for this call. */
-  async request<T = unknown>(method: string, params?: unknown, timeoutMs?: number, options?: { fresh?: boolean }): Promise<T> {
+  /**
+   * `options.requires`: a capability the call needs. It is checked on the connection that sends the call, as it sends
+   * it, so a call never reaches a service that came back older after a restart; without it the call is refused
+   * (`capability_missing`).
+   */
+  async request<T = unknown>(method: string, params?: unknown, timeoutMs?: number, options?: { fresh?: boolean; requires?: string }): Promise<T> {
     const sender = this.senderAls.getStore()
     const transition = method === 'profiles.bind' && sender
     // The profile the window asked under: a refusal is shown only while the window is still on it.
@@ -746,8 +751,10 @@ export class GuiMmsController extends EventEmitter {
     let rebound = false
     try {
       const client = await this.clientForCurrentSender()
+      const { requires, ...clientOptions } = options ?? {}
+      if (requires && !client.hello?.capabilities.includes(requires)) throw linkError('capability_missing', `The Mousse service does not offer ${requires}`)
       if (transition) await this.attachedBrowserHost?.releaseWindow(sender)
-      result = await client.request<T>(method, params, timeoutMs, options)
+      result = await client.request<T>(method, params, timeoutMs, options ? clientOptions : undefined)
       if (transition) {
         const session = this.windowSessions.get(sender.id)
         const bound = result as unknown as {profile?:{id?:string};epoch?:number}
@@ -850,6 +857,15 @@ export class GuiMmsController extends EventEmitter {
   /** The service a window's connection talks to: answers and updates are numbered per service instance. */
   tellsForSender(senderId: number): boolean {
     return this.windowSessions.get(senderId)?.client.hello?.capabilities.includes(BOT_TELLING_CAPABILITY) ?? false
+  }
+
+  /**
+   * Whether the service a window's connection talks to makes incognito chats (`INCOGNITO_THREADS_CAPABILITY`). An older
+   * one would keep the chat as an ordinary thread, so the window offers Incognito only when this is true.
+   */
+  incognitoForSender(senderId: number): boolean {
+    const hello = this.windowSessions.get(senderId)?.client.hello ?? this.lastHello
+    return hello?.capabilities.includes(INCOGNITO_THREADS_CAPABILITY) ?? false
   }
 
   instanceForSender(senderId: number): string | undefined {

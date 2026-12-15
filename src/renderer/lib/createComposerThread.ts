@@ -8,6 +8,7 @@ import { UNKNOWN_COMPUTER_NAME, useComputersStore } from './computers'
 import type { ComposerWorkspace } from './newThread'
 import { remoteErrorMessage } from './remoteComputers'
 import { errorCodeOf } from './threadSetup'
+import { adoptIncognitoDraft } from './incognitoDrafts'
 
 /** Keep an asynchronous blank-composer creation from overriding later navigation. */
 export async function createComposerThread(deps: {
@@ -36,20 +37,21 @@ export function composerBaseBranch(workspace: { projectId?: string; worktreeEnab
 
 /**
  * Whether sending the new chat makes a thread instead of using the empty one shown. An empty thread is reused only
- * where the chat is to run: the same computer, the same project, and the same mode (Private is fixed when a thread
- * is created). A worktree from another branch also takes a new thread. A local model or mode picked before the
+ * where the chat is to run: the same computer, the same project, and the same mode (Private and Incognito are fixed
+ * when a thread is created). A worktree from another branch also takes a new thread. A local model or mode picked before the
  * daemon finished creating the draft is applied on creation with the rest of the picks. The
  * composer and `prepareComposerThread` both ask this, so what the composer shows is what the send makes.
  */
 export function composerCreatesThread(
-  thread: Pick<Thread, 'projectId' | 'node' | 'localOnly'> | undefined,
-  workspace: Pick<ComposerWorkspace, 'projectId' | 'node' | 'localOnly' | 'baseBranch' | 'model' | 'permissionMode'> & { worktreeEnabled?: boolean }
+  thread: Pick<Thread, 'projectId' | 'node' | 'localOnly' | 'incognito'> | undefined,
+  workspace: Pick<ComposerWorkspace, 'projectId' | 'node' | 'localOnly' | 'incognito' | 'baseBranch' | 'model' | 'permissionMode'> & { worktreeEnabled?: boolean }
 ): boolean {
   return (
     !thread ||
     thread.projectId !== workspace.projectId ||
     (thread.node ?? undefined) !== (workspace.node ?? undefined) ||
     Boolean(thread.localOnly) !== Boolean(workspace.localOnly) ||
+    Boolean(thread.incognito) !== Boolean(workspace.incognito) ||
     (!workspace.node && Boolean(workspace.model || workspace.permissionMode)) ||
     composerBaseBranch(workspace) !== undefined
   )
@@ -81,7 +83,7 @@ export async function prepareComposerThread(deps: {
    * after the selection, model and send round trips that follow. Off for a pick applied without a message.
    */
   started?: boolean
-  create: (projectId: string | undefined, opts: { worktreeEnabled: boolean; node?: NodeId; localOnly?: boolean; expiresAt?: string; expiryStopsRun?: boolean; baseBranch?: string; started?: boolean; model?: ModelOverride; permissionMode?: PermissionMode; picked?: Array<'model' | 'permissionMode' | 'worktreeEnabled'>; rememberedChoices?: boolean }) => Promise<Thread>
+  create: (projectId: string | undefined, opts: { worktreeEnabled: boolean; node?: NodeId; localOnly?: boolean; incognito?: boolean; incognitoDraft?: string; expiresAt?: string; expiryStopsRun?: boolean; baseBranch?: string; started?: boolean; model?: ModelOverride; permissionMode?: PermissionMode; picked?: Array<'model' | 'permissionMode' | 'worktreeEnabled'>; rememberedChoices?: boolean }) => Promise<Thread>
   /**
    * The model and permission mode the composer shows. A thread made on this computer is made with them, so a send that
    * fails after it was made, and is retried on it, still runs with them. Another computer sets them afterwards.
@@ -124,10 +126,19 @@ export async function prepareComposerThread(deps: {
   const createThread = () =>
     createComposerThread({
       ...deps,
+      // A new incognito chat's draft becomes the chat here, whichever send made it (the composer, a quick action): what
+      // its key holds, tabs and browser session included, moves to the chat before anything else sees the chat.
+      activate: (created) => {
+        if (workspace.incognito && workspace.incognitoDraft) adoptIncognitoDraft(workspace.incognitoDraft, created)
+        deps.activate(created)
+      },
       create: async () => expireThere(await deps.create(workspace.projectId, {
           worktreeEnabled: enabled,
           ...(deps.started ? { started: true } : {}),
-          ...(workspace.localOnly ? { localOnly: true } : workspace.node ? { node: workspace.node } : {}),
+          // An incognito chat is private, in no project, with no worktree, branch or expiry (`Thread.incognito`). It is
+          // asked private too, so a service that did not know `incognito` would still keep it off other devices.
+          // Its draft's key names the browser session its tabs use: main gives that session to this chat (once).
+          ...(workspace.incognito ? { incognito: true, localOnly: true, ...(workspace.incognitoDraft ? { incognitoDraft: workspace.incognitoDraft } : {}) } : workspace.localOnly ? { localOnly: true } : workspace.node ? { node: workspace.node } : {}),
           ...expiry,
           ...(baseBranch ? { baseBranch } : {}),
           ...(!workspace.node && deps.shown?.model ? { model: deps.shown.model } : {}),

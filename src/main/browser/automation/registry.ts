@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { botPartitionHomeThread } from '../../../shared/browser/botTabs'
+import { incognitoPartitionKey } from '../../../shared/browser/remoteTabs'
 import { fail } from '../../../browser-worker/errors'
 import type {
   AttachedGuestDescriptor,
@@ -24,6 +25,8 @@ export interface TrustedGuestRecord {
   readonly owner: GuestWebContentsHandle
   /** A bot's own partition of the profile (`botTabs.ts`), checked instead of the profile's own. */
   readonly botPartition?: string
+  /** An incognito chat's own in-memory partition of the profile (`remoteTabs.ts`), checked instead of the profile's own. */
+  readonly incognitoPartition?: string
 }
 
 export interface TrustedGuestRegistryOptions {
@@ -40,6 +43,8 @@ export interface RegisterGuestInput {
   thread: AttachedThreadBinding
   /** The guest runs in this bot partition of the profile, which main read from its real session. */
   botPartition?: string
+  /** The guest runs in this incognito partition of the profile, which main read from its real session. */
+  incognitoPartition?: string
 }
 
 /**
@@ -74,7 +79,10 @@ export class TrustedGuestRegistry {
     if (input.botPartition !== undefined && botPartitionHomeThread(input.profileId, input.botPartition) === undefined) {
       fail('profile_mismatch', 'Guest partition does not match the bound profile')
     }
-    const expected = input.botPartition ?? this.expectedPartition(input.profileId)
+    if (input.incognitoPartition !== undefined && incognitoPartitionKey(input.profileId, input.incognitoPartition) === undefined) {
+      fail('profile_mismatch', 'Guest partition does not match the bound profile')
+    }
+    const expected = input.botPartition ?? input.incognitoPartition ?? this.expectedPartition(input.profileId)
     if (!input.guest.session.matchesPartition(expected)) {
       fail('profile_mismatch', 'Guest partition does not match the bound profile')
     }
@@ -100,7 +108,8 @@ export class TrustedGuestRegistry {
       thread: input.thread,
       guest: input.guest,
       owner: input.owner,
-      ...(input.botPartition === undefined ? {} : { botPartition: input.botPartition })
+      ...(input.botPartition === undefined ? {} : { botPartition: input.botPartition }),
+      ...(input.incognitoPartition === undefined ? {} : { incognitoPartition: input.incognitoPartition })
     }
     this.byUiTab.set(input.uiTabId, record)
     this.byGuestId.set(guestId, record)
@@ -204,7 +213,7 @@ export class TrustedGuestRegistry {
     if (input.profileEpoch && record.profileEpoch !== input.profileEpoch) {
       fail('profile_mismatch', 'Attached tab profile epoch does not match')
     }
-    const expected = record.botPartition ?? this.expectedPartition(record.profileId)
+    const expected = record.botPartition ?? record.incognitoPartition ?? this.expectedPartition(record.profileId)
     if (!record.guest.session.matchesPartition(expected)) {
       fail('profile_mismatch', 'Guest partition does not match the bound profile')
     }

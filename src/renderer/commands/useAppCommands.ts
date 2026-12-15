@@ -11,7 +11,7 @@ import { reloadWindow } from '../services/reloadWindow'
 import { SURFACE_CHOICES, openSurface } from '../lib/surfaces'
 import {
   archiveOpenThread,
-  createAndSelectPrivateThread,
+  createAndSelectIncognitoChat,
   createAndSelectThread,
   openStartedThread,
   selectAdjacentThread,
@@ -40,7 +40,9 @@ export function useAppCommands(): void {
   // The settings page makes the rest of the app inert; a palette opened over it could not be used.
   useCommand('palette.open', togglePalette, () => !useAppStore.getState().settingsOpen)
   useCommand('thread.new', () => void runWithToast('start a thread', createAndSelectThread, { retry: true }))
-  useCommand('thread.newPrivate', () => void createAndSelectPrivateThread())
+  // With a service too old for incognito chats it makes nothing and says why (`createAndSelectIncognitoChat`), from the
+  // menu, a key or the palette: an older service would keep the chat as an ordinary thread.
+  useCommand('thread.newPrivate', () => void runWithToast('start an incognito chat', createAndSelectIncognitoChat))
   useCommand('thread.next', () => void selectAdjacentThread(1))
   useCommand('thread.previous', () => void selectAdjacentThread(-1))
   useCommand('thread.back', () => void stepHistory(-1).catch(logFailure('Going back')), () => canStep(-1))

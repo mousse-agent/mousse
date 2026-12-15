@@ -9,6 +9,10 @@ import type { PillShapeRect, PillShortcutStatus, PillSizeRequest } from '../../s
 import type { PasteResult, UndoHandle, UndoResult } from '../../shared/pillTextDelivery'
 import { ROLLOUT_METHOD_LIST } from '../../shared/updateRollout'
 import { PROMPT_HISTORY_VIEW } from '../../shared/promptHistory'
+import { INCOGNITO_UNSUPPORTED_MESSAGE, isIncognitoDraftKey } from '../../shared/incognitoChats'
+import { INCOGNITO_THREADS_CAPABILITY } from '../../mms/protocol/types'
+import { incognitoThreads } from '../incognitoThreads'
+import { discardIncognitoSessions } from '../browser/incognitoSessions'
 import type { BotTelling } from '../../shared/bots/personal/telling'
 import { registerAppletIpc } from '../applets/registerAppletIpc'
 import { registerMemoryDiagnosticsIpc } from '../diagnostics/memoryIpc'
@@ -50,7 +54,7 @@ import { SPACE_ARCHIVE_METHODS } from '../../shared/spaces/archive'
  * Does not take a MousseMainService / owner lease.
  */
 
-import { app, BrowserWindow, dialog, ipcMain, nativeTheme, Notification, powerMonitor, screen, session, shell } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, nativeTheme, Notification, powerMonitor, screen, session, shell, webContents } from 'electron'
 import { SAVE_TOO_LARGE_MESSAGE, saveExceedsRequest } from '../../shared/fileAssets'
 import { readAssetInPieces, readAssetStamp, type AssetPiece } from './assetPieces'
 import { readHandedFileInPieces, saveHandedFileCopy, saveHandedFileInPages, saveName, type HandedFilePieceReply } from './handedFiles'
@@ -98,7 +102,7 @@ import { BrowserViewManager } from '../browser/BrowserViewManager'
 import type { AttachedBrowserHost } from '../browser/AttachedBrowserHost'
 import { DomainRpcError, domainObject, type TrustedProfileBinding } from '../../mms/protocol/domainRegistry'
 import { ipcFailure, type IpcFailure } from '../../shared/ipcFailure'
-import { clearedPartition } from '../../shared/browser/remoteTabs'
+import { clearedPartition, incognitoBrowserPartition, isIncognitoSessionKey } from '../../shared/browser/remoteTabs'
 import { ThreadActivityTracker } from '../data/ThreadActivityTracker'
 import { LOCAL_TTS_MODELS, type KokoroTtsModel, type ProviderSpeechRequest, type ProviderSpeechResult } from '../../shared/readAloud'
 import { SPEECH_HOST_METHODS, SPEECH_REMOTE_METHODS } from '../../shared/speechRelay'
@@ -136,7 +140,7 @@ import { setPageKeyboard } from '../zoomShortcuts'
 import { fileFullScreenFor } from '../fileFullScreen'
 import { pickExecutable } from './pickExecutable'
 import { systemClipboard } from '../clipboard/systemClipboard'
-import { discardKeptFile, keepAttachedFile, stageBotAttachment, stageThreadAttachment } from './botAttachments'
+import { discardKeptFile, discardStagedFiles, keepAttachedFile, moveStagedFiles, stageBotAttachment, stageThreadAttachment } from './botAttachments'
 import { chooseBrowserViewFiles, readFileUpTo, type BrowserViewFilesDeps } from './browserViewFiles'
 import { readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -939,7 +943,7 @@ export function registerGuiIpc(
   })
 
   // Thread rows the main process has seen, so a notification knows whether its thread is a subagent.
-  const notificationThreads = new NotificationThreadIndex()
+  const notificationThreads = new NotificationThreadIndex(incognitoThreads)
   // One microphone use at a time, across windows and profiles. A voice chat's claim also says which conversation it talks
   // in, so that conversation's replies, which it speaks, do not alert as well.
   const microphones = registerMicrophoneIpc(registerHandler)
@@ -966,7 +970,8 @@ export function registerGuiIpc(
   }
   app.on('browser-window-focus', (_event, win) => reportSeenIfDone(win))
 
-  const broadcast = (channel: string, data: unknown, profileId?: string): void => {
+  /** `skip`: windows of the profile left out of this one (`selectThread`'s, for a window showing an incognito chat). */
+  const broadcast = (channel: string, data: unknown, profileId?: string, skip?: (win: BrowserWindow) => boolean): void => {
     const senderId = guiMms.getCurrentSenderId()
     const senderProfile = senderId === null ? undefined : guiMms.getWindowBindingForSender(senderId)?.profileId
     // IPC handlers run inside GuiMmsController's trusted sender context. Use
@@ -983,6 +988,7 @@ export function registerGuiIpc(
           const binding = guiMms.getWindowBindingForSender(win.webContents.id)
           if (!binding || binding.profileId !== targetProfileId) continue
         }
+        if (skip?.(win)) continue
         win.webContents.send(channel, data)
       }
     }
@@ -1010,6 +1016,9 @@ export function registerGuiIpc(
     const content = getThreadNotificationPresentation(kind, profileSettings)
     const isFocused = win?.isFocused() ?? false
     const viewingThread = activeThreadId === about.threadId || (about.viaThreadId !== undefined && activeThreadId === about.viaThreadId)
+    // An incognito chat no window shows is being deleted, and its own toast said so: the end of its runs as it goes is
+    // not news. One on screen is announced without its name (`NamedThreadNotificationTarget.incognito`).
+    if (about.incognito && !viewingThread) return
     const plan = planThreadNotification(threadNotificationChannels(profileSettings.notifications, kind), {
       windowFocused: isFocused,
       viewingThread,
@@ -3213,9 +3222,26 @@ export function registerGuiIpc(
     const presentation = currentPresentation()
     const previous = presentation.getActiveThreadId()
     presentation.setActiveThreadId(threadId)
+    // An incognito chat is shown only by a window that opens it, each holding it itself (`threads.focus`): the other
+    // windows of the profile do not follow its selection, nor get its messages, so closing this one deletes it there too.
+    const selectingWindow = guiMms.getCurrentSenderId()
+    const selectingProfile = selectingWindow === null ? currentProfileKey() : guiMms.getWindowBindingForSender(selectingWindow)?.profileId
+    // Nor does a window that shows an incognito chat follow another window's selection: it would leave the chat on screen
+    // without letting go of it, so the chat would outlive the wait. It stays on its chat, which it leaves itself.
+    const showsIncognito = (win: BrowserWindow): boolean => {
+      const shownThere = windowPresentations.get(win.webContents.id)?.getActiveThreadId()
+      return win.webContents.id !== selectingWindow && Boolean(shownThere) &&
+        incognitoThreads.has(guiMms.getWindowBindingForSender(win.webContents.id)?.profileId, shownThere)
+    }
+    const send = selectingWindow !== null && incognitoThreads.has(selectingProfile, threadId)
+      ? (channel: string, data: unknown) => {
+          const win = windowBySender(selectingWindow)
+          if (win && !win.isDestroyed()) win.webContents.send(channel, data)
+        }
+      : (channel: string, data: unknown) => broadcast(channel, data, undefined, showsIncognito)
     // Publish selection immediately so the sidebar/highlight updates before the
     // (potentially large) thread.snapshot round-trip completes.
-    broadcast('thread:selected', { id: threadId })
+    send('thread:selected', { id: threadId })
 
     // A shown thread stays loaded locally or keeps its stream from another computer. Let go only once neither pane shows it.
     if (previous && previous !== threadId && !presentation.showsSideThread(previous)) {
@@ -3266,7 +3292,7 @@ export function registerGuiIpc(
     // The window's own selection, which `threads:select` just set (see `resnapshotBase`). The same path a catch-up
     // takes, so reopening a thread and catching up cannot disagree; a turn update that arrived while the service
     // loaded the thread is newer than this answer and stays (#1042).
-    showThreadSnapshot(threadId, snap, { send: broadcast, presentation: currentPresentation(), order: orderInWindow(snap, threadId) })
+    showThreadSnapshot(threadId, snap, { send, presentation: currentPresentation(), order: orderInWindow(snap, threadId) })
     const senderId = guiMms.getCurrentSenderId()
     if (senderId !== null) noteShown(senderId)
     // Selecting a thread does not mutate the thread list — skip threads.list
@@ -3291,8 +3317,8 @@ export function registerGuiIpc(
     // A private thread stays on this computer; the daemon refuses one sent to another computer.
     ...(opts?.localOnly === true ? { localOnly: true } : {}),
     // An incognito chat (`Thread.incognito`): private, in no project, deleted once no window shows it. Only this window's
-    // own computer makes one.
-    ...(opts?.incognito === true ? { incognito: true } : {}),
+    // own computer makes one. Always sent private too: a service that ignored `incognito` still keeps it off other devices.
+    ...(opts?.incognito === true ? { incognito: true, localOnly: true } : {}),
     ...(opts?.answeredAs !== undefined ? { answeredAs: opts.answeredAs } : {}),
     ...(typeof opts?.expiresAt === 'string' ? { expiresAt: opts.expiresAt, ...(opts.expiryStopsRun === true ? { expiryStopsRun: true } : {}) } : {}),
     // A new worktree started from another branch, on this computer or another (one too old to take it refuses the create).
@@ -3310,11 +3336,40 @@ export function registerGuiIpc(
     ...(opts?.prepare === true && opts.node ? { prepare: true } : {})
   })
 
-  registerHandler('threads:create', async (_e, name?: string, projectId?: string, opts?: { worktreeEnabled?: boolean; node?: string; localOnly?: boolean; incognito?: boolean; answeredAs?: ThreadAnsweredAsInput; expiresAt?: string; expiryStopsRun?: boolean; baseBranch?: string; started?: boolean; prepare?: boolean; rememberedChoices?: boolean; model?: { instanceId?: string; llmProvider: string; model: string; effort?: string }; permissionMode?: PermissionMode; picked?: Array<'model' | 'permissionMode' | 'worktreeEnabled'> }) => {
-    const res = await guiMms.request<{ thread: unknown; threads: unknown[] }>(
-      'threads.create',
-      createParams(name, projectId, opts)
-    )
+  /** Whether this window's service makes incognito chats (`INCOGNITO_THREADS_CAPABILITY`): the composer offers Incognito then. */
+  const incognitoSupported = (senderId: number): boolean => guiMms.incognitoForSender?.(senderId) === true
+  /**
+   * An older service ignores `incognito` and would keep the chat as an ordinary thread, which other devices then see:
+   * the create is refused instead. The window's last answer is checked first, then the connection that sends the create,
+   * as it sends it (`requires`): a service restarted meanwhile may be an older one.
+   */
+  const assertIncognitoSupported = (senderId: number, opts: { incognito?: boolean } | undefined): void => {
+    if (opts?.incognito === true && !incognitoSupported(senderId)) throw new Error(INCOGNITO_UNSUPPORTED_MESSAGE)
+  }
+  const createThreadRequest = async <T extends { thread: unknown }>(senderId: number, params: ReturnType<typeof createParams>, incognitoDraft?: unknown): Promise<T> => {
+    const incognito = params.incognito === true
+    let res: T
+    try {
+      res = await guiMms.request<T>('threads.create', params, undefined, incognito ? { requires: INCOGNITO_THREADS_CAPABILITY } : undefined)
+    } catch (error) {
+      if (incognito && (error as { code?: unknown } | null)?.code === 'capability_missing') throw new Error(INCOGNITO_UNSUPPORTED_MESSAGE)
+      throw error
+    }
+    // Known as incognito from its create on, before its row reaches any list (`incognitoThreads`).
+    const profileId = guiMms.getWindowBindingForSender(senderId)?.profileId
+    incognitoThreads.note(profileId, res.thread)
+    // The new chat's draft made this chat: the browser session the draft's tabs use is this chat's (once).
+    const chatId = (res.thread as { id?: unknown } | null)?.id
+    if (incognito && isIncognitoDraftKey(incognitoDraft) && typeof chatId === 'string') {
+      incognitoThreads.bindDraft(profileId, incognitoDraft, chatId)
+    }
+    return res
+  }
+  registerHandler('threads:incognitoSupported', (event) => incognitoSupported(event.sender.id))
+
+  registerHandler('threads:create', async (event, name?: string, projectId?: string, opts?: { worktreeEnabled?: boolean; node?: string; localOnly?: boolean; incognito?: boolean; incognitoDraft?: string; answeredAs?: ThreadAnsweredAsInput; expiresAt?: string; expiryStopsRun?: boolean; baseBranch?: string; started?: boolean; prepare?: boolean; rememberedChoices?: boolean; model?: { instanceId?: string; llmProvider: string; model: string; effort?: string }; permissionMode?: PermissionMode; picked?: Array<'model' | 'permissionMode' | 'worktreeEnabled'> }) => {
+    assertIncognitoSupported(event.sender.id, opts)
+    const res = await createThreadRequest<{ thread: unknown; threads: unknown[] }>(event.sender.id, createParams(name, projectId, opts), opts?.incognitoDraft)
     if (opts?.node) broadcast('threads:updated', threadListPayload(res))
     else broadcastIfRouted([projectId], res)
     return res.thread
@@ -3322,18 +3377,25 @@ export function registerGuiIpc(
 
   registerHandler(
     'threads:createAndSelect',
-    async (event, name?: string, projectId?: string, opts?: { worktreeEnabled?: boolean; node?: string; localOnly?: boolean; incognito?: boolean; answeredAs?: ThreadAnsweredAsInput; expiresAt?: string; expiryStopsRun?: boolean; baseBranch?: string; started?: boolean; prepare?: boolean; rememberedChoices?: boolean; model?: { instanceId?: string; llmProvider: string; model: string; effort?: string }; permissionMode?: PermissionMode; picked?: Array<'model' | 'permissionMode' | 'worktreeEnabled'> }) => {
+    async (event, name?: string, projectId?: string, opts?: { worktreeEnabled?: boolean; node?: string; localOnly?: boolean; incognito?: boolean; incognitoDraft?: string; answeredAs?: ThreadAnsweredAsInput; expiresAt?: string; expiryStopsRun?: boolean; baseBranch?: string; started?: boolean; prepare?: boolean; rememberedChoices?: boolean; model?: { instanceId?: string; llmProvider: string; model: string; effort?: string }; permissionMode?: PermissionMode; picked?: Array<'model' | 'permissionMode' | 'worktreeEnabled'> }) => {
       assertCanSelectThread(event.sender.id)
-      const res = await guiMms.request<{ thread: { id: string }; threads: unknown[] }>(
-        'threads.create',
-        createParams(name, projectId, opts)
-      )
+      assertIncognitoSupported(event.sender.id, opts)
+      const res = await createThreadRequest<{ thread: { id: string }; threads: unknown[] }>(event.sender.id, createParams(name, projectId, opts), opts?.incognitoDraft)
       if (opts?.node) broadcast('threads:updated', threadListPayload(res))
       else broadcastIfRouted([projectId], res)
       await selectThread(res.thread.id)
       return res.thread
     }
   )
+
+  // Undo of a left incognito chat: the window takes it back before it shows it again, so the service cancels its delete.
+  // A delete that has begun is not undone (rule 2): the answer says the chat is gone, and nothing of it is held.
+  registerHandler('threads:reopen', async (event, threadId: string) => {
+    assertCanSelectThread(event.sender.id)
+    if (typeof threadId !== 'string' || !threadId) return { deleted: false }
+    const answer = await guiMms.request<{ deleted?: boolean } | undefined>('threads.focus', { threadId, focused: true })
+    return { deleted: answer?.deleted === true }
+  })
 
   registerHandler('threads:select', async (_event, threadId: string) => {
     await selectThread(threadId)
@@ -4835,18 +4897,29 @@ export function registerGuiIpc(
     return browserView.getState()
   })
   // A tab of a thread on another computer browses in that computer's session; the window names the computer (`node`).
-  const clearedSession = (node: unknown) => {
-    const partition = clearedPartition(boundBrowserProfile(), node)
-    if (!partition) throw new Error('Unknown computer for this browser tab')
+  // An incognito tab names its chat's own session (`incognitoKey`): clearing it never reaches the profile's.
+  const clearedSession = (node: unknown, incognitoKey?: unknown) => {
+    const partition = clearedPartition(boundBrowserProfile(), node, incognitoKey)
+    if (!partition) throw new Error('Unknown session for this browser tab')
     return session.fromPartition(partition)
   }
-  registerHandler('browser:clearCookies', async (_e, node?: unknown) => {
-    await clearedSession(node).clearStorageData({
+  registerHandler('browser:clearCookies', async (_e, node?: unknown, incognitoKey?: unknown) => {
+    await clearedSession(node, incognitoKey).clearStorageData({
       storages: ['cookies']
     })
   })
-  registerHandler('browser:clearCache', async (_e, node?: unknown) => {
-    await clearedSession(node).clearCache()
+  registerHandler('browser:clearCache', async (_e, node?: unknown, incognitoKey?: unknown) => {
+    await clearedSession(node, incognitoKey).clearCache()
+  })
+  // An incognito chat discarded or deleted: its own session's cookies, storage and cache go with it (issue #3164).
+  // Its pages close first, so nothing writes to the session again, then it is cleared; the call answers once done.
+  registerHandler('browser:discardIncognito', async (event, keys: unknown) => {
+    if (!Array.isArray(keys) || keys.length > 64 || !keys.every(isIncognitoSessionKey)) throw new Error('Unknown incognito session')
+    const profileId = boundBrowserProfile()
+    await discardIncognitoSessions(new Map(keys.map((key) => [key, incognitoBrowserPartition(profileId, key)])), {
+      guests: () => webContents.getAllWebContents().filter((page) => page.hostWebContents === event.sender),
+      fromPartition: (partition) => session.fromPartition(partition)
+    })
   })
   // A deleted bot's in-app browser data: the service names the partitions (never the page), each checked to be a bot
   // partition of this window's profile before anything is cleared; the folder goes at the next start.
@@ -5190,6 +5263,10 @@ export function registerGuiIpc(
   }, threadId, path))
   // That copy, for a message that was certainly not sent (refused, or stopped before it went): removed again.
   registerHandler('attachments:discard', async (_event, path: unknown) => discardKeptFile(path))
+  // Files staged for a new chat before it had an id move to its folder once it is made, and those of an incognito draft
+  // left unsent are removed at once: an incognito chat's delete removes only its own folder (issue #3164).
+  registerHandler('attachments:moveStaged', async (_event, paths: unknown, threadId: unknown) => moveStagedFiles(app.getPath('temp'), paths, threadId))
+  registerHandler('attachments:discardStaged', async (_event, paths: unknown) => discardStagedFiles(app.getPath('temp'), paths))
   // A page in a browser without a window (a bot's, or a thread's) asks for files: this computer's own dialog
   // picks them, and the window's renderer gets a one-time token for them, never the paths.
   const browserFilesDeps = (event: Electron.IpcMainInvokeEvent): BrowserViewFilesDeps => {

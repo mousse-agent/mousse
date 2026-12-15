@@ -13,6 +13,7 @@ import { isPlaceholderSide, placeholderFor } from '../review/reviewModel'
 import { combineUncommittedSides, commentTarget, contentHash, hunkAnchor, hunkAtLine, hunksFromMetadata, type HunkRange, type UncommittedParts } from './changesModel'
 import type { IncludeState } from './changesApi'
 import { errorText } from '../../lib/errorText'
+import { composerIdOf, composerKeyOf } from '../../lib/composerKey'
 
 const NO_REFERENCES: ChatReference[] = []
 
@@ -149,8 +150,8 @@ export function ChangesDiff({
   const [draft, setDraft] = useState('')
   const [formError, setFormError] = useState<string | null>(null)
   const themeType = useDiffThemeType()
-  const composerThreadId = useAppStore((s) => s.activeThreadId)
-  const references = useAppStore((s) => s.composerReferences[s.activeThreadId ?? '__blank__'] ?? NO_REFERENCES)
+  const composerThreadId = useAppStore(composerIdOf)
+  const references = useAppStore((s) => s.composerReferences[composerKeyOf(s)] ?? NO_REFERENCES)
   const platform = useAppStore((s) => s.appInfo?.platform ?? '')
   const pendingReveal = useChangesStore((s) => (threadId ? s.byThread[threadId]?.reveal : undefined))
   const readOtherRef = useRef(readOther)

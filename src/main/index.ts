@@ -3,6 +3,7 @@ import { app, BrowserWindow, dialog, globalShortcut, ipcMain, nativeTheme, proto
 import { homedir } from 'os'
 import { dirname, join } from 'path'
 import { WarmStartCache } from './warmStartCache'
+import { incognitoThreads } from './incognitoThreads'
 
 import { detectCliMode, stripCliModeArgs } from '../cli/cliLaunch'
 import { configureElectronContext, configureWindowlessElectron, finishElectronCli } from '../cli/electronContext'
@@ -54,6 +55,7 @@ import { startBrowserWindowPresence } from './browser/windowPresence'
 import { BROWSER_GUEST_FRAMES, prepareBrowserGuestSession } from './browser/browserGuestPreload'
 import { reducedChromeUserAgent } from '../shared/browser/chromeIdentity'
 import { drainBotPartitionPurges, markBotSession } from './browser/botPartitions'
+import { discardIncognitoSessions, endIncognitoSessionsWithPage, markIncognitoSession, noteWindowIncognitoSession } from './browser/incognitoSessions'
 import { MOUSSE_BROWSER_PARTITION } from './browser/browserPolicy'
 import { routeWindowOpens } from './browser/windowOpen'
 import { answerProxyLogin, RemoteBrowserSessions, type BrowserProxyAccess } from './browser/remoteBrowserSessions'
@@ -482,6 +484,13 @@ function startGuiApp(): void {
     // Bots use this window's tabs for as long as it is alive, shown or not (`browser.windowPresence`).
     startBrowserWindowPresence(browserOwner, () => guiMms)
     mainWindow.on('close', () => console.info('[window] Main window close event'))
+    const browserOwnerId = browserOwner.webContents.id
+    // An incognito chat's in-memory session ends with the page that knew its key: a reload, a lost renderer, or the
+    // window closing (the app can stay open in the tray).
+    endIncognitoSessionsWithPage(browserOwner.webContents, (sessions) => discardIncognitoSessions(sessions, {
+      guests: () => [],
+      fromPartition: (partition) => session.fromPartition(partition)
+    }))
     mainWindow.on('closed', () => {
       if (mainWindow !== browserOwner) return
       mainWindow = null
@@ -555,6 +564,11 @@ function startGuiApp(): void {
       prepareBrowserGuestSession(guestSession)
       // A bot's own session: its tabs are bound to the bot's home thread from this, never from the page.
       if (chosen.botHomeThreadId) markBotSession(guestSession, chosen.botHomeThreadId)
+      // An incognito chat's own in-memory session: its tabs stay that chat's (issue #3164).
+      if (chosen.incognitoKey) {
+        markIncognitoSession(guestSession, chosen.incognitoKey)
+        noteWindowIncognitoSession(browserOwnerId, chosen.incognitoKey, webPreferences.partition)
+      }
       params.useragent = guestSession.getUserAgent()
     })
     browserOwner.webContents.on('did-attach-webview', (_event, guest) => {
@@ -573,7 +587,6 @@ function startGuiApp(): void {
       attachedBrowserHost?.observeGuest(browserOwner.webContents, guest)
       attachGuestShortcuts(guest, browserOwner.webContents)
     })
-    const browserOwnerId = browserOwner.webContents.id
     browserOwner.webContents.once('destroyed', () => clearGuestShortcuts(browserOwnerId))
 
     attachContextMenu(mainWindow.webContents, () => mainWindow)
@@ -673,7 +686,7 @@ function startGuiApp(): void {
       const browserMms = guiMms
 
       if (!warmStart) {
-        warmStart = new WarmStartCache(join(app.getPath('userData'), 'warm-start.json'))
+        warmStart = new WarmStartCache(join(app.getPath('userData'), 'warm-start.json'), { incognito: incognitoThreads })
         // Read while the window loads; the window asks for it once its page runs.
         void warmStart.load()
       }

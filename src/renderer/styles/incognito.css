@@ -81,25 +81,3 @@
   width: 100%;
   height: 100%;
 }
-
-/* The header's small pair: heavier lines so they read at icon size. */
-.incognito-icon {
-  display: block;
-  flex-shrink: 0;
-}
-
-.incognito-icon .incognito-glasses-line {
-  stroke-width: 20;
-}
-
-.incognito-icon .incognito-glasses-brow {
-  stroke-width: 24;
-}
-
-.incognito-icon .incognito-glasses-lens {
-  stroke-width: 14;
-}
-
-.thread-mode-bar-private {
-  color: var(--private-tint, var(--accent));
-}

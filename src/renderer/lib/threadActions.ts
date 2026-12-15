@@ -1,8 +1,11 @@
 import type { StartPullRequestThreadInput } from '../../shared/pullRequests'
 import type { NodeId } from '../../shared/net'
 import { isQualifiedId } from '../../shared/threadRef'
-import { expiryPresetMs } from '../../shared/threadExpiry'
-import { composerWorkspaceFor, newThreadWorktree, rememberedChoiceOf, workspacePendingKey, workspaceWithPrivate, type ComposerWorkspace } from './newThread'
+import { newThreadWorktree, rememberedChoiceOf, workspacePendingKey, workspaceWithIncognito, type ComposerWorkspace } from './newThread'
+import { leaveIncognitoDraft } from './incognitoDrafts'
+import { shownIncognitoDraft } from './composerKey'
+import { useIncognitoSupport, withoutHiddenIncognito } from './incognitoList'
+import { INCOGNITO_UNSUPPORTED_MESSAGE } from '../../shared/incognitoChats'
 import { openSubagentParentRow, rollUpActivities, visibleThreads } from '../../shared/threadLineage'
 import { findUnstartedThread, isThreadStarted } from '../../shared/threadTitle'
 import { isTurnActivePhase, type NewThreadChoice, type Project, type Thread } from '../../shared/types'
@@ -197,7 +200,9 @@ async function openRemoteNoProjectDraft(node: NodeId): Promise<void> {
   const workspace = { node, worktreeEnabled: false }
   const thread = findUnstartedThread(draftCandidates(store).filter((entry) => !entry.localOnly && !entry.node))
   if (!thread) return openComposerDraft(workspace, () => window.mousse.threads.create())
-  store.setComposerWorkspaceDraft(thread.id, workspace)
+  // What it held under Incognito goes before its draft is replaced (`turnIncognitoOff`).
+  withIncognitoOff(thread.id)
+  useAppStore.getState().setComposerWorkspaceDraft(thread.id, workspace)
   await selectThread(thread.id)
 }
 
@@ -205,9 +210,11 @@ async function openNoProjectThread(): Promise<void> {
   const store = useAppStore.getState()
   const thread = findUnstartedThread(draftCandidates(store).filter((entry) => !entry.localOnly))
   if (thread) {
-    // An empty thread whose new chat was set to run on another computer, or in a project, runs here with none again.
-    const draft = store.composerWorkspaceDrafts[thread.id]
-    if (draft?.node || draft?.projectId) store.setComposerWorkspaceDraft(thread.id, { worktreeEnabled: false })
+    // An empty thread whose new chat was set to run on another computer, in a project, or incognito, runs here with
+    // none again.
+    // What it held under Incognito goes first (`turnIncognitoOff`).
+    const draft = withIncognitoOff(thread.id)
+    if (draft?.node || draft?.projectId) useAppStore.getState().setComposerWorkspaceDraft(thread.id, { worktreeEnabled: false })
     return selectThread(thread.id)
   }
   await openComposerDraft({ worktreeEnabled: false }, () => window.mousse.threads.create())
@@ -245,6 +252,16 @@ function showNoThread(): void {
   }
 }
 
+/**
+ * New chat starts with Incognito off: a new chat with Incognito on that the window shows ends first, with what its own
+ * key held (`leaveIncognitoDraft`). Returns the draft New chat opens (an empty thread's, or the blank composer's for
+ * `null`), which Incognito never touched.
+ */
+function withIncognitoOff(threadId: string | null): ComposerWorkspace | undefined {
+  leaveIncognitoDraft()
+  return useAppStore.getState().composerWorkspaceDrafts[threadId ?? '__blank__']
+}
+
 async function openComposerDraft(workspace: ComposerWorkspace, create: () => Promise<Thread>): Promise<void> {
   const original = useAppStore.getState()
   if (!await confirmNavigation()) return
@@ -255,14 +272,15 @@ async function openComposerDraft(workspace: ComposerWorkspace, create: () => Pro
   const listedBefore = Boolean(workspace.projectId && store.projects.some((entry) => entry.id === workspace.projectId))
   if (!held && openingDraft && openingDraft.token === store.openingComposerDraft?.token &&
     openingDraft.workspace.projectId === workspace.projectId && openingDraft.workspace.node === workspace.node) {
-    store.showComposerDraft(openingDraft.token, store.composerWorkspaceDrafts.__blank__ ?? workspace)
+    store.showComposerDraft(openingDraft.token, withIncognitoOff(null) ?? workspace)
     showNoThread()
     return
   }
 
   // Keep a blank draft's text and attachments with its own workspace. A second click for a different workspace, or
-  // while Send owns the blank, can use the regular persisted path without disturbing that draft.
-  const blank = store.composerWorkspaceDrafts.__blank__
+  // while Send owns the blank, can use the regular persisted path without disturbing that draft. New chat starts with
+  // Incognito off.
+  const blank = withIncognitoOff(null)
   const showNow = !held && (!blank || (blank.projectId === workspace.projectId && blank.node === workspace.node))
   const token = Symbol()
   const request = ++selectionRequest
@@ -302,22 +320,46 @@ async function openComposerDraft(workspace: ComposerWorkspace, create: () => Pro
   if (landed.profileId === profileId && landed.adoptComposerDraft(token, thread.id)) await selectOrSettle(thread.id)
 }
 
-/** Opens the newest empty private draft (`Thread.localOnly`), or creates one on this computer, and selects it. */
-export async function createAndSelectPrivateThread(): Promise<void> {
-  const store = useAppStore.getState()
-  const thread =
-    findUnstartedThread(draftCandidates(store).filter((entry) => entry.localOnly && !entry.node)) ??
-    await window.mousse.threads.create(undefined, undefined, { localOnly: true })
-  store.upsertThread(thread)
-  // The command means private, with the private-chat expiry from Settings unless one was picked; a reused draft
-  // may have had Private turned off in its composer.
-  const draft = store.composerWorkspaceDrafts[thread.id]
-  if (!draft?.localOnly) {
-    const defaultMs = store.privateThreadExpiry === 'never' ? undefined : expiryPresetMs(store.privateThreadExpiry)
-    const base = draft ?? composerWorkspaceFor(undefined, thread, store.projects)
-    store.setComposerWorkspaceDraft(thread.id, workspaceWithPrivate(base, true, store.projects.filter((entry) => !entry.node), defaultMs))
+/**
+ * New incognito chat: a new chat with no project and Incognito on, under a draft key of its own (`showIncognitoDraft`).
+ * No thread is made or taken for it, and the ordinary blank composer is left as it is: the incognito chat itself
+ * (`Thread.incognito`) is made by its first send. One already on screen stays as it is.
+ */
+export async function createAndSelectIncognitoChat(): Promise<void> {
+  // An older service would keep the chat as an ordinary thread.
+  if (!useIncognitoSupport.getState().supported) {
+    showToast({ key: 'incognito-unsupported', message: INCOGNITO_UNSUPPORTED_MESSAGE })
+    return
   }
-  await selectThread(thread.id)
+  if (shownIncognitoDraft(useAppStore.getState()) && useAppStore.getState().openingThreadId === null) return
+  if (!await confirmNavigation()) return
+  const workspace = workspaceWithIncognito({ worktreeEnabled: false }, true)
+  useAppStore.getState().showIncognitoDraft({ key: workspace.incognitoDraft! }, workspace)
+  showNoThread()
+}
+
+/**
+ * Incognito turned on in a new chat's composer (issue #3164). The new chat with Incognito on is a draft under a key of its
+ * own (`showIncognitoDraft`), shown in place of the blank composer: the ordinary blank composer, or the empty thread it
+ * was turned on in, stays exactly as it was (its id, draft, tabs and saved records), out of sight until it is turned off.
+ */
+export function turnIncognitoOn(threadId: string | null): void {
+  const store = useAppStore.getState()
+  // The model and mode picked carry over.
+  const workspace = workspaceWithIncognito(store.composerWorkspaceDrafts[threadId ?? '__blank__'] ?? { worktreeEnabled: false }, true)
+  store.showIncognitoDraft({ key: workspace.incognitoDraft!, ...(threadId ? { from: threadId } : {}) }, workspace)
+  if (threadId) showNoThread()
+}
+
+/**
+ * Incognito turned off in the new chat on screen: what its key held goes first (`leaveIncognitoDraft`), then the blank
+ * composer shows again as it was, or the empty thread it was turned on in.
+ */
+export async function turnIncognitoOffHere(): Promise<void> {
+  const from = leaveIncognitoDraft({ restorePanel: true })
+  const store = useAppStore.getState()
+  const thread = from ? store.threads.find((entry) => entry.id === from) : undefined
+  if (thread && !isThreadStarted(thread) && store.activeThreadId === null) await selectThread(thread.id)
 }
 
 /**
@@ -391,7 +433,10 @@ export async function createAndSelectProjectThread(projectId: string): Promise<v
   const followsProfilePermissions = project?.threadDefaults?.permissionMode === null
   if (empty && !followsProfileModel && (!followsProfilePermissions || !empty.permissionMode) &&
       (!followsProfileCheckout || empty.worktreeEnabled === store.newThreadWorktree) &&
-      matchesRememberedChoices(empty, remembered)) return selectThread(empty.id)
+      matchesRememberedChoices(empty, remembered)) {
+    withIncognitoOff(empty.id)
+    return selectThread(empty.id)
+  }
   await openComposerDraft(
     { projectId, worktreeEnabled: newThreadWorktree(store.projects, projectId) },
     () => window.mousse.threads.create(undefined, projectId, { rememberedChoices: true })
@@ -407,7 +452,9 @@ async function openRemoteProjectDraft(projectId: string, node: NodeId): Promise<
   const workspace = { projectId, node, worktreeEnabled: newThreadWorktree(store.projects, projectId) }
   const thread = findUnstartedThread(draftCandidates(store).filter((entry) => !entry.localOnly && !entry.node))
   if (!thread) return openComposerDraft(workspace, () => window.mousse.threads.create())
-  store.setComposerWorkspaceDraft(thread.id, workspace)
+  // What it held under Incognito goes before its draft is replaced (`turnIncognitoOff`).
+  withIncognitoOff(thread.id)
+  useAppStore.getState().setComposerWorkspaceDraft(thread.id, workspace)
   await selectThread(thread.id)
 }
 
@@ -596,7 +643,8 @@ export async function selectAdjacentThread(direction: 1 | -1): Promise<void> {
   const excluded = new Set(useChatsStore.getState().snapshot.chats.flatMap((chat) => (chat.threadId ? [chat.threadId] : [])))
   // The sidebar on Chats (looked at from a thread, or with a bot open) goes in the order of the thread list used last.
   const view = threadsSidebarView === 'chats' ? lastThreadListView : threadsSidebarView
-  const ids = orderedThreadIds({ projects, threads, view, excluded, arranged: threadFeedOrder })
+  // As the sidebar lists them: an incognito chat this window left is not (`withoutHiddenIncognito`).
+  const ids = orderedThreadIds({ projects, threads: withoutHiddenIncognito(threads, activeThreadId), view, excluded, arranged: threadFeedOrder })
   if (ids.length === 0) return
   // A subagent thread has no row of its own; its parent's row is the one that is highlighted.
   const current = activeThreadId ? (openSubagentParentRow(activeThreadId, threads) ?? activeThreadId) : null

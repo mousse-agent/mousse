@@ -4,6 +4,7 @@ import type { ProjectIconImage } from '../shared/projectIcon'
 import type { ThreadActivitySnapshot, ThreadActivityState } from '../shared/types'
 import type { WarmStartAppInfo, WarmStartView } from '../shared/warmStart'
 import { withArchivedAt } from '../shared/archivedAt'
+import { IncognitoThreadIds } from './incognitoThreads'
 
 /**
  * The warm start: what each profile's window last showed (its thread list, projects, the open thread and that thread's
@@ -15,6 +16,10 @@ import { withArchivedAt } from '../shared/archivedAt'
  * `WARM_START_MAX_WRITE_DELAY_MS` while they keep coming; a change to the threads' settled states at most
  * `WARM_START_WRITE_DELAY_MS`), goes to a temporary file that then replaces the old one, and is skipped rather than
  * grown past `WARM_START_MAX_BYTES`.
+ *
+ * An incognito chat (`Thread.incognito`) is never noted: not its row, its messages or its state, and not as the thread
+ * to open at launch. Which chats are incognito is `IncognitoThreadIds`: learned from lists, rows and creates, and
+ * known after the row goes.
  */
 
 const FILE_VERSION = 1
@@ -68,17 +73,19 @@ export interface WarmStartCacheOptions {
   setTimer?: (fn: () => void, ms: number) => unknown
   clearTimer?: (handle: unknown) => void
   log?: (message: string) => void
+  /** Which chats are incognito; main passes its one registry (`incognitoThreads`). */
+  incognito?: IncognitoThreadIds
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
 
-/** The settled states of a snapshot (`SETTLED`); a thread still working shows no state. */
-function settledActivity(data: unknown): ThreadActivitySnapshot | undefined {
+/** The settled states of a snapshot (`SETTLED`), without those `skip` names; a thread still working shows no state. */
+function settledActivity(data: unknown, skip: (threadId: string) => boolean): ThreadActivitySnapshot | undefined {
   if (!isRecord(data)) return undefined
   const settled: ThreadActivitySnapshot = {}
   for (const [threadId, state] of Object.entries(data)) {
-    if (SETTLED.has(state as ThreadActivityState)) settled[threadId] = state as ThreadActivityState
+    if (SETTLED.has(state as ThreadActivityState) && !skip(threadId)) settled[threadId] = state as ThreadActivityState
   }
   return settled
 }
@@ -88,6 +95,11 @@ function sameSettled(a: ThreadActivitySnapshot | undefined, b: ThreadActivitySna
   if (!a) return false
   const ids = Object.keys(b)
   return ids.length === Object.keys(a).length && ids.every((id) => a[id] === b[id])
+}
+
+/** Whether a thread row is of an incognito chat (`Thread.incognito`; its subagents and side chats carry it too). */
+function isIncognitoRow(row: unknown): boolean {
+  return isRecord(row) && row.incognito === true
 }
 
 /** The rows of a list as a channel carries it: a bare array, or `{ threads }` / `{ projects }` (a versioned list). */
@@ -109,6 +121,8 @@ export class WarmStartCache {
   private readonly entries = new Map<string, ProfileEntry>()
   /** Profiles forgotten before the file was read: the file's copy is not taken back. */
   private readonly forgotten = new Set<string>()
+  /** Which chats are incognito: never noted, whether their row is still listed or not. */
+  private readonly incognito: IncognitoThreadIds
   private lastProfileId: string | null = null
   private loading: Promise<void> | null = null
   private timer: unknown = null
@@ -132,6 +146,7 @@ export class WarmStartCache {
     this.setTimer = options.setTimer ?? ((fn, ms) => { const handle = setTimeout(fn, ms); handle.unref?.(); return handle })
     this.clearTimer = options.clearTimer ?? ((handle) => clearTimeout(handle as ReturnType<typeof setTimeout>))
     this.log = options.log ?? ((message) => console.warn(message))
+    this.incognito = options.incognito ?? new IncognitoThreadIds()
   }
 
   /** Reads the file once; later calls share that read. A missing or unreadable file starts empty. */
@@ -196,10 +211,10 @@ export class WarmStartCache {
     this.schedule()
   }
 
-  /** The thread a profile's window showed last, to open again at launch. */
+  /** The thread a profile's window showed last, to open again at launch. Never an incognito chat. */
   lastActiveThread(profileId: string): string | null {
     const id = this.entries.get(profileId)?.activeThreadId
-    return typeof id === 'string' ? id : null
+    return typeof id === 'string' && !this.incognito.has(profileId, id) ? id : null
   }
 
   /** A window was bound to `profileId`; `profile` is its public entry when known. */
@@ -226,7 +241,17 @@ export class WarmStartCache {
       case 'threads:updated': {
         const rows = rowsOf(data, 'threads')
         if (!rows) return
-        this.entry(profileId).threads = rows
+        const entry = this.entry(profileId)
+        this.incognito.note(profileId, rows)
+        entry.threads = rows.filter((row) => !this.isIncognito(profileId, row))
+        this.dropShownIncognito(profileId, entry)
+        break
+      }
+      case 'threads:row': {
+        // A chat made for a first send is announced by its row, before any list names it.
+        this.incognito.note(profileId, data)
+        const entry = this.entries.get(profileId)
+        if (!entry || !this.dropShownIncognito(profileId, entry)) return
         break
       }
       case 'projects:updated': {
@@ -236,7 +261,7 @@ export class WarmStartCache {
         break
       }
       case 'threads:activity': {
-        const settled = settledActivity(data)
+        const settled = settledActivity(data, (threadId) => this.incognito.has(profileId, threadId))
         if (!settled) return
         const entry = this.entry(profileId)
         // Pushes that repeat the states held (most of them: a thread working, then waiting) change nothing here.
@@ -251,15 +276,16 @@ export class WarmStartCache {
         const id = isRecord(data) ? data.id : undefined
         if (typeof id !== 'string' && id !== null) return
         const entry = this.entry(profileId)
-        entry.activeThreadId = id
-        if (entry.transcript?.threadId !== id) entry.transcript = null
+        // An incognito chat is shown as no thread: the launch opens another, and its messages are never kept.
+        entry.activeThreadId = typeof id === 'string' && this.incognito.has(profileId, id) ? null : id
+        if (entry.transcript?.threadId !== entry.activeThreadId) entry.transcript = null
         break
       }
       case 'thread:view':
       case 'orchestrator:thread-messages': {
         if (!isRecord(data) || !Array.isArray(data.messages)) return
         const entry = this.entries.get(profileId)
-        if (!entry || typeof data.threadId !== 'string' || data.threadId !== entry.activeThreadId) return
+        if (!entry || typeof data.threadId !== 'string' || data.threadId !== entry.activeThreadId || this.incognito.has(profileId, data.threadId)) return
         // The rows a turn changed (`partial`) go into the transcript kept; anything else is the transcript's newest part.
         if (data.partial === true) {
           if (entry.transcript?.threadId !== data.threadId) return
@@ -273,7 +299,7 @@ export class WarmStartCache {
       case 'orchestrator:thread-message-updated': {
         if (!isRecord(data) || !isRecord(data.message)) return
         const transcript = this.entries.get(profileId)?.transcript
-        if (!transcript || transcript.threadId !== data.threadId) return
+        if (!transcript || transcript.threadId !== data.threadId || this.incognito.has(profileId, data.threadId)) return
         this.keepMessage(transcript.messages, data.message as { id?: unknown })
         break
       }
@@ -314,6 +340,36 @@ export class WarmStartCache {
       messages.push(message)
       if (messages.length > this.maxMessages) messages.splice(0, messages.length - this.maxMessages)
     }
+  }
+
+  /** Whether a row is of an incognito chat: by its own field, or by an id known as one. */
+  private isIncognito(profileId: string, row: unknown): boolean {
+    return isIncognitoRow(row) || (isRecord(row) && this.incognito.has(profileId, row.id))
+  }
+
+  /**
+   * What was noted of an incognito chat shown before it was known as one goes: the thread to open, its messages, its
+   * row and its state. True when anything went.
+   */
+  private dropShownIncognito(profileId: string, entry: ProfileEntry): boolean {
+    let changed = false
+    if (typeof entry.activeThreadId === 'string' && this.incognito.has(profileId, entry.activeThreadId)) {
+      entry.activeThreadId = null
+      changed = true
+    }
+    if (entry.transcript && this.incognito.has(profileId, entry.transcript.threadId)) {
+      entry.transcript = null
+      changed = true
+    }
+    if (entry.threads?.some((row) => this.isIncognito(profileId, row))) {
+      entry.threads = entry.threads.filter((row) => !this.isIncognito(profileId, row))
+      changed = true
+    }
+    if (entry.activity && Object.keys(entry.activity).some((id) => this.incognito.has(profileId, id))) {
+      entry.activity = Object.fromEntries(Object.entries(entry.activity).filter(([id]) => !this.incognito.has(profileId, id)))
+      changed = true
+    }
+    return changed
   }
 
   private entry(profileId: string): ProfileEntry {

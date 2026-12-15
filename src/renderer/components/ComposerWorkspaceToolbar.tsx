@@ -246,10 +246,39 @@ export function AddRemoteProjectDialog({ node, device, projects, onClose }: {
 }
 
 /**
- * Below a new thread's composer: where it runs (computer, then checkout or worktree) on the left;
- * Private and when it archives itself on the right.
+ * The composer's Incognito toggle. On, a new chat is an incognito chat (`Thread.incognito`), deleted when you leave it.
+ * `locked`: the chat has started, so it shows pressed and does nothing; its tooltip says why.
  */
-export function ComposerThreadSettings({ workspace, disabled, device, checkouts, onChange, onPrivateChange, onExpiryChange, readsGit = true }: {
+export function IncognitoToggle({ on, disabled = false, locked = false, onChange }: {
+  on: boolean
+  disabled?: boolean
+  locked?: boolean
+  onChange?: (on: boolean) => void
+}) {
+  const title = locked ? 'Incognito: this chat is deleted when you leave it'
+    : on ? 'Incognito: deleted when you leave it'
+      : 'Incognito: a chat with no project, deleted when you leave it'
+  return (
+    <button
+      type="button"
+      className={`new-thread-chip new-thread-icon new-thread-private${on ? ' active' : ''}`}
+      title={title}
+      aria-label="Incognito"
+      aria-pressed={on}
+      aria-disabled={locked || undefined}
+      disabled={disabled}
+      onClick={() => { if (!locked) onChange?.(!on) }}
+    >
+      <Incognito size={15} aria-hidden="true" />
+    </button>
+  )
+}
+
+/**
+ * Below a new thread's composer: where it runs (computer, then checkout or worktree) on the left; Incognito and when it
+ * archives itself on the right. An incognito chat has only the toggle: it has no computer, checkout or expiry to pick.
+ */
+export function ComposerThreadSettings({ workspace, disabled, device, checkouts, onChange, onIncognitoChange, onExpiryChange, readsGit = true }: {
   workspace: ComposerWorkspace
   disabled: boolean
   checkouts?: readonly Project[]
@@ -257,13 +286,14 @@ export function ComposerThreadSettings({ workspace, disabled, device, checkouts,
   readsGit?: boolean
   device?: ComposerDeviceProps
   onChange: (workspace: ComposerWorkspace) => void
-  /** Turns Private on or off for the new chat (`Thread.localOnly`). Without it the toggle is not shown. */
-  onPrivateChange?: (localOnly: boolean) => void
+  /** Turns Incognito on or off for the new chat (`ComposerWorkspace.incognito`). Without it the toggle is not shown. */
+  onIncognitoChange?: (on: boolean) => void
   /** Picks when the new chat archives itself (`ms` after it is created, or null for never). Without it the menu is not shown. */
   onExpiryChange?: (ms: number | null, stopsRun: boolean) => void
 }) {
-  const git = useProjectGit(readsGit ? workspace.projectId : undefined)
-  const repo = readsGit ? projectRepoState(workspace.projectId, git) : 'unknown'
+  const incognito = workspace.incognito === true
+  const git = useProjectGit(readsGit && !incognito ? workspace.projectId : undefined)
+  const repo = readsGit && !incognito ? projectRepoState(workspace.projectId, git) : 'unknown'
   // A folder without Git works in place: no worktree and no base branch go out with the new thread.
   useEffect(() => {
     if (repo === 'no' && (workspace.worktreeEnabled || workspace.baseBranch)) onChange(workspaceWithMode(workspace, false))
@@ -271,7 +301,7 @@ export function ComposerThreadSettings({ workspace, disabled, device, checkouts,
   }, [repo, workspace.worktreeEnabled, workspace.baseBranch])
   return (
     <div className="new-thread-row new-thread-row-below" role="group" aria-label="New thread settings">
-      <div className="new-thread-row-group new-thread-row-start">
+      {!incognito && <div className="new-thread-row-group new-thread-row-start">
         {/* The computer is always named; it is a menu only when there is another one to pick. */}
         {device && !workspace.localOnly && (canPickComputer(device.devices, workspace.node) || device.onAddToMachine)
           ? <ComposerDeviceButton device={device} node={workspace.node} disabled={disabled} />
@@ -286,22 +316,10 @@ export function ComposerThreadSettings({ workspace, disabled, device, checkouts,
         )}
         {/* Branches and worktrees are of a Git project: shown once its folder is known to be a repository. */}
         {repo === 'yes' && <ComposerWorkspaceMenu workspace={workspace} git={git} disabled={disabled} onChange={onChange} />}
-      </div>
+      </div>}
       <div className="new-thread-row-group new-thread-row-end">
-        {onPrivateChange && (
-          <button
-            type="button"
-            className={`new-thread-chip new-thread-icon new-thread-private${workspace.localOnly ? ' active' : ''}`}
-            title={workspace.localOnly ? 'Private: stays on this computer' : 'Make private: keep this thread on this computer, away from your other devices'}
-            aria-label="Make private"
-            aria-pressed={Boolean(workspace.localOnly)}
-            disabled={disabled}
-            onClick={() => onPrivateChange(!workspace.localOnly)}
-          >
-            <Incognito size={15} aria-hidden="true" />
-          </button>
-        )}
-        {onExpiryChange && (
+        {onIncognitoChange && <IncognitoToggle on={incognito} disabled={disabled} onChange={onIncognitoChange} />}
+        {onExpiryChange && !incognito && (
           <ExpiryMenu
             triggerClassName={`new-thread-chip new-thread-icon new-thread-expiry${workspace.expiryMs !== undefined ? ' active' : ''}`}
             triggerTitle={workspace.expiryMs !== undefined ? `Archives itself ${expiryDurationLabel(workspace.expiryMs)} after it starts` : 'Archive this thread after a while'}

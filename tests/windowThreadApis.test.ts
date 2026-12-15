@@ -100,6 +100,7 @@ const LOCAL_ONLY: Readonly<Record<string, string>> = {
 /** APIs that name a thread and never call the service: the window or main does the work on its own. */
 const WINDOW_LOCAL: Readonly<Record<string, string>> = {
   'threads.attachmentPath': 'A file picked in this window is a file of this computer; the window reads its path (a pasted one is staged by main).',
+  'threads.moveStagedFiles': "Main moves files it staged in this computer's temporary folder into the new chat's folder there; a chat of another computer moves nothing.",
   'fileDrag.start': 'Drags a file of this computer out of the window.',
   'fileDrag.startComposerFile': 'Drags a file of this computer, attached in the composer, out of the window.',
   'pill.openThread': 'The pill asks the main window to show the thread; that window then reads it.',

@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { WarmStartCache, type WarmStartFs } from '../src/main/warmStartCache'
+import { IncognitoThreadIds } from '../src/main/incognitoThreads'
 
 let dir: string
 let file: string
@@ -68,6 +69,64 @@ describe('the warm start file', () => {
       messages: [message('m1'), message('m2'), message('m3', 'Done, all tests pass')]
     })
     expect(next.lastActiveThread('prf_a')).toBe('t1')
+  })
+
+  it('never keeps an incognito chat: not its row, not its messages, and not as the thread to open at launch', async () => {
+    const incognito = { ...thread('inc'), localOnly: true, incognito: true }
+    const subagent = { ...thread('inc-sub'), localOnly: true, incognito: true, lineage: { rootThreadId: 'inc', parentThreadId: 'inc' } }
+    const secret = message('s1', 'the incognito question')
+    // Listed first, then shown, as a chat made by a send is; and shown before its list arrives, in the other order.
+    for (const listedFirst of [true, false]) {
+      const cache = new WarmStartCache(join(dir, `warm-${listedFirst}.json`), { fs, log })
+      showWindow(cache)
+      const list = () => cache.observe('prf_a', 'threads:updated', { threads: [thread('t1'), thread('t2'), incognito, subagent] })
+      if (listedFirst) list()
+      cache.observe('prf_a', 'thread:selected', { id: 'inc' })
+      cache.observe('prf_a', 'thread:view', { threadId: 'inc', messages: [secret], agents: [], tasks: [] })
+      cache.observe('prf_a', 'orchestrator:thread-message', { threadId: 'inc', message: secret })
+      if (!listedFirst) list()
+      expect(cache.lastActiveThread('prf_a')).toBeNull()
+      await cache.flush()
+      const text = await readFile(join(dir, `warm-${listedFirst}.json`), 'utf8')
+      expect(text).not.toContain('"inc"')
+      expect(text).not.toContain('inc-sub')
+      expect(text).not.toContain('the incognito question')
+      const next = new WarmStartCache(join(dir, `warm-${listedFirst}.json`), { fs, log })
+      expect(await next.view()).toMatchObject({ threads: [thread('t1'), thread('t2')], activeThreadId: null, messages: [] })
+      expect(next.lastActiveThread('prf_a')).toBeNull()
+    }
+  })
+
+  // A chat made for a first send is announced by its row (`threads:row`), not a list; its state comes with the turn.
+  it('never keeps an incognito chat announced only by its row, nor its state, even after its row goes', async () => {
+    const incognito = { ...thread('inc'), localOnly: true, incognito: true }
+    const secret = message('s1', 'the incognito question')
+    for (const rowFirst of [true, false]) {
+      const path = join(dir, `warm-row-${rowFirst}.json`)
+      const registry = new IncognitoThreadIds()
+      const cache = new WarmStartCache(path, { fs, log, incognito: registry })
+      showWindow(cache)
+      const row = () => cache.observe('prf_a', 'threads:row', { thread: incognito })
+      if (rowFirst) row()
+      cache.observe('prf_a', 'thread:selected', { id: 'inc' })
+      cache.observe('prf_a', 'thread:view', { threadId: 'inc', messages: [secret], agents: [], tasks: [] })
+      cache.observe('prf_a', 'threads:activity', { t1: 'completed', inc: 'completed' })
+      if (!rowFirst) row()
+      // Deleted: its row goes, and a late message or state of it still names it.
+      cache.observe('prf_a', 'threads:row', { removed: 'inc' })
+      cache.observe('prf_a', 'threads:updated', { threads: [thread('t1'), thread('t2')] })
+      cache.observe('prf_a', 'orchestrator:thread-message', { threadId: 'inc', message: secret })
+      cache.observe('prf_a', 'threads:activity', { t1: 'completed', inc: 'awaiting_input' })
+      cache.observe('prf_a', 'thread:selected', { id: 'inc' })
+      cache.observe('prf_a', 'thread:view', { threadId: 'inc', messages: [secret], agents: [], tasks: [] })
+      expect(cache.lastActiveThread('prf_a')).toBeNull()
+      await cache.flush()
+      const text = await readFile(path, 'utf8')
+      expect(text).not.toContain('"inc"')
+      expect(text).not.toContain('the incognito question')
+      expect(JSON.parse(text).profiles[0][1].activity).toEqual({ t1: 'completed' })
+      expect(registry.has('prf_a', 'inc')).toBe(true)
+    }
   })
 
   it("keeps the transcript it holds when a turn's end sends only the rows that turn changed", async () => {

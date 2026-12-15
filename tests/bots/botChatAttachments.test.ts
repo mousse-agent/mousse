@@ -3,14 +3,14 @@
  * bot's files folder under `attachments/<date>/`, with a safe name and never over another file; a
  * pasted file first waits in the temporary folder, as it has no path of its own.
  */
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, truncateSync, utimesSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, truncateSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ROUTED_STAGE_DISK_RESERVE_BYTES } from '../../src/shared/bridge/routed'
 import { copyBotAttachments, removeBotAttachments } from '../../src/mms/bots/chat/attachments'
 import { chatInput } from '../../src/mms/bots/chat/BotChatService'
-import { stageBotAttachment, stageThreadAttachment } from '../../src/main/ipc/botAttachments'
+import { discardStagedFiles, moveStagedFiles, stageBotAttachment, stageThreadAttachment } from '../../src/main/ipc/botAttachments'
 import { MAX_STAGED_FILE_BYTES } from '../../src/shared/attachedFilesMarker'
 import { attachmentFileName } from '../../src/shared/bots/personal/attachments'
 import { MAX_BOT_CHAT_ATTACHMENT_BYTES } from '../../src/shared/bots/personal/methods'
@@ -195,5 +195,34 @@ describe('stageThreadAttachment', () => {
     utimesSync(dirname(recent), new Date(at - 6 * day), new Date(at - 6 * day))
     await stageThreadAttachment(base, 'next', 'c.txt', new Uint8Array([1]), at)
     expect(readdirSync(join(base, 'mousse-attachments')).sort()).toEqual(['next', 'recent'])
+  })
+})
+
+// A new chat's pasted files are staged under `new` before it has an id; an incognito chat's delete removes only its own
+// folder (issue #3164), so they move there once it is made, and an incognito draft left unsent removes them.
+describe('files staged before their chat had an id', () => {
+  it("move into the chat's own folder, and nothing else moves", async () => {
+    const staged = await stageThreadAttachment(base, undefined, 'notes.pdf', new Uint8Array([7]), at)
+    const own = owned('keep.txt', 'mine')
+    const [moved, same] = await moveStagedFiles(base, [staged, own.path], 'chat-1')
+    expect(dirname(moved!)).toBe(join(base, 'mousse-attachments', 'chat-1'))
+    expect(basename(moved!)).toBe(basename(staged))
+    expect([...readFileSync(moved!)]).toEqual([7])
+    expect(existsSync(staged)).toBe(false)
+    expect(same).toBe(own.path)
+    expect(readFileSync(own.path, 'utf8')).toBe('mine')
+    // Already there, or a chat on another computer: nothing moves.
+    expect(await moveStagedFiles(base, [moved!], 'chat-1')).toEqual([moved])
+    expect(await moveStagedFiles(base, [moved!], 'mac:chat-2')).toEqual([moved])
+    expect(existsSync(moved!)).toBe(true)
+  })
+
+  it('are removed when their draft is thrown away, and any other file is left alone', async () => {
+    const staged = await stageThreadAttachment(base, undefined, 'secret.pdf', new Uint8Array([1]), at)
+    const own = owned('keep.txt', 'mine')
+    await discardStagedFiles(base, [staged, own.path, join(base, 'mousse-attachments')])
+    expect(existsSync(staged)).toBe(false)
+    expect(existsSync(own.path)).toBe(true)
+    expect(existsSync(join(base, 'mousse-attachments', 'new'))).toBe(true)
   })
 })

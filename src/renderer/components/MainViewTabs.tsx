@@ -25,6 +25,8 @@ import { panelOwnerKey, useExtensionsStore } from '../stores/extensionsStore'
 import { Puzzle } from './extensions/extensionIcons'
 import { openExtensionPanel, ownerPanelTabs, threadPanelChoices, useProfilePanelOwners } from './extensions/panelHosts'
 import './extensions/extensionPanels.css'
+import { incognitoTabOwner, tabShownIn, terminalShownIn } from '../lib/incognitoTabs'
+import { tabsKeyOf } from '../lib/composerKey'
 
 const TAB_ICONS = {
   browser: Globe,
@@ -47,14 +49,17 @@ function ThreadViewTabs() {
   const mainView = useAppStore((state) => state.mainView)
   const profileId = useAppStore((state) => state.profileId)
   const activeThreadId = useAppStore((state) => state.activeThreadId)
+  // An incognito chat shows only its own browser tabs, never one kept in every thread nor an ordinary thread's.
+  const incognitoOwner = useAppStore((state) => incognitoTabOwner(state))
   const opened = useAppStore((state) => state.openedSurfaceKinds)
   const terminals = useAppStore((state) => state.projectTerminalTabs)
   const threads = useAppStore((state) => state.threads)
   const browsers = useAppStore((state) => state.browserTabs)
   const documentTabs = useAppStore((state) => state.documentTabs)
   const documents = documentTabsForThread(documentTabs, activeThreadId)
-  const activeTerminalId = useAppStore((state) => state.activeProjectTerminalTabByThread[state.activeThreadId ?? '__standalone__'])
-  const activeBrowserId = useAppStore((state) => state.browserActiveTabByThread[state.activeThreadId ?? '__standalone__'])
+  // A new chat with Incognito on keeps its selected tabs under its own key, never the blank composer's `__standalone__`.
+  const activeTerminalId = useAppStore((state) => state.activeProjectTerminalTabByThread[tabsKeyOf(state)])
+  const activeBrowserId = useAppStore((state) => state.browserActiveTabByThread[tabsKeyOf(state)])
   // The thread agent's browser shows over the Browser view's tabs: none of the person's own tabs is the one on screen.
   const agentView = useThreadBrowserStore((state) => activeThreadId !== null && state.pane === activeThreadId && Boolean(state.views[activeThreadId]))
   const activeDocumentId = useAppStore((state) => shownDocumentTab(state)?.id)
@@ -81,12 +86,8 @@ function ThreadViewTabs() {
   }, [])
   const onMenuKeyDown = useMenuKeyboard(menuRef, closeMenu)
 
-  const visibleTerminals = terminals.filter(
-    (tab) => tab.ownerThreadId === activeThreadId || tab.ownerThreadId === null
-  )
-  const visibleBrowsers = browsers.filter(
-    (tab) => tab.ownerThreadId === activeThreadId || tab.ownerThreadId === null
-  )
+  const visibleTerminals = terminals.filter((tab) => terminalShownIn(tab, activeThreadId, incognitoOwner))
+  const visibleBrowsers = browsers.filter((tab) => tabShownIn(tab, activeThreadId, incognitoOwner))
   // A terminal runs on its thread's computer, unless it was opened as this computer's; its folder is the one the app
   // started it in.
   const terminalNodes = visibleTerminals.map((tab) => ({
@@ -200,7 +201,7 @@ function ThreadViewTabs() {
       } else if (tab?.ptyId) void window.mousse.pty.kill(tab.ptyId, terminalRoute(tab)).catch(() => {})
       store.closeProjectTerminalTab(item.resourceId)
       const remaining = store.projectTerminalTabs.filter(
-        (tab) => tab.id !== item.resourceId && (tab.ownerThreadId === store.activeThreadId || tab.ownerThreadId === null)
+        (tab) => tab.id !== item.resourceId && terminalShownIn(tab, store.activeThreadId, incognitoTabOwner(store))
       )
       if (remaining.length === 0) store.closeSurfaceKind('terminal')
       closePanelIfLast()
@@ -208,9 +209,7 @@ function ThreadViewTabs() {
     }
     if (item.view === 'browser' && item.resourceId) {
       store.closeBrowserTab(item.resourceId)
-      const remaining = store.browserTabs.filter(
-        (tab) => tab.id !== item.resourceId && (tab.ownerThreadId === store.activeThreadId || tab.ownerThreadId === null)
-      )
+      const remaining = store.browserTabs.filter((tab) => tab.id !== item.resourceId && tabShownIn(tab, store.activeThreadId, incognitoTabOwner(store)))
       if (remaining.length === 0) store.closeSurfaceKind('browser')
       closePanelIfLast()
       return

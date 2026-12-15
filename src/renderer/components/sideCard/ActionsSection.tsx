@@ -13,6 +13,7 @@ import {
 import { ACTIONS_FOCUS_ANCHOR } from './actionsRunLogic'
 import { SideCardSection, type SideCardSectionContext } from './SideCardSection'
 import './actionsSection.css'
+import { composerKeyOf } from '../../lib/composerKey'
 
 export function QuickActionKindIcon({ kind }: { kind: QuickActionKind }) {
   if (kind === 'bash') return <Terminal size={13} strokeWidth={2} aria-hidden="true" />
@@ -29,7 +30,7 @@ export function ActionsSection({ threadId }: SideCardSectionContext) {
   const { profileId, actions } = useQuickActions()
   const projects = useAppStore((state) => state.projects)
   const projectId = useAppStore((state) =>
-    state.composerWorkspaceDrafts[threadId ?? '__blank__']?.projectId ?? state.threads.find((thread) => thread.id === threadId)?.projectId
+    state.composerWorkspaceDrafts[threadId ?? composerKeyOf(state)]?.projectId ?? state.threads.find((thread) => thread.id === threadId)?.projectId
   )
   const { groupOf } = useMemo(() => groupProjects(projects), [projects])
   // The same merge as the read other devices make (`ProjectManager.sideCardQuickActions`).

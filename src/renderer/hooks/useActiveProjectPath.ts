@@ -6,6 +6,7 @@ import { useAppStore } from '../stores/appStore'
 import { isQualifiedId } from '../../shared/threadRef'
 import { useComputer } from '../lib/computers'
 import { errorText } from '../lib/errorText'
+import { composerKeyOf } from '../lib/composerKey'
 
 interface ResolvedWorkspace {
   path: string | null
@@ -269,7 +270,7 @@ export function useActiveProjectLocation(threadId?: string | null): ActiveProjec
   ))
   const { projectId: draftProjectId, worktreeEnabled: draftWorktree, baseBranch: draftBaseBranch } = useAppStore(useShallow((s) => {
     const { projectId, worktreeEnabled, baseBranch } = localWorkspaceFor(
-      s.composerWorkspaceDrafts[activeThreadId ?? '__blank__'],
+      s.composerWorkspaceDrafts[composerKeyOf(s)],
       s.threads.find((thread) => thread.id === activeThreadId),
       s.projects
     )

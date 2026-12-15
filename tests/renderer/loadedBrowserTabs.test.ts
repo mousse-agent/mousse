@@ -103,4 +103,12 @@ describe('which pages stay drawn', () => {
     const first = nextRenderedBrowserTabs([], [tab('b'), tab('c')], 0)
     expect(ids(nextRenderedBrowserTabs(first.rendered, [tab('a'), tab('c'), tab('b')], 1).rendered)).toEqual(['b', 'c', 'a'])
   })
+
+  // An incognito chat's closed tab: main is closing its page and clearing its session, so the window draws it no longer.
+  it('lets a tab it is told goes at once go without the grace', () => {
+    const first = nextRenderedBrowserTabs([], [tab('a'), tab('b')], 0)
+    const left = nextRenderedBrowserTabs(first.rendered, [tab('a')], 10, BROWSER_TAB_UNLOAD_GRACE_MS, (gone) => gone.id === 'b')
+    expect(ids(left.rendered)).toEqual(['a'])
+    expect(left.nextExpiry).toBeUndefined()
+  })
 })

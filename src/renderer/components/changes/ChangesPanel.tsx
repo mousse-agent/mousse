@@ -85,6 +85,7 @@ import { FileJump, type JumpRow } from './FileJump'
 import { MenuButton } from './MenuButton'
 import './changes.css'
 import { errorText } from '../../lib/errorText'
+import { composerKeyOf } from '../../lib/composerKey'
 
 const NO_REFERENCES: ChatReference[] = []
 const NO_COUNTS: ReadonlyMap<string, number> = new Map()
@@ -140,7 +141,7 @@ export function ChangesPanel() {
   const phase = useAppStore((s) => (s.activeThreadId ? s.turnStates[s.activeThreadId]?.phase : undefined))
   const ignoreWhitespace = useAppStore((s) => s.reviewIgnoreWhitespace)
   const setIgnoreWhitespace = useAppStore((s) => s.setReviewIgnoreWhitespace)
-  const references = useAppStore((s) => s.composerReferences[s.activeThreadId ?? '__blank__'] ?? NO_REFERENCES)
+  const references = useAppStore((s) => s.composerReferences[composerKeyOf(s)] ?? NO_REFERENCES)
   const platform = useAppStore((s) => s.appInfo?.platform ?? '')
   const source = useActiveThreadPullRequest(threadId)
   const { location, git, path: folderId, projectId, ownThreadId } = source

@@ -9,7 +9,7 @@ import { useAppStore } from '../stores/appStore'
  */
 export function composerThreadActions() {
   return {
-    create: (projectId: string | undefined, opts: { worktreeEnabled: boolean; localOnly?: boolean; expiresAt?: string; expiryStopsRun?: boolean; baseBranch?: string; started?: boolean; model?: ModelOverride; permissionMode?: PermissionMode; picked?: Array<'model' | 'permissionMode' | 'worktreeEnabled'>; rememberedChoices?: boolean }) =>
+    create: (projectId: string | undefined, opts: { worktreeEnabled: boolean; localOnly?: boolean; incognito?: boolean; incognitoDraft?: string; expiresAt?: string; expiryStopsRun?: boolean; baseBranch?: string; started?: boolean; model?: ModelOverride; permissionMode?: PermissionMode; picked?: Array<'model' | 'permissionMode' | 'worktreeEnabled'>; rememberedChoices?: boolean }) =>
       window.mousse.threads.create(undefined, projectId, opts),
     setWorktreeEnabled: async (id: string, enabled: boolean, picked?: boolean): Promise<Thread> => {
       const result = picked ? await window.mousse.threads.setWorktreeEnabled(id, enabled, true) : await window.mousse.threads.setWorktreeEnabled(id, enabled)

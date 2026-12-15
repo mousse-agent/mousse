@@ -18,6 +18,10 @@ import { TabActivity, type ActivityClock } from './automation/tabActivity'
 import type { AttachedControlState } from '../../shared/browser/attached'
 import type { InAppBrowserActivity, InAppBrowserCursor, InAppBrowserTabCommand, InAppBrowserThumbnail } from '../../shared/browser/inApp'
 import { botTabPage } from '../../shared/browser/host'
+import { incognitoThreads } from '../incognitoThreads'
+import { incognitoKeyOfGuest } from './incognitoSessions'
+import { incognitoBrowserPartition, incognitoSessionOwner } from '../../shared/browser/remoteTabs'
+import { isIncognitoDraftKey } from '../../shared/incognitoChats'
 
 /** How wide the chat's preview picture of a bot's tab is, at most (`captureTab`). */
 const THUMBNAIL_WIDTH = 480
@@ -58,6 +62,8 @@ interface Registration {
   readonly botHomeThreadId?: string
   /** The window opened the tab because an agent asked for it (`browser_tabs` new, or its first tab): agents may close it. */
   agentOpened: boolean
+  /** The tab runs in an incognito chat's own session (read from its real `guest.session`): it stays that chat's. */
+  readonly incognitoKey?: string
   /** A bot's tab its owner took back from the bot (`setBotTab`). */
   kept?: boolean
   /** A bot's tab: the page last told the daemon (`reportBotPage`), so an unchanged one is not told again. */
@@ -100,6 +106,8 @@ export interface AttachedBrowserHostOptions {
   readonly openTabTimeoutMs?: number
   /** The bot home thread of a guest's session (`botPartitions.ts` by default; tests pass fakes). */
   readonly botHomeThreadOf?: (guest: WebContents) => string | undefined
+  /** The incognito session of a guest's page (`incognitoSessions.ts` by default; tests pass fakes). */
+  readonly incognitoKeyOf?: (guest: WebContents) => string | undefined
 }
 
 interface WindowHost {
@@ -124,6 +132,28 @@ function identifier(value: unknown): string {
   if (typeof value !== 'string' || !/^[a-zA-Z0-9:_-]{1,160}$/.test(value)) invalid('Invalid browser identifier')
   return value
 }
+/**
+ * The one owner an incognito session's tab may have (issue #3164): the session's owner, or the chat its new chat's
+ * draft made by its send (`IncognitoThreadIds.bindDraft`, once).
+ */
+function incognitoChatOf(profileId: string, key: string): string | undefined {
+  const owner = incognitoSessionOwner(key)
+  if (owner === undefined) return undefined
+  // A new chat's draft: the chat its send made (none before it is made). Else a started chat's own session.
+  if (isIncognitoDraftKey(owner)) return incognitoThreads.chatOfDraft(profileId, owner)
+  return incognitoThreads.has(profileId, owner) ? owner : undefined
+}
+
+/**
+ * Whether thread `threadId`'s agent may use tab `record` across the incognito boundary (issue #3164): an incognito
+ * chat's agent only its own incognito tabs, and an incognito tab only its chat's agent.
+ */
+function incognitoBoundaryAllows(record: Registration, threadId: string | undefined): boolean {
+  const incognitoAgent = threadId !== undefined && incognitoThreads.has(record.binding.profileId, threadId)
+  if (!record.incognitoKey && !incognitoAgent) return true
+  return Boolean(record.incognitoKey) && incognitoAgent && record.ownerThreadId === threadId
+}
+
 /** Some tab of the window runs in the session of the bot whose home thread is `threadId`. */
 function botHomeIn(records: Map<string, Registration>, threadId: string): boolean {
   for (const record of records.values()) if (record.botHomeThreadId === threadId) return true
@@ -198,6 +228,11 @@ export class AttachedBrowserHost {
     const threadId = botHomeThreadId ?? requestedThread
     const binding = this.connection.binding(sender.id)
     if (!binding) invalid('Bind the app window to a profile before using its browser')
+    // A tab in an incognito chat's own session is that chat's alone, never kept in every thread: its session names its
+    // owner (the chat, or the new chat's draft whose send made it). No other tab is the chat's.
+    const incognitoKey = (this.options.incognitoKeyOf ?? incognitoKeyOfGuest)(guest)
+    if (incognitoKey && (threadId === undefined || threadId !== incognitoChatOf(binding.profileId, incognitoKey))) invalid('An incognito chat\'s browser tab stays in its chat')
+    if (!incognitoKey && threadId !== undefined && incognitoThreads.has(binding.profileId, threadId)) invalid('An incognito chat uses only its own browser tabs')
     const botPartition = botHomeThreadId ? botBrowserPartition(binding.profileId, botHomeThreadId) : undefined
     if (botHomeThreadId && !botPartition) invalid('A bot\'s browser tab needs a profile of its own')
     let host = this.windows.get(sender.id)
@@ -219,7 +254,7 @@ export class AttachedBrowserHost {
     if (host.records.size >= 128) invalid('Too many attached tabs in this window')
     const record: Registration = {
       sender, guest, localTabId, uiTabId: randomUUID(), registrationId: randomUUID(), registrationEpoch: 1,
-      binding: { ...binding }, threadId, ownerThreadId: threadId ?? null, ...(botHomeThreadId ? { botHomeThreadId } : {}), agentOpened: input.agentOpened === true || openRequestId !== undefined,
+      binding: { ...binding }, threadId, ownerThreadId: threadId ?? null, ...(botHomeThreadId ? { botHomeThreadId } : {}), ...(incognitoKey ? { incognitoKey } : {}), agentOpened: input.agentOpened === true || openRequestId !== undefined,
       // A bot's tab its owner took back before the window reloaded stays theirs from the start, never the bot's meanwhile.
       ...(botHomeThreadId && input.kept === true ? { kept: true } : {}),
       activity: new TabActivity(this.options.activityClock), stopActivity: [],
@@ -228,7 +263,9 @@ export class AttachedBrowserHost {
     const guestHandle = wrapElectronWebContents(guest)
     host.registry.registerGuest({ guest: guestHandle, owner: wrapElectronWebContents(sender),
       profileId: binding.profileId, profileEpoch: String(binding.epoch), uiTabId: record.uiTabId,
-      thread: threadId ? { kind: 'thread', threadId } : { kind: 'unbound' }, ...(botPartition ? { botPartition } : {}) })
+      thread: threadId ? { kind: 'thread', threadId } : { kind: 'unbound' }, ...(botPartition ? { botPartition } : {}),
+      // An incognito chat's tab is checked against its chat's own session, never the profile's.
+      ...(incognitoKey ? { incognitoPartition: incognitoBrowserPartition(binding.profileId, incognitoKey) } : {}) })
     // The person's clicks, wheels and keys in the page and their own navigations: never a script in the page.
     record.stopActivity.push(
       guestHandle.onUserInput?.((kind) => record.activity.noteUserInput('guest', kind)) ?? (() => {}),
@@ -308,6 +345,10 @@ export class AttachedBrowserHost {
     if (!host || !record || host.stopping || record.stopping || sender.isDestroyed() || record.guest.isDestroyed()) return denied('Attached browser is unavailable')
     if (command.registrationEpoch !== record.registrationEpoch || command.profileId !== record.binding.profileId || command.profileEpoch !== record.binding.epoch || command.request.profileId !== record.binding.profileId || !sameBinding(this.connection.binding(sender.id), record.binding)) return denied('Stale browser registration')
     const request = command.request
+    // Every action, not only an open: an incognito chat's agent uses only its own tabs, and its tabs only it.
+    const opened = request.method === 'session.open' ? request.params.threadId : undefined
+    const actingThread = request.method === 'session.open' ? (typeof opened === 'string' ? opened : undefined) : record.threadId
+    if (!incognitoBoundaryAllows(record, actingThread)) return denied('An incognito chat uses only its own browser tabs')
     if (request.method === 'session.open') {
       // Another thread's tab is never opened for an agent, whatever the daemon chose.
       if (record.ownerThreadId !== null && record.ownerThreadId !== request.params.threadId) return denied('Browser tab belongs to another thread')
@@ -371,6 +412,10 @@ export class AttachedBrowserHost {
     const owner = threadId === null ? null : identifier(threadId)
     // A bot's tab is never kept in every thread nor moved to another: its cookies are the bot's alone.
     if (record.botHomeThreadId && owner !== record.botHomeThreadId) invalid('A bot\'s browser tab stays in its home thread')
+    // An incognito chat's tab stays with the one chat its session is bound to (`incognitoChatOf`): never kept in every
+    // thread, nor given to another thread, incognito or not. No ordinary tab becomes an incognito chat's.
+    const toIncognito = owner !== null && incognitoThreads.has(record.binding.profileId, owner)
+    if (record.incognitoKey ? owner !== incognitoChatOf(record.binding.profileId, record.incognitoKey) : toIncognito) invalid('A browser tab does not cross an incognito chat\'s boundary')
     if (record.ownerThreadId === owner) return
     record.ownerThreadId = owner
     if (owner !== null) {
@@ -601,9 +646,10 @@ export class AttachedBrowserHost {
     return {
       // A bot's home thread sees only its own tabs: never one kept in every thread, which is in the owner's session.
       visible: (threadId, ownOnly) => {
-        const own = ownOnly || botHomeIn(records, threadId)
+        // A bot's home thread, and an incognito chat (whose tabs kept in every thread would keep its pages), own only.
+        const own = ownOnly || botHomeIn(records, threadId) || incognitoThreads.has(host().binding.profileId, threadId)
         return [...records.values()]
-          .filter((record) => live(record) && (record.ownerThreadId === threadId || (!own && record.ownerThreadId === null)))
+          .filter((record) => live(record) && (record.ownerThreadId === threadId || (!own && record.ownerThreadId === null)) && incognitoBoundaryAllows(record, threadId))
           .filter((record) => !record.botHomeThreadId || (record.botHomeThreadId === threadId && !record.kept))
           .map((record) => record.uiTabId)
       },
@@ -615,6 +661,7 @@ export class AttachedBrowserHost {
         if (!record.botHomeThreadId && botHomeIn(records, threadId)) invalid('A bot uses only its own browser tabs')
         if (record.ownerThreadId !== null && record.ownerThreadId !== threadId) invalid('Browser tab belongs to another thread')
         if (ownOnly && record.ownerThreadId !== threadId) invalid('This run uses only its thread\'s own tabs')
+        if (!incognitoBoundaryAllows(record, threadId)) invalid('An incognito chat uses only its own browser tabs')
         if (record.threadId === threadId) return
         // A tab kept in every thread is driven by the agent that last took it.
         host().registry.reassignThread(record.uiTabId, identifier(threadId))

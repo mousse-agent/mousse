@@ -21,6 +21,7 @@ const electron = vi.hoisted(() => ({
   preloadInvoke: vi.fn(),
   expose: vi.fn(),
   banners: [] as Array<() => void>,
+  bannerTitles: [] as string[],
   sound: vi.fn()
 }))
 
@@ -35,6 +36,7 @@ vi.mock('electron', () => ({
   BrowserWindow: { getAllWindows: () => electron.windows },
   Notification: class {
     static isSupported() { return true }
+    constructor(options: { title: string }) { electron.bannerTitles.push(options.title) }
     private click = () => undefined
     on(_event: string, click: () => undefined) { this.click = click }
     show() { electron.banners.push(this.click) }
@@ -105,6 +107,7 @@ beforeEach(() => {
   vi.mocked(undoPaste).mockReset()
   bus.removeAllListeners()
   electron.banners.length = 0
+  electron.bannerTitles.length = 0
   sequence = 0
   completedChannels = { system: true, toast: true, sound: false }
   main = testWindow(1)
@@ -131,7 +134,8 @@ beforeEach(() => {
       activityForSender: async () => ({ activity: { t1: 'completed' }, revision: sequence + 1 }),
       runWithSender: (sender: { id: number }, run: () => unknown) => senderContext.run(sender.id, run),
       getCurrentSenderId: () => senderContext.getStore() ?? null,
-      getWindowBindingForSender: () => ({ profileId: 'profile' })
+      getWindowBindingForSender: () => ({ profileId: 'profile' }),
+      snapshotThread: async () => ({ activeTurn: { active: false, running: false }, queue: [], claimed: [] })
     },
     settings: { get: () => ({ notifications: { events: { completed: completedChannels, question: { system: true, toast: true, sound: false } } } }) },
     presentation: new PresentationState(),
@@ -530,6 +534,74 @@ it('refuses pill calls from main and refuses selection calls from the pill', asy
   expect(openMousse).not.toHaveBeenCalled()
   expect(request.mock.calls.some(([method]) => method.startsWith('thread'))).toBe(false)
   expect(main.webContents.send).not.toHaveBeenCalledWith('thread:selected', expect.anything())
+})
+
+describe('an incognito chat', () => {
+  const toasts = () => main.webContents.send.mock.calls.filter(([channel]) => channel === 'notifications:threadToast')
+  const finish = (threadId: string, state = 'completed') => {
+    deliver([main, pill], 'activity', { state: 'processing' }, threadId)
+    deliver([main, pill], 'activity', { state }, threadId)
+  }
+  beforeEach(() => {
+    deliver([main], 'threads.updated', { threads: [...oldThreads, { id: 'chat', name: 'Secret plan', incognito: true }] })
+  })
+
+  // The service deletes a chat no window shows, and stops its runs as it goes; the window already said it was deleted.
+  it.each(['completed', 'idle'])('is not announced when its runs end as it is deleted (%s)', (state) => {
+    finish('chat', state)
+    expect(electron.banners).toHaveLength(0)
+    expect(toasts()).toEqual([])
+  })
+
+  it('is not announced once its row has gone, either', () => {
+    deliver([main], 'threads.row', { removed: 'chat' })
+    finish('chat')
+    expect(electron.banners).toHaveLength(0)
+    expect(toasts()).toEqual([])
+  })
+
+  it('on screen in a window in the background, gets a banner without its name', async () => {
+    await invoke('threads:select', main, 'chat')
+    finish('chat')
+    expect(electron.bannerTitles).toEqual(['Mousse'])
+    expect(toasts()).toEqual([])
+  })
+
+  // Only a window that opens an incognito chat holds it (`threads.focus`): another window following the selection
+  // would show it unheld, and it would be deleted under it once the first closes.
+  it("is shown only in the window that opens it: the others get neither its selection nor its messages", async () => {
+    const other = testWindow(3)
+    electron.windows.push(other as unknown as BrowserWindow)
+    await invoke('threads:select', main, 'chat')
+    expect(main.webContents.send).toHaveBeenCalledWith('thread:selected', { id: 'chat' })
+    expect(other.webContents.send.mock.calls.filter(([, data]) => JSON.stringify(data ?? '').includes('chat'))).toEqual([])
+    // An ordinary thread's selection still reaches every window of the profile.
+    await invoke('threads:select', main, 't1')
+    expect(other.webContents.send).toHaveBeenCalledWith('thread:selected', { id: 't1' })
+  })
+
+  // A window showing an incognito chat holds it; following another window's selection would hide it there unreleased,
+  // so it would outlive the wait. It stays on its chat, which it leaves itself.
+  it("keeps a window on its incognito chat when another window selects a thread", async () => {
+    const other = testWindow(3)
+    electron.windows.push(other as unknown as BrowserWindow)
+    await invoke('threads:select', main, 'chat')
+    main.webContents.send.mockClear()
+    await invoke('threads:select', other, 't1')
+    expect(other.webContents.send).toHaveBeenCalledWith('thread:selected', { id: 't1' })
+    expect(main.webContents.send).not.toHaveBeenCalledWith('thread:selected', { id: 't1' })
+    // Once it shows an ordinary thread, it follows again.
+    await invoke('threads:select', main, 't1')
+    main.webContents.send.mockClear()
+    await invoke('threads:select', other, 't2')
+    expect(main.webContents.send).toHaveBeenCalledWith('thread:selected', { id: 't2' })
+  })
+
+  it('leaves an ordinary thread announced by name', () => {
+    finish('t1')
+    expect(electron.bannerTitles).toEqual(['First thread'])
+    expect(toasts()).toEqual([['notifications:threadToast', expect.objectContaining({ threadId: 't1', threadName: 'First thread' })]])
+  })
 })
 
 describe('a voice chat speaks its replies instead of alerting', () => {

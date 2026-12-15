@@ -47,7 +47,7 @@ function deviceProps(devices: Device[]): ComposerDeviceProps {
   }
 }
 
-function renderSettings(workspace: ComposerWorkspace, device?: ComposerDeviceProps, extra: { onPrivateChange?: (localOnly: boolean) => void; onExpiryChange?: (ms: number | null, stopsRun: boolean) => void } = {}) {
+function renderSettings(workspace: ComposerWorkspace, device?: ComposerDeviceProps, extra: { onIncognitoChange?: (on: boolean) => void; onExpiryChange?: (ms: number | null, stopsRun: boolean) => void } = {}) {
   const onChange = vi.fn()
   act(() => root.render(createElement(ComposerThreadSettings, { workspace, disabled: false, device, onChange, ...extra })))
   return { onChange }
@@ -286,7 +286,7 @@ describe('new thread settings row', () => {
     const { onChange } = await renderSettled({ projectId: 'p1', worktreeEnabled: true, baseBranch: 'feat/x' })
     expect(workspaceButton()).toBeNull()
     expect(onChange).toHaveBeenCalledWith({ projectId: 'p1', worktreeEnabled: false, worktreePicked: true })
-    // The row keeps the computer on the left and Private / Archive after on the right, with nothing between.
+    // The row keeps the computer on the left and Incognito / Archive after on the right, with nothing between.
     expect(host.querySelector('.new-thread-row-start')!.children).toHaveLength(1)
   })
 
@@ -341,15 +341,29 @@ describe('new thread settings row', () => {
     expect(document.querySelector('[role="dialog"][aria-label="Where to work"]')).toBeNull()
   })
 
-  it('turns Private on with a pressed incognito toggle', () => {
-    const onPrivateChange = vi.fn()
-    renderSettings({ worktreeEnabled: false }, undefined, { onPrivateChange })
-    const toggle = host.querySelector<HTMLButtonElement>('button[aria-label="Make private"]')!
+  it('turns Incognito on; on, it shows pressed with no computer, branch or Archive after left to pick', async () => {
+    mockGit()
+    const devices = deviceProps([computer('n-self', 'Studio Mac', true), computer('n-mini', 'Mac mini')])
+    const onIncognitoChange = vi.fn()
+    const onExpiryChange = vi.fn()
+    renderSettings({ projectId: 'p1', worktreeEnabled: false }, devices, { onIncognitoChange, onExpiryChange })
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) })
+    const toggle = host.querySelector<HTMLButtonElement>('button[aria-label="Incognito"]')!
     expect(toggle.getAttribute('aria-pressed')).toBe('false')
+    expect(computerButton()).not.toBeNull()
+    expect(workspaceButton()).not.toBeNull()
     act(() => toggle.click())
-    expect(onPrivateChange).toHaveBeenCalledWith(true)
-    renderSettings({ worktreeEnabled: false, localOnly: true }, undefined, { onPrivateChange })
-    expect(host.querySelector('button[aria-label="Make private"]')!.getAttribute('aria-pressed')).toBe('true')
+    expect(onIncognitoChange).toHaveBeenCalledWith(true)
+
+    renderSettings({ worktreeEnabled: false, localOnly: true, incognito: true }, devices, { onIncognitoChange, onExpiryChange })
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) })
+    expect(host.querySelector('button[aria-label="Incognito"]')!.getAttribute('aria-pressed')).toBe('true')
+    expect(computerButton()).toBeNull()
+    expect(host.querySelector('[aria-label="Runs on this computer"]')).toBeNull()
+    expect(workspaceButton()).toBeNull()
+    expect(host.querySelector('button[aria-label="Archive this thread after a while"]')).toBeNull()
+    act(() => host.querySelector<HTMLButtonElement>('button[aria-label="Incognito"]')!.click())
+    expect(onIncognitoChange).toHaveBeenLastCalledWith(false)
   })
 
   it('offers Archive after for a chat on another computer, as for one on this computer', () => {

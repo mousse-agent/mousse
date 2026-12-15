@@ -6,7 +6,7 @@ import { openProjectSettings } from '../lib/settingsNavigation'
 import { expiresAtAfter } from '../../shared/threadExpiry'
 import type { ComponentProps, CSSProperties, KeyboardEvent } from 'react'
 
-import { AlertTriangle, Archive, ChevronRight, Folder, FolderOpen, Layers, ListTree, Loader2, Lock, MessagesSquare, MessageSquarePlus, MoreHorizontal, Pause, Pin, Trash2 } from '../lib/icons'
+import { AlertTriangle, Archive, ChevronRight, Folder, FolderOpen, Incognito, Layers, ListTree, Loader2, Lock, MessagesSquare, MessageSquarePlus, MoreHorizontal, Pause, Pin, Trash2 } from '../lib/icons'
 import '../styles/private-threads.css'
 import { useThreadsAwaitingApproval } from '../hooks/useThreadsAwaitingApproval'
 import { useThreadMessageMatches } from '../hooks/useThreadMessageMatches'
@@ -44,6 +44,7 @@ import { useBotsStore } from '../stores/botsStore'
 import { answeredBotIdHere, filterNarrows, lastUsedBy, LOCAL_COMPUTER_ID, queryWords, startedBotIdHere, threadInFilter, type ThreadFilter } from '../lib/threadFilter'
 import { deleteThreads, type DeleteRequest } from '../lib/archivedThreads'
 import { forgetListedDeletes, forgetPendingDelete, markPendingDeletes, usePendingDeletes, withoutPendingDeletes } from '../lib/pendingDeletes'
+import { shownThreadId, withoutHiddenIncognito } from '../lib/incognitoList'
 import { threadsForList, useArchiveMotionRows, usePendingArchives, withPendingArchives } from '../lib/archiveMotion'
 import { Collapse, COLLAPSE_LONG_LIST, motionAllowed } from './ui/Collapse'
 import { scaleMotionMs, useMotionScale, VIEW_SWAP_IN_MS } from '../lib/motion'
@@ -343,7 +344,7 @@ export function ThreadCardBody({
   unsent = false,
   folderMissing = false
 }: {
-  thread: Pick<Thread, 'name' | 'projectId' | 'updatedAt' | 'pinnedAt' | 'node' | 'offline' | 'notShared' | 'localOnly' | 'expiresAt' | 'expiryStopsRun' | 'setupFailure' | 'archiveKept' | 'worktreeEnabled' | 'modelOverride' | 'answeredAs' | 'openSecretRequests'> & { titleSource?: Thread['titleSource'] }
+  thread: Pick<Thread, 'name' | 'projectId' | 'updatedAt' | 'pinnedAt' | 'node' | 'offline' | 'notShared' | 'localOnly' | 'incognito' | 'expiresAt' | 'expiryStopsRun' | 'setupFailure' | 'archiveKept' | 'worktreeEnabled' | 'modelOverride' | 'answeredAs' | 'openSecretRequests'> & { titleSource?: Thread['titleSource'] }
   projectName?: string
   /** The thread's project, for its own icon in the mark. */
   project?: Project
@@ -421,7 +422,8 @@ export function ThreadCardBody({
                 stack on a line of its own, so the lock and clock flow before the text inside this one. */}
             <span className="threads-sidebar-card-title-run">
               {isRegeneratingTitle && <TitleRegenerationStatus />}
-              {thread.localOnly && <Lock size={11} strokeWidth={2} className="thread-private-icon" aria-label="Private" />}
+              {thread.incognito ? <Incognito size={11} className="thread-private-icon" aria-label="Incognito" />
+                : thread.localOnly && <Lock size={11} strokeWidth={2} className="thread-private-icon" aria-label="Private" />}
               {thread.expiresAt && <ThreadExpiryIcon expiresAt={thread.expiresAt} size={11} />}
               {titlePending ? (
                 <span ref={pause} className={shimmerAnimations ? 'threads-sidebar-card-title-text provisional an-text-shimmer an-text-shimmer--active' : 'threads-sidebar-card-title-text provisional'}>{thread.name}</span>
@@ -719,7 +721,11 @@ const SidebarThreadRow = memo(function SidebarThreadRow({
         <span className="threads-sidebar-thread-line">
           {thread.pinnedAt && <Pin size={12} strokeWidth={2} className="threads-sidebar-pin-icon" aria-hidden="true" />}
 
-          {thread.localOnly && (
+          {thread.incognito ? (
+            <span className="thread-private-icon" title="Incognito: deleted when you leave it">
+              <Incognito size={12} aria-label="Incognito" />
+            </span>
+          ) : thread.localOnly && (
             <span className="thread-private-icon" title="Private: stays on this computer">
               <Lock size={12} strokeWidth={2} aria-label="Private" />
             </span>
@@ -834,7 +840,12 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
   // A delete confirmed here hides its rows from then on, until the service's list no longer has them (pendingDeletes.ts).
   const pendingDeletes = usePendingDeletes((s) => s.pending)
   useEffect(() => forgetListedDeletes(storeThreads), [storeThreads])
-  const listedInStore = useMemo(() => withoutPendingDeletes(withPendingArchives(storeThreads, pendingArchives), pendingDeletes), [storeThreads, pendingArchives, pendingDeletes])
+  // An incognito chat is listed only while this window shows it: once left, its row goes at once (incognitoChats.ts).
+  const shownThread = useAppStore((s) => shownThreadId(s))
+  const listedInStore = useMemo(
+    () => withoutHiddenIncognito(withoutPendingDeletes(withPendingArchives(storeThreads, pendingArchives), pendingDeletes), shownThread),
+    [storeThreads, pendingArchives, pendingDeletes, shownThread]
+  )
   const agentChats = useChatsStore((s) => s.snapshot.chats)
   const agentThreadIds = useMemo(() => new Set(agentChats.map((chat) => chat.threadId)), [agentChats])
 
@@ -1128,7 +1139,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
   // project, and in the Threads tab where a chat sent from it would land. A started thread's draft only marks its own
   // row (`TreeRowStatusIcon`), so typing into it does not redraw the list.
   const unstartedIds = useMemo(() => new Set(threads.flatMap((thread) => (isThreadStarted(thread) ? [] : [thread.id]))), [threads])
-  const draftedKey = useAppStore((s) => draftedThreadsKey(s.composerDrafts, unstartedIds))
+  const draftedKey = useAppStore((s) => draftedThreadsKey(s.composerDrafts, unstartedIds, s.composerWorkspaceDrafts))
   const draftedIds = useMemo(() => draftedThreadIds(draftedKey), [draftedKey])
   const unsentChats = useMemo(
     () => sortSidebarThreads(unarchivedListThreads.filter((thread) => !thread.archivedAt && !isThreadStarted(thread) && !agentThreadIds.has(thread.id) && draftedIds.has(thread.id))),

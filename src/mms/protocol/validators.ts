@@ -5,7 +5,6 @@ import { normalizeDriverPath } from '../../shared/computerUse'
  * Untrusted frame fields must not drive file/tool access before validation.
  */
 
-import { isExpiryPreset } from '../../shared/threadExpiry'
 import type { ThreadAnsweredAsInput } from '../../shared/types'
 import { isKeyName, MAX_KEYS_PER_AUTOMATION } from '../../shared/automationKeys'
 import { parseTellMe, isThreadEventKind, THREAD_EVENT_KINDS, type ChatImageAttachment, type ChatMode, type ScheduledJobAgent, type ScheduledJobWorkspace, type TellMe, type ThreadEventKind } from '../../shared/types'
@@ -1171,7 +1170,7 @@ function assertGuardrailsPatch(value: unknown): void {
 function assertRunsPatch(value: unknown): void {
   const patch = asPlainObject(value, 'partial.runs')
   for (const key of Object.keys(patch)) {
-    if (key !== 'resumeAfterUsageLimit' && key !== 'usageLimitPauseCap' && key !== 'newThreadWorktree' && key !== 'privateThreadExpiry' && key !== 'goalTurnLimit' && key !== 'keepAwake' && key !== 'steerRelease' && key !== 'newThreadPicker') throw new Error(`partial.runs.${key} is not allowed`)
+    if (key !== 'resumeAfterUsageLimit' && key !== 'usageLimitPauseCap' && key !== 'newThreadWorktree' && key !== 'goalTurnLimit' && key !== 'keepAwake' && key !== 'steerRelease' && key !== 'newThreadPicker') throw new Error(`partial.runs.${key} is not allowed`)
   }
   // How a held steer is released, per provider instance (docs/design/steer-and-interruptions.md §2.3.2).
   if (patch.steerRelease !== undefined) {
@@ -1181,8 +1180,6 @@ function assertRunsPatch(value: unknown): void {
   }
   if (patch.newThreadWorktree !== undefined && typeof patch.newThreadWorktree !== 'boolean')
     throw new Error('partial.runs.newThreadWorktree must be a boolean')
-  if (patch.privateThreadExpiry !== undefined && patch.privateThreadExpiry !== 'never' && !isExpiryPreset(patch.privateThreadExpiry))
-    throw new Error('partial.runs.privateThreadExpiry must be never, 1h, 24h, 7d or 30d')
   if (patch.keepAwake !== undefined && typeof patch.keepAwake !== 'boolean')
     throw new Error('partial.runs.keepAwake must be a boolean')
   if (patch.newThreadPicker !== undefined && typeof patch.newThreadPicker !== 'boolean')

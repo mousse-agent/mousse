@@ -3279,11 +3279,13 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       // A computer asked by another of the user's computers reads the transcripts of its newest threads only,
       // so a search typed on one computer is bounded work on the others.
       const see = connectionIsLocal(ctx.connection) ? undefined : otherComputersSee(ctx.mms.threads)
-      // A personal bot's threads are its chat, never a thread result (`Thread.botOwned`). Archived threads are found too.
+      // A personal bot's threads are its chat, never a thread result (`Thread.botOwned`), nor is an incognito chat or
+      // anything of one (`Thread.incognito`): it is deleted when left, and a result would outlive it. Archived threads are
+      // found too.
       const results = await ctx.mms.threads.searchThreadsAsync(query, limit, {
         hideSubagents: true,
         includeArchived: true,
-        allow: (thread: Thread) => !thread.botOwned && (!see || see(thread.id, thread)),
+        allow: (thread: Thread) => !thread.botOwned && thread.incognito !== true && (!see || see(thread.id, thread)),
         ...(ctx.connection?.clientType === 'bridge' ? { maxMessageThreads: ROUTED_SEARCH_MESSAGE_THREADS } : {}),
         ...(perThread ? { perThread } : {}),
         ...(titlesOnly ? { titlesOnly } : {})

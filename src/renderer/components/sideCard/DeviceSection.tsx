@@ -24,6 +24,7 @@ import { SideCardMenuRow } from './SideCardMenuRow'
 import type { SideCardSectionContext } from './SideCardSection'
 import { useSideCardMenu } from './useSideCardMenu'
 import './deviceSection.css'
+import { composerKeyOf } from '../../lib/composerKey'
 
 const WORKSPACE_ICONS = { checkout: Folder, worktree: FolderPlus } as const
 
@@ -91,7 +92,7 @@ function DeviceName({ name }: { name: string }) {
 }
 
 function DeviceMenuButton({ threadId, name, locked }: { threadId: string | null; name: string; locked: boolean }) {
-  const draft = useAppStore((s) => s.composerWorkspaceDrafts[s.activeThreadId ?? '__blank__'])
+  const draft = useAppStore((s) => s.composerWorkspaceDrafts[composerKeyOf(s)])
   const thread = useAppStore((s) => s.threads.find((entry) => entry.id === s.activeThreadId))
   const setComposerWorkspaceDraft = useAppStore((s) => s.setComposerWorkspaceDraft)
   const localProjects = useAppStore((s) => s.projects)

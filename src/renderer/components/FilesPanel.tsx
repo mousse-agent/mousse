@@ -44,6 +44,7 @@ import { ensureProjectReferenceThread } from '../utils/chatLinks'
 import { DelayedLoader } from './ui/DelayedLoader'
 import { showToast } from './ui/Toast'
 import './filesPanel.css'
+import { composerKeyOf } from '../lib/composerKey'
 
 const REVALIDATE_MS = 2_000
 
@@ -235,7 +236,7 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
   const thread = useAppStore((s) => s.threads.find((thread) => thread.id === s.activeThreadId))
   const projectId = thread?.projectId ?? null
   const projects = useAppStore((s) => s.projects)
-  const draft = useAppStore((s) => s.composerWorkspaceDrafts[s.activeThreadId ?? '__blank__'])
+  const draft = useAppStore((s) => s.composerWorkspaceDrafts[composerKeyOf(s)])
   const isNew = useAppStore((s) => isNewEmptyThread(s.activeThreadId, thread, s.messages.length))
   const draftWorkspace = isNew ? localWorkspaceFor(draft, thread, projects) : undefined
   const draftProjectId = draftWorkspace?.projectId
