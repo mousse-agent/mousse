@@ -94,6 +94,11 @@ export interface WatchedBrowserOptions {
    * can lag, never replaces it while the address stays. Otherwise the followed tab's entry follows its pictures.
    */
   listTitles?: boolean
+  /**
+   * Whether a tab is open now (the host browser pilot's list, read in constant time): an answer or picture about a tab that
+   * closed since it was asked is dropped, whatever the view asked for.
+   */
+  isOpen?(tabId: string): boolean
   /** A tab the views listed is no longer open: a page closed itself, it crashed, or the person closed it here (`closeTab`). */
   tabGone?(tabId: string): void
   /** A hold ended and nobody else took it on: the browser is its agent's again, and its user picks the tab the views follow. */
@@ -1136,10 +1141,9 @@ export class WatchedBrowser {
     return this.hold?.tabId
   }
 
-  /** The tab the views show now: the followed one, else the one the last picture showed. */
-  /** The tab the views see now: the one they follow, else the one the last picture showed. */
-  get shownTab(): string | undefined {
-    return this.follow ?? this.pictureTab
+  /** The tab the last picture showed (which may be older than a tab the views were asked to follow since). */
+  get picturedTab(): string | undefined {
+    return this.pictureTab
   }
 
   get followedTab(): string | undefined {
@@ -1154,8 +1158,9 @@ export class WatchedBrowser {
   // -- the followed tab and the session
 
   /** The views follow another tab (or none): a capture of the previous one ends and starts on this one. */
-  followTab(tabId: string | undefined): void {
-    if (this.follow === tabId) {
+  /** `restart`: start the capture again even when the tab stays the same (none: its last picture was of a tab now gone). */
+  followTab(tabId: string | undefined, restart = false): void {
+    if (!restart && this.follow === tabId) {
       this.runCapture()
       return
     }
@@ -1202,15 +1207,18 @@ export class WatchedBrowser {
     const opener = this.openers.get(tabId)
     this.openers.delete(tabId)
     if (this.hold?.tabId === tabId) moveHold(this.hold, undefined)
-    if (this.follow === tabId) this.followTab(undefined)
-    // A host browser pilot's page that closed for good is no page to show: its last picture goes, and the next page's
-    // comes (the view shows the first open one now).
+    const followed = this.follow === tabId
+    // A host browser pilot's page that closed for good is no page to show: its last picture goes. A view that chose
+    // another page since keeps it; one that follows none (or followed this one) shows the first open page now.
     if (this.options.listTitles && this.pictureTab === tabId) {
       this.pictureTab = undefined
       this.picture = undefined
       this.frameAt = undefined
-      this.followTab(undefined)
-    }
+      if (followed || this.follow === undefined) {
+        this.tab = undefined
+        this.followTab(undefined, true)
+      }
+    } else if (followed) this.followTab(undefined)
     if (this.tabList?.some((tab) => tab.id === tabId)) this.setTabs(this.tabList.filter((tab) => tab.id !== tabId))
     // A tab the page opened for the person closed (a sign-in pop-up, once done): they are back on the tab that opened it.
     const hold = this.hold
@@ -1504,6 +1512,8 @@ export class WatchedBrowser {
     if (!this.follow && this.held) return
     const frame = await this.options.call((context) => this.sessions().frame(context, { sessionId, ...(this.follow ? { tabId: this.follow } : {}), maxWidth: 960 }), AbortSignal.timeout(BROWSER_SIDE_CALL_MS))
     this.frameAt = this.now()
+    // A picture of a tab that closed while it was taken is none to show.
+    if (this.options.isOpen && !this.options.isOpen(frame.tabId)) return
     const id = ++this.pictureSerial
     this.rememberPicture({ id, tabId: frame.tabId, ...(frame.spot ? { spot: frame.spot } : {}), at: this.now() })
     const key = frame.navigation ? pageKey(frame.tabId, frame.navigation.url, frame.navigation.page) : pageKey(frame.tabId, frame.url, frame.page)
@@ -1598,6 +1608,8 @@ export class WatchedBrowser {
           else this.unstall()
           // The view moved to another tab while this was asked: the answer is about the one it left.
           if (this.follow !== tabId && update.tabId !== this.follow) continue
+          // An answer about a tab that closed meanwhile (a view following none was answered for the page that was first).
+          if (this.options.isOpen && !this.options.isOpen(update.tabId)) continue
           capture.requestedTab = tabId
           capture.asked = true
           capture.tabId = update.tabId

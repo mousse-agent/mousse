@@ -221,7 +221,12 @@ export class HostViewSessions {
 
   /** Whether a page is still listed (open, or interrupted to reopen): a page closed for good is not. */
   listed(tabId: string): boolean {
-    return this.tabs.generationOf(this.reader, tabId) > 0
+    return this.tabs.hasPage(this.owner.ownerId, tabId)
+  }
+
+  /** Whether a page is open now: an answer about another (one closed since it was asked) is dropped. */
+  livePage(tabId: string): boolean {
+    return this.tabs.hasPage(this.owner.ownerId, tabId, true)
   }
 
   /** The page a view that names none shows: the first open one. */

@@ -663,6 +663,15 @@ export class HostBrowserTabs {
     }
   }
 
+  /**
+   * Whether a page is listed (`live`: and open now), read straight from the list: constant time, and never throwing (false
+   * once the service stopped). For checks on each answer; no access check of its own (the adapter is the owner's).
+   */
+  hasPage(ownerId: string, tabId: string, live = false): boolean {
+    const tab = this.disposed ? undefined : this.owners.get(ownerId)?.tabs.get(tabId)
+    return !!tab && (!live || tab.status === 'live')
+  }
+
   /** The logical tab a worker tab id is now; undefined for one the list does not know (yet). */
   logicalTab(ownerId: string, workerTabId: string): string | undefined {
     for (const tab of this.owners.get(ownerId)?.tabs.values() ?? []) if (tab.workerTabId === workerTabId && tab.status === 'live') return tab.id

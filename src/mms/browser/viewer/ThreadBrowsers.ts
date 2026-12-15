@@ -540,7 +540,7 @@ export class ThreadBrowsers {
     for (const view of this.hostedOf(threadId)) {
       // A page that closed for good, however it closed (a person, a run, the page itself, a list read): a view that
       // followed or held it lets it go at once (its hold ends, never moving to another page), and shows the first open one.
-      for (const gone of [view.viewer.heldTab, view.viewer.followedTab, view.viewer.shownTab]) {
+      for (const gone of new Set([view.viewer.heldTab, view.viewer.followedTab, view.viewer.picturedTab])) {
         if (!gone || view.host.listed(gone)) continue
         const held = view.viewer.heldTab === gone
         view.viewer.tabClosed(gone)
@@ -671,6 +671,7 @@ export class ThreadBrowsers {
       // No `resize`: watching never lays a page out again.
       tabs: true,
       listTitles: true,
+      isOpen: (tabId) => host.livePage(tabId),
       expired: () => this.expired?.(threadId),
       text: { closed: 'No page is open in this browser.', tooManyViews: 'Too many windows are watching this browser. Close one, then try again.' },
       log: { name: 'host browser', fields: { threadId } },
