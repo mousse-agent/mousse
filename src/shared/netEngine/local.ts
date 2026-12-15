@@ -459,8 +459,13 @@ export interface NetEngineRelay {
   reason?: string
   /** When the next registration starts, ms since 1970, while retrying. */
   retryAt?: number
-  /** Callers listed with the relay, and the most it lists (as the helper says; absent when it says none). */
+  /**
+   * Callers the relay lets through (granted here), and the most it lists (as the helper says; absent when it says
+   * none). Phones on the Mousse ID account waiting for Allow are listed too (`callersWaiting`) and count toward the
+   * most.
+   */
   callers: number
+  callersWaiting?: number
   callersMax?: number
   /** While a new relay key is taking over: when the old one stops, ms since 1970. */
   rotatingUntil?: number
