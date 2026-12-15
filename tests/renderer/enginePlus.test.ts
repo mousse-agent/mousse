@@ -31,7 +31,11 @@ const LINKED: NetEnginePlus = {
   interactive: { allowance: 1024 ** 3, available: 512 * 1024 ** 2 }
 }
 
-function daemon(initial: Partial<NetEngineStatus> = {}) {
+function daemon(
+  initial: Partial<NetEngineStatus> = {},
+  /** What `netEngine.plus.signIn` answers, and methods that fail with an error (its message is what shows). */
+  options: { signIn?: Record<string, unknown>; fails?: Record<string, Error> } = {}
+) {
   const state: { status: NetEngineStatus } = {
     status: {
       enabled: true,
@@ -47,9 +51,11 @@ function daemon(initial: Partial<NetEngineStatus> = {}) {
   const changed = new Set<(change: { profileId?: string }) => void>()
   const request = vi.fn(async (method: string, params: any) => {
     calls.push([method, params])
+    const fail = options.fails?.[method]
+    if (fail) throw fail
     switch (method) {
       case 'netEngine.plus.signIn':
-        return { userCode: 'WXYZ-1234', verifyUrl: 'https://plus.test/link', expiresAt: 0 }
+        return options.signIn ?? { userCode: 'WXYZ-1234', verifyUrl: 'https://plus.test/link', expiresAt: 0 }
       case 'netEngine.removeEverywhere.plan':
         return {
           hosts: [
@@ -478,5 +484,106 @@ describe('Remove on all my hosts', () => {
     expect(d.called('netEngine.removeEverywhere.answer')).toEqual([
       { identity: 'x1', host: 'h3', grant: 12, yes: false }
     ])
+  })
+})
+
+describe('Mousse Plus sign-in through the browser (a newer Plus)', () => {
+  const BROWSER_URL = 'https://dash.mousse.work/link/r/abc#v=verifier'
+  const BROWSER_PENDING: NetEnginePlus = {
+    configured: true,
+    linked: false,
+    link: { userCode: 'WXYZ-1234', verifyUrl: 'https://plus.test/link', expiresAt: 0, browserUrl: BROWSER_URL }
+  }
+  const typeCode = async (value: string) => {
+    const input = document.querySelector<HTMLInputElement>('input[aria-label="Sign-in code"]')!
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+      setter.call(input, value)
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+  }
+  const useCode = () => click(button('Use code'))
+
+  it('opens the page Plus gave as it is, with no code added, and shows Finish in your browser with no code to check', async () => {
+    const d = daemon(
+      { plus: { configured: true, linked: false } },
+      { signIn: { userCode: 'WXYZ-1234', verifyUrl: 'https://plus.test/link', expiresAt: 0, browserUrl: BROWSER_URL } }
+    )
+    await mount()
+    await click(button('Continue with Google'))
+    expect(d.openLoginUrl).toHaveBeenCalledTimes(1)
+    expect(String(d.openLoginUrl.mock.calls[0]?.[0 as never])).toBe(BROWSER_URL)
+    await d.change({ plus: BROWSER_PENDING })
+    expect(text()).toContain('Finish in your browser…')
+    expect(host.querySelector('.engine-plus-code')).toBeNull()
+    expect(button('Paste code')).toBeTruthy()
+    await click(button('Open the page again'))
+    expect(String(d.openLoginUrl.mock.calls.at(-1)?.[0 as never])).toBe(BROWSER_URL)
+    await click(button('Cancel'))
+    expect(d.called('netEngine.plus.cancel')).toHaveLength(1)
+  })
+
+  it('never opens a browser page that is not https', async () => {
+    const d = daemon(
+      { plus: { configured: true, linked: false } },
+      { signIn: { userCode: 'C', verifyUrl: 'https://plus.test/link', expiresAt: 0, browserUrl: 'javascript:alert(1)' } }
+    )
+    await mount()
+    await click(button('Continue with Google'))
+    expect(d.openLoginUrl).not.toHaveBeenCalled()
+  })
+
+  it('sends a pasted code to the helper, trimmed', async () => {
+    const d = daemon({ plus: BROWSER_PENDING })
+    await mount()
+    await click(button('Paste code'))
+    await typeCode('  abcd-efgh ')
+    await useCode()
+    expect(d.called('netEngine.plus.code')).toEqual([{ code: 'abcd-efgh' }])
+  })
+
+  it.each([
+    ['bad_code', "That isn't a sign-in code. Copy it from the Plus page and try again."],
+    ['no_link', 'No sign-in is waiting for a code. Sign in again.'],
+    ['code_rejected', "Plus didn't accept that code. Show a new code on the Plus page and paste it."]
+  ])('says a pasted code that did not pass (%s) in a plain line', async (_code, line) => {
+    daemon({ plus: BROWSER_PENDING }, { fails: { 'netEngine.plus.code': new Error(line) } })
+    await mount()
+    await click(button('Paste code'))
+    await typeCode('ABCD-EFGH')
+    await useCode()
+    expect(document.querySelector('[role="alert"]')?.textContent).toBe(line)
+  })
+
+  it('says when Plus refused a code the browser handed back, and the sign-in goes on', async () => {
+    const d = daemon({ plus: BROWSER_PENDING })
+    await mount()
+    await d.change({ plus: { ...BROWSER_PENDING, codeRejected: true } })
+    expect(text()).toContain("Plus didn't accept that code. Show a new code on the Plus page and paste it.")
+    expect(button('Paste code')).toBeTruthy()
+  })
+
+  it('keeps the typed-code card for an older Plus that gives no browser page', async () => {
+    daemon({ plus: PENDING })
+    await mount()
+    expect(host.querySelector('.engine-plus-code')?.textContent).toBe('WXYZ-1234')
+    expect(button('Paste code')).toBeUndefined()
+  })
+
+  it('says which account it linked to once approved', async () => {
+    const d = daemon({ plus: BROWSER_PENDING })
+    await mount()
+    await d.change({ plus: { ...LINKED, linkResult: 'approved', linkedAccount: 'ada@example.com' } })
+    expect(text()).toContain('Linked as ada@example.com')
+    await d.change({ plus: { ...LINKED, linkResult: 'approved' } })
+    expect(text()).not.toContain('Linked as')
+  })
+
+  it("shows the keyring line for a Plus key this computer couldn't save", async () => {
+    const line = "Couldn't save the Mousse Plus key in the system keyring. Try again."
+    daemon({ plus: { configured: true, linked: false } }, { fails: { 'netEngine.plus.signIn': new Error(line) } })
+    await mount()
+    await click(button('Continue with Google'))
+    expect(document.querySelector('[role="alert"]')?.textContent).toBe(line)
   })
 })

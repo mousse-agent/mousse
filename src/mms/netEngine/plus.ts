@@ -13,13 +13,26 @@ import { DEFAULT_PLUS_WEB_ORIGIN } from './plusAddress'
 
 type Json = Record<string, unknown>
 
+/** What a code Plus refused reads as: the Plus page can show a new one. */
+export const PLUS_CODE_REJECTED = "Plus didn't accept that code. Show a new code on the Plus page and paste it."
+
 /** What the helper's Plus failures read as (design A.2). A code with none here reads as `PLUS_FAILED`. */
 const PLUS_TEXT: Record<string, string> = {
   plus_off: "This build isn't set up for Plus.",
   not_linked: 'Sign in to Plus first.',
   unreachable: "Plus can't be reached. Try again later.",
   not_plus: 'No active Plus plan.',
-  rate_limited: 'Too many tries. Wait a moment.'
+  rate_limited: 'Too many tries. Wait a moment.',
+  // `plus.link.code` (sign-in through the browser, design A.3 "Return links").
+  bad_code: "That isn't a sign-in code. Copy it from the Plus page and try again.",
+  no_link: 'No sign-in is waiting for a code. Sign in again.',
+  code_rejected: PLUS_CODE_REJECTED
+}
+
+/** What a helper failure on this computer (`error: "local"`) reads as, by its `local` reason code. */
+const PLUS_LOCAL_TEXT: Record<string, string> = {
+  plus_key_create: "Couldn't save the Mousse Plus key in the system keyring. Try again.",
+  plus_key_load: "Couldn't read the Mousse Plus key from the system keyring. Try again."
 }
 
 /** What a Plus failure with no words here reads as: the helper's own reason never shows. */
@@ -129,13 +142,23 @@ function ask(value: unknown): NetEngineRemovalAsk | undefined {
   }
 }
 
-/** A helper failure as the window shows it; its code stays in `details.reason`. */
+/** The `local` reason code a helper failure on this computer carries (`plus_key_create`, ...), if any. */
+function localCode(error: unknown): string | undefined {
+  const local = (error as { details?: { local?: unknown } } | undefined)?.details?.local
+  return typeof local === 'string' ? local : undefined
+}
+
+/**
+ * A helper failure as the window shows it; its code stays in `details.reason`, and a failure on this computer
+ * keeps what failed in `details.local`.
+ */
 function plusError(error: unknown): NetError {
   const code = helperCode(error)
   if (!code) return error instanceof NetError ? error : new NetError('internal', PLUS_FAILED)
-  const text = PLUS_TEXT[code]
-  const kind = code === 'unreachable' ? 'route_unreachable' : text ? 'forbidden' : 'internal'
-  return new NetError(kind, text ?? PLUS_FAILED, { details: { reason: code } })
+  const local = localCode(error)
+  const text = (local && PLUS_LOCAL_TEXT[local]) || PLUS_TEXT[code]
+  const kind = code === 'unreachable' ? 'route_unreachable' : text && !local ? 'forbidden' : 'internal'
+  return new NetError(kind, text ?? PLUS_FAILED, { details: { reason: code, ...(local ? { local } : {}) } })
 }
 
 /**
@@ -149,6 +172,8 @@ export class EnginePlus {
   private relay?: NetEnginePlus['relay']
   /** The Plus address the helper uses (`plus.status`'s `url`): a sign-in page must be on it. */
   private origin?: string
+  /** Plus refused the last code handed back for the sign-in under way; cleared by a new start or code. */
+  private codeRejected = false
   private removals = new Map<string, NetEngineRemoval>()
   private asks: NetEngineRemovalAsk[] = []
   private helper?: EngineHelper
@@ -163,6 +188,7 @@ export class EnginePlus {
     this.plus = undefined
     this.relay = undefined
     this.origin = undefined
+    this.codeRejected = false
     this.removals = new Map()
     this.asks = []
     this.off = helper.onEvent((event) => this.event(event))
@@ -216,16 +242,10 @@ export class EnginePlus {
       configured: reply.configured !== false,
       linked: reply.linked === true,
       // A sign-in page off the Plus address is not shown.
-      ...(link && str(link.user_code) && this.onPlus(str(link.verify_url))
-        ? {
-            link: {
-              userCode: str(link.user_code)!,
-              verifyUrl: str(link.verify_url)!,
-              expiresAt: num(link.expires_at) ?? 0
-            }
-          }
-        : {}),
+      ...(link && this.shownLink(link) ? { link: this.shownLink(link) } : {}),
       ...(str(reply.link_result) ? { linkResult: str(reply.link_result) } : {}),
+      ...(str(reply.linked_account) ? { linkedAccount: str(reply.linked_account) } : {}),
+      ...(this.codeRejected && link ? { codeRejected: true } : {}),
       ...(str(account?.plan) ? { plan: str(account?.plan) } : {}),
       ...(num(account?.period_ends_at) ? { periodEndsAt: num(account?.period_ends_at) } : {}),
       ...(pool(usage?.bulk) ? { bulk: pool(usage?.bulk) } : {}),
@@ -253,7 +273,9 @@ export class EnginePlus {
       case 'plus.status':
         return this.status(event)
       case 'plus.link':
-        // The sign-in ended (or the computer signed out): read the whole state again.
+        // Plus refused a code handed back (the sign-in goes on); otherwise the sign-in ended or the computer
+        // signed out. Either way, read the whole state again.
+        this.codeRejected = event.state === 'code_rejected'
         void this.refreshStatus()
         return
       case 'plus.reach': {
@@ -312,6 +334,23 @@ export class EnginePlus {
     this.changed()
   }
 
+  /**
+   * A sign-in as the window shows it: a page off the Plus address is not shown, and with a browser page (a newer
+   * Plus) only that page counts, since the typed code does not find such a sign-in.
+   */
+  private shownLink(link: Json): NonNullable<NetEnginePlus['link']> | undefined {
+    const browserUrl = str(link.browser_url)
+    if (browserUrl) {
+      if (!this.onPlus(browserUrl)) return undefined
+    } else if (!str(link.user_code) || !this.onPlus(str(link.verify_url))) return undefined
+    return {
+      userCode: str(link.user_code) ?? '',
+      verifyUrl: str(link.verify_url) ?? '',
+      expiresAt: num(link.expires_at) ?? 0,
+      ...(browserUrl ? { browserUrl } : {})
+    }
+  }
+
   /** Whether `url` is on the Plus address the helper said, or an https page on a listed Plus website. */
   private onPlus(url: string | undefined): boolean {
     const origin = originOf(url)
@@ -343,11 +382,17 @@ export class EnginePlus {
     }
   }
 
-  /** Sign in: Plus gives a code; the window opens the website, where the user types it. */
-  async signIn(): Promise<{ userCode: string; verifyUrl: string; expiresAt: number }> {
+  /**
+   * Sign in. A newer Plus answers a browser page (`browserUrl`): the window opens it, and the browser hands the
+   * code back to the helper (or the user pastes it, `submitCode`). An older one answers only a code, which the
+   * user types on the website the window opens.
+   */
+  async signIn(): Promise<{ userCode: string; verifyUrl: string; expiresAt: number; browserUrl?: string }> {
+    this.codeRejected = false
     const reply = await this.call('plus.link.start')
     await this.refreshStatus()
-    if (!this.onPlus(str(reply.verify_url))) {
+    const browserUrl = str(reply.browser_url)
+    if (!this.onPlus(browserUrl ?? str(reply.verify_url))) {
       // The helper would keep polling Plus for a sign-in nobody can finish here.
       await this.require()
         .request('plus.link.cancel')
@@ -358,8 +403,16 @@ export class EnginePlus {
     return {
       userCode: str(reply.user_code) ?? '',
       verifyUrl: str(reply.verify_url) ?? '',
-      expiresAt: num(reply.expires_at) ?? 0
+      expiresAt: num(reply.expires_at) ?? 0,
+      ...(browserUrl ? { browserUrl } : {})
     }
+  }
+
+  /** The code the Plus page showed, pasted when the browser could not hand it back on its own. */
+  async submitCode(code: string): Promise<void> {
+    this.codeRejected = false
+    await this.call('plus.link.code', { code: code.trim() })
+    await this.refreshStatus()
   }
 
   async cancelSignIn(): Promise<void> {

@@ -83,6 +83,17 @@ describe('Plus through the engine (Phase 4)', () => {
     await eventually(() => expect(status().plus?.linked).toBe(true))
   })
 
+  it('pastes a sign-in code over the app channel, and keeps what failed on this computer', async () => {
+    plus.answers['plus.link.code'] = {}
+    await a.dispatch('netEngine.plus.code', { code: 'ABCD-EFGH' }, true)
+    expect(asked('plus.link.code').at(-1)).toMatchObject({ code: 'ABCD-EFGH' })
+    plus.answers['plus.link.start'] = { error: 'local', reason: 'keyring said no', local: 'plus_key_create' }
+    await expect(a.mms.netEngine.plus.signIn()).rejects.toMatchObject({
+      message: "Couldn't save the Mousse Plus key in the system keyring. Try again.",
+      details: { reason: 'local', local: 'plus_key_create' }
+    })
+  })
+
   it('removes a paired device on all my hosts by its row: its id and name go to the helper', async () => {
     const name = status().devices.find((row) => row.node === bOnA)!.name
     expect(await a.dispatch('netEngine.removeEverywhere.plan', { node: bOnA }, true)).toEqual({

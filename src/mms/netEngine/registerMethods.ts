@@ -22,6 +22,7 @@ const NEEDS: Partial<Record<NetEngineLocalMethod, string[]>> = {
   'netEngine.phoneBots.set': ['node'],
   'netEngine.join': ['ticket'],
   'netEngine.join.code': ['invitation', 'code'],
+  'netEngine.plus.code': ['code'],
   'netEngine.retry': ['node'],
   'netEngine.remove': ['node'],
   'netEngine.address.add': ['node', 'address'],
@@ -126,6 +127,8 @@ function validate(method: NetEngineLocalMethod, params: unknown): Record<string,
     throw new DomainRpcError('bad_request', `${method} needs start`)
   if (method === 'netEngine.plusAddress' && (typeof fields.address !== 'string' || fields.address.length > 2048))
     throw new DomainRpcError('bad_request', `${method} takes address as text (empty clears it)`)
+  if (method === 'netEngine.plus.code' && String(fields.code).length > 64)
+    throw new DomainRpcError('bad_request', `${method}: code too long`)
   if (method === 'netEngine.workOnThreads' && typeof fields.enabled !== 'boolean')
     throw new DomainRpcError('bad_request', `${method} needs enabled`)
   if (method === 'netEngine.invite' && fields.kind !== undefined && fields.kind !== 'link' && fields.kind !== 'direct')
@@ -302,6 +305,9 @@ export function registerNetEngineMethods(
               return await engine.plus.signIn()
             case 'netEngine.plus.cancel':
               await engine.plus.cancelSignIn()
+              return engine.status()
+            case 'netEngine.plus.code':
+              await engine.plus.submitCode(p.code)
               return engine.status()
             case 'netEngine.plus.refresh':
               await engine.plus.refresh()

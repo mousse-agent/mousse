@@ -15,6 +15,9 @@ import './plus-sign-in.css'
 export const OWN_RELAY_SECTION = 'this-computer'
 export const OWN_RELAY_ANCHOR = 'devices-own-relay'
 
+/** Plus refused a code handed back (`plus.link` `code_rejected`); matches the daemon's `PLUS_CODE_REJECTED`. */
+const CODE_REJECTED = "Plus didn't accept that code. Show a new code on the Plus page and paste it."
+
 /**
  * How each pending sign-in continues in the browser, by its code: kept outside the component so Open again still
  * carries the email or Google after Settings switches sections and back.
@@ -35,14 +38,18 @@ function useNow(active: boolean): number {
 
 /**
  * Mousse Plus at the top of Settings → Devices. Signed out, it leads with Continue with email and Continue with
- * Google: the helper asks Plus for a code, the browser opens the Plus website with the code (and the email, or
- * Google) in the link's fragment, and the helper waits for the answer. Signed in, it shows the plan, what is used
+ * Google. A newer Plus answers a sign-in page: the browser opens it, the person signs in and approves there, and
+ * the page hands the code back to the helper on its own, or the person uses Paste code. An older Plus answers only a
+ * code: the browser opens the Plus website with the code (and the email, or Google) in the link's fragment, and the
+ * helper waits for the answer. Signed in, it shows the plan, what is used
  * of each allowance and when it resets, and Sign out of Mousse Plus. A self-hosted relay is the quiet alternative.
  */
 export function EnginePlusGroup({ status, read }: { status: NetEngineStatus; read: () => void }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [email, setEmail] = useState('')
+  const [pasting, setPasting] = useState(false)
+  const [code, setCode] = useState('')
   const plus = status.plus
   const expiresAt = plus?.link?.expiresAt ? plus.link.expiresAt * 1000 : undefined
   const now = useNow(expiresAt !== undefined)
@@ -51,11 +58,11 @@ export function EnginePlusGroup({ status, read }: { status: NetEngineStatus; rea
   const expired = expiresAt !== undefined && expiresAt <= now
   const link = expired ? undefined : plus.link
 
-  const call = async <T,>(method: PlatformRequestMethod): Promise<T | undefined> => {
+  const call = async <T,>(method: PlatformRequestMethod, params: Record<string, unknown> = {}): Promise<T | undefined> => {
     setBusy(true)
     setError('')
     try {
-      return await window.mousse.platformRequest.request<T>(method, {})
+      return await window.mousse.platformRequest.request<T>(method, params)
     } catch (cause) {
       setError(errorText(cause))
       return undefined
@@ -68,12 +75,29 @@ export function EnginePlusGroup({ status, read }: { status: NetEngineStatus; rea
     const url = plusSignInUrl(verifyUrl, code, via)
     if (url) void window.mousse.providers?.openLoginUrl?.(url)
   }
+  /** A newer Plus's sign-in page, opened as Plus gave it: the page asks for the email or Google itself. */
+  const openBrowserPage = (browserUrl: string) => {
+    if (/^https:\/\//.test(browserUrl) || /^http:\/\/(127\.0\.0\.1|localhost|\[::1\])[:/]/.test(browserUrl))
+      void window.mousse.providers?.openLoginUrl?.(browserUrl)
+  }
   const signIn = async (via: PlusSignInWay) => {
-    const started = await call<{ userCode: string; verifyUrl: string }>('netEngine.plus.signIn')
+    setPasting(false)
+    setCode('')
+    const started = await call<{ userCode: string; verifyUrl: string; browserUrl?: string }>('netEngine.plus.signIn')
+    if (started?.browserUrl) return openBrowserPage(started.browserUrl)
     if (!started?.verifyUrl) return
     signInWays.clear()
     signInWays.set(started.userCode, via)
     open(started.verifyUrl, started.userCode, via)
+  }
+  const submitCode = async (event: FormEvent) => {
+    event.preventDefault()
+    if (!code.trim()) {
+      setError('Paste the code the Plus page shows.')
+      return
+    }
+    await call('netEngine.plus.code', { code: code.trim() })
+    setCode('')
   }
   const submitEmail = (event: FormEvent) => {
     event.preventDefault()
@@ -100,6 +124,85 @@ export function EnginePlusGroup({ status, read }: { status: NetEngineStatus; rea
       <AlertTriangle size={12} aria-hidden="true" /> {notice.line}
     </p>
   ))
+
+  if (link?.browserUrl) {
+    const browserUrl = link.browserUrl
+    return (
+      <SettingsGroup anchor="account-mousse-plus" className="account-group plus-signin">
+        <SettingsRow
+          leading={<Cloud size={18} aria-hidden="true" />}
+          title="Finish in your browser…"
+          description={
+            <span className="engine-plus-link">
+              Mousse finishes on its own once you approve. If it doesn't, copy the code the page shows and paste it
+              here · {formatCountdown(secondsLeft(link.expiresAt * 1000, now))} left
+            </span>
+          }
+          control={
+            <span className="settings-icon-actions">
+              <button
+                type="button"
+                className="settings-icon-btn"
+                title="Open the page again"
+                aria-label="Open the page again"
+                onClick={() => openBrowserPage(browserUrl)}
+              >
+                <ExternalLink size={14} />
+              </button>
+              <button
+                type="button"
+                className="settings-btn"
+                disabled={busy}
+                aria-expanded={pasting}
+                onClick={() => setPasting((open) => !open)}
+              >
+                Paste code
+              </button>
+              <button
+                type="button"
+                className="settings-btn"
+                disabled={busy}
+                onClick={() => {
+                  setPasting(false)
+                  void call('netEngine.plus.cancel')
+                }}
+              >
+                Cancel
+              </button>
+            </span>
+          }
+        />
+        {pasting && (
+          <form className="plus-signin-email plus-signin-code" onSubmit={(event) => void submitCode(event)} noValidate>
+            <input
+              className="settings-input plus-signin-input"
+              autoComplete="one-time-code"
+              autoCapitalize="characters"
+              spellCheck={false}
+              placeholder="ABCD-EFGH"
+              aria-label="Sign-in code"
+              maxLength={64}
+              value={code}
+              disabled={busy}
+              onChange={(event) => {
+                setCode(event.target.value)
+                if (error) setError('')
+              }}
+            />
+            <button type="submit" className="settings-btn primary plus-signin-btn" disabled={busy}>
+              Use code
+            </button>
+          </form>
+        )}
+        {plus.codeRejected && !error && (
+          <p role="alert" className="chat-error devices-error">
+            {CODE_REJECTED}
+          </p>
+        )}
+        {errorLine}
+      </SettingsGroup>
+    )
+  }
 
   if (link) {
     return (
@@ -161,6 +264,7 @@ export function EnginePlusGroup({ status, read }: { status: NetEngineStatus; rea
             <>
               {[planLine(plus), reset].filter(Boolean).join(' · ')} ·{' '}
               <span className="settings-status-ok">Connected</span>
+              {plus.linkedAccount && <span data-plus-account=""> · Linked as {plus.linkedAccount}</span>}
             </>
           }
           control={
