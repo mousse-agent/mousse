@@ -1,0 +1,347 @@
+import { create } from 'zustand'
+import type { ChannelInfo, GroupInfo, GroupsAdapter, GroupSummary } from '../../shared/groups'
+
+export type GroupView = { group: GroupInfo; channel: ChannelInfo }
+export type Panel = 'group' | 'channel' | 'create' | 'access' | 'manage' | null
+type Target = { groupId: string; channelId: string }
+type Change =
+  | ({ kind: 'create' | 'access' } & Pick<ChannelInfo, 'name' | 'memberIds' | 'botIds'>)
+  | ({ kind: 'permissions' } & Pick<GroupSummary, 'membersCanAddChannels' | 'membersCanInvite'>)
+  | { kind: 'rename'; name: string }
+  | { kind: 'retention'; retentionDays: number }
+  | { kind: 'posting'; adminsOnly: boolean }
+  | { kind: 'mute'; muted: boolean }
+
+export const canCreate = (group: GroupSummary) =>
+  group.role !== 'member' || group.membersCanAddChannels
+export const normalizeName = (name: string) => name.trim().normalize('NFC')
+export function validName(value: string, channel: boolean) {
+  const name = normalizeName(value)
+  return (
+    !!name &&
+    [...name].length <= 120 &&
+    !/[\p{Cc}\p{Cs}]/u.test(value) &&
+    !(channel && name.replace(/[A-Z]/g, (c) => c.toLowerCase()) === 'general')
+  )
+}
+
+export function orderedChannels(group: GroupSummary) {
+  return [...group.channels].sort(
+    (a, b) => Number(b.isGeneral) - Number(a.isGeneral) || a.name.localeCompare(b.name)
+  )
+}
+
+const denied = () => Object.assign(new Error(), { code: 'forbidden' })
+const stale = () => Object.assign(new Error(), { code: 'revision_conflict' })
+const codeOf = (error: unknown) => (error as { code?: string } | null)?.code
+
+async function details(
+  api: GroupsAdapter,
+  summary: GroupSummary,
+  channelId: string
+): Promise<GroupView> {
+  const { groupId, revision, myMemberId } = summary
+  const [group, channel] = await Promise.all([
+    api['groups.info']({ groupId }),
+    api['groups.channels.info']({ groupId, channelId })
+  ])
+  if (
+    group.groupId !== groupId ||
+    channel.groupId !== groupId ||
+    channel.channelId !== channelId ||
+    group.myMemberId !== myMemberId ||
+    !group.members.some((m) => m.memberId === myMemberId)
+  )
+    throw denied()
+  if (revision !== group.revision || revision !== channel.revision) throw stale()
+  const current = group.channels.find((c) => c.channelId === channelId)
+  if (!current || current.isGeneral !== channel.isGeneral) throw denied()
+  const memberIds = group.members.map((m) => m.memberId)
+  const botIds = group.bots.map((b) => b.botId)
+  if (channel.isGeneral)
+    return { group, channel: { ...channel, canManage: false, memberIds, botIds } }
+  if (
+    !channel.memberIds.includes(myMemberId) ||
+    channel.memberIds.some((id) => !memberIds.includes(id)) ||
+    channel.botIds.some((id) => !botIds.includes(id))
+  )
+    throw denied()
+  return { group, channel }
+}
+
+async function applyChange(api: GroupsAdapter, { group, channel }: GroupView, change: Change) {
+  const { groupId, revision: expectedRevision, role, myMemberId } = group
+  const { channelId } = channel
+  const opId = crypto.randomUUID().replaceAll('-', '')
+  const edit = { groupId, opId, expectedRevision }
+  if (change.kind === 'mute') {
+    await api['groups.channels.mute']({ groupId, channelId, opId, muted: change.muted })
+    return
+  }
+  if (change.kind === 'create' || change.kind === 'access') {
+    if (change.kind === 'create' ? !canCreate(group) : channel.isGeneral || !channel.canManage)
+      throw denied()
+    const { memberIds, botIds } = change
+    if (
+      !validName(change.name, true) ||
+      !memberIds.includes(myMemberId) ||
+      new Set(memberIds).size !== memberIds.length ||
+      new Set(botIds).size !== botIds.length ||
+      memberIds.some((id) => !group.members.some((m) => m.memberId === id)) ||
+      botIds.some((id) => !group.bots.some((b) => b.botId === id))
+    )
+      throw denied()
+    const input = { ...edit, name: normalizeName(change.name), memberIds, botIds }
+    if (change.kind === 'create') return (await api['groups.channels.create'](input)).channelId
+    await api['groups.channels.update']({ ...input, channelId })
+    return
+  }
+  if (role === 'member') throw denied()
+  switch (change.kind) {
+    case 'permissions':
+      await api['groups.permissions']({
+        ...edit,
+        membersCanAddChannels: change.membersCanAddChannels,
+        membersCanInvite: change.membersCanInvite
+      })
+      break
+    case 'posting':
+      await api['groups.channels.posting']({ ...edit, channelId, adminsOnly: change.adminsOnly })
+      break
+    case 'rename':
+      if (!validName(change.name, false)) throw denied()
+      await api['groups.rename']({ ...edit, name: normalizeName(change.name) })
+      break
+    case 'retention':
+      if (!Number.isSafeInteger(change.retentionDays) || change.retentionDays < 1) throw denied()
+      await api['groups.policy.set']({ ...edit, retentionDays: change.retentionDays })
+  }
+}
+
+interface GroupsState {
+  profile: string | null
+  connected: boolean
+  online: boolean
+  groups: GroupSummary[]
+  expanded: ReadonlySet<string>
+  target: Target | null
+  panel: Panel
+  view: GroupView | null
+  busy: boolean
+  error: string | null
+  activate(profile: string | null): void
+  connect(profile: string, session: GroupsAdapter | null): Promise<void>
+  refresh(): Promise<void>
+  toggle(groupId: string): void
+  open(groupId: string, channelId?: string, panel?: Panel): Promise<void>
+  show(panel: Panel): void
+  leave(): void
+  save(view: GroupView, change: Change): Promise<void>
+}
+
+const initial = {
+  connected: false,
+  online: false,
+  groups: [],
+  expanded: new Set<string>(),
+  target: null,
+  panel: null,
+  view: null,
+  busy: false,
+  error: null
+}
+
+export const useGroupsStore = create<GroupsState>((set, get) => {
+  let api: GroupsAdapter | null = null
+  let stop: (() => void) | undefined
+  let session = 0,
+    navigation = 0,
+    read = 0
+  // Remember only opaque navigation IDs, never rosters or messages.
+  const preferences = new Map<string, { expanded: Set<string>; last: Map<string, string> }>()
+  function prefs() {
+    const key = get().profile!
+    if (!preferences.has(key)) preferences.set(key, { expanded: new Set(), last: new Map() })
+    return preferences.get(key)!
+  }
+  function expand(id: string, open: boolean) {
+    const remembered = prefs()
+    if (open) remembered.expanded.add(id)
+    else remembered.expanded.delete(id)
+    set({ expanded: new Set(remembered.expanded) })
+  }
+  function clear() {
+    session++
+    navigation++
+    read++
+    stop?.()
+    stop = undefined
+    api = null
+  }
+  async function load(target: Target | null, list: boolean, retry = true): Promise<void> {
+    if (!api) return
+    const port = api,
+      token = ++read
+    let groups = get().groups
+    if (list) {
+      try {
+        const rows: GroupSummary[] = []
+        let cursor: string | undefined
+        const seen = new Set<string>()
+        do {
+          const page = await port['groups.list'](cursor ? { cursor } : {})
+          if (token !== read) return
+          rows.push(...page.groups)
+          cursor = page.next
+          if (cursor && seen.has(cursor)) throw stale()
+          if (cursor) seen.add(cursor)
+        } while (cursor)
+        groups = rows
+        set({ groups })
+      } catch {
+        if (token === read)
+          set({
+            groups: [],
+            view: null,
+            target: null,
+            panel: null,
+            error: 'Could not refresh Groups. Try again.'
+          })
+        return
+      }
+    }
+    if (!target) return
+    const group = groups.find((g) => g.groupId === target.groupId)
+    const selected = group?.channels.find((c) => c.channelId === target.channelId)
+    const channel = selected ?? group?.channels.find((c) => c.isGeneral)
+    if (!group || !channel) {
+      prefs().last.delete(target.groupId)
+      set({ target: null, view: null, panel: null })
+      return
+    }
+    if (!selected)
+      set({ panel: null, target: { groupId: group.groupId, channelId: channel.channelId } })
+    try {
+      const view = await details(port, group, channel.channelId)
+      if (token !== read) return
+      prefs().last.set(group.groupId, channel.channelId)
+      set({ view })
+    } catch (error) {
+      if (token !== read) return
+      set({ view: null, panel: null })
+      if (retry && codeOf(error) === 'revision_conflict') return load(target, true, false)
+      set({
+        target: null,
+        groups: groups.filter((g) => g.groupId !== target.groupId),
+        error: 'Could not open this channel. Refresh Groups.'
+      })
+      if (retry && codeOf(error) === 'forbidden') await load(null, true, false)
+    }
+  }
+  return {
+    ...initial,
+    profile: null,
+    activate(profile) {
+      clear()
+      set({ ...initial, profile })
+    },
+    async connect(profile, port) {
+      if (profile !== get().profile) return
+      clear()
+      set({ ...initial, connected: !!port, expanded: new Set(prefs().expanded) })
+      if (!port) return
+      api = port
+      const owner = session
+      stop = port.subscribe(() => {
+        if (owner === session) void get().refresh()
+      })
+      await get().refresh()
+    },
+    async refresh() {
+      if (!api) return
+      const { target, panel } = get()
+      const editing = panel === 'create' || panel === 'access' || panel === 'manage'
+      set({
+        online: api.online(),
+        view: null,
+        panel: editing ? null : panel,
+        error: editing ? 'Group changed. Review the latest details before editing again.' : null
+      })
+      await load(target, true)
+    },
+    toggle(id) {
+      expand(id, !get().expanded.has(id))
+    },
+    async open(groupId, channelId, panel = null) {
+      const group = get().groups.find((g) => g.groupId === groupId)
+      if (!group || !api) return
+      const id =
+        channelId ?? prefs().last.get(groupId) ?? group.channels.find((c) => c.isGeneral)?.channelId
+      if (!id) return
+      navigation++
+      expand(groupId, true)
+      const target = { groupId, channelId: id }
+      set({ target, panel, view: null, error: null, busy: false })
+      await load(target, false)
+    },
+    show(panel) {
+      if (!get().busy) set({ panel, error: null })
+    },
+    leave() {
+      navigation++
+      read++
+      set({ view: null, target: null, panel: null, error: null, busy: false })
+    },
+    async save(view, change) {
+      if (!api || get().busy || get().view !== view || !api.online() || !get().online) return
+      const owner = navigation
+      set({ busy: true, error: null })
+      try {
+        const created = await applyChange(api, view, change)
+        if (owner !== navigation) return
+        const target = created ? { groupId: view.group.groupId, channelId: created } : get().target
+        if (created) expand(view.group.groupId, true)
+        const panel =
+          change.kind === 'access'
+            ? 'channel'
+            : change.kind === 'rename' || change.kind === 'retention'
+              ? 'group'
+              : created
+                ? null
+                : get().panel
+        set({ view: null, target, panel, error: null })
+        await load(target, true)
+      } catch (error) {
+        if (owner !== navigation) return
+        const code = codeOf(error)
+        if (code === 'revision_conflict' || code === 'stale_revision') {
+          set({
+            view: null,
+            panel: null,
+            error: 'Group changed. Review the latest details before editing again.'
+          })
+          await load(get().target, true)
+        } else if (code === 'invalid_params' || code === 'name_unavailable') {
+          set({
+            error:
+              code === 'name_unavailable'
+                ? 'Choose another name.'
+                : 'Check your changes and try again.'
+          })
+        } else {
+          const id = view.group.groupId
+          set({
+            view: null,
+            target: null,
+            panel: null,
+            groups: get().groups.filter((g) => g.groupId !== id),
+            error: 'Could not save changes. Refresh Groups.'
+          })
+          await load(null, true)
+        }
+      } finally {
+        if (owner === navigation) set({ busy: false })
+      }
+    }
+  }
+})
