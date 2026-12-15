@@ -4,9 +4,10 @@
  * computer meets an endpoint it doesn't know, so the next pairing is a real ceremony on both sides: a plain "pair it
  * again" makes fresh rows there, and the new id proves on them. Two real engines over the fake helper fabric.
  */
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterAll, expect, it, vi } from 'vitest'
+import { ComputerResetUnfinished } from '../../src/mms/identity/computer'
 import { EngineComputers } from '../../src/mms/netEngine/computers'
 import type { EnginePeerStore } from '../../src/mms/netEngine/store'
 import type { ComputerId } from '../../src/shared/ref'
@@ -106,12 +107,13 @@ it('R6: when the network key can’t be set aside, Start as new fails as a whole
   await caller.dispatch('netEngine.enable', {}, true).catch(() => undefined)
   newKeyOnNextStart(caller, Buffer.from('endpoint-reset-fail-aside-new').toString('hex'))
   const before = (await caller.dispatch('net.status', {}, true)).computer as string
-  const engine = join(caller.mms.netEngine.profileDir, 'net-engine')
-  chmodSync(engine, 0o555)
+  // The key-replacement record can't be written: a folder stands where it goes (on every platform).
+  const record = join(caller.mms.netEngine.profileDir, 'net-engine', 'recovery.json')
+  mkdirSync(record, { recursive: true })
   try {
     await expect(caller.dispatch('net.computer.reset', {}, true)).rejects.toMatchObject({ code: 'identity_unsaved' })
   } finally {
-    chmodSync(engine, 0o755)
+    rmSync(record, { recursive: true, force: true })
   }
   expect((await caller.dispatch('net.status', {}, true)).computer).toBe(before)
   expect(JSON.parse(readFileSync(join(endpointFolder(caller), 'identity.json'), 'utf8')).public_key).toBe(caller.endpoint)
@@ -136,6 +138,41 @@ it('R6: when the new computer key can’t be made, the network key is put back a
   expect(existsSync(join(caller.mms.netEngine.profileDir, 'net-engine', 'recovery.json'))).toBe(false)
   await eventually(() => expect(caller.mms.netEngine.status().helper.state).toBe('running'))
   expect(caller.mms.netEngine.status().identity).toBe(caller.endpoint)
+}, 120_000)
+
+it('a reset whose new id is recorded but whose key did not move in keeps the old network key aside', async () => {
+  const caller = await computer('reset-unfinished')
+  const next = Buffer.from('endpoint-reset-unfinished-new').toString('hex')
+  newKeyOnNextStart(caller, next)
+  const services = await caller.mms.getProfileServices(caller.mms.getInstallationHost()!.getDefaultProfileId())
+  const reset = vi.spyOn(services.computer, 'reset').mockImplementationOnce(() => {
+    throw new ComputerResetUnfinished('cmp_new' as ComputerId, { cause: new Error('EPERM') })
+  })
+  try {
+    await expect(caller.dispatch('net.computer.reset', {}, true)).rejects.toMatchObject({ code: 'identity_unsaved' })
+  } finally {
+    reset.mockRestore()
+  }
+  // The new id is committed: it never meets the old network key again.
+  await eventually(() => expect(caller.mms.netEngine.status().identity).toBe(next))
+  expect(JSON.parse(readFileSync(join(endpointFolder(caller), 'identity.json'), 'utf8')).public_key).toBe(next)
+}, 120_000)
+
+it('two Start as new clicks at once make one new computer', async () => {
+  const caller = await computer('reset-twice')
+  newKeyOnNextStart(caller, Buffer.from('endpoint-reset-twice-new').toString('hex'))
+  const services = await caller.mms.getProfileServices(caller.mms.getInstallationHost()!.getDefaultProfileId())
+  const reset = vi.spyOn(services.computer, 'reset')
+  try {
+    const [first, second] = await Promise.all([
+      caller.dispatch('net.computer.reset', {}, true),
+      caller.dispatch('net.computer.reset', {}, true)
+    ])
+    expect(second.computer).toBe(first.computer)
+    expect(reset).toHaveBeenCalledTimes(1)
+  } finally {
+    reset.mockRestore()
+  }
 }, 120_000)
 
 it('R8: says what Start as new leaves with the old key from the endpoint’s settings, with networking off', async () => {

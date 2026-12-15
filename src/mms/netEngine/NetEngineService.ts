@@ -7,7 +7,7 @@ import {
   rmSync,
   writeFileSync
 } from 'node:fs'
-import type { ComputerIdentity } from '../identity/computer'
+import { ComputerResetUnfinished, type ComputerIdentity } from '../identity/computer'
 import { helloProofPort } from './helloProof'
 import { EngineComputers } from './computers'
 import { connect as netConnect, createServer as createNetServer, type Socket } from 'node:net'
@@ -1535,11 +1535,10 @@ export class NetEngineService implements EngineDirectoryPort {
       name: this.selfName(),
       ...(this.leak ? { listener: this.leak.route } : {}),
       rowFor: (joiner) => {
-        // A row being removed counts too: the request waits for it (busy).
-        // A row made with this computer's old key holds no grant here: a new request makes a new one.
-        const row = started.peers
-          .all()
-          .find((item) => item.endpoint === joiner && item.state !== 'removed' && item.state !== 'key_replaced')
+        // The row serving that computer; else one being removed, which the request waits for (busy). A row made with
+        // this computer's old key, or one a newer pairing replaced, holds no grant here: a new request makes a new one.
+        const rows = started.peers.all().filter((item) => item.endpoint === joiner)
+        const row = rows.find((item) => isServingState(item.state)) ?? rows.find((item) => item.state === 'removing')
         if (!row) return undefined
         return {
           key: row.localId,
@@ -2037,7 +2036,13 @@ export class NetEngineService implements EngineDirectoryPort {
     // A pairing made with this computer's old key stays until removed, unless that computer was paired again.
     const pairedAgain = new Set(rows.filter((row) => isServingState(row.state)).map((row) => row.endpoint))
     const devices = rows
-      .filter((row) => row.state !== 'removed' && !(row.state === 'key_replaced' && pairedAgain.has(row.endpoint)))
+      // A replaced row is on its way out (`replace`): its newer pairing is the one shown.
+      .filter(
+        (row) =>
+          row.state !== 'removed' &&
+          row.state !== 'replaced' &&
+          !(row.state === 'key_replaced' && pairedAgain.has(row.endpoint))
+      )
       .map((row): NetEngineDevice => {
         const node = row.localId
         const online = started.sessions.online(node)
@@ -2385,9 +2390,9 @@ export class NetEngineService implements EngineDirectoryPort {
           peers,
           endpoint: () => this.helperIdentity(),
           // Retired only when it is not connected now; a live one is the "two computers say they are" conflict.
-          retireHolder: (holder) => {
-            if (sessions.online(holder) || sessions.serving(holder)) return false
-            return pairing.retireOlder(holder)
+          holder: {
+            mayRetire: (holder) => !sessions.online(holder) && !sessions.serving(holder),
+            retired: (holder) => pairing.retiredOlder(holder)
           }
         })
       : undefined
@@ -3452,8 +3457,10 @@ export class NetEngineService implements EngineDirectoryPort {
   /**
    * Start as a new computer, as one staged commit: a new network key too, so every device meets an endpoint it doesn't
    * know and the next pairing with it is a real ceremony on both sides. The helper stops; its endpoint goes aside through
-   * the key-replacement path (`recovery.json` first); then `commit` makes the new computer key. A failure at either step
-   * puts the endpoint back and starts the helper again, and the reset fails as a whole. A stop between the two steps
+   * the key-replacement path (`recovery.json` first); then `commit` makes the new computer key. A failure before the new
+   * id is recorded puts the endpoint back and starts the helper again, and the reset fails as a whole; one after it
+   * (`ComputerResetUnfinished`: the key file did not move into place) keeps the endpoint aside, so the new id never
+   * meets the old network key, and the next load finishes the computer key. A stop between the two steps
    * leaves a new network key under the old computer id, as a lost key does, never the other way round. Every live
    * connection goes with the helper. With no endpoint made yet, only `commit` runs.
    */
@@ -3474,6 +3481,11 @@ export class NetEngineService implements EngineDirectoryPort {
     try {
       commit()
     } catch (error) {
+      // The new id is committed: the reset goes on, with a new network key too.
+      if (error instanceof ComputerResetUnfinished) {
+        restart()
+        throw error
+      }
       // The computer key stays as it was, and so does the network key.
       try {
         renameSync(aside.path, this.endpointPath)

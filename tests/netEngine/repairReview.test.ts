@@ -12,6 +12,7 @@ import { HELPER_EXIT, type LaunchedHelper } from '../../src/mms/netEngine/helper
 import type { AppPipe } from '../../src/mms/netEngine/helper/appChannel'
 import { accessPreset } from '../../src/shared/net/accessPresets'
 import type { NodeId } from '../../src/shared/net'
+import { fingerprintOf } from '../../src/mms/netEngine/pairing'
 import { Fabric, approveAll, eventually, type Computer } from './checks/harness'
 
 const ALL_FEATURES = ['invite-way', 'route-readiness', 'join-probe', 'grant-revoke-local', 'grant-roles', 'grant-add-connected']
@@ -227,6 +228,138 @@ describe('the review of #3232', () => {
     await eventually(() => expect(['replaced', 'removed', undefined]).toContain(started(owner).peers.get(first.callerOnOwner)?.state))
     expect(computers().conflicts()).toEqual([])
   }, 180_000)
+  type Pairing = {
+    owe(identity: string, grant: string, name: string, receipt?: string): void
+    letIn(identity: string, grant: string, name: string, invitation: string | undefined): void
+  }
+  const pairingOf = (on: Computer) => on.mms.netEngine.pairing() as unknown as Pairing
+
+  it('CR: a let-in that replaces a pairing commits with it: a write that fails leaves the old row serving', async () => {
+    const owner = await computer('cr-owe-owner'),
+      caller = await computer('cr-owe-caller')
+    const first = await fabric.pair(owner, caller)
+    const add = vi.spyOn(started(owner).peers, 'add').mockImplementationOnce(() => {
+      throw new Error('disk full')
+    })
+    try {
+      expect(() => pairingOf(owner).owe(caller.endpoint, '9001', caller.name, 'receipt-cr')).toThrow('disk full')
+    } finally {
+      add.mockRestore()
+    }
+    expect(started(owner).peers.get(first.callerOnOwner)?.state).toBe('connected')
+    expect(rowFor(owner, caller)?.localId).toBe(first.callerOnOwner)
+  }, 120_000)
+
+  it('CR: a let-in that replaces a pairing keeps the routes the owner gave it, not its access', async () => {
+    const owner = await computer('cr-route-owner'),
+      caller = await computer('cr-route-caller')
+    const first = await fabric.pair(owner, caller)
+    const ssh = { requestId: 'cd'.repeat(16), routeId: 'route-cr' }
+    started(owner).peers.setAddresses(first.callerOnOwner, ['tcp://10.1.2.3:47100'])
+    started(owner).peers.update(first.callerOnOwner, { ssh })
+    started(owner).rt.policy.set(first.callerOnOwner, { ...accessPreset('view').fields, blocked: true })
+    pairingOf(owner).owe(caller.endpoint, '9002', caller.name, 'receipt-cr-route')
+    const fresh = rowFor(owner, caller)!
+    expect(fresh.localId).not.toBe(first.callerOnOwner)
+    expect(fresh).toMatchObject({ addresses: ['tcp://10.1.2.3:47100'], ssh, grant: '9002' })
+    expect(policyOf(owner, fresh.localId)).toBeUndefined()
+  }, 120_000)
+
+  it('CR: a computer added over SSH that is let in through a link converts in one write: a failed write keeps its row', async () => {
+    const owner = await computer('cr-ssh-owner'),
+      caller = await computer('cr-ssh-caller')
+    const old = owner.mms.netEngine.pair({
+      endpoint: caller.endpoint,
+      fingerprint: fingerprintOf(caller.endpoint),
+      grant: '',
+      name: caller.name,
+      state: 'connected',
+      source: 'ssh',
+      ssh: { requestId: 'ab'.repeat(16), routeId: 'route-cr-ssh' }
+    }).localId
+    const add = vi.spyOn(started(owner).peers, 'add').mockImplementationOnce(() => {
+      throw new Error('disk full')
+    })
+    try {
+      expect(() => pairingOf(owner).letIn(caller.endpoint, '9003', caller.name, 'invitation-cr')).toThrow('disk full')
+    } finally {
+      add.mockRestore()
+    }
+    expect(started(owner).peers.get(old)?.state).toBe('connected')
+  }, 120_000)
+
+  it('CR: a QR join answered after the owner removed the older pairing writes no row', async () => {
+    const owner = await computer('cr-late-owner'),
+      caller = await computer('cr-late-caller')
+    await fabric.pair(owner, caller)
+    const old = await ownerForgets(owner, caller)
+    const release = caller.fake!.hold('join')
+    const invite = await owner.dispatch('netEngine.invite', {}, true)
+    const stopApproving = approveAll(owner)
+    try {
+      const joined = caller.dispatch('netEngine.join', { ticket: invite.uri }, true)
+      await eventually(() => expect(caller.fake!.held('join')).toBe(1))
+      // The join is journaled beside the older pairing; the owner removes that pairing while it runs.
+      await caller.dispatch('netEngine.remove', { node: old }, true)
+      await eventually(() => expect(started(caller).peers.get(old)?.state ?? 'removed').toBe('removed'))
+      release()
+      await expect(joined).rejects.toMatchObject({ code: 'cancelled' })
+    } finally {
+      stopApproving()
+    }
+    expect(rowFor(caller, owner)).toBeUndefined()
+    expect(started(caller).peers.journaledJoins()).toEqual([])
+  }, 120_000)
+
+  it('CR: a journaled join the helper fails for now at a start is kept, and the next start finishes it', async () => {
+    const owner = await computer('cr-keep-owner'),
+      caller = await computer('cr-keep-caller')
+    await fabric.pair(owner, caller)
+    const old = await ownerForgets(owner, caller)
+    let hit = false
+    caller.mms.netEngine.pairingCrash = (at) => at === 'consented' && !hit && (hit = true)
+    const invite = await owner.dispatch('netEngine.invite', {}, true)
+    const stopApproving = approveAll(owner)
+    try {
+      await expect(caller.dispatch('netEngine.join', { ticket: invite.uri }, true)).rejects.toBeDefined()
+      caller.mms.netEngine.pairingCrash = undefined
+      expect(started(caller).peers.journaledJoins()).toHaveLength(1)
+      // The next start's helper fails that join once (a timeout).
+      const launcher = caller.mms.netEngine.launcher!
+      caller.mms.netEngine.launcher = async (...args) => {
+        const launched = await launcher(...args)
+        caller.fake!.refuse('join', 'timeout')
+        caller.mms.netEngine.launcher = launcher
+        return launched
+      }
+      await fabric.restartEngine(caller)
+      await eventually(() => expect(caller.mms.netEngine.status().helper.state).toBe('running'))
+      await new Promise((resolve) => setTimeout(resolve, 500))
+      expect(started(caller).peers.journaledJoins()).toHaveLength(1)
+      expect(rowFor(caller, owner)?.localId).toBe(old)
+      await fabric.restartEngine(caller)
+      await eventually(() => {
+        const row = rowFor(caller, owner)
+        expect(row?.localId).not.toBe(old)
+        expect(row?.state).toBe('connected')
+      }, 60_000)
+    } finally {
+      stopApproving()
+    }
+  }, 180_000)
+
+  it('CR: Devices never shows a replaced row beside the pairing that replaced it', async () => {
+    const owner = await computer('cr-list-owner'),
+      caller = await computer('cr-list-caller')
+    const first = await fabric.pair(owner, caller)
+    // A replaced row whose grant step has not finished yet (it stays until pruned).
+    owner.fake!.refuse('grants.list', 'timeout')
+    pairingOf(owner).owe(caller.endpoint, '9004', caller.name, 'receipt-cr-list')
+    const shown = owner.mms.netEngine.status().devices.map((device) => device.node)
+    expect(shown).not.toContain(first.callerOnOwner)
+    expect(shown).toContain(rowFor(owner, caller)!.localId)
+  }, 120_000)
+
 })
 
 function exitsWith(code: number): LaunchedHelper {

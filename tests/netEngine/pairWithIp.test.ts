@@ -393,6 +393,32 @@ describe('Pair with IP', { timeout: 120_000 }, () => {
     expect(caller.mms.netEngine.status().devices.filter((device) => device.name === 'Studio')).toHaveLength(1)
   })
 
+  it('takes up a QR join left at its consent one way, as Pair with IP pairs: no grant back, no pairback', async () => {
+    const owner = await computer(fabric, 'ip-consent-owner'),
+      caller = await computer(fabric, 'ip-consent-caller')
+    // A QR code's Connect (both ways) cut short at its consent.
+    const consent = peersOf(caller).add({
+      endpoint: owner.endpoint,
+      fingerprint: fingerprintOf(owner.endpoint),
+      grant: '',
+      name: 'Studio',
+      state: 'consented',
+      receipt: 'cd'.repeat(16),
+      invitation: 'cd'.repeat(16),
+      pairedAt: Date.now()
+    })
+    const invitation = 'ef'.repeat(16)
+    fabric.network.grant(owner.endpoint, caller.endpoint)
+    fabric.network.peer(caller.endpoint, owner.endpoint)
+    caller.fake!.emit({ ev: 'join.direct.ended', flow: 'f7', invitation, identity: owner.endpoint, name: 'Studio', role: 'owner', already: false, conn: null })
+    await eventually(() =>
+      expect(rowFor(caller, owner)).toMatchObject({ localId: consent.localId, state: 'connected', receipt: invitation, ways: 'out' })
+    )
+    await settled(caller)
+    expect(sent(caller, 'grant.add')).toEqual([])
+    expect(fabric.network.holds(caller.endpoint, owner.endpoint)).toBe(false)
+  })
+
   it('turns a host first added over SSH into an ordinary pairing, not one left connecting', async () => {
     const owner = await computer(fabric, 'ip-ssh-owner'),
       caller = await computer(fabric, 'ip-ssh-caller')

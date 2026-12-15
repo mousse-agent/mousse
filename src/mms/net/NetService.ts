@@ -4025,7 +4025,17 @@ export class NetService {
    * (`replaceComputer`, the engine's `replaceKey`). It answers only once both are done; a failure at either step leaves
    * both as they were and says so in words the dialog can show (`identity_unsaved`).
    */
-  private async resetComputer(): Promise<NetStatus> {
+  private resetComputer(): Promise<NetStatus> {
+    // A second click while one runs joins it: two resets never race through the helper's stop and the key moves.
+    this.resetting ??= this.runReset().finally(() => {
+      this.resetting = undefined
+    })
+    return this.resetting
+  }
+
+  private resetting: Promise<NetStatus> | undefined
+
+  private async runReset(): Promise<NetStatus> {
     const commit = () => void this.computer.reset()
     try {
       await (this.options.replaceComputer ? this.options.replaceComputer(commit) : commit())
@@ -4033,8 +4043,10 @@ export class NetService {
       throw cause instanceof NetError && cause.code === 'identity_unsaved'
         ? cause
         : new NetError('identity_unsaved', undefined, { cause })
+    } finally {
+      // An unfinished reset still changed the id: the status says so either way.
+      this.emit()
     }
-    this.emit()
     return this.status()
   }
 

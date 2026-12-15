@@ -502,9 +502,11 @@ export class EnginePeerStore {
     this.db.transaction(() => {
       if (older) {
         this.db.charge(1)
-        this.db.database
+        const fenced = this.db.database
           .prepare(`UPDATE net_engine_peers SET state='replaced' WHERE local_id=? AND state NOT IN (${NOT_SERVING})`)
-          .run(older)
+          .run(older).changes
+        // The older pairing changed meanwhile (removed, or another ceremony replaced it): nothing is written.
+        if (fenced !== 1) throw new NetError('cancelled', 'The pairing changed meanwhile.')
       }
       if (options.journal) this.db.database.prepare('DELETE FROM net_engine_pending_joins WHERE invitation=?').run(options.journal)
       saved = this.add(row, options.reservedFor)
@@ -865,6 +867,8 @@ export class EnginePeerStore {
   computerTransaction<T>(
     work: (tx: {
       set(localId: NodeId, computer: ComputerId): void
+      /** Fences a serving row (`replaced`) in the same write; false when it no longer serves. */
+      fence(localId: NodeId): boolean
       alias(legacyId: string): { computer: ComputerId; source: string } | undefined
       addAlias(legacyId: string, computer: ComputerId, source: string): void
     }) => T
@@ -875,6 +879,10 @@ export class EnginePeerStore {
       return work({
         set: (localId, computer) =>
           void database.prepare('UPDATE net_engine_peers SET computer=? WHERE local_id=?').run(computer, localId),
+        fence: (localId) =>
+          database
+            .prepare(`UPDATE net_engine_peers SET state='replaced' WHERE local_id=? AND state NOT IN (${NOT_SERVING})`)
+            .run(localId).changes === 1,
         alias: (legacyId) => {
           const row = database.prepare('SELECT computer,source FROM legacy_alias WHERE legacy_id=?').get(legacyId)
           return row ? { computer: row.computer as ComputerId, source: String(row.source) } : undefined

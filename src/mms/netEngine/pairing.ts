@@ -831,7 +831,7 @@ export class EnginePairing {
         if (!row && (isRefusal(error) || isForgotten(error))) peers.dropJournal(facts.invitation)
         throw isForgotten(error) ? removedWhileJoining() : error
       })
-    return this.joined(row, facts, joined, share, back, approved)
+    return this.joined(row, facts, joined, share, back, approved, row ? undefined : serving?.localId)
   }
 
   /**
@@ -846,8 +846,11 @@ export class EnginePairing {
     facts: { host: string; invitation: string },
     joined: Record<string, unknown>,
     share: string[] = [],
-    back = true,
-    approved?: string[]
+    /** Whether this ceremony lets the host in here too; left out, a row taken up keeps the setting it has. */
+    back?: boolean,
+    approved?: string[],
+    /** The older pairing the join was journaled beside, when it was. */
+    journaledOlder?: NodeId
   ): EnginePeerRow {
     this.at('join-replied')
     const identity = typeof joined.identity === 'string' ? joined.identity : facts.host
@@ -856,7 +859,14 @@ export class EnginePairing {
     // The row this join wrote or found was removed while the join ran: the removal stands.
     const now = row && peers.get(row.localId)
     if (row && (!now || !isServingState(now.state))) throw removedWhileJoining()
-    const older = row ? undefined : peers.byEndpoint(identity)
+    // The pairing the join was journaled beside was removed (or replaced) while the join ran: the removal stands, and
+    // no row is written for a late answer.
+    if (journaledOlder && !peers.serving(journaledOlder)) {
+      peers.dropJournal(facts.invitation)
+      throw removedWhileJoining()
+    }
+    const older = row ? undefined : journaledOlder ? peers.serving(journaledOlder) : peers.byEndpoint(identity)
+    const both = back !== false
     if (older && joined.already === true) {
       peers.dropJournal(facts.invitation)
       return older
@@ -873,12 +883,19 @@ export class EnginePairing {
     if (row && now) {
       // A row of an earlier pairing with this host (it removed this computer, then let it in again) replays its
       // grant and its pairback too: the host's new row waits for them.
-      saved = peers.update(row.localId, { ...ceremony, ticket: null, arrival: null, confirmed: null })!
+      // A ceremony that says which ways it goes (Pair with IP taking up a QR code's consent) sets them on the row.
+      saved = peers.update(row.localId, {
+        ...ceremony,
+        ...(back === undefined ? {} : joinWays(now, back)),
+        ticket: null,
+        arrival: null,
+        confirmed: null
+      })!
     } else if (older && older.ways !== undefined && older.ways !== 'out' && !older.source) {
       // A pairing with only the other direction gains this one: the same pairing, both ways now.
       saved = peers.update(older.localId, {
         ...ceremony,
-        ...joinWays(older, back),
+        ...joinWays(older, both),
         ...(approved ? { approved } : {}),
         share
       })!
@@ -894,7 +911,7 @@ export class EnginePairing {
           grant: '',
           ...(approved?.length ? { approved } : {}),
           ...(share.length ? { share } : {}),
-          ...(back ? {} : { ways: 'out' as const, oneWay: true }),
+          ...(both ? {} : { ways: 'out' as const, oneWay: true }),
           ...(older?.addresses?.length ? { addresses: older.addresses } : {}),
           ...(older?.ssh ? { ssh: older.ssh } : {}),
           pairedAt: Date.now()
@@ -1203,8 +1220,8 @@ export class EnginePairing {
     this.at('join-replied')
     const { peers } = this.port
     const now = peers.get(node)
-    if (!now || now.state === 'removing' || now.state === 'removed')
-      throw new NetError('cancelled', 'Removed while joining.')
+    // Removed while joining, or a late completion of a row another ceremony replaced meanwhile: nothing is written.
+    if (!now || !isServingState(now.state)) throw new NetError('cancelled', 'Removed while joining.')
     const identity = typeof paired.identity === 'string' ? paired.identity : now.endpoint
     const name = typeof paired.name === 'string' && paired.name ? paired.name : shortName(identity)
     // The link was journaled beside an older pairing with that computer (one added over SSH too): this ceremony replaces
@@ -1752,8 +1769,9 @@ export class EnginePairing {
       // way round, only this one; a pairback, if it sends one, adds the other direction. It takes the level picked
       // with the link, as a device new here would.
       const reserved = peers.reserved(invitation)
-      this.retire(added, grant)
-      const row = peers.add(
+      // The SSH row is fenced in the same write as the new row: a failed write leaves it as it was.
+      const row = peers.replaceWith(
+        added.localId,
         {
           endpoint: identity,
           fingerprint: added.fingerprint,
@@ -1766,8 +1784,9 @@ export class EnginePairing {
           ...(invitation ? { receipt: invitation, invitation } : {}),
           pairedAt: Date.now()
         },
-        reserved ? invitation : undefined
+        reserved ? { reservedFor: invitation } : {}
       )
+      this.retired(added, grant)
       this.helper().claim(identity)
       this.helper().reattach(identity, true)
       void this.port.followRole?.(row.localId)
@@ -1784,14 +1803,13 @@ export class EnginePairing {
     if (peers.holdsGrant(grant)) return
     const reservedFor = receipt ?? (account ? accountReservation(identity) : undefined)
     let existing = peers.byEndpoint(identity)
-    let replaced = false
+    let older: EnginePeerRow | undefined
     // An older pairing with that device (another receipt, already let in): this ceremony replaces it (`replace`). The
     // grant the helper gave this ceremony stays, whatever the old row held. A phone on the Plus account is no
     // ceremony: its row is let in on the account's grant as before, never replaced.
     if (existing && !account && existing.source !== 'ssh' && !this.keptRow(identity, receipt)) {
-      this.retire(existing, grant)
+      older = existing
       existing = undefined
-      replaced = true
     }
     // This computer joined that one (its row runs its own ceremony), this ceremony's own row, or an account phone's.
     if (existing) {
@@ -1838,8 +1856,10 @@ export class EnginePairing {
       }
     }
     // The row takes the id reserved with the owner's level in the same write: a stop before it leaves the
-    // reservation for the next start's reconciliation.
-    const row = peers.add(
+    // reservation for the next start's reconciliation. A replaced pairing is fenced in that write too, and the new row
+    // keeps the routes the owner gave it (addresses, an SSH route), not its access.
+    const row = peers.replaceWith(
+      older?.localId,
       {
         endpoint: identity,
         fingerprint: fingerprintOf(identity),
@@ -1847,14 +1867,19 @@ export class EnginePairing {
         name,
         state: 'connected',
         ways: 'in',
+        ...(older?.addresses?.length ? { addresses: older.addresses } : {}),
+        ...(older?.ssh ? { ssh: older.ssh } : {}),
         ...(receipt ? { receipt, invitation: receipt } : {}),
         pairedAt: Date.now()
       },
-      reservedFor
+      reservedFor ? { reservedFor } : {}
     )
     this.helper().claim(identity)
-    // The replaced pairing's connections belong to this row now.
-    if (replaced) this.helper().reattach(identity, true)
+    if (older) {
+      this.retired(older, grant)
+      // The replaced pairing's connections belong to this row now.
+      this.helper().reattach(identity, true)
+    }
     void this.port.followRole?.(row.localId)
     this.port.changed()
   }
@@ -2289,14 +2314,9 @@ export class EnginePairing {
    * new ceremony's row. It stops serving at once (`replaced`) and its work ends; then its grant goes by its grant id
    * (unless the new ceremony holds that same grant), and it is pruned by pairing id: its policy, streams, outbox and
    * the rest, as `prune` does. Nothing here matches by endpoint: the peer record, the SSH requests and any other grant
-   * of that device stay, unlike a Remove. The caller then adds the new row.
+   * of that device stay, unlike a Remove. The fence is written with the new row (`replaceWith`, or a hello's pin);
+   * this is what follows once that write committed.
    */
-  private retire(old: EnginePeerRow, keepGrant?: string): void {
-    if (!this.port.peers.advance(old.localId, SERVING, { state: 'replaced' })) return
-    this.retired(old, keepGrant)
-  }
-
-  /** What follows a fence (`retire`, or `replaceWith` in the same write as the new row): its work ends, its grant goes. */
   private retired(old: EnginePeerRow, keepGrant?: string): void {
     const { peers } = this.port
     this.port.teardown(old.localId)
@@ -2329,22 +2349,30 @@ export class EnginePairing {
     let answer: Record<string, unknown>
     try {
       answer = await helper.request('join', joinFields(helper, ticket, approved, came), engineLimits().joinDeadlineMs)
-    } catch {
-      return peers.dropJournal(pending.invitation)
+    } catch (error) {
+      // Only a final answer ends the journal (refused, the ticket used up or no good, or that host removed here); a
+      // helper that failed for now is asked again at the next start, as the host may have let this computer in already.
+      if (isRefusal(error) || isJoinEnded(error)) peers.dropJournal(pending.invitation)
+      return
     }
     this.alive()
-    this.joined(undefined, { host: readTicket(ticket).host, invitation: pending.invitation }, answer, share, back, approved)
+    this.joined(
+      undefined,
+      { host: readTicket(ticket).host, invitation: pending.invitation },
+      answer,
+      share,
+      back,
+      approved,
+      pending.older
+    )
   }
 
   /**
    * A new pairing proved the computer an older one holds (that computer lost its network key and paired again): the
-   * older row is retired as `replace` retires one. True when it was.
+   * older row, fenced in the same write as the new pin, ends as `replace` ends one.
    */
-  retireOlder(node: NodeId): boolean {
-    const row = this.port.peers.serving(node)
-    if (!row) return false
-    this.retire(row)
-    return this.port.peers.get(node)?.state === 'replaced'
+  retiredOlder(row: EnginePeerRow): void {
+    this.retired(row)
   }
 
   /** Steps 3 and 5 of `replace`; a stop before they end finishes at the next start (`recover`). */
@@ -2646,6 +2674,11 @@ function linkError(reason: string): NetError {
  * nothing, or what it stored went with the removal.
  */
 const isForgotten = (error: unknown): boolean => helperCode(error) === 'forgotten'
+/** A join the helper will never finish (`LINK_ENDED`, but for a route that may come back). */
+const isJoinEnded = (error: unknown): boolean => {
+  const code = helperCode(error)
+  return code !== undefined && code !== 'no_route' && LINK_ENDED.has(code)
+}
 
 const removedWhileJoining = (): NetError => new NetError('cancelled', 'Removed while joining.')
 
