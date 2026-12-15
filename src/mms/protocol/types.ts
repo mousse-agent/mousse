@@ -168,6 +168,9 @@ export interface ProtocolEvent {
   ts: string
 }
 
+/** An event this daemon sends: its type is declared (`PROTOCOL_EVENT_REFS`). A client reads `type` as any string. */
+export type DaemonProtocolEvent = ProtocolEvent & { type: ProtocolEventType }
+
 /**
  * What a connection event can carry: bridge display, MCP sign-in, the live output of the Git action this socket started,
  * the pictures of a bot's browser, or of a thread's browser without a window, this socket watches, and extension panel
@@ -709,7 +712,9 @@ export const PROTOCOL_CAPABILITIES = [
   GIT_OPERATIONS_CAPABILITY
 ] as const
 
+/** Every event a daemon raises to its clients (`EventRing.push`); an event that is not here does not compile. */
 export type ProtocolEventType =
+  | 'thread.message-appended'
   | 'net.updated'
   | 'bots.changed'
   | 'chats.changed'
@@ -772,32 +777,18 @@ export type ProtocolEventType =
   | 'providers.usage'
   | 'mcp.changed'
   | 'extensions.changed'
-  | 'turn.interrupted'
-  | 'turn.aborted'
-  | 'turn.steered'
-  | 'connection.failed'
-  | 'activity'
-  | 'activity.snapshot'
-  | 'agents.updated'
-  | 'tasks.updated'
-  | 'agent.spawned'
-  | 'terminal.activated'
-  | 'questions.pending'
-  | 'questions.cleared'
-  | 'secrets.requests.changed'
-  | 'secrets.shares.changed'
-  | 'computerUse.setupRequest.changed'
-  | 'secrets.changed'
-  | 'pty.data'
-  | 'pty.exit'
-  | 'pty.created'
-  | 'scheduled.updated'
-  | 'scheduled.status'
-  | 'settings.changed'
-  | 'mcp.changed'
   | 'ui.focus-intent'
   | 'ui.quick-action-created'
   | 'quickActions.updated'
   | 'ui.open-path'
   | 'ui.notify'
   | 'server.shutdown'
+  | 'turn.state'
+  | 'bots.tell'
+  | 'actions.updated'
+  | 'workspace.updated'
+  | 'updates.remote.changed'
+  | 'power.activeRuns'
+  | 'diagnostics.memory.notice'
+  | 'diagnostics.memory.state'
+  | 'diagnostics.memory.collect'

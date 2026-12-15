@@ -1507,6 +1507,21 @@ export interface RoutedTransportRow {
   version: number
   keys: readonly string[]
   required: readonly string[]
+  /** The fields of the call and its result that carry references (`refDeclarations.ts`). */
+  refs: MethodRefs
+}
+/**
+ * A page of a reply, and a value sent ahead of a call: the bytes of a reply or a call whose own row declares its
+ * references, read with that row's declaration once whole.
+ */
+const CARRIES_A_ROW: MethodRefs = 'none'
+/**
+ * A private stream's open and close: the thread or the bot whose stream it is. The result's `subject` is not declared: it
+ * is the owner's thread for a thread's stream but a marker for the others (`mousse:lists`), read with the stream's kind.
+ */
+const STREAM_REFS: MethodRefs = {
+  target: ['threadId', 'botId'],
+  params: { threads: ['threadId'], bots: ['botId'] }
 }
 export const ROUTED_TRANSPORT_METHODS: Readonly<Record<string, RoutedTransportRow>> = Object.freeze(
   {
@@ -1518,25 +1533,27 @@ export const ROUTED_TRANSPORT_METHODS: Readonly<Record<string, RoutedTransportRo
       capability: 'read',
       version: 2,
       keys: ['kind', 'threadId', 'botId', 'ptyId'],
-      required: ['kind']
+      required: ['kind'],
+      refs: STREAM_REFS
     },
     /** Lets go of a stream this computer opened and no longer reads, to make room for another. */
     'stream.close': {
       capability: 'read',
       version: 2,
       keys: ['kind', 'threadId', 'botId', 'ptyId'],
-      required: ['kind']
+      required: ['kind'],
+      refs: { params: STREAM_REFS.params }
     },
-    page: { capability: 'read', version: 1, keys: ['id', 'index'], required: ['id', 'index'] },
+    page: { capability: 'read', version: 1, keys: ['id', 'index'], required: ['id', 'index'], refs: CARRIES_A_ROW },
     /** Takes a value uploaded as a request artifact and keeps it for the call that names it in `stagedValues`. */
-    stage: { capability: 'chat', version: 1, keys: ['input'], required: ['input'] },
+    stage: { capability: 'chat', version: 1, keys: ['input'], required: ['input'], refs: CARRIES_A_ROW },
     /**
      * Starts or resumes a value sent a part at a time: names its size and digest (`blob`) and is answered with the id
      * the value has and how many of its bytes the owner already holds in order (`received`). The owner keeps what it
      * received across a restart, so the same value sent again, by this run of the caller or a later one, goes on from
      * there.
      */
-    'stage.open': { capability: 'chat', version: 1, keys: ['size', 'blob'], required: ['size', 'blob'] },
+    'stage.open': { capability: 'chat', version: 1, keys: ['size', 'blob'], required: ['size', 'blob'], refs: CARRIES_A_ROW },
     /**
      * Takes a part of a value. A part opened with `stage.open` names the id (`stage`); parts may arrive out of order up
      * to `ROUTED_STAGE_WINDOW_PARTS` ahead, and each answer says how many bytes the owner holds in order. A caller from
@@ -1547,7 +1564,8 @@ export const ROUTED_TRANSPORT_METHODS: Readonly<Record<string, RoutedTransportRo
       capability: 'chat',
       version: 1,
       keys: ['offset', 'dataB64', 'size', 'blob', 'stage'],
-      required: ['offset', 'dataB64']
+      required: ['offset', 'dataB64'],
+      refs: CARRIES_A_ROW
     },
     /**
      * Starts or resumes a send: a message's large values, named by one id (`send`, `snd_…`) the caller keeps for every
@@ -1557,7 +1575,7 @@ export const ROUTED_TRANSPORT_METHODS: Readonly<Record<string, RoutedTransportRo
      * `stagedValues` and how many bytes it holds (`received`). The bytes go on the bulk lane (`stage.put` on
      * `mousse.put`) from what it holds. The same id with other content is refused (`send_changed`).
      */
-    'send.open': { capability: 'chat', version: 1, keys: ['send', 'method', 'items'], required: ['send', 'method', 'items'] }
+    'send.open': { capability: 'chat', version: 1, keys: ['send', 'method', 'items'], required: ['send', 'method', 'items'], refs: CARRIES_A_ROW }
   }
 )
 

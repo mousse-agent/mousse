@@ -2,7 +2,7 @@ import type { Project, Thread, ThreadActivitySnapshot } from '../../shared/types
 import { isLocalOnlyThread, visibleThreads } from '../../shared/threadLineage'
 import { withProjectOrigin } from '../sourceControl/projectOrigin'
 import type { RemoteListsPort } from './remoteListsPort'
-import type { ProtocolClientType, ProtocolEvent, ThreadRowEventData } from './types'
+import type { ProtocolClientType, DaemonProtocolEvent, ThreadRowEventData } from './types'
 
 /**
  * Which threads a client is shown. The thread inventory is always complete; this is the one place
@@ -95,7 +95,7 @@ const ownRows = <T extends { node?: string }>(rows: readonly T[]): T[] => rows.f
  * The event as a window should see it, with the other computers' rows added to the lists it carries
  * (`threads.updated`, `projects.updated`) and their statuses to the activity snapshot. Undefined for any other event.
  */
-function withRemoteLists(event: ProtocolEvent, remote: RemoteListsPort): ProtocolEvent | undefined {
+function withRemoteLists(event: DaemonProtocolEvent, remote: RemoteListsPort): DaemonProtocolEvent | undefined {
   const data = event.data
   switch (event.type) {
     case 'threads.updated': {
@@ -134,7 +134,7 @@ function withRemoteLists(event: ProtocolEvent, remote: RemoteListsPort): Protoco
  * A `threads.updated` event without a personal bot's threads, and a `threads.row` of one as its removal, for every
  * client; any other event as it is.
  */
-function withoutBotThreadRows(event: ProtocolEvent): ProtocolEvent {
+function withoutBotThreadRows(event: DaemonProtocolEvent): DaemonProtocolEvent {
   if (event.type === 'threads.row') {
     const row = event.data as ThreadRowEventData | null
     return row?.thread?.botOwned ? { ...event, data: { removed: row.thread.id, version: row.version } } : event
@@ -154,9 +154,9 @@ function withoutBotThreadRows(event: ProtocolEvent): ProtocolEvent {
  */
 export function projectEventFor(
   clientType: ProtocolClientType | undefined,
-  stored: ProtocolEvent,
+  stored: DaemonProtocolEvent,
   remote?: RemoteListsPort
-): ProtocolEvent {
+): DaemonProtocolEvent {
   const event = withoutBotThreadRows(stored)
   if (clientType === 'gui' && remote) {
     const merged = withRemoteLists(event, remote)

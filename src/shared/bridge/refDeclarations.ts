@@ -12,7 +12,7 @@
  *   and projects (`ROUTED_KEY_RULE`), `'bot'` the rule of a bot's results and chat (`BOT_KEY_RULE`). A declaration
  *   that relies on a rule names it; `'none'` means the value carries no reference at all.
  */
-import type { BOT_STREAM_EVENT_TYPES, BRIDGE_ROUTED_EVENT_TYPES, BRIDGE_THREAD_EVENT_TYPES } from '../net/envelope'
+import type { BOT_STREAM_DELTA_TYPES, BOT_STREAM_EVENT_TYPES, BRIDGE_ROUTED_EVENT_TYPES, BRIDGE_THREAD_EVENT_TYPES } from '../net/envelope'
 
 /**
  * A place in a value: dot-separated keys, `[]` after a key for every item of an array, and `{}` after the last key
@@ -57,6 +57,8 @@ export type MethodRefs = 'none' | MethodRefFields
 /** The reference fields of an event. */
 export interface EventRefFields extends RefPaths {
   keys?: RefKeyRule
+  /** Where the key rule starts: the value at this path. Absent: the whole event. */
+  at?: RefPath
 }
 export type EventRefs = 'none' | EventRefFields
 
@@ -148,13 +150,41 @@ export const BOT_KEY_RULE = Object.freeze({
 
 // ------------------------------------------------------------------------------------------------ declarations
 
+/** The rule of a bot's results alone (`BOT_KEY_RULE`): every bot method's result. */
+export const BOT_KEYS: MethodRefFields = Object.freeze<MethodRefFields>({ keys: 'bot' })
+
+/**
+ * The events a window hears of a bot of another computer while it shows its chat (`attachedBots.ts`), and the same events
+ * of this computer's bots. In a chat a window shows, `bots` paths name that bot, so they are its id as this computer
+ * names it; `text` holds the bot's words, whose thread links
+ * name its computer's threads; the bot rule reads what is at `at`.
+ */
+export const BOT_EVENT_REFS = Object.freeze({
+  'bots.message': { bots: ['botId'], keys: 'bot', at: 'message' },
+  // The bot's row, or (`reread`) only that its chat should be read again; or that the chat grant of a bot of another
+  // computer opened or ended (`grant`, that bot's qualified id).
+  'bots.changed': { bots: ['botId', 'bot.id', 'grant'], keys: 'bot', at: 'bot' },
+  'bots.activity': { bots: ['botId'] },
+  'bots.reply': { bots: ['botId'], text: ['text'] },
+  'bots.usage': { bots: ['botId'] }
+} satisfies Record<string, EventRefs>)
+export type BotEventType = keyof typeof BOT_EVENT_REFS
+
 /** The rule of threads and projects alone. */
 export const KEYS: MethodRefFields & EventRefFields = Object.freeze<MethodRefFields & EventRefFields>({ keys: 'routed' })
+
+/**
+ * What a thread row (`Thread`) at `at` names besides its id: the scheduled job whose run it is, the bot that started it,
+ * and the computer (`runsOn`) and bot (`startedByBot`) of another computer it may name.
+ */
+function threadRow(at: string): Pick<RefPaths, 'jobs' | 'bots' | 'pointers'> {
+  return { jobs: [`${at}.scheduledJobId`], bots: [`${at}.startedByBot.botId`], pointers: [`${at}.runsOn`, `${at}.startedByBot`] }
+}
 
 /** A result that is (or carries) a thread and its project. */
 export const THREAD_AND_PROJECT: MethodRefFields = Object.freeze<MethodRefFields>({
   keys: 'routed',
-  result: { threads: ['thread.id'], projects: ['project.id', 'projects[].id'] }
+  result: { threads: ['thread.id'], projects: ['project.id', 'projects[].id'], ...threadRow('thread') }
 })
 
 /** A result that is (or holds) a thread's transcript. */
@@ -197,6 +227,7 @@ export type RoutedEventType =
   | (typeof BRIDGE_THREAD_EVENT_TYPES)[number]
   | (typeof BRIDGE_ROUTED_EVENT_TYPES)[number]
   | (typeof BOT_STREAM_EVENT_TYPES)[number]
+  | (typeof BOT_STREAM_DELTA_TYPES)[number]
   | (typeof STREAM_EVENTS)[number]
 
 /**
@@ -211,6 +242,8 @@ export const EVENTS_READ_ELSEWHERE = [
   'pty.exit',
   'bots.message',
   'bots.changed',
+  'bots.activity',
+  'bots.reply',
   'secrets.requests.changed'
 ] as const satisfies readonly RoutedEventType[]
 /** The events the router qualifies: each is read by the thread-and-project key rule (`keys: 'routed'`). */
@@ -229,13 +262,15 @@ export const ROUTED_EVENT_REFS = Object.freeze({
   'turn.aborted': KEYS,
   'turn.state': KEYS,
   'connection.failed': KEYS,
-  'thread.metadata': { keys: 'routed', threads: ['thread.id'] },
+  'thread.metadata': { keys: 'routed', threads: ['thread.id'], ...threadRow('thread') },
   // A Git action's progress, and a terminal's output and end: by the action's or the terminal's own id.
   'git.operation': 'none',
   'pty.data': 'none',
   'pty.exit': 'none',
-  'bots.message': { keys: 'bot' },
-  'bots.changed': { keys: 'bot' },
+  'bots.message': BOT_EVENT_REFS['bots.message'],
+  'bots.changed': BOT_EVENT_REFS['bots.changed'],
+  'bots.activity': BOT_EVENT_REFS['bots.activity'],
+  'bots.reply': BOT_EVENT_REFS['bots.reply'],
   // Read from the stream as `questions.pending` and `questions.cleared`.
   'questions.updated': KEYS,
   'questions.pending': KEYS,
@@ -252,8 +287,8 @@ export const ROUTED_EVENT_REFS = Object.freeze({
   'thread.title-generation-failed': KEYS,
   'steer.now': KEYS,
   'thread.backgroundWork': KEYS,
-  'threads.updated': { keys: 'routed', threads: ['threads[].id'] },
-  'threads.row': { keys: 'routed', threads: ['thread.id', 'removed'] },
+  'threads.updated': { keys: 'routed', threads: ['threads[].id'], ...threadRow('threads[]') },
+  'threads.row': { keys: 'routed', threads: ['thread.id', 'removed'], ...threadRow('thread') },
   'projects.updated': { keys: 'routed', projects: ['projects[].id'] }
 } satisfies Record<RoutedEventType, EventRefs>)
 

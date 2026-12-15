@@ -157,6 +157,11 @@ const withoutKey = (params: Record<string, unknown>, key: string): Record<string
 const isRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value)
 const rowOf = (method: string): BotMethodRow | undefined =>
   Object.hasOwn(BOT_METHODS, method) ? (BOT_METHODS[method as BotMethod] as BotMethodRow) : undefined
+/** Whether the result of bot method `method` is read by the bot rule, as its row declares (`BotMethodRow.refs`). */
+const readsByBotRule = (row: BotMethodRow | BotMethod): boolean => {
+  const refs = (typeof row === 'string' ? (BOT_METHODS[row] as BotMethodRow) : row).refs
+  return refs !== 'none' && refs.keys === 'bot'
+}
 
 /** The files a window attaches to a message: each a file of this computer, by its full path. */
 function attachmentsOf(value: unknown): BotChatAttachment[] {
@@ -750,7 +755,7 @@ export class BotRouter implements BotRouterPort {
         throw new DomainRpcError('invalid_params', BOT_SETUP_REFUSALS[reason](params), (error as { details?: unknown }).details)
       throw error
     }
-    return { result: qualifyBotResult(node, raw, this.here()) }
+    return { result: readsByBotRule(row) ? qualifyBotResult(node, raw, this.here()) : raw }
   }
 
   /**
@@ -1242,7 +1247,7 @@ export class BotRouter implements BotRouterPort {
       const file = files[index]
       if (file && typeof copy.path === 'string') void this.options.files?.seed(node, botId, copy.path, file.name, file.path).catch(() => undefined)
     })
-    return qualifyBotResult(node, raw, this.here())
+    return readsByBotRule('bots.chat.send') ? qualifyBotResult(node, raw, this.here()) : raw
   }
 
   /** A message's files to a computer from before sends: each goes up ahead of it (`bots.stage`), then the message names them. */
@@ -1432,7 +1437,7 @@ export class BotRouter implements BotRouterPort {
         write: false,
         signal: lifetime ? AbortSignal.any([lifetime, wait]) : wait
       })
-      return qualifyBotResult(node, raw, this.here())
+      return readsByBotRule('bots.chat.list') ? qualifyBotResult(node, raw, this.here()) : raw
     } catch (error) {
       const code = error instanceof DomainRpcError ? error.code : undefined
       const away = isUnreachedCode(code) || code === 'deadline_exceeded' || (code === 'cancelled' && wait.aborted)
@@ -1448,7 +1453,7 @@ export class BotRouter implements BotRouterPort {
     let messages: RemoteBotMessage[] = this.options.registry.chats.messages(node, botId)
     if (typeof owner.beforeSeq === 'number') messages = messages.filter((message) => message.seq < (owner.beforeSeq as number))
     if (typeof owner.limit === 'number') messages = messages.slice(-owner.limit)
-    return { messages: qualifyBotResult(node, messages, this.here()), stale: true }
+    return { messages: readsByBotRule('bots.chat.list') ? qualifyBotResult(node, messages, this.here()) : messages, stale: true }
   }
 
   async focus(ctx: HandlerContext, botId: string, focused: boolean): Promise<{ routed: boolean; focused: boolean }> {

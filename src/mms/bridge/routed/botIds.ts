@@ -1,7 +1,7 @@
 import { isQualifiedId, parseQualifiedId, qualifyId } from '../../../shared/threadRef'
 import { qualifyThreadLinks } from '../../../shared/bridge/routedIds'
 import { botMessageFrom } from '../../../shared/bots/personal/botMessages'
-import { BOT_KEY_RULE } from '../../../shared/bridge/refDeclarations'
+import { BOT_EVENT_REFS, BOT_KEY_RULE, type BotEventType, type EventRefs } from '../../../shared/bridge/refDeclarations'
 
 const isRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value)
 
@@ -102,4 +102,42 @@ function furtherThread(at: Context, threadId: unknown, computerKey: string): unk
   const here = at.computerOf?.(computerKey)
   if (here === 'self') return qualified.id
   return here ? qualifyId(here, qualified.id) : undefined
+}
+
+/**
+ * `value` with what is at `path` (dot-separated keys) replaced by `make(found)`: unchanged when the path's parent is not
+ * there, or (unless `always`) when the last key is not.
+ */
+function setAt(value: Record<string, unknown>, path: readonly string[], make: (found: unknown) => unknown, always = false): Record<string, unknown> {
+  const [head, ...rest] = path
+  if (!rest.length) return always || head in value ? { ...value, [head]: make(value[head]) } : value
+  const inner = value[head]
+  return isRecord(inner) ? { ...value, [head]: setAt(inner, rest, make, always) } : value
+}
+
+/** The bot of a chat this computer's windows show: its computer (`node`) and its id there (`botId`), and how it is named here. */
+export interface BotEventSubject {
+  node: string
+  qualified: string
+  here?: BotIdsHere
+}
+
+/**
+ * An event of a bot's chat as this computer's windows hear it, read by its declaration (`BOT_EVENT_REFS`): every path
+ * that names the bot holds its id as this computer names it (its own `botId` and `bot.id` even where `data` has none), the bot's words name its computer's threads, and what is at `at` is read by the bot rule (`qualifyBotResult`).
+ */
+export function qualifyBotEvent(type: BotEventType, data: Record<string, unknown>, bot: BotEventSubject): Record<string, unknown> {
+  const refs = BOT_EVENT_REFS[type] as EventRefs
+  if (refs === 'none') return data
+  let out = data
+  // The event's own bot (`botId`, and `bot.id` once there is a row) is always named; any other bot path only where it is.
+  for (const path of refs.bots ?? []) out = setAt(out, path.split('.'), () => bot.qualified, path === 'botId' || path === 'bot.id')
+  for (const path of refs.text ?? [])
+    out = setAt(out, path.split('.'), (text) => (typeof text === 'string' ? qualifyThreadLinks(text, bot.node) : text))
+  if (refs.keys === 'bot') {
+    if (!refs.at) return qualifyBotResult(bot.node, out, bot.here) as Record<string, unknown>
+    const at = refs.at.split('.')
+    out = setAt(out, at, (found) => qualifyBotResult(bot.node, found, bot.here))
+  }
+  return out
 }

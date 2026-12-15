@@ -2,6 +2,7 @@ import { REMOTE_UPDATE_APP_METHODS, REMOTE_UPDATE_ERRORS, REMOTE_UPDATE_EVENT, t
 import { DomainRpcError, domainObject, type DomainHandlerRegistry } from '../protocol/domainRegistry'
 import type { HandlerContext } from '../protocol/handlers'
 import type { AppProgress, RemoteUpdates } from './remoteUpdates'
+import type { ProtocolEventType } from '../protocol/types'
 
 const JOB = /^[0-9A-Za-z-]{1,64}$/
 
@@ -33,7 +34,7 @@ function progressOf(p: Record<string, unknown>): AppProgress {
 export function registerRemoteUpdateMethods(
   registry: DomainHandlerRegistry,
   hub: RemoteUpdates,
-  opts: { emit: (type: string, data: unknown) => void; activeTurns: () => number }
+  opts: { emit: (type: ProtocolEventType, data: unknown) => void; activeTurns: () => number }
 ): void {
   hub.activeTurns = opts.activeTurns
   hub.notify = () => opts.emit(REMOTE_UPDATE_EVENT, {})

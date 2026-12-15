@@ -21,7 +21,7 @@ export type MmsEvent =
   | { channel: 'thread:event'; data: ProtocolEventRequest }
 
 export interface ProtocolEventRequest {
-  type: string
+  type: import('./protocol/types').ProtocolEventType
   data: unknown
   threadId?: string
 }

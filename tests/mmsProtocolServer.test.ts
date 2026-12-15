@@ -9,7 +9,7 @@ import { MmsProtocolServer } from '../src/mms/protocol/server'
 import { LocalMmsClient } from '../src/mms/protocol/client'
 import { EventSequenceRing } from '../src/mms/protocol/eventRing'
 import { encodeFrame, FrameDecoder } from '../src/mms/protocol/framing'
-import { FIRST_SEND_BINDING_CAPABILITY, MMS_PROTOCOL_VERSION } from '../src/mms/protocol/types'
+import { FIRST_SEND_BINDING_CAPABILITY, MMS_PROTOCOL_VERSION, type ProtocolEventType } from '../src/mms/protocol/types'
 import { MMS_PROTOCOL_MAX_COMPLETED_REQUEST_IDS, MMS_PROTOCOL_MAX_COMPLETED_RESPONSE_BYTES, NON_REPLAYED_METHODS, keepsResponseForReplay } from '../src/mms/protocol/replayCache'
 import { ROUTED_METHODS } from '../src/shared/bridge/routed'
 import { parseEnvelope, asChatMode, asChatImages, asStringArray } from '../src/mms/protocol/validators'
@@ -505,8 +505,8 @@ describe('MmsProtocolServer + LocalMmsClient', () => {
         emitToSubscribers(event: ReturnType<EventSequenceRing['push']>, profileId: string): void
       }
       const ring = internal.ringFor(mms.profileId)
-      ring.push('large.update', { text: '界'.repeat(240_000) })
-      ring.push('large.update', { text: '界'.repeat(240_000) })
+      ring.push(named('large.update'), { text: '界'.repeat(240_000) })
+      ring.push(named('large.update'), { text: '界'.repeat(240_000) })
       const boundary = ring.currentSequence
       const received: number[] = []
       client.onEvent(event => received.push(event.sequence))
@@ -515,7 +515,7 @@ describe('MmsProtocolServer + LocalMmsClient', () => {
       expect(client.requiresResnapshot).toBe(true)
       expect(client.connected).toBe(true)
       await expect(client.request('health')).resolves.toBeDefined()
-      const next = ring.push('small.update', { complete: true })
+      const next = ring.push(named('small.update'), { complete: true })
       internal.emitToSubscribers(next, mms.profileId)
       await vi.waitFor(() => expect(received).toHaveLength(1))
       expect(received[0]).toBeGreaterThan(sub.sequence)
@@ -1133,7 +1133,7 @@ describe('MmsProtocolServer + LocalMmsClient', () => {
   it('replays a chat with a bot of another computer to a window only, as it is delivered live', async () => {
     const services = await mms.getProfileServices(mms.profileId)
     const botId = qualifyId('nod_6h8qvnjq3drmygp263madh9dv7', 'bot_remote')
-    for (const type of ['bots.message', 'bots.changed', 'bots.activity'])
+    for (const type of ['bots.message', 'bots.changed', 'bots.activity'] as const)
       services.events.emit({ channel: 'protocol:event', data: { type, data: { botId, message: { id: 'm', text: 'away' } } } })
     const cli = new LocalMmsClient({ homeDir: home, ownerToken, endpoint, clientType: 'cli' })
     const gui = new LocalMmsClient({ homeDir: home, ownerToken, endpoint, clientType: 'gui' })
@@ -1388,13 +1388,16 @@ describe('MmsProtocolServer + LocalMmsClient', () => {
   })
 })
 
+/** A ring takes any name; these tests use short ones that no daemon event has. */
+const named = (type: string): ProtocolEventType => type as ProtocolEventType
+
 describe('EventSequenceRing', () => {
   it('detects gap when afterSeq is older than ring', () => {
     const ring = new EventSequenceRing(3)
-    ring.push('a', 1)
-    ring.push('b', 2)
-    ring.push('c', 3)
-    ring.push('d', 4)
+    ring.push(named('a'), 1)
+    ring.push(named('b'), 2)
+    ring.push(named('c'), 3)
+    ring.push(named('d'), 4)
     const replay = ring.replayAfter(0)
     expect(replay.gap).toBe(true)
     expect(replay.events.map((e) => e.sequence)).toEqual([2, 3, 4])
