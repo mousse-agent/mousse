@@ -180,23 +180,6 @@ describe('Phones on your account, with Allow', () => {
     expect(document.querySelector('[role="alert"]')?.textContent).toContain('Turn it off to set one here.')
   })
 
-  it('Block on an allowed phone blocks it here (its row\'s level, as the device page does)', async () => {
-    current = status({}, { state: 'active', phones: [{ ...phone, level: 'work', node: 'n1' }], autoAllow: null })
-    await mount(createElement(EngineAccountPhonesGroup, { status: current }))
-    await click(button('Block'))
-    expect(calls).toEqual([['bridge.policy', { node: 'n1', blocked: true }]])
-  })
-
-  it('a blocked phone says so, offers Unblock, and no level', async () => {
-    current = status({}, { state: 'active', phones: [{ ...phone, level: 'work', node: 'n1', blocked: true }], autoAllow: null })
-    await mount(createElement(EngineAccountPhonesGroup, { status: current }))
-    expect(text()).toContain('Android · Blocked on this computer')
-    expect(document.querySelector('[aria-label="Access for Android phone"]')).toBeNull()
-    expect(button('Block')).toBeUndefined()
-    await click(button('Unblock'))
-    expect(calls).toEqual([['bridge.policy', { node: 'n1', blocked: false }]])
-  })
-
   it('the setting is off by default; turning it on asks for the level, then sends it', async () => {
     current = status({}, { state: 'active', phones: [], autoAllow: null })
     await mount(createElement(EngineAccountPhonesGroup, { status: current }))

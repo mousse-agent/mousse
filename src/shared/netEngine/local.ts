@@ -742,10 +742,6 @@ export interface NetEngineAccountPhone {
   level?: 'view' | 'work' | 'full'
   /** Waiting for Allow here: its request, to open the card again after Not now. */
   waiting?: string
-  /** Its row here (`bridge.policy`'s node), once it is allowed. */
-  node?: string
-  /** Blocked on this computer (its level's `blocked`): everything from it is refused here. */
-  blocked?: true
 }
 
 /** Account trust as the helper sees it (`account.status`). */
