@@ -397,6 +397,15 @@ export class RemoteThreadBrowsers {
     }
   }
 
+  /**
+   * The device's last connection to this computer closed (nothing serves it any more): the holds it took end, so the
+   * agent has its browser back now rather than when their leases run out. Its views are left to end with their own
+   * streams, and nothing is refused: when it connects again it watches as before, holding nothing until it takes it.
+   */
+  disconnected(node: string): void {
+    this.endHolds(node)
+  }
+
   /** A device no longer reaches this computer (blocked, removed): its views and its holds end at once. */
   releaseNode(node: string): void {
     for (const view of [...this.views]) if (view.node === node) this.finish(view, 'forbidden')

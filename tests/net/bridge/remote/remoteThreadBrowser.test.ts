@@ -13,6 +13,8 @@ import { REMOTE_VIEW_MAX_FPS, REMOTE_VIEW_MAX_WIDTH, UNPACED_VIEW_MAX_FPS, UNPAC
 import { Channel } from '../../../../src/mms/netEngine/session/transport'
 import { RemoteThreadViews } from '../../../../src/mms/bridge/routed/remoteThreadViews'
 import { EngineHost, type EngineHostPort } from '../../../../src/mms/netEngine/session/host'
+import { EngineSessions } from '../../../../src/mms/netEngine/sessions'
+import { releaseUnservedViews } from '../../../../src/mms/netEngine/NetEngineService'
 import { classOf } from '../../../../src/mms/netEngine/helper/connections'
 import type { EngineCaller } from '../../../../src/mms/net/contracts'
 import { fakeLink } from '../../../netEngine/fakeLink'
@@ -320,5 +322,75 @@ describe('a thread agent\'s browser watched from another computer', () => {
     pilot.access.use = true
     pilot.host.reconcile()
     await vi.waitFor(() => expect(pilot.shown.filter((event) => event.tabOperations !== undefined).map((event) => event.tabOperations)).toEqual([[], ['show', 'close']]))
+  })
+
+  describe('a device whose connections to this computer all close', () => {
+    /** The owner's engine sessions, and the hook `NetEngineService` gives them: the device's views and holds go back once nothing serves it. */
+    async function served(host: RemoteThreadBrowsers, node: NodeId) {
+      const sessions = new EngineSessions({
+        host: { caller: () => undefined } as never,
+        client: {} as never,
+        name: () => 'owner',
+        hooks: {
+          onClientReady: () => undefined,
+          onClientClosed: () => undefined,
+          onServingChanged: (peer) => releaseUnservedViews(peer, sessions.serving(peer), { botViews: { releaseNode: () => undefined } as never, threadViews: host })
+        }
+      })
+      const connect = async () => {
+        const link = fakeLink({ ownerOnCaller: newId('node') as NodeId, callerOnOwner: node, grant: '1', endpoint: 'owner' })
+        await sessions.attach(link.inbound)
+        return link
+      }
+      return { sessions, connect }
+    }
+    const settle = () => new Promise((resolve) => setImmediate(resolve))
+
+    it('gives back its Take over and its New tab at once, not after the lease; another device keeps its own', async () => {
+      const { host, owner, caller, viewerNode } = setup()
+      owner.offered.list = ['show', 'new', 'close']
+      const other = { ...caller, node: newId('node') } as unknown as EngineCaller
+      const { connect } = await served(host, viewerNode)
+      const link = await connect()
+      await host.hold(caller, THREAD, 'view-1', { op: 'take' })
+      await host.tab(caller, OTHER, 'view-2', { op: 'new' })
+      await host.hold(other, THREAD, 'view-9', { op: 'take' })
+      link.cut()
+      await settle()
+      expect(owner.ended).toEqual([`remote:${viewerNode}`])
+    })
+
+    it('keeps the hold while another connection (a new path) still serves the device, and gives it back when the last closes', async () => {
+      const { host, owner, caller, viewerNode } = setup()
+      const { connect, sessions } = await served(host, viewerNode)
+      const first = await connect()
+      const second = await connect()
+      await host.hold(caller, THREAD, 'view-1', { op: 'take' })
+      first.cut()
+      await settle()
+      expect(sessions.serving(viewerNode)).toBe(true)
+      expect(owner.ended).toEqual([])
+      second.cut()
+      await settle()
+      expect(owner.ended).toEqual([`remote:${viewerNode}`])
+    })
+
+    it('is not refused: its open view gets no forbidden end, it watches again on reconnect, and takes nothing back by itself', async () => {
+      const { host, viewer, owner, window, shown, ownerNode, caller, viewerNode } = setup()
+      const { connect } = await served(host, viewerNode)
+      const link = await connect()
+      await viewer.watch(window, ownerNode, THREAD, { watchId: 'w1', width: 960, fps: 15, viewId: 'view-1' })
+      await host.hold(caller, THREAD, 'view-1', { op: 'take' })
+      link.cut()
+      await settle()
+      expect(owner.ended).toEqual([`remote:${viewerNode}`])
+      expect(shown.filter((event) => event.stalled === 'forbidden')).toEqual([])
+      await connect()
+      await settle()
+      await viewer.watch(window, ownerNode, THREAD, { watchId: 'w1', width: 960, fps: 15, viewId: 'view-1' })
+      expect(owner.holds).toEqual([`${THREAD} take remote:${viewerNode}`])
+      // Its passive watch goes on; only a new Take over holds it again.
+      expect(owner.watches.length).toBeGreaterThanOrEqual(1)
+    })
   })
 })
