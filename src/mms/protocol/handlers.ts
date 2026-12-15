@@ -3,6 +3,7 @@ import { turnRunOf } from '../bridge/remote/turnRun'
 import { refreshProjectOrigin, withProjectOrigin } from '../sourceControl/projectOrigin'
 import { readProjectRemotes } from '../sourceControl/projectSource'
 import { readThreadFilePage, sentThreadFilesRoot, threadAttachmentsRoot } from '../bridge/routed/threadFiles'
+import { INCOGNITO_AGENT_CODE, INCOGNITO_AGENT_REFUSAL } from '../lifecycle/IncognitoThreadReaper'
 import { handedFileState, readHandedFilePiece } from '../handedFiles/read'
 import { handedFilesOf } from '../../shared/handedFiles'
 import { REMOTE_BOT_FILE_BYTES } from '../../shared/bots/personal/remoteFiles'
@@ -350,6 +351,16 @@ function usableProjectModel(ctx: HandlerContext, model: ModelOverride, projectId
  * rejected before anything is stored, and so are hidden models and instances the project turned off. A level packed
  * into the model (an older client) is moved into its own field.
  */
+/** Whether an incognito chat may run on the agent of `model` (`HarnessDriver.incognito`); a model that does not resolve may not. */
+function runsIncognito(ctx: HandlerContext, model: ModelOverride): boolean {
+  try {
+    const resolved = ctx.mms.harness?.resolveStored(model, { purpose: 'composer', allowDisabled: true })
+    return Boolean(resolved && ctx.mms.harness?.runsIncognito?.(resolved.driver))
+  } catch {
+    return false
+  }
+}
+
 function namedModel(ctx: HandlerContext, model: unknown, projectId: string | undefined): ModelOverride {
   if (!isObject(model)) throw new DomainRpcError('invalid_params', 'model must be an object')
   // `instanceId` is the selection (SPEC §13.8); the current GUI still sends `llmProvider`.
@@ -2443,6 +2454,10 @@ async function createThread(ctx: HandlerContext, params: unknown, reservation?: 
   if (namedMode && creatorDevice && isStricter(creatorDevice.maxPermissionMode, namedMode))
     throw new DomainRpcError('permission_mode_above_ceiling', `The computer that runs this thread lets this device set ${describePermissionMode(creatorDevice.maxPermissionMode)} at most.`, { limit: creatorDevice.maxPermissionMode, reason: 'device_limit' })
   const namedThreadModel = answer || p.model === undefined || p.model === null ? undefined : namedModel(ctx, p.model, projectId)
+  // An incognito chat is made only on an agent that keeps its session out of its own storage, or whose copy Mousse
+  // removes with it (`HarnessDriver.incognito`).
+  if (incognito && namedThreadModel && !runsIncognito(ctx, namedThreadModel))
+    throw new DomainRpcError(INCOGNITO_AGENT_CODE, INCOGNITO_AGENT_REFUSAL)
   // A window uses the project's choices. Agent and CLI creates keep the values they name or the profile defaults.
   const askedForRemembered = asOptionalBoolean(p.rememberedChoices, 'rememberedChoices') === true
   const project = projectId ? ctx.mms.projects.getProject(projectId) : undefined
@@ -2461,7 +2476,9 @@ async function createThread(ctx: HandlerContext, params: unknown, reservation?: 
   // A remembered model that can no longer be used falls back to the profile's default, unless that one can't be used
   // either: then the thread has no model of its own, and the composer offers the first ready one.
   const lastUsed = ctx.mms.providerInstances.migrate(lastUsedChatModel(ctx.mms.settings.get()))
-  const model = namedThreadModel ?? remembered.model ?? (remembered.unusableModel && lastUsed && !canUse(() => usableProjectModel(ctx, lastUsed, projectId!)) ? undefined : lastUsed)
+  const fallback = remembered.model ?? (remembered.unusableModel && lastUsed && !canUse(() => usableProjectModel(ctx, lastUsed, projectId!)) ? undefined : lastUsed)
+  // A model last used elsewhere on an agent an incognito chat cannot run on is not given to one: the window picks another.
+  const model = namedThreadModel ?? (incognito && fallback && !runsIncognito(ctx, fallback) ? undefined : fallback)
   if (model && !botAnswer?.model) {
     thread = ctx.mms.threads.updateThreadMeta(thread.id, { modelOverride: model })
   }

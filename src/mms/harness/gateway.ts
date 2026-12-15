@@ -330,6 +330,8 @@ export interface HarnessGateway {
    * of the sessions `refs` name (`DriverRuntime.forgetThread`). Throws, naming each instance, when one could not.
    */
   forgetDeletedThread?(threadId: string, refs: readonly ProviderRef[]): Promise<void>
+  /** Whether an incognito chat may run on an instance of `driver` (`HarnessDriver.incognito`). */
+  runsIncognito?(driver: string): boolean
   /** A turn on `instanceId` is being set up: its runtime starts what the turn will need (`DriverRuntime.warm`). */
   warm(instanceId: string, threadId?: string): void
   /** Where runtimes with live processes per thread report (every instance's, now and later). */
@@ -2487,6 +2489,10 @@ export class Harness implements HarnessGateway {
    * for nothing. An instance whose runtime cannot be built (removed since, or this build cannot run it) is skipped, said
    * once: nothing here can reach what it kept.
    */
+  runsIncognito(driver: string): boolean {
+    return this.drivers.get(driver as HarnessDriverKind)?.incognito === true
+  }
+
   async forgetDeletedThread(threadId: string, refs: readonly ProviderRef[]): Promise<void> {
     const sessions = new Map<string, Set<string>>()
     for (const ref of refs) {
@@ -3223,6 +3229,7 @@ export class Harness implements HarnessGateway {
       ...(rollback ? { rollback } : {}),
       ...(shown?.binary ? { binary: shown.binary } : {}),
       caps: driver.caps(config, shown?.binary?.version, this.currentFacts(instanceId), instanceId),
+      incognito: driver.incognito === true,
       ...this.toolControlReasonView(driver, config, shown?.binary?.version, instanceId),
       ...(limits ? { permissionLimits: limits } : {}),
       ...(cacheHour ? { promptCacheHour: cacheHour } : {}),

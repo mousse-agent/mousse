@@ -575,6 +575,13 @@ export interface HarnessDriver {
   readonly kind: HarnessDriverKind
   readonly label: string
   /**
+   * An incognito chat (`Thread.incognito`) may run on this agent: it keeps the chat's session out of its own storage
+   * (`TurnInput.persist`), or what it keeps is removed with the chat (`DriverRuntime.forgetThread`). An agent whose own
+   * history Mousse cannot delete session by session leaves it out, and an incognito chat never runs on it
+   * (`InstanceSnapshot.incognito`).
+   */
+  readonly incognito?: true
+  /**
    * Every folder a runtime of this driver may have kept for `threadId` as a thread with no project
    * (`ProviderAdapter.standaloneWorkspace`), from the profile home and the instance's state folder alone, whatever its
    * config: the gateway removes them when the thread is deleted for good without building the runtime, so an entry whose

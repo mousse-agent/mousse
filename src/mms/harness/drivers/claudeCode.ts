@@ -321,6 +321,8 @@ export function claudeCodeDriver(options: ClaudeCodeDriverOptions = {}): Harness
     // telemetry, and error reports.
     telemetryOff: () => ({ env: { DISABLE_TELEMETRY: '1', DISABLE_ERROR_REPORTING: '1' } }),
     telemetryDocs: 'https://code.claude.com/docs/en/data-usage',
+    // Its turns keep no transcript (`persistSession: false`), and its transcripts go with a deleted thread.
+    incognito: true,
     // The profile's own Claude service (the built-in entry), and an entry's own service.
     standaloneWorkspaces: ({ profileHome, stateDir }, threadId) => [claudeSubscriptionDir(profileHome), stateDir].map((base) => threadWorkspaceFolder(base, threadId)),
     decodeConfig: (raw, instanceId) => {

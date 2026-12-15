@@ -79,6 +79,11 @@ export const INCOGNITO_CHECK_MS = 30_000
 export const INCOGNITO_RESCAN_MS = 10 * 60_000
 
 /** What an agent in an incognito chat is told when it asks to start a thread that is not a subagent. */
+/** Why an incognito chat does not run on an agent that keeps its own history (`HarnessDriver.incognito`). */
+export const INCOGNITO_AGENT_REFUSAL = "This agent keeps its own history, so it can't run incognito chats."
+/** The error code of that refusal, for a window to tell it apart. */
+export const INCOGNITO_AGENT_CODE = 'incognito_agent_unsupported'
+
 export const INCOGNITO_LAUNCH_REFUSAL = 'This is an incognito chat: it is deleted when the person leaves it, so it cannot start threads that would outlive it. Use a subagent (thread_create with kind "subagent") instead.'
 /** What an agent in an incognito chat is told when it asks for a scheduled job or an automation. */
 export const INCOGNITO_AUTOMATION_REFUSAL = 'This is an incognito chat: it is deleted when the person leaves it, so it cannot create or change scheduled jobs or automations.'
