@@ -300,6 +300,18 @@
       ],
       "claimedAt": "2026-12-14T07:19:44.290Z",
       "expiresAt": "2026-12-14T09:37:28.894Z"
+    },
+    {
+      "task": "mousse/fix-duplicate-video-message-bubble",
+      "session": "animatrix-k-d83a8b",
+      "machine": "animatrix-k",
+      "branch": "mousse/fix-duplicate-video-message-bubble",
+      "paths": [
+        "src/renderer/stores/liveTextStore.ts",
+        "tests/renderer/liveThinking.test.ts"
+      ],
+      "claimedAt": "2026-12-15T05:27:04.230Z",
+      "expiresAt": "2026-12-15T07:27:04.230Z"
     }
   ]
 }
