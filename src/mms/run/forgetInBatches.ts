@@ -1,0 +1,119 @@
+import { stableStringify } from './json'
+import type { ProfileDatabase } from './db/ProfileDatabase'
+
+/**
+ * Blanking a deleted thread's text in the run database (`EffectOutbox.forgetThread`, `forgetThreadText`) runs on the
+ * service's own thread, where every other thread's work waits while one transaction runs. So it goes in small batches,
+ * each its own transaction, with a turn for everything else in between: a heavy thread (thousands of rows, tens of
+ * megabytes of copies) never holds the service for long. A batch that fails leaves the ones before it done; running the
+ * whole again finishes the rest, and changes nothing that is blank already.
+ */
+
+/** The most rows, and about the most bytes of stored JSON, one batch reads and writes. */
+export const FORGET_BATCH = { rows: 200, bytes: 1_000_000 }
+
+/** What a batch rewrites a value to; undefined when it is blank already. */
+export type Blank = (value: unknown) => unknown | undefined
+
+/** One kind of row to blank, a batch at a time (`step`), from a cursor it hands back until it is done. */
+export interface ForgetPass {
+  step(cursor: unknown, budget: typeof FORGET_BATCH): { next: unknown; done: boolean; changed: number }
+}
+
+export interface ForgetRun {
+  /** Rows and bytes per batch; tests use a small one. */
+  batch?: typeof FORGET_BATCH
+  /** Lets everything else run between two batches. Defaults to the event loop's next turn. */
+  yieldBetween?: () => Promise<void>
+}
+
+const nextTurn = (): Promise<void> => new Promise((resolve) => setImmediate(resolve))
+
+/** Runs `passes` in order, one batch per transaction, yielding between batches. Returns how many rows changed. */
+export async function runForgetPasses(db: ProfileDatabase, passes: readonly ForgetPass[], run: ForgetRun = {}): Promise<number> {
+  const budget = run.batch ?? FORGET_BATCH
+  const between = run.yieldBetween ?? nextTurn
+  let changed = 0
+  let first = true
+  for (const pass of passes) {
+    let cursor: unknown
+    for (let done = false; !done;) {
+      if (!first) await between()
+      first = false
+      const result = db.transaction(() => pass.step(cursor, budget))
+      changed += result.changed
+      cursor = result.next
+      done = result.done
+    }
+  }
+  return changed
+}
+
+/**
+ * The rows of `table` whose `key` is in `ids`, their JSON `column` blanked; a row whose value is null is left as it is.
+ * An unreadable value is blanked as an empty one.
+ */
+export function rowsPass(db: ProfileDatabase, table: string, key: string, column: string, ids: readonly string[], blank: Blank): ForgetPass {
+  return {
+    step(cursor, budget) {
+      let index = typeof cursor === 'number' ? cursor : 0
+      let changed = 0
+      let bytes = 0
+      const read = db.statement(`SELECT ${column} AS value FROM ${table} WHERE ${key} = ?`)
+      const write = db.statement(`UPDATE ${table} SET ${column} = ? WHERE ${key} = ?`)
+      for (let rows = 0; index < ids.length && rows < budget.rows && bytes < budget.bytes; index++, rows++) {
+        const row = read.get(ids[index]!)
+        if (!row || row.value === null || row.value === undefined) continue
+        bytes += String(row.value).length
+        const next = blank(parsed(row.value))
+        if (next === undefined) continue
+        write.run(stableStringify(next), ids[index]!)
+        changed++
+      }
+      return { next: index, done: index >= ids.length, changed }
+    }
+  }
+}
+
+/**
+ * The events of `type` on `threadId` that `matches` picks, their `field` blanked, read in order of `seq` through the
+ * thread index. `unreadable: 'blank'`: an event that cannot be read keeps its place with a blank `field`; otherwise it
+ * names no row of this thread and stays as it is.
+ */
+export function eventsPass(db: ProfileDatabase, threadId: string, type: string, field: string, blank: Blank, options: { matches?: (event: Record<string, unknown>) => boolean; unreadable?: 'blank' | 'skip' } = {}): ForgetPass {
+  return {
+    step(cursor, budget) {
+      const after = typeof cursor === 'number' ? cursor : 0
+      const rows = db.statement('SELECT seq, payload FROM thread_events WHERE thread_id = ? AND type = ? AND seq > ? ORDER BY seq LIMIT ?').all(threadId, type, after, budget.rows)
+      const write = db.statement('UPDATE thread_events SET payload = ? WHERE seq = ?')
+      let changed = 0
+      let bytes = 0
+      let last = after
+      for (const row of rows) {
+        last = Number(row.seq)
+        bytes += String(row.payload).length
+        const event = parsed(row.payload)
+        const record = event && typeof event === 'object' && !Array.isArray(event) ? event as Record<string, unknown> : undefined
+        if (!record ? options.unreadable === 'blank' : !options.matches || options.matches(record)) {
+          const value = record?.[field]
+          const next = record && (value === null || value === undefined) ? undefined : blank(value)
+          if (next !== undefined) {
+            write.run(stableStringify({ ...(record ?? {}), [field]: next }), last)
+            changed++
+          }
+        }
+        if (bytes >= budget.bytes) break
+      }
+      const done = last === after || (rows.length < budget.rows && last === Number(rows.at(-1)?.seq))
+      return { next: last, done, changed }
+    }
+  }
+}
+
+export function parsed(text: unknown): unknown {
+  try {
+    return JSON.parse(String(text)) as unknown
+  } catch {
+    return undefined
+  }
+}

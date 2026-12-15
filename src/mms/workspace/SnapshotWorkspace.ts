@@ -4,7 +4,7 @@ import { join, resolve } from 'node:path'
 import type { ThreadWorkspaceMetadata } from '../../shared/workspace'
 import { atomicWriteJsonSync } from '../data/AtomicFs'
 import { getMousseHomeDir } from '../data/paths'
-import { access, realpath, stat } from 'node:fs/promises'
+import { access, realpath, rm, stat } from 'node:fs/promises'
 import { BUILT_IN_EXCLUDES, ensureStoreRules, inHiddenStore, insideFolder, registerHiddenStore, runStoreGitAsync, type HiddenStore } from '../git/hiddenStore'
 import { repoProgramEnv } from '../git/repoPrograms'
 import { isUnsafeSnapshotRootAsync, SnapshotRefusedError } from '../actions/snapshots'
@@ -358,16 +358,19 @@ export function trashProjectStoreIfUnused(projectId: string, home = getMousseHom
   return Boolean(trashSnapshotFolder(join(home, 'project-data', projectId), `project-${projectId}`, home))
 }
 
-/**
- * Moves the store of a thread with no project to the trash when the thread is deleted for good. `now`: an incognito
- * chat's store (`Thread.incognito`) is deleted at once instead of waiting in the trash; a failure throws, so the delete
- * tries again.
- */
-export function removeThreadSnapshots(threadId: string, home = getMousseHomeDir(), options: { now?: boolean } = {}): void {
+/** Moves the store of a thread with no project to the trash when the thread is deleted for good. */
+export function removeThreadSnapshots(threadId: string, home = getMousseHomeDir()): void {
   if (!STORAGE_IDENTITY.test(threadId)) return
-  const folder = join(home, 'thread-snapshots', threadId)
-  if (options.now) rmSync(folder, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 })
-  else trashSnapshotFolder(folder, `thread-${threadId}`, home)
+  trashSnapshotFolder(join(home, 'thread-snapshots', threadId), `thread-${threadId}`, home)
+}
+
+/**
+ * Deletes the store of an incognito chat (`Thread.incognito`) at once instead of moving it to the trash, off the
+ * service's thread (a store holds many small files). A failure throws, so the delete tries again.
+ */
+export async function deleteThreadSnapshotsNow(threadId: string, home = getMousseHomeDir()): Promise<void> {
+  if (!STORAGE_IDENTITY.test(threadId)) return
+  await rm(join(home, 'thread-snapshots', threadId), { recursive: true, force: true, maxRetries: 3, retryDelay: 100 })
 }
 
 /** Deletes the stores that have waited in the trash for `SNAPSHOT_TRASH_QUIET_MS`. Returns what it deleted and what it kept. */

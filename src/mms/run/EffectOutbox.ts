@@ -1,5 +1,6 @@
 import { fail } from './db/RunStoreError'
 import { stableStringify } from './json'
+import { eventsPass, rowsPass, runForgetPasses, type Blank, type ForgetRun } from './forgetInBatches'
 import type { RunStore } from './RunStore'
 import { str, type Row } from './db/rows'
 import {
@@ -338,34 +339,20 @@ export class EffectOutbox {
   }
 
   /**
-   * Blanks what the thread's effects carry (a message's text, a steer, an answer, a title's prompt), in their rows and in
-   * the `effect.status` events that repeat them: the thread was deleted for good. The ids a run's records are read by
-   * stay (`forgottenPayload`). A later write of one of them copies the blank payload, since every write reads the row
-   * first. Again is harmless; returns how many rows changed.
+   * Blanks what the thread's effects carry (a message's text, a steer, an answer, a title's prompt), in their rows and then
+   * in the `effect.status` events that repeat them: the thread was deleted for good. The ids a run's records are read by
+   * stay (`forgottenPayload`). A later write of one of them copies the blank, since every write reads the row first. It
+   * goes in small batches with a turn for the rest of the service between them (`runForgetPasses`). Again is harmless;
+   * resolves to how many rows changed.
    */
-  forgetThread(threadId: string): number {
-    return this.db.transaction(() => {
-      let changed = 0
-      const effects = this.db.statement('SELECT effect_id, payload FROM effects WHERE thread_id = ?').all(threadId)
-      const update = this.db.statement('UPDATE effects SET payload = ? WHERE effect_id = ?')
-      for (const row of effects) {
-        const payload = parsedOrNull(row.payload)
-        if (isForgotten(payload)) continue
-        update.run(stableStringify(forgottenPayload(payload)), String(row.effect_id))
-        changed++
-      }
-      const events = this.db.statement(`SELECT seq, payload FROM thread_events WHERE thread_id = ? AND type = 'effect.status'`).all(threadId)
-      const rewrite = this.db.statement('UPDATE thread_events SET payload = ? WHERE seq = ?')
-      for (const row of events) {
-        const event = parsedOrNull(row.payload)
-        // An event that cannot be read keeps its place in the log, with nothing in it.
-        const effect = event && typeof event === 'object' && !Array.isArray(event) ? event as Record<string, unknown> : {}
-        if (event === effect && isForgotten(effect.payload)) continue
-        rewrite.run(stableStringify({ ...effect, payload: forgottenPayload(effect.payload) }), Number(row.seq))
-        changed++
-      }
-      return changed
-    })
+  async forgetThread(threadId: string, run: ForgetRun = {}): Promise<number> {
+    const ids = this.db.statement('SELECT effect_id FROM effects WHERE thread_id = ? ORDER BY rowid').all(threadId).map((row) => String(row.effect_id))
+    const blank: Blank = (payload) => (isForgotten(payload) ? undefined : forgottenPayload(payload))
+    return runForgetPasses(this.db, [
+      rowsPass(this.db, 'effects', 'effect_id', 'payload', ids, blank),
+      // An event that cannot be read keeps its place in the log, with nothing in it.
+      eventsPass(this.db, threadId, 'effect.status', 'payload', blank, { unreadable: 'blank' })
+    ], run)
   }
 
   /** Oldest first. */
@@ -593,14 +580,6 @@ function forgottenPayload(payload: unknown): Record<string, unknown> {
 const isForgotten = (payload: unknown): boolean =>
   Boolean(payload) && typeof payload === 'object' && (payload as { forgotten?: unknown }).forgotten === true
   && Object.keys(payload as object).every((key) => key === 'forgotten' || (FORGOTTEN_KEEPS as readonly string[]).includes(key))
-
-function parsedOrNull(text: unknown): unknown {
-  try {
-    return JSON.parse(String(text)) as unknown
-  } catch {
-    return null
-  }
-}
 
 export function toEffect
 (row: Row): EffectRecord {

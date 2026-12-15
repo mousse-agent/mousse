@@ -244,7 +244,7 @@ describe('the text a deleted thread\'s tasks, notices and forks kept', () => {
   beforeEach(() => { home = mkdtempSync(join(tmpdir(), 'forget-records-')) })
   afterEach(() => rmSync(home, { recursive: true, force: true }))
 
-  it('is blanked where the thread is the parent, the child, the inbox or either end of a fork; another thread\'s stays', () => {
+  it('is blanked where the thread is the parent, the child, the inbox or either end of a fork; another thread\'s stays', async () => {
     const db = new ProfileDatabase({ profileHome: home })
     try {
       const store = new RunStore(db)
@@ -270,7 +270,7 @@ describe('the text a deleted thread\'s tasks, notices and forks kept', () => {
       const kept = holding('kept ')
       expect(holding('secret ')).toMatchObject({ delegations: 2, inbox: 3, context_transfers: 2 })
 
-      expect(forgetThreadText(store, 'gone')).toBeGreaterThan(0)
+      expect(await forgetThreadText(store, 'gone')).toBeGreaterThan(0)
 
       expect(holding('secret ')).toEqual({ delegations: 0, inbox: 0, context_transfers: 0, thread_events: 0 })
       expect(holding('kept ')).toEqual(kept)
@@ -280,7 +280,7 @@ describe('the text a deleted thread\'s tasks, notices and forks kept', () => {
       const notice = inbox.listForThread('keeper').find((row) => (row.payload as { delegationId?: string }).delegationId === asChild.delegationId)
       expect(notice?.payload).toEqual({ delegationId: asChild.delegationId, childThreadId: 'gone', childRunId: asChild.childRunId, result: { runStatus: 'completed', runId: asChild.childRunId }, forgotten: true })
       // Again changes nothing.
-      expect(forgetThreadText(store, 'gone')).toBe(0)
+      expect(await forgetThreadText(store, 'gone')).toBe(0)
     } finally { db.close() }
   })
 })
@@ -290,7 +290,7 @@ describe('the text a deleted thread\'s effects kept', () => {
   beforeEach(() => { home = mkdtempSync(join(tmpdir(), 'forget-effects-')) })
   afterEach(() => rmSync(home, { recursive: true, force: true }))
 
-  it('is blanked in every row and event of that thread only, and a later write of one copies the blank', () => {
+  it('is blanked in every row and event of that thread only, and a later write of one copies the blank', async () => {
     const db = new ProfileDatabase({ profileHome: home })
     try {
       const outbox = new EffectOutbox(new RunStore(db))
@@ -303,10 +303,10 @@ describe('the text a deleted thread\'s effects kept', () => {
       expect(holding('secret words')).toEqual([2, 3])
 
       // A payload that only says it is forgotten is blanked all the same.
-      expect(outbox.forgetThread('gone')).toBe(5)
+      expect(await outbox.forgetThread('gone')).toBe(5)
       expect(holding('secret words')).toEqual([0, 0])
       // Again changes nothing.
-      expect(outbox.forgetThread('gone')).toBe(0)
+      expect(await outbox.forgetThread('gone')).toBe(0)
       // A Stop that cancels it afterwards writes its event from the row, which holds no text any more.
       expect(outbox.cancel(pending.effectId, new Date().toISOString(), 'thread_deleted').settled).toBe(true)
       expect(holding('secret words')).toEqual([0, 0])
@@ -314,6 +314,36 @@ describe('the text a deleted thread\'s effects kept', () => {
       expect(outbox.get(pending.effectId)?.payload).toEqual({ forgotten: true, kind: 'wake', runId, threadId: 'gone', inboxIds: ['inbox-1'] })
       // Another thread's are left as they were.
       expect(holding('kept words')).toEqual([1, 2])
+    } finally { db.close() }
+  })
+
+  it('goes in small transactions, with a turn for the rest of the service between them', async () => {
+    const db = new ProfileDatabase({ profileHome: home })
+    try {
+      const store = new RunStore(db)
+      const outbox = new EffectOutbox(store)
+      const inbox = new Inbox(store)
+      for (let n = 1; n <= 6; n++) {
+        const runId = `run:thread:gone:ordinal:${n}`
+        outbox.recordDone({ threadId: 'gone', runId, kind: 'turn.start', payload: { runId, input: `secret words ${n}` } })
+        inbox.append({ threadId: 'gone', kind: 'reconcile_notice', payload: { type: 'note', text: `secret notice ${n}` } })
+      }
+      const holding = (text: string) => ['effects', 'inbox', 'thread_events'].reduce((sum, table) => sum + Number(db.statement(`SELECT count(*) AS n FROM ${table} WHERE instr(payload, ?) > 0`).get(text)!.n), 0)
+      expect(holding('secret ')).toBe(30)
+      // Between two batches the service writes as usual: no transaction of the blanking is open.
+      let turns = 0
+      const yieldBetween = async (): Promise<void> => {
+        turns++
+        outbox.recordDone({ threadId: 'other', runId: `run:thread:other:ordinal:${turns}`, kind: 'turn.start', payload: { input: 'kept words' } })
+      }
+      // Two rows a batch; one row a batch once a row passes the byte budget.
+      expect(await outbox.forgetThread('gone', { batch: { rows: 2, bytes: 1_000_000 }, yieldBetween })).toBe(18)
+      const effectTurns = turns
+      expect(effectTurns).toBeGreaterThanOrEqual(3 + 6)
+      expect(await forgetThreadText(store, 'gone', { batch: { rows: 100, bytes: 1 }, yieldBetween })).toBe(12)
+      expect(turns - effectTurns).toBeGreaterThanOrEqual(6 + 6)
+      expect(holding('secret ')).toBe(0)
+      expect(holding('kept words')).toBe(turns * 3)
     } finally { db.close() }
   })
 })

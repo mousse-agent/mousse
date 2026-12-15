@@ -6,7 +6,7 @@ import { getMousseHomeDir } from '../data/paths'
 import { hiddenStoreIdentity, inHiddenStore, runStoreGitAsync } from '../git/hiddenStore'
 import { repoProgramEnv } from '../git/repoPrograms'
 import type { ThreadLeaseHandle } from '../queue/ThreadExecutionLease'
-import { collectStoreGarbageAsync, dropSnapshotStoreUser, loadSnapshotWorkspaceAsync, projectStorePath, readSnapshotWorkspaceRecord, removeThreadSnapshots, SNAPSHOT_TRASH_QUIET_MS, threadPinRef, threadStorePath, trashProjectStoreIfUnused } from '../workspace/SnapshotWorkspace'
+import { collectStoreGarbageAsync, dropSnapshotStoreUser, loadSnapshotWorkspaceAsync, projectStorePath, readSnapshotWorkspaceRecord, deleteThreadSnapshotsNow, removeThreadSnapshots, SNAPSHOT_TRASH_QUIET_MS, threadPinRef, threadStorePath, trashProjectStoreIfUnused } from '../workspace/SnapshotWorkspace'
 import { ChangeReceiptService } from './ChangeReceiptService'
 import { withGitMutationLocks } from './GitOperationCoordinator'
 import { gitAsync, LISTING, tryGitAsync } from './git'
@@ -107,7 +107,8 @@ export async function releaseThreadSnapshots(threadDirectory: string, signal?: A
   if (young.length) throw new Error(`Files set aside before a restore or an abort may be the only copy (${young.map((item) => item.ref).join(', ')}); deleting this thread for good needs them discarded.`)
   const record = readSnapshotWorkspaceRecord(threadDirectory)
   if (record?.kind === 'standalone') {
-    removeThreadSnapshots(record.threadId, undefined, { now: options.removeNow === true })
+    if (options.removeNow) await deleteThreadSnapshotsNow(record.threadId)
+    else removeThreadSnapshots(record.threadId)
     return []
   }
   const workspace = await loadSnapshotWorkspaceAsync(threadDirectory)
