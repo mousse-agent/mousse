@@ -563,6 +563,18 @@ describe('Mousse Plus sign-in through the browser (a newer Plus)', () => {
     expect(d.openLoginUrl).not.toHaveBeenCalled()
   })
 
+  it('keeps a code that did not pass in the field, and drops its error once signed in', async () => {
+    const d = daemon({ plus: BROWSER_PENDING }, { fails: { 'netEngine.plus.code': new Error('No sign-in is waiting for a code. Sign in again.') } })
+    await mount()
+    await click(button('Paste code'))
+    await typeCode('ABCD-EFGH')
+    await useCode()
+    expect(document.querySelector<HTMLInputElement>('input[aria-label="Sign-in code"]')?.value).toBe('ABCD-EFGH')
+    expect(document.querySelector('[role="alert"]')).toBeTruthy()
+    await d.change({ plus: LINKED })
+    expect(document.querySelector('[role="alert"]')).toBeNull()
+  })
+
   it('sends a pasted code to the helper, trimmed', async () => {
     const d = daemon({ plus: BROWSER_PENDING })
     await mount()
@@ -604,9 +616,9 @@ describe('Mousse Plus sign-in through the browser (a newer Plus)', () => {
     const d = daemon({ plus: BROWSER_PENDING })
     await mount()
     await d.change({ plus: { ...LINKED, linkResult: 'approved', linkedAccount: 'ada@example.com' } })
-    expect(text()).toContain('Linked as ada@example.com')
+    expect(text()).toContain('Linked to ada@example.com')
     await d.change({ plus: { ...LINKED, linkResult: 'approved' } })
-    expect(text()).not.toContain('Linked as')
+    expect(text()).not.toContain('Linked to')
   })
 
   it("shows the keyring line for a Plus key this computer couldn't save", async () => {

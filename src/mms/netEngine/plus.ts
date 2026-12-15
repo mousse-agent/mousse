@@ -10,11 +10,11 @@ import { helperCode } from './helper/appChannel'
 import type { EngineHelper } from './helper/connections'
 import { engineLimits } from './limits'
 import { DEFAULT_PLUS_WEB_ORIGIN } from './plusAddress'
+import { PLUS_CODE_REJECTED } from '../../shared/netEngine/plusLink'
 
 type Json = Record<string, unknown>
 
-/** What a code Plus refused reads as: the Plus page can show a new one. */
-export const PLUS_CODE_REJECTED = "Plus didn't accept that code. Show a new code on the Plus page and paste it."
+export { PLUS_CODE_REJECTED }
 
 /** What the helper's Plus failures read as (design A.2). A code with none here reads as `PLUS_FAILED`. */
 const PLUS_TEXT: Record<string, string> = {
@@ -77,11 +77,12 @@ export function plusWebOrigins(env: NodeJS.ProcessEnv = process.env): Set<string
   return origins
 }
 
-/** The origin of an `http(s)` URL, or undefined. */
+/** The origin of an `http(s)` URL with no user name or password in it, or undefined. */
 function originOf(url: string | undefined): string | undefined {
   if (!url) return undefined
   try {
     const parsed = new URL(url)
+    if (parsed.username || parsed.password) return undefined
     return parsed.protocol === 'https:' || parsed.protocol === 'http:' ? parsed.origin : undefined
   } catch {
     return undefined

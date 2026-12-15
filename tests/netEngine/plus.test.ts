@@ -319,7 +319,9 @@ describe('the netEngine.* handlers for Plus and removals', () => {
     ['a look-alike of a listed website', 'https://account.plusweb.test.evil.example/link', 'https://account.plusweb.test'],
     ['a listed website over http', 'http://account.plusweb.test/link', 'https://account.plusweb.test'],
     ['a website listed over http', 'http://account.plusweb.test/link', 'http://account.plusweb.test'],
-    ['a website not listed', 'https://account.plusweb.test/link', undefined]
+    ['a website not listed', 'https://account.plusweb.test/link', undefined],
+    ['the Plus address with a user name in it', 'https://someone@plus.test/link', undefined],
+    ['a listed website with a password in it', 'https://a:b@account.plusweb.test/link', 'https://account.plusweb.test']
   ])('refuses %s, and cancels the sign-in the helper started', async (_name, page, listed) => {
     const result = await signInAt(page, listed)
     expect(result.error?.message).toBe(PLUS_WRONG_PAGE)

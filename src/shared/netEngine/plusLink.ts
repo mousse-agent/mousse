@@ -1,3 +1,6 @@
+/** What a sign-in code Plus refused reads as (`code_rejected`): the Plus page can show a new one. */
+export const PLUS_CODE_REJECTED = "Plus didn't accept that code. Show a new code on the Plus page and paste it."
+
 /** How a Mousse Plus sign-in continues on the Plus website: with the email the user typed, or with Google. */
 export type PlusSignInWay = { email: string } | { provider: 'google' }
 

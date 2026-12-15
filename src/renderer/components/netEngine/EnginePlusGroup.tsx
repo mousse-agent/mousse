@@ -4,7 +4,7 @@ import { AlertTriangle, Cloud, ExternalLink, Logout, RefreshCw, X } from '../../
 import { formatCountdown, secondsLeft } from '../../lib/plusSignIn'
 import { openSettingsSection } from '../../lib/settingsNavigation'
 import type { NetEngineStatus } from '../../../shared/netEngine/local'
-import { plausibleEmail, plusSignInUrl, type PlusSignInWay } from '../../../shared/netEngine/plusLink'
+import { PLUS_CODE_REJECTED, plausibleEmail, plusSignInUrl, type PlusSignInWay } from '../../../shared/netEngine/plusLink'
 import type { PlatformRequestMethod } from '../../../shared/platform'
 import { errorText } from '../devices/useDaemonCall'
 import { SettingsGroup, SettingsRow } from '../settings/SettingsRow'
@@ -14,9 +14,6 @@ import './plus-sign-in.css'
 /** Where "Use a self-hosted relay" goes: Your own relay, under This computer → Reach. */
 export const OWN_RELAY_SECTION = 'this-computer'
 export const OWN_RELAY_ANCHOR = 'devices-own-relay'
-
-/** Plus refused a code handed back (`plus.link` `code_rejected`); matches the daemon's `PLUS_CODE_REJECTED`. */
-const CODE_REJECTED = "Plus didn't accept that code. Show a new code on the Plus page and paste it."
 
 /**
  * How each pending sign-in continues in the browser, by its code: kept outside the component so Open again still
@@ -66,6 +63,12 @@ export function EnginePlusGroup({ status, read }: { status: NetEngineStatus; rea
   const plus = status.plus
   const expiresAt = plus?.link?.expiresAt ? plus.link.expiresAt * 1000 : undefined
   const now = useNow(expiresAt !== undefined)
+  const pending = !!plus?.link
+  const linked = !!plus?.linked
+  // A sign-in that ended or went through leaves no error from its attempts behind.
+  useEffect(() => {
+    if (!pending || linked) setError('')
+  }, [pending, linked])
   if (!status.on || !plus?.configured) return null
   // The code stops working at its expiry: the card turns back to sign-in then, without waiting for the helper.
   const expired = expiresAt !== undefined && expiresAt <= now
@@ -113,8 +116,8 @@ export function EnginePlusGroup({ status, read }: { status: NetEngineStatus; rea
       setError('Paste the code the Plus page shows.')
       return
     }
-    await call('netEngine.plus.code', { code: code.trim() })
-    setCode('')
+    // A code that did not pass stays in the field, to fix and try again.
+    if ((await call('netEngine.plus.code', { code: code.trim() })) !== undefined) setCode('')
   }
   const submitEmail = (event: FormEvent) => {
     event.preventDefault()
@@ -215,7 +218,7 @@ export function EnginePlusGroup({ status, read }: { status: NetEngineStatus; rea
         )}
         {plus.codeRejected && !error && (
           <p role="alert" className="chat-error devices-error">
-            {CODE_REJECTED}
+            {PLUS_CODE_REJECTED}
           </p>
         )}
         {errorLine}
@@ -283,7 +286,7 @@ export function EnginePlusGroup({ status, read }: { status: NetEngineStatus; rea
             <>
               {[planLine(plus), reset].filter(Boolean).join(' · ')} ·{' '}
               <span className="settings-status-ok">Connected</span>
-              {plus.linkedAccount && <span data-plus-account=""> · Linked as {plus.linkedAccount}</span>}
+              {plus.linkedAccount && <span data-plus-account=""> · Linked to {plus.linkedAccount}</span>}
             </>
           }
           control={
