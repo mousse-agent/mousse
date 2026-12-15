@@ -138,6 +138,8 @@ export class EngineAccount {
   private answering = new Set<string>()
   /** Requests `approval.ended` closed in this helper's run: a start's stale pending list never shows them again. */
   private ended = new Set<string>()
+  /** A start's cards of waiting phones are still owed: shown by the first `account.pending` read that succeeds. */
+  private restoreOwed = false
   /** Reads of `account.pending` or `grants.list` that failed in a row (their cached answer stands meanwhile). */
   private failedReads = 0
   private retryTimer?: ReturnType<typeof setTimeout>
@@ -168,6 +170,7 @@ export class EngineAccount {
     this.roles = new Map()
     this.autoAllow = undefined
     this.ended = new Set()
+    this.restoreOwed = true
     this.failedReads = 0
     clearTimeout(this.retryTimer)
     void this.readAtHello(helper)
@@ -303,12 +306,6 @@ export class EngineAccount {
     for (let attempt = 1; ; attempt++) {
       try {
         await this.readOnce(helper)
-        // A start shows the card of every phone still waiting, "Not now" ones included (§8.2).
-        if (this.helper === helper && this.waiting.length) {
-          for (const card of this.waiting)
-            if (!this.cards.has(card.request) && !this.ended.has(card.request)) this.cards.set(card.request, card)
-          this.changed()
-        }
         return
       } catch (error) {
         if (this.helper !== helper || helperCode(error) === 'unknown_op' || attempt >= plusReadTries) return
@@ -366,8 +363,16 @@ export class EngineAccount {
     const grants = await optional('grants.list')
     if (this.helper !== helper) return
     this.autoAllow = 'autoAllow' in status ? (typeof status.autoAllow === 'string' ? status.autoAllow : null) : undefined
-    if (pending)
+    if (pending) {
       this.waiting = (Array.isArray(pending.pending) ? pending.pending : []).flatMap((item) => cardOf(item) ?? [])
+      // A start shows the card of every phone still waiting, "Not now" ones included (§8.2), once a pending read
+      // succeeds (the first, or a retry after it failed); never one `approval.ended` closed meanwhile.
+      if (this.restoreOwed && reading) {
+        this.restoreOwed = false
+        for (const card of this.waiting)
+          if (!this.cards.has(card.request) && !this.ended.has(card.request)) this.cards.set(card.request, card)
+      }
+    }
     if (grants) {
       this.roles = new Map()
       for (const grant of Array.isArray(grants.grants) ? grants.grants : [])

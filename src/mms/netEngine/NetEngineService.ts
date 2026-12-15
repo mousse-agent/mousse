@@ -2529,6 +2529,7 @@ export class NetEngineService implements EngineDirectoryPort {
       applyAccess: (node, access: AccessPresetFields) => {
         rt.policy.set(node, access)
       },
+      levelSaved: (node) => rt.policy.list().some((policy) => policy.node === node),
       copyAccess: (from, to) => {
         const saved = rt.policy.list().find((policy) => policy.node === from)
         if (saved)

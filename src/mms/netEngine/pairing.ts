@@ -81,6 +81,8 @@ export interface PairingPort {
   endServing?(node: NodeId): void
   /** Saves the access the owner picked in Allow for `node`, before the helper saves its grant. */
   applyAccess?(node: NodeId, access: AccessPresetFields): void
+  /** Whether a level is saved for `node` (a reservation alone is not one). */
+  levelSaved?(node: NodeId): boolean
   /** Gives `to` the access saved under the reserved id `from`, when one was saved; nothing otherwise. */
   copyAccess?(from: NodeId, to: NodeId): void
   /**
@@ -1697,10 +1699,13 @@ export class EnginePairing {
     // the id its row will take BEFORE the row is written: the row never serves at the default level, so following
     // the role never moves the grant the owner's setting made. A save that fails writes no row; the next
     // reconciliation tries again.
-    if (account && reservedFor && !peers.reserved(reservedFor)) {
+    // A reservation alone is not a level: one made by a policy write that failed or was cut short gets its level
+    // written now, before the row, so a retry never falls back to the default.
+    const held = reservedFor ? peers.reserved(reservedFor) : undefined
+    if (account && reservedFor && !(held && this.port.levelSaved?.(held))) {
       if (!this.port.applyAccess) return
       try {
-        this.port.applyAccess(peers.pendingAccess(reservedFor), { ...accessPreset(presetOfRole(account.role)).fields })
+        this.port.applyAccess(held ?? peers.pendingAccess(reservedFor), { ...accessPreset(presetOfRole(account.role)).fields })
       } catch {
         return
       }
