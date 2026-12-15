@@ -173,6 +173,10 @@ export type BotEventType = keyof typeof BOT_EVENT_REFS
 /** The rule of threads and projects alone. */
 export const KEYS: MethodRefFields & EventRefFields = Object.freeze<MethodRefFields & EventRefFields>({ keys: 'routed' })
 
+/** A call that names one scheduled job, by `id` or by `jobId`. */
+export const JOB_BY_ID: MethodRefFields = Object.freeze<MethodRefFields>({ keys: 'routed', params: { jobs: ['id'] } })
+export const JOB_BY_JOB_ID: MethodRefFields = Object.freeze<MethodRefFields>({ keys: 'routed', params: { jobs: ['jobId'] } })
+
 /**
  * What a thread row (`Thread`) at `at` names besides its id: the scheduled job whose run it is, the bot that started it,
  * and the computer (`runsOn`) and bot (`startedByBot`) of another computer it may name.

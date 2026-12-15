@@ -65,7 +65,7 @@ export function registerSpeechHostMethods(
   })
   for (const method of SPEECH_HOST_METHODS)
     registry.register({
-      method,
+      method, refs: 'none',
       scope: 'profile',
       capability: NET_LOCAL_CAPABILITY,
       requiredCapabilities: [NET_LOCAL_CAPABILITY],

@@ -3,6 +3,7 @@ import { DomainRpcError, domainObject, type DomainHandlerRegistry } from '../pro
 import type { HandlerContext } from '../protocol/handlers'
 import type { ComputerUseDriver } from './ComputerUseDriver'
 import type { ComputerUseSetupRequests } from './ComputerUseSetupRequests'
+import { KEYS } from '../../shared/bridge/refDeclarations'
 
 const id = (value: unknown, what: string): string => {
   if (typeof value !== 'string' || !value || value.length > 256) throw new DomainRpcError('invalid_params', `${what} is required`)
@@ -27,7 +28,7 @@ export function registerComputerUseMethods(domains: DomainHandlerRegistry, servi
     return await servicesFor(binding.profileId)
   }
   domains.register({
-    method: 'computerUse.status',
+    method: 'computerUse.status', refs: KEYS,
     scope: 'profile',
     validate: (params) => {
       const raw = domainObject(params ?? {}, ['profileId', 'refresh'])
@@ -36,7 +37,7 @@ export function registerComputerUseMethods(domains: DomainHandlerRegistry, servi
     handle: async (_context, params, binding): Promise<ComputerUseStatus> => await (await bound(binding)).driver.status(params.refresh)
   })
   domains.register({
-    method: 'computerUse.install',
+    method: 'computerUse.install', refs: KEYS,
     scope: 'profile',
     validate: (params) => domainObject(params ?? {}, ['profileId']),
     handle: async (context: HandlerContext, _params, binding): Promise<ComputerUseStatus> => {
@@ -53,7 +54,7 @@ export function registerComputerUseMethods(domains: DomainHandlerRegistry, servi
     }
   })
   domains.register({
-    method: 'computerUse.setupRequest.get',
+    method: 'computerUse.setupRequest.get', refs: KEYS,
     scope: 'profile',
     validate: (params) => {
       const raw = domainObject(params ?? {}, ['profileId', 'threadId'])
@@ -62,7 +63,7 @@ export function registerComputerUseMethods(domains: DomainHandlerRegistry, servi
     handle: async (_context, params, binding): Promise<{ request: ComputerUseSetupRequestView | null }> => ({ request: (await (await bound(binding)).setup.get(params.threadId)) ?? null })
   })
   domains.register({
-    method: 'computerUse.setupRequest.dismiss',
+    method: 'computerUse.setupRequest.dismiss', refs: KEYS,
     scope: 'profile',
     validate: (params) => {
       const raw = domainObject(params ?? {}, ['profileId', 'threadId', 'requestId'])

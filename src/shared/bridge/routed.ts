@@ -14,7 +14,7 @@ import type { NodeCapability } from '../net/capabilities'
 import type { BotLook } from '../bots/personal/look'
 import { ROUTED_FILES_KEY, ROUTED_FILES_SINCE, ROUTED_SENT_FILES_KEY, ROUTED_SENT_FILES_SINCE, ROUTED_VIDEO_FILES_SINCE } from './threadFiles'
 import { REPLY_IMAGE_MARKUP_SINCE } from '../replyImages'
-import { KEYS, THREAD_AND_PROJECT, TRANSCRIPT, routedTargetRef, type MethodRefs } from './refDeclarations'
+import { JOB_BY_ID, JOB_BY_JOB_ID, KEYS, THREAD_AND_PROJECT, TRANSCRIPT, routedTargetRef, type MethodRefs } from './refDeclarations'
 
 /** What a row acts on. */
 export type RoutedTarget =
@@ -109,9 +109,6 @@ export interface RoutedRow {
 }
 
 const FOLDER = ['threadId', 'projectId'] as const
-/** A call that names one scheduled job of the owner, by `id` or by `jobId`. */
-const JOB_BY_ID: MethodRefs = { keys: 'routed', params: { jobs: ['id'] } }
-const JOB_BY_JOB_ID: MethodRefs = { keys: 'routed', params: { jobs: ['jobId'] } }
 /** A thread's lifecycle record names its thread `taskId`, and what the thread owns names it `ownerTaskId`. */
 const INVENTORY: MethodRefs = {
   keys: 'routed',
@@ -1602,6 +1599,14 @@ export interface RoutedStreamOpened {
   kind: RoutedStreamKind
   /** The `threadId` every record of the stream carries in its body. */
   subject: string
+}
+
+/**
+ * The declaration of a method registered beside the routed rows (a domain method): its routed row's when it is one, so
+ * the two never disagree, else `refs`.
+ */
+export function routedRefsOr(method: string, refs: MethodRefs): MethodRefs {
+  return Object.hasOwn(ROUTED_METHODS, method) ? ROUTED_METHODS[method].refs : refs
 }
 
 /** `{ [method]: version }`, as `net.info` advertises it. */

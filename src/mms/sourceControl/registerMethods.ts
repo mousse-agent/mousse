@@ -8,6 +8,8 @@ import { cloneHere, validBranch, type CloneHereResult } from './cloneHere'
 import { browseFolders, type FolderBrowseResult } from '../files/folderBrowse'
 import { projectSource, readProjectRemotes, type ProjectSource } from './projectSource'
 import { refreshProjectOrigin, withProjectOrigin } from './projectOrigin'
+import { KEYS } from '../../shared/bridge/refDeclarations'
+import { routedRefsOr } from '../../shared/bridge/routed'
 
 const provider = (value: unknown) => {
   if (!isSourceControlProvider(value)) throw new DomainRpcError('invalid_params', 'provider must be github')
@@ -71,7 +73,7 @@ export function registerSourceControlMethods(domains: DomainHandlerRegistry, git
     providers: [forCaller(github(), context, await github().status(refresh))]
   })
   domains.register({
-    method: 'sourceControl.status',
+    method: 'sourceControl.status', refs: routedRefsOr('sourceControl.status', KEYS),
     scope: 'profile',
     validate: (params) => {
       const raw = domainObject(params ?? {}, ['profileId', 'refresh'])
@@ -80,7 +82,7 @@ export function registerSourceControlMethods(domains: DomainHandlerRegistry, git
     handle: async (context, params): Promise<SourceControlStatus> => await all(context, params.refresh)
   })
   domains.register({
-    method: 'sourceControl.connect',
+    method: 'sourceControl.connect', refs: routedRefsOr('sourceControl.connect', KEYS),
     scope: 'profile',
     validate: (params) => ({ provider: provider(domainObject(params ?? {}, ['profileId', 'provider']).provider) }),
     handle: async (context: HandlerContext): Promise<SourceControlProviderStatus> => {
@@ -93,7 +95,7 @@ export function registerSourceControlMethods(domains: DomainHandlerRegistry, git
     }
   })
   domains.register({
-    method: 'sourceControl.cancel',
+    method: 'sourceControl.cancel', refs: routedRefsOr('sourceControl.cancel', KEYS),
     scope: 'profile',
     validate: (params) => ({ provider: provider(domainObject(params ?? {}, ['profileId', 'provider']).provider) }),
     handle: async (context: HandlerContext): Promise<SourceControlProviderStatus> => {
@@ -102,7 +104,7 @@ export function registerSourceControlMethods(domains: DomainHandlerRegistry, git
     }
   })
   domains.register({
-    method: 'sourceControl.signOut',
+    method: 'sourceControl.signOut', refs: routedRefsOr('sourceControl.signOut', KEYS),
     scope: 'profile',
     validate: (params) => ({ provider: provider(domainObject(params ?? {}, ['profileId', 'provider']).provider) }),
     handle: async (context: HandlerContext): Promise<SourceControlProviderStatus> => {
@@ -111,7 +113,7 @@ export function registerSourceControlMethods(domains: DomainHandlerRegistry, git
     }
   })
   domains.register({
-    method: 'sourceControl.repositories',
+    method: 'sourceControl.repositories', refs: routedRefsOr('sourceControl.repositories', KEYS),
     scope: 'profile',
     validate: (params) => {
       const raw = domainObject(params ?? {}, ['profileId', 'provider', 'refresh'])
@@ -120,7 +122,7 @@ export function registerSourceControlMethods(domains: DomainHandlerRegistry, git
     handle: async (_context, params): Promise<SourceRepositoryList> => await github().listRepositories(params.refresh)
   })
   domains.register({
-    method: 'sourceControl.clone',
+    method: 'sourceControl.clone', refs: routedRefsOr('sourceControl.clone', KEYS),
     scope: 'profile',
     validate: (params) => {
       const raw = domainObject(params ?? {}, ['profileId', 'provider', 'repository', 'path', 'branch', 'checkoutLink'])
@@ -148,7 +150,7 @@ export function registerSourceControlMethods(domains: DomainHandlerRegistry, git
   })
   // A project of this computer, to add to another one: its GitHub repository and branch, which a clone there takes.
   domains.register({
-    method: 'sourceControl.projectSource',
+    method: 'sourceControl.projectSource', refs: routedRefsOr('sourceControl.projectSource', KEYS),
     scope: 'profile',
     validate: (params) => {
       const raw = domainObject(params ?? {}, ['profileId', 'projectId'])
@@ -166,7 +168,7 @@ export function registerSourceControlMethods(domains: DomainHandlerRegistry, git
   })
   // Where a clone from another computer goes: the folders of this computer, by name, to pick one by browsing.
   domains.register({
-    method: 'folders.browse',
+    method: 'folders.browse', refs: routedRefsOr('folders.browse', KEYS),
     scope: 'profile',
     validate: (params) => {
       const raw = domainObject(params ?? {}, ['profileId', 'path'])

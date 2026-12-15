@@ -15,6 +15,7 @@ import type { HandlerContext } from '../../protocol/handlers'
 import { DomainHandlerRegistry, DomainRpcError, domainObject } from '../../protocol/domainRegistry'
 import { isBotId } from '../definitions/BotDefinitionStore'
 import type { BotTabs } from './BotTabs'
+import { BOT_METHODS } from '../../../shared/bots/personal/methodTable'
 
 /**
  * The owner's view of each bot's browser (`bots.browser.*`): the live preview and the split view.
@@ -139,7 +140,7 @@ function handle(context: HandlerContext, method: BotsBrowserMethod, p: Record<st
 export function registerBotBrowserMethods(domains: DomainHandlerRegistry, browsersForProfile: (profileId: string) => BotTabs | null | undefined | Promise<BotTabs | null | undefined>): void {
   for (const method of VIEW_METHODS) {
     domains.register({
-      method,
+      method, refs: BOT_METHODS[method].refs,
       scope: 'profile',
       capability: localBotMethod(method).capability,
       validate: (params) => validate(method, params),
@@ -157,7 +158,7 @@ export function registerBotBrowserMethods(domains: DomainHandlerRegistry, browse
   // The files the person chose in this computer's own file dialog, from the app's main process (the
   // renderer's request bridge does not offer this method): a one-time token for the hold's `files` input.
   domains.register({
-    method: BOT_BROWSER_FILES_METHOD,
+    method: BOT_BROWSER_FILES_METHOD, refs: BOT_METHODS[BOT_BROWSER_FILES_METHOD].refs,
     scope: 'profile',
     capability: localBotMethod(BOT_BROWSER_FILES_METHOD).capability,
     validate: (params): Record<string, unknown> => {

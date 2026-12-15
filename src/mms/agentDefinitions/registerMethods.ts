@@ -7,6 +7,7 @@ import type { AgentDefinitionRecord, AgentExportBundle, AgentIntegrationLookup, 
 import { DomainHandlerRegistry, DomainRpcError, domainObject } from '../protocol/domainRegistry'
 import type { HandlerContext } from '../protocol/handlers'
 import type { AgentDefinitionServices } from './index'
+import { KEYS } from '../../shared/bridge/refDeclarations'
 
 export interface DefinitionTryRunResult {
   ok: boolean
@@ -118,7 +119,7 @@ export function registerAgentDefinitionMethods(
 ): void {
   for (const method of AGENT_DEFINITION_METHODS) {
     domains.register({
-      method, scope: 'profile', capability: AGENT_DEFINITION_CAPABILITY,
+      method, refs: KEYS, scope: 'profile', capability: AGENT_DEFINITION_CAPABILITY,
       requiredCapabilities: [AGENT_DEFINITION_CAPABILITY],
       validate: (params) => validate(method, params),
       async handle(context, params, binding) {

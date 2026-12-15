@@ -13,6 +13,7 @@ import type { HandlerContext } from '../protocol/handlers'
 import { EXTENSIONS_CAPABILITY } from './registerMethods'
 import { ExtensionMediaLeaseError, type ExtensionMediaLeaseStore } from './ExtensionMediaLeaseStore'
 import { ExtensionPanelError, jsonBytes, type ExtensionPanelGuiConnection, type ExtensionPanelSessionService } from './ExtensionPanelSessionService'
+import { KEYS } from '../../shared/bridge/refDeclarations'
 
 /** What the panel methods need from one profile. */
 export interface ExtensionPanelDomainServices {
@@ -93,6 +94,8 @@ export function registerPanelMethods(domains: DomainHandlerRegistry, domainFor: 
   const register = <P>(handler: Handler<P>): void => {
     domains.register({
       method: handler.method,
+      // A panel's owner (`ownerKind`, `ownerId`) is a thread or a bot of this computer; the key rule finds the threads.
+      refs: KEYS,
       scope: 'profile',
       capability: EXTENSIONS_CAPABILITY,
       validate: handler.validate,

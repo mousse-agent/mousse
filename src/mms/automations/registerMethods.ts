@@ -6,6 +6,8 @@ import type { PermissionMode } from '../../shared/permissionMode'
 import type { AutomationInbox, InboxCounts, TuningNote } from '../../shared/automationInbox'
 import type { DraftWho } from './AutomationDrafts'
 import { DomainRpcError, domainObject, type DomainHandlerRegistry } from '../protocol/domainRegistry'
+import { KEYS } from '../../shared/bridge/refDeclarations'
+import { routedRefsOr } from '../../shared/bridge/routed'
 
 /** What the Automations methods need from the profile. */
 export interface AutomationsDomain {
@@ -75,7 +77,7 @@ export function registerAutomationMethods(
     return domainFor(binding.profileId)
   }
   domains.register({
-    method: 'automations.list',
+    method: 'automations.list', refs: routedRefsOr('automations.list', KEYS),
     scope: 'profile',
     capability: AUTOMATIONS_CAPABILITY,
     validate: (params) => domainObject(params ?? {}, ['profileId']),
@@ -86,7 +88,7 @@ export function registerAutomationMethods(
     }
   })
   domains.register({
-    method: 'automations.request.resend',
+    method: 'automations.request.resend', refs: routedRefsOr('automations.request.resend', KEYS),
     scope: 'profile',
     capability: AUTOMATIONS_CAPABILITY,
     validate: (params) => {
@@ -107,7 +109,7 @@ export function registerAutomationMethods(
     }
   })
   domains.register({
-    method: 'automations.keys.list',
+    method: 'automations.keys.list', refs: routedRefsOr('automations.keys.list', KEYS),
     scope: 'profile',
     capability: AUTOMATIONS_CAPABILITY,
     validate: (params) => domainObject(params ?? {}, ['profileId']),
@@ -116,7 +118,7 @@ export function registerAutomationMethods(
     }
   })
   domains.register({
-    method: 'automations.keys.set',
+    method: 'automations.keys.set', refs: routedRefsOr('automations.keys.set', KEYS),
     scope: 'profile',
     capability: AUTOMATIONS_CAPABILITY,
     validate: (params) => {
@@ -146,7 +148,7 @@ export function registerAutomationMethods(
     throw new DomainRpcError('draft_refused', error instanceof Error ? error.message : String(error))
   }
   domains.register({
-    method: 'automations.drafts.turnOn',
+    method: 'automations.drafts.turnOn', refs: routedRefsOr('automations.drafts.turnOn', KEYS),
     scope: 'profile',
     capability: AUTOMATIONS_CAPABILITY,
     validate: draftId,
@@ -160,7 +162,7 @@ export function registerAutomationMethods(
     }
   })
   domains.register({
-    method: 'automations.drafts.discard',
+    method: 'automations.drafts.discard', refs: routedRefsOr('automations.drafts.discard', KEYS),
     scope: 'profile',
     capability: AUTOMATIONS_CAPABILITY,
     validate: draftId,
@@ -175,7 +177,7 @@ export function registerAutomationMethods(
     }
   })
   domains.register({
-    method: 'automations.drafts.answered',
+    method: 'automations.drafts.answered', refs: routedRefsOr('automations.drafts.answered', KEYS),
     scope: 'profile',
     capability: AUTOMATIONS_CAPABILITY,
     validate: draftId,
@@ -196,7 +198,7 @@ export function registerAutomationMethods(
     throw new DomainRpcError('invalid_params', 'who is { kind: "default" } or { kind: "bot", botId }')
   }
   domains.register({
-    method: 'automations.drafts.setWho',
+    method: 'automations.drafts.setWho', refs: routedRefsOr('automations.drafts.setWho', KEYS),
     scope: 'profile',
     capability: AUTOMATIONS_CAPABILITY,
     validate: (params): Record<string, unknown> => {
@@ -214,7 +216,7 @@ export function registerAutomationMethods(
     }
   })
   domains.register({
-    method: 'automations.drafts.nextWho',
+    method: 'automations.drafts.nextWho', refs: routedRefsOr('automations.drafts.nextWho', KEYS),
     scope: 'profile',
     capability: AUTOMATIONS_CAPABILITY,
     validate: (params): Record<string, unknown> => {
@@ -229,7 +231,7 @@ export function registerAutomationMethods(
     }
   })
   domains.register({
-    method: 'automations.drafts.create',
+    method: 'automations.drafts.create', refs: routedRefsOr('automations.drafts.create', KEYS),
     scope: 'profile',
     capability: AUTOMATIONS_CAPABILITY,
     validate: (params) => {
@@ -247,7 +249,7 @@ export function registerAutomationMethods(
     }
   })
   domains.register({
-    method: 'automations.manager.thread',
+    method: 'automations.manager.thread', refs: routedRefsOr('automations.manager.thread', KEYS),
     scope: 'profile',
     capability: AUTOMATIONS_CAPABILITY,
     validate: (params) => {
@@ -261,7 +263,7 @@ export function registerAutomationMethods(
     }
   })
   domains.register({
-    method: 'automations.manager.turn',
+    method: 'automations.manager.turn', refs: routedRefsOr('automations.manager.turn', KEYS),
     scope: 'profile',
     capability: AUTOMATIONS_CAPABILITY,
     validate: (params) => {
@@ -292,7 +294,7 @@ export function registerAutomationMethods(
     if (connection?.clientType === 'bridge' && !connection.bridgeCaller) throw new DomainRpcError('forbidden', 'Runs are resolved on the computer that ran them.')
   }
   domains.register({
-    method: 'automations.inbox.list',
+    method: 'automations.inbox.list', refs: routedRefsOr('automations.inbox.list', KEYS),
     scope: 'profile',
     capability: AUTOMATIONS_CAPABILITY,
     validate: (params) => domainObject(params ?? {}, ['profileId']),
@@ -306,7 +308,7 @@ export function registerAutomationMethods(
     }
   })
   domains.register({
-    method: 'automations.inbox.counts',
+    method: 'automations.inbox.counts', refs: routedRefsOr('automations.inbox.counts', KEYS),
     scope: 'profile',
     capability: AUTOMATIONS_CAPABILITY,
     validate: (params) => domainObject(params ?? {}, ['profileId']),
@@ -315,7 +317,7 @@ export function registerAutomationMethods(
     }
   })
   domains.register({
-    method: 'automations.inbox.resolve',
+    method: 'automations.inbox.resolve', refs: routedRefsOr('automations.inbox.resolve', KEYS),
     scope: 'profile',
     capability: AUTOMATIONS_CAPABILITY,
     validate: (params) => runIdOf(params),
@@ -325,7 +327,7 @@ export function registerAutomationMethods(
     }
   })
   domains.register({
-    method: 'automations.inbox.undo',
+    method: 'automations.inbox.undo', refs: routedRefsOr('automations.inbox.undo', KEYS),
     scope: 'profile',
     capability: AUTOMATIONS_CAPABILITY,
     validate: (params) => {
@@ -342,7 +344,7 @@ export function registerAutomationMethods(
     }
   })
   domains.register({
-    method: 'automations.inbox.calibrate',
+    method: 'automations.inbox.calibrate', refs: routedRefsOr('automations.inbox.calibrate', KEYS),
     scope: 'profile',
     capability: AUTOMATIONS_CAPABILITY,
     validate: (params) => {
@@ -362,7 +364,7 @@ export function registerAutomationMethods(
     }
   })
   domains.register({
-    method: 'automations.tuning.remove',
+    method: 'automations.tuning.remove', refs: routedRefsOr('automations.tuning.remove', KEYS),
     scope: 'profile',
     capability: AUTOMATIONS_CAPABILITY,
     validate: (params) => {
@@ -376,7 +378,7 @@ export function registerAutomationMethods(
     }
   })
   domains.register({
-    method: 'automations.keep',
+    method: 'automations.keep', refs: routedRefsOr('automations.keep', KEYS),
     scope: 'profile',
     capability: AUTOMATIONS_CAPABILITY,
     validate: (params) => {

@@ -27,6 +27,7 @@ import { ExtensionSecretError, type ExtensionSecrets } from './extensionSecrets'
 import { ExtensionStoreError, type ExtensionStateStore } from './ExtensionStateStore'
 import { ExtensionTrustError } from './trust'
 import { isBotId } from '../../shared/bots/personal/remoteFiles'
+import { KEYS } from '../../shared/bridge/refDeclarations'
 
 export const EXTENSIONS_CAPABILITY = 'extensions.v1'
 
@@ -227,6 +228,8 @@ export function registerExtensionMethods(domains: DomainHandlerRegistry, domainF
   const register = <P>(handler: Handler<P>): void => {
     domains.register({
       method: handler.method,
+      // Extensions, their connections and settings; any thread or project they name is found by the key rule.
+      refs: KEYS,
       scope: 'profile',
       capability: EXTENSIONS_CAPABILITY,
       validate: handler.validate,

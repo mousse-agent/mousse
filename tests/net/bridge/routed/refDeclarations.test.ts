@@ -131,6 +131,7 @@ import type { BotMethodRow } from ${from('src/shared/bots/personal/methodTable.t
 import type { RoutedTransportRow } from ${from('src/shared/bridge/routed.ts')}
 import type { EventSequenceRing } from ${from('src/mms/protocol/eventRing.ts')}
 import type { DaemonProtocolEvent } from ${from('src/mms/protocol/types.ts')}
+import type { DomainHandlerRegistry } from ${from('src/mms/protocol/domainRegistry.ts')}
 
 export const declared: RoutedRow = { capability: 'read', durable: false, version: 1, target: 'thread', keys: ['threadId'], via: 'protocol', refs: KEYS }
 export const none: RoutedRow = { capability: 'read', durable: false, version: 1, target: 'thread', keys: ['threadId'], via: 'protocol', refs: 'none' }
@@ -154,6 +155,10 @@ export const undeclaredTransport: RoutedTransportRow = { capability: 'read', ver
 // @ts-expect-error every event the daemon sends has a declared type
 export const undeclaredEvent: DaemonProtocolEvent = { kind: 'event', sequence: 1, type: 'thread.undeclared', data: {}, ts: '' }
 export const appended: DaemonProtocolEvent = { kind: 'event', sequence: 1, type: 'thread.message-appended', data: {}, ts: '' }
+declare const registry: DomainHandlerRegistry
+registry.register({ method: 'probe.declared', scope: 'profile', validate: () => ({}), handle: () => null, refs: 'none' })
+// @ts-expect-error a domain method must declare its references
+registry.register({ method: 'probe.undeclared', scope: 'profile', validate: () => ({}), handle: () => null })
 declare const ring: EventSequenceRing
 ring.push('threads.updated', {})
 // @ts-expect-error a daemon event must be a ProtocolEventType, each declared in PROTOCOL_EVENT_REFS

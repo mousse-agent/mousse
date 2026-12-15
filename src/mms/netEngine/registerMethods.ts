@@ -14,6 +14,7 @@ import {
 import { DomainRpcError, type DomainHandlerRegistry } from '../protocol/domainRegistry'
 import type { NetEngineService } from './NetEngineService'
 import type { SshRemote } from './ssh/remote'
+import { KEYS } from '../../shared/bridge/refDeclarations'
 
 /** The string fields each method needs. */
 const NEEDS: Partial<Record<NetEngineLocalMethod, string[]>> = {
@@ -209,7 +210,7 @@ export function registerNetEngineMethods(
 ): void {
   for (const method of NET_ENGINE_LOCAL_METHODS)
     registry.register({
-      method,
+      method, refs: KEYS,
       scope: 'profile',
       capability: NET_LOCAL_CAPABILITY,
       requiredCapabilities: [NET_LOCAL_CAPABILITY],
@@ -446,7 +447,7 @@ export function registerNetEngineSshServe(
   remote: () => SshRemote | undefined
 ): void {
   registry.register({
-    method: 'netEngine.ssh.serve',
+    method: 'netEngine.ssh.serve', refs: KEYS,
     scope: 'installation',
     capability: NET_LOCAL_CAPABILITY,
     requiredCapabilities: [NET_LOCAL_CAPABILITY],
@@ -478,7 +479,7 @@ export function registerNetEngineBrowserProxy(
   forProfile: (id: string) => NetEngineService | Promise<NetEngineService>
 ): void {
   registry.register({
-    method: BROWSER_PROXY_METHOD,
+    method: BROWSER_PROXY_METHOD, refs: KEYS,
     scope: 'profile',
     capability: NET_LOCAL_CAPABILITY,
     requiredCapabilities: [NET_LOCAL_CAPABILITY],
