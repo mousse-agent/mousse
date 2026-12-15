@@ -12,7 +12,7 @@ import type { ThreadBrowserTabRequest, WatchedBrowserPageSize, WatchedBrowserSen
 import { DomainHandlerRegistry, DomainRpcError, domainObject } from '../../protocol/domainRegistry'
 import type { HandlerContext } from '../../protocol/handlers'
 import type { MmsBrowserService } from '../MmsBrowserService'
-import { appWindowConnection, asDomainError, chosenPaths, holdRequest, isCount, isHoldId, isWatchId, pageSize, requireCloseAnswer, requireTabOperation, sentInputs, threadTabRequest } from './watchedParams'
+import { appWindowConnection, asDomainError, chosenPaths, holdRequest, isCount, isHoldId, isWatchId, pageSize, isRequestId, requireCloseAnswer, requireResumable, requireTabOperation, resumeAskOf, sentInputs, threadTabRequest } from './watchedParams'
 
 /**
  * The person's view of a thread agent's browser without a window (`browser.view.*`), in that thread's
@@ -29,7 +29,8 @@ const KEYS: Record<BrowserViewMethod, readonly string[]> = {
   'browser.view.unwatch': ['threadId', 'watchId'],
   'browser.view.hold': ['threadId', 'viewId', 'request'],
   'browser.view.send': ['threadId', 'viewId', 'holdId', 'inputs'],
-  'browser.view.tab': ['threadId', 'viewId', 'request']
+  'browser.view.tab': ['threadId', 'viewId', 'request'],
+  'browser.view.resume': ['threadId', 'viewId', 'holdId', 'requestId']
 }
 
 const isThreadId = (value: unknown): value is string => typeof value === 'string' && /^[a-zA-Z0-9:_-]{1,160}$/.test(value)
@@ -51,6 +52,11 @@ function validate(method: BrowserViewMethod, value: unknown): Record<string, unk
     case 'browser.view.hold':
       if (!isWatchId(p.viewId)) throw new DomainRpcError('invalid_params', 'A view id is required')
       p.request = holdRequest(p.request)
+      break
+    case 'browser.view.resume':
+      if (!isWatchId(p.viewId)) throw new DomainRpcError('invalid_params', 'A view id is required')
+      if (!isHoldId(p.holdId)) throw new DomainRpcError('invalid_params', 'A hold id is required')
+      if (!isRequestId(p.requestId)) throw new DomainRpcError('invalid_params', 'An ask id is required')
       break
     case 'browser.view.tab':
       if (!isWatchId(p.viewId)) throw new DomainRpcError('invalid_params', 'A view id is required')
@@ -100,6 +106,15 @@ function handle(context: HandlerContext, method: BrowserViewMethod, p: Record<st
       return views.hold(threadId, p.viewId as string, p.request as BrowserViewHoldRequest, connection.id)
     case 'browser.view.send':
       return views.send(threadId, p.viewId as string, p.holdId as string, p.inputs as WatchedBrowserSent[], connection.id)
+    case 'browser.view.resume': {
+      // Only the ask this view's hold was shown on its page; a host without Resume refuses it.
+      const resume = resumeAskOf(views)
+      if (!resume) return Promise.reject(new DomainRpcError('unsupported', 'Update Mousse to let the agent go on from here.'))
+      return views.view(threadId, { connectionId: connection.id, viewId: p.viewId as string }).then((current) => {
+        requireResumable(current, p.holdId as string, p.requestId as string)
+        return resume(threadId, p.viewId as string, p.holdId as string, p.requestId as string, connection.id)
+      })
+    }
     case 'browser.view.tab': {
       // Only what this view is offered now: a host that offers no tab operations changes nothing (the bot's own route,
       // `bots.browser.tab`, keeps its own rules).

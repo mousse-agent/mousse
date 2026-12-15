@@ -138,7 +138,8 @@ describe('the bot method table', () => {
       'bots.transfer.read': 'full',
       'bots.transfer.finalize': 'full',
       'bots.transfer.import': 'full',
-      'bots.browser.tab': 'full'
+      'bots.browser.tab': 'full',
+      'bots.browser.resume': 'full'
     })
   })
 

@@ -59,6 +59,27 @@ export function holdRequest(value: unknown): WatchedBrowserHoldRequest {
   throw new DomainRpcError('invalid_params', 'request must take, renew or release a hold')
 }
 
+/** An agent's ask's id as the host names it (`ask_…`). */
+export const isRequestId = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9:_-]{1,160}$/.test(value)
+
+/**
+ * The host's Resume of an agent's ask, where it has one (a host that offers tab operations); a host without it refuses.
+ */
+export type ResumeAsk = (owner: string, viewId: string, holdId: string, requestId: string, connectionId: string) => Promise<{ browser: WatchedBrowserView }>
+export function resumeAskOf(views: object | undefined): ResumeAsk | undefined {
+  const resume = (views as { resumeAsk?: ResumeAsk } | undefined)?.resumeAsk
+  return typeof resume === 'function' ? resume.bind(views) : undefined
+}
+
+/**
+ * Throws unless `view` is this view's hold `holdId` of the page with ask `requestId` now: a Resume never reaches another
+ * page's ask, an answered or withdrawn one, or a page the view does not hold.
+ */
+export function requireResumable(view: Pick<WatchedBrowserView, 'ask' | 'hold'>, holdId: string, requestId: string): void {
+  if (view.hold?.id !== holdId) throw new DomainRpcError('hold_ended', 'You don\'t hold this page now.')
+  if (view.ask?.requestId !== requestId) throw new DomainRpcError('stale_ask', 'The agent no longer asks on this page.')
+}
+
 /** A tab's id as the browser names it (`tab_…`). */
 export const isTabId = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9:_-]{1,160}$/.test(value)
 

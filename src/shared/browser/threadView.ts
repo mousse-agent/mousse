@@ -58,7 +58,7 @@ export function browserAskOf(record: Pick<BrowserSessionRecord, 'lifecycle' | 'h
 }
 
 /** The thread-browser methods a window's renderer calls. */
-export const BROWSER_VIEW_METHODS = ['browser.view.get', 'browser.view.watch', 'browser.view.unwatch', 'browser.view.hold', 'browser.view.send', 'browser.view.tab'] as const
+export const BROWSER_VIEW_METHODS = ['browser.view.get', 'browser.view.watch', 'browser.view.unwatch', 'browser.view.hold', 'browser.view.send', 'browser.view.tab', 'browser.view.resume'] as const
 export type BrowserViewMethod = (typeof BROWSER_VIEW_METHODS)[number]
 
 /**
@@ -111,6 +111,11 @@ export interface BrowserViewApi {
    * A view's tab operation: show or close a tab by its id, or open a new one. Under the hold's rules (another view's
    * hold is refused); a new tab is this view's, held. Offered only for the operations the view's `tabOperations` names.
    */
+  /**
+   * The person lets the agent go on from its ask on the page this view holds (`ask.requestId`): only under that hold,
+   * for that ask, now. Live, never kept or replayed. Giving the browser back never answers an ask.
+   */
+  'browser.view.resume': { params: { threadId: string; viewId: string; holdId: string; requestId: string }; result: { browser: ThreadBrowserView } }
   'browser.view.tab': { params: { threadId: string; viewId: string; request: WatchedBrowserTabRequest }; result: { browser: ThreadBrowserView; hold?: WatchedBrowserHold } }
 }
 

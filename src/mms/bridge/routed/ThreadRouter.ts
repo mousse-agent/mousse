@@ -538,13 +538,13 @@ export class ThreadRouter implements ThreadRouterPort {
     const versions = await this.client.versionsOrRefusal(node, connection.lifetime)
     if (versions?.['browser.view.get'] === undefined) throw threadViewOutdated(this.computer(node))
     const emit = connection.emitConnectionEvent
-    const tabRoute = versions?.['browser.view.tab'] !== undefined
+
     return views.watch(
       { id: connection.id, emit: (type, data) => emit(type as never, data as never), ...(connection.lifetime ? { lifetime: connection.lifetime } : {}) },
       node,
       threadId,
       { watchId: params.watchId, width: params.width, fps: params.fps, ...(params.viewId ? { viewId: params.viewId as string } : {}), ...(page ? { page } : {}) }
-    ).then((answer) => tabRoute ? answer : withoutTabOperations(answer))
+    ).then((answer) => withRoutes(answer, versions))
   }
 
   /**
@@ -552,9 +552,9 @@ export class ThreadRouter implements ThreadRouterPort {
    * sent there, so none is offered here.
    */
   private async withTabRoute(ctx: HandlerContext, node: NodeId, result: unknown): Promise<unknown> {
-    if (!isRecord(result) || !isRecord(result.browser) || result.browser.tabOperations === undefined) return result
+    if (!isRecord(result) || !isRecord(result.browser) || (result.browser.tabOperations === undefined && result.browser.ask === undefined)) return result
     const versions = await this.client.versionsOrRefusal(node, ctx.connection?.lifetime).catch(() => undefined)
-    return versions?.['browser.view.tab'] !== undefined ? result : withoutTabOperations(result)
+    return withRoutes(result, versions)
   }
 
   // ------------------------------------------------------------------ Git progress
@@ -712,8 +712,17 @@ function terminalOwnerOf(row: RoutedRow, owner: Record<string, unknown>): string
   return row.target === 'bot' ? botTerminalOwner(String(owner.botId)) : (owner.threadId as string)
 }
 
-/** A view's answer with no tab operations offered (`[]`): the route for them is missing. */
-function withoutTabOperations<T>(answer: T): T {
-  if (!isRecord(answer) || !isRecord(answer.browser) || answer.browser.tabOperations === undefined) return answer
-  return { ...answer, browser: { ...answer.browser, tabOperations: [] } } as T
+/**
+ * A view's answer as this computer can act on it: no tab operations offered (`[]`) where that computer has no
+ * `browser.view.tab`, and no ask to answer where it has no `browser.view.resume`.
+ */
+function withRoutes<T>(answer: T, versions: Record<string, number> | undefined): T {
+  if (!isRecord(answer) || !isRecord(answer.browser)) return answer
+  let browser = answer.browser
+  if (browser.tabOperations !== undefined && versions?.['browser.view.tab'] === undefined) browser = { ...browser, tabOperations: [] }
+  if (browser.ask !== undefined && versions?.['browser.view.resume'] === undefined) {
+    const { ask: _ask, ...rest } = browser
+    browser = rest
+  }
+  return browser === answer.browser ? answer : { ...answer, browser } as T
 }

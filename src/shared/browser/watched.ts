@@ -169,6 +169,32 @@ export interface WatchedBrowserClosePrompt {
  */
 export type ThreadBrowserTabRequest = WatchedBrowserTabRequest | { op: 'close'; tabId: string; answer: { promptId: string; leave: boolean } }
 
+/**
+ * An agent's open ask for a person on one page of a host that offers tab operations (`hostAsks`, oldest first): which
+ * page, its reason as a view is shown it, and the id a Resume names.
+ */
+export interface WatchedBrowserHostAsk {
+  requestId: string
+  tabId: string
+  reason: string
+}
+
+/**
+ * The open ask on the page this view shows (`ask`): what its Resume names (`browser.view.resume`, `bots.browser.resume`),
+ * told only to a view that may use the browser, from a host and route that carry Resume.
+ */
+export interface WatchedBrowserAskRef {
+  tabId: string
+  requestId: string
+}
+
+/** A view's Resume of the agent's ask on the page it holds: its hold, and the ask it was shown (`ask.requestId`). */
+export interface WatchedBrowserResumeParams {
+  viewId: string
+  holdId: string
+  requestId: string
+}
+
 /** A tab operation a view may ask for (`WatchedBrowserTabRequest.op`). */
 export type WatchedBrowserTabOperation = WatchedBrowserTabRequest['op']
 export const WATCHED_BROWSER_TAB_OPERATIONS: readonly WatchedBrowserTabOperation[] = ['show', 'new', 'close']
@@ -205,6 +231,10 @@ export interface WatchedBrowserView {
    */
   /** A close this view asked for that has not finished (`WatchedBrowserClosePrompt`). */
   closePrompt?: WatchedBrowserClosePrompt
+  /** The agents' open asks on the owner's pages, oldest first (a host that offers tab operations). */
+  hostAsks?: WatchedBrowserHostAsk[]
+  /** The open ask on the page this view shows, for its Resume. */
+  ask?: WatchedBrowserAskRef
   tabOperations?: WatchedBrowserTabOperation[]
   /** The latest picture, when asked for (`frame: true`), or the last one once it closed. */
   frame?: WatchedBrowserFrame
@@ -262,6 +292,10 @@ export interface WatchedBrowserUpdate {
   /** The tab operations this view may use now, when they changed: `[]` once it may use none (its access was lowered). */
   /** The close this view asked for, when that changed; `null`: none waits now. */
   closePrompt?: WatchedBrowserClosePrompt | null
+  /** The open asks, when they changed (`[]`: none). */
+  hostAsks?: WatchedBrowserHostAsk[]
+  /** The open ask on the page this view shows, when it changed; `null`: none. */
+  ask?: WatchedBrowserAskRef | null
   tabOperations?: WatchedBrowserTabOperation[]
   /** Where the agent acts; null clears it. */
   cursor?: BrowserAgentCursor | null

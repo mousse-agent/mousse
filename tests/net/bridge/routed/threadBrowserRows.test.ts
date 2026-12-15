@@ -31,6 +31,10 @@ function browsers() {
       requests.push(request)
       return { browser: { open: true, control: 'bot' as const } }
     },
+    resume: async (caller: RpcCaller, threadId: string, viewId: string, holdId: string, requestId: string) => {
+      calls.push(`resume ${threadId} ${viewId} ${holdId} ${requestId}`)
+      return { browser: { open: true, control: 'bot' as const } }
+    },
     send: async (caller: RpcCaller, threadId: string, viewId: string, holdId: string, inputs: Array<{ seq: number }>) => {
       calls.push(`send ${threadId} ${viewId} ${holdId} ${inputs.map((input) => input.seq).join(',')}`)
       return { acks: [], lastSeq: 0 }
@@ -111,5 +115,17 @@ describe('the rows of a thread agent\'s browser', () => {
     for (const threadId of [secret.id, bot.id, 'missing'])
       expect(await t.call('browser.view.tab', { threadId, viewId: 'view-1', request: { op: 'close', tabId: 'tab_1' } }), threadId).toMatchObject({ ok: false, error: { code: 'thread_not_found' } })
     expect(owned.calls).toHaveLength(3)
+  }, 60_000)
+
+  it('carries a device\'s Resume to the browser, checked first, and never for a private or a bot\'s thread', async () => {
+    const owned = browsers()
+    const t = await routedOwner({ threadBrowsers: owned.port })
+    const thread = t.thread()
+    await t.ok('browser.view.resume', { threadId: thread.id, viewId: 'view-1', holdId: 'hold_1', requestId: 'ask_1' })
+    expect(owned.calls).toEqual([`resume ${thread.id} view-1 hold_1 ask_1`])
+    expect(await t.call('browser.view.resume', { threadId: thread.id, viewId: 'view-1', holdId: 'hold_1', requestId: 'ask 1' })).toMatchObject({ ok: false })
+    const secret = t.f.mms.threads.createThread('Secret', undefined, undefined, { started: true, localOnly: true })
+    expect(await t.call('browser.view.resume', { threadId: secret.id, viewId: 'view-1', holdId: 'hold_1', requestId: 'ask_1' })).toMatchObject({ ok: false, error: { code: 'thread_not_found' } })
+    expect(owned.calls).toHaveLength(1)
   }, 60_000)
 })

@@ -108,4 +108,16 @@ describe('the browser of a thread on another computer', () => {
     const plain = router({ 'browser.view.get': 1 })
     expect(((await plain.routed.dispatch(window, 'browser.view.get', { threadId: thread, viewId: 'view-1' })) as { result: { browser: Record<string, unknown> } }).result.browser).not.toHaveProperty('tabOperations')
   })
+
+  it('offers no ask to answer from a computer without Resume, and sends a Resume as a row there', async () => {
+    const asking = { open: true, control: 'owner', ask: { tabId: 'tab_1', requestId: 'ask_1' } }
+    const thread = qualifyId(NODE, 't1')
+    const older = router({ 'browser.view.get': 1, 'browser.view.tab': 1 }, asking)
+    expect(((await older.routed.dispatch(window, 'browser.view.get', { threadId: thread, viewId: 'view-1' })) as { result: { browser: Record<string, unknown> } }).result.browser).not.toHaveProperty('ask')
+    expect(((await older.routed.dispatch(window, 'browser.view.watch', watch)) as { result: { browser: Record<string, unknown> } }).result.browser).not.toHaveProperty('ask')
+    const current = router({ 'browser.view.get': 1, 'browser.view.resume': 1 }, asking)
+    expect(await current.routed.dispatch(window, 'browser.view.get', { threadId: thread, viewId: 'view-1' })).toMatchObject({ result: { browser: { ask: { requestId: 'ask_1' } } } })
+    await current.routed.dispatch(window, 'browser.view.resume', { threadId: thread, viewId: 'view-1', holdId: 'hold_1', requestId: 'ask_1' })
+    expect(current.call.mock.calls.at(-1)!.slice(0, 3)).toEqual([NODE, 'browser.view.resume', { threadId: 't1', viewId: 'view-1', holdId: 'hold_1', requestId: 'ask_1' }])
+  })
 })

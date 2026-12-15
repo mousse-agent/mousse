@@ -9,6 +9,8 @@ import { Channel, toWireError, type EngineStream } from '../../netEngine/session
 import { engineLimits } from '../../netEngine/limits'
 import type { EngineMessage } from '../../netEngine/session/frame'
 import { fitUpdate, fitViewMessage, splitPictureUpdate } from './viewWire'
+import { requireResumable, resumeAskOf } from '../../browser/viewer/watchedParams'
+import { DomainRpcError } from '../../protocol/domainRegistry'
 import { ViewSender } from '../../netEngine/session/viewFrames'
 
 /**
@@ -176,6 +178,17 @@ export class RemoteBotBrowsers {
   }
 
   /** The device's tab operations: a new tab of its own is its view's hold there, which ends as any other. */
+  /** The device lets the bot go on from its ask on the page its hold shows: only that ask, under that hold, now. */
+  async resume(node: string, botId: string, viewId: string, holdId: string, requestId: string): Promise<{ browser: BotBrowserView }> {
+    const browsers = this.browsers()
+    const resume = resumeAskOf(browsers)
+    if (!resume) throw new DomainRpcError('unsupported', 'Update Mousse on this computer to let its bot go on from there.')
+    const connectionId = RemoteBotBrowsers.connectionOf(node)
+    requireResumable(await browsers.view(botId, { viewId, connectionId }), holdId, requestId)
+    const answer = await resume(botId, viewId, holdId, requestId, connectionId)
+    return { browser: withoutFrame(answer.browser as BotBrowserView) }
+  }
+
   async tab(node: string, botId: string, viewId: string, request: BotBrowserTabRequest): Promise<{ browser: BotBrowserView; hold?: BotBrowserHold }> {
     if (request.op === 'new') this.held(node, botId)
     const answer = await this.browsers().tab(botId, viewId, request, RemoteBotBrowsers.connectionOf(node))

@@ -1,11 +1,12 @@
 import { NetError } from '../../../shared/net'
+import { DomainRpcError } from '../../protocol/domainRegistry'
 import type { ThreadBrowserFrameEvent, ThreadBrowserView } from '../../../shared/browser/threadView'
 export { THREAD_VIEW_STREAM_METHOD } from '../../../shared/browser/threadView'
 import type { WatchedBrowserAck, WatchedBrowserHold, WatchedBrowserHoldRequest, WatchedBrowserPageSize, ThreadBrowserTabRequest, WatchedBrowserSent, WatchedBrowserTabRequest } from '../../../shared/browser/watched'
 import type { RpcCaller } from '../../net/contracts'
 import type { ThreadBrowsers } from '../../browser/viewer/ThreadBrowsers'
 import { REMOTE_VIEW_CONNECTION_PREFIX } from '../../../shared/browser/threadView'
-import { isCount, isWatchId, pageSize, requireCloseAnswer, requireTabOperation } from '../../browser/viewer/watchedParams'
+import { isCount, isWatchId, pageSize, requireCloseAnswer, requireResumable, requireTabOperation, resumeAskOf } from '../../browser/viewer/watchedParams'
 import { toWireError, type Channel } from '../../netEngine/session/transport'
 import { engineLimits } from '../../netEngine/limits'
 import type { EngineMessage } from '../../netEngine/session/frame'
@@ -156,7 +157,10 @@ export class RemoteThreadBrowsers {
   /** A view as the device is told it: no picture, and no tab operations while it may not use the browser. */
   private forDevice(caller: RpcCaller, browser: ThreadBrowserView): ThreadBrowserView {
     const view = withoutFrame(browser)
-    return view.tabOperations && view.tabOperations.length && !this.mayUse(caller) ? { ...view, tabOperations: [] } : view
+    if (!(view.tabOperations?.length || view.ask) || this.mayUse(caller)) return view
+    // A device that may not use the browser is offered no tab operation, and no ask to answer.
+    const { ask: _ask, ...rest } = view
+    return { ...rest, ...(view.tabOperations ? { tabOperations: [] } : {}) }
   }
 
   /** A view's state as the device's view stream is told it, noting what it was told of tab operations. */
@@ -170,6 +174,20 @@ export class RemoteThreadBrowsers {
     const withheld = operations.length > 0 && !this.mayUse(view.caller)
     view.tabOps = withheld ? 'withheld' : 'host'
     return withheld ? [] : operations
+  }
+
+  /**
+   * The device lets the agent go on from its ask on the page its hold shows (`browser.view.resume`): only that ask, under
+   * that hold, now; a host without Resume refuses.
+   */
+  async resume(caller: RpcCaller, threadId: string, viewId: string, holdId: string, requestId: string): Promise<{ browser: ThreadBrowserView }> {
+    const browsers = this.browsers()
+    const resume = resumeAskOf(browsers)
+    if (!resume) throw new DomainRpcError('unsupported', 'Update Mousse on this computer to let its agent go on from there.')
+    const connectionId = RemoteThreadBrowsers.connectionOf(caller.node)
+    requireResumable(await browsers.view(threadId, { connectionId, viewId }), holdId, requestId)
+    const answer = await resume(threadId, viewId, holdId, requestId, connectionId)
+    return { browser: this.forDevice(caller, answer.browser as ThreadBrowserView) }
   }
 
   private noteHolder(caller: RpcCaller, threadId: string): void {
@@ -296,7 +314,9 @@ export class RemoteThreadBrowsers {
     if (view.ended || !view.channel.isOpen()) throw new NetError('peer_offline')
     const { threadId: _threadId, frame, ...told } = event
     // Tab operations reach a device only while it may use the browser.
-    const rest = told.tabOperations ? { ...told, tabOperations: this.toldOperations(view, told.tabOperations) } : told
+    const offered = told.tabOperations ? { ...told, tabOperations: this.toldOperations(view, told.tabOperations) } : told
+    // An ask to answer reaches a device only while it may use the browser.
+    const rest = offered.ask && !this.mayUse(view.caller) ? { ...offered, ask: null } : offered
     if (rest.tabId) view.shownTab = rest.tabId
     if (!frame) {
       view.channel.send({ t: 'update', event: fitUpdate(rest, view.shownTab) })
