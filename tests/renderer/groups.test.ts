@@ -130,6 +130,82 @@ it('invalidates a denied selection immediately and recovers only the authorized 
   expect(state().groups[0].channels.map((c) => c.name)).toEqual(['general'])
 })
 
+it.each(['list', 'details'])(
+  'ignores a denied write after %s has redirected to general',
+  async (source) => {
+    const api = atlas()
+    state().activate('late-denial')
+    await state().connect('late-denial', api)
+    await state().open('atlas', 'design', 'channel')
+    let deny!: () => void
+    api['groups.channels.posting'] = () =>
+      new Promise((_, reject) => {
+        deny = () => reject({ code: 'access_denied' })
+      })
+    const saving = state().save(state().view!, { kind: 'posting', adminsOnly: true })
+    expect(state().busy).toBe(true)
+    const revoke = () => {
+      api.group.channels = api.group.channels.filter((c) => c.isGeneral)
+    }
+    if (source === 'list') revoke()
+    else {
+      const info = api['groups.channels.info']
+      api['groups.channels.info'] = async (input) => {
+        if (input.channelId === 'design') revoke()
+        return info(input)
+      }
+    }
+    await state().refresh()
+    expect(state().view?.channel.isGeneral).toBe(true)
+    expect(state().busy).toBe(false)
+    state().show('channel')
+    deny()
+    await saving
+    expect(state().view?.channel.isGeneral).toBe(true)
+    expect(state().panel).toBe('channel')
+    expect(state().error).toBeNull()
+    expect(state().busy).toBe(false)
+  }
+)
+
+it.each(['same channel', 'fallback', 'removed Group'])(
+  'handles a create reply after a notification with %s',
+  async (mode) => {
+    const api = atlas()
+    state().activate('create')
+    await state().connect('create', api)
+    await state().open('atlas', 'design', 'create')
+    let reply!: () => void
+    const wait = new Promise<void>((resolve) => {
+      reply = resolve
+    })
+    const create = api['groups.channels.create']
+    api['groups.channels.create'] = async (input) => {
+      const receipt = await create(input)
+      await wait
+      return receipt
+    }
+    const saving = state().save(state().view!, {
+      kind: 'create',
+      name: 'Launch',
+      memberIds: ['mina'],
+      botIds: []
+    })
+    if (mode === 'fallback')
+      api.group.channels = api.group.channels.filter((c) => c.channelId !== 'design')
+    if (mode === 'removed Group') api['groups.list'] = async () => ({ groups: [] })
+    await state().refresh()
+    expect(state().busy).toBe(mode === 'same channel')
+    reply()
+    await saving
+    expect(state().view?.channel.name).toBe(
+      mode === 'same channel' ? 'Launch' : mode === 'fallback' ? 'general' : undefined
+    )
+    expect(state().busy).toBe(false)
+    expect(state().panel).toBeNull()
+  }
+)
+
 it('rejects a mixed-revision view and never applies a stale edit to a newly selected channel', async () => {
   const api = atlas()
   state().activate('newer')

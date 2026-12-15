@@ -247,6 +247,21 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
     stop = undefined
     api = null
   }
+  // Automatic navigation retires the old channel's writes just like a click.
+  // A refresh of the same target keeps its token: a change notification may
+  // arrive before the create reply that selects the new channel.
+  function redirect(target: Target | null, groups: GroupSummary[], error: string | null = null) {
+    navigation++
+    if (pendingTarget) pendingTarget = target
+    set({
+      target: pendingTarget ? null : target,
+      groups,
+      busy: false,
+      panel: null,
+      view: null,
+      error
+    })
+  }
   async function load(target: Target | null, list: boolean, retry = true): Promise<void> {
     if (!api) return
     const port = api,
@@ -273,8 +288,9 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
       } catch (error) {
         if (token !== read) return
         const online = port.online()
-        const denied = ['access_denied', 'forbidden'].includes(codeOf(error) ?? '')
-        pendingTarget = current() && !denied && (!online || pendingTarget) ? target : null
+        const accessLost = ['access_denied', 'forbidden'].includes(codeOf(error) ?? '')
+        const interrupted = !get().online || !online || pendingTarget !== null
+        pendingTarget = current() && interrupted && !accessLost ? target : null
         navigation++
         set({
           online,
@@ -294,15 +310,13 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
     const selected = group?.channels.find((c) => c.channelId === channelId)
     const channel = selected ?? group?.channels.find((c) => c.isGeneral)
     if (!group || !channel) {
-      pendingTarget = null
-      prefs().last.delete(target.groupId)
-      set({ target: null, view: null, panel: null })
+      prefs().last.delete(groupId)
+      redirect(null, groups)
       return
     }
     if (!selected) {
-      target = { groupId: group.groupId, channelId: channel.channelId }
-      if (pendingTarget) pendingTarget = target
-      else set({ panel: null, target })
+      target = { groupId, channelId: channel.channelId }
+      redirect(target, groups)
     }
     try {
       const view = await details(port, group, channel.channelId)
@@ -320,21 +334,19 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
         // The restricted channel may be gone while membership remains.
         const general = group.channels.find((c) => c.isGeneral)
         if (general) {
-          const fallback = { groupId: group.groupId, channelId: general.channelId }
-          if (pendingTarget) pendingTarget = fallback
-          set({
-            target: pendingTarget ? null : fallback,
-            groups: groups.filter((g) => g.groupId !== group.groupId)
-          })
+          const fallback = { groupId, channelId: general.channelId }
+          redirect(
+            fallback,
+            groups.filter((g) => g.groupId !== groupId)
+          )
           return load(fallback, true, false)
         }
       }
-      pendingTarget = null
-      set({
-        target: null,
-        groups: groups.filter((g) => g.groupId !== groupId),
-        error: 'Could not open this channel. Refresh Groups.'
-      })
+      redirect(
+        null,
+        groups.filter((g) => g.groupId !== groupId),
+        'Could not open this channel. Refresh Groups.'
+      )
     }
   }
   return {
@@ -358,20 +370,24 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
     },
     async refresh() {
       if (!api) return
-      if (pendingTarget && !api.online()) {
+      const online = api.online()
+      if (pendingTarget && !online) {
         // A second disconnect can race a still-pending restoration.
         read++
         set({ online: false, groups: [], error: 'Could not refresh Groups. Try again.' })
         return
       }
-      const { target, panel } = get()
+      const { target, panel, busy } = get()
+      if (!online && busy) navigation++
       const editing = panel === 'create' || panel === 'access' || panel === 'manage'
       set({
-        online: api.online(),
+        online,
+        busy: online && busy,
         groups: [],
         view: null,
         panel: editing ? null : panel,
-        error: editing ? 'Group changed. Review the latest details before editing again.' : null
+        error:
+          editing && !busy ? 'Group changed. Review the latest details before editing again.' : null
       })
       await load(target ?? pendingTarget, true)
     },
