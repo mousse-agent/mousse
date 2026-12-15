@@ -1001,6 +1001,18 @@ describe('a closing window', () => {
     }
   }, 60_000)
 
+  it('sends a call that needs a capability only on a connection that offers it, as it sends it', async () => {
+    const sender = Object.assign(new EventEmitter(), { id: 922, isDestroyed: () => false }) as unknown as WebContents
+    await gui.prepareWindow(sender)
+    const before = mms.threads.listAllThreads().length
+    await expect(gui.runWithSender(sender, () => gui.request('threads.create', { name: 'Throwaway', incognito: true, localOnly: true }, undefined, { requires: 'threads.not-offered.v0' })))
+      .rejects.toMatchObject({ code: 'capability_missing' })
+    expect(mms.threads.listAllThreads()).toHaveLength(before)
+    const made = await gui.runWithSender(sender, () => gui.request<{ thread: Thread }>('threads.create', { name: 'Throwaway', incognito: true, localOnly: true }, undefined, { requires: INCOGNITO_THREADS_CAPABILITY }))
+    expect(made.thread.incognito).toBe(true)
+    ;(sender as unknown as EventEmitter).emit('destroyed')
+  }, 60_000)
+
   it('leaves the incognito chat it shows, which is deleted about 6 s later (rule 2)', async () => {
     const sender = Object.assign(new EventEmitter(), { id: 921, isDestroyed: () => false }) as unknown as WebContents
     await gui.prepareWindow(sender)

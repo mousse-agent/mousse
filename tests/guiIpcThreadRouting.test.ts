@@ -140,7 +140,9 @@ describe('incognito chats and the service the window talks to (#3164)', () => {
     })
     await expect(invoke('threads:incognitoSupported')).resolves.toBe(true)
     await expect(invoke('threads:create', undefined, undefined, { worktreeEnabled: false, incognito: true })).resolves.toEqual(thread)
-    expect(sent('threads.create')).toEqual([{ method: 'threads.create', params: { name: 'New Chat', projectId: undefined, worktreeEnabled: false, incognito: true } }])
+    // Asked private too, and only of a connection that offers incognito chats as it sends the create.
+    expect(sent('threads.create')).toEqual([{ method: 'threads.create', params: { name: 'New Chat', projectId: undefined, worktreeEnabled: false, incognito: true, localOnly: true } }])
+    expect(request.mock.calls.filter(([method]) => method === 'threads.create').at(-1)?.[3]).toEqual({ requires: 'threads.incognito.v1' })
 
     // An older service would keep it as an ordinary thread, which other devices see: nothing is made.
     calls.length = 0
@@ -152,6 +154,19 @@ describe('incognito chats and the service the window talks to (#3164)', () => {
     // An ordinary chat is made as before.
     await invoke('threads:create', undefined, undefined, { worktreeEnabled: false })
     expect(sent('threads.create')).toHaveLength(1)
+  })
+
+  // A service restarted since the window last asked may be an older one: the connection that sends the create decides.
+  it('refuses the create when the connection that sends it does not offer incognito chats, whatever the window was told', async () => {
+    request.mockImplementation(async (method: string, params?: unknown, _timeout?: unknown, options?: { requires?: string }) => {
+      if (options?.requires) throw Object.assign(new Error(`The Mousse service does not offer ${options.requires}`), { code: 'capability_missing' })
+      calls.push({ method, params })
+      return {}
+    })
+    incognitoGranted = true
+    await expect(invoke('threads:create', undefined, undefined, { worktreeEnabled: false, incognito: true })).rejects.toThrow(/Incognito chats need an updated Mousse service/)
+    await expect(invoke('threads:createAndSelect', undefined, undefined, { worktreeEnabled: false, incognito: true })).rejects.toThrow(/Incognito chats need an updated Mousse service/)
+    expect(sent('threads.create')).toEqual([])
   })
 
   it('takes a left chat back for Undo, and says when its delete has begun', async () => {

@@ -3,7 +3,7 @@ import { dismissToastByKey, showToast } from '../components/ui/Toast'
 import { useAppStore } from '../stores/appStore'
 import { INCOGNITO_UNDO_MS, incognitoChatOf, incognitoLeftToastKey, shownThreadId } from './incognitoList'
 import { workspaceWithIncognito } from './newThread'
-import { discardStagedFiles } from './composerFilePaths'
+import { incognitoGone } from './incognitoIds'
 import { useThreadHistoryStore } from './threadHistory'
 import { selectThread } from './threadActions'
 import { isThreadShownOrOpening } from './openThread'
@@ -77,8 +77,9 @@ export function watchIncognitoLeaves(): () => void {
 }
 
 /**
- * A new chat (an empty thread or the blank composer) left with Incognito on and nothing sent: what was typed goes, as
- * its placeholder says, and its draft goes back to what it was, so the next New chat there starts without Incognito.
+ * A new chat (an empty thread or the blank composer) left with Incognito on and nothing sent: everything kept for it goes,
+ * as its placeholder says (the text, its files and voice notes, the files staged for it: `incognitoGone`), and its draft
+ * goes back to what it was, so the next New chat there starts without Incognito.
  */
 function resetUnsentIncognito(threadId: string | null): void {
   const state = useAppStore.getState()
@@ -87,8 +88,8 @@ function resetUnsentIncognito(threadId: string | null): void {
   const thread = threadId ? state.threads.find((entry) => entry.id === threadId) : undefined
   // The chat's own thread keeps what it is.
   if (thread?.incognito) return
-  discardTyped(threadId)
-  state.setComposerWorkspaceDraft(threadId, workspaceWithIncognito(draft, false))
+  incognitoGone(threadId ?? '__blank__')
+  useAppStore.getState().setComposerWorkspaceDraft(threadId, workspaceWithIncognito(draft, false))
   // The composer gives back text typed just before a switch by keyboard once it has drawn the next chat, after this.
   setTimeout(() => {
     const now = useAppStore.getState()
@@ -100,7 +101,6 @@ function discardTyped(threadId: string | null): void {
   const state = useAppStore.getState()
   state.clearComposerDraft(threadId)
   state.clearComposerReferences(threadId)
-  discardStagedFiles(threadId)
 }
 
 function forgetInHistory(ids: ReadonlySet<string>): void {

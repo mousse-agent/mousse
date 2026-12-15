@@ -1,6 +1,7 @@
 import type { Thread } from '../../shared/types'
 import { hiddenFromOwner, isSideChatThread, nearestVisibleAncestor } from '../../shared/threadLineage'
 import type { ThreadNotificationKind } from './threadNotification'
+import { IncognitoThreadIds } from '../incognitoThreads'
 
 type NotificationThread = Pick<Thread, 'id' | 'name' | 'lineage' | 'projectId' | 'hidden' | 'startedByBot' | 'node' | 'startedFrom' | 'incognito'>
 
@@ -54,9 +55,6 @@ export interface NamedThreadNotificationTarget extends ThreadNotificationTarget 
   incognito?: true
 }
 
-/** How many incognito thread ids a profile's index remembers after their rows go. */
-const REMEMBERED_INCOGNITO_IDS = 500
-
 /** What a notification reads of a row: a remote subagent's `node` and `startedFrom` name the parent it is announced under. */
 function notificationRow(row: NotificationThread): NotificationThread {
   return {
@@ -80,11 +78,12 @@ function rowsOf(data: unknown, key: 'threads' | 'projects'): unknown[] | null {
 export class NotificationThreadIndex {
   private readonly byProfile = new Map<string, Map<string, NotificationThread>>()
   private readonly projectNames = new Map<string, Map<string, string>>()
+
   /**
-   * The incognito threads seen, per profile, kept after their rows go: a deleted chat's runs end as it is deleted, and
-   * that end is not announced even when its row has left the list first.
+   * `incognito`: which chats are incognito, known after their rows go (main passes its one registry): a deleted chat's
+   * runs end as it is deleted, and that end is not announced even when its row has left the list first.
    */
-  private readonly incognitoIds = new Map<string, Set<string>>()
+  constructor(private readonly incognito = new IncognitoThreadIds()) {}
 
   /** Replaces a profile's rows from a thread list, or from an event or reply carrying `{ threads }`. */
   note(profileId: string, data: unknown): void {
@@ -94,33 +93,25 @@ export class NotificationThreadIndex {
     for (const row of rows as NotificationThread[]) {
       if (row && typeof row.id === 'string') {
         next.set(row.id, notificationRow(row))
-        if (row.incognito) this.rememberIncognito(profileId, row.id)
       }
     }
+    this.incognito.note(profileId, rows)
     this.byProfile.set(profileId, next)
   }
 
-  private rememberIncognito(profileId: string, threadId: string): void {
-    let ids = this.incognitoIds.get(profileId)
-    if (!ids) this.incognitoIds.set(profileId, (ids = new Set()))
-    ids.delete(threadId)
-    ids.add(threadId)
-    if (ids.size > REMEMBERED_INCOGNITO_IDS) ids.delete(ids.values().next().value as string)
-  }
-
   private isIncognito(profileId: string, threadId: string): boolean {
-    return this.incognitoIds.get(profileId)?.has(threadId) === true
+    return this.incognito.has(profileId, threadId)
   }
 
   /** Puts one thread's row in, or takes it out, from a `threads.row` event (`{ thread }` or `{ removed }`). */
   noteRow(profileId: string, data: unknown): void {
     const row = data as { thread?: NotificationThread | null; removed?: unknown } | null
+    this.incognito.note(profileId, data)
     const threads = this.byProfile.get(profileId)
     if (!threads) return
     const thread = row?.thread
     if (thread && typeof thread.id === 'string') {
       threads.set(thread.id, notificationRow(thread))
-      if (thread.incognito) this.rememberIncognito(profileId, thread.id)
     } else if (typeof row?.removed === 'string') {
       threads.delete(row.removed)
     }

@@ -128,8 +128,9 @@ export async function prepareComposerThread(deps: {
       create: async () => expireThere(await deps.create(workspace.projectId, {
           worktreeEnabled: enabled,
           ...(deps.started ? { started: true } : {}),
-          // An incognito chat is private, in no project, with no worktree, branch or expiry (`Thread.incognito`).
-          ...(workspace.incognito ? { incognito: true } : workspace.localOnly ? { localOnly: true } : workspace.node ? { node: workspace.node } : {}),
+          // An incognito chat is private, in no project, with no worktree, branch or expiry (`Thread.incognito`). It is
+          // asked private too, so a service that did not know `incognito` would still keep it off other devices.
+          ...(workspace.incognito ? { incognito: true, localOnly: true } : workspace.localOnly ? { localOnly: true } : workspace.node ? { node: workspace.node } : {}),
           ...expiry,
           ...(baseBranch ? { baseBranch } : {}),
           ...(!workspace.node && deps.shown?.model ? { model: deps.shown.model } : {}),

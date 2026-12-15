@@ -1,5 +1,4 @@
 import { runWithToast } from '../lib/actionToast'
-import { useIncognitoSupport } from '../lib/incognitoList'
 import { useEffect } from 'react'
 import type { MousseSettingsUpdate } from '../../shared/settings'
 import { botThreadShownNow } from '../lib/botThread'
@@ -41,8 +40,9 @@ export function useAppCommands(): void {
   // The settings page makes the rest of the app inert; a palette opened over it could not be used.
   useCommand('palette.open', togglePalette, () => !useAppStore.getState().settingsOpen)
   useCommand('thread.new', () => void runWithToast('start a thread', createAndSelectThread, { retry: true }))
-  // Offered only by a service that makes incognito chats: an older one would keep the chat as an ordinary thread.
-  useCommand('thread.newPrivate', () => void runWithToast('start an incognito chat', createAndSelectIncognitoChat), () => useIncognitoSupport.getState().supported)
+  // With a service too old for incognito chats it makes nothing and says why (`createAndSelectIncognitoChat`), from the
+  // menu, a key or the palette: an older service would keep the chat as an ordinary thread.
+  useCommand('thread.newPrivate', () => void runWithToast('start an incognito chat', createAndSelectIncognitoChat))
   useCommand('thread.next', () => void selectAdjacentThread(1))
   useCommand('thread.previous', () => void selectAdjacentThread(-1))
   useCommand('thread.back', () => void stepHistory(-1).catch(logFailure('Going back')), () => canStep(-1))

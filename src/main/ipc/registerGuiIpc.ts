@@ -10,6 +10,8 @@ import type { PasteResult, UndoHandle, UndoResult } from '../../shared/pillTextD
 import { ROLLOUT_METHOD_LIST } from '../../shared/updateRollout'
 import { PROMPT_HISTORY_VIEW } from '../../shared/promptHistory'
 import { INCOGNITO_UNSUPPORTED_MESSAGE } from '../../shared/incognitoChats'
+import { INCOGNITO_THREADS_CAPABILITY } from '../../mms/protocol/types'
+import { incognitoThreads } from '../incognitoThreads'
 import type { BotTelling } from '../../shared/bots/personal/telling'
 import { registerAppletIpc } from '../applets/registerAppletIpc'
 import { registerMemoryDiagnosticsIpc } from '../diagnostics/memoryIpc'
@@ -940,7 +942,7 @@ export function registerGuiIpc(
   })
 
   // Thread rows the main process has seen, so a notification knows whether its thread is a subagent.
-  const notificationThreads = new NotificationThreadIndex()
+  const notificationThreads = new NotificationThreadIndex(incognitoThreads)
   // One microphone use at a time, across windows and profiles. A voice chat's claim also says which conversation it talks
   // in, so that conversation's replies, which it speaks, do not alert as well.
   const microphones = registerMicrophoneIpc(registerHandler)
@@ -3217,9 +3219,19 @@ export function registerGuiIpc(
     const presentation = currentPresentation()
     const previous = presentation.getActiveThreadId()
     presentation.setActiveThreadId(threadId)
+    // An incognito chat is shown only by a window that opens it, each holding it itself (`threads.focus`): the other
+    // windows of the profile do not follow its selection, nor get its messages, so closing this one deletes it there too.
+    const selectingWindow = guiMms.getCurrentSenderId()
+    const selectingProfile = selectingWindow === null ? currentProfileKey() : guiMms.getWindowBindingForSender(selectingWindow)?.profileId
+    const send = selectingWindow !== null && incognitoThreads.has(selectingProfile, threadId)
+      ? (channel: string, data: unknown) => {
+          const win = windowBySender(selectingWindow)
+          if (win && !win.isDestroyed()) win.webContents.send(channel, data)
+        }
+      : broadcast
     // Publish selection immediately so the sidebar/highlight updates before the
     // (potentially large) thread.snapshot round-trip completes.
-    broadcast('thread:selected', { id: threadId })
+    send('thread:selected', { id: threadId })
 
     // A shown thread stays loaded locally or keeps its stream from another computer. Let go only once neither pane shows it.
     if (previous && previous !== threadId && !presentation.showsSideThread(previous)) {
@@ -3270,7 +3282,7 @@ export function registerGuiIpc(
     // The window's own selection, which `threads:select` just set (see `resnapshotBase`). The same path a catch-up
     // takes, so reopening a thread and catching up cannot disagree; a turn update that arrived while the service
     // loaded the thread is newer than this answer and stays (#1042).
-    showThreadSnapshot(threadId, snap, { send: broadcast, presentation: currentPresentation(), order: orderInWindow(snap, threadId) })
+    showThreadSnapshot(threadId, snap, { send, presentation: currentPresentation(), order: orderInWindow(snap, threadId) })
     const senderId = guiMms.getCurrentSenderId()
     if (senderId !== null) noteShown(senderId)
     // Selecting a thread does not mutate the thread list — skip threads.list
@@ -3295,8 +3307,8 @@ export function registerGuiIpc(
     // A private thread stays on this computer; the daemon refuses one sent to another computer.
     ...(opts?.localOnly === true ? { localOnly: true } : {}),
     // An incognito chat (`Thread.incognito`): private, in no project, deleted once no window shows it. Only this window's
-    // own computer makes one.
-    ...(opts?.incognito === true ? { incognito: true } : {}),
+    // own computer makes one. Always sent private too: a service that ignored `incognito` still keeps it off other devices.
+    ...(opts?.incognito === true ? { incognito: true, localOnly: true } : {}),
     ...(opts?.answeredAs !== undefined ? { answeredAs: opts.answeredAs } : {}),
     ...(typeof opts?.expiresAt === 'string' ? { expiresAt: opts.expiresAt, ...(opts.expiryStopsRun === true ? { expiryStopsRun: true } : {}) } : {}),
     // A new worktree started from another branch, on this computer or another (one too old to take it refuses the create).
@@ -3318,19 +3330,30 @@ export function registerGuiIpc(
   const incognitoSupported = (senderId: number): boolean => guiMms.incognitoForSender?.(senderId) === true
   /**
    * An older service ignores `incognito` and would keep the chat as an ordinary thread, which other devices then see:
-   * the create is refused instead.
+   * the create is refused instead. The window's last answer is checked first, then the connection that sends the create,
+   * as it sends it (`requires`): a service restarted meanwhile may be an older one.
    */
   const assertIncognitoSupported = (senderId: number, opts: { incognito?: boolean } | undefined): void => {
     if (opts?.incognito === true && !incognitoSupported(senderId)) throw new Error(INCOGNITO_UNSUPPORTED_MESSAGE)
+  }
+  const createThreadRequest = async <T extends { thread: unknown }>(senderId: number, params: ReturnType<typeof createParams>): Promise<T> => {
+    const incognito = params.incognito === true
+    let res: T
+    try {
+      res = await guiMms.request<T>('threads.create', params, undefined, incognito ? { requires: INCOGNITO_THREADS_CAPABILITY } : undefined)
+    } catch (error) {
+      if (incognito && (error as { code?: unknown } | null)?.code === 'capability_missing') throw new Error(INCOGNITO_UNSUPPORTED_MESSAGE)
+      throw error
+    }
+    // Known as incognito from its create on, before its row reaches any list (`incognitoThreads`).
+    incognitoThreads.note(guiMms.getWindowBindingForSender(senderId)?.profileId, res.thread)
+    return res
   }
   registerHandler('threads:incognitoSupported', (event) => incognitoSupported(event.sender.id))
 
   registerHandler('threads:create', async (event, name?: string, projectId?: string, opts?: { worktreeEnabled?: boolean; node?: string; localOnly?: boolean; incognito?: boolean; answeredAs?: ThreadAnsweredAsInput; expiresAt?: string; expiryStopsRun?: boolean; baseBranch?: string; started?: boolean; prepare?: boolean; rememberedChoices?: boolean; model?: { instanceId?: string; llmProvider: string; model: string; effort?: string }; permissionMode?: PermissionMode; picked?: Array<'model' | 'permissionMode' | 'worktreeEnabled'> }) => {
     assertIncognitoSupported(event.sender.id, opts)
-    const res = await guiMms.request<{ thread: unknown; threads: unknown[] }>(
-      'threads.create',
-      createParams(name, projectId, opts)
-    )
+    const res = await createThreadRequest<{ thread: unknown; threads: unknown[] }>(event.sender.id, createParams(name, projectId, opts))
     if (opts?.node) broadcast('threads:updated', threadListPayload(res))
     else broadcastIfRouted([projectId], res)
     return res.thread
@@ -3341,10 +3364,7 @@ export function registerGuiIpc(
     async (event, name?: string, projectId?: string, opts?: { worktreeEnabled?: boolean; node?: string; localOnly?: boolean; incognito?: boolean; answeredAs?: ThreadAnsweredAsInput; expiresAt?: string; expiryStopsRun?: boolean; baseBranch?: string; started?: boolean; prepare?: boolean; rememberedChoices?: boolean; model?: { instanceId?: string; llmProvider: string; model: string; effort?: string }; permissionMode?: PermissionMode; picked?: Array<'model' | 'permissionMode' | 'worktreeEnabled'> }) => {
       assertCanSelectThread(event.sender.id)
       assertIncognitoSupported(event.sender.id, opts)
-      const res = await guiMms.request<{ thread: { id: string }; threads: unknown[] }>(
-        'threads.create',
-        createParams(name, projectId, opts)
-      )
+      const res = await createThreadRequest<{ thread: { id: string }; threads: unknown[] }>(event.sender.id, createParams(name, projectId, opts))
       if (opts?.node) broadcast('threads:updated', threadListPayload(res))
       else broadcastIfRouted([projectId], res)
       await selectThread(res.thread.id)

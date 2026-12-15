@@ -40,4 +40,15 @@ describe('searching archived threads', () => {
     // An agent's search (thread_search) is unchanged: archived threads only when it asks.
     expect((await mms.threads.searchThreadsAsync('budget')).map((hit) => hit.threadId)).toEqual([open.id])
   }, 60_000)
+
+  // An incognito chat is deleted when left (issue #3164): a result for it would outlive it, in the palette or the filter.
+  it('never finds an incognito chat, by its title or its messages', async () => {
+    const open = mms.threads.createThread('Budget open', undefined, undefined, { started: true })
+    const incognito = mms.threads.createThread('Budget secret', undefined, undefined, { incognito: true, started: true })
+    for (const params of [{ query: 'budget' }, { query: 'budget', perThread: true }, { query: 'budget', titlesOnly: true }]) {
+      const { results } = (await gui('threads.search', params)) as { results: ThreadSearchResult[] }
+      expect(results.map((hit) => hit.threadId)).toContain(open.id)
+      expect(results.map((hit) => hit.threadId)).not.toContain(incognito.id)
+    }
+  }, 60_000)
 })

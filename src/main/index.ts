@@ -3,6 +3,7 @@ import { app, BrowserWindow, dialog, globalShortcut, ipcMain, nativeTheme, proto
 import { homedir } from 'os'
 import { dirname, join } from 'path'
 import { WarmStartCache } from './warmStartCache'
+import { incognitoThreads } from './incognitoThreads'
 
 import { detectCliMode, stripCliModeArgs } from '../cli/cliLaunch'
 import { configureElectronContext, configureWindowlessElectron, finishElectronCli } from '../cli/electronContext'
@@ -673,7 +674,7 @@ function startGuiApp(): void {
       const browserMms = guiMms
 
       if (!warmStart) {
-        warmStart = new WarmStartCache(join(app.getPath('userData'), 'warm-start.json'))
+        warmStart = new WarmStartCache(join(app.getPath('userData'), 'warm-start.json'), { incognito: incognitoThreads })
         // Read while the window loads; the window asks for it once its page runs.
         void warmStart.load()
       }

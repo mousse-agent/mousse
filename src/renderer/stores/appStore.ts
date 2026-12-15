@@ -41,6 +41,7 @@ import type { ShortcutOverrides } from '../../shared/commands'
 import { cursorIndex, parseCursor } from '../../shared/pageCursor'
 import { isThreadStarted } from '../../shared/threadTitle'
 import { withHeldModelPicks } from '../lib/modelPicks'
+import { incognitoGone, isIncognitoThread, noteIncognitoThreads, onIncognitoGone } from '../lib/incognitoIds'
 import { tabFollowing, type SidebarTab, type ThreadListTab, type WorkspaceMode } from './sidebarTabFollow'
 import { hasThreadPanel, threadPanels, type SavedThreadPanel } from './threadPanels'
 import type { ComputerFailureKind } from '../../shared/bridge/computerErrors'
@@ -1075,17 +1076,38 @@ function scheduleDraftWorkspaceSave(state: AppState): void {
   if (draftSaveTimer === null) draftSaveTimer = setTimeout(flushPersonalWorkspaceSave, DRAFT_PERSIST_THROTTLE_MS)
 }
 
-/** The composer drafts of incognito chats (issue #3164) and of new chats with Incognito on: kept only in memory. */
-function unsavedIncognitoDrafts(state: AppState): ReadonlySet<string> {
-  const keys = new Set<string>()
-  for (const [key, workspace] of Object.entries(state.composerWorkspaceDrafts)) if (workspace?.incognito) keys.add(key)
-  for (const thread of state.threads) if (thread.incognito) keys.add(thread.id)
-  return keys
+/**
+ * Whether what the workspace keeps under `key` (a thread id, or `__blank__`) belongs to an incognito chat (issue #3164)
+ * or a new chat with Incognito on: kept only in memory, never written (`isIncognitoThread` knows a chat after its row
+ * goes).
+ */
+function keptInMemoryOnly(state: AppState, key: string | null | undefined): boolean {
+  if (!key) return false
+  return state.composerWorkspaceDrafts[key]?.incognito === true || isIncognitoThread(key, state.threads)
 }
 
-function withoutKeys<T>(entries: Record<string, T>, keys: ReadonlySet<string>): Record<string, T> {
-  if (!Object.keys(entries).some((key) => keys.has(key))) return entries
-  return Object.fromEntries(Object.entries(entries).filter(([key]) => !keys.has(key)))
+function withoutKeys<T>(entries: Record<string, T>, skip: (key: string) => boolean): Record<string, T> {
+  if (!Object.keys(entries).some(skip)) return entries
+  return Object.fromEntries(Object.entries(entries).filter(([key]) => !skip(key)))
+}
+
+/** The workspace fields kept per thread: by thread id, or as tabs a thread owns, or as a list of ids. */
+const THREAD_KEYED_WORKSPACE = new Set<string>([
+  'composerDrafts', 'composerReferences', 'composerWorkspaceDrafts', 'queueEditDrafts', 'browserElementAttachmentsByThread',
+  'panelByThread', 'activeProjectTerminalTabByThread', 'browserActiveTabByThread'
+])
+
+/** A workspace field as it is written: without what is kept for an incognito chat or a new chat with Incognito on. */
+function workspaceFieldForStorage(state: AppState, key: (typeof personalWorkspaceKeys)[number]): unknown {
+  const skip = (id: string | null | undefined) => keptInMemoryOnly(state, id)
+  const value = key === 'queueEditDrafts' ? queueEditDraftsForStorage(state.queueEditDrafts) : state[key]
+  if (THREAD_KEYED_WORKSPACE.has(key)) return withoutKeys(value as Record<string, unknown>, skip)
+  if (key === 'browserTabs' || key === 'projectTerminalTabs') {
+    const tabs = value as Array<{ ownerThreadId: string | null }>
+    return tabs.some((tab) => skip(tab.ownerThreadId)) ? tabs.filter((tab) => !skip(tab.ownerThreadId)) : tabs
+  }
+  if (key === 'threadFeedOrder') return (value as string[]).filter((id) => !skip(id))
+  return value
 }
 
 function savePersonalWorkspace(state: AppState): void {
@@ -1096,17 +1118,12 @@ function savePersonalWorkspace(state: AppState): void {
   draftSaveState = null
   if (typeof window === 'undefined') return
   try {
-    // Open edits are saved without their images, which could be too large for this storage. What is typed in an
-    // incognito chat, or a new chat with Incognito on, is never saved (`unsavedIncognitoDrafts`).
-    const incognito = unsavedIncognitoDrafts(state)
-    const workspace = Object.fromEntries(personalWorkspaceKeys.map((key) => [key,
-      key === 'queueEditDrafts' ? queueEditDraftsForStorage(state.queueEditDrafts)
-        : key === 'composerDrafts' ? withoutKeys(state.composerDrafts, incognito)
-          : key === 'composerReferences' ? withoutKeys(state.composerReferences, incognito)
-            : state[key]]))
+    // Open edits are saved without their images, which could be too large for this storage. Nothing of an incognito
+    // chat, or of a new chat with Incognito on, is written (`workspaceFieldForStorage`).
+    const workspace = Object.fromEntries(personalWorkspaceKeys.map((key) => [key, workspaceFieldForStorage(state, key)]))
     // The panel fields at the top level belong to the thread on screen at the time of the write.
     const active = state.activeThreadId
-    const panelThreadId = active && (hasThreadPanel(state) || state.panelByThread[active]) ? active : null
+    const panelThreadId = active && !keptInMemoryOnly(state, active) && (hasThreadPanel(state) || state.panelByThread[active]) ? active : null
     window.localStorage.setItem(`mousse-profile-${state.profileId}-workspace`, JSON.stringify({ ...workspace, panelThreadId }))
   } catch { /* quota/private mode */ }
 }
@@ -2244,6 +2261,33 @@ useAppStore.subscribe((state, previous) => {
   else scheduleDraftWorkspaceSave(state)
 })
 
+// Which chats are incognito, known after their rows go (`incognitoIds`): every thread list the window holds is read.
+useAppStore.subscribe((state, previous) => {
+  if (state.threads !== previous.threads) noteIncognitoThreads(state.threads)
+})
+
+/** The store without what it keeps in memory under `key` (`incognitoGone`). */
+function withoutKey(state: AppState, key: string): Partial<AppState> {
+  const drop = <T,>(entries: Record<string, T>): Record<string, T> => {
+    if (!(key in entries)) return entries
+    const next = { ...entries }
+    delete next[key]
+    return next
+  }
+  return {
+    composerDrafts: drop(state.composerDrafts),
+    composerReferences: drop(state.composerReferences),
+    composerWorkspaceDrafts: drop(state.composerWorkspaceDrafts),
+    queueEditDrafts: drop(state.queueEditDrafts),
+    browserElementAttachmentsByThread: drop(state.browserElementAttachmentsByThread),
+    panelByThread: drop(state.panelByThread),
+    threadActivity: drop(state.threadActivity)
+  }
+}
+
+// An incognito chat deleted, or a new chat with Incognito on left unsent: what the store keeps under its key goes.
+onIncognitoGone((key) => useAppStore.setState((state) => withoutKey(state, key)))
+
 if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
   window.addEventListener('beforeunload', saveWorkspaceBeforeLeaving)
   window.addEventListener('pagehide', saveWorkspaceBeforeLeaving)
@@ -2264,6 +2308,12 @@ export function deletedThreadIds(previous: AppState, state: AppState): string[] 
   const kept = new Set(state.threads.map((thread) => thread.id))
   return previous.threads.map((thread) => thread.id).filter((id) => !kept.has(id) && !isQualifiedId(id))
 }
+
+// A deleted incognito chat, or a thread of one: everything kept for it in memory goes (`incognitoGone`), here and in
+// the composer.
+useAppStore.subscribe((state, previous) => {
+  for (const id of deletedThreadIds(previous, state)) if (isIncognitoThread(id, previous.threads)) incognitoGone(id)
+})
 
 // A deleted thread's open edit of a queued message and its notice go with it.
 useAppStore.subscribe((state, previous) => {

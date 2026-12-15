@@ -9,6 +9,7 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Project, Thread } from '../../src/shared/types'
+import { stubImageWorker, wholePng } from './imageWorkerStub'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -29,6 +30,8 @@ let create: ReturnType<typeof vi.fn>
 let sendToThread: ReturnType<typeof vi.fn>
 /** Where the app moved staged files (`threads.moveStagedFiles`): each `new` path under the chat's id. */
 let moveStagedFiles: ReturnType<typeof vi.fn>
+/** The app writing a pasted file to the temporary folder (`threads.attachmentPath`). */
+let attachmentPath: ReturnType<typeof vi.fn>
 
 const at = new Date().toISOString()
 const project: Project = { id: 'p1', name: 'Mousse', path: '/work/mousse', createdAt: '', order: 0 }
@@ -56,7 +59,7 @@ function stubBridge(): void {
     threads: section({
       create, select: async () => undefined, get: async (id: string) => madeThread(id, { localOnly: true, incognito: true }),
       // A pasted file has no path of its own: the app writes it under the thread's folder, `new` before it is made.
-      attachmentPath: async (file: File, threadId: string | null) => `/tmp/mousse-attachments/${threadId ?? 'new'}/1a2b3c4d-${file.name}`,
+      attachmentPath,
       moveStagedFiles,
       applySettings: async (id: string, _setup: unknown, revision: number) => ({ ok: true, thread: { ...madeThread(id), settingsRevision: revision + 1 } })
     }),
@@ -115,6 +118,9 @@ beforeEach(() => {
   create = vi.fn(async () => madeThread('t1', { localOnly: true, incognito: true }))
   sendToThread = vi.fn(() => new Promise(() => undefined))
   moveStagedFiles = vi.fn(async (paths: string[], threadId: string) => paths.map((path) => path.replace('/new/', `/${threadId}/`)))
+  attachmentPath = vi.fn(async (file: File, threadId: string | null) => `/tmp/mousse-attachments/${threadId ?? 'new'}/1a2b3c4d-${file.name}`)
+  stubImageWorker()
+  vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: vi.fn(() => 'blob:preview'), revokeObjectURL: vi.fn() }))
   usePendingThreadRows.setState({ rows: [], rowKeys: new Map() })
   // The connected service makes incognito chats (`INCOGNITO_THREADS_CAPABILITY`), unless a test says otherwise.
   useIncognitoSupport.setState({ supported: true })
@@ -165,8 +171,9 @@ describe('Incognito in a new chat', () => {
     const [name, projectId, opts] = create.mock.calls[0] as [unknown, unknown, Record<string, unknown>]
     expect(name).toBeUndefined()
     expect(projectId).toBeUndefined()
-    expect(opts).toMatchObject({ incognito: true, worktreeEnabled: false })
-    for (const key of ['localOnly', 'node', 'baseBranch', 'expiresAt']) expect(opts).not.toHaveProperty(key)
+    // Asked private too: a service that did not know `incognito` would still keep it off other devices.
+    expect(opts).toMatchObject({ incognito: true, localOnly: true, worktreeEnabled: false })
+    for (const key of ['node', 'baseBranch', 'expiresAt']) expect(opts).not.toHaveProperty(key)
   })
 })
 
@@ -187,6 +194,53 @@ describe('a file pasted into a new incognito chat', () => {
     expect(threadId).toBe('t1')
     expect(request.content).toContain('[Attached files: notes.pdf (/tmp/mousse-attachments/t1/1a2b3c4d-notes.pdf)]')
     expect(request.content).not.toContain('/new/')
+  })
+})
+
+describe('a screenshot pasted into a new chat with Incognito on', () => {
+  const pasteFile = async (file: File) => {
+    const event = new Event('paste', { bubbles: true, cancelable: true })
+    Object.defineProperty(event, 'clipboardData', { value: { items: [{ kind: 'file', type: file.type, getAsFile: () => file }], files: [file], types: [], getData: () => '' } })
+    await act(async () => { input().dispatchEvent(event) })
+    await settle()
+  }
+  const chips = () => host.querySelectorAll('.composer-attachments [title]').length
+  const screenshot = () => new File([wholePng(32, 32)], 'shot.png', { type: 'image/png' })
+
+  // Nothing of it waits on disk to outlive a reload or a crash: the send stages it, and moves it into the chat's folder.
+  it('stays in memory until the send; an ordinary new chat writes it at once', async () => {
+    await showChat({})
+    await pasteFile(screenshot())
+    expect(chips()).toBe(1)
+    expect(attachmentPath).toHaveBeenCalledTimes(1)
+    await act(async () => { host.querySelector<HTMLButtonElement>('.composer-attachments button[aria-label^="Remove"]')?.click() })
+    attachmentPath.mockClear()
+
+    await act(async () => toggle()!.click())
+    await pasteFile(screenshot())
+    expect(chips()).toBeGreaterThan(0)
+    expect(attachmentPath).not.toHaveBeenCalled()
+  })
+
+  it('goes with the draft when it is left, so a New chat that reuses the draft starts without it', async () => {
+    const { watchIncognitoLeaves } = await import('../../src/renderer/lib/incognitoChats')
+    const stop = watchIncognitoLeaves()
+    try {
+      const started = madeThread('t', { name: 'Fix it', firstSendPending: undefined })
+      await showChat({ threads: [started] })
+      await act(async () => toggle()!.click())
+      await pasteFile(screenshot())
+      expect(chips()).toBe(1)
+      // Left for another thread, then back to the blank new chat, which reuses the draft.
+      await act(async () => { useAppStore.setState({ activeThreadId: 't', messages: [{ id: 'm1', role: 'user', content: 'Fix it', timestamp: at } as never] }) })
+      await settle()
+      await act(async () => { useAppStore.setState({ activeThreadId: null, messages: [] }) })
+      await settle()
+      expect(toggle()!.getAttribute('aria-pressed')).toBe('false')
+      expect(chips()).toBe(0)
+    } finally {
+      stop()
+    }
   })
 })
 

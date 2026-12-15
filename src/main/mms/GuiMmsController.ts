@@ -733,7 +733,12 @@ export class GuiMmsController extends EventEmitter {
   }
 
   /** `timeoutMs` overrides the client's per-method default for this call. */
-  async request<T = unknown>(method: string, params?: unknown, timeoutMs?: number, options?: { fresh?: boolean }): Promise<T> {
+  /**
+   * `options.requires`: a capability the call needs. It is checked on the connection that sends the call, as it sends
+   * it, so a call never reaches a service that came back older after a restart; without it the call is refused
+   * (`capability_missing`).
+   */
+  async request<T = unknown>(method: string, params?: unknown, timeoutMs?: number, options?: { fresh?: boolean; requires?: string }): Promise<T> {
     const sender = this.senderAls.getStore()
     const transition = method === 'profiles.bind' && sender
     // The profile the window asked under: a refusal is shown only while the window is still on it.
@@ -746,8 +751,10 @@ export class GuiMmsController extends EventEmitter {
     let rebound = false
     try {
       const client = await this.clientForCurrentSender()
+      const { requires, ...clientOptions } = options ?? {}
+      if (requires && !client.hello?.capabilities.includes(requires)) throw linkError('capability_missing', `The Mousse service does not offer ${requires}`)
       if (transition) await this.attachedBrowserHost?.releaseWindow(sender)
-      result = await client.request<T>(method, params, timeoutMs, options)
+      result = await client.request<T>(method, params, timeoutMs, options ? clientOptions : undefined)
       if (transition) {
         const session = this.windowSessions.get(sender.id)
         const bound = result as unknown as {profile?:{id?:string};epoch?:number}

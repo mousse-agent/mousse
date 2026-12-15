@@ -1,5 +1,6 @@
 import { ipcErrorLine } from './errorText'
 import { isInlineCandidate } from './attachmentPreparation'
+import { onIncognitoGone } from './incognitoIds'
 
 /** What a thread's composer says when a message is longer than a thread takes. */
 export const MESSAGE_TOO_LONG = 'This message is too long to send. Shorten it, or paste the long text so it goes as a file.'
@@ -147,12 +148,15 @@ export function withMovedFilePaths(text: string, moved: ReadonlyMap<string, stri
   return out
 }
 
-/** An incognito draft thrown away unsent: the files staged for it are removed at once. */
+/** An incognito draft thrown away unsent, or an incognito chat deleted: the files staged for it are removed at once. */
 export function discardStagedFiles(threadId: string | null | undefined): void {
   const discard = window.mousse?.threads?.discardStagedFiles as ((paths: string[]) => Promise<void>) | undefined
   if (typeof discard !== 'function' || !stagedByDraft.get(threadId ?? '')?.size) return
   void takeDraftPaths(threadId).then((paths) => (paths.length ? discard(paths) : undefined)).catch(() => undefined)
 }
+
+// What is kept for an incognito chat, or a new chat with Incognito on, goes (`incognitoGone`): its staged files too.
+onIncognitoGone((key) => discardStagedFiles(key === '__blank__' ? null : key))
 
 /**
  * Writes the attached images that have no path of their own (pasted ones) to temporary files as they are attached,

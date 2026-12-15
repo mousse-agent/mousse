@@ -6,6 +6,7 @@ import { nextPaletteIndex } from '../hooks/useMenuKeyboard'
 import { answeredAsLine } from '../lib/answeredAs'
 import { UNKNOWN_COMPUTER_NAME } from '../lib/computers'
 import { groupProjects } from '../lib/projectGroups'
+import { isIncognitoThread } from '../lib/incognitoIds'
 import { foldText, rankItems } from './paletteRank'
 
 /** How many threads an empty query lists, newest first. */
@@ -207,7 +208,8 @@ export function buildPaletteGroups({
   }
 
   const match = messageQuery(text)
-  const hitsByThread = match ? groupMessageHits(messages) : new Map<string, ThreadSearchResult[]>()
+  // A search answered before an incognito chat was deleted may still name it: its hits go (`isIncognitoThread`).
+  const hitsByThread = match ? groupMessageHits(messages.filter((hit) => !isIncognitoThread(hit.threadId, threads))) : new Map<string, ThreadSearchResult[]>()
   const hitRows = (threadId: string, hits: readonly ThreadSearchResult[]): PaletteItem[] =>
     messageHitRows(threadId, hits, match ?? '', expanded?.has(threadId) ?? false, messagesCapped, places.get(threadId))
   const withHits = (row: Extract<PaletteItem, { kind: 'thread' }>): PaletteItem[] => {

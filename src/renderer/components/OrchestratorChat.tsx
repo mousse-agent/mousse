@@ -152,6 +152,7 @@ import { newThreadPickFor } from '../lib/newThreadPicks'
 import { type ComposerWorkspace, composerWorkspaceFor, isComposerWorkspaceLocked, workspaceOnOtherComputer, isNewEmptyThread, isOtherComputersThread, isWorkspacePending, newThreadWorktree, rememberedChoiceOf, withoutPicks, workspaceWithExpiry, workspaceWithIncognito, workspaceWithProject } from '../lib/newThread'
 import { AddRemoteProjectDialog, ComposerProjectPicker, ComposerThreadSettings, IncognitoToggle, type ComposerDeviceProps } from './ComposerWorkspaceToolbar'
 import { INCOGNITO_COMPOSER_PLACEHOLDER, useIncognitoSupport } from '../lib/incognitoList'
+import { onIncognitoGone } from '../lib/incognitoIds'
 import { addTargets, draftProjectPlaces, HERE } from '../lib/addToMachine'
 import { groupProjects, newThreadCheckout, withProjectReplyOrigin } from '../lib/projectGroups'
 import { AddToMachineDialog } from './AddToMachineDialog'
@@ -630,8 +631,10 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   // Attached images are made ready as they are attached: their chips say how each goes, and Send uses what was prepared.
   const preparation = useAttachmentPreparation(attachedFiles, Boolean(remoteNode))
   // Every inline image also goes as its file: a pasted one is written now, so the send does not wait for it. A thread
-  // on another computer gets its images inline only.
-  useEffect(() => { if (!remoteNode) prestageImages(attachedFiles, activeThreadId) }, [attachedFiles, activeThreadId, remoteNode])
+  // on another computer gets its images inline only. A new chat with Incognito on keeps its pastes in memory until its
+  // send, which makes the chat and moves them into its folder: nothing of it waits on disk to outlive a reload or a crash.
+  const stagesAhead = !remoteNode && !(newChat && chatIncognito)
+  useEffect(() => { if (stagesAhead) prestageImages(attachedFiles, activeThreadId) }, [attachedFiles, activeThreadId, stagesAhead])
   const setVoiceMessages = useCallback(
     (update: VoiceMessage[] | ((prev: VoiceMessage[]) => VoiceMessage[])) => {
       setVoiceMessagesState((prev) => {
@@ -1044,6 +1047,19 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
         ?.focus()
     }
   }, [showQuestions, renderQuestions, sidePanel])
+
+  // An incognito chat deleted, or a new chat with Incognito on left unsent: its files and voice notes go at once, even
+  // the ones on screen (`incognitoGone`), so a New chat that reuses its draft starts without them.
+  useEffect(() => onIncognitoGone((key) => {
+    // The keys are the composer's own: a thread id, or `__blank__` (`composerMediaKey`).
+    const media = mediaByThreadRef.current[key]
+    if (media) releaseComposerMediaUrls(media)
+    delete mediaByThreadRef.current[key]
+    if (key === activeMediaKeyRef.current) {
+      setAttachedFilesState([])
+      setVoiceMessagesState([])
+    }
+  }), [])
 
   // A deleted thread's staged files and voice notes (a recovered queued edit's images among them) are let go.
   useEffect(() => pane.subscribe((state, previous) => {

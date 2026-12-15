@@ -567,6 +567,19 @@ describe('an incognito chat', () => {
     expect(toasts()).toEqual([])
   })
 
+  // Only a window that opens an incognito chat holds it (`threads.focus`): another window following the selection
+  // would show it unheld, and it would be deleted under it once the first closes.
+  it("is shown only in the window that opens it: the others get neither its selection nor its messages", async () => {
+    const other = testWindow(3)
+    electron.windows.push(other as unknown as BrowserWindow)
+    await invoke('threads:select', main, 'chat')
+    expect(main.webContents.send).toHaveBeenCalledWith('thread:selected', { id: 'chat' })
+    expect(other.webContents.send.mock.calls.filter(([, data]) => JSON.stringify(data ?? '').includes('chat'))).toEqual([])
+    // An ordinary thread's selection still reaches every window of the profile.
+    await invoke('threads:select', main, 't1')
+    expect(other.webContents.send).toHaveBeenCalledWith('thread:selected', { id: 't1' })
+  })
+
   it('leaves an ordinary thread announced by name', () => {
     finish('t1')
     expect(electron.bannerTitles).toEqual(['First thread'])

@@ -247,6 +247,19 @@ function showNoThread(): void {
   }
 }
 
+/**
+ * New chat starts with Incognito off: a draft (an empty thread's, or the blank new chat's for `null`) left with it on and
+ * nothing typed goes back to what it was before (`workspaceWithIncognito`). Returns the draft as it is now.
+ */
+function withIncognitoOff(threadId: string | null): ComposerWorkspace | undefined {
+  const store = useAppStore.getState()
+  const draft = store.composerWorkspaceDrafts[threadId ?? '__blank__']
+  if (!draft?.incognito) return draft
+  const off = workspaceWithIncognito(draft, false)
+  store.setComposerWorkspaceDraft(threadId, off)
+  return off
+}
+
 async function openComposerDraft(workspace: ComposerWorkspace, create: () => Promise<Thread>): Promise<void> {
   const original = useAppStore.getState()
   if (!await confirmNavigation()) return
@@ -257,14 +270,15 @@ async function openComposerDraft(workspace: ComposerWorkspace, create: () => Pro
   const listedBefore = Boolean(workspace.projectId && store.projects.some((entry) => entry.id === workspace.projectId))
   if (!held && openingDraft && openingDraft.token === store.openingComposerDraft?.token &&
     openingDraft.workspace.projectId === workspace.projectId && openingDraft.workspace.node === workspace.node) {
-    store.showComposerDraft(openingDraft.token, store.composerWorkspaceDrafts.__blank__ ?? workspace)
+    store.showComposerDraft(openingDraft.token, (workspace.incognito ? store.composerWorkspaceDrafts.__blank__ : withIncognitoOff(null)) ?? workspace)
     showNoThread()
     return
   }
 
   // Keep a blank draft's text and attachments with its own workspace. A second click for a different workspace, or
-  // while Send owns the blank, can use the regular persisted path without disturbing that draft.
-  const blank = store.composerWorkspaceDrafts.__blank__
+  // while Send owns the blank, can use the regular persisted path without disturbing that draft. New chat starts with
+  // Incognito off; New incognito chat asks for it on.
+  const blank = workspace.incognito ? store.composerWorkspaceDrafts.__blank__ : withIncognitoOff(null)
   const showNow = !held && (!blank || (blank.projectId === workspace.projectId && blank.node === workspace.node))
   const token = Symbol()
   const request = ++selectionRequest
@@ -401,7 +415,10 @@ export async function createAndSelectProjectThread(projectId: string): Promise<v
   const followsProfilePermissions = project?.threadDefaults?.permissionMode === null
   if (empty && !followsProfileModel && (!followsProfilePermissions || !empty.permissionMode) &&
       (!followsProfileCheckout || empty.worktreeEnabled === store.newThreadWorktree) &&
-      matchesRememberedChoices(empty, remembered)) return selectThread(empty.id)
+      matchesRememberedChoices(empty, remembered)) {
+    withIncognitoOff(empty.id)
+    return selectThread(empty.id)
+  }
   await openComposerDraft(
     { projectId, worktreeEnabled: newThreadWorktree(store.projects, projectId) },
     () => window.mousse.threads.create(undefined, projectId, { rememberedChoices: true })
