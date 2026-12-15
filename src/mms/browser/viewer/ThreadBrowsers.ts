@@ -538,6 +538,15 @@ export class ThreadBrowsers {
   /** The pilot owner's tab list changed (`HostBrowserTabs` `onChanged`): every view of its thread re-reads it. */
   hostChanged(threadId: string): void {
     for (const view of this.hostedOf(threadId)) {
+      // A page that closed for good, however it closed (a person, a run, the page itself, a list read): a view that
+      // followed or held it lets it go at once (its hold ends, never moving to another page), and shows the first open one.
+      for (const gone of [view.viewer.heldTab, view.viewer.followedTab, view.viewer.shownTab]) {
+        if (!gone || view.host.listed(gone)) continue
+        const held = view.viewer.heldTab === gone
+        view.viewer.tabClosed(gone)
+        // A hold on it ends (a pop-up's hold goes back to the page that opened it, as before).
+        if (held && view.viewer.held && view.viewer.heldTab === undefined) void view.viewer.endHoldOf(view.connectionId).catch(() => undefined)
+      }
       this.hostSync(view)
       view.viewer.tabsChanged()
       this.tellAsks(view)
@@ -629,6 +638,7 @@ export class ThreadBrowsers {
       if (view.viewer.heldTab === tabId) await view.viewer.endHoldOf(view.connectionId)
       view.viewer.tabClosed(tabId)
       this.hostSync(view)
+      this.tellAsks(view)
     }
   }
 

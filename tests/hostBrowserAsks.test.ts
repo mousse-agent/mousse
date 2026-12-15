@@ -230,4 +230,44 @@ describe.skipIf(!chrome.ok)('asks for a person in the host browser pilot', () =>
     await new Promise((resolve) => setTimeout(resolve, 800))
     expect([desk, phone, owner].map((stream) => stream.filter((event) => event.hostAsks !== undefined).length)).toEqual(counts)
   }, 90_000)
+
+  it('a run closing the page views watch moves every view to the page left, with that page\'s ask, picture and list', async () => {
+    const { browser, bot, turn, url } = await harness()
+    const chat = turn('chat')
+    const work = turn('run')
+    const [a, b] = (await Promise.all([chat('browser_open', { url: `${url}?a` }), work('browser_open', { url: `${url}?b` })])).map((output) => output.observation!.tabId!)
+    const owner = browser.hostOwnerOf(HOME)!
+    if (!browser.hostTabs!.inventory({ owner, clientKey: 'check', access: 'read' }).safeTabClose) return
+    await chat('browser_request_human', { sessionId: HOST_BROWSER_SESSION_ID, reason: 'On A' })
+    const onB = (await work('browser_request_human', { sessionId: HOST_BROWSER_SESSION_ID, reason: 'On B' })).handoff!.requestId
+    type Event = { hostAsks?: unknown[]; ask?: { tabId: string; requestId: string } | null; tabs?: Array<{ id: string }>; frame?: { pageKey?: string } }
+    const views = browser.views
+    // A view that chose A, one that names no page (the first: A), and the bot's own view.
+    const chose: Event[] = []
+    const implicit: Event[] = []
+    const ownView: Event[] = []
+    await views.tab(HOME, VIEW, { op: 'show', tabId: a }, CONNECTION)
+    await views.watch(HOME, 'w-chose', { width: 480, fps: 5, viewId: VIEW, connectionId: CONNECTION, emit: async (event) => void chose.push(event as Event) })
+    await views.watch(HOME, 'w-implicit', { width: 480, fps: 5, viewId: 'view-phone', connectionId: 'remote:phone', emit: async (event) => void implicit.push(event as Event) })
+    await bot.watch(botId, 'w-bot', { width: 480, fps: 5, viewId: 'view-bot', connectionId: 'bot-window', emit: async (event) => void ownView.push(event as Event) })
+    const streams = [chose, implicit, ownView]
+    for (const stream of streams) await expect.poll(() => stream.some((event) => event.frame?.pageKey && JSON.parse(event.frame.pageKey)[0] === a), { timeout: 10_000 }).toBe(true)
+    const marks = streams.map((stream) => stream.length)
+    // The chat run closes A, the page they watch.
+    await chat('browser_tabs', { sessionId: HOST_BROWSER_SESSION_ID, operation: 'close', tabId: a })
+    for (const [index, stream] of streams.entries()) {
+      const after = () => stream.slice(marks[index])
+      // B's picture comes, B's ask is shown, and the list has only B: no renewal, no new list change needed.
+      await expect.poll(() => after().some((event) => event.frame?.pageKey && JSON.parse(event.frame.pageKey)[0] === b), { timeout: 10_000 }).toBe(true)
+      await expect.poll(() => [...after()].reverse().find((event) => event.ask !== undefined)?.ask, { timeout: 5_000 }).toEqual({ tabId: b, requestId: onB })
+      expect([...after()].reverse().find((event) => event.tabs)?.tabs?.map((tab) => tab.id)).toEqual([b])
+      // Nothing of A comes after B's first picture.
+      const firstB = after().findIndex((event) => event.frame?.pageKey && JSON.parse(event.frame.pageKey)[0] === b)
+      expect(after().slice(firstB).some((event) => event.frame?.pageKey && JSON.parse(event.frame.pageKey)[0] === a)).toBe(false)
+    }
+    // A fresh read of the view that chose A says B too.
+    const read = await views.view(HOME, { viewId: VIEW, connectionId: CONNECTION }) as { tabId?: string; ask?: { requestId: string } }
+    expect(read.tabId).toBe(b)
+    expect(read.ask?.requestId).toBe(onB)
+  }, 90_000)
 })

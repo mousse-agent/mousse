@@ -1137,6 +1137,11 @@ export class WatchedBrowser {
   }
 
   /** The tab the views show now: the followed one, else the one the last picture showed. */
+  /** The tab the views see now: the one they follow, else the one the last picture showed. */
+  get shownTab(): string | undefined {
+    return this.follow ?? this.pictureTab
+  }
+
   get followedTab(): string | undefined {
     return this.follow ?? this.pictureTab
   }
@@ -1198,6 +1203,14 @@ export class WatchedBrowser {
     this.openers.delete(tabId)
     if (this.hold?.tabId === tabId) moveHold(this.hold, undefined)
     if (this.follow === tabId) this.followTab(undefined)
+    // A host browser pilot's page that closed for good is no page to show: its last picture goes, and the next page's
+    // comes (the view shows the first open one now).
+    if (this.options.listTitles && this.pictureTab === tabId) {
+      this.pictureTab = undefined
+      this.picture = undefined
+      this.frameAt = undefined
+      this.followTab(undefined)
+    }
     if (this.tabList?.some((tab) => tab.id === tabId)) this.setTabs(this.tabList.filter((tab) => tab.id !== tabId))
     // A tab the page opened for the person closed (a sign-in pop-up, once done): they are back on the tab that opened it.
     const hold = this.hold

@@ -219,6 +219,11 @@ export class HostViewSessions {
     this.tabs.resumeAsk(this.controller, tabId, requestId, holdToken)
   }
 
+  /** Whether a page is still listed (open, or interrupted to reopen): a page closed for good is not. */
+  listed(tabId: string): boolean {
+    return this.tabs.generationOf(this.reader, tabId) > 0
+  }
+
   /** The page a view that names none shows: the first open one. */
   firstLiveTab(): string | undefined {
     return this.tabs.pages(this.reader).firstLive
