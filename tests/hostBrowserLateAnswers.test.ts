@@ -6,10 +6,10 @@
  *
  * Inputs listed: a view that names no page and one that chose A, with A's picture held back as A closes; a view that
  * chose C, with C's first answer (state or picture) held back as A, the page it last pictured, closes.
- */
  *
  * One-shot pictures (a Show, or a view read without a watch) of A held back as the view chooses B, or as another view
  * loads a newer page in A (with and without a switch to B and back): the late one never replaces the newer choice or page.
+ */
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
