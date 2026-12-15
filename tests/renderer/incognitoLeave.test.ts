@@ -28,7 +28,7 @@ const incognito = thread('inc', 'Quick question', { localOnly: true, incognito: 
 const other = thread('other', 'Fix the build')
 const oldPrivate = thread('priv', 'Kept private', { localOnly: true })
 
-const appKeys = ['projects', 'threads', 'threadActivity', 'activeThreadId', 'openingThreadId', 'threadsSidebarView', 'sidebarMode', 'messages', 'transcriptPending', 'composerWorkspaceDrafts', 'composerDrafts', 'composerReferences'] as const
+const appKeys = ['projects', 'threads', 'threadActivity', 'activeThreadId', 'openingThreadId', 'threadsSidebarView', 'sidebarMode', 'messages', 'transcriptPending', 'composerWorkspaceDrafts', 'composerDrafts', 'composerReferences', 'queueEditDrafts', 'browserElementAttachmentsByThread'] as const
 const appOriginal = Object.fromEntries(appKeys.map((key) => [key, useAppStore.getInitialState()[key]]))
 
 let root: Root
@@ -125,6 +125,24 @@ describe('an incognito chat in the sidebar', () => {
     // The service's delete then reaches the list: the message stays until its time is up.
     await act(async () => { useAppStore.getState().setThreads([other, oldPrivate]) })
     expect([...document.querySelectorAll('[role="status"]')].some((element) => element.textContent?.includes('already gone'))).toBe(true)
+  })
+
+  it('loses what it held unsent the moment it is left, before any delete', async () => {
+    const element = { id: 'e1', url: 'https://bank.example', tagName: 'div', selector: '#b', text: 'Balance 1,234' }
+    act(() => {
+      useAppStore.setState({
+        composerDrafts: { inc: 'an unsent follow-up', other: 'kept draft' },
+        browserElementAttachmentsByThread: { inc: [element as never] },
+        queueEditDrafts: { inc: { itemId: 'q1', width: null, base: 'secret', draft: 'secret, edited' } }
+      })
+    })
+    await click(row('other'))
+    const state = useAppStore.getState()
+    expect(state.threads.some((entry) => entry.id === 'inc')).toBe(true)
+    expect(state.composerDrafts.inc).toBeUndefined()
+    expect(state.browserElementAttachmentsByThread.inc).toBeUndefined()
+    expect(state.queueEditDrafts.inc).toBeUndefined()
+    expect(state.composerDrafts.other).toBe('kept draft')
   })
 
   it('loses its row when the blank new chat is shown, too', async () => {

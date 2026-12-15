@@ -580,6 +580,23 @@ describe('an incognito chat', () => {
     expect(other.webContents.send).toHaveBeenCalledWith('thread:selected', { id: 't1' })
   })
 
+  // A window showing an incognito chat holds it; following another window's selection would hide it there unreleased,
+  // so it would outlive the wait. It stays on its chat, which it leaves itself.
+  it("keeps a window on its incognito chat when another window selects a thread", async () => {
+    const other = testWindow(3)
+    electron.windows.push(other as unknown as BrowserWindow)
+    await invoke('threads:select', main, 'chat')
+    main.webContents.send.mockClear()
+    await invoke('threads:select', other, 't1')
+    expect(other.webContents.send).toHaveBeenCalledWith('thread:selected', { id: 't1' })
+    expect(main.webContents.send).not.toHaveBeenCalledWith('thread:selected', { id: 't1' })
+    // Once it shows an ordinary thread, it follows again.
+    await invoke('threads:select', main, 't1')
+    main.webContents.send.mockClear()
+    await invoke('threads:select', other, 't2')
+    expect(main.webContents.send).toHaveBeenCalledWith('thread:selected', { id: 't2' })
+  })
+
   it('leaves an ordinary thread announced by name', () => {
     finish('t1')
     expect(electron.bannerTitles).toEqual(['First thread'])

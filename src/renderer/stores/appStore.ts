@@ -1083,7 +1083,9 @@ function scheduleDraftWorkspaceSave(state: AppState): void {
  */
 function keptInMemoryOnly(state: AppState, key: string | null | undefined): boolean {
   if (!key) return false
-  return state.composerWorkspaceDrafts[key]?.incognito === true || isIncognitoThread(key, state.threads)
+  // The blank new chat keeps its draft under `__blank__` and its browser chips and tabs under `__standalone__`.
+  const draftKey = key === STANDALONE_KEY ? '__blank__' : key
+  return state.composerWorkspaceDrafts[draftKey]?.incognito === true || isIncognitoThread(draftKey, state.threads)
 }
 
 function withoutKeys<T>(entries: Record<string, T>, skip: (key: string) => boolean): Record<string, T> {
@@ -1093,13 +1095,31 @@ function withoutKeys<T>(entries: Record<string, T>, skip: (key: string) => boole
 
 /** The workspace fields kept per thread: by thread id, or as tabs a thread owns, or as a list of ids. */
 const THREAD_KEYED_WORKSPACE = new Set<string>([
-  'composerDrafts', 'composerReferences', 'composerWorkspaceDrafts', 'queueEditDrafts', 'browserElementAttachmentsByThread',
+  'composerDrafts', 'composerReferences', 'queueEditDrafts', 'browserElementAttachmentsByThread',
   'panelByThread', 'activeProjectTerminalTabByThread', 'browserActiveTabByThread'
 ])
+
+/**
+ * The new chats' drafts as written. An incognito chat's goes; a new chat with Incognito on is written as its draft
+ * from before Incognito (`beforeIncognito`): the project, checkout, computer and model picked, which hold nothing typed.
+ * A reload shows the chat with Incognito off and those picks.
+ */
+function workspaceDraftsForStorage(state: AppState): Record<string, ComposerWorkspace> {
+  const drafts = state.composerWorkspaceDrafts
+  if (!Object.entries(drafts).some(([key, draft]) => draft?.incognito || isIncognitoThread(key, state.threads))) return drafts
+  const out: Record<string, ComposerWorkspace> = {}
+  for (const [key, draft] of Object.entries(drafts)) {
+    if (isIncognitoThread(key, state.threads)) continue
+    if (!draft?.incognito) out[key] = draft
+    else if (draft.beforeIncognito && !draft.beforeIncognito.incognito) out[key] = draft.beforeIncognito
+  }
+  return out
+}
 
 /** A workspace field as it is written: without what is kept for an incognito chat or a new chat with Incognito on. */
 function workspaceFieldForStorage(state: AppState, key: (typeof personalWorkspaceKeys)[number]): unknown {
   const skip = (id: string | null | undefined) => keptInMemoryOnly(state, id)
+  if (key === 'composerWorkspaceDrafts') return workspaceDraftsForStorage(state)
   const value = key === 'queueEditDrafts' ? queueEditDraftsForStorage(state.queueEditDrafts) : state[key]
   if (THREAD_KEYED_WORKSPACE.has(key)) return withoutKeys(value as Record<string, unknown>, skip)
   if (key === 'browserTabs' || key === 'projectTerminalTabs') {
@@ -2266,12 +2286,13 @@ useAppStore.subscribe((state, previous) => {
   if (state.threads !== previous.threads) noteIncognitoThreads(state.threads)
 })
 
-/** The store without what it keeps in memory under `key` (`incognitoGone`). */
+/** The store without what it keeps in memory under `key` (`incognitoGone`); the blank new chat's chips too. */
 function withoutKey(state: AppState, key: string): Partial<AppState> {
+  const keys = key === '__blank__' ? [key, STANDALONE_KEY] : [key]
   const drop = <T,>(entries: Record<string, T>): Record<string, T> => {
-    if (!(key in entries)) return entries
+    if (!keys.some((entry) => entry in entries)) return entries
     const next = { ...entries }
-    delete next[key]
+    for (const entry of keys) delete next[entry]
     return next
   }
   return {

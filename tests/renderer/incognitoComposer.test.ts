@@ -222,6 +222,37 @@ describe('a screenshot pasted into a new chat with Incognito on', () => {
     expect(attachmentPath).not.toHaveBeenCalled()
   })
 
+  // A started incognito chat too: a reload refocuses it, and nothing it was sent removes an unsent paste.
+  it('stays in memory until the send in a started incognito chat too; a started ordinary thread writes it at once', async () => {
+    const chat = madeThread('inc', { name: 'A question', localOnly: true, incognito: true, firstSendPending: undefined })
+    const plain = madeThread('plain', { name: 'Fix it', firstSendPending: undefined })
+    const sent = [{ id: 'm1', role: 'user', content: 'What is a monad?', timestamp: at } as never]
+    await showChat({ threads: [chat, plain], activeThreadId: 'plain', messages: sent })
+    await pasteFile(screenshot())
+    expect(attachmentPath).toHaveBeenCalledWith(expect.any(File), 'plain')
+    attachmentPath.mockClear()
+    await act(async () => { useAppStore.setState({ activeThreadId: 'inc', messages: sent }) })
+    await settle()
+    await pasteFile(screenshot())
+    expect(chips()).toBeGreaterThan(0)
+    expect(attachmentPath).not.toHaveBeenCalled()
+  })
+
+  it('goes, with what was typed, when Incognito is turned off before sending', async () => {
+    await showChat({})
+    await act(async () => toggle()!.click())
+    await pasteFile(screenshot())
+    type('a secret question')
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 300)) })
+    expect(useAppStore.getState().composerDrafts.__blank__).toBe('a secret question')
+    await act(async () => toggle()!.click())
+    await settle()
+    expect(toggle()!.getAttribute('aria-pressed')).toBe('false')
+    expect(input().value).toBe('')
+    expect(useAppStore.getState().composerDrafts.__blank__ ?? '').toBe('')
+    expect(chips()).toBe(0)
+  })
+
   it('goes with the draft when it is left, so a New chat that reuses the draft starts without it', async () => {
     const { watchIncognitoLeaves } = await import('../../src/renderer/lib/incognitoChats')
     const stop = watchIncognitoLeaves()

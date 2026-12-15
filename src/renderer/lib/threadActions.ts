@@ -2,6 +2,7 @@ import type { StartPullRequestThreadInput } from '../../shared/pullRequests'
 import type { NodeId } from '../../shared/net'
 import { isQualifiedId } from '../../shared/threadRef'
 import { newThreadWorktree, rememberedChoiceOf, workspacePendingKey, workspaceWithIncognito, type ComposerWorkspace } from './newThread'
+import { turnIncognitoOff } from './incognitoDrafts'
 import { useIncognitoSupport, withoutHiddenIncognito } from './incognitoList'
 import { INCOGNITO_UNSUPPORTED_MESSAGE } from '../../shared/incognitoChats'
 import { openSubagentParentRow, rollUpActivities, visibleThreads } from '../../shared/threadLineage'
@@ -248,16 +249,11 @@ function showNoThread(): void {
 }
 
 /**
- * New chat starts with Incognito off: a draft (an empty thread's, or the blank new chat's for `null`) left with it on and
- * nothing typed goes back to what it was before (`workspaceWithIncognito`). Returns the draft as it is now.
+ * New chat starts with Incognito off: a draft (an empty thread's, or the blank new chat's for `null`) left with it on
+ * loses what it held, then goes back to what it was before (`turnIncognitoOff`). Returns the draft as it is now.
  */
 function withIncognitoOff(threadId: string | null): ComposerWorkspace | undefined {
-  const store = useAppStore.getState()
-  const draft = store.composerWorkspaceDrafts[threadId ?? '__blank__']
-  if (!draft?.incognito) return draft
-  const off = workspaceWithIncognito(draft, false)
-  store.setComposerWorkspaceDraft(threadId, off)
-  return off
+  return turnIncognitoOff(threadId)
 }
 
 async function openComposerDraft(workspace: ComposerWorkspace, create: () => Promise<Thread>): Promise<void> {

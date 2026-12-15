@@ -2,8 +2,7 @@ import type { Thread } from '../../shared/types'
 import { dismissToastByKey, showToast } from '../components/ui/Toast'
 import { useAppStore } from '../stores/appStore'
 import { INCOGNITO_UNDO_MS, incognitoChatOf, incognitoLeftToastKey, shownThreadId } from './incognitoList'
-import { workspaceWithIncognito } from './newThread'
-import { incognitoGone } from './incognitoIds'
+import { discardIncognitoContents, turnIncognitoOff } from './incognitoDrafts'
 import { useThreadHistoryStore } from './threadHistory'
 import { selectThread } from './threadActions'
 import { isThreadShownOrOpening } from './openThread'
@@ -64,7 +63,10 @@ export function watchIncognitoLeaves(): () => void {
     }
     // Only showing another thread, or the blank new chat, leaves it. The same thread no longer incognito (kept) is not.
     if (!previousChat || previousChat === nextChat || nextShown === previous) return
-    forgetInHistory(familyIds(previousChat, state.threads))
+    const family = familyIds(previousChat, state.threads)
+    // What it held goes now (text, files, chips, queued edits, staged files): Undo shows the chat, not an unsent draft.
+    for (const id of family) discardIncognitoContents(id)
+    forgetInHistory(family)
     if (!state.threads.some((thread) => thread.id === previousChat)) return
     left.add(previousChat)
     showToast({
@@ -78,8 +80,8 @@ export function watchIncognitoLeaves(): () => void {
 
 /**
  * A new chat (an empty thread or the blank composer) left with Incognito on and nothing sent: everything kept for it goes,
- * as its placeholder says (the text, its files and voice notes, the files staged for it: `incognitoGone`), and its draft
- * goes back to what it was, so the next New chat there starts without Incognito.
+ * as its placeholder says, before its draft goes back to what it was (`turnIncognitoOff`), so the next New chat there
+ * starts without Incognito and without what it held.
  */
 function resetUnsentIncognito(threadId: string | null): void {
   const state = useAppStore.getState()
@@ -88,8 +90,7 @@ function resetUnsentIncognito(threadId: string | null): void {
   const thread = threadId ? state.threads.find((entry) => entry.id === threadId) : undefined
   // The chat's own thread keeps what it is.
   if (thread?.incognito) return
-  incognitoGone(threadId ?? '__blank__')
-  useAppStore.getState().setComposerWorkspaceDraft(threadId, workspaceWithIncognito(draft, false))
+  turnIncognitoOff(threadId)
   // The composer gives back text typed just before a switch by keyboard once it has drawn the next chat, after this.
   setTimeout(() => {
     const now = useAppStore.getState()

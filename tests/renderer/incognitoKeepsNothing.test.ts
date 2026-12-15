@@ -120,6 +120,78 @@ describe('New chat', () => {
   })
 })
 
+describe('a new chat with Incognito on, on disk', () => {
+  let profile = 0
+  const element = { id: 'e1', url: 'https://bank.example', tagName: 'div', selector: '#balance', text: 'Balance 1,234', outerHTML: '<div id="balance">Balance 1,234</div>' }
+  const project = { id: 'p1', name: 'Mousse', path: '/work/mousse', createdAt: '', order: 0 }
+  const empty = thread('empty', { name: 'New Chat', projectId: 'p1', startedAt: undefined })
+  const activate = () => {
+    const profileId = `incognito-draft-${++profile}`
+    act(() => { useAppStore.getState().activateProfile(profileId) })
+    return () => window.localStorage.getItem(`mousse-profile-${profileId}-workspace`) ?? ''
+  }
+
+  beforeEach(() => {
+    const made = thread('made', { name: 'New Chat', startedAt: undefined })
+    const call = (key: string) => (key.startsWith('on') ? () => () => undefined : key === 'create' ? async () => made : async () => undefined)
+    ;(window as unknown as { mousse: unknown }).mousse = new Proxy({}, {
+      get: () => new Proxy({}, { get: (_target, key) => call(String(key)) })
+    })
+  })
+
+  // The blank new chat keeps its browser chips under `__standalone__`, apart from its draft (`__blank__`).
+  it("never holds the blank new chat's browser chips", () => {
+    const saved = activate()
+    act(() => {
+      useAppStore.setState({
+        threads: [other], activeThreadId: null,
+        composerWorkspaceDrafts: { __blank__: workspaceWithIncognito({ worktreeEnabled: false }, true) },
+        browserElementAttachmentsByThread: { __standalone__: [element as never] }
+      })
+    })
+    expect(saved()).not.toBe('')
+    expect(saved()).not.toContain('Balance 1,234')
+  })
+
+  // What it held goes before Incognito is turned off: the change saves at once, and would write it as an ordinary draft's.
+  it('loses what it held before New chat turns Incognito off in the project\'s empty thread', async () => {
+    const saved = activate()
+    const { createAndSelectProjectThread } = await import('../../src/renderer/lib/threadActions')
+    act(() => {
+      useAppStore.setState({
+        projects: [project], threads: [empty], activeThreadId: 'empty', composerDrafts: {},
+        composerWorkspaceDrafts: { empty: workspaceWithIncognito({ projectId: 'p1', worktreeEnabled: false }, true) },
+        browserElementAttachmentsByThread: { empty: [element as never] },
+        queueEditDrafts: { empty: { itemId: 'q1', width: null, base: 'secret queued', draft: 'secret queued, edited' } }
+      })
+    })
+    await act(async () => { await createAndSelectProjectThread('p1') })
+    const state = useAppStore.getState()
+    expect(state.composerWorkspaceDrafts.empty).toEqual({ projectId: 'p1', worktreeEnabled: false })
+    expect(state.browserElementAttachmentsByThread.empty ?? []).toEqual([])
+    expect(state.queueEditDrafts.empty).toBeUndefined()
+    expect(saved()).not.toContain('Balance 1,234')
+    expect(saved()).not.toContain('secret queued')
+  })
+
+  // Only the picks: a reload shows the chat with Incognito off, in its project and checkout, with nothing typed.
+  it('keeps the project and checkout picked before Incognito was turned on, and nothing typed', () => {
+    const saved = activate()
+    const before = { projectId: 'p1', worktreeEnabled: true }
+    act(() => {
+      useAppStore.setState({
+        projects: [project], threads: [], activeThreadId: null,
+        composerDrafts: { __blank__: 'a secret question' },
+        composerWorkspaceDrafts: { __blank__: workspaceWithIncognito(before, true) }
+      })
+    })
+    const written = JSON.parse(saved()) as { composerWorkspaceDrafts?: Record<string, unknown>; composerDrafts?: Record<string, unknown> }
+    expect(written.composerWorkspaceDrafts?.__blank__).toEqual(before)
+    expect(written.composerDrafts?.__blank__).toBeUndefined()
+    expect(saved()).not.toContain('a secret question')
+  })
+})
+
 describe('New incognito chat with a service too old for it', () => {
   let root: Root
   let host: HTMLElement

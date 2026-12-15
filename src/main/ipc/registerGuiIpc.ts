@@ -969,7 +969,8 @@ export function registerGuiIpc(
   }
   app.on('browser-window-focus', (_event, win) => reportSeenIfDone(win))
 
-  const broadcast = (channel: string, data: unknown, profileId?: string): void => {
+  /** `skip`: windows of the profile left out of this one (`selectThread`'s, for a window showing an incognito chat). */
+  const broadcast = (channel: string, data: unknown, profileId?: string, skip?: (win: BrowserWindow) => boolean): void => {
     const senderId = guiMms.getCurrentSenderId()
     const senderProfile = senderId === null ? undefined : guiMms.getWindowBindingForSender(senderId)?.profileId
     // IPC handlers run inside GuiMmsController's trusted sender context. Use
@@ -986,6 +987,7 @@ export function registerGuiIpc(
           const binding = guiMms.getWindowBindingForSender(win.webContents.id)
           if (!binding || binding.profileId !== targetProfileId) continue
         }
+        if (skip?.(win)) continue
         win.webContents.send(channel, data)
       }
     }
@@ -3223,12 +3225,19 @@ export function registerGuiIpc(
     // windows of the profile do not follow its selection, nor get its messages, so closing this one deletes it there too.
     const selectingWindow = guiMms.getCurrentSenderId()
     const selectingProfile = selectingWindow === null ? currentProfileKey() : guiMms.getWindowBindingForSender(selectingWindow)?.profileId
+    // Nor does a window that shows an incognito chat follow another window's selection: it would leave the chat on screen
+    // without letting go of it, so the chat would outlive the wait. It stays on its chat, which it leaves itself.
+    const showsIncognito = (win: BrowserWindow): boolean => {
+      const shownThere = windowPresentations.get(win.webContents.id)?.getActiveThreadId()
+      return win.webContents.id !== selectingWindow && Boolean(shownThere) &&
+        incognitoThreads.has(guiMms.getWindowBindingForSender(win.webContents.id)?.profileId, shownThere)
+    }
     const send = selectingWindow !== null && incognitoThreads.has(selectingProfile, threadId)
       ? (channel: string, data: unknown) => {
           const win = windowBySender(selectingWindow)
           if (win && !win.isDestroyed()) win.webContents.send(channel, data)
         }
-      : broadcast
+      : (channel: string, data: unknown) => broadcast(channel, data, undefined, showsIncognito)
     // Publish selection immediately so the sidebar/highlight updates before the
     // (potentially large) thread.snapshot round-trip completes.
     send('thread:selected', { id: threadId })

@@ -153,6 +153,7 @@ import { type ComposerWorkspace, composerWorkspaceFor, isComposerWorkspaceLocked
 import { AddRemoteProjectDialog, ComposerProjectPicker, ComposerThreadSettings, IncognitoToggle, type ComposerDeviceProps } from './ComposerWorkspaceToolbar'
 import { INCOGNITO_COMPOSER_PLACEHOLDER, useIncognitoSupport } from '../lib/incognitoList'
 import { onIncognitoGone } from '../lib/incognitoIds'
+import { turnIncognitoOff } from '../lib/incognitoDrafts'
 import { addTargets, draftProjectPlaces, HERE } from '../lib/addToMachine'
 import { groupProjects, newThreadCheckout, withProjectReplyOrigin } from '../lib/projectGroups'
 import { AddToMachineDialog } from './AddToMachineDialog'
@@ -631,9 +632,9 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   // Attached images are made ready as they are attached: their chips say how each goes, and Send uses what was prepared.
   const preparation = useAttachmentPreparation(attachedFiles, Boolean(remoteNode))
   // Every inline image also goes as its file: a pasted one is written now, so the send does not wait for it. A thread
-  // on another computer gets its images inline only. A new chat with Incognito on keeps its pastes in memory until its
-  // send, which makes the chat and moves them into its folder: nothing of it waits on disk to outlive a reload or a crash.
-  const stagesAhead = !remoteNode && !(newChat && chatIncognito)
+  // on another computer gets its images inline only. An incognito chat, started or not, keeps its pastes in memory until
+  // a send writes them (a new chat's move into its folder once made): nothing unsent waits on disk to outlive a reload.
+  const stagesAhead = !remoteNode && !chatIncognito
   useEffect(() => { if (stagesAhead) prestageImages(attachedFiles, activeThreadId) }, [attachedFiles, activeThreadId, stagesAhead])
   const setVoiceMessages = useCallback(
     (update: VoiceMessage[] | ((prev: VoiceMessage[]) => VoiceMessage[])) => {
@@ -3129,7 +3130,10 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
             device={composerDevice}
             checkouts={checkoutChoices}
             onChange={pickDraftProject}
-            {...(offersIncognito ? { onIncognitoChange: (on: boolean) => setComposerWorkspaceDraft(activeThreadId, workspaceWithIncognito(workspace, on)) } : {})}
+            {...(offersIncognito ? {
+              // Off: what the draft held under Incognito goes first (`turnIncognitoOff`), never kept as an ordinary draft's.
+              onIncognitoChange: (on: boolean) => (on ? setComposerWorkspaceDraft(activeThreadId, workspaceWithIncognito(workspace, true)) : void turnIncognitoOff(activeThreadId))
+            } : {})}
             onExpiryChange={(ms, stopsRun) => setComposerWorkspaceDraft(activeThreadId, workspaceWithExpiry(workspace, ms, stopsRun))}
           />
         )}
