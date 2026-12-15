@@ -480,7 +480,9 @@ export class AppChannel {
         // A Pair with IP join's error names its flow and, for a code that did not pass, the tries left.
         const more = {
           ...(typeof message.attempts_left === 'number' ? { attemptsLeft: message.attempts_left } : {}),
-          ...(typeof message.flow === 'string' ? { flow: message.flow } : {})
+          ...(typeof message.flow === 'string' ? { flow: message.flow } : {}),
+          // A failure on this computer (`error: "local"`) names what failed, such as `plus_key_create`.
+          ...(typeof message.local === 'string' ? { local: message.local } : {})
         }
         waiting.reject(helperError(message.error, reason, why, more))
       } else {

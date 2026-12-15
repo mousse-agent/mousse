@@ -2,6 +2,7 @@ import { REMOTE_UPDATE_APP_METHODS, REMOTE_UPDATE_ERRORS, REMOTE_UPDATE_EVENT, t
 import { DomainRpcError, domainObject, type DomainHandlerRegistry } from '../protocol/domainRegistry'
 import type { HandlerContext } from '../protocol/handlers'
 import type { AppProgress, RemoteUpdates } from './remoteUpdates'
+import type { ProtocolEventType } from '../protocol/types'
 
 const JOB = /^[0-9A-Za-z-]{1,64}$/
 
@@ -33,7 +34,7 @@ function progressOf(p: Record<string, unknown>): AppProgress {
 export function registerRemoteUpdateMethods(
   registry: DomainHandlerRegistry,
   hub: RemoteUpdates,
-  opts: { emit: (type: string, data: unknown) => void; activeTurns: () => number }
+  opts: { emit: (type: ProtocolEventType, data: unknown) => void; activeTurns: () => number }
 ): void {
   hub.activeTurns = opts.activeTurns
   hub.notify = () => opts.emit(REMOTE_UPDATE_EVENT, {})
@@ -41,7 +42,7 @@ export function registerRemoteUpdateMethods(
   registry.onConnectionClosed((connection) => hub.detach(connection))
   const empty = (params: unknown) => domainObject(params ?? {}, [])
   registry.register({
-    method: REMOTE_UPDATE_APP_METHODS.attach,
+    method: REMOTE_UPDATE_APP_METHODS.attach, refs: 'none',
     scope: 'installation',
     validate: empty,
     handle: (ctx) => {
@@ -49,7 +50,7 @@ export function registerRemoteUpdateMethods(
     }
   })
   registry.register({
-    method: REMOTE_UPDATE_APP_METHODS.job,
+    method: REMOTE_UPDATE_APP_METHODS.job, refs: 'none',
     scope: 'installation',
     validate: empty,
     handle: (ctx) => {
@@ -58,7 +59,7 @@ export function registerRemoteUpdateMethods(
     }
   })
   registry.register({
-    method: REMOTE_UPDATE_APP_METHODS.progress,
+    method: REMOTE_UPDATE_APP_METHODS.progress, refs: 'none',
     scope: 'installation',
     validate: (params) => {
       const p = jobParam(params, ['phase', 'percent', 'error'])
@@ -67,13 +68,13 @@ export function registerRemoteUpdateMethods(
     handle: (ctx, input) => ({ job: hub.progress(appConnection(ctx).id, input.job, input.report) })
   })
   registry.register({
-    method: REMOTE_UPDATE_APP_METHODS.begin,
+    method: REMOTE_UPDATE_APP_METHODS.begin, refs: 'none',
     scope: 'installation',
     validate: (params) => ({ job: jobParam(params).job }),
     handle: (ctx, input) => hub.begin(appConnection(ctx).id, input.job)
   })
   registry.register({
-    method: REMOTE_UPDATE_APP_METHODS.turns,
+    method: REMOTE_UPDATE_APP_METHODS.turns, refs: 'none',
     scope: 'installation',
     validate: empty,
     handle: (ctx) => {
@@ -82,7 +83,7 @@ export function registerRemoteUpdateMethods(
     }
   })
   registry.register({
-    method: REMOTE_UPDATE_APP_METHODS.cancel,
+    method: REMOTE_UPDATE_APP_METHODS.cancel, refs: 'none',
     scope: 'installation',
     validate: (params) => {
       const p = jobParam(params, ['error'])

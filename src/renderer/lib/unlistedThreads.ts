@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import type { Thread } from '../../shared/types'
 import { useAppStore } from '../stores/appStore'
+import { useComputersStore } from './computers'
 
 /**
  * A thread a link names that this window does not list, read from the service that runs it (`threads.get`, routed to
@@ -55,4 +56,45 @@ export function useUnlistedThread(threadId: string, ask: boolean): UnlistedThrea
   }, [threadId, ask, profileId])
   if (!ask) return null
   return read?.threadId === threadId && read.profileId === profileId ? read.state : { kind: 'checking' }
+}
+
+/** Resolutions under way, by profile and reference: chips naming the same reference share one while it runs. */
+const resolving = new Map<string, Promise<string | null>>()
+
+/** The id this window reads a reference's thread by (`refs.openThread`), or null when it can't be opened from here. */
+function resolveThreadRef(ref: string): Promise<string | null> {
+  const key = `${useAppStore.getState().profileId}\u0000${ref}`
+  const running = resolving.get(key)
+  if (running) return running
+  const answer = window.mousse.platformRequest
+    .request<{ threadId?: unknown }>('refs.openThread', { ref })
+    .then((opening) => (typeof opening?.threadId === 'string' ? opening.threadId : null), () => null)
+    .finally(() => { if (resolving.get(key) === answer) resolving.delete(key) })
+  resolving.set(key, answer)
+  return answer
+}
+
+/**
+ * The id a link's thread is read by in this window: a reference (`cmp_<computer>:<id>`, `isRef`) becomes its thread's
+ * id here, or `<pairing>:<id>` for one on another computer, as `refs.openThread` resolves it. Anything else, and a
+ * reference until it resolves or when it can't, comes back as it is; a click says why it can't be opened.
+ */
+export function useThreadRefTarget(linked: string, isRef: boolean): string {
+  const profileId = useAppStore((state) => state.profileId)
+  // The user's computers as last read: a reference that could not be opened is asked again once they change (a computer
+  // paired since, or one that came online), so its chip finds the thread.
+  const computers = useComputersStore((state) => state.listed)
+  const statuses = useComputersStore((state) => state.statuses)
+  const [read, setRead] = useState<{ profileId: string; linked: string; threadId: string | null } | null>(null)
+  const failed = read?.linked === linked && read.profileId === profileId && read.threadId === null
+  useEffect(() => {
+    if (!isRef) return
+    let live = true
+    void resolveThreadRef(linked).then((threadId) => { if (live) setRead({ profileId, linked, threadId }) })
+    return () => { live = false }
+    // `computers` asks again only for a reference that failed; an opened one keeps its answer.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [linked, isRef, profileId, failed ? computers : undefined, failed ? statuses : undefined])
+  if (!isRef || read?.linked !== linked || read.profileId !== profileId) return linked
+  return read.threadId ?? linked
 }

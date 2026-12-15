@@ -4,13 +4,10 @@ import { join } from 'node:path'
 import { createHash } from 'node:crypto'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { NetService } from '../../../src/mms/net/NetService'
-import type { HostedNetHost } from '../../../src/mms/net/hosted'
-import { HostedNetController } from '../../../src/mms/net/plus/HostedNetController'
 import type { NodeInviteInput } from '../../../src/mms/net/enrollment/service'
 import { FileKeyStore, NetIdentityService } from '../../../src/mms/net/identity'
 import { NetDatabase } from '../../../src/mms/net/store/database'
 import { SqliteNodePolicy } from '../../../src/mms/net/store/nodePolicy'
-import { validateIdentityDocument } from '../../../src/mms/net/plus/wire/crypto'
 import { encodeEnvelope, parseProtocolJson } from '../../../src/mms/net/sync/codec'
 import { systemClock } from '../../../src/mms/net/clock'
 import type { Clock, StreamAuthority } from '../../../src/mms/net/contracts'
@@ -82,7 +79,7 @@ describe('which devices work on threads', () => {
     const laptop = await join(await inviteText(a), 'laptop')
     expect((await device(laptop.node)).caps).toEqual([...COMPUTER_NODE_CAPABILITIES])
 
-    // A Mousse ID approval carries the kind of the request.
+    // An approved request carries the kind of the request.
     const phone = await join(
       a.runtime().enrollment.issueNodeInvite({ name: 'pocket', kind: 'phone' }).text,
       'pocket'
@@ -109,35 +106,7 @@ describe('which devices work on threads', () => {
 
   it('records a device added with Add phone as a phone, so it can never be given settings', async () => {
     const { a, join, device } = await authority()
-    let text = ''
-    const controller = new HostedNetController({
-      clock: { now: () => Date.now() },
-      signal: new AbortController().signal,
-      loadedRuntime: () => undefined,
-      requireEnrolled: () => ({}),
-      closed: () => false,
-      enabled: () => true,
-      featureEnabled: () => true,
-      serial: (work: () => Promise<unknown>) => work(),
-      emit: () => undefined,
-      fail: () => undefined,
-      // The real invite path of the authority, as the hosted flow reaches it.
-      issueRendezvousInvite: async (input: NodeInviteInput) => {
-        const issued = a.runtime().enrollment.issueNodeInvite(input)
-        text = issued.text
-        return issued
-      },
-      revokeUnsentInvite: () => undefined
-    } as unknown as HostedNetHost)
-    ;(controller as unknown as Record<string, unknown>).hostedProfile = {
-      status: () => ({ connected: true }),
-      enrollmentOffer: async () => ({
-        id: 'offer-1',
-        apiOrigin: 'https://id.example',
-        expiresAt: Date.now() + 60_000
-      })
-    }
-    await controller.request('net.plus.enrollment.offer', { name: 'Pocket' })
+    const text = a.runtime().enrollment.issueNodeInvite({ name: 'Pocket', kind: 'phone' }).text
     expect(text).toMatch(/^mj1_/)
     const phone = await join(text, 'Pocket')
     const row = await device(phone.node)
@@ -231,7 +200,7 @@ describe('which devices work on threads', () => {
     expect((await device(named.node)).caps).toEqual(['read', 'chat', 'write'])
   }, 60_000)
 
-  it('re-signs a delegation with settings, and an older validator still accepts it', async () => {
+  it('re-signs a delegation with settings', async () => {
     const { a, join, device } = await authority()
     const phone = await join(
       a.runtime().enrollment.issueNodeInvite({ name: 'pocket', kind: 'phone' }).text,
@@ -251,14 +220,11 @@ describe('which devices work on threads', () => {
     expect(granted.keyEpoch).toBe(before.keyEpoch)
     expect(granted.expiresAt).toBe(before.expiresAt)
 
-    // The document an older peer or the hosted relay reads has a name from its closed list.
     const identity = a.runtime().identity
     const root = identity.pinnedRootKey(identity.self()!.user)!
     const roster = identity.verifySigned<Roster>(identity.roster()!, root)
-    validateIdentityDocument(roster, 'roster')
     for (const row of roster.nodes) {
       const payload = parseProtocolJson(Buffer.from(row.payload, 'base64url')) as NodeDelegation
-      validateIdentityDocument(payload, 'nodeDelegation')
       if (payload.subject === laptop.node) expect(payload.caps).toContain('settings')
     }
 

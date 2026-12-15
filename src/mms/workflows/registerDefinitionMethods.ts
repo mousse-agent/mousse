@@ -12,6 +12,7 @@ import { domainObject, DomainHandlerRegistry, DomainRpcError } from '../protocol
 import { compileWorkflow } from './compiler/compileWorkflow'
 import { checkBundleRelativePath } from './pathSafety'
 import { WorkflowRegistry, type WorkflowRecordSnapshot } from './registry/WorkflowRegistry'
+import { KEYS } from '../../shared/bridge/refDeclarations'
 
 type Params = Record<string, unknown>
 const fields: Record<WorkflowDefinitionMethod, readonly string[]> = {
@@ -107,7 +108,7 @@ function renamed(bundle: WorkflowBundle): WorkflowBundle {
 /** Services are selected from the admitted connection, never by paths in the request. */
 export function registerWorkflowDefinitionMethods(domains: DomainHandlerRegistry, registryForProfile: (profileId: string) => WorkflowRegistry | Promise<WorkflowRegistry>): void {
   for (const method of WORKFLOW_DEFINITION_METHODS) domains.register({
-    method, scope: 'profile', capability: WORKFLOW_DEFINITIONS_CAPABILITY, requiredCapabilities: [WORKFLOW_DEFINITIONS_CAPABILITY],
+    method, refs: KEYS, scope: 'profile', capability: WORKFLOW_DEFINITIONS_CAPABILITY, requiredCapabilities: [WORKFLOW_DEFINITIONS_CAPABILITY],
     validate: (value) => validate(method, value),
     async handle(_context, p, binding) {
       const registry = await registryForProfile(binding!.profileId)

@@ -105,6 +105,11 @@ export const NET_ERRORS = {
     retryable: false,
     message: 'The key store is locked.'
   },
+  identity_unsaved: {
+    category: 'unavailable',
+    retryable: true,
+    message: 'This computer’s new id could not be saved. Try again.'
+  },
   keystore_missing: {
     category: 'unavailable',
     retryable: false,

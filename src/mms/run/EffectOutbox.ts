@@ -1,5 +1,6 @@
 import { fail } from './db/RunStoreError'
 import { stableStringify } from './json'
+import { eventsPass, rowsPass, runForgetPasses, type Blank, type ForgetRun } from './forgetInBatches'
 import type { RunStore } from './RunStore'
 import { str, type Row } from './db/rows'
 import {
@@ -337,6 +338,23 @@ export class EffectOutbox {
     }
   }
 
+  /**
+   * Blanks what the thread's effects carry (a message's text, a steer, an answer, a title's prompt), in their rows and then
+   * in the `effect.status` events that repeat them: the thread was deleted for good. The ids a run's records are read by
+   * stay (`forgottenPayload`). A later write of one of them copies the blank, since every write reads the row first. It
+   * goes in small batches with a turn for the rest of the service between them (`runForgetPasses`). Again is harmless;
+   * resolves to how many rows changed.
+   */
+  async forgetThread(threadId: string, run: ForgetRun = {}): Promise<number> {
+    const ids = this.db.statement('SELECT effect_id FROM effects WHERE thread_id = ? ORDER BY rowid').all(threadId).map((row) => String(row.effect_id))
+    const blank: Blank = (payload) => (isForgotten(payload) ? undefined : forgottenPayload(payload))
+    return runForgetPasses(this.db, [
+      rowsPass(this.db, 'effects', 'effect_id', 'payload', ids, blank),
+      // An event that cannot be read keeps its place in the log, with nothing in it.
+      eventsPass(this.db, threadId, 'effect.status', 'payload', blank, { unreadable: 'blank' })
+    ], run)
+  }
+
   /** Oldest first. */
   listForRun(runId: string): EffectRecord[] {
     return this.db
@@ -541,6 +559,27 @@ export class EffectOutbox {
     return effect
   }
 }
+
+/**
+ * The fields of an effect's payload a forgotten one keeps (`EffectOutbox.forgetThread`): ids that say which run, task,
+ * queued message or notices it was for, never what anyone wrote. A wake's code reads `inboxIds` as a list.
+ */
+const FORGOTTEN_KEEPS = ['kind', 'runId', 'threadId', 'delegationId', 'queueItemId', 'inboxIds'] as const
+
+function forgottenPayload(payload: unknown): Record<string, unknown> {
+  const kept: Record<string, unknown> = { forgotten: true }
+  if (payload && typeof payload === 'object' && !Array.isArray(payload)) {
+    for (const key of FORGOTTEN_KEEPS) {
+      const value = (payload as Record<string, unknown>)[key]
+      if (typeof value === 'string' || (Array.isArray(value) && value.every((id) => typeof id === 'string'))) kept[key] = value
+    }
+  }
+  return kept
+}
+
+const isForgotten = (payload: unknown): boolean =>
+  Boolean(payload) && typeof payload === 'object' && (payload as { forgotten?: unknown }).forgotten === true
+  && Object.keys(payload as object).every((key) => key === 'forgotten' || (FORGOTTEN_KEEPS as readonly string[]).includes(key))
 
 export function toEffect
 (row: Row): EffectRecord {

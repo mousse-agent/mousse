@@ -1,3 +1,5 @@
+> Historical: Mousse ID was removed. This note describes it as it was; Mousse Plus replaces it.
+
 # P02/P04 profile backend qualification
 
 Branch: `feat/platform-profiles`

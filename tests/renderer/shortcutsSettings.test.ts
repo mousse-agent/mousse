@@ -39,7 +39,7 @@ it('lists every group with the default shortcuts and no reset buttons', () => {
 it('keeps desktop overrides out of Shortcuts and Settings search', () => {
   expect(render({ 'pill.quickChat': 'Ctrl+N' })).toEqual(render({}))
   const pages: SettingsSearchPage[] = [{ id: 'shortcuts', label: 'Shortcuts', keywords: [] }]
-  expect(searchSettings('show or hide the pill', pages, searchIndex(true))).toEqual([])
+  expect(searchSettings('show or hide the pill', pages, searchIndex())).toEqual([])
 })
 
 it('shows a custom shortcut with a badge and a reset, and a shortcut another command shadows', () => {
@@ -118,15 +118,15 @@ it('finds shortcuts from the settings search and lands on the Shortcuts page wit
     { id: 'appearance', label: 'Appearance', keywords: [] },
     { id: 'shortcuts', label: 'Shortcuts', keywords: ['keyboard'] }
   ]
-  const first = (query: string) => searchSettings(query, pages, searchIndex(true))[0]
+  const first = (query: string) => searchSettings(query, pages, searchIndex())[0]
   expect(first('steer')).toEqual({ title: 'Steer the running reply', section: 'shortcuts', anchor: 'shortcuts-composer-steer', filter: 'Steer the running reply' })
   expect(first('send mode')).toMatchObject({ title: 'Switch send mode', section: 'shortcuts', filter: 'Switch send mode' })
   expect(first('back')).toMatchObject({ title: 'Back', section: 'shortcuts', anchor: 'shortcuts-thread-back', filter: 'Back' })
   expect(first('forward')).toMatchObject({ title: 'Forward', section: 'shortcuts', filter: 'Forward' })
   expect(first('stop')).toMatchObject({ title: 'Stop run', section: 'shortcuts', filter: 'Stop run' })
-  expect(searchSettings('queue', pages, searchIndex(true)).map((result) => result.title)).toEqual(expect.arrayContaining(['Steer the running reply', 'Switch send mode']))
+  expect(searchSettings('queue', pages, searchIndex()).map((result) => result.title)).toEqual(expect.arrayContaining(['Steer the running reply', 'Switch send mode']))
   // Every shortcut has its own anchor, and its filled-in filter shows the row it lands on.
-  const anchors = searchIndex(true).map((entry) => entry.anchor)
+  const anchors = searchIndex().map((entry) => entry.anchor)
   expect(new Set(anchors).size).toBe(anchors.length)
   for (const entry of SHORTCUT_SEARCH_INDEX) {
     expect(entry.anchor).toMatch(/^[a-z][a-z0-9-]*$/)

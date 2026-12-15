@@ -229,7 +229,7 @@ export class BridgeProfileService {
     dropRemoved()
     const offRoster = rt.identity.onRosterChanged(() => dropRemoved())
     const offPeers = this.peers.onChange(() => dropRemoved())
-    // A phone given bot access in Settings → Devices, or joining through Mousse ID with it on, is put on every bot.
+    // A phone given bot access in Settings → Devices, or joining the account with it on, is put on every bot.
     const offers = services.phoneBotOffers
     // On a computer that is not the authority, what the authority last told it each device is.
     const phones = (): NodeId[] | undefined => accountPhones(rt.identity, (node) => net.recordedNodeKind(node))

@@ -18,6 +18,7 @@ import { validateUpdateThere, type UpdateThereParams } from '../updates/askUpdat
 import { AppError } from '../../shared/errors'
 import { isPermissionMode } from '../../shared/permissionMode'
 import { DomainHandlerRegistry, DomainRpcError, domainObject } from '../protocol/domainRegistry'
+import { KEYS } from '../../shared/bridge/refDeclarations'
 
 export interface NetLocalService {
   request(method: NetLocalMethod, params: Record<string, unknown>): unknown | Promise<unknown>
@@ -39,21 +40,6 @@ export interface NetBridgeRoutes {
   }
 }
 const keys: Record<NetLocalMethod, readonly string[]> = {
-  'net.plus.discover': ['apiOrigin'],
-  'net.plus.login.begin': ['configuration', 'deviceName', 'bindRoot'],
-  'net.plus.login.finish': ['id'],
-  'net.plus.configure': ['configuration'],
-  'net.plus.renew': [],
-  'net.plus.allow': ['node', 'ttlMs', 'revoke'],
-  'net.plus.status': [],
-  'net.plus.bind': ['configuration', 'accountToken'],
-  'net.plus.connect': ['accountToken'],
-  'net.plus.disconnect': [],
-  'net.plus.login.cancel': [],
-  'net.plus.enrollment.requests': [],
-  'net.plus.enrollment.approve': ['id'],
-  'net.plus.enrollment.deny': ['id'],
-  'net.plus.enrollment.offer': ['name'],
   'net.transport.list': [],
   'net.transport.configure': ['id', 'enabled', 'settings'],
   'net.transport.action.describe': ['id', 'action', 'settings'],
@@ -96,6 +82,7 @@ const keys: Record<NetLocalMethod, readonly string[]> = {
   'net.join.abandon': [],
   'net.startOver.check': [],
   'net.startOver': [],
+  'net.computer.reset': [],
   'net.link.make': ['name', 'passphrase'],
   'net.link.check': ['link'],
   'net.link.paste': ['link', 'name', 'passphrase', 'startOver'],
@@ -161,63 +148,6 @@ function validateSsh(method: NetLocalMethod, params: Record<string, unknown>): v
 
 function validate(method: NetLocalMethod, value: unknown): Record<string, unknown> {
   const params = domainObject(value ?? {}, ['profileId', ...keys[method]])
-  if (
-    method === 'net.plus.discover' &&
-    (typeof params.apiOrigin !== 'string' || params.apiOrigin.length > 4096)
-  )
-    throw new DomainRpcError('invalid_params', 'A bounded hosted account origin is required')
-  if (
-    method === 'net.plus.login.begin' &&
-    (typeof params.deviceName !== 'string' ||
-      !params.deviceName.length ||
-      params.deviceName.length > 64 ||
-      typeof params.bindRoot !== 'boolean')
-  )
-    throw new DomainRpcError(
-      'invalid_params',
-      'A device name and explicit binding selection are required'
-    )
-  if (
-    method === 'net.plus.login.finish' &&
-    (typeof params.id !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(params.id))
-  )
-    throw new DomainRpcError('invalid_params', 'A pending login identity is required')
-  if (
-    ['net.plus.enrollment.approve', 'net.plus.enrollment.deny'].includes(method) &&
-    (typeof params.id !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(params.id))
-  )
-    throw new DomainRpcError('invalid_params', 'An enrollment request identity is required')
-  if (
-    ['net.plus.login.begin', 'net.plus.configure'].includes(method) &&
-    (!params.configuration ||
-      typeof params.configuration !== 'object' ||
-      Array.isArray(params.configuration))
-  )
-    throw new DomainRpcError('invalid_params', 'A hosted configuration is required')
-  if (
-    method === 'net.plus.allow' &&
-    (!isId('node', params.node) ||
-      !Number.isSafeInteger(params.ttlMs) ||
-      Number(params.ttlMs) < 1 ||
-      Number(params.ttlMs) > 86400000 ||
-      (params.revoke !== undefined && typeof params.revoke !== 'boolean'))
-  )
-    throw new DomainRpcError('invalid_params', 'A node and bounded route permission are required')
-  if (
-    ['net.plus.bind', 'net.plus.connect'].includes(method) &&
-    (typeof params.accountToken !== 'string' ||
-      !params.accountToken.length ||
-      params.accountToken.length > 16384 ||
-      /[\r\n]/.test(params.accountToken))
-  )
-    throw new DomainRpcError('invalid_params', 'A bounded account credential is required')
-  if (
-    method === 'net.plus.bind' &&
-    (!params.configuration ||
-      typeof params.configuration !== 'object' ||
-      Array.isArray(params.configuration))
-  )
-    throw new DomainRpcError('invalid_params', 'A hosted configuration is required')
   if (
     ['net.unlock', 'net.recovery.export', 'net.recovery.import'].includes(method) &&
     params.passphrase === undefined
@@ -441,7 +371,7 @@ export function registerEditorTunnelMethods(
   // A connection's tunnels also end with its lifetime signal, which aborts when its profile binding changes.
   for (const method of EDITOR_TUNNEL_LOCAL_METHODS)
     registry.register({
-      method,
+      method, refs: KEYS,
       scope: 'profile',
       capability: NET_LOCAL_CAPABILITY,
       requiredCapabilities: [NET_LOCAL_CAPABILITY],
@@ -495,9 +425,7 @@ const DETAILED_METHODS: ReadonlySet<NetLocalMethod> = new Set([
   'net.join.retry',
   'net.startOver',
   'net.link.make',
-  'net.link.paste',
-  // Why Mousse ID refused a sign-in: the account keeps one devices list (`account_network`).
-  'net.plus.login.finish'
+  'net.link.paste'
 ])
 function publicError(code: keyof typeof NET_ERRORS, cause?: unknown, details?: unknown): AppError {
   const entry = NET_ERRORS[code]
@@ -520,7 +448,7 @@ export function registerNetMethods(
 ): void {
   for (const method of NET_LOCAL_METHODS)
     registry.register({
-      method,
+      method, refs: KEYS,
       scope: 'profile',
       capability: NET_LOCAL_CAPABILITY,
       requiredCapabilities: [NET_LOCAL_CAPABILITY],

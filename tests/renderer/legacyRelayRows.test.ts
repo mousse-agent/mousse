@@ -15,7 +15,7 @@ import type { LegacyNet } from '../../src/renderer/components/netEngine/legacyRo
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
-const HOSTED = 'wss://api.mousse.work/v1/net/relay'
+const SAVED = 'wss://relay.example/net'
 const manifest = (id: string) => ({ id, kind: 'transport', displayName: id }) as unknown as TransportManifest
 
 /** The relay rows as a profile shows them: each relay's saved settings and whether it is on now. */
@@ -82,18 +82,6 @@ afterEach(() => {
 })
 
 describe('a relay row switch', () => {
-  it('turns the Mousse relay on with its saved address and priority', async () => {
-    await mount(legacyNet([{ id: 'plus-relay', on: false, saved: { address: HOSTED, priority: 5 } }]))
-    await flip('Mousse relay')
-    expect(refusals).toEqual([])
-    expect(sent).toHaveLength(1)
-    expect(sent[0]!.params).toMatchObject({
-      id: 'plus-relay',
-      enabled: true,
-      settings: { address: HOSTED, priority: 5 }
-    })
-  })
-
   it('turns the relay for older devices on with its saved address and priority', async () => {
     await mount(legacyNet([{ id: 'relay', on: false, saved: { address: 'wss://relay.example/net', priority: 5 } }]))
     await flip('Relay for older devices')
@@ -106,16 +94,17 @@ describe('a relay row switch', () => {
   })
 
   // Off carries no settings: the daemon keeps the saved row (address and priority) as it is.
-  it.each(['plus-relay', 'relay'])('turns %s off leaving its saved settings to the daemon', async (id) => {
-    await mount(legacyNet([{ id, on: true, saved: { address: HOSTED, priority: 5 } }]))
-    await flip(id === 'plus-relay' ? 'Mousse relay' : 'Relay for older devices')
+  it('turns the relay off leaving its saved settings to the daemon', async () => {
+    const id = 'relay'
+    await mount(legacyNet([{ id, on: true, saved: { address: SAVED, priority: 5 } }]))
+    await flip('Relay for older devices')
     expect(refusals).toEqual([])
     expect(sent[0]!.params).toMatchObject({ id, enabled: false })
     expect(sent[0]!.params).not.toHaveProperty('settings')
   })
 
   it('the daemon refuses an enable without settings, the request the switch used to send', async () => {
-    await run('net.transport.configure', { id: 'plus-relay', enabled: true })
+    await run('net.transport.configure', { id: 'relay', enabled: true })
     expect(sent).toEqual([])
     expect(refusals).toHaveLength(1)
   })

@@ -72,7 +72,6 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
   { title: 'File with gh', section: 'general', anchor: 'general-report-with-gh', keywords: ['error reports', 'bug report', 'github account', 'anonymous'] },
   { title: 'Your reports', section: 'general', anchor: 'general-your-reports', keywords: ['error reports', 'bug reports', 'revoke', 'filed issues'] },
 
-  { title: 'Mousse ID', section: 'connections', anchor: 'account-mousse-id', keywords: ['sign in', 'login'] },
   { title: 'Let a device in', section: 'connections', anchor: 'let-device-in', keywords: ['add a phone', 'phones', 'mobile', 'pair'] },
   { title: 'Activity', section: 'activity', anchor: 'account-activity', keywords: ['heatmap', 'line edits'] },
   { title: 'Token usage', section: 'activity', anchor: 'account-token-usage', keywords: ['tokens'] },
@@ -158,7 +157,8 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
   { title: 'Let my other devices work here', section: 'this-computer', anchor: 'devices-inbound', keywords: ['remote', 'sharing', 'computers', "let my other devices work on this device's threads"] },
   { title: 'Unlock to reach older devices', section: 'connections', anchor: 'devices-passphrase', keywords: ['unlock', 'passphrase', 'network keys'], needs: { anchor: 'devices-list', reason: 'Appears only while the passphrase is needed after a restart.' } },
   { title: 'Your devices', section: 'connections', anchor: 'devices-list', keywords: ['networking', 'network', 'pair', 'add device', 'my devices', 'use another computer', 'let a device in', 'scan', 'link', 'ssh', 'qr', 'code', 'access', 'phone', 'computers', 'both ways', 'bots', 'bots on this computer', 'personal bots'] },
-  { title: 'Mousse Plus', section: 'connections', anchor: 'account-mousse-plus', keywords: ['plus', 'relay', 'sign in', 'login', 'account', 'email', 'google', 'hosts'] },
+  { title: 'Mousse ID', section: 'connections', anchor: 'account-mousse-plus', keywords: ['mousse plus', 'plus', 'free', 'plan', 'relay', 'sign in', 'login', 'account', 'email', 'google', 'hosts'] },
+  { title: 'Phones on your account', section: 'connections', anchor: 'devices-account-phones', keywords: ['phone', 'phones', 'mobile', 'account', 'mousse id', 'signed in'], needs: { anchor: 'account-mousse-plus', reason: 'Appears only while signed in to Mousse ID with account access on.' } },
   { title: 'Your own relay', section: 'this-computer', anchor: 'devices-own-relay', keywords: ['self-hosted relay', 'relay', 'mousse-relay'] },
   { title: 'Reach this computer', section: 'this-computer', anchor: 'devices-engine-reach', keywords: ['same network', 'wi-fi', 'lan', 'tailscale', 'port forward', 'tunnel', 'relay', 'internet'] },
   { title: 'Let my editor reach my other devices', section: 'connections', anchor: 'devices-editors', keywords: ['editors', 'ssh', 'computers'] },
@@ -174,7 +174,6 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
   { title: STORAGE_RULE_COPY.merged.title, section: 'storage', anchor: 'storage-merged', keywords: ['cleanup'] },
   { title: STORAGE_RULE_COPY.captures.title, section: 'storage', anchor: 'storage-captures', keywords: ['browser data', 'screenshots'] },
 
-  { title: 'Mousse ID (legacy)', section: 'labs', anchor: 'labs-plus-legacy', keywords: ['mousse id', 'mousse plus', 'account', 'relay', 'hosted relay', 'phone', 'networking', 'experimental'] },
   { title: 'Performance', section: 'labs', anchor: 'labs-hybrid-bot-faces', keywords: ['bots', 'bot faces', 'gpu', '2d', 'hybrid', 'rendering', 'experimental'] },
   { title: 'Sidebar animations', section: 'labs', anchor: 'labs-sidebar-animations', keywords: ['performance', 'gpu', 'motion', 'threads'] },
   { title: 'New chat animations', section: 'labs', anchor: 'labs-new-chat-animations', keywords: ['performance', 'gpu', 'motion', 'logo', 'wave'] },
@@ -183,7 +182,7 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
   { title: 'Memory', section: 'labs', anchor: 'labs-profiler-memory', keywords: ['ram', 'diagnostics', 'report', 'leak', 'processes'], needs: { anchor: 'labs-profiler', reason: 'This appears once the profiler is on.' } },
   { title: 'Memory notices', section: 'labs', anchor: 'labs-memory-notices', keywords: ['ram', 'diagnostics', 'notification'], needs: { anchor: 'labs-profiler', reason: 'This appears once the profiler is on.' } },
   { title: 'Heap snapshot', section: 'labs', anchor: 'labs-heap-snapshot', keywords: ['memory', 'diagnostics'], needs: { anchor: 'labs-profiler', reason: 'This appears once the profiler is on.' } },
-  { title: 'Mousse Plus address', section: 'labs', anchor: 'labs-plus-address', keywords: ['mousse plus', 'plus server', 'url', 'testing', 'networking', 'experimental'] }
+  { title: 'Mousse ID address', section: 'labs', anchor: 'labs-plus-address', keywords: ['mousse plus', 'plus server', 'url', 'testing', 'networking', 'experimental'] }
 ]
 
 /**
@@ -201,9 +200,6 @@ function builtInToolEntries(): SettingsSearchEntry[] {
   })
 }
 
-/** Settings that exist only when this build has the Mousse ID service. */
-export const MOUSSE_ID_ANCHORS: readonly string[] = ['account-mousse-id']
-
 /**
  * Every shortcut, built from the command table: found by its row name, its command's title and words,
  * and its group. It lands on its row with the Shortcuts filter set to that name.
@@ -216,10 +212,9 @@ export const SHORTCUT_SEARCH_INDEX: readonly SettingsSearchEntry[] = COMMANDS_IN
   filter: shortcutRowTitle(command.id)
 }))
 
-/** The settings the search offers: Mousse ID rows only when this build has the service, then the shortcuts. */
-export function searchIndex(mousseIdAvailable: boolean): readonly SettingsSearchEntry[] {
-  const settings = mousseIdAvailable ? SETTINGS_SEARCH_INDEX : SETTINGS_SEARCH_INDEX.filter((entry) => !MOUSSE_ID_ANCHORS.includes(entry.anchor))
-  return [...settings, ...SHORTCUT_SEARCH_INDEX]
+/** The settings the search offers, then the shortcuts. */
+export function searchIndex(): readonly SettingsSearchEntry[] {
+  return [...SETTINGS_SEARCH_INDEX, ...SHORTCUT_SEARCH_INDEX]
 }
 
 /**

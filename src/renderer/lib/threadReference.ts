@@ -1,5 +1,6 @@
 import { parseThreadLink, threadLink } from '../../shared/threadLink'
 import { isQualifiedId, qualifyId } from '../../shared/threadRef'
+import { parseRef } from '../../shared/ref'
 import { isLocalOnlyThread } from '../../shared/threadLineage'
 import { useAppStore } from '../stores/appStore'
 import { homeThreadId, threadIdOfHere } from './computers'
@@ -20,9 +21,17 @@ export function referenceIdOf(threadId: string, node?: string): string {
   return node ? qualifyId(node, threadId) : homeThreadId(threadId)
 }
 
-/** Puts the thread's reference on the clipboard. */
-export function copyThreadReference(threadId: string, node?: string): Promise<void> {
-  return navigator.clipboard.writeText(threadLink(referenceIdOf(threadId, node)))
+/**
+ * Puts the thread's link on the clipboard: `mousse://thread/cmp_<computer>:<id>`, which opens the same thread on every
+ * one of the owner's devices (`refs.threadLink`). A thread of a computer whose id isn't known yet, or a service that
+ * can't say, keeps the link as before.
+ */
+export async function copyThreadReference(threadId: string, node?: string): Promise<void> {
+  const windowId = isQualifiedId(threadId) || !node ? threadId : qualifyId(node, threadId)
+  const link = await window.mousse.platformRequest
+    .request<{ link?: unknown }>('refs.threadLink', { thread: windowId })
+    .then((answer) => (typeof answer?.link === 'string' && parseThreadLink(answer.link) ? answer.link : null), () => null)
+  return navigator.clipboard.writeText(link ?? threadLink(referenceIdOf(threadId, node)))
 }
 
 /** A thread link in text, its id checked by `parseThreadLink`. */
@@ -52,7 +61,8 @@ export function threadRefusal(linked: string, from: { privateThread: boolean }):
   const { threads } = useAppStore.getState()
   // A link copied here names this computer's thread with this computer's node: the same thread, the same rule.
   const threadId = threadIdOfHere(linked)
-  if (from.privateThread && isQualifiedId(threadId)) {
+  // A reference left as one names another computer (`threadIdOfHere` made one naming this computer its plain id).
+  if (from.privateThread && (isQualifiedId(threadId) || parseRef(threadId))) {
     return { full: 'A private thread can\u2019t reach threads on your other computers.', row: 'A private thread can\u2019t reach another computer' }
   }
   const listed = threads.find((thread) => thread.id === threadId)

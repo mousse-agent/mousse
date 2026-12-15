@@ -20,6 +20,7 @@ export const NET_ENGINE_LOCAL_METHODS = [
   'netEngine.address.add',
   'netEngine.plus.signIn',
   'netEngine.plus.cancel',
+  'netEngine.plus.code',
   'netEngine.plus.refresh',
   'netEngine.plus.signOut',
   'netEngine.removeEverywhere.plan',
@@ -63,6 +64,8 @@ export const NET_ENGINE_LOCAL_METHODS = [
   'netEngine.access.let',
   // A device cut off for its version: a window asks to be the one that shows its notice (pair-with-IP design §5)
   'netEngine.versionNotice.claim',
+  // A phone joined the Plus account: a window asks to be the one that shows its notice
+  'netEngine.accountPhoneNotice.claim',
   // This computer's network key was replaced: Dismiss on its one notice
   'netEngine.keyNotice.dismiss',
   // Pair with IP, joiner side (pair-with-IP design §4): an address and a code typed here, its Cancel, and the
@@ -539,7 +542,9 @@ export const ENGINE_FEATURES = [
   // An in-person link pairs with its host's short device id confirmed (`join {arrival: "link", confirmed}`).
   'confirmed-link',
   // Why a relayed path stays relayed (`path.direct`), and a connection's round trip (`conn.rtt {conn}` → `{ms}`).
-  'direct-status'
+  'direct-status',
+  // Account trust: client apps on this computer's Mousse Plus account (`account.status`, `account.devices`).
+  'account-access'
 ] as const
 export type EngineFeature = (typeof ENGINE_FEATURES)[number]
 
@@ -644,12 +649,21 @@ export interface NetEnginePlus {
   configured: boolean
   /** This computer is signed in to Plus. */
   linked: boolean
-  /** Sign-in in progress: the code to type on the Plus website, and where. */
-  link?: { userCode: string; verifyUrl: string; expiresAt: number }
+  /**
+   * Sign-in in progress: the code to type on the Plus website, and where; or, with `browserUrl`, the page that
+   * finishes it in the browser and hands the code back (a newer Plus), where the user types no code.
+   */
+  link?: { userCode: string; verifyUrl: string; expiresAt: number; browserUrl?: string }
+  /** The account email the last sign-in through the browser joined, when Plus named it. */
+  linkedAccount?: string
+  /** Plus refused the last code handed back for this sign-in (`plus.link` `code_rejected`). */
+  codeRejected?: boolean
   /** How the last sign-in ended: `approved`, `denied`, `expired`, `gone` (start again) or `unlinked`. */
   linkResult?: string
-  /** `active`, `past_due`, `cancelled` or `none`. */
+  /** The subscription's state: `active`, `past_due`, `cancelled` or `none`. The free plan is always `active`. */
   plan?: string
+  /** Which plan the account is on: `free`, or the id of a paid Plus plan. */
+  planId?: string
   periodEndsAt?: number
   /** When the allowances start again (Unix seconds). */
   usageResetsAt?: number
@@ -659,6 +673,30 @@ export interface NetEnginePlus {
   unreachableSince?: number
   /** The Plus relay, per class, while this computer uses one. */
   relay?: { interactive?: NetEngineRelayClass; bulk?: NetEngineRelayClass }
+}
+
+/**
+ * A client app (a phone) on this computer's Mousse Plus account, as the helper's last verified list named it
+ * (`account.devices`, kind `client`).
+ */
+export interface NetEngineAccountPhone {
+  /** The app's identity (hex). */
+  id: string
+  /** What the row calls it: from the platform until the app labels itself. */
+  name: string
+  /** `android`, `ios` or what the app said; empty when it said nothing. */
+  platform: string
+  /** When it was last connected here (ms since 1970); absent while the helper does not say. */
+  lastSeenAt?: number
+  /** It joined the account while this daemon ran (not on the first read after start). */
+  joinedAt?: number
+}
+
+/** Account trust as the helper sees it (`account.status`). */
+export interface NetEngineAccount {
+  /** `off`, `signed_out`, `unsupported`, `active`, `key_changed`, `error`, or a newer word. */
+  state: string
+  phones: NetEngineAccountPhone[]
 }
 
 /**
@@ -768,6 +806,11 @@ export interface NetEngineStatus {
   /** This computer as Let a device in shows it: its name and short device id, for a person to compare. */
   me?: { name: string; device: string }
   devices: NetEngineDevice[]
+  /**
+   * One computer id proven from two endpoints at once (a copied profile): the newer pairing (`refused`) is not used for
+   * it, and Devices says "Two computers say they are <name>". Start as a new computer on one of them fixes it.
+   */
+  computerConflicts?: Array<{ computer: string; name: string; holder?: string; refused: string; at: number }>
   /** Computers waiting for Yes or No. */
   approvals: NetEngineApproval[]
   /** Paired computers asking to use this one too (the other direction of a one-way pairing). */
@@ -780,6 +823,8 @@ export interface NetEngineStatus {
   scanIntervalMs?: number
   /** Mousse Plus, once the helper said. */
   plus?: NetEnginePlus
+  /** Phones on this computer's Mousse Plus account, when the helper has account access or says a state other than off. */
+  account?: NetEngineAccount
   /** The Plus address Labs → Advanced shows and sets (`netEngine.plusAddress {address}`). */
   plusAddress?: NetEnginePlusAddress
   /** "Remove on all my hosts": what was sent, and the questions waiting. */

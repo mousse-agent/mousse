@@ -20,6 +20,7 @@ import { DomainHandlerRegistry, DomainRpcError, domainObject } from '../protocol
 import type { HandlerContext } from '../protocol/handlers'
 import { BrowserAutomationError } from './automation/BrowserSessionManager'
 import type { MmsBrowserService } from './MmsBrowserService'
+import { KEYS } from '../../shared/bridge/refDeclarations'
 
 const policies = new ExecutionPolicyService()
 const ATTACH_FIELDS: Record<(typeof BROWSER_ATTACHMENT_METHODS)[number], readonly string[]> = {
@@ -148,7 +149,7 @@ export function registerBrowserMethods(
 
   for (const method of BROWSER_TAB_REQUEST_METHODS) {
     domains.register({
-      method,
+      method, refs: KEYS,
       scope: 'profile',
       capability: BROWSER_VIEWER_CAPABILITY,
       requiredCapabilities: [BROWSER_VIEWER_CAPABILITY],
@@ -172,7 +173,7 @@ export function registerBrowserMethods(
 
   // A window's main process: the window is alive, shown or not (`MmsBrowserService.windowPresence`).
   domains.register({
-    method: BROWSER_WINDOW_PRESENCE_METHOD,
+    method: BROWSER_WINDOW_PRESENCE_METHOD, refs: KEYS,
     scope: 'profile',
     capability: BROWSER_VIEWER_CAPABILITY,
     requiredCapabilities: [BROWSER_VIEWER_CAPABILITY],
@@ -194,7 +195,8 @@ export function registerBrowserMethods(
 
   for (const method of BROWSER_ATTACHMENT_METHODS) {
     domains.register({
-      method,
+      // A tab attached to a thread, or to a bot's home thread (`botHomeThreadId`).
+      method, refs: method === 'browser.attachments.register' ? { ...KEYS, params: { threads: ['botHomeThreadId'] } } : KEYS,
       scope: 'profile',
       capability: BROWSER_ATTACHED_V1_CAPABILITY,
       requiredCapabilities: [BROWSER_ATTACHED_V1_CAPABILITY],
@@ -254,7 +256,7 @@ export function registerBrowserMethods(
 
   for (const method of BROWSER_GUI_METHODS) {
     domains.register({
-      method,
+      method, refs: KEYS,
       scope: 'profile',
       capability: BROWSER_VIEWER_CAPABILITY,
       requiredCapabilities: [BROWSER_VIEWER_CAPABILITY],

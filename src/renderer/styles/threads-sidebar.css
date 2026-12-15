@@ -817,28 +817,36 @@ html[data-theme='high-contrast'] .threads-sidebar-thread.threads-sidebar-card.pr
 
 /* The open Working section and the list share the height (threadsSidebarSectionFocus.ts): the one in use, pointed at
    or holding the open thread, takes most of it, and the other shrinks to a faded peek of about one row, since it is not
-   what the person is working with. Only the Working section's cap moves; the list takes what is left. */
-.threads-sidebar[data-section-focus] .threads-sidebar-working {
+   what the person is working with. Only a Working section with more threads than it shows at rest takes part. Only the
+   Working section's cap moves; the list takes what is left. */
+/* The slides are set on the plain sections, not only on a focused sidebar, so they also run on the way back to rest. */
+.threads-sidebar-working {
   transition: max-height 0.28s ease;
 }
 
+/* Grown only as far as its rows end (useWorkingCrowded) or the list's peek begins (useWorkingPeek), so the slide
+   aims where it will stop and eases out there instead of hitting a limit mid-slide. */
 .threads-sidebar[data-section-focus='working'] .threads-sidebar-working {
-  max-height: 78%;
+  max-height: min(78%, var(--working-full, 78%), var(--working-reach, 78%));
   /* It gives way before the list does (an open Archived also takes room), so the list keeps its peek below. */
   flex-shrink: 1;
 }
 
-/* The list never drops below a peek of about one row, so there is always a row to point at to bring it back. */
+/* Keep `min-height` in step with LIST_PEEK_PX (threadsSidebarSectionFocus.ts). The list takes only what Working leaves (no basis of its own, or a long list would make Working give up height in
+   proportion and end up shorter than at rest), and never drops below a peek of about one row, so there is always a
+   row to point at to bring it back. */
 .threads-sidebar[data-section-focus='working'] .threads-sidebar-scroll {
+  flex: 1 1 0;
   min-height: 72px;
 }
 
+/* Shrunk only as far as the list needs (useWorkingPeek), never below a heading and about one row. */
 .threads-sidebar[data-section-focus='list'] .threads-sidebar-working {
-  max-height: 116px;
+  max-height: var(--working-peek, 116px);
 }
 
-.threads-sidebar[data-section-focus] .threads-sidebar-working-scroll,
-.threads-sidebar[data-section-focus] .threads-sidebar-scroll {
+.threads-sidebar-working-scroll,
+.threads-sidebar-scroll {
   transition: opacity 0.28s ease;
 }
 
@@ -882,9 +890,9 @@ html[data-theme='high-contrast'] .threads-sidebar-thread.threads-sidebar-card.pr
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .threads-sidebar[data-section-focus] .threads-sidebar-working,
-  .threads-sidebar[data-section-focus] .threads-sidebar-working-scroll,
-  .threads-sidebar[data-section-focus] .threads-sidebar-scroll { transition: none; }
+  .threads-sidebar-working,
+  .threads-sidebar-working-scroll,
+  .threads-sidebar-scroll { transition: none; }
 }
 
 .threads-sidebar-card-status,

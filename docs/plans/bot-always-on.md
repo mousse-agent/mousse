@@ -1,3 +1,5 @@
+> Note: Mousse ID was removed; Mousse Plus replaces it. Passages about Mousse ID below are historical; the rest of this document is current.
+
 # Bots that keep going on their own
 
 A bot that works while its owner is away needs five things that a chat assistant does not: nothing that starts it may be lost, its timers must survive a closed laptop, its memory must stay small and true, it must be able to act without holding keys or acting unasked, and it must not ring at 3 AM. This plan says how personal bots get all five while the bot chat stays what it is: a messenger with bubbles, quick replies and one About panel.

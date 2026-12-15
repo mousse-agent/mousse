@@ -6,7 +6,7 @@ import type { NetDatabase } from './store/database'
 
 /**
  * The account's authority answers it with what it recorded about each device (`EnrollmentService.nodeKind`): a phone
- * from the invite it issued ("Add phone", a Mousse ID phone's request), a computer, or the owner's own statement. Only
+ * from the invite it issued ("Add phone"), a computer, or the owner's own statement. Only
  * the authority records kinds, so the owner's other computers ask it, over their own authenticated session with the
  * device the signed roster names as authority, and keep the answer (`AuthorityNodeKinds`).
  */

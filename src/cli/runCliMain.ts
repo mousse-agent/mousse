@@ -76,6 +76,9 @@ export async function runCliMain(argv: string[] = process.argv.slice(2)): Promis
       case 'approvals':
         await (await import('./commands/approvals')).runApprovals(args)
         break
+      case 'threads':
+        await (await import('./commands/threads')).runThreads(args)
+        break
       case 'agents':
         await (await import('./commands/agents')).runAgents(args)
         break

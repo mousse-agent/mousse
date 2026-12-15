@@ -3,6 +3,7 @@ import { CHAT_CAPABILITY } from '../../../shared/chats'
 import { validateBrowserAction } from '../../../shared/browser/validation'
 import { DomainHandlerRegistry, DomainRpcError, domainObject } from '../../protocol/domainRegistry'
 import { ChatResourceError, ChatResourceService } from './ChatResourceService'
+import { KEYS } from '../../../shared/bridge/refDeclarations'
 
 const fields: Record<ChatResourceMethod, readonly string[]> = {
   'chatResources.snapshot': [],
@@ -91,7 +92,7 @@ export function registerChatResourceMethods(domains: DomainHandlerRegistry, serv
   const closed = domains.onConnectionClosed((clientId) => { for (const service of known.values()) service.disconnect(clientId) })
   const disposed = domains.onProfileDisposed((profileId) => { void known.get(profileId)?.dispose().catch(() => undefined); known.delete(profileId) })
   for (const method of CHAT_RESOURCE_METHODS) domains.register({
-    method, scope: 'profile', capability: CHAT_CAPABILITY, requiredCapabilities: [CHAT_CAPABILITY], validate: (value) => validate(method, value),
+    method, refs: KEYS, scope: 'profile', capability: CHAT_CAPABILITY, requiredCapabilities: [CHAT_CAPABILITY], validate: (value) => validate(method, value),
     async handle(handler, p, binding) {
       if (!binding || !handler.connection?.id || handler.connection.clientType !== 'gui') throw new DomainRpcError('gui_required', 'Shared group resources require an authenticated GUI client')
       const service = await serviceForProfile(binding.profileId)
