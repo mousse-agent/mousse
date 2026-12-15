@@ -95,6 +95,21 @@
       "expiresAt": "2026-12-15T18:26:24.619Z"
     },
     {
+      "task": "fix/group-composer-drafts",
+      "session": "Aeonix-4ff747",
+      "machine": "Aeonix",
+      "branch": "fix/group-composer-drafts",
+      "paths": [
+        "src/renderer/components/groups/GroupConversation.tsx",
+        "src/renderer/stores/profileGroups.ts",
+        "src/shared/groups.ts",
+        "src/mms/groups/validation.ts",
+        "tests/renderer/groupsWorkspace.test.ts"
+      ],
+      "claimedAt": "2026-12-15T17:56:14.948Z",
+      "expiresAt": "2026-12-15T19:56:14.948Z"
+    },
+    {
       "task": "issue-3033-bot-file-roots",
       "session": "animatrix-k-b8127d",
       "machine": "animatrix-k",
