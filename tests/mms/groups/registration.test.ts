@@ -66,6 +66,16 @@ describe('Groups local dispatch', () => {
     ).rejects.toMatchObject({ code: 'profile_mismatch' })
     expect(resolve).toHaveBeenCalledWith('one')
   })
+  it('does not surface internal profile startup diagnostics', async () => {
+    const domains = new DomainHandlerRegistry()
+    registerGroupMethods(domains, async () => {
+      throw Error('internal detail')
+    })
+    await expect(domains.dispatch(context(), 'groups.list', {})).rejects.toMatchObject({
+      code: 'unavailable',
+      message: 'Group profile unavailable'
+    })
+  })
   it('does not start a child after the binding changes during resolution', async () => {
     const domains = new DomainHandlerRegistry()
     const start = vi.fn(() => undefined)

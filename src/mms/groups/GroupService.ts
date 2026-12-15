@@ -191,11 +191,19 @@ export class GroupService {
     private readonly start: (home: string) => GroupChild | undefined = spawnGroupClient
   ) {}
 
+  private readonly changed = () => {
+    try {
+      this.invalidate()
+    } catch {
+      // A failed display listener cannot veto shutdown or undo a confirmed write.
+    }
+  }
+
   private connect(): Session {
     if (!this.session) {
       const child = this.start(this.home)
       if (!child) throw failure()
-      this.session = new Session(child, this.invalidate, () => {
+      this.session = new Session(child, this.changed, () => {
         this.session = undefined
       })
     }
@@ -224,7 +232,7 @@ export class GroupService {
       const result = await session.call(method, input)
       if (this.disposed || signal?.aborted || this.session !== session) throw failure()
       // Opening history advances the local read position.
-      if (method === 'groups.send' || method === 'groups.open') this.invalidate()
+      if (method === 'groups.send' || method === 'groups.open') this.changed()
       return result
     } finally {
       signal?.removeEventListener('abort', cancel)

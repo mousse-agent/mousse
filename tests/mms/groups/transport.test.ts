@@ -98,6 +98,19 @@ describe('profile child transport', () => {
     await expect(read).resolves.toEqual(page)
     await b.close()
   })
+  it('a failing display listener cannot hide a receipt or prevent termination', async () => {
+    const { child, groups, changed } = setup()
+    changed.mockImplementation(() => {
+      throw Error('display closed')
+    })
+    const pending = groups.call('groups.send', send)
+    child.receive(hello)
+    await Promise.resolve()
+    child.receive(frame({ re: 2, result: receipt }))
+    await expect(pending).resolves.toEqual(receipt)
+    await groups.close()
+    expect(child.kill).toHaveBeenCalledOnce()
+  })
   it('keeps missing, incompatible and unprovisioned clients unavailable', async () => {
     for (const start of [
       () => undefined,

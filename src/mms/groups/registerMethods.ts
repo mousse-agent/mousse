@@ -43,7 +43,12 @@ export function registerGroupMethods(
           throw new DomainRpcError('access_denied', 'A local connection is required')
         const lifetime = connection?.lifetime
         if (lifetime?.aborted) throw new DomainRpcError('unavailable', 'Connection closed')
-        const groups = await resolve(binding.profileId)
+        let groups: GroupService
+        try {
+          groups = await resolve(binding.profileId)
+        } catch {
+          throw new DomainRpcError('unavailable', 'Group profile unavailable')
+        }
         if (groups.profileId !== binding.profileId)
           throw new DomainRpcError('profile_mismatch', 'Group profile changed')
         const result = await groups.call(method, params, lifetime)
