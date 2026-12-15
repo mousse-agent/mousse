@@ -143,6 +143,17 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
   const [startingNew, setStartingNew] = useState(false)
   /** The page itself: where focus goes when the row a dialog was opened from is gone after it. */
   const pageRef = useRef<HTMLDivElement>(null)
+  const identityMissing = legacy.status?.computerIdentity === 'missing'
+  // The missing-identity row goes once this computer starts as a new one, and with it the button the dialog gave focus
+  // back to: focus stays on the page instead of falling to the window.
+  const wasMissing = useRef(false)
+  useEffect(() => {
+    const gone = wasMissing.current && !identityMissing
+    wasMissing.current = identityMissing
+    if (!gone) return
+    const focused = document.activeElement
+    if (!focused || focused === document.body || !focused.isConnected) pageRef.current?.focus({ preventScroll: true })
+  }, [identityMissing])
   const [error, setError] = useState('')
   // Which add dialog is open: `in`, Let a device in; `out`, Use another computer.
   const [adding, setAdding] = useState<EngineSide>()
@@ -1136,9 +1147,6 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
           onDone={() => {
             setStartingNew(false)
             reloadAll()
-            // The row Start was pressed on goes with the missing identity: focus stays on the page, after the dialog
-            // gave it back.
-            window.setTimeout(() => pageRef.current?.focus({ preventScroll: true }), 0)
           }}
         />
       )}

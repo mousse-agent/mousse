@@ -306,6 +306,14 @@ describe('reset', () => {
     expect(open(dir).identity.id()).toBe(seed.computer)
   })
 
+  it('a reset that cannot be saved answers identity_unsaved, which the dialog can say, not an unnamed error', async () => {
+    const dir = profile()
+    const identity = new ComputerIdentity({ profileDir: dir, record: { read: () => null, write: () => { throw new Error('database is locked') } } })
+    const net = new NetService({ profileDir: dir, computer: identity })
+    cleanup.push(() => net.shutdown())
+    await expect(Promise.resolve().then(() => net.request('net.computer.reset', {}))).rejects.toMatchObject({ code: 'identity_unsaved' })
+  })
+
   it('tells its listeners the new id, so live sessions start again', () => {
     const dir = profile()
     const { identity } = open(dir)

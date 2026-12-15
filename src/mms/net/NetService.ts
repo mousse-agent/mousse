@@ -1047,7 +1047,12 @@ export class NetService {
     // Start as a new computer: a new key and id, on or off the network (the identity file is missing, or a copied
     // profile says it is another computer). Other devices pair with it again.
     if (method === 'net.computer.reset') {
-      this.computer.reset()
+      try {
+        this.computer.reset()
+      } catch (cause) {
+        // A locked or full database, a file that could not be written: said in words the dialog can show.
+        throw new NetError('identity_unsaved', undefined, { cause })
+      }
       this.emit()
       return this.status()
     }

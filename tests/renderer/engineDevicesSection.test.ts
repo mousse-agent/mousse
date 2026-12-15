@@ -2261,6 +2261,8 @@ describe('Settings → Devices, this computer’s id', () => {
     daemon({ computerConflicts: [{ computer: ID, name: 'Studio (Work)', holder: 'n1', refused: 'n2', at: 1 }] })
     await mount()
     expect(host.textContent).toContain('Two computers say they are Studio (Work)')
+    // Opening Devices takes no focus: only the missing row going away moves it to the page.
+    expect(document.activeElement?.classList.contains('engine-devices')).toBe(false)
     expect(host.textContent).toContain('Start as a new computer on one of them, then on your other devices remove it and pair it again.')
   })
 
