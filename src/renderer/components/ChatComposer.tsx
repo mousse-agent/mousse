@@ -89,7 +89,7 @@ import {
 import { threadLinkStatus } from '../../shared/threadAttention'
 import { threadLink } from '../../shared/threadLink'
 import { parseQualifiedId } from '../../shared/threadRef'
-import { threadComputerState, threadIdOfHere, useComputers } from '../lib/computers'
+import { threadComputerState, threadIdOfHere, useComputers, useSelfComputerKnown } from '../lib/computers'
 import { threadTagDetail, threadTagFooter, threadTagRows, useThreadTagSearch, type ThreadTagRow } from '../lib/threadTags'
 import { openFileInPanel, openLinkedThread } from '../utils/chatLinks'
 import {
@@ -741,6 +741,8 @@ export function ChatComposer({
   // Thread chips: a thread's link shown as its chip at its place in the text (`lib/composerThreadChips.ts`). A thread
   // this window does not list, or one this chat may not point at, stays a link.
   const threadChips = useMemo(() => findThreadChips(input, threadChipRegistry()), [input])
+  // A link copied on this computer names it by its id (`cmp_…`): knowing that id turns such a pasted link into its chip.
+  useSelfComputerKnown()
   // Attachment chips: an attachment or reference placed among the text, at its place (`lib/composerAttachmentChips.ts`).
   const attachmentChips = useMemo(() => findAttachmentChips(input, attachmentChipRegistry()), [input])
   // Bot chips: a bot tagged with `@`, its face and name at its place (`lib/composerBotChips.ts`).
