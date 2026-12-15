@@ -49,6 +49,8 @@ export function orderedChannels(group: GroupSummary) {
 
 const denied = () => Object.assign(new Error(), { code: 'access_denied' })
 const stale = () => Object.assign(new Error(), { code: 'stale_revision' })
+const interrupted = (code?: string) =>
+  code === 'offline' || code === 'disconnected' || code === 'timeout'
 const codeOf = (error: unknown) => (error as { code?: string } | null)?.code
 
 function uniqueIds(ids: string[]) {
@@ -219,7 +221,7 @@ const initial = {
 export const useGroupsStore = create<GroupsState>((set, get) => {
   let api: GroupsAdapter | null = null
   let stop: (() => void) | undefined
-  // A failed offline list leaves no active workspace. Only this session may
+  // An interrupted read leaves no active workspace. Only this session may
   // restore the two IDs, and only after reading fresh, authorized details.
   let pendingTarget: Target | null = null
   let session = 0,
@@ -267,14 +269,30 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
     const port = api,
       token = ++read
     const current = () => token === read && target === (get().target ?? pendingTarget)
+    function failedRead(restore: boolean) {
+      pendingTarget = restore && current() ? target : null
+      navigation++
+      set({
+        online: port.online(),
+        groups: [],
+        view: null,
+        target: null,
+        panel: null,
+        busy: false,
+        error: 'Could not refresh Groups. Try again.'
+      })
+    }
     let groups = get().groups
     if (list) {
+      let requesting = false
       try {
         const rows: GroupSummary[] = []
         let cursor: string | undefined
         const seen = new Set<string>()
         do {
+          requesting = true
           const page = await port['groups.list'](cursor ? { cursor } : {})
+          requesting = false
           if (token !== read) return
           rows.push(...page.groups)
           cursor = page.next
@@ -287,20 +305,10 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
         set({ groups })
       } catch (error) {
         if (token !== read) return
-        const online = port.online()
-        const accessLost = ['access_denied', 'forbidden'].includes(codeOf(error) ?? '')
-        const interrupted = !get().online || !online || pendingTarget !== null
-        pendingTarget = current() && interrupted && !accessLost ? target : null
-        navigation++
-        set({
-          online,
-          groups: [],
-          view: null,
-          target: null,
-          panel: null,
-          busy: false,
-          error: 'Could not refresh Groups. Try again.'
-        })
+        const code = codeOf(error)
+        failedRead(
+          requesting && (interrupted(code) || (!code && (!get().online || !port.online())))
+        )
         return
       }
     }
@@ -326,8 +334,9 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
       set({ target, view })
     } catch (error) {
       if (!current()) return
-      set({ view: null, panel: null })
       const code = codeOf(error)
+      if (interrupted(code)) return failedRead(true)
+      set({ view: null, panel: null })
       if (retry && (code === 'stale_revision' || code === 'revision_conflict'))
         return load(target, true, false)
       if (retry && !channel.isGeneral && (code === 'access_denied' || code === 'forbidden')) {

@@ -71,6 +71,52 @@ it.each(['retained', 'revoked', 'removed'])(
   }
 )
 
+it.each([
+  ['groups.channels.info', 'design'],
+  ['groups.info', 'general']
+] as const)('revalidates after %s loses the link while restoring %s', async (method, expected) => {
+  const api = await disconnected()
+  const channels = api.group.channels
+  if (expected === 'general') api.group.channels = channels.filter((c) => c.isGeneral)
+  const drop = async (): Promise<never> => {
+    api.online = () => false
+    throw { code: 'offline' }
+  }
+  vi.spyOn(api, method).mockImplementationOnce(drop)
+  await state().refresh()
+  expect(state()).toMatchObject({
+    online: false,
+    groups: [],
+    view: null,
+    target: null,
+    panel: null,
+    busy: false
+  })
+  await state().refresh()
+  // Restoring the revoked choice must not win over the selected fallback.
+  api.group.channels = channels
+  api.group.revision = '43'
+  api.online = () => true
+  await state().refresh()
+  expect(state().view?.channel).toMatchObject({ channelId: expected, revision: '43' })
+})
+
+it('does not retry a malformed detail response as a dropped connection', async () => {
+  const api = await disconnected()
+  const info = api['groups.info']
+  api['groups.info'] = async (input) => {
+    const group = await info(input)
+    api.online = () => false
+    return { ...group, groupId: 'wrong' }
+  }
+  await state().refresh()
+  api['groups.info'] = info
+  api.online = () => true
+  await state().refresh()
+  expect(state().target).toBeNull()
+  expect(state().view).toBeNull()
+})
+
 it.each(['leave', 'profile', 'new session', 'adapter removed'])(
   'cancels reconnect restoration on %s',
   async (mode) => {
