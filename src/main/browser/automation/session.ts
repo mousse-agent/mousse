@@ -23,7 +23,7 @@ import { CdpDisconnectedError } from '../../../browser-worker/cdp/connection'
 import type { CdpCommandOptions, CdpTransport } from '../../../browser-worker/cdp/transport'
 import { BrowserWorkerError, fail, isBrowserWorkerError } from '../../../browser-worker/errors'
 import { prepareActionableTarget, readControlValue, type ActionableTarget } from '../../../browser-worker/action/actionability'
-import { dispatchAction, isFileInputTarget, waitForLoad } from '../../../browser-worker/action/dispatch'
+import { dispatchAction, isFileInputTarget, waitForLoad, type DispatchOutcome } from '../../../browser-worker/action/dispatch'
 import { watchAgentChoosers, withChooserGuidance, type AgentChooserWatch } from '../../../browser-worker/action/fileChooser'
 import { parseBotBrowserPartition } from '../../../shared/browser/botTabs'
 import { collectStructuredObservation, MAX_OBSERVATION_ELEMENTS, readViewportScroll, type ObservationCandidate, type ObservationMatch, type ViewportScroll } from '../../../browser-worker/observation/collect'
@@ -1141,6 +1141,8 @@ export class AttachedPageSession {
     const sameDocument = request.action.type === 'navigate' && this.sameDocumentAs(tab, browserNavigationUrl(request.action.url))
     let endNavigation: (() => void) | undefined
     let choosers: AgentChooserWatch | undefined
+    // A step sent whose effect could not be read back (`DispatchOutcome`): reported as unverified.
+    let sent: DispatchOutcome | undefined
     try {
       await this.journal.append({
         at: nowIso(this.clock),
@@ -1208,7 +1210,7 @@ export class AttachedPageSession {
         const page = tab.guest.guest
         if (request.action.type === 'reload' && page.reload) page.reload()
         // A person's own step through their view: their chooser goes to that view, as they hold the tab.
-        else if (humanLease) await dispatchAction(input, actionSessionId, request.action, target, abort.signal)
+        else if (humanLease) sent = await dispatchAction(input, actionSessionId, request.action, target, abort.signal)
         else {
           // While the agent's step runs, a file chooser its input opens never shows the system's dialog (`watchAgentChoosers`).
           choosers = await watchAgentChoosers(cdp, {
@@ -1220,7 +1222,7 @@ export class AttachedPageSession {
             // A person who holds the tab from a view answers its chooser there: their interception stays.
             keep: () => tab.viewer?.choosersHeld() === true
           })
-          await dispatchAction(input, actionSessionId, request.action, target, abort.signal, choosers)
+          sent = await dispatchAction(input, actionSessionId, request.action, target, abort.signal, choosers)
         }
       } finally {
         try {
@@ -1261,15 +1263,17 @@ export class AttachedPageSession {
         })
         return result
       }
-      const guidance = withChooserGuidance(undefined, request.action, choosers)
+      // An expected state that was observed confirms the step; without one, a step whose effect could not be read back is unverified.
+      const unconfirmed = request.expected ? undefined : sent?.unconfirmed
+      const guidance = unconfirmed ?? withChooserGuidance(undefined, request.action, choosers)
       const result: BrowserActionResult = {
-        requestId: request.requestId, outcome: 'verified', dispatched: true, observation,
+        requestId: request.requestId, outcome: unconfirmed ? 'unverified' : 'verified', dispatched: true, observation,
         artifactIds: observation.screenshot ? [observation.screenshot.artifactId] : [],
         ...(guidance ? { message: guidance } : {})
       }
       await this.journal.append({
         at: nowIso(this.clock), profileId: this.profileId, sessionId: this.id, requestId: request.requestId,
-        generation: this.generation, phase: 'outcome', actionType: request.action.type, dispatched: true, outcome: 'verified'
+        generation: this.generation, phase: 'outcome', actionType: request.action.type, dispatched: true, outcome: result.outcome
       })
       return result
     } catch (caught) {

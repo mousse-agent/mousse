@@ -8,7 +8,9 @@
  * - a select step picks an option by its label, and one the select lacks fails with the options it has;
  * - a click on a button's words that lands on another part of the same button goes through; a real overlay stops it;
  * - a scroll may name one delta and ends once the page has moved; a ref stays usable a dozen readings later;
- * - a check is read back after its click and fails, never clicking twice, when the page refused it or moved the box.
+ * - a check is read back after its click and fails, never clicking twice, when the page refused it or moved the box;
+ *   when the page replaced the box or left for another page, it says it could not confirm the check;
+ * - waiting for the page's frames runs out of reach of the page's own scripts.
  * The page draws two frames a second, as a hidden window on a busy computer can.
  */
 import { spawn } from 'node:child_process'
@@ -48,6 +50,9 @@ interface Evidence {
   checkMoved?: Step & { checked: boolean; toggles: string }
   checkSwitch?: Step & { ariaChecked: string }
   uncheckRadio?: Step & { checked: boolean }
+  pageFrameRequests?: number
+  checkReplaced?: Step & { outcome: string | null; message: string | null; ariaChecked: string | null }
+  checkAway?: Step & { outcome: string | null; message: string | null }
 }
 
 let evidence: Evidence = {}
@@ -195,5 +200,23 @@ describe('an agent checks a box and reads that it took', () => {
     expect(evidence.uncheckRadio?.error?.code).toBe('not_actionable')
     expect(evidence.uncheckRadio?.error?.message).toMatch(/radio button/)
     expect(evidence.uncheckRadio?.checked).toBe(true)
+  })
+
+  it('says it could not confirm a check when the page replaced the box, or the click opened another page', () => {
+    expect(evidence.checkReplaced?.error).toBeNull()
+    expect(evidence.checkReplaced?.outcome).toBe('unverified')
+    expect(evidence.checkReplaced?.message).toMatch(/replaced/)
+    expect(evidence.checkReplaced?.ariaChecked).toBe('true')
+    // A new document fences a step still running in its tab: the click went, and its effect is unknown.
+    expect(evidence.checkAway?.error).toBeNull()
+    expect(['unverified', 'unknown-effect']).toContain(evidence.checkAway?.outcome)
+    expect(evidence.checkAway?.message).toMatch(/page/)
+    expect(evidence.checkAway?.message).not.toMatch(/context|object|still moving/i)
+  })
+})
+
+describe('an agent\'s waits stay out of the page\'s reach', () => {
+  it('waits for frames in a world of its own, never calling the page\'s requestAnimationFrame', () => {
+    expect(evidence.pageFrameRequests).toBe(0)
   })
 })

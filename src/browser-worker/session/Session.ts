@@ -44,7 +44,7 @@ import { MAX_WAIT_MS, SCREENCAST_MAX_HEIGHT, ViewerCaptures, type ViewerTabInfo 
 import { labelledControl, prepareActionableTarget, readControlValue, TRUSTED_HIT, type ActionableTarget } from '../action/actionability'
 import { frameStepAt, pointInFrame } from '../action/framePoint'
 import { watchAgentChoosers, withChooserGuidance, type AgentChooserWatch } from '../action/fileChooser'
-import { dispatchAction, dispatchHumanInput, isFileInputTarget, navigateHistory, navigateTab, navigationPace, readOpenedPageSigns, readPageSigns, readSelectedText, type DispatchedHumanInput, type NavigationOptions } from '../action/dispatch'
+import { dispatchAction, dispatchHumanInput, isFileInputTarget, navigateHistory, navigateTab, navigationPace, readOpenedPageSigns, readPageSigns, readSelectedText, type DispatchedHumanInput, type DispatchOutcome, type NavigationOptions } from '../action/dispatch'
 import { BROWSER_PROBLEM_CODES, browserNoteForPerson, browserProblemMessage, classifyOpenedPage, hostOf, type BrowserNavigation, type BrowserProblem } from '../../shared/browser/navigation'
 import { ScopedActionJournal } from '../action/journal'
 import { HumanInputDriver, pageDialogOf, pictureSpot } from './humanInput'
@@ -1146,6 +1146,8 @@ export class ManagedSession {
     })
     let dispatched = false
     let choosers: AgentChooserWatch | undefined
+    // A step sent whose effect could not be read back (`DispatchOutcome`): reported as unverified.
+    let sent: DispatchOutcome | undefined
     try {
       if (abort.signal.aborted) fail('cancelled', 'Action cancelled before dispatch')
       const target = await this.resolveActionTarget(request, tab)
@@ -1178,7 +1180,7 @@ export class ManagedSession {
       if (request.action.type === 'navigate') navigation = await this.navigateTabOf(tab, request.action.url, { signal: abort.signal, ceilingMs })
       else if (request.action.type === 'reload' || request.action.type === 'back' || request.action.type === 'forward')
         navigation = await this.navigateHistoryOf(tab, request.action.type, { signal: abort.signal, ceilingMs })
-      else if (humanLease) await dispatchAction(this.requireChrome().cdp, actionSessionId, request.action, target, abort.signal)
+      else if (humanLease) sent = await dispatchAction(this.requireChrome().cdp, actionSessionId, request.action, target, abort.signal)
       else {
         // While the agent's step runs, a file chooser its input opens is the step's (`watchAgentChoosers`).
         choosers = await watchAgentChoosers(this.requireChrome().cdp, {
@@ -1190,7 +1192,7 @@ export class ManagedSession {
           // A person who took the browser meanwhile answers the chooser in their view: their interception stays.
           keep: () => this.controlOwner === 'human'
         })
-        await dispatchAction(this.requireChrome().cdp, actionSessionId, request.action, target, abort.signal, choosers)
+        sent = await dispatchAction(this.requireChrome().cdp, actionSessionId, request.action, target, abort.signal, choosers)
       }
       effect = 'applied'
       const downloads = await this.publishCompletedDownloads(request.timeoutMs, abort.signal)
@@ -1220,9 +1222,11 @@ export class ManagedSession {
       }
       // A page that opened but is nothing but a check or a wall (or that the site refused): the action failed, the tab shows it.
       const failedPage = navigation?.state === 'failed' && navigation.problem ? navigation.problem : undefined
-      const guidance = failedPage ? undefined : withChooserGuidance(undefined, request.action, choosers)
+      // An expected state that was observed confirms the step; without one, a step whose effect could not be read back is unverified.
+      const unconfirmed = request.expected || failedPage ? undefined : sent?.unconfirmed
+      const guidance = failedPage ? undefined : unconfirmed ?? withChooserGuidance(undefined, request.action, choosers)
       const result: BrowserActionResult = {
-        requestId: request.requestId, outcome: failedPage ? 'failed' : 'verified', dispatched: true, observation,
+        requestId: request.requestId, outcome: failedPage ? 'failed' : unconfirmed ? 'unverified' : 'verified', dispatched: true, observation,
         artifactIds: [...(observation.screenshot ? [observation.screenshot.artifactId] : []), ...downloads.map((item) => item.artifactId)],
         ...(downloads.length ? { artifacts: downloads } : {}),
         ...(failedPage ? { code: BROWSER_PROBLEM_CODES[failedPage.kind], message: browserProblemMessage(failedPage) } : {}),
@@ -1231,7 +1235,7 @@ export class ManagedSession {
       }
       this.journal.append({
         at: nowIso(this.clock), profileId: this.profileId, sessionId: this.id, requestId: request.requestId,
-        generation: this.generation, phase: 'outcome', actionType: request.action.type, dispatched: true, outcome: 'verified'
+        generation: this.generation, phase: 'outcome', actionType: request.action.type, dispatched: true, outcome: unconfirmed ? 'unverified' : 'verified'
       })
       return result
     } catch (error) {

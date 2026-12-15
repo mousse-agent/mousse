@@ -12,7 +12,8 @@ import {
   type BrowserProblem
 } from '../../shared/browser/navigation'
 import type { CdpTransport } from '../cdp/transport'
-import { BrowserWorkerError, fail } from '../errors'
+import { BrowserWorkerError, fail, isBrowserWorkerError } from '../errors'
+import { CdpDisconnectedError } from '../cdp/connection'
 import { browserNavigationUrl } from '../../shared/browser/validation'
 import type { ActionableTarget } from './actionability'
 import { TRUSTED_HIT } from './actionability'
@@ -110,7 +111,7 @@ export async function dispatchAction(
   target: ActionableTarget | { from: ActionableTarget; to: ActionableTarget } | undefined,
   signal?: AbortSignal,
   chooser?: AgentChooserWatch
-): Promise<void> {
+): Promise<DispatchOutcome | undefined> {
   switch (action.type) {
     case 'navigate':
       await cdp.send('Page.navigate', { url: browserNavigationUrl(action.url) }, { sessionId: cdpSessionId, timeoutMs: 30_000, signal })
@@ -202,8 +203,7 @@ export async function dispatchAction(
     case 'check': {
       if (!target || 'from' in target) fail('invalid_action', 'Check requires a target')
       if (target.disabled) fail('not_actionable', 'Target is disabled')
-      await setChecked(cdp, cdpSessionId, target, action.checked, signal)
-      return
+      return setChecked(cdp, cdpSessionId, target, action.checked, signal)
     }
     case 'scroll': {
       const one = target && !('from' in target) ? target : undefined
@@ -279,20 +279,23 @@ const CHECKED_STATE = `function() {
   const box = (node) => node instanceof HTMLInputElement && (node.type === 'checkbox' || node.type === 'radio');
   const label = el.closest('label');
   const input = box(el) ? el : label && box(label.control) ? label.control : null;
-  if (input) return { state: input.checked, radio: input.type === 'radio' };
+  if (input) return { state: input.checked, radio: input.type === 'radio', attached: el.isConnected && input.isConnected };
   const control = el.closest('[role=checkbox], [role=radio], [role=switch], [role=menuitemcheckbox], [role=menuitemradio]');
   const aria = control && control.getAttribute('aria-checked');
   const state = aria === 'true' ? true : aria === 'false' ? false : aria === 'mixed' ? 'mixed' : null;
-  return { state, radio: !!control && /radio/.test(control.getAttribute('role')) };
+  return { state, radio: !!control && /radio/.test(control.getAttribute('role')), attached: el.isConnected };
 }`
 
-async function readChecked(cdp: CdpTransport, sessionId: string, objectId: string, signal?: AbortSignal): Promise<{ state: CheckedState; radio: boolean }> {
-  const read = await cdp.send<{ result?: { value?: { state?: unknown; radio?: unknown } | null } }>('Runtime.callFunctionOn', {
+/** What `CHECKED_STATE` read; `attached` is false once the page has taken the control out of its document. */
+interface CheckRead { state: CheckedState; radio: boolean; attached: boolean }
+
+async function readChecked(cdp: CdpTransport, sessionId: string, objectId: string, signal?: AbortSignal): Promise<CheckRead> {
+  const read = await cdp.send<{ result?: { value?: { state?: unknown; radio?: unknown; attached?: unknown } | null } }>('Runtime.callFunctionOn', {
     objectId, functionDeclaration: CHECKED_STATE, returnByValue: true
   }, { sessionId, signal })
   const value = read.result?.value
   const state = value?.state
-  return { state: state === true || state === false || state === 'mixed' ? state : null, radio: value?.radio === true }
+  return { state: state === true || state === false || state === 'mixed' ? state : null, radio: value?.radio === true, attached: value?.attached !== false }
 }
 
 const stateWord = (state: CheckedState) => state === true ? 'checked' : state === 'mixed' ? 'partly checked' : 'unchecked'
@@ -306,33 +309,74 @@ async function stillAt(cdp: CdpTransport, sessionId: string, target: ActionableT
   return hit.result?.value?.ok === true
 }
 
+/** A step that was sent, but whose effect could not be read back: the session reports it as unverified, not failed. */
+export interface DispatchOutcome { unconfirmed?: string }
+
+const REPLACED = 'The page replaced the checkbox after the click (a list that redraws, or a done item moved elsewhere), so whether it is now checked could not be read back. Read the page again to see.'
+const PAGE_CHANGED = 'The page changed after the click (it may have opened another page), so the checkbox could not be read back. Read the page again to see where things stand.'
+
 /**
  * Clicks a checkbox, radio button or switch into the state asked for, then reads that it took, as a person looks at
- * the box after clicking it. Fails, never reports success, while the box shows another state, and says whether the page
- * refused the click or the box had moved from under it. Never clicks a second time: the first click may have reached
- * the page. A control with no state to read is clicked once when asked to be checked, and not read again, as before.
+ * the box after clicking it. Fails, never reports success, while the box shows another state: it says what the box
+ * shows, and whether the page refused the click or the box had moved from under it. When the box can no longer be read
+ * (the page replaced it, or the click took the page elsewhere), the step is reported as unconfirmed rather than failed.
+ * Never clicks a second time: the first click may have reached the page. A control with no state to read is clicked
+ * once when asked to be checked, and not read again, as before.
  */
-async function setChecked(cdp: CdpTransport, cdpSessionId: string, target: ActionableTarget, wanted: boolean, signal?: AbortSignal): Promise<void> {
-  const read = async () => (await readChecked(cdp, cdpSessionId, target.objectId, signal)).state
+async function setChecked(cdp: CdpTransport, cdpSessionId: string, target: ActionableTarget, wanted: boolean, signal?: AbortSignal): Promise<DispatchOutcome | undefined> {
   const before = await readChecked(cdp, cdpSessionId, target.objectId, signal)
-  if (before.state === wanted) return
+  if (before.state === wanted) return undefined
   const click = () => mouseClick(cdp, pointerSession(target, cdpSessionId), target.point.x, target.point.y, 'left', 1, signal)
   if (before.state === null) {
     if (wanted) await click()
-    return
+    return undefined
   }
   if (before.radio && !wanted) fail('not_actionable', 'A radio button is not unchecked by clicking it: choose another option in its group')
   await click()
-  if (await read() === wanted) return
-  // A page may apply a click a frame later (it redraws the box, or answers the click in its own handler).
-  await waitForStillPage(cdp, cdpSessionId, CHECK_SETTLE_MS, signal)
-  const after = await read()
-  if (after === wanted) return
-  // Still under the point it was clicked at: the click reached it, and the page did not take it.
-  if (await stillAt(cdp, cdpSessionId, target, signal)) {
-    fail('not_actionable', `The page did not take the click: the checkbox is still ${stateWord(after)}. Read the page again to see why before trying another way.`)
+  try {
+    return await readBackChecked(cdp, cdpSessionId, target, before.state, wanted, signal)
+  } catch (error) {
+    // Stopped after its click (a new document fences the step, or a person stops it): the click went, its effect is not
+    // known. Said in those words, never as the browser's own error about a context or object that is gone.
+    if (signal?.aborted && !(error instanceof CdpDisconnectedError) && !(isBrowserWorkerError(error) && error.code !== 'cancelled')) {
+      fail('cancelled', 'The checkbox was clicked, but the step stopped before it could be read back (the page may have changed). Read the page again to see whether it is checked.')
+    }
+    throw error
   }
-  fail('not_actionable', `The checkbox moved as it was clicked, so the click missed it: it is still ${stateWord(after)}. Read the page again and check it where it is now.`)
+}
+
+/** The read-back of `setChecked`, after its one click. */
+async function readBackChecked(cdp: CdpTransport, cdpSessionId: string, target: ActionableTarget, before: CheckedState, wanted: boolean, signal?: AbortSignal): Promise<DispatchOutcome | undefined> {
+  // A read that fails after the click means the page went on without the box (it navigated, or its frame went away).
+  const settled = async <T>(read: () => Promise<T>): Promise<T | 'changed'> => {
+    try {
+      return await read()
+    } catch (error) {
+      if (signal?.aborted || error instanceof CdpDisconnectedError) throw error
+      return 'changed'
+    }
+  }
+  const readBack = () => settled(() => readChecked(cdp, cdpSessionId, target.objectId, signal))
+  let after = await readBack()
+  if (after !== 'changed' && after.attached && after.state !== wanted) {
+    // A page may apply a click a frame later (it redraws the box, or answers the click in its own handler).
+    await waitForStillPage(cdp, cdpSessionId, CHECK_SETTLE_MS, signal)
+    after = await readBack()
+  }
+  if (after === 'changed') return { unconfirmed: PAGE_CHANGED }
+  if (!after.attached) return { unconfirmed: REPLACED }
+  if (after.state === wanted) return undefined
+  if (after.state === null) return { unconfirmed: 'The checkbox no longer says whether it is checked after the click. Read the page again to see.' }
+  if (after.state !== before) {
+    fail('not_actionable', `The click changed the checkbox to ${stateWord(after.state)}, not ${stateWord(wanted)} as asked. Read the page again before trying another way.`)
+  }
+  // Still under the point it was clicked at: the click reached it, and the page did not take it.
+  const reached = await settled(() => stillAt(cdp, cdpSessionId, target, signal))
+  if (reached === 'changed') return { unconfirmed: PAGE_CHANGED }
+  if (reached) {
+    fail('not_actionable', `The page did not take the click: the checkbox is still ${stateWord(after.state)}. Read the page again to see why before trying another way.`)
+  }
+  fail('not_actionable', `The checkbox moved as it was clicked, so the click missed it and may have reached another control: it is still ${stateWord(after.state)}. Read the page again before going on.`)
 }
 
 /** An upload's target that takes its files directly: an `<input type=file>`. */
