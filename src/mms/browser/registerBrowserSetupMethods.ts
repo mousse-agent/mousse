@@ -68,7 +68,7 @@ export function registerBrowserSetupMethods(
 
   for (const method of BROWSER_SETUP_METHODS) {
     domains.register({
-      method,
+      method, refs: 'none',
       scope: 'installation',
       capability: BROWSER_SETUP_CAPABILITY,
       requiredCapabilities: [BROWSER_SETUP_CAPABILITY],

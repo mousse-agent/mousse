@@ -13,6 +13,8 @@ import { DomainHandlerRegistry, DomainRpcError, domainObject } from '../../proto
 import type { HandlerContext } from '../../protocol/handlers'
 import type { MmsBrowserService } from '../MmsBrowserService'
 import { appWindowConnection, asDomainError, chosenPaths, holdRequest, isCount, isHoldId, isWatchId, pageSize, sentInputs } from './watchedParams'
+import { KEYS as THREAD_REFS } from '../../../shared/bridge/refDeclarations'
+import { routedRefsOr } from '../../../shared/bridge/routed'
 
 /**
  * The person's view of a thread agent's browser without a window (`browser.view.*`), in that thread's
@@ -102,7 +104,7 @@ function handle(context: HandlerContext, method: BrowserViewMethod, p: Record<st
 export function registerBrowserViewMethods(domains: DomainHandlerRegistry, browserForProfile: (profileId: string) => MmsBrowserService | Promise<MmsBrowserService>): void {
   for (const method of BROWSER_VIEW_METHODS) {
     domains.register({
-      method,
+      method, refs: routedRefsOr(method, THREAD_REFS),
       scope: 'profile',
       capability: BROWSER_VIEW_CAPABILITY,
       validate: (params) => validate(method, params),
@@ -118,7 +120,7 @@ export function registerBrowserViewMethods(domains: DomainHandlerRegistry, brows
   }
   // The person's Close of the thread's browser without a window: only this computer's desktop app, never an agent.
   domains.register({
-    method: BROWSER_VIEW_CLOSE_METHOD,
+    method: BROWSER_VIEW_CLOSE_METHOD, refs: routedRefsOr(BROWSER_VIEW_CLOSE_METHOD, THREAD_REFS),
     scope: 'profile',
     capability: BROWSER_VIEW_CAPABILITY,
     validate: (params): Record<string, unknown> => {
@@ -139,7 +141,7 @@ export function registerBrowserViewMethods(domains: DomainHandlerRegistry, brows
   // The files the person chose in this computer's own file dialog, from the app's main process (the
   // renderer's request bridge does not offer this method): a one-time token for the hold's `files` input.
   domains.register({
-    method: BROWSER_VIEW_FILES_METHOD,
+    method: BROWSER_VIEW_FILES_METHOD, refs: routedRefsOr(BROWSER_VIEW_FILES_METHOD, THREAD_REFS),
     scope: 'profile',
     capability: BROWSER_VIEW_CAPABILITY,
     validate: (params): Record<string, unknown> => {

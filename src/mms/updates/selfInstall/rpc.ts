@@ -44,7 +44,7 @@ export interface SelfUpdateInfo {
 export function registerSelfUpdateMethods(registry: DomainHandlerRegistry, hub: RemoteUpdates): void {
   const empty = (params: unknown) => domainObject(params ?? {}, [])
   registry.register({
-    method: SELF_UPDATE_METHODS.info,
+    method: SELF_UPDATE_METHODS.info, refs: 'none',
     scope: 'installation',
     validate: empty,
     handle: (ctx): SelfUpdateInfo => {
@@ -69,7 +69,7 @@ export function registerSelfUpdateMethods(registry: DomainHandlerRegistry, hub: 
     }
   })
   registry.register({
-    method: SELF_UPDATE_METHODS.prepare,
+    method: SELF_UPDATE_METHODS.prepare, refs: 'none',
     scope: 'installation',
     validate: (params) => {
       const p = domainObject(params ?? {}, ['version'])
@@ -82,7 +82,7 @@ export function registerSelfUpdateMethods(registry: DomainHandlerRegistry, hub: 
     }
   })
   registry.register({
-    method: SELF_UPDATE_METHODS.status,
+    method: SELF_UPDATE_METHODS.status, refs: 'none',
     scope: 'installation',
     validate: (params) => ({ job: job(params).job }),
     handle: (ctx, input) => {
@@ -91,7 +91,7 @@ export function registerSelfUpdateMethods(registry: DomainHandlerRegistry, hub: 
     }
   })
   registry.register({
-    method: SELF_UPDATE_METHODS.install,
+    method: SELF_UPDATE_METHODS.install, refs: 'none',
     scope: 'installation',
     validate: (params) => {
       const p = job(params, ['runningTurns'])
@@ -105,7 +105,7 @@ export function registerSelfUpdateMethods(registry: DomainHandlerRegistry, hub: 
     }
   })
   registry.register({
-    method: SELF_UPDATE_METHODS.cancel,
+    method: SELF_UPDATE_METHODS.cancel, refs: 'none',
     scope: 'installation',
     validate: (params) => ({ job: job(params).job }),
     handle: (ctx, input) => {

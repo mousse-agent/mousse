@@ -42,7 +42,7 @@ export function registerRemoteUpdateMethods(
   registry.onConnectionClosed((connection) => hub.detach(connection))
   const empty = (params: unknown) => domainObject(params ?? {}, [])
   registry.register({
-    method: REMOTE_UPDATE_APP_METHODS.attach,
+    method: REMOTE_UPDATE_APP_METHODS.attach, refs: 'none',
     scope: 'installation',
     validate: empty,
     handle: (ctx) => {
@@ -50,7 +50,7 @@ export function registerRemoteUpdateMethods(
     }
   })
   registry.register({
-    method: REMOTE_UPDATE_APP_METHODS.job,
+    method: REMOTE_UPDATE_APP_METHODS.job, refs: 'none',
     scope: 'installation',
     validate: empty,
     handle: (ctx) => {
@@ -59,7 +59,7 @@ export function registerRemoteUpdateMethods(
     }
   })
   registry.register({
-    method: REMOTE_UPDATE_APP_METHODS.progress,
+    method: REMOTE_UPDATE_APP_METHODS.progress, refs: 'none',
     scope: 'installation',
     validate: (params) => {
       const p = jobParam(params, ['phase', 'percent', 'error'])
@@ -68,13 +68,13 @@ export function registerRemoteUpdateMethods(
     handle: (ctx, input) => ({ job: hub.progress(appConnection(ctx).id, input.job, input.report) })
   })
   registry.register({
-    method: REMOTE_UPDATE_APP_METHODS.begin,
+    method: REMOTE_UPDATE_APP_METHODS.begin, refs: 'none',
     scope: 'installation',
     validate: (params) => ({ job: jobParam(params).job }),
     handle: (ctx, input) => hub.begin(appConnection(ctx).id, input.job)
   })
   registry.register({
-    method: REMOTE_UPDATE_APP_METHODS.turns,
+    method: REMOTE_UPDATE_APP_METHODS.turns, refs: 'none',
     scope: 'installation',
     validate: empty,
     handle: (ctx) => {
@@ -83,7 +83,7 @@ export function registerRemoteUpdateMethods(
     }
   })
   registry.register({
-    method: REMOTE_UPDATE_APP_METHODS.cancel,
+    method: REMOTE_UPDATE_APP_METHODS.cancel, refs: 'none',
     scope: 'installation',
     validate: (params) => {
       const p = jobParam(params, ['error'])
