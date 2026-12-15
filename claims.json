@@ -2,44 +2,6 @@
   "version": 1,
   "claims": [
     {
-      "task": "bot-chat-image-preview-fresh",
-      "session": "animatrix-k-036258",
-      "machine": "animatrix-k",
-      "branch": "bot-chat-image-preview-fresh",
-      "paths": [
-        "src/renderer/components/bots/remoteBotPictures.ts",
-        "src/renderer/stores/remoteBotFiles.ts",
-        "src/renderer/components/bots/fileImageCache.ts"
-      ],
-      "claimedAt": "2026-12-14T07:27:02.614Z",
-      "expiresAt": "2026-12-14T09:27:02.614Z"
-    },
-    {
-      "task": "bot-list-browser-tab",
-      "session": "animatrix-k-29ab3d",
-      "machine": "animatrix-k",
-      "branch": "bot-list-browser-tab",
-      "paths": [
-        "src/shared/bots/personal/chat.ts",
-        "src/mms/bots/browser/BotTabs.ts",
-        "src/main/browser/AttachedBrowserHost.ts",
-        "src/mms/browser/MmsBrowserService.ts"
-      ],
-      "claimedAt": "2026-12-14T07:14:07.099Z",
-      "expiresAt": "2026-12-14T09:14:07.099Z"
-    },
-    {
-      "task": "clipboard-adapter",
-      "session": "animatrix-k-d13849",
-      "machine": "animatrix-k",
-      "branch": "clipboard-adapter",
-      "paths": [
-        "src/main/clipboard"
-      ],
-      "claimedAt": "2026-12-14T06:19:04.223Z",
-      "expiresAt": "2026-12-14T08:19:04.223Z"
-    },
-    {
       "task": "computer-id-key",
       "session": "animatrix-k-429cd8",
       "machine": "animatrix-k",
@@ -95,6 +57,27 @@
       "expiresAt": "2026-12-14T09:58:03.012Z"
     },
     {
+      "task": "feat/spaces-channels",
+      "session": "Aeonix-1c2985",
+      "machine": "Aeonix",
+      "branch": "feat/spaces-channels",
+      "paths": [
+        "src/renderer/components/chats/ChatsSidebar.tsx",
+        "src/renderer/components/chats/NewChatDialog.tsx",
+        "src/renderer/components/groups",
+        "src/renderer/stores/groupsStore.ts",
+        "src/shared/groups.ts",
+        "src/renderer/components/chats/ChatWorkspace.tsx",
+        "src/renderer/stores/chatsStore.ts",
+        "src/renderer/styles/groups.css",
+        "tests/renderer/groups.test.ts",
+        "tests/renderer/groupsWorkspace.test.ts",
+        "tests/fixtures/groups"
+      ],
+      "claimedAt": "2026-12-15T09:57:04.475Z",
+      "expiresAt": "2026-12-15T11:57:04.475Z"
+    },
+    {
       "task": "fix-computer-names-in-thread-links",
       "session": "animatrix-k-1b1636",
       "machine": "animatrix-k",
@@ -110,17 +93,6 @@
       ],
       "claimedAt": "2026-12-14T13:37:12.567Z",
       "expiresAt": "2026-12-14T15:37:12.567Z"
-    },
-    {
-      "task": "fix-model-picker-instance",
-      "session": "animatrix-k-2e8982",
-      "machine": "animatrix-k",
-      "branch": "fix-model-picker-instance",
-      "paths": [
-        "src/renderer/components/OrchestratorChat.tsx"
-      ],
-      "claimedAt": "2026-12-14T07:16:17.491Z",
-      "expiresAt": "2026-12-14T09:16:17.491Z"
     },
     {
       "task": "issue-3033-bot-file-roots",
@@ -282,24 +254,6 @@
       ],
       "claimedAt": "2026-12-14T21:19:13.942Z",
       "expiresAt": "2026-12-14T23:19:13.942Z"
-    },
-    {
-      "task": "mousse/browser-unify-cross-device-thread-interaction",
-      "session": "animatrix-k-e0bc6b",
-      "machine": "animatrix-k",
-      "branch": "mousse/browser-unify-cross-device-browser-state",
-      "paths": [
-        "src/mms/browser/MmsBrowserService.ts",
-        "src/mms/browser/viewer/ThreadBrowsers.ts",
-        "src/browser-worker/observation/screencast.ts",
-        "src/main/browser/automation/tabViewer.ts",
-        "src/main/browser/automation/session.ts",
-        "src/main/browser/automation/electronGuest.ts",
-        "src/renderer/styles/global.css",
-        "src/mms/orchestrator/OrchestratorService.ts"
-      ],
-      "claimedAt": "2026-12-14T07:19:44.290Z",
-      "expiresAt": "2026-12-14T09:37:28.894Z"
     },
     {
       "task": "mousse/fix-duplicate-video-message-bubble",
