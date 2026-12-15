@@ -3,6 +3,7 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { EmptyThreadHeading } from '../../src/renderer/components/EmptyThreadHeading'
+import { useAppStore } from '../../src/renderer/stores/appStore'
 import { EMPTY_THREAD_HEADLINES, PRIVATE_THREAD_HEADLINES, daySlot, emptyThreadHeadline } from '../../src/renderer/utils/emptyThreadHeadline'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -51,9 +52,11 @@ describe('the empty chat headline', () => {
 
 describe('an empty chat', () => {
   let root: Root | undefined
+  const original = useAppStore.getState()
   afterEach(() => {
     act(() => root?.unmount())
     document.body.innerHTML = ''
+    useAppStore.setState({ activeThreadId: original.activeThreadId, threads: original.threads, composerWorkspaceDrafts: original.composerWorkspaceDrafts })
   })
 
   it('shows the logo and a headline', () => {
@@ -65,14 +68,39 @@ describe('an empty chat', () => {
     expect(host.querySelector('.incognito-glasses[data-on]')).toBeNull()
   })
 
-  it('puts sunglasses on the logo in a private chat', () => {
+  it('puts sunglasses on the logo in an incognito chat, headed "Mousse, incognito", with no private tooltip', () => {
     const host = document.body.appendChild(document.createElement('div'))
     root = createRoot(host)
     act(() => root!.render(createElement(EmptyThreadHeading, { headline: "What's next?", incognito: true })))
     expect(host.querySelector('.chat-empty-logo[aria-label="Mousse, incognito"] .incognito-glasses[data-on]')).not.toBeNull()
-    // No "Incognito" word: the headline itself says the chat is private.
-    expect(host.textContent).not.toContain('Incognito')
-    expect(PRIVATE_THREAD_HEADLINES).toContain(host.querySelector('h1.chat-empty-title')?.textContent)
+    const heading = host.querySelector('h1.chat-empty-title')
+    expect(heading?.textContent).toBe('Mousse, incognito')
+    expect(heading?.hasAttribute('title')).toBe(false)
+  })
+
+  it('heads a new chat with Incognito on in its draft the same way', () => {
+    useAppStore.setState({ activeThreadId: null, composerWorkspaceDrafts: { __blank__: { worktreeEnabled: false, localOnly: true, incognito: true } } })
+    const host = document.body.appendChild(document.createElement('div'))
+    root = createRoot(host)
+    act(() => root!.render(createElement(EmptyThreadHeading, { headline: "What's next?", animate: false })))
+    expect(host.querySelector('h1.chat-empty-title')?.textContent).toBe('Mousse, incognito')
+    expect(host.querySelector('h1.chat-empty-title')?.hasAttribute('title')).toBe(false)
+  })
+
+  it('keeps an older private thread off the record, with its tooltip', () => {
+    const at = '2026-12-14T10:00:00.000Z'
+    useAppStore.setState({
+      activeThreadId: 'priv',
+      threads: [{ id: 'priv', name: 'Kept private', createdAt: at, updatedAt: at, order: 0, startedAt: at, localOnly: true }],
+      composerWorkspaceDrafts: {}
+    })
+    const host = document.body.appendChild(document.createElement('div'))
+    root = createRoot(host)
+    act(() => root!.render(createElement(EmptyThreadHeading, { headline: "What's next?", animate: false })))
+    expect(host.querySelector('.chat-empty-logo[aria-label="Mousse, incognito"] .incognito-glasses[data-on]')).not.toBeNull()
+    const heading = host.querySelector('h1.chat-empty-title')
+    expect(PRIVATE_THREAD_HEADLINES).toContain(heading?.textContent)
+    expect(heading?.getAttribute('title')).toBe('Private: stays on this computer')
   })
 })
 

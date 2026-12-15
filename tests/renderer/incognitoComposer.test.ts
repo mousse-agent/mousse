@@ -136,7 +136,7 @@ describe('Incognito in a new chat', () => {
     expect(host.querySelector('[aria-label="Runs on this computer"], [aria-label="Run on"]')).toBeNull()
     expect(host.querySelector('button[aria-label^="Where to work"]')).toBeNull()
     expect(input().placeholder).toBe('Ask anything. Deleted when you leave.')
-    expect(host.querySelector('[aria-label="Mousse, incognito"]')).not.toBeNull()
+    expect(host.querySelector('h1.chat-empty-title')?.getAttribute('aria-label')).toBe('Mousse, incognito')
 
     // Off again, the chat is in its project as before.
     await act(async () => toggle()!.click())
