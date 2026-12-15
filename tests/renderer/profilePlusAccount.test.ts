@@ -136,3 +136,29 @@ describe('the profile footer with Mousse ID', () => {
     }
   })
 })
+
+describe('the profile footer with networking off (release E2E, first run)', () => {
+  it('still offers Sign in with Mousse ID, which turns networking on first, then signs in', async () => {
+    let on = false
+    request.mockImplementation(async (method: string) => {
+      if (method === 'netEngine.enable') {
+        on = true
+        return {}
+      }
+      if (method === 'netEngine.status')
+        return on
+          ? { enabled: true, on: true, helper: { state: 'running' }, devices: [], approvals: [], plus: { configured: true, linked: false } }
+          : { enabled: false, on: false, helper: { state: 'off' }, devices: [], approvals: [] }
+      if (method === 'netEngine.plus.signIn') return { browserUrl: 'https://dash.mousse.work/link/r/h#v=x' }
+      return {}
+    })
+    await render()
+    expect(trigger().querySelector('strong')?.textContent).toBe('Sign in')
+    await openMenu()
+    await act(async () => row('Sign in with Mousse ID')!.click())
+    await flush()
+    const methods = request.mock.calls.map(([method]) => method)
+    expect(methods.indexOf('netEngine.enable')).toBeLessThan(methods.indexOf('netEngine.plus.signIn'))
+    expect(openLoginUrl).toHaveBeenCalledWith('https://dash.mousse.work/link/r/h#v=x')
+  })
+})

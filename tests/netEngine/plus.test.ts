@@ -449,3 +449,31 @@ describe('sign-in through the browser (design A.3, return links)', () => {
     expect(m.validate({ code: 'ABCD-EFGH' })).toEqual({ code: 'ABCD-EFGH' })
   })
 })
+
+describe('sign out after Plus unlinked this computer already (mousse-net 85b9e04, already_unlinked)', () => {
+  it('ends signed out, with no error', async () => {
+    let linked = true
+    const listeners = new Set<(event: Json) => void>()
+    const stub = {
+      onEvent: (listener: (event: Json) => void) => (listeners.add(listener), () => listeners.delete(listener)),
+      request: async (op: string): Promise<Json> => {
+        if (op === 'plus.status') return { ...LINKED, linked, ...(linked ? {} : { link_result: 'unlinked' }) }
+        if (op === 'plus.unlink') {
+          // Plus answered 401: the helper clears the link here, answers success and says so in the event.
+          linked = false
+          for (const listener of listeners) listener({ ev: 'plus.link', state: 'unlinked', already_unlinked: true })
+          return {}
+        }
+        return {}
+      }
+    }
+    const plus = new EnginePlus(() => undefined)
+    plus.attach(stub as unknown as EngineHelper)
+    await settle()
+    expect(plus.view().plus?.linked).toBe(true)
+    await expect(plus.signOut()).resolves.toBeUndefined()
+    await settle()
+    expect(plus.view().plus).toMatchObject({ linked: false })
+    expect(plus.view().plus?.codeRejected).toBeUndefined()
+  })
+})

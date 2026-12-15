@@ -13,6 +13,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A thread's shared browser pages are tabs of its side panel, next to your own pages, and opening the panel never opens a page by itself.
 - A bot's side panel is now the same panel as a thread's, with the same tabs, + menu and resizing; hiding its browser preview no longer closes the page.
 - Files you choose for a page's upload go only to that upload: if the page asks again meanwhile, you're asked to choose again.
+- A phone from your Mousse ID account can have its level changed on its row, offers removing it in the dashboard instead of a Remove that fails, and Sign in shows even before networking is on.
 - In a narrow bot chat, the buttons under the message box stay on the right.
 - Opening a running thread no longer leaves you scrolled into blank space below its latest reply.
 - Google sign-in pages now offer to restart sign-in in your default browser.

@@ -35,6 +35,10 @@ export const ACCOUNT_REQUEST_PREFIX = 'account-'
 /** The key the level picked for the phone `identity` is kept under until its row exists. */
 export const accountReservation = (identity: string): string => `account:${identity}`
 
+/** What Remove on an account phone reads as (the helper answers `managed_by_account`). */
+export const MANAGED_BY_ACCOUNT_TEXT =
+  'This phone is on your Mousse ID account. Remove it from your account in the dashboard.'
+
 /** What the helper's account answers fail with, in plain words. */
 const ANSWER_TEXT: Record<string, string> = {
   stale: 'This phone signed in again. Answer its newer request.',
@@ -227,6 +231,11 @@ export class EngineAccount {
     } finally {
       this.answering.delete(request)
     }
+  }
+
+  /** Whether `identity` holds a grant from the account (an allowed phone), as the last read said. */
+  isAccountGrant(identity: string): boolean {
+    return this.roles.has(identity) || this.roles.has(identity.toLowerCase())
   }
 
   /** Allow… on a waiting phone's row: its card shows again. */
