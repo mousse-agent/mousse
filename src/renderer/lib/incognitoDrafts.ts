@@ -15,6 +15,16 @@ import { incognitoGone } from './incognitoIds'
  */
 export function discardIncognitoContents(key: string): void {
   incognitoGone(key)
+  // Leaving a chat, the composer gives back what was typed since typing last rested once it has drawn the next one,
+  // after this: that text goes too, unless the chat or draft is on screen again by then (Undo, or Incognito turned off
+  // in place).
+  setTimeout(() => {
+    const state = useAppStore.getState()
+    if ((state.openingThreadId ?? state.activeThreadId ?? '__blank__') === key) return
+    const threadId = key === '__blank__' ? null : key
+    state.clearComposerDraft(threadId)
+    state.clearComposerReferences(threadId)
+  }, 0)
 }
 
 /**

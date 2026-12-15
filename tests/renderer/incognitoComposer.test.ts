@@ -238,6 +238,32 @@ describe('a screenshot pasted into a new chat with Incognito on', () => {
     expect(attachmentPath).not.toHaveBeenCalled()
   })
 
+  // A side pane never shows the toggle, but a side chat of an incognito chat is one too.
+  it("stays in memory until the send in a side chat of an incognito chat; an ordinary side chat writes it at once", async () => {
+    const side = (id: string, root: string, incognitoToo: boolean) => madeThread(id, {
+      name: 'Aside', firstSendPending: undefined, lineage: { parentThreadId: root, rootThreadId: root, relationship: 'side' },
+      ...(incognitoToo ? { localOnly: true, incognito: true } : {})
+    })
+    const chat = madeThread('inc', { name: 'A question', localOnly: true, incognito: true, firstSendPending: undefined })
+    const plain = madeThread('plain', { name: 'Fix it', firstSendPending: undefined })
+    stubBridge()
+    useAppStore.setState({
+      profileId: 'prf_test', profileReady: true, workspaceReady: true, loading: false, projects: [project],
+      threads: [chat, plain, side('inc-side', 'inc', true), side('plain-side', 'plain', false)], activeThreadId: 'inc',
+      messages: [], workspacePending: {}, composerDrafts: {}, composerWorkspaceDrafts: {}
+    })
+    const { OrchestratorChat } = await import('../../src/renderer/components/OrchestratorChat')
+    for (const [sideThreadId, writesAtOnce] of [['plain-side', true], ['inc-side', false]] as const) {
+      attachmentPath.mockClear()
+      await act(async () => root.render(createElement(OrchestratorChat, { key: sideThreadId, sideThreadId })))
+      await settle()
+      await pasteFile(screenshot())
+      expect(chips()).toBeGreaterThan(0)
+      if (writesAtOnce) expect(attachmentPath).toHaveBeenCalledWith(expect.any(File), sideThreadId)
+      else expect(attachmentPath).not.toHaveBeenCalled()
+    }
+  })
+
   it('goes, with what was typed, when Incognito is turned off before sending', async () => {
     await showChat({})
     await act(async () => toggle()!.click())

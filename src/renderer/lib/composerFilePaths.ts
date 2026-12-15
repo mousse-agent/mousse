@@ -134,10 +134,19 @@ export async function adoptStagedFiles(from: string | null | undefined, threadId
   const paths = await takeDraftPaths(from)
   if (!paths.length) return moved
   const now = await move(paths, threadId).catch(() => paths)
+  const left: string[] = []
   paths.forEach((path, index) => {
     const after = now[index]
     if (after && after !== path) moved.set(path, after)
+    else left.push(path)
   })
+  // A file that could not be moved stays where it was: it is the chat's from now on, so the chat's discard removes it
+  // (`discardStagedFiles`, when an incognito chat goes).
+  if (left.length) {
+    const forChat = stagedByDraft.get(threadId) ?? new Set<Promise<string>>()
+    for (const path of left) forChat.add(Promise.resolve(path))
+    stagedByDraft.set(threadId, forChat)
+  }
   return moved
 }
 

@@ -1116,9 +1116,21 @@ function workspaceDraftsForStorage(state: AppState): Record<string, ComposerWork
   return out
 }
 
+/**
+ * The panel fields at the top level, which belong to the chat on screen, as written while that chat is incognito (or a
+ * new chat with Incognito on): closed, with nothing it viewed (a pull request names its repository).
+ */
+const UNSAVED_PANEL: Partial<Record<(typeof personalWorkspaceKeys)[number], unknown>> = {
+  mainAreaOpen: false,
+  mainView: DEFAULT_MAIN_VIEW,
+  openedSurfaceKinds: [],
+  viewedPullRequest: null
+}
+
 /** A workspace field as it is written: without what is kept for an incognito chat or a new chat with Incognito on. */
 function workspaceFieldForStorage(state: AppState, key: (typeof personalWorkspaceKeys)[number]): unknown {
   const skip = (id: string | null | undefined) => keptInMemoryOnly(state, id)
+  if (key in UNSAVED_PANEL && skip(state.activeThreadId ?? '__blank__')) return UNSAVED_PANEL[key]
   if (key === 'composerWorkspaceDrafts') return workspaceDraftsForStorage(state)
   const value = key === 'queueEditDrafts' ? queueEditDraftsForStorage(state.queueEditDrafts) : state[key]
   if (THREAD_KEYED_WORKSPACE.has(key)) return withoutKeys(value as Record<string, unknown>, skip)
@@ -2286,7 +2298,11 @@ useAppStore.subscribe((state, previous) => {
   if (state.threads !== previous.threads) noteIncognitoThreads(state.threads)
 })
 
-/** The store without what it keeps in memory under `key` (`incognitoGone`); the blank new chat's chips too. */
+/**
+ * The store without what it keeps in memory under `key` (`incognitoGone`): the blank new chat's chips too, and a
+ * thread's own browser and terminal tabs, in the same update, so no save in between keeps them as an ordinary draft's.
+ * The window's pinned tabs (no owner) stay.
+ */
 function withoutKey(state: AppState, key: string): Partial<AppState> {
   const keys = key === '__blank__' ? [key, STANDALONE_KEY] : [key]
   const drop = <T,>(entries: Record<string, T>): Record<string, T> => {
@@ -2302,7 +2318,26 @@ function withoutKey(state: AppState, key: string): Partial<AppState> {
     queueEditDrafts: drop(state.queueEditDrafts),
     browserElementAttachmentsByThread: drop(state.browserElementAttachmentsByThread),
     panelByThread: drop(state.panelByThread),
-    threadActivity: drop(state.threadActivity)
+    threadActivity: drop(state.threadActivity),
+    ...(key !== '__blank__' ? ownTabsDropped(state, key) : {})
+  }
+}
+
+/** The store without the browser and terminal tabs `threadId` owns, and its tab selections. */
+function ownTabsDropped(state: AppState, threadId: string): Partial<AppState> {
+  const browserTabs = state.browserTabs.filter((tab) => tab.ownerThreadId !== threadId)
+  const projectTerminalTabs = state.projectTerminalTabs.filter((tab) => tab.ownerThreadId !== threadId)
+  const dropSelection = (entries: Record<string, string>) => {
+    if (!(threadId in entries)) return entries
+    const next = { ...entries }
+    delete next[threadId]
+    return next
+  }
+  return {
+    ...(browserTabs.length !== state.browserTabs.length ? { browserTabs } : {}),
+    ...(projectTerminalTabs.length !== state.projectTerminalTabs.length ? { projectTerminalTabs } : {}),
+    browserActiveTabByThread: dropSelection(state.browserActiveTabByThread),
+    activeProjectTerminalTabByThread: dropSelection(state.activeProjectTerminalTabByThread)
   }
 }
 

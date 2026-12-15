@@ -199,7 +199,9 @@ async function openRemoteNoProjectDraft(node: NodeId): Promise<void> {
   const workspace = { node, worktreeEnabled: false }
   const thread = findUnstartedThread(draftCandidates(store).filter((entry) => !entry.localOnly && !entry.node))
   if (!thread) return openComposerDraft(workspace, () => window.mousse.threads.create())
-  store.setComposerWorkspaceDraft(thread.id, workspace)
+  // What it held under Incognito goes before its draft is replaced (`turnIncognitoOff`).
+  withIncognitoOff(thread.id)
+  useAppStore.getState().setComposerWorkspaceDraft(thread.id, workspace)
   await selectThread(thread.id)
 }
 
@@ -209,8 +211,9 @@ async function openNoProjectThread(): Promise<void> {
   if (thread) {
     // An empty thread whose new chat was set to run on another computer, in a project, or incognito, runs here with
     // none again.
-    const draft = store.composerWorkspaceDrafts[thread.id]
-    if (draft?.node || draft?.projectId || draft?.incognito) store.setComposerWorkspaceDraft(thread.id, { worktreeEnabled: false })
+    // What it held under Incognito goes first (`turnIncognitoOff`).
+    const draft = withIncognitoOff(thread.id)
+    if (draft?.node || draft?.projectId) useAppStore.getState().setComposerWorkspaceDraft(thread.id, { worktreeEnabled: false })
     return selectThread(thread.id)
   }
   await openComposerDraft({ worktreeEnabled: false }, () => window.mousse.threads.create())
@@ -430,7 +433,9 @@ async function openRemoteProjectDraft(projectId: string, node: NodeId): Promise<
   const workspace = { projectId, node, worktreeEnabled: newThreadWorktree(store.projects, projectId) }
   const thread = findUnstartedThread(draftCandidates(store).filter((entry) => !entry.localOnly && !entry.node))
   if (!thread) return openComposerDraft(workspace, () => window.mousse.threads.create())
-  store.setComposerWorkspaceDraft(thread.id, workspace)
+  // What it held under Incognito goes before its draft is replaced (`turnIncognitoOff`).
+  withIncognitoOff(thread.id)
+  useAppStore.getState().setComposerWorkspaceDraft(thread.id, workspace)
   await selectThread(thread.id)
 }
 

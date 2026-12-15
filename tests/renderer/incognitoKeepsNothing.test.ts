@@ -174,6 +174,63 @@ describe('a new chat with Incognito on, on disk', () => {
     expect(saved()).not.toContain('secret queued')
   })
 
+  // A draft holding only a reference passes for an empty one: it is reused, and what it held goes before its flag.
+  it('loses a reference it held before New chat with no project reuses its empty thread', async () => {
+    const saved = activate()
+    const { createAndSelectNoProjectThread } = await import('../../src/renderer/lib/threadActions')
+    const bare = thread('bare', { name: 'New Chat', startedAt: undefined })
+    act(() => {
+      useAppStore.setState({
+        projects: [], threads: [bare], activeThreadId: 'bare', composerDrafts: {},
+        composerWorkspaceDrafts: { bare: workspaceWithIncognito({ worktreeEnabled: false }, true) },
+        composerReferences: { bare: [{ id: 'r1', kind: 'file', title: 'salary-review.pdf', path: '/home/me/salary-review.pdf' } as never] }
+      })
+    })
+    await act(async () => { await createAndSelectNoProjectThread() })
+    expect(useAppStore.getState().composerWorkspaceDrafts.bare?.incognito).toBeFalsy()
+    expect(useAppStore.getState().composerReferences.bare ?? []).toEqual([])
+    expect(saved()).not.toContain('salary-review')
+  })
+
+  it("loses its own browser tabs in the same change that turns Incognito off, and keeps the window's pinned ones", async () => {
+    const saved = activate()
+    const { createAndSelectProjectThread } = await import('../../src/renderer/lib/threadActions')
+    const tab = (id: string, ownerThreadId: string | null, url: string) => ({ id, ownerThreadId, url, title: url, zoomFactor: 1, deviceToolbarOpen: false, devicePreset: '' })
+    act(() => {
+      useAppStore.setState({
+        projects: [project], threads: [empty], activeThreadId: 'empty', composerDrafts: {},
+        composerWorkspaceDrafts: { empty: workspaceWithIncognito({ projectId: 'p1', worktreeEnabled: false }, true) },
+        browserTabs: [tab('b1', 'empty', 'https://bank.example/statement') as never, tab('b2', null, 'https://docs.example') as never],
+        browserActiveTabByThread: { empty: 'b1' }
+      })
+    })
+    await act(async () => { await createAndSelectProjectThread('p1') })
+    const state = useAppStore.getState()
+    expect(state.browserTabs.map((entry) => entry.id)).toEqual(['b2'])
+    expect(state.browserActiveTabByThread.empty).toBeUndefined()
+    expect(saved()).not.toContain('bank.example')
+    expect(saved()).toContain('docs.example')
+  })
+
+  // The panel fields at the top level are the chat on screen's: a pull request it views names its repository.
+  it('writes the panel of an incognito chat on screen as closed, with nothing it viewed', () => {
+    const saved = activate()
+    act(() => {
+      useAppStore.setState({
+        threads: [incognito, other], activeThreadId: 'inc',
+        mainAreaOpen: true, mainView: 'git' as never,
+        viewedPullRequest: { owner: 'acme', repo: 'secret-project', number: 42 } as never
+      })
+    })
+    const written = JSON.parse(saved()) as Record<string, unknown>
+    expect(written.viewedPullRequest).toBeNull()
+    expect(written.mainAreaOpen).toBe(false)
+    expect(saved()).not.toContain('secret-project')
+    // An ordinary thread's panel is written as before.
+    act(() => { useAppStore.setState({ activeThreadId: 'other', viewedPullRequest: { owner: 'acme', repo: 'open-project', number: 7 } as never, mainAreaOpen: true }) })
+    expect(saved()).toContain('open-project')
+  })
+
   // Only the picks: a reload shows the chat with Incognito off, in its project and checkout, with nothing typed.
   it('keeps the project and checkout picked before Incognito was turned on, and nothing typed', () => {
     const saved = activate()

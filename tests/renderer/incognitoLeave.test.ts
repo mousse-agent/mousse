@@ -145,6 +145,16 @@ describe('an incognito chat in the sidebar', () => {
     expect(state.composerDrafts.other).toBe('kept draft')
   })
 
+  // Leaving, the composer gives back what was typed since typing last rested once it has drawn the next thread.
+  it('loses text the composer gives back just after it is left, too', async () => {
+    act(() => {
+      useAppStore.setState({ activeThreadId: 'other' })
+      useAppStore.getState().setComposerDraft('inc', 'typed just before leaving')
+    })
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)))
+    expect(useAppStore.getState().composerDrafts.inc).toBeUndefined()
+  })
+
   it('loses its row when the blank new chat is shown, too', async () => {
     await act(async () => { useAppStore.setState({ activeThreadId: null }) })
     expect(row('inc')).toBeNull()
@@ -252,6 +262,18 @@ describe('files staged for a new chat left unsent', () => {
   it('are removed at once when the draft had Incognito on', async () => {
     const discard = await stage(true)
     await click(row('other'))
+    await vi.waitFor(() => expect(discard).toHaveBeenCalledWith(['/tmp/mousse-attachments/new/1a2b3c4d-notes.pdf']))
+  })
+
+  // The send moves them into the chat's folder; one that could not be moved stays the chat's to remove.
+  it('that could not be moved into the chat made on send are removed when that incognito chat goes', async () => {
+    const discard = await stage(true)
+    const threads = (window as unknown as { mousse: { threads: Record<string, unknown> } }).mousse.threads
+    threads.moveStagedFiles = vi.fn(async (paths: string[]) => paths)
+    const { adoptStagedFiles } = await import('../../src/renderer/lib/composerFilePaths')
+    expect(await adoptStagedFiles(null, 'made-inc')).toEqual(new Map())
+    const { incognitoGone } = await import('../../src/renderer/lib/incognitoIds')
+    act(() => { incognitoGone('made-inc') })
     await vi.waitFor(() => expect(discard).toHaveBeenCalledWith(['/tmp/mousse-attachments/new/1a2b3c4d-notes.pdf']))
   })
 

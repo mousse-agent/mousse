@@ -152,7 +152,7 @@ import { newThreadPickFor } from '../lib/newThreadPicks'
 import { type ComposerWorkspace, composerWorkspaceFor, isComposerWorkspaceLocked, workspaceOnOtherComputer, isNewEmptyThread, isOtherComputersThread, isWorkspacePending, newThreadWorktree, rememberedChoiceOf, withoutPicks, workspaceWithExpiry, workspaceWithIncognito, workspaceWithProject } from '../lib/newThread'
 import { AddRemoteProjectDialog, ComposerProjectPicker, ComposerThreadSettings, IncognitoToggle, type ComposerDeviceProps } from './ComposerWorkspaceToolbar'
 import { INCOGNITO_COMPOSER_PLACEHOLDER, useIncognitoSupport } from '../lib/incognitoList'
-import { onIncognitoGone } from '../lib/incognitoIds'
+import { isIncognitoThread, onIncognitoGone } from '../lib/incognitoIds'
 import { turnIncognitoOff } from '../lib/incognitoDrafts'
 import { addTargets, draftProjectPlaces, HERE } from '../lib/addToMachine'
 import { groupProjects, newThreadCheckout, withProjectReplyOrigin } from '../lib/projectGroups'
@@ -634,7 +634,8 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   // Every inline image also goes as its file: a pasted one is written now, so the send does not wait for it. A thread
   // on another computer gets its images inline only. An incognito chat, started or not, keeps its pastes in memory until
   // a send writes them (a new chat's move into its folder once made): nothing unsent waits on disk to outlive a reload.
-  const stagesAhead = !remoteNode && !chatIncognito
+  // The thread's own state, not `chatIncognito` (which a side pane never shows): a side chat of an incognito chat too.
+  const stagesAhead = !remoteNode && !chatIncognito && !isIncognitoThread(activeThreadId, activeThread ? [activeThread] : undefined) && workspace.incognito !== true
   useEffect(() => { if (stagesAhead) prestageImages(attachedFiles, activeThreadId) }, [attachedFiles, activeThreadId, stagesAhead])
   const setVoiceMessages = useCallback(
     (update: VoiceMessage[] | ((prev: VoiceMessage[]) => VoiceMessage[])) => {
