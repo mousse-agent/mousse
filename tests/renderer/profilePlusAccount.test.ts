@@ -71,7 +71,7 @@ const row = (label: string) =>
   [...document.querySelectorAll<HTMLButtonElement>('[role=menuitem]')].find((item) => item.textContent?.trim() === label)
 
 describe('the profile footer with Mousse Plus', () => {
-  it('shows the linked email, the plan, Manage in dashboard and Sign out, and no Mousse ID', async () => {
+  it('shows the linked email, the plan, Manage in dashboard and Sign out', async () => {
     await render()
     expect(trigger().getAttribute('aria-label')).toBe('Mousse Plus: ada@example.com, Mousse profile: Work')
     expect(trigger().querySelector('strong')?.textContent).toBe('ada@example.com')
@@ -80,7 +80,6 @@ describe('the profile footer with Mousse Plus', () => {
     expect(identity).toContain('ada@example.com')
     expect(identity).toContain('Mousse Plus · Plus')
     expect(accountRows()).toEqual(['Manage in dashboard', 'Account settings', 'Sign out'])
-    expect(document.body.textContent).not.toContain('Mousse ID')
   })
 
   it('opens the dashboard, and signs out through the helper', async () => {

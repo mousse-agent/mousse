@@ -77,7 +77,7 @@ async function main() {
   const inspect = `({profile:footerQa.profile(),name:${footerName},avatar:document.querySelector('.profile-sidebar-trigger img')?.getAttribute('src'),loading:!!document.querySelector('.profile-sidebar-loading'),errors:footerQa.errors})`
   const evidence: Record<string, unknown> = {}
   try {
-    // Stale replies and switching through the real menu, with a build that has no Mousse ID service.
+    // Stale replies and switching through the real menu, with a build that has no hosted account service.
     await window.loadFile(join(directory, 'index.html'))
     await until("!!document.querySelector('.profile-sidebar-loading') && footerQa.requests.length>=2")
     const loading = await execute(inspect)
