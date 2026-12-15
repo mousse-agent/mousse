@@ -175,8 +175,6 @@ export class HostAgentSessions {
 export class HostViewSessions {
   private readonly reader: HostTabClient
   private readonly controller: HostTabClient
-  /** The page each watch that names no tab saw last, by watch (one entry per watch, gone when it stops). */
-  private readonly implicit = new Map<string, string>()
 
   constructor(private readonly tabs: HostBrowserTabs, private readonly owner: HostBrowserOwner, private readonly profileId: string, clientKey: string) {
     this.reader = { owner, clientKey, access: 'read' }
@@ -251,15 +249,12 @@ export class HostViewSessions {
     return { ...frame, tabId }
   }
 
-  async viewerNext(_context: BrowserToolContext, input: { tabId?: string; watchKey: string; maxWidth: number; maxFps: number; afterFrame: number; afterState: number; waitMs: number }): Promise<BrowserViewerUpdate> {
+  async viewerNext(_context: BrowserToolContext, input: { tabId?: string; watchKey: string; maxWidth: number; maxFps: number; afterFrame: number; afterState: number; waitMs: number; afterTab?: string }): Promise<BrowserViewerUpdate> {
     const tabId = input.tabId ?? this.firstTab()
-    const { tabId: _tabId, ...asked } = input
-    // A watch that names no tab sees the first open page: when that page is another than last time (the first closed,
-    // the next one is first now), the counters it sends are the old page's, and the new page is asked from its start.
-    const implicitMoved = input.tabId === undefined && this.implicit.get(input.watchKey) !== undefined && this.implicit.get(input.watchKey) !== tabId
-    if (input.tabId === undefined) this.implicit.set(input.watchKey, tabId)
-    else this.implicit.delete(input.watchKey)
-    const params = implicitMoved ? { ...asked, afterFrame: 0, afterState: 0 } : asked
+    const { tabId: _tabId, afterTab, ...asked } = input
+    // A watch that names no tab sees the first open page: counters of another page (the first closed, the next is first
+    // now) mean nothing here, and the page is asked from its start. Nothing is kept per watch for this.
+    const params = afterTab !== undefined && afterTab !== tabId ? { ...asked, afterFrame: 0, afterState: 0 } : asked
     const update = await this.tabs.viewCall(this.reader, tabId, 'frame.next', params) as BrowserViewerUpdate
     const opened = update.opened ? await this.logical(update.opened) : undefined
     const openedBy = update.openedBy ? await this.logical(update.openedBy) : undefined
@@ -268,7 +263,6 @@ export class HostViewSessions {
   }
 
   async viewerStop(_context: BrowserToolContext, input: { watchKey: string }): Promise<void> {
-    this.implicit.delete(input.watchKey)
     await this.tabs.viewStop(this.reader, { watchKey: input.watchKey })
   }
 

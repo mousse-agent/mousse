@@ -1531,6 +1531,9 @@ export class WatchedBrowser {
               watchKey: capture.key,
               maxWidth: wanted.width,
               maxFps: wanted.fps,
+              // The tab the counters below are of (the browser's own choice, for a watch that names none): a browser that
+              // shows another tab now asks it from its start.
+              ...(!moved && capture.tabId ? { afterTab: capture.tabId } : {}),
               afterFrame: moved ? 0 : capture.afterFrame,
               afterState: moved ? 0 : capture.afterState,
               waitMs: CAPTURE_WAIT_MS

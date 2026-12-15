@@ -14,6 +14,8 @@ import { MmsBrowserService } from '../src/mms/browser/MmsBrowserService'
 import { BrowserArtifactService } from '../src/mms/browser/BrowserArtifactService'
 import { createAllowHttpPolicy } from '../src/mms/browser/defaultPorts'
 import { hostBrowserPilotFromEnv } from '../src/mms/platform/MmsProfilePlatform'
+import { CdpConnection } from '../src/browser-worker/cdp/connection'
+import { HostViewSessions } from '../src/mms/browser/host/hostAdapters'
 import type { ThreadBrowserFrameEvent } from '../src/shared/browser/threadView'
 import { MANAGED_BROWSER_ROOT, ensureManagedChrome, startFixtureSite } from './fixtures/browser/harness'
 
@@ -138,21 +140,59 @@ describe.skipIf(!chrome.ok)('a watched pilot browser', () => {
     expect(counts.next - requests).toBeLessThanOrEqual(frames - at + 2)
   }, 60_000)
 
-  it('a passive watch follows the next first page when the first closes, and its pictures come', async () => {
+  it('a passive watch follows the next first page when the first closes, even when that page\'s first answer has no picture', async () => {
     const { browser, views, site } = await harness()
     const owner = browser.hostOwnerOf(THREAD)!
-    const a = await views.tab(THREAD, VIEW, { op: 'new', url: `${site.origin}/form.html` }, CONNECTION)
-    await views.hold(THREAD, VIEW, { op: 'release', holdId: a.hold!.id }, CONNECTION)
-    const b = await views.tab(THREAD, VIEW, { op: 'new', url: `${site.origin}/animating.html` }, CONNECTION)
-    await views.hold(THREAD, VIEW, { op: 'release', holdId: b.hold!.id }, CONNECTION)
+    const desk = { owner, clientKey: 'desk', access: 'control' as const }
+    // A moving page, then a still one, opened by the host alone (no view held or showed the second).
+    const a = await browser.hostTabs!.openTab(desk, { url: `${site.origin}/animating.html` })
+    const b = await browser.hostTabs!.openTab(desk, { url: `${site.origin}/form.html` })
     if (!browser.hostTabs!.inventory({ owner, clientKey: 'check', access: 'read' }).safeTabClose) return
+    // The browser's pictures are held back for a moment after the first page closes: the second page's first answer to
+    // the watch is then its state alone, with no picture.
+    let gate = false
+    const held: Array<() => void> = []
+    const emit = CdpConnection.prototype.emit
+    CdpConnection.prototype.emit = function (name: string | symbol, ...args: unknown[]) {
+      if (gate && name === 'Page.screencastFrame') { held.push(() => emit.call(this, name, ...args)); return true }
+      return emit.call(this, name, ...args)
+    }
+    cleanups.push(async () => { CdpConnection.prototype.emit = emit })
+    const next = HostViewSessions.prototype.viewerNext
+    HostViewSessions.prototype.viewerNext = async function (this: HostViewSessions, ...args: Parameters<HostViewSessions['viewerNext']>) {
+      const update = await next.apply(this, args)
+      if (gate && update.tabId === b.id) { gate = false; for (const go of held.splice(0)) go() }
+      return update
+    }
+    cleanups.push(async () => { HostViewSessions.prototype.viewerNext = next })
     const seen: ThreadBrowserFrameEvent[] = []
     await views.watch(THREAD, 'w-implicit', { width: 720, fps: 15, connectionId: 'other-window', viewId: 'other-view', emit: async (event) => void seen.push(event) })
     const pictured = (from: number, tabId: string) => seen.slice(from).filter((event) => event.frame?.pageKey && JSON.parse(event.frame.pageKey)[0] === tabId).length
-    await expect.poll(() => pictured(0, a.browser.tabId!), { timeout: 10_000 }).toBeGreaterThan(0)
-    // The first page closes; the next is first now: the watch shows it, picture after picture.
+    // Many pictures of the first page: its counters are well past the second page's.
+    await expect.poll(() => pictured(0, a.id), { timeout: 10_000 }).toBeGreaterThan(12)
     const mark = seen.length
-    await views.tab(THREAD, VIEW, { op: 'close', tabId: a.browser.tabId! }, CONNECTION)
-    await expect.poll(() => pictured(mark, b.browser.tabId!), { timeout: 10_000 }).toBeGreaterThan(3)
+    gate = true
+    await browser.hostTabs!.closeTab(desk, a.id)
+    await expect.poll(() => pictured(mark, b.id), { interval: 20, timeout: 4_000 }).toBeGreaterThan(0)
   }, 60_000)
+
+  it('rapid last closes and reopens on one passive view keep nothing per watch', async () => {
+    const { browser, views, site } = await harness()
+    const owner = browser.hostOwnerOf(THREAD)!
+    if (!browser.hostTabs) return
+    const desk = { owner, clientKey: 'desk', access: 'control' as const }
+    const seen: ThreadBrowserFrameEvent[] = []
+    let page = await browser.hostTabs.openTab(desk, { url: `${site.origin}/animating.html` })
+    if (!browser.hostTabs.inventory({ owner, clientKey: 'check', access: 'read' }).safeTabClose) return
+    await views.watch(THREAD, 'w-cycle', { width: 720, fps: 15, connectionId: 'other-window', viewId: 'other-view', emit: async (event) => void seen.push(event) })
+    for (let cycle = 0; cycle < 5; cycle++) {
+      await expect.poll(() => seen.some((event) => event.frame?.pageKey && JSON.parse(event.frame.pageKey)[0] === page.id), { timeout: 10_000 }).toBe(true)
+      await browser.hostTabs.closeTab(desk, page.id)
+      page = await browser.hostTabs.openTab(desk, { url: `${site.origin}/animating.html?${cycle}` })
+    }
+    // The view still follows the newest page; the adapter keeps no per-watch record to grow.
+    await expect.poll(() => seen.some((event) => event.frame?.pageKey && JSON.parse(event.frame.pageKey)[0] === page.id), { timeout: 10_000 }).toBe(true)
+    const adapters = [...((views as unknown as { hosted: Map<string, Map<string, { host: object }>> }).hosted.get(THREAD)?.values() ?? [])].map((state) => state.host)
+    for (const adapter of adapters) expect(Object.values(adapter).filter((value) => value instanceof Map)).toEqual([])
+  }, 90_000)
 })

@@ -493,7 +493,7 @@ export class BrowserSessionManager {
    * by `viewerStop` for the same watcher, never by aborting the call (an aborted call counts as a
    * lost worker).
    */
-  async viewerNext(context: BrowserToolContext, input: { sessionId: string; tabId?: string; watchKey: string; maxWidth: number; maxFps: number; afterFrame: number; afterState: number; waitMs: number }): Promise<BrowserViewerUpdate> {
+  async viewerNext(context: BrowserToolContext, input: { sessionId: string; tabId?: string; watchKey: string; maxWidth: number; maxFps: number; afterFrame: number; afterState: number; waitMs: number; afterTab?: string }): Promise<BrowserViewerUpdate> {
     this.authorize(context, undefined, 'browser.observe', 'read', input)
     const entry = this.requireOwned(input.sessionId, context)
     if (!watchable(entry.record)) throw new BrowserAutomationError({ code: 'unsupported', message: 'Only a managed browser session or an in-app tab has viewer frames' })
