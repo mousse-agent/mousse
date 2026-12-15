@@ -3,6 +3,7 @@ import { Hash, Lock, Users, X } from '../../lib/icons'
 import { canCreate, canManageGroup, useGroupsStore, type GroupView } from '../../stores/groupsStore'
 import { SettingsGroup, SettingsRow, Switch } from '../settings/SettingsRow'
 import { ChannelEditor, ManageGroup, RosterAvatar } from './GroupEditors'
+import { GroupInvitationDialog } from './GroupInvitationDialog'
 import '../../styles/groups.css'
 
 function totals(people: number, bots: number) {
@@ -19,7 +20,7 @@ function totals(people: number, bots: number) {
 
 function InfoPanel({ view, whole }: { view: GroupView; whole: boolean }) {
   const { group, channel } = view
-  const { show, save, online, busy } = useGroupsStore()
+  const { show, save, online, busy, invitations } = useGroupsStore()
   const disabled = busy || !online
   const admin = group.role !== 'member'
   const members = group.members.filter((m) => whole || channel.memberIds.includes(m.memberId))
@@ -88,10 +89,19 @@ function InfoPanel({ view, whole }: { view: GroupView; whole: boolean }) {
             : group.name}{' '}
           · {totals(members.length, bots.length)}
         </p>
-        {whole && canManageGroup(group) && (
-          <button className="settings-btn" disabled={disabled} onClick={() => show('manage')}>
-            {admin ? 'Manage Group' : 'Manage your bots'}
-          </button>
+        {whole && (invitations?.allowed(view) || canManageGroup(group)) && (
+          <div className="group-info-actions">
+            {invitations?.allowed(view) && (
+              <button className="settings-btn" onClick={() => show('invite')}>
+                Invite people
+              </button>
+            )}
+            {canManageGroup(group) && (
+              <button className="settings-btn" disabled={disabled} onClick={() => show('manage')}>
+                {admin ? 'Manage Group' : 'Manage your bots'}
+              </button>
+            )}
+          </div>
         )}
         {!whole && channel.canManage && !channel.isGeneral && (
           <button className="settings-btn" disabled={disabled} onClick={() => show('access')}>
@@ -238,6 +248,7 @@ export function GroupWorkspace() {
         <ChannelEditor view={view} creating={false} />
       )}
       {panel === 'manage' && canManageGroup(group) && <ManageGroup view={view} />}
+      {panel === 'invite' && <GroupInvitationDialog view={view} />}
     </main>
   )
 }

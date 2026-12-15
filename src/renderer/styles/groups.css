@@ -286,3 +286,29 @@
 .group-creation .group-create-status:empty {
   display: none;
 }
+
+.group-info-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+}
+.group-invitation .modal-footer .settings-btn,
+.group-info-actions .settings-btn {
+  padding-inline: var(--space-12, 12px);
+}
+.group-invitation .modal-footer > button:first-child {
+  margin-right: auto;
+}
+.group-invitation .invite-copy {
+  flex-direction: row;
+  align-items: center;
+  gap: 4px;
+  color: var(--btn-primary-fg);
+  cursor: pointer;
+}
+.group-invitation .modal-body > svg {
+  align-self: center;
+  max-width: 100%;
+  height: auto;
+}
