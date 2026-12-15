@@ -510,18 +510,25 @@ describe.skipIf(!chrome.ok)('a browser with independent tabs, on real Chromium',
     const evaluate = (expression: string) => (owner.chrome.cdp.send as unknown as (method: string, params: Record<string, unknown>, options: { sessionId: string }) => Promise<unknown>)('Runtime.evaluate', { expression, awaitPromise: true }, { sessionId: pageSession })
     let seen = { frameSeq: 0, stateSeq: 0 } as BrowserViewerUpdate
     let firstPage: string | undefined
-    /** Watches until the tab and its newest picture both show `suffix` (the page itself stays still: no repaint of its own). */
+    /**
+     * Watches until the tab's address and its newest picture's address are both exactly `origin + suffix` (the page
+     * itself stays still: no repaint of its own), each picture of the one document it opened on. Fails at the deadline.
+     */
     const shows = async (suffix: string) => {
+      const expected = origin + suffix
       for (const deadline = Date.now() + 10_000; Date.now() < deadline;) {
         seen = await call<BrowserViewerUpdate>('frame.next', { sessionId, tabId, watchKey: 'moves', maxWidth: 800, maxFps: 5, afterFrame: seen.frameSeq, afterState: seen.stateSeq, waitMs: 1_000 })
-        firstPage ??= seen.picture?.navigation?.page
-        if (seen.url.endsWith(suffix) && seen.picture?.navigation?.url.endsWith(suffix)) {
-          // The same document all along.
-          expect(seen.picture.navigation.page).toBe(firstPage)
-          return
+        const picture = seen.picture?.navigation
+        if (picture) {
+          firstPage ??= picture.page
+          // The same document all along: a real token, on the tab and on every picture.
+          expect(firstPage).toMatch(/^doc_/)
+          expect(picture.page).toBe(firstPage)
+          expect(seen.page).toBe(firstPage)
         }
+        if (seen.url === expected && picture?.url === expected) return
       }
-      expect(`${seen.url} / ${seen.picture?.navigation?.url}`).toContain(suffix)
+      throw new Error(`by the deadline the tab showed ${seen.url} and its picture ${seen.picture?.navigation?.url ?? 'nothing'}, not both ${expected}`)
     }
     const listed = async () => (await call<{ tabs: Array<{ url: string }> }>('tabs.list', { sessionId })).tabs[0]!.url
     await shows('/a?alpha')
@@ -534,13 +541,13 @@ describe.skipIf(!chrome.ok)('a browser with independent tabs, on real Chromium',
     ] as const) {
       await evaluate(expression)
       await shows(suffix)
-      expect(await listed()).toMatch(new RegExp(suffix.replace(/[?#]/g, '\\$&') + '$'))
-      expect((await call<BrowserObservation>('observe', { sessionId, tabId })).url).toMatch(new RegExp(suffix.replace(/[?#]/g, '\\$&') + '$'))
+      expect(await listed()).toBe(origin + suffix)
+      expect((await call<BrowserObservation>('observe', { sessionId, tabId })).url).toBe(origin + suffix)
     }
     // A frame inside moving within its own document leaves the tab's address alone.
     await evaluate(`new Promise((done) => { const frame = document.createElement('iframe'); frame.src = '/b'; frame.onload = () => { frame.contentWindow.history.replaceState(null, '', '/b?child'); done(1) }; document.body.append(frame) })`)
     await new Promise((resolve) => setTimeout(resolve, 300))
-    expect(await listed()).toMatch(/\/a\?gamma#here$/)
+    expect(await listed()).toBe(`${origin}/a?gamma#here`)
     await call('frame.stop', { sessionId, watchKey: 'moves' })
     await call('session.close', { sessionId })
   }, 120_000)
