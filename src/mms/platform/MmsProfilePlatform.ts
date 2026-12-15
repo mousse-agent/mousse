@@ -30,7 +30,7 @@ import { createScheduledAgentRunner } from '../automations/scheduledAgent'
 import type { ScheduledAgentRunner } from '../orchestrator/OrchestratorService'
 import { join } from 'node:path'
 import { BrowserArtifactService } from '../browser/BrowserArtifactService'
-import { MmsBrowserService } from '../browser/MmsBrowserService'
+import { MmsBrowserService, type MmsBrowserServiceOptions } from '../browser/MmsBrowserService'
 import { readSessionStates, type SessionState } from '../browser/automation/BrowserSessionManager'
 import type { AttachedCommandDispatchPort } from '../browser/AttachedBrowserConnectionBackend'
 
@@ -230,6 +230,11 @@ export class MmsProfilePlatform {
     return operation
   }
 
+  /** A run ended: the browser composition, when it exists, lets go of what the run held (`MmsBrowserService.runEnded`). */
+  browserRunEnded(runId: string, threadId: string, options: { stopped?: boolean } = {}): void {
+    void this.browserAssembly?.runEnded(runId, threadId, options).catch(() => undefined)
+  }
+
   private ensureBrowser(): MmsBrowserService {
     if (this.browserAssembly) return this.browserAssembly
     const { profileId, integrationContext: { profileRoot } } = this.services
@@ -245,7 +250,8 @@ export class MmsProfilePlatform {
       threadExists: (threadId) => Boolean(this.services.threads.getThread(threadId)),
       isBotHomeThread: (threadId) => this.services.isBotHomeThread?.(threadId) ?? false,
       commandRouter: this.commandRouter,
-      signInSecrets: vaultSignInSecrets(() => this.services.secretVault)
+      signInSecrets: vaultSignInSecrets(() => this.services.secretVault),
+      ...hostBrowserPilotFromEnv(process.env)
     })
     for (const use of this.browserWaiters.splice(0)) use(this.browserAssembly)
     return this.browserAssembly
@@ -304,4 +310,15 @@ export class MmsProfilePlatform {
   private assertActive(): void {
     if (this.disposed) throw Object.assign(new Error('Profile platform services are stopped'), { code: 'profile_unavailable' })
   }
+}
+
+/**
+ * The host browser tabs pilot (#3182), off unless `MOUSSE_HOST_BROWSER_PILOT_THREADS` lists thread ids (comma separated):
+ * those threads (a bot's home thread for its bot) get the host-kept tab list. For disposable test threads only: pilot
+ * browsers keep no sign-ins.
+ */
+export function hostBrowserPilotFromEnv(env: NodeJS.ProcessEnv): Pick<MmsBrowserServiceOptions, 'hostBrowserPilot'> {
+  const threads = new Set((env.MOUSSE_HOST_BROWSER_PILOT_THREADS ?? '').split(',').map((id) => id.trim()).filter(Boolean))
+  if (!threads.size) return {}
+  return { hostBrowserPilot: { isPilotOwner: (ownerId) => threads.has(ownerId.replace(/^(thread|bot)_/, '')) } }
 }

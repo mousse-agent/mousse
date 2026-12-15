@@ -10,7 +10,7 @@ import {
 import { validateWatchedBrowserInput as validateBotBrowserInput, type WatchedBrowserPageSize } from '../../../shared/browser/watched'
 import { localBotMethod, localBotMethods } from '../../../shared/bots/personal/methodTable'
 import { browserNavigationUrl } from '../../../shared/browser/validation'
-import { appWindowConnection, asDomainError, chosenPaths, holdRequest, isChooserId, isCount, isHoldId, isWatchId, pageSize, sentInputs, tabRequest, viewPlatform as platform } from '../../browser/viewer/watchedParams'
+import { appWindowConnection, asDomainError, chosenPaths, holdRequest, isChooserId, isCount, isHoldId, isRequestId, isWatchId, pageSize, requireResumable, sentInputs, tabRequest, viewPlatform as platform } from '../../browser/viewer/watchedParams'
 import type { HandlerContext } from '../../protocol/handlers'
 import { DomainHandlerRegistry, DomainRpcError, domainObject } from '../../protocol/domainRegistry'
 import { isBotId } from '../definitions/BotDefinitionStore'
@@ -73,6 +73,11 @@ function validate(method: BotsBrowserMethod, value: unknown): Record<string, unk
         if (!isWatchId(p.viewId)) throw new DomainRpcError('invalid_params', 'A view id is required')
         p.request = tabRequest(p.request)
         break
+      case 'bots.browser.resume':
+        if (!isWatchId(p.viewId)) throw new DomainRpcError('invalid_params', 'A view id is required')
+        if (!isHoldId(p.holdId)) throw new DomainRpcError('invalid_params', 'A hold id is required')
+        if (!isRequestId(p.requestId)) throw new DomainRpcError('invalid_params', 'An ask id is required')
+        break
       default:
         break
     }
@@ -110,6 +115,14 @@ function handle(context: HandlerContext, method: BotsBrowserMethod, p: Record<st
       return browsers.hold(botId, p.viewId as string, p.request as BotBrowserHoldRequest, ownerConnection(context, 'take over').id)
     case 'bots.browser.send':
       return browsers.send(botId, p.viewId as string, p.holdId as string, p.inputs as BotBrowserSent[], ownerConnection(context, 'use').id)
+    case 'bots.browser.resume': {
+      // Only the ask this view's hold was shown on its page (the host refuses a browser that is not the pilot's).
+      const connection = ownerConnection(context, 'answer the asks of')
+      return browsers.view(botId, { viewId: p.viewId as string, connectionId: connection.id }).then((current) => {
+        requireResumable(current, p.holdId as string, p.requestId as string)
+        return browsers.resumeAsk(botId, p.viewId as string, p.holdId as string, p.requestId as string, connection.id)
+      })
+    }
     case 'bots.browser.tab':
       return browsers.tab(botId, p.viewId as string, p.request as BotBrowserTabRequest, ownerConnection(context, 'use the tabs of').id)
     case 'bots.browser.watch': {

@@ -258,6 +258,8 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
     'browser.view.get': 'view',
     'browser.view.hold': 'work',
     'browser.view.send': 'work',
+    'browser.view.tab': 'work',
+    'browser.view.resume': 'work',
     // Files for the page's file picker under the device's hold: work on the thread, as a message's files are.
     'browser.view.files': 'work',
     'pty.bot.isAlive': 'terminal',
