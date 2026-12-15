@@ -141,7 +141,7 @@ import { THREAD_RESULT_MAX_CHARS } from '../run/mcp/appTools/thread'
 import { buildRemovedSubagentView, buildSubagentView } from '../run/delegation/subagentView'
 import { connectionIsLocal, listedProjectsFor, listedThreadsFor } from './threadVisibility'
 import { routeSummary } from '../../shared/harness/modelRoute'
-import { localOnlyThreadIds, threadFolderIsLocalOnly } from '../data/localOnlyThreads'
+import { localOnlyThreadIds, threadSharing } from '../data/localOnlyThreads'
 import { threadFolderGoesForGood } from '../data/expiredThreads'
 import { isLocalOnlyThread, isSideChatThread } from '../../shared/threadLineage'
 import { isQualifiedId, parseQualifiedId } from '../../shared/threadRef'
@@ -3065,7 +3065,9 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const threadId = asString(p.threadId, 'threadId', 256)
       // A thread being deleted is not found; until its delete is done (purged), that delete may still put it back (`deleting`).
       const state = ctx.mms.threads.lifecycleStore.get(threadId)?.state
-      if (state && state !== 'active') throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId, ...(state !== 'purged' ? { deleting: true } : {}) })
+      // Another device hears it only of a thread it could see: a private one answers as one never there.
+      const told = state !== 'purged' && (connectionIsLocal(ctx.connection) || threadSharing(ctx.mms.threads)(threadId) === 'shared')
+      if (state && state !== 'active') throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId, ...(told ? { deleting: true } : {}) })
       const thread = ctx.mms.threads.getThread(threadId)
       if (!thread) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
       return { thread }
@@ -6864,9 +6866,10 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       if (p.threadId === undefined) {
         // Another device is never told a private thread is in the trash. A thread its expiry deleted, or is
         // deleting, is never in Recently deleted for anyone, nor is an incognito chat.
+        const sharing = threadSharing(ctx.mms.threads)
         const lifecycles = store.list().filter((record) =>
           !record.purge?.expired && !threadFolderGoesForGood(record.location) &&
-          (connectionIsLocal(ctx.connection) || !threadFolderIsLocalOnly(record.location, true)))
+          (connectionIsLocal(ctx.connection) || sharing(record.taskId) === 'shared'))
         const taskNames: Record<string, string> = {}
         for (const record of lifecycles) {
           try {
