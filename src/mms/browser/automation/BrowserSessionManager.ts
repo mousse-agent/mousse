@@ -493,7 +493,7 @@ export class BrowserSessionManager {
    * by `viewerStop` for the same watcher, never by aborting the call (an aborted call counts as a
    * lost worker).
    */
-  async viewerNext(context: BrowserToolContext, input: { sessionId: string; tabId?: string; watchKey: string; maxWidth: number; maxFps: number; afterFrame: number; afterState: number; waitMs: number }): Promise<BrowserViewerUpdate> {
+  async viewerNext(context: BrowserToolContext, input: { sessionId: string; tabId?: string; watchKey: string; maxWidth: number; maxFps: number; afterFrame: number; afterState: number; waitMs: number; afterTab?: string }): Promise<BrowserViewerUpdate> {
     this.authorize(context, undefined, 'browser.observe', 'read', input)
     const entry = this.requireOwned(input.sessionId, context)
     if (!watchable(entry.record)) throw new BrowserAutomationError({ code: 'unsupported', message: 'Only a managed browser session or an in-app tab has viewer frames' })
@@ -649,15 +649,7 @@ export class BrowserSessionManager {
   }
 
   private authorize(context: BrowserToolContext, tool: BrowserAutomationTool | undefined, capability: string, effect: 'read' | 'write' | 'external', request?: unknown): void {
-    if (context.execution.profileId !== this.options.profileId || context.policy.profileId !== this.options.profileId) throw new BrowserAutomationError({ code: 'profile_mismatch', message: 'Browser context belongs to another profile' })
-    if (context.execution.policySnapshotId !== context.policy.id) throw new BrowserAutomationError({ code: 'policy_denied', message: 'Browser policy snapshot mismatch' })
-    if (tool && !context.policy.allowedTools.includes(tool)) throw new BrowserAutomationError({ code: 'policy_denied', message: `Browser tool denied: ${tool}` })
-    if (!context.policy.allowedCapabilities.includes(capability)) throw new BrowserAutomationError({ code: 'policy_denied', message: `Browser capability denied: ${capability}` })
-    if (!context.policy.allowedEffects.includes(effect)) throw new BrowserAutomationError({ code: 'policy_denied', message: `Browser effect denied: ${effect}` })
-    const custom = this.options.policy?.authorize({ context: context.execution, policy: context.policy, tool, capability, effect, request })
-    if (custom) throw new BrowserAutomationError(custom)
-    if (context.policy.approvalEffects.includes(effect) && !this.options.policy) throw new BrowserAutomationError({ code: 'approval_required', message: `Browser ${effect} effect requires host approval` })
-    // No count or time budget per turn: a turn uses the browser as long as it runs. Each call has its own deadline (`signal`).
+    authorizeBrowserCall({ profileId: this.options.profileId, policy: this.options.policy }, context, tool, capability, effect, request)
   }
 
   private async actionResult(context: BrowserToolContext, sessionId: string, result: BrowserActionResult): Promise<BrowserActionResult> {
@@ -762,6 +754,22 @@ export class BrowserSessionManager {
     const stateFile = assertOwnedPath(this.options.profileRoot, this.stateFile, 'browser automation inventory')
     atomicWriteJsonSync(stateFile, [...this.sessions.values()], { mode: 0o600 })
   }
+}
+
+/**
+ * The checks every browser call meets: the profile, the turn's policy snapshot, its tools, capabilities and effects, and the
+ * host's own policy (`BrowserAutomationPolicy`). Shared by the session manager and the host browser tabs pilot.
+ */
+export function authorizeBrowserCall(host: { profileId: string; policy?: BrowserAutomationPolicy }, context: BrowserToolContext, tool: BrowserAutomationTool | undefined, capability: string, effect: 'read' | 'write' | 'external', request?: unknown): void {
+  if (context.execution.profileId !== host.profileId || context.policy.profileId !== host.profileId) throw new BrowserAutomationError({ code: 'profile_mismatch', message: 'Browser context belongs to another profile' })
+  if (context.execution.policySnapshotId !== context.policy.id) throw new BrowserAutomationError({ code: 'policy_denied', message: 'Browser policy snapshot mismatch' })
+  if (tool && !context.policy.allowedTools.includes(tool)) throw new BrowserAutomationError({ code: 'policy_denied', message: `Browser tool denied: ${tool}` })
+  if (!context.policy.allowedCapabilities.includes(capability)) throw new BrowserAutomationError({ code: 'policy_denied', message: `Browser capability denied: ${capability}` })
+  if (!context.policy.allowedEffects.includes(effect)) throw new BrowserAutomationError({ code: 'policy_denied', message: `Browser effect denied: ${effect}` })
+  const custom = host.policy?.authorize({ context: context.execution, policy: context.policy, tool, capability, effect, request })
+  if (custom) throw new BrowserAutomationError(custom)
+  if (context.policy.approvalEffects.includes(effect) && !host.policy) throw new BrowserAutomationError({ code: 'approval_required', message: `Browser ${effect} effect requires host approval` })
+  // No count or time budget per turn: a turn uses the browser as long as it runs. Each call has its own deadline (`signal`).
 }
 
 export interface SessionState { open: boolean; threadId?: string }

@@ -74,7 +74,7 @@ export const BOT_SIGN_IN_NEEDS_APP = 'Open Mousse on this computer to sign in fo
 
 /** The browser surface `BotTabs` uses. */
 export type BotTabsBrowser = Pick<MmsBrowserService, 'dispatch' | 'sessions' | 'artifacts' | 'views' | 'windowPresent' | 'botTabs' | 'botTabStates' | 'waitForBotTab' | 'queueBotPurge' | 'workspaceDataDir'>
-  & Partial<Pick<MmsBrowserService, 'onBotTabsChanged'>>
+  & Partial<Pick<MmsBrowserService, 'onBotTabsChanged' | 'hostOwnerOf' | 'hostListed' | 'runEnded'>>
 
 export interface BotTabsOptions {
   profileId: string
@@ -288,6 +288,11 @@ export class BotTabs implements BotBrowserHost {
     // The bot's open ask of its owner names the page it asked about, wherever it is.
     const ask = state ? this.openAsk(state) : undefined
     const asks = ask ? { asks: ask.asks } : {}
+    // A bot home in the host browser pilot: its open pages as the host lists them, run or no run, until the last closes.
+    if (browser.hostOwnerOf?.(homeThreadId)) {
+      const page = browser.hostListed?.(homeThreadId)
+      return page ? { ...page, ...asks } : ask ? { title: '', site: '', ...asks } : undefined
+    }
     if (ask?.headless) {
       return { ...(ask.run.headlessPages?.get(ask.sessionId)?.page ?? { title: '', site: '' }), ...asks }
     }
@@ -361,6 +366,7 @@ export class BotTabs implements BotBrowserHost {
   private endWaiting(state: BotState, run: RunBrowser): Promise<void> {
     state.waiting.delete(run)
     run.ended = true
+    this.hostRunEnded(run)
     return this.closeRun(state, run).then(() => this.afterRun(state, run.uiTabId)).catch(() => undefined)
       .finally(() => this.listedChanged(state.botId))
   }
@@ -476,6 +482,8 @@ export class BotTabs implements BotBrowserHost {
       return
     }
     run.ended = true
+    // A Stop ends what the run asked of its owner; work that just finished leaves its asks open.
+    this.hostRunEnded(run, input.stopped === true)
     state.runs.delete(input.activationId)
     void this.closeRun(state, run).then(() => this.afterRun(state, run.uiTabId)).catch(() => undefined)
       .finally(() => { if (run.headlessPages?.size || run.asked?.size) this.listedChanged(state.botId) })
@@ -551,6 +559,7 @@ export class BotTabs implements BotBrowserHost {
     if (state) {
       for (const run of this.runsOf(state)) {
         run.ended = true
+        this.hostRunEnded(run)
         await this.closeRun(state, run).catch(() => undefined)
       }
       state.waiting.clear()
@@ -624,6 +633,8 @@ export class BotTabs implements BotBrowserHost {
     const browser = this.service()
     const signal = original.signal ? AbortSignal.any([original.signal, turnSignal]) : turnSignal
     this.markUsed(state, activationId)
+    // A bot home in the host browser pilot: every call goes to the host's tabs (its asks for a person included), window or not.
+    if (this.pilot(state)) return unwrap(await browser.dispatch({ ...original, signal, target: { backend: 'managed-chromium' } }, name, params))
     // Acting on its browser ends its asks of the owner: an earlier run's (its browser closes), and this run's own on the
     // session it acts in (the browser is the bot's again), unless its owner holds it now.
     if (actsOrLoads(name, params)) await this.endAsks(state, run, name === 'browser_open' ? undefined : params.sessionId)
@@ -835,9 +846,9 @@ export class BotTabs implements BotBrowserHost {
     return this.service().views.send(state.homeThreadId, viewId, holdId, inputs, viewConnection(connectionId)!)
   }
 
-  async chooseFiles(botId: string, viewId: string, holdId: string, paths: string[], connectionId = 'local', release?: () => unknown): Promise<{ token: string; count: number }> {
+  async chooseFiles(botId: string, viewId: string, holdId: string, paths: string[], connectionId = 'local', release?: () => unknown, options: { chooser?: number } = {}): Promise<{ token: string; count: number }> {
     const state = this.stateFor(botId)
-    return this.service().views.chooseFiles(state.homeThreadId, viewId, holdId, paths, viewConnection(connectionId)!, release)
+    return this.service().views.chooseFiles(state.homeThreadId, viewId, holdId, paths, viewConnection(connectionId)!, release, options)
   }
 
   /** An older app's Take over and input: it is asked to update. */
@@ -896,7 +907,8 @@ export class BotTabs implements BotBrowserHost {
 
   private async openViewer(state: BotState, create: boolean): Promise<void> {
     const browser = this.service()
-    if (!browser.windowPresent()) return
+    // The host browser pilot's views follow its tabs themselves: no in-app tab is opened for them.
+    if (!browser.windowPresent() || this.pilot(state)) return
     const live = browser.sessions.listThreadSessions({ profileId: this.options.profileId, threadId: state.homeThreadId })
       .filter((record) => record.backend === 'electron-attached' && LIVE_SESSION.has(record.lifecycle))
     if (state.viewer && !live.some((record) => record.id === state.viewer!.sessionId)) state.viewer = undefined
@@ -1005,6 +1017,16 @@ export class BotTabs implements BotBrowserHost {
     return { browser: this.botView(state, answer.browser), ...(answer.hold ? { hold: answer.hold } : {}) }
   }
 
+  /**
+   * The owner lets the bot go on from its ask on the page their view holds (`bots.browser.resume`): the bot's home thread's
+   * Resume, as that view (`viewConnection`), under the same checks as a thread's.
+   */
+  async resumeAsk(botId: string, viewId: string, holdId: string, requestId: string, connectionId = 'local'): Promise<{ browser: BotBrowserView }> {
+    const state = this.stateFor(botId)
+    const answer = await this.service().views.resumeAsk(state.homeThreadId, viewId, holdId, requestId, viewConnection(connectionId)!)
+    return { browser: this.botView(state, answer.browser) }
+  }
+
   /** The owner closes the bot's browser: its runs let go of it, and the tabs opened for them close (never the owner's). */
   async close(botId: string): Promise<BotBrowserView> {
     const state = this.stateFor(botId)
@@ -1013,6 +1035,7 @@ export class BotTabs implements BotBrowserHost {
     for (const run of [...state.waiting]) {
       state.waiting.delete(run)
       run.ended = true
+      this.hostRunEnded(run)
       await this.closeRun(state, run, true).catch(() => undefined)
     }
     const viewer = state.viewer
@@ -1032,13 +1055,24 @@ export class BotTabs implements BotBrowserHost {
 
   // -- scopes and records
 
+  /** The bot's home is in the host browser pilot (the profile admits it): its browser is the host's tabs. */
+  private pilot(state: BotState): boolean {
+    return this.options.browser()?.hostOwnerOf?.(state.homeThreadId) !== undefined
+  }
+
+  /** A run's end, as the bot's lifecycle says it: its access to the host browser pilot's tabs ends (its pages stay). */
+  private hostRunEnded(run: RunBrowser, stopped = false): void {
+    void this.options.browser()?.runEnded?.(run.runId, undefined, { stopped }).catch(() => undefined)
+  }
+
   private botView(state: BotState, view: WatchedBrowserView): BotBrowserView {
     const headless = view.open && this.runsOf(state).some((run) => [...run.sessions.values()].some((session) => session.headless))
     const activationId = [...state.runs.keys()].pop() ?? state.used[state.used.length - 1]
     // What the bot asks of its owner: its own request alone (never a page's problem or dialog), and only over the page it
     // asked about: the view's own session asks it (`shownAsk`, that session's record), and that ask is one of the bot's.
     const { asks: shownAsk, ...shown } = view as WatchedBrowserView & { asks?: string }
-    const asks = shownAsk !== undefined && this.openAsks(state).some((open) => open.asks === shownAsk) ? shownAsk : undefined
+    // (A host browser pilot home: the view's own page's ask, as the host keeps it.)
+    const asks = shownAsk !== undefined && (this.pilot(state) || this.openAsks(state).some((open) => open.asks === shownAsk)) ? shownAsk : undefined
     return {
       ...shown,
       activations: [...state.used],

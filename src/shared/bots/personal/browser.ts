@@ -106,12 +106,13 @@ export const MAX_BOT_BROWSER_FILES_BYTES = MAX_WATCHED_BROWSER_FILES_BYTES
 /** What the app says when the chosen files are over the limits. */
 export const BOT_BROWSER_FILES_LIMIT_TEXT = WATCHED_BROWSER_FILES_LIMIT_TEXT
 export interface BotBrowserFilesApi {
-  params: { botId: string; viewId: string; holdId: string; paths: string[] }
+  /** `chooserId`: the picker the person saw when their file dialog opened (`WatchedBrowserChooser.id`), when the view had one. */
+  params: { botId: string; viewId: string; holdId: string; paths: string[]; chooserId?: number }
   result: { token: string; count: number }
 }
 
 /** The bot-browser methods (`bots.browser.*`), apart from the required Bot UI set: an older daemon lacks them. */
-export const BOTS_BROWSER_METHODS = ['bots.browser.get', 'bots.browser.control', 'bots.browser.input', 'bots.browser.open', 'bots.browser.close', 'bots.browser.watch', 'bots.browser.unwatch', 'bots.browser.hold', 'bots.browser.send', 'bots.browser.tab'] as const
+export const BOTS_BROWSER_METHODS = ['bots.browser.get', 'bots.browser.control', 'bots.browser.input', 'bots.browser.open', 'bots.browser.close', 'bots.browser.watch', 'bots.browser.unwatch', 'bots.browser.hold', 'bots.browser.send', 'bots.browser.tab', 'bots.browser.resume'] as const
 export type BotsBrowserMethod = (typeof BOTS_BROWSER_METHODS)[number]
 
 /** What a view asks of its hold: take it (`force`: from another view), say it is still there, or give it back. */
@@ -156,4 +157,6 @@ export interface BotsBrowserApi {
    * `held_elsewhere`.
    */
   'bots.browser.tab': { params: { botId: string; viewId: string; request: BotBrowserTabRequest }; result: { browser: BotBrowserView; hold?: BotBrowserHold } }
+  /** As `browser.view.resume`, for the bot's browser: the owner lets the bot go on from its ask on the page they hold. */
+  'bots.browser.resume': { params: { botId: string; viewId: string; holdId: string; requestId: string }; result: { browser: BotBrowserView } }
 }

@@ -5,10 +5,11 @@
  * panel's body (`BrowserDockSlot`). There is no second panel beside the chat. Leaving Browser (another tab, a started
  * thread's browser, the panel closed) releases the dock without unmounting the Browser panel, so no page reloads.
  */
-import { act, createElement, useEffect } from 'react'
+import { act, createElement, Fragment, useEffect } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { BotSidePanel, useBotSidePanel } from '../../src/renderer/components/bots/BotSidePanel'
+import { BotPanelSlot } from '../../src/renderer/components/bots/BotPanelSlot'
 import { BrowserPanelDock } from '../../src/renderer/components/BrowserDock'
 import { useBrowserDock } from '../../src/renderer/lib/browserDock'
 import { useAppStore } from '../../src/renderer/stores/appStore'
@@ -49,11 +50,13 @@ function Harness({ bot }: { bot: BotSummary }) {
   useEffect(() => { side.show('browser') }, [])
   // The workspace as App.tsx lays it out: the chat (with its side panel), then the one Browser panel.
   return createElement('div', { className: 'app-workspace' },
-    createElement(BotSidePanel, { bot, state: side, browser, folder: null, file: null, onFile: () => undefined }),
+    createElement(Fragment, null, createElement(BotSidePanel, { bot, state: side, browser, folder: null, file: null, onFile: () => undefined }), createElement(BotPanelSlot)),
     createElement(BrowserPanelDock))
 }
 
 beforeEach(() => {
+  // A bot's chat is the panel's target only while Chats is on screen.
+  useAppStore.setState({ sidebarMode: 'chats' })
   threadViews = { thread_app: { open: true, control: 'bot', tab: { url: 'https://github.com/settings/apps/new', title: 'Register new GitHub App' } } }
   botView = { open: false, control: 'bot', activations: [] }
   ;(window as unknown as { mousse: unknown }).mousse = {
@@ -82,6 +85,8 @@ beforeEach(() => {
   document.body.append(host)
   root = createRoot(host)
 })
+
+afterEach(async () => { (await import('../../src/renderer/components/bots/BotSidePanel')).forgetBotSides() })
 
 afterEach(() => {
   act(() => root.unmount())
@@ -204,8 +209,8 @@ describe('a bot of this computer, its browser in its side panel', () => {
     expect(useAppStore.getState().browserActiveTabByThread[HOME]).toBe(docs)
 
     // + then Browser: another tab of the bot's, in front.
-    await act(async () => button('New tab')!.click())
-    await act(async () => button('Browser')!.click())
+    await act(async () => button('Add panel')!.click())
+    await act(async () => [...document.querySelectorAll<HTMLButtonElement>('.surface-menu-popover [role="menuitem"]')].find((row) => row.textContent === 'Browser')!.click())
     await settle()
     expect(homeTabs()).toHaveLength(3)
     expect(names()).toEqual(['Mail', 'Docs', 'Browser 3', 'Files'])
@@ -268,9 +273,9 @@ describe('a bot of this computer, its browser in its side panel', () => {
     act(() => root.render(createElement(Harness, { bot: quiet })))
     await settle()
     await act(async () => button('Full screen')!.click())
-    expect(host.querySelector('.bot-side-slide.is-fullscreen')).not.toBeNull()
+    expect(host.querySelector('.bot-side.is-fullscreen')).not.toBeNull()
     await act(async () => useAppStore.getState().closeBrowserTab(mail))
-    expect(host.querySelector('.bot-side-slide.is-fullscreen')).toBeNull()
+    expect(host.querySelector('.bot-side.is-fullscreen')).toBeNull()
   })
 
   it('keeps the Browser tab when its last tab closes while a started thread\'s browser is still being looked up', async () => {
@@ -307,8 +312,8 @@ describe('a bot of this computer, its browser in its side panel', () => {
     act(() => root.render(createElement(Harness, { bot: quiet })))
     await settle()
     await act(async () => button('Full screen')!.click())
-    expect(host.querySelector('.bot-side-slide.is-fullscreen')).not.toBeNull()
+    expect(host.querySelector('.bot-side.is-fullscreen')).not.toBeNull()
     await act(async () => button('Exit full screen')!.click())
-    expect(host.querySelector('.bot-side-slide.is-fullscreen')).toBeNull()
+    expect(host.querySelector('.bot-side.is-fullscreen')).toBeNull()
   })
 })

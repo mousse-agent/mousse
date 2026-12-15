@@ -2200,6 +2200,8 @@ export class MmsProfileServices {
       const ended = { status: run.status, runId: run.runId, ...(run.completedAt ? { endedAt: run.completedAt } : {}) }
       this.personalBots?.threadRunEnded(event.threadId, ended)
       this.threadWakes.threadRunEnded(event.threadId, ended)
+      // The host browser pilot lets go of the run's grant (its pages stay open); nothing when no browser started.
+      this.platform.browserRunEnded(run.runId, event.threadId, { stopped: run.status === 'cancelled' })
     })
     this.orchestrator.on('thread-archived', (payload: { threadId: string }) => {
       this.personalBots?.threadRunEnded(payload.threadId)

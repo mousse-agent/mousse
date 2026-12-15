@@ -47,6 +47,7 @@ import { DEFAULT_THREADS_SIDEBAR_WIDTH, resizerKeyTarget } from './lib/resizerKe
 import { mainAreaStyle, mainAreaWidthAtPointer, mainAreaWidthBounds } from './lib/panelSplit'
 import { selectThread } from './lib/threadActions'
 import { useShownBotThread } from './lib/botThread'
+import { useBotPanelTarget, useBotPanelWidth } from './stores/panelTargetStore'
 import { isSessionClosing } from './lib/errorText'
 import { samePlainData, useAppStore, withNewerTimes, withThreadRow, type ThreadViewSnapshot } from './stores/appStore'
 import { watchThreadTranscripts } from './stores/threadTranscriptEvents'
@@ -123,7 +124,6 @@ export default function App() {
     window.addEventListener('mousse:open-usage', openUsage)
     return () => window.removeEventListener('mousse:open-usage', openUsage)
   }, [setUsageOpen])
-  const mainAreaWidth = useAppStore((s) => s.mainAreaWidth)
   const profileId = useAppStore((s) => s.profileId)
   const profileReady = useAppStore((s) => s.profileReady)
   const overlayOpen = useAppStore((s) => s.settingsOpen)
@@ -184,7 +184,7 @@ export default function App() {
     })
   }, [profileId, profileReady, sidebarMode, chatsListShown])
 
-  const setMainAreaWidth = useAppStore((s) => s.setMainAreaWidth)
+  const setThreadPanelWidth = useAppStore((s) => s.setMainAreaWidth)
 
   const applyThreadMessages = useAppStore((s) => s.applyThreadMessages)
 
@@ -201,11 +201,22 @@ export default function App() {
   const mainView = useAppStore((s) => s.mainView)
 
   const mainAreaOpen = useAppStore((s) => s.mainAreaOpen)
+  const threadPanelWidth = useAppStore((s) => s.mainAreaWidth)
+  const [botPanelWidth, setBotPanelWidth] = useBotPanelWidth(profileId)
   // The app panel stays laid out while it slides out (app.css: .main-area.is-closing).
-  const panelAvailable = layoutMode === 'projects' || (botThread !== null && mainView === 'subagent')
-  const panelOpen = mainAreaOpen && panelAvailable
+  // A bot's chat on screen in Chats makes the bot the panel's target: the panel opens and closes with the bot's own
+  // tabs, keeps the bot's width, and the thread's panel state stays as it was.
+  const botTarget = useBotPanelTarget()
+  const botFullScreen = Boolean(botTarget?.open && botTarget.fullScreen)
+  const panelAvailable = layoutMode === 'projects' || (botThread !== null && mainView === 'subagent') || botTarget !== null
+  const panelOpen = botTarget ? botTarget.open : mainAreaOpen && panelAvailable
   const panelClosing = usePanelClosing(panelOpen) && panelAvailable
   const panelShown = panelOpen || panelClosing
+  // Each target keeps its own width: the divider and its keys move the one on screen.
+  const mainAreaWidth = botTarget ? botPanelWidth : threadPanelWidth
+  const setMainAreaWidth = botTarget ? setBotPanelWidth : setThreadPanelWidth
+  const setMainAreaWidthRef = useRef(setMainAreaWidth)
+  setMainAreaWidthRef.current = setMainAreaWidth
 
   const setMainAreaOpen = useAppStore((s) => s.setMainAreaOpen)
 
@@ -540,6 +551,8 @@ export default function App() {
           openSurface(view)
           return
         }
+        // The app menu asks for a view of the thread's panel: the thread's workspace shows it.
+        useAppStore.getState().setSidebarMode('projects')
         setMainView(view)
         setMainAreaOpen(true)
       }),
@@ -610,9 +623,9 @@ export default function App() {
     }
     if (kind === 'main') {
       const row = conversationRow(sidebarRef.current)
-      if (row) setMainAreaWidth(mainAreaWidthAtPointer(clientX, row))
+      if (row) setMainAreaWidthRef.current(mainAreaWidthAtPointer(clientX, row))
     }
-  }, [setMainAreaWidth, setThreadsSidebarWidth])
+  }, [setThreadsSidebarWidth])
 
   // Both dividers are keyboard separators: Left/Right move 16px, Home/End go to the bounds.
   const onThreadsResizerKey = (event: ReactKeyboardEvent<HTMLDivElement>) => {
@@ -794,13 +807,14 @@ export default function App() {
 
         {/* The conversation pane is hidden here, so a failed workspace load shows in this pane's place. */}
         {layoutMode === 'chats' && !profileReady && <WorkspaceLoading conversationOnly error={bootstrapError} onRetry={retryBootstrap} />}
-        {layoutMode === 'chats' && profileReady && <KeepMounted active={!usageOpen && !botThread} className="keep-mounted-pane">
+        {/* A bot's browser full screen takes the chat's place: the chat stays mounted behind it. */}
+        {layoutMode === 'chats' && profileReady && <KeepMounted active={!usageOpen && !botThread && !botFullScreen} className="keep-mounted-pane">
           {bootstrapError
             ? <WorkspaceLoading conversationOnly error={bootstrapError} onRetry={retryBootstrap} />
             : <Suspense fallback={null}><ChatWorkspace key={profileId} /></Suspense>}
         </KeepMounted>}
 
-        {panelShown && (
+        {panelShown && !botFullScreen && (
           <div
             className={`resizer ${resizing === 'main' ? 'active' : ''}`}
             onPointerDown={(event) => startResize('main', event)}
@@ -816,12 +830,12 @@ export default function App() {
         )}
 
         {/* Keep terminal PTYs and browser guests mounted when the pane is collapsed. */}
-        <KeepMounted as="main" data-mousse="panel" active={panelShown} preserveLayout className={`main-area${panelClosing ? ' is-closing' : ''}`}
+        <KeepMounted as="main" data-mousse="panel" active={panelShown} preserveLayout className={`main-area${panelClosing ? ' is-closing' : ''}${botFullScreen ? ' is-fullscreen' : ''}`}
           // Beside it: the threads sidebar and its divider when open (the Runs list sits outside the workspace), and the 1px divider before it.
           style={mainAreaStyle(mainAreaWidth, (threadsSidebarOpen && !inboxThread ? threadsSidebarWidth + 1 : 0) + 1)}>
           {/* Before the binding the panel area only keeps its width, so the conversation does not move when it fills. */}
-          {profileReady && <MainViewTabs />}
-          {profileReady && <MainViewPanel open={panelShown} closing={panelClosing} />}
+          {profileReady && <MainViewTabs botTarget={botTarget?.botId ?? null} />}
+          {profileReady && <MainViewPanel open={panelShown} closing={panelClosing} botTarget={botTarget?.botId ?? null} />}
         </KeepMounted>
         {/* The one Browser panel: never moved or unmounted, it is laid over the place that shows it (the Browser tab
             above, a bot's side panel), and keeps every page running while none does. */}

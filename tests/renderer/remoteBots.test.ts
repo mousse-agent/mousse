@@ -31,7 +31,9 @@ vi.mock('../../src/renderer/dictation/microphone', () => ({}))
 const { ChatsSidebar } = await import('../../src/renderer/components/chats/ChatsSidebar')
 const { ChatDialogsHost, ChatWorkspace: ChatPane } = await import('../../src/renderer/components/chats/ChatWorkspace')
 // The chat pane with the dialogs App keeps beside it.
-const ChatWorkspace = () => createElement(Fragment, null, createElement(ChatPane), createElement(ChatDialogsHost))
+const { BotPanelSlot } = await import('../../src/renderer/components/bots/BotPanelSlot')
+// The chat, its dialogs, and the app panel's slot a bot's tabs draw into (as `MainViewPanel` mounts it).
+const ChatWorkspace = () => createElement(Fragment, null, createElement(ChatPane), createElement(ChatDialogsHost), createElement(BotPanelSlot))
 const { useChatsStore } = await import('../../src/renderer/stores/chatsStore')
 const { setBotsClient, useBotsStore } = await import('../../src/renderer/stores/botsStore')
 const { clearBotLiveReplies } = await import('../../src/renderer/stores/botLiveReplies')
@@ -94,6 +96,8 @@ beforeEach(() => {
   document.body.append(host)
   root = createRoot(host)
 })
+
+afterEach(async () => { (await import('../../src/renderer/components/bots/BotSidePanel')).forgetBotSides() })
 
 afterEach(() => {
   act(() => root.unmount())
@@ -1205,7 +1209,7 @@ describe('what it keeps on its own computer, done from here', () => {
       // Nothing of the bot read in this window: no files "as they were".
       forgetRemoteFolders()
       fake.remoteFolders['n_laptop:b_inbox\n'] = Object.assign(new Error('Laptop is offline.'), { code: 'computer_offline' })
-      await click(button('Close side panel'))
+      await click(button('Hide side panel'))
       await click(button('Show side panel'))
       if (host.querySelector('aside.bot-side .surface-menu-row')) await pick('Files')
       await click(button('Refresh files'))

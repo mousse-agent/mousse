@@ -13,7 +13,7 @@ const profileId = 'prof_1'
 const THREAD = 'thread_1'
 const REMOTE = `${REMOTE_VIEW_CONNECTION_PREFIX}phone`
 
-function fake(backend: BrowserSessionRecord['backend'] = 'electron-attached', options: { tabs?: string[]; left?: string[]; ends?: boolean; refuse?: string } = {}) {
+function fake(backend: BrowserSessionRecord['backend'] = 'electron-attached', options: { tabs?: string[]; left?: string[]; ends?: boolean; refuse?: string; retitles?: boolean } = {}) {
   const calls: string[] = []
   const refused = options.refuse
   let lifecycle: BrowserSessionRecord['lifecycle'] = 'agent-controlled'
@@ -28,6 +28,8 @@ function fake(backend: BrowserSessionRecord['backend'] = 'electron-attached', op
       calls.push(`viewerNext:${input.sessionId}`)
       polls += 1
       if (polls > 1) await new Promise((resolve) => setTimeout(resolve, 50))
+      // A page that retitles itself at the same address (`retitles`): its next update says the new title.
+      if (options.retitles) return polls === 1 ? update : polls === 2 ? { ...update, title: 'Updated', stateSeq: 2 } : { ...update, title: 'Updated', stateSeq: 2, picture: undefined, idle: true as const }
       return polls === 1 ? update : { ...update, picture: undefined, idle: true as const }
     },
     viewerStop: async () => { calls.push('viewerStop') },
@@ -146,4 +148,19 @@ describe('a thread\'s in-app tab, seen from elsewhere', () => {
     views.dispose()
   })
 
+})
+
+describe('a thread agent\'s in-app tab that retitles itself', () => {
+  it('lists its new title at the same address to a view elsewhere, as its pictures say it', async () => {
+    const { views } = fake('electron-attached', { retitles: true })
+    const events: Array<{ tab?: { title: string }; tabs?: Array<{ title: string }> }> = []
+    try {
+      const initial = await views.watch(THREAD, 'w_phone', { width: 400, fps: 15, connectionId: REMOTE, viewId: 'view_phone', emit: async (event) => void events.push(event as never) })
+      await expect.poll(() => events.some((event) => event.tab?.title === 'Updated'), { timeout: 1_500 }).toBe(true)
+      const titles = [initial.tabs?.[0]?.title, ...events.flatMap((event) => event.tabs?.map((tab) => tab.title) ?? [])]
+      expect(titles.at(-1)).toBe('Updated')
+    } finally {
+      views.dispose()
+    }
+  })
 })

@@ -57,7 +57,7 @@ import {
 } from '../../../shared/bots/personal/remoteApplets'
 import { createHash } from 'node:crypto'
 import { isAbsolute, relative } from 'node:path'
-import { holdRequest, isHoldId, isWatchId, sentInputs, tabRequest, viewPlatform } from '../../browser/viewer/watchedParams'
+import { holdRequest, isHoldId, isRequestId, isWatchId, sentInputs, tabRequest, viewPlatform } from '../../browser/viewer/watchedParams'
 import { browserNavigationUrl } from '../../../shared/browser/validation'
 import type { BotBrowserHoldRequest, BotBrowserSent, BotBrowserTabRequest } from '../../../shared/bots/personal/browser'
 import type { RemoteBotBrowsers } from './RemoteBotBrowsers'
@@ -647,6 +647,9 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
       ok(isWatchId(p.viewId))
       checked(() => { p.request = tabRequest(p.request) })
       break
+    case 'bots.browser.resume':
+      ok(isWatchId(p.viewId) && isHoldId(p.holdId) && isRequestId(p.requestId))
+      break
     default:
       break
   }
@@ -1144,7 +1147,7 @@ export function remoteBotMethods(options: {
    * The bots' browsers as another device reads, takes over and opens them (`RemoteBotBrowsers`), after this gate: Use
    * to read, Full for the rest. Absent: those rows answer that the browser is unavailable.
    */
-  browsers?: Pick<RemoteBotBrowsers, 'view' | 'hold' | 'send' | 'open' | 'tab'>
+  browsers?: Pick<RemoteBotBrowsers, 'view' | 'hold' | 'send' | 'open' | 'tab'> & Partial<Pick<RemoteBotBrowsers, 'resume'>>
   /**
    * Where a memory export from another device may go (`bots.memory.export`): `homes`, the Mousse data folders here (the
    * profile's and the installation's), and the folder rules, for `remoteSaveFolder`. Absent: the export refuses.
@@ -1504,6 +1507,11 @@ export function remoteBotMethods(options: {
     ),
     method('bots.browser.hold', async (p, _port, context) => browsers().hold(context.caller.node, botId(p), p.viewId as string, p.request as BotBrowserHoldRequest)),
     method('bots.browser.tab', async (p, _port, context) => browsers().tab(context.caller.node, botId(p), p.viewId as string, p.request as BotBrowserTabRequest)),
+    method('bots.browser.resume', async (p, _port, context) => {
+      const views = browsers()
+      if (!views.resume) throw new NetError('bad_request', 'This computer cannot let its bots go on from there.')
+      return views.resume(context.caller.node, botId(p), p.viewId as string, p.holdId as string, p.requestId as string)
+    }),
     method('bots.browser.send', async (p, _port, context) =>
       browsers().send(context.caller.node, botId(p), p.viewId as string, p.holdId as string, p.inputs as BotBrowserSent[])
     ),

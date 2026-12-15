@@ -212,7 +212,11 @@ export type BrowserHumanInput =
   | { kind: 'paste'; text: string }
   | { kind: 'copy'; cut?: boolean }
   | { kind: 'dialog'; accept: boolean; text?: string }
-  | { kind: 'files'; paths: string[] }
+  /**
+   * `opening`: the opening of the page's picker these files answer (`BrowserFileChooser.opening`). The browser refuses
+   * them, leaving the picker open, when the page has asked again since.
+   */
+  | { kind: 'files'; paths: string[]; opening?: number }
   | { kind: 'pick'; index: number; label: string }
   | { kind: 'release' }
   | { kind: 'navigate'; url: string }
@@ -267,6 +271,8 @@ export interface BrowserPageDialog {
 export interface BrowserFileChooser {
   multiple: boolean
   site?: string
+  /** Which opening of a picker this is: a number the browser gives each time the page asks for files (a newer worker). */
+  opening?: number
 }
 
 /** The most options a dropdown's list shows (`BrowserSelectPicker`), and the most characters of an option's label or group. */
