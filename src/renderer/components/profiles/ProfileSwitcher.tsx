@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Archive, Check, ChevronUp, Logout, MoreHorizontal, Palette, Pencil, Plus, Settings, UserCircle } from '../../lib/icons'
+import { Archive, Check, ChevronUp, ExternalLink, Logout, MoreHorizontal, Palette, Pencil, Plus, Settings, UserCircle } from '../../lib/icons'
 import type { ProfilePublicDto } from '../../../shared/profiles/types'
 import { confirmNavigation } from '../../services/navigationGuards'
 import { migrateLegacyProfilePreferences } from '../../lib/profilePreferences'
@@ -12,6 +12,9 @@ import { openSettingsSection } from '../../lib/settingsNavigation'
 import { sidebarProfileShown } from '../../lib/railPages'
 import { runWithToast } from '../../lib/actionToast'
 import { MousseIdAvatar } from '../MousseIdAvatar'
+import { planLine } from '../netEngine/plusRows'
+import { openPlusDashboard, plusAccountName, signOutOfPlus, startPlusSignIn, usePlusAccount } from '../netEngine/usePlusAccount'
+import { PlusAvatar } from './PlusAvatar'
 import { showToast } from '../ui/Toast'
 import { ProfileEditDialog, type ProfileEditMode, type ProfileEditValues } from './ProfileEditDialog'
 import { ProfileRowMenu } from './ProfileRowMenu'
@@ -50,10 +53,18 @@ export function ProfileSwitcher({ onSwitched, variant = 'sidebar' }: ProfileSwit
   const rowMenuRef = useRef(rowMenu)
   rowMenuRef.current = rowMenu
   const profileId = useAppStore((state) => state.profileId)
-  // With a Mousse ID service the sidebar footer doubles as the account control.
-  const withAccount = useMousseIdAvailable()
-  const account = useMousseId(withAccount)
-  const signedIn = withAccount && mousseIdSignedIn(account.plus)
+  // The sidebar footer doubles as the account control: Mousse Plus, when this build has it; else the legacy
+  // Mousse ID, only while Plus is not there.
+  const plusAccount = usePlusAccount()
+  const withPlus = plusAccount.available
+  const legacyAvailable = useMousseIdAvailable()
+  const withAccount = withPlus || legacyAvailable
+  const account = useMousseId(!withPlus && legacyAvailable)
+  const plusLinked = withPlus && !!plusAccount.plus?.linked
+  const plusPending = withPlus && !plusLinked && !!plusAccount.plus?.link
+  const signedIn = withPlus ? plusLinked : withAccount && mousseIdSignedIn(account.plus)
+  const accountName = withPlus ? plusAccountName(plusAccount.plus) : mousseIdName(account.plus)
+  const accountPending = withPlus ? plusPending : !!account.pending
   const sidebarMenuStyle = useFloatingPosition({
     open: open && !rail, anchorRef: triggerRef, contentRef: menuRef, placement: 'above-start', matchAnchorWidth: true,
     deps: [profiles.length, error, withAccount, signedIn]
@@ -346,8 +357,49 @@ export function ProfileSwitcher({ onSwitched, variant = 'sidebar' }: ProfileSwit
 
   const rowMenuProfile = rowMenu && profiles.find((item) => item.id === rowMenu.id)
 
+  const plusSignIn = async () => {
+    // Devices shows how the sign-in goes: Finish in your browser, Paste code, or an older Plus's code.
+    openAccount()
+    await runWithToast('sign in to Mousse Plus', startPlusSignIn)
+    plusAccount.read()
+  }
+  const plusSignOut = async () => {
+    setOpen(false)
+    await runWithToast('sign out of Mousse Plus', signOutOfPlus)
+    plusAccount.read()
+  }
+
+  const plusPlan = plusLinked && plusAccount.plus ? planLine(plusAccount.plus) : undefined
+  const plusColumn = withPlus && <div className="profile-menu-col profile-menu-account" role="group" aria-label="Account">
+    <div className="profile-account-identity">
+      <PlusAvatar plus={plusAccount.plus} large />
+      {plusLinked && <>
+        <strong>{accountName}</strong>
+        <span>{plusPlan ? `Mousse Plus · ${plusPlan}` : 'Mousse Plus'}</span>
+      </>}
+    </div>
+    {!plusLinked && (
+      <button className="profile-menu-row" type="button" role="menuitem" onClick={() => plusPending ? openAccount() : void plusSignIn()}>
+        <UserCircle size={16} /><span>{plusPending ? 'Signing in…' : 'Sign in with Mousse Plus'}</span>
+      </button>
+    )}
+    {plusLinked && (
+      <button className="profile-menu-row" type="button" role="menuitem" onClick={() => { setOpen(false); openPlusDashboard() }}>
+        <ExternalLink size={16} /><span>Manage in dashboard</span>
+      </button>
+    )}
+    <button className="profile-menu-row" type="button" role="menuitem" onClick={openAccount}>
+      <Settings size={16} /><span>Account settings</span>
+    </button>
+    {plusLinked && (
+      <button className="profile-menu-row" type="button" role="menuitem" onClick={() => void plusSignOut()}>
+        <Logout size={16} /><span>Sign out</span>
+      </button>
+    )}
+  </div>
+
   const devices = devicesLine(account.plus)
-  const accountColumn = withAccount && <div className="profile-menu-col profile-menu-account" role="group" aria-label="Account">
+  const accountColumn = withPlus ? plusColumn : withAccount && <div className="profile-menu-col profile-menu-account" role="group" aria-label="Account">
     <div className="profile-account-identity">
       <MousseIdAvatar plus={account.plus} large />
       {signedIn && <>
@@ -413,13 +465,13 @@ export function ProfileSwitcher({ onSwitched, variant = 'sidebar' }: ProfileSwit
       {avatar(selected)}
     </button>
     : <button ref={triggerRef} className="profile-sidebar-trigger"
-        type="button" aria-label={withAccount ? `${signedIn ? `Mousse ID: ${mousseIdName(account.plus)}` : 'Sign in'}, Mousse profile: ${selected.displayName}` : `Mousse profile: ${selected.displayName}`}
-        title={withAccount ? (signedIn ? account.plus?.email ?? mousseIdName(account.plus) : selected.displayName) : selected.displayName} aria-haspopup="menu" aria-expanded={open}
+        type="button" aria-label={withAccount ? `${signedIn ? `${withPlus ? 'Mousse Plus' : 'Mousse ID'}: ${accountName}` : 'Sign in'}, Mousse profile: ${selected.displayName}` : `Mousse profile: ${selected.displayName}`}
+        title={withAccount ? (signedIn ? (withPlus ? accountName : account.plus?.email ?? accountName) : selected.displayName) : selected.displayName} aria-haspopup="menu" aria-expanded={open}
         onClick={() => { if (!warmPending) setOpen((value) => !value) }}>
         {withAccount ? <>
-          {signedIn ? <MousseIdAvatar plus={account.plus} /> : avatar(selected)}
+          {signedIn ? (withPlus ? <PlusAvatar plus={plusAccount.plus} /> : <MousseIdAvatar plus={account.plus} />) : avatar(selected)}
           <span className="profile-sidebar-text">
-            <strong>{signedIn ? mousseIdName(account.plus) : account.pending ? 'Signing in…' : 'Sign in'}</strong>
+            <strong>{signedIn ? accountName : accountPending ? 'Signing in…' : 'Sign in'}</strong>
             <span className="profile-sidebar-profile">{selected.displayName}</span>
           </span>
         </> : <>

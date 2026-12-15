@@ -45,6 +45,8 @@ let root: Root
 let entries: InstanceSnapshot[]
 let net: unknown
 let plus: unknown
+/** The networking engine's status (`netEngine.status`); undefined: a build without it answers nothing. */
+let engine: unknown
 let requests: string[]
 const created = vi.fn()
 
@@ -104,6 +106,8 @@ function bridge(options: { openFolder?: Project | null } = {}) {
     platformRequest: {
       request: async (method: string) => {
         requests.push(method)
+        if (method === 'netEngine.status' && engine) return engine
+        if (method === 'netEngine.plus.signIn') return { userCode: 'C', verifyUrl: 'https://plus.test/link', expiresAt: 0, browserUrl: 'https://dash.mousse.work/link/r/h#v=x' }
         if (method === 'net.status') return net
         if (method === 'net.plus.status') return plus
         if (method === 'net.plus.discover') return {}
@@ -131,6 +135,7 @@ beforeEach(() => {
   entries = [snapshot({ auth: { state: 'signed_out', account: undefined } })]
   net = owningNet
   plus = { connected: false }
+  engine = undefined
   useOnboarding.setState({ open: false, projectId: null })
   useProviderSnapshotsStore.setState({ profileId: null, scopes: {}, operations: {}, prompts: {} })
   useMousseIdStore.setState({ profileId: null, loaded: false, plus: undefined, net: undefined, runtimeOrigin: 'https://id.example', plusLegacy: undefined, pending: undefined, error: '', busy: false })
@@ -682,5 +687,39 @@ describe('Your phone', () => {
     net = { ...owningNet, self: { isAuthority: false } }
     await toPhone()
     expect(button('Pair phone')?.disabled).toBe(false)
+  })
+})
+
+describe('Your phone with Mousse Plus', () => {
+  const plusEngine = (plusState: Record<string, unknown>) => ({
+    enabled: true,
+    on: true,
+    helper: { state: 'running' },
+    devices: [],
+    approvals: [],
+    plus: { configured: true, ...plusState }
+  })
+
+  it('offers Sign in with Mousse Plus in place of Mousse ID, even in a build without Mousse ID', async () => {
+    useMousseIdStore.setState({ plusLegacy: false })
+    engine = plusEngine({ linked: false })
+    await mount()
+    await toPage('Use Mousse on your phone')
+    expect(document.body.textContent).toContain('Sign in to Mousse Plus')
+    expect(button('Sign in with Mousse Plus')).toBeTruthy()
+    expect(document.body.textContent).not.toContain('Mousse ID')
+    expect(requests).not.toContain('net.plus.status')
+    expect(button('Pair phone')?.disabled).toBe(false)
+    await click('Sign in with Mousse Plus')
+    expect(requests).toContain('netEngine.plus.signIn')
+  })
+
+  it('says which account this computer is linked to', async () => {
+    engine = plusEngine({ linked: true, plan: 'none', linkedAccount: 'ada@example.com' })
+    await mount()
+    await toPage('Use Mousse on your phone')
+    expect(document.body.textContent).toContain('Linked to ada@example.com')
+    expect(button('Manage in dashboard')).toBeTruthy()
+    expect(document.body.textContent).not.toContain('Mousse ID')
   })
 })

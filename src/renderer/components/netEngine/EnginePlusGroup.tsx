@@ -8,6 +8,7 @@ import { PLUS_CODE_REJECTED, plausibleEmail, plusSignInUrl, type PlusSignInWay }
 import type { PlatformRequestMethod } from '../../../shared/platform'
 import { errorText } from '../devices/useDaemonCall'
 import { SettingsGroup, SettingsRow } from '../settings/SettingsRow'
+import { openPlusDashboard, openPlusPage } from './usePlusAccount'
 import { linkResultText, planLine, plusNotices, poolLine, relayClassLine, resetLine } from './plusRows'
 import './plus-sign-in.css'
 
@@ -52,7 +53,7 @@ function useNow(active: boolean): number {
  * the page hands the code back to the helper on its own, or the person uses Paste code. An older Plus answers only a
  * code; once one has, the card leads with Continue with email and Continue with Google instead, and the browser opens the Plus website with the code (and the email, or Google) in the link's fragment, and the
  * helper waits for the answer. Signed in, it shows the plan, what is used
- * of each allowance and when it resets, and Sign out of Mousse Plus. A self-hosted relay is the quiet alternative.
+ * of each allowance and when it resets, Manage in dashboard and Sign out. A self-hosted relay is the quiet alternative.
  */
 export function EnginePlusGroup({ status, read }: { status: NetEngineStatus; read: () => void }) {
   const [busy, setBusy] = useState(false)
@@ -92,10 +93,7 @@ export function EnginePlusGroup({ status, read }: { status: NetEngineStatus; rea
     if (url) void window.mousse.providers?.openLoginUrl?.(url)
   }
   /** A newer Plus's sign-in page, opened as Plus gave it: the page asks for the email or Google itself. */
-  const openBrowserPage = (browserUrl: string) => {
-    if (/^https:\/\//.test(browserUrl) || /^http:\/\/(127\.0\.0\.1|localhost|\[::1\])[:/]/.test(browserUrl))
-      void window.mousse.providers?.openLoginUrl?.(browserUrl)
-  }
+  const openBrowserPage = openPlusPage
   const signIn = async (via?: PlusSignInWay) => {
     setPasting(false)
     setCode('')
@@ -284,9 +282,9 @@ export function EnginePlusGroup({ status, read }: { status: NetEngineStatus; rea
           title="Mousse Plus"
           description={
             <>
+              {plus.linkedAccount && <span data-plus-account="">Linked to {plus.linkedAccount} · </span>}
               {[planLine(plus), reset].filter(Boolean).join(' · ')} ·{' '}
               <span className="settings-status-ok">Connected</span>
-              {plus.linkedAccount && <span data-plus-account=""> · Linked to {plus.linkedAccount}</span>}
             </>
           }
           control={
@@ -301,6 +299,10 @@ export function EnginePlusGroup({ status, read }: { status: NetEngineStatus; rea
               >
                 <RefreshCw size={14} />
               </button>
+              <button type="button" className="settings-btn" onClick={openPlusDashboard}>
+                <ExternalLink size={14} />
+                Manage in dashboard
+              </button>
               <button
                 type="button"
                 className="settings-btn"
@@ -308,7 +310,7 @@ export function EnginePlusGroup({ status, read }: { status: NetEngineStatus; rea
                 onClick={() => void call('netEngine.plus.signOut')}
               >
                 <Logout size={14} />
-                Sign out of Mousse Plus
+                Sign out
               </button>
             </span>
           }

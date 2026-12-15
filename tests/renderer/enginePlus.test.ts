@@ -284,7 +284,7 @@ describe('Mousse Plus in Settings → Devices', () => {
     expect(text()).not.toContain('Finish in your browser')
     expect(text()).toContain('Mousse Plus')
     expect(text()).toContain('Connected')
-    expect(button('Sign out of Mousse Plus')).toBeTruthy()
+    expect(button('Sign out')).toBeTruthy()
   })
 
   it('shows what is used of typing and copies separately, the reset date, and turns amber from 80%', async () => {
@@ -379,11 +379,20 @@ describe('Mousse Plus in Settings → Devices', () => {
     expect(text()).toContain('Plus · Connected')
   })
 
+  it('says the linked account first, and opens the Plus dashboard from Manage in dashboard', async () => {
+    const d = daemon({ plus: { ...LINKED, linkedAccount: 'ada@example.com' } })
+    await mount()
+    const line = host.querySelector('[data-settings-anchor="account-mousse-plus"] .settings-item-desc')?.textContent
+    expect(line?.startsWith('Linked to ada@example.com · ')).toBe(true)
+    await click(button('Manage in dashboard'))
+    expect(d.openLoginUrl).toHaveBeenLastCalledWith('https://dash.mousse.work')
+  })
+
   it('refreshes, and signs out of Mousse Plus through the helper', async () => {
     const d = daemon({ plus: LINKED })
     await mount()
     await click(button('Refresh'))
-    await click(button('Sign out of Mousse Plus'))
+    await click(button('Sign out'))
     expect(d.called('netEngine.plus.refresh')).toHaveLength(1)
     expect(d.called('netEngine.plus.signOut')).toHaveLength(1)
   })
