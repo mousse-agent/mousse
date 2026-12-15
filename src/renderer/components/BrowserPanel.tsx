@@ -18,6 +18,7 @@ import {
 } from '../lib/icons'
 import { isTurnActivePhase, type BrowserElementAttachment, type BrowserTabState } from '../../shared/types'
 import type { BrowserTabRequests } from '../../shared/browser/tabRequests'
+import { GOOGLE_ACCOUNTS, isGoogleSignIn, restartSite } from '../../shared/browser/googleSignIn'
 import type { InAppBrowserActivity, InAppBrowserState } from '../../shared/browser/inApp'
 import type { BrowserAgentCursor } from '../../shared/browser/agentCursor'
 import { AgentCursor } from './browser/AgentCursor'
@@ -245,12 +246,14 @@ function isWebviewGuestReady(webview: HTMLWebViewElement): boolean {
 }
 
 interface WebviewNavState {
+  googleSignInOrigin?: string
   canGoBack: boolean
   canGoForward: boolean
   isLoading: boolean
 }
 
 interface BrowserWebviewProps {
+  openerOrigin?: string
   tab: BrowserTabState
   profileId: string
   active: boolean
@@ -269,11 +272,12 @@ interface BrowserWebviewProps {
   onMedia: (id: string, playing: boolean) => void
 }
 
-function BrowserWebview({ tab, profileId, active, agentBound, parked, agentBusy, agentCursor, onReady, onState, onNavState, onMedia }: BrowserWebviewProps) {
+function BrowserWebview({ tab, openerOrigin, profileId, active, agentBound, parked, agentBusy, agentCursor, onReady, onState, onNavState, onMedia }: BrowserWebviewProps) {
   const ref = useRef<HTMLWebViewElement>(null)
   // src is the mount URL. Observed URLs (including redirects) must never be
   // written back to src: doing so starts a second, competing guest navigation.
   const initialUrl = useRef(tab.url)
+  const initialOpener = useRef(openerOrigin)
   const readyRef = useRef(false)
   const zoomRef = useRef(tab.zoomFactor)
   // Keep host callbacks stable so re-renders do not tear down guest listeners.
@@ -296,10 +300,18 @@ function BrowserWebview({ tab, profileId, active, agentBound, parked, agentBusy,
 
     readyRef.current = false
 
+    let source = initialOpener.current
+    let googleSignInOrigin: string | undefined
+    const onWillNavigate = () => {
+      // Only a page-initiated navigation should restart at the current site.
+      source = restartSite(withWebview(webview, (wv) => wv.getURL(), BLANK_URL))
+    }
+
     const readNav = (): WebviewNavState =>
-      withWebview(
+      withWebview<WebviewNavState>(
         webview,
         (wv) => ({
+          googleSignInOrigin,
           canGoBack: wv.canGoBack(),
           canGoForward: wv.canGoForward(),
           isLoading: wv.isLoading()
@@ -310,6 +322,8 @@ function BrowserWebview({ tab, profileId, active, agentBound, parked, agentBusy,
     const update = () => {
       if (!readyRef.current) return
       const url = withWebview(webview, (wv) => wv.getURL() || BLANK_URL, BLANK_URL)
+      if (isGoogleSignIn(url)) googleSignInOrigin ??= source ?? GOOGLE_ACCOUNTS
+      else googleSignInOrigin = undefined
       const title = withWebview(
         webview,
         (wv) => wv.getTitle() || (url === BLANK_URL ? 'New tab' : url),
@@ -335,6 +349,7 @@ function BrowserWebview({ tab, profileId, active, agentBound, parked, agentBusy,
     const onStopLoading = () => {
       setPageLoading(false)
       update()
+      source = undefined
       onNavStateRef.current(tab.id, { ...readNav(), isLoading: false })
     }
 
@@ -350,6 +365,7 @@ function BrowserWebview({ tab, profileId, active, agentBound, parked, agentBusy,
     }
 
     webview.addEventListener('dom-ready', onDomReady)
+    webview.addEventListener('will-navigate', onWillNavigate)
     webview.addEventListener('did-start-loading', onStartLoading)
     webview.addEventListener('did-stop-loading', onStopLoading)
     webview.addEventListener('did-navigate', onNavigate)
@@ -371,6 +387,7 @@ function BrowserWebview({ tab, profileId, active, agentBound, parked, agentBusy,
       onNavStateRef.current(tab.id, { canGoBack: false, canGoForward: false, isLoading: false })
       onMediaPaused()
       webview.removeEventListener('dom-ready', onDomReady)
+      webview.removeEventListener('will-navigate', onWillNavigate)
       webview.removeEventListener('did-start-loading', onStartLoading)
       webview.removeEventListener('did-stop-loading', onStopLoading)
       webview.removeEventListener('did-navigate', onNavigate)
@@ -505,6 +522,7 @@ function ProfileBrowserPanel({ profileId, active, botBrowser, fullScreen }: { pr
   const [tabRequests, setTabRequests] = useState<BrowserTabRequests['tabRequests']>([])
   // Tabs an agent opened (`browser_tabs` new), by local tab id: their registration answers main's request.
   const openRequests = useRef(new Map<string, string>())
+  const openerOrigins = useRef(new Map<string, string>())
   /** Tabs the window opened because an agent asked for one: the only tabs agents may close. */
   const agentOpenedTabs = useRef(new Set<string>())
   // The thread each registered tab was last reported to main as belonging to.
@@ -590,7 +608,9 @@ function ProfileBrowserPanel({ profileId, active, botBrowser, fullScreen }: { pr
     }
     // A page opened a new tab: next to its own, in its thread and session; never an agent's tab.
     if ('openerLocalTabId' in command) {
-      store.openTabBeside(command.openerLocalTabId, { url: command.url, activate: command.activate })
+      const origin = restartSite(store.browserTabs.find((tab) => tab.id === command.openerLocalTabId)?.url ?? '')
+      const id = store.openTabBeside(command.openerLocalTabId, { url: command.url, activate: command.activate })
+      if (id && origin) openerOrigins.current.set(id, origin)
       return
     }
     const previous = store.browserActiveTabByThread[command.threadId]
@@ -807,6 +827,7 @@ function ProfileBrowserPanel({ profileId, active, botBrowser, fullScreen }: { pr
         existing &&
         existing.canGoBack === nav.canGoBack &&
         existing.canGoForward === nav.canGoForward &&
+        existing.googleSignInOrigin === nav.googleSignInOrigin &&
         existing.isLoading === nav.isLoading
       ) {
         return prev
@@ -832,6 +853,9 @@ function ProfileBrowserPanel({ profileId, active, botBrowser, fullScreen }: { pr
     return busy
   }, [controlByTab, mediaTabs])
   const tabIds = useMemo(() => tabs.map((tab) => tab.id), [tabs])
+  useEffect(() => {
+    for (const id of openerOrigins.current.keys()) if (!tabIds.includes(id)) openerOrigins.current.delete(id)
+  }, [tabIds])
   // Bots' tabs stay loaded however they are left (the panel closed, the window reloaded): a bot finds its page there.
   const botTabIds = useMemo(() => new Set(tabs.filter((tab) => tab.bot).map((tab) => tab.id)), [tabs])
   loadedTabs.current = nextLoadedBrowserTabs(loadedTabs.current, {
@@ -1031,6 +1055,14 @@ function ProfileBrowserPanel({ profileId, active, botBrowser, fullScreen }: { pr
             <BrowserDeviceToolbar presetId={activeTab.devicePreset} onChange={(devicePreset) => updateTab(activeTab.id, { devicePreset })} />
           )}
           {noticeView}
+          {active && !loading && activeNav?.googleSignInOrigin && (
+            <div className="browser-notice settings-scope" role="status">
+              <span style={{ flex: 1, overflowWrap: 'anywhere' }}>Google may block sign-in here. Restart at {activeNav.googleSignInOrigin} in your default browser. Sign-in stays there.</span>
+              <button type="button" className="settings-btn" onClick={() => window.open(activeNav.googleSignInOrigin + '/', '_blank', 'noopener,noreferrer')}>
+                Open in browser
+              </button>
+            </div>
+          )}
         </>
       ) : !active ? null : (
         // The pane keeps its layout while hidden, for live tabs; an empty one has nothing to keep.
@@ -1051,6 +1083,7 @@ function ProfileBrowserPanel({ profileId, active, botBrowser, fullScreen }: { pr
             // A page's session is fixed once it loads: a tab that moves to another computer's session loads anew there.
             key={`${browserTabPartition(profileId, tab)}:${tab.id}`}
             tab={tab}
+            openerOrigin={openerOrigins.current.get(tab.id)}
             profileId={profileId}
             active={tab.id === activeTab?.id}
             agentBound={controlByTab[tab.id]?.owner === 'agent' || controlByTab[tab.id]?.owner === 'human'}

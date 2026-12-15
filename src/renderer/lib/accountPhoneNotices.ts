@@ -16,6 +16,9 @@ export function forgetAccountPhoneNotices(): void {
 /** The notice's second line, under the phone's name: short enough to fit, and never a prompt (design §8.3). */
 export const ACCOUNT_PHONE_NOTICE = 'New on your Mousse ID account'
 
+/** The same notice for a phone that waits for Allow here (its card asks), as every phone does unless auto-allowed. */
+export const ACCOUNT_PHONE_WAITING = 'Waiting for your Allow'
+
 /**
  * One non-blocking notice per phone that joined this computer's Plus account while the daemon ran. The daemon marks
  * such a phone with `joinedAt` and grants one window the right to show it (`netEngine.accountPhoneNotice.claim`), so
@@ -39,7 +42,7 @@ export function tellAccountPhones(status: NetEngineStatus | undefined): void {
         showToast({
           key: `account-phone-${phone.id}`,
           title: phone.name,
-          message: ACCOUNT_PHONE_NOTICE,
+          message: phone.waiting ? ACCOUNT_PHONE_WAITING : ACCOUNT_PHONE_NOTICE,
           action: { label: 'Show', run: () => openSettingsSection('connections', 'devices-account-phones') }
         })
       })

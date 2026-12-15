@@ -11,7 +11,7 @@ import { afterAll, describe, expect, it, vi } from 'vitest'
 vi.hoisted(() => {
   process.env.MOUSSE_NET_ENGINE_CHECK_ROUTE = 'ssh'
   // The kit's Plus recorder, which a fenced run cannot reach.
-  process.env.MOUSSE_ID_ORIGIN = 'http://127.0.0.1:9'
+  process.env.MOUSSE_PLUS_ORIGIN = 'http://127.0.0.1:9'
 })
 
 import { Fabric } from './checks/harness'

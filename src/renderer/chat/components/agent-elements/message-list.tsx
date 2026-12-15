@@ -402,7 +402,7 @@ function StartingTurnRow({ startedAt }: { startedAt: number | null }) {
     return Number.isFinite(ms) ? ms : null;
   }, [startedAt, state?.startedAt]);
   return (
-    <div data-turn-key="__starting__" className="relative space-y-2">
+    <div data-turn-key={STARTING_TURN_ID} className="relative space-y-2">
       <div className="group/assistant-turn">
         <TurnWorkStatus active startedAt={resolvedStart} durationMs={null} />
         <div data-mousse="assistant-message" className="turn-answer flex flex-col gap-3">
@@ -1788,7 +1788,12 @@ export const MessageList = memo(function MessageList({
       const row = rowsRef.current?.lastElementChild;
       if (!row) return null;
       const prompt = row.firstElementChild;
-      return { row, prompt: prompt?.hasAttribute("data-prompt-id") ? prompt : null };
+      // The last turn of the transcript: the row before the Starting row when one stands in for a new turn.
+      let turn: Element | null = row;
+      while (turn && (turn.getAttribute("data-turn-key") ?? STARTING_TURN_ID) === STARTING_TURN_ID) {
+        turn = turn.previousElementSibling;
+      }
+      return { row, prompt: prompt?.hasAttribute("data-prompt-id") ? prompt : null, turn };
     },
     mode: () => followModeRef.current,
     onProgrammaticScroll: () => {
