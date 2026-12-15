@@ -578,11 +578,12 @@ export class EngineHelper {
 
   /**
    * Attaches again each outbound connection to `identity` the helper still holds up but whose use here ended (a
-   * `mousse.hello` the other computer refused before it recorded the pairing).
+   * `mousse.hello` the other computer refused before it recorded the pairing). `inbound`: its inbound ones too (a newer
+   * ceremony replaced the pairing they were attached to, and they belong to the new row now).
    */
-  reattach(identity: string): void {
+  reattach(identity: string, inbound = false): void {
     for (const [conn, event] of [...this.ups]) {
-      if (event.identity !== identity || event.dir !== 'out' || this.unclaimed.has(conn)) continue
+      if (event.identity !== identity || (!inbound && event.dir !== 'out') || this.unclaimed.has(conn)) continue
       const connection = this.connections.get(conn)
       if (connection?.isOpen()) continue
       connection?.resetStreams('cancelled')

@@ -1260,7 +1260,8 @@ function fixtureRow(
 export function rowFor(on: Computer, other: Computer) {
   return on.mms.netEngine
     .peerRows()
-    .find((row) => row.endpoint === other.endpoint && row.state !== 'removed')
+    // A row a newer ceremony replaced is no longer the pairing, though it waits to be pruned.
+    .find((row) => row.endpoint === other.endpoint && row.state !== 'removed' && row.state !== 'replaced')
 }
 
 /** What a computer's Devices list shows for `node`. */

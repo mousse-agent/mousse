@@ -238,14 +238,18 @@ describe('Pair with IP', { timeout: 120_000 }, () => {
     expect(policyOf(owner, node)).toMatchObject(FULL)
     expect(rowFor(owner, caller)?.localId).toBe(node)
 
-    // A re-pair that commits takes the level picked for it.
+    // A re-pair that commits is a new pairing (`replace`): a new row at the level picked for it, and the old row's
+    // level goes with it, never carried over.
     const third = await invite(owner)
     await typeIn(caller, third, third.code)
     await owner.dispatch('netEngine.approve', { request: await requestOf(owner, caller), yes: true, access: VIEW }, true)
     await eventually(() => expect(status(owner).directs?.find((item) => item.invitation === third.invitation)?.enrolled).toBeDefined())
     expect(policyOf(owner, node)).toMatchObject(FULL)
     owner.fake!.directCommit(caller.fake!)
-    await eventually(() => expect(policyOf(owner, node)).toMatchObject(VIEW))
+    await eventually(() => expect(rowFor(owner, caller)?.localId).not.toBe(node))
+    const fresh = rowFor(owner, caller)!.localId
+    await eventually(() => expect(policyOf(owner, fresh)).toMatchObject(VIEW))
+    await eventually(() => expect(policyOf(owner, node)).toBeUndefined())
   })
 
   it('gives each of two devices allowed at once only its own level; the one the helper takes is let in', async () => {

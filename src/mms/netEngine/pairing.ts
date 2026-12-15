@@ -671,8 +671,7 @@ export class EnginePairing {
     access: AccessPresetFields | undefined
   ): Promise<void> {
     if (approval && yes) this.approvedNames.set(approval.invitation, approval.name)
-    const known =
-      approval?.identity && yes ? this.port.peers.byEndpoint(approval.identity) : undefined
+    const known = approval?.identity && yes ? this.keptRow(approval.identity, approval.invitation) : undefined
     // The grant takes the role of the level picked (a computer known here keeps its own, unless Allow named one);
     // read before the level is saved, so a helper that cannot take it refuses with nothing changed.
     const role = yes ? this.roleOf(known?.localId, access) : undefined
@@ -785,8 +784,12 @@ export class EnginePairing {
       arrival: came ? ('link' as const) : ('scan' as const),
       confirmed: came?.confirmed ? came.confirmed.replace(/[\s-]/g, '').toLowerCase() : null
     }
-    let row = peers.byEndpoint(facts.host)
-    if (!row && !engineControl('no-consent-journal'))
+    // An older pairing with that host (another receipt) is never this ceremony's row: it keeps serving until the join
+    // is answered, then `joined` replaces it. A consent left unfinished, or this ceremony's own row, is taken up.
+    const serving = peers.byEndpoint(facts.host)
+    let row = this.ceremonyRow(serving, facts.invitation, 'out')
+    // No consent journal beside a pairing that still serves: one serving row per device.
+    if (!row && !serving && !engineControl('no-consent-journal'))
       row = peers.add({
         endpoint: facts.host,
         fingerprint: fingerprintOf(facts.host),
@@ -836,6 +839,16 @@ export class EnginePairing {
     // The row this join wrote or found was removed while the join ran: the removal stands.
     const now = row && peers.get(row.localId)
     if (row && (!now || !isServingState(now.state))) throw removedWhileJoining()
+    // An older pairing with that host gives way (`replace`): its grant goes before this ceremony's `grant.add`, which
+    // would hand it back otherwise.
+    let replaced = false
+    if (!row) {
+      const older = peers.byEndpoint(identity)
+      if (older && !this.ceremonyRow(older, facts.invitation, 'out')) {
+        this.retire(older)
+        replaced = true
+      }
+    }
     // A row of an earlier pairing with this host (it removed this computer, then let it in again) replays its
     // grant and its pairback too: the host's new row waits for them.
     const saved =
@@ -863,6 +876,8 @@ export class EnginePairing {
             pairedAt: Date.now()
           })
     this.helper().claim(identity)
+    // The replaced pairing's connections belong to this row now.
+    if (replaced) this.helper().reattach(identity, true)
     this.port.changed()
     void this.advance(saved.localId)
     return saved
@@ -956,8 +971,43 @@ export class EnginePairing {
     }
   }
 
+  /**
+   * The row a ceremony with `receipt` takes up: its own (a retry with the same receipt resumes it), or a consent left
+   * unfinished. An older pairing (another receipt, past its consent) is none: `replace` retires it.
+   */
+  private ceremonyRow(
+    row: EnginePeerRow | undefined,
+    receipt: string | undefined,
+    /** The direction this ceremony gives this side: `out`, this computer uses the device (a join); `in`, it is let in. */
+    adds: EngineWays
+  ): EnginePeerRow | undefined {
+    if (!row || !isServingState(row.state)) return undefined
+    if (receipt !== undefined && row.receipt === receipt) return row
+    if (row.state === 'consented') return row
+    // A pairing with only the other direction gains this one: the same pairing, both ways now, not a re-pair.
+    if (row.ways !== undefined && row.ways !== adds) return row
+    // A computer added over SSH that this one joins keeps its row (its conversion is the host's, in `letIn`).
+    if (adds === 'out' && row.source === 'ssh') return row
+    return undefined
+  }
+
+  /**
+   * The row a device let in with `receipt` keeps: this ceremony's own, a joiner's row running its own ceremony, or a
+   * pairing gaining this direction. None when the let-in makes a new row: an older pairing it replaces, or a computer
+   * added over SSH that converts (`letIn`). Where the level picked for the let-in goes until its grant commits.
+   */
+  private keptRow(identity: string, receipt: string | undefined): EnginePeerRow | undefined {
+    const existing = this.port.peers.byEndpoint(identity)
+    if (!existing || existing.source === 'ssh') return undefined
+    if ((existing.state === 'awaiting_pairback' || existing.state === 'connected') && !this.ceremonyRow(existing, receipt, 'in'))
+      return undefined
+    return existing
+  }
+
   /** `joined`: the grant the host holds here (`grant.add`, idempotent; a save that failed is repeated once). */
   private async grantBack(row: EnginePeerRow): Promise<string> {
+    // An older pairing's grant for that endpoint goes first, or `grant.add` hands it back to this ceremony.
+    await this.retiring.get(row.endpoint)
     const role = this.roleOf(row.localId)
     const fields = {
       identity: row.endpoint,
@@ -1536,7 +1586,7 @@ export class EnginePairing {
       return
     }
     const direct = this.directInvites.get(choice.invitation)
-    const known = this.linkRow(undefined, choice.identity)
+    const known = this.keptRow(choice.identity, choice.invitation)
     try {
       if (choice.access && this.port.applyAccess)
         this.port.applyAccess(known?.localId ?? peers.pendingAccess(choice.invitation), choice.access)
@@ -1566,7 +1616,7 @@ export class EnginePairing {
     ) as { identity?: unknown; receipt?: unknown; name?: unknown } | undefined
     if (!found || typeof found.identity !== 'string') return
     const receipt = typeof found.receipt === 'string' ? found.receipt : `grant-${grant}`
-    const known = this.linkRow(undefined, found.identity)
+    const known = this.keptRow(found.identity, receipt)
     try {
       this.port.applyAccess?.(known?.localId ?? this.port.peers.pendingAccess(receipt), { ...accessPreset('view').fields })
     } catch {
@@ -1632,24 +1682,30 @@ export class EnginePairing {
       .all()
       .find((row) => row.endpoint === identity && row.source === 'ssh' && isServingState(row.state))
     if (added && !peers.holdsGrant(grant)) {
-      // It uses this computer now. This computer added it over SSH (it keeps the route), so it uses that one too:
-      // both ways. Added the other way round, only this one; a pairback, if it sends one, adds the other direction.
-      // It takes the level picked with the link, as a device new here would.
+      // It uses this computer now, through a new row (`replace`): the SSH row gives way, its grant going by id. This
+      // computer added it over SSH (the new row keeps that route), so it uses that one too: both ways. Added the other
+      // way round, only this one; a pairback, if it sends one, adds the other direction. It takes the level picked
+      // with the link, as a device new here would.
       const reserved = peers.reserved(invitation)
-      if (reserved) this.port.copyAccess?.(reserved, added.localId)
-      peers.updateReleasing(
-        added.localId,
+      this.retire(added, grant)
+      const row = peers.add(
         {
+          endpoint: identity,
+          fingerprint: added.fingerprint,
           grant,
+          name: added.name,
           state: 'connected',
-          ways: added.ssh?.routeId ? null : 'in',
-          source: null,
-          ...(invitation ? { receipt: invitation, invitation } : {})
+          ...(added.ssh?.routeId ? {} : { ways: 'in' as const }),
+          ...(added.ssh ? { ssh: added.ssh } : {}),
+          ...(added.addresses?.length ? { addresses: added.addresses } : {}),
+          ...(invitation ? { receipt: invitation, invitation } : {}),
+          pairedAt: Date.now()
         },
         reserved ? invitation : undefined
       )
       this.helper().claim(identity)
-      void this.port.followRole?.(added.localId)
+      this.helper().reattach(identity, true)
+      void this.port.followRole?.(row.localId)
       this.port.changed()
     } else this.owe(identity, grant, name, invitation)
   }
@@ -1661,8 +1717,16 @@ export class EnginePairing {
   private owe(identity: string, grant: string, name: string, receipt?: string): void {
     const { peers } = this.port
     if (peers.holdsGrant(grant)) return
-    const existing = peers.byEndpoint(identity)
-    // This computer joined that one (its row runs its own ceremony), or holds an older pairing with it.
+    let existing = peers.byEndpoint(identity)
+    let replaced = false
+    // An older pairing with that device (another receipt, already let in): this ceremony replaces it (`replace`). The
+    // grant the helper gave this ceremony stays, whatever the old row held.
+    if (existing && existing.source !== 'ssh' && !this.keptRow(identity, receipt)) {
+      this.retire(existing, grant)
+      existing = undefined
+      replaced = true
+    }
+    // This computer joined that one (its row runs its own ceremony), or this ceremony's own row.
     if (existing) {
       const letIn = existing.state === 'awaiting_pairback' || existing.state === 'connected'
       // The level the owner picked for this invitation, before the grant serves it (again on a repeat).
@@ -1707,6 +1771,8 @@ export class EnginePairing {
       receipt
     )
     this.helper().claim(identity)
+    // The replaced pairing's connections belong to this row now.
+    if (replaced) this.helper().reattach(identity, true)
     void this.port.followRole?.(row.localId)
     this.port.changed()
   }
@@ -1924,6 +1990,8 @@ export class EnginePairing {
     const { peers } = this.port
     for (const row of peers.inState('removing'))
       await this.finishRemovalLocked(row).catch(() => undefined)
+    // A ceremony's replace a stop cut short: the old pairing's grant goes by id and its row is pruned.
+    for (const row of peers.inState('replaced')) await this.finishReplaced(row).catch(() => undefined)
     // A direction the owner removed stays removed: its grant goes before any owed row could take it back.
     for (const row of peers.all())
       if (row.revoking) await this.finishRevoke(row).catch(() => undefined)
@@ -2125,6 +2193,56 @@ export class EnginePairing {
    * the helper removes the grant (journaled) and forgets the peer, and one transaction prunes the rows it left and
    * makes the row a tombstone. Resolves once that committed; a failure leaves the row `removing`, still refused.
    */
+  // ---------------------------------------------------------------- replace (rule 7)
+
+  /** Older pairings a new ceremony is retiring, by endpoint: a `grant.add` for that endpoint waits for their grants to go. */
+  private readonly retiring = new Map<string, Promise<void>>()
+
+  /**
+   * `replace` (`docs/plans/computer-ids.md`, "Enrollments", rule 7): an older pairing with the same device gives way to a
+   * new ceremony's row. It stops serving at once (`replaced`) and its work ends; then its grant goes by its grant id
+   * (unless the new ceremony holds that same grant), and it is pruned by pairing id: its policy, streams, outbox and
+   * the rest, as `prune` does. Nothing here matches by endpoint: the peer record, the SSH requests and any other grant
+   * of that device stay, unlike a Remove. The caller then adds the new row.
+   */
+  private retire(old: EnginePeerRow, keepGrant?: string): void {
+    const { peers } = this.port
+    if (!peers.advance(old.localId, SERVING, { state: 'replaced' })) return
+    this.port.teardown(old.localId)
+    this.notAccepted.delete(old.localId)
+    this.parked.delete(old.localId)
+    this.unfinished.delete(old.localId)
+    this.port.changed()
+    const before = this.retiring.get(old.endpoint) ?? Promise.resolve()
+    const run = before
+      .then(() => this.finishReplaced(peers.get(old.localId) ?? old, keepGrant))
+      .catch(() => undefined)
+      .finally(() => {
+        if (this.retiring.get(old.endpoint) === run) this.retiring.delete(old.endpoint)
+      })
+    this.retiring.set(old.endpoint, run)
+  }
+
+  /** Steps 3 and 5 of `replace`; a stop before they end finishes at the next start (`recover`). */
+  private async finishReplaced(row: EnginePeerRow, keepGrant?: string): Promise<void> {
+    if (row.state !== 'replaced') return
+    const { peers } = this.port
+    for (const held of [row.grant, row.revoking ?? '']) {
+      if (held === '' || held === keepGrant || !Number.isSafeInteger(Number(held))) continue
+      // A grant another row holds now (the helper handed the same one to the new ceremony) stays.
+      if (peers.all().some((other) => other.localId !== row.localId && (other.grant === held || other.revoking === held)))
+        continue
+      try {
+        await this.helper().request('grant.remove', { grant: Number(held) })
+      } catch (error) {
+        if (helperCode(error) !== 'not_found') throw error
+      }
+    }
+    this.alive()
+    peers.prune(row.localId)
+    this.port.changed()
+  }
+
   async remove(node: NodeId): Promise<void> {
     const { peers } = this.port
     const row = peers.get(node)
@@ -2137,6 +2255,7 @@ export class EnginePairing {
       this.port.changed()
       return
     }
+    if (row.state === 'replaced') return this.finishReplaced(row)
     const under = this.removals.get(node)
     if (under) return under
     const run = this.removing(node).finally(() => this.removals.delete(node))
@@ -2286,7 +2405,13 @@ export class EnginePairing {
         row.source === 'ssh' && row.grant === '' && engineControl('removal-skips-unsaved-grant')
       const listed = unsavedStays ? { grants: [] } : await helper.request('grants.list')
       for (const grant of Array.isArray(listed.grants) ? listed.grants : [])
-        if (grant && grant.identity === row.endpoint && Number.isSafeInteger(Number(grant.grant)))
+        if (
+          grant &&
+          grant.identity === row.endpoint &&
+          // A grant the account made (a Mousse Plus phone) is no pairing's, and a Remove never takes it.
+          grant.source !== 'account' &&
+          Number.isSafeInteger(Number(grant.grant))
+        )
           grants.add(Number(grant.grant))
       for (const grant of grants) await helper.request('grant.remove', { grant })
     } catch (error) {

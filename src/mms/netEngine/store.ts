@@ -23,6 +23,11 @@ export type EnginePeerState =
   | 'removing'
   | 'removed'
   /**
+   * A newer ceremony with the same device took this pairing's place (`replace`, rule 7): it serves nothing, its grant goes
+   * by id and it is pruned by pairing id; a stop in between finishes at the next start. Never the endpoint-wide Remove.
+   */
+  | 'replaced'
+  /**
    * This computer's network key was replaced (its old one was lost): the pairing was made with the old key, so it
    * never serves or dials again and shows "Pair again". The row and what it held stay (`retired`).
    */
@@ -256,9 +261,9 @@ const ADDED_COLUMNS = [
 ]
 
 export const isServingState = (state: EnginePeerState): boolean =>
-  state !== 'removing' && state !== 'removed' && state !== 'key_replaced'
+  state !== 'removing' && state !== 'removed' && state !== 'key_replaced' && state !== 'replaced'
 /** The states `isServingState` refuses, as an SQL list. */
-const NOT_SERVING = "'removing','removed','key_replaced'"
+const NOT_SERVING = "'removing','removed','key_replaced','replaced'"
 
 /** The refusal of a subscribe to a stream another pairing (or v1) already reads. */
 export const streamBoundElsewhere = (): NetError =>
@@ -326,6 +331,9 @@ export class EnginePeerStore {
           .prepare('UPDATE net_engine_peers SET own_enrollment=? WHERE local_id=?')
           .run(newEnrollment(), String(row.local_id))
       // At most one serving row per computer (`computers.ts` checks first; this is the backstop).
+      // Built again at each open: the states that serve may change with a build (`replaced`), and an index from an older
+      // one would keep the old list.
+      db.database.exec('DROP INDEX IF EXISTS net_engine_peers_computer')
       db.database.exec(
         `CREATE UNIQUE INDEX IF NOT EXISTS net_engine_peers_computer ON net_engine_peers(computer) WHERE computer IS NOT NULL AND state NOT IN (${NOT_SERVING})`
       )
