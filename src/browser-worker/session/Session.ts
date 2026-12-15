@@ -564,8 +564,14 @@ export class ManagedSession {
     cdp.on('Page.navigatedWithinDocument', (params: unknown, sessionId?: string) => {
       if (!live() || !sessionId) return
       const tab = [...this.tabs.values()].find((entry) => entry.cdpSessionId === sessionId)
-      if (tab && (params as { frameId?: string } | undefined)?.frameId === tab.targetId) {
+      const moved = params as { frameId?: string; url?: string } | undefined
+      // The main frame only (a frame inside reports its own): same document and refs, a new address for everyone.
+      if (tab && moved?.frameId === tab.targetId) {
         tab.routeSeq += 1
+        if (typeof moved.url === 'string' && moved.url) {
+          tab.url = sanitizeUrl(moved.url)
+          this.viewers?.moved(tab.cdpSessionId, tab.url)
+        }
         this.recheckPage(tab)
       }
     })

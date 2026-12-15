@@ -500,6 +500,51 @@ describe.skipIf(!chrome.ok)('a browser with independent tabs, on real Chromium',
     }
   }, 120_000)
 
+  it('follows same-document address changes of the main frame for viewers, lists and observations, not those of a frame inside', async () => {
+    const opened = await call<{ session: BrowserSessionRecord; observation: BrowserObservation }>('session.open', { url: `${origin}/a?alpha`, independentTabs: true })
+    const sessionId = opened.session.id
+    const tabId = opened.observation.tabId
+    // Reaching inside on purpose: the page's own history calls are what is under test.
+    const owner = ownerOf(sessionId) as Owner & { lanes: Set<{ session: { tabs: Map<string, { cdpSessionId: string }> } }> }
+    const pageSession = [...owner.lanes][0]!.session.tabs.get(tabId)!.cdpSessionId
+    const evaluate = (expression: string) => (owner.chrome.cdp.send as unknown as (method: string, params: Record<string, unknown>, options: { sessionId: string }) => Promise<unknown>)('Runtime.evaluate', { expression, awaitPromise: true }, { sessionId: pageSession })
+    let seen = { frameSeq: 0, stateSeq: 0 } as BrowserViewerUpdate
+    let firstPage: string | undefined
+    /** Watches until the tab and its newest picture both show `suffix` (the page itself stays still: no repaint of its own). */
+    const shows = async (suffix: string) => {
+      for (const deadline = Date.now() + 10_000; Date.now() < deadline;) {
+        seen = await call<BrowserViewerUpdate>('frame.next', { sessionId, tabId, watchKey: 'moves', maxWidth: 800, maxFps: 5, afterFrame: seen.frameSeq, afterState: seen.stateSeq, waitMs: 1_000 })
+        firstPage ??= seen.picture?.navigation?.page
+        if (seen.url.endsWith(suffix) && seen.picture?.navigation?.url.endsWith(suffix)) {
+          // The same document all along.
+          expect(seen.picture.navigation.page).toBe(firstPage)
+          return
+        }
+      }
+      expect(`${seen.url} / ${seen.picture?.navigation?.url}`).toContain(suffix)
+    }
+    const listed = async () => (await call<{ tabs: Array<{ url: string }> }>('tabs.list', { sessionId })).tabs[0]!.url
+    await shows('/a?alpha')
+    for (const [expression, suffix] of [
+      [`history.replaceState(null, '', '?beta')`, '/a?beta'],
+      [`history.pushState(null, '', '?gamma')`, '/a?gamma'],
+      [`location.hash = 'here'`, '/a?gamma#here'],
+      [`new Promise((done) => { addEventListener('popstate', () => done(1), { once: true }); history.back() })`, '/a?gamma'],
+      [`new Promise((done) => { addEventListener('popstate', () => done(1), { once: true }); history.forward() })`, '/a?gamma#here']
+    ] as const) {
+      await evaluate(expression)
+      await shows(suffix)
+      expect(await listed()).toMatch(new RegExp(suffix.replace(/[?#]/g, '\\$&') + '$'))
+      expect((await call<BrowserObservation>('observe', { sessionId, tabId })).url).toMatch(new RegExp(suffix.replace(/[?#]/g, '\\$&') + '$'))
+    }
+    // A frame inside moving within its own document leaves the tab's address alone.
+    await evaluate(`new Promise((done) => { const frame = document.createElement('iframe'); frame.src = '/b'; frame.onload = () => { frame.contentWindow.history.replaceState(null, '', '/b?child'); done(1) }; document.body.append(frame) })`)
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    expect(await listed()).toMatch(/\/a\?gamma#here$/)
+    await call('frame.stop', { sessionId, watchKey: 'moves' })
+    await call('session.close', { sessionId })
+  }, 120_000)
+
   it('without independentTabs a person taking the browser still fences the agent everywhere', async () => {
     const opened = await call<{ session: BrowserSessionRecord; observation: BrowserObservation; independentTabs?: boolean }>('session.open', { url: `${origin}/a` })
     expect(opened.independentTabs).toBeUndefined()
