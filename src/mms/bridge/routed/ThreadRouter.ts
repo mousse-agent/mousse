@@ -181,7 +181,8 @@ export class ThreadRouter implements ThreadRouterPort {
       onGit: (node, data) => this.gitProgress(data),
       onMetadata: (node, thread) => this.lists?.applyMetadata(node, thread),
       listed: (qualified) => this.lists?.row(qualified) as Record<string, unknown> | undefined,
-      computer: (node) => this.computer(node)
+      computer: (node) => this.computer(node),
+      online: (node) => this.isOnline(node)
     })
     this.terminals = new AttachedTerminals({ services, hub: options.hub, client: this.client })
     // A window that goes away takes its leases with it.

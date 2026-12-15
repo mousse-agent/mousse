@@ -56,6 +56,8 @@ export interface AttachedThreadsOptions {
   client: RoutedClient
   self(): string | undefined
   computer(node: NodeId): ComputerRef
+  /** Whether calls to `node` can go now; a computer that cannot be reached is answered from its copy, marked offline. */
+  online?(node: NodeId): boolean
   /** Progress of a Git action, from the channel stream of `node`. */
   onGit(node: NodeId, data: unknown): void
   /** The thread's own row changed on its computer (a rename, a pin...): the merged lists take it at once. */
@@ -443,7 +445,9 @@ export class AttachedThreads {
     if (attachment.dropped || this.closed) return
     const cached = (attachment.stale === true || attachment.replica) && attachment.view.ready
     const since = cached ? this.cachedSince(attachment) : undefined
-    const refreshing = cached && (!!attachment.retry || !!attachment.attaching) && this.focused(attachment)
+    // A computer that cannot be reached is not being refreshed from, whatever retry waits for it.
+    const refreshing =
+      cached && (!!attachment.retry || !!attachment.attaching) && this.focused(attachment) && this.reachable(attachment.node)
     const data = cached
       ? { threadId: attachment.qualified, cached: true, refreshing, ...(since !== undefined ? { since } : {}) }
       : { threadId: attachment.qualified, cached: false }
@@ -1017,7 +1021,15 @@ export class AttachedThreads {
     void this.options.hub.dropCopy?.({ nodeId: attachment.node, entityId: attachment.threadId }, options).catch(() => undefined)
   }
 
-  /** The snapshot a window is given from the copy on disk, before the live thread has arrived. */
+  /** Whether calls to `node` can go now; without a way to tell, it counts as reachable. */
+  private reachable(node: NodeId): boolean {
+    return this.options.online?.(node) ?? true
+  }
+
+  /**
+   * The snapshot a window is given from the copy on disk, before the live thread has arrived. A computer that cannot
+   * be reached marks it offline, as a copy read after a failed attach is, so windows say so instead of "refreshing".
+   */
   private savedCopyAnswer(attachment: Attachment, node: NodeId): unknown {
     const state = attachment.view.read()!
     const active = state.activeTurn.active === true
@@ -1038,7 +1050,11 @@ export class AttachedThreads {
       revision: this.sequence()
     }
     this.tellFreshness(attachment, true)
-    return { ...(qualifyRoutedResult('thread.snapshot', body, this.context(node)) as Json), savedCopy: true }
+    return {
+      ...(qualifyRoutedResult('thread.snapshot', body, this.context(node)) as Json),
+      savedCopy: true,
+      ...(this.reachable(node) ? {} : { offline: { node, name: this.options.computer(node).name } })
+    }
   }
 
   /** The thread as the copy of its stream on disk last had it, for a computer that is offline. */

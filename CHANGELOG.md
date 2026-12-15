@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- A thread of another computer that is offline opens from its saved copy marked offline, instead of saying it is refreshing.
 - A thread on another computer you read before opens at once from its copy here. A slow update says "Syncing…".
 - The app no longer freezes for seconds on long threads while the disk is busy.
 - With a connected Groups profile, you can read and send channel messages in Chats.
