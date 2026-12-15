@@ -14,10 +14,11 @@
  * - which thread: the deleted one and its subagent; another thread, never touched; an archived thread that is not
  *   deleted, which keeps everything;
  * - a removal that fails: the purge stays unfinished and says why, and the next pass finishes it;
- * - an effect written again after its text was forgotten (a late Stop's cancel) copies only the blank payload.
- * An ordinary thread's snapshot store still waits in the trash: snapshotWorkspace.test.ts.
+ * - an effect written again after its text was forgotten (a late Stop's cancel) copies only the blank payload;
+ * - an agent entry nothing used since the start, whose folder is found all the same;
+ * - an ordinary thread's snapshot store, which still waits in the trash.
  */
-import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -29,6 +30,8 @@ import { ProfileDatabase } from '../src/mms/run/db/ProfileDatabase'
 import { ensureSnapshotWorkspaceAsync, snapshotTrashRoot, threadStorePath } from '../src/mms/workspace/SnapshotWorkspace'
 import { lifecycleHarness } from './fixtures/resource-lifecycle-harness'
 import { setup } from './harness/piRpcEngineFixture'
+import { instanceStateDir } from '../src/mms/harness/instances'
+import { threadWorkspaceFolder } from '../src/mms/harness/threadWorkspace'
 
 /** Delete answers once the thread is in the trash; this waits for the purge storage cleanup then runs in the background. */
 const purgeDone = (services: MmsProfileServices): Promise<void> => services.storageCleanup.deletesSettled()
@@ -111,6 +114,12 @@ describe('a deleted thread leaves no copies behind', () => {
       const kept = [await leaveCopies(f.services, other.id), await leaveCopies(f.services, archived.id)]
       // A thread that switched agents has a folder on each: one under each of the seven entries.
       expect(new Set(deleted[0]!.workspaces.map((folder) => dirname(dirname(folder)))).size).toBe(7)
+      // An entry nothing has used since the start, turned off, still has its folder found: made here by its path.
+      f.services.providerInstances.setEntry('cursor:later', { driver: 'cursor', enabled: false, config: {} })
+      const unused = threadWorkspaceFolder(instanceStateDir(f.services.threads.lifecycleStore.profileHome, 'cursor:later'), thread.id)
+      mkdirSync(unused, { recursive: true })
+      writeFileSync(join(unused, 'notes.txt'), deleted[0]!.secret)
+      deleted[0]!.workspaces.push(unused)
       for (const copies of [...deleted, ...kept]) expectKept(f.services, copies)
       await f.rpc.request('threads.archive', { threadId: archived.id, archived: true })
       await f.rpc.request('threads.archive', { threadId: thread.id, archived: true })
@@ -147,6 +156,23 @@ describe('a deleted thread leaves no copies behind', () => {
       expect(existsSync(dirname(store))).toBe(false)
       const trashed = existsSync(snapshotTrashRoot(f.home)) ? readdirSync(snapshotTrashRoot(f.home)) : []
       expect(trashed.filter((name) => name.startsWith(`thread-${chat.id}`))).toEqual([])
+    } finally { await f.close() }
+  }, 60_000)
+
+  it('an ordinary thread\'s delete still leaves its snapshot store in the snapshot trash for its hour', async () => {
+    const f = await lifecycleHarness()
+    try {
+      const thread = f.services.threads.createThread('Ordinary, expired', undefined, undefined, { started: true })
+      const workTree = f.services.harness!.standaloneWorkspace!('claude', thread.id)!
+      await ensureSnapshotWorkspaceAsync({ threadDirectory: f.services.threads.getThreadDir(thread.id), threadId: thread.id, workTree })
+      // Its expiry passed: the delete that takes its work, and so releases its store.
+      f.services.threads.updateThreadMeta(thread.id, { expiresAt: new Date(Date.now() - 60_000).toISOString() })
+      await f.services.deleteThreadForGood(thread.id, { human: false, discard: false, expiry: true })
+
+      expect(f.services.threads.lifecycleStore.require(thread.id).state).toBe('purged')
+      expect(existsSync(threadStorePath(thread.id, f.home))).toBe(false)
+      expect(readdirSync(snapshotTrashRoot(f.home)).filter((name) => name.startsWith(`thread-${thread.id}`))).toHaveLength(1)
+      expect(existsSync(workTree)).toBe(false)
     } finally { await f.close() }
   }, 60_000)
 
@@ -214,7 +240,7 @@ describe('the text a deleted thread\'s effects kept', () => {
     try {
       const outbox = new EffectOutbox(new RunStore(db))
       const runId = 'run:thread:gone:ordinal:1'
-      const pending = outbox.enqueue({ threadId: 'gone', runId, kind: 'turn.start', payload: { runId, threadId: 'gone', input: 'secret words', forgotten: true } })
+      const pending = outbox.enqueue({ threadId: 'gone', runId, kind: 'turn.start', payload: { kind: 'wake', runId, threadId: 'gone', inboxIds: ['inbox-1'], input: 'secret words', forgotten: true } })
       outbox.recordDone({ threadId: 'gone', runId, kind: 'turn.steer', payload: { text: 'secret words' } })
       outbox.recordDone({ threadId: 'kept', runId: 'run:thread:kept:ordinal:1', kind: 'turn.start', payload: { input: 'kept words' } })
       const holding = (text: string) => ['effects', 'thread_events'].map((table) => Number(db.statement(`SELECT count(*) AS n FROM ${table} WHERE instr(payload, ?) > 0`).get(text)!.n))
@@ -229,7 +255,8 @@ describe('the text a deleted thread\'s effects kept', () => {
       // A Stop that cancels it afterwards writes its event from the row, which holds no text any more.
       expect(outbox.cancel(pending.effectId, new Date().toISOString(), 'thread_deleted').settled).toBe(true)
       expect(holding('secret words')).toEqual([0, 0])
-      expect(outbox.get(pending.effectId)?.payload).toEqual({ forgotten: true, runId, threadId: 'gone' })
+      // A wake's ids stay, so the code that reads its notices still can.
+      expect(outbox.get(pending.effectId)?.payload).toEqual({ forgotten: true, kind: 'wake', runId, threadId: 'gone', inboxIds: ['inbox-1'] })
       // Another thread's are left as they were.
       expect(holding('kept words')).toEqual([1, 2])
     } finally { db.close() }

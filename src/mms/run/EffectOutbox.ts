@@ -574,17 +574,17 @@ export class EffectOutbox {
 }
 
 /**
- * The fields of an effect's payload a forgotten one keeps (`EffectOutbox.forgetThread`): ids that say which run, task
- * or queued message it was for, never what anyone wrote.
+ * The fields of an effect's payload a forgotten one keeps (`EffectOutbox.forgetThread`): ids that say which run, task,
+ * queued message or notices it was for, never what anyone wrote. A wake's code reads `inboxIds` as a list.
  */
-const FORGOTTEN_KEEPS = ['kind', 'runId', 'threadId', 'delegationId', 'queueItemId'] as const
+const FORGOTTEN_KEEPS = ['kind', 'runId', 'threadId', 'delegationId', 'queueItemId', 'inboxIds'] as const
 
 function forgottenPayload(payload: unknown): Record<string, unknown> {
   const kept: Record<string, unknown> = { forgotten: true }
   if (payload && typeof payload === 'object' && !Array.isArray(payload)) {
     for (const key of FORGOTTEN_KEEPS) {
       const value = (payload as Record<string, unknown>)[key]
-      if (typeof value === 'string') kept[key] = value
+      if (typeof value === 'string' || (Array.isArray(value) && value.every((id) => typeof id === 'string'))) kept[key] = value
     }
   }
   return kept
