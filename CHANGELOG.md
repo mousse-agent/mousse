@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- A message you send while an agent runs a tool now waits for it, and is never read as you declining it.
 - In a narrow bot chat, the buttons under the message box stay on the right.
 - Opening a running thread no longer leaves you scrolled into blank space below its latest reply.
 - Google sign-in pages now offer to restart sign-in in your default browser.
