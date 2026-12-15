@@ -191,7 +191,7 @@ async function applyChange(api: GroupsAdapter, { group, channel }: GroupView, ch
 export type CreationSession = { port: GroupCreationAdapter }
 interface GroupsState {
   creation: CreationSession | null
-  pendingCreation: GroupCreateRequest | null
+  pendingCreation: { request: GroupCreateRequest; host?: string } | null
   openCreated(
     groupId: string,
     channelId: string | undefined,

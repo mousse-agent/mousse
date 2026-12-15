@@ -33,7 +33,7 @@ interface ChatsState {
   errorSource: 'refresh' | 'action' | null
   loading: boolean
   newChatOpen: boolean
-  newChatKind: 'direct' | 'group'
+  newChatKind: 'direct' | 'group' | 'createGroup'
   drafts: Record<string, string>
   activate(profileId: string): void
   refresh(): Promise<void>

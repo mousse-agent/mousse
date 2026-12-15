@@ -216,6 +216,9 @@ export function ChatsSidebar() {
   const hidden = hiddenBotCount(bots, marks)
   const [botsOpen, toggleBots] = useSectionOpen('bots')
   const groupSession = useGroupsStore((s) => s.connected)
+  const creation = useGroupsStore((s) => s.creation)
+  const pendingCreation = useGroupsStore((s) => s.pendingCreation)
+  const groupAction = creation ? pendingCreation ? 'Check Group creation' : 'Create a new Group' : 'New group'
   const groupCount = useGroupsStore((s) => s.groups.length)
   const [groupsOpen, toggleGroups] = useSectionOpen('groups')
   const [recentOpen, toggleRecent] = useSectionOpen('recent')
@@ -245,7 +248,7 @@ export function ChatsSidebar() {
       </Collapse>
       {filterOpen && <BotsFilterMenu anchorRef={filterButton} filter={effectiveBotFilter(filter, bots)} computers={computers} hidden={hidden} onChange={(change) => useBotsStore.getState().setFilter(change)} onClose={closeFilter} />}
     </section>
-    <section aria-label="Groups"><SectionHeading title="Groups" open={groupsOpen} onToggle={toggleGroups}><span className="chat-section-actions"><button aria-label="Open a Space" title="Open a Space" onClick={() => setNetworkOpen(true)}><Globe size={15} /></button>{!!snapshot.agents.length && <button aria-label="New group" title="New group" onClick={() => useChatsStore.setState({ newChatOpen: true, newChatKind: 'group' })}><Plus size={15} /></button>}</span></SectionHeading>
+    <section aria-label="Groups"><SectionHeading title="Groups" open={groupsOpen} onToggle={toggleGroups}><span className="chat-section-actions"><button aria-label="Open a Space" title="Open a Space" onClick={() => setNetworkOpen(true)}><Globe size={15} /></button>{(creation || !!snapshot.agents.length) && <button aria-label={groupAction} title={groupAction} onClick={() => useChatsStore.setState({ newChatOpen: true, newChatKind: creation ? 'createGroup' : 'group' })}><Plus size={15} /></button>}</span></SectionHeading>
       <Collapse open={groupsOpen} itemCount={groups.length + groupCount}>
         {groupSession && <GroupsTree active={chatsWorkspace} />}
         {groups.map(row)}
