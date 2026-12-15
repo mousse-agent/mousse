@@ -1,5 +1,7 @@
 import { parseThreadLink } from '../../../../shared/threadLink'
 import { parseQualifiedId } from '../../../../shared/threadRef'
+import { parseRef, type Ref } from '../../../../shared/ref'
+import type { ThreadRefOpening } from '../../../refs/threadRefs'
 import { readRefusal, refused, refusalText } from './refusal'
 import type { ToolOutcome } from './types'
 
@@ -19,6 +21,8 @@ export interface ThreadHomes {
   localOnly(threadId: string): boolean
   /** The threads of the user's other computers with this id there, from the lists they share with this one. */
   elsewhere(id: string): Array<{ threadId: string; computer: string }>
+  /** Where a thread reference (`cmp_<computer>:<thread>`) opens (`openThreadRef`); absent when no reference can be read. */
+  ref?(ref: Ref): ThreadRefOpening
 }
 
 /** The tools that read a thread: they take its link too, and find a plain id written on another computer. */
@@ -29,6 +33,41 @@ export interface DeclaredThread {
   args: Record<string, unknown>
   /** The call named this computer itself (its node in the id or the link): the thread is here or nowhere. */
   here: boolean
+  /** A reference the call named that can't be opened, refused with `resolve`'s sentence before any check. */
+  refused?: ToolOutcome
+}
+
+/** The arguments that name a thread by its id: `threadId`, any `…ThreadId`, and a `thread` address given as one. */
+const isThreadKey = (key: string): boolean => key === 'threadId' || key === 'thread' || key.endsWith('ThreadId')
+
+/**
+ * Every thread a call names by its reference (`cmp_<computer>:<thread>`, a copied link), as this computer names it: its
+ * own id for a thread here, `<pairing>:<thread>` for one on another computer, which the tools then read there as they
+ * do any qualified id. A reference that can't be opened refuses the call with `resolve`'s sentence.
+ */
+function withRefsNamed(tool: string, args: Record<string, unknown>, homes: ThreadHomes | undefined): { args: Record<string, unknown>; here: boolean; refused?: ToolOutcome } {
+  let out: Record<string, unknown> | undefined
+  let here = false
+  for (const [key, given] of Object.entries(args)) {
+    if (!isThreadKey(key) || typeof given !== 'string') continue
+    const ref = parseRef((READS_BY_LINK.has(tool) ? parseThreadLink(given) : null) ?? given)
+    if (!ref) continue
+    let opening: ThreadRefOpening | undefined
+    try {
+      opening = homes?.ref?.(ref)
+    } catch {
+      opening = undefined
+    }
+    if (!opening) return { args, here: false, refused: refused('unavailable', 'Thread references can\'t be read here now. Use the thread\'s id.', { retry: 'later' }) }
+    if ('failed' in opening) {
+      const offline = opening.failed.reason === 'offline'
+      return { args, here: false, refused: refused(offline ? 'unavailable' : 'failed', opening.failed.sentence, { retry: offline ? 'later' : 'never' }) }
+    }
+    out ??= { ...args }
+    out[key] = opening.threadId
+    if (key === 'threadId' && !parseQualifiedId(opening.threadId)) here = true
+  }
+  return { args: out ?? args, here }
 }
 
 /**
@@ -36,7 +75,11 @@ export interface DeclaredThread {
  * of the call alone (no list is read): `thread_read` takes a thread's link as well as its id, and an id qualified with
  * this computer is its plain id, for every tool, and stays this computer's (`here`).
  */
-export function declaredThreadArgs(tool: string, args: Record<string, unknown>, homes: ThreadHomes | undefined): DeclaredThread {
+export function declaredThreadArgs(tool: string, named: Record<string, unknown>, homes: ThreadHomes | undefined): DeclaredThread {
+  const refs = withRefsNamed(tool, named, homes)
+  if (refs.refused) return { args: named, here: false, refused: refs.refused }
+  if (refs.here) return { args: refs.args, here: true }
+  const args = refs.args
   const given = args.threadId
   if (typeof given !== 'string' || !given) return { args, here: false }
   let id = (READS_BY_LINK.has(tool) ? parseThreadLink(given) : null) ?? given

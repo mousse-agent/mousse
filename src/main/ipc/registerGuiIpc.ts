@@ -375,6 +375,7 @@ export const PLATFORM_REQUEST_METHODS: ReadonlySet<PlatformRequestMethod> = new 
   'agentDefinitions.tryRunPending', 'agentDefinitions.tryRunAnswer',
   'integrations.snapshot',
   'chatReferences.resolve',
+  'refs.threadLink', 'refs.openThread',
   'skills.create', 'skills.update', 'skills.editor', 'skills.enable', 'skills.archive',
   'skills.importPackage', 'skills.exportPackage',
   'mcp.create', 'mcp.update', 'mcp.read', 'mcp.enable', 'mcp.delete',

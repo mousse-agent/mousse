@@ -1,4 +1,5 @@
 import { workWaits } from './bots/store/BotStore'
+import { threadRefPlacesOf } from './refs/threadRefs'
 import { botInvitationClaim, botInvitationLedger } from './bots/ownerInvitation'
 import { readSelfUpdateReport } from './updates/selfUpdateReport'
 import { remoteUpdatesFor } from './updates/remoteUpdates'
@@ -845,6 +846,8 @@ export class MmsProfileServices {
     // MMS owns the canonical per-thread transcript and durable message queue for
     // every surface (GUI client, CLI client, remote sends). Electron never owns MMS.
     this.orchestrator.setThreadStore(this.threads)
+    // The agent tools take a thread reference (`cmp_<computer>:<thread>`) as a window does, read when a call names one.
+    this.orchestrator.setThreadRefPlaces(threadRefPlacesOf(this, (id) => !this.threads.getThread(id)))
     this.runEngine = new RunEngine({ store: new RunStore(new ProfileDatabase({ profileHome: homeDir })) })
     this.orchestrator.setRunEngine(this.runEngine)
     // Extensions (Mousse Extensions Rule 7): discovery lists every active extension; an ordinary thread gets one only

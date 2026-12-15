@@ -47,7 +47,7 @@ export type PlatformRequestMethod = ChatMethod | ChatResourceMethod | WorkflowRu
   | 'agentDefinitions.duplicate' | 'agentDefinitions.importBundle'
   | 'agentDefinitions.exportBundle' | 'agentDefinitions.validate' | 'agentDefinitions.tryRun'
   | 'agentDefinitions.tryRunPending' | 'agentDefinitions.tryRunAnswer'
-  | 'integrations.snapshot' | 'chatReferences.resolve'
+  | 'integrations.snapshot' | 'chatReferences.resolve' | 'refs.threadLink' | 'refs.openThread'
   | 'skills.create' | 'skills.update' | 'skills.editor' | 'skills.enable' | 'skills.archive'
   | 'skills.importPackage' | 'skills.exportPackage'
   | 'mcp.create' | 'mcp.update' | 'mcp.read' | 'mcp.enable' | 'mcp.delete'

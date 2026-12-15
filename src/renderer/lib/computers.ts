@@ -7,6 +7,7 @@ import { deviceStateOf, type ComputerStatus, type ComputerStatusChange } from '.
 import type { BotLaunchedThread } from '../../shared/bots/personal/chat'
 import type { Thread } from '../../shared/types'
 import { parseQualifiedId, qualifyId } from '../../shared/threadRef'
+import { parseRef, type ComputerId } from '../../shared/ref'
 import { useAppStore } from '../stores/appStore'
 import { followSelfNickname } from './deviceNicknames'
 import { lastSeenLabel, type Device } from './netDevices'
@@ -33,6 +34,8 @@ export interface ComputersState {
   loaded: boolean
   /** The profile's own node from net.status, including when only the new networking is on. */
   selfNode?: NodeId
+  /** This computer's id (`cmp_…`) from net.status: a reference to it names a thread here. */
+  selfComputer?: ComputerId
   /** Threads of other computers are listed and routed (`netBridge` and `netBridgeThreads`). */
   routed: boolean
   byNode: Readonly<Record<string, Computer>>
@@ -58,6 +61,7 @@ export interface ComputersState {
 export const NO_COMPUTERS: ComputersState = {
   loaded: false,
   selfNode: undefined,
+  selfComputer: undefined,
   routed: false,
   byNode: {},
   devices: [],
@@ -235,7 +239,7 @@ export function refreshComputers(): Promise<void> {
       ])
       if (useAppStore.getState().profileId !== profile) return
       // A roster read can fail independently of the profile's own identity.
-      useComputersStore.setState({ selfNode: status.self?.node })
+      useComputersStore.setState({ selfNode: status.self?.node, selfComputer: status.computer })
       const engineOn = engine?.on === true
       const routed = routedThreadsOn(status) || engineOn
       // v1's computers come while Bridge is on, whether threads are routed or not (`reachable`).
@@ -373,6 +377,27 @@ function useComputersKeptCurrent(enabled: boolean): void {
   }, [active])
 }
 
+/** The profile this window last read its own computer id for (`useSelfComputerKnown`). */
+let selfComputerProfile: string | undefined
+
+/**
+ * Reads this computer's id (`net.status`) once per profile, whether networking is on or not, so a reference to it
+ * (`threadIdOfHere`) names a thread here: a link copied here and pasted into the composer becomes its chip.
+ */
+export function useSelfComputerKnown(): void {
+  const profile = useAppStore((state) => (state.profileReady ? state.profileId : undefined))
+  useEffect(() => {
+    if (!profile || selfComputerProfile === profile) return
+    // Another profile's id never names this one's threads.
+    if (selfComputerProfile !== undefined) useComputersStore.setState({ selfComputer: undefined })
+    selfComputerProfile = profile
+    void request<NetStatus>('net.status', {}).then(
+      (status) => { if (useAppStore.getState().profileId === profile && status.computer) useComputersStore.setState({ selfComputer: status.computer }) },
+      () => { if (selfComputerProfile === profile) selfComputerProfile = undefined }
+    )
+  }, [profile])
+}
+
 /**
  * This computer's node, read while `enabled` (a view that shows something of another computer); undefined until the
  * devices are read, and while threads of other computers are not routed. A view re-renders only when the node changes.
@@ -391,10 +416,12 @@ export function threadIdHere(node: string, id: string, self: string | undefined)
 }
 
 /**
- * A thread id as this window names it: one qualified with this computer's node (a link copied here and read back) is its
- * plain id; any other id stays as it is.
+ * A thread id as this window names it: one qualified with this computer's node, or a reference to this computer
+ * (`cmp_<this computer>:<id>`), as a link copied here and read back has it, is its plain id; any other id stays as it is.
  */
 export function threadIdOfHere(id: string, computers = useComputersStore.getState()): string {
+  const ref = parseRef(id)
+  if (ref) return ref.computer === computers.selfComputer ? ref.id : id
   const qualified = parseQualifiedId(id)
   if (!qualified) return id
   const here = qualified.node === computers.selfNode || computers.devices.some((device) => device.self && device.node === qualified.node)

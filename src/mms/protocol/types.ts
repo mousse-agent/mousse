@@ -351,6 +351,8 @@ export const PROTOCOL_METHODS = [
   'capabilities',
   'projects.list',
   'chatReferences.resolve',
+  'refs.threadLink',
+  'refs.openThread',
   'projects.open',
   'projects.identity',
   'projects.remove',

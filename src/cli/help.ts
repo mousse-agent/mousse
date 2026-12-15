@@ -10,6 +10,7 @@ Usage:
   mousse-cli workflow <subcommand>          Run and inspect durable workflows
   mousse-cli browser <status|install|cancel> Manage browser automation setup
   mousse-cli agents <subcommand>             Spawn/list/stop background CLI agents
+  mousse-cli threads get <thread>            Read a thread by its reference, link or id
   mousse-cli engine fsck                     Check Run Engine state for inconsistencies
   mousse-cli config <subcommand>             Read/write ~/.mousse/mousse.conf
   mousse-cli service <subcommand>            MMS daemon control and startup install
@@ -168,6 +169,14 @@ export const AGENTS_HELP = `Usage:
 Lists and stops agents kept from earlier versions. Delegate new work from a turn.
 `
 
+export const THREADS_HELP = `Usage:
+  mousse-cli threads get <thread>
+
+Reads one thread. <thread> is its reference (cmp_<computer>:<id>), its mousse://thread/ link, or its
+id on this computer. A thread on another of your computers is read there; one that can't be opened
+says why.
+`
+
 export const ENGINE_HELP = `Usage:
   mousse-cli [--profile <id|slug>] engine fsck [--json]
   mousse-cli engine mcp-stdio --url <http://127.0.0.1:port/mcp> [--token <token>]
@@ -277,6 +286,8 @@ export function commandHelp(command: string): string | null {
       return APPROVALS_HELP
     case 'agents':
       return AGENTS_HELP
+    case 'threads':
+      return THREADS_HELP
     case 'engine':
       return ENGINE_HELP
     case 'config':

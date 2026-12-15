@@ -6,7 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
-- Deleting a thread now also removes its agents' scratch folders, the copies of files pasted into it, and the message text Mousse kept for its turns.
+- Copy link on a thread now makes a link that opens the same thread on any of your computers, and says why when it can't.
 - A phone or computer that forgot this computer can pair with it again through the relay, with a new link and code.
 - Your account is called Mousse ID, and a free account shows Free instead of Plus.
 - The sidebar's Working section resizes on hover only when it holds more threads than it shows at rest, grows instead of shrinking when hovered, shrinks only as far as a short list needs, and slides smoothly both ways.
@@ -75,6 +75,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - The window no longer keeps reconnecting and retrying many times a second.
 - A bot's reply time no longer covers its copy and reply buttons.
 - The To-dos card no longer fails for a thread on another computer with a long task list.
+- Deleting a thread now also removes its agents' scratch folders, the copies of files pasted into it, and the message text Mousse kept for its turns.
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
 
