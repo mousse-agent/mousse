@@ -54,7 +54,7 @@
         "tests/mms/groups"
       ],
       "claimedAt": "2026-12-15T16:52:14.776Z",
-      "expiresAt": "2026-12-15T18:52:14.776Z"
+      "expiresAt": "2026-12-15T19:23:58.834Z"
     },
     {
       "task": "feat/spaces-channels",
@@ -127,25 +127,6 @@
       ],
       "claimedAt": "2026-12-14T19:59:18.909Z",
       "expiresAt": "2026-12-14T21:59:18.909Z"
-    },
-    {
-      "task": "issue-3164-incognito-desktop",
-      "session": "animatrix-k-a0378f",
-      "machine": "animatrix-k",
-      "branch": "issue-3164-incognito-desktop",
-      "paths": [
-        "src/renderer/components/ComposerWorkspaceToolbar.tsx",
-        "src/renderer/components/ThreadModeBar.tsx",
-        "src/renderer/lib/newThread.ts",
-        "src/renderer/lib/threadHistory.ts",
-        "src/main/warmStartCache.ts",
-        "src/renderer/components/settings/RunSettingsGroup.tsx",
-        "src/renderer/components/EmptyThreadHeading.tsx",
-        "src/shared/settings.ts",
-        "src/renderer/lib/threadActions.ts"
-      ],
-      "claimedAt": "2026-12-14T15:08:55.899Z",
-      "expiresAt": "2026-12-14T17:08:55.899Z"
     },
     {
       "task": "issue-3182-browser-pipe-decoder",
