@@ -56,7 +56,7 @@ function ThreadOpeningTitleView({ threadId }: { threadId: string }) {
  * The transcript of the shown thread while it has none to show: "Couldn't reach <computer>" with Retry when it could
  * not be read, or when its computer can't be reached (never an empty new-thread screen). While it is still loading
  * nothing is drawn here, and the composer does not say "Connecting…" either: that means this app lost its own service.
- * A slow catch-up says "Syncing…" in the thread's status line instead (`ThreadSyncingRow`). Null otherwise.
+ * A slow catch-up says "Syncing…" in the thread's status line instead (`TurnProgressRow` with `syncing`). Null otherwise.
  */
 export function ThreadOpeningView() {
   const activeThreadId = useAppStore((s) => s.activeThreadId)

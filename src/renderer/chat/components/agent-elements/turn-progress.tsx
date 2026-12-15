@@ -19,7 +19,6 @@ import { ToolIcon } from "./tools/tool-icon";
 import { TextShimmer } from "./text-shimmer";
 import { useOffscreenPause } from "../../../lib/offscreenMotion";
 import { countRender } from "./render-counts";
-import { useThreadCatchUp } from "../../../hooks/useThreadCatchUp";
 import "./turn-progress.css";
 
 /**
@@ -486,8 +485,17 @@ export function TurnProgressRow({
   standalone,
   thought,
   run,
+  syncing,
+  quiet,
 }: {
   messages: readonly UIMessage[];
+  /**
+   * The thread is catching up with its computer: with no step of its own to show, the line says "Syncing…". When the
+   * turn turns out to be working, the same line crossfades to its step instead of a new one taking its place.
+   */
+  syncing?: ThreadSyncLine;
+  /** The turn is not under way (the line is mounted only for `syncing`): it describes no step of its own. */
+  quiet?: boolean;
   awaitingSubagents?: boolean;
   standalone?: boolean;
   /** The latest thought of the turn's current run of work, if it has one. */
@@ -539,7 +547,7 @@ export function TurnProgressRow({
   // still says "Writing…", and turn-progress.css hides it once the reply above it shows text.
   const paced = useReplyPacing();
   const untilText = !described && paced && state?.phase === "streaming" && textOnScreen(messages);
-  const progress = untilText ? WRITING : described;
+  const progress = quiet ? null : untilText ? WRITING : described;
   const until = progress?.until;
   useEffect(() => {
     if (until == null) return;
@@ -548,7 +556,14 @@ export function TurnProgressRow({
   }, [until]);
   const failed = run && progress?.kind !== "failed-tool" ? run.failed : 0;
   const statusRef = useRef<HTMLSpanElement>(null);
-  useCalmAnnouncement(statusRef, announcementOf(progress));
+  // "Syncing…" shows only while the line has nothing else to say; its step replaces it in place, with a fade.
+  const syncShown = !!syncing && !progress && !headline;
+  const syncedRef = useRef(false);
+  const swapIn = syncedRef.current && !syncShown && !!progress;
+  if (syncShown) syncedRef.current = true;
+  else if (progress) syncedRef.current = false;
+  const syncComputer = syncing?.name ?? "its computer";
+  useCalmAnnouncement(statusRef, syncShown && syncing.phase === "shown" ? `Syncing with ${syncComputer}` : announcementOf(progress));
   const dots = !!progress && !THINKING_KINDS.has(progress.kind) && !progress.tool;
   const pauseDots = useOffscreenPause<HTMLSpanElement>(dots);
   // Whatever took the chevron's focus took it as it mounted; no line that mounts later may take it.
@@ -574,7 +589,7 @@ export function TurnProgressRow({
   return (
     <>
     <div className="turn-live flex flex-col min-w-0 max-w-full" data-find-ignore data-turn-live
-      data-until-text={untilText || undefined} hidden={!headline && !progress && !open}>
+      data-until-text={untilText || undefined} hidden={!headline && !progress && !open && !syncShown}>
       <div className="turn-live-lines flex items-start gap-1 min-w-0 max-w-full select-none"
         data-toggles={chevron ? "" : undefined} onClick={chevron ? toggle : undefined}>
       <div className="turn-live-text an-row-stack min-w-0 max-w-full">
@@ -586,8 +601,20 @@ export function TurnProgressRow({
           <TextShimmer as="span" className="turn-live-headline">{headline}</TextShimmer>
         </div>
       )}
+      {syncShown && (
+        <div key="syncing" className="turn-progress turn-syncing flex items-center gap-2 min-w-0 max-w-full" data-turn-progress="syncing"
+          data-thread-syncing={syncing.phase} title={`Checking ${syncComputer} for new messages`}>
+          <span className="turn-progress-dots" aria-hidden="true">
+            <span />
+            <span />
+            <span />
+          </span>
+          <TextShimmer as="span" className="turn-progress-label">Syncing…</TextShimmer>
+          {syncing.named && syncing.name && <span className="turn-progress-detail">{syncing.name}</span>}
+        </div>
+      )}
       {progress && (
-        <div className="turn-progress flex items-center gap-2 min-w-0 max-w-full" data-turn-progress={progress.kind} title={progress.title}>
+        <div key="step" data-swap-in={swapIn || undefined} className="turn-progress flex items-center gap-2 min-w-0 max-w-full" data-turn-progress={progress.kind} title={progress.title}>
           {THINKING_KINDS.has(progress.kind) ? (
             <span className="turn-progress-icon" aria-hidden="true">
               <ThinkingIcon size={18} active />
@@ -636,63 +663,11 @@ export function TurnProgressRow({
   );
 }
 
-/** The most new blocks that arrive with a stagger; later ones arrive with the fourth. */
-const ARRIVE_STAGGER_MAX = 4;
-
-/**
- * The open thread's status line while it catches up with its computer (`useThreadCatchUp`): silent at first, then
- * "Syncing…" with the computer's name after a while. It is not a turn: the composer's Send stays Send. When the live
- * thread arrives, the blocks it brought fade in, a few at a time (`turn-arrived` in turn-progress.css); a turn that
- * runs shows its own live line in its place.
- */
-export function ThreadSyncingRow({ threadId }: { threadId: string | null | undefined }) {
-  const { phase, name, named } = useThreadCatchUp(threadId);
-  const rowRef = useRef<HTMLDivElement>(null);
-  const statusRef = useRef<HTMLSpanElement>(null);
-  // The turns shown when catching up began, so the ones the live thread brings can arrive with a fade.
-  const seenRef = useRef<{ content: Element; keys: Set<string> } | null>(null);
-  const catching = phase === "waiting" || phase === "shown";
-  useLayoutEffect(() => {
-    if (catching && !seenRef.current) {
-      const content = rowRef.current?.closest("[data-after-turns]")?.parentElement;
-      if (content) seenRef.current = { content, keys: new Set(turnElements(content).map((element) => element.dataset.turnKey ?? "")) };
-    }
-    if (catching || !seenRef.current) return;
-    const { content, keys: seen } = seenRef.current;
-    seenRef.current = null;
-    let index = 0;
-    for (const element of turnElements(content)) {
-      const key = element.dataset.turnKey;
-      if (!key || seen.has(key)) continue;
-      element.style.setProperty("--arrive-index", String(Math.min(index++, ARRIVE_STAGGER_MAX - 1)));
-      element.classList.add("turn-arrived");
-      element.addEventListener("animationend", () => element.classList.remove("turn-arrived"), { once: true });
-    }
-  }, [catching]);
-  const visible = phase === "shown" || phase === "leaving";
-  const computer = name ?? "its computer";
-  useCalmAnnouncement(statusRef, phase === "shown" ? `Syncing with ${computer}` : "");
-  // Nothing at all while there is nothing to catch up, so the space under the turns stays as it was.
-  if (phase === "idle" && !seenRef.current) return null;
-  return (
-    <>
-      <div ref={rowRef} className="turn-live turn-syncing" data-find-ignore data-thread-syncing={phase}
-        hidden={!visible} title={`Checking ${computer} for new messages`}>
-        <div className="turn-progress flex items-center gap-2 min-w-0 max-w-full" data-turn-progress="syncing">
-          <span className="turn-progress-dots" aria-hidden="true">
-            <span />
-            <span />
-            <span />
-          </span>
-          <TextShimmer as="span" className="turn-progress-label">Syncing…</TextShimmer>
-          {named && name && <span className="turn-progress-detail">{name}</span>}
-        </div>
-      </div>
-      <span ref={statusRef} className="sr-only" role="status" data-live-announce data-find-ignore />
-    </>
-  );
-}
-
-function turnElements(content: Element): HTMLElement[] {
-  return [...content.querySelectorAll<HTMLElement>("[data-turn-key]")];
+/** "Syncing…" on a thread's live line, while it catches up with its computer (`useThreadCatchUp`). */
+export interface ThreadSyncLine {
+  phase: "shown" | "leaving";
+  /** The computer's name. */
+  name?: string;
+  /** The line has shown long enough to name the computer too. */
+  named: boolean;
 }

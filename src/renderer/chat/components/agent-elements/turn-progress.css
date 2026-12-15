@@ -149,13 +149,18 @@
   }
 }
 
-/* "Syncing…" while the open thread catches up with its computer (ThreadSyncingRow): fades in and out, never grows. */
+/* "Syncing…" on the live line while the open thread catches up with its computer: fades in and out, never grows. */
 .turn-syncing {
   animation: turn-syncing-in calc(160ms * var(--ui-motion-scale, 1)) var(--ui-collapse-ease, ease-out) both;
 }
 
 .turn-syncing[data-thread-syncing='leaving'] {
   animation: turn-syncing-out calc(160ms * var(--ui-motion-scale, 1)) var(--ui-collapse-ease, ease-out) both;
+}
+
+/* The turn's own step, taking the place of "Syncing…" on the same line. */
+.turn-progress[data-swap-in] {
+  animation: turn-syncing-in calc(160ms * var(--ui-motion-scale, 1)) var(--ui-collapse-ease, ease-out) both;
 }
 
 .turn-syncing .turn-progress-detail {
@@ -186,6 +191,7 @@
 @media (prefers-reduced-motion: reduce) {
   .turn-syncing,
   .turn-syncing[data-thread-syncing='leaving'],
+  .turn-progress[data-swap-in],
   .turn-arrived {
     animation: none;
   }
