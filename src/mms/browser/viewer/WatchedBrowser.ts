@@ -426,11 +426,13 @@ export class WatchedBrowser {
   /** When a picture was last taken for `view` (an older app asks each time). */
   private frameAt?: number
   /**
-   * Moves when what the views are told of the page moves on: another tab followed, the session closed, a picture taken.
-   * A one-shot picture asked before it moved is older news when it comes (a later Show, a live update, another one-shot
-   * answered first) and is dropped. Only for a browser that says which tabs are open (the host browser pilot).
+   * One-shot pictures in order of asking. A reply asked at or before `supersededThrough` is older news and dropped: another
+   * tab followed, the session closed and a live update supersede every one asked so far; an accepted reply only those asked
+   * before it, so a newer one still lands whichever comes back first and asking again never starves a view. Only for a
+   * browser that says which tabs are open (the host browser pilot).
    */
-  private stateEpoch = 0
+  private lastAsked = 0
+  private supersededThrough = 0
   private lastViewedAt = 0
   private readonly viewers = new Map<string, Viewer>()
   private capture?: Capture
@@ -1171,7 +1173,7 @@ export class WatchedBrowser {
       return
     }
     this.follow = tabId
-    this.stateEpoch += 1
+    this.supersededThrough = this.lastAsked
     // What the views know of a page belongs to its tab: the last tab's picture, dialog, file picker, focus, cursor and
     // loading are never told as this one's. Its first update tells them again; until its picture comes the views have none.
     this.focus = undefined
@@ -1482,7 +1484,7 @@ export class WatchedBrowser {
 
   /** The session is closing: a hold ends with it, and the views follow no tab. */
   closed(): void {
-    this.stateEpoch += 1
+    this.supersededThrough = this.lastAsked
     this.dropHold()
     this.pageSet = { ...WATCHED_BROWSER_PAGE.default }
     this.follow = undefined
@@ -1518,12 +1520,12 @@ export class WatchedBrowser {
     if (!sessionId) return
     // The tab the person holds has gone: the view keeps its last picture, never another run's tab.
     if (!this.follow && this.held) return
-    const asked = this.stateEpoch
+    const asked = ++this.lastAsked
     const frame = await this.options.call((context) => this.sessions().frame(context, { sessionId, ...(this.follow ? { tabId: this.follow } : {}), maxWidth: 960 }), AbortSignal.timeout(BROWSER_SIDE_CALL_MS))
     // Dropped before anything is kept of it: a picture of a tab that closed while it was taken, or one older than what the
-    // views were told since it was asked (the first one-shot answered still lands, so asking again never starves a view).
-    if (this.options.isOpen && (asked !== this.stateEpoch || !this.options.isOpen(frame.tabId))) return
-    if (this.options.isOpen) this.stateEpoch += 1
+    // views were told since it was asked.
+    if (this.options.isOpen && (asked <= this.supersededThrough || !this.options.isOpen(frame.tabId))) return
+    if (this.options.isOpen) this.supersededThrough = asked
     this.frameAt = this.now()
     const id = ++this.pictureSerial
     this.rememberPicture({ id, tabId: frame.tabId, ...(frame.spot ? { spot: frame.spot } : {}), at: this.now() })
@@ -1679,7 +1681,7 @@ export class WatchedBrowser {
     // A late answer about a tab the views no longer follow says nothing of the one they do.
     if (this.follow !== undefined && update.tabId !== this.follow) return
     // A live update is newer than any one-shot picture still on its way.
-    this.stateEpoch += 1
+    this.supersededThrough = this.lastAsked
     const now = this.now()
     const key = pageKey(update.tabId, update.url, update.page)
     if (update.picture) {
