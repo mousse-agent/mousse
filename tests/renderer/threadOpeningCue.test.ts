@@ -5,8 +5,8 @@
  * - a switch that finishes within OPENING_CUE_MS shows no cue;
  * - a thread still opening after it shows the cue in the title, without renaming the thread still shown, and no ring on
  *   its row or card;
- * - a thread of another computer with nothing here is shown then, not held a second, with the composer's connecting
- *   dots (as while the app connects to its service) and no ring over the transcript;
+ * - a thread of another computer with nothing here is shown then, not held a second, with no ring over the transcript
+ *   and no "Connecting…" in its composer (that means the app lost its own service);
  * - the thread before's Stop and approval never show under the new thread;
  * - a transcript that cannot be read says "Couldn't reach <computer>" with Retry, never the new-thread page, also for a
  *   thread that showed no messages before;
@@ -146,7 +146,7 @@ const title = () => host.querySelector('[data-area="title"]')?.textContent ?? ''
 const row = (threadId: string) => host.querySelector<HTMLElement>(`[data-area="sidebar"] [data-thread-id="${CSS.escape(threadId)}"]`)!
 /** Whether the row of `threadId` shows a turning ring (it never does while it opens). */
 const rowRing = (threadId: string) => row(threadId).querySelector('.ui-loader-ring') !== null
-/** Whether the composer shows it is connecting: its dots and "Connecting…", as while the app connects to its service. */
+/** Whether the composer shows it is connecting: its dots and "Connecting…". Only the app's own service does; a thread loading never. */
 const composerConnecting = () => {
   const dots = host.querySelector('.connecting-dots[data-shown]') !== null
   const placeholder = host.querySelector('textarea')?.getAttribute('placeholder') === 'Connecting…'
@@ -325,14 +325,14 @@ describe('opening a thread that is slow to show', () => {
     expect(title()).not.toContain('Opening')
   })
 
-  it('shows a cold thread of another computer early, its composer connecting with no ring, then its messages', async () => {
+  it('shows a cold thread of another computer early, with no ring and its composer not connecting, then its messages', async () => {
     await mount()
     await click(REMOTE)
     const { OPENING_CUE_MS, OPEN_THREAD_HOLD_MS } = await import('../../src/renderer/lib/threadActions')
     await wait(OPENING_CUE_MS + 30)
     expect(OPENING_CUE_MS + 30).toBeLessThan(OPEN_THREAD_HOLD_MS)
     expect(shownThread()).toBe(REMOTE)
-    expect(composerConnecting()).toBe(true)
+    expect(composerConnecting()).toBe(false)
     expect(chatRing()).toBe(false)
     expect(rowRing(REMOTE)).toBe(false)
     expect(title()).toContain('Remote work')
@@ -396,7 +396,7 @@ describe('opening a thread that is slow to show', () => {
     await settle()
     expect(threads.select).toHaveBeenCalledTimes(2)
     expect(host.querySelector('.chat [role="alert"]')).toBeNull()
-    expect(composerConnecting()).toBe(true)
+    expect(composerConnecting()).toBe(false)
 
     await deliverView(UNREACHABLE, [message('far-1', 'Far')])
     expect(host.querySelector<HTMLElement>('[data-shown-thread]')?.dataset.shownMessages).toBe('far-1')
@@ -442,7 +442,7 @@ describe('opening a thread that is slow to show', () => {
   })
 
   // Its computer's status (#2287 stage 2) decides what the view says while the read is still out: one that can't be
-  // reached says so with Retry, one connecting shows the composer connecting.
+  // reached says so with Retry; one connecting says nothing yet, and its composer does not say Connecting… either.
   const withStatus = async (kind: 'offline' | 'update' | 'denied' | 'connecting') => {
     const { useComputersStore } = await import('../../src/renderer/lib/computers')
     const status = { kind, since: 1, links: { out: 'down', in: kind === 'connecting' }, facts: { calls: true, accepted: kind !== 'denied' }, revision: 1, ...(kind === 'update' ? { side: 'there' } : {}) }
@@ -469,7 +469,7 @@ describe('opening a thread that is slow to show', () => {
     expect(host.querySelector('.chat--empty')).toBeNull()
   })
 
-  it('shows a thread of a computer that is connecting with its composer connecting, no ring', async () => {
+  it('shows a thread of a computer that is connecting with no ring, no Retry and its composer not connecting', async () => {
     await withStatus('connecting')
     threads.select = vi.fn(() => new Promise(() => undefined))
     await mount()
@@ -477,7 +477,7 @@ describe('opening a thread that is slow to show', () => {
     await click(BY_STATUS)
     await wait(OPENING_CUE_MS + 30)
     expect(shownThread()).toBe(BY_STATUS)
-    expect(composerConnecting()).toBe(true)
+    expect(composerConnecting()).toBe(false)
     expect(chatRing()).toBe(false)
     expect(host.querySelector('.chat [role="alert"]')).toBeNull()
   })
@@ -512,7 +512,7 @@ describe('opening a thread that is slow to show', () => {
       expect(rowRing(REOPENED)).toBe(false)
       await advance(100)
       expect(shownThread()).toBe(REOPENED)
-      expect(composerConnecting()).toBe(true)
+      expect(composerConnecting()).toBe(false)
     } finally {
       vi.useRealTimers()
     }
@@ -571,7 +571,7 @@ describe('opening a thread that is slow to show', () => {
     expect(host.querySelector('.chat [role="alert"]')?.textContent).toContain("Couldn't reach Mac mini")
   })
 
-  it('shows no ring on the card of a thread slow to open in the Threads tab; its composer connects instead', async () => {
+  it('shows no ring on the card of a thread slow to open in the Threads tab, and its composer does not say Connecting…', async () => {
     const useAppStore = await store()
     useAppStore.setState({ threadsSidebarView: 'threads' })
     await mount()
@@ -581,8 +581,10 @@ describe('opening a thread that is slow to show', () => {
     const { OPENING_CUE_MS } = await import('../../src/renderer/lib/threadActions')
     await wait(OPENING_CUE_MS + 30)
     expect(card()[0]!.querySelector('.ui-loader-ring')).toBeNull()
-    expect(composerConnecting()).toBe(true)
+    expect(shownThread()).toBe(AS_CARD)
+    expect(composerConnecting()).toBe(false)
     await deliverView(AS_CARD, [message('card-1', 'Card')])
+    expect(host.querySelector<HTMLElement>('[data-shown-thread]')?.dataset.shownMessages).toBe('card-1')
     expect(composerConnecting()).toBe(false)
   })
 })

@@ -6,19 +6,19 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
-- A thread on another computer that you read before opens at once from the copy saved here, then updates. A slow update says "Syncing…" instead of "Connecting…".
+- A thread on another computer you read before opens at once from its copy here. A slow update says "Syncing…".
 - The app no longer freezes for seconds on long threads while the disk is busy.
 - With a connected Groups profile, you can read and send channel messages in Chats.
-- A watched browser page keeps moving after a click instead of freezing for up to ten seconds, and shows the new page after it loads.
-- A thread's shared browser pages are tabs of its side panel, next to your own pages, and opening the panel never opens a page by itself.
-- A bot's side panel is now the same panel as a thread's, with the same tabs, + menu and resizing; hiding its browser preview no longer closes the page.
-- Files you choose for a page's upload go only to that upload: if the page asks again meanwhile, you're asked to choose again.
+- A watched browser page no longer freezes for up to ten seconds after a click, and shows the new page once it loads.
+- A thread's shared browser pages are tabs in its side panel, and opening the panel never opens a page by itself.
+- A bot's side panel now works like a thread's, and hiding its browser preview no longer closes the page.
+- Files you choose for a page's upload go only to that upload; if the page asks again, you choose again.
 - In a narrow bot chat, the buttons under the message box stay on the right.
 - Opening a running thread no longer leaves you scrolled into blank space below its latest reply.
 - Google sign-in pages now offer to restart sign-in in your default browser.
 - Copy link on a thread now makes a link that opens the same thread on any of your computers, and says why when it can't.
 - A phone or computer that forgot this computer can pair with it again through the relay, with a new link and code.
-- A phone on your Mousse ID account now asks before it can use a computer. Allow it there with a level, or turn on letting them in without asking.
+- A phone on your Mousse ID account asks before it can use a computer. Allow it there, or let phones in without asking.
 - Your account is called Mousse ID, and a free account shows Free instead of Plus.
 - The sidebar's Working section grows on hover only when it hides threads, and slides smoothly.
 - Settings, Devices lists the phones signed in to your Mousse ID account, and tells you when a new one joins.
