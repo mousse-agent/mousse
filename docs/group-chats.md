@@ -20,7 +20,13 @@ this adapter.
 - If a refresh cannot cover the gap, the existing messages stay visible.
   **Show latest** explicitly starts over at the latest page.
 - Send plain text with Enter or the send button. Shift+Enter adds a line break.
+  Messages must fit in 16 KiB of UTF-8 and contain at least one character
+  outside Unicode White_Space. Valid text is sent without trimming or normalization.
   Admin-only channels hide the composer for members.
+- **Refresh Groups** and switching channels keep unsent drafts in memory for
+  the same window, profile, Group, member and channel. Losing access or posting
+  rights clears the affected draft. Restoring access does not bring it back.
+  Sending moves the text out of the draft and into the pending message.
 - When delivery is uncertain, **Retry send** reuses the original text, channel
   and message ID. Reconnecting does not send anything. **Dismiss** forgets the
   local retry and cannot retract a message that already arrived.
