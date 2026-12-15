@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { fakeBots, installPreload } from './fakeBotsClient'
 import { atlas, creationChoices } from '../fixtures/groups/atlas'
+import { enableJoin, exampleInvite } from '../fixtures/groups/join'
 
 vi.mock('../../src/renderer/dictation/microphone', () => ({}))
 vi.mock('../../src/renderer/components/editors/MarkdownPreview', () => ({
@@ -1225,4 +1226,389 @@ it('does not invite into another Group selected during agent consent', async () 
   await click('Not now')
   expect(invite).not.toHaveBeenCalled()
   expect(useGroupsStore.getState().view?.group.groupId).toBe('second')
+})
+
+async function reviewInvitation() {
+  await click('Join Group')
+  await type('Group invitation', exampleInvite)
+  await click('Review invitation')
+}
+
+async function prepareJoin() {
+  await mount()
+  await reviewInvitation()
+  await click('Continue')
+  await type('Display name', ' Jo ')
+}
+
+const joinedTarget = { groupId: 'second', channelId: 'studio-home' }
+
+it('reviews the private endpoint offline without sending the pasted material or contacting it', async () => {
+  const port = enableJoin(api)
+  const preview = vi.spyOn(port, 'groups.connect')
+  const confirm = vi.spyOn(port, 'groups.confirm')
+  const join = vi.spyOn(port, 'groups.join')
+  api.online = () => false
+  await mount()
+  await click('Join Group')
+  const field = host.querySelector<HTMLInputElement>('input[aria-label="Group invitation"]')!
+  await type('Group invitation', 'mousse://spaces/join#' + exampleInvite)
+  expect(preview).not.toHaveBeenCalled()
+  await act(async () => {
+    pressEnter(field, true)
+    pressEnter(field)
+  })
+  expect(field.value).toBe('')
+  expect(preview).toHaveBeenCalledOnce()
+  expect(JSON.stringify(preview.mock.calls)).not.toContain(exampleInvite)
+  expect(host.textContent).toContain('[fd12:3456::7]:8443')
+  expect(host.textContent).toContain('ad01'.repeat(16))
+  expect(host.textContent).toContain('server operator')
+  expect(button('Continue').disabled).toBe(true)
+  expect(confirm).not.toHaveBeenCalled()
+  api.online = () => true
+  await act(async () => useGroupsStore.getState().refresh())
+  await click('Continue')
+  expect(confirm).toHaveBeenCalledOnce()
+  expect(find('Continue in browser')).toBeUndefined()
+  expect(button('Join').disabled).toBe(true)
+  expect(join).not.toHaveBeenCalled()
+})
+
+it('rejects other purposes before protected input and clears malformed or expired invitations', async () => {
+  const port = enableJoin(api, 'join-expired')
+  const protect = vi.spyOn(port, 'protectInput')
+  const confirm = vi.spyOn(port, 'groups.confirm')
+  await mount()
+  await click('Join Group')
+  for (const value of [
+    'mousse-join.v1',
+    'msc2_AA',
+    'mousse://spaces/device#msd2_AA',
+    ' ' + exampleInvite,
+    exampleInvite + '?query',
+    'msj2_' + 'a'.repeat(4092)
+  ]) {
+    await type('Group invitation', value)
+    await click('Review invitation')
+    expect(
+      host.querySelector<HTMLInputElement>('input[aria-label="Group invitation"]')!.value
+    ).toBe('')
+  }
+  expect(protect).not.toHaveBeenCalled()
+  await type('Group invitation', exampleInvite)
+  await click('Review invitation')
+  expect(host.textContent).toContain('has expired')
+  expect(confirm).not.toHaveBeenCalled()
+})
+
+it('requires explicit hosted sign-in, cancels Back and ignores a late browser reply', async () => {
+  const port = enableJoin(api, 'join-signin')
+  const cancel = vi.spyOn(port, 'groups.cancel')
+  const confirm = vi.spyOn(port, 'groups.confirm')
+  const join = vi.spyOn(port, 'groups.join')
+  await mount()
+  await reviewInvitation()
+  expect(host.textContent).toContain('Hosted by Mousse')
+  expect(host.textContent).toContain('can also read')
+  expect(confirm).not.toHaveBeenCalled()
+  await click('Continue')
+  expect(confirm).toHaveBeenCalledOnce()
+  const gate = Promise.withResolvers<void>()
+  confirm.mockImplementationOnce(async ({ operationId, candidateId }) => {
+    await gate.promise
+    return { state: 'ready', operationId, candidateId }
+  })
+  await click('Continue in browser')
+  await click('Back')
+  expect(cancel).toHaveBeenCalledWith({ operationId: confirm.mock.calls[0][0].operationId })
+  await act(async () => {
+    gate.resolve()
+  })
+  expect(find('Review invitation')).toBeTruthy()
+  await type('Group invitation', exampleInvite)
+  await click('Review invitation')
+  await click('Continue')
+  await type('Paste code', 'example')
+  await click('Use code')
+  expect(confirm.mock.calls.at(-1)![0]).toMatchObject({ decision: 'sign_in', codeHandle: 'other' })
+  expect(button('Join').disabled).toBe(true)
+  expect(join).not.toHaveBeenCalled()
+})
+
+it.each(['sign-in', 'different candidate'])('stops private confirmation on %s', async (mode) => {
+  const port = enableJoin(api)
+  port['groups.confirm'] = async ({ operationId, candidateId }) => ({
+    operationId,
+    candidateId: mode === 'sign-in' ? candidateId : 'other',
+    state: mode === 'sign-in' ? 'sign_in' : 'ready'
+  })
+  const join = vi.spyOn(port, 'groups.join')
+  await mount()
+  await reviewInvitation()
+  await click('Continue')
+  expect(find('Continue in browser')).toBeUndefined()
+  expect(find('Join')).toBeUndefined()
+  expect(host.textContent).toContain('invitation is unavailable')
+  expect(join).not.toHaveBeenCalled()
+})
+
+it('keeps pending approval through dismissal, then freshly opens the actual general as a member', async () => {
+  const port = enableJoin(api)
+  const join = vi.spyOn(port, 'groups.join')
+  const status = vi.spyOn(port, 'groups.status')
+  const details = vi.spyOn(api, 'groups.channels.info')
+  await prepareJoin()
+  await click('Join')
+  const request = join.mock.calls[0][0]
+  expect(request.displayName).toBe('Jo')
+  expect(host.textContent).toContain('A74B91F32E8D')
+  expect(useGroupsStore.getState().target).toBeNull()
+  await click('Close')
+  await click('Join Group')
+  expect(status).not.toHaveBeenCalled()
+  expect(join).toHaveBeenCalledOnce()
+  await click('Check status')
+  expect(status).toHaveBeenCalledWith({
+    operationId: request.opId,
+    candidateId: request.candidateId
+  })
+  expect(details).toHaveBeenCalledWith(joinedTarget)
+  expect(useGroupsStore.getState().target).toEqual(joinedTarget)
+  expect(useGroupsStore.getState().view?.group.role).toBe('member')
+  expect(useGroupsStore.getState().pendingJoin).toBeNull()
+  expect(host.querySelector('.group-join')).toBeNull()
+})
+
+it.each(['cancel', 'denied', 'returning'])('handles %s without another join', async (mode) => {
+  const port = enableJoin(api, 'join-' + mode)
+  const join = vi.spyOn(port, 'groups.join')
+  const cancel = vi.spyOn(port, 'groups.cancel')
+  await prepareJoin()
+  await click('Join')
+  if (mode === 'cancel') {
+    await click('Cancel request')
+    expect(cancel).toHaveBeenCalledWith({ operationId: join.mock.calls[0][0].opId })
+  }
+  if (mode === 'denied') expect(host.textContent).toContain('denied')
+  expect(useGroupsStore.getState().pendingJoin).toBeNull()
+  expect(useGroupsStore.getState().target).toEqual(mode === 'returning' ? joinedTarget : null)
+  expect(join).toHaveBeenCalledOnce()
+})
+
+it('checks a lost reply and requires a separate retry with the frozen request', async () => {
+  const port = enableJoin(api)
+  const join = vi.spyOn(port, 'groups.join').mockRejectedValueOnce(new Error('raw private error'))
+  vi.spyOn(port, 'groups.status').mockImplementationOnce(async (binding) => ({
+    ...binding,
+    state: 'retry'
+  }))
+  await prepareJoin()
+  await click('Join')
+  expect(host.textContent).not.toContain('raw private error')
+  await click('Check status')
+  expect(join).toHaveBeenCalledOnce()
+  await click('Try joining again')
+  expect(join.mock.calls[1][0]).toBe(join.mock.calls[0][0])
+  expect(host.textContent).toContain('Waiting for approval')
+})
+
+it.each(['candidate', 'operation', 'member', 'channel', 'roster'])(
+  'does not select on a mismatched %s',
+  async (mismatch) => {
+    const port = enableJoin(api, 'join-returning')
+    port['groups.join'] = async ({ opId, candidateId }) => ({
+      state: 'existing',
+      operationId: mismatch === 'operation' ? 'other' : opId,
+      candidateId: mismatch === 'candidate' ? 'other' : candidateId,
+      groupId: 'second',
+      memberId: mismatch === 'member' ? 'mina' : 'jo',
+      channelId: mismatch === 'channel' ? 'design' : 'studio-home'
+    })
+    await prepareJoin()
+    if (mismatch === 'roster') api.other.members = api.other.members.slice(0, 1)
+    await click('Join')
+    expect(useGroupsStore.getState().target).toBeNull()
+    expect(button('Check status').disabled).toBe(false)
+  }
+)
+
+async function reattachGroups() {
+  const state = useGroupsStore.getState()
+  await act(async () => state.connect(state.profile!, api))
+}
+
+it.each(['lost acknowledgement', 'pending approval'])(
+  'recovers the original application after trusted reattachment with %s',
+  async (mode) => {
+    const port = enableJoin(api)
+    const submit = port['groups.join']
+    const join = vi.spyOn(port, 'groups.join')
+    if (mode === 'lost acknowledgement')
+      join.mockImplementationOnce(async (request) => {
+        await submit(request)
+        throw { code: 'timeout' }
+      })
+    const confirm = vi.spyOn(port, 'groups.confirm')
+    const status = vi.spyOn(port, 'groups.status')
+    await prepareJoin()
+    await click('Join')
+    const saved = useGroupsStore.getState().pendingJoin!
+    expect(saved.request).toBe(join.mock.calls[0][0])
+    expect(saved.comparison).toBe(mode === 'pending approval' ? 'A74B91F32E8D' : undefined)
+    await click('Close')
+    await reattachGroups()
+    await click('Join Group')
+    expect(useGroupsStore.getState().pendingJoin).toBe(saved)
+    if (saved.comparison) expect(host.textContent).toContain(saved.comparison)
+    expect(status).not.toHaveBeenCalled()
+    await click('Check status')
+    expect(status).toHaveBeenCalledWith({
+      operationId: saved.request.opId,
+      candidateId: saved.request.candidateId
+    })
+    expect(join).toHaveBeenCalledOnce()
+    expect(confirm).toHaveBeenCalledOnce()
+    expect(useGroupsStore.getState().target).toEqual(joinedTarget)
+    expect(useGroupsStore.getState().pendingJoin).toBeNull()
+  }
+)
+
+it('retires an outstanding status reply while keeping cancellation available on reattachment', async () => {
+  const port = enableJoin(api)
+  const gate = Promise.withResolvers<void>()
+  const lookup = port['groups.status']
+  const status = vi.spyOn(port, 'groups.status').mockImplementationOnce(async (binding) => {
+    const receipt = await lookup(binding)
+    await gate.promise
+    return receipt
+  })
+  const cancel = vi.spyOn(port, 'groups.cancel')
+  await prepareJoin()
+  await click('Join')
+  await click('Check status')
+  const saved = useGroupsStore.getState().pendingJoin!
+  await reattachGroups()
+  expect(host.querySelector('.group-join')).toBeNull()
+  await click('Join Group')
+  await act(async () => {
+    gate.resolve()
+  })
+  expect(useGroupsStore.getState().target).toBeNull()
+  expect(useGroupsStore.getState().pendingJoin).toBe(saved)
+  expect(status).toHaveBeenCalledOnce()
+  expect(cancel).not.toHaveBeenCalled()
+  await click('Cancel request')
+  expect(cancel).toHaveBeenCalledWith({ operationId: saved.request.opId })
+  expect(useGroupsStore.getState().pendingJoin).toBeNull()
+})
+
+it('does not shorten the status retry delay when reattaching', async () => {
+  const port = enableJoin(api)
+  const status = vi.spyOn(port, 'groups.status').mockRejectedValueOnce(limited)
+  await prepareJoin()
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+  try {
+    await click('Join')
+    await click('Check status')
+    await click('Close')
+    await reattachGroups()
+    await click('Join Group')
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(limited.retryAfterMs - 1)
+    })
+    expect(button('Check status').disabled).toBe(true)
+    expect(button('Cancel request').disabled).toBe(true)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1)
+    })
+    expect(status).toHaveBeenCalledOnce()
+    expect(button('Check status').disabled).toBe(false)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it.each([
+  'profile',
+  'session',
+  'applicant',
+  'scope rotation',
+  'disconnect',
+  'capability',
+  'navigation',
+  'close'
+])('fences late admission after %s', async (mode) => {
+  const port = enableJoin(api)
+  const gate = Promise.withResolvers<void>()
+  const lookup = port['groups.status']
+  port['groups.status'] = async (binding) => {
+    await gate.promise
+    return lookup(binding)
+  }
+  await prepareJoin()
+  await click('Join')
+  await click('Check status')
+  expect(button('Check status').disabled).toBe(true)
+  if (mode === 'close') await click('Close')
+  await act(async () => {
+    const state = useGroupsStore.getState()
+    if (mode === 'profile') useChatsStore.getState().activate('different')
+    if (mode === 'session') await state.connect(state.profile!, { ...api })
+    if (mode === 'applicant') {
+      api.join = { ...port }
+      await state.connect(state.profile!, api)
+    }
+    if (mode === 'scope rotation') {
+      Object.assign(port, { recoveryScope: 'another-account' })
+      await state.connect(state.profile!, api)
+    }
+    if (mode === 'disconnect') {
+      await state.connect(state.profile!, null)
+      await state.connect(state.profile!, api)
+    }
+    if (mode === 'capability') {
+      delete api.join
+      await state.refresh()
+    }
+    if (mode === 'navigation') await useChatsStore.getState().openGroup('atlas', 'design')
+    gate.resolve()
+  })
+  expect(useGroupsStore.getState().target).toEqual(
+    mode === 'navigation' ? { groupId: 'atlas', channelId: 'design' } : null
+  )
+  if (mode === 'navigation' || mode === 'close')
+    expect(useGroupsStore.getState().pendingJoin).toBeTruthy()
+  else {
+    expect(useGroupsStore.getState().pendingJoin).toBeNull()
+    expect(host.querySelector('.group-join')).toBeNull()
+  }
+  if (mode === 'capability') expect(find('Open a Space')).toBeTruthy()
+})
+
+it('bounds receipt verification and ignores a late general detail until a fresh check', async () => {
+  enableJoin(api, 'join-returning')
+  const gate = Promise.withResolvers<void>()
+  const read = api['groups.channels.info']
+  vi.spyOn(api, 'groups.channels.info').mockImplementationOnce(async (input) => {
+    await gate.promise
+    return read(input)
+  })
+  await prepareJoin()
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    await click('Join')
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10000)
+    })
+    expect(button('Check status').disabled).toBe(false)
+    await act(async () => {
+      gate.resolve()
+    })
+    expect(useGroupsStore.getState().target).toBeNull()
+    await click('Check status')
+    expect(useGroupsStore.getState().target).toEqual(joinedTarget)
+  } finally {
+    vi.useRealTimers()
+  }
 })
