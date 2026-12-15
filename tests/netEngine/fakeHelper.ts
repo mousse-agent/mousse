@@ -1940,6 +1940,12 @@ export class FakeHelper {
             step: 'connecting',
             route: 'fake'
           })
+          // Existing access, as the helper (AUTHORIZED live at its step 2): the host lets this computer in on its live
+          // grant, asks nobody and enrolls nothing.
+          if (this.network.holds(open.host, this.identity)) {
+            const conn = this.network.dial(this, open.host, candidates)
+            return reply({ identity: open.host, name: host.hello?.name ?? open.host, role: 'owner', already: true, conn })
+          }
           host.askApproval(open.invitation, this, this.hello?.name ?? this.identity, (fields) => {
             if (fields.error) return reply(fields)
             // As the helper: the connection comes up before the join's reply.

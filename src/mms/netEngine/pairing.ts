@@ -845,6 +845,9 @@ export class EnginePairing {
     if (!row) {
       const older = peers.byEndpoint(identity)
       if (older && !this.ceremonyRow(older, facts.invitation, 'out')) {
+        // "Already paired": the host let this computer in on its live grant and enrolled nothing. No ceremony ran there,
+        // so none runs here: the pairing stays as it is, on both sides.
+        if (joined.already === true) return older
         this.retire(older)
         replaced = true
       }

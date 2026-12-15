@@ -2263,7 +2263,7 @@ describe('Settings → Devices, this computer’s id', () => {
     expect(host.textContent).toContain('Two computers say they are Studio (Work)')
     // Opening Devices takes no focus: only the missing row going away moves it to the page.
     expect(document.activeElement?.classList.contains('engine-devices')).toBe(false)
-    expect(host.textContent).toContain('Start as a new computer on one of them, then on your other devices remove it and pair it again.')
+    expect(host.textContent).toContain('Start as a new computer on one of them, then pair it again with your other devices.')
   })
 
   it('says when this computer’s identity file is missing, and Start as a new computer goes to the daemon only after its confirmation', async () => {
@@ -2281,8 +2281,9 @@ describe('Settings → Devices, this computer’s id', () => {
     expect(host.textContent).toContain('This computer’s identity file is missing')
     await click(button('Start as a new computer'))
     const dialog = document.querySelector('[role="dialog"]')
-    expect(dialog?.textContent).toContain('This computer gets a new id.')
-    expect(dialog?.textContent).toContain('On your other devices, remove this computer, then pair it again.')
+    expect(dialog?.textContent).toContain('This computer gets a new id and a new network key.')
+    expect(dialog?.textContent).toContain('This computer gets a new id and a new network key. Pair your other devices with it again.')
+    expect(dialog?.textContent).not.toContain('Mousse Plus')
     expect(d.called('net.computer.reset')).toEqual([])
     await click(button('Cancel'))
     expect(document.querySelector('[role="dialog"]')).toBeNull()
@@ -2302,7 +2303,7 @@ describe('Settings → Devices, this computer’s id', () => {
     const advanced = [...host.querySelectorAll<HTMLElement>('button, summary')].find((item) => /Advanced/.test(item.textContent ?? ''))
     if (advanced && !button('Start as new')) await click(advanced)
     await click(button('Start as new'))
-    expect(document.querySelector('[role="dialog"]')?.textContent).toContain('This computer gets a new id.')
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain('This computer gets a new id and a new network key.')
     expect(d.called('net.computer.reset')).toEqual([])
   })
 })
@@ -2357,5 +2358,20 @@ describe('Start as a new computer while it runs (review of #3203)', () => {
     expect(confirmButton()?.textContent).toBe('Try again')
     expect([...document.querySelectorAll('[role="dialog"] button')].some((item) => item.textContent?.trim() === 'Cancel')).toBe(true)
     expect(host.querySelector('.devices-error')).toBeNull()
+  })
+})
+
+describe('Start as a new computer, with what stays with the old network key', () => {
+  it.each([
+    ['signed in to Mousse Plus', { plus: { configured: true, linked: true } }, ' You’ll also need to sign in to Mousse Plus again.'],
+    ['with relays', { relays: { available: true, list: [{ id: 'aa11', endpoint: 'relay.example.net:443', state: 'registered', callers: 3, callersMax: 256 }] } }, ' You’ll also need to add your relays again.'],
+    ['with both', { plus: { configured: true, linked: true }, relays: { available: true, list: [{ id: 'aa11', endpoint: 'relay.example.net:443', state: 'registered', callers: 3, callersMax: 256 }] } }, ' You’ll also need to sign in to Mousse Plus and add your relays again.']
+  ])('says what needs setting up again when it is %s', async (_name, fields, line) => {
+    daemon(fields as never, { 'net.transport.list': () => ({ manifests: [], records: {}, settings: {} }) })
+    await mount()
+    const advanced = [...host.querySelectorAll<HTMLElement>('button, summary')].find((item) => /Advanced/.test(item.textContent ?? ''))
+    if (advanced && !button('Start as new')) await click(advanced)
+    await click(button('Start as new'))
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain(line)
   })
 })

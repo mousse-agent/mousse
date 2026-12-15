@@ -387,9 +387,9 @@ export class NetEngineService implements EngineDirectoryPort {
       loginStart?: LoginStartQuestion
     }
   ) {
-    // Start as a new computer: every live connection was proven under the old id. The helper starts again, so each
-    // connection goes, and every peer meets the new id through a fresh hello.
-    options.computer?.onReset(() => void this.restartHelper())
+    // Start as a new computer: a new network key too, so every device meets an endpoint it doesn't know, and the next
+    // pairing with it is a real ceremony on both sides. Every live connection goes with the helper's restart.
+    options.computer?.onReset(() => void this.replaceKeyForReset().catch(() => undefined))
     this.statuses.onChange((node, status, before) => {
       this.callBackWhenIn(node, status, before)
       this.tellBridge(node, status, before)
@@ -847,11 +847,20 @@ export class NetEngineService implements EngineDirectoryPort {
    * place. A replacement that is lost too before its hello stops the restarts instead.
    */
   private identityLost(): 'again' | 'backoff' | 'stop' {
+    return this.setKeyAside('lost')
+  }
+
+  /**
+   * The key replacement's first step, for a lost key or for Start as a new computer (`reset`): `recovery.json` says a
+   * replacement runs, and the endpoint goes aside as `endpoint.<why>-<time>`, kept. The next helper start makes a new
+   * endpoint (a new key) with its listener settings, and the pairings made with the old key are retired then.
+   */
+  private setKeyAside(why: 'lost' | 'reset'): 'again' | 'backoff' | 'stop' {
     const earlier = this.recovery()
     // The set-aside happened, and the new key went before it ever said hello: no second replacement.
     if (earlier?.state === 'replacing' && (!earlier.aside || existsSync(earlier.aside))) return 'stop'
     const at = Date.now()
-    const aside = `${this.endpointPath}.lost-${at}`
+    const aside = `${this.endpointPath}.${why}-${at}`
     // Recorded before the rename: a stop between them finds the record and an endpoint still in place, and goes on.
     try {
       mkdirSync(this.directory, { recursive: true })
@@ -3404,6 +3413,20 @@ export class NetEngineService implements EngineDirectoryPort {
   /** Computers proven from two endpoints at once (`EngineComputers.conflicts`), for Devices. */
   private computerConflicts(): NonNullable<NetEngineStatus['computerConflicts']> {
     return this.started ? new EngineComputers(this.started.peers).conflicts() : []
+  }
+
+  /**
+   * Start as a new computer, for networking: the helper stops, its endpoint goes aside through the key-replacement path
+   * (the pairings of the old key become `key_replaced`, its relays and Mousse Plus sign-in stay with it), and it starts
+   * again with a new key. With networking off, or no endpoint made yet, the next start makes the new one.
+   */
+  async replaceKeyForReset(): Promise<void> {
+    if (!existsSync(join(this.endpointPath, 'identity.json'))) return
+    const supervisor = this.supervisor
+    await supervisor?.stop()
+    if (this.setKeyAside('reset') !== 'again') return
+    if (supervisor && this.supervisor === supervisor && this.started && !this.started.ending && this.settings()?.enabled)
+      supervisor.start()
   }
 
   /** This computer's endpoint while its helper runs (the helper's `hello` names it). */

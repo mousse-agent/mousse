@@ -1,47 +1,100 @@
 /**
- * Start as a new computer with live connections (review of #3203, R2): every connection was proven under the old id,
- * so a reset starts the helper again and each peer meets the new id through a fresh hello. Two real engines over the
- * fake helper fabric.
+ * Start as a new computer with networking on: a new computer id and a new network key, through the key-replacement
+ * path. Every live connection goes, the pairings made with the old key are retired (`key_replaced`), and the paired
+ * computer meets an endpoint it doesn't know, so the next pairing is a real ceremony on both sides: a plain "pair it
+ * again" makes fresh rows there, and the new id proves on them. Two real engines over the fake helper fabric.
  */
-import { afterAll, expect, it, vi } from 'vitest'
+import { mkdirSync, writeFileSync, existsSync } from 'node:fs'
+import { join } from 'node:path'
+import { afterAll, expect, it } from 'vitest'
 import { EngineComputers } from '../../src/mms/netEngine/computers'
 import type { EnginePeerStore } from '../../src/mms/netEngine/store'
-import { Fabric, eventually, type Computer } from './checks/harness'
+import type { ComputerId } from '../../src/shared/ref'
+import { Fabric, approveAll, eventually, rowFor, type Computer } from './checks/harness'
 
 const fabric = new Fabric()
 afterAll(() => fabric.close(), 120_000)
 
+let made = 0
+/** A computer with a LAN address of its own, as a 1.1 or later helper needs to be dialled. */
+function computer(name: string): Promise<Computer> {
+  const identity = Buffer.from(`endpoint-${name}`).toString('hex')
+  fabric.network.routes.set(identity, [`tcp://192.168.64.${++made}:47100`])
+  fabric.network.ports.set(identity, 47100)
+  return fabric.computer(name)
+}
+
 const peersOf = (on: Computer) => (on.mms.netEngine as unknown as { started: { peers: EnginePeerStore } }).started.peers
+const endpointFolder = (on: Computer) => join(on.mms.netEngine.profileDir, 'net-engine', 'endpoint')
 
-it('a reset closes every live connection, and the paired computer meets the new id through a fresh hello', async () => {
-  const owner = await fabric.computer('reset-owner'),
-    caller = await fabric.computer('reset-caller')
-  const { callerOnOwner } = await fabric.pair(owner, caller)
-  const ownerPeers = peersOf(owner)
-  // The pairing is proven: the owner holds the caller's id.
-  await eventually(() => expect(new EngineComputers(ownerPeers).computerOf(callerOnOwner)).toMatch(/^cmp_/))
-  const old = new EngineComputers(ownerPeers).computerOf(callerOnOwner)
-  const restarts = vi.spyOn(caller.mms.netEngine, 'restartHelper')
-  const status = await caller.dispatch('net.computer.reset', {}, true)
-  expect(status.computer).not.toBe(old)
-  expect(restarts).toHaveBeenCalledOnce()
-  // The owner hears the new id in a fresh hello and refuses it: the pairing was proven by the old one.
-  await eventually(() => expect(ownerPeers.get(callerOnOwner)?.proofRefused).toMatchObject({ reason: 'computer_changed' }))
-  expect(new EngineComputers(ownerPeers).computerOf(callerOnOwner)).toBe(old)
-}, 120_000)
+/**
+ * `on`'s endpoint as a real helper leaves it (its identity record), and from now on a start with no endpoint makes the
+ * new identity `next`, routed like the first, as `init` does with a new key.
+ */
+function newKeyOnNextStart(on: Computer, next: string): void {
+  const write = (key: string) => {
+    mkdirSync(endpointFolder(on), { recursive: true })
+    writeFileSync(join(endpointFolder(on), 'identity.json'), JSON.stringify({ public_key: key, storage: 'os-keystore' }))
+  }
+  write(on.endpoint)
+  fabric.network.routes.set(next, [`tcp://192.168.64.${++made}:47100`])
+  fabric.network.ports.set(next, 47100)
+  on.mms.netEngine.launcher = async () => {
+    if (!existsSync(join(endpointFolder(on), 'identity.json'))) write(next)
+    const fake = fabric.network.helper(next)
+    return {
+      pipe: fake.pipe,
+      exited: new Promise((resolve) => fake.pipe.onClose(() => resolve({ code: 0, signal: null, stderr: '' }))),
+      kill: () => fake.kill()
+    }
+  }
+}
 
-it('after a reset, removing the computer on the other one and pairing again makes a fresh row, which the new id proves', async () => {
-  const owner = await fabric.computer('repair-owner'),
-    caller = await fabric.computer('repair-caller')
+it('gives this computer a new network key: its pairings are retired, and the next pairing is a real one on both sides', async () => {
+  const owner = await computer('reset-owner'),
+    caller = await computer('reset-caller')
   const first = await fabric.pair(owner, caller)
   const ownerPeers = peersOf(owner)
   await eventually(() => expect(new EngineComputers(ownerPeers).computerOf(first.callerOnOwner)).toMatch(/^cmp_/))
-  const fresh = (await caller.dispatch('net.computer.reset', {}, true)).computer as string
-  await eventually(() => expect(ownerPeers.get(first.callerOnOwner)?.proofRefused).toMatchObject({ reason: 'computer_changed' }))
-  // What the dialog says to do: on the other device, remove this computer, then pair it again.
-  await owner.dispatch('netEngine.remove', { node: first.callerOnOwner }, true)
+  const next = Buffer.from('endpoint-reset-caller-new').toString('hex')
+  newKeyOnNextStart(caller, next)
+
+  const fresh = (await caller.dispatch('net.computer.reset', {}, true)).computer as ComputerId
+  // A new key: the caller's pairing of the old one is retired; the owner meets an endpoint it never paired with.
+  await eventually(() => expect(peersOf(caller).get(first.ownerOnCaller)?.state).toBe('key_replaced'))
+  await eventually(() => expect(caller.mms.netEngine.status().identity).toBe(next))
+
+  // A plain "pair it again": a real ceremony on both sides, fresh rows, and the new id proves on the owner's.
+  caller.endpoint = next
   const again = await fabric.pair(owner, caller)
   expect(again.callerOnOwner).not.toBe(first.callerOnOwner)
   await eventually(() => expect(new EngineComputers(ownerPeers).computerOf(again.callerOnOwner)).toBe(fresh))
-  expect(new EngineComputers(ownerPeers).pairingOf(fresh as never)).toBe(again.callerOnOwner)
+  expect(rowFor(owner, caller)?.localId).toBe(again.callerOnOwner)
+  const self = (await owner.dispatch('net.status', {}, true)).computer as ComputerId
+  expect(new EngineComputers(ownerPeers).resolve({ computer: fresh, id: 'thread-1' }, { self, online: () => true })).toEqual({
+    outcome: 'pairing',
+    pairing: again.callerOnOwner
+  })
 }, 180_000)
+
+it('a join answered "already paired" changes nothing on either side', async () => {
+  const owner = await computer('already-owner'),
+    caller = await computer('already-caller')
+  const first = await fabric.pair(owner, caller)
+  const before = { owner: rowFor(owner, caller)!, caller: rowFor(caller, owner)! }
+  // The caller holds a live grant on the owner: a join of a fresh invitation is let in on it, with no enrollment.
+  const invite = await owner.dispatch('netEngine.invite', {}, true)
+  const stopApproving = approveAll(owner)
+  try {
+    await caller.dispatch('netEngine.join', { ticket: invite.uri }, true)
+  } finally {
+    stopApproving()
+  }
+  const after = { owner: rowFor(owner, caller)!, caller: rowFor(caller, owner)! }
+  expect(after.owner.localId).toBe(first.callerOnOwner)
+  expect(after.caller.localId).toBe(first.ownerOnCaller)
+  expect(after.owner).toMatchObject({ grant: before.owner.grant, ownEnrollment: before.owner.ownEnrollment, state: 'connected' })
+  expect(after.caller).toMatchObject({ grant: before.caller.grant, ownEnrollment: before.caller.ownEnrollment, state: 'connected' })
+  expect(peersOf(caller).all().filter((row) => row.endpoint === owner.endpoint)).toHaveLength(1)
+  expect(peersOf(owner).all().filter((row) => row.endpoint === caller.endpoint)).toHaveLength(1)
+}, 120_000)

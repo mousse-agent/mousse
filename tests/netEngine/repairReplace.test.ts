@@ -4,13 +4,11 @@
  * pruned by pairing id with its policy, streams and outbox. Two real engines over the fake helper fabric.
  */
 import { afterAll, describe, expect, it } from 'vitest'
-import { EngineComputers } from '../../src/mms/netEngine/computers'
 import type { EnginePeerStore } from '../../src/mms/netEngine/store'
 import type { NetDatabase } from '../../src/mms/net/store/database'
 import { fingerprintOf } from '../../src/mms/netEngine/pairing'
 import { accessPreset } from '../../src/shared/net/accessPresets'
 import type { NodeId, StreamId } from '../../src/shared/net'
-import type { ComputerId } from '../../src/shared/ref'
 import { Fabric, eventually, type Computer } from './checks/harness'
 
 const ALL_FEATURES = ['invite-way', 'route-readiness', 'join-probe', 'grant-revoke-local', 'grant-roles', 'grant-add-connected']
@@ -37,55 +35,39 @@ describe('a pairing made again with a device already paired', () => {
   fabric.network.features = [...ALL_FEATURES]
   afterAll(() => fabric.close(), 120_000)
 
-  it('makes a new row on both sides: the new grant serves, the old row’s grant, policy, streams and queued sends go', async () => {
+  it('a real ceremony makes a new row: the new grant serves, the old row’s grant, policy, streams and queued sends go', async () => {
     const owner = await computer(fabric, 'again-owner'),
       caller = await computer(fabric, 'again-caller')
     const first = await fabric.pair(owner, caller)
-    const oldGrant = rowFor(owner, caller)!.grant
-    // A level set on the old pairing, a stream bound to it and a send queued on that stream.
-    started(owner).rt.policy.set(first.callerOnOwner, { ...accessPreset('view').fields, blocked: true })
+    const oldGrant = rowFor(caller, owner)!.grant
+    // On the caller: a level set on the pairing, a stream bound to it and a send queued on that stream.
+    started(caller).rt.policy.set(first.ownerOnCaller, { ...accessPreset('view').fields, blocked: true })
     const stream = `str_${'q'.repeat(26)}` as StreamId
-    started(owner).peers.bind(stream, first.callerOnOwner)
+    started(caller).peers.bind(stream, first.ownerOnCaller)
     const outbox = () =>
-      started(owner).rt.db.database.prepare('SELECT id FROM net_outbox WHERE stream=?').all(stream).map((row) => row.id)
-    started(owner).rt.db.database
+      started(caller).rt.db.database.prepare('SELECT id FROM net_outbox WHERE stream=?').all(stream).map((row) => row.id)
+    started(caller).rt.db.database
       .prepare("INSERT INTO net_outbox(id,stream,space_id,envelope,sig,state,attempts,created_at) VALUES(?,?,NULL,?,?,'pending',0,?)")
       .run('queued-send', stream, new Uint8Array([1]), new Uint8Array([2]), Date.now())
     expect(outbox()).toEqual(['queued-send'])
+    // The owner removed the caller (its grant there is gone), and the caller has not heard: its row still serves.
+    await owner.dispatch('netEngine.remove', { node: first.callerOnOwner }, true)
+    expect(rowFor(caller, owner)?.localId).toBe(first.ownerOnCaller)
 
+    // Pairing again is a real ceremony on both sides: the caller's join replaces its old row.
     const again = await fabric.pair(owner, caller)
-    expect(again.callerOnOwner).not.toBe(first.callerOnOwner)
     expect(again.ownerOnCaller).not.toBe(first.ownerOnCaller)
-    // The old rows serve nothing and are pruned by pairing id; one serving row per device on each side.
-    await eventually(() => expect(started(owner).peers.get(first.callerOnOwner)?.state ?? 'removed').toBe('removed'))
     await eventually(() => expect(started(caller).peers.get(first.ownerOnCaller)?.state ?? 'removed').toBe('removed'))
-    expect(rowsOf(owner, caller).filter((row) => row.state === 'connected').map((row) => row.localId)).toEqual([again.callerOnOwner])
-    // The new grant serves; the old one was removed by its id, not handed back.
-    const newGrant = rowFor(owner, caller)!.grant
+    expect(rowsOf(caller, owner).filter((row) => row.state === 'connected').map((row) => row.localId)).toEqual([again.ownerOnCaller])
+    // The old grant went by its id, so the new grant.add made a fresh one, which serves.
+    const newGrant = rowFor(caller, owner)!.grant
     expect(newGrant).not.toBe(oldGrant)
-    expect(fabric.network.holds(owner.endpoint, caller.endpoint)).toBe(true)
-    await eventually(() => expect(owner.mms.netEngine.status().devices.find((device) => device.node === again.callerOnOwner)?.online).toBe(true))
-    // The old pairing's level, stream binding and queued send went with it; the new row has the ceremony's level.
-    expect(policyOf(owner, first.callerOnOwner)).toBeUndefined()
-    expect(started(owner).peers.binding(stream)).toBeUndefined()
+    expect(fabric.network.holds(caller.endpoint, owner.endpoint)).toBe(true)
+    await eventually(() => expect(caller.mms.netEngine.status().devices.find((device) => device.node === again.ownerOnCaller)?.online).toBe(true))
+    // The old pairing's level, stream binding and queued send went with it.
+    expect(policyOf(caller, first.ownerOnCaller)).toBeUndefined()
+    expect(started(caller).peers.binding(stream)).toBeUndefined()
     expect(outbox()).toEqual([])
-    expect(policyOf(owner, again.callerOnOwner)).toBeDefined()
-  }, 120_000)
-
-  it('after Start as a new computer, a plain pair again (no Remove) proves the new id, and references reach it', async () => {
-    const owner = await computer(fabric, 'reset-again-owner'),
-      caller = await computer(fabric, 'reset-again-caller')
-    const first = await fabric.pair(owner, caller)
-    const computers = () => new EngineComputers(started(owner).peers)
-    await eventually(() => expect(computers().computerOf(first.callerOnOwner)).toMatch(/^cmp_/))
-    const fresh = (await caller.dispatch('net.computer.reset', {}, true)).computer as ComputerId
-    await eventually(() => expect(started(owner).peers.get(first.callerOnOwner)?.proofRefused).toMatchObject({ reason: 'computer_changed' }))
-    const again = await fabric.pair(owner, caller)
-    await eventually(() => expect(computers().computerOf(again.callerOnOwner)).toBe(fresh))
-    const self = (await owner.dispatch('net.status', {}, true)).computer as ComputerId
-    expect(
-      computers().resolve({ computer: fresh, id: 'thread-1' }, { self, online: () => true })
-    ).toEqual({ outcome: 'pairing', pairing: again.callerOnOwner })
   }, 120_000)
 
   it('a let-in retried with the same receipt resumes its new row, never a third', async () => {

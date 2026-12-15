@@ -877,7 +877,7 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
       <SettingsRow
         key={`conflict-${conflict.refused}`}
         title={`Two computers say they are ${conflict.name}`}
-        description="Start as a new computer on one of them, then on your other devices remove it and pair it again."
+        description="Start as a new computer on one of them, then pair it again with your other devices."
       />
     )),
     status?.keyReplaced && (
@@ -1142,6 +1142,8 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
 
       {startingNew && (
         <StartAsNewDialog
+          plusLinked={!!status?.plus?.linked}
+          relays={!!status?.relays?.list.length}
           onClose={() => setStartingNew(false)}
           onStart={async () => {
             await window.mousse.platformRequest.request('net.computer.reset', {})
@@ -1376,10 +1378,16 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
  * it, where focus is.
  */
 function StartAsNewDialog({
+  plusLinked,
+  relays,
   onClose,
   onStart,
   onDone
 }: {
+  /** This computer is signed in to Mousse Plus, a sign-in that stays with the old network key. */
+  plusLinked: boolean
+  /** This computer has relays, which stay with the old network key too. */
+  relays: boolean
   onClose: () => void
   /** Makes the new key; throws when it could not. */
   onStart: () => Promise<void>
@@ -1410,7 +1418,10 @@ function StartAsNewDialog({
       keepOnBackdrop={pending}
     >
       <p className="settings-muted">
-        This computer gets a new id. On your other devices, remove this computer, then pair it again.
+        This computer gets a new id and a new network key. Pair your other devices with it again.
+        {plusLinked || relays
+          ? ` You’ll also need to ${[plusLinked && 'sign in to Mousse Plus', relays && 'add your relays'].filter(Boolean).join(' and ')} again.`
+          : ''}
       </p>
       {failure && (
         <p role="alert" className="chat-error">
