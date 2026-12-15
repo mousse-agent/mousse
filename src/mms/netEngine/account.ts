@@ -81,6 +81,20 @@ export class EngineAccount {
     return { account: { state: this.state, phones: this.phones } }
   }
 
+  /** Phones whose join notice a window already took. */
+  private claimed = new Set<string>()
+
+  /**
+   * A window asks to show the notice of the phone `id` that joined: the first one asking gets it, so the notice
+   * shows in one window. A phone that did not join while this daemon ran has none.
+   */
+  claimNotice(id: string): { show: boolean } {
+    const phone = this.phones.find((item) => item.id === id)
+    if (!phone || phone.joinedAt === undefined || this.claimed.has(id)) return { show: false }
+    this.claimed.add(id)
+    return { show: true }
+  }
+
   private event(event: Json): void {
     if (event.ev === 'account' || event.ev === 'account.joined') void this.reread()
   }

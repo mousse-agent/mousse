@@ -11,7 +11,6 @@ import { useAppStore } from '../stores/appStore'
 import { followSelfNickname } from './deviceNicknames'
 import { lastSeenLabel, type Device } from './netDevices'
 import { profileBound, readWhenIdleAfterBinding } from './readAfterBinding'
-import { tellAccountPhones } from './accountPhoneNotices'
 import { tellCutOff } from './versionNotices'
 
 /**
@@ -249,8 +248,6 @@ export function refreshComputers(): Promise<void> {
       useComputersStore.setState({ loaded: true, routed, listed: nodes, statuses, ...viewOf(nodes, statuses, routed) })
       // A device found cut off for its version has its one notice, wherever the window is.
       if (engine?.on) tellCutOff(engine.devices ?? [])
-      // So does a phone that joined the Plus account.
-      tellAccountPhones(engine)
     } catch {
       // Without an answer the last list stays; a window with Net off has none to begin with.
       if (useAppStore.getState().profileId === profile && !useComputersStore.getState().loaded)

@@ -21,7 +21,9 @@ vi.mock('../../src/renderer/components/ui/Toast', async (original) => ({
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
 const { EngineDevicesSection } = await import('../../src/renderer/components/netEngine/EngineDevicesSection')
-const { forgetAccountPhoneNotices } = await import('../../src/renderer/lib/accountPhoneNotices')
+const { forgetAccountPhoneNotices, useAccountPhoneNotices, ACCOUNT_PHONE_READ_MS } = await import(
+  '../../src/renderer/lib/accountPhoneNotices'
+)
 
 const ANDROID = { id: 'aa01', name: 'Android phone', platform: 'android', lastSeenAt: Date.now() - 5 * 60_000 }
 const IPHONE = { id: 'bb02', name: 'iPhone', platform: 'ios' }
@@ -41,6 +43,8 @@ function status(account: NetEngineAccount | undefined, extra: Partial<NetEngineS
 }
 
 let current: NetEngineStatus
+/** Phones whose notice the daemon already granted to a window (`netEngine.accountPhoneNotice.claim`). */
+let claimed: Set<string>
 const changed = new Set<(change: { profileId?: string }) => void>()
 let root: Root
 let host: HTMLElement
@@ -48,11 +52,18 @@ let host: HTMLElement
 beforeEach(() => {
   toasts.length = 0
   forgetAccountPhoneNotices()
+  claimed = new Set()
   ;(window as unknown as { mousse: unknown }).mousse = {
     platformRequest: {
-      request: vi.fn(async (method: string) => {
+      request: vi.fn(async (method: string, params: Record<string, unknown>) => {
         if (method === 'bridge.nodes') return { nodes: [] }
         if (method === 'net.status') return { enabled: false }
+        if (method === 'netEngine.accountPhoneNotice.claim') {
+          const id = params.id as string
+          const show = !claimed.has(id)
+          claimed.add(id)
+          return { show }
+        }
         return current
       })
     },
@@ -137,11 +148,52 @@ describe('Phones on your account', () => {
 
     const joined = { ...IPHONE, joinedAt: Date.now() }
     await change(status({ state: 'active', phones: [ANDROID, joined] }))
-    expect(toasts.map((t) => t.message)).toEqual(['A phone (iOS) joined your Plus account and can use this computer.'])
+    expect(toasts.map((t) => t.message)).toEqual(['New phone on your Plus account: iPhone'])
+    expect(toasts[0]?.action?.label).toBe('Show')
     expect(text()).toContain('iPhoneNew')
 
     // Another read of the same state tells nothing again.
     await change(status({ state: 'active', phones: [ANDROID, { ...joined }] }))
     expect(toasts).toHaveLength(1)
+  })
+})
+
+describe('the new-phone notice, app-wide', () => {
+  function Shell() {
+    useAccountPhoneNotices()
+    return null
+  }
+  const joined = { ...IPHONE, joinedAt: Date.now() }
+
+  it('shows wherever the window is, once networking says it changed', async () => {
+    vi.useFakeTimers()
+    try {
+      current = status({ state: 'active', phones: [ANDROID] })
+      await act(async () => root.render(createElement(Shell)))
+      current = status({ state: 'active', phones: [ANDROID, joined] })
+      await act(async () => {
+        for (const cb of changed) cb({})
+        await vi.advanceTimersByTimeAsync(ACCOUNT_PHONE_READ_MS + 10)
+      })
+      expect(toasts.map((t) => t.message)).toEqual(['New phone on your Plus account: iPhone'])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('shows in one window only: a second window the daemon refuses shows nothing', async () => {
+    claimed.add(joined.id)
+    vi.useFakeTimers()
+    try {
+      current = status({ state: 'active', phones: [ANDROID, joined] })
+      await act(async () => root.render(createElement(Shell)))
+      await act(async () => {
+        for (const cb of changed) cb({})
+        await vi.advanceTimersByTimeAsync(ACCOUNT_PHONE_READ_MS + 10)
+      })
+      expect(toasts).toHaveLength(0)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

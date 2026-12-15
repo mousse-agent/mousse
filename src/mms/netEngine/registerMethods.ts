@@ -53,6 +53,7 @@ const NEEDS: Partial<Record<NetEngineLocalMethod, string[]>> = {
   'netEngine.access.answer': ['node', 'request'],
   'netEngine.access.let': ['node'],
   'netEngine.versionNotice.claim': ['node'],
+  'netEngine.accountPhoneNotice.claim': ['id'],
   'netEngine.invite.code': ['invitation'],
   'netEngine.join.direct': ['address', 'code'],
   'netEngine.join.direct.cancel': ['join'],
@@ -413,6 +414,8 @@ export function registerNetEngineMethods(
             case 'netEngine.keyNotice.dismiss':
               engine.dismissKeyNotice()
               return engine.status()
+            case 'netEngine.accountPhoneNotice.claim':
+              return engine.plus.account.claimNotice(p.id)
             case 'netEngine.versionNotice.claim':
               if (typeof p.since !== 'number' || !Number.isFinite(p.since))
                 throw new NetError('bad_request', 'since must be a number.')

@@ -117,6 +117,10 @@ describe('a phone that joins', () => {
     await settle()
     expect(told).toEqual(['p2'])
     expect(newAccountPhoneAction(p2!)).toEqual({ kind: 'notify' })
+    // One window shows its notice: the first to ask; a phone there from the start has none.
+    expect(account.claimNotice('p2')).toEqual({ show: true })
+    expect(account.claimNotice('p2')).toEqual({ show: false })
+    expect(account.claimNotice('p1')).toEqual({ show: false })
   })
 
   it('a first read with access off sets no baseline: phones there when it turns on are not new', async () => {

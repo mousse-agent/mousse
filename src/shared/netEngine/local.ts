@@ -64,6 +64,8 @@ export const NET_ENGINE_LOCAL_METHODS = [
   'netEngine.access.let',
   // A device cut off for its version: a window asks to be the one that shows its notice (pair-with-IP design §5)
   'netEngine.versionNotice.claim',
+  // A phone joined the Plus account: a window asks to be the one that shows its notice
+  'netEngine.accountPhoneNotice.claim',
   // This computer's network key was replaced: Dismiss on its one notice
   'netEngine.keyNotice.dismiss',
   // Pair with IP, joiner side (pair-with-IP design §4): an address and a code typed here, its Cancel, and the
