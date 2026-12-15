@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- A watched browser page keeps moving after a click instead of freezing for up to ten seconds, and shows the new page after it loads.
 - Copy link on a thread now makes a link that opens the same thread on any of your computers, and says why when it can't.
 - A phone or computer that forgot this computer can pair with it again through the relay, with a new link and code.
 - Your account is called Mousse ID, and a free account shows Free instead of Plus.
