@@ -130,3 +130,8 @@ export function asDomainError(error: unknown): unknown {
   if (error instanceof BrowserAutomationError) return new DomainRpcError(error.code, error.message, error.details?.problem ? { problem: error.details.problem } : undefined)
   return error
 }
+
+/** A file picker's number (`WatchedBrowserChooser.id`): a whole number from 1. */
+export function isChooserId(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 1
+}

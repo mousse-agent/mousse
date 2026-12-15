@@ -561,7 +561,11 @@ export function WatchedBrowserPane<V extends WatchedBrowserView & { setup?: { pe
         {drives && !view.dialog && dropdown && view.frame && <PageDropdown picker={dropdown} viewport={view.frame.viewport} frame={frame} label={`${label}: choose an option`}
           choose={(option) => { closeDropdown(true); send({ kind: 'pick', index: option.index, label: option.label }) }} close={() => closeDropdown(true)} />}
         {drives && !view.dialog && view.chooser && <FileRequest chooser={view.chooser}
-          {...(remote ? {} : { choose: () => void store().chooseFiles(browserKey, view.chooser!) })} cancel={() => send({ kind: 'files' })} />}
+          {...(remote ? {} : { choose: () => void store().chooseFiles(browserKey, view.chooser!) })} cancel={() => {
+            // Cancel answers the picker on screen now: its number goes too, so a picker that replaced it is left open.
+            const id = view.chooser?.id
+            send({ kind: 'files', ...(id !== undefined ? { chooserId: id } : {}) })
+          }} />}
         {!view.open && !view.setup && <div className="watched-browser-closed">{closed(address.trim())}</div>}
       </WatchedBrowserFrame>
     </div>
