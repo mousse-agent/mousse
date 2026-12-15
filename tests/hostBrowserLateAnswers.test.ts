@@ -7,6 +7,9 @@
  * Inputs listed: a view that names no page and one that chose A, with A's picture held back as A closes; a view that
  * chose C, with C's first answer (state or picture) held back as A, the page it last pictured, closes.
  */
+ *
+ * One-shot pictures (a Show, or a view read without a watch) of A held back as the view chooses B, or as another view
+ * loads a newer page in A (with and without a switch to B and back): the late one never replaces the newer choice or page.
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -117,4 +120,65 @@ describe.skipIf(!chrome.ok)('late answers around a pilot page\'s close', () => {
     expect((await views.view(HOME, { viewId: VIEW, connectionId: CONNECTION })).tabId).toBe(c)
     expect(pictures).not.toContain(b)
   }, 60_000)
+})
+
+/** Holds back the first one-shot picture of `target` (a Show or a view read without a watch) until released. */
+function holdPicture(target: string) {
+  let go!: () => void
+  const gate = new Promise<void>((resolve) => { go = resolve })
+  let paused = false
+  const frame = HostViewSessions.prototype.frame
+  HostViewSessions.prototype.frame = async function (this: HostViewSessions, ...args: Parameters<HostViewSessions['frame']>) {
+    const shot = await frame.apply(this, args)
+    if (!paused && shot.tabId === target) { paused = true; await gate }
+    return shot
+  }
+  cleanups.push(async () => { go(); HostViewSessions.prototype.frame = frame })
+  return { go, paused: () => paused }
+}
+
+const addressOf = (frame?: { pageKey?: string }) => (frame?.pageKey ? JSON.parse(frame.pageKey)[1] as string : undefined)
+const pageOf = (frame?: { pageKey?: string }) => (frame?.pageKey ? JSON.parse(frame.pageKey)[0] as string : undefined)
+
+describe.skipIf(!chrome.ok)('a one-shot picture that arrives late', () => {
+  it('does not take a view back to A after it chose B', async () => {
+    const { views, a, b } = await setup()
+    const show = (tabId: string) => views.tab(HOME, VIEW, { op: 'show', tabId }, CONNECTION)
+    const gate = holdPicture(a)
+    const pending = show(a)
+    try {
+      await expect.poll(gate.paused, { timeout: 10_000 }).toBe(true)
+      expect((await show(b)).browser.tabId).toBe(b)
+    } finally { gate.go() }
+    const late = (await pending).browser
+    expect(pageOf(late.frame)).not.toBe(a)
+    const now = await views.view(HOME, { viewId: VIEW, connectionId: CONNECTION, frame: true })
+    expect(now.tabId).toBe(b)
+    expect(pageOf(now.frame)).toBe(b)
+  }, 60_000)
+
+  for (const away of [false, true]) {
+    it(`does not undo a newer page another view loaded (${away ? 'after a switch to B and back' : 'same page'})`, async () => {
+      const { views, a, b, url } = await setup()
+      const show = (tabId: string) => views.tab(HOME, VIEW, { op: 'show', tabId }, CONNECTION)
+      const target = `${url}?updated`
+      const gate = holdPicture(a)
+      const pending = show(a)
+      try {
+        await expect.poll(gate.paused, { timeout: 10_000 }).toBe(true)
+        if (away) await show(b)
+        await views.tab(HOME, 'nav', { op: 'show', tabId: a }, 'nav-window')
+        const { hold } = await views.hold(HOME, 'nav', { op: 'take', platform: 'other' }, 'nav-window')
+        const sent = await views.send(HOME, 'nav', hold!.id, [{ seq: 1, input: { kind: 'navigate', url: target } }], 'nav-window')
+        expect(sent.acks.map((ack) => ack.status)).toEqual(['applied'])
+        await views.hold(HOME, 'nav', { op: 'release', holdId: hold!.id }, 'nav-window')
+        // A later Show of A is not starved by the one still on its way: it lands with the new page.
+        await expect.poll(async () => { const r = (await show(a)).browser; return addressOf(r.frame) === target && r.tab?.url === target }, { timeout: 10_000 }).toBe(true)
+      } finally { gate.go() }
+      await pending
+      const now = await views.view(HOME, { viewId: VIEW, connectionId: CONNECTION, frame: true })
+      expect(now.tab?.url).toBe(target)
+      expect(addressOf(now.frame)).toBe(target)
+    }, 60_000)
+  }
 })
