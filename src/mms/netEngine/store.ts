@@ -4,7 +4,7 @@ import { parsePrivateKey } from '../bridge/remote/privateStreams'
 import type { NetDatabase } from '../net/store/database'
 import type { AccessPresetFields } from '../../shared/net/accessPresets'
 import { ENGINE_PRESENCE_TABLE } from '../net/presence'
-import type { ComputerId } from '../../shared/ref'
+import { isComputerId, type ComputerId } from '../../shared/ref'
 import { newEnrollment } from './computerProof'
 
 /**
@@ -127,8 +127,17 @@ export interface EnginePeerRow {
    * a `key_replaced` row, and on a tombstone of the old key.
    */
   retired?: EngineRetired
-  /** The last hello proof this computer refused on the pairing, and why (`computerProof.ts` `ProofRefusal`). */
-  proofRefused?: { reason: string; at: number }
+  /**
+   * The last hello proof this computer refused on the pairing, and why (`computerProof.ts` `ProofRefusal`). `computer`:
+   * the id it claimed, when that is what was refused (`computer_taken`: another serving pairing is proven by it).
+   */
+  proofRefused?: ProofRefused
+}
+
+export interface ProofRefused {
+  reason: string
+  at: number
+  computer?: ComputerId
 }
 
 /** What a row held when this computer's key was replaced, kept off the columns the new key's grants are matched on. */
@@ -184,7 +193,7 @@ export type EnginePeerChange = Partial<
   revoking?: string | null
   stoppedUsing?: true | null
   phoneBots?: EnginePeerRow['phoneBots']
-  proofRefused?: { reason: string; at: number } | null
+  proofRefused?: ProofRefused | null
 }
 
 const COLUMNS: Record<keyof EnginePeerChange, string> = {
@@ -322,6 +331,15 @@ export class EnginePeerStore {
       )
       db.database.exec(
         'CREATE TABLE IF NOT EXISTS legacy_alias(legacy_id TEXT PRIMARY KEY,computer TEXT NOT NULL,source TEXT NOT NULL) STRICT'
+      )
+      // Names of the computers this one has proven, for display only, never routing; kept after Remove.
+      db.database.exec(
+        'CREATE TABLE IF NOT EXISTS known_computers(computer TEXT PRIMARY KEY,name TEXT NOT NULL,last_seen INTEGER NOT NULL) STRICT'
+      )
+      // A store from before the table: every computer already proven here is known by its newest pairing's name, so
+      // removing it before its next hello still leaves its name. Its time is that pairing's, not a later proof's.
+      db.database.exec(
+        'INSERT OR IGNORE INTO known_computers SELECT computer,name,paired_at FROM net_engine_peers WHERE computer IS NOT NULL ORDER BY paired_at DESC,rowid DESC'
       )
     })
   }
@@ -719,6 +737,43 @@ export class EnginePeerStore {
     return typeof row?.computer === 'string' ? (row.computer as ComputerId) : undefined
   }
 
+  /** Every row, in any state, a computer proved (`computers.ts` only): a removed or key-replaced one keeps its computer. */
+  rowsOfComputer(
+    computer: ComputerId
+  ): Array<{ localId: NodeId; state: EnginePeerState; name: string; pairedAt: number; retiredAt?: number }> {
+    return this.db.database
+      .prepare('SELECT local_id,state,name,paired_at,retired FROM net_engine_peers WHERE computer=? ORDER BY paired_at,rowid')
+      .all(computer)
+      .map((row) => {
+        const retired = readRetired(row.retired)
+        return {
+          localId: row.local_id as NodeId,
+          state: row.state as EnginePeerState,
+          name: String(row.name),
+          pairedAt: Number(row.paired_at),
+          ...(retired ? { retiredAt: retired.at } : {})
+        }
+      })
+  }
+
+  /** A computer's display name and when it was last proven here (`computers.ts` only). */
+  knownComputer(computer: ComputerId): { name: string; lastSeen: number } | undefined {
+    const row = this.db.database.prepare('SELECT name,last_seen FROM known_computers WHERE computer=?').get(computer)
+    return row ? { name: String(row.name), lastSeen: Number(row.last_seen) } : undefined
+  }
+
+  /** Records a computer proven now, under `name` (an empty name keeps the one it had) (`computers.ts` only). */
+  rememberComputer(computer: ComputerId, name: string, at: number): void {
+    this.db.transaction(() => {
+      this.db.charge(1)
+      this.db.database
+        .prepare(
+          "INSERT INTO known_computers VALUES(?,?,?) ON CONFLICT(computer) DO UPDATE SET name=CASE WHEN excluded.name='' THEN known_computers.name ELSE excluded.name END,last_seen=excluded.last_seen"
+        )
+        .run(computer, name, Math.floor(at))
+    })
+  }
+
   /** The computer `legacy_alias` names for an old id (`computers.ts` only). */
   legacyAlias(legacyId: string): ComputerId | undefined {
     const row = this.db.database.prepare('SELECT computer FROM legacy_alias WHERE legacy_id=?').get(legacyId)
@@ -885,11 +940,12 @@ function toRow(row: Record<string, unknown>): EnginePeerRow {
   }
 }
 
-function readProofRefused(value: unknown): { reason: string; at: number } | undefined {
+function readProofRefused(value: unknown): ProofRefused | undefined {
   if (typeof value !== 'string') return undefined
   try {
-    const parsed = JSON.parse(value) as { reason?: unknown; at?: unknown }
-    return typeof parsed.reason === 'string' && typeof parsed.at === 'number' ? { reason: parsed.reason, at: parsed.at } : undefined
+    const parsed = JSON.parse(value) as { reason?: unknown; at?: unknown; computer?: unknown }
+    if (typeof parsed.reason !== 'string' || typeof parsed.at !== 'number') return undefined
+    return { reason: parsed.reason, at: parsed.at, ...(isComputerId(parsed.computer) ? { computer: parsed.computer } : {}) }
   } catch {
     return undefined
   }

@@ -9,6 +9,7 @@ import {
 } from 'node:fs'
 import type { ComputerIdentity } from '../identity/computer'
 import { helloProofPort } from './helloProof'
+import { EngineComputers } from './computers'
 import { connect as netConnect, createServer as createNetServer, type Socket } from 'node:net'
 import { hostname, networkInterfaces } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
@@ -616,6 +617,7 @@ export class NetEngineService implements EngineDirectoryPort {
           }
         : {}),
       devices: this.devices(),
+      ...(this.computerConflicts().length ? { computerConflicts: this.computerConflicts() } : {}),
       approvals: this.started?.pairing.pendingApprovals() ?? [],
       ...(this.started?.access.pending().length ? { accessAsks: this.started.access.pending() } : {}),
       ...(this.routes().length ? { routes: this.routes() } : {}),
@@ -3378,6 +3380,11 @@ export class NetEngineService implements EngineDirectoryPort {
   private require(): Started {
     if (!this.started) throw new NetError('disabled')
     return this.started
+  }
+
+  /** Computers proven from two endpoints at once (`EngineComputers.conflicts`), for Devices. */
+  private computerConflicts(): NonNullable<NetEngineStatus['computerConflicts']> {
+    return this.started ? new EngineComputers(this.started.peers).conflicts() : []
   }
 
   /** This computer's endpoint while its helper runs (the helper's `hello` names it). */

@@ -37,6 +37,9 @@ export interface HelloGatePort {
   closed(reason: string): void
 }
 
+/** The name a hello gives the computer it comes from (`<computer> (<profile>)`), or empty. */
+const helloName = (h: EngineMessage['header']): string => (typeof h.name === 'string' ? h.name.slice(0, 200) : '')
+
 /** One stream waiting for the hello. */
 export interface HeldStream {
   /** Bytes of what it holds. */
@@ -256,11 +259,11 @@ export class HelloGate {
     // The pin, against the row as it is now; a store that fails here closes this connection alone.
     let refusal: ProofRefusal | undefined
     try {
-      refusal = this.port.proof?.proven(this.connection.peer, checked.computer)
+      refusal = this.port.proof?.proven(this.connection.peer, checked.computer, helloName(proving.header))
     } catch (error) {
       return this.fail(channel, 'pin_failed', error)
     }
-    if (refusal) return this.refuseProof(channel, refusal)
+    if (refusal) return this.refuseProof(channel, refusal, checked.computer)
     if (this.state === 'open') {
       this.sideEffects(caller, proving.header)
       channel.send({ t: 'hello.ok' })
@@ -321,9 +324,9 @@ export class HelloGate {
   }
 
   /** A failed check: the row is marked with the reason, the caller is told, and the connection closes. */
-  private refuseProof(channel: Channel, reason: ProofRefusal): void {
+  private refuseProof(channel: Channel, reason: ProofRefusal, computer?: ComputerId): void {
     try {
-      this.port.proof?.refused(this.connection.peer, reason)
+      this.port.proof?.refused(this.connection.peer, reason, computer)
     } catch {
       /* Marking the row is best effort; the connection closes regardless. */
     }

@@ -29,16 +29,18 @@ export function helloProofPort(options: {
       const pinned = computers.computerOf(pairing)
       return { ownEnrollment: row.ownEnrollment, ...(pinned ? { pinned } : {}) }
     },
-    proven: (pairing, computer) => {
-      const outcome = computers.pin(pairing, computer)
+    proven: (pairing, computer, name) => {
+      const outcome = computers.pin(pairing, computer, { name: name ?? '', at: options.now?.() ?? Date.now() })
       if (outcome === 'taken') return 'computer_taken'
       if (outcome === 'changed' || outcome === 'not_serving') return 'computer_changed'
       if (options.peers.get(pairing)?.proofRefused) options.peers.update(pairing, { proofRefused: null })
       return undefined
     },
-    refused: (pairing, reason) => {
+    refused: (pairing, reason, computer) => {
       if (options.peers.serving(pairing))
-        options.peers.update(pairing, { proofRefused: { reason, at: options.now?.() ?? Date.now() } })
+        options.peers.update(pairing, {
+          proofRefused: { reason, at: options.now?.() ?? Date.now(), ...(computer ? { computer } : {}) }
+        })
     }
   }
 }
