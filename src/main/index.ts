@@ -59,6 +59,7 @@ import { routeWindowOpens } from './browser/windowOpen'
 import { answerProxyLogin, RemoteBrowserSessions, type BrowserProxyAccess } from './browser/remoteBrowserSessions'
 import { guestPartition } from '../shared/browser/remoteTabs'
 import { applyAppIcon, getAppIconPath } from './appIcon'
+import { attachNetWake } from './netWake'
 import {
   attachWindowResumeRecovery,
   attachWindowWebContentsRecovery,
@@ -736,6 +737,7 @@ function startGuiApp(): void {
       }
       if (!resumeRecoveryAttached && settings) {
         attachWindowResumeRecovery(settings)
+        attachNetWake(() => guiMms ? (method, params, timeoutMs) => guiMms!.request(method, params, timeoutMs) : undefined)
         resumeRecoveryAttached = true
       }
 

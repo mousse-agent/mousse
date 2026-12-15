@@ -583,6 +583,16 @@ export class MergedLists implements RemoteListsPort {
     }
   }
 
+  /**
+   * `node` still answers after this computer woke, but its lists stream may have missed rows meanwhile: the stream is
+   * attached again (its rows stay shown until the new one brings them) and the lists are read again.
+   */
+  catchUp(node: NodeId): void {
+    const c = this.computersByNode.get(node)
+    if (c?.attached) this.detach(c)
+    this.nodeOnline(node)
+  }
+
   /** A session with `node` opened: its lists are read again now. */
   nodeOnline(node: NodeId): void {
     const c = this.computersByNode.get(node)

@@ -687,6 +687,11 @@ export class ThreadRouter implements ThreadRouterPort {
     this.terminals.nodeOnline(node)
   }
 
+  /** `node` answered after a wake: each thread in view there is checked against its owner's head. */
+  recheck(node: NodeId): Promise<void> {
+    return this.attached.recheck(node)
+  }
+
   close(): void {
     this.offClosed?.()
     this.attached.close()

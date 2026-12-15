@@ -93,6 +93,9 @@ export interface EngineClientPort {
   proof?: HelloProofPort
 }
 
+/** The ways a check ends without the other computer answering. */
+const NO_ANSWER = new Set(['deadline_exceeded', 'peer_offline', 'cancelled', 'internal', 'rate_limited'])
+
 /** The label a call rides on: a bot's on the bot label (its own places and credit), every other on the thread one. */
 const rpcLabel = (method: string | undefined): EngineLabel =>
   method !== undefined && isBotNetMethod(method) ? 'mousse.botrpc' : 'mousse.rpc'
@@ -353,6 +356,22 @@ export class EngineClient implements BridgeClient {
       [],
       options
     ).then((reply) => reply.header.result)
+  }
+
+  /**
+   * A cheap check that the other computer still answers on this connection (after a wake, say): a cancel of a call
+   * that never ran, which its host answers at once. Resolves true on any answer, false when none comes in time.
+   */
+  async check(deadlineMs: number): Promise<boolean> {
+    const id = `chk_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}` as RpcId
+    try {
+      await this.exchange('mousse.rpc', { t: 'cancel', id, deadline: deadlineMs }, [], { deadlineMs })
+      return true
+    } catch (error) {
+      // An error the other computer answered with still proves it is there.
+      const code = error instanceof NetError ? error.code : 'internal'
+      return !NO_ANSWER.has(code)
+    }
   }
 
   async rpcCancel(id: RpcId, method?: string): Promise<void> {

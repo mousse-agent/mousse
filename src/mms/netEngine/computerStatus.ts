@@ -89,6 +89,8 @@ export function nextComputerStatus(status: ComputerStatus, event: ComputerStatus
     ...(seen ? { lastSeenAt: now } : status.lastSeenAt !== undefined ? { lastSeenAt: status.lastSeenAt } : {}),
     links,
     facts,
+    // A catch-up after a wake goes on through a link that changes, until the computer is offline.
+    ...(status.catchingUpSince !== undefined && kind !== 'offline' ? { catchingUpSince: status.catchingUpSince } : {}),
     // The book numbers what it tells; the transition itself keeps the number it was given.
     revision: status.revision
   }
@@ -150,6 +152,20 @@ export class ComputerStatusBook {
     this.statuses.set(node, status)
     this.tell(node, status, before)
     return status
+  }
+
+  /**
+   * Marks `node` as catching up after a wake from `since` (ms), or no longer (undefined). Told like any change; a
+   * computer with no status, or one already so, is left as it is.
+   */
+  catchingUp(node: NodeId, since: number | undefined): void {
+    const before = this.statuses.get(node)
+    if (!before || before.catchingUpSince === since) return
+    const { catchingUpSince: _was, ...rest } = before
+    this.revision = Math.max(this.revision + 1, this.now())
+    const status = { ...rest, ...(since === undefined ? {} : { catchingUpSince: since }), revision: this.revision } as ComputerStatus
+    this.statuses.set(node, status)
+    this.tell(node, status, before)
   }
 
   /** The pairing went away (removed, or the engine stopped): it has no status. */

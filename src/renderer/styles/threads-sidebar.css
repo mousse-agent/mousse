@@ -1096,6 +1096,20 @@ html[data-theme='high-contrast'] .threads-sidebar-thread.threads-sidebar-card.pr
   width: 14px;
   height: 14px;
   margin-left: auto;
+  /* A changed mark fades in where the old one was; off with sidebar motion off (sidebar-view-motion.css). */
+  animation: threads-sidebar-status-in 160ms ease-out;
+}
+
+@keyframes threads-sidebar-status-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .threads-sidebar-status-icon {
+    animation: none;
+  }
 }
 
 .threads-sidebar-status-icon--working {

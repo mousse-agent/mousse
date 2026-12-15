@@ -16,6 +16,8 @@ export const NET_ENGINE_LOCAL_METHODS = [
   'netEngine.join',
   'netEngine.join.code',
   'netEngine.retry',
+  // This computer woke or its network changed: each computer that looks online is checked (main calls it)
+  'netEngine.wake',
   'netEngine.remove',
   'netEngine.address.add',
   'netEngine.plus.signIn',

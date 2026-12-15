@@ -65,6 +65,10 @@ export interface AttachedThreadsOptions {
   maxTotal?: number
 }
 
+/** A thread that says Working and brings nothing for this long is checked against its owner (it may have missed records). */
+export const QUIET_WORKING_MS = 60_000
+const QUIET_WORKING_CHECK_MS = 15_000
+
 interface Attachment {
   node: NodeId
   /** The thread's id on its own computer. */
@@ -72,6 +76,9 @@ interface Attachment {
   qualified: string
   view: RemoteThreadView
   handle?: { close(): void; descriptor: StreamDescriptor }
+  /** When the stream last brought a record (ms), and when a quiet Working thread was last checked (`QUIET_WORKING_MS`). */
+  heardAt?: number
+  recheckedAt?: number
   attaching?: Promise<void>
   /** Resolves when the stream's snapshot has been installed. */
   ready: Promise<void>
@@ -187,7 +194,13 @@ export class AttachedThreads {
   /** Numbers the agents and tasks the streams bring (`Attachment.registry`). */
   private registryClock = 0
 
-  constructor(private readonly options: AttachedThreadsOptions) {}
+  /** Checks, now and then, for a thread in view that says Working and has brought nothing for `QUIET_WORKING_MS`. */
+  private readonly quietWatch: ReturnType<typeof setInterval>
+
+  constructor(private readonly options: AttachedThreadsOptions) {
+    this.quietWatch = setInterval(() => this.checkQuiet(), QUIET_WORKING_CHECK_MS)
+    this.quietWatch.unref?.()
+  }
 
   private key(node: NodeId, threadId: string): string {
     return `${node}|${threadId}`
@@ -540,6 +553,7 @@ export class AttachedThreads {
     position?: { epoch: number; seq: number }
   ): void {
     if (position) attachment.position = { epoch: position.epoch, seq: position.seq }
+    attachment.heardAt = Date.now()
     // A record that came live, after the stream caught up: the view was current a moment ago.
     if (attachment.handle && !attachment.catching && !attachment.stale) attachment.confirmedAt = Date.now()
     if (update.kind === 'snapshot') {
@@ -1037,7 +1051,53 @@ export class AttachedThreads {
     return held
   }
 
+  /**
+   * `node` answered after this computer woke: each attached thread in view there is checked against its owner's head
+   * (`checkFed`), so a stream that missed records while asleep is attached again instead of showing an old state.
+   */
+  async recheck(node: NodeId): Promise<void> {
+    const due = [...this.threads.values()].filter((attachment) => attachment.node === node && this.focused(attachment))
+    await Promise.all(due.map((attachment) => this.recheckOne(attachment)))
+  }
+
+  private async recheckOne(attachment: Attachment): Promise<void> {
+    if (this.closed || attachment.dropped) return
+    attachment.recheckedAt = Date.now()
+    // Not attached (it failed while asleep): attaching is the check.
+    if (!attachment.handle) {
+      if (!attachment.attaching) await this.attach(attachment).catch((error: unknown) => this.attachFailed(attachment, error))
+      return
+    }
+    try {
+      const read = await this.options.client.call(attachment.node, 'thread.snapshot', {
+        threadId: attachment.threadId,
+        transcript: false
+      })
+      if (isRecord(read)) this.checkFed(attachment, read.streamHead)
+    } catch {
+      // Unreached: the computer's status says so, and it is checked again when it is back.
+    }
+  }
+
+  /** A thread in view that says Working but has brought nothing for `QUIET_WORKING_MS` is checked quietly, once a while. */
+  private checkQuiet(): void {
+    if (this.closed) return
+    const now = Date.now()
+    for (const attachment of this.threads.values()) {
+      if (!attachment.handle || attachment.replica || attachment.catching) continue
+      if (attachment.view.read()?.activeTurn.active !== true || !this.focused(attachment)) continue
+      const quietSince = Math.max(attachment.heardAt ?? 0, attachment.recheckedAt ?? 0)
+      if (quietSince && now - quietSince < QUIET_WORKING_MS) continue
+      if (!quietSince) {
+        attachment.heardAt = now
+        continue
+      }
+      void this.recheckOne(attachment)
+    }
+  }
+
   close(): void {
+    clearInterval(this.quietWatch)
     this.closed = true
     for (const attachment of [...this.threads.values()]) this.drop(attachment)
     for (const handle of this.channelHandles.values()) handle.close()

@@ -1,4 +1,4 @@
-import { memo, useSyncExternalStore } from 'react'
+import { Fragment, memo, useSyncExternalStore, type ReactElement } from 'react'
 import { CircleAlert, CircleCheck, CircleDotDashed, Clock, Loader2, Lock, MessageQuestion, Pause, Pencil, Shield } from '../lib/icons'
 import { formatPauseUntil } from '../../shared/pauseDisplay'
 import { expiresInLabel } from '../../shared/threadExpiry'
@@ -70,20 +70,35 @@ export const ThreadRowStatusIcon = memo(function ThreadRowStatusIcon({ threadId,
   const pause = useOwnPause(threadId)
   // When the limit resets moves with the clock; the other icons show no time.
   useAgeClock(status === 'paused')
+  const mark = statusMark({ status, animateWorking, pause, setupFailed, archiveKept, secretWaiting, draft })
+  // A new mark is a new element, so it fades in where the old one was (`threads-sidebar-status-in`) instead of
+  // jumping: a state caught up after a wake changes in place.
+  return mark ? <Fragment key={mark.key ?? status}>{mark}</Fragment> : null
+})
+
+function statusMark({ status, animateWorking, pause, setupFailed, archiveKept, secretWaiting, draft }: {
+  status: ThreadLinkStatus
+  animateWorking: boolean
+  pause: Pick<TurnPause, 'until' | 'estimated'> | undefined
+  setupFailed?: string
+  archiveKept?: ThreadArchiveKept
+  secretWaiting: boolean
+  draft: boolean
+}): ReactElement | null {
   // An open secret card waits on the person whatever the turn does; a permission request still comes first.
   if (secretWaiting && status !== 'approval')
-    return <span className="threads-sidebar-status-icon threads-sidebar-status-icon--question" title={SECRET_WAITING_TITLE}><Lock size={14} strokeWidth={2} aria-label={SECRET_WAITING_TITLE} /></span>
+    return <span key="secret" className="threads-sidebar-status-icon threads-sidebar-status-icon--question" title={SECRET_WAITING_TITLE}><Lock size={14} strokeWidth={2} aria-label={SECRET_WAITING_TITLE} /></span>
   if (showsArchiveKept(archiveKept, status)) {
     const title = archiveBusyMessage(archiveKept.blockers, archiveTime)
-    return <span className="threads-sidebar-status-icon threads-sidebar-status-icon--kept" title={title}><CircleAlert size={14} strokeWidth={2} aria-label={title} /></span>
+    return <span key="kept" className="threads-sidebar-status-icon threads-sidebar-status-icon--kept" title={title}><CircleAlert size={14} strokeWidth={2} aria-label={title} /></span>
   }
   if (setupFailed && (status === 'quiet' || status === 'done')) {
     const title = setupFailedTitle(setupFailed)
-    return <span className="threads-sidebar-status-icon threads-sidebar-status-icon--failed" title={title}><CircleAlert size={14} strokeWidth={2} aria-label={title} /></span>
+    return <span key="failed" className="threads-sidebar-status-icon threads-sidebar-status-icon--failed" title={title}><CircleAlert size={14} strokeWidth={2} aria-label={title} /></span>
   }
   if (draft && (status === 'quiet' || status === 'done')) {
     return (
-      <span className="threads-sidebar-status-icon threads-sidebar-draft-icon" role="img" aria-label="Unsent draft" title="Unsent draft">
+      <span key="draft" className="threads-sidebar-status-icon threads-sidebar-draft-icon" role="img" aria-label="Unsent draft" title="Unsent draft">
         <Pencil size={13} strokeWidth={2} aria-hidden="true" />
       </span>
     )
@@ -113,7 +128,8 @@ export const ThreadRowStatusIcon = memo(function ThreadRowStatusIcon({ threadId,
     case 'quiet':
       return null
   }
-})
+  return null
+}
 
 /** How long ago `iso` was, as a row says it: now, 5m, 3h, 2d. */
 export function threadAge(iso?: string): string {

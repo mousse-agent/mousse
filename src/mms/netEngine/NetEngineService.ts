@@ -132,6 +132,13 @@ import { SshAdd } from './ssh/add'
 import { removeRequestsOf, type PrepareEngine } from './ssh/prepare'
 import type { SshRequestStore } from './ssh/requests'
 
+/** How long a wake check waits for the other computer's answer before the link is dropped and dialled again. */
+export const WAKE_CHECK_MS = 3_000
+/** Resume, unlock and a network change within this check each computer once. */
+export const WAKE_DEBOUNCE_MS = 5_000
+/** The longest a computer is marked as catching up after a wake. */
+export const WAKE_CATCH_UP_MS = 10_000
+
 export const NON_KEEPER_MESSAGE =
   "This profile's network is managed by another computer. Turn its networking on, or Start over."
 
@@ -1964,6 +1971,74 @@ export class NetEngineService implements EngineDirectoryPort {
     if (answer.restart_needed === true) await this.restartHelper()
   }
 
+  /** When each computer was last checked after a wake: resume, unlock and a network change in a row check it once. */
+  private readonly wakeChecks = new Map<NodeId, number>()
+  /** The timers that end each computer's catch-up mark after `WAKE_CATCH_UP_MS`. */
+  private readonly catchUpTimers = new Map<NodeId, ReturnType<typeof setTimeout>>()
+
+  /**
+   * This computer woke (resume, unlock) or its network changed: a link that looks up may be dead on the other side,
+   * which nothing here finds out until the next call. Each computer that looks online is sent a cheap check: none in
+   * `WAKE_CHECK_MS` drops the link and dials again now; an answer catches up anyway (lists read again, the threads in
+   * view checked against their owner), since records may have been missed while asleep. Answers how many were checked.
+   */
+  wake(): { checked: number } {
+    const started = this.started
+    if (!started || started.ending) return { checked: 0 }
+    const now = Date.now()
+    let checked = 0
+    for (const [node, status] of this.statuses.all()) {
+      if (status.kind !== 'online') continue
+      const last = this.wakeChecks.get(node)
+      if (last !== undefined && now - last < WAKE_DEBOUNCE_MS) continue
+      this.wakeChecks.set(node, now)
+      checked++
+      void this.wakeCheck(started, node, now)
+    }
+    return { checked }
+  }
+
+  private async wakeCheck(started: Started, node: NodeId, since: number): Promise<void> {
+    this.markCatchingUp(node, since)
+    try {
+      let client: EngineClient | undefined
+      try {
+        client = started.sessions.client(node)
+      } catch {
+        client = undefined
+      }
+      const answered = client ? await client.check(WAKE_CHECK_MS) : false
+      if (this.started !== started || started.ending) return
+      if (!answered) {
+        // Dead on the other side: the link goes, and the helper dials again at once instead of after its wait.
+        started.sessions.closeClients(node, 'unresponsive')
+        await this.dial(node).catch(() => undefined)
+        // The link that comes up runs the bridge's catch-up (`peerOnline`); the mark ends with it or its time.
+        return
+      }
+      await this.options.bridge()?.peerCatchUp(node)
+      this.markCatchingUp(node, undefined)
+    } catch {
+      this.markCatchingUp(node, undefined)
+    }
+  }
+
+  /** The window's "Syncing…" line: on from a wake check of a computer online before it, off when done or after 10 s. */
+  private markCatchingUp(node: NodeId, since: number | undefined): void {
+    const timer = this.catchUpTimers.get(node)
+    if (timer) clearTimeout(timer)
+    this.catchUpTimers.delete(node)
+    if (since !== undefined) {
+      const ends = setTimeout(() => {
+        this.catchUpTimers.delete(node)
+        this.statuses.catchingUp(node, undefined)
+      }, WAKE_CATCH_UP_MS)
+      ends.unref?.()
+      this.catchUpTimers.set(node, ends)
+    }
+    this.statuses.catchingUp(node, since)
+  }
+
   /** Retry on a device's row: its ceremony or removal goes on, and it is dialled. */
   async retry(node: NodeId): Promise<void> {
     const started = this.require()
@@ -2254,8 +2329,12 @@ export class NetEngineService implements EngineDirectoryPort {
     if (was === is) return
     const bridge = this.options.bridge()
     if (!bridge) return
-    if (is) bridge.peerOnline(node)
-    else bridge.peerOffline(node)
+    if (is) {
+      const catchingUp = status?.catchingUpSince !== undefined
+      void Promise.resolve(bridge.peerOnline(node)).then(() => {
+        if (catchingUp) this.markCatchingUp(node, undefined)
+      })
+    } else bridge.peerOffline(node)
   }
 
   /** Tells the windows to read the status again. */

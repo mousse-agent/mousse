@@ -1291,9 +1291,9 @@ export class BridgeProfileService {
     void this.track(this.dispatch.recover())
   }
   /** An engine pairing's client is ready: the Hub reattaches, then the router and the lists hear of it. */
-  peerOnline(node: NodeId): void {
-    if (this.stopped || !this.bridgeOn()) return
-    void this.track(
+  peerOnline(node: NodeId): Promise<void> {
+    if (this.stopped || !this.bridgeOn()) return Promise.resolve()
+    return this.track(
       this.hub
         .reconnect(node)
         .catch(() => undefined)
@@ -1304,6 +1304,17 @@ export class BridgeProfileService {
           this.peers.changed()
         })
     )
+  }
+  /**
+   * A computer still answers after this one woke, but records may have been missed meanwhile: the same catch-up as a
+   * link that came up (the Hub reattaches, the lists are read again), and each thread in view there is checked
+   * against its owner's head (`AttachedThreads.recheck`).
+   */
+  async peerCatchUp(node: NodeId): Promise<void> {
+    await this.peerOnline(node)
+    if (this.stopped || !this.bridgeOn()) return
+    this.lists.catchUp(node)
+    await this.router.recheck(node).catch(() => undefined)
   }
   /** An engine pairing's last client closed. */
   peerOffline(node: NodeId): void {
