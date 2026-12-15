@@ -1,0 +1,212 @@
+import { createRoot } from 'react-dom/client'
+import '../../../src/renderer/styles/global.css'
+import '../../../src/renderer/styles/compact-shell.css'
+import '../../../src/renderer/styles/polish.css'
+import '../../../src/renderer/styles/modal-surface.css'
+import '../../../src/renderer/styles/geist-fonts.css'
+import '../../../src/renderer/styles/app.css'
+import '../../../src/renderer/styles/settings.css'
+import '../../../src/renderer/styles/specular.css'
+import { ChatsSidebar } from '../../../src/renderer/components/chats/ChatsSidebar'
+import {
+  ChatDialogsHost,
+  ChatWorkspace
+} from '../../../src/renderer/components/chats/ChatWorkspace'
+import { useChatsStore } from '../../../src/renderer/stores/chatsStore'
+import { useGroupsStore, type Panel } from '../../../src/renderer/stores/groupsStore'
+import { useAppStore } from '../../../src/renderer/stores/appStore'
+import { atlas, creationChoices } from './atlas'
+import { enableJoin, exampleInvite } from './join'
+
+const params = new URLSearchParams(location.search)
+const mode = params.get('view') ?? 'channel'
+document.documentElement.dataset.theme = params.get('theme') ?? 'dark'
+const api = atlas()
+api.other.name = 'Studio'
+api.online = () => mode !== 'offline' && mode !== 'join-offline'
+const joining = [
+  'join',
+  'join-offline',
+  'join-private',
+  'join-managed',
+  'join-expired',
+  'join-signin',
+  'join-name',
+  'join-pending',
+  'join-denied',
+  'join-returning',
+  'join-approved'
+].includes(mode)
+if (joining) enableJoin(api, mode)
+Object.assign(window, {
+  mousse: {
+    platformRequest: {
+      async request(method: string) {
+        if (method === 'bots.personal.list') return { bots: [] }
+        if (method === 'bots.remote.list') return { bots: [], computers: [] }
+        if (method === 'bots.marks.list') return { marks: {} }
+        throw new Error('Unavailable in this layout preview')
+      }
+    }
+  }
+})
+
+const panels: Record<string, Panel> = {
+  create: 'create',
+  group: 'group',
+  manage: 'manage',
+  channel: 'channel',
+  access: 'access',
+  offline: 'channel',
+  'invite-settings': 'group'
+}
+useChatsStore.getState().activate('preview')
+const creating = [
+  'new-group',
+  'zero',
+  'ready',
+  'server',
+  'review',
+  'connected',
+  'signin',
+  'pending',
+  'consent',
+  'invite-created'
+].includes(mode)
+const inviting = [
+  'invite',
+  'invite-qr',
+  'invite-expired',
+  'invite-error',
+  'invite-revoked',
+  'invite-settings',
+  'invite-created'
+].includes(mode)
+if (inviting) {
+  let failOnce = true
+  const invite = api.enableInvitations()
+  if (mode === 'invite-error')
+    api['groups.invite'] = async (input) => {
+      if (input.action === 'invite.issue' && failOnce) {
+        failOnce = false
+        throw { code: 'timeout' }
+      }
+      return invite(input)
+    }
+  if (mode === 'invite-expired')
+    api['groups.invite'] = async (input) => {
+      const result = await invite(input)
+      return 'locator' in result ? { ...result, expires: Date.now() - 1 } : result
+    }
+}
+if (creating) {
+  const creation = api.enableCreation()
+  if (mode === 'signin') creation['groups.prepare'] = async () => ({ state: 'sign_in' })
+  if (mode === 'pending') creation['groups.create'] = async () => ({ state: 'pending' })
+  if (mode !== 'zero' && mode !== 'invite-created')
+    useChatsStore.setState({ snapshot: { ...creationChoices, chats: [] } })
+  useAppStore.setState({
+    projects: [{ id: 'project', name: 'Atlas', path: '', createdAt: '', order: 0 }]
+  })
+}
+await useGroupsStore.getState().connect('preview', api)
+await useChatsStore
+  .getState()
+  .openGroup('atlas', mode === 'general' ? 'general' : 'design', panels[mode] ?? null)
+if (mode === 'collapsed') useGroupsStore.getState().toggle('atlas')
+
+createRoot(document.getElementById('root')!).render(
+  <div className="app" style={{ flexDirection: 'row', background: 'var(--surface-base)' }}>
+    <div style={{ width: 264, overflow: 'auto', borderRight: '1px solid var(--ui-line)' }}>
+      <ChatsSidebar />
+    </div>
+    <ChatWorkspace />
+    <ChatDialogsHost />
+  </div>
+)
+
+// Drive the actual controls. No alternate step or draft props in the renderer.
+if (creating || inviting || joining) {
+  const frame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+  const find = async (selector: string) => {
+    for (let i = 0; i < 90; i++) {
+      const node = document.querySelector<HTMLElement>(selector)
+      if (node) return node
+      await frame()
+    }
+    throw new Error('Preview control missing: ' + selector)
+  }
+  const click = async (selector: string) => {
+    const control = await find(selector)
+    control.focus()
+    control.click()
+    await frame()
+  }
+  const type = async (label: string, value: string) => {
+    const input = await find('input[aria-label="' + label + '"]')
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value)
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await frame()
+  }
+  const primary = '.group-creation .modal-footer .settings-btn:last-child'
+  if (creating) await click('[aria-label="Create a new Group"]')
+  if (mode === 'invite-created') {
+    await type('Group name', 'atlas-launch')
+    await click(primary)
+  } else if (creating && mode !== 'new-group' && mode !== 'zero') {
+    await type('Group name', 'atlas-launch')
+    await click('.group-creation [aria-label="Project"]')
+    await click('[role="option"][data-value="project"]')
+    await click('.group-creation [aria-label="Pip"]')
+    await click('.group-creation [aria-label="Scout"]')
+    if (['server', 'review', 'connected'].includes(mode)) {
+      await click('.group-selfhost')
+      if (mode !== 'server') {
+        await type('Server link', crypto.randomUUID())
+        await click(primary)
+        if (mode === 'connected') await click(primary)
+      }
+    }
+    if (['signin', 'pending', 'consent'].includes(mode)) await click(primary)
+  }
+  if (inviting) {
+    if (mode === 'invite-settings') await find('.group-info-actions')
+    else {
+      if (mode !== 'invite-created') {
+        await click('[aria-label="Group info for Atlas"]')
+        await click('.group-info-actions button')
+      }
+      if (mode === 'invite-error' || mode === 'invite-expired')
+        await find('.group-invitation [role="alert"]')
+      else await find('.group-invitation input')
+      if (mode === 'invite-qr') await click('.group-invitation [aria-pressed]')
+      if (mode === 'invite-revoked') await click('.group-invitation .danger')
+    }
+  }
+  if (joining) {
+    const next = '.group-join .ui-btn-primary'
+    await click('[aria-label="Join Group"]')
+    if (mode !== 'join') {
+      await type('Group invitation', exampleInvite)
+      await click(next)
+    }
+    if (
+      [
+        'join-signin',
+        'join-name',
+        'join-pending',
+        'join-denied',
+        'join-returning',
+        'join-approved'
+      ].includes(mode)
+    ) {
+      await click(next)
+      if (mode !== 'join-signin') {
+        await type('Display name', 'Jo')
+        if (mode !== 'join-name') await click(next)
+        if (mode === 'join-approved') await click(next)
+      }
+    }
+  }
+  document.body.dataset.preview = mode
+}

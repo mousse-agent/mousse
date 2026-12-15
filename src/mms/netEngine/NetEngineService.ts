@@ -228,6 +228,18 @@ const policyView = (policy: NodePolicy): BridgeNodePolicy => ({
  * calls. It runs on the profile's net runtime (`net.db`, the dispatcher, the stream store) without v1's transports,
  * so remote threads and terminals work with v1 networking off.
  */
+/**
+ * A device with no connection left to this computer (`serving` false; another still open keeps everything): a bot's
+ * browser it took over goes back to the bot, and a thread's browser it holds (its Take over, or a New tab it opened) goes
+ * back to the agent at once, not when the hold's lease runs out. A connection lost is not a refusal: the thread views
+ * it still had end with their own streams.
+ */
+export function releaseUnservedViews(node: NodeId, serving: boolean, bridge: Pick<BridgeProfileService, 'botViews' | 'threadViews'> | undefined): void {
+  if (serving || !bridge) return
+  bridge.botViews.releaseNode(node)
+  bridge.threadViews.disconnected(node)
+}
+
 export class NetEngineService implements EngineDirectoryPort {
   private started?: Started
   /** The window of this profile's own delegation, as its last renewal saw it. */
@@ -2457,7 +2469,7 @@ export class NetEngineService implements EngineDirectoryPort {
           // A pairing that can no longer reach this computer keeps no editor tunnel here.
           editor.reconcile()
           // Nor a bot's browser it took over: the bot has it back at once.
-          if (!sessions.serving(node)) this.options.bridge()?.botViews.releaseNode(node)
+          releaseUnservedViews(node, sessions.serving(node), this.options.bridge())
           // B: A's first live inbound with the row's grant connects it ("Added over SSH from <A>").
           const row = liveRow(node)
           if (

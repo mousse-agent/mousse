@@ -1,0 +1,121 @@
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { describe, it, expect, vi } from 'vitest'
+import { CHAT_CAPABILITY } from '../../../src/shared/chats'
+import { GroupService } from '../../../src/mms/groups/GroupService'
+import { registerGroupMethods } from '../../../src/mms/groups/registerMethods'
+import { MousseMainService } from '../../../src/mms/MousseMainService'
+import { ProviderAuthService } from '../../../src/mms/providers/ProviderAuthService'
+import {
+  DomainHandlerRegistry,
+  type DomainConnectionContext
+} from '../../../src/mms/protocol/domainRegistry'
+import type { HandlerContext } from '../../../src/mms/protocol/handlers'
+
+function context(overrides: Partial<DomainConnectionContext> = {}): HandlerContext {
+  return {
+    connection: {
+      id: 'local',
+      clientType: 'gui',
+      capabilities: new Set([CHAT_CAPABILITY]),
+      binding: { profileId: 'one', epoch: 1 },
+      ...overrides
+    }
+  } as HandlerContext
+}
+
+describe('Groups local dispatch', () => {
+  it('registers only the five named calls and checks authority before resolution', async () => {
+    const domains = new DomainHandlerRegistry()
+    const resolve = vi.fn(async () => new GroupService('other', '', vi.fn(), () => undefined))
+    registerGroupMethods(domains, resolve)
+    expect([...domains.methods()].sort()).toEqual([
+      'groups.channels.info',
+      'groups.info',
+      'groups.list',
+      'groups.open',
+      'groups.send'
+    ])
+    expect(domains.capabilities()).toEqual([CHAT_CAPABILITY])
+    for (const [ctx, code] of [
+      [context({ binding: undefined }), 'profile_binding_required'],
+      [context({ capabilities: new Set() }), 'capability_required'],
+      [context({ clientType: 'bridge' }), 'access_denied'],
+      [context({ clientType: 'unknown' }), 'access_denied'],
+      [{ ...context(), routedAgent: true }, 'access_denied'],
+      [context({ lifetime: AbortSignal.abort() }), 'unavailable']
+    ] as const) {
+      await expect(domains.dispatch(ctx, 'groups.list', {})).rejects.toMatchObject({ code })
+    }
+    for (const params of [
+      { profileId: 'one' },
+      { path: 'other' },
+      { op: 'hello' },
+      { endpoint: 'other' },
+      { key: 'other' },
+      { cursor: null }
+    ]) {
+      await expect(domains.dispatch(context(), 'groups.list', params)).rejects.toMatchObject({
+        code: 'invalid_params'
+      })
+    }
+    expect(resolve).not.toHaveBeenCalled()
+    await expect(
+      domains.dispatch(context({ clientType: 'cli' }), 'groups.list', {})
+    ).rejects.toMatchObject({ code: 'profile_mismatch' })
+    expect(resolve).toHaveBeenCalledWith('one')
+  })
+  it('does not surface internal profile startup diagnostics', async () => {
+    const domains = new DomainHandlerRegistry()
+    registerGroupMethods(domains, async () => {
+      throw Error('internal detail')
+    })
+    await expect(domains.dispatch(context(), 'groups.list', {})).rejects.toMatchObject({
+      code: 'unavailable',
+      message: 'Group profile unavailable'
+    })
+  })
+  it('does not start a child after the binding changes during resolution', async () => {
+    const domains = new DomainHandlerRegistry()
+    const start = vi.fn(() => undefined)
+    const controller = new AbortController()
+    registerGroupMethods(domains, async () => new GroupService('one', '', vi.fn(), start))
+    const pending = domains.dispatch(context({ lifetime: controller.signal }), 'groups.list', {})
+    controller.abort()
+    await expect(pending).rejects.toMatchObject({ code: 'unavailable' })
+    expect(start).not.toHaveBeenCalled()
+  })
+  it('resolves and disposes the admitted profile independently in MMS', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'groups-mms-'))
+    const auth = vi.spyOn(ProviderAuthService.prototype, 'init').mockResolvedValue(undefined)
+    let main: MousseMainService | undefined
+    try {
+      main = await MousseMainService.create({
+        homeDir: join(root, 'home'),
+        repoRoot: root,
+        requireOwnership: false,
+        headless: true
+      })
+      const host = main.getInstallationHost()!
+      const other = host.manager.create({ displayName: 'Studio', slug: 'studio' })
+      const services = await main.getProfileServices(other.id)
+      const dispose = vi.spyOn(services.groups, 'close')
+      const defaultCall = vi.spyOn(main.groups, 'call')
+      const otherCall = vi.spyOn(services.groups, 'call').mockResolvedValueOnce({ groups: [] })
+      const ctx = context({ binding: { profileId: other.id, epoch: 1 } })
+      await expect(main.domains.dispatch(ctx, 'groups.list', {})).resolves.toEqual({ groups: [] })
+      expect(otherCall).toHaveBeenCalledOnce()
+      expect(defaultCall).not.toHaveBeenCalled()
+      await host.disposeProfile(other.id)
+      expect(dispose).toHaveBeenCalledOnce()
+      await expect(services.groups.call('groups.list', {})).rejects.toMatchObject({
+        code: 'unavailable'
+      })
+    } finally {
+      await main?.stop()
+      auth.mockRestore()
+      rmSync(root, { recursive: true, force: true })
+    }
+  }, 30000)
+})

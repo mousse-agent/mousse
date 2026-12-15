@@ -155,12 +155,13 @@ export function PanelPicker({ children }: { children: ReactNode }) {
  * whatever the profile bound) open a panel; the registry applies the text-field and overlay rules. The
  * palette lists the same commands everywhere through palette-only handlers (`useAppCommands`).
  */
-export function OpenSurfacePicker() {
+export function OpenSurfacePicker({ children }: { children?: ReactNode } = {}) {
   useCommands(SURFACE_CHOICES.map((choice) => ({ id: choice.commandId, run: () => openSurface(choice.id) })))
 
   return (
     <PanelPicker>
       {SURFACE_CHOICES.map((choice) => <li key={choice.id}><SurfacePickerRow choice={choice} /></li>)}
+      {children}
     </PanelPicker>
   )
 }

@@ -1,0 +1,311 @@
+import { type KeyboardEvent, useCallback, useEffect, useRef, useState } from 'react'
+import { ArrowLeft, Check } from '../../lib/icons'
+import { useLocalProjects } from '../../hooks/useLocalProjects'
+import { useChatsStore } from '../../stores/chatsStore'
+import {
+  type CreationSession,
+  normalizeName,
+  useGroupsStore,
+  validName
+} from '../../stores/groupsStore'
+import { SettingsRow, Switch } from '../settings/SettingsRow'
+import { Modal } from '../ui/Modal'
+import { Select } from '../ui/Select'
+import { RosterAvatar } from './GroupEditors'
+import { useGroupCreation } from './useGroupCreation'
+import '../../styles/groups.css'
+
+const titles = {
+  draft: 'Create a new Group',
+  link: 'Connect your server',
+  review: 'Confirm your server',
+  signIn: 'Sign in to create your Group',
+  check: 'Creating your Group',
+  consent: 'Add agents to your Group?',
+  finished: 'Group not created'
+}
+
+export function GroupCreationDialog({
+  session,
+  close
+}: {
+  session: CreationSession
+  close: () => void
+}) {
+  const flow = useGroupCreation(session, close)
+  const { step, busy, server, candidate, input, error } = flow
+  const { agents, devices } = useChatsStore((s) => s.snapshot)
+  const projects = useLocalProjects()
+  const pending = useGroupsStore((s) => s.pendingCreation)
+  const online = useGroupsStore((s) => s.online)
+  const [name, setName] = useState('')
+  const [projectId, setProject] = useState('')
+  const [selected, setSelected] = useState<string[]>([])
+  const nameField = useRef<HTMLInputElement>(null)
+  const firstAction = useRef<HTMLButtonElement>(null)
+  const previous = useRef(step)
+  const privateField = useCallback(
+    (field: HTMLInputElement | null) => {
+      if (input.current) input.current.value = ''
+      input.current = field
+    },
+    [input]
+  )
+  const valid = validName(name, false)
+  const localAgents = agents.filter((a) => devices.some((d) => d.id === a.deviceId && d.isLocal))
+  const available = (id: string) => localAgents.some((a) => a.id === id && a.available)
+  const choicesValid =
+    (!projectId || projects.some((p) => p.id === projectId)) && selected.every(available)
+  const disabled = busy || !online
+  const canBack = step === 'link' || step === 'review' || step === 'signIn'
+
+  useEffect(() => {
+    if (previous.current !== step) {
+      previous.current = step
+      const field = nameField.current ?? input.current ?? firstAction.current
+      if (!field?.disabled) field?.focus()
+    }
+  }, [step, input])
+
+  function onEnter(event: KeyboardEvent<HTMLInputElement>, send: () => void) {
+    if (event.key !== 'Enter' || event.nativeEvent.isComposing) return
+    // Focus can return to the opener before Chromium performs Enter's default click.
+    event.preventDefault()
+    if (!disabled) send()
+  }
+
+  function submit() {
+    if (!valid) return nameField.current?.focus()
+    if (disabled || !choicesValid) return
+    void flow.create({
+      name: normalizeName(name),
+      ...(projectId ? { projectId } : {}),
+      ...(selected.length ? { agentIds: selected } : {})
+    })
+  }
+  const action = (label: string, click: () => void, blocked = disabled) => (
+    <button
+      ref={firstAction}
+      type="button"
+      className="settings-btn ui-btn-primary"
+      disabled={blocked}
+      onClick={click}
+    >
+      {label}
+    </button>
+  )
+  const secret = (label: string, send: () => void) => (
+    <label>
+      {label}
+      <input
+        type="password"
+        autoComplete="off"
+        spellCheck={false}
+        aria-label={label}
+        disabled={busy}
+        ref={privateField}
+        onKeyDown={(e) => onEnter(e, send)}
+      />
+    </label>
+  )
+  return (
+    <Modal
+      open
+      className="group-dialog group-creation"
+      title={titles[step]}
+      onClose={flow.dismiss}
+      keepOnBackdrop={busy || step === 'check'}
+      headerStart={
+        canBack && (
+          <button className="settings-icon-btn" title="Back" aria-label="Back" onClick={flow.back}>
+            <ArrowLeft size={16} />
+          </button>
+        )
+      }
+      footer={
+        <>
+          {step === 'draft' && (
+            <>
+              {!server && (
+                <button className="group-selfhost" disabled={busy} onClick={flow.chooseServer}>
+                  selfhost your spaces
+                </button>
+              )}
+              {action(
+                server ? 'Create on ' + server.host : 'Create Group',
+                submit,
+                disabled || !valid || !choicesValid
+              )}
+            </>
+          )}
+          {step === 'link' && action('Review server', flow.discover)}
+          {step === 'review' && action('Connect', flow.confirm)}
+          {step === 'signIn' && (
+            <>
+              <button
+                className="settings-btn"
+                disabled={disabled}
+                onClick={() => flow.signIn(true)}
+              >
+                Use code
+              </button>
+              {action('Continue in browser', () => flow.signIn(false))}
+            </>
+          )}
+          {step === 'check' && action('Check status', flow.check)}
+          {step === 'consent' && (
+            <>
+              <button className="settings-btn" onClick={busy ? flow.dismiss : flow.finish}>
+                {busy ? 'Close' : 'Not now'}
+              </button>
+              {action(
+                'Add agents',
+                flow.addAgents,
+                disabled || !flow.draft?.agentIds?.every(available)
+              )}
+            </>
+          )}
+          {step === 'finished' && action('Done', flow.dismiss, false)}
+        </>
+      }
+    >
+      {step === 'draft' && (
+        <>
+          <label>
+            Group name
+            <input
+              ref={nameField}
+              aria-label="Group name"
+              aria-invalid={!!name && !valid}
+              placeholder="e.g. atlas-launch"
+              value={name}
+              disabled={busy}
+              onChange={(e) => setName(e.target.value)}
+              onKeyDown={(e) => onEnter(e, submit)}
+            />
+          </label>
+          {name && !valid && (
+            <p role="alert">Enter a name with 1–120 characters and no control characters.</p>
+          )}
+          <div className="group-project">
+            Project (optional)
+            <Select
+              ariaLabel="Project"
+              disabled={busy}
+              value={projectId}
+              onChange={setProject}
+              options={[
+                { value: '', label: 'No project' },
+                ...projects.map((p) => ({ value: p.id, label: p.name }))
+              ]}
+            />
+          </div>
+          {!!localAgents.length && (
+            <section className="group-picker">
+              <h4>
+                Bots{' '}
+                <small>
+                  {selected.length} of {localAgents.length}
+                </small>
+              </h4>
+              {localAgents.map((a) => (
+                <SettingsRow
+                  key={a.id}
+                  title={a.name}
+                  leading={<RosterAvatar name={a.name} bot />}
+                  description={a.available ? undefined : 'Unavailable'}
+                  control={
+                    <Switch
+                      checked={selected.includes(a.id)}
+                      label={a.name}
+                      disabled={busy || (!a.available && !selected.includes(a.id))}
+                      onChange={(on) =>
+                        setSelected(on ? [...selected, a.id] : selected.filter((i) => i !== a.id))
+                      }
+                    />
+                  }
+                />
+              ))}
+            </section>
+          )}
+          {!choicesValid && (
+            <button
+              className="settings-btn"
+              onClick={() => {
+                setProject('')
+                setSelected([])
+              }}
+            >
+              Clear unavailable choices
+            </button>
+          )}
+          <p>
+            Everyone in this Group joins <strong>#general</strong> automatically, including bots.
+          </p>
+          {server && (
+            <div className="group-destination">
+              <Check size={16} />
+              <strong>{server.host}</strong>
+              <button className="settings-btn" disabled={busy} onClick={flow.chooseServer}>
+                Change server
+              </button>
+            </div>
+          )}
+          <p>
+            Messages are stored on {server ? server.host : 'Mousse servers'}. Operators can read
+            them.
+          </p>
+        </>
+      )}
+      {step === 'link' && (
+        <>
+          <p>
+            Paste the server link from your administrator. You’ll review the server before
+            connecting.
+          </p>
+          {secret('Server link', flow.discover)}
+        </>
+      )}
+      {step === 'review' && candidate && (
+        <>
+          <strong>{candidate.host}</strong>
+          <p>Verified key</p>
+          <code>{candidate.fingerprint}</code>
+          <p>You can create Groups here. Server operators can read messages.</p>
+        </>
+      )}
+      {step === 'signIn' && (
+        <>
+          <p>
+            Signing in links this device to your account so you can create and open Groups here.
+          </p>
+          {secret('Paste code', () => flow.signIn(true))}
+        </>
+      )}
+      {step === 'check' && pending && (
+        <p>
+          {pending.request.name} · {pending.host ?? 'Mousse servers'}. You can close this window and
+          check again from Groups.
+        </p>
+      )}
+      {step === 'consent' && (
+        <>
+          <p>
+            Everyone in this Group can ask these agents to work. Agents can read messages in
+            #general.
+          </p>
+          <strong>
+            {flow.draft?.agentIds
+              ?.map((id) => localAgents.find((a) => a.id === id)?.name ?? 'Unavailable agent')
+              .join(', ')}
+          </strong>
+          <p>Your Group is ready even if you skip this step.</p>
+        </>
+      )}
+      {error && <p role="alert">{error}</p>}
+      <div role="status" className="group-create-status">
+        {busy ? 'Working…' : !online ? 'Reconnect to continue.' : ''}
+      </div>
+    </Modal>
+  )
+}

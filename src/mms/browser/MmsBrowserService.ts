@@ -1,3 +1,4 @@
+import { browserBackendCapabilities } from '../../shared/browser/capabilities'
 import { workspaceUserDataDir } from '../../browser-worker/lifecycle/paths'
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto'
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
@@ -22,6 +23,8 @@ import { createAllowHttpPolicy } from './defaultPorts'
 import { BrowserAutomationError, BrowserSessionManager, type BrowserSignInSecrets } from './automation/BrowserSessionManager'
 import { BrowserToolDispatcher } from './automation/BrowserToolDispatcher'
 import { ManagedBrowserWorkflowAdapter } from './automation/BrowserWorkflowAdapter'
+import { HostBrowserTabs, hostGrantKey, type HostBrowserOwner, type HostBrowserTabsOptions } from './host/HostBrowserTabs'
+import { HostAgentSessions, HostViewSessions } from './host/hostAdapters'
 import { ThreadBrowsers, type ThreadBrowsersOptions } from './viewer/ThreadBrowsers'
 import {
   AttachedBrowserConnectionBackend,
@@ -103,6 +106,11 @@ export interface MmsBrowserServiceOptions {
   views?: Pick<ThreadBrowsersOptions, 'holdLeaseMs' | 'leaseTimer' | 'now' | 'computerName' | 'personWaitMs'>
   /** How long a thread agent waits for its window to open an in-app tab, and how often it looks (tests). */
   tabWait?: { timeoutMs?: number; pollMs?: number; now?: () => number; sleep?: (ms: number) => Promise<void> }
+  /**
+   * Host browser tabs pilot (#3182, `HostBrowserTabs`): off unless given. Only the owners it admits get a host-kept tab
+   * list; every other browser path is unchanged.
+   */
+  hostBrowserPilot?: Pick<HostBrowserTabsOptions, 'isPilotOwner' | 'onChanged' | 'onRunTabClosed'>
 }
 
 function requireUuid(value: string, label: string): string {
@@ -152,6 +160,14 @@ export class MmsBrowserService {
   readonly router: BrowserBackendRouter
   /** The person's view of each thread agent's browser without a window (`browser.view.*`). */
   readonly views: ThreadBrowsers
+  /** The host browser tabs pilot; undefined unless `hostBrowserPilot` was given. */
+  readonly hostTabs?: HostBrowserTabs
+  /** The pilot's agent tools: the same argument checks as every browser tool, over the pilot's tabs. */
+  private readonly hostTools?: BrowserToolDispatcher
+  /** A thread's main-agent pilot grants, keyed by turn (`hostGrantKey`): its run's end ends them. */
+  private readonly hostTurnGrants = new Map<string, Set<string>>()
+  /** Pilot owners by id, with the thread whose views show them. */
+  private readonly hostOwners = new Map<string, string>()
   private readonly live = new Map<string, LiveAttachment>()
   private readonly byUiTab = new Map<string, string>()
   private readonly byConnection = new Map<string, Set<string>>()
@@ -198,6 +214,34 @@ export class MmsBrowserService {
       stageUpload: (scope, file, maxBytes) => this.artifacts.stageUpload(scope, file, maxBytes),
       dropUploads: (scope) => this.artifacts.dropUploads(scope)
     })
+    if (options.hostBrowserPilot) {
+      const pilot = options.hostBrowserPilot
+      this.hostTabs = new HostBrowserTabs({ profileId: options.profileId, broker: this.router, ...pilot,
+        // The views of the owner's thread re-read its tabs.
+        onChanged: (ownerId, revision) => {
+          const threadId = this.hostOwners.get(ownerId)
+          if (threadId) this.views?.hostChanged(threadId)
+          // A bot's list entry follows its browser's tabs.
+          if (threadId && this.isBotHome(threadId)) this.botTabsChanged(threadId)
+          pilot.onChanged?.(ownerId, revision)
+        },
+        // Another view took over a page a view held: that view hears its hold ended at once.
+        onHoldTaken: (ownerId, _tabId, clientKey) => {
+          const threadId = this.hostOwners.get(ownerId)
+          if (threadId) void this.views?.hostHoldTaken(threadId, clientKey)
+        } })
+      const agents = new HostAgentSessions(this.hostTabs, (threadId) => this.hostOwnerOf(threadId), (key, threadId) => {
+        if (!key.startsWith('turn_')) return
+        const keys = this.hostTurnGrants.get(threadId) ?? new Set<string>()
+        keys.add(key)
+        this.hostTurnGrants.set(threadId, keys)
+      })
+      // A run's ask for a person: an open ask on the page it used last (`HostBrowserTabs.requestHuman`).
+      this.hostTools = new BrowserToolDispatcher({ sessions: agents.asSessions(), requestHuman: async ({ context, request }) => {
+        const asked = this.hostTabs!.requestHuman(context, { reason: request.reason })
+        return { requestId: asked.requestId, state: asked.state }
+      } })
+    }
     this.tools = new BrowserToolDispatcher({ sessions: this.sessions,
       requestHuman: ({ context, request }) => this.sessions.requestHuman(context, request) })
     this.views = new ThreadBrowsers({ ...options.views, profileId: options.profileId, browser: () => (this.disposed ? undefined : this), threadExists: options.threadExists })
@@ -206,6 +250,89 @@ export class MmsBrowserService {
     this.workflow = new ManagedBrowserWorkflowAdapter({
       invoke: (name, args, context) => this.dispatch(context, name, args)
     } as BrowserToolDispatcher)
+  }
+
+  /**
+   * The pilot owner of a thread, when the pilot admits it: a bot's home thread (the profile says so, never a display
+   * flag or a creator) owns its bot's browser; any other thread its own. A bot's work threads are kept separate until
+   * a trusted association exists.
+   */
+  hostOwnerOf(threadId: string): HostBrowserOwner | undefined {
+    if (!this.hostTabs || !this.options.threadExists(threadId)) return undefined
+    const ownerId = `${this.options.isBotHomeThread?.(threadId) === true ? 'bot' : 'thread'}_${threadId}`
+    if (ownerId.length > 160 || !this.options.hostBrowserPilot?.isPilotOwner(ownerId)) return undefined
+    this.hostOwners.set(ownerId, threadId)
+    return { ownerId, threadId }
+  }
+
+  /**
+   * Whether a turn's browser calls go to the host browser pilot's tabs: its thread is a pilot owner's (the profile's own
+   * admission, never a display flag), and the call names its run or turn. No window's tab is waited for then.
+   */
+  hostAdmits(execution: ExecutionContext): boolean {
+    return !!this.hostTools && execution.profileId === this.options.profileId && !!hostGrantKey(execution) && !!this.hostOwnerOf(execution.threadId)
+  }
+
+  /**
+   * The browser a turn's tools use (the runtime's `resolveTarget`): a turn away from the window, or of a host browser
+   * pilot thread, uses the managed browser (the pilot's tabs); a turn at the window its thread's selected in-app tab.
+   */
+  runtimeTarget(execution: ExecutionContext): NonNullable<BrowserToolContext['target']> {
+    if (execution.source !== 'gui') return { backend: 'managed-chromium' }
+    if (this.hostAdmits(execution)) return { backend: 'managed-chromium' }
+    const selected = this.targetFor(execution)
+    if (!selected) throw new BrowserAutomationError({ code: 'setup_required', message: 'No available in-app browser tab is connected. Open a browser tab and retry.' })
+    return selected
+  }
+
+  /** What a turn's open browser can do (the runtime's `capabilities`): the pilot's tabs, or its own open session's. */
+  runtimeCapabilities(execution: ExecutionContext): BrowserSessionRecord['capabilities'] | undefined {
+    if (this.hostAdmits(execution)) return this.hostCapabilities()
+    const target = execution.source === 'gui' ? this.targetFor(execution) : { backend: 'managed-chromium' as const }
+    return this.sessions.listThreadSessions({ profileId: execution.profileId, threadId: execution.threadId })
+      .find((session) => session.backend === target?.backend && session.runId === execution.runId && session.lifecycle !== 'closed' && session.lifecycle !== 'disconnected')?.capabilities
+  }
+
+  /** What a pilot turn's browser can do (no screenshots there yet). */
+  hostCapabilities(): BrowserSessionRecord['capabilities'] {
+    return browserBackendCapabilities('managed-chromium', false)
+  }
+
+  /**
+   * A bot home's pilot browser as its entry in the bots list names it: the newest open page, its title as a person sees
+   * it and its host alone (never the address). Read from the host's list in memory: it asks the browser nothing.
+   */
+  hostListed(homeThreadId: string): { title: string; site: string; asks?: string } | undefined {
+    const owner = this.hostOwnerOf(homeThreadId)
+    if (!owner || !this.hostTabs) return undefined
+    const tabs = this.hostTabs.inventory({ owner, clientKey: 'bots-list', access: 'read' }).tabs.filter((tab) => tab.status === 'live')
+    const tab = tabs[tabs.length - 1]
+    if (!tab) return undefined
+    // The newest open ask for a person, on any of its pages.
+    const newest = tabs.flatMap((row) => row.asks ?? []).reduce<{ display: string; seq: number } | undefined>((latest, ask) => (!latest || ask.seq > latest.seq ? ask : latest), undefined)
+    let site = ''
+    try { site = /^https?:$/.test(new URL(tab.url).protocol) ? new URL(tab.url).host : '' } catch { site = '' }
+    return { title: tab.title, site, ...(newest ? { asks: newest.display } : {}) }
+  }
+
+  /** One view's adapter for a pilot thread's browser (`ThreadBrowsers`), as pilot client `clientKey`; undefined for every other thread. */
+  hostView(threadId: string, clientKey: string): HostViewSessions | undefined {
+    const owner = this.hostOwnerOf(threadId)
+    return owner && this.hostTabs ? new HostViewSessions(this.hostTabs, owner, this.options.profileId, clientKey) : undefined
+  }
+
+  /**
+   * A run of `threadId` ended (any final status): its pilot grant goes, and so do the thread's main-agent grants kept by
+   * turn (a thread runs one main turn at a time, and its end is told before the next turn starts). Its pages stay open.
+   * Nothing for other browsers.
+   */
+  async runEnded(runId: string, threadId?: string, options: { stopped?: boolean } = {}): Promise<void> {
+    if (!this.hostTabs) return
+    const turns = threadId ? this.hostTurnGrants.get(threadId) : undefined
+    if (threadId) this.hostTurnGrants.delete(threadId)
+    // A Stop of the work ends what it asked of a person; a run that just finished leaves its asks for the person.
+    if (options.stopped) for (const key of [runId, ...(turns ?? [])]) this.hostTabs.cancelAsks(key)
+    await Promise.all([runId, ...(turns ?? [])].map((key) => this.hostTabs!.endRun(key)))
   }
 
   /** Where the managed browser keeps a persistent workspace's profile (its sign-ins and site data). */
@@ -234,6 +361,7 @@ export class MmsBrowserService {
   async dispose(): Promise<void> {
     this.beginShutdown()
     this.views.dispose()
+    await this.hostTabs?.dispose()
     await this.sessions.closeAll()
     const results = await Promise.allSettled([
       this.router.shutdown(),
@@ -255,6 +383,8 @@ export class MmsBrowserService {
     this.assertActive()
     try {
       await this.requestAccess(context.execution, context.signal)
+      // A run of a pilot owner's thread uses the host browser's tabs (its run grant and the turn's policy decide each call).
+      if (this.hostTools && hostGrantKey(context.execution) && this.hostOwnerOf(context.execution.threadId)) return await this.hostTools.invoke(name, args, context)
       const target = this.resolveTarget(context)
       const signal = context.signal
       const invoke = (held?: AbortSignal): Promise<BrowserToolResult> => this.tools.invoke(name, args, { ...context, target, signal: held ? (signal ? AbortSignal.any([signal, held]) : held) : signal })
@@ -437,6 +567,8 @@ export class MmsBrowserService {
     this.assertActive()
     if (context.profileId !== this.options.profileId) throw new BrowserAutomationError({ code: 'profile_mismatch', message: 'Browser context belongs to another profile' })
     if (context.source !== 'gui') return 'already-allowed'
+    // A turn of a host browser pilot thread uses the host's tabs: no window's tab is asked for or waited on.
+    if (this.hostAdmits(context)) return 'already-allowed'
     await this.waitForAttachedTab(context, signal)
     return 'already-allowed'
   }

@@ -988,6 +988,12 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   // a hold is renewed every few seconds and answered with where it is, and each input carries its own number, which the
   // browser applies once (`WatchedBrowser.send`).
   'browser.view.hold': write('thread', ['threadId', 'viewId', 'request'], KEYS, { via: 'domain', durable: false, live: true, required: ['viewId', 'request'] }),
+  // A device's tab operation on the thread's browser (`WatchedBrowserTabRequest`): show or close a tab, or open one, under
+  // the hold's rules. Live and never kept, as a hold is: a retry acts on the tabs as they are then, never replayed.
+  // The device lets the agent go on from its ask on the page it holds (`WatchedBrowserResumeParams`): under that hold, for
+  // that ask, now. Live and never kept: a retry finds the ask answered or gone.
+  'browser.view.resume': write('thread', ['threadId', 'viewId', 'holdId', 'requestId'], KEYS, { via: 'domain', durable: false, live: true, required: ['viewId', 'holdId', 'requestId'] }),
+  'browser.view.tab': write('thread', ['threadId', 'viewId', 'request'], KEYS, { via: 'domain', durable: false, live: true, required: ['viewId', 'request'] }),
   // Version 2: an input in `inputs` may carry `focus` (typing for one focus generation, refused as `focus-changed` once
   // it moved on), and each ack carries `focus` (the kind of field that has the keyboard). A caller sends `focus` only
   // to an owner at version 2 or later.

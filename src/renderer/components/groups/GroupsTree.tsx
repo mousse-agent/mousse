@@ -1,0 +1,134 @@
+import type { KeyboardEvent } from 'react'
+import { ChevronDown, ChevronRight, Hash, Info, Lock, Plus } from '../../lib/icons'
+import { useChatsStore } from '../../stores/chatsStore'
+import { canCreate, orderedChannels, useGroupsStore } from '../../stores/groupsStore'
+import '../../styles/groups.css'
+
+function navigate(event: KeyboardEvent<HTMLElement>) {
+  const button = (event.target as HTMLElement).closest('button')
+  const branch = button?.closest('section')
+  if (!button || !branch) return
+  const toggle = branch.querySelector<HTMLButtonElement>('button[aria-expanded]')!
+  const open = toggle.getAttribute('aria-expanded') === 'true'
+  const buttons = [
+    ...event.currentTarget.querySelectorAll('button:not(:disabled)')
+  ] as HTMLButtonElement[]
+  const index = buttons.indexOf(button)
+  switch (event.key) {
+    case 'ArrowDown':
+      buttons[index + 1]?.focus()
+      break
+    case 'ArrowUp':
+      buttons[index - 1]?.focus()
+      break
+    case 'ArrowLeft':
+      if (button === toggle && open) toggle.click()
+      else toggle.focus()
+      break
+    case 'ArrowRight':
+      if (!open) toggle.click()
+      else branch.querySelector<HTMLButtonElement>('[data-channel]')?.focus()
+      break
+    default:
+      return
+  }
+  event.preventDefault()
+  event.stopPropagation()
+}
+
+export function GroupsTree({ active }: { active: boolean }) {
+  const { groups, expanded, toggle, target, error, online, refresh, chat } = useGroupsStore()
+  const open = useChatsStore((s) => s.openGroup)
+  return (
+    <nav className="groups-tree settings-scope" aria-label="Group channels" onKeyDown={navigate}>
+      {groups.map((group) => {
+        const { groupId, name } = group
+        const unfolded = expanded.has(groupId)
+        const Toggle = unfolded ? ChevronDown : ChevronRight
+        const unread = group.channels.reduce((sum, c) => sum + c.unread, 0)
+        return (
+          <section key={groupId} aria-label={name}>
+            <div className="group-line">
+              <button
+                className="group-link"
+                aria-label={'Group info for ' + name}
+                onClick={() => void open(groupId, undefined, 'group')}
+              >
+                <span className="group-symbol">
+                  <Hash size={16} />
+                </span>
+                <span className="chat-list-name">{name}</span>
+                {!unfolded && unread > 0 && <small aria-label={unread + ' unread'}>{unread}</small>}
+              </button>
+              <button
+                className="settings-icon-btn"
+                title={unfolded ? 'Collapse' : 'Expand'}
+                aria-label={(unfolded ? 'Collapse ' : 'Expand ') + name}
+                aria-expanded={unfolded}
+                onClick={() => toggle(groupId)}
+              >
+                <Toggle size={15} />
+              </button>
+            </div>
+            {unfolded && (
+              <div className="group-branches">
+                {orderedChannels(group).map((c) => {
+                  const selected =
+                    active && target?.groupId === groupId && target.channelId === c.channelId
+                  const Icon = c.isGeneral ? Hash : Lock
+                  return (
+                    <div
+                      className="group-line"
+                      data-selected={selected || undefined}
+                      key={c.channelId}
+                    >
+                      <button
+                        data-channel=""
+                        className="group-link"
+                        aria-label={'Open #' + c.name}
+                        aria-current={selected || undefined}
+                        onClick={() => void open(groupId, c.channelId)}
+                      >
+                        <Icon size={14} />
+                        <span>{c.name}</span>
+                        {c.unread > 0 && (
+                          <small aria-label={c.unread + ' unread'}>{c.unread}</small>
+                        )}
+                      </button>
+                      <button
+                        className="settings-icon-btn group-info-icon"
+                        title="Channel info"
+                        aria-label={'Channel info for ' + c.name}
+                        onClick={() => void open(groupId, c.channelId, 'channel')}
+                      >
+                        <Info size={14} />
+                      </button>
+                    </div>
+                  )
+                })}
+                {!chat && canCreate(group) && (
+                  <button
+                    className="group-link"
+                    disabled={!online}
+                    onClick={() => void open(groupId, undefined, 'create')}
+                  >
+                    <Plus size={14} />
+                    Add channel
+                  </button>
+                )}
+              </div>
+            )}
+          </section>
+        )
+      })}
+      {error && !target && (
+        <p role="alert">
+          {error}{' '}
+          <button className="settings-btn" onClick={() => void refresh()}>
+            Retry
+          </button>
+        </p>
+      )}
+    </nav>
+  )
+}
