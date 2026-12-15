@@ -35,7 +35,7 @@ Harnesses do not scan `moostack/skills/` automatically unless synced into this c
 | Writing, changing, or reviewing tests for a feature or fix | `moostack/skills/test-the-claim/SKILL.md` |
 | Changing how threads are stored, synced, sized, or read (storage, sync, size-limit, perf) | `moostack/skills/check-on-real-data/SKILL.md` |
 | Adding, retiring, or re-tiering models in `src/mms/models/models.json`, or changing `namingProviders` | `moostack/skills/update-model-catalog/SKILL.md` |
-| Posting screenshots or videos to a GitHub PR or issue (never commit them to the repo) | `moostack/skills/gh-attach-images/SKILL.md` |
+| Posting screenshots or videos to a GitHub PR or issue (never commit them to the repo), or publishing a UI or behaviour PR's `verification-report` artifact | `moostack/skills/gh-attach-images/SKILL.md` |
 
 ### Explicit-request only (never auto-trigger)
 
