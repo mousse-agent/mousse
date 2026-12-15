@@ -1,3 +1,4 @@
+import { bounded, displayServerHost } from './groupReview'
 import { useLayoutEffect, useRef, useState } from 'react'
 import type { GroupCreateRequest, ServerCandidate } from '../../../shared/groups'
 import { captureChatSelection, useChatsStore } from '../../stores/chatsStore'
@@ -11,35 +12,6 @@ const failure = (code?: string) =>
   code === 'limit' || code === 'group_limit'
     ? 'Group limit reached'
     : 'Could not create this Group. Try again.'
-
-// Only normalize bracketed IPv6. Preserve explicit ports, including :443,
-// and reject alternate numeric host spellings that the URL parser rewrites.
-function displayServerHost(host: string) {
-  if (typeof host !== 'string' || host.length > 259) return
-  const match = /^(\[[0-9a-f:]+\]|[a-z0-9.-]+)(:[1-9]\d{0,4})?$/i.exec(host)
-  if (!match) return
-  try {
-    const { hostname } = new URL('https://' + host)
-    if (host.startsWith('[')) return hostname + (match[2] ?? '')
-    return hostname === match[1].toLowerCase() ? host : undefined
-  } catch {
-    return
-  }
-}
-
-async function bounded<T>(reply: Promise<T>) {
-  let timer: ReturnType<typeof setTimeout> | undefined
-  try {
-    return await Promise.race([
-      reply,
-      new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error()), 10000)
-      })
-    ])
-  } finally {
-    clearTimeout(timer)
-  }
-}
 
 export function useGroupCreation(session: CreationSession, close: () => void) {
   const { port } = session
@@ -214,7 +186,7 @@ export function useGroupCreation(session: CreationSession, close: () => void) {
     const opened = await bounded(
       useChatsStore
         .getState()
-        .openCreatedGroup(result.groupId, result.channelId, () => verifying && active())
+        .openGroupReceipt(result.groupId, result.channelId, () => verifying && active())
     ).finally(() => {
       verifying = false
     })

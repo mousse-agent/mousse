@@ -61,6 +61,7 @@ type Method<Input, Output> = (input: Input) => Promise<Output>
  */
 export interface GroupsAdapter {
   creation?: GroupCreationAdapter
+  join?: GroupJoinAdapter
   'groups.invite'?: Method<InviteRequest, InviteResult>
   online(): boolean
   subscribe(invalidate: () => void): () => void
@@ -105,6 +106,49 @@ export type CreationResult =
   | { state: 'failed'; errorCode?: string }
 
 type CreationOperation = { operationId: string }
+
+export type JoinPreview = Readonly<
+  {
+    candidateId: string
+    expires: number
+  } & ({ kind: 'managed' } | { kind: 'standalone'; host: string; fingerprint: string })
+>
+
+export type GroupJoinRequest = Readonly<Operation & { candidateId: string; displayName: string }>
+type JoinBinding = { operationId: string; candidateId: string }
+export type JoinResult = JoinBinding &
+  (
+    | { state: 'joined' | 'existing'; groupId: string; memberId: string; channelId?: string }
+    | { state: 'pending'; comparison: string; expires: number }
+    | { state: 'retry' | 'cancelled' }
+    | { state: 'failed'; errorCode: string }
+  )
+
+/**
+ * Optional applicant capability. Connect consumes a protected input and parses
+ * only a member invitation, locally. No resolution, trust changes or contact
+ * until confirm. Bind the opaque candidate to the complete reviewed destination
+ * and Group. Never redirect. Sign-in is only for the configured managed route.
+ * The adapter owns key proofs, receipt verification and the operation journal.
+ * Status and cancellation are scoped to that same applicant and candidate.
+ */
+export interface GroupJoinAdapter {
+  // Rotate and reconnect when the account, trust or authenticated session changes.
+  readonly recoveryScope: string
+  protectInput(value: string): string
+  'groups.connect': Method<
+    { intent: 'join'; locator: 'invitation'; operationId: string; codeHandle: string },
+    JoinPreview
+  >
+  'groups.confirm': Method<
+    JoinBinding & ({ decision: 'connect' } | { decision: 'sign_in'; codeHandle?: string }),
+    JoinBinding & Prepared
+  >
+  'groups.join': Method<GroupJoinRequest, JoinResult>
+  'groups.status': Method<JoinBinding, JoinResult>
+  'groups.cancel': Method<{ operationId: string }, { state: 'cancelled'; operationId: string }>
+}
+
 type Prepared = { state: 'ready' } | { state: 'sign_in' } | { state: 'failed'; errorCode?: string }
 
 /**

@@ -5,6 +5,8 @@ import type {
   GroupsAdapter,
   GroupSummary,
   GroupCreationAdapter,
+  GroupJoinAdapter,
+  GroupJoinRequest,
   GroupCreateRequest,
   InviteRequest,
   InviteResult
@@ -207,7 +209,22 @@ const canInvite = (group: GroupSummary) =>
   group.role === 'admin' ||
   (group.role === 'member' && group.membersCanInvite === true)
 
+export type JoinSession = {
+  port: GroupJoinAdapter
+  current(): boolean
+  online(): boolean
+}
+export type PendingJoin = Readonly<{
+  request: GroupJoinRequest
+  expires: number
+  comparison?: string
+  retry?: boolean
+  retryAt?: number
+}>
+
 interface GroupsState {
+  join: JoinSession | null
+  pendingJoin: PendingJoin | null
   invitationOps: ReadonlyMap<string, InviteOperation>
   invitations: {
     allowed(view: GroupView): boolean
@@ -215,10 +232,11 @@ interface GroupsState {
   } | null
   creation: CreationSession | null
   pendingCreation: { request: GroupCreateRequest; host?: string } | null
-  openCreated(
+  openReceipt(
     groupId: string,
     channelId: string | undefined,
-    current: () => boolean
+    current: () => boolean,
+    joinedMemberId?: string
   ): Promise<boolean>
   profile: string | null
   connected: boolean
@@ -241,6 +259,8 @@ interface GroupsState {
 }
 
 const initial = {
+  join: null,
+  pendingJoin: null,
   invitationOps: new Map<string, InviteOperation>(),
   invitations: null,
   creation: null,
@@ -457,8 +477,23 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
         previous.scope === creation.scope
           ? get().pendingCreation
           : null
+      // Check the previous attachment before clear() retires its callbacks.
+      // current() compares the applicant and its captured trust scope, even
+      // when the adapter rotates that scope in place.
+      const pendingJoin = port === api && get().join?.current() ? get().pendingJoin : null
       clear()
       const owner = session
+      const applicant = port?.join
+      const scope = applicant?.recoveryScope
+      const join =
+        port && applicant && scope
+          ? {
+              port: applicant,
+              current: () =>
+                owner === session && port.join === applicant && applicant.recoveryScope === scope,
+              online: () => port.online()
+            }
+          : null
       const invite = port?.['groups.invite']
       const allowed = (view: GroupView) => {
         const { group } = view
@@ -479,6 +514,8 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
       set({
         ...initial,
         connected: !!port,
+        join,
+        pendingJoin,
         invitations: invite
           ? {
               allowed,
@@ -506,6 +543,8 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
     },
     async refresh() {
       if (!api) return
+      const { join } = get()
+      if (join && !join.current()) set({ join: null, pendingJoin: null })
       const online = api.online()
       if (pendingTarget && !online) {
         // A second disconnect can race a still-pending restoration.
@@ -530,7 +569,7 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
     toggle(id) {
       expand(id, !get().expanded.has(id))
     },
-    async openCreated(groupId, channelId, current) {
+    async openReceipt(groupId, channelId, current, joinedMemberId) {
       const port = api
       if (!port || !current() || !groupId) return false
       const token = read
@@ -541,7 +580,9 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
       const general = group?.channels.find((c) => c.isGeneral)
       if (
         !group ||
-        group.role !== 'owner' ||
+        (joinedMemberId === undefined
+          ? group.role !== 'owner'
+          : !joinedMemberId || group.myMemberId !== joinedMemberId) ||
         !general ||
         (channelId !== undefined && channelId !== general.channelId)
       )
