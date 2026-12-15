@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- A bot's side panel is now the same panel as a thread's, with the same tabs, + menu and resizing; hiding its browser preview no longer closes the page.
 - Files you choose for a page's upload go only to that upload: if the page asks again meanwhile, you're asked to choose again.
 - In a narrow bot chat, the buttons under the message box stay on the right.
 - Opening a running thread no longer leaves you scrolled into blank space below its latest reply.

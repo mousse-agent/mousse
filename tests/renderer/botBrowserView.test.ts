@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 /** The docked bot browser preview and the full browser view use the same live pictures. */
-import { act, createElement, useRef } from 'react'
+import { Fragment, act, createElement, useRef } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { BotBrowserFrameEvent, BotBrowserView, BotsBrowserApi, BotsBrowserMethod } from '../../src/shared/bots/personal/browser'
@@ -22,10 +22,14 @@ vi.mock('../../src/renderer/components/editors/MarkdownPreview', async () => {
 })
 
 const { ChatWorkspace } = await import('../../src/renderer/components/chats/ChatWorkspace')
+const { BotPanelSlot } = await import('../../src/renderer/components/bots/BotPanelSlot')
+/** The chat and the app panel's slot its bot's tabs draw into, as `MainViewPanel` mounts it. */
+const chatWithPanel = () => createElement(Fragment, null, createElement(ChatWorkspace), createElement(BotPanelSlot))
 const { useChatsStore } = await import('../../src/renderer/stores/chatsStore')
 const { setBotsClient, useBotsStore } = await import('../../src/renderer/stores/botsStore')
 const { setBotBrowserTransport, useBotBrowserStore, useBotBrowserWatch, BOT_BROWSER_FRAME_MS, STOP_GRACE_MS } = await import('../../src/renderer/stores/botBrowserStore')
 const { useAppStore } = await import('../../src/renderer/stores/appStore')
+const { usePanelTargetStore } = await import('../../src/renderer/stores/panelTargetStore')
 const { BrowserPanelDock } = await import('../../src/renderer/components/BrowserDock')
 const { useBrowserDock } = await import('../../src/renderer/lib/browserDock')
 
@@ -93,7 +97,7 @@ const holdOps = () => calls.filter(([method]) => method === 'bots.browser.hold')
 async function open() {
   fake.bots = [{ ...noobesh, chat: { activationId: 'act1' } }]
   await act(async () => useChatsStore.getState().activate('p1'))
-  await act(async () => root.render(createElement(ChatWorkspace)))
+  await act(async () => root.render(chatWithPanel()))
   await act(async () => useChatsStore.getState().openBot(noobesh.id))
   await act(async () => {})
 }
@@ -144,6 +148,8 @@ beforeEach(() => {
   document.body.append(host)
   root = createRoot(host)
 })
+
+afterEach(async () => { (await import('../../src/renderer/components/bots/BotSidePanel')).forgetBotSides(); usePanelTargetStore.setState(usePanelTargetStore.getInitialState()) })
 
 afterEach(() => {
   act(() => root.unmount())
@@ -223,7 +229,7 @@ describe('the bot browser preview', () => {
     const width = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(600)
     const height = vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(400)
     try {
-      await act(async () => root.render(createElement(ChatWorkspace)))
+      await act(async () => root.render(chatWithPanel()))
       expect([preview().style.left, preview().style.top]).toEqual(['40px', '50px'])
     } finally {
       width.mockRestore()
@@ -270,13 +276,13 @@ describe('the bot browser preview', () => {
     expect(button('Show browser preview')).toBeUndefined()
   })
 
-  it('dismisses to a chip, reopens, and removes both when the browser closes', async () => {
+  it('dismisses to a chip, reopens, and removes both while the browser is closed', async () => {
     await open()
     await click(button('Dismiss browser preview'))
     expect(button("Expand Noobesh's browser")).toBeUndefined()
     expect(button('Show browser preview')?.textContent).toBe('Browser')
     await act(async () => root.render(null))
-    await act(async () => root.render(createElement(ChatWorkspace)))
+    await act(async () => root.render(chatWithPanel()))
     expect(button('Show browser preview')?.textContent).toBe('Browser')
     await click(button('Show browser preview'))
     expect(button('Dismiss browser preview')).toBeDefined()
@@ -288,29 +294,24 @@ describe('the bot browser preview', () => {
     await act(async () => { await useBotBrowserStore.getState().load(noobesh.id, false) })
     expect(button('Show browser preview')).toBeUndefined()
     expect(button("Expand Noobesh's browser")).toBeUndefined()
-    // Opened again, it shows by itself.
+    // Opened again, the dismissal still holds on this desktop until the side panel opens and closes.
     browser = { ...browser, open: true }
     await act(async () => { await useBotBrowserStore.getState().load(noobesh.id, false) })
-    expect(button('Dismiss browser preview')).toBeDefined()
+    expect(button('Show browser preview')?.textContent).toBe('Browser')
   })
 
-  it('dismissing the preview closes the tab it shows: the preview and the side panel\'s tab are one browser', async () => {
+  it('dismissing the preview only hides it on this desktop: no tab closes, and opening the side panel\'s browser ends the dismissal', async () => {
     browser = { ...browser, tabId: 'tab_gmail' }
     await open()
     await click(button('Dismiss browser preview'))
-    expect(calls.filter(([method]) => method === 'bots.browser.tab').map(([, params]) => params.request)).toEqual([{ op: 'close', tabId: 'tab_gmail' }])
+    expect(calls.filter(([method]) => method === 'bots.browser.tab')).toEqual([])
     expect(button("Expand Noobesh's browser")).toBeUndefined()
-    expect(button('Show browser preview')).toBeUndefined()
-  })
-
-  it('a dismissal whose close is refused is never silent: the browser shows with one line saying why', async () => {
-    browser = { ...browser, tabId: 'tab_gmail' }
-    refuseTabClose = new Error('That tab has closed.')
-    await open()
-    await click(button('Dismiss browser preview'))
-    expect(useBotBrowserStore.getState().pane).toBe('noobesh')
-    expect(paneLine().textContent).toContain('That tab has closed.')
-    expect(host.querySelector('.composer-notice.is-error, [role=alert]')).toBeNull()
+    expect(button('Show browser preview')?.textContent).toBe('Browser')
+    // Open, then collapse: the preview follows the page again.
+    await act(async () => useBotBrowserStore.getState().openPane('noobesh'))
+    await act(async () => useBotBrowserStore.getState().closePane())
+    expect(button('Dismiss browser preview')).toBeDefined()
+    expect(calls.filter(([method]) => method === 'bots.browser.tab')).toEqual([])
   })
 
   it('shows the page that work left open after the work ended', async () => {
@@ -319,7 +320,7 @@ describe('the bot browser preview', () => {
     browser = { ...browser, activations: ['work1'], activationId: 'work1' }
     fake.bots = [noobesh]
     await act(async () => useChatsStore.getState().activate('p1'))
-    await act(async () => root.render(createElement(ChatWorkspace)))
+    await act(async () => root.render(chatWithPanel()))
     await act(async () => useChatsStore.getState().openBot(noobesh.id))
     await act(async () => {})
     expect(host.querySelector('.browser-preview figcaption')?.textContent).toContain('Statements')
@@ -332,7 +333,7 @@ describe('the bot browser preview', () => {
     browser = { open: true, control: 'bot', activations: ['work1'], activationId: 'work1' }
     fake.bots = [noobesh]
     await act(async () => useChatsStore.getState().activate('p1'))
-    await act(async () => root.render(createElement(ChatWorkspace)))
+    await act(async () => root.render(chatWithPanel()))
     await act(async () => useChatsStore.getState().openBot(noobesh.id))
     await act(async () => {})
     expect(watches()).toEqual([expect.objectContaining({ botId: 'noobesh', width: 480, fps: 5 })])
@@ -563,7 +564,7 @@ describe('a bot of this computer, in its in-app tabs', () => {
     fake.bots = [{ ...noobesh, homeThreadId: HOME, chat: { activationId: 'act1' }, ...over }]
     await act(async () => useChatsStore.getState().activate('p1'))
     // The workspace as App.tsx lays it out: the chat, and the one Browser panel docked over the place that shows it.
-    await act(async () => root.render(createElement('div', { className: 'app-workspace' }, createElement(ChatWorkspace), createElement(BrowserPanelDock))))
+    await act(async () => root.render(createElement('div', { className: 'app-workspace' }, chatWithPanel(), createElement(BrowserPanelDock))))
     await act(async () => useChatsStore.getState().openBot(noobesh.id))
     await act(async () => {})
   }
@@ -651,20 +652,19 @@ describe('a bot of this computer, in its in-app tabs', () => {
     expect(slot()).not.toBeNull()
   })
 
-  it('its browser coming into use never takes the place of a picker the owner just added beside other tabs', async () => {
+  it('its browser coming into use joins the strip without taking the front from the tab the owner is on', async () => {
     browser = { open: false, control: 'bot', activations: [] }
     await openNative()
     await click(button('Show side panel'))
     await click([...host.querySelectorAll<HTMLElement>('.bot-side li button, .bot-side li [role=button]')].find((entry) => entry.textContent?.includes('Files')))
-    await click(button('New tab'))
-    expect(current()).toBe('New tab')
+    expect(current()).toBe('Files')
     browser = { open: true, control: 'bot', activations: ['work1'], activationId: 'work1' }
     await act(async () => {
       runTab('Filters')
       useBotBrowserStore.setState((state) => ({ views: { ...state.views, noobesh: browser } }))
     })
-    expect(stripNames()).toEqual(['Files', 'New tab', 'Filters'])
-    expect(current()).toBe('New tab')
+    expect(stripNames()).toEqual(['Files', 'Filters'])
+    expect(current()).toBe('Files')
   })
 
   it('a bot that started threads shows its own browser inside its side panel too', async () => {
@@ -751,16 +751,15 @@ describe('the split view', () => {
     await settle()
     expect(holdOps()).toEqual(['take', 'release', 'take'])
     expect(sentInputs().slice(before).map((sent) => sent.input)).toEqual([{ kind: 'scroll', x: 640, y: 180, deltaX: 0, deltaY: 200 }])
-    // Full screen: the side panel takes the chat pane's place at no width of its own; leaving it puts the panel back.
+    // Full screen: the app panel takes the chat's place (it tells the panel target); leaving it puts the panel back.
     // The browser stays the owner's throughout.
-    const slide = host.querySelector<HTMLElement>('.bot-side-slide')!
-    const width = slide.querySelector<HTMLElement>('.bot-side')!.style.width
+    const side = host.querySelector<HTMLElement>('.bot-side')!
     await click(button('Full screen'))
-    expect(slide.classList.contains('is-fullscreen')).toBe(true)
-    expect(slide.querySelector<HTMLElement>('.bot-side')!.style.width).toBe('')
+    expect(side.classList.contains('is-fullscreen')).toBe(true)
+    expect(usePanelTargetStore.getState().bot).toMatchObject({ botId: 'noobesh', open: true, fullScreen: true })
     await click(button('Exit full screen'))
-    expect(slide.classList.contains('is-fullscreen')).toBe(false)
-    expect(slide.querySelector<HTMLElement>('.bot-side')!.style.width).toBe(width)
+    expect(side.classList.contains('is-fullscreen')).toBe(false)
+    expect(usePanelTargetStore.getState().bot?.fullScreen).toBe(false)
     expect(useBotBrowserStore.getState().holds.noobesh).toBeDefined()
     // Closing the view gives the browser back.
     await click(button('Close the browser view'))
@@ -1519,29 +1518,6 @@ describe('the app\'s zoom keys', () => {
   })
 })
 
-describe('the side panel\'s width', () => {
-  it('widens past half the window, as far as the chat keeps 240 px beside it', async () => {
-    fake.chats.noobesh = [message(1, { text: 'Here it is.', activationId: 'act1' })]
-    await open()
-    await click(button('Expand Noobesh\'s browser'))
-    const panel = host.querySelector<HTMLElement>('.bot-side')!
-    const row = host.querySelector<HTMLElement>('.bot-side-slide')!.parentElement!
-    row.getBoundingClientRect = () => ({ left: 0, top: 0, width: 1600, height: 900, right: 1600, bottom: 900, x: 0, y: 0, toJSON: () => ({}) })
-    const handle = host.querySelector<HTMLElement>('[role="separator"][aria-label="Resize side panel"]')!
-    const widen = async (times: number) => {
-      for (let index = 0; index < times; index += 1) {
-        await act(async () => { handle.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true })) })
-      }
-    }
-    // From 380 to 1100: over 720 (the old cap) and over half of 1600.
-    await widen(45)
-    expect(panel.style.width).toBe('1100px')
-    // Never past the chat's 240.
-    await widen(30)
-    expect(panel.style.width).toBe('1360px')
-  })
-})
-
 describe('the chat while pictures arrive', () => {
   it('a new picture re-renders only the picture: the chat, which keeps the browser\'s state, stays still', async () => {
     const { useBotBrowser } = await import('../../src/renderer/stores/botBrowserStore')
@@ -1577,13 +1553,16 @@ describe('the browser of a bot on another computer', () => {
     fake.bots = [helper]
     fake.chats[helper.id] = [message(1, { text: 'Here it is.', activationId: 'act1' })]
     await act(async () => useChatsStore.getState().activate('p1'))
-    await act(async () => root.render(createElement(ChatWorkspace)))
+    await act(async () => root.render(chatWithPanel()))
     await act(async () => useChatsStore.getState().openBot(helper.id))
     await act(async () => {})
     if (lives.offline) {
       expect(button("Expand Art helper's browser")).toBeUndefined()
-      await click(button('Show side panel'))
-      await click(button('Browser'))
+      // Its panel comes back as it was left in this profile; a first visit opens it on Browser.
+      if (button('Show side panel')) {
+        await click(button('Show side panel'))
+        await click(button('Browser'))
+      }
     } else {
       await click(button("Expand Art helper's browser"))
     }
@@ -1595,7 +1574,7 @@ describe('the browser of a bot on another computer', () => {
     fake.bots = [helper]
     fake.chats[helper.id] = [message(1, { text: 'Here it is.', activationId: 'act1' })]
     await act(async () => useChatsStore.getState().activate('p1'))
-    await act(async () => root.render(createElement(ChatWorkspace)))
+    await act(async () => root.render(chatWithPanel()))
     await act(async () => useChatsStore.getState().openBot(helper.id))
     await act(async () => {})
     const caption = host.querySelector('.browser-preview figcaption')!

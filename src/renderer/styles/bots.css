@@ -689,25 +689,11 @@ html[data-theme][data-software-rendering='true'] .app .bot-chat-pane::after { pa
   box-shadow: inset 0 1px 0 var(--specular-top), inset 0 0 0 1px var(--specular-mid); }
 html[data-theme='high-contrast'][data-software-rendering='true'] .app .bot-chat-pane::after { box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.4); }
 
-/* The side panel (BotSidePanel) slides in from the right edge as it fades in, and out as it fades out; the chat pane
-   gives it room as its frame opens to the panel's own width. The panel stays at its width, pinned to the right, and is
-   clipped only while it moves. Its strip is the app panel's (.main-view-tabs): filled tabs, no lines. */
-.bot-side-slide { display: flex; justify-content: flex-end; flex: none; min-width: 0; min-height: 0; width: 0; overflow: clip; interpolate-size: allow-keywords; transition: width var(--ui-dur-slow) cubic-bezier(0.22, 1, 0.36, 1); }
-.bot-side-slide.is-open { width: auto; }
-.bot-side-slide.is-settled { overflow: visible; }
-.bot-side-slide > .bot-side { opacity: 0; transform: translateX(24px); transition: opacity var(--ui-dur-slow) ease, transform var(--ui-dur-slow) cubic-bezier(0.22, 1, 0.36, 1); }
-.bot-side-slide.is-open > .bot-side { opacity: 1; transform: none; }
-/* Also a `main-area`: its tab strip narrows as a thread's panel strip does (names cut shorter, tabs shrink), so + stays in view. */
-.bot-side { position: relative; box-sizing: border-box; display: flex; flex-direction: column; flex-shrink: 0; min-width: 0; min-height: 0; padding: 0 8px 8px 0; container-type: inline-size; container-name: bot-side main-area; }
-/* However wide it was dragged, the chat keeps 240px beside it when the window narrows (MIN_CHAT_WIDTH); full screen is the whole pane. */
-.bot-side-slide:not(.is-fullscreen) { max-width: calc(100% - 240px); }
-.bot-side-slide:not(.is-fullscreen) > .bot-side { max-width: 100%; }
+/* A bot's tabs in the app panel (BotSidePanel, drawn into MainViewPanel's slot): the panel area opens, closes and
+   resizes as for a thread. Its strip is the app panel's (.main-view-tabs): filled tabs, no lines. */
+.bot-side { position: relative; box-sizing: border-box; display: flex; flex-direction: column; flex: 1 1 0; min-width: 0; min-height: 0; container-type: inline-size; container-name: bot-side; }
 /* A narrow panel shows its tabs' icons only (their names stay in the tooltips). */
 @container bot-side (max-width: 340px) { .bot-side-tabs .main-view-tab-label { display: none; } }
-.bot-side-resize { right: auto; left: -4px; }
-.bot-side-header { flex: none; gap: var(--space-8); min-width: 0; padding: 8px 0 8px 4px; }
-.bot-side-close { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 28px; height: 28px; border-radius: var(--ui-row-radius); color: var(--text-secondary); }
-.bot-side-close:hover { background: var(--ui-hover); color: var(--text-primary); }
 /* Each view fades in and slides from the side of the tab picked. */
 .bot-side-view { display: flex; flex-direction: column; flex: 1 1 0; min-width: 0; min-height: 0; overflow: hidden; border-radius: var(--pane-radius, 12px); }
 .bot-side-view.from-right { animation: bot-side-from-right var(--ui-dur-slow) cubic-bezier(0.22, 1, 0.36, 1) backwards; }
@@ -715,7 +701,6 @@ html[data-theme='high-contrast'][data-software-rendering='true'] .app .bot-chat-
 @keyframes bot-side-from-right { from { opacity: 0; transform: translateX(12px); } }
 @keyframes bot-side-from-left { from { opacity: 0; transform: translateX(-12px); } }
 @media (prefers-reduced-motion: reduce) {
-  .bot-side-slide, .bot-side-slide > .bot-side { transition: none; }
   .bot-side-view.from-right, .bot-side-view.from-left { animation: none; }
 }
 /* The views fill the panel, with no lines of their own. */
