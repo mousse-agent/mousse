@@ -11,7 +11,7 @@ import { openSettingsSection } from '../../lib/settingsNavigation'
 import { sidebarProfileShown } from '../../lib/railPages'
 import { runWithToast } from '../../lib/actionToast'
 import { planLine } from '../netEngine/plusRows'
-import { openPlusDashboard, plusAccountName, signOutOfPlus, startPlusSignIn, usePlusAccount } from '../netEngine/usePlusAccount'
+import { openPlusDashboard, plusAccountName, signOutOfPlus, startPlusSignIn, usePlusAccount, signInTurningNetworkingOn } from '../netEngine/usePlusAccount'
 import { PlusAvatar } from './PlusAvatar'
 import { showToast } from '../ui/Toast'
 import { ProfileEditDialog, type ProfileEditMode, type ProfileEditValues } from './ProfileEditDialog'
@@ -53,7 +53,8 @@ export function ProfileSwitcher({ onSwitched, variant = 'sidebar' }: ProfileSwit
   const profileId = useAppStore((state) => state.profileId)
   // The sidebar footer doubles as the account control: Mousse Plus, when this build has it.
   const plusAccount = usePlusAccount()
-  const withPlus = plusAccount.available
+  // With networking off on a fresh install, Sign in shows too: it turns networking on first.
+  const withPlus = plusAccount.available || plusAccount.offline
   const withAccount = withPlus
   const plusLinked = withPlus && !!plusAccount.plus?.linked
   // A sign-in stops waiting at its code's expiry, as in Settings, without waiting for the helper to say so.
@@ -357,7 +358,7 @@ export function ProfileSwitcher({ onSwitched, variant = 'sidebar' }: ProfileSwit
   const plusSignIn = async () => {
     // Devices shows how the sign-in goes: Finish in your browser, Paste code, or an older Plus's code.
     openAccount()
-    await runWithToast('sign in to Mousse ID', startPlusSignIn)
+    await runWithToast('sign in to Mousse ID', plusAccount.offline ? signInTurningNetworkingOn : startPlusSignIn)
     plusAccount.read()
   }
   const plusSignOut = async () => {

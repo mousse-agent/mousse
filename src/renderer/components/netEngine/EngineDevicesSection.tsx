@@ -42,8 +42,8 @@ import { AccessPanel, showsLevel } from './AccessPanel'
 import { aboutLine, DevicesPane, PLATFORM_WORDS, type PaneEntry, type PaneNeed, type PaneStatus } from './DevicesPane'
 import { AllowPrompt } from './AllowPrompt'
 import { EngineAccountPhonesGroup } from './EngineAccountPhonesGroup'
-import { EnginePlusGroup } from './EnginePlusGroup'
-import { openPlusDashboard } from './usePlusAccount'
+import { EnginePlusGroup, EnginePlusOffGroup } from './EnginePlusGroup'
+import { openPlusDashboard, plusWhenOn } from './usePlusAccount'
 import { ActiveInvites } from './ActiveInvites'
 import { LetDeviceInDialog } from './LetDeviceInDialog'
 import { UseComputerDialog } from './UseComputerDialog'
@@ -1060,6 +1060,7 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
   return (
     <>
       {plusFirst && <EnginePlusGroup status={status} read={read} />}
+      {plusWhenOn(status) && <EnginePlusOffGroup read={read} />}
       {plusFirst && <EngineAccountPhonesGroup status={status} read={read} />}
       {lapsedNote}
 
