@@ -1,0 +1,210 @@
+/**
+ * Allow for phones on the Mousse ID account, on the daemon side (account trust §15): the helper's `approval` of kind
+ * `account` becomes a card in `netEngine.status`'s `approvals`; Allow, Not now and Block go out as `approval.answer`
+ * with the role of the level picked; `approval.ended` takes the card away; `account.pending` lists waiting phones,
+ * whose card Allow… shows again; `account.auto_allow` is the setting. The helper is stubbed at its app channel; the
+ * shapes are the helper's at mousse-net 5619268 (`plus/account.rs`, `app/engine_ops.rs`, `app/pairing.rs`).
+ */
+import { describe, expect, it } from 'vitest'
+import { accessPreset } from '../../src/shared/net/accessPresets'
+import { NetError } from '../../src/shared/net'
+import { EngineAccount, type AccountPort } from '../../src/mms/netEngine/account'
+import { roleForLevel } from '../../src/mms/netEngine/roles'
+import { registerNetEngineMethods } from '../../src/mms/netEngine/registerMethods'
+import type { EngineHelper } from '../../src/mms/netEngine/helper/connections'
+import type { DomainHandlerRegistry } from '../../src/mms/protocol/domainRegistry'
+
+type Json = Record<string, unknown>
+type Reply = Json | Error | ((fields: Json) => Json | Error)
+
+const ID = 'aa'.repeat(32)
+const REQUEST = `account-${ID}-${'bb'.repeat(16)}`
+const CARD = {
+  kind: 'account',
+  request: REQUEST,
+  identity: ID,
+  device: 'a1b2c3d4e5f6',
+  name: 'Android',
+  platform: 'android',
+  endpoint: 'bb'.repeat(16),
+  since: 1_800_000_000
+}
+const ACTIVE = { state: 'active', account: 'ab', epoch: 1, sequence: 1, notAfter: 1_900_000_000_000, autoAllow: null }
+const MEMBER = { identity: ID, kind: 'client', platform: 'android', endpoint: 'bb'.repeat(16) }
+const helperError = (code: string) => new NetError('bad_request', code, { details: { helper: code } })
+
+/** The helper's side: replies per op, every request with its fields, and events the test sends. */
+function helper(replies: Record<string, Reply>) {
+  const requests: Array<[string, Json]> = []
+  const listeners = new Set<(event: Json) => void>()
+  const stub = {
+    request: async (op: string, fields: Json = {}) => {
+      requests.push([op, fields])
+      const entry = replies[op]
+      const reply = typeof entry === 'function' ? entry(fields) : entry
+      if (reply instanceof Error) throw reply
+      return reply ?? {}
+    },
+    onEvent: (listener: (event: Json) => void) => {
+      listeners.add(listener)
+      return () => listeners.delete(listener)
+    },
+    features: () => ['account-access']
+  }
+  return {
+    stub: stub as unknown as EngineHelper,
+    sent: (op: string) => requests.filter(([name]) => name === op).map(([, fields]) => fields),
+    emit: (event: Json) => {
+      for (const listener of listeners) listener(event)
+    }
+  }
+}
+
+const settle = async () => {
+  for (let i = 0; i < 6; i++) await new Promise((resolve) => setTimeout(resolve, 0))
+}
+
+/** An account module over a helper with one phone on the account, and the port's calls in order. */
+async function setup(replies: Record<string, Reply> = {}, waiting: Json[] = []) {
+  const calls: string[] = []
+  const port: AccountPort = {
+    role: (access) => roleForLevel({ ...(access ?? accessPreset('work').fields), blocked: false }),
+    saveLevel: (identity, access) => calls.push(`saveLevel ${identity.slice(0, 4)} ${roleForLevel({ ...access, blocked: false })}`),
+    allowed: () => calls.push('allowed')
+  }
+  const h = helper({
+    'account.status': ACTIVE,
+    'account.devices': { members: [MEMBER] },
+    'account.pending': () => ({ pending: waiting }),
+    'grants.list': { grants: [] },
+    'approval.answer': (fields) => {
+      calls.push(`answer ${JSON.stringify(fields)}`)
+      return {}
+    },
+    ...replies
+  })
+  const account = new EngineAccount(() => undefined)
+  account.connect(port)
+  account.attach(h.stub)
+  await settle()
+  return { account, h, calls }
+}
+
+describe('the card', () => {
+  it('shows for the approval event of kind account, with the fields the card needs', async () => {
+    const { account, h } = await setup()
+    expect(account.approvals()).toEqual([])
+    h.emit({ ev: 'approval', ...CARD })
+    expect(account.approvals()).toEqual([CARD])
+  })
+
+  it.each(['allowed', 'denied', 'not_now', 'left'])('goes on approval.ended %s', async (reason) => {
+    const { account, h } = await setup()
+    h.emit({ ev: 'approval', ...CARD })
+    h.emit({ ev: 'approval.ended', kind: 'account', request: REQUEST, reason })
+    expect(account.approvals()).toEqual([])
+  })
+})
+
+describe('the answers', () => {
+  it('Allow saves the level, then sends the role it gives, and writes the row', async () => {
+    const { account, h, calls } = await setup()
+    h.emit({ ev: 'approval', ...CARD })
+    await account.answer(REQUEST, 'allow', accessPreset('full').fields)
+    expect(calls).toEqual([
+      `saveLevel aaaa owner`,
+      `answer ${JSON.stringify({ request: REQUEST, yes: true, role: 'owner' })}`,
+      'allowed'
+    ])
+    expect(account.approvals()).toEqual([])
+  })
+
+  it.each([
+    ['not_now', { request: REQUEST, yes: false }],
+    ['block', { request: REQUEST, yes: false, deny: true }]
+  ] as const)('%s sends %j and saves no level', async (choice, fields) => {
+    const { account, h, calls } = await setup()
+    h.emit({ ev: 'approval', ...CARD })
+    await account.answer(REQUEST, choice)
+    expect(calls).toEqual([`answer ${JSON.stringify(fields)}`])
+  })
+
+  it.each([
+    ['stale', 'This phone signed in again. Answer its newer request.', false],
+    ['no_request', "This phone isn't waiting anymore.", false],
+    ['store_failed', "Done, but this computer couldn't save it. It may ask again after a restart.", false],
+    ['bad_request', "That answer didn't go through. Try again.", true]
+  ])('%s reads "%s"', async (code, words, cardStays) => {
+    const { account, h } = await setup({ 'approval.answer': helperError(code) })
+    h.emit({ ev: 'approval', ...CARD })
+    await expect(account.answer(REQUEST, 'allow', accessPreset('work').fields)).rejects.toMatchObject({
+      message: words,
+      details: { reason: code }
+    })
+    expect(account.approvals().length).toBe(cardStays ? 1 : 0)
+  })
+})
+
+describe('waiting phones and their level', () => {
+  it('a waiting phone shows Waiting with its request; Allow… shows its card again', async () => {
+    const { account, h } = await setup({}, [CARD])
+    // A start shows the card of every phone still waiting.
+    expect(account.approvals()).toEqual([CARD])
+    h.emit({ ev: 'approval.ended', kind: 'account', request: REQUEST, reason: 'not_now' })
+    await settle()
+    expect(account.approvals()).toEqual([])
+    expect(account.view().account?.phones[0]).toMatchObject({ id: ID, waiting: REQUEST })
+    account.reopen(REQUEST)
+    expect(account.approvals()).toEqual([CARD])
+  })
+
+  it('an allowed phone shows the level its grant role gives', async () => {
+    const { account } = await setup({ 'grants.list': { grants: [{ identity: ID, source: 'account', role: 'view' }] } })
+    expect(account.view().account?.phones[0]).toMatchObject({ id: ID, level: 'view' })
+    expect(account.view().account?.phones[0]).not.toHaveProperty('waiting')
+  })
+})
+
+describe('auto-allow', () => {
+  it('is off (null) by default, and on with the role of the level picked', async () => {
+    const { account, h } = await setup({ 'account.auto_allow': (fields) => ({ autoAllow: fields.role }) })
+    expect(account.view().account?.autoAllow).toBeNull()
+    await account.setAutoAllow(accessPreset('view').fields)
+    expect(h.sent('account.auto_allow')).toEqual([{ role: 'view' }])
+    expect(account.view().account?.autoAllow).toBe('view')
+    await account.setAutoAllow(null)
+    expect(h.sent('account.auto_allow').at(-1)).toEqual({ role: null })
+    expect(account.view().account?.autoAllow).toBeNull()
+  })
+
+  it('account_off hides the setting and says so', async () => {
+    const { account } = await setup({ 'account.auto_allow': helperError('account_off') })
+    await expect(account.setAutoAllow(accessPreset('work').fields)).rejects.toThrow(
+      'Phones on your Mousse ID account are off on this computer.'
+    )
+    expect(account.view().account).not.toHaveProperty('autoAllow')
+  })
+
+  it('a helper that does not say autoAllow shows no setting', async () => {
+    const { account } = await setup({ 'account.status': { state: 'active' } })
+    expect(account.view().account).not.toHaveProperty('autoAllow')
+  })
+})
+
+describe('the registered handlers', () => {
+  it('netEngine.account.answer needs a choice, and access with allow', async () => {
+    const methods = new Map<string, { validate: (p: unknown) => unknown; handle: (...args: unknown[]) => Promise<unknown> }>()
+    const registry = { register: (m: { method: string }) => methods.set(m.method, m as never) }
+    const { account, h, calls } = await setup()
+    h.emit({ ev: 'approval', ...CARD })
+    const engine = { plus: { account }, status: () => ({ approvals: account.approvals() }) }
+    registerNetEngineMethods(registry as unknown as DomainHandlerRegistry, () => engine as never)
+    const answer = methods.get('netEngine.account.answer')!
+    expect(() => answer.validate({ request: REQUEST, choice: 'maybe' })).toThrow()
+    expect(() => answer.validate({ request: REQUEST, choice: 'allow' })).toThrow()
+    await answer.handle({}, answer.validate({ request: REQUEST, choice: 'allow', access: accessPreset('work').fields }), {
+      profileId: 'p1'
+    })
+    expect(calls.at(-2)).toBe(`answer ${JSON.stringify({ request: REQUEST, yes: true, role: 'work' })}`)
+  })
+})

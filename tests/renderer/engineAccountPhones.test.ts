@@ -154,7 +154,7 @@ describe('Phones on your account', () => {
 
     const joined = { ...IPHONE, joinedAt: Date.now() }
     await change(status({ state: 'active', phones: [ANDROID, joined] }))
-    expect(toasts.map((t) => `${t.title}: ${t.message}`)).toEqual(['iPhone: New on your Mousse ID account'])
+    expect(toasts.map((t) => `${t.title}: ${t.message}`)).toEqual(['iPhone: Waiting for your Allow'])
     expect(toasts[0]?.action?.label).toBe('Show')
     expect(text()).toContain('iPhoneNew')
 
@@ -181,7 +181,7 @@ describe('the new-phone notice, app-wide', () => {
         for (const cb of changed) cb({})
         await vi.advanceTimersByTimeAsync(ACCOUNT_PHONE_READ_MS + 10)
       })
-      expect(toasts.map((t) => `${t.title}: ${t.message}`)).toEqual(['iPhone: New on your Mousse ID account'])
+      expect(toasts.map((t) => `${t.title}: ${t.message}`)).toEqual(['iPhone: Waiting for your Allow'])
     } finally {
       vi.useRealTimers()
     }

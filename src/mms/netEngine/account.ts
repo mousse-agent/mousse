@@ -41,7 +41,7 @@ const ANSWER_TEXT: Record<string, string> = {
   no_request: "This phone isn't waiting anymore.",
   bad_request: "That answer didn't go through. Try again.",
   store_failed: "Done, but this computer couldn't save it. It may ask again after a restart.",
-  account_off: 'Phones on your Plus account are off on this computer.'
+  account_off: 'Phones on your Mousse ID account are off on this computer.'
 }
 
 /** The level a grant's role gives: `owner` is Full control. */
