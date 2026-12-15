@@ -39,6 +39,34 @@ function deps(picked: { canceled?: boolean; filePaths?: string[] }, sizes: Recor
 }
 
 describe('a page\'s file picker answered from this computer\'s own dialog', () => {
+  it('carries the picker the person saw to every route, unchanged, and never drops it; a malformed one is refused', async () => {
+    const paths = ['/Users/me/note.txt']
+    const sizes = { '/Users/me/note.txt': 12 }
+    const bot = deps({ filePaths: paths }, sizes)
+    await chooseBrowserViewFiles({ ...REQUEST, chooserId: 7 }, 'botId', bot.all)
+    expect(bot.request).toHaveBeenCalledWith(BOT_BROWSER_FILES_METHOD, expect.objectContaining({ chooserId: 7, paths }))
+    const local = deps({ filePaths: paths }, sizes)
+    await chooseBrowserViewFiles({ threadId: 'thread-1', viewId: 'view-1', holdId: 'hold_1', multiple: false, chooserId: 7 }, 'threadId', local.all)
+    expect(local.request).toHaveBeenCalledWith(BROWSER_VIEW_FILES_METHOD, expect.objectContaining({ chooserId: 7, paths }))
+    const remote = deps({ filePaths: paths }, sizes)
+    await chooseBrowserViewFiles({ threadId: qualifyId('nod_0123456789abcdefghjkmnpqrs', 'thread-1'), viewId: 'view-1', holdId: 'hold_1', multiple: false, chooserId: 7 }, 'threadId', remote.all)
+    expect(remote.request).toHaveBeenCalledWith(BROWSER_VIEW_FILES_METHOD, expect.objectContaining({ chooserId: 7, files: [expect.objectContaining({ name: 'note.txt' })] }))
+    // An older view sends none: nothing is added.
+    const older = deps({ filePaths: paths }, sizes)
+    await chooseBrowserViewFiles(REQUEST, 'botId', older.all)
+    expect(older.request.mock.calls[0]![1]).not.toHaveProperty('chooserId')
+    // A refusal (the picker changed) is told as it is: the files are not sent again without the picker.
+    const changed = deps({ filePaths: paths }, sizes)
+    changed.request.mockRejectedValueOnce(new Error('The page is no longer asking for those files. Choose them again.'))
+    expect(await chooseBrowserViewFiles({ ...REQUEST, chooserId: 7 }, 'botId', changed.all)).toEqual({ refused: 'The page is no longer asking for those files. Choose them again.' })
+    expect(changed.request).toHaveBeenCalledTimes(1)
+    for (const chooserId of [0, 1.5, '7', -1]) {
+      const bad = deps({ filePaths: paths }, sizes)
+      expect(await chooseBrowserViewFiles({ ...REQUEST, chooserId }, 'botId', bad.all)).toEqual({ refused: 'That file request is not one Mousse can answer.' })
+      expect(bad.showOpenDialog).not.toHaveBeenCalled()
+    }
+  })
+
   it('a thread\'s browser sends the paths to its own method; each route takes only its own browser\'s key', async () => {
     const thread = { threadId: 'thread-1', viewId: 'view-1', holdId: 'hold_1', multiple: false }
     const fake = deps({ filePaths: ['/Users/me/note.txt'] }, { '/Users/me/note.txt': 12 })

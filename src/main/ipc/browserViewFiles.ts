@@ -32,6 +32,8 @@ export type BrowserViewFilesRequest = BrowserViewFilesOwner & {
   holdId: string
   multiple: boolean
   site?: string
+  /** The picker the person saw (`WatchedBrowserChooser.id`), taken before the dialog opens and sent on unchanged. */
+  chooserId?: number
 }
 
 export type BrowserViewFilesAnswer = { token: string; count: number } | { cancelled: true } | { refused: string }
@@ -53,13 +55,15 @@ const THREAD_ID = /^[a-zA-Z0-9:_-]{1,160}$/
 export function browserViewFilesRequest(value: unknown, owner: 'botId' | 'threadId'): BrowserViewFilesRequest | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
   const raw = value as Record<string, unknown>
-  if (Object.keys(raw).some((key) => ![owner, 'viewId', 'holdId', 'multiple', 'site'].includes(key))) return undefined
+  if (Object.keys(raw).some((key) => ![owner, 'viewId', 'holdId', 'multiple', 'site', 'chooserId'].includes(key))) return undefined
+  if (raw.chooserId !== undefined && !(Number.isSafeInteger(raw.chooserId) && (raw.chooserId as number) >= 1)) return undefined
   const id = raw[owner]
   if (typeof id !== 'string' || !(owner === 'botId' ? ID : THREAD_ID).test(id) || typeof raw.viewId !== 'string' || !ID.test(raw.viewId)) return undefined
   if (typeof raw.holdId !== 'string' || !/^hold_[A-Za-z0-9-]{1,64}$/.test(raw.holdId) || typeof raw.multiple !== 'boolean') return undefined
   // A site's name as a host: anything else is not shown.
   const site = typeof raw.site === 'string' && /^[A-Za-z0-9.:[\]-]{1,253}$/.test(raw.site) ? raw.site : undefined
-  return { ...(owner === 'botId' ? { botId: id } : { threadId: id }), viewId: raw.viewId, holdId: raw.holdId, multiple: raw.multiple, ...(site ? { site } : {}) }
+  return { ...(owner === 'botId' ? { botId: id } : { threadId: id }), viewId: raw.viewId, holdId: raw.holdId, multiple: raw.multiple, ...(site ? { site } : {}),
+    ...(typeof raw.chooserId === 'number' ? { chooserId: raw.chooserId } : {}) }
 }
 
 /** The limit on files for a page of another computer's thread: a message's there. */
@@ -120,7 +124,8 @@ export async function chooseBrowserViewFiles(value: unknown, owner: 'botId' | 't
   }
   if (total > limit.bytes) return { refused: limit.text }
   try {
-    const hold = { viewId: request.viewId, holdId: request.holdId }
+    // The picker as the person saw it when the dialog opened, never left out: an owner that cannot check it refuses.
+    const hold = { viewId: request.viewId, holdId: request.holdId, ...(request.chooserId !== undefined ? { chooserId: request.chooserId } : {}) }
     let answer: { token: string; count: number }
     if ('botId' in request) answer = await deps.request(BOT_BROWSER_FILES_METHOD, { botId: request.botId, ...hold, paths })
     else if (!remote) answer = await deps.request(BROWSER_VIEW_FILES_METHOD, { threadId: request.threadId, ...hold, paths })

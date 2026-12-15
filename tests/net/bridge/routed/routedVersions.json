@@ -135,8 +135,8 @@
     "security": "f6de1278fc74cc34"
   },
   "browser.view.files": {
-    "version": 2,
-    "digest": "195b2e5243bf80a1",
+    "version": 3,
+    "digest": "05241b1a48179212",
     "security": "47802bb364681d96"
   },
   "browser.view.get": {

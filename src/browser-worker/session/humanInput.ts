@@ -67,6 +67,8 @@ export interface PageChooser {
   mode: 'selectSingle' | 'selectMultiple'
   backendNodeId: number
   site?: string
+  /** This opening of the picker: every `Page.fileChooserOpened` gets its own, so an identical second asking is told apart. */
+  opening: number
 }
 
 /** What the person holds down (keys, buttons, a composition), and where the pointer was. */
@@ -139,7 +141,7 @@ export function pageDialogOf(params: unknown): BrowserPageDialog {
 }
 
 export function viewerChooser(chooser: PageChooser | undefined): BrowserFileChooser | undefined {
-  return chooser ? { multiple: chooser.mode === 'selectMultiple', ...(chooser.site ? { site: chooser.site } : {}) } : undefined
+  return chooser ? { multiple: chooser.mode === 'selectMultiple', ...(chooser.site ? { site: chooser.site } : {}), opening: chooser.opening } : undefined
 }
 
 export class HumanInputDriver {
@@ -159,6 +161,9 @@ export class HumanInputDriver {
   private readonly hitWorlds = new Map<string, { page: string; contextId: Promise<number> }>()
   /** Counts each tab's documents: a file picker read for one page is never kept once another committed. */
   private readonly documents = new Map<string, number>()
+  /** Openings of file pickers, counted across the browser; and each tab's latest, so a late site lookup never shows an older one. */
+  private openings = 0
+  private readonly latestOpening = new Map<string, number>()
 
   /** Which kind of field has the keyboard in each tab (`FocusWatch`): its host starts it on each tab and frame. */
   readonly focusWatch: FocusWatch
@@ -190,6 +195,7 @@ export class HumanInputDriver {
   forget(cdpSessionId: string): void {
     this.dialogs.delete(cdpSessionId)
     this.choosers.delete(cdpSessionId)
+    this.latestOpening.delete(cdpSessionId)
     this.owedRelease.delete(cdpSessionId)
     this.hitWorlds.delete(cdpSessionId)
     this.selects.delete(cdpSessionId)
@@ -243,11 +249,16 @@ export class HumanInputDriver {
   chooserOpened(cdpSessionId: string, params: unknown, still: () => boolean): void {
     const opened = params as { mode?: string; backendNodeId?: number; frameId?: string }
     if (typeof opened.backendNodeId !== 'number') return
-    const chooser: PageChooser = { mode: opened.mode === 'selectMultiple' ? 'selectMultiple' : 'selectSingle', backendNodeId: opened.backendNodeId }
+    const opening = ++this.openings
+    this.latestOpening.set(cdpSessionId, opening)
+    const chooser: PageChooser = { mode: opened.mode === 'selectMultiple' ? 'selectMultiple' : 'selectSingle', backendNodeId: opened.backendNodeId, opening }
     const document = this.documents.get(cdpSessionId) ?? 0
+    // Until its site is known, the picker the page had is no longer the one asking: files for it are refused from now.
+    const older = this.choosers.get(cdpSessionId)
+    if (older) this.pageChooser(cdpSessionId, undefined)
     void this.chooserSite(cdpSessionId, opened.frameId).then((site) => {
-      // Another page committed while the site was read: this picker's input is gone with its page.
-      if (!still() || (this.documents.get(cdpSessionId) ?? 0) !== document) return
+      // Another page committed while the site was read: this picker's input is gone with its page. A later asking won.
+      if (!still() || (this.documents.get(cdpSessionId) ?? 0) !== document || this.latestOpening.get(cdpSessionId) !== opening) return
       this.pageChooser(cdpSessionId, { ...chooser, ...(site ? { site } : {}) })
     })
   }
@@ -331,6 +342,8 @@ export class HumanInputDriver {
       case 'files': {
         const chooser = this.choosers.get(tab.cdpSessionId)
         if (!chooser) return { applied: false, code: 'no_chooser', message: 'The page is not asking for a file now' }
+        // Files (or a cancel) for an earlier opening: the page asked again since. Refused, and the picker asking now stays.
+        if (input.opening !== undefined && input.opening !== chooser.opening) return { applied: false, code: 'page_changed', message: 'The page asked for files again: choose them again' }
         this.pageChooser(tab.cdpSessionId, undefined)
         // None chosen: the picker was cancelled, and the page keeps what it had.
         if (!input.paths.length) return { applied: true }

@@ -2,7 +2,7 @@ import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { describe, expect, it } from 'vitest'
-import { CdpAsciiDecoder, CdpFrameTooLargeError, encodeCdpMessage } from '../src/browser-worker/cdp/framing'
+import { CDP_MAX_MESSAGE_BYTES, CdpAsciiDecoder, CdpFrameDecodeError, CdpFrameTooLargeError, encodeCdpMessage } from '../src/browser-worker/cdp/framing'
 import { CdpConnection, CdpDisconnectedError } from '../src/browser-worker/cdp/connection'
 import { encodeWorkerFrame, WorkerFrameDecoder, WorkerFrameTooLargeError } from '../src/browser-worker/ipc/framing'
 import { validateBrowserWorkerRequest } from '../src/shared/browser/envelope'
@@ -78,6 +78,104 @@ describe('private CDP pipe framing and fencing', () => {
   it('rejects oversized CDP messages', () => {
     const decoder = new CdpAsciiDecoder()
     expect(() => decoder.push(Buffer.alloc(16 * 1024 * 1024 + 2, 65))).toThrow(CdpFrameTooLargeError)
+  })
+
+  // The limit: at most CDP_MAX_MESSAGE_BYTES + 1 bytes may wait, complete messages not yet read included. Each row
+  // says what happens, and that the decoder is empty after a failure and reads the next message.
+  const MAX = CDP_MAX_MESSAGE_BYTES
+  const json = (size: number, terminated = true) => {
+    const body = Buffer.alloc(size, 0x20)
+    body[0] = 0x7b
+    body[size - 1] = 0x7d
+    return terminated ? Buffer.concat([body, Buffer.from([0])]) : body
+  }
+  it.each([
+    { name: 'a message of exactly the limit is read', pushes: () => [json(MAX)], throwsOn: null, read: 1 },
+    { name: 'a terminated message over the limit is refused as it arrives', pushes: () => [json(MAX + 1)], throwsOn: 'push', read: 0 },
+    { name: 'complete messages not yet read count toward what may wait', pushes: () => [json(MAX / 2), json(MAX / 2 - 1), Buffer.from('{}\0')], throwsOn: 'push', read: 0 },
+    { name: 'an unterminated message of the limit waits for its NUL', pushes: () => [json(MAX, false)], throwsOn: null, read: 0 },
+    { name: 'an unterminated message over the limit is refused when read', pushes: () => [json(MAX + 1, false)], throwsOn: 'shift', read: 0 },
+    { name: 'the same, arriving in pieces', pushes: () => { const all = json(MAX + 1, false); return [all.subarray(0, 1000), all.subarray(1000, MAX), all.subarray(MAX)] }, throwsOn: 'shift', read: 0 }
+  ])('at the limit: $name', ({ pushes, throwsOn, read }) => {
+    const decoder = new CdpAsciiDecoder()
+    let thrown: string | null = null
+    let decoded = 0
+    for (const chunk of pushes()) {
+      try { decoder.push(chunk) } catch (error) { expect(error).toBeInstanceOf(CdpFrameTooLargeError); thrown = 'push'; break }
+    }
+    if (!thrown) {
+      try { decoded = decoder.shiftAll().length } catch (error) { expect(error).toBeInstanceOf(CdpFrameTooLargeError); thrown = 'shift' }
+    }
+    expect(thrown).toBe(throwsOn)
+    expect(decoded).toBe(read)
+    if (thrown) expect(decoder.pendingBytes).toBe(0)
+    else decoder.reset()
+    decoder.push(encodeCdpMessage({ id: 7 }))
+    expect(decoder.shiftAll()).toEqual([{ id: 7 }])
+  })
+
+  it('counts waiting bytes, forgets them on reset, and reads on after malformed JSON', () => {
+    const decoder = new CdpAsciiDecoder()
+    decoder.push(Buffer.from('{"id":1'))
+    expect(decoder.pendingBytes).toBe(7)
+    decoder.reset()
+    expect(decoder.pendingBytes).toBe(0)
+    expect(decoder.shift()).toBeNull()
+    decoder.push(Buffer.from('{"id":2}\0not json\0{"id":3}\0{"id"'))
+    expect(decoder.shift()).toEqual({ id: 2 })
+    expect(() => decoder.shift()).toThrow(CdpFrameDecodeError)
+    expect(decoder.shift()).toEqual({ id: 3 })
+    expect(decoder.shift()).toBeNull()
+    expect(decoder.pendingBytes).toBe(5)
+    decoder.push(Buffer.from(':4}\0'))
+    expect(decoder.shiftAll()).toEqual([{ id: 4 }])
+    expect(decoder.pendingBytes).toBe(0)
+  })
+
+  it('reads text whose UTF-8 characters are split between chunks', () => {
+    const message = { id: 1, result: { value: 'é漢字🙂 – ✓'.repeat(50) } }
+    const bytes = encodeCdpMessage(message)
+    for (let cut = 1; cut < 40; cut += 1) {
+      const decoder = new CdpAsciiDecoder()
+      decoder.push(bytes.subarray(0, cut))
+      expect(decoder.shift()).toBeNull()
+      decoder.push(bytes.subarray(cut))
+      expect(decoder.shiftAll()).toEqual([message])
+    }
+  })
+
+  it('gives the same messages however the bytes are split (randomized, fixed seed)', () => {
+    let seed = 3182
+    const random = () => { seed = (seed * 1103515245 + 12345) % 2 ** 31; return seed / 2 ** 31 }
+    for (let round = 0; round < 200; round += 1) {
+      const messages = Array.from({ length: 1 + Math.floor(random() * 8) }, (_, id) => ({ id, text: 'aé漢\u0000'.slice(0, 3).repeat(Math.floor(random() * (round % 20 === 0 ? 100_000 : 200))) }))
+      const bytes = Buffer.concat(messages.map((message) => encodeCdpMessage(message)))
+      const decoder = new CdpAsciiDecoder()
+      const out: unknown[] = []
+      for (let at = 0; at < bytes.length;) {
+        const size = 1 + Math.floor(random() * (random() < 0.5 ? 5 : 70_000))
+        decoder.push(bytes.subarray(at, at + size))
+        at += size
+        out.push(...decoder.shiftAll())
+      }
+      expect(out).toEqual(messages)
+      expect(decoder.pendingBytes).toBe(0)
+    }
+  })
+
+  it('reads a multi-megabyte reply in pipe-sized chunks between small messages, in order', () => {
+    const nodes = Array.from({ length: 18_000 }, (_, index) => ({ nodeId: String(index), ignored: index % 3 === 0, role: { type: 'role', value: 'StaticText' }, name: { type: 'computedString', value: `Item ${index} lorem ipsum` }, childIds: [String(index + 1)], backendDOMNodeId: index }))
+    const messages = [{ method: 'Page.screencastFrame', params: { data: 'x'.repeat(100_000) } }, { id: 1, result: { nodes } }, { id: 2, result: {} }]
+    const bytes = Buffer.concat(messages.map((message) => encodeCdpMessage(message)))
+    expect(bytes.length).toBeGreaterThan(3 * 1024 * 1024)
+    const decoder = new CdpAsciiDecoder()
+    const out: unknown[] = []
+    for (let at = 0; at < bytes.length; at += 65_536) {
+      decoder.push(bytes.subarray(at, at + 65_536))
+      out.push(...decoder.shiftAll())
+    }
+    expect(out).toEqual(messages)
+    expect(decoder.pendingBytes).toBe(0)
   })
 
   it('times out, cancels, and fails closed on disconnect without replaying commands', async () => {

@@ -1,7 +1,8 @@
 import { useEffect, useState, type RefObject } from 'react'
 import type { InAppBrowserThumbnail } from '../../../shared/browser/inApp'
-import { botBrowserTabs, botHasNativeBrowser, botLastTabClosed, botPreviewTab, botTabHolderLabel } from '../../lib/botNativeBrowser'
+import { botHasNativeBrowser, botPreviewTab, botTabHolderLabel } from '../../lib/botNativeBrowser'
 import { useAppStore } from '../../stores/appStore'
+import { previewKey, usePanelTargetStore } from '../../stores/panelTargetStore'
 import type { BotSummary } from '../../../shared/bots/personal/chat'
 import { BOT_BROWSER_PREVIEW_WATCH, type BotBrowserView } from '../../../shared/bots/personal/browser'
 import { botBrowserKit, useBotBrowserStore, useBotBrowserStream, useBotBrowserWatch, type BotBrowserStream } from '../../stores/botBrowserStore'
@@ -28,13 +29,27 @@ function pageAddress(url: string | undefined): URL | undefined {
   }
 }
 
-// Keep dismissal when the owner leaves the chat, until the browser closes.
-const dismissedBrowsers = new Set<string>()
-useBotBrowserStore.subscribe(({ views }) => {
-  for (const botId of dismissedBrowsers) {
-    if (!views[botId]?.open) dismissedBrowsers.delete(botId)
-  }
-})
+// A dismissal is the bot's (its panel target's) on this desktop, whichever page the preview showed: it holds when the
+// owner leaves the chat or the browser closes and opens again, until the bot's side panel opens and closes
+// (panelTargetStore), or the owner shows the preview again.
+
+/** The bot's side panel is open (any of its tabs): the preview gives way to it, and takes no pictures meanwhile. */
+// Both are this window's profile's: another profile's panel or dismissal of the same bot never counts here.
+const usePanelOpen = (botId: string) => {
+  const profileId = useAppStore((s) => s.profileId)
+  return usePanelTargetStore((s) => s.bot?.botId === botId && s.bot.profileId === profileId && s.bot.open)
+}
+const usePreviewDismissed = (botId: string) => {
+  const profileId = useAppStore((s) => s.profileId)
+  return usePanelTargetStore((s) => Boolean(s.previewDismissed[previewKey(profileId, botId)]))
+}
+/** Dismisses or shows the preview for the profile on screen now. */
+const setPreviewDismissed = (botId: string, dismissed: boolean) => {
+  const profileId = useAppStore.getState().profileId
+  const store = usePanelTargetStore.getState()
+  if (dismissed) store.dismissPreview(profileId, botId)
+  else store.showPreview(profileId, botId)
+}
 
 const POSITION_KEY = 'mousse.botBrowserPreviewPosition'
 
@@ -51,8 +66,6 @@ export function BotBrowserPreview({ bot, anchor }: {
   return <WatchedBotPreview bot={bot} anchor={anchor} />
 }
 
-/** Tabs whose preview the owner dismissed, by bot and tab: a tab of the bot's that opens later shows it again. */
-const dismissedTabs = new Set<string>()
 /** How often the preview of a bot's tab asks for a new picture while it shows. */
 const TAB_PICTURE_MS = 1_500
 
@@ -65,13 +78,11 @@ function BotTabPreview({ bot, homeThreadId }: { bot: BotSummary; homeThreadId: s
   const working = useBotBrowserStore((state) => Boolean(state.views[bot.id]?.open))
   const tab = useAppStore((state) => botPreviewTab(state.browserTabs, homeThreadId, state.browserActiveTabByThread[homeThreadId], working))
   const paneOpen = useBotBrowserStore((state) => state.pane === bot.id)
-  const key = tab ? `${bot.id}:${tab.id}` : ''
-  const [dismissed, setDismissed] = useState<ReadonlySet<string>>(() => new Set(dismissedTabs))
-  const shown = Boolean(tab) && !paneOpen
-  const isDismissed = dismissed.has(key)
-  // Pictures are taken while the side panel shows the tab too: out of sight it is not drawn, and the preview shows the
-  // last one taken.
-  const picture = useTabPicture(tab && !isDismissed ? tab.id : undefined)
+  const panelOpen = usePanelOpen(bot.id)
+  const isDismissed = usePreviewDismissed(bot.id)
+  const shown = Boolean(tab) && !paneOpen && !panelOpen
+  // Pictures are taken only while the preview is on screen: not while the side panel covers it or it is dismissed.
+  const picture = useTabPicture(tab && shown && !isDismissed ? tab.id : undefined)
   if (!tab) return null
   const page = pageAddress(tab.url)
   const pageKey = JSON.stringify([tab.id, tab.url])
@@ -91,17 +102,10 @@ function BotTabPreview({ bot, homeThreadId }: { bot: BotSummary; homeThreadId: s
       useAppStore.getState().setActiveBrowserTab(homeThreadId, tab.id)
       useBotBrowserStore.getState().openPane(bot.id)
     }}
-    // The preview and the side panel's tab are one browser: dismissing it closes that tab, as the tab's Close does.
-    onDismiss={() => {
-      const store = useAppStore.getState()
-      store.closeBrowserTab(tab.id)
-      // Its last tab closed: no blank tab opens for it when its side panel shows (as the tab's Close).
-      if (botBrowserTabs(useAppStore.getState().browserTabs, homeThreadId).length === 0) botLastTabClosed.add(homeThreadId)
-    }}
-    onShow={() => {
-      dismissedTabs.delete(key)
-      setDismissed(new Set(dismissedTabs))
-    }} />
+    // Dismissing only hides the preview on this desktop: the page stays open, in the side panel's tab and for the bot.
+    // Closing a page is the tab's Close alone.
+    onDismiss={() => setPreviewDismissed(bot.id, true)}
+    onShow={() => setPreviewDismissed(bot.id, false)} />
 }
 
 type TabPicture = InAppBrowserThumbnail & { at: number; pageKey: string; tabId: string }
@@ -118,10 +122,19 @@ function useTabPicture(tabId: string | undefined): (InAppBrowserThumbnail & { at
     const capture = window.mousse?.inAppBrowser?.captureTab
     if (!tabId || !capture) return
     let disposed = false
+    // One capture at a time: the window showing again while one is under way waits for it.
+    let busy = false
     let timer: ReturnType<typeof setTimeout> | undefined
     const kept = tabPictures.get(tabId)
     if (kept) setPicture(kept)
     const take = async () => {
+      if (busy || disposed) return
+      busy = true
+      try { await takeOnce() } finally { busy = false }
+      // A window out of sight asks for none until it shows again.
+      if (!disposed && document.visibilityState === 'visible') timer = setTimeout(() => void take(), TAB_PICTURE_MS)
+    }
+    const takeOnce = async () => {
       // A tab out of sight is not drawn: no picture is asked of it (the last one stays).
       const webview = document.querySelector(`webview[data-browser-tab-id="${CSS.escape(tabId)}"]`)
       const hidden = webview instanceof HTMLElement && webview.checkVisibility?.({ visibilityProperty: true }) === false
@@ -137,10 +150,16 @@ function useTabPicture(tabId: string | undefined): (InAppBrowserThumbnail & { at
           setPicture(next)
         }
       }
-      if (!disposed) timer = setTimeout(() => void take(), TAB_PICTURE_MS)
     }
+    const onVisible = () => {
+      if (document.visibilityState !== 'visible' || disposed) return
+      if (timer) clearTimeout(timer)
+      timer = undefined
+      void take()
+    }
+    document.addEventListener('visibilitychange', onVisible)
     void take()
-    return () => { disposed = true; if (timer) clearTimeout(timer) }
+    return () => { disposed = true; if (timer) clearTimeout(timer); document.removeEventListener('visibilitychange', onVisible) }
   }, [tabId])
   return picture && picture.tabId === tabId ? picture : undefined
 }
@@ -153,8 +172,10 @@ function WatchedBotPreview({ bot, anchor }: {
   const view = useBotBrowserStore((state) => state.views[bot.id])
   const page = pageAddress(view?.tab?.url)
   // The side panel's Browser view is open (a bot of this computer shows its in-app tabs there, any other its pictures).
-  const paneOpen = useBotBrowserStore((state) => state.pane === bot.id)
-  const [dismissed, setDismissed] = useState(() => dismissedBrowsers.has(bot.id))
+  const browserPaneOpen = useBotBrowserStore((state) => state.pane === bot.id)
+  const panelOpen = usePanelOpen(bot.id)
+  const paneOpen = browserPaneOpen || panelOpen
+  const dismissed = usePreviewDismissed(bot.id)
   // A tab not known yet still shows: a bot's in-app tab is known by its pictures, which come only once it is watched.
   // A known tab that shows no web page (a blank one) does not.
   const eligible = view?.open && !view.setup && !paneOpen && (view.tab === undefined || page !== undefined)
@@ -168,23 +189,10 @@ function WatchedBotPreview({ bot, anchor }: {
     {...(page && !bot.lives ? { favicon: page.origin } : {})}
     status={status} dismissed={Boolean(eligible && dismissed)} positionKey={POSITION_KEY}
     onExpand={() => useBotBrowserStore.getState().openPane(bot.id)}
-    // The preview and the side panel's tab are one browser: dismissing it closes the tab it shows, as the tab's Close
-    // does. With no tab to name (an older service), it only hides.
-    onDismiss={() => {
-      const tabId = view?.tabId
-      if (!tabId) { dismissedBrowsers.add(bot.id); setDismissed(true); return }
-      void useBotBrowserStore.getState().tab(bot.id, { op: 'close', tabId }).then(() => {
-        // A close that did not go through is never silent: the browser shows, its line saying why.
-        const { error, errorDetail } = useBotBrowserStore.getState()
-        if (!error) return
-        useBotBrowserStore.getState().openPane(bot.id)
-        useBotBrowserStore.setState({ error, errorDetail })
-      })
-    }}
-    onShow={() => {
-      dismissedBrowsers.delete(bot.id)
-      setDismissed(false)
-    }} />
+    // Dismissing only hides the preview on this desktop: the page stays open, in the side panel's tab and for the bot.
+    // Closing a page is the tab's Close alone.
+    onDismiss={() => setPreviewDismissed(bot.id, true)}
+    onShow={() => setPreviewDismissed(bot.id, false)} />
 }
 
 /**
