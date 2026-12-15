@@ -768,6 +768,11 @@ export interface NetEngineStatus {
   /** This computer as Let a device in shows it: its name and short device id, for a person to compare. */
   me?: { name: string; device: string }
   devices: NetEngineDevice[]
+  /**
+   * One computer id proven from two endpoints at once (a copied profile): the newer pairing (`refused`) is not used for
+   * it, and Devices says "Two computers say they are <name>". Start as a new computer on one of them fixes it.
+   */
+  computerConflicts?: Array<{ computer: string; name: string; holder?: string; refused: string; at: number }>
   /** Computers waiting for Yes or No. */
   approvals: NetEngineApproval[]
   /** Paired computers asking to use this one too (the other direction of a one-way pairing). */

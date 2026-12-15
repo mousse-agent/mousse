@@ -149,9 +149,9 @@ export interface HelloProofPort {
   /** The pairing's row: its own enrollment, and the computer that proved it before, if any. */
   row(pairing: NodeId): { ownEnrollment: string; pinned?: ComputerId } | undefined
   /** The other side proved `computer`: pins it (and records the aliases at the first proof), or says why not. */
-  proven(pairing: NodeId, computer: ComputerId): ProofRefusal | undefined
+  proven(pairing: NodeId, computer: ComputerId, name?: string): ProofRefusal | undefined
   /** A check failed: the row is marked with the reason Devices shows. */
-  refused(pairing: NodeId, reason: ProofRefusal): void
+  refused(pairing: NodeId, reason: ProofRefusal, computer?: ComputerId): void
 }
 
 /** The proof fields a hello carries (`computer`, `computerKey`, `challenge`, `enrollment`). */

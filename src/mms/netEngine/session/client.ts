@@ -31,6 +31,7 @@ import {
   type ProofRefusal,
   type ProofTranscript
 } from '../computerProof'
+import type { ComputerId } from '../../../shared/ref'
 import { isBotNetMethod } from '../../../shared/bots/personal/methodTable'
 import type { EngineMessage } from './frame'
 import {
@@ -204,9 +205,9 @@ export class EngineClient implements BridgeClient {
       }
     )
     const answer = readHelloProof(reply.header)
-    const refuse = (reason: ProofRefusal): never => {
+    const refuse = (reason: ProofRefusal, computer?: ComputerId): never => {
       try {
-        port?.refused(peer, reason)
+        port?.refused(peer, reason, computer)
       } catch {
         /* Marking the row is best effort. */
       }
@@ -239,8 +240,9 @@ export class EngineClient implements BridgeClient {
       })
       if (!checked.ok) refuse(checked.reason)
       else {
-        const refusal = proving.port.proven(peer, checked.computer)
-        if (refusal) refuse(refusal)
+        const name = typeof reply.header.name === 'string' ? reply.header.name.slice(0, 200) : ''
+        const refusal = proving.port.proven(peer, checked.computer, name)
+        if (refusal) refuse(refusal, checked.computer)
       }
       await this.confirmProof(channel!, proving.self.sign(proofTranscript(transcript, 'initiator')), Math.max(1, deadlineMs - (Date.now() - startedAt)))
     }
