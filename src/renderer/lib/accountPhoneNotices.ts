@@ -14,7 +14,7 @@ export function forgetAccountPhoneNotices(): void {
 }
 
 /** The notice's second line, under the phone's name: short enough to fit, and never a prompt (design §8.3). */
-export const ACCOUNT_PHONE_NOTICE = 'New on your Plus account'
+export const ACCOUNT_PHONE_NOTICE = 'New on your Mousse ID account'
 
 /**
  * One non-blocking notice per phone that joined this computer's Plus account while the daemon ran. The daemon marks
