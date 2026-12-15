@@ -36,6 +36,22 @@ type Revision = { revision: string }
 type Edit = Group & Operation & { expectedRevision: string }
 type ChannelEdit = Edit & Pick<ChannelInfo, 'name' | 'memberIds' | 'botIds'>
 type SavedChannel = Revision & { channelId: string }
+
+// Single-use member invitations only. The adapter verifies the descriptor and
+// supplies its public locator. Expirations are Unix milliseconds.
+export type InviteRequest = Group &
+  Operation &
+  (
+    | { action: 'invite.issue'; purpose: 'member'; expires: number }
+    | { action: 'invite.revoke'; inviteId: string }
+  )
+export type MemberInvite = Group & {
+  inviteId: string
+  purpose: 'member'
+  locator: string
+  expires: number
+}
+export type InviteResult = MemberInvite | Revision
 type Method<Input, Output> = (input: Input) => Promise<Output>
 
 /**
@@ -45,6 +61,7 @@ type Method<Input, Output> = (input: Input) => Promise<Output>
  */
 export interface GroupsAdapter {
   creation?: GroupCreationAdapter
+  'groups.invite'?: Method<InviteRequest, InviteResult>
   online(): boolean
   subscribe(invalidate: () => void): () => void
   'groups.list': Method<{ cursor?: string }, { groups: GroupSummary[]; next?: string }>

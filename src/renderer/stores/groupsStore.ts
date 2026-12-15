@@ -5,11 +5,13 @@ import type {
   GroupsAdapter,
   GroupSummary,
   GroupCreationAdapter,
-  GroupCreateRequest
+  GroupCreateRequest,
+  InviteRequest,
+  InviteResult
 } from '../../shared/groups'
 
 export type GroupView = { group: GroupInfo; channel: ChannelInfo }
-export type Panel = 'group' | 'channel' | 'create' | 'access' | 'manage' | null
+export type Panel = 'group' | 'channel' | 'create' | 'access' | 'manage' | 'invite' | null
 type Target = { groupId: string; channelId: string }
 export type Removal =
   { kind: 'member.remove'; memberId: string } | { kind: 'bot.remove'; botId: string }
@@ -190,6 +192,10 @@ async function applyChange(api: GroupsAdapter, { group, channel }: GroupView, ch
 // A new connection always has a distinct identity, even when the port is reused.
 export type CreationSession = { port: GroupCreationAdapter; scope: string }
 interface GroupsState {
+  invitations: {
+    allowed(view: GroupView): boolean
+    send(view: GroupView, request: InviteRequest): Promise<InviteResult>
+  } | null
   creation: CreationSession | null
   pendingCreation: { request: GroupCreateRequest; host?: string } | null
   openCreated(
@@ -218,6 +224,7 @@ interface GroupsState {
 }
 
 const initial = {
+  invitations: null,
   creation: null,
   pendingCreation: null,
   connected: false,
@@ -414,16 +421,49 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
           ? get().pendingCreation
           : null
       clear()
+      const owner = session
+      const invite = port?.['groups.invite']
+      const allowed = (view: GroupView) => {
+        const { group } = view
+        const state = get()
+        return (
+          owner === session &&
+          state.view === view &&
+          state.profile === profile &&
+          state.target?.groupId === group.groupId &&
+          !state.busy &&
+          state.online &&
+          !!port &&
+          port['groups.invite'] === invite &&
+          port.online() &&
+          (group.role === 'owner' ||
+            group.role === 'admin' ||
+            (group.role === 'member' && group.membersCanInvite === true))
+        )
+      }
       set({
         ...initial,
         connected: !!port,
+        invitations: invite
+          ? {
+              allowed,
+              async send(view, request) {
+                if (
+                  !allowed(view) ||
+                  get().panel !== 'invite' ||
+                  request.groupId !== view.group.groupId
+                )
+                  throw denied()
+                return invite.call(port, request)
+              }
+            }
+          : null,
         creation,
         pendingCreation,
         expanded: new Set(prefs().expanded)
       })
       if (!port) return
       api = port
-      const owner = session
       stop = port.subscribe(() => {
         if (owner === session) void get().refresh()
       })
@@ -446,7 +486,7 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
         busy: online && busy,
         groups: [],
         view: null,
-        panel: editing ? null : panel,
+        panel: editing || panel === 'invite' ? null : panel,
         error:
           editing && !busy ? 'Group changed. Review the latest details before editing again.' : null
       })
