@@ -5,7 +5,7 @@
  * About → Can use connects an extension with one switch; New bot connects the ones picked when it makes the bot; the
  * panel view leases a guest, draws it at the address main minted and lets it go when it leaves.
  */
-import { act, createElement, useEffect } from 'react'
+import { act, createElement, Fragment, useEffect } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { EffectiveAuthority, ExtensionSummary } from '../../src/shared/extensions/types'
@@ -20,6 +20,8 @@ window.matchMedia ??= ((query: string) => ({ matches: false, media: query, addEv
 
 const { surfaceTabItems } = await import('../../src/renderer/lib/surfaces')
 const { BotSidePanel, useBotSidePanel } = await import('../../src/renderer/components/bots/BotSidePanel')
+const { BotPanelSlot } = await import('../../src/renderer/components/bots/BotPanelSlot')
+const { useAppStore } = await import('../../src/renderer/stores/appStore')
 const { BotAboutPanel } = await import('../../src/renderer/components/bots/BotAboutPanel')
 const { NewBotDialog } = await import('../../src/renderer/components/bots/NewBotDialog')
 const { ExtensionPanelView } = await import('../../src/renderer/components/extensions/ExtensionPanelView')
@@ -56,10 +58,14 @@ const botsInitial = useBotsStore.getInitialState()
 const flush = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) })
 
 beforeEach(() => {
+  // A bot's chat is the panel's target only while Chats is on screen.
+  useAppStore.setState({ sidebarMode: 'chats' })
   host = document.createElement('div')
   document.body.append(host)
   root = createRoot(host)
 })
+
+afterEach(async () => { (await import('../../src/renderer/components/bots/BotSidePanel')).forgetBotSides() })
 
 afterEach(() => {
   act(() => root.unmount())
@@ -99,7 +105,7 @@ describe('a bot’s side panel', () => {
   function Harness() {
     const side = useBotSidePanel(bot.id)
     useEffect(() => { side.toggle() }, [])
-    return createElement(BotSidePanel, { bot, state: side, browser: undefined, folder: null, file: null, onFile: () => undefined })
+    return createElement(Fragment, null, createElement(BotSidePanel, { bot, state: side, browser: undefined, folder: null, file: null, onFile: () => undefined }), createElement(BotPanelSlot))
   }
 
   it('offers only the panels of extensions connected to this bot', async () => {

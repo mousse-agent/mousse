@@ -10,7 +10,7 @@ import {
 import { validateWatchedBrowserInput as validateBotBrowserInput, type WatchedBrowserPageSize } from '../../../shared/browser/watched'
 import { localBotMethod, localBotMethods } from '../../../shared/bots/personal/methodTable'
 import { browserNavigationUrl } from '../../../shared/browser/validation'
-import { appWindowConnection, asDomainError, chosenPaths, holdRequest, isCount, isHoldId, isWatchId, pageSize, sentInputs, tabRequest, viewPlatform as platform } from '../../browser/viewer/watchedParams'
+import { appWindowConnection, asDomainError, chosenPaths, holdRequest, isChooserId, isCount, isHoldId, isWatchId, pageSize, sentInputs, tabRequest, viewPlatform as platform } from '../../browser/viewer/watchedParams'
 import type { HandlerContext } from '../../protocol/handlers'
 import { DomainHandlerRegistry, DomainRpcError, domainObject } from '../../protocol/domainRegistry'
 import { isBotId } from '../definitions/BotDefinitionStore'
@@ -166,6 +166,7 @@ export function registerBotBrowserMethods(domains: DomainHandlerRegistry, browse
       if (!isBotId(p.botId)) throw new DomainRpcError('invalid_params', 'A bot id is required')
       if (!isWatchId(p.viewId)) throw new DomainRpcError('invalid_params', 'A view id is required')
       if (!isHoldId(p.holdId)) throw new DomainRpcError('invalid_params', 'A hold id is required')
+      if (p.chooserId !== undefined && !isChooserId(p.chooserId)) throw new DomainRpcError('invalid_params', 'A picker id is a whole number')
       return { ...p, paths: chosenPaths(p.paths) }
     },
     async handle(context, params, binding) {
@@ -173,7 +174,8 @@ export function registerBotBrowserMethods(domains: DomainHandlerRegistry, browse
       if (!browsers) throw new DomainRpcError('bots_unavailable', 'Bots are unavailable in this profile.')
       const connection = ownerConnection(context, 'give files to')
       try {
-        return await browsers.chooseFiles(params.botId as string, params.viewId as string, params.holdId as string, params.paths as string[], connection.id)
+        return await browsers.chooseFiles(params.botId as string, params.viewId as string, params.holdId as string, params.paths as string[], connection.id, undefined,
+          typeof params.chooserId === 'number' ? { chooser: params.chooserId } : {})
       } catch (error) {
         throw asDomainError(error)
       }

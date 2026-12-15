@@ -181,28 +181,40 @@ describe.skipIf(!chrome.ok)('a thread agent\'s browser without a window, from th
   it('a pop-up the page opens while the person holds the browser takes their view; once it closes itself they are back on the tab that opened it', async () => {
     const { browser, agent, watch, events, send, origin } = await fixture()
     const page = (params: Record<string, string>) => `${origin}/automation-page.html?${new URLSearchParams(params).toString()}`
-    const opened = (await agent('browser_open', { url: page({ name: 'thread-opener', popup: page({ name: 'thread-popup', closer: '1' }) }) })).json as Opened
+    const popupUrl = new URL(page({ name: 'thread-popup', closer: '1' })).href
+    // The opener's own address carries the pop-up's (encoded): only exact addresses tell the two apart.
+    const openerUrl = new URL(page({ name: 'thread-opener', popup: popupUrl })).href
+    const opened = (await agent('browser_open', { url: openerUrl })).json as Opened
     const sessionId = opened.session.id
+    /** A picture's tab and address, from its page key. */
+    const shown = (event: (typeof events)[number]) => {
+      if (!event.frame?.pageKey) return undefined
+      const [tabId, url] = JSON.parse(event.frame.pageKey) as [string, string]
+      return { tabId, url }
+    }
+    const pictured = (from: number, tabId: string, url: string) => events.slice(from).some((event) => shown(event)?.tabId === tabId && shown(event)?.url === url)
     const center = (observation: BrowserObservation, name: string) => {
       const bounds = observation.elements.find((element) => (element.name ?? element.text ?? '').includes(name))!.bounds!
       return [bounds.x + bounds.width / 2, bounds.y + bounds.height / 2] as const
     }
     await watch()
-    await expect.poll(() => events.filter((event) => event.frame).length, { timeout: 10_000 }).toBeGreaterThan(0)
+    // The opener itself is pictured before the person clicks on it.
+    await expect.poll(() => pictured(0, opened.observation.tabId, openerUrl), { timeout: 10_000 }).toBe(true)
     const { hold } = await browser.views.hold(THREAD, VIEW, { op: 'take', platform: PLATFORM }, 'c1')
     const view = () => browser.views.view(THREAD, { viewId: VIEW, connectionId: 'c1' })
     expect((await send(hold!.id, press(...center(opened.observation, 'Open popup')))).every((ack) => ack.status === 'applied')).toBe(true)
     // The view moves to the pop-up, and pictures of it arrive.
-    await expect.poll(async () => (await view()).tab?.url, { timeout: 10_000 }).toContain('thread-popup')
-    await expect.poll(() => events.some((event) => event.frame?.pageKey?.includes('thread-popup')), { timeout: 5_000 }).toBe(true)
-    // The person finishes there: it closes itself, and they are back on the tab that opened it, with pictures of it.
-    const popup = (await agent('browser_tabs', { sessionId, operation: 'list' })).json as { tabs: Array<{ id: string }> }
+    await expect.poll(async () => (await view()).tab?.url, { timeout: 10_000 }).toBe(popupUrl)
+    const popup = (await agent('browser_tabs', { sessionId, operation: 'list' })).json as { tabs: Array<{ id: string; url: string }> }
     const popupId = popup.tabs.find((tab) => tab.id !== opened.observation.tabId)!.id
+    expect(popup.tabs.find((tab) => tab.id === popupId)!.url).toBe(popupUrl)
+    await expect.poll(() => pictured(0, popupId, popupUrl), { timeout: 5_000 }).toBe(true)
+    // The person finishes there: it closes itself, and they are back on the tab that opened it, with pictures of it.
     const inPopup = ((await agent('browser_observe', { sessionId, tabId: popupId })).json as { observation: BrowserObservation }).observation
     const closedFrom = events.length
     expect((await send(hold!.id, press(...center(inPopup, 'Finish sign-in')))).every((ack) => ack.status === 'applied')).toBe(true)
-    await expect.poll(async () => (await view()).tab?.url, { timeout: 10_000 }).toContain('thread-opener')
-    await expect.poll(() => events.slice(closedFrom).some((event) => event.frame?.pageKey?.includes('thread-opener')), { timeout: 5_000 }).toBe(true)
+    await expect.poll(async () => (await view()).tab?.url, { timeout: 10_000 }).toBe(openerUrl)
+    await expect.poll(() => pictured(closedFrom, opened.observation.tabId, openerUrl), { timeout: 5_000 }).toBe(true)
     const back = await view()
     expect(back).toMatchObject({ control: 'owner', holder: 'this-view' })
     expect(back.stalled).toBeUndefined()

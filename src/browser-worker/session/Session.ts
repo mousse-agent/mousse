@@ -63,6 +63,24 @@ export interface SessionConfig {
   browserVersion: string
   chromeExtraArgs?: string[]
   clock?: () => Date
+  /** Set for one tab's lane of a browser with independent tabs (`IndependentSession`): the browser is the owner's. */
+  lane?: SessionLane
+}
+
+/**
+ * What a lane takes from the owner of a browser with independent tabs: the owner's session id (refs and requests name
+ * it), its Chromium seen through a view that hears only this lane's targets (`stop` closes those targets, never the
+ * browser), its profile and quarantine folders, and `claim`, which tells the owner a page Chromium opened is this lane's.
+ */
+export interface SessionLane {
+  id: string
+  chrome: LaunchedChrome
+  userDataDir: string
+  downloadDir: string
+  generation: number
+  claim(targetId: string): void
+  /** Clipboard permissions are the whole browser's: the owner refuses them while any lane is held (`guardClipboard`). */
+  guardClipboard(held: boolean): Promise<void>
 }
 
 interface TabState {
@@ -81,6 +99,8 @@ interface TabState {
   page: string
   /** Counts same-document route changes: a screenshot taken before one has no known geometry. */
   routeSeq: number
+  /** Counts main-frame commits heard for it, so an older read of its page never overrides a newer commit. */
+  commits?: number
 }
 
 interface AttachedFrameState {
@@ -169,6 +189,9 @@ type Settled<T> = { ok: true; value: T } | { ok: false; error: unknown }
 const MAX_ATTACHED_FRAMES_PER_OBSERVATION = 32
 /** An observation's warning while its page is still loading (`browser_wait` `document-ready` waits it out). */
 export const PAGE_STILL_LOADING = 'page-still-loading'
+
+/** How long a tab asked to close (`requestTabClose`) may take to close or ask before it reads as stalled. */
+const CLOSE_WAIT_MS = 5_000
 /** What every use of a session hears once its Chromium went away by itself. */
 const BROWSER_STOPPED = 'The browser stopped'
 /** How long a new page or frame is held for its mark before it is let go. A page a site opens without an opener has no renderer yet: it answers only once it runs. */
@@ -198,6 +221,13 @@ export class ManagedSession {
   private lock: WorkspaceLock | null = null
   private refs: BrowserReferenceStore
   private tabs = new Map<string, TabState>()
+  /** Pages a site opened, being set up as tabs (`adoptOpened`), by page session: their commits are not missed meanwhile. */
+  private readonly adopting = new Map<string, TabState>()
+  /**
+   * Tabs whose page Chromium detached from the session while the page lives on (independent tabs only): still listed,
+   * temporarily unavailable, and attached again (`recoverTab`). Gone only once Chromium destroyed the page.
+   */
+  private readonly detachedTabs = new Map<string, TabState>()
   private frames = new Map<string, AttachedFrameState>()
   private frameLoaders = new Map<string, string>()
   private activeTabId = ''
@@ -264,6 +294,12 @@ export class ManagedSession {
   /** Pages and frames carrying the automation mark (`markAutomation`), by CDP session. */
   private readonly marked = new Map<string, MarkedTarget>()
   /**
+   * Pages whose mark waits on their open dialog (by page session; browsers with independent tabs only): a page showing a dialog cannot take a mark, and
+   * must not be closed for that (a leave-page prompt guards a draft). The agent may not act on such a page until the
+   * dialog is answered and the page confirmed its mark (`markDeferredPage`).
+   */
+  private readonly markDeferred = new Set<string>()
+  /**
    * Pages that read as automated whoever holds the browser: a tab the agent was still opening when a
    * person took over, until it closes. Keyed by page session.
    */
@@ -300,7 +336,7 @@ export class ManagedSession {
   private clipboardGuarded = false
 
   constructor(private readonly config: SessionConfig, options: { persistent: boolean; workspaceId?: string; runId?: string; threadId?: string }) {
-    this.id = 'sess_' + randomUUID()
+    this.id = config.lane?.id ?? 'sess_' + randomUUID()
     this.profileId = config.profileId
     this.persistent = options.persistent
     this.workspaceId = options.workspaceId
@@ -342,7 +378,16 @@ export class ManagedSession {
 
   private async startOwned(initialUrl: string | undefined, signal: AbortSignal): Promise<BrowserSessionRecord> {
     this.throwIfUnavailable(signal)
-    if (this.persistent) {
+    const lane = this.config.lane
+    if (lane) {
+      // A lane of a browser with independent tabs: the owner holds the profile, its lock and Chromium.
+      this.generation = lane.generation
+      this.refs = new BrowserReferenceStore({ profileId: this.profileId, sessionId: this.id, generation: this.generation })
+      this.userDataDir = lane.userDataDir
+      this.downloadDir = lane.downloadDir
+      this.chrome = lane.chrome
+      this.wire(lane.chrome)
+    } else if (this.persistent) {
       if (!this.workspaceId) fail('invalid_action', 'Persistent sessions require a workspaceId')
       const lockPath = workspaceLockPath(this.config.browserRoot, this.profileId, this.workspaceId)
       const previous = readWorkspaceLock(lockPath)
@@ -354,14 +399,16 @@ export class ManagedSession {
     } else {
       this.userDataDir = ephemeralUserDataDir(this.config.browserRoot, this.profileId, this.id)
     }
-    this.downloadDir = join(this.userDataDir, 'quarantine-downloads')
-    mkdirSync(this.downloadDir, { recursive: true })
-    this.clearDownloadQuarantine()
-    const chrome = await this.launch(signal)
-    this.chrome = chrome
-    this.throwIfUnavailable(signal)
-    this.wire(chrome)
-    await this.prepare(chrome, signal)
+    if (!lane) {
+      this.downloadDir = join(this.userDataDir, 'quarantine-downloads')
+      mkdirSync(this.downloadDir, { recursive: true })
+      this.clearDownloadQuarantine()
+      const chrome = await this.launch(signal)
+      this.chrome = chrome
+      this.throwIfUnavailable(signal)
+      this.wire(chrome)
+      await this.prepare(chrome, signal)
+    }
     const created = await this.openPage(signal)
     const tabId = 'tab_' + randomUUID()
     const tab: TabState = {
@@ -452,6 +499,7 @@ export class ManagedSession {
     cdp.on('Target.targetDestroyed', (params: unknown) => {
       const targetId = (params as { targetId?: string })?.targetId
       if (!targetId || !live()) return
+      for (const [tabId, tab] of this.detachedTabs) if (tab.targetId === targetId) this.detachedTabs.delete(tabId)
       this.frontGone(targetId)
     })
     // Which kind of field has the keyboard, as each frame's isolated world reports it (`FocusWatch`).
@@ -466,7 +514,7 @@ export class ManagedSession {
     })
     cdp.on('Page.frameNavigated', (params: unknown, sessionId?: string) => {
       if (!live()) return
-      const frame = (params as { frame?: { id?: string; parentId?: string; loaderId?: string; url?: string; unreachableUrl?: string } })?.frame
+      const frame = (params as { frame?: { id?: string; parentId?: string; loaderId?: string; url?: string; urlFragment?: string; unreachableUrl?: string } })?.frame
       if (!frame) return
       if (sessionId && this.frames.has(sessionId)) {
         const child = this.frames.get(sessionId)!
@@ -480,12 +528,13 @@ export class ManagedSession {
         return
       }
       if (frame.parentId) return
-      const navigated = [...this.tabs.values()].find((entry) => entry.cdpSessionId === sessionId)
+      const navigated = [...this.tabs.values()].find((entry) => entry.cdpSessionId === sessionId) ?? (sessionId ? this.adopting.get(sessionId) : undefined)
       if (!navigated) return
+      navigated.commits = (navigated.commits ?? 0) + 1
       navigated.loaderId = frame.loaderId ?? navigated.loaderId
       navigated.frameId = frame.id ?? navigated.frameId
       // Chromium's error page is at `chrome-error://`: the tab is where it tried to go, so the person can correct it.
-      navigated.url = sanitizeUrl(frame.unreachableUrl || frame.url || navigated.url)
+      navigated.url = sanitizeUrl(frame.unreachableUrl || (frame.url ? frame.url + (frame.urlFragment ?? '') : '') || navigated.url)
       navigated.documentId = 'doc_' + randomUUID()
       navigated.page = 'doc_' + randomUUID()
       // A file picker of the page before is no longer waiting.
@@ -520,8 +569,14 @@ export class ManagedSession {
     cdp.on('Page.navigatedWithinDocument', (params: unknown, sessionId?: string) => {
       if (!live() || !sessionId) return
       const tab = [...this.tabs.values()].find((entry) => entry.cdpSessionId === sessionId)
-      if (tab && (params as { frameId?: string } | undefined)?.frameId === tab.targetId) {
+      const moved = params as { frameId?: string; url?: string } | undefined
+      // The main frame only (a frame inside reports its own): same document and refs, a new address for everyone.
+      if (tab && moved?.frameId === tab.targetId) {
         tab.routeSeq += 1
+        if (typeof moved.url === 'string' && moved.url) {
+          tab.url = sanitizeUrl(moved.url)
+          this.viewers?.moved(tab.cdpSessionId, tab.url)
+        }
         this.recheckPage(tab)
       }
     })
@@ -545,6 +600,7 @@ export class ManagedSession {
     })
     cdp.on('Page.javascriptDialogClosed', (_params: unknown, sessionId?: string) => {
       if (sessionId && live() && this.human.dialog(sessionId)) this.human.pageDialog(sessionId, undefined)
+      if (sessionId && live() && this.markDeferred.has(sessionId)) void this.markDeferredPage(sessionId).catch(() => undefined)
     })
     // The page asks for files while a person holds the browser (`interceptChooser`): their view answers
     // it, and names the site that asks (the frame's own, which may be another site's inside the page).
@@ -566,6 +622,7 @@ export class ManagedSession {
       if (sessionId) {
         const target = this.marked.get(sessionId)
         this.marked.delete(sessionId)
+        this.markDeferred.delete(sessionId)
         this.agentPages.delete(sessionId)
         this.loadingTabs.delete(sessionId)
         if (target && this.attachWork.get(target.targetId)?.sessionId === sessionId) this.attachWork.delete(target.targetId)
@@ -584,6 +641,13 @@ export class ManagedSession {
         this.viewers?.forget(detached.cdpSessionId)
         this.refs.invalidateTab(detached.publicId)
         this.tabs.delete(detached.publicId)
+        // A detach is not a close: the page may live on. It stays listed until Chromium confirms it destroyed.
+        if (this.config.lane) {
+          detached.cdpSessionId = ''
+          this.detachedTabs.set(detached.publicId, detached)
+          void this.recoverTab(detached).catch(() => undefined)
+          return
+        }
         this.openedBy.delete(detached.publicId)
         if (this.activeTabId === detached.publicId) this.activeTabId = this.tabs.keys().next().value ?? ''
         this.frontGone(detached.targetId)
@@ -649,6 +713,23 @@ export class ManagedSession {
     } catch (error) {
       throw error instanceof Error ? error : new Error(String(error))
     }
+    // A lane closed its own pages: the browser, its profile and its quarantine stay the owner's.
+    if (this.config.lane) {
+      this.chrome = null
+      this.frames.clear()
+      this.marked.clear()
+      this.agentPages.clear()
+      this.attachWork.clear()
+      this.attachWaiters.clear()
+      this.frameLoaders.clear()
+      this.tabs.clear()
+      this.detachedTabs.clear()
+      this.refs.clear()
+      this.closed = true
+      this.lifecycle = 'closed'
+      this.touch()
+      return
+    }
     if (chrome && chrome.process.exitCode === null && chrome.process.signalCode === null) {
       throw new Error(`Managed Chromium still alive after stop (pid ${chrome.pid})`)
     }
@@ -663,6 +744,7 @@ export class ManagedSession {
     this.attachWaiters.clear()
     this.frameLoaders.clear()
     this.tabs.clear()
+    this.detachedTabs.clear()
     if (this.downloadDir) this.clearDownloadQuarantine()
     this.lock?.release()
     this.lock = null
@@ -685,7 +767,7 @@ export class ManagedSession {
   }
 
   listTabs(): BrowserTab[] {
-    return [...this.tabs.values()].map((tab) => ({ id: tab.publicId, title: tab.title, url: tab.url }))
+    return [...this.tabs.values(), ...this.detachedTabs.values()].map((tab) => ({ id: tab.publicId, title: tab.title, url: tab.url }))
   }
 
   /**
@@ -694,11 +776,19 @@ export class ManagedSession {
    * opened. Not an observation: nothing a model reads.
    */
   private async viewerTabList(): Promise<{ tabs: BrowserTab[] }> {
-    const titles = new Map<string, string>()
-    const infos = await this.requireChrome().cdp.send<{ targetInfos?: Array<{ targetId?: string; title?: string }> }>('Target.getTargets', {}, { timeoutMs: 5_000 }).catch(() => undefined)
-    for (const info of infos?.targetInfos ?? []) if (info.targetId && typeof info.title === 'string') titles.set(info.targetId, boundText(info.title, 512))
+    return this.viewerTabsWith(await readTargetTitles(this.requireChrome().cdp))
+  }
+
+  /**
+   * The tabs as a person watching sees them, with titles read once for the whole browser (`readTargetTitles`): a
+   * browser with independent tabs reads them once for all its lanes. Without a read (it failed), each tab's title is
+   * the one its page last reported, or the one agents are told.
+   */
+  viewerTabsWith(titles: ReadonlyMap<string, string> | undefined): { tabs: BrowserTab[] } {
+    this.requireChrome()
+    titles ??= new Map()
     return {
-      tabs: [...this.tabs.values()].map((tab) => ({
+      tabs: [...this.tabs.values(), ...this.detachedTabs.values()].map((tab) => ({
         id: tab.publicId,
         title: titles.get(tab.targetId) ?? this.viewerTitles.get(tab.targetId) ?? boundText(tab.title, 512),
         url: tab.url
@@ -844,6 +934,116 @@ export class ManagedSession {
     this.frontGone(tab.targetId)
     this.viewers?.frontChanged()
     this.touch()
+  }
+
+  /**
+   * Asks a tab's page to close as a person closing it would (`Page.close`, which runs its leave-page check), for a
+   * browser with independent tabs. Answers `closed: true` only once Chromium destroyed the page. When the page asks
+   * first (a leave-page dialog), it answers `closed: false` with `beforeunload` at once and the dialog stays open for
+   * the person (`human.input` with a dialog answer): Leave closes the page, Stay keeps it and its draft. A page that
+   * neither closes nor asks within `CLOSE_WAIT_MS` answers `stalled`, and is never forced shut.
+   */
+  async requestTabClose(tabId: string, signal?: AbortSignal): Promise<{ closed: true } | { closed: false; reason: 'beforeunload' | 'cancelled' | 'stalled' }> {
+    // Detached: nothing can ask its page to close until it is attached again; it is never forced shut.
+    if (this.detachedTabs.has(tabId)) return { closed: false, reason: 'stalled' }
+    const tab = this.requireTab(tabId)
+    const cdp = this.requireChrome().cdp
+    const pending = this.human.dialog(tab.cdpSessionId)
+    if (pending) return { closed: false, reason: pending.type === 'beforeunload' ? 'beforeunload' : 'stalled' }
+    return new Promise((resolve) => {
+      let settled = false
+      const finish = (result: { closed: true } | { closed: false; reason: 'beforeunload' | 'cancelled' | 'stalled' }) => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        cdp.off('Target.targetDestroyed', destroyed)
+        cdp.off('Page.javascriptDialogOpening', asked)
+        signal?.removeEventListener('abort', aborted)
+        resolve(result)
+      }
+      const destroyed = (params: unknown) => { if ((params as { targetId?: string })?.targetId === tab.targetId) finish({ closed: true }) }
+      // A page that neither closed nor asked: closed only if Chromium no longer lists it. A detach alone proves nothing.
+      const verify = () => {
+        if (settled) return
+        void this.targetListed(tab.targetId).then((listed) => finish(listed === false ? { closed: true } : { closed: false, reason: 'stalled' }))
+      }
+      const asked = (params: unknown, sessionId?: string) => {
+        if (sessionId === tab.cdpSessionId) finish({ closed: false, reason: pageDialogOf(params).type === 'beforeunload' ? 'beforeunload' : 'stalled' })
+      }
+      const aborted = () => finish({ closed: false, reason: 'cancelled' })
+      const timer = setTimeout(verify, CLOSE_WAIT_MS)
+      cdp.on('Target.targetDestroyed', destroyed)
+      cdp.on('Page.javascriptDialogOpening', asked)
+      signal?.addEventListener('abort', aborted, { once: true })
+      if (signal?.aborted) return aborted()
+      // An answer of the call itself proves nothing: only the page's destruction counts.
+      cdp.send('Page.close', {}, { sessionId: tab.cdpSessionId, timeoutMs: CLOSE_WAIT_MS }).catch(() => verify())
+    })
+  }
+
+  /** Whether Chromium lists a target now: undefined when it could not be asked. */
+  async targetListed(targetId: string): Promise<boolean | undefined> {
+    const infos = await this.chrome?.cdp.send<{ targetInfos?: Array<{ targetId?: string }> }>('Target.getTargets', {}, { timeoutMs: 5_000 }).catch(() => undefined)
+    return infos?.targetInfos ? infos.targetInfos.some((info) => info.targetId === targetId) : undefined
+  }
+
+  hasTab(tabId: string): boolean {
+    return this.tabs.has(tabId) || this.detachedTabs.has(tabId)
+  }
+
+  /** Whether a tab can be used now (false while it is detached and being attached again). */
+  tabAvailable(tabId: string): boolean {
+    return this.tabs.has(tabId)
+  }
+
+  get tabCount(): number {
+    return this.tabs.size + this.detachedTabs.size
+  }
+
+  /** The target of each tab, for the owner's index of tabs (`IndependentSession`). */
+  tabTargets(): Array<{ id: string; targetId: string }> {
+    return [...this.tabs.values(), ...this.detachedTabs.values()].map((tab) => ({ id: tab.publicId, targetId: tab.targetId }))
+  }
+
+  /**
+   * Attaches a detached tab's live page again, as a new page session: it takes its mark (`onAttached`) and is enabled
+   * like a new tab. What was meant for the page before (refs, pictures and the spots on them, keys held down) does not
+   * carry over: its document reads as new, so a person's input on an older picture is refused. Retried a few times;
+   * a page Chromium no longer lists is gone, one it still lists stays listed as unavailable.
+   */
+  private async recoverTab(tab: TabState): Promise<void> {
+    const delayMs = process.env.MOUSSE_BROWSER_TEST_DELAY_REATTACH_MS
+      ? Math.min(30_000, Math.max(0, Number(process.env.MOUSSE_BROWSER_TEST_DELAY_REATTACH_MS) || 0))
+      : 0
+    if (delayMs) await sleep(delayMs, this.sessionAbort.signal).catch(() => undefined)
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      if (this.closed || this.closing || this.detachedTabs.get(tab.publicId) !== tab) return
+      try {
+        const cdp = this.requireChrome().cdp
+        const { sessionId } = await cdp.send<{ sessionId: string }>('Target.attachToTarget', { targetId: tab.targetId, flatten: true }, { timeoutMs: 5_000 })
+        const attached = this.attachWork.get(tab.targetId)
+        if (attached?.sessionId === sessionId && !await attached.work) throw new Error('the page could not take its mark')
+        if (this.detachedTabs.get(tab.publicId) !== tab) return
+        tab.cdpSessionId = sessionId
+        tab.page = 'doc_' + randomUUID()
+        tab.documentId = 'doc_' + randomUUID()
+        tab.routeSeq += 1
+        await this.enableTab(tab)
+        if (this.detachedTabs.get(tab.publicId) !== tab) return
+        this.detachedTabs.delete(tab.publicId)
+        this.tabs.set(tab.publicId, tab)
+        if (this.controlOwner === 'human') await this.interceptChooser(tab, true).catch(() => undefined)
+        this.viewers?.frontChanged()
+        this.touch()
+        return
+      } catch {
+        if (await this.targetListed(tab.targetId) === false) {
+          this.detachedTabs.delete(tab.publicId)
+          return
+        }
+        await sleep(250 * 2 ** attempt, this.sessionAbort.signal).catch(() => undefined)
+      }
+    }
   }
 
   switchTab(tabId: string): BrowserTab {
@@ -1103,6 +1303,8 @@ export class ManagedSession {
 
   async act(params: Record<string, unknown>, signal?: AbortSignal, humanLease = false): Promise<BrowserActionResult> {
     if (this.lifecycle === 'human-controlled' && !humanLease) fail('human_controlled', 'A human control lease is active')
+    const acting = this.tabs.get(String(params.tabId ?? this.activeTabId))
+    if (!humanLease && acting && this.markDeferred.has(acting.cdpSessionId)) fail('human_controlled', 'The page shows a dialog a person must answer first')
     // An upload's staged copies come only from the MMS broker, which checked and staged them (`BrowserBroker.call`).
     const request = validateBrowserActionRequest({
       requestId: params.requestId ?? 'req_' + randomUUID(),
@@ -1345,10 +1547,25 @@ export class ManagedSession {
       frameId: '',
       routeSeq: 0
     }
+    // Its commits from here on reach it (`Page.frameNavigated`) before it is one of the session's tabs.
+    this.adopting.set(target.sessionId, tab)
     try {
       await this.enableTab(tab, this.sessionAbort.signal)
+      // What it committed before its events were on (a pop-up may load first): one read of its main frame, unless a
+      // newer commit was heard meanwhile. A failed read keeps the tab as it is.
+      const heard = tab.commits ?? 0
+      const read = await this.requireChrome().cdp.send<{ frameTree?: { frame?: { id?: string; loaderId?: string; url?: string; urlFragment?: string; unreachableUrl?: string } } }>('Page.getFrameTree', {}, { sessionId: tab.cdpSessionId, signal: this.sessionAbort.signal, timeoutMs: 5_000 }).catch(() => undefined)
+      const frame = read?.frameTree?.frame
+      if (frame && (tab.commits ?? 0) === heard) {
+        tab.frameId = frame.id ?? tab.frameId
+        tab.loaderId = frame.loaderId ?? tab.loaderId
+        const committed = sanitizeUrl(frame.unreachableUrl || (frame.url ? frame.url + (frame.urlFragment ?? '') : ''))
+        if (committed) tab.url = committed
+      }
     } catch {
       return
+    } finally {
+      if (this.adopting.get(target.sessionId) === tab) this.adopting.delete(target.sessionId)
     }
     // It closed, or the browser did, while it was being set up.
     if (this.closed || this.closing || this.marked.get(target.sessionId) !== target) return
@@ -1561,6 +1778,7 @@ export class ManagedSession {
     const cdp = this.chrome?.cdp
     if (!cdp || this.clipboardGuarded === held) return
     this.clipboardGuarded = held
+    if (this.config.lane) return this.config.lane.guardClipboard(held)
     if (held) {
       for (const name of ['clipboard-read', 'clipboard-write']) await cdp.send('Browser.setPermission', { permission: { name }, setting: 'denied' }, { timeoutMs: MARK_ANSWER_MS }).catch(() => undefined)
     } else await cdp.send('Browser.resetPermissions', {}, { timeoutMs: MARK_ANSWER_MS }).catch(() => undefined)
@@ -1859,9 +2077,25 @@ export class ManagedSession {
     await Promise.all(still.map((target) => this.closePageOf(target, 'its page did not take the automation mark when the agent got the browser back')))
   }
 
+  /** A page's dialog was answered while its mark waited (`markDeferred`): it takes the mark now, or closes as before. */
+  private async markDeferredPage(pageSessionId: string): Promise<void> {
+    if (!this.chrome || this.closed || this.closing) return
+    const targets = [...this.marked.values()].filter((target) => target.pageSessionId === pageSessionId)
+    const unmarked = await this.markEach(targets)
+    const still = unmarked.length ? await this.markEach(unmarked) : []
+    await Promise.all(still.map((target) => this.closePageOf(target, 'its page did not take the automation mark after its dialog was answered')))
+    if (!this.human.dialog(pageSessionId)) this.markDeferred.delete(pageSessionId)
+  }
+
   /** Marks each target, answering with those that should read as automated and did not confirm it. */
   private async markEach(targets: MarkedTarget[]): Promise<MarkedTarget[]> {
     const results = await Promise.all(targets.map(async (target) => {
+      // Its page shows a dialog: in a browser with independent tabs it is marked once that is answered, without
+      // waiting on it now. Otherwise, as before, such a page that cannot take the agent's mark is closed.
+      if (this.config.lane && this.human.dialog(target.pageSessionId)) {
+        this.markDeferred.add(target.pageSessionId)
+        return undefined
+      }
       const marked = await settle(this.markAutomation(target, MARK_ANSWER_MS))
       if (marked.ok || !this.marked.has(target.sessionId)) return undefined
       if (!this.automated(target)) {
@@ -1876,6 +2110,11 @@ export class ManagedSession {
   /** Closes the page (a tab, or a page a site opened) a target is or is in: the way it fails closed. */
   private async closePageOf(target: MarkedTarget, reason: string): Promise<void> {
     if (!this.marked.has(target.sessionId) || !this.automated(target)) return
+    // A dialog opened meanwhile (independent tabs): the page waits for its answer, then for its mark, instead of closing.
+    if (this.config.lane && this.human.dialog(target.pageSessionId)) {
+      this.markDeferred.add(target.pageSessionId)
+      return
+    }
     const page = this.marked.get(target.pageSessionId)
     workerWarning(`closed a page: ${reason}`, { session: this.id, type: target.type })
     await this.chrome?.cdp.send('Target.closeTarget', { targetId: page?.targetId ?? target.targetId }, { timeoutMs: 5_000 }).catch(() => undefined)
@@ -2013,7 +2252,10 @@ export class ManagedSession {
    */
   private async openPage(signal: AbortSignal, created?: (page: { targetId: string; sessionId?: string }) => void): Promise<{ targetId: string; sessionId: string }> {
     const cdp = this.requireChrome().cdp
-    const { targetId } = await cdp.send<{ targetId: string }>('Target.createTarget', { url: 'about:blank' }, { signal })
+    // A lane's first page is a window of its own, painted and laid out apart from every other lane's.
+    const newWindow = !!this.config.lane && this.tabs.size === 0
+    const { targetId } = await cdp.send<{ targetId: string }>('Target.createTarget', { url: 'about:blank', ...(newWindow ? { newWindow: true } : {}) }, { signal })
+    this.config.lane?.claim(targetId)
     // Chromium puts a new tab in front.
     this.setFront(targetId)
     created?.({ targetId })
@@ -2572,6 +2814,7 @@ export class ManagedSession {
 
   private requireTab(tabId: string): TabState {
     const tab = this.tabs.get(tabId)
+    if (!tab && this.detachedTabs.has(tabId)) fail('timeout', 'tab_unavailable: the tab is being reconnected; try again shortly')
     if (!tab) fail('stale_ref', 'Unknown tab')
     return tab
   }
@@ -2632,6 +2875,15 @@ export class ManagedSession {
       for (const name of readdirSync(this.downloadDir)) rmSync(join(this.downloadDir, name), { recursive: true, force: true })
     } catch { /* quarantine cleanup is best effort */ }
   }
+}
+
+/** Each target's title as Chromium reports it now, bounded, by target id: one read for the whole browser (undefined when it failed). */
+export async function readTargetTitles(cdp: { send: LaunchedChrome['cdp']['send'] }, signal?: AbortSignal): Promise<Map<string, string> | undefined> {
+  const infos = await cdp.send<{ targetInfos?: Array<{ targetId?: string; title?: string }> }>('Target.getTargets', {}, { timeoutMs: 5_000, signal }).catch(() => undefined)
+  if (!infos?.targetInfos) return undefined
+  const titles = new Map<string, string>()
+  for (const info of infos.targetInfos) if (info.targetId && typeof info.title === 'string') titles.set(info.targetId, boundText(info.title, 512))
+  return titles
 }
 
 function waitForDelay(ms: number, signal: AbortSignal): Promise<void> {
