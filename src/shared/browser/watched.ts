@@ -235,6 +235,8 @@ export interface WatchedBrowserView {
   hostAsks?: WatchedBrowserHostAsk[]
   /** The open ask on the page this view shows, for its Resume. */
   ask?: WatchedBrowserAskRef
+  /** The reason of the agent's ask on the page this view shows, as a view is shown it. */
+  asks?: string
   tabOperations?: WatchedBrowserTabOperation[]
   /** The latest picture, when asked for (`frame: true`), or the last one once it closed. */
   frame?: WatchedBrowserFrame
@@ -296,6 +298,8 @@ export interface WatchedBrowserUpdate {
   hostAsks?: WatchedBrowserHostAsk[]
   /** The open ask on the page this view shows, when it changed; `null`: none. */
   ask?: WatchedBrowserAskRef | null
+  /** Its reason, when it changed; `null`: none. */
+  asks?: string | null
   tabOperations?: WatchedBrowserTabOperation[]
   /** Where the agent acts; null clears it. */
   cursor?: BrowserAgentCursor | null

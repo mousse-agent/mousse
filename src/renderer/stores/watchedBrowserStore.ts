@@ -120,6 +120,14 @@ export interface WatchedBrowserState<V extends WatchedBrowserView> {
    * closes the browser). Resolves once the service answered; a refusal is the store's error.
    */
   tab(key: string, request: { op: 'show' | 'close'; tabId: string } | { op: 'new'; url?: string } | { op: 'close'; tabId: string; answer: { promptId: string; leave: boolean } }): Promise<void>
+  /** Whether this browser's service lets the person Resume its user's ask (`methods.resume`). */
+  resumable: boolean
+  /**
+   * The person lets the browser's user go on from its ask on the page this window holds (`ask`): pending input reaches
+   * the page first, the service answers that ask alone, then this window gives back that same hold so its user works.
+   * Nothing else (Give back, going idle, a message, hiding a view) ever answers an ask. Once at a time, never retried.
+   */
+  resume(key: string): Promise<void>
   /**
    * The person closes the browser (a thread's only): this window's hold and larger view go with it, and its agent opens
    * a new one when it next needs a browser. Resolves once the service answered; a refusal is the store's error.
@@ -152,6 +160,8 @@ export interface WatchedBrowserStoreConfig<E extends WatchedBrowserUpdate> {
     open?: string
     /** The person's tab operations (show, new, close): a bot's, and a thread's whose host offers them (`tabOperations`). */
     tab?: string
+    /** The person's Resume of its user's ask on the page this window holds. */
+    resume?: string
     /** The person's Close of the whole browser (every session its agents opened): a thread's only. */
     close?: string
     /** What a service that predates holds takes instead (`control`, `input`): a bot's only. */
@@ -188,9 +198,9 @@ const samePage = (a: WatchedBrowserPageSize | undefined, b: WatchedBrowserPageSi
   a === b || Boolean(a && b && a.width === b.width && a.height === b.height && a.scale === b.scale)
 
 /** What a pushed update says of one page (of the tab it is about), not of the whole browser. */
-const PAGE_FIELDS = ['dialog', 'chooser', 'cursor', 'focus', 'loading', 'problem', 'behind', 'tab'] as const
+const PAGE_FIELDS = ['dialog', 'chooser', 'cursor', 'focus', 'loading', 'problem', 'behind', 'tab', 'asks', 'ask'] as const
 /** What a view keeps of the shown tab's page: it goes when another tab is shown. */
-const PAGE_STATE = ['dialog', 'chooser', 'cursor', 'focus', 'loading', 'problem', 'behind'] as const
+const PAGE_STATE = ['dialog', 'chooser', 'cursor', 'focus', 'loading', 'problem', 'behind', 'asks', 'ask'] as const
 
 /** Older daemons leave the key out. Keep the address and tab known when the picture arrived. */
 export function watchedPageKey(view: Pick<WatchedBrowserView, 'tab' | 'tabId'>): string {
@@ -338,6 +348,8 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
     streamDecided.set(key, stamp)
     return true
   }
+  /** Browsers with a Resume on its way from this window. */
+  const resuming = new Set<string>()
   /** Per browser, the last tab operation started: an older one's answer never asks for a read over a newer one's. */
   const latestTurn = new Map<string, number>()
   /**
@@ -395,6 +407,7 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
       error: null,
       errorDetail: null,
       holds: {},
+      resumable: Boolean(config.methods.resume),
       inputHealth: {},
       inputNote: {},
       async load(key, frame) {
@@ -544,6 +557,52 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
           // A later operation's wait is its own: an earlier answer never ends it.
           if (switching.get(key) === turn) switching.delete(key)
           if (latestTurn.get(key) === turn) latestTurn.delete(key)
+        }
+      },
+      resume: async (key) => {
+        const method = config.methods.resume
+        const start = get()
+        const view = start.views[key]
+        const hold = start.holds[key]
+        // Only this window's hold of the shown page, with that page's own ask; one Resume at a time.
+        if (!method || legacyService || resuming.has(key) || !view?.ask || !hold || hold.id === LEGACY_HOLD || view.holder !== 'this-view' || view.ask.tabId !== view.tabId) return
+        const { requestId } = view.ask
+        const tabId = view.tabId
+        const holdId = hold.id
+        const still = () => {
+          const now = get()
+          return now.holds[key]?.id === holdId && now.views[key]?.tabId === tabId
+        }
+        resuming.add(key)
+        set({ busy: true, error: null, errorDetail: null })
+        try {
+          // What the person did on the page reaches it before the agent goes on.
+          await channels.get(key)?.drain(1_500)
+          if (!still() || get().views[key]?.ask?.requestId !== requestId) {
+            set({ busy: false })
+            return
+          }
+          const answer = await call(method, params(key, { viewId: viewId(), holdId, requestId })) as { browser: V }
+          if (!still()) {
+            // The hold or the page changed while it went (a new tab, a take elsewhere): the browser is read again, and the
+            // hold this window has now stays.
+            set({ busy: false })
+            void get().load(key, false)
+            return
+          }
+          put(key, answer.browser)
+          // The ask is answered, the hold kept: this window gives back that same hold, so its user works now.
+          givenBack.add(holdId)
+          dropHold(key)
+          set({ busy: false })
+          await call(config.methods.hold, params(key, { viewId: viewId(), request: { op: 'release', holdId } })).then((released: { browser: V }) => { if (released?.browser) put(key, released.browser) }).catch(() => undefined)
+        } catch (cause) {
+          // Refused (the ask or the hold went, or this computer may not), or the answer was lost: nothing is sent again,
+          // and the browser is read as it is.
+          set({ busy: false, error: errorText(cause), errorDetail: null })
+          void get().load(key, false)
+        } finally {
+          resuming.delete(key)
         }
       },
       close: (key) => act(key, async () => {
@@ -959,6 +1018,15 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
       else if (event.chooser) next.chooser = event.chooser
       if (event.closePrompt === null) delete next.closePrompt
       else if (event.closePrompt) next.closePrompt = event.closePrompt
+      // The agents' asks: the list (oldest first; empty: none), the one on the shown page, and its reason.
+      if (event.hostAsks) {
+        if (event.hostAsks.length) next.hostAsks = event.hostAsks
+        else delete next.hostAsks
+      }
+      if (event.ask === null) delete next.ask
+      else if (event.ask) next.ask = event.ask
+      if (event.asks === null) delete next.asks
+      else if (typeof event.asks === 'string') next.asks = event.asks
       if (event.tab) next.tab = event.tab
       if (event.tabId) next.tabId = event.tabId
       // `[]` too: the view may use no tab operation now.

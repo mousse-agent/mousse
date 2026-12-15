@@ -17,6 +17,7 @@ const threads = createWatchedBrowserStore<ThreadBrowserView, ThreadBrowserFrameE
     hold: 'browser.view.hold',
     send: 'browser.view.send',
     tab: 'browser.view.tab',
+    resume: 'browser.view.resume',
     close: BROWSER_VIEW_CLOSE_METHOD
   },
   frames: (listener) => window.mousse.browser?.onViewFrame?.(listener) ?? (() => undefined),

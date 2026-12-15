@@ -73,3 +73,10 @@
    picture, at least as wide as it, with the app's own dropdown look. */
 .watched-browser-dropdown-anchor { position: absolute; pointer-events: none; }
 .watched-browser-dropdown { min-width: max(160px, var(--floating-anchor-width, 0px)); max-width: min(480px, calc(100vw - 16px)); }
+
+/* The agent's ask on the page held here: how many more wait on other pages, and Resume beside Give back. */
+.watched-browser-asks { margin-left: auto; padding: 0 6px; font-size: 11px; color: var(--text-secondary); }
+.watched-browser-resume { height: 22px; margin-left: auto; padding: 0 9px; border-radius: 6px; font-size: 11px; font-weight: 500; color: var(--text-primary); background: rgba(var(--accent-rgb), .18); }
+.watched-browser-resume:hover:not(:disabled) { background: rgba(var(--accent-rgb), .28); }
+.watched-browser-resume:disabled { opacity: .5; }
+.watched-browser-asks + .watched-browser-resume, .watched-browser-asks + .watched-browser-give-back, .watched-browser-resume + .watched-browser-give-back { margin-left: 6px; }

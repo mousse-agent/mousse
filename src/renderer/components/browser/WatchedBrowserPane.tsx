@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from 'react'
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject, useMemo } from 'react'
 import type { StoreApi, UseBoundStore } from 'zustand'
 import { ArrowLeft, ArrowRight, ArrowShrink, Maximize, Minus, MoreVertical, Plus, RefreshCw, X } from '../../lib/icons'
 import { WATCHED_BROWSER_PANE, watchedBrowserPageSize, type WatchedBrowserDialog, type WatchedBrowserInput, type WatchedBrowserPageSize, type WatchedBrowserView } from '../../../shared/browser/watched'
@@ -485,7 +485,15 @@ export function WatchedBrowserPane<V extends WatchedBrowserView & { setup?: { pe
   const problem = view.open && view.problem ? browserProblemForPerson(view.problem) : undefined
   const who = holdingLine(holding, user, blocked)
   const ownLine = line?.(holding)
-  const noteText = said ? said.text : error ? error : problem ? problem.line : quiet ? status.text : ownLine ?? who.text
+  // The agent's ask on the page shown here, and how many more wait on its other pages (counted when the list changes).
+  const resumable = kit.useStore((state) => state.resumable)
+  const otherAsks = useMemo(() => (view.hostAsks ?? []).filter((ask) => ask.requestId !== view.ask?.requestId).length, [view.hostAsks, view.ask?.requestId])
+  const shownAsk = view.open && view.ask && view.ask.tabId === view.tabId ? view.ask : undefined
+  // Resume only for the page this window holds, with that page's own ask.
+  const canResume = resumable && owner && Boolean(hold) && shownAsk !== undefined
+  // A host that offers tab operations says its ask on the shown page here; an older one through its own line.
+  const askLine = view.open && view.asks && view.tabOperations !== undefined ? `${user} asks: ${view.asks}` : undefined
+  const noteText = said ? said.text : error ? error : problem ? problem.line : quiet ? status.text : askLine ?? ownLine ?? who.text
   const noteTitle = said ? said.detail ?? said.text : error ? errorDetail ?? error : problem ? problem.detail : quiet ? status.detail
     : lineDetail?.(holding) ?? (ownLine !== undefined ? ownLine : who.detail ?? who.text)
 
@@ -572,6 +580,9 @@ export function WatchedBrowserPane<V extends WatchedBrowserView & { setup?: { pe
       <span>{noteText}</span>
       {said?.retry && <button type="button" className="watched-browser-retry" onClick={() => store().retry(browserKey)}>Retry</button>}
       {/* Only while this window has it. Give back also closes a window an older app opened it in. */}
+      {otherAsks > 0 && <span className="watched-browser-asks" title={`${otherAsks} more ${otherAsks === 1 ? 'ask' : 'asks'} on other pages`}>+{otherAsks}</span>}
+      {canResume && <button type="button" className="watched-browser-resume" aria-label={`Resume ${user}`} title={`Let ${user} go on`}
+        disabled={busy} onClick={() => void store().resume(browserKey)}>Resume</button>}
       {owner && <button type="button" className="watched-browser-give-back" title="Give the browser back"
         disabled={busy} onClick={() => void store().giveBack(browserKey)}>Give back</button>}
     </p>
