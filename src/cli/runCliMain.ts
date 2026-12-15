@@ -2,7 +2,7 @@ import { readFileSync } from 'fs'
 import { createRequire } from 'module'
 import { dirname, join } from 'path'
 import { fileURLToPath } from 'url'
-import { ensureWindowsConsoleTty, parseArgs } from './parseArgs'
+import { ensureWindowsConsoleTty, LOGOUT_REMOVED, parseArgs, RETIRED_LOGOUT } from './parseArgs'
 import { exitWithError } from './output'
 import { ROOT_HELP, commandHelp } from './help'
 import { resolveMousseHome } from './paths'
@@ -131,8 +131,7 @@ export async function runCliMain(argv: string[] = process.argv.slice(2)): Promis
         break
       case 'control':
       case 'connections':
-      case 'login':
-      case 'logout': {
+      case 'login': {
         const { runDeprecatedControl } = await import('./commands/deprecatedControl')
         runDeprecatedControl(args)
         break
@@ -145,6 +144,9 @@ export async function runCliMain(argv: string[] = process.argv.slice(2)): Promis
       case 'fork':
       case 'operation':
         await (await import('./commands/threadActions')).runThreadActionCommand(args)
+        break
+      case RETIRED_LOGOUT:
+        exitWithError(LOGOUT_REMOVED, args.globals.mode)
         break
       default:
         await (await import('./commands/chat')).runChat(args)

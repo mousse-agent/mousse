@@ -56,6 +56,7 @@ const NEEDS: Partial<Record<NetEngineLocalMethod, string[]>> = {
   'netEngine.accountPhoneNotice.claim': ['id'],
   'netEngine.account.answer': ['request', 'choice'],
   'netEngine.account.reopen': ['request'],
+  'netEngine.account.setLevel': ['id'],
   'netEngine.invite.code': ['invitation'],
   'netEngine.join.direct': ['address', 'code'],
   'netEngine.join.direct.cancel': ['join'],
@@ -156,6 +157,8 @@ function validate(method: NetEngineLocalMethod, params: unknown): Record<string,
   // An account phone is let in at the level the owner saw: Allow always names it.
   if (method === 'netEngine.account.answer' && fields.choice === 'allow' && !accessFields(fields.access))
     throw new DomainRpcError('bad_request', `${method} needs access as a preset's fields with allow`)
+  if (method === 'netEngine.account.setLevel' && !accessFields(fields.access))
+    throw new DomainRpcError('bad_request', `${method} needs access as a preset's fields`)
   if (method === 'netEngine.account.autoAllow' && fields.access !== null && !accessFields(fields.access))
     throw new DomainRpcError('bad_request', `${method} takes access as a preset's fields, or null`)
   if (method === 'netEngine.access.answer' && typeof fields.yes !== 'boolean')
@@ -425,6 +428,9 @@ export function registerNetEngineMethods(
               return engine.status()
             case 'netEngine.account.answer':
               await engine.plus.account.answer(p.request, p.choice, p.choice === 'allow' ? p.access : undefined)
+              return engine.status()
+            case 'netEngine.account.setLevel':
+              await engine.setAccountLevel(p.id, p.access)
               return engine.status()
             case 'netEngine.account.reopen':
               engine.plus.account.reopen(p.request)

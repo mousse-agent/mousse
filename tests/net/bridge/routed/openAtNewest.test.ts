@@ -144,14 +144,21 @@ describe('opening a thread of another computer', () => {
 
   it('answers with activity no older than the transcript when a turn ends while the stream catches up', async () => {
     const { thread, id } = await readBeforeAndLetGo('Ends meanwhile', { ownerKeepsIt: true })
+    // A thread the lists show as shared opens from its copy on disk, whose activity and transcript are one record
+    // (`savedCopy.test.ts`). This race is in the live read, which a thread the lists do not show still takes.
+    const options = (t.router.attached as unknown as { options: { listed?: (qualified: string) => unknown } }).options
+    const listed = options.listed
+    options.listed = () => undefined
     // The owner's answer for what the stream does not carry says what was true when it was asked: the turn is
     // running. Before that answer arrives, the turn ends there and the stream brings that record.
     const real = t.client().call.bind(t.client())
+    let raced = false
     const extras = vi.spyOn(t.client(), 'call').mockImplementation(async (...args) => {
       const [, method, params] = args as [unknown, string, { transcript?: boolean }]
       const answer = await real(...args)
       if (method !== 'thread.snapshot' || params?.transcript !== false) return answer
       extras.mockRestore()
+      raced = true
       const from = t.events.length
       t.owner.orchestrator.emit('turn-completed', { threadId: thread.id })
       await vi.waitFor(
@@ -160,9 +167,12 @@ describe('opening a thread of another computer', () => {
       )
       return { ...(answer as object), activity: 'processing' }
     })
-    const opened = await open(id)
+    const opened = await open(id).finally(() => { options.listed = listed })
     extras.mockRestore()
+    // The control: the owner was asked, and the turn ended before its answer was used.
+    expect(raced).toBe(true)
     opened.timing()
+    expect(opened.snapshot.savedCopy).toBeUndefined()
     // The turn is over, and the answer says so everywhere: not still processing.
     expect(opened.snapshot.activeTurn).toMatchObject({ active: false })
     expect(opened.snapshot.activity).not.toBe('processing')

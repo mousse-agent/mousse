@@ -1,11 +1,11 @@
 // @vitest-environment jsdom
 /**
  * A thread shown in a side panel (a bot's thread beside its chat, a subagent beside its parent) that this window showed
- * before shows its last copy at once, and its composer says Connecting… only while there is nothing to show. The read
- * of its whole transcript then runs quietly and is what the panel ends up showing.
+ * before shows its last copy at once. Its composer never says Connecting… while the thread loads: that means the app
+ * lost its own service. The read of its whole transcript then runs quietly and is what the panel ends up showing.
  *
  * Inputs: the panel closed and opened again; the panel switched to another thread and back; a thread shown in the main
- * view before; a thread never shown (Connecting…, the control); a read that never answers (a slow or busy computer);
+ * view before; a thread never shown (nothing shown until it is read, the control); a read that never answers (a slow or busy computer);
  * rows undone there while the panel was closed, down to none; a computer that now refuses the thread, or no longer has
  * it for this one (deleted, or made private there); a busy computer, briefly and for over a minute; a read that
  * finishes after the panel closed; a ninth thread; another profile.
@@ -121,10 +121,16 @@ async function openAndRead(threadId: string, rows: ChatMessage[]): Promise<void>
   await vi.waitFor(() => expect(useSideChatsStore.getState().loaded[threadId]).toBe(true))
 }
 
-it('says Connecting… for a thread it has never shown, until its messages arrive', async () => {
+it('shows nothing of a thread it has never shown until its messages arrive, and never says Connecting…', async () => {
+  let answer!: (rows: ChatMessage[]) => void
+  getMessages.mockImplementationOnce(() => new Promise((done) => { answer = done }))
   await show(LOKI)
-  expect(connecting()).toBe(true)
+  expect(composer()).not.toBeNull()
   expect(shownText()).not.toContain('said a1')
+  expect(connecting()).toBe(false)
+  await act(async () => answer([row('u1', 1), row('a1', 2)]))
+  expect(shownText()).toContain('said a1')
+  expect(connecting()).toBe(false)
 })
 
 it('shows the copy at once when the panel opens the thread again, with no Connecting… while the read is slow', async () => {
@@ -361,8 +367,8 @@ it('keeps the eight threads shown last: a ninth pushes out the one shown longest
   await show(ids[1]!)
   expect(shownText()).toContain('said a1')
   await show(ids[0]!)
+  expect(composer()).not.toBeNull()
   expect(shownText()).not.toContain('said a0')
-  expect(connecting()).toBe(true)
 })
 
 it("drops the copies when the window moves to another profile", async () => {
@@ -373,6 +379,6 @@ it("drops the copies when the window moves to another profile", async () => {
     useAppStore.setState({ workspaceReady: true, threads: [thread(LOKI, 'Nightly fix')] })
   })
   await show(LOKI)
+  expect(composer()).not.toBeNull()
   expect(shownText()).not.toContain('said a1')
-  expect(connecting()).toBe(true)
 })

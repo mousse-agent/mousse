@@ -160,8 +160,44 @@ describe('Phones on your account, with Allow', () => {
   it('an allowed phone shows its level, with no Allow…', async () => {
     current = status({}, { state: 'active', phones: [{ ...phone, level: 'view' }], autoAllow: null })
     await mount(createElement(EngineAccountPhonesGroup, { status: current }))
-    expect(text()).toContain('Android · View and chat')
+    // Its level is the control on its row (release E2E, F4): View picked.
+    const group = document.querySelector('[aria-label="Access for Android phone"]')
+    expect(group?.querySelector('[aria-checked="true"], [aria-pressed="true"]')?.textContent).toBe('View')
     expect(button('Allow…')).toBeUndefined()
+  })
+
+  it('changing an allowed phone\'s level sends the preset picked, and a refusal shows on the page', async () => {
+    current = status({}, { state: 'active', phones: [{ ...phone, level: 'view' }], autoAllow: null })
+    await mount(createElement(EngineAccountPhonesGroup, { status: current }))
+    const option = (label: string) =>
+      [...document.querySelectorAll<HTMLElement>('[aria-label="Access for Android phone"] button, [aria-label="Access for Android phone"] [role="radio"]')].find(
+        (el) => el.textContent?.trim() === label
+      )
+    await click(option('Full'))
+    expect(calls).toEqual([['netEngine.account.setLevel', { id: 'aa', access: accessPreset('full').fields }]])
+    fail['netEngine.account.setLevel'] = new Error('Phones let in without asking get the level that setting names. Turn it off to set one here.')
+    await click(option('Work'))
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain('Turn it off to set one here.')
+  })
+
+  it('an allowed phone offers no Remove and no Block, but the dashboard, with why', async () => {
+    current = status({}, { state: 'active', phones: [{ ...phone, level: 'work' }], autoAllow: null })
+    const openLoginUrl = vi.fn(async () => ({ ok: true }))
+    ;(window as unknown as { mousse: { providers: unknown } }).mousse.providers = { openLoginUrl }
+    await mount(createElement(EngineAccountPhonesGroup, { status: current }))
+    expect(button('Remove…')).toBeUndefined()
+    expect(button('Block')).toBeUndefined()
+    expect(text()).toContain('To remove a phone, remove it from your Mousse ID account in the dashboard.')
+    await click(button('Remove from your account in the dashboard'))
+    expect(openLoginUrl).toHaveBeenCalledWith(expect.stringMatching(/^https:\/\//))
+  })
+
+  it('a phone let in without asking shows the setting\'s level, fixed, with why', async () => {
+    current = status({}, { state: 'active', phones: [{ ...phone, level: 'view' }], autoAllow: 'view' })
+    await mount(createElement(EngineAccountPhonesGroup, { status: current }))
+    expect(document.querySelector('[aria-label="Access for Android phone"]')).toBeNull()
+    expect(text()).toContain('Android · Set by Let phones in without asking')
+    expect(text()).toContain('View and chat')
   })
 
   it('the setting is off by default; turning it on asks for the level, then sends it', async () => {

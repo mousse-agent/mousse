@@ -948,5 +948,19 @@ CREATE INDEX inbox_delivered_effect ON inbox(created_at)
 CREATE INDEX tool_invocations_started ON tool_invocations(status)
   WHERE status = 'started';
 `
+  },
+  {
+    // Indexes for lookups that ran on the service's main thread and read a thread's whole event history, or every
+    // inbox row, to find a few rows. On a long thread under a busy disk each such read held the service for seconds.
+    // - One run's events of one type (`run.sent_from`, `run.result`, ...), and a thread's events of one type in order.
+    // - One delegation's child results (`Inbox.listForDelegation`); the expression and condition match that query's.
+    //   Rows whose payload is not valid JSON are left out of the index, so one such row cannot fail the migration or
+    //   a later insert; the query skips them too.
+    version: 36,
+    sql: `
+CREATE INDEX thread_events_thread_type_run ON thread_events(thread_id, type, run_id, seq);
+CREATE INDEX inbox_child_result_delegation ON inbox(json_extract(payload, '$.delegationId'))
+  WHERE kind = 'child_result' AND json_valid(payload);
+`
   }
 ]

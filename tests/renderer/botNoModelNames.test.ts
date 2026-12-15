@@ -28,8 +28,10 @@ vi.mock('../../src/renderer/components/editors/MarkdownPreview', async () => {
 
 const { ChatsSidebar } = await import('../../src/renderer/components/chats/ChatsSidebar')
 const { ChatDialogsHost, ChatWorkspace: ChatPane } = await import('../../src/renderer/components/chats/ChatWorkspace')
-// The chat pane with the dialogs App keeps beside it.
-const ChatWorkspace = () => createElement(Fragment, null, createElement(ChatPane), createElement(ChatDialogsHost))
+const { BotPanelSlot } = await import('../../src/renderer/components/bots/BotPanelSlot')
+const { forgetBotSides } = await import('../../src/renderer/components/bots/BotSidePanel')
+// The chat pane, the dialogs App keeps beside it, and the app panel's slot a bot's tabs (About among them) draw into.
+const ChatWorkspace = () => createElement(Fragment, null, createElement(ChatPane), createElement(ChatDialogsHost), createElement(BotPanelSlot))
 const { NewBotDialogHost } = await import('../../src/renderer/components/bots/NewBotDialog')
 const { useChatsStore } = await import('../../src/renderer/stores/chatsStore')
 const { setBotsClient, useBotsStore } = await import('../../src/renderer/stores/botsStore')
@@ -91,6 +93,7 @@ beforeEach(async () => {
 
 afterEach(() => {
   act(() => root.unmount())
+  forgetBotSides()
   host.remove()
   setBotsClient(null)
   useChatsStore.setState(chatsInitial)

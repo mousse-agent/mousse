@@ -111,6 +111,7 @@ function paramsFor(botId: string): Record<Named, Record<string, unknown>> {
     'bots.transfer.read': { botId, transferId: 'trf_12345678', kind: 'bundle', offset: 0 },
     'bots.transfer.finalize': { botId, transferId: 'trf_12345678', action: 'abort' },
     'bots.browser.tab': { botId, viewId: 'v1', request: { op: 'new' } },
+    'bots.browser.resume': { botId, viewId: 'v1', holdId: 'hold_1', requestId: 'ask-1' },
     'bots.fileAccess.get': { botId },
     'bots.fileAccess.set': { botId, change: { remove: 'wholeComputer' }, expectedRevision: 0, window: 'person' }
   }

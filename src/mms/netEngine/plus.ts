@@ -289,6 +289,9 @@ export class EnginePlus {
         // Plus refused a code handed back (the sign-in goes on); otherwise the sign-in ended or the computer
         // signed out. Either way, read the whole state again.
         this.codeRejected = event.state === 'code_rejected'
+        // `already_unlinked` (mousse-net 85b9e04): Plus had unlinked this computer already (from the website, or the
+        // account closed). The helper signed out here all the same and `plus.unlink` succeeded: the state read now
+        // is signed out, with nothing to show as an error.
         void this.refreshStatus()
         return
       case 'plus.reach': {

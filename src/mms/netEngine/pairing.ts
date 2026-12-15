@@ -23,7 +23,7 @@ import type { EngineCaller } from '../net/contracts'
 import { helperAttempts, helperCode } from './helper/appChannel'
 import type { EngineHelper } from './helper/connections'
 import { engineControl, engineLimits } from './limits'
-import { accountReservation, presetOfRole } from './account'
+import { accountReservation, MANAGED_BY_ACCOUNT_TEXT, presetOfRole } from './account'
 import { OWNER_ROLE } from './roles'
 import { approvedHints, loopbackClass, pairbackRoutes, privateRoute, splitPairback } from './routes'
 import type { EngineSessions } from './sessions'
@@ -81,6 +81,8 @@ export interface PairingPort {
   endServing?(node: NodeId): void
   /** Saves the access the owner picked in Allow for `node`, before the helper saves its grant. */
   applyAccess?(node: NodeId, access: AccessPresetFields): void
+  /** Whether `endpoint` holds a grant from this computer's Mousse ID account (the helper never removes one here). */
+  fromAccount?(endpoint: string): boolean
   /** Whether a level is saved for `node` (a reservation alone is not one). */
   levelSaved?(node: NodeId): boolean
   /** Gives `to` the access saved under the reserved id `from`, when one was saved; nothing otherwise. */
@@ -2161,6 +2163,8 @@ export class EnginePairing {
       this.port.changed()
       return
     }
+    // A phone let in from the Mousse ID account is removed from the account, not here: nothing is started.
+    if (row.endpoint && this.port.fromAccount?.(row.endpoint)) throw managedByAccount()
     const under = this.removals.get(node)
     if (under) return under
     const run = this.removing(node).finally(() => this.removals.delete(node))
@@ -2212,6 +2216,7 @@ export class EnginePairing {
       if (helperCode(error) !== 'not_found') {
         peers.advance(node, ['connected'], { grant, ways: null, revoking: null })
         this.port.changed()
+        if (helperCode(error) === 'managed_by_account') throw managedByAccount()
         throw new NetError('peer_offline', "Couldn't remove; try again.", {
           details: { reason: helperCode(error) ?? 'helper' }
         })
@@ -2314,6 +2319,13 @@ export class EnginePairing {
           grants.add(Number(grant.grant))
       for (const grant of grants) await helper.request('grant.remove', { grant })
     } catch (error) {
+      // Its grant comes from the Mousse ID account: the helper never removes it here. The row is what it was, never
+      // left `removing`.
+      if (helperCode(error) === 'managed_by_account') {
+        this.port.peers.advance(row.localId, ['removing'], { state: 'connected' })
+        this.port.changed()
+        throw managedByAccount()
+      }
       throw new NetError('peer_offline', "Couldn't remove; try again.", {
         details: { reason: helperCode(error) ?? 'helper' }
       })
@@ -2454,4 +2466,9 @@ function joinFields(
     ...(came ?? {}),
     ...(helper.speaks(1) && approved.length ? { approved: [...approved] } : {})
   }
+}
+
+/** Remove refused for a phone let in from the Mousse ID account (`managed_by_account`). */
+function managedByAccount(): NetError {
+  return new NetError('forbidden', MANAGED_BY_ACCOUNT_TEXT, { details: { reason: 'managed_by_account' } })
 }

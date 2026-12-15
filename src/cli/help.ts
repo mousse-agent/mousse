@@ -26,7 +26,6 @@ Usage:
   mousse-cli control <subcommand>            Retired Control Protocol 2.0 command
   mousse-cli connections <subcommand>        Retired mobile pairing command
   mousse-cli login                           Retired Control Protocol 2.0 login
-  mousse-cli logout                          Retired Mousse ID sign-out command
   mousse-cli workspace --session <id>        Show authoritative thread workspace status
   mousse-cli publish --session <id> --target <branch>
   mousse-cli undo|redo --session <id>         Compensate the latest thread action
@@ -269,9 +268,6 @@ export const CONNECTIONS_HELP = `Retired Control Protocol 2.0 command. Use net i
 export const LOGIN_HELP = `Retired Control Protocol 2.0 command. Use net init and bridge invite/join. Legacy credentials and pairings are preserved migration data, not Net enrollment.
 `
 
-export const LOGOUT_HELP = `Retired Control Protocol 2.0 command. Use net init and bridge invite/join. Legacy credentials and pairings are preserved migration data, not Net enrollment.
-`
-
 export function commandHelp(command: string): string | null {
   switch (command) {
     case 'browser':
@@ -318,8 +314,6 @@ export function commandHelp(command: string): string | null {
       return CONNECTIONS_HELP
     case 'login':
       return LOGIN_HELP
-    case 'logout':
-      return LOGOUT_HELP
     case 'workspace':
     case 'publish':
     case 'undo':

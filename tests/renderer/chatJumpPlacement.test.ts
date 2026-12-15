@@ -13,7 +13,7 @@ function rule(css: string, selector: string): string {
 describe('Go to latest', () => {
   it('takes no input while the view follows the end', () => {
     const list = readFileSync(new URL('../../src/renderer/chat/components/agent-elements/message-list.tsx', import.meta.url), 'utf8')
-    expect(list).toContain('inert={!showJumpButton}')
+    expect(list).toContain('inert={!jumpShown}')
   })
 
   it('hides while a composer menu or the notice slot is open', () => {

@@ -84,8 +84,9 @@ describe('thread switching terminal lifecycle', () => {
     expect(appSource).toMatch(/Keep terminal PTYs and browser guests mounted/)
     const mainPane = appSource.match(/<KeepMounted as="main"[\s\S]*?<\/KeepMounted>/)?.[0]
     expect(mainPane).toBeDefined()
-    // Active while the panel is open (a bot's own browser keeps it open), and while it slides out after closing.
-    expect(appSource).toMatch(/const panelOpen = (?:botBrowser !== null \|\| )?\(?mainAreaOpen && panelAvailable\)?/)
+    // Active while the panel is open (a bot whose chat is on screen opens and closes it by its own state), and while
+    // it slides out after closing.
+    expect(appSource).toMatch(/const panelOpen = botTarget \? botTarget\.open : mainAreaOpen && panelAvailable/)
     expect(appSource).toMatch(/const panelShown = panelOpen \|\| panelClosing/)
     expect(mainPane).toMatch(/active=\{panelShown\}[^>]*\bpreserveLayout\b/)
     expect(mainPane).toMatch(/<MainViewPanel\b[^>]*\/>/)
@@ -145,8 +146,10 @@ describe('terminals on another computer', () => {
   })
 
   it('passes the terminal’s thread for every call that reaches a terminal, so a thread on another computer is found', () => {
+    // Typing and sizing name the tab's route (`terminalRoute`), the same as kill below.
+    expect(panelSource).toMatch(/const threadId = tab \? terminalRoute\(tab\) : undefined/)
     expect(panelSource).toMatch(/pty\.write\(ptyId, data, threadId\)/)
-    expect(panelSource).toMatch(/pty\.resize\(ptyId, dims\.cols, dims\.rows, inst\.threadId\)/)
+    expect(panelSource).toMatch(/pty\.resize\(ptyId, cols, rows, threadId\)/)
     // Its thread, or none for a shell of this computer shown in that thread (`terminalRoute`).
     expect(panelSource).toMatch(/pty\.kill\(tab\.ptyId, terminalRoute\(tab\)\)/)
   })

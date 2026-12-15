@@ -21,12 +21,19 @@ const xterm = vi.hoisted(() => ({ written: new Map<string, string[]>(), typing: 
 vi.mock('@xterm/xterm', () => ({
   Terminal: class {
     private id = ''
+    private typing: ((data: string) => void) | undefined
     loadAddon() {}
+    // The view listens for typing before it opens in the wrapper that names its terminal.
     open(parent: HTMLElement) {
       this.id = parent.dataset.ptyId ?? ''
+      if (this.typing) xterm.typing.set(this.id, this.typing)
       parent.appendChild(document.createElement('div')).className = 'xterm'
     }
-    onData(handler: (data: string) => void) { xterm.typing.set(this.id, handler); return { dispose() {} } }
+    onData(handler: (data: string) => void) {
+      this.typing = handler
+      if (this.id) xterm.typing.set(this.id, handler)
+      return { dispose() {} }
+    }
     focus() {}
     write(data: string) { xterm.written.set(this.id, [...(xterm.written.get(this.id) ?? []), data]) }
     dispose() {}
