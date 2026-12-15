@@ -487,12 +487,12 @@ export function WatchedBrowserPane<V extends WatchedBrowserView & { setup?: { pe
   const ownLine = line?.(holding)
   // The agent's ask on the page shown here, and how many more wait on its other pages (counted when the list changes).
   const resumable = kit.useStore((state) => state.resumable)
-  const otherAsks = useMemo(() => (view.hostAsks ?? []).filter((ask) => ask.requestId !== view.ask?.requestId).length, [view.hostAsks, view.ask?.requestId])
   const shownAsk = view.open && view.ask && view.ask.tabId === view.tabId ? view.ask : undefined
+  const otherAsks = useMemo(() => (view.hostAsks ?? []).filter((ask) => ask.requestId !== shownAsk?.requestId).length, [view.hostAsks, shownAsk?.requestId])
   // Resume only for the page this window holds, with that page's own ask.
   const canResume = resumable && owner && Boolean(hold) && shownAsk !== undefined
   // A host that offers tab operations says its ask on the shown page here; an older one through its own line.
-  const askLine = view.open && view.asks && view.tabOperations !== undefined ? `${user} asks: ${view.asks}` : undefined
+  const askLine = shownAsk && view.asks && view.tabOperations !== undefined ? `${user} asks: ${view.asks}` : undefined
   const noteText = said ? said.text : error ? error : problem ? problem.line : quiet ? status.text : askLine ?? ownLine ?? who.text
   const noteTitle = said ? said.detail ?? said.text : error ? errorDetail ?? error : problem ? problem.detail : quiet ? status.detail
     : lineDetail?.(holding) ?? (ownLine !== undefined ? ownLine : who.detail ?? who.text)

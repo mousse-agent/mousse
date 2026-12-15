@@ -211,13 +211,29 @@ export function watchedPageKey(view: Pick<WatchedBrowserView, 'tab' | 'tabId'>):
 const samePicture = (a: WatchedBrowserFrame, b: WatchedBrowserFrame) =>
   a.data === b.data && a.width === b.width && a.height === b.height && a.viewport.width === b.viewport.width && a.viewport.height === b.viewport.height
 
+/**
+ * Two views alike in every field but `skip`. A field kept as it was (an update copies the view, so what it did not say
+ * is the same object) costs nothing; only a field given again is compared by its content.
+ */
+function sameFields(a: WatchedBrowserView, b: WatchedBrowserView, skip: ReadonlySet<string>): boolean {
+  if (a === b) return true
+  const x = a as unknown as Record<string, unknown>
+  const y = b as unknown as Record<string, unknown>
+  for (const key of new Set([...Object.keys(x), ...Object.keys(y)])) {
+    if (skip.has(key) || x[key] === y[key]) continue
+    if (typeof x[key] !== 'object' || x[key] === null || typeof y[key] !== 'object' || y[key] === null) return false
+    if (JSON.stringify(x[key]) !== JSON.stringify(y[key])) return false
+  }
+  return true
+}
+const PICTURE = new Set(['frame'])
+const PICTURE_AND_CURSOR = new Set(['frame', 'cursor'])
+
 /** Two views that show the same: the same picture object, and the rest alike. */
-const sameView = (a: WatchedBrowserView, b: WatchedBrowserView) =>
-  a.frame === b.frame && JSON.stringify({ ...a, frame: undefined }) === JSON.stringify({ ...b, frame: undefined })
+const sameView = (a: WatchedBrowserView, b: WatchedBrowserView) => a.frame === b.frame && sameFields(a, b, PICTURE)
 
 /** Two views alike but for their picture and the agent cursor, which change at the pictures' pace. */
-const sameBesidesPicture = (a: WatchedBrowserView, b: WatchedBrowserView) =>
-  JSON.stringify({ ...a, frame: undefined, cursor: undefined }) === JSON.stringify({ ...b, frame: undefined, cursor: undefined })
+const sameBesidesPicture = (a: WatchedBrowserView, b: WatchedBrowserView) => sameFields(a, b, PICTURE_AND_CURSOR)
 
 let windowViewId: string | undefined
 
@@ -960,6 +976,9 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
       const { tabs: _older, ...rest } = event
       event = rest as E
     }
+    // An agent's ask names its own page: the host tells it for the page it follows now, which can be before the stream
+    // names that page. It is never taken for the stream's tab, nor dropped as late news of another tab (only a close).
+    const namedAsk = pilot && event.ask ? { ask: event.ask, ...(event.asks !== undefined ? { asks: event.asks } : {}) } : undefined
     if (pilot && before) {
       // An empty list while the person's choice is not reached is older than it (that tab was opened or shown since).
       if (event.tabs && (event.tabs.length || !chosen.has(key))) forgetClosed(key, { tabs: event.tabs } as Pick<V, 'tabs'>)
@@ -1002,6 +1021,7 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
       }
       if (want !== undefined && (event.tabId === want || framesTab === want)) chosen.delete(key)
       if (event.tabId !== undefined || event.frame || PAGE_FIELDS.some((field) => event[field] !== undefined)) pageAt.set(key, ++clock)
+      if (namedAsk && !closing && (before.open !== false || reopening)) event = { ...event, ...namedAsk } as E
     }
     useStore.setState((state) => {
       const previous = state.views[key]
@@ -1040,7 +1060,11 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
       if (pilot) {
         // Another tab shown: what belonged to the last tab's page goes with it, unless this event says it of the new one.
         if (previous.tabId && next.tabId !== previous.tabId)
-          for (const field of PAGE_STATE) if (event[field] === undefined) delete next[field as keyof V]
+          for (const field of PAGE_STATE) {
+            // An ask already told of the page now shown stays.
+            if ((field === 'ask' || field === 'asks') && next.ask?.tabId === next.tabId) continue
+            if (event[field] === undefined) delete next[field as keyof V]
+          }
         if (!event.frame && next.frame && next.tabId && pictured.get(key) !== undefined && pictured.get(key) !== next.tabId) delete next.frame
         if (event.frame) setPictured(key, framesTab ?? next.tabId)
       }
