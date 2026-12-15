@@ -1,7 +1,7 @@
 import { isLocalOnlyThread } from '../../shared/threadLineage'
 import type { ScheduledJob, Thread } from '../../shared/types'
 import type { InboxRun, TuningNote } from '../../shared/automationInbox'
-import { threadFolderIsLocalOnly } from '../data/localOnlyThreads'
+import { threadSharing } from '../data/localOnlyThreads'
 
 /**
  * Which automations another of the user's computers may see and change here (over Bridge). A bot's schedule is its
@@ -12,7 +12,7 @@ import { threadFolderIsLocalOnly } from '../data/localOnlyThreads'
 /**
  * Whether a thread is one other computers never see. A thread in the trash, or deleted for good, is not listed: its
  * lifecycle record says where its folder is, and its own `meta.json` whether it was private; one whose folder is gone
- * counts as private (`threadFolderIsLocalOnly`), so what it held stays hidden as long as it is kept. A thread this
+ * counts as private (`threadSharing`, which also follows the lineage), so what it held stays hidden as long as it is kept. A thread this
  * computer has no record of at all is not private.
  */
 export function privateThreadOf(threads: {
@@ -21,15 +21,13 @@ export function privateThreadOf(threads: {
   lifecycleStore?: { get(id: string): { location: string } | undefined }
 }): (threadId: string) => boolean {
   let all: Thread[] | undefined
+  const sharing = threadSharing(threads)
   return (threadId) => {
     const thread = threads.getThread(threadId)
-    if (!thread) {
-      const record = threads.lifecycleStore?.get(threadId)
-      return record ? threadFolderIsLocalOnly(record.location, true) : false
-    }
+    if (!thread) return sharing(threadId) === 'hidden'
     if (thread.botOwned) return true
     all ??= threads.listAllThreads()
-    return isLocalOnlyThread(thread, all)
+    return isLocalOnlyThread(thread, all) || sharing(threadId) === 'hidden'
   }
 }
 
