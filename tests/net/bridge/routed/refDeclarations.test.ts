@@ -81,9 +81,28 @@ describe('reference declarations', () => {
       if (row.refs !== 'none' && row.local?.keys.includes('botId')) expect(row.refs.target, method).toBe('botId')
     }
     for (const [method, row] of Object.entries(ROUTED_TRANSPORT_METHODS)) expect(row.refs, method).toBeDefined()
-    expect(ROUTED_TRANSPORT_METHODS['stream.open'].refs).toMatchObject({ target: ['threadId', 'botId'], result: { threads: ['subject'] } })
+    // A stream's `subject` is a marker for the lists stream (`mousse:lists`), never declared as a thread.
+    expect(ROUTED_TRANSPORT_METHODS['stream.open'].refs).toEqual({ target: ['threadId', 'botId'], params: { threads: ['threadId'], bots: ['botId'] } })
     for (const type of PROTOCOL_CONNECTION_EVENT_TYPES) expect(PROTOCOL_EVENT_REFS[type], type).toBeDefined()
     expect(PROTOCOL_EVENT_REFS['thread.message']).toBe(ROUTED_EVENT_REFS['thread.message'])
+  })
+
+  it('declares what the daemon really sends: appends, busy threads by id, jobs and their bots, a thread or bot that sent', () => {
+    expect(PROTOCOL_EVENT_REFS['thread.message-appended']).toEqual({ keys: 'routed', transcript: true, text: ['thinking'] })
+    expect(PROTOCOL_EVENT_REFS.activity).toEqual({ keys: 'routed', threads: ['activity{}'] })
+    expect(PROTOCOL_EVENT_REFS['scheduled.updated']).toMatchObject({
+      jobs: ['jobs[].id', 'jobs[].draft.draftId'],
+      bots: expect.arrayContaining(['jobs[].bot.botId', 'jobs[].heldTo.botId']),
+      threads: ['jobs[].draft.managerThreadId']
+    })
+    expect(PROTOCOL_EVENT_REFS['scheduled.status']).toMatchObject({ jobs: ['status.activeJobId', 'status.activeJobIds[]'] })
+    expect(PROTOCOL_EVENT_REFS['scheduled.runEnded']).toMatchObject({ jobs: ['jobId'] })
+    expect(PROTOCOL_EVENT_REFS['bots.changed']).toMatchObject({ bots: ['botId', 'bot.id', 'grant'] })
+    expect(PROTOCOL_EVENT_REFS['threads.updated']).toMatchObject({ jobs: ['threads[].scheduledJobId'], bots: ['threads[].startedByBot.botId'] })
+    const rows = BOT_METHODS as Record<string, BotMethodRow>
+    expect(rows['bots.threadMessage.send'].refs).toMatchObject({ params: { threads: ['thread.id'], pointers: ['thread.id'] } })
+    expect(rows['bots.botMessage.send'].refs).toMatchObject({ params: { bots: ['from.botId'], pointers: ['from.botId'] } })
+    expect(rows['bots.botMessage.news'].refs).toMatchObject({ params: { bots: ['from.botId'], pointers: ['from.botId'] } })
   })
 
   // What a window here is given for a bot of another computer, made from the declarations (`BOT_EVENT_REFS`): the bot by
@@ -93,6 +112,7 @@ describe('reference declarations', () => {
     ['bots.message' as const, { botId: 'b1', message: { seq: 1, author: 'bot', text: 'see mousse://thread/t1', threadId: 't2' } }, { botId: 'pc:b1', message: { seq: 1, author: 'bot', text: 'see mousse://thread/pc:t1', threadId: 'pc:t2' } }],
     ['bots.changed' as const, { botId: 'b1', bot: { id: 'b1', homeThreadId: 'h' } }, { botId: 'pc:b1', bot: { id: 'pc:b1', homeThreadId: 'pc:h' } }],
     ['bots.changed' as const, { botId: 'b1', reread: true }, { botId: 'pc:b1', reread: true }],
+    ['bots.changed' as const, { botId: 'b1', grant: 'b1' }, { botId: 'pc:b1', grant: 'pc:b1' }],
     ['bots.activity' as const, { activationId: 'a', chip: null }, { activationId: 'a', chip: null, botId: 'pc:b1' }],
     ['bots.reply' as const, { botId: 'b1', messageId: 'm', text: 'r mousse://thread/t5', added: true }, { botId: 'pc:b1', messageId: 'm', text: 'r mousse://thread/pc:t5', added: true }],
     ['bots.reply' as const, { botId: 'b1', messageId: 'm', added: false }, { botId: 'pc:b1', messageId: 'm', added: false }],
@@ -110,6 +130,7 @@ import { KEYS } from ${from('src/shared/bridge/refDeclarations.ts')}
 import type { BotMethodRow } from ${from('src/shared/bots/personal/methodTable.ts')}
 import type { RoutedTransportRow } from ${from('src/shared/bridge/routed.ts')}
 import type { EventSequenceRing } from ${from('src/mms/protocol/eventRing.ts')}
+import type { DaemonProtocolEvent } from ${from('src/mms/protocol/types.ts')}
 
 export const declared: RoutedRow = { capability: 'read', durable: false, version: 1, target: 'thread', keys: ['threadId'], via: 'protocol', refs: KEYS }
 export const none: RoutedRow = { capability: 'read', durable: false, version: 1, target: 'thread', keys: ['threadId'], via: 'protocol', refs: 'none' }
@@ -130,6 +151,9 @@ export const undeclaredBot: BotMethodRow = { level: 'use' }
 export const transport: RoutedTransportRow = { capability: 'read', version: 1, keys: [], required: [], refs: 'none' }
 // @ts-expect-error a transport row must declare its references
 export const undeclaredTransport: RoutedTransportRow = { capability: 'read', version: 1, keys: [], required: [] }
+// @ts-expect-error every event the daemon sends has a declared type
+export const undeclaredEvent: DaemonProtocolEvent = { kind: 'event', sequence: 1, type: 'thread.undeclared', data: {}, ts: '' }
+export const appended: DaemonProtocolEvent = { kind: 'event', sequence: 1, type: 'thread.message-appended', data: {}, ts: '' }
 declare const ring: EventSequenceRing
 ring.push('threads.updated', {})
 // @ts-expect-error a daemon event must be a ProtocolEventType, each declared in PROTOCOL_EVENT_REFS

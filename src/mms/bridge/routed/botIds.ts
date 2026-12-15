@@ -124,14 +124,14 @@ export interface BotEventSubject {
 
 /**
  * An event of a bot's chat as this computer's windows hear it, read by its declaration (`BOT_EVENT_REFS`): every path
- * that names the bot holds its id as this computer names it (set even where `data` has none, once the path's parent is
- * there), the bot's words name its computer's threads, and what is at `at` is read by the bot rule (`qualifyBotResult`).
+ * that names the bot holds its id as this computer names it (its own `botId` and `bot.id` even where `data` has none), the bot's words name its computer's threads, and what is at `at` is read by the bot rule (`qualifyBotResult`).
  */
 export function qualifyBotEvent(type: BotEventType, data: Record<string, unknown>, bot: BotEventSubject): Record<string, unknown> {
   const refs = BOT_EVENT_REFS[type] as EventRefs
   if (refs === 'none') return data
   let out = data
-  for (const path of refs.bots ?? []) out = setAt(out, path.split('.'), () => bot.qualified, true)
+  // The event's own bot (`botId`, and `bot.id` once there is a row) is always named; any other bot path only where it is.
+  for (const path of refs.bots ?? []) out = setAt(out, path.split('.'), () => bot.qualified, path === 'botId' || path === 'bot.id')
   for (const path of refs.text ?? [])
     out = setAt(out, path.split('.'), (text) => (typeof text === 'string' ? qualifyThreadLinks(text, bot.node) : text))
   if (refs.keys === 'bot') {

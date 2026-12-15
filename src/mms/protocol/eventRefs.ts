@@ -9,6 +9,8 @@ import type { ProtocolConnectionEventType, ProtocolEventType } from './types'
 
 /** Read by the bot rule (`BOT_KEY_RULE`): records that name bots and their threads. */
 const BOT_RULE: EventRefFields = Object.freeze<EventRefFields>({ keys: 'bot' })
+/** The bots a scheduled job (`ScheduledJob`) names, in a list of jobs. */
+const SCHEDULED_JOB_BOTS = ['jobs[].bot.botId', 'jobs[].heldTo.botId', 'jobs[].draft.botId', 'jobs[].draft.who.botId']
 
 /**
  * The reference fields of every event a daemon raises to its clients (`EventRing.push`) and of every event it sends one
@@ -32,6 +34,8 @@ export const PROTOCOL_EVENT_REFS = Object.freeze({
   'turn.aborted': ROUTED_EVENT_REFS['turn.aborted'],
   'turn.state': ROUTED_EVENT_REFS['turn.state'],
   'turn.paused': KEYS,
+  // A growing reply's added words (`messageAppend.ts`): the rest of its message, and the text added to it or to its thinking.
+  'thread.message-appended': { keys: 'routed', transcript: true, text: ['thinking'] },
   'connection.failed': ROUTED_EVENT_REFS['connection.failed'],
   'questions.pending': ROUTED_EVENT_REFS['questions.pending'],
   'questions.cleared': ROUTED_EVENT_REFS['questions.cleared'],
@@ -56,7 +60,8 @@ export const PROTOCOL_EVENT_REFS = Object.freeze({
   'git.headsChanged': { keys: 'routed', threads: ['threadIds[]'] },
   // The status of every thread that is not idle, by thread id.
   'activity.snapshot': { keys: 'routed', threads: ['activity{}'] },
-  activity: KEYS,
+  // One thread's state, and (`activity`) every busy thread's, by thread id.
+  activity: { keys: 'routed', threads: ['activity{}'] },
   // ---------------------------------------------------------------- runs, agents, terminals
   // A run's event; a reply's text and a subagent task's result hold thread links, as in `runs.events`.
   'run.event': { keys: 'routed', text: ['payload.text', 'payload.result.text'] },
@@ -80,7 +85,8 @@ export const PROTOCOL_EVENT_REFS = Object.freeze({
   // A banner of bots' messages: `rows[].botId`.
   'bots.tell': BOT_RULE,
   // ---------------------------------------------------------------- automations
-  'scheduled.updated': { keys: 'routed', jobs: ['jobs[].id'] },
+  // Every job: its bot (`bot`, `heldTo`), and a draft's id, its bot and the manager's thread.
+  'scheduled.updated': { keys: 'routed', jobs: ['jobs[].id', 'jobs[].draft.draftId'], bots: SCHEDULED_JOB_BOTS, threads: ['jobs[].draft.managerThreadId'] },
   'scheduled.status': { keys: 'routed', jobs: ['status.activeJobId', 'status.activeJobIds[]'] },
   'scheduled.runEnded': { keys: 'routed', jobs: ['jobId'] },
   // ---------------------------------------------------------------- the computer and the app

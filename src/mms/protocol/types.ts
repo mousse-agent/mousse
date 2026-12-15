@@ -168,6 +168,9 @@ export interface ProtocolEvent {
   ts: string
 }
 
+/** An event this daemon sends: its type is declared (`PROTOCOL_EVENT_REFS`). A client reads `type` as any string. */
+export type DaemonProtocolEvent = ProtocolEvent & { type: ProtocolEventType }
+
 /**
  * What a connection event can carry: bridge display, MCP sign-in, the live output of the Git action this socket started,
  * the pictures of a bot's browser, or of a thread's browser without a window, this socket watches, and extension panel
@@ -711,6 +714,7 @@ export const PROTOCOL_CAPABILITIES = [
 
 /** Every event a daemon raises to its clients (`EventRing.push`); an event that is not here does not compile. */
 export type ProtocolEventType =
+  | 'thread.message-appended'
   | 'net.updated'
   | 'bots.changed'
   | 'chats.changed'

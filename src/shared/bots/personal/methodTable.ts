@@ -106,6 +106,10 @@ const SANDBOX_CALLERS: BotMethodCallers = { callers: 'window', refusal: "Change 
 const SECRET_SHARE_CALLERS: BotMethodCallers = { callers: 'window', refusal: 'Share secrets from a Mousse window.' }
 /** A call about one bot: its `botId` picks the computer, and its result is read by the bot rule. */
 const BY_BOT: MethodRefs = { ...BOT_KEYS, target: 'botId' }
+/** A call from a bot of the calling computer (`from.botId`): that bot is the calling computer's, wherever it is read. */
+const FROM_A_BOT: MethodRefs = { ...BOT_KEYS, target: 'botId', params: { bots: ['from.botId'], pointers: ['from.botId'] } }
+/** A call from a thread of the calling computer (`thread.id`): that thread is the calling computer's. */
+const FROM_A_THREAD: MethodRefs = { ...BOT_KEYS, target: 'botId', params: { threads: ['thread.id'], pointers: ['thread.id'] } }
 const writes = (required: readonly string[], optional?: readonly string[], version?: number): BotMethodRemote => ({ capability: 'write', mutating: true, required, ...(optional ? { optional } : {}), ...(version ? { version } : {}) })
 
 /**
@@ -295,7 +299,7 @@ export const BOT_METHODS = {
   // a retry is the same message; `since`: when the sender's owner last wrote to it (the repeat guard's start).
   // Version 2 takes a webhook's origin (`webhookRooted`); 3 takes `replyChannel`: the bot may answer through its own
   // computer's outbox even when the sender is not shared with that computer (`botOutbox.ts`).
-  'bots.botMessage.send': { level: 'use', remote: { ...chats(['botId', 'from', 'message', 'clientRequestId'], ['since', 'webhookRooted', 'replyChannel'], 3), fromBot: true }, refs: BY_BOT },
+  'bots.botMessage.send': { level: 'use', remote: { ...chats(['botId', 'from', 'message', 'clientRequestId'], ['since', 'webhookRooted', 'replyChannel'], 3), fromBot: true }, refs: FROM_A_BOT },
   // The messages bot `botId` here keeps waiting for the calling computer (`botOutbox.ts`): replies to its bots and the
   // owner's tags. Only the bot's own computer answers it, and only with those for the caller. Use, as reading its chat.
   'bots.botMessage.outbox': { level: 'use', remote: { ...reads(['botId']), fromBot: true }, refs: BY_BOT },
@@ -308,13 +312,13 @@ export const BOT_METHODS = {
   // the same computer carried); `clientRequestId`: the message's id there, so a retry is the same message.
   'bots.botMessage.carry': { level: 'use', remote: { ...chats(['botId', 'kind', 'from', 'text', 'clientRequestId'], ['replyTo']), fromBot: true }, refs: BY_BOT },
   // News for a bot here from the bot of the calling computer it messaged (`BotEngine.receiveRelayNews`).
-  'bots.botMessage.news': { level: 'use', remote: { ...chats(['botId', 'from', 'messageId', 'clientRequestId', 'state', 'text'], ['questions']), fromBot: true }, refs: BY_BOT },
+  'bots.botMessage.news': { level: 'use', remote: { ...chats(['botId', 'from', 'messageId', 'clientRequestId', 'state', 'text'], ['questions']), fromBot: true }, refs: FROM_A_BOT },
   // A message to the bot from a thread's agent on the calling computer, whose person tagged this bot in the message that
   // opened the turn (`thread_send` to `bot:<id>`): a turn in this bot's chat, framed as from that thread, as
   // `message_parent` is. Never a bot's or the owner's message. `thread`: `{ id, title }` there; `clientRequestId`: the
   // message's id, so a retry is the same message; `from`: other computers whose person wrote that turn, each checked
   // here as the calling computer is.
-  'bots.threadMessage.send': { level: 'use', remote: { ...chats(['botId', 'thread', 'message', 'clientRequestId'], ['from']), fromBot: true }, refs: BY_BOT },
+  'bots.threadMessage.send': { level: 'use', remote: { ...chats(['botId', 'thread', 'message', 'clientRequestId'], ['from']), fromBot: true }, refs: FROM_A_THREAD },
 
   // ---------------------------------------------------------------- About → Devices (`BOT_DEVICE_METHODS`, `BOT_OFFERS_SWITCH_METHOD`)
   // From another device the list always keeps that device: it never shuts itself out of a bot it sets up.

@@ -1515,11 +1515,13 @@ export interface RoutedTransportRow {
  * references, read with that row's declaration once whole.
  */
 const CARRIES_A_ROW: MethodRefs = 'none'
-/** A private stream's open and close: the thread or the bot whose stream it is, and the thread every record names. */
+/**
+ * A private stream's open and close: the thread or the bot whose stream it is. The result's `subject` is not declared: it
+ * is the owner's thread for a thread's stream but a marker for the others (`mousse:lists`), read with the stream's kind.
+ */
 const STREAM_REFS: MethodRefs = {
   target: ['threadId', 'botId'],
-  params: { threads: ['threadId'], bots: ['botId'] },
-  result: { threads: ['subject'] }
+  params: { threads: ['threadId'], bots: ['botId'] }
 }
 export const ROUTED_TRANSPORT_METHODS: Readonly<Record<string, RoutedTransportRow>> = Object.freeze(
   {
