@@ -4,7 +4,10 @@ import type { ChannelInfo, GroupInfo, GroupsAdapter, GroupSummary } from '../../
 export type GroupView = { group: GroupInfo; channel: ChannelInfo }
 export type Panel = 'group' | 'channel' | 'create' | 'access' | 'manage' | null
 type Target = { groupId: string; channelId: string }
+export type Removal =
+  { kind: 'member.remove'; memberId: string } | { kind: 'bot.remove'; botId: string }
 type Change =
+  | Removal
   | ({ kind: 'create' | 'access' } & Pick<ChannelInfo, 'name' | 'memberIds' | 'botIds'>)
   | ({ kind: 'permissions' } & Pick<GroupSummary, 'membersCanAddChannels' | 'membersCanInvite'>)
   | { kind: 'rename'; name: string }
@@ -14,6 +17,19 @@ type Change =
 
 export const canCreate = (group: GroupSummary) =>
   group.role !== 'member' || group.membersCanAddChannels
+export function canRemoveBot(group: GroupInfo, bot: GroupInfo['bots'][number]) {
+  return group.role === 'owner' || group.role === 'admin' || bot.ownerMemberId === group.myMemberId
+}
+export const canManageGroup = (group: GroupInfo) =>
+  group.role !== 'member' || group.bots.some((bot) => canRemoveBot(group, bot))
+
+export function canRemove(group: GroupInfo, member: GroupInfo['members'][number]) {
+  return (
+    member.memberId !== group.myMemberId &&
+    member.role !== 'owner' &&
+    (group.role === 'owner' || (group.role === 'admin' && member.role === 'member'))
+  )
+}
 export const normalizeName = (name: string) => name.trim().normalize('NFC')
 export function validName(value: string, channel: boolean) {
   const name = normalizeName(value)
@@ -96,8 +112,19 @@ async function applyChange(api: GroupsAdapter, { group, channel }: GroupView, ch
     await api['groups.channels.update']({ ...input, channelId })
     return
   }
+  if (change.kind === 'bot.remove') {
+    const bot = group.bots.find((b) => b.botId === change.botId)
+    if (!bot || !canRemoveBot(group, bot)) throw denied()
+    await api['groups.bots']({ ...edit, action: change.kind, botId: change.botId })
+    return
+  }
   if (role === 'member') throw denied()
   switch (change.kind) {
+    case 'member.remove':
+      if (!group.members.some((m) => m.memberId === change.memberId && canRemove(group, m)))
+        throw denied()
+      await api['groups.moderate']({ ...edit, action: change.kind, memberId: change.memberId })
+      break
     case 'permissions':
       await api['groups.permissions']({
         ...edit,
@@ -304,7 +331,10 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
         const panel =
           change.kind === 'access'
             ? 'channel'
-            : change.kind === 'rename' || change.kind === 'retention'
+            : change.kind === 'rename' ||
+                change.kind === 'retention' ||
+                change.kind === 'member.remove' ||
+                change.kind === 'bot.remove'
               ? 'group'
               : created
                 ? null

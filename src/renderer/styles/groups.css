@@ -161,7 +161,12 @@
   gap: 8px;
 }
 .group-dialog .modal-body {
-  gap: 16px;
+  gap: 12px;
+  scroll-padding-block: 16px;
+}
+.group-dialog .modal-body > * {
+  flex-shrink: 0;
+  margin-block: 0;
 }
 .group-dialog .modal-footer span {
   margin-right: auto;
@@ -178,22 +183,44 @@
   padding: 0 8px;
   margin: 8px 0;
 }
-.group-search input {
+.group-dialog .group-search input {
   flex: 1;
-  padding: 6px 0;
+  height: var(--settings-control-h);
+  padding: 0;
+  border: 0;
+  box-shadow: none;
   background: transparent;
 }
-.group-dialog .group-picker .settings-item {
-  padding: 8px 0;
+.group-dialog .group-search:focus-within {
+  box-shadow: inset 0 0 0 1px var(--accent);
 }
-.group-dialog .group-picker .settings-item-text {
-  min-width: 80px;
+:is(.group-details, .group-picker) .settings-item {
+  --settings-row-y: 8px;
+  flex-wrap: nowrap;
+  column-gap: 12px;
 }
-.group-details .settings-item {
-  column-gap: 8px;
+:is(.group-details, .group-picker) .settings-item-lead {
+  margin-right: 0;
 }
-.group-details .settings-item-text {
-  min-width: 100px;
+:is(.group-details, .group-picker) .settings-item-text {
+  flex: 1 1 0;
+  min-width: 0;
+}
+:is(.group-details, .group-picker) .settings-item-control {
+  flex: none;
+}
+.group-picker .settings-item-text {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.group-picker .settings-item-desc {
+  flex: none;
+}
+.group-picker .settings-item-desc,
+.group-details .settings-item-control {
+  text-transform: capitalize;
 }
 .group-dialog [role='alert'],
 .group-workspace [role='alert'] {

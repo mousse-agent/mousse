@@ -143,7 +143,8 @@ it('separates Group policy, channel posting and private mute, and protects gener
 })
 
 it('withholds other people’s controls from a member and blocks offline edits', async () => {
-  api.group.role = 'member'
+  api.group.role = api.group.members[0].role = 'member'
+  api.group.members[1].role = 'owner'
   api.group.membersCanAddChannels = false
   api.online = () => false
   await mount()
@@ -154,6 +155,25 @@ it('withholds other people’s controls from a member and blocks offline edits',
   expect(find('Manage access')).toBeUndefined()
   expect(button('Only admins can post').disabled).toBe(true)
   expect(button('Mute notifications').disabled).toBe(true)
+})
+
+it('lets a member disable only their own bot without exposing Group edits', async () => {
+  api.group.role = api.group.members[0].role = 'member'
+  api.group.members[1].role = 'owner'
+  const remove = vi.spyOn(api, 'groups.bots')
+  await mount()
+  await click('Group info for Atlas')
+  await click('Manage your bots')
+  expect(host.querySelector('input[aria-label="Group name"]')).toBeNull()
+  expect(button('Build').disabled).toBe(true)
+  await click('Notes')
+  expect(remove).not.toHaveBeenCalled()
+  await click('Remove from Group')
+  expect(remove).toHaveBeenCalledWith(
+    expect.objectContaining({ groupId: 'atlas', botId: 'notes', action: 'bot.remove' })
+  )
+  expect(find('Manage your bots')).toBeUndefined()
+  expect(host.querySelector('aside')?.textContent).toContain('Build')
 })
 
 it('keeps a rejected name editable and drops a stale roster before another save', async () => {
@@ -173,6 +193,30 @@ it('keeps a rejected name editable and drops a stale roster before another save'
   expect(find('Open #Planning')).toBeUndefined()
   await click('Add channel')
   expect(find('Sam')).toBeUndefined()
+})
+
+it('requires a Group confirmation before removing a member and their bots', async () => {
+  const moderate = vi.spyOn(api, 'groups.moderate')
+  await mount()
+  await click('Group info for Atlas')
+  await click('Manage Group')
+  expect(button('Mina').disabled).toBe(true)
+  await click('Jo')
+  expect(moderate).not.toHaveBeenCalled()
+  expect(host.querySelector('[role="dialog"]')?.textContent).toContain('Build')
+  await click('Remove from Group')
+  expect(moderate).toHaveBeenCalledWith(
+    expect.objectContaining({
+      groupId: 'atlas',
+      action: 'member.remove',
+      memberId: 'jo',
+      expectedRevision: '9007199254740993'
+    })
+  )
+  expect(host.querySelector('aside')?.textContent).not.toContain('Jo')
+  expect(host.querySelector('aside')?.textContent).not.toContain('Build')
+  await click('Channel info for design')
+  expect(host.querySelector('aside')?.textContent).toContain('Notes')
 })
 
 it('discards a late create after switching profiles', async () => {

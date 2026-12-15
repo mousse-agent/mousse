@@ -1,8 +1,8 @@
 import { useLayoutEffect, useRef } from 'react'
 import { Hash, Lock, Users, X } from '../../lib/icons'
-import { canCreate, useGroupsStore, type GroupView } from '../../stores/groupsStore'
+import { canCreate, canManageGroup, useGroupsStore, type GroupView } from '../../stores/groupsStore'
 import { SettingsGroup, SettingsRow, Switch } from '../settings/SettingsRow'
-import { ChannelEditor, ManageGroup } from './GroupEditors'
+import { ChannelEditor, ManageGroup, RosterAvatar } from './GroupEditors'
 import '../../styles/groups.css'
 
 function totals(people: number, bots: number) {
@@ -88,9 +88,9 @@ function InfoPanel({ view, whole }: { view: GroupView; whole: boolean }) {
             : group.name}{' '}
           · {totals(members.length, bots.length)}
         </p>
-        {whole && admin && (
+        {whole && canManageGroup(group) && (
           <button className="settings-btn" disabled={disabled} onClick={() => show('manage')}>
-            Manage Group
+            {admin ? 'Manage Group' : 'Manage your bots'}
           </button>
         )}
         {!whole && channel.canManage && !channel.isGeneral && (
@@ -150,7 +150,7 @@ function InfoPanel({ view, whole }: { view: GroupView; whole: boolean }) {
         {members.map((m) => (
           <SettingsRow
             key={m.memberId}
-            leading={<span className="group-initial">{[...m.name][0]}</span>}
+            leading={<RosterAvatar name={m.name} />}
             title={m.name + (m.memberId === group.myMemberId ? ' (you)' : '')}
             control={m.role === 'member' ? null : m.role}
           />
@@ -160,7 +160,7 @@ function InfoPanel({ view, whole }: { view: GroupView; whole: boolean }) {
         {bots.map((b) => (
           <SettingsRow
             key={b.botId}
-            leading={<span className="group-initial">{[...b.name][0]}</span>}
+            leading={<RosterAvatar name={b.name} bot />}
             title={b.name}
             description={
               whole ? group.members.find((m) => m.memberId === b.ownerMemberId)?.name : undefined
@@ -237,7 +237,7 @@ export function GroupWorkspace() {
       {panel === 'access' && channel.canManage && !channel.isGeneral && (
         <ChannelEditor view={view} creating={false} />
       )}
-      {panel === 'manage' && group.role !== 'member' && <ManageGroup view={view} />}
+      {panel === 'manage' && canManageGroup(group) && <ManageGroup view={view} />}
     </main>
   )
 }
