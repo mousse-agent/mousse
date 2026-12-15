@@ -58,3 +58,53 @@ describe('a link copied with networking off', () => {
     await expect(as('cli')('threads.get', { threadId: other })).rejects.toMatchObject({ code: 'unknown_computer', message: notConnected })
   }, 60_000)
 })
+
+describe('a reference to a thread another computer no longer shares', () => {
+  let home: string
+  let mms: MousseMainService
+
+  beforeEach(async () => {
+    home = mkdtempSync(join(tmpdir(), 'mousse-thread-refs-'))
+    process.env.MOUSSE_HOME = home
+    mms = await MousseMainService.create({ homeDir: home, headless: true, ownerKind: 'test' })
+    await mms.start()
+  })
+
+  afterEach(async () => {
+    await mms.stop()
+    rmSync(home, { recursive: true, force: true })
+    delete process.env.MOUSSE_HOME
+  })
+
+  it('says resolve’s not-found sentence from the command line, not the bare "Thread not found"', async () => {
+    const { three } = await import('./threeComputers')
+    const { DomainRpcError } = await import('../../src/mms/protocol/domainRegistry')
+    const { a, b } = await three()
+    const routed: unknown[] = []
+    // This service plays B: A is one of its paired computers, online, and A answers `not_found`.
+    const overrides: Record<string, unknown> = {
+      computer: { id: () => b.id },
+      netEngine: { computers: () => b.computers },
+      peers: { online: () => true },
+      threadRouter: {
+        dispatch: async (_ctx: unknown, _method: string, params: unknown) => {
+          routed.push(params)
+          throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId: 'missing' })
+        }
+      }
+    }
+    const asB = new Proxy(mms, {
+      get(target, key, receiver) {
+        if (typeof key === 'string' && key in overrides) return overrides[key]
+        const value = Reflect.get(target, key, receiver)
+        return typeof value === 'function' ? value.bind(target) : value
+      }
+    })
+    const cli = { mms: asB, globalSequence: () => 0, connection: { id: 'c-cli', clientType: 'cli' } } as unknown as HandlerContext
+    await expect(dispatchMethod(cli, 'threads.get', { threadId: `${a.id}:missing` })).rejects.toMatchObject({
+      code: 'thread_not_found',
+      message: "Deleted, or A desk doesn't share it with this device."
+    })
+    expect(routed).toEqual([{ threadId: `${b.rows.get('A')}:missing` }])
+  }, 60_000)
+})

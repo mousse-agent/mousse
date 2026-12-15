@@ -92,3 +92,44 @@ describe('a click on a reference link', () => {
     expect(useAppStore.getState().activeThreadId).toBe('t2')
   })
 })
+
+describe('a reference chip', () => {
+  it('says resolve’s sentence when its thread here was deleted, not the window’s own "couldn’t find"', async () => {
+    const { act, createElement } = await import('react')
+    const { createRoot } = await import('react-dom/client')
+    const { ThreadChip } = await import('../../src/renderer/components/ThreadChip')
+    const { useComputersStore } = await import('../../src/renderer/lib/computers')
+    ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+    useComputersStore.setState({ selfComputer: A as never, loaded: true })
+    request.mockImplementation(async (method: string) => {
+      if (method === 'refs.openThread') return { failed: { reason: 'deleted_here', sentence: 'This thread was deleted.' } }
+      if (method === 'net.status') return { enabled: false, computer: A }
+      throw new Error(`not here: ${method}`)
+    })
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    try {
+      await act(async () => { root.render(createElement(ThreadChip, { threadId: `${A}:gone` })) })
+      // The chip has loaded: the service says the thread is gone here.
+      await act(async () => { await flush(); await flush() })
+      expect(get).toHaveBeenCalledWith('gone')
+      await act(async () => { host.querySelector('a')!.click(); await flush(); await flush() })
+      expect(showToast).toHaveBeenCalledWith(expect.objectContaining({ message: 'This thread was deleted.' }))
+      expect(showToast).not.toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringContaining('Couldn') }))
+    } finally {
+      act(() => root.unmount())
+      host.remove()
+      useComputersStore.setState({ selfComputer: undefined, loaded: false })
+    }
+  })
+})
+
+describe('a reference in a bot’s reply', () => {
+  it('is never qualified with the bot’s computer', async () => {
+    const { chatThreadId } = await import('../../src/renderer/components/bots/BotFiles')
+    expect(chatThreadId(`${A}:thread-1`, `${PAIRING}:bot-1`, true, false)).toBe(`${A}:thread-1`)
+    // A plain id from that bot is still its computer's.
+    expect(chatThreadId('thread-1', `${PAIRING}:bot-1`, true, false)).toBe(`${PAIRING}:thread-1`)
+  })
+})

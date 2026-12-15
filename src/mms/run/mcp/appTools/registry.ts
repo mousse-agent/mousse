@@ -1219,6 +1219,7 @@ export class ToolRegistry {
     const { turn, request } = site
     // The thread its `threadId` names, as this computer names it from the call's words, before any check.
     const declared = declaredThreadArgs(name, namedArgs, this.options.threadHomes)
+    if (declared.refused) return declared.refused
     const given = declared.args
     // A bot turn that may not message bots is told so, as `bot_send` always told it, before its address is read.
     if (turn.bot && name === 'thread_send' && namesBot(given.thread) && !botReachSends(botReachOf(turn))) {
@@ -1401,6 +1402,7 @@ export class ToolRegistry {
     const { name } = canonical
     // The thread its `threadId` names as the call will read it (`callAddressed`), so a gate judges that id.
     const declared = declaredThreadArgs(name, canonical.args, this.options.threadHomes)
+    if (declared.refused) return { refused: declared.refused }
     const named = declared.args
     // The call's id as the MCP server will key it (`mcp:<clientRequestId>`), so a retry resolves as its receipt says.
     const key = typeof clientRequestId === 'string' && clientRequestId.trim() ? { toolCallId: `mcp:${clientRequestId.trim()}` } : {}

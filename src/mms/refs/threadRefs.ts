@@ -28,6 +28,34 @@ export interface ThreadRefPlaces {
   deletedHere?(id: string): boolean
 }
 
+/** What `threadRefPlacesOf` reads of a profile: its computer key, its old and new networking, and its peers. */
+export interface ThreadRefProfile {
+  readonly computer?: { id(): ComputerId | null }
+  readonly net?: { runtime(): { identity: { self(): { node: string } | null | undefined } } }
+  readonly netEngine?: { computers(): Pick<EngineComputers, 'resolve' | 'computerOf' | 'notFound'> | undefined }
+  readonly peers?: { online(pairing: NodeId): boolean }
+}
+
+/**
+ * Where a profile's references open: its own id, its pairings, and which can be called. One for every edge that takes
+ * a reference: the window and command line (`handlers.ts`) and the agent tools (`threadHomes.ts`).
+ */
+export function threadRefPlacesOf(profile: ThreadRefProfile, deletedHere?: (id: string) => boolean): ThreadRefPlaces {
+  return {
+    self: () => profile.computer?.id() ?? null,
+    selfNode: () => {
+      try {
+        return profile.net?.runtime().identity.self()?.node
+      } catch {
+        return undefined
+      }
+    },
+    computers: () => profile.netEngine?.computers(),
+    online: (pairing) => profile.peers?.online(pairing) ?? false,
+    ...(deletedHere ? { deletedHere } : {})
+  }
+}
+
 /** Where a reference opens, as the window names threads: its id here, or a failure and its sentence. */
 export type ThreadRefOpening =
   | {
@@ -79,11 +107,13 @@ export function refFailure(failed: { reason: ResolveReason; sentence: string }, 
 /**
  * A call's thread params (`threadId` and the like) with each reference turned into the id this computer routes by:
  * its own id for a thread here, `<pairing>:<thread>` for one on another computer, which the router then sends there.
- * Throws a reference it can't open with its sentence. Params with no reference come back as they are.
+ * Throws a reference it can't open with its sentence. Params with no reference come back as they are. `notFound` is
+ * what a `not_found` from that other computer says ("Deleted, or Laptop doesn't share it with this device.").
  */
-export function refTargetsToIds(places: ThreadRefPlaces, params: unknown): unknown {
-  if (!params || typeof params !== 'object' || Array.isArray(params)) return params
+export function refTargets(places: ThreadRefPlaces, params: unknown): { params: unknown; notFound?: string } {
+  if (!params || typeof params !== 'object' || Array.isArray(params)) return { params }
   let out: Record<string, unknown> | undefined
+  let notFound: string | undefined
   for (const key of ROUTED_KEY_RULE.params.threads) {
     const value = (params as Record<string, unknown>)[key]
     const ref = parseRef(value)
@@ -92,6 +122,18 @@ export function refTargetsToIds(places: ThreadRefPlaces, params: unknown): unkno
     if ('failed' in opening) throw refFailure(opening.failed, value as string)
     out ??= { ...(params as Record<string, unknown>) }
     out[key] = opening.threadId
+    notFound ??= opening.notFound
   }
-  return out ?? params
+  return { params: out ?? params, ...(notFound ? { notFound } : {}) }
+}
+
+/** `refTargets`' params alone. */
+export function refTargetsToIds(places: ThreadRefPlaces, params: unknown): unknown {
+  return refTargets(places, params).params
+}
+
+/** A `not_found` from the computer a reference was sent to, said with `notFound`'s sentence; any other error as it is. */
+export function withRefNotFound(error: unknown, notFound: string | undefined): unknown {
+  if (!notFound || (error as { code?: unknown } | null)?.code !== 'thread_not_found') return error
+  return new DomainRpcError('thread_not_found', notFound, (error as { details?: unknown }).details)
 }

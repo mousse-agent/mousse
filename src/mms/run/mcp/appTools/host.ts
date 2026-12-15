@@ -1,3 +1,5 @@
+import type { Ref } from '../../../../shared/ref'
+import type { ThreadRefOpening } from '../../../refs/threadRefs'
 import type { BrowserRuntimePort } from '../../../../shared/browser/runtime'
 import type { ComputerStatusKind } from '../../../../shared/netEngine/computerStatus'
 import type { BugReportService } from '../../../bugReports/BugReportService'
@@ -638,6 +640,11 @@ export interface AppToolHost extends DelegationToolsHost {
   createRemoteThread?(input: AgentRemoteThreadRequest, options: { clientRequestId: string; actor: AgentActor }): Promise<AgentRemoteThreadResult>
   /** The thread tools on threads launched on other computers; absent without Bridge's run engine. */
   remoteThreads?: RemoteThreadsHost
+  /**
+   * Where a thread reference (`cmp_<computer>:<thread>`) opens (`openThreadRef`): this computer's own id for a thread
+   * here, `<pairing>:<thread>` for one on another computer, or why it can't, with `resolve`'s sentence.
+   */
+  threadRef?(ref: Ref): ThreadRefOpening
   /**
    * Adds a note row to the thread's record (the creator's: what it launched, and on which model). `launched` names
    * the thread it started. The chat does not show the note.

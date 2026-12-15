@@ -196,9 +196,10 @@ export function ThreadChip({ threadId: written, label, botId, sender, modelIcon 
   modelIcon?: boolean
 }) {
   // A reference (`cmp_<computer>:<id>`) is read by the id it resolves to here; the click still opens the reference.
-  const linked = useThreadRefTarget(written, parseRef(written) !== undefined)
+  const isRef = parseRef(written) !== undefined
+  const linked = useThreadRefTarget(written, isRef)
   // A link written on another computer names this computer's threads with this computer's node: read it by its id here.
-  const computers = useComputers(parseQualifiedId(linked) !== undefined || parseRef(linked) !== undefined)
+  const computers = useComputers(parseQualifiedId(linked) !== undefined || isRef)
   const { byNode } = computers
   const threadId = threadIdOfHere(linked, computers)
   const listed = useAppStore((state) => state.threads.find((entry) => entry.id === threadId))
@@ -251,7 +252,8 @@ export function ThreadChip({ threadId: written, label, botId, sender, modelIcon 
   const onClick = (event: MouseEvent<HTMLAnchorElement>) => {
     event.preventDefault()
     hideCard()
-    if (!openable) {
+    // A reference says why it can't be opened with `resolve`'s own sentence ("This thread was deleted."), from its click.
+    if (!openable && !isRef) {
       showToast({ key: 'thread-link-missing', message: unreachableText(state, threadId) })
       return
     }
@@ -261,7 +263,7 @@ export function ThreadChip({ threadId: written, label, botId, sender, modelIcon 
       return
     }
     // A reference opens as a reference, so a thread missing there is named by its computer's sentence.
-    openLinkedThread(linked === written ? threadId : written)
+    openLinkedThread(isRef ? written : threadId)
   }
   // Right-click: Copy reference, to point another chat's agent at this thread.
   const refMenu = useThreadRefMenu(threadId)
@@ -269,7 +271,7 @@ export function ThreadChip({ threadId: written, label, botId, sender, modelIcon 
     <>
     <a
       ref={anchor}
-      href={threadLink(linked === written ? threadId : written)}
+      href={threadLink(isRef ? written : threadId)}
       className="thread-chip"
       data-state={state.kind}
       {...(state.kind === 'listed' ? { 'data-status': state.status, ...(state.archived ? { 'data-archived': '' } : {}) } : {})}

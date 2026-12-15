@@ -1,5 +1,6 @@
 import { parseThreadLink, threadLink } from '../../shared/threadLink'
 import { isQualifiedId, qualifyId } from '../../shared/threadRef'
+import { parseRef } from '../../shared/ref'
 import { isLocalOnlyThread } from '../../shared/threadLineage'
 import { useAppStore } from '../stores/appStore'
 import { homeThreadId, threadIdOfHere } from './computers'
@@ -60,7 +61,8 @@ export function threadRefusal(linked: string, from: { privateThread: boolean }):
   const { threads } = useAppStore.getState()
   // A link copied here names this computer's thread with this computer's node: the same thread, the same rule.
   const threadId = threadIdOfHere(linked)
-  if (from.privateThread && isQualifiedId(threadId)) {
+  // A reference left as one names another computer (`threadIdOfHere` made one naming this computer its plain id).
+  if (from.privateThread && (isQualifiedId(threadId) || parseRef(threadId))) {
     return { full: 'A private thread can\u2019t reach threads on your other computers.', row: 'A private thread can\u2019t reach another computer' }
   }
   const listed = threads.find((thread) => thread.id === threadId)

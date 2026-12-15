@@ -127,7 +127,8 @@ function threadHomes(host: AppToolHost): ThreadHomes {
       const meta = host.threadMeta?.(threadId)
       return Boolean(meta && isLocalOnlyThread(meta, host.listThreads?.() ?? []))
     },
-    elsewhere: (id) => host.remoteThreads?.homes?.(id) ?? []
+    elsewhere: (id) => host.remoteThreads?.homes?.(id) ?? [],
+    ...(host.threadRef ? { ref: (ref) => host.threadRef!(ref) } : {})
   }
 }
 

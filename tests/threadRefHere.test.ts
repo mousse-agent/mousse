@@ -47,3 +47,14 @@ describe('a reference to this computer', () => {
     expect([...registry.values()]).toEqual([link])
   })
 })
+
+describe('a reference pasted into a private thread', () => {
+  it('is refused when it names another computer, and allowed when it names a thread here', async () => {
+    const { threadReferenceRefusal } = await import('../src/renderer/lib/threadReference')
+    useAppStore.setState({ threads: [{ id: 'thread-1', name: 'Here' } as Thread] })
+    useComputersStore.setState({ ...NO_COMPUTERS, selfComputer: self as never })
+    expect(threadReferenceRefusal(`${other}:thread-9`, { privateThread: true })).toBe('A private thread can’t reach threads on your other computers.')
+    expect(threadReferenceRefusal(`${self}:thread-1`, { privateThread: true })).toBeNull()
+    expect(threadReferenceRefusal(`${other}:thread-9`, { privateThread: false })).toBeNull()
+  })
+})

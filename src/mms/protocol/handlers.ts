@@ -221,7 +221,7 @@ import { isInstallationMethod } from '../profiles/admission'
 import { ChatReferenceMetadataResolver } from '../data/resolveChatReferenceMetadata'
 import { parseChatReference } from '../../shared/chatReferences'
 import { parseRef } from '../../shared/ref'
-import { openThreadRef, refTargetsToIds, threadRefLinkOf, type ThreadRefPlaces } from '../refs/threadRefs'
+import { openThreadRef, refTargets, threadRefLinkOf, threadRefPlacesOf, withRefNotFound, type ThreadRefPlaces, type ThreadRefProfile } from '../refs/threadRefs'
 import type { ReviewFilesResult, ReviewRange, ReviewScope } from '../../shared/review'
 import { repoRelativePaths } from '../git/repoPaths'
 import { isGitRepository, listChangedFiles, readFileVersions, worktreeRange } from '../git/reviewDiff'
@@ -2600,24 +2600,23 @@ function callMeetings(ctx: HandlerContext, method: string, params: unknown): unk
 
 /** Where this computer's references open (`refs/threadRefs.ts`): its own id, its pairings, and which can be called. */
 function threadRefPlaces(ctx: HandlerContext): ThreadRefPlaces {
-  return {
-    self: () => ctx.mms.computer?.id() ?? null,
-    selfNode: () => {
-      try {
-        return ctx.mms.net.runtime().identity.self()?.node
-      } catch {
-        return undefined
-      }
-    },
-    computers: () => ctx.mms.netEngine?.computers(),
-    online: (pairing) => ctx.mms.peers?.online(pairing) ?? false
-  }
+  return threadRefPlacesOf(ctx.mms as ThreadRefProfile)
 }
 
 async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: unknown): Promise<unknown> {
   // A thread named by its reference (`cmp_<computer>:<thread>`): its id here, or this computer's pairing with the
-  // computer that has it, which the router below sends the call to. One that can't open fails with its reason.
-  params = refTargetsToIds(threadRefPlaces(ctx), params)
+  // computer that has it, which the router below sends the call to. One that can't open fails with its reason, and a
+  // `not_found` from that computer says so in `resolve`'s words, as a window's click does.
+  const targets = refTargets(threadRefPlaces(ctx), params)
+  if (!targets.notFound) return dispatchOwnedTarget(ctx, method, targets.params)
+  try {
+    return await dispatchOwnedTarget(ctx, method, targets.params)
+  } catch (error) {
+    throw withRefNotFound(error, targets.notFound)
+  }
+}
+
+async function dispatchOwnedTarget(ctx: HandlerContext, method: string, params: unknown): Promise<unknown> {
   if (method === 'bots.marks.list' || method === 'bots.marks.set') return botMarksMethod(ctx, method, params)
   if (method.startsWith('meetings.')) return callMeetings(ctx, method, params)
   // A call that names a thread (or project) of another of the user's computers goes to that computer.
