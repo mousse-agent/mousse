@@ -22,6 +22,7 @@ import { botSetupBlock, botWallTitle } from '../bots/botSetup'
 import { ComputerBadgeView } from '../ComputerBadge'
 import { offlineLabel, useComputer } from '../../lib/computers'
 import { ThreadSpeechIndicator, useSpeakingBotId } from '../../readAloud/ThreadSpeechIndicator'
+import { GroupJoinDialog } from '../groups/GroupJoinDialog'
 import { GroupsTree } from '../groups/GroupsTree'
 import { useGroupsStore } from '../../stores/groupsStore'
 import '../../styles/chats.css'
@@ -183,6 +184,12 @@ export function ChatsSidebar() {
   // The marks and the saved filter are read when the list shows, never at app open.
   useEffect(() => { useBotsStore.getState().showList() }, [botsProfile])
   const [networkOpen, setNetworkOpen] = useState(false)
+  const join = useGroupsStore(s => s.join)
+  const [joining, setJoining] = useState<typeof join>(null)
+  useEffect(() => {
+    if (joining && joining !== join) setJoining(null)
+  }, [joining, join])
+  const globe = join ? 'Join Group' : 'Open a Space'
   const [botMenu, setBotMenu] = useState<BotMenuAt | null>(null)
   const [filterOpen, setFilterOpen] = useState(false)
   const filterButton = useRef<HTMLButtonElement>(null)
@@ -248,7 +255,7 @@ export function ChatsSidebar() {
       </Collapse>
       {filterOpen && <BotsFilterMenu anchorRef={filterButton} filter={effectiveBotFilter(filter, bots)} computers={computers} hidden={hidden} onChange={(change) => useBotsStore.getState().setFilter(change)} onClose={closeFilter} />}
     </section>
-    <section aria-label="Groups"><SectionHeading title="Groups" open={groupsOpen} onToggle={toggleGroups}><span className="chat-section-actions"><button aria-label="Open a Space" title="Open a Space" onClick={() => setNetworkOpen(true)}><Globe size={15} /></button>{(creation || !!snapshot.agents.length) && <button aria-label={groupAction} title={groupAction} onClick={() => useChatsStore.setState({ newChatOpen: true, newChatKind: creation ? 'createGroup' : 'group' })}><Plus size={15} /></button>}</span></SectionHeading>
+    <section aria-label="Groups"><SectionHeading title="Groups" open={groupsOpen} onToggle={toggleGroups}><span className="chat-section-actions"><button aria-label={globe} title={globe} onClick={() => join ? setJoining(join) : setNetworkOpen(true)}><Globe size={15} /></button>{(creation || !!snapshot.agents.length) && <button aria-label={groupAction} title={groupAction} onClick={() => useChatsStore.setState({ newChatOpen: true, newChatKind: creation ? 'createGroup' : 'group' })}><Plus size={15} /></button>}</span></SectionHeading>
       <Collapse open={groupsOpen} itemCount={groups.length + groupCount}>
         {groupSession && <GroupsTree active={chatsWorkspace} />}
         {groups.map(row)}
@@ -258,6 +265,7 @@ export function ChatsSidebar() {
     {!!recent.length && <section className="chat-recent-section" aria-label="Recent chats"><SectionHeading title="Recent" open={recentOpen} onToggle={toggleRecent} />
       <Collapse open={recentOpen} itemCount={recent.length}>{recent.map((entry) => entry.row())}</Collapse>
     </section>}
+    {joining && joining === join && <GroupJoinDialog session={joining} close={() => setJoining(null)} />}
     {networkOpen && <OpenNetworkChatDialog onClose={() => setNetworkOpen(false)} />}
     {/* A right-click on another row opens its menu as this one hears it and closes: only this menu's own closes it. */}
     {botMenu && <BotRowMenuAt key={`${botMenu.botId}:${botMenu.x}:${botMenu.y}`} at={botMenu} onClose={() => setBotMenu((shown) => (shown === botMenu ? null : shown))} />}

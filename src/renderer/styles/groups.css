@@ -239,6 +239,16 @@
   }
 }
 
+.group-join .modal-body {
+  overflow-wrap: anywhere;
+}
+.group-join code {
+  display: block;
+  margin-top: 6px;
+  color: var(--text-primary);
+  user-select: text;
+}
+.group-join .modal,
 .group-creation .modal {
   width: min(390px, 100%);
 }
@@ -270,15 +280,18 @@
   margin-left: auto;
   flex: none;
 }
+.group-join .modal-footer .settings-btn,
 .group-creation .modal-footer .settings-btn {
   padding: 4px var(--space-12, 12px);
 }
+.group-join .modal-footer button,
 .group-creation .modal-footer button {
   max-width: 100%;
   height: auto;
   min-height: var(--settings-control-h, 28px);
   white-space: normal;
 }
+.group-join input:focus-visible,
 .group-creation :is(input, .group-selfhost):focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
