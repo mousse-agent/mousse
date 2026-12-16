@@ -2,6 +2,19 @@
   "version": 1,
   "claims": [
     {
+      "task": "bot-chat-wall-stays-open-on-message",
+      "session": "animatrix-k-315c6b",
+      "machine": "animatrix-k",
+      "branch": "bot-chat-wall-stays-open-on-message",
+      "paths": [
+        "src/mms/bots/chat/BotChatService.ts",
+        "src/mms/bots/activation/BotEngine.ts",
+        "docs/bots.md"
+      ],
+      "claimedAt": "2026-12-16T20:46:11.004Z",
+      "expiresAt": "2026-12-16T22:46:11.004Z"
+    },
+    {
       "task": "fix-bot-folder-command-approval",
       "session": "animatrix-k-7bc0e0",
       "machine": "animatrix-k",
