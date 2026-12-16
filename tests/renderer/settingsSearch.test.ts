@@ -43,7 +43,8 @@ describe('the settings search', () => {
     expect(searchSettings('telemetry', PAGES)[0]).toEqual({ title: 'Telemetry', section: 'providers', anchor: 'providers-telemetry' })
     expect(searchSettings('compact context', PAGES)[0]).toEqual({ title: 'Compact context', section: 'agents', anchor: 'agents-context-compaction' })
     expect(searchSettings('worktree folder', PAGES)[0]).toEqual({ title: 'Worktree folder', section: 'storage', anchor: 'storage-worktree-folder' })
-    expect(searchSettings('Glass', PAGES)[0]).toMatchObject({ title: 'Glass intensity', section: 'appearance' })
+    expect(searchSettings('window transparency', PAGES)[0]).toMatchObject({ title: 'Window transparency', section: 'appearance' })
+    expect(searchSettings('in-app glass', PAGES)[0]).toMatchObject({ title: 'In-app glass', anchor: 'appearance-app-glass' })
   })
 
   it('finds a setting by another word for it, and every word must match', () => {
