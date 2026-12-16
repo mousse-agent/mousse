@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, createElement, useState } from 'react'
+import { act, createElement, StrictMode, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
@@ -47,13 +47,16 @@ afterEach(() => {
 type Heard = { draft: string; key: string | undefined } | 'send'
 
 /** A parent that keeps one draft per thread, as the chat view's store does, and shows one thread at a time. */
-function render(initial: Record<string, string> = {}) {
+function render(initial: Record<string, string> = {}, { strict = false } = {}) {
   const heard: Heard[] = []
-  const parent: { show: (key: string) => void; write: (key: string, value: string) => void } = { show: () => {}, write: () => {} }
+  const parent: { show: (key: string) => void; write: (key: string, value: string) => void; hear: (words: string | null) => void } = { show: () => {}, write: () => {}, hear: () => {} }
   function Harness() {
     const [key, setKey] = useState('thread-a')
     const [drafts, setDrafts] = useState(initial)
+    // Words heard in a running voice chat; null while none runs.
+    const [words, setWords] = useState<string | null>(null)
     parent.show = setKey
+    parent.hear = setWords
     parent.write = (target, value) => setDrafts((current) => ({ ...current, [target]: value }))
     const props: ChatComposerProps = {
       input: drafts[key] ?? '',
@@ -67,11 +70,14 @@ function render(initial: Record<string, string> = {}) {
       voiceMessages: [],
       onVoiceMessagesChange: () => {},
       enabledSkills: [],
-      onSend: () => { heard.push('send') }
+      onSend: () => { heard.push('send') },
+      ...(words === null ? {} : {
+        voiceSession: { snapshot: { state: 'hearing', partial: words, levels: null }, error: null, start() {}, end() {}, setMuted() {}, sendNow() {}, interrupt() {}, dismissError() {} }
+      })
     }
     return createElement(ChatComposer, props)
   }
-  act(() => root.render(createElement(Harness)))
+  act(() => root.render(strict ? createElement(StrictMode, null, createElement(Harness)) : createElement(Harness)))
   return { heard, parent }
 }
 
@@ -148,6 +154,88 @@ describe('a composer holding its own draft', () => {
     type('Draft one two')
     act(() => root.render(createElement('div')))
     expect(first.heard).toEqual([{ draft: 'Draft one', key: 'thread-a' }, { draft: 'Draft one two', key: 'thread-a' }])
+  })
+})
+
+describe('the text box height', () => {
+  // jsdom has no layout. This models Chromium's: an empty box's scrollHeight counts its wrapped placeholder, so the
+  // composer's placeholder measured 791px in a 24px-wide box, 98px at 133px and 62px at 383px (headless Edge).
+  const layout = { width: 383 }
+  const narrow = 133
+  let watching: Array<() => void>
+  beforeEach(() => {
+    layout.width = 383
+    watching = []
+    vi.spyOn(Element.prototype, 'clientWidth', 'get').mockImplementation(() => layout.width)
+    vi.spyOn(Element.prototype, 'scrollHeight', 'get').mockImplementation(() => layout.width < 200 ? 300 : 62)
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(private readonly callback: () => void) {}
+      observe(target: Element) { if (target.matches('textarea.composer-input')) watching.push(this.callback) }
+      unobserve() {}
+      disconnect() {}
+    })
+  })
+  afterEach(() => { vi.restoreAllMocks() })
+  const frame = () => act(() => { vi.advanceTimersToNextFrame() })
+  const resized = (width: number) => {
+    layout.width = width
+    act(() => { for (const callback of watching) callback() })
+    frame()
+  }
+  const height = () => box().style.getPropertyValue('--draft-input-height')
+
+  it.each([
+    ['an empty box stays the shortest', '', '64px'],
+    ['a box with text grows to it', 'A draft', '200px']
+  ] as const)('measured while narrow: %s', (_name, draft, shown) => {
+    layout.width = narrow
+    render({ 'thread-a': draft })
+    frame()
+    expect(height()).toBe(shown)
+  })
+
+  it('a box measured at another width than it was first watched at is measured again when that width comes back', () => {
+    // Watching began at 383px, the first measure ran while the box was briefly narrow, then the box was 383px again.
+    render({ 'thread-a': 'A draft' })
+    layout.width = narrow
+    frame()
+    expect(height()).toBe('200px')
+    resized(383)
+    expect(height()).toBe('64px')
+  })
+
+  it('grows with typed text and is the shortest again once the draft is cleared, at one width', () => {
+    layout.width = narrow
+    render()
+    frame()
+    type('Line one\nLine two')
+    frame()
+    expect(height()).toBe('200px')
+    type('')
+    frame()
+    expect(height()).toBe('64px')
+  })
+
+  it('grows with the words heard in voice chat, and is the shortest again when voice chat ends', () => {
+    layout.width = narrow
+    const { parent } = render()
+    frame()
+    act(() => parent.hear('Words heard so far in a long spoken sentence'))
+    frame()
+    expect(height()).toBe('200px')
+    act(() => parent.hear(null))
+    frame()
+    expect(height()).toBe('64px')
+  })
+
+  it('is measured after a remount cancelled its first frame, as StrictMode does in development', () => {
+    render({ 'thread-a': 'A draft' }, { strict: true })
+    frame()
+    expect(height()).toBe('64px')
+    layout.width = narrow
+    act(() => { box().focus() })
+    frame()
+    expect(height()).toBe('200px')
   })
 })
 
