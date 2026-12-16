@@ -1,5 +1,5 @@
 /**
- * Start as a new computer with networking on: a new computer id and a new network key, through the key-replacement
+ * Reset connections with networking on: a new computer id and a new network key, through the key-replacement
  * path. Every live connection goes, the pairings made with the old key are retired (`key_replaced`), and the paired
  * computer meets an endpoint it doesn't know, so the next pairing is a real ceremony on both sides: a plain "pair it
  * again" makes fresh rows there, and the new id proves on them. Two real engines over the fake helper fabric.
@@ -102,7 +102,7 @@ it('a join answered "already paired" changes nothing on either side', async () =
   expect(peersOf(owner).all().filter((row) => row.endpoint === caller.endpoint)).toHaveLength(1)
 }, 120_000)
 
-it('R6: when the network key can’t be set aside, Start as new fails as a whole: both keys stay and networking runs again', async () => {
+it('R6: when the network key can’t be set aside, Reset connections fails as a whole: both keys stay and networking runs again', async () => {
   const caller = await computer('reset-fail-aside')
   await caller.dispatch('netEngine.enable', {}, true).catch(() => undefined)
   newKeyOnNextStart(caller, Buffer.from('endpoint-reset-fail-aside-new').toString('hex'))
@@ -158,7 +158,7 @@ it('a reset whose new id is recorded but whose key did not move in keeps the old
   expect(JSON.parse(readFileSync(join(endpointFolder(caller), 'identity.json'), 'utf8')).public_key).toBe(next)
 }, 120_000)
 
-it('two Start as new clicks at once make one new computer', async () => {
+it('two Reset clicks at once make one new computer', async () => {
   const caller = await computer('reset-twice')
   newKeyOnNextStart(caller, Buffer.from('endpoint-reset-twice-new').toString('hex'))
   const services = await caller.mms.getProfileServices(caller.mms.getInstallationHost()!.getDefaultProfileId())
@@ -175,7 +175,7 @@ it('two Start as new clicks at once make one new computer', async () => {
   }
 }, 120_000)
 
-it('R8: says what Start as new leaves with the old key from the endpoint’s settings, with networking off', async () => {
+it('R8: says what Reset connections leaves with the old key from the endpoint’s settings, with networking off', async () => {
   const caller = await computer('reset-loses')
   newKeyOnNextStart(caller, Buffer.from('endpoint-reset-loses-new').toString('hex'))
   writeFileSync(join(endpointFolder(caller), 'plus.json'), JSON.stringify({ endpoint_id: 'ep-1' }))
