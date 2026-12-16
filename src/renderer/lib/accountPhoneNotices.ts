@@ -16,7 +16,7 @@ export function forgetAccountPhoneNotices(): void {
 /** The notice's second line, under the phone's name: short enough to fit, and never a prompt (design §8.3). */
 export const ACCOUNT_PHONE_NOTICE = 'New on your Mousse ID account'
 
-/** The same notice for a phone that waits for Allow here (its card asks), as every phone does unless auto-allowed. */
+/** The same notice for a phone that waits for Allow here (its card asks): only with "without asking" turned off. */
 export const ACCOUNT_PHONE_WAITING = 'Waiting for your Allow'
 
 /**

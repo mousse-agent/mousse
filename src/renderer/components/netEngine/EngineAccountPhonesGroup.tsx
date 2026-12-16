@@ -51,9 +51,9 @@ function useMinute(): number {
 /**
  * Phones on your account, after the Mousse Plus card in Settings → Devices (account trust §8.3 and §15): each phone
  * signed in to this computer's Mousse ID account, with the level it was allowed at here, or "Waiting for Allow" and
- * Allow…, which opens its card again. Under them, "Let phones on my Mousse ID account in without asking" (off by
- * default; turning it on asks for the level). Hidden when networking is off, Plus is not linked, or the helper has no
- * account access.
+ * Allow…, which opens its card again. Under them, "Let phones on my Mousse ID account in without asking" (turned on
+ * at Full control once by the daemon; turning it on again asks for the level). Hidden when networking is off, Plus is
+ * not linked, or the helper has no account access.
  */
 export function EngineAccountPhonesGroup({ status, read }: { status: NetEngineStatus; read?: () => void }) {
   const now = useMinute()
