@@ -101,6 +101,7 @@ import {
 import { ManagedCloudflare } from './cloudflare/service'
 import { EnginePlus, enginePlusOn } from './plus'
 import { accountReservation } from './account'
+import { autoAllowMarker } from './autoAllowMarker'
 import { checkPlusAddress, plusUrlFromEnvironment } from './plusAddress'
 import type { LoginStartQuestion } from './loginStart'
 import { EnginePairing, fingerprintOf, shortDeviceId, type PairingStep } from './pairing'
@@ -809,37 +810,17 @@ export class NetEngineService implements EngineDirectoryPort {
 
   // ---------------------------------------------------------------- phones on the account
 
-  /**
-   * `account-auto-allow.json` in this profile's engine folder: "Let phones in without asking" was settled here (turned
-   * on by default once, or set by the owner), so it is never turned on by default again.
-   */
-  private get autoAllowPath(): string {
-    return join(this.directory, 'account-auto-allow.json')
-  }
-
-  private autoAllowSettledNow?: boolean
+  /** `account-auto-allow.json` in this profile's engine folder (`autoAllowMarker`). */
+  private autoAllow?: ReturnType<typeof autoAllowMarker>
 
   private autoAllowSettled(): boolean {
-    if (this.autoAllowSettledNow === undefined) {
-      try {
-        const value = JSON.parse(readFileSync(this.autoAllowPath, 'utf8')) as { settled?: unknown }
-        this.autoAllowSettledNow = value?.settled === true
-      } catch {
-        this.autoAllowSettledNow = false
-      }
-    }
-    return this.autoAllowSettledNow
+    this.autoAllow ??= autoAllowMarker(join(this.directory, 'account-auto-allow.json'))
+    return this.autoAllow.settled()
   }
 
   private settleAutoAllow(): void {
-    if (this.autoAllowSettled()) return
-    this.autoAllowSettledNow = true
-    try {
-      mkdirSync(this.directory, { recursive: true })
-      atomicWriteJsonSync(this.autoAllowPath, { settled: true })
-    } catch {
-      // Kept for this run.
-    }
+    this.autoAllowSettled()
+    this.autoAllow!.settle()
   }
 
   // ---------------------------------------------------------------- a lost network key
