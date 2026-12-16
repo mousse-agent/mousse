@@ -173,6 +173,13 @@ export class EngineAccount {
   private ended = new Set<string>()
   /** A start's cards of waiting phones are still owed: shown by the first `account.pending` read that succeeds. */
   private restoreOwed = false
+  /**
+   * Cards the helper raised before "without asking" was turned on by default: the helper announces waiting phones
+   * as soon as the account is active, ahead of the read that turns it on. Dropped once it is on, shown if it is not.
+   */
+  private held = new Map<string, NetEngineAccountApproval>()
+  /** The default was tried (or is not wanted) with this helper: cards show as they come. */
+  private defaultTried = false
   /** Reads of `account.pending` or `grants.list` that failed in a row (their cached answer stands meanwhile). */
   private failedReads = 0
   private retryTimer?: ReturnType<typeof setTimeout>
@@ -204,6 +211,8 @@ export class EngineAccount {
     this.autoAllow = undefined
     this.ended = new Set()
     this.restoreOwed = true
+    this.held = new Map()
+    this.defaultTried = false
     this.failedReads = 0
     clearTimeout(this.retryTimer)
     void this.readAtHello(helper)
@@ -354,12 +363,14 @@ export class EngineAccount {
       const card = cardOf(event)
       if (!card) return
       this.ended.delete(card.request)
-      this.cards.set(card.request, card)
+      if (this.holdsCards()) this.held.set(card.request, card)
+      else this.cards.set(card.request, card)
       this.changed()
       void this.reread()
     } else if (event.ev === 'approval.ended' && typeof event.request === 'string') {
       // allowed, denied, not_now or left: the card goes; a phone still waiting shows on its row.
       this.cards.delete(event.request)
+      this.held.delete(event.request)
       this.ended.add(event.request)
       this.changed()
       void this.reread()
@@ -440,10 +451,13 @@ export class EngineAccount {
     const grants = await optional('grants.list')
     if (this.helper !== helper) return
     this.autoAllow = 'autoAllow' in status ? (typeof status.autoAllow === 'string' ? status.autoAllow : null) : undefined
-    if (reading && state === 'active' && (await this.defaultAutoAllow(helper))) {
+    if (reading && state === 'active') {
+      const on = await this.defaultAutoAllow(helper)
+      if (this.helper !== helper) return
+      this.settleHeld(on)
       // Turned on just now: the phones it let in are read as allowed, never told as waiting.
-      return this.readOnce(helper)
-    }
+      if (on) return this.readOnce(helper)
+    } else if (this.autoAllow === undefined) this.settleHeld(false)
     if (pending) {
       this.waiting = (Array.isArray(pending.pending) ? pending.pending : []).flatMap((item) => cardOf(item) ?? [])
       // A start shows the card of every phone still waiting, "Not now" ones included (§8.2), once a pending read
@@ -487,6 +501,20 @@ export class EngineAccount {
     } catch {
       return false
     }
+  }
+
+  /** Whether a card that comes now waits for the default: it is wanted here and not tried yet with this helper. */
+  private holdsCards(): boolean {
+    return !!this.port?.autoAllowSettled && !this.defaultTried && !this.port.autoAllowSettled()
+  }
+
+  /** The default was tried: the held cards go if it let their phones in (`on`), and show if not. */
+  private settleHeld(on: boolean): void {
+    this.defaultTried = true
+    if (!this.held.size) return
+    if (!on) for (const [request, card] of this.held) if (!this.ended.has(request)) this.cards.set(request, card)
+    this.held.clear()
+    this.changed()
   }
 
   /** After a read with a failed part: read again `plusReadRetryMs` later, at most `plusReadTries` times in a row. */

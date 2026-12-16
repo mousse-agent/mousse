@@ -310,7 +310,9 @@ describe('auto-allow starts on at Full control (owner, 2026-12-16)', () => {
    * A helper that keeps the setting as the real one does: on, the waiting phone holds a grant with its role; off, it
    * waits. `settled` is the daemon's record that the setting was settled on this computer.
    */
-  async function start(options: { settled?: boolean; autoAllow?: string | null; state?: string; fail?: number } = {}) {
+  async function start(
+    options: { settled?: boolean; autoAllow?: string | null; state?: string; fail?: number; card?: boolean } = {}
+  ) {
     let autoAllow = options.autoAllow ?? null
     let failures = options.fail ?? 0
     let settled = options.settled ?? false
@@ -337,8 +339,14 @@ describe('auto-allow starts on at Full control (owner, 2026-12-16)', () => {
     const account = new EngineAccount(() => undefined)
     account.connect(port)
     account.attach(h.stub)
+    // The helper announces a waiting phone as soon as the account is active, ahead of the daemon's first read.
+    let early: unknown[] | undefined
+    if (options.card) {
+      h.emit({ ev: 'approval', ...CARD })
+      early = account.approvals()
+    }
     await settle()
-    return { account, h, settled: () => settled }
+    return { account, h, settled: () => settled, early }
   }
 
   it('turns on at Full control the first time the account is active, so the phone is in with no card', async () => {
@@ -349,6 +357,21 @@ describe('auto-allow starts on at Full control (owner, 2026-12-16)', () => {
     expect(account.view().account?.phones[0]).toMatchObject({ id: ID, level: 'full' })
     expect(account.view().account?.phones[0]).not.toHaveProperty('waiting')
     expect(account.approvals()).toEqual([])
+  })
+
+  it('never shows the Allow card the helper raised before the default turned on', async () => {
+    const { account, early } = await start({ card: true })
+    expect(early).toEqual([])
+    expect(account.approvals()).toEqual([])
+    expect(account.view().account?.autoAllow).toBe('owner')
+  })
+
+  it('shows that card once the default could not be turned on, and at once when already settled', async () => {
+    const failed = await start({ card: true, fail: 1 })
+    expect(failed.early).toEqual([])
+    expect(failed.account.approvals()).toEqual([CARD])
+    const settledBefore = await start({ card: true, settled: true })
+    expect(settledBefore.early).toEqual([CARD])
   })
 
   it('stays off once the owner turned it off, across a new helper', async () => {
