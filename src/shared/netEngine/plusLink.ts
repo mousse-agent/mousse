@@ -1,5 +1,7 @@
 /** The Mousse Plus dashboard, where the account, plan and devices are managed (the default Plus website). */
 export const PLUS_DASHBOARD_URL = 'https://dash.mousse.work'
+/** The dashboard's Devices page, where a device is removed from the account. */
+export const PLUS_DEVICES_URL = `${PLUS_DASHBOARD_URL}/devices`
 
 /** What a sign-in code Plus refused reads as (`code_rejected`): the Plus page can show a new one. */
 export const PLUS_CODE_REJECTED = "Mousse ID didn't accept that code. Show a new code on the Mousse ID page and paste it."
