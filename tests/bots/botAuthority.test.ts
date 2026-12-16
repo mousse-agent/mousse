@@ -7,7 +7,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { homedir, tmpdir } from 'node:os'
 import { join, sep } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { createBotAuthority, pathFormWall, runtimeExpandedPath } from '../../src/mms/bots/authority/botAuthority'
+import { commandShell, createBotAuthority, pathFormWall, runtimeExpandedPath } from '../../src/mms/bots/authority/botAuthority'
 import { botManifestDigest, compileBotThread, type CompileInput, type CompileResult } from '../../src/mms/bots/grants/compile'
 import { BOT_ASKING_MODE_REQUIRED, BOT_RUNTIME_GAPS, botRuntimeGapReason, checkPolicy } from '../../src/mms/harness/policy'
 import { PI_NATIVE_TOOLS } from '../../src/mms/harness/pi/nativeTools'
@@ -295,6 +295,18 @@ describe('BotAuthority.check', () => {
     expect(authorityFor().check(command({ command: 'ls' }))).toEqual({ ok: false, wall: { kind: 'tool', tool: 'bash' } })
     // Waiting for the owner still stops it.
     expect(authorityFor(manifest({ tools: ['shell'] }), true).check(command({ command: 'ls' }))).toEqual({ ok: false, wall: { kind: 'waiting' } })
+  })
+
+  it('a command that stays in its files folder through a variable it sets runs without the owner; the same command aimed outside waits', () => {
+    const command = (text: string) => ({ kind: 'builtin' as const, tool: 'shell' as const, nativeName: 'Bash', args: { command: text } })
+    const granted = authorityFor(manifest({ tools: ['read', 'shell'] }))
+    const reel = (dir: string) => `D=${dir}; mkdir -p "$D/dl" && "$D/venv/bin/yt-dlp" -o "$D/dl/%(id)s.%(ext)s" "https://www.instagram.com/reel/x/"`
+    expect(granted.check(command(reel(join(root, 'reel-work', 'x'))))).toEqual({ ok: true })
+    expect(granted.check(command(reel(other)))).toMatchObject({ ok: false, wall: { kind: 'command_needs_approval', rule: 'write_outside' } })
+    expect(granted.check(command(`D=${root}; rm -rf "$D/../.."`))).toMatchObject({ ok: false, wall: { kind: 'command_needs_approval', rule: 'delete_outside' } })
+    // Which shell reads the command: POSIX off Windows; on Windows only Git Bash's `bash` tools are known.
+    expect([commandShell('Bash', 'darwin'), commandShell('commandExecution', 'linux'), commandShell('Bash', 'win32'), commandShell('bash', 'win32'),
+      commandShell('commandExecution', 'win32'), commandShell('execute', 'win32')]).toEqual(['posix', 'posix', 'posix', 'posix', undefined, undefined])
   })
 
   it('Allow once lets that exact command, in that folder, through and no other', () => {

@@ -6,6 +6,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Bots no longer ask before running commands that stay in their own folder, even when the command sets a folder name first.
+- Bots now ask before installing system software, opening a server to the network, or writing files outside their folder.
 - Pairing again with a device makes a fresh pairing, and the old one's access goes with it.
 - The account menu now says to sign in again when this computer has no email saved for your Mousse ID.
 - A message you send while an agent runs a tool now waits for it, and is never read as you declining it.

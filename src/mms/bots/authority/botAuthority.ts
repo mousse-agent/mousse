@@ -6,7 +6,7 @@ import type { ActiveTimeScope, BotAllowedObserver, BotAuthority, BotCheck, BotCo
 import type { CounterScope } from '../../../shared/harness/counters'
 import type { SpendScope } from '../../../shared/harness/spend'
 import { FULL_COMMANDS_TOOL, type NeutralTool } from '../../../shared/harness/tools'
-import { classifyCommand, type CommandPlatform } from '../../../shared/bots/personal/commandRisk'
+import { classifyCommand, type CommandPlatform, type CommandShell } from '../../../shared/bots/personal/commandRisk'
 import { assertInsideRoots } from '../../agents/WorkspaceAccessPolicy'
 import { touchesGitMetadata } from '../../agents/gitMetadata'
 import { localPathOf } from '../../data/closedPlaces'
@@ -295,7 +295,8 @@ export function createBotAuthority(input: BotAuthorityInput): BotAuthority {
       return { ok: false, wall: { kind: 'command_needs_approval', tool: nativeName, command: '', ...(cwd ? { cwd } : {}), rule: 'hidden', reason: "Mousse can't see this command's text." } }
     }
     const botFolders = [files, permissions.workspace?.scratch].filter((folder): folder is string => typeof folder === 'string' && folder.length > 0)
-    const risk = classifyCommand(command, { platform: commandPlatform(), botFolders, home: input.home ?? homedir(), ...(cwd ? { cwd } : {}) })
+    const shell = commandShell(nativeName)
+    const risk = classifyCommand(command, { platform: commandPlatform(), ...(shell ? { shell } : {}), botFolders, home: input.home ?? homedir(), ...(cwd ? { cwd } : {}) })
     if (risk.risk === 'ordinary') return { ok: true }
     if (input.commandApproved?.(command, cwd, callId)) return { ok: true }
     return { ok: false, wall: { kind: 'command_needs_approval', tool: nativeName, command, ...(cwd ? { cwd } : {}), rule: risk.rule, reason: risk.reason } }
@@ -316,6 +317,16 @@ export function commandTextOf(args: Record<string, unknown>): string | undefined
 
 function commandPlatform(): CommandPlatform {
   return process.platform === 'win32' ? 'win32' : process.platform === 'darwin' ? 'darwin' : 'linux'
+}
+
+/**
+ * The shell a runtime hands its command to, so the variables a command sets itself can be filled in: a POSIX shell on
+ * macOS and Linux; on Windows, Git Bash for a tool named `bash` (Claude Code's `Bash`, Pi's and OpenCode's `bash`).
+ * Undefined for any other Windows tool (Codex, ACP agents): which shell reads it isn't known.
+ */
+export function commandShell(nativeName: string, platform: NodeJS.Platform = process.platform): CommandShell | undefined {
+  if (platform !== 'win32') return 'posix'
+  return /^bash$/i.test(nativeName) ? 'posix' : undefined
 }
 
 /**
