@@ -2,21 +2,6 @@
   "version": 1,
   "claims": [
     {
-      "task": "catch-up-on-wake",
-      "session": "animatrix-k-6f29f6",
-      "machine": "animatrix-k",
-      "branch": "catch-up-on-wake",
-      "paths": [
-        "src/main/windowResume.ts",
-        "src/mms/bridge/routed/mergedLists.ts",
-        "src/mms/bridge/routed/attachedThreads.ts",
-        "src/renderer/lib/computers",
-        "src/renderer/components/ThreadRowStatus.tsx"
-      ],
-      "claimedAt": "2026-12-15T13:47:36.791Z",
-      "expiresAt": "2026-12-15T15:47:36.791Z"
-    },
-    {
       "task": "feat/enrolled-group-chats",
       "session": "Aeonix-4ff747",
       "machine": "Aeonix",
@@ -143,6 +128,17 @@
       ],
       "claimedAt": "2026-12-15T13:47:24.405Z",
       "expiresAt": "2026-12-15T16:39:40.129Z"
+    },
+    {
+      "task": "prune-low-signal-tests",
+      "session": "animatrix-k-5abe85",
+      "machine": "animatrix-k",
+      "branch": "prune-low-signal-tests",
+      "paths": [
+        "tests"
+      ],
+      "claimedAt": "2026-12-16T15:57:59.386Z",
+      "expiresAt": "2026-12-16T17:57:59.386Z"
     },
     {
       "task": "relay-names-and-trust",
