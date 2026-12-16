@@ -18716,6 +18716,7 @@ export class OrchestratorService extends EventEmitter {
         // waits, Mousse's own calls that ask the person do not hold.
         foreground: (waiting) => assembler.foregroundTools(waiting, this.mousseCallsAskingPerson(session.threadId)),
         openCalls: (waiting) => assembler.openCalls(waiting, this.mousseCallsAskingPerson(session.threadId)),
+        callLabel: (callId) => assembler.callLabel(callId),
         // Such a question, asked by one of the turn's own calls, means the turn waits for a person, as a provider's own
         // does: the steer goes in and answers it, and neither the window nor strict release keeps it back. A question a
         // subagent's call asks does not: the steer never answers it.
@@ -18763,7 +18764,7 @@ export class OrchestratorService extends EventEmitter {
         const own = this.peekSteerForSession(session, turn, hold.holdGeneration !== undefined)
         const notices = new Set((turn.carriedSteers ?? []).map((entry) => entry.text.trim()))
         const entries = [
-          ...external.map((entry, index) => ({ entry, key: entry.itemId ?? `remote:${index}:${entry.text.trim()}` })),
+          ...external.map((entry, index) => ({ entry, key: entry.itemId ?? steerKeys.get(entry) ?? `remote:${index}:${entry.text.trim()}` })),
           ...own.map((entry) => ({ entry, key: keyOf(entry) }))
         ].filter(({ entry }) => entry.text.trim())
         pendingEntries = entries.map(({ entry }) => entry)
@@ -19054,7 +19055,13 @@ export class OrchestratorService extends EventEmitter {
         if (hold.holdGeneration !== undefined) this.keepHeldEchoesLast(session, entries)
         // The hold is over; the same steers handed back resume it in the same generation.
         // The same keys the peek gives each entry (`pendingFacts`), so a hand-back finds its deadline and force again.
-        hold.drained(token, forced, [...external.map((entry, index) => entry.itemId ?? `remote:${index}:${entry.text.trim()}`), ...(own?.entries ?? []).filter((steer) => steer.text.trim()).map(keyOf)], forcedBy)
+        // Each external entry keeps the key it was held under: handed back, it is one of the turn's own (`keyOf`).
+        const externalKeys = external.map((entry, index) => {
+          const key = entry.itemId ?? steerKeys.get(entry) ?? `remote:${index}:${entry.text.trim()}`
+          if (!entry.itemId) steerKeys.set(entry, key)
+          return key
+        })
+        hold.drained(token, forced, [...externalKeys, ...(own?.entries ?? []).filter((steer) => steer.text.trim()).map(keyOf)], forcedBy)
         this.setHeldSteer(session.threadId, undefined)
         // The images go with the text: a steer sent with a screenshot reaches the model with it.
         const images = steerImages(entries)

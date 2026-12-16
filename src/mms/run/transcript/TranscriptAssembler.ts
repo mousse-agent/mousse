@@ -90,6 +90,12 @@ export interface ForegroundTool {
   detail?: string
 }
 
+/** How the cut note names a call: its tool, and what it runs or touches when known (`Bash (npm test)`). */
+export function steerCallLabel(call: Pick<ForegroundTool, 'toolName' | 'detail'>): string {
+  const detail = call.detail?.trim()
+  return detail ? `${call.toolName} (${detail.length > 80 ? `${detail.slice(0, 77)}...` : detail})` : call.toolName
+}
+
 function toolNameOf(message: ChatMessage): string {
   return message.activity?.toolName ?? message.toolCall?.toolName ?? message.toolCall?.title ?? ''
 }
@@ -821,9 +827,17 @@ export class TranscriptAssembler {
       const message = this.hooks.getMessage(messageId)
       if (!message || !this.ownsForeground(message, { waits: true })) continue
       if (asksPerson?.(toolNameOf(message))) continue
-      calls.push({ callId, toolName: shownToolName(message) })
+      const detail = activityDetail(message.activity)
+      calls.push({ callId, toolName: shownToolName(message), ...(detail ? { detail } : {}) })
     }
     return calls
+  }
+
+  /** A call of the turn, open or ended, as the cut note names it (`steerCutNote`); undefined for an unknown call. */
+  callLabel(callId: string): string | undefined {
+    const messageId = this.state.activeToolCallMessageIds.get(callId) ?? this.callToMessage.get(callId)
+    const message = messageId ? this.hooks.getMessage(messageId) : undefined
+    return message ? steerCallLabel({ toolName: shownToolName(message), detail: activityDetail(message.activity) }) : undefined
   }
 
   /**

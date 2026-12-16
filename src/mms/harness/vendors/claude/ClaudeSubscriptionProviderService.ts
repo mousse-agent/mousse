@@ -351,7 +351,7 @@ export type ClaudeSubscriptionChatInput = {
    */
   /** `AdapterHost.prepareImages`, applied to steer images right before they are sent. */
   prepareImages?: PrepareImages
-  drainSteerEntry?: (opts?: { expect?: 'cut' }) => { text: string; token: string; forced?: boolean; images?: ChatImageAttachment[]; note?: string } | undefined
+  drainSteerEntry?: (opts?: { expect?: 'cut' }) => { text: string; token: string; cut?: boolean; forced?: boolean; images?: ChatImageAttachment[]; note?: string } | undefined
   /** The note a cut of drain `token` carries, from the calls open now (`TurnControl.steerNote`). */
   steerNote?: (token: string) => string | undefined
   /** What a drain now would do, without taking anything (`TurnControl.peekSteer`): only `cut` is drained here. */
@@ -3952,8 +3952,9 @@ export class ClaudeSubscriptionProviderService {
         // message, and background helpers keep running.
         // Known from the moment of the push, so the turn's end settles it whenever it comes.
         const pushed = (id: string): void => {
-          // The steer answers what the person is being asked; only once it is really pushed (it may still wait).
-          this.questions.autoRejectPendingForThread(input.threadId)
+          // A person's steer answers what they are being asked; only once it is really pushed (it may still wait). An
+          // agent's steer never does, even one the hold's limit sent in: the person keeps their question.
+          if (!drained || drained.cut !== false) this.questions.autoRejectPendingForThread(input.threadId)
           input.steerTaken?.(drained?.token)
           pushedSteers.set(id, { text: steer, ...(drained ? { token: drained.token } : {}), steered, settled: false, placed: false })
           frames.atNextMessage(() => steerPlace(id))
@@ -4017,7 +4018,7 @@ export class ClaudeSubscriptionProviderService {
         interruptRequested = true
         // From the cut's check to the interrupt landing, a bot's gate lets no call start: none is cut mid-run.
         turn.locked?.cut(true)
-        this.questions.autoRejectPendingForThread(input.threadId)
+        if (!drained || drained.cut !== false) this.questions.autoRejectPendingForThread(input.threadId)
         // An interrupt that fails never ends the turn: the query had already answered (its input ends with its result,
         // and the SDK then rejects the interrupt as "Query closed before response received"), or it runs to its end.
         // Either way the steer waits in `steers` and restarts the turn once the query ends, as an interrupted one would.

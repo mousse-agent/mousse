@@ -195,6 +195,24 @@ describe('a steer on Claude Code never cancels a tool call; Send now does, and s
     expect(w.pushed()[0]).not.toContain('Bash')
   })
 
+  it('an agent\'s steer that goes in late never answers the person\'s question: a question opened before its push stays open', async () => {
+    const w = await running()
+    w.claude.emit(textDelta('delegating', w.prompt), toolStart('agent-1', 'Agent', w.prompt), taskStarted('agent-1', 'task-agent'))
+    await later(30)
+    let open!: () => void
+    w.claude.backgroundGate = new Promise<void>((resolve) => { open = resolve })
+    expect(w.d.orch.steerThread(w.thread.id, 'from another agent', undefined, undefined, AGENT, 'ask')).toBe(true)
+    await waitFor(() => w.claude.backgroundCalls.length === 1, 'the subagent moving')
+    // The person is asked something while the steer waits for the move.
+    const answer = w.d.questions.requestAnswers([{ id: 'q', prompt: 'Which one?', options: [{ id: 'a', label: 'A' }] }], w.thread.id)
+    answer.catch(() => undefined)
+    await waitFor(() => w.d.questions.listPendingForThread(w.thread.id).length === 1, 'the question pending')
+    open()
+    await waitFor(() => w.claude.inputs.length === 2, 'pushed')
+    await later(100)
+    expect(w.d.questions.listPendingForThread(w.thread.id)).toHaveLength(1)
+  })
+
   it('a steer that arrives before the model wrote anything waits: the response is a call, and the steer goes in only after its result', async () => {
     const w = await running()
     // The request is out and nothing came back yet: Claude Code could already be running a call Mousse has not read.
@@ -221,7 +239,7 @@ describe('a steer on Claude Code never cancels a tool call; Send now does, and s
     await w.steerSentNow('stop that build')
     await waitFor(() => w.claude.inputs.length === 2, 'pushed')
     expect(w.pushed()[0]).toContain('stop that build')
-    expect(w.pushed()[0]).toContain("[Mousse: This message was sent with Send now while your call Bash was still running, to deliver it at once. If it ended with an error saying the user doesn't want it, or that it was interrupted, this message stopped it: nobody declined it. Run it again if it is still needed.]")
+    expect(w.pushed()[0]).toContain("[Mousse: This message was sent with Send now while your call Bash (sleep 30) was still running, to deliver it at once. If it ended with an error saying the user doesn't want it, or that it was interrupted, this message stopped it: nobody declined it. Run it again if it is still needed.]")
     await waitFor(() => w.claude.interrupts === 1, 'the command stopped')
   })
 

@@ -1844,7 +1844,7 @@ describe('the hold: a steer never cancels a tool call; it waits for every call\'
     expect(w.held()!.itemIds).toEqual([id])
     expect(await sendNow(w, { holdGeneration: generation })).toMatchObject({ status: 'accepted' })
     await waitFor(() => w.delivered().length > 0, 'sent now')
-    expect(w.delivered()).toEqual([`forced:stop that${NL}${NL}[Mousse: This message was sent with Send now while your call Bash was still running, to deliver it at once. If it ended with an error saying the user doesn't want it, or that it was interrupted, this message stopped it: nobody declined it. Run it again if it is still needed.]`])
+    expect(w.delivered()).toEqual([`forced:stop that${NL}${NL}[Mousse: This message was sent with Send now while your call Bash (sleep 30 # b1) was still running, to deliver it at once. If it ended with an error saying the user doesn't want it, or that it was interrupted, this message stopped it: nobody declined it. Run it again if it is still needed.]`])
     // The note is only the model's: the saved message keeps the person's words.
     expect(w.inContext('stop that')).toBe(1)
     expect(w.inContext('nobody declined')).toBe(0)
@@ -1863,7 +1863,7 @@ describe('the hold: a steer never cancels a tool call; it waits for every call\'
     await waitFor(() => w.held() !== undefined, 'held')
     expect(await sendNow(w, { clientRequestId: 'now-denied' })).toMatchObject({ status: 'accepted' })
     await waitFor(() => w.delivered().length > 0, 'sent now')
-    expect(w.delivered()[0]).toContain('your call Bash was still running')
+    expect(w.delivered()[0]).toContain('your call Bash (sleep 30 # b1) was still running')
     expect(w.delivered()[0]).not.toMatch(/Write|Edit/)
     w.adapter.toolDone('e1', 'Write')
     w.adapter.toolDone('b1')
@@ -1876,7 +1876,7 @@ describe('the hold: a steer never cancels a tool call; it waits for every call\'
     await w.steer('still there?')
     await waitFor(() => w.held() !== undefined, 'held')
     await waitFor(() => w.delivered().length > 0, 'past the limit', 5_000)
-    expect(w.delivered()).toEqual([expect.stringMatching(/^forced:still there\?\n\n\[Mousse: This message waited \d+ minutes while your call Bash was still running, then was delivered at once\. If it ended .+ nobody declined it/)])
+    expect(w.delivered()).toEqual([expect.stringMatching(/^forced:still there\?\n\n\[Mousse: This message waited \d+ minutes while your call Bash \(sleep 30 # b1\) was still running, then was delivered at once\. If it ended .+ nobody declined it/)])
     w.adapter.toolDone('b1')
     await w.finish()
   })
@@ -1940,6 +1940,44 @@ describe('the hold: a steer never cancels a tool call; it waits for every call\'
     expect(w.delivered()[0]).toMatch(/^forced:stop that/)
     w.adapter.toolDone('b2')
     await w.finish()
+  })
+
+  it('a remote steer with no queue item, handed back, keeps its deadline: the limit counts from when it first waited', async () => {
+    home = mkdtempSync(join(tmpdir(), 'mousse-steer-hold-'))
+    previousHome = process.env.MOUSSE_HOME
+    process.env.MOUSSE_HOME = home
+    mkdirSync(join(home, 'project'))
+    const adapter = new HoldingAdapter('announce')
+    const d = phase6Daemon(home, [adapter])
+    daemons.push(d)
+    ;(d.orch as unknown as { steerHoldLimitMs: number }).steerHoldLimitMs = 1_500
+    ;(d.orch as unknown as { steerWaitsForOutput: boolean }).steerWaitsForOutput = false
+    const project = d.projects.openProject(join(home, 'project'))
+    const thread = d.store.createThread('Remote hold', project.id)
+    d.orch.setThreadModelOverride(thread.id, MODEL)
+    // The remote source: one itemless steer, peeked and taken as a remote turn's are.
+    let remote: string[] = []
+    const turn = d.orch.runRemoteTurn(thread.id, 'first', d.store, {
+      drainSteer: () => { const taken = remote; remote = []; return taken.map((text) => ({ text })) },
+      peekSteer: () => remote.map((text) => ({ text }))
+    })
+    await waitFor(() => adapter.runId !== undefined, 'remote turn running')
+    adapter.toolStart('b1')
+    remote = ['from the phone']
+    const delivered = () => adapter.log.filter((entry) => /^(cut|forced|native):/.test(entry))
+    await sleep(900)
+    // It drains as the call ends, and a call that starts before the cut hands it back: it waits again.
+    adapter.beforeCut = () => adapter.toolStart('b3')
+    adapter.toolDone('b1')
+    await waitFor(() => adapter.log.includes('held again:from the phone'), 'handed back')
+    // Its deadline is the one it had: it goes in at about 1.5 s from when it first waited, not 1.5 s after the hand-back.
+    const handedBackAt = Date.now()
+    await waitFor(() => delivered().length > 0, 'past the limit', 5_000)
+    expect(Date.now() - handedBackAt).toBeLessThan(1_200)
+    expect(delivered()[0]).toMatch(/^forced:from the phone/)
+    adapter.toolDone('b3')
+    adapter.end()
+    await turn
   })
 
   it('while the model writes and no tool runs, a person\'s steer cuts in at once', async () => {

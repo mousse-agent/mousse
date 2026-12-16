@@ -4,7 +4,7 @@
  * tests/run/queueSteerExactlyOnce.test.ts.
  */
 import { describe, expect, it } from 'vitest'
-import { SteerHold, type PendingSteerFacts } from '../../src/mms/orchestrator/steerHold'
+import { SteerHold, steerCutNote, type PendingSteerFacts } from '../../src/mms/orchestrator/steerHold'
 import { STEER_HOLD_LIMIT_MS } from '../../src/mms/run/CommandPolicy'
 import type { ForegroundTool } from '../../src/mms/run/transcript/TranscriptAssembler'
 
@@ -133,6 +133,42 @@ describe('SteerHold', () => {
     s.at(STEER_HOLD_LIMIT_MS + 1_000)
     expect(s.poll(s.facts('A')).delivery).toBe('hold')
     expect(s.hold.decide(s.facts('A'))).toMatchObject({ delivery: 'cut', forced: true, forcedBy: 'limit' })
+  })
+
+  it('a steer removed from the batch takes its deadline with it: one that came after starts its own', () => {
+    const s = setup()
+    s.hold.modelOutput('delta')
+    s.running('Bash')
+    s.poll(s.facts('A'))
+    // A is removed from the queue and B arrives before the next poll, at minute 29.
+    s.at(29 * 60_000)
+    expect(s.poll(s.facts('B')).delivery).toBe('hold')
+    s.at(STEER_HOLD_LIMIT_MS)
+    expect(s.hold.decide(s.facts('B'))!.delivery).toBe('hold')
+  })
+
+  it('the limit reads the steers pending at the decision, even before the hold takes them', () => {
+    const s = setup()
+    s.hold.modelOutput('delta')
+    s.running('Bash')
+    s.poll(s.facts('A'))
+    s.at(STEER_HOLD_LIMIT_MS)
+    // A left and B came in the same moment: B has not waited at all.
+    expect(s.hold.decide(s.facts('B'))!.delivery).toBe('hold')
+  })
+
+  it('the note names each call by what it runs, and leaves out one named like a call a person was asked about', () => {
+    const open: ForegroundTool[] = [
+      { callId: 'b2', toolName: 'Bash', detail: 'npm test' },
+      { callId: 'b3', toolName: 'Bash', detail: 'npm run lint' }
+    ]
+    const labels: Record<string, string> = { b1: 'Bash (npm test)' }
+    const hold = new SteerHold({ caps: CLAUDE, strict: false, foreground: () => [], openCalls: () => open, callLabel: (id) => labels[id] })
+    // The person was asked about b1 (`npm test`) and may have denied it; b2 runs the same command.
+    hold.awaiting('b1', true)
+    hold.awaiting('b1', false)
+    expect(hold.openCalls().map((call) => call.callId)).toEqual(['b3'])
+    expect(steerCutNote(hold.openCalls(), 'send_now')).toContain('your call Bash (npm run lint) was still running')
   })
 
   it('a new steer after the previous one went in starts its own deadline', () => {

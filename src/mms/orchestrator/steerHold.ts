@@ -1,7 +1,7 @@
 import type { HarnessCaps } from '../../shared/harness/types'
 import type { HeldSteer } from '../../shared/types'
 import { STEER_HOLD_LIMIT_MS, STEER_SETTLE_MS, steerDelivery, type SteerDelivery } from '../run/CommandPolicy'
-import type { ForegroundTool } from '../run/transcript/TranscriptAssembler'
+import { steerCallLabel, type ForegroundTool } from '../run/transcript/TranscriptAssembler'
 
 /**
  * One turn's steer hold (docs/design/steer-and-interruptions.md §2.2, §2.3, §2.9): what the turn is doing that decides
@@ -41,6 +41,8 @@ export interface SteerHoldOptions {
   foreground: (waitingOnPerson: ReadonlySet<string>) => ForegroundTool[]
   /** The turn's open calls a cut would end (its foreground tools and its waits), leaving out those a person is asked about. */
   openCalls?: (waitingOnPerson: ReadonlySet<string>) => ForegroundTool[]
+  /** How the note names a call of the turn, open or ended (`TranscriptAssembler.callLabel`). */
+  callLabel?: (callId: string) => string | undefined
   /**
    * One of the turn's own (root) calls asks the person a question no call reported (`awaiting`): Mousse asks it for
    * its own tools (`question_ask`, a quick action's or a relayed tool's approval). Like a reported one, it means the turn
@@ -203,13 +205,17 @@ export class SteerHold {
 
   /** The turn's open calls a cut would end now (`steerCutNote`). */
   openCalls(): ForegroundTool[] {
-    return this.options.openCalls?.(new Set([...this.waitingOnPerson, ...this.askedCalls])) ?? []
+    const open = this.options.openCalls?.(new Set([...this.waitingOnPerson, ...this.askedCalls])) ?? []
+    // A call named like one a person was asked about (they may have denied it) is left out too: the model could not tell
+    // which of the two the note means.
+    const asked = new Set([...this.askedCalls].map((callId) => this.options.callLabel?.(callId)).filter((label): label is string => Boolean(label)))
+    return open.filter((call) => !asked.has(steerCallLabel(call)))
   }
 
-  /** When the steers held now first waited: the earliest of them. */
-  private heldSinceMs(): number | undefined {
+  /** When the steers pending now first waited: the earliest of those that have waited (a steer that left does not count). */
+  private waitedSince(keys: readonly string[]): number | undefined {
     let earliest: number | undefined
-    for (const key of this.heldKeys ?? []) {
+    for (const key of keys) {
       const at = this.firstWaited.get(key)
       if (at !== undefined && (earliest === undefined || at < earliest)) earliest = at
     }
@@ -301,7 +307,7 @@ export class SteerHold {
     // window nor strict release keeps the steer back. It cuts, and answers the ask (§2.1).
     const asking = this.askingOnly(tools)
     // Held for the limit: it goes in as Send now would, so a call that never ends cannot keep it out for good.
-    const since = this.heldSinceMs()
+    const since = this.waitedSince(pending.keys)
     const expired = this.adopted && this.heldKeys !== undefined && since !== undefined && this.now() - since >= this.holdLimitMs
     const delivery = steerDelivery(this.options.caps, {
       foreground: tools.length,
@@ -431,8 +437,8 @@ export class SteerHold {
  * the message beside the running call (Antigravity 1.5), so the note says what a stop would mean, not that one happened.
  * Undefined when no call is open.
  */
-export function steerCutNote(calls: ReadonlyArray<Pick<ForegroundTool, 'toolName'>>, forcedBy?: 'send_now' | 'limit'): string | undefined {
-  const names = [...new Set(calls.map((call) => call.toolName).filter(Boolean))]
+export function steerCutNote(calls: ReadonlyArray<Pick<ForegroundTool, 'toolName' | 'detail'>>, forcedBy?: 'send_now' | 'limit'): string | undefined {
+  const names = [...new Set(calls.filter((call) => call.toolName).map(steerCallLabel))]
   if (names.length === 0) return undefined
   const one = names.length === 1
   const shown = names.length > 3 ? `${names.slice(0, 3).join(', ')} and ${names.length - 3} more` : names.join(', ')

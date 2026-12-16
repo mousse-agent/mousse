@@ -1891,7 +1891,7 @@ describe('CodexAdapter', () => {
       else if (action.action === 'now') hold.sendNow()
       else throw new Error(`unknown cue ${JSON.stringify(frame)}`)
     }
-    const run = async (frames: TranscriptFrame[] | 'fixture', options: { strict?: boolean; settleMs?: number } = {}) => {
+    const run = async (frames: TranscriptFrame[] | 'fixture', options: { strict?: boolean; settleMs?: number; steerNote?: (token: string) => string | undefined } = {}) => {
       // As in the orchestrator: a question pending in the thread means the turn waits for a person.
       const hold = holdControl(CODEX_CAPS, { ...options, questions: { pending: () => questions.listPendingForThread('thread-1').length > 0 } })
       const transcript = frames === 'fixture'
@@ -1954,6 +1954,22 @@ describe('CodexAdapter', () => {
       before(events, `drain:${STEER}`, 'mayCut:true')
       expect(sent.filter((method) => method === 'turn/interrupt')).toHaveLength(1)
       expect(events.filter((event) => event.startsWith('accepted:'))).toEqual([`accepted:${STEER}@drain-1`])
+    })
+
+    it('Send now: the cut carries the note of the moment it goes out (`TurnControl.steerNote`), not one taken at the drain', async () => {
+      const NOTE = '[Mousse: note at the cut]'
+      const { events } = await run([
+        ...head(),
+        started('cmd-1', 'sleep 20'),
+        cue({ action: 'steer' }),
+        cue({ action: 'held' }),
+        cue({ action: 'now' }),
+        interrupt(6),
+        inn({ id: 6, result: {} }),
+        completed('interrupted'),
+        ...answers(7, `${STEER}\n\n${NOTE}`)
+      ], { steerNote: () => NOTE })
+      expect(events.filter((event) => event.startsWith('accepted:'))).toEqual([`accepted:${STEER}\n\n${NOTE}@drain-1`])
     })
 
     it('the boundary ends when the next server turn starts: a steer before that turn writes anything cuts it', async () => {
