@@ -467,19 +467,52 @@ describe('row marks', () => {
     expect(host.querySelector('.threads-sidebar-card')?.textContent).not.toContain('mousse/fix-parser')
   })
 
-  it('gives a title a tooltip only when it does not fit', () => {
+  // A title cut off by an ellipsis, on each kind of row: one that opens the hover card (which shows the whole title)
+  // gets no tooltip of its own, which would cover the rows below; an unsent chat opens no card and keeps one.
+  it('gives a cut-off title no tooltip where the hover card shows it whole, and keeps it in the row\'s name', async () => {
+    vi.useFakeTimers()
     const width = vi.spyOn(Element.prototype, 'scrollWidth', 'get').mockReturnValue(300)
     const visible = vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(120)
-    show([thread('a', 'A very long thread title that does not fit')], { active: 'a' })
-    const title = () => row('a').querySelector('.threads-sidebar-thread-name')!
-    const hover = () => act(() => { title().dispatchEvent(new MouseEvent('mouseover', { bubbles: true })) })
-    hover()
-    expect(title().getAttribute('title')).toBe('A very long thread title that does not fit')
-    width.mockReturnValue(100)
-    hover()
-    expect(title().hasAttribute('title')).toBe(false)
-    width.mockRestore()
-    visible.mockRestore()
+    try {
+      const long = 'A very long thread title that does not fit'
+      const hover = (target: Element) => act(() => {
+        target.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, pointerType: 'mouse' }))
+        target.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))
+      })
+      const card = () => document.querySelector('.threads-sidebar-hover-card-title')
+
+      // A Projects tree row.
+      show([thread('a', long), thread('n', 'New thread', { startedAt: undefined })], { active: 'a' })
+      const treeTitle = row('a').querySelector('.threads-sidebar-thread-name')!
+      hover(treeTitle)
+      expect(treeTitle.hasAttribute('title')).toBe(false)
+      expect(row('a').hasAttribute('aria-label')).toBe(false)
+      expect(row('a').textContent).toContain(long)
+      // Resting on the title opens the card; nothing on the title closes it.
+      await act(async () => { await vi.advanceTimersByTimeAsync(600) })
+      expect(card()?.textContent).toBe(long)
+      act(() => { row('a').dispatchEvent(new PointerEvent('pointerout', { bubbles: true, pointerType: 'mouse' })) })
+
+      // An unsent chat, titled by its draft: no card, so its title keeps the tooltip.
+      const draft = 'Why does the refund fail when the card expired last month?'
+      act(() => useAppStore.setState({ composerDrafts: { n: draft } }))
+      const draftTitle = host.querySelector('[role="tree"] button[data-thread-id="n"] .threads-sidebar-thread-name')!
+      hover(draftTitle)
+      expect(draftTitle.getAttribute('title')).toBe(draft)
+
+      // A Threads tab card.
+      act(() => useAppStore.setState({ composerDrafts: {} }))
+      show([thread('a', long)], { view: 'threads', active: 'a' })
+      const cardRow = host.querySelector<HTMLButtonElement>('button.threads-sidebar-card[data-thread-id="a"]')!
+      const cardTitle = cardRow.querySelector('.threads-sidebar-card-title')!
+      hover(cardTitle)
+      expect(cardTitle.hasAttribute('title')).toBe(false)
+      expect(cardRow.textContent).toContain(long)
+    } finally {
+      width.mockRestore()
+      visible.mockRestore()
+      vi.useRealTimers()
+    }
   })
 
   it("marks a closed project with its threads' state, and drops the mark once it is open", () => {

@@ -6,6 +6,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- The sidebar's Working section now shows two threads at rest and grows only while you point at it.
+- A long thread title in the sidebar no longer pops a tooltip over the list; its side card shows it in full.
 - Pairing again with a device makes a fresh pairing, and the old one's access goes with it.
 - The account menu now says to sign in again when this computer has no email saved for your Mousse ID.
 - A message you send while an agent runs a tool now waits for it, and is never read as you declining it.

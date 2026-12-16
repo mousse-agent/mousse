@@ -152,24 +152,33 @@ describe('Group by status', () => {
     expect(useAppStore.getState().threadFeedWorkingOpen).toBe(true)
   })
 
-  it('gives most of the height to a crowded open Working section while a thread in it is open, and to the list otherwise', async () => {
+  it('rests a crowded open Working section as a faded peek, even while a thread in it is open, and dims it while the list is in use', async () => {
     await show({ byStatus: true })
-    const sidebarFocus = () => host.querySelector('[data-mousse="sidebar"]')!.getAttribute('data-section-focus')
+    const sidebar = () => host.querySelector<HTMLElement>('[data-mousse="sidebar"]')!
+    const sidebarFocus = () => sidebar().getAttribute('data-section-focus')
+    const clipped = () => sidebar().hasAttribute('data-working-clipped')
     // Closed, the Working section takes no share to give.
     act(() => useAppStore.setState({ activeThreadId: 'build' }))
     expect(sidebarFocus()).toBeNull()
-    // Open but showing every thread at rest, there is nothing to resize for.
+    expect(clipped()).toBe(false)
+    // Open and showing every thread at rest, there is nothing to resize or fade.
     act(() => workingToggle().click())
     expect(sidebarFocus()).toBeNull()
-    // More threads than it shows at rest: the open thread's section takes the height.
+    expect(clipped()).toBe(false)
+    expect(sidebar().style.getPropertyValue('--working-rest')).not.toBe('')
+    // Its rows run past what it shows at rest: it hides threads, so its foot fades. The open thread in Working does not
+    // grow it (the peek scrolls to the thread instead); only the pointer or the keyboard does.
     const rowsHeight = vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (this: HTMLElement) {
       return this.classList.contains('threads-sidebar-working-scroll') ? window.innerHeight : 0
     })
     try {
       act(() => { window.dispatchEvent(new Event('resize')) })
-      expect(sidebarFocus()).toBe('working')
+      expect(clipped()).toBe(true)
+      expect(sidebarFocus()).toBeNull()
+      // An open thread in the list keeps the list forward: Working stays a peek, dimmed.
       act(() => useAppStore.setState({ activeThreadId: 'fix' }))
       expect(sidebarFocus()).toBe('list')
+      expect(clipped()).toBe(true)
     } finally {
       rowsHeight.mockRestore()
     }
