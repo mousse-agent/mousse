@@ -3952,9 +3952,7 @@ export class ClaudeSubscriptionProviderService {
         // message, and background helpers keep running.
         // Known from the moment of the push, so the turn's end settles it whenever it comes.
         const pushed = (id: string): void => {
-          // A person's steer answers what they are being asked; only once it is really pushed (it may still wait). An
-          // agent's steer never does, even one the hold's limit sent in: the person keeps their question.
-          if (!drained || drained.cut !== false) this.questions.autoRejectPendingForThread(input.threadId)
+          // A steer never answers what the person is asked: the hold keeps it back while a call waits for them.
           input.steerTaken?.(drained?.token)
           pushedSteers.set(id, { text: steer, ...(drained ? { token: drained.token } : {}), steered, settled: false, placed: false })
           frames.atNextMessage(() => steerPlace(id))
@@ -4018,7 +4016,6 @@ export class ClaudeSubscriptionProviderService {
         interruptRequested = true
         // From the cut's check to the interrupt landing, a bot's gate lets no call start: none is cut mid-run.
         turn.locked?.cut(true)
-        if (!drained || drained.cut !== false) this.questions.autoRejectPendingForThread(input.threadId)
         // An interrupt that fails never ends the turn: the query had already answered (its input ends with its result,
         // and the SDK then rejects the interrupt as "Query closed before response received"), or it runs to its end.
         // Either way the steer waits in `steers` and restarts the turn once the query ends, as an interrupted one would.

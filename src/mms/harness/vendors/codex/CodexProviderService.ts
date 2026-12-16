@@ -4560,9 +4560,6 @@ export class CodexProviderService {
           waiting.push(entry)
           cutWaiting = true
           steerWake?.()
-          // The person answered with a message: approvals and questions the turn asks are settled as theirs, so no
-          // card is left waiting for a turn that is being cut. An agent's message never answers them.
-          if (entry.person !== false) this.questions.autoRejectPendingForThread(input.threadId)
           cutTurn()
         })
         steering.catch(() => controller.abort(new Error('Codex steer delivery failed')))

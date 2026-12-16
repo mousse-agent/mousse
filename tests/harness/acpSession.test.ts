@@ -826,7 +826,7 @@ describe('ACP sessions', () => {
       expect(turn.events().filter((event) => event.startsWith('accepted:') || event.startsWith('taken:'))).toEqual([])
     })
 
-    it('a call waiting for a person\'s permission does not hold: the steer cuts and answers it', async () => {
+    it('a call waiting for a person\'s permission holds the steer until they answer: nothing is cancelled or answered for them', async () => {
       const asking = gate()
       const agent = scriptedAgent({
         prompt: async (text, ctx) => {
@@ -836,111 +836,62 @@ describe('ACP sessions', () => {
           }
           await ctx.update(toolCall('tool-1', 'Run the tool'))
           asking.open()
-          // The steer settles the ask as the person's answer.
-          await ctx.askPermission().catch(() => undefined)
-          return 'cancelled'
+          await ctx.askPermission()
+          await ctx.update(toolDone('tool-1'))
+          return 'end_turn'
         }
       })
       const turn = holdTurn(agent)
       await asking.opened
       await vi.waitFor(() => expect(turn.events()).toContain('awaiting:tool-1:true'))
       turn.hold.steer(STEER)
-      await turn.result
-      expect(agent.cancels).toEqual(['native-1'])
-      order(turn.events(), 'awaiting:tool-1:true', `drain:${STEER}`, 'awaiting:tool-1:false')
+      await vi.waitFor(() => expect(turn.hold.held()).toBe(true))
+      await sleep(300)
+      expect(agent.cancels).toEqual([])
+      const [pending] = turn.questions.listPendingForThread('t')
+      expect(pending).toBeDefined()
+      // The person allows it on the card: the call ends, and the steer goes in after it.
+      expect(turn.questions.settle(pending!.requestId, { permission: 'allow' }, { kind: 'user', via: 'gui' })).toMatchObject({ ok: true })
+      expect((await turn.result).text).toBe('then Use pnpm, not npm')
+      expect(agent.cancels).toEqual([])
+      order(turn.events(), 'awaiting:tool-1:true', 'awaiting:tool-1:false', 'tool:complete:tool-1', `drain:${STEER}`, `accepted:${STEER}@drain-1`)
     })
 
-    it('strict release: an agent\'s steer already held for a tool does not wait for a person\'s answer to the next call: it cuts and answers it', async () => {
-      const toolStarted = gate()
-      const finishTool = gate()
+    it.each([
+      ['as Claude Code names MCP calls', 'mcp__mousse__ask_user'],
+      ['as some agents title them', 'question_ask (mousse MCP Server)'],
+      ['a relayed tool waiting for its approval, named with capitals', 'mousse-relay/github__createIssue']
+    ])("Mousse's question_ask over MCP (%s) holds a steer until the person answers it, and is never answered for them", async (_name, title) => {
+      const asking = gate()
+      const answered = gate()
       const agent = scriptedAgent({
         prompt: async (text, ctx) => {
           if (text !== 'work') {
             await ctx.notify(`then ${text}`)
             return 'end_turn'
           }
-          await ctx.update(toolCall('call-1'))
-          toolStarted.open()
-          await finishTool.opened
-          await ctx.update(toolDone('call-1'))
-          await ctx.update(toolCall('tool-1', 'Run the tool'))
-          await ctx.askPermission().catch(() => undefined)
-          return 'cancelled'
+          await ctx.update({ sessionUpdate: 'tool_call', toolCallId: 'ask-1', title, kind: 'other', status: 'in_progress' })
+          asking.open()
+          await answered.opened
+          await ctx.update(toolDone('ask-1'))
+          return 'end_turn'
         }
       })
       const turn = holdTurn(agent)
-      await toolStarted.opened
-      turn.hold.steer(STEER, { person: false })
+      await asking.opened
+      await vi.waitFor(() => expect(turn.events()).toContain('tool:start:ask-1'))
+      const answer = turn.questions.requestAnswers([{ id: 'q', prompt: 'Which package manager?', options: [{ id: 'npm', label: 'npm' }, { id: 'skip', label: 'Skip' }] }], 't')
+      answer.catch(() => undefined)
+      turn.hold.steer(STEER)
       await vi.waitFor(() => expect(turn.hold.held()).toBe(true))
-      finishTool.open()
-      await turn.result
-      expect(agent.cancels).toEqual(['native-1'])
-      order(turn.events(), 'tool:complete:call-1', 'awaiting:tool-1:true', `drain:${STEER}`, `accepted:${STEER}@drain-1`)
-    })
-
-    describe.each([
-      ['as Claude Code names MCP calls', 'mcp__mousse__ask_user'],
-      ['as some agents title them', 'question_ask (mousse MCP Server)'],
-      ['a relayed tool waiting for its approval, named with capitals', 'mousse-relay/github__createIssue']
-    ])("Mousse's question_ask over MCP (%s): the steer cuts and answers it, on an agent whose window was never measured (strict)", (_name, title) => {
-      const asks = (held: boolean) => {
-        const toolStarted = gate()
-        const finishTool = gate()
-        const asking = gate()
-        const agent = scriptedAgent({
-          prompt: async (text, ctx) => {
-            if (text !== 'work') {
-              await ctx.notify(`then ${text}`)
-              return 'end_turn'
-            }
-            if (held) {
-              await ctx.update(toolCall('call-1'))
-              toolStarted.open()
-              await finishTool.opened
-              await ctx.update(toolDone('call-1'))
-            }
-            await ctx.update({ sessionUpdate: 'tool_call', toolCallId: 'ask-1', title, kind: 'other', status: 'in_progress' })
-            asking.open()
-            await ctx.cancelled
-            return 'cancelled'
-          }
-        })
-        return { agent, toolStarted, finishTool, asking }
-      }
-      const ask = (questions: UserQuestionService) => {
-        const answer = questions.requestAnswers([{ id: 'q', prompt: 'Which package manager?', options: [{ id: 'npm', label: 'npm' }, { id: 'skip', label: 'Skip' }] }], 't')
-        answer.catch(() => undefined)
-        return answer
-      }
-
-      it('an agent\'s steer held for a tool goes in once Mousse asks the person', async () => {
-        const script = asks(true)
-        const turn = holdTurn(script.agent)
-        await script.toolStarted.opened
-        turn.hold.steer(STEER, { person: false })
-        await vi.waitFor(() => expect(turn.hold.held()).toBe(true))
-        script.finishTool.open()
-        await script.asking.opened
-        const answer = ask(turn.questions)
-        expect((await turn.result).text).toBe('then Use pnpm, not npm')
-        expect(script.agent.cancels).toEqual(['native-1'])
-        await expect(answer).resolves.toEqual({ q: 'skip' })
-        expect(turn.events().filter((event) => event.startsWith('accepted:'))).toEqual([`accepted:${STEER}@drain-1`])
-      })
-
-      it('a steer while Mousse asks the person goes in at once', async () => {
-        const script = asks(false)
-        const turn = holdTurn(script.agent)
-        await script.asking.opened
-        await vi.waitFor(() => expect(turn.events()).toContain('tool:start:ask-1'))
-        const answer = ask(turn.questions)
-        turn.hold.steer(STEER)
-        await turn.result
-        expect(script.agent.cancels).toEqual(['native-1'])
-        await expect(answer).resolves.toEqual({ q: 'skip' })
-        // Not after the 1 s window an unmeasured agent waits after a tool.
-        expect(turn.hold.at('drain')! - turn.hold.at('tool', 'start:ask-1')!).toBeLessThan(800)
-      })
+      await sleep(300)
+      expect(agent.cancels).toEqual([])
+      const [pending] = turn.questions.listPendingForThread('t')
+      turn.questions.settle(pending!.requestId, { q: 'npm' }, { kind: 'user', via: 'gui' })
+      await expect(answer).resolves.toEqual({ q: 'npm' })
+      answered.open()
+      expect((await turn.result).text).toBe('then Use pnpm, not npm')
+      expect(agent.cancels).toEqual([])
     })
 
     it.each(['mousse/docs', 'Mousse.md'])('a call titled %s is no Mousse question: it holds an agent\'s steer while a question is pending, like any call', async (title) => {

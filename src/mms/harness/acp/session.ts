@@ -2262,7 +2262,6 @@ export class AcpSessions {
       /** Cancels the running prompt for the drained steers: the next prompt carries them. */
       const cut = (): void => {
         cancelSent = true
-        questions.autoRejectPendingForThread(input.threadId)
         if (claimedContinuation && !claimedContinuation.settled) {
           void turnProcess.connection.agent.notify(methods.agent.session.cancel, { sessionId: turnProcess.sessionId! }).catch(() => undefined)
           this.settleContinuation(claimedContinuation)

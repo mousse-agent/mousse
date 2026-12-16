@@ -98,7 +98,7 @@ import { usePendingQuestions } from '../hooks/usePendingQuestions'
 import { isWaitingPermissionRequest } from '../chat/components/agent-elements/tools/permission-request'
 import { showQuote, usePendingRequestFocus } from '../stores/chatNavigationStore'
 import { clearSentReply, composerReplyFor, replyOpening, restoreUnsentReply, setComposerReply, useComposerReply, withReplyQuote, type ComposerReply } from '../lib/composerReply'
-import { ApprovalNotice, DENY_AND_SEND_LABEL } from './ApprovalNotice'
+import { ApprovalNotice, SEND_AFTER_ANSWER_LABEL } from './ApprovalNotice'
 import {
   findQuickActionCardForApproval,
   questionAnswerThreadId,
@@ -984,7 +984,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   // questions are open answers the one the card shows. The card's height animates in and out so there
   // is no layout jump. Inline quick-action approvals have no card (the decision UI lives on the card itself).
   const showQuestions = Boolean(pendingQuestions && !quickActionApproval)
-  // Agent questions (not an approval request, whose message denies it) take the composer's message as an answer.
+  // Agent questions (not an approval request, which only its buttons answer) take the composer's message as an answer.
   const questionsTakeMessage = showQuestions && !pendingQuestions?.approval
   // The card's handle for answering its shown question, and whether that answer would be the last one (and submit).
   const questionCardRef = useRef<QuestionCardHandle | null>(null)
@@ -2944,7 +2944,17 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
                   void window.mousse.orchestrator.dismissQuestions(questionsSnapshot.requestId, questionAnswerThreadId(questionsSnapshot, activeThreadId))
                   setPendingQuestions(null)
                 }}
-                {...(composerHasContent ? { onSkipAndSend: () => void handleSend(undefined, { skipQuestions: true }) } : {})}
+                {...(composerHasContent ? { onSkipAndSend: () => {
+                  // Skipping is the card's own answer: the questions are dismissed, then the message goes as usual. A
+                  // message alone never answers them.
+                  void Promise.resolve()
+                    .then(() => window.mousse.orchestrator.dismissQuestions(questionsSnapshot.requestId, questionAnswerThreadId(questionsSnapshot, activeThreadId)))
+                    .catch(() => undefined)
+                    .then(() => {
+                      setPendingQuestions((current) => (current?.requestId === questionsSnapshot.requestId ? null : current))
+                      return handleSend(undefined, { skipQuestions: true })
+                    })
+                } } : {})}
               />
             )}
           </div>
@@ -3061,10 +3071,10 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
                   : approvalWaiting ? APPROVAL_COMPOSER_PLACEHOLDER : undefined}
               sendLabel={questionsTakeMessage
                 ? questionComposerSendLabel(questionAnswerSubmits)
-                : approvalWaiting ? DENY_AND_SEND_LABEL : undefined}
+                : approvalWaiting ? SEND_AFTER_ANSWER_LABEL : undefined}
               onSend={(skillMode, options) => void handleSend(skillMode, options)}
               onSteerQueued={() => {
-                // A waiting approval or question is answered first; a steer then would deny it.
+                // A waiting approval or question is answered first: a steer would only wait for it.
                 if (approvalWaiting || questionsTakeMessage) return false
                 const next = nextSteerableQueueItem(queue.items, queue.busyIds, queue.sendingNext)
                 if (!next) return false

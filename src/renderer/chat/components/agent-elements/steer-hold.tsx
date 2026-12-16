@@ -18,6 +18,15 @@ export function useHeldSteer(): HeldSteerState | null {
 
 /** The wait line's words and tooltips: terse on the line, what it waits for in the tooltip. */
 export function describeHeldSteer(held: HeldSteer): { label: string; title: string; action: string; actionLabel: string } {
+  // A call waits for the person's answer: the steer goes in after it, and never answers it. No Send now is offered.
+  if (held.untilAnswered) {
+    return {
+      label: "Waits for your answer",
+      title: "Goes in once you answer the request. A message does not answer it.",
+      action: "",
+      actionLabel: "",
+    };
+  }
   // Strict release after the last tool finished: the steer waits for the agent's turn to end, not for a tool.
   if (held.untilTurnEnd) {
     return {
@@ -108,7 +117,7 @@ export function SteerHoldLine({ held, threadId }: { held: HeldSteer; threadId?: 
       <span id={detailId} className="steer-hold-detail" hidden>
         {words.title}
       </span>
-      {threadId && held.runId ? (
+      {threadId && held.runId && !held.untilAnswered ? (
         <>
           <span className="steer-group-sep" aria-hidden="true">·</span>
           <button

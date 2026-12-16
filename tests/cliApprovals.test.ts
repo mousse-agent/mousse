@@ -82,7 +82,7 @@ describe('describing approval requests', () => {
     const lines = describeApproval(request('req-2', { approval: { answerPath: 'continue', uncertain: true, uncertainTools: ['Bash'], answered: 1, total: 3 } })).join('\n')
     expect(lines).toContain('Bash may already have run. Answering continues the thread.')
     expect(lines).toContain('1 of 3 answered')
-    expect(lines).toContain('Sending a message denies the pending approvals')
+    expect(lines).toContain('A message you send waits until these are answered.')
   })
 })
 

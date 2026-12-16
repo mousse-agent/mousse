@@ -112,6 +112,7 @@ beforeEach(async () => {
   listeners = {}
   orchestrator = {
     answerQuestionsDetailed: vi.fn(async () => ({ ok: true })),
+    dismissQuestions: vi.fn(async () => undefined),
     sendToThread: vi.fn(async () => ({ message: '', actions: [] }))
   }
   const now = new Date().toISOString()
@@ -180,7 +181,7 @@ describe('answering the agent\'s question with a screenshot from the composer', 
     )
   })
 
-  it('"Skip questions and send" on the card sends the message and its screenshot to the thread instead', async () => {
+  it('"Skip questions and send" on the card dismisses the questions, then sends the message and its screenshot to the thread', async () => {
     await mount()
     await ask([screenQuestion])
     expect(button('Skip questions and send')).toBeUndefined()
@@ -189,6 +190,9 @@ describe('answering the agent\'s question with a screenshot from the composer', 
     await click(button('Skip questions and send')!)
 
     expect(orchestrator.answerQuestionsDetailed).not.toHaveBeenCalled()
+    // The skip is the card's own answer: a message alone never dismisses the questions.
+    expect(orchestrator.dismissQuestions).toHaveBeenCalledWith('ask-1', 'thread-a')
+    expect(orchestrator.dismissQuestions.mock.invocationCallOrder[0]).toBeLessThan(orchestrator.sendToThread.mock.invocationCallOrder[0]!)
     expect(orchestrator.sendToThread).toHaveBeenCalledTimes(1)
     expect(JSON.stringify(orchestrator.sendToThread.mock.calls[0])).toContain(PNG)
   })

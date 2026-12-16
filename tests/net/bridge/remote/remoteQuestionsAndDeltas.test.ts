@@ -371,6 +371,21 @@ describe('remote approval requests (SPEC §17)', () => {
   const answer = (b: Awaited<ReturnType<Awaited<ReturnType<typeof setup>>['connect']>>['b'], threadId: string, requestId: string, answers: Record<string, string>, idem = 'a-' + newId('rpc')) =>
     b.rpc('orchestrator.answerQuestions', { threadId, requestId, answers }, rpc(idem))
 
+  it('a phone\'s message while a request waits never answers it: the request stays pending and listed for the phone, and the message waits', async () => {
+    const p = await setup(),
+      { b } = await p.connect(),
+      thread = p.mms.threads.createThread('Waits'),
+      { outcome, requestId } = ask(p, thread.id)
+    let settled = false
+    void outcome.then(() => { settled = true })
+    await b.rpc('orchestrator.send', { threadId: thread.id, content: 'no, skip it' }, rpc('phone-send'))
+    const { pending } = (await b.rpc('orchestrator.pendingQuestions', { threadId: thread.id }, rpc())) as { pending: Array<{ requestId: string }> }
+    expect(pending).toEqual([expect.objectContaining({ requestId })])
+    expect(p.mms.runEngine.approvals.get(requestId)).toMatchObject({ status: 'pending', decision: null })
+    expect(settled).toBe(false)
+    expect(p.mms.orchestrator.listQueue(thread.id).map((item) => item.content)).toEqual(['no, skip it'])
+  })
+
   it('a phone with the chat capability answers a saved request; the answer is recorded as coming from the Bridge', async () => {
     const p = await setup(),
       { b } = await p.connect(),

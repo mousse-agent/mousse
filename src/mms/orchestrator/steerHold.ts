@@ -46,7 +46,7 @@ export interface SteerHoldOptions {
   /**
    * One of the turn's own (root) calls asks the person a question no call reported (`awaiting`): Mousse asks it for
    * its own tools (`question_ask`, a quick action's or a relayed tool's approval). Like a reported one, it means the turn
-   * waits for a person, so a steer goes in and answers it. A subagent's question never counts.
+   * waits for a person, so a steer waits for their answer. A subagent's question never counts.
    */
   asking?: () => boolean
   /** The release window after the last foreground tool (`start` providers). */
@@ -97,6 +97,8 @@ export class SteerHold {
   private compactingSince: number | undefined
   /** Only ever rises within a run (§0). */
   private generation = 0
+  /** When a decision last found the turn waiting for a person: the hold's limit counts from then, not from before. */
+  private askedAt: number | undefined
   private heldKeys: Set<string> | undefined
   private heldSince: string | undefined
   /** The hold a drain took, so a hand-back of the same steers resumes it in the same generation. */
@@ -303,21 +305,25 @@ export class SteerHold {
     if (!pending) return undefined
     const tools = this.adopted ? this.foregroundTools() : []
     const forced = this.forcedGeneration !== undefined && this.forcedGeneration === this.generation && this.heldKeys !== undefined
-    // The turn waits for a person's answer and no other tool runs: nothing can start until they answer, so neither the
-    // window nor strict release keeps the steer back. It cuts, and answers the ask (§2.1).
-    const asking = this.askingOnly(tools)
-    // Held for the limit: it goes in as Send now would, so a call that never ends cannot keep it out for good.
-    const since = this.waitedSince(pending.keys)
-    const expired = this.adopted && this.heldKeys !== undefined && since !== undefined && this.now() - since >= this.holdLimitMs
+    // The turn waits for a person's answer: the steer waits for it, and never answers it (§2.1). Nothing a person is
+    // asked about is ended for a message.
+    const asking = this.adopted && this.asking()
+    if (asking) this.askedAt = this.now()
+    // Held for the limit: it goes in as Send now would, so a call that never ends cannot keep it out for good. The time
+    // the person took to answer does not count: the limit runs again from their answer.
+    const waited = this.waitedSince(pending.keys)
+    const since = waited === undefined || this.askedAt === undefined ? waited : Math.max(waited, this.askedAt)
+    const expired = this.adopted && !asking && this.heldKeys !== undefined && since !== undefined && this.now() - since >= this.holdLimitMs
     const delivery = steerDelivery(this.options.caps, {
       foreground: tools.length,
-      releaseOpen: this.adopted && !asking && this.releaseOpen(),
+      releaseOpen: this.adopted && this.releaseOpen(),
       strict: this.options.strict,
-      held: this.heldKeys !== undefined && !asking,
+      held: this.heldKeys !== undefined,
       atBoundary: this.atBoundary,
       forced,
       compacting: this.adopted && this.compactionHolds(),
-      quiet: this.quiet() && !asking,
+      quiet: this.quiet(),
+      asking,
       expired
     }, { person: pending.person })
     // Only Send now and the limit stop a call: any other cut goes in once no call runs, and the adapter's check right
@@ -325,7 +331,7 @@ export class SteerHold {
     const sentNow = forced && delivery === 'cut'
     const limit = expired && delivery === 'cut'
     // Held only until the model's first words: nothing runs, so windows show no wait line and offer no Send now.
-    const quietOnly = delivery === 'hold' && tools.length === 0 && !this.releaseOpen() && this.quiet() && !(this.options.strict && this.heldKeys !== undefined && this.options.caps.steerBoundary === 'start')
+    const quietOnly = delivery === 'hold' && !asking && tools.length === 0 && !this.releaseOpen() && this.quiet() && !(this.options.strict && this.heldKeys !== undefined && this.options.caps.steerBoundary === 'start')
     return {
       delivery,
       ...(quietOnly ? { quietOnly: true } : {}),
@@ -358,13 +364,15 @@ export class SteerHold {
     this.heldKeys = new Set(pending.keys)
     const oldest = tools[0]
     if (oldest) this.lastWaitsFor = { name: oldest.toolName, ...(oldest.detail ? { detail: oldest.detail } : {}) }
+    // A call waits for the person's answer: the line says the steer waits for it, and offers no Send now.
+    const answer = this.adopted && this.asking()
     // No call of the turn runs and the window after the last one has closed: strict release keeps the steer for the
     // provider's turn end, so the line says that, not the name of a tool that finished.
-    const turnEnd = tools.length === 0 && !this.releaseOpen()
+    const turnEnd = !answer && tools.length === 0 && !this.releaseOpen()
     const waits = this.lastWaitsFor ?? { name: 'tool' }
     return {
-      waitsFor: turnEnd ? 'turn' : waits.name,
-      ...(turnEnd ? { untilTurnEnd: true } : waits.detail ? { detail: waits.detail } : {}),
+      waitsFor: answer ? 'answer' : turnEnd ? 'turn' : waits.name,
+      ...(answer ? { untilAnswered: true } : turnEnd ? { untilTurnEnd: true } : waits.detail ? { detail: waits.detail } : {}),
       tools: tools.length,
       ...(tools.length > 1 ? { toolList: tools.map((tool) => ({ name: tool.toolName, ...(tool.detail ? { detail: tool.detail } : {}) })) } : {}),
       since: this.heldSince ?? new Date(this.now()).toISOString(),
@@ -411,8 +419,7 @@ export class SteerHold {
   mayCut(token: string): boolean {
     if (this.forcedTokens.has(token)) return true
     if (!this.adopted) return true
-    const tools = this.foregroundTools()
-    return tools.length === 0 && (this.askingOnly(tools) || (!this.releaseOpen() && !this.quiet()))
+    return this.foregroundTools().length === 0 && !this.asking() && !this.releaseOpen() && !this.quiet()
   }
 
   /**
@@ -424,9 +431,9 @@ export class SteerHold {
     return this.adopted && (this.options.waitsForOutput ?? waitsForOutput(this.options.caps)) && this.quietNow
   }
 
-  /** A person is asked about a call (or Mousse asks them for one of its own tools), and no foreground tool runs besides. */
-  private askingOnly(tools: ForegroundTool[]): boolean {
-    return tools.length === 0 && (this.waitingOnPerson.size > 0 || this.options.asking?.() === true)
+  /** A person is asked about one of the turn's calls (or Mousse asks them for one of its own tools). */
+  private asking(): boolean {
+    return this.waitingOnPerson.size > 0 || this.options.asking?.() === true
   }
 }
 

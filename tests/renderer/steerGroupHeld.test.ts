@@ -124,6 +124,12 @@ describe('the Steer block of a held steer', () => {
     expect(button()!.textContent).toBe('Send now')
   })
 
+  it('while a call waits for the person\'s answer, the line says the steer waits for it, and offers no Send now', () => {
+    show({ threadId: 't1', held: hold({ waitsFor: 'answer', detail: undefined, tools: 0, untilAnswered: true }) })
+    expect(wait()!.textContent).toBe('Waits for your answer')
+    expect(button()).toBeNull()
+  })
+
   it('Send now names the run, the hold and its items, reads "Sending…", and the line clears once the steer goes in', async () => {
     show({ threadId: 't1', held: hold() })
     await act(async () => button()!.click())

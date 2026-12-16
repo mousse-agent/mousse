@@ -1136,11 +1136,12 @@ describe('approval requests across a daemon restart', () => {
       expect(second.engine.listEvents(threadId).filter((event) => event.type === 'approval.rule_applied')).toHaveLength(1)
     })
 
-    it('a request that is still pending after a restart offers it, and a message that denies it makes no rule', async () => {      const { threadId, requestIds } = await crashWhileAsking([BASH('npm test')])
+    it('a request that is still pending after a restart offers it, and a message sent meanwhile leaves it pending and makes no rule', async () => {
+      const { threadId, requestIds } = await crashWhileAsking([BASH('npm test')])
       const second = boot(scripted(() => 'redirected'))
       expect(second.questions.listPendingForThread(threadId)[0]!.questions[0]!.options.find((option) => option.id === 'allow_always')).toEqual({ id: 'allow_always', label: 'Always for this thread', decision: 'allow', scope: 'always' })
       await second.orch.send('Use pnpm instead', false, { threadId, clientRequestId: 'message-1' })
-      expect(second.engine.approvals.get(requestIds[0]!)).toMatchObject({ status: 'answered', decision: 'reject', decisionScope: null })
+      expect(second.engine.approvals.get(requestIds[0]!)).toMatchObject({ status: 'pending', decision: null })
       expect(second.orch.listApprovalRules(threadId)).toEqual([])
     })
   })
@@ -1191,100 +1192,87 @@ describe('approval requests across a daemon restart', () => {
     expect(seen(adapter).some((text) => text.includes('check whether it already ran') && text.includes('Bash'))).toBe(true)
   })
 
-  describe('a message sent while approvals wait denies them with the message as the reason', () => {
-    it('one request, and several: exactly one run starts, no generic continuation, and the agent is told', async () => {
-      const { threadId, runId, requestIds } = await crashWhileAsking([BASH('npm test'), BASH('git push')])
-      const adapter = scripted(() => 'redirected')
+  describe('a message sent while approvals a restart left wait never answers them: it waits for the person\'s answers', () => {
+    // A person's words are never an answer, whatever they say: only the card's Approve, Deny or Dismiss is.
+    it.each([
+      ['one request, a message that reads like a yes', [BASH('npm test')], 'yes, go ahead'],
+      ['two requests, a message that reads like a no', [BASH('npm test'), BASH('git push')], 'no, use pnpm instead']
+    ] as const)('%s: the cards stay open, and once they are answered the continue turn runs, then the message', async (_name, asks, text) => {
+      const { threadId, runId, requestIds } = await crashWhileAsking([...asks])
+      const adapter = scripted(() => 'ok')
       const second = boot(adapter)
 
-      await second.orch.send('Use pnpm instead', false, { threadId, clientRequestId: 'message-1' })
-      const runs = asc(second.engine.listRuns(threadId))
-      expect(runs).toHaveLength(2)
-      expect(runs[1]).toMatchObject({ clientRequestId: 'message-1', status: 'completed' })
-      expect(runs[1]!.outcome?.continuationOf).toBeUndefined()
-      expect(second.engine.store.getReceipt(`approval-run:${runId}`)).toBeNull()
-      for (const id of requestIds)
-        expect(second.engine.approvals.get(id)).toMatchObject({ status: 'answered', decision: 'reject', feedback: 'Use pnpm instead', continuationRunId: runs[1]!.runId, deliveredAt: expect.any(String), answeredBy: { kind: 'user' } })
-      expect(adapter.turns).toHaveLength(1)
-      const note = seen(adapter).find((text) => text.includes('The user denied'))!
-      expect(note).toContain('Reason: Use pnpm instead')
-      expect(second.questions.listPendingForThread(threadId)).toEqual([])
-
-      // Another restart finds nothing undelivered and starts no extra continuation.
-      await second.crash()
-      const third = boot(scripted(() => 'again'), 3)
-      expect(third.boot.approvals).toEqual({ continued: [], cancelled: [], undelivered: [] })
+      const sent = await second.orch.send(text, false, { threadId, clientRequestId: 'message-1' })
+      expect(sent.queued).toBe(true)
       await new Promise((resolve) => setTimeout(resolve, 150))
-      expect(third.engine.listRuns(threadId)).toHaveLength(2)
+      expect(adapter.turns).toHaveLength(0)
+      for (const id of requestIds) expect(second.engine.approvals.get(id)).toMatchObject({ status: 'pending', decision: null, feedback: null })
+      expect(second.questions.listPendingForThread(threadId)).toHaveLength(requestIds.length)
+
+      for (const id of requestIds) expect(second.questions.settle(id, { permission: 'allow' }, USER)).toMatchObject({ ok: true })
+      await settled(second, threadId, 3)
+      const continued = asc(second.engine.listRuns(threadId)).find((run) => run.outcome?.continuationOf === runId)!
+      for (const id of requestIds) expect(second.engine.approvals.get(id)).toMatchObject({ decision: 'allow', continuationRunId: continued.runId })
+      // The answers' continue turn first, then the message, once.
+      expect(adapter.turns).toHaveLength(2)
+      expect(String(adapter.turns[0]!.prompt)).toContain('Continue where you left off.')
+      expect(adapter.turns[1]!.prompt).toBe(text)
     })
 
-    it('the restart note\'s Continue is a send too: it denies that run\'s requests without a message as the reason', async () => {
-      const { threadId, runId, requestIds } = await crashWhileAsking([BASH('npm test')])
-      const adapter = scripted(() => 'continuing')
+    it('a partly answered group: A approved, a message sent, then B denied on its card: one continue turn carries both, then the message', async () => {
+      const { threadId, runId, requestIds } = await crashWhileAsking([BASH('npm test'), BASH('git push')])
+      const adapter = scripted(() => 'ok')
       const second = boot(adapter)
-      await second.orch.send('Continue where you left off.', false, { threadId, clientRequestId: `continue:${runId}`, continuationOfRunId: runId })
-      expect(second.engine.listRuns(threadId)).toHaveLength(2)
-      expect(second.engine.approvals.get(requestIds[0]!)).toMatchObject({ status: 'answered', decision: 'reject', feedback: null, continuationRunId: asc(second.engine.listRuns(threadId))[1]!.runId })
-      expect(seen(adapter).some((text) => text.includes('The user denied'))).toBe(true)
+      second.questions.settle(requestIds[0]!, { permission: 'allow' }, USER)
+      await second.orch.send('Skip the push', false, { threadId, clientRequestId: 'message-1' })
+      await new Promise((resolve) => setTimeout(resolve, 150))
+      expect(adapter.turns).toHaveLength(0)
+      expect(second.engine.approvals.get(requestIds[1]!)).toMatchObject({ status: 'pending' })
+
+      second.questions.settle(requestIds[1]!, { permission: 'reject', feedback: 'not from here' }, USER)
+      await settled(second, threadId, 3)
+      const continued = asc(second.engine.listRuns(threadId)).find((run) => run.outcome?.continuationOf === runId)!
+      expect(second.engine.approvals.get(requestIds[0]!)).toMatchObject({ decision: 'allow', continuationRunId: continued.runId })
+      expect(second.engine.approvals.get(requestIds[1]!)).toMatchObject({ decision: 'reject', feedback: 'not from here', continuationRunId: continued.runId })
+      expect(second.engine.approvals.listUndelivered()).toEqual([])
+      expect(adapter.turns.map((turn) => turn.prompt)).toEqual([expect.stringContaining('Continue where you left off.'), 'Skip the push'])
     })
 
-    it('a partly answered group: A approved, then a message denies B; one run carries both, A\'s grant is scoped to it, nothing is left undelivered', async () => {
-      const { threadId, requestIds } = await crashWhileAsking([BASH('npm test'), BASH('git push')])
-      let second!: Phase6Daemon
-      const asked: boolean[] = []
-      const adapter = scripted(async (input) => {
-        const before = second.engine.approvals.listPending(input.threadId).length
-        const waiting = second.questions.requestAnswers(prompt(), input.threadId, { approval: tag({ tool: BASH('npm test') }) })
-        asked.push(second.engine.approvals.listPending(input.threadId).length > before)
-        second.questions.dismissAllForThread(input.threadId)
-        await waiting.catch(() => undefined)
-        return 'ok'
-      })
-      second = boot(adapter)
-      expect(second.questions.settle(requestIds[0]!, { permission: 'allow' }, USER)).toMatchObject({ ok: true })
+    it('an answer that starts no continue turn (one only an agent gave) lets the message that waited for it run then', async () => {
+      const { threadId, requestIds } = await crashWhileAsking([BASH('npm test')])
+      const adapter = scripted(() => 'ok')
+      const second = boot(adapter)
+      await second.orch.send('Never mind, do the docs', false, { threadId, clientRequestId: 'message-1' })
+      await new Promise((resolve) => setTimeout(resolve, 150))
+      expect(adapter.turns).toHaveLength(0)
+
+      const agent = { kind: 'agent', threadId: 'parent-thread', runId: 'run-x', permissionMode: 'full' } as const
+      expect(second.questions.settle(requestIds[0]!, { permission: 'reject' }, agent)).toMatchObject({ ok: true })
+      await settled(second, threadId, 2)
+      expect(adapter.turns.map((turn) => turn.prompt)).toEqual(['Never mind, do the docs'])
+    })
+
+    it('answers only an agent gave start no continue turn: the next message runs at once and takes them with it, atomically', async () => {
+      const { threadId, requestIds } = await crashWhileAsking([BASH('npm test')])
+      const adapter = scripted(() => 'ok')
+      const second = boot(adapter)
+      const agent = { kind: 'agent', threadId: 'parent-thread', runId: 'run-x', permissionMode: 'full' } as const
+      expect(second.questions.settle(requestIds[0]!, { permission: 'reject' }, agent)).toMatchObject({ ok: true })
       await new Promise((resolve) => setTimeout(resolve, 100))
       expect(second.engine.listRuns(threadId)).toHaveLength(1)
-      expect(second.engine.approvals.get(requestIds[0]!)).toMatchObject({ status: 'answered', deliveredAt: null })
 
-      await second.orch.send('Skip the push', false, { threadId, clientRequestId: 'message-1' })
+      // A failure inside the admission leaves the answer undelivered and no run.
+      vi.spyOn(second.engine.approvals, 'bindDelivery').mockImplementationOnce(() => { throw new Error('crash before commit') })
+      await expect(second.orch.send('Carry on', false, { threadId, clientRequestId: 'message-1' })).rejects.toBeTruthy()
+      expect(second.engine.listRuns(threadId)).toHaveLength(1)
+      expect(second.engine.approvals.get(requestIds[0]!)).toMatchObject({ status: 'answered', decision: 'reject', deliveredAt: null })
+      expect(second.engine.store.getReceipt('message-1')).toBeNull()
+
+      await second.orch.send('Carry on', false, { threadId, clientRequestId: 'message-2' })
       const runs = asc(second.engine.listRuns(threadId))
       expect(runs).toHaveLength(2)
-      expect(second.engine.approvals.get(requestIds[0]!)).toMatchObject({ decision: 'allow', continuationRunId: runs[1]!.runId, grantConsumedAt: expect.any(String) })
-      expect(second.engine.approvals.get(requestIds[1]!)).toMatchObject({ decision: 'reject', feedback: 'Skip the push', continuationRunId: runs[1]!.runId })
-      expect(asked).toEqual([false])
+      expect(second.engine.approvals.get(requestIds[0]!)).toMatchObject({ continuationRunId: runs[1]!.runId, deliveredAt: expect.any(String) })
       expect(second.engine.approvals.listUndelivered()).toEqual([])
-      const note = seen(adapter).find((text) => text.includes('The user approved'))!
-      expect(note).toContain('npm test')
-      expect(note).toContain('The user denied')
-      await second.crash()
-      const third = boot(scripted(() => 'again'), 3)
-      await new Promise((resolve) => setTimeout(resolve, 150))
-      expect(third.engine.listRuns(threadId)).toHaveLength(2)
-    })
-
-    it('a failure inside the combined operation leaves A answered and B pending with no run', async () => {
-      const { threadId, requestIds } = await crashWhileAsking([BASH('npm test'), BASH('git push')])
-      const second = boot()
-      second.questions.settle(requestIds[0]!, { permission: 'allow' }, USER)
-      vi.spyOn(second.engine.approvals, 'bindDelivery').mockImplementationOnce(() => { throw new Error('crash before commit') })
-      await expect(second.orch.send('Skip the push', false, { threadId, clientRequestId: 'message-1' })).rejects.toBeTruthy()
-      expect(second.engine.listRuns(threadId)).toHaveLength(1)
-      expect(second.engine.approvals.get(requestIds[0]!)).toMatchObject({ status: 'answered', decision: 'allow', deliveredAt: null })
-      expect(second.engine.approvals.get(requestIds[1]!)).toMatchObject({ status: 'pending', decision: null })
-      expect(second.engine.store.getReceipt('message-1')).toBeNull()
-    })
-
-    it('a sender that may not answer leaves the group untouched', async () => {
-      const { threadId, requestIds } = await crashWhileAsking([BASH('npm test')])
-      const second = boot()
-      // An agent in Ask mode would ask before a command, so it may not answer one, not even by denying it.
-      await second.orch.send('Redirect', false, {
-        threadId,
-        clientRequestId: 'message-1',
-        actor: { kind: 'agent', threadId: 'someone-else', runId: 'run-x', permissionMode: 'ask' }
-      })
-      expect(second.engine.approvals.get(requestIds[0]!)).toMatchObject({ status: 'pending', decision: null })
-      expect(second.questions.listPendingForThread(threadId)).toHaveLength(1)
     })
   })
 
@@ -1617,39 +1605,35 @@ describe('approval requests across a daemon restart', () => {
     })
   })
 
-  it('a message during a live turn denies the request inside the send, aborts the turn and runs as a fresh turn', async () => {
+  it.each([
+    ['a message', {}],
+    ['a steer', { steer: true }]
+  ] as const)('%s during a live turn leaves the request open, whatever it says, and goes in after the person answers', async (_name, extra) => {
     let daemon!: Phase6Daemon
-    let calls = 0
     const adapter = scripted(async (input) => {
-      calls += 1
-      if (calls > 1) return `fresh: ${input.prompt}`
-      const answers = await Promise.race([
-        daemon.questions.requestAnswers(prompt(), input.threadId, { approval: tag({ tool: BASH('npm test') }) }),
-        new Promise<never>((_, reject) => setTimeout(() => reject(new Error('never answered')), 20_000))
-      ])
-      return answers.permission === 'allow' ? 'ran it' : `blocked: ${String(answers.feedback)}`
+      if (input.prompt !== 'go') return `next: ${input.prompt}`
+      const answers = await daemon.questions.requestAnswers(prompt(), input.threadId, { approval: tag({ tool: BASH('npm test') }) })
+      return answers.permission === 'allow' ? 'ran it' : 'blocked'
     })
     daemon = boot(adapter, 1)
-    const thread = daemon.store.createThread('Preempt')
+    const thread = daemon.store.createThread('Waits')
     daemon.orch.setThreadModelOverride(thread.id, PI)
     const first = await daemon.orch.send('go', false, { threadId: thread.id, clientRequestId: 'go-1', awaitMode: 'ack' })
     await waitFor(() => daemon.questions.listPendingForThread(thread.id).length === 1, 'the turn to ask')
     const requestId = daemon.questions.listPendingForThread(thread.id)[0]!.requestId
-    // The transcript lists the waiting request with what it asks.
-    expect(daemon.orch.listApprovalRequests(thread.id)).toEqual([
-      expect.objectContaining({ requestId, action: 'command', status: 'pending', prompt: 'Allow Claude Code to run a command (Bash)?\nnpm test' })
-    ])
 
-    const second = await daemon.orch.send('Use pnpm', false, { threadId: thread.id, clientRequestId: 'go-2' })
-    expect(second.message).toBe('fresh: Use pnpm')
-    expect(second.queued).toBeUndefined()
-    expect(daemon.engine.approvals.get(requestId)).toMatchObject({ status: 'answered', decision: 'reject', feedback: 'Use pnpm', continuationRunId: second.runId })
-    // ...and then the denial the message gave it, which the inline request shows after a reload.
-    const [listed] = daemon.orch.listApprovalRequests(thread.id)
-    expect(listed).toMatchObject({ requestId, status: 'answered', decision: 'reject' })
-    expect(listed!.settledAt).toEqual(expect.any(String))
-    await waitFor(() => ['completed', 'interrupted', 'cancelled', 'failed'].includes(daemon.engine.getRun(first.runId!)!.status), 'the first turn to end')
-    expect(daemon.engine.listRuns(thread.id)).toHaveLength(2)
-    expect(daemon.questions.listPendingForThread(thread.id)).toEqual([])
-  })
+    const sent = await daemon.orch.send('no, use pnpm', false, { threadId: thread.id, clientRequestId: 'go-2', awaitMode: 'ack', ...extra })
+    expect(sent.queued).toBe(true)
+    await new Promise((resolve) => setTimeout(resolve, 150))
+    expect(daemon.engine.approvals.get(requestId)).toMatchObject({ status: 'pending', decision: null })
+    expect(daemon.questions.listPendingForThread(thread.id)).toHaveLength(1)
+    expect(['completed', 'interrupted', 'cancelled', 'failed']).not.toContain(daemon.engine.getRun(first.runId!)!.status)
+    expect(adapter.turns).toHaveLength(1)
+
+    // Only the answer on the card settles it: the turn goes on with it, and the message goes in after.
+    daemon.questions.settle(requestId, { permission: 'allow' }, USER)
+    await waitFor(() => adapter.turns.some((turn) => String(turn.prompt).includes('no, use pnpm')), 'the message to go in')
+    expect(daemon.engine.approvals.get(requestId)).toMatchObject({ status: 'answered', decision: 'allow', feedback: null })
+    expect(daemon.engine.getRun(first.runId!)!.status).toBe('completed')
+  }, 60_000)
 })
