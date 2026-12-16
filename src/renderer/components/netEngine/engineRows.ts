@@ -681,12 +681,20 @@ export function deviceRoutes(device: NetEngineDevice): DeviceRoute[] {
     else if (device.route === 'lan') used = routes.find((route) => route.key === 'local')
     else if (device.route === 'ssh' && !routes.some((route) => route.cls === 'ssh' && route.key !== 'ssh'))
       used = routes.find((route) => route.key === 'ssh')
-    if (used)
+    if (used) {
       Object.assign(used, {
         state: 'in use',
         ...(used.key === 'local' && address ? shown(routeText(address)) : {}),
         ...(note ? { link: note } : {})
       })
+      // A relay in use is named by the connection, whose relay key the helper checked: it may know more than the address.
+      if (used.cls === 'relay' && device.viaKind) {
+        used.address = relayLabel(device.viaKind)
+        const tip = device.viaDestination ? relayTooltip(device.viaDestination, device.viaKind) : undefined
+        if (tip) used.full = tip
+        else delete used.full
+      }
+    }
     else
       routes.unshift({
         key: `in-use-${device.route}`,

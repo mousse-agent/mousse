@@ -315,6 +315,12 @@ describe('Mousse ID in Settings → Devices', () => {
       warn: true
     },
     {
+      name: 'the reported use counts, not what open transfers hold',
+      pools: { interactive: { allowance: GB, used: 0, available: GB }, bulk: { allowance: 10 * GB, used: GB, available: 7 * GB } },
+      line: `9.00 GB of 10.00 GB left · ${resets}`,
+      warn: false
+    },
+    {
       name: 'copies used up, said as such',
       pools: { interactive: { allowance: GB, available: GB }, bulk: { allowance: 10 * GB, used: 10 * GB, available: 0 } },
       line: `Copies used up · ${resets}`,

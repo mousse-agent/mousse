@@ -4,6 +4,8 @@
  * Allow and taken back, its stale relay info, the 256-caller limit, the "Through relay" route, and a ticket's relay
  * hint approved at Connect. A helper without relays shows none.
  */
+import { writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { FakeRelays } from './fakeHelper'
 import { eventually, Fabric, type Computer } from './checks/harness'
@@ -360,6 +362,8 @@ describe('relays trusted without asking', () => {
   }, 120_000)
 
   it('allows the Mousse relay without asking, asks about a relay never trusted here, and never takes back Not now', async () => {
+    // Paired here when this test runs alone.
+    if (!hOnG) ({ ownerOnCaller: hOnG } = await fabric.pair(h, g))
     // The stranger lists the hosted relay's id beside its own address: the id is its word, and trusts nothing.
     g.fake!.emit({ ev: 'plus.relay', relay: HOSTED_ID, interactive: blocks })
     const route = (destination: string, relay: string) => ({ destination, relay, from: 'manifest', approved: false, source: null })
@@ -378,19 +382,24 @@ describe('relays trusted without asking', () => {
       ])
     )
     // The Mousse relay is in use without a card, named by whose it is; the stranger asks.
-    await eventually(() =>
-      expect(device(g, hOnG)?.relay).toEqual({
-        offered: [STRANGER],
-        allowed: [MOUSSE],
-        kinds: { [MOUSSE]: 'mousse' }
-      })
-    )
+    // A Mousse relay reaches the window only as a key, never its address.
+    let mousseKey = ''
+    await eventually(() => {
+      const relay = device(g, hOnG)?.relay
+      mousseKey = relay?.allowed?.[0] ?? ''
+      expect(mousseKey).toMatch(/^mousse-relay:[0-9a-f]{24}$/)
+      expect(relay).toEqual({ offered: [STRANGER], allowed: [mousseKey], kinds: { [mousseKey]: 'mousse' } })
+    })
     expect(device(g, hOnG)?.viaKind).toBe('mousse')
-    // A Mousse relay's address is not sent to the window at all.
     expect(device(g, hOnG)?.via).toBeUndefined()
+    expect(JSON.stringify(g.mms.netEngine.status())).not.toContain(MOUSSE.slice('relay://'.length))
 
     // Stop using the Mousse relay: it is not allowed again on its own, even after a restart.
-    await g.dispatch('netEngine.relay.disallow', { node: hOnG, destination: MOUSSE }, true)
+    // By the key the window has: this run's service resolves it to the route.
+    await g.dispatch('netEngine.relay.disallow', { node: hOnG, destination: mousseKey }, true)
+    expect(g.fake!.requests.filter((request) => request.op === 'peer.relay.disallow')).toEqual([
+      expect.objectContaining({ identity: h.endpoint, destination: MOUSSE })
+    ])
     await g.dispatch('netEngine.relay.dismiss', { node: hOnG, destination: STRANGER }, true)
     await fabric.restartEngine(g)
     // The restarted helper's app reads the relay info again, and hears of the hosted relay again.
@@ -400,5 +409,23 @@ describe('relays trusted without asking', () => {
     await new Promise((resolve) => setTimeout(resolve, 600))
     expect(g.fake!.requests.filter((request) => request.op === 'peer.relay.allow')).toEqual([])
     expect(device(g, hOnG)?.relay?.offered).toBeUndefined()
+  }, 120_000)
+
+  it('allows nothing without asking while the owner’s Not now answers can’t be read', async () => {
+    const OTHER_MOUSSE = 'relay://relay-us1.mousse.work:443'
+    const folder = (g.mms.netEngine as unknown as { directory: string }).directory
+    writeFileSync(join(folder, 'relay-dismissed.json'), '{ not json')
+    await fabric.restartEngine(g)
+    const before = g.fake!.requests.length
+    gRelays.peers.get(h.endpoint)!.routes.push({ destination: OTHER_MOUSSE, relay: HOSTED_ID, from: 'manifest', approved: false, source: null })
+    g.fake!.emit({ ev: 'peer.relay.offered', identity: h.endpoint, destination: OTHER_MOUSSE })
+    // Every relay asks instead, the new Mousse relay too, as the earlier answers can't be read.
+    await eventually(() =>
+      expect(device(g, hOnG)?.relay?.offered).toEqual(
+        expect.arrayContaining([STRANGER, expect.stringMatching(/^mousse-relay:[0-9a-f]{24}$/)])
+      )
+    )
+    expect(JSON.stringify(device(g, hOnG))).not.toContain('relay-us1')
+    expect(g.fake!.requests.slice(before).filter((request) => request.op === 'peer.relay.allow')).toEqual([])
   }, 120_000)
 })

@@ -188,15 +188,28 @@ export class EngineSessions {
     return undefined
   }
 
-  /** The routes of every open connection, either way: which relays carry traffic now. */
-  openRoutes(): Array<{ node: NodeId; direction: 'inbound' | 'outbound'; route: EngineRoute }> {
-    const out: Array<{ node: NodeId; direction: 'inbound' | 'outbound'; route: EngineRoute }> = []
+  /**
+   * The routes of every open connection, either way: which relays carry traffic now. `reversed`: the connection rides
+   * one dialled the other way (its direction is not the physical one).
+   */
+  openRoutes(): Array<{ node: NodeId; direction: 'inbound' | 'outbound'; reversed: boolean; route: EngineRoute }> {
+    const out: Array<{ node: NodeId; direction: 'inbound' | 'outbound'; reversed: boolean; route: EngineRoute }> = []
     for (const [node, client] of this.ready)
       if (client.state() === 'open' && client.connection.route)
-        out.push({ node, direction: client.connection.direction, route: client.connection.route })
+        out.push({
+          node,
+          direction: client.connection.direction,
+          reversed: !!client.connection.reversed,
+          route: client.connection.route
+        })
     for (const host of this.hosts)
       if (host.connection.isOpen() && host.connection.route)
-        out.push({ node: host.connection.peer, direction: 'inbound', route: host.connection.route })
+        out.push({
+          node: host.connection.peer,
+          direction: host.connection.direction,
+          reversed: !!host.connection.reversed,
+          route: host.connection.route
+        })
     return out
   }
 

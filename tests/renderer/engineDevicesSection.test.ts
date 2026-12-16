@@ -1868,6 +1868,17 @@ describe('relays (Phase 3 §B.5, §B.9, §B.11)', () => {
     expect(shown()).not.toMatch(/203\.0\.113\.7[78]|8443|9443/)
   })
 
+  it('names the relay in use by its connection, which the helper checked, over its address alone', async () => {
+    const ALIAS = 'relay://203.0.113.9:443'
+    daemon({
+      devices: [
+        device({ node: 'n1', route: 'relay', via: '203.0.113.9:443', viaKind: 'own', viaDestination: ALIAS, transport: 'relay', relay: { allowed: [ALIAS] } })
+      ]
+    })
+    await mount()
+    expect(routeRows()[0]).toMatch(/^Relay\s*Your relay · In use/)
+  })
+
   it('names a relay it asks about by whose it is, when its own allow did not go through', async () => {
     daemon({ devices: [device({ node: 'n1', relay: { offered: [DESTINATION], kinds: { [DESTINATION]: 'own' } } })] })
     await mount()

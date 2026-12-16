@@ -311,3 +311,34 @@ export function relayError(error: unknown): unknown {
     ? new NetError(known, RELAY_REASON_TEXT[code], { details: { reason: code } })
     : new NetError('internal', RELAY_FAILED, { details: { reason: code } })
 }
+/** How a Mousse relay's destination reaches the window: a key only this run's service resolves, never its address. */
+export const HIDDEN_RELAY_PREFIX = 'mousse-relay:'
+
+/**
+ * One device's relay info as the window gets it: each destination `hide` names a key for (a Mousse relay's) is sent
+ * as that key, so its address never leaves the main process. The keys match one another, so the window still pairs a
+ * route with the connection in use.
+ */
+export function hideRelays(
+  relay: NetEngineDeviceRelay | undefined,
+  hide: (destination: string) => string | undefined
+): NetEngineDeviceRelay | undefined {
+  if (!relay) return relay
+  const kinds: Record<string, NetEngineRelayKind> = {}
+  for (const [destination, kind] of Object.entries(relay.kinds ?? {})) kinds[hide(destination) ?? destination] = kind
+  // A hidden one is a Mousse relay, which is all the window may know of it.
+  const shown = (destination: string): string => {
+    const key = hide(destination)
+    if (!key) return destination
+    kinds[key] = 'mousse'
+    return key
+  }
+  const offered = relay.offered?.map(shown)
+  const allowed = relay.allowed?.map(shown)
+  return {
+    ...relay,
+    ...(offered ? { offered } : {}),
+    ...(allowed ? { allowed } : {}),
+    ...(Object.keys(kinds).length ? { kinds } : {})
+  }
+}

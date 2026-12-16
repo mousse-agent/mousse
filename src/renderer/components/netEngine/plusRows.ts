@@ -96,7 +96,8 @@ export function mousseRelayLine(plus: NetEnginePlus): { line: string; warn: bool
     { name: 'Typing', pool: plus.interactive }
   ].flatMap(({ name, pool }) => {
     if (!pool?.allowance) return []
-    const left = Math.max(0, pool.available ?? pool.allowance - (pool.used ?? 0))
+    // A reported use first; what is available is the fallback when Plus sends none.
+    const left = Math.max(0, pool.used !== undefined ? pool.allowance - pool.used : (pool.available ?? pool.allowance))
     return [{ name, left, total: pool.allowance, share: left / pool.allowance }]
   })
   if (!pools.length) return undefined
