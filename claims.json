@@ -69,6 +69,22 @@
       "expiresAt": "2026-12-16T17:18:54.574Z"
     },
     {
+      "task": "fix-quoted-reply-chips",
+      "session": "animatrix-k-b94118",
+      "machine": "animatrix-k",
+      "branch": "fix-quoted-reply-chips",
+      "paths": [
+        "src/renderer/components/QuotePill.tsx",
+        "src/renderer/lib/composerQuotes.ts",
+        "src/renderer/components/bots",
+        "src/renderer/chat/components/agent-elements/quote-jump.ts",
+        "src/renderer/styles/bots.css",
+        "src/renderer/stores/botsStore.ts"
+      ],
+      "claimedAt": "2026-12-16T16:01:13.603Z",
+      "expiresAt": "2026-12-16T18:01:13.603Z"
+    },
+    {
       "task": "fix-turn-window-remount-loop",
       "session": "animatrix-k-585dc4",
       "machine": "animatrix-k",
