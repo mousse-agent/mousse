@@ -99,6 +99,7 @@
 .profile-account-identity strong { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; font-weight: 600; }
 .profile-account-identity span:not(.profile-avatar) { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-secondary); font-size: 12px; }
 .profile-account-identity .profile-account-devices { color: var(--ui-faint); font-size: 11.5px; }
+.profile-account-identity span.profile-account-hint { margin-top: 4px; color: var(--ui-faint); font-size: 11.5px; white-space: normal; }
 
 .profile-menu-heading {
   padding: 6px var(--ui-menu-row-x) 4px;

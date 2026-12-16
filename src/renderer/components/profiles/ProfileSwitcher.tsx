@@ -374,6 +374,8 @@ export function ProfileSwitcher({ onSwitched, variant = 'sidebar' }: ProfileSwit
       {plusLinked && <>
         <strong>{accountName}</strong>
         <span>{plusPlan ? `Mousse ID · ${plusPlan}` : 'Mousse ID'}</span>
+        {/* Plus names the email only on a browser sign-in; an older sign-in on this computer never saved it. */}
+        {!plusAccount.plus?.linkedAccount && <span className="profile-account-hint">Sign out and sign in again to show your email.</span>}
       </>}
     </div>
     {!plusLinked && (
