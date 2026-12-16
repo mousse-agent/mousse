@@ -127,41 +127,6 @@
       "expiresAt": "2026-12-15T19:56:14.948Z"
     },
     {
-      "task": "issue-3182-single-browser-tab-strip",
-      "session": "animatrix-k-f792e2",
-      "machine": "animatrix-k",
-      "branch": "issue-3182-single-browser-tab-strip",
-      "paths": [
-        "src/renderer/lib/surfaces.ts"
-      ],
-      "claimedAt": "2026-12-15T15:07:27.793Z",
-      "expiresAt": "2026-12-15T17:07:27.793Z"
-    },
-    {
-      "task": "issue-3182-thread-browser-routes",
-      "session": "animatrix-k-8665aa",
-      "machine": "animatrix-k",
-      "branch": "issue-3182-thread-browser-routes",
-      "paths": [
-        "src/renderer/stores/watchedBrowserStore.ts"
-      ],
-      "claimedAt": "2026-12-15T14:49:53.606Z",
-      "expiresAt": "2026-12-15T16:49:53.606Z"
-    },
-    {
-      "task": "issue-3210-open-from-saved-copy",
-      "session": "animatrix-k-13bdd5",
-      "machine": "animatrix-k",
-      "branch": "issue-3210-open-from-saved-copy",
-      "paths": [
-        "src/mms/bridge/routed/attachedThreads.ts",
-        "src/renderer/components/ThreadOpening.tsx",
-        "src/renderer/chat/components/agent-elements/turn-progress.tsx"
-      ],
-      "claimedAt": "2026-12-15T13:47:24.405Z",
-      "expiresAt": "2026-12-15T16:39:40.129Z"
-    },
-    {
       "task": "prune-low-signal-tests",
       "session": "animatrix-k-5abe85",
       "machine": "animatrix-k",
@@ -195,6 +160,20 @@
       ],
       "claimedAt": "2026-12-16T14:17:37.248Z",
       "expiresAt": "2026-12-16T16:17:37.248Z"
+    },
+    {
+      "task": "sidebar-working-rest-peek",
+      "session": "animatrix-k-b1d8da",
+      "machine": "animatrix-k",
+      "branch": "sidebar-working-rest-peek",
+      "paths": [
+        "src/renderer/components/threadsSidebarSectionFocus.ts",
+        "src/renderer/components/ThreadsSidebar.tsx",
+        "src/renderer/styles/threads-sidebar.css",
+        "src/renderer/components/ThreadRowDetails.tsx"
+      ],
+      "claimedAt": "2026-12-16T17:46:31.331Z",
+      "expiresAt": "2026-12-16T19:46:31.331Z"
     }
   ]
 }
