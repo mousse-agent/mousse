@@ -998,14 +998,14 @@ export class AttachedThreads {
    * shown from it, and its copy is dropped. True when the view now holds the copy.
    */
   private async fromSavedCopy(attachment: Attachment): Promise<boolean> {
-    // A computer that cannot be reached is answered the way it always was: the copy, marked offline (`snapshot`).
-    if (this.options.reachable?.(attachment.node) === false) return false
     const row = this.options.listed?.(attachment.qualified)
     if (!row) return false
     if (!savedCopyAllowed(row)) {
       this.dropSavedCopy(attachment)
       return false
     }
+    // A computer that cannot be reached is answered the way it always was: the copy, marked offline (`snapshot`).
+    if (this.options.reachable?.(attachment.node) === false) return false
     await this.fromReplica(attachment, (thread) => savedCopyAllowed(thread))
     if (!attachment.replica || !attachment.view.ready) return false
     attachment.savedCopy = true
