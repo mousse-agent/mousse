@@ -61,10 +61,15 @@ export interface AppearanceSettings {
   /** The id of the user theme in use; empty when a built-in theme is. */
   userTheme: string
   accentColor: string
-  /** Windows acrylic / translucent glass over any theme. */
+  /** Window transparency: the desktop shows through the window (Windows acrylic, macOS vibrancy, Linux alpha). */
   acrylic: boolean
-  /** 0–100: how strong the glass effect is (opacity + blur). */
+  /** 0–100: how much the desktop shows through the window while `acrylic` is on. */
   acrylicIntensity: number
+  /** In-app glass: menus, lists and dialogs are frosted over what is behind them in the app, on an opaque or
+   * transparent window alike. Off keeps them solid, as before the setting existed. */
+  appGlass: boolean
+  /** 0–100: how see-through the in-app glass is. Its fill stays dense enough to keep text readable. */
+  appGlassIntensity: number
   /** Show LaTeX in chat replies and Markdown previews as formatted equations. */
   renderMath: boolean
   /** Show a streaming reply a finished paragraph (list item, heading, line of code) at a time, each fading in. */
@@ -837,6 +842,20 @@ export function botPickProviderOptions(providers: readonly LlmProviderOption[], 
 export const ACRYLIC_INTENSITY_MIN = 0
 export const ACRYLIC_INTENSITY_MAX = 100
 export const ACRYLIC_INTENSITY_DEFAULT = 55
+export const APP_GLASS_INTENSITY_DEFAULT = 50
+
+export function clampAppGlassIntensity(value: unknown): number {
+  const n = typeof value === 'number' ? value : Number(value)
+  if (!Number.isFinite(n)) return APP_GLASS_INTENSITY_DEFAULT
+  return Math.max(0, Math.min(100, Math.round(n)))
+}
+
+/** The in-app glass dial (0–100) as a fill alpha and a backdrop blur. The fill never drops below 0.66, so text on
+ * menus and dialogs stays readable over busy content. */
+export function appGlassTokens(intensity: number): { alpha: number; blurPx: number } {
+  const t = clampAppGlassIntensity(intensity) / 100
+  return { alpha: Math.round((0.94 - t * 0.28) * 1000) / 1000, blurPx: Math.round(6 + t * 18) }
+}
 
 export type FrostedComposerSlider = 'frostedComposerOpacity' | 'frostedComposerBlur' | 'frostedComposerSaturation'
 
@@ -1042,6 +1061,8 @@ export function getDefaultSettings(): MousseSettings {
       accentColor: '#a785c7',
       acrylic: false,
       acrylicIntensity: ACRYLIC_INTENSITY_DEFAULT,
+      appGlass: false,
+      appGlassIntensity: APP_GLASS_INTENSITY_DEFAULT,
       renderMath: true,
       replyPacing: true,
       interfaceFont: { ...DEFAULT_FONT_CHOICE },
@@ -1188,6 +1209,8 @@ export function normalizeAppearance(
     acrylicIntensity: clampAcrylicIntensity(
       raw.acrylicIntensity !== undefined ? raw.acrylicIntensity : defaults.acrylicIntensity
     ),
+    appGlass: typeof raw.appGlass === 'boolean' ? raw.appGlass : defaults.appGlass,
+    appGlassIntensity: clampAppGlassIntensity(raw.appGlassIntensity !== undefined ? raw.appGlassIntensity : defaults.appGlassIntensity),
     renderMath: typeof raw.renderMath === 'boolean' ? raw.renderMath : defaults.renderMath,
     replyPacing: typeof raw.replyPacing === 'boolean' ? raw.replyPacing : defaults.replyPacing,
     interfaceFont: normalizeFontChoice(raw.interfaceFont),
