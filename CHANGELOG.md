@@ -8,7 +8,6 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 - Start as a new computer also gives this computer a new network key, so pairing it again just works.
 - Pairing again with a device makes a fresh pairing, and the old one's access goes with it.
-- A thread on another computer that you read before opens at once from the copy saved here, then updates. A slow update says "Syncing…" instead of "Connecting…".
 - A phone you blocked on your Mousse ID account now shows Blocked on its row, with Unblock to let it ask again.
 - A thread on another computer you read before opens at once from its copy here. A slow update says "Syncing…".
 - Changing a phone's level on its row now moves at once and shows Saving… while it applies, and Remove from your account opens the dashboard's Devices page.
