@@ -2,38 +2,6 @@
   "version": 1,
   "claims": [
     {
-      "task": "feat/enrolled-group-chats",
-      "session": "Aeonix-4ff747",
-      "machine": "Aeonix",
-      "branch": "feat/enrolled-group-chats",
-      "paths": [
-        "src/main/ipc/registerGuiIpc.ts",
-        "src/preload/index.ts",
-        "src/renderer/App.tsx",
-        "src/renderer/stores/profileGroups.ts",
-        "src/shared/platform.ts",
-        "docs/group-chats.md",
-        "src/renderer/styles/groups.css"
-      ],
-      "claimedAt": "2026-12-15T17:32:59.980Z",
-      "expiresAt": "2026-12-15T19:32:59.980Z"
-    },
-    {
-      "task": "feat/groups-mms",
-      "session": "Aeonix-9bafec",
-      "machine": "Aeonix",
-      "branch": "feat/groups-mms",
-      "paths": [
-        "src/mms/groups",
-        "src/mms/MmsProfileServices.ts",
-        "src/mms/MousseMainService.ts",
-        "src/shared/groups.ts",
-        "tests/mms/groups"
-      ],
-      "claimedAt": "2026-12-15T16:52:14.776Z",
-      "expiresAt": "2026-12-15T19:23:58.834Z"
-    },
-    {
       "task": "fix-bot-folder-command-approval",
       "session": "animatrix-k-7bc0e0",
       "machine": "animatrix-k",
@@ -91,19 +59,25 @@
       "expiresAt": "2026-12-16T18:15:47.985Z"
     },
     {
-      "task": "fix/group-composer-drafts",
-      "session": "Aeonix-4ff747",
-      "machine": "Aeonix",
-      "branch": "fix/group-composer-drafts",
+      "task": "mousse/approval-card-stays-open-on-message",
+      "session": "animatrix-k-d6ed82",
+      "machine": "animatrix-k",
+      "branch": "mousse/approval-card-stays-open-on-message",
       "paths": [
-        "src/renderer/components/groups/GroupConversation.tsx",
-        "src/renderer/stores/profileGroups.ts",
-        "src/shared/groups.ts",
-        "src/mms/groups/validation.ts",
-        "tests/renderer/groupsWorkspace.test.ts"
+        "src/mms/orchestrator/OrchestratorService.ts",
+        "src/mms/orchestrator/UserQuestionService.ts",
+        "src/mms/orchestrator/steerHold.ts",
+        "src/mms/run/CommandPolicy.ts",
+        "src/mms/run/ThreadApprovals.ts",
+        "src/mms/run/RunEngine.ts",
+        "src/mms/harness",
+        "src/mms/bots/activation/BotEngine.ts",
+        "src/mms/bots/chat/BotChatService.ts",
+        "src/renderer/components/ApprovalNotice.tsx",
+        "src/cli/interactive/approvals.ts"
       ],
-      "claimedAt": "2026-12-15T17:56:14.948Z",
-      "expiresAt": "2026-12-15T19:56:14.948Z"
+      "claimedAt": "2026-12-16T20:41:20.962Z",
+      "expiresAt": "2026-12-16T22:41:20.962Z"
     },
     {
       "task": "prune-low-signal-tests",
