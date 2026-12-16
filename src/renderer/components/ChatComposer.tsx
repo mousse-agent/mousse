@@ -609,8 +609,10 @@ export function ChatComposer({
   const resizeDraft = useCallback(() => {
     if (resizeFrameRef.current === null) resizeFrameRef.current = requestAnimationFrame(measureDraft)
   }, [measureDraft])
+  // A cancelled frame is forgotten too: a remount (StrictMode's in development) would otherwise never measure again.
   useEffect(() => () => {
     if (resizeFrameRef.current !== null) cancelAnimationFrame(resizeFrameRef.current)
+    resizeFrameRef.current = null
   }, [])
   useLayoutEffect(() => { resizeDraft() }, [input, resizeDraft])
   useEffect(() => {
