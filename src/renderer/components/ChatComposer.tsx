@@ -616,12 +616,10 @@ export function ChatComposer({
   useEffect(() => {
     const inputElement = composerInputRef.current
     if (!inputElement) return
-    let width = inputElement.clientWidth
+    // Compared with the width of the last measure, not one read when watching began: the box can be measured at another
+    // width in between, and would keep that height.
     const observer = new ResizeObserver(() => {
-      if (inputElement.clientWidth !== width) {
-        width = inputElement.clientWidth
-        resizeDraft()
-      }
+      if (inputElement.clientWidth !== draftSizeRef.current?.width) resizeDraft()
     })
     observer.observe(inputElement)
     return () => observer.disconnect()
