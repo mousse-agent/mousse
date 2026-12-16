@@ -77,14 +77,15 @@ export function EngineAccountPhonesGroup({ status, read }: { status: NetEngineSt
   /** A level change: the control moves at once; a refusal puts the level back, with the daemon's words. */
   const setLevel = async (phone: NetEngineAccountPhone, level: Level) => {
     setPending((now) => ({ ...now, [phone.id]: level }))
-    const done = await call('netEngine.account.setLevel', { id: phone.id, access: { ...accessPreset(level).fields } }, (text) =>
+    await call('netEngine.account.setLevel', { id: phone.id, access: { ...accessPreset(level).fields } }, (text) =>
       setError(`${phone.name} stays at ${LEVEL_NAMES[phone.level ?? 'work']}. ${text}`)
     )
-    if (!done)
-      setPending((now) => {
-        const { [phone.id]: _dropped, ...rest } = now
-        return rest
-      })
+    // Answered either way: the row shows the level the status says from here, never a "Saving…" left behind when
+    // the daemon could not read the new level back (the next account read shows it).
+    setPending((now) => {
+      const { [phone.id]: _dropped, ...rest } = now
+      return rest
+    })
   }
   const call = async (
     method: 'netEngine.account.reopen' | 'netEngine.account.autoAllow' | 'netEngine.account.setLevel',
@@ -129,7 +130,8 @@ export function EngineAccountPhonesGroup({ status, read }: { status: NetEngineSt
             }
             description={phoneLine(phone, now, !!account.autoAllow) || undefined}
             control={
-              phone.waiting ? (
+              // A blocked phone has neither Allow… nor a level here, whatever else its row still says.
+              phone.blocked ? undefined : phone.waiting ? (
                 <button
                   type="button"
                   className="settings-btn"

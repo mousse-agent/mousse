@@ -206,6 +206,25 @@ describe('Phones on your account, with Allow', () => {
     expect(alert).toContain('Turn it off to set one here.')
   })
 
+  it('a blocked phone shows neither a level nor Allow…, even with a level or a request still on its row', async () => {
+    current = status({}, { state: 'active', phones: [{ ...phone, blocked: true, level: 'work', waiting: 'account-aa-bb' }], autoAllow: null })
+    await mount(createElement(EngineAccountPhonesGroup, { status: current }))
+    expect(text()).toContain('Android · Blocked')
+    expect(document.querySelector('[aria-label="Access for Android phone"]')).toBeNull()
+    expect(button('Allow…')).toBeUndefined()
+  })
+
+  it('a level the daemon applied but could not read back leaves no Saving… behind', async () => {
+    // The change went through, but the status still says View (the account read after it failed).
+    current = status({}, { state: 'active', phones: [{ ...phone, level: 'view' }], autoAllow: null })
+    await mount(createElement(EngineAccountPhonesGroup, { status: current }))
+    await click(levelOption('Full'))
+    expect(text()).not.toContain('Saving…')
+    // The control works again: it shows what the status says, not stuck.
+    expect(picked()).toBe('View')
+    expect(levelOption('Work')?.getAttribute('aria-disabled')).not.toBe('true')
+  })
+
   it('a phone the helper says is blocked reads Blocked', async () => {
     current = status({}, { state: 'active', phones: [{ ...phone, blocked: true }], autoAllow: null })
     await mount(createElement(EngineAccountPhonesGroup, { status: current }))
