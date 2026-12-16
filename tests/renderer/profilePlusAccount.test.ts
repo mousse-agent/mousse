@@ -79,6 +79,7 @@ describe('the profile footer with Mousse ID', () => {
     const identity = document.querySelector('.profile-account-identity')?.textContent
     expect(identity).toContain('ada@example.com')
     expect(identity).toContain('Mousse ID · Plus')
+    expect(document.querySelector('.profile-account-hint')).toBeNull()
     expect(accountRows()).toEqual(['Manage in dashboard', 'Account settings', 'Sign out'])
   })
 
@@ -104,7 +105,7 @@ describe('the profile footer with Mousse ID', () => {
     expect(openLoginUrl).toHaveBeenCalledWith('https://dash.mousse.work/link/r/h#v=x')
   })
 
-  it('says Signing in… while a sign-in waits, and Mousse ID when Plus named no email', async () => {
+  it('says Signing in… while a sign-in waits, and Mousse ID with a sign in again hint when Plus named no email', async () => {
     plus = { configured: true, linked: false, link: { userCode: 'C', verifyUrl: 'https://plus.test/link', expiresAt: 0, browserUrl: 'https://dash.mousse.work/link/r/h' } }
     await render()
     expect(trigger().querySelector('strong')?.textContent).toBe('Signing in…')
@@ -113,6 +114,8 @@ describe('the profile footer with Mousse ID', () => {
     root = createRoot(host)
     await render()
     expect(trigger().querySelector('strong')?.textContent).toBe('Mousse ID')
+    await openMenu()
+    expect(document.querySelector('.profile-account-hint')?.textContent).toBe('Sign out and sign in again to show your email.')
   })
 
   it('offers Sign in with Mousse ID again once the pending link expires, and a click starts a new sign-in', async () => {
