@@ -3313,8 +3313,9 @@ export class OrchestratorService extends EventEmitter {
     else delete state.uncertain
     // A step is only part of the phase it was given with (`setTurnStep`).
     if (patch?.step && isTurnActivePhase(phase)) state.step = patch.step
-    // A held steer stays shown through the turn's phases (a tool ends, the model writes) until its hold changes.
-    if (base?.heldSteer && isTurnActivePhase(phase) && state.turnId === base.turnId) state.heldSteer = base.heldSteer
+    // A held steer stays shown through the turn's phases (a tool ends, the model writes, a call waits for the person's
+    // answer) until its hold changes.
+    if (base?.heldSteer && holdsSteerPhase(phase) && state.turnId === base.turnId) state.heldSteer = base.heldSteer
     // Whether this run opens a new transcript turn stays attached to the run across its active phases.
     if (isTurnActivePhase(phase) && (patch?.opensTurn || (base?.opensTurn && state.turnId === base.turnId))) {
       state.opensTurn = true
@@ -3400,12 +3401,13 @@ export class OrchestratorService extends EventEmitter {
   }
 
   /**
-   * What a held steer waits for (`TurnState.heldSteer`), or undefined once nothing is held. Only an active turn holds;
-   * the state's other fields and its `updatedAt` are kept, so a retry's countdown is not restarted by it.
+   * What a held steer waits for (`TurnState.heldSteer`), or undefined once nothing is held. Only an active turn holds,
+   * or one that waits for the person's answer (the steer then waits for it too); the state's other fields and its
+   * `updatedAt` are kept, so a retry's countdown is not restarted by it.
    */
   private setHeldSteer(threadId: string, held: HeldSteer | undefined): void {
     const existing = this.turnStates.get(threadId)
-    if (!existing || !isTurnActivePhase(existing.phase)) return
+    if (!existing || !holdsSteerPhase(existing.phase)) return
     if (!held && !existing.heldSteer) return
     if (held && existing.heldSteer && JSON.stringify(held) === JSON.stringify(existing.heldSteer)) return
     const state: TurnState = { ...existing }
@@ -22172,4 +22174,9 @@ export class OrchestratorService extends EventEmitter {
       releaseExecutionLeaseHandle(lease)
     }
   }
+}
+
+/** A phase in which a steer may be held and shown as waiting: an active one, or a wait for the person's answer. */
+function holdsSteerPhase(phase: TurnPhase): boolean {
+  return isTurnActivePhase(phase) || phase === 'awaiting_input'
 }

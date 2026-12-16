@@ -416,6 +416,9 @@ describe('a steer on Claude Code never cancels a tool call; Send now does, and s
     const answer = w.d.questions.requestAnswers([{ id: 'q', prompt: 'Which one?', options: [{ id: 'a', label: 'A' }, { id: 'reject', label: 'No' }] }], w.thread.id)
     answer.catch(() => undefined)
     await waitFor(() => w.d.questions.listPendingForThread(w.thread.id).length === 1, 'the question pending')
+    // As the protocol server does on the question's `pending` event: the turn reads as waiting for the person.
+    w.d.orch.setAwaitingInput(w.thread.id)
+    expect(w.d.orch.getTurnState(w.thread.id).phase).toBe('awaiting_input')
     // The Steer button's path (`orchestrator.steer`): the steer joins the running turn, and waits there.
     expect(w.d.orch.steerThreadOrEnqueueExternal(w.thread.id, 'no, do B instead')).toMatchObject({ steered: true })
     await waitFor(() => w.held() !== undefined, 'the steer held')
