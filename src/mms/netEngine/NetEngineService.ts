@@ -336,8 +336,12 @@ export class NetEngineService implements EngineDirectoryPort {
   /** Wakes the windows when a condition is due to show (`rowStuckMs` after it began). */
   private stuckTimer?: ReturnType<typeof setTimeout>
   /** Mousse Plus and "Remove on all my hosts", as the helper reports them (Phase 4). */
+  // A change to the account (which phones are on it) or a hosted relay heard may allow a relay without asking.
   readonly plus = new EnginePlus(
-    () => this.changed(),
+    () => {
+      this.autoAllowRelays()
+      this.changed()
+    },
     () => this.autoAllowRelays()
   )
   /**
@@ -1204,8 +1208,9 @@ export class NetEngineService implements EngineDirectoryPort {
       peers: peers ? readPeerRelays(peers) : (before?.peers ?? new Map()),
       grants: grants ? readGrantRelays(grants) : (before?.grants ?? new Map())
     }
-    this.changed()
+    // Allowed without asking first, so no window is shown a card for a relay about to be allowed.
     this.autoAllowRelays()
+    this.changed()
   }
 
   /** What this computer knows of Mousse's relays: the hosted relays its helper named, and what its sessions came on. */
@@ -1787,16 +1792,8 @@ export class NetEngineService implements EngineDirectoryPort {
       // A loopback hint a check maps to another class reads as that class, and needs Connect as it would.
       destinations: ticketDestinations(facts.routes, loopback).map((item) => {
         const mapped = loopbackClass(item.route)
-        // A relay hint names its relay (`relay://host:port/<relay id>/<handle>`): whose it is, where known.
-        const hintId = item.cls === 'relay' ? item.route.split('/')[3] : undefined
-        const kind =
-          item.destination &&
-          relayKind(
-            this.relayView ?? undefined,
-            this.relayKnown(),
-            item.destination,
-            hintId ? Buffer.from(hintId, 'base64url').toString('hex') : undefined
-          )
+        // Whose a relay hint's relay is, by its address (the link's relay id is the other computer's word only).
+        const kind = item.destination && relayKind(this.relayView ?? undefined, this.relayKnown(), item.destination)
         return { ...item, ...(mapped ? { cls: mapped } : {}), ...(kind ? { kind } : {}), automatic: automatic(item.route) }
       }),
       sameWay: this.sameWays(ticket).flatMap((route) => this.shareEntry(route)),
@@ -2202,14 +2199,7 @@ export class NetEngineService implements EngineDirectoryPort {
           ? deviceRelay(this.relayView, row.endpoint, now, this.dismissed(), engineLimits().relayOffersShown, {
               known,
               // Being allowed without asking: not asked about. Tried and still waiting: asked about.
-              skip: (destination) => {
-                const tried = this.autoAllowed.get(dismissKey(row.endpoint, destination))
-                if (tried) return tried === 'pending'
-                const route = this.relayView?.peers.get(row.endpoint.toLowerCase())?.routes.find(
-                  (item) => item.destination === destination
-                )
-                return !!route && started.peers.serving(node) !== undefined && !!this.relayTrusted(row.endpoint, route)
-              }
+              skip: (destination) => this.autoAllowed.get(dismissKey(row.endpoint, destination)) === 'pending'
             })
           : undefined
         const other = started.access.other(row)

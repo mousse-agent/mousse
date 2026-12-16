@@ -17,7 +17,10 @@ import { helperCode } from './helper/appChannel'
 
 /** One pairing's relays, as `peers.list` says. */
 export interface PeerRelayView {
-  /** `relay` is the relay's id (hex, from its key): the same relay under any address. */
+  /**
+   * `relay` is the relay's id (hex, from its key) as the device's relay info lists it: the device chose it, so it
+   * names nothing here (`relayKind`).
+   */
   routes: Array<{ destination: string; approved: boolean; source?: string; relay?: string }>
   /** Its manifest's expiry (seconds since 1970) and whether the helper read it stale. */
   manifest?: { expiresAt: number; stale: boolean }
@@ -132,8 +135,9 @@ export const dismissKey = (identity: string, destination: string): string =>
 
 /**
  * What this computer knows of Mousse's hosted relays beyond its pairings' relay info: the ids its helper's hosted
- * relay events name (`plus.relay`), and the destinations its own inbound relay sessions came through that are not
- * its own relays (the helper takes inbound relay sessions only on its own relays and its hosted relay).
+ * relay events name (`plus.relay`; they name a relay only on a connection whose key the helper checked), and the
+ * destinations its own inbound relay sessions came through that are not its own relays (the helper takes inbound
+ * relay sessions only on its own relays and its hosted relay).
  */
 export interface RelayKnown {
   hostedIds: ReadonlySet<string>
@@ -147,24 +151,25 @@ const ownDestination = (relay: NetEngineRelay): string | undefined =>
   parseRelayDestination(`relay://${relay.endpoint}`)?.destination
 
 /**
- * Whose relay `destination` (with its relay id, where known) is: `own`, one of this computer's own relays, by id or
- * destination; `mousse`, a Mousse hosted relay (by the hosted relay ids its helper named, a destination its own
- * inbound session came through, or a `mousse.work` host); undefined, neither as far as this computer knows.
+ * Whose relay `destination` is: `own`, one of this computer's own relays (its address as this computer added it);
+ * `mousse`, a Mousse hosted relay (a `mousse.work` host, or an address this computer's own inbound relay session came
+ * through); undefined, neither as far as this computer knows.
+ *
+ * Only addresses decide, never a relay id from a paired device's relay info: a device chooses the id and the address
+ * it lists beside it, so an id would let it name any address "your relay" or "the Mousse relay". `pinnedId` is the
+ * relay id of a connection this computer's helper made through the relay, whose key it checked: that one may name it.
  */
 export function relayKind(
   view: RelayView | undefined,
   known: RelayKnown = NOTHING_KNOWN,
   destination: string,
-  relayId?: string
+  pinnedId?: string
 ): NetEngineRelayKind | undefined {
-  const id = relayId?.toLowerCase()
+  const id = pinnedId?.toLowerCase()
   for (const relay of view?.relays.values() ?? [])
     if ((id && relay.id.toLowerCase() === id) || ownDestination(relay) === destination) return 'own'
   if (id && known.hostedIds.has(id)) return 'mousse'
   if (known.mousseDestinations.has(destination) || mousseRelayHost(destination)) return 'mousse'
-  for (const peer of view?.peers.values() ?? [])
-    if (peer.routes.some((route) => route.destination === destination && route.relay && known.hostedIds.has(route.relay)))
-      return 'mousse'
   return undefined
 }
 
@@ -185,7 +190,7 @@ export function relayTrust(
 ): RelayTrust | undefined {
   const key = identity.toLowerCase()
   if (!view || route.approved || options.dismissed?.has(dismissKey(key, route.destination))) return undefined
-  const kind = relayKind(view, options.known, route.destination, route.relay)
+  const kind = relayKind(view, options.known, route.destination)
   if (kind) return kind
   for (const [other, peer] of view.peers)
     if (other !== key && peer.routes.some((item) => item.approved && item.destination === route.destination))
@@ -232,8 +237,7 @@ export function deviceRelay(
   )
   const kinds: Record<string, NetEngineRelayKind> = {}
   for (const destination of [...offered, ...allowed]) {
-    const relayId = peer?.routes.find((route) => route.destination === destination)?.relay
-    const kind = relayKind(view, options.known, destination, relayId)
+    const kind = relayKind(view, options.known, destination)
     if (kind) kinds[destination] = kind
   }
   return {

@@ -1,10 +1,11 @@
 /**
  * The relay trust rule (`relayTrust`) and relay names (`relayKind`): which relay a paired device offers is used
  * without asking, and which asks first. Inputs listed as the table's rows:
- * - whose the relay is: one of this computer's own relays (by id, by destination), Mousse's hosted relay (by the
- *   hosted relay id its helper named, by a destination its own inbound session came through, by another device's
- *   route with that id), allowed for another paired device, offered by a device on the owner's Mousse ID account,
- *   or none of these;
+ * - whose the relay is: one of this computer's own relays (by address), Mousse's hosted relay (a mousse.work host,
+ *   a destination its own inbound session came through), allowed for another paired device, offered by a device on
+ *   the owner's Mousse ID account, or none of these;
+ * - a device's relay info listing a trusted relay's id (this computer's own, the hosted relay's) beside an address
+ *   of its choosing: the id is the device's word, so it trusts nothing;
  * - the owner's answer: none, Not now / Stop using (dismissed) for this device, or for another device only;
  * - the route already allowed.
  */
@@ -51,14 +52,14 @@ describe('the relay trust rule', () => {
   }> = [
     { name: 'own relay, same address', route: { destination: OWN, approved: false }, trust: 'own' },
     {
-      name: 'own relay under another address, by its id',
+      name: 'another address beside this computer’s own relay id',
       route: { destination: OWN_BY_NAME, approved: false, relay: OWN_ID },
-      trust: 'own'
+      trust: undefined
     },
     {
-      name: 'Mousse relay, by the hosted relay id',
+      name: 'another address beside the hosted relay id',
       route: { destination: HOSTED, approved: false, relay: HOSTED_ID },
-      trust: 'mousse'
+      trust: undefined
     },
     {
       name: 'Mousse relay, by a destination an inbound session came through',
@@ -67,10 +68,10 @@ describe('the relay trust rule', () => {
       trust: 'mousse'
     },
     {
-      name: 'Mousse relay, by another device’s route to it with the hosted id',
+      name: 'an address another device lists beside the hosted relay id',
       route: { destination: HOSTED, approved: false },
       others: { [LAPTOP]: [{ destination: HOSTED, approved: false, relay: HOSTED_ID }] },
-      trust: 'mousse'
+      trust: undefined
     },
     {
       name: 'Mousse relay, by its mousse.work name, with no id heard',
@@ -106,13 +107,14 @@ describe('the relay trust rule', () => {
     // The owner's answer stands over every reason.
     {
       name: 'own relay, after Not now or Stop using for this device',
-      route: { destination: OWN_BY_NAME, approved: false, relay: OWN_ID },
-      dismissed: [dismissKey(MAC, OWN_BY_NAME)],
+      route: { destination: OWN, approved: false, relay: OWN_ID },
+      dismissed: [dismissKey(MAC, OWN)],
       trust: undefined
     },
     {
       name: 'Mousse relay, after Not now for this device',
       route: { destination: HOSTED, approved: false, relay: HOSTED_ID },
+      known: { mousseDestinations: new Set([HOSTED]) },
       dismissed: [dismissKey(MAC, HOSTED)],
       trust: undefined
     },
@@ -150,7 +152,13 @@ describe('the relay trust rule', () => {
   })
 
   it('names nothing as Mousse’s or own without knowing so', () => {
-    expect(relayKind(undefined, undefined, STRANGER, OTHER_ID)).toBeUndefined()
+    expect(relayKind(undefined, undefined, STRANGER)).toBeUndefined()
+    expect(relayKind(view({}), known(), STRANGER)).toBeUndefined()
+  })
+
+  it('names a relay by the id of a connection whose key the helper checked', () => {
+    expect(relayKind(view({}), known(), OWN_BY_NAME, OWN_ID)).toBe('own')
+    expect(relayKind(view({}), known(), HOSTED, HOSTED_ID)).toBe('mousse')
     expect(relayKind(view({}), known(), STRANGER, OTHER_ID)).toBeUndefined()
   })
 })
@@ -161,13 +169,13 @@ describe('a device’s relay row', () => {
       [PHONE]: [
         { destination: STRANGER, approved: false, relay: OTHER_ID },
         { destination: HOSTED, approved: false, relay: HOSTED_ID },
-        { destination: OWN_BY_NAME, approved: true, source: 'manifest', relay: OWN_ID }
+        { destination: OWN, approved: true, source: 'manifest', relay: OWN_ID }
       ]
     })
     const row = deviceRelay(relays, PHONE, Date.now(), new Set(), 3, {
       known: known(),
       skip: (destination) => destination === HOSTED
     })
-    expect(row).toEqual({ offered: [STRANGER], allowed: [OWN_BY_NAME], kinds: { [OWN_BY_NAME]: 'own' } })
+    expect(row).toEqual({ offered: [STRANGER], allowed: [OWN], kinds: { [OWN]: 'own' } })
   })
 })

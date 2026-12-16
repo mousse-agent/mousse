@@ -318,11 +318,11 @@ describe('relays (Phase 3)', () => {
  * The relay trust rule through the service and its helper: a relay this computer already trusts is allowed through
  * `peer.relay.allow` without a card; a relay never trusted here asks; and the Mousse relay's blocks show only while
  * a connection runs through it. H is reached only through Mousse's relay (every dial to H comes up on it); both are
- * signed in to Mousse ID, and G's helper names the hosted relay's id in its relay events.
+ * signed in to Mousse ID.
  */
 describe('relays trusted without asking', () => {
   const fabric = new Fabric()
-  const MOUSSE = 'relay://r1.relay.mousse.example:443'
+  const MOUSSE = 'relay://relay-eu1.mousse.work:443'
   const HOSTED_ID = '22'.repeat(32)
   const STRANGER = 'relay://198.51.100.7:443'
   const LINKED = { configured: true, linked: true, url: 'https://plus.test', account: { plan: 'active', plan_id: 'free' } }
@@ -356,16 +356,17 @@ describe('relays trusted without asking', () => {
     ;({ ownerOnCaller: hOnG } = await fabric.pair(h, g))
     // G's dial to H comes up on the Mousse relay: H's own inbound session runs through it.
     await eventually(() => expect(h.mms.netEngine.status().plus?.relayInUse).toBe(true))
-    await eventually(() => expect(device(g, hOnG)).toMatchObject({ route: 'relay', via: 'r1.relay.mousse.example:443' }))
+    await eventually(() => expect(device(g, hOnG)).toMatchObject({ route: 'relay', viaKind: 'mousse' }))
   }, 120_000)
 
   it('allows the Mousse relay without asking, asks about a relay never trusted here, and never takes back Not now', async () => {
+    // The stranger lists the hosted relay's id beside its own address: the id is its word, and trusts nothing.
     g.fake!.emit({ ev: 'plus.relay', relay: HOSTED_ID, interactive: blocks })
     const route = (destination: string, relay: string) => ({ destination, relay, from: 'manifest', approved: false, source: null })
     const manifest = { sequence: 1, issued_at: 1, expires_at: Math.floor(Date.now() / 1000) + 3600, stale: false }
     const before = g.fake!.requests.length
     gRelays.peers.set(h.endpoint, {
-      routes: [route(MOUSSE, HOSTED_ID), route(STRANGER, '33'.repeat(32))],
+      routes: [route(MOUSSE, HOSTED_ID), route(STRANGER, HOSTED_ID)],
       manifest,
       keys: true,
       caller: null
