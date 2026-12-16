@@ -171,7 +171,7 @@ describe('a steer on Claude Code never cancels a tool call; Send now does, and s
     w.claude.emit(toolResult('create-1'), textDelta('next', w.prompt))
     await waitFor(() => w.claude.inputs.length === 2, 'pushed after the result')
     expect(w.pushed()).toEqual([expect.stringContaining('Good night')])
-    expect(w.pushed()[0]).not.toContain('Nobody declined')
+    expect(w.pushed()[0]).not.toContain('nobody declined')
     await later(250)
     expect(w.claude.interrupts).toBe(0)
     expect(w.claude.backgroundCalls).toEqual([])
@@ -203,7 +203,7 @@ describe('a steer on Claude Code never cancels a tool call; Send now does, and s
     await w.steerSentNow('stop that build')
     await waitFor(() => w.claude.inputs.length === 2, 'pushed')
     expect(w.pushed()[0]).toContain('stop that build')
-    expect(w.pushed()[0]).toContain('[Mousse: This message was sent with Send now, so Mousse stopped your call Bash to deliver it at once. Nobody declined it')
+    expect(w.pushed()[0]).toContain("[Mousse: This message was sent with Send now while your call Bash was still running, to deliver it at once. If it ended with an error saying the user doesn't want it, or that it was interrupted, this message stopped it: nobody declined it. Run it again if it is still needed.]")
     await waitFor(() => w.claude.interrupts === 1, 'the command stopped')
   })
 

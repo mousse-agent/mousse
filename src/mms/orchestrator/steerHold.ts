@@ -98,7 +98,7 @@ export class SteerHold {
   private heldKeys: Set<string> | undefined
   private heldSince: string | undefined
   /** The hold a drain took, so a hand-back of the same steers resumes it in the same generation. */
-  private released: { keys: Set<string>; generation: number; forced: boolean } | undefined
+  private released: { keys: Set<string>; generation: number; forced: boolean; waitingSince: number | undefined } | undefined
   /** The last tool the hold named: kept while the release window is open after its result. */
   private lastWaitsFor: { name: string; detail?: string } | undefined
   /** Send now requests not yet consumed. */
@@ -133,6 +133,15 @@ export class SteerHold {
     this.responseSinceTool = false
     this.outputSinceTool = false
     this.atBoundary = false
+  }
+
+  /**
+   * The model announced one of its own calls that does not hold a steer (a wait such as `thread_wait`, a native
+   * subagent, a background call): it is writing, so the wait for its first output is over. Its later calls in the same
+   * response reach Mousse before they can run, as after text.
+   */
+  otherCall(): void {
+    this.quietNow = false
   }
 
   /**
@@ -305,12 +314,17 @@ export class SteerHold {
    */
   hold(pending: PendingSteerFacts, tools: ForegroundTool[], runId: string | undefined): HeldSteer {
     if (!this.heldKeys) {
-      const resumed = this.released && sameSet(this.released.keys, pending.keys)
+      const released = this.released
+      const resumed = released !== undefined && sameSet(released.keys, pending.keys)
+      // Steers handed back from a drain, with or without others that came meanwhile.
+      const returned = released !== undefined && [...released.keys].every((key) => pending.keys.includes(key))
       if (!resumed) this.generation++
-      if (!resumed || this.waitingSince === undefined) this.waitingSince = this.now()
-      // Send now's force outlives a hand-back of the same steers (an agent that refused the steer's prompt): the next
-      // decision cuts again, rather than waiting for the call the person asked to stop.
-      if (resumed && this.released!.forced) this.forcedGeneration = this.generation
+      // The returned steers keep their deadline: the hold's limit counts from when they first waited.
+      this.waitingSince = (returned ? released.waitingSince : undefined) ?? this.now()
+      // Send now's force outlives a hand-back (an agent that refused the steer's prompt): the next decision cuts again,
+      // rather than waiting for the call the person asked to stop. A drain takes every pending steer, so one that came
+      // meanwhile goes in with them.
+      if (returned && released.forced) this.forcedGeneration = this.generation
       this.heldSince = new Date(this.now()).toISOString()
     } else if (!sameSet(this.heldKeys, pending.keys)) {
       this.generation++
@@ -341,7 +355,7 @@ export class SteerHold {
       this.forcedTokens.add(token)
       this.forcedGeneration = undefined
     }
-    if (this.heldKeys) this.released = { keys: this.heldKeys, generation: this.generation, forced }
+    if (this.heldKeys) this.released = { keys: this.heldKeys, generation: this.generation, forced, waitingSince: this.waitingSince }
     this.heldKeys = undefined
     this.heldSince = undefined
   }
@@ -378,10 +392,11 @@ export class SteerHold {
 }
 
 /**
- * What the model is told when a steer cuts in while some of the turn's calls are still open (`openCalls`): Send now or
- * the hold's limit stopped them, or (a wait such as `thread_wait`, which never holds a steer) the cut may have. The
- * runtime ends such a call with its own words ("The user doesn't want to take this action right now", "interrupted"),
- * which read as a refusal: this says it was not one. Undefined when no call is open.
+ * What the model is told when a steer cuts in while some of the turn's calls are still open (`openCalls`): Send now, the
+ * hold's limit, or a wait such as `thread_wait` (which never holds a steer). The runtime may end such a call with its own
+ * words ("The user doesn't want to take this action right now", "interrupted"), which read as a refusal; or it may take
+ * the message beside the running call (Antigravity 1.5), so the note says what a stop would mean, not that one happened.
+ * Undefined when no call is open.
  */
 export function steerCutNote(calls: ReadonlyArray<Pick<ForegroundTool, 'toolName'>>, forcedBy?: 'send_now' | 'limit'): string | undefined {
   const names = [...new Set(calls.map((call) => call.toolName).filter(Boolean))]
@@ -390,12 +405,13 @@ export function steerCutNote(calls: ReadonlyArray<Pick<ForegroundTool, 'toolName
   const shown = names.length > 3 ? `${names.slice(0, 3).join(', ')} and ${names.length - 3} more` : names.join(', ')
   const subject = `your ${one ? 'call' : 'calls'} ${shown}`
   const it = one ? 'it' : 'them'
+  const open = `${subject} ${one ? 'was' : 'were'} still running`
   const why = forcedBy === 'send_now'
-    ? `This message was sent with Send now, so Mousse stopped ${subject} to deliver it at once.`
+    ? `This message was sent with Send now while ${open}, to deliver it at once.`
     : forcedBy === 'limit'
-      ? `This message waited ${Math.round(STEER_HOLD_LIMIT_MS / 60_000)} minutes for ${subject}, so Mousse stopped ${it} to deliver it.`
-      : `This message arrived while ${subject} ${one ? 'was' : 'were'} still open, which may have stopped ${it}.`
-  const tail = `Nobody declined ${it}: a result saying the user doesn't want ${it}, or that ${one ? 'it was' : 'they were'} interrupted, means only that. Run ${it} again if ${one ? 'it is' : 'they are'} still needed.`
+      ? `This message waited ${Math.round(STEER_HOLD_LIMIT_MS / 60_000)} minutes while ${open}, then was delivered at once.`
+      : `This message arrived while ${open}.`
+  const tail = `If ${one ? 'it' : 'any of them'} ended with an error saying the user doesn't want it, or that it was interrupted, this message stopped it: nobody declined it. Run it again if it is still needed.`
   return `[Mousse: ${why} ${tail}]`
 }
 

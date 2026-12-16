@@ -18844,6 +18844,8 @@ export class OrchestratorService extends EventEmitter {
           // After the assembler: the call's row is open (or closed) when the window restarts. Only the turn's own calls
           // restart it (§2.3): a subagent's or a background call's events say nothing about the turn's next tool.
           if (assembler.ownsForegroundCall(event.callId)) hold.toolEvent()
+          // The model's own call that holds nothing (a wait, a native subagent): it is writing.
+          else if (event.phase === 'start' && !event.parentCallId) hold.otherCall()
         },
         toolAwaiting: (callId, waiting) => {
           if (waiting) awaitingPerson.add(callId)

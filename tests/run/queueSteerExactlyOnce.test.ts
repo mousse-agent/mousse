@@ -1844,10 +1844,10 @@ describe('the hold: a steer never cancels a tool call; it waits for every call\'
     expect(w.held()!.itemIds).toEqual([id])
     expect(await sendNow(w, { holdGeneration: generation })).toMatchObject({ status: 'accepted' })
     await waitFor(() => w.delivered().length > 0, 'sent now')
-    expect(w.delivered()).toEqual([`forced:stop that${NL}${NL}[Mousse: This message was sent with Send now, so Mousse stopped your call Bash to deliver it at once. Nobody declined it: a result saying the user doesn't want it, or that it was interrupted, means only that. Run it again if it is still needed.]`])
+    expect(w.delivered()).toEqual([`forced:stop that${NL}${NL}[Mousse: This message was sent with Send now while your call Bash was still running, to deliver it at once. If it ended with an error saying the user doesn't want it, or that it was interrupted, this message stopped it: nobody declined it. Run it again if it is still needed.]`])
     // The note is only the model's: the saved message keeps the person's words.
     expect(w.inContext('stop that')).toBe(1)
-    expect(w.inContext('Nobody declined')).toBe(0)
+    expect(w.inContext('nobody declined')).toBe(0)
     w.adapter.toolDone('b1')
     await w.finish()
   })
@@ -1858,7 +1858,7 @@ describe('the hold: a steer never cancels a tool call; it waits for every call\'
     await w.steer('still there?')
     await waitFor(() => w.held() !== undefined, 'held')
     await waitFor(() => w.delivered().length > 0, 'past the limit', 5_000)
-    expect(w.delivered()).toEqual([expect.stringMatching(/^forced:still there\?\n\n\[Mousse: This message waited \d+ minutes for your call Bash, so Mousse stopped it to deliver it\. Nobody declined it/)])
+    expect(w.delivered()).toEqual([expect.stringMatching(/^forced:still there\?\n\n\[Mousse: This message waited \d+ minutes while your call Bash was still running, then was delivered at once\. If it ended .+ nobody declined it/)])
     w.adapter.toolDone('b1')
     await w.finish()
   })
@@ -1884,6 +1884,16 @@ describe('the hold: a steer never cancels a tool call; it waits for every call\'
     expect(w.delivered()).toEqual(['cut:Good night'])
     await w.finish()
     expect(w.inContext('Good night')).toBe(1)
+  })
+
+  it('Claude Code (waits for output): a wait announced as the model\'s first output holds nothing: the steer cuts in, and the model is told about the wait', async () => {
+    const w = await world('announce', { waitsForOutput: true })
+    w.adapter.toolStart('w1', 'mcp__mousse__thread_wait', { toolName: 'mcp__mousse__thread_wait', kind: 'generic' } as ActivityPatch)
+    await w.steer('any news?')
+    await waitFor(() => w.delivered().length > 0, 'cut during the wait')
+    expect(w.delivered()).toEqual([expect.stringMatching(/^cut:any news\?\n\n\[Mousse: This message arrived while your call .+ was still running\./)])
+    w.adapter.toolDone('w1', 'mcp__mousse__thread_wait')
+    await w.finish()
   })
 
   it('Claude Code (waits for output): a call announced between the drain and the cut keeps the steer, even with no output before it', async () => {
@@ -1929,7 +1939,7 @@ describe('the hold: a steer never cancels a tool call; it waits for every call\'
     w.adapter.toolStart('w1', 'mcp__mousse__thread_wait', { toolName: 'mcp__mousse__thread_wait', kind: 'generic' } as ActivityPatch)
     await w.steer('any news?')
     await waitFor(() => w.delivered().length > 0, 'cut')
-    expect(w.delivered()).toEqual([expect.stringMatching(/^cut:any news\?\n\n\[Mousse: This message arrived while your call .+ was still open, which may have stopped it\. Nobody declined it/)])
+    expect(w.delivered()).toEqual([expect.stringMatching(/^cut:any news\?\n\n\[Mousse: This message arrived while your call .+ was still running\. If it ended .+ nobody declined it/)])
     w.adapter.toolDone('w1', 'mcp__mousse__thread_wait')
     await w.finish()
   })

@@ -55,7 +55,7 @@ describe.skipIf(!live || !existsSync(binary))("a person's steer on the real Clau
         const toolResult = body.messages.flatMap((message) => (Array.isArray(message.content) ? message.content : [])).filter((block) => block.type === 'tool_result').at(-1)
         const main = Boolean(body.tools?.length) && all.includes(`start ${label}`)
         const toolText = toolResult ? (typeof toolResult.content === 'string' ? toolResult.content : JSON.stringify(toolResult.content ?? '')) : ''
-        if (main) requests.push({ at: Date.now(), steer, interruptedTool: Boolean(toolResult?.is_error), toolText, noted: all.includes('Nobody declined') })
+        if (main) requests.push({ at: Date.now(), steer, interruptedTool: Boolean(toolResult?.is_error), toolText, noted: all.includes('nobody declined') })
         res.writeHead(200, { 'content-type': 'text/event-stream' })
         open.add(res)
         res.on('close', () => open.delete(res))
