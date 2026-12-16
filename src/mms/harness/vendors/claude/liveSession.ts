@@ -1029,7 +1029,7 @@ export class LiveSession<Turn = unknown> {
    * `pushed` is told the id at the moment of the push, before anything else can run. `content` is the steer's text, or
    * its text and images as content blocks.
    */
-  async steer(run: LiveRun, content: SDKUserMessage['message']['content'], pushed?: (id: string) => void, options: SteerOptions = {}): Promise<string | false> {
+  async steer(run: LiveRun, content: SDKUserMessage['message']['content'] | (() => SDKUserMessage['message']['content']), pushed?: (id: string) => void, options: SteerOptions = {}): Promise<string | false> {
     const query = this.query
     if (!query || run.settled || run.abandoned || this.dead) return false
     run.steerInFlight++
@@ -1055,7 +1055,8 @@ export class LiveSession<Turn = unknown> {
         try {
           id = this.push(run, {
             type: 'user',
-            message: { role: 'user', content },
+            // Built at the push: what it says about the turn's calls is true now.
+            message: { role: 'user', content: typeof content === 'function' ? content() : content },
             parent_tool_use_id: null,
             priority: 'now',
             session_id: this.sessionId ?? ''

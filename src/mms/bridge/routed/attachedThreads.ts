@@ -65,6 +65,8 @@ export interface AttachedThreadsOptions {
    * disk is shown while the live thread is read only for a thread they list as shared, not archived and with no expiry.
    */
   listed?(qualified: string): Json | undefined
+  /** Whether a call to the computer goes out now. A computer that cannot be reached is not answered from a copy on disk first. */
+  reachable?(node: NodeId): boolean
   idleMs?: number
   maxPerComputer?: number
   maxTotal?: number
@@ -1002,6 +1004,8 @@ export class AttachedThreads {
       this.dropSavedCopy(attachment)
       return false
     }
+    // A computer that cannot be reached is answered the way it always was: the copy, marked offline (`snapshot`).
+    if (this.options.reachable?.(attachment.node) === false) return false
     await this.fromReplica(attachment, (thread) => savedCopyAllowed(thread))
     if (!attachment.replica || !attachment.view.ready) return false
     attachment.savedCopy = true

@@ -735,7 +735,9 @@ export type CodexChatInput = {
    */
   /** `AdapterHost.prepareImages`, applied to steer images right before they are sent. */
   prepareImages?: PrepareImages
-  drainSteerEntry?: (opts?: { expect?: Array<'cut' | 'native' | 'hold'> }) => { text: string; token?: string; cut?: boolean; images?: ChatImageAttachment[] } | undefined
+  drainSteerEntry?: (opts?: { expect?: Array<'cut' | 'native' | 'hold'> }) => { text: string; token?: string; cut?: boolean; images?: ChatImageAttachment[]; note?: string } | undefined
+  /** The note a cut of drain `token` carries, from the calls open now (`TurnControl.steerNote`). */
+  steerNote?: (token: string) => string | undefined
   /**
    * The hold (`TurnControl.peekSteer`): what a drain now would do, without taking anything. With it, the turn drains
    * only what it can deliver now: a cut, or a native steer (`turn/steer`, or the next turn at a boundary).
@@ -767,6 +769,10 @@ interface DrainedSteer {
   text: string
   token?: string
   images?: ChatImageAttachment[]
+  /** The note the orchestrator put at the end of `text` at the drain (`TurnControl.steerNote`). */
+  note?: string
+  /** A person's message is among them: it answers what the person is being asked. */
+  person?: boolean
 }
 
 /** The images Codex takes: JPEG, PNG, GIF or WebP within the per-image size (`shared/imageLimits.ts`). */
@@ -4544,12 +4550,19 @@ export class CodexProviderService {
             input.returnSteer?.(entry.text, entry.token)
             return
           }
+          // The note names the calls open as the cut goes out, not when the steer was drained.
+          if (entry.token && input.steerNote) {
+            const base = entry.note && entry.text.endsWith(`\n\n${entry.note}`) ? entry.text.slice(0, -(entry.note.length + 2)) : entry.text
+            const note = input.steerNote(entry.token)
+            entry.text = note ? `${base}\n\n${note}` : base
+            entry.note = note
+          }
           waiting.push(entry)
           cutWaiting = true
           steerWake?.()
           // The person answered with a message: approvals and questions the turn asks are settled as theirs, so no
-          // card is left waiting for a turn that is being cut.
-          this.questions.autoRejectPendingForThread(input.threadId)
+          // card is left waiting for a turn that is being cut. An agent's message never answers them.
+          if (entry.person !== false) this.questions.autoRejectPendingForThread(input.threadId)
           cutTurn()
         })
         steering.catch(() => controller.abort(new Error('Codex steer delivery failed')))
@@ -4559,7 +4572,7 @@ export class CodexProviderService {
       const holds = Boolean(input.peekSteer && input.drainSteerEntry)
       const collectSteer = (): void => {
         if (signal.aborted) return
-        let entry: { text: string; token?: string; cut?: boolean; images?: ChatImageAttachment[] } | undefined
+        let entry: { text: string; token?: string; cut?: boolean; images?: ChatImageAttachment[]; note?: string } | undefined
         let asCut: boolean
         if (holds) {
           const delivery = input.peekSteer!()?.delivery
@@ -4576,7 +4589,7 @@ export class CodexProviderService {
         }
         const steer = (entry ? entry.text : holds ? undefined : input.drainSteer?.())?.trim()
         if (!steer) return
-        const drainedSteer: DrainedSteer = { text: steer, ...(entry?.token ? { token: entry.token } : {}), ...(entry?.images?.length ? { images: entry.images } : {}) }
+        const drainedSteer: DrainedSteer = { text: steer, ...(entry?.token ? { token: entry.token } : {}), ...(entry?.images?.length ? { images: entry.images } : {}), ...(entry?.note ? { note: entry.note } : {}), ...(entry && entry.cut === false ? { person: false } : {}) }
         if (asCut) return cut(drainedSteer)
         deliver(drainedSteer)
       }

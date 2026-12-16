@@ -9,7 +9,7 @@
  */
 import { describe, expect, it, vi } from 'vitest'
 import { AttachedThreads, FRESHNESS_EVENT } from '../../../../src/mms/bridge/routed/attachedThreads'
-import { newId, type NodeId } from '../../../../src/shared/net'
+import { NetError, newId, type NodeId } from '../../../../src/shared/net'
 
 type Loose = Record<string, any>
 const NODE = newId('node') as NodeId
@@ -22,7 +22,7 @@ const snapshot = (messages: Loose[], thread: Loose = {}) => ({
 })
 const message = (id: string) => ({ id, role: 'user', content: id, timestamp: '2026-12-01T10:00:00.000Z' })
 
-function fake(options: { row?: Loose; copy?: Loose }) {
+function fake(options: { row?: Loose; copy?: Loose; reachable?: boolean }) {
   const events: Loose[] = []
   const attaches: Loose[] = []
   const hub = {
@@ -37,7 +37,10 @@ function fake(options: { row?: Loose; copy?: Loose }) {
       update({ kind: 'snapshot', value: options.copy })
       return true
     }),
-    dropCopy: vi.fn(async () => true)
+    dropCopy: vi.fn(async () => {
+      options.copy = undefined
+      return true
+    })
   }
   const client = { closeStream: vi.fn(async () => undefined), openStream: vi.fn(), call: vi.fn(async () => ({})) }
   const attached = new AttachedThreads({
@@ -47,7 +50,8 @@ function fake(options: { row?: Loose; copy?: Loose }) {
     self: () => 'nod_self',
     computer: (node) => ({ node, name: 'Studio' }),
     onGit: () => undefined,
-    listed: () => options.row
+    listed: () => options.row,
+    reachable: () => options.reachable !== false
   })
   const qualified = `${NODE}:t1`
   return { attached, hub, client, events, attaches, qualified }
@@ -114,5 +118,29 @@ describe('a window that holds the thread before it reads it', () => {
     expect(read.savedCopy).toBe(true)
     expect(read.messages.map((row: Loose) => row.id)).toEqual(['old'])
     expect(t.hub.attach).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('a thread of a computer that cannot be reached', () => {
+  it('is answered from its copy marked offline, not as a saved copy shown while the stream attaches', async () => {
+    const t = fake({ row: { id: 't1' }, copy: snapshot([message('old')]), reachable: false })
+    t.hub.attach.mockImplementation(async () => {
+      throw new NetError('peer_offline')
+    })
+    const read = (await t.attached.snapshot(NODE, 't1', t.qualified)) as Loose
+    expect(read.savedCopy).toBeUndefined()
+    expect(read.offline).toMatchObject({ node: NODE })
+    expect(read.messages.map((row: Loose) => row.id)).toEqual(['old'])
+  })
+})
+
+describe('a thread that may not be shown from a copy, on a computer that cannot be reached', () => {
+  it('drops its copy and is not shown from it', async () => {
+    const t = fake({ row: { id: 't1', expiresAt: '2026-12-20T00:00:00.000Z' }, copy: snapshot([message('old')]), reachable: false })
+    t.hub.attach.mockImplementation(async () => {
+      throw new NetError('peer_offline')
+    })
+    await expect(t.attached.snapshot(NODE, 't1', t.qualified)).rejects.toMatchObject({ code: 'computer_offline' })
+    expect(t.hub.dropCopy).toHaveBeenCalled()
   })
 })

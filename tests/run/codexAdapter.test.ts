@@ -1854,12 +1854,14 @@ describe('CodexAdapter', () => {
     })
   })
 
-  describe("on the hold: a person's steer cuts in at once, even during a command (docs/design/steer-and-interruptions.md §2.5)", () => {
+  describe("the hold: a person's steer waits for a running command; Send now interrupts it (docs/design/steer-and-interruptions.md §2.5)", () => {
     const STEER = 'Use pnpm, not npm'
     const commandItem = (id: string, command: string, status: string, extra: Record<string, unknown> = {}) => ({
       type: 'commandExecution', id, command, cwd: '/w', processId: '4242', status, commandActions: [], aggregatedOutput: null, exitCode: null, durationMs: null, ...extra
     })
     const started = (id: string, command = 'npm test', turn = 'turn-1') => note('item/started', { threadId: T, turnId: turn, item: commandItem(id, command, 'inProgress') })
+    const finished = (id: string, command = 'npm test', turn = 'turn-1') =>
+      note('item/completed', { threadId: T, turnId: turn, item: commandItem(id, command, 'completed', { aggregatedOutput: 'ok\n', exitCode: 0, durationMs: 5 }) })
     const interrupt = (id: number, turn = 'turn-1') => out({ id, method: 'turn/interrupt', params: { threadId: T, turnId: turn } })
     /** The run goes on with the steer as its next turn, which answers it. */
     const answers = (id: number, steer = STEER): TranscriptFrame[] => [
@@ -1868,7 +1870,10 @@ describe('CodexAdapter', () => {
       completed('completed', 'turn-2')
     ]
 
-    /** Cue actions: `steer` (a person's message arrives), `drained` (wait until the adapter drained it), `ask`. */
+    /**
+     * Cue actions: `steer` (a person's message arrives), `held` (it must be held, not drained), `drained` (wait until
+     * the adapter drained it), `now` (Send now), `ask`.
+     */
     /** Mousse's own questions asked in the thread (`ask` cue), as its MCP server's `question_ask` asks them. */
     const asked: Array<Promise<unknown>> = []
     const cues = (hold: HoldControl) => async (frame: unknown) => {
@@ -1879,10 +1884,14 @@ describe('CodexAdapter', () => {
         asked.push(answer)
         await vi.waitFor(() => expect(questions.listPendingForThread('thread-1')).toHaveLength(1))
       } else if (action.action === 'steer') hold.steer(action.text ?? STEER)
-      else if (action.action === 'drained') await vi.waitFor(() => expect(hold.drained()).toContain(action.text ?? STEER))
+      else if (action.action === 'held') {
+        await vi.waitFor(() => expect(hold.held()).toBe(true))
+        expect(hold.drained()).not.toContain(action.text ?? STEER)
+      } else if (action.action === 'drained') await vi.waitFor(() => expect(hold.drained()).toContain(action.text ?? STEER))
+      else if (action.action === 'now') hold.sendNow()
       else throw new Error(`unknown cue ${JSON.stringify(frame)}`)
     }
-    const run = async (frames: TranscriptFrame[] | 'fixture', options: { strict?: boolean; settleMs?: number } = {}) => {
+    const run = async (frames: TranscriptFrame[] | 'fixture', options: { strict?: boolean; settleMs?: number; steerNote?: (token: string) => string | undefined } = {}) => {
       // As in the orchestrator: a question pending in the thread means the turn waits for a person.
       const hold = holdControl(CODEX_CAPS, { ...options, questions: { pending: () => questions.listPendingForThread('thread-1').length > 0 } })
       const transcript = frames === 'fixture'
@@ -1909,13 +1918,16 @@ describe('CodexAdapter', () => {
     }
     const head = (prompt = 'Run the tests'): TranscriptFrame[] => [...handshake(), ...threadStart(4), ...turnStart(5, prompt)]
 
-    it('the fixture: a steer during a command interrupts the turn at once, before the command\'s result, and the next turn carries it once', async () => {
-      const { hold, result, events, sent } = await run('fixture')
+    it('the fixture: a steer during a command waits for its result and the window, then cuts once, taken by the next turn', async () => {
+      const { hold, sink, result, events, sent } = await run('fixture')
       expect(result.text).toBe('Switching to pnpm')
-      // Nothing waited for the command: the cut went out while it ran, and it never reported a result before the cut.
-      expect(hold.held()).toBe(false)
-      before(events, 'tool:start:cmd-1', `drain:${STEER}`)
-      if (events.includes('tool:complete:cmd-1')) before(events, `drain:${STEER}`, 'tool:complete:cmd-1')
+      // The command ran to its end: its result is in the transcript before the steer.
+      const commandEnd = sink.calls.find(([name, value]) => name === 'tool' && (value as { phase: string; callId: string }).phase === 'complete' && (value as { callId: string }).callId === 'cmd-1')
+      expect(commandEnd?.[1]).toMatchObject({ activity: { exitCode: 0 } })
+      before(events, 'tool:complete:cmd-1', `drain:${STEER}`)
+      // Not before the window after the result closed: a second command of the same response would start inside it.
+      expect(hold.at('drain')! - hold.at('tool', 'complete:cmd-1')!).toBeGreaterThanOrEqual(232 - 10)
+      expect(hold.at('drain')! - hold.at('tool', 'complete:cmd-1')!).toBeLessThan(232 + 500)
       expect(sent.filter((method) => method === 'turn/interrupt')).toHaveLength(1)
       expect(sent).not.toContain('turn/steer')
       // Checked at dispatch, then taken only once the turn that carries it is accepted.
@@ -1925,24 +1937,58 @@ describe('CodexAdapter', () => {
       expect(events.filter((event) => event.startsWith('returned:'))).toEqual([])
     })
 
+    it('Send now during the command interrupts at once, before the command\'s result', async () => {
+      const { events, sent } = await run([
+        ...head(),
+        started('cmd-1', 'sleep 20'),
+        cue({ action: 'steer' }),
+        cue({ action: 'held' }),
+        cue({ action: 'now' }),
+        interrupt(6),
+        inn({ id: 6, result: {} }),
+        completed('interrupted'),
+        ...answers(7)
+      ])
+      // The command never reported a result: the cut ended it (its row is closed when the run ends).
+      if (events.includes('tool:complete:cmd-1')) before(events, `drain:${STEER}`, 'tool:complete:cmd-1')
+      before(events, `drain:${STEER}`, 'mayCut:true')
+      expect(sent.filter((method) => method === 'turn/interrupt')).toHaveLength(1)
+      expect(events.filter((event) => event.startsWith('accepted:'))).toEqual([`accepted:${STEER}@drain-1`])
+    })
+
+    it('Send now: the cut carries the note of the moment it goes out (`TurnControl.steerNote`), not one taken at the drain', async () => {
+      const NOTE = '[Mousse: note at the cut]'
+      const { events } = await run([
+        ...head(),
+        started('cmd-1', 'sleep 20'),
+        cue({ action: 'steer' }),
+        cue({ action: 'held' }),
+        cue({ action: 'now' }),
+        interrupt(6),
+        inn({ id: 6, result: {} }),
+        completed('interrupted'),
+        ...answers(7, `${STEER}\n\n${NOTE}`)
+      ], { steerNote: () => NOTE })
+      expect(events.filter((event) => event.startsWith('accepted:'))).toEqual([`accepted:${STEER}\n\n${NOTE}@drain-1`])
+    })
+
     it('the boundary ends when the next server turn starts: a steer before that turn writes anything cuts it', async () => {
       const LATER = 'And keep the lockfile'
       const { events } = await run([
         ...head(),
         started('cmd-1'),
         cue({ action: 'steer' }),
-        interrupt(6),
-        inn({ id: 6, result: {} }),
-        // The cut turn's end is a boundary...
-        completed('interrupted'),
-        // ...which the turn that carries the steer ends.
-        ...turnStart(7, STEER, 'turn-2'),
+        cue({ action: 'held' }),
+        finished('cmd-1'),
+        // The turn's end is a boundary: the held steer starts the next turn of the same run...
+        completed('completed'),
+        ...turnStart(6, STEER, 'turn-2'),
         // Turn 2 has shown nothing yet: a person's steer is not a native one for the turn that ended.
         cue({ action: 'steer', text: LATER }),
-        interrupt(8, 'turn-2'),
-        inn({ id: 8, result: {} }),
+        interrupt(7, 'turn-2'),
+        inn({ id: 7, result: {} }),
         completed('interrupted', 'turn-2'),
-        ...turnStart(9, LATER, 'turn-3'),
+        ...turnStart(8, LATER, 'turn-3'),
         ...message('msg-3', ['Keeping it'], 'turn-3'),
         completed('completed', 'turn-3')
       ])

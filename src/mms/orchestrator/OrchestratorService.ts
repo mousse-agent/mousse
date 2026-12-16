@@ -454,7 +454,7 @@ import {
   runDurableQueueCommand
 } from '../queue/durableQueue'
 import { ThreadSession, isReadOnlyShared, steerImages, type ActiveTurnControl, type SharedWorkspace, type SteerEntry } from './ThreadSession'
-import { SteerHold, type PendingSteerFacts } from './steerHold'
+import { SteerHold, steerCutNote, type PendingSteerFacts } from './steerHold'
 import { TURN_STALL_MS, TurnStalledError, watchTurnProgress, type TurnProgressWatch } from './turnStall'
 import { userQuestionService as defaultUserQuestionService, UserQuestionService, withoutStandingRules, type OwnerRelayAnswer } from './UserQuestionService'
 import { modeRegistry as defaultModeRegistry, type ModeRegistry } from '../modes/ModeRegistry'
@@ -3247,6 +3247,10 @@ export class OrchestratorService extends EventEmitter {
   private readonly steerHolds = new Map<string, SteerHold>()
   /** Replaces every instance's release window after a foreground tool (`steerReleaseWindow`); tests lengthen it. */
   private steerSettleMs: number | undefined
+  /** Replaces how long a steer waits for the turn's calls at most (`STEER_HOLD_LIMIT_MS`); tests shorten it. */
+  private steerHoldLimitMs: number | undefined
+  /** Replaces whether a steer waits for the model's first output (`waitsForOutput`); tests of other hold rules turn it off. */
+  private steerWaitsForOutput: boolean | undefined
   /** Each thread's running `/compact`, so a Stop can end it (`stopCompaction`). */
   private readonly compactions = new Map<string, AbortController>()
   /** Running compactions whose result was taken: a Stop or Send now comes too late for them. */
@@ -18691,6 +18695,7 @@ export class OrchestratorService extends EventEmitter {
       const acceptTakenDrains = (): void => {
         for (const [token, entry] of takenDrains) {
           acceptedDrains.add(token)
+          hold.accepted(token)
           botSteersRead(entry.entries)
         }
         takenDrains.clear()
@@ -18710,6 +18715,8 @@ export class OrchestratorService extends EventEmitter {
         // A question Mousse itself asks (`question_ask`, an approval) is answered by the steer, as a provider's is: while one
         // waits, Mousse's own calls that ask the person do not hold.
         foreground: (waiting) => assembler.foregroundTools(waiting, this.mousseCallsAskingPerson(session.threadId)),
+        openCalls: (waiting) => assembler.openCalls(waiting, this.mousseCallsAskingPerson(session.threadId)),
+        callLabel: (callId) => assembler.callLabel(callId),
         // Such a question, asked by one of the turn's own calls, means the turn waits for a person, as a provider's own
         // does: the steer goes in and answers it, and neither the window nor strict release keeps it back. A question a
         // subagent's call asks does not: the steer never answers it.
@@ -18718,6 +18725,8 @@ export class OrchestratorService extends EventEmitter {
           return asksPerson !== undefined && assembler.ownCallMayAsk(asksPerson)
         },
         settleMs: this.steerSettleMs ?? release.settleMs,
+        ...(this.steerHoldLimitMs !== undefined ? { holdLimitMs: this.steerHoldLimitMs } : {}),
+        ...(this.steerWaitsForOutput !== undefined ? { waitsForOutput: this.steerWaitsForOutput } : {}),
         // A bot's note waits for a compaction only so long: one whose end is never reported never holds it to the end.
         ...(opts?.bot?.steer ? { compactionLimitMs: BOT_COMPACTION_HOLD_MS } : {})
       })
@@ -18755,7 +18764,7 @@ export class OrchestratorService extends EventEmitter {
         const own = this.peekSteerForSession(session, turn, hold.holdGeneration !== undefined)
         const notices = new Set((turn.carriedSteers ?? []).map((entry) => entry.text.trim()))
         const entries = [
-          ...external.map((entry, index) => ({ entry, key: entry.itemId ?? `remote:${index}:${entry.text.trim()}` })),
+          ...external.map((entry, index) => ({ entry, key: entry.itemId ?? steerKeys.get(entry) ?? `remote:${index}:${entry.text.trim()}` })),
           ...own.map((entry) => ({ entry, key: keyOf(entry) }))
         ].filter(({ entry }) => entry.text.trim())
         pendingEntries = entries.map(({ entry }) => entry)
@@ -18770,7 +18779,7 @@ export class OrchestratorService extends EventEmitter {
        * The decision for what is pending now. While it is `hold`, windows show what the steer waits for; a Send now
        * request for the hold (a queue item's `steerNow`, or one made in this process) forces it once.
        */
-      const decideSteer = (): { delivery: SteerDelivery; holdGeneration?: number; forced: boolean } | undefined => {
+      const decideSteer = (): { delivery: SteerDelivery; holdGeneration?: number; forced: boolean; forcedBy?: 'send_now' | 'limit' } | undefined => {
         const facts = pendingFacts()
         if (!facts) {
           hold.clear()
@@ -18783,7 +18792,8 @@ export class OrchestratorService extends EventEmitter {
           // a tool is never forced (§2.2), so a click on it would do nothing.
           if (decision.delivery === 'hold') {
             const shown = hold.hold(facts, decision.tools, engineRunId)
-            this.setHeldSteer(session.threadId, facts.person ? shown : undefined)
+            // A steer that waits only for the model's first words is not shown as waiting: nothing runs to stop.
+            this.setHeldSteer(session.threadId, facts.person && !decision.quietOnly ? shown : undefined)
             // What the agent writes while the steer waits reads above it: the Steer block stays after the newest row,
             // so it sits where the steer went in once it does.
             this.keepHeldEchoesLast(session, pendingEntries)
@@ -18794,7 +18804,7 @@ export class OrchestratorService extends EventEmitter {
           if (settled.applied.length) decision = hold.decide(facts)!
         }
         if (decision.delivery !== 'hold') this.setHeldSteer(session.threadId, undefined)
-        return { delivery: decision.delivery, forced: decision.forced, ...(decision.holdGeneration !== undefined ? { holdGeneration: decision.holdGeneration } : {}) }
+        return { delivery: decision.delivery, forced: decision.forced, ...(decision.forcedBy ? { forcedBy: decision.forcedBy } : {}), ...(decision.holdGeneration !== undefined ? { holdGeneration: decision.holdGeneration } : {}) }
       }
       // The turn's own thread and async context, whichever context the runtime calls from (`inTurn`). A late call,
       // made while a newer turn runs in the thread, would land in that turn's rows: it is dropped.
@@ -18836,6 +18846,8 @@ export class OrchestratorService extends EventEmitter {
           // After the assembler: the call's row is open (or closed) when the window restarts. Only the turn's own calls
           // restart it (§2.3): a subagent's or a background call's events say nothing about the turn's next tool.
           if (assembler.ownsForegroundCall(event.callId)) hold.toolEvent()
+          // The model's own call that holds nothing (a wait, a native subagent): it is writing.
+          else if (event.phase === 'start' && !event.parentCallId) hold.otherCall()
         },
         toolAwaiting: (callId, waiting) => {
           if (waiting) awaitingPerson.add(callId)
@@ -18957,11 +18969,14 @@ export class OrchestratorService extends EventEmitter {
             drained.delete(token)
             takenDrains.delete(token)
             acceptedDrains.add(token)
+            hold.accepted(token)
+          hold.accepted(token)
             botSteersRead(entry!.entries)
           } else if (opts?.bot?.steer) {
             // Without a token every drained item is accepted: a bot turn's too.
             for (const [drainToken, held] of drained) {
               acceptedDrains.add(drainToken)
+              hold.accepted(drainToken)
               botSteersRead(held.entries)
             }
             drained.clear()
@@ -19005,14 +19020,20 @@ export class OrchestratorService extends EventEmitter {
       const turnSink = Object.fromEntries(Object.entries(sinkCalls).map(([key, call]) => [key, typeof call === 'function'
         ? (...args: unknown[]): unknown => { watched.progress(); return (call as (...params: unknown[]) => unknown)(...args) }
         : call])) as unknown as TurnSink
-      const drainEntry = (drainOpts?: { expect?: SteerDelivery | SteerDelivery[] }): { text: string; token: string; cut: boolean; forced?: boolean; images?: ChatImageAttachment[] } | undefined => {
+      /** Drains that cut in, with what forced them, for the note at their dispatch (`TurnControl.steerNote`). */
+      const cutDrains = new Map<string, 'send_now' | 'limit' | undefined>()
+      const drainEntry = (drainOpts?: { expect?: SteerDelivery | SteerDelivery[] }): { text: string; token: string; cut: boolean; forced?: boolean; images?: ChatImageAttachment[]; note?: string } | undefined => {
         // An adapter on the hold takes only what it can deliver now: nothing while a steer is held.
         let forced = false
+        let forcedBy: 'send_now' | 'limit' | undefined
+        let cutting = false
         if (drainOpts?.expect !== undefined) {
           const decision = decideSteer()
           const expected = Array.isArray(drainOpts.expect) ? drainOpts.expect : [drainOpts.expect]
           if (!decision || !expected.includes(decision.delivery)) return undefined
           forced = decision.forced
+          forcedBy = decision.forcedBy
+          cutting = decision.delivery === 'cut'
         }
         // A remote turn's steers, then the thread's own (and the durable queue's).
         const raw = opts?.externalDrainSteer?.()
@@ -19033,13 +19054,25 @@ export class OrchestratorService extends EventEmitter {
         // A held batch goes in here: its Steer block moves after what the agent wrote while it waited (since the last poll).
         if (hold.holdGeneration !== undefined) this.keepHeldEchoesLast(session, entries)
         // The hold is over; the same steers handed back resume it in the same generation.
-        hold.drained(token, forced)
+        // The same keys the peek gives each entry (`pendingFacts`), so a hand-back finds its deadline and force again.
+        // Each external entry keeps the key it was held under: handed back, it is one of the turn's own (`keyOf`).
+        const externalKeys = external.map((entry, index) => {
+          const key = entry.itemId ?? steerKeys.get(entry) ?? `remote:${index}:${entry.text.trim()}`
+          if (!entry.itemId) steerKeys.set(entry, key)
+          return key
+        })
+        hold.drained(token, forced, [...externalKeys, ...(own?.entries ?? []).filter((steer) => steer.text.trim()).map(keyOf)], forcedBy)
         this.setHeldSteer(session.threadId, undefined)
         // The images go with the text: a steer sent with a screenshot reaches the model with it.
         const images = steerImages(entries)
         const rawText = entries.map((steer) => steer.text.trim()).join('\n').trim()
-        const text = entries.some((steer) => steer.spoken) ? withSpokenSteerPreamble(rawText) : rawText
-        return { text, token, cut, ...(forced ? { forced: true } : {}), ...(images.length ? { images } : {}) }
+        // A cut that may end one of the turn's calls says so to the model, which would otherwise read the runtime's
+        // "the user doesn't want…" as a refusal. Only the model reads it: the saved message keeps the user's words.
+        if (cutting) cutDrains.set(token, forcedBy)
+        const note = cutting ? steerCutNote(hold.openCalls(), forcedBy) : undefined
+        const spokenText = entries.some((steer) => steer.spoken) ? withSpokenSteerPreamble(rawText) : rawText
+        const text = note ? `${spokenText}\n\n${note}` : spokenText
+        return { text, token, cut, ...(note ? { note } : {}), ...(forced ? { forced: true } : {}), ...(images.length ? { images } : {}) }
       }
       // A late drain would take the newer turn's steers into this one: dropped, as a late sink call is.
       const turnControl = this.inTurn<TurnControl>(session, turn, turnId, 'control', {
@@ -19052,7 +19085,8 @@ export class OrchestratorService extends EventEmitter {
             const decision = decideSteer()
             return decision ? { delivery: decision.delivery, ...(decision.holdGeneration !== undefined ? { holdGeneration: decision.holdGeneration } : {}) } : undefined
           },
-          mayCut: (token: string) => hold.mayCut(token)
+          mayCut: (token: string) => hold.mayCut(token),
+          steerNote: (token: string) => (cutDrains.has(token) ? steerCutNote(hold.openCalls(), cutDrains.get(token)) : undefined)
         } : {}),
         // Only a note that the provider has the text: the drain is kept, whole, until `steerAccepted` saves it or
         // `returnSteer` hands it back.

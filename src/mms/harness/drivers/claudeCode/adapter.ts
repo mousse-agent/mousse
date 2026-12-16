@@ -266,6 +266,7 @@ export class ClaudeSubscriptionAdapter implements ProviderAdapter {
       // The hold: nothing is drained while a foreground tool is announced or running (docs/design/steer-and-interruptions.md §2.4).
       ...(ctl.peekSteer ? { peekSteer: () => ctl.peekSteer!() } : {}),
       ...(ctl.mayCut ? { mayCut: (token: string) => ctl.mayCut!(token) } : {}),
+      ...(ctl.steerNote ? { steerNote: (token: string) => ctl.steerNote!(token) } : {}),
       onToolAwaiting: (callId, waiting) => sink.toolAwaiting?.(callId, waiting),
       returnSteer: (text, token) => ctl.returnSteer?.(text, token),
       steerTaken: (token) => ctl.steerTaken?.(token),

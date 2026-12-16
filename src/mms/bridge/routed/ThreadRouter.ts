@@ -181,6 +181,7 @@ export class ThreadRouter implements ThreadRouterPort {
       onGit: (node, data) => this.gitProgress(data),
       onMetadata: (node, thread) => this.lists?.applyMetadata(node, thread),
       listed: (qualified) => this.lists?.row(qualified) as Record<string, unknown> | undefined,
+      reachable: (node) => this.client.reachable(node),
       computer: (node) => this.computer(node)
     })
     this.terminals = new AttachedTerminals({ services, hub: options.hub, client: this.client })
