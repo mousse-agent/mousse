@@ -75,6 +75,19 @@ export function EngineAccountPhonesGroup({ status, read }: { status: NetEngineSt
     })
   }, [account])
   /** A level change: the control moves at once; a refusal puts the level back, with the daemon's words. */
+  /** Phones being unblocked from here (a second click waits for the first). */
+  const [unblocking, setUnblocking] = useState<ReadonlySet<string>>(new Set())
+  /** Unblock: the phone waits for Allow again, and its card comes on its own (`AccountAllowHost`). */
+  const unblock = async (phone: NetEngineAccountPhone) => {
+    if (unblocking.has(phone.id)) return
+    setUnblocking((now) => new Set(now).add(phone.id))
+    await call('netEngine.account.unblock', { id: phone.id })
+    setUnblocking((now) => {
+      const next = new Set(now)
+      next.delete(phone.id)
+      return next
+    })
+  }
   const setLevel = async (phone: NetEngineAccountPhone, level: Level) => {
     setPending((now) => ({ ...now, [phone.id]: level }))
     await call('netEngine.account.setLevel', { id: phone.id, access: { ...accessPreset(level).fields } }, (text) =>
@@ -88,7 +101,11 @@ export function EngineAccountPhonesGroup({ status, read }: { status: NetEngineSt
     })
   }
   const call = async (
-    method: 'netEngine.account.reopen' | 'netEngine.account.autoAllow' | 'netEngine.account.setLevel',
+    method:
+      | 'netEngine.account.reopen'
+      | 'netEngine.account.autoAllow'
+      | 'netEngine.account.setLevel'
+      | 'netEngine.account.unblock',
     params: Record<string, unknown>,
     fail: (text: string) => void = setError
   ) => {
@@ -131,7 +148,17 @@ export function EngineAccountPhonesGroup({ status, read }: { status: NetEngineSt
             description={phoneLine(phone, now, !!account.autoAllow) || undefined}
             control={
               // A blocked phone has neither Allow… nor a level here, whatever else its row still says.
-              phone.blocked ? undefined : phone.waiting ? (
+              phone.blocked ? (
+                <button
+                  type="button"
+                  className="settings-btn"
+                  disabled={busy || unblocking.has(phone.id)}
+                  title="It can ask again: its Allow card comes back"
+                  onClick={() => void unblock(phone)}
+                >
+                  {unblocking.has(phone.id) ? 'Unblocking…' : 'Unblock'}
+                </button>
+              ) : phone.waiting ? (
                 <button
                   type="button"
                   className="settings-btn"

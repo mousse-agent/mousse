@@ -39,6 +39,13 @@ export const accountReservation = (identity: string): string => `account:${ident
 export const MANAGED_BY_ACCOUNT_TEXT =
   'This phone is on your Mousse ID account. Remove it from your account in the dashboard.'
 
+/** What `account.unblock` fails with, in plain words. */
+const UNBLOCK_TEXT: Record<string, string> = {
+  bad_request: "That phone couldn't be unblocked. Try again.",
+  store_failed: "Unblocked, but this computer couldn't save it. It may be blocked again after a restart.",
+  account_off: 'Phones on your Mousse ID account are off on this computer.'
+}
+
 /** What the helper's account answers fail with, in plain words. */
 const ANSWER_TEXT: Record<string, string> = {
   stale: 'This phone signed in again. Answer its newer request.',
@@ -147,6 +154,8 @@ export class EngineAccount {
   private autoAllow?: string | null
   /** Answers on their way, by request: a second window's answer is refused. */
   private answering = new Set<string>()
+  /** Phones being unblocked now, by identity. */
+  private unblocking = new Set<string>()
   /** Requests `approval.ended` closed in this helper's run: a start's stale pending list never shows them again. */
   private ended = new Set<string>()
   /** A start's cards of waiting phones are still owed: shown by the first `account.pending` read that succeeds. */
@@ -243,6 +252,34 @@ export class EngineAccount {
   /** Whether `identity` holds a grant from the account (an allowed phone), as the last read said. */
   isAccountGrant(identity: string): boolean {
     return this.roles.has(identity) || this.roles.has(identity.toLowerCase())
+  }
+
+  /**
+   * Unblock on a blocked phone's row (`account.unblock {identity}`, mousse-net 8b5b93a): the helper lifts this
+   * computer's block, and a phone on the account waits for Allow again at once (its new card comes as an `approval`
+   * event). The account is read again before this resolves, so the row says Waiting for Allow, not Blocked. A second
+   * Unblock for the same phone while one runs is refused here.
+   */
+  async unblock(identity: string): Promise<void> {
+    const helper = this.require()
+    if (this.unblocking.has(identity))
+      throw new NetError('bad_request', 'Unblocking already.', { details: { reason: 'answered' } })
+    this.unblocking.add(identity)
+    try {
+      try {
+        await helper.request('account.unblock', { identity })
+      } catch (error) {
+        const code = helperCode(error)
+        const words = code ? UNBLOCK_TEXT[code] : undefined
+        // Lifted but not saved: the row shows what the helper says now.
+        if (code === 'store_failed') await this.refresh()
+        if (!words) throw error instanceof NetError ? error : new NetError('internal', "That didn't go through.")
+        throw new NetError(code === 'store_failed' ? 'internal' : 'bad_request', words, { details: { reason: code } })
+      }
+      await this.refresh()
+    } finally {
+      this.unblocking.delete(identity)
+    }
   }
 
   /** Allow… on a waiting phone's row: its card shows again. */

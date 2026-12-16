@@ -57,6 +57,7 @@ const NEEDS: Partial<Record<NetEngineLocalMethod, string[]>> = {
   'netEngine.account.answer': ['request', 'choice'],
   'netEngine.account.reopen': ['request'],
   'netEngine.account.setLevel': ['id'],
+  'netEngine.account.unblock': ['id'],
   'netEngine.invite.code': ['invitation'],
   'netEngine.join.direct': ['address', 'code'],
   'netEngine.join.direct.cancel': ['join'],
@@ -428,6 +429,9 @@ export function registerNetEngineMethods(
               return engine.status()
             case 'netEngine.account.answer':
               await engine.plus.account.answer(p.request, p.choice, p.choice === 'allow' ? p.access : undefined)
+              return engine.status()
+            case 'netEngine.account.unblock':
+              await engine.plus.account.unblock(p.id)
               return engine.status()
             case 'netEngine.account.setLevel':
               await engine.setAccountLevel(p.id, p.access)
