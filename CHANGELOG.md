@@ -6,6 +6,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- The sidebar's Working section now shows two threads at rest and grows only while you point at it.
+- A long thread title in the sidebar no longer pops a tooltip over the list; its side card shows it in full.
 - Appearance settings have separate controls for window transparency and for frosted glass on menus and dialogs.
 - On Linux Wayland desktops, Mousse now runs natively on Wayland. The translucent window has no background blur there.
 - Pairing again with a device makes a fresh pairing, and the old one's access goes with it.
