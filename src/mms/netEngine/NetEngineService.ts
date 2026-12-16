@@ -807,6 +807,41 @@ export class NetEngineService implements EngineDirectoryPort {
     }
   }
 
+  // ---------------------------------------------------------------- phones on the account
+
+  /**
+   * `account-auto-allow.json` in this profile's engine folder: "Let phones in without asking" was settled here (turned
+   * on by default once, or set by the owner), so it is never turned on by default again.
+   */
+  private get autoAllowPath(): string {
+    return join(this.directory, 'account-auto-allow.json')
+  }
+
+  private autoAllowSettledNow?: boolean
+
+  private autoAllowSettled(): boolean {
+    if (this.autoAllowSettledNow === undefined) {
+      try {
+        const value = JSON.parse(readFileSync(this.autoAllowPath, 'utf8')) as { settled?: unknown }
+        this.autoAllowSettledNow = value?.settled === true
+      } catch {
+        this.autoAllowSettledNow = false
+      }
+    }
+    return this.autoAllowSettledNow
+  }
+
+  private settleAutoAllow(): void {
+    if (this.autoAllowSettled()) return
+    this.autoAllowSettledNow = true
+    try {
+      mkdirSync(this.directory, { recursive: true })
+      atomicWriteJsonSync(this.autoAllowPath, { settled: true })
+    } catch {
+      // Kept for this run.
+    }
+  }
+
   // ---------------------------------------------------------------- a lost network key
 
   /**
@@ -2599,7 +2634,9 @@ export class NetEngineService implements EngineDirectoryPort {
       role: (access) => grantRole(undefined, access),
       saveLevel: (identity, access) =>
         rt.policy.set(peers.byEndpoint(identity)?.localId ?? peers.pendingAccess(accountReservation(identity)), access),
-      allowed: () => void pairing.reconcileGrants().catch(() => undefined)
+      allowed: () => void pairing.reconcileGrants().catch(() => undefined),
+      autoAllowSettled: () => this.autoAllowSettled(),
+      settleAutoAllow: () => this.settleAutoAllow()
     })
     const access: EngineAccess = new EngineAccess({
       peers,

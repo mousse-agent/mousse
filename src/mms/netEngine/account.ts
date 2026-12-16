@@ -1,5 +1,5 @@
 import { NetError } from '../../shared/net'
-import type { AccessPresetFields } from '../../shared/net/accessPresets'
+import { accessPreset, type AccessPresetFields } from '../../shared/net/accessPresets'
 import type {
   EngineFeature,
   NetEngineAccount,
@@ -79,7 +79,20 @@ export interface AccountPort {
   saveLevel(identity: string, access: AccessPresetFields): void
   /** A phone was let in: its row is written. */
   allowed(): void
+  /**
+   * Whether "Let phones in without asking" was settled on this computer: turned on by default once, or set by the
+   * owner. Until it is, the first active account turns it on at Full control. Absent: never turned on by default.
+   */
+  autoAllowSettled?(): boolean
+  /** Records that the setting is settled, so an owner's Off stays off. */
+  settleAutoAllow?(): void
 }
+
+/**
+ * The level "Let phones on my Mousse ID account in without asking" starts at: a phone signed in to the same account
+ * gets full access on every computer with no second prompt there (owner, 2026-12-16), as account trust §1 first said.
+ */
+export const DEFAULT_AUTO_ALLOW: AccessPresetFields = { ...accessPreset('full').fields }
 
 const text = (value: unknown): string => (typeof value === 'string' ? value : '')
 
@@ -300,6 +313,8 @@ export class EngineAccount {
     try {
       const reply = await helper.request('account.auto_allow', { role })
       this.autoAllow = typeof reply.autoAllow === 'string' ? reply.autoAllow : null
+      // The owner's own choice: never turned on by default after it.
+      this.port?.settleAutoAllow?.()
     } catch (error) {
       // Account access is off here: no setting to show.
       if (helperCode(error) === 'account_off') this.autoAllow = undefined
@@ -425,6 +440,10 @@ export class EngineAccount {
     const grants = await optional('grants.list')
     if (this.helper !== helper) return
     this.autoAllow = 'autoAllow' in status ? (typeof status.autoAllow === 'string' ? status.autoAllow : null) : undefined
+    if (reading && state === 'active' && (await this.defaultAutoAllow(helper))) {
+      // Turned on just now: the phones it let in are read as allowed, never told as waiting.
+      return this.readOnce(helper)
+    }
     if (pending) {
       this.waiting = (Array.isArray(pending.pending) ? pending.pending : []).flatMap((item) => cardOf(item) ?? [])
       // A start shows the card of every phone still waiting, "Not now" ones included (§8.2), once a pending read
@@ -443,6 +462,31 @@ export class EngineAccount {
     }
     this.apply(state, clientsOf(devices))
     this.retryLater(helper, failed)
+  }
+
+  /**
+   * "Let phones in without asking" starts on, at Full control: the first time this computer's account is active and
+   * the setting was never settled here, it is turned on, so a phone signed in to the same account gets in with no
+   * card. An owner who turns it off later keeps it off. Says whether it was turned on now; a failure is tried again
+   * at the next read.
+   */
+  private async defaultAutoAllow(helper: EngineHelper): Promise<boolean> {
+    const port = this.port
+    // A helper that does not say the setting has none to turn on.
+    if (!port?.autoAllowSettled || this.autoAllow === undefined || port.autoAllowSettled()) return false
+    if (this.autoAllow !== null) {
+      // On already (set by the owner before): it stands.
+      port.settleAutoAllow?.()
+      return false
+    }
+    try {
+      const reply = await helper.request('account.auto_allow', { role: port.role(DEFAULT_AUTO_ALLOW) })
+      port.settleAutoAllow?.()
+      this.autoAllow = typeof reply.autoAllow === 'string' ? reply.autoAllow : null
+      return this.helper === helper
+    } catch {
+      return false
+    }
   }
 
   /** After a read with a failed part: read again `plusReadRetryMs` later, at most `plusReadTries` times in a row. */

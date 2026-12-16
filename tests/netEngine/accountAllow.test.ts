@@ -305,6 +305,87 @@ describe('auto-allow', () => {
   })
 })
 
+describe('auto-allow starts on at Full control (owner, 2026-12-16)', () => {
+  /**
+   * A helper that keeps the setting as the real one does: on, the waiting phone holds a grant with its role; off, it
+   * waits. `settled` is the daemon's record that the setting was settled on this computer.
+   */
+  async function start(options: { settled?: boolean; autoAllow?: string | null; state?: string; fail?: number } = {}) {
+    let autoAllow = options.autoAllow ?? null
+    let failures = options.fail ?? 0
+    let settled = options.settled ?? false
+    const h = helper({
+      'account.status': () => ({ ...ACTIVE, state: options.state ?? 'active', autoAllow }),
+      'account.devices': { members: [MEMBER] },
+      'account.pending': () => ({ pending: autoAllow ? [] : [CARD] }),
+      'grants.list': () => ({ grants: autoAllow ? [{ source: 'account', identity: ID, role: autoAllow }] : [] }),
+      'account.auto_allow': (fields) => {
+        if (failures-- > 0) return helperError('store_failed')
+        autoAllow = (fields.role as string | null) ?? null
+        return { autoAllow }
+      }
+    })
+    const port: AccountPort = {
+      role: (access) => roleForLevel({ ...(access ?? accessPreset('work').fields), blocked: false }),
+      saveLevel: () => undefined,
+      allowed: () => undefined,
+      autoAllowSettled: () => settled,
+      settleAutoAllow: () => {
+        settled = true
+      }
+    }
+    const account = new EngineAccount(() => undefined)
+    account.connect(port)
+    account.attach(h.stub)
+    await settle()
+    return { account, h, settled: () => settled }
+  }
+
+  it('turns on at Full control the first time the account is active, so the phone is in with no card', async () => {
+    const { account, h, settled } = await start()
+    expect(h.sent('account.auto_allow')).toEqual([{ role: 'owner' }])
+    expect(settled()).toBe(true)
+    expect(account.view().account?.autoAllow).toBe('owner')
+    expect(account.view().account?.phones[0]).toMatchObject({ id: ID, level: 'full' })
+    expect(account.view().account?.phones[0]).not.toHaveProperty('waiting')
+    expect(account.approvals()).toEqual([])
+  })
+
+  it('stays off once the owner turned it off, across a new helper', async () => {
+    const first = await start()
+    await first.account.setAutoAllow(null)
+    expect(first.settled()).toBe(true)
+    const again = await start({ settled: true })
+    expect(again.h.sent('account.auto_allow')).toEqual([])
+    expect(again.account.view().account?.phones[0]).toMatchObject({ waiting: REQUEST })
+  })
+
+  it('an owner who turns it on at another level keeps that level', async () => {
+    const { h, settled } = await start({ autoAllow: 'work' })
+    expect(h.sent('account.auto_allow')).toEqual([])
+    expect(settled()).toBe(true)
+  })
+
+  it('a default the helper could not save is tried again at the next read, and not recorded meanwhile', async () => {
+    const { account, h, settled } = await start({ fail: 1 })
+    expect(settled()).toBe(false)
+    expect(account.view().account?.autoAllow).toBeNull()
+    h.emit({ ev: 'account' })
+    await settle()
+    expect(h.sent('account.auto_allow')).toEqual([{ role: 'owner' }, { role: 'owner' }])
+    expect(settled()).toBe(true)
+    expect(account.view().account?.autoAllow).toBe('owner')
+  })
+
+  it('waits for an active account: off or stale, nothing is turned on', async () => {
+    for (const state of ['off', 'stale']) {
+      const { h, settled } = await start({ state })
+      expect(h.sent('account.auto_allow')).toEqual([])
+      expect(settled()).toBe(false)
+    }
+  })
+})
+
 describe('the registered handlers', () => {
   it('netEngine.account.answer needs a choice, and access with allow', async () => {
     const methods = new Map<string, { validate: (p: unknown) => unknown; handle: (...args: unknown[]) => Promise<unknown> }>()
