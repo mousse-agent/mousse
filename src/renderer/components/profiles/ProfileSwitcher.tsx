@@ -374,6 +374,8 @@ export function ProfileSwitcher({ onSwitched, variant = 'sidebar' }: ProfileSwit
       {plusLinked && <>
         <strong>{accountName}</strong>
         <span>{plusPlan ? `Mousse ID · ${plusPlan}` : 'Mousse ID'}</span>
+        {/* Plus names the email only on a browser sign-in; an older sign-in on this computer never saved it. */}
+        {!plusAccount.plus?.linkedAccount && <span id="profile-account-hint" className="profile-account-hint">Sign out and sign in again to show your email.</span>}
       </>}
     </div>
     {!plusLinked && (
@@ -390,7 +392,8 @@ export function ProfileSwitcher({ onSwitched, variant = 'sidebar' }: ProfileSwit
       <Settings size={16} /><span>Account settings</span>
     </button>
     {plusLinked && (
-      <button className="profile-menu-row" type="button" role="menuitem" onClick={() => void plusSignOut()}>
+      <button className="profile-menu-row" type="button" role="menuitem" onClick={() => void plusSignOut()}
+        aria-describedby={plusAccount.plus?.linkedAccount ? undefined : 'profile-account-hint'}>
         <Logout size={16} /><span>Sign out</span>
       </button>
     )}
