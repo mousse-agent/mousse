@@ -2956,13 +2956,14 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
                 {...(composerHasContent ? { onSkipAndSend: () => {
                   // Skipping is the card's own answer: the questions are dismissed, then the message goes as usual. A
                   // message alone never answers them.
+                  // A dismissal that does not reach the service keeps the card and the message: the message would only
+                  // wait behind questions the card no longer shows.
                   void Promise.resolve()
                     .then(() => window.mousse.orchestrator.dismissQuestions(questionsSnapshot.requestId, questionAnswerThreadId(questionsSnapshot, activeThreadId)))
-                    .catch(() => undefined)
                     .then(() => {
                       setPendingQuestions((current) => (current?.requestId === questionsSnapshot.requestId ? null : current))
                       return handleSend(undefined, { skipQuestions: true })
-                    })
+                    }, (error: unknown) => setSendError(readableError(error, "Couldn't skip the questions. Try again.")))
                 } } : {})}
               />
             )}

@@ -196,4 +196,16 @@ describe('answering the agent\'s question with a screenshot from the composer', 
     expect(orchestrator.sendToThread).toHaveBeenCalledTimes(1)
     expect(JSON.stringify(orchestrator.sendToThread.mock.calls[0])).toContain(PNG)
   })
+
+  it('a skip whose dismissal fails keeps the card and sends nothing', async () => {
+    orchestrator.dismissQuestions = vi.fn(async () => { throw new Error('Mousse is not answering.') })
+    await mount()
+    await ask([screenQuestion])
+    await attachScreenshot()
+
+    await click(button('Skip questions and send')!)
+
+    expect(orchestrator.sendToThread).not.toHaveBeenCalled()
+    expect(button('Skip questions and send')).toBeDefined()
+  })
 })
