@@ -96,8 +96,8 @@ export type AgentActivityItem = ActivityBase &
         description?: string
         /** The phases the script declared, in order. */
         phases?: string[]
-        /** The run's id (`wf_…`). */
-        runId?: string
+        /** The runtime's id of the run (`wf_…`); `runId` is the Mousse run the call was made in. */
+        workflowRunId?: string
         /** The runtime's task id for the run, which its background roster and its end name. */
         nativeId?: string
         /** The folder the run writes its journal and its agents' logs to. */

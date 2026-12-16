@@ -105,7 +105,7 @@ export function WorkflowNode({ run, threadId, inheritedProvider, now }: Workflow
     setOpen(true)
     const node = nodeRef.current
     if (node) {
-      node.scrollIntoView({ block: 'nearest', behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' })
+      node.scrollIntoView?.({ block: 'nearest', behavior: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' })
       node.focus({ preventScroll: true })
     }
     useAgentWorkflowViewStore.getState().taken(reveal)

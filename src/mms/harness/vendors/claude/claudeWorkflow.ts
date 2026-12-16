@@ -121,7 +121,7 @@ function textLine(text: string | undefined, label: string): string | undefined {
 export function claudeWorkflowLaunch(toolUseResult: unknown, resultText: string | undefined): ClaudeWorkflowLaunch {
   const result = toolUseResult && typeof toolUseResult === 'object' && !Array.isArray(toolUseResult) ? (toolUseResult as Record<string, unknown>) : {}
   const runId = str(result.runId) ?? textLine(resultText, 'Run ID')
-  const taskId = str(result.taskId) ?? textLine(resultText, 'Task ID')
+  const taskId = str(result.taskId) ?? resultText?.match(/\bTask ID:[ \t]*([A-Za-z0-9_-]+)/)?.[1]
   const dir = str(result.transcriptDir) ?? textLine(resultText, 'Transcript dir')
   const name = oneLine(str(result.workflowName), NAME_CHARS)
   const description = oneLine(str(result.summary) ?? textLine(resultText, 'Summary'), DESCRIPTION_CHARS)

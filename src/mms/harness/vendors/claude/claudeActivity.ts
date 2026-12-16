@@ -473,7 +473,7 @@ export function claudeActivityComplete(
           kind: 'agent_workflow',
           ...(launch.name ? { name: launch.name } : {}),
           ...(launch.description ? { description: launch.description } : {}),
-          ...(launch.runId ? { runId: launch.runId } : {}),
+          ...(launch.runId ? { workflowRunId: launch.runId } : {}),
           ...(launch.taskId ? { nativeId: launch.taskId } : {}),
           ...(launch.dir ? { dir: launch.dir } : {}),
           ...status
