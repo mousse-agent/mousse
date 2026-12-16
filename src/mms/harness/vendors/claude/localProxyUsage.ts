@@ -188,6 +188,11 @@ export interface ProxyAccount {
   state: 'active' | 'disabled' | 'api_key'
   /** The proxy lists it as a Claude subscription sign-in (an OAuth seat), not only as not an API key. */
   oauth?: true
+  /**
+   * The proxy marks this sign-in as failing (`status: "error"`, e.g. a refresh that got
+   * `invalid_grant`): its message, or a generic one. Its last limits are stale and not shown.
+   */
+  failure?: string
   /** The limits Claude sent on the last reply this sign-in served through the proxy, when the proxy lists them. */
   observed?: ObservedLimits
 }
@@ -406,14 +411,22 @@ export function proxyAccounts(value: unknown, vendor: ProxyVendor): ProxyAccount
     const label = [item.email, item.label, item.account].find((entry): entry is string => typeof entry === 'string' && entry.trim().length > 0 && entry.length <= 128)
     const kind = [item.account_type, item.auth_type, item.accountType].find((entry): entry is string => typeof entry === 'string') ?? ''
     const state = item.disabled === true || item.status === 'disabled' ? 'disabled' : /api[_-]?key/i.test(kind) ? 'api_key' : 'active'
-    const observed = vendor.observed ? observedLimits(item.quota) : undefined
+    const failure = state === 'active' && item.status === 'error' ? failureText(item.status_message) : undefined
+    const observed = vendor.observed && !failure ? observedLimits(item.quota) : undefined
     const oauth = state === 'active' && OAUTH_SEAT.test(kind.trim())
     const workspace = isRecord(item.id_token) ? item.id_token.chatgpt_account_id : undefined
     const accountId = typeof workspace === 'string' && ACCOUNT_ID.test(workspace.trim()) ? workspace.trim() : undefined
-    accounts.push({ id: ownId, authIndex, state, ...(oauth ? { oauth: true as const } : {}), ...(label ? { label: label.trim() } : {}), ...(accountId ? { accountId } : {}), ...(observed ? { observed } : {}) })
+    accounts.push({ id: ownId, authIndex, state, ...(oauth ? { oauth: true as const } : {}), ...(label ? { label: label.trim() } : {}), ...(accountId ? { accountId } : {}), ...(failure ? { failure } : {}), ...(observed ? { observed } : {}) })
     if (accounts.length >= MAX_ACCOUNTS) break
   }
   return accounts
+}
+
+/** A short, single-line form of the proxy's message for a failing sign-in. */
+function failureText(message: unknown): string {
+  const text = typeof message === 'string' ? message.replace(/\s+/g, ' ').trim() : ''
+  if (!text) return 'Sign-in failed in proxy'
+  return text.length > 80 ? `${text.slice(0, 79)}…` : text
 }
 
 /** An upstream answer: its status, its body, and on a 429 how long it asked to wait when it said. */
@@ -480,6 +493,7 @@ export function proxyClaudeAccount(account: ProxyAccount, index: number, upstrea
   const group = { id: account.id, label: account.label ?? `Account ${index + 1}` }
   if (account.state === 'disabled') return { ...group, windows: [], problem: 'Disabled in proxy' }
   if (account.state === 'api_key') return { ...group, windows: [], problem: 'API key · no plan limits' }
+  if (account.failure) return { ...group, windows: [], problem: account.failure }
   if (!upstream) return { ...group, windows: [], problem: 'Not reachable' }
   if (upstream.status === 401 || upstream.status === 403) return { ...group, windows: [], problem: 'Sign-in expired' }
   if (upstream.status === 429) return { ...group, windows: [], problem: 'Rate limited' }
@@ -726,7 +740,9 @@ async function readProxyAccount(reading: ProxyReading, account: ProxyAccount, in
   const { now, vendor } = reading
   const group = (upstream: { status: number; body: unknown } | undefined) => proxyClaudeAccount(account, index, upstream, vendor)
   // A disabled sign-in or an API key has no plan limits to read: it is listed, not asked.
-  if (account.state !== 'active') return group(undefined)
+  // A sign-in the proxy marks as failing is not asked either: its token cannot read usage, and any
+  // limits known for it are stale (often reported full) and would distort the totals.
+  if (account.state !== 'active' || account.failure) return group(undefined)
   const listedAt = account.observed?.at
   const observed = account.observed ? observedClaudeLimits(account.observed, now) : undefined
   // A listing stamped well ahead of this computer's clock has an age no one can tell: not recent.
