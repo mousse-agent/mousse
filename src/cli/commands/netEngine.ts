@@ -18,6 +18,7 @@ import {
   type NetEngineStatus
 } from '../../shared/netEngine/local'
 import { NET_ENGINE_HELP } from '../help'
+import { maskEmail } from '../../shared/maskEmail'
 
 /** What a `net-engine` command line asks for, checked before anything connects. */
 export type NetEngineCliRequest =
@@ -309,13 +310,16 @@ export function terminalQr(text: string): string {
 
 /**
  * The status as the CLI prints it. A sign-in page's fragment holds the secret that approves the sign-in (`#v=`),
- * so it never reaches a terminal or a log.
+ * so it never reaches a terminal or a log; nor does the account email whole.
  */
 async function status(client: NetEngineCliClient): Promise<NetEngineStatus> {
   const value = await client.request<NetEngineStatus>(NET_ENGINE_CLI_METHODS.status)
-  const link = value.plus?.link
-  if (!link?.browserUrl) return value
-  return { ...value, plus: { ...value.plus!, link: { ...link, browserUrl: link.browserUrl.split('#')[0]! } } }
+  if (!value.plus) return value
+  const plus = { ...value.plus }
+  // The account email is masked (`al•••@g•••.com`): a terminal or a pasted log never holds it whole.
+  if (plus.linkedAccount) plus.linkedAccount = maskEmail(plus.linkedAccount)
+  if (plus.link?.browserUrl) plus.link = { ...plus.link, browserUrl: plus.link.browserUrl.split('#')[0]! }
+  return { ...value, plus }
 }
 
 /** Runs one prepared command; returns the exit code. */

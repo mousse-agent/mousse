@@ -693,6 +693,15 @@ export interface NetEnginePlusPool {
   debt?: number
 }
 
+/** The Mousse ID profile: the username and picture the account chose. */
+export interface NetEnginePlusProfile {
+  username?: string
+  /** The picture: one of the default avatars or an uploaded photo. Only an `https:` address is kept. */
+  avatarUrl?: string
+  /** Plus's revision of the profile; a newer one replaces an older one. */
+  revision: number
+}
+
 /** Mousse Plus as this computer's helper sees it (Phase 4, M16). */
 export interface NetEnginePlus {
   /** This build has a Plus address. */
@@ -706,6 +715,11 @@ export interface NetEnginePlus {
   link?: { userCode: string; verifyUrl: string; expiresAt: number; browserUrl?: string }
   /** The account email the last sign-in through the browser joined, when Plus named it. */
   linkedAccount?: string
+  /**
+   * The Mousse ID profile (mousse-net #128, `plus.status` `profile` and the `plus.profile` event). Absent with an
+   * older helper or before the first read; the window then shows the initial avatar and no username.
+   */
+  profile?: NetEnginePlusProfile
   /** Plus refused the last code handed back for this sign-in (`plus.link` `code_rejected`). */
   codeRejected?: boolean
   /** How the last sign-in ended: `approved`, `denied`, `expired`, `gone` (start again) or `unlinked`. */
