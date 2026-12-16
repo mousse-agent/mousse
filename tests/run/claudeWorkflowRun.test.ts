@@ -101,4 +101,37 @@ describe('a Claude Code workflow in its thread', () => {
     expect(workflow()?.progress?.agents.map((agent) => agent.state)).toEqual(['done', 'failed', 'stopped'])
     expect(workflow()).toMatchObject({ status: 'done', durationMs: 4000 })
   }, 30_000)
+
+  it('a run a previous daemon left running reads as stopped once its thread loads again, and stays so', async () => {
+    home = mkdtempSync(join(tmpdir(), 'mousse-claude-workflow-restart-'))
+    previousHome = process.env.MOUSSE_HOME
+    process.env.MOUSSE_HOME = home
+    const d = phase6Daemon(home, [])
+    stops.push(d.stop)
+    const thread = d.store.createThread('Workflow')
+    const at = '2026-12-16T10:00:00.000Z'
+    // What the last daemon saved: the turn settled with the run in the background, two agents going.
+    d.store.mutateThreadData(thread.id, () => ({
+      messages: [
+        { id: 'u1', role: 'user', content: 'Purge the tests', timestamp: at },
+        {
+          id: 'wf1', role: 'system', kind: 'mcp_tool_call', content: '', timestamp: at,
+          toolCall: { title: 'Workflow', summary: 'Workflow', details: [], status: 'complete', toolName: 'Workflow' },
+          activity: {
+            id: 'wf1', callId: CALL, toolName: 'Workflow', kind: 'agent_workflow', status: 'done', summary: 'Running in the background', startedAt: at, endedAt: at,
+            dir: '/gone/subagents/workflows/wf_demo-1', nativeId: TASK,
+            progress: { rev: 7, state: 'running', agents: [{ id: 'a1', label: 'chat-store', state: 'done' }, { id: 'a2', label: 'thread-feed', state: 'running' }] }
+          }
+        }
+      ]
+    }) as never)
+    const workflow = () => {
+      const activity = d.orch.getOrCreateSession(thread.id).messages.find((message) => message.activity?.callId === CALL)?.activity
+      return activity?.kind === 'agent_workflow' ? activity : undefined
+    }
+    expect(workflow()?.progress).toMatchObject({ rev: 8, state: 'stopped', agents: [{ state: 'done' }, { state: 'stopped' }] })
+    // Nothing follows it: no later read puts it back to running.
+    await new Promise((resolve) => setTimeout(resolve, 1200))
+    expect(workflow()?.progress?.state).toBe('stopped')
+  }, 30_000)
 })

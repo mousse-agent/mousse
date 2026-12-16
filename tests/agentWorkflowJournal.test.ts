@@ -5,8 +5,10 @@
  * | ---------------------------------------------- | ------------------------------------------------- |
  * | `launched`, `started`, `result`                | an agent runs, then is done                       |
  * | a `result` with `error`, or a failed status    | the agent failed                                  |
- * | a type naming a failure or a stop              | failed / stopped                                  |
- * | a type this version does not know              | skipped                                           |
+ * | a `result` with a stopped status               | the agent stopped                                 |
+ * | a type this version does not know, whatever    | skipped: the agent stays as it was                |
+ * |   its name says (`retry_after_error`)          |                                                   |
+ * | a journal that cannot be read (a folder)       | nothing read, nothing thrown; read again later    |
  * | a line that is not JSON                        | skipped                                           |
  * | an agent id that cannot be a file name         | skipped                                           |
  * | a `result` for an agent never seen start       | listed by its id, done                            |
@@ -14,7 +16,9 @@
  * | a line cut off at the end                      | read once the rest is written                     |
  * | a multi-byte label split across two appends    | read whole                                        |
  * | the journal replaced by a shorter one          | read again from the start                         |
- * | more agents than a row keeps                   | the earliest done ones are counted, not listed    |
+ * | more agents than a row keeps                   | the earliest done ones are counted, not listed,   |
+ * |                                                | and still counted in their phase                  |
+ * | a phase name longer than a row keeps           | the script's and the journal's name still match   |
  * | a run found already going                      | its agents' times come from their files           |
  */
 import { appendFileSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
@@ -22,7 +26,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { AGENT_WORKFLOW_AGENTS_KEPT, agentWorkflowCounts, agentWorkflowPhases } from '../src/shared/agentWorkflow'
-import { AgentWorkflowRuns, isWorkflowRunDir, workflowAgentLogPath, WorkflowJournal } from '../src/mms/run/agentWorkflowRuns'
+import { AgentWorkflowRuns, isWorkflowRunDir, orphanedWorkflowProgress, workflowAgentLogPath, WorkflowJournal } from '../src/mms/run/agentWorkflowRuns'
+import { claudeWorkflowMeta } from '../src/mms/harness/vendors/claude/claudeWorkflow'
 
 const T1 = '2026-12-16T10:00:00.000Z'
 const T2 = '2026-12-16T10:00:05.000Z'
@@ -60,9 +65,10 @@ describe('a workflow journal, read as it grows', () => {
     ['an agent that starts and ends is done', started('a1') + result('a1'), { a1: 'done' }],
     ['a result with an error failed', started('a1') + result('a1', { error: 'moved' }), { a1: 'failed' }],
     ['a result with a failed status failed', started('a1') + result('a1', { status: 'failed' }), { a1: 'failed' }],
-    ['a type naming a failure failed', started('a1') + line({ type: 'agent_failed', agentId: 'a1' }), { a1: 'failed' }],
-    ['a type naming a stop stopped', started('a1') + line({ type: 'cancelled', agentId: 'a1' }), { a1: 'stopped' }],
+    ['a result with a stopped status stopped', started('a1') + result('a1', { status: 'cancelled' }), { a1: 'stopped' }],
     ['a type this version does not know is skipped', started('a1') + line({ type: 'heartbeat', agentId: 'a1' }), { a1: 'running' }],
+    ['a type whose name says error is still skipped', started('a1') + line({ type: 'retry_after_error', agentId: 'a1' }), { a1: 'running' }],
+    ['a type whose name says stop is still skipped', started('a1') + line({ type: 'skip_cache', agentId: 'a1' }), { a1: 'running' }],
     ['a line that is not JSON is skipped', started('a1') + 'not json\n' + result('a1'), { a1: 'done' }],
     ['an agent id that cannot be a file name is skipped', started('../x') + started('a1'), { a1: 'running' }],
     ['a result for an agent never seen start is listed', result('a9'), { a9: 'done' }],
@@ -97,6 +103,17 @@ describe('a workflow journal, read as it grows', () => {
     expect(journal.progress('running', 2).agents[0]).toMatchObject({ id: 'a1', label: 'café ☕ area', state: 'running' })
   })
 
+  it('reads nothing and throws nothing from a journal that cannot be read, and reads it once it can', () => {
+    const dir = runDir()
+    mkdirSync(join(dir, 'journal.jsonl'))
+    const journal = new WorkflowJournal(dir)
+    expect(journal.read(T1)).toBe(false)
+    rmSync(join(dir, 'journal.jsonl'), { recursive: true })
+    writeFileSync(join(dir, 'journal.jsonl'), line({ type: 'launched' }) + started('a1'))
+    expect(journal.read(T2)).toBe(true)
+    expect(states(journal)).toEqual({ a1: 'running' })
+  })
+
   it('reads a journal the runtime replaced with a shorter one again from the start', () => {
     const dir = runDir()
     const journal = journalOf(dir, started('a1') + result('a1') + started('a2'))
@@ -112,9 +129,29 @@ describe('a workflow journal, read as it grows', () => {
     text += started('run0')
     const progress = journalOf(dir, text).progress('running', 1)
     expect(progress.agents).toHaveLength(AGENT_WORKFLOW_AGENTS_KEPT)
-    expect(progress.unlisted).toEqual({ done: 7, failed: 0, stopped: 0 })
+    expect(progress.unlisted).toEqual({ done: 7, failed: 0, stopped: 0, phases: { Audit: { done: 7, failed: 0, stopped: 0 } } })
     expect(progress.agents.map((agent) => agent.id)).toEqual(expect.arrayContaining(['fail0', 'run0']))
     expect(agentWorkflowCounts(progress)).toMatchObject({ running: 1, done: AGENT_WORKFLOW_AGENTS_KEPT + 5, failed: 1, started: AGENT_WORKFLOW_AGENTS_KEPT + 7 })
+  })
+
+  it('still counts a phase whose agents were all left off the row: it reads done, with its count', () => {
+    const dir = runDir()
+    let text = ''
+    for (let index = 0; index < AGENT_WORKFLOW_AGENTS_KEPT; index += 1) text += started(`a${index}`, `a${index}`, 'Audit') + result(`a${index}`)
+    for (let index = 0; index < AGENT_WORKFLOW_AGENTS_KEPT; index += 1) text += started(`v${index}`, `v${index}`, 'Verify')
+    const progress = journalOf(dir, text).progress('running', 1)
+    expect(progress.agents.every((agent) => agent.phase === 'Verify')).toBe(true)
+    expect(agentWorkflowPhases(['Audit', 'Verify'], progress).map((phase) => [phase.name, phase.state, phase.done, phase.running])).toEqual([
+      ['Audit', 'done', AGENT_WORKFLOW_AGENTS_KEPT, 0],
+      ['Verify', 'active', 0, AGENT_WORKFLOW_AGENTS_KEPT]
+    ])
+  })
+
+  it('matches a long phase name the script declared with the one the journal names', () => {
+    const long = `Audit ${'x'.repeat(130)}`
+    const progress = journalOf(runDir(), started('a1', 'a', long)).progress('running', 1)
+    const declared = claudeWorkflowMeta(`export const meta = { phases: [{ title: '${long}' }] }`).phases
+    expect(agentWorkflowPhases(declared, progress).map((phase) => [phase.state, phase.running])).toEqual([['active', 1]])
   })
 
   it('takes the times of a run found already going from its agents\' files', () => {
@@ -200,6 +237,36 @@ describe('following a run', () => {
     for (let index = 0; index < 12; index += 1) runs.poll()
     expect(runs.has('thread-1', 'call-1')).toBe(false)
     runs.stop()
+  })
+
+  it('ends a run at once when its end came before its watch started', () => {
+    const dir = runDir()
+    writeFileSync(join(dir, 'journal.jsonl'), line({ type: 'launched' }) + started('a1') + started('a2') + result('a1'))
+    const shown: string[] = []
+    const runs = new AgentWorkflowRuns({ apply: (_thread, _call, progress) => (shown.push(`${progress.state}:${progress.agents.map((agent) => agent.state).join(',')}`), true), pollMs: 60_000, now: () => T2 })
+    expect(runs.end('thread-1', 'call-1', 'completed')).toBeUndefined()
+    runs.watch('thread-1', 'call-1', dir)
+    expect(shown).toEqual(['done:done,stopped'])
+    runs.close()
+  })
+
+  it('starts no watch once closed, and stops the ones it had', () => {
+    const dir = runDir()
+    writeFileSync(join(dir, 'journal.jsonl'), line({ type: 'launched' }))
+    const runs = new AgentWorkflowRuns({ apply: () => true, pollMs: 60_000 })
+    runs.watch('thread-1', 'call-1', dir)
+    runs.close()
+    expect(runs.has('thread-1', 'call-1')).toBe(false)
+    runs.watch('thread-1', 'call-2', dir)
+    expect(runs.has('thread-1', 'call-2')).toBe(false)
+  })
+
+  it('a run nothing follows any more is stopped, its running agents with it; an ended one stays as it was', () => {
+    const running = { rev: 4, state: 'running' as const, agents: [{ id: 'a1', label: 'a', state: 'done' as const }, { id: 'a2', label: 'b', state: 'running' as const }] }
+    expect(orphanedWorkflowProgress(running, T2)).toEqual({ rev: 5, state: 'stopped', endedAt: T2, agents: [{ id: 'a1', label: 'a', state: 'done' }, { id: 'a2', label: 'b', state: 'stopped', endedAt: T2 }] })
+    expect(orphanedWorkflowProgress(undefined, T2)).toEqual({ rev: 1, state: 'stopped', endedAt: T2, agents: [] })
+    const ended = { ...running, state: 'done' as const }
+    expect(orphanedWorkflowProgress(ended, T2)).toBe(ended)
   })
 
   it('stops following a run whose row is gone', () => {

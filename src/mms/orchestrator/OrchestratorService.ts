@@ -173,7 +173,7 @@ import { isDeepStrictEqual } from 'node:util'
 import type { ContinuationInfo, NamingOrigin, OneShotTask, ProviderTaskEnd } from '../harness/driver'
 import { ACTIVITY_DESCRIPTION_CHARS, BACKGROUND_SUMMARY, taskEndSummary, type AgentActivityItem } from '../../shared/agentActivity'
 import type { AgentWorkflowProgress } from '../../shared/agentWorkflow'
-import { AgentWorkflowRuns } from '../run/agentWorkflowRuns'
+import { AgentWorkflowRuns, orphanedWorkflowProgress } from '../run/agentWorkflowRuns'
 import { createHarnessGateway, type AdapterHost, type BindInput, type ChildTurnPolicy, type HarnessGateway, type ProviderMetrics, type RecoveredContext, type ResolvedTurnSelection, type ToolHost, type TurnAppContext, type TurnControl, type TurnInput, type TurnSink } from '../harness/gateway'
 import { piDriver } from '../harness/drivers/pi'
 import { contextGauge, policyOrigin, threadTurnOrigin } from '../harness/policy'
@@ -1568,6 +1568,8 @@ export class OrchestratorService extends EventEmitter {
 
   beginShutdown(): void {
     this.lifecycle.beginShutdown()
+    // No workflow run is followed past this point, and no new watch starts.
+    this.agentWorkflows.close()
     this.residency.stop()
     clearInterval(this.preparationSweep)
     this.preparationSweep = undefined
@@ -4235,6 +4237,38 @@ export class OrchestratorService extends EventEmitter {
     if (this.agentWorkflows.has(threadId, activity.callId)) return
     const { callId, dir } = activity
     setTimeout(() => this.agentWorkflows.watch(threadId, callId, dir), 0).unref?.()
+  }
+
+  /**
+   * Workflow rows a previous daemon left running that no watch here follows: that daemon is gone, and the Claude Code
+   * process that ran the workflow went with it. Each is saved as stopped, so a later turn never shows it running again.
+   * A thread whose lease a live process holds (a CLI turn running now) is left as it is: that process follows its runs.
+   */
+  private settleOrphanWorkflows(session: ThreadSession): void {
+    const threadId = session.threadId
+    if (threadId === '__unbound__') return
+    const orphans = new Set(
+      session.messages
+        .filter((message) => {
+          const activity = message.activity
+          if (activity?.kind !== 'agent_workflow' || !activity.dir || this.agentWorkflows.has(threadId, activity.callId)) return false
+          return activity.progress ? activity.progress.state === 'running' : activity.status === 'done' && activity.summary === BACKGROUND_SUMMARY
+        })
+        .map((message) => message.id)
+    )
+    if (!orphans.size) return
+    try {
+      if (this.threadStore && isLeaseHeldByLivePeer(this.threadStore.getThreadDir(threadId)).held) return
+    } catch {
+      return
+    }
+    const now = new Date().toISOString()
+    session.messages = session.messages.map((message) =>
+      orphans.has(message.id) && message.activity?.kind === 'agent_workflow'
+        ? { ...message, activity: { ...message.activity, progress: orphanedWorkflowProgress(message.activity.progress, now) } }
+        : message
+    )
+    this.sessionAls.run(session, () => this.persist())
   }
 
   /**
@@ -12952,6 +12986,7 @@ export class OrchestratorService extends EventEmitter {
    * still current it is what is saved, so it is not read again; a repair still writes under the lock.
    */
   private closeStaleActivity(session: ThreadSession, snapshot?: SessionSnapshot): void {
+    this.settleOrphanWorkflows(session)
     // A `/compact` this daemon runs keeps its row open until it ends.
     if (session.isTurnRunning() || this.compactions.has(session.threadId)) return
     let open = session.messages.filter(isOpenActivityRow)

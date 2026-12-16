@@ -30,14 +30,37 @@ export interface AgentWorkflowProgress {
   state: AgentWorkflowState
   /** In the order they started. */
   agents: AgentWorkflowAgent[]
-  /** Agents left off `agents` to keep the row small (the earliest finished ones go first). */
-  unlisted?: { done: number; failed: number; stopped: number }
+  /**
+   * Agents left off `agents` to keep the row small (the earliest finished ones go first), counted, and counted again by
+   * phase (`''` for none) so a phase whose agents were all left off still reads as done.
+   */
+  unlisted?: AgentWorkflowEndedCounts & { phases?: Record<string, AgentWorkflowEndedCounts> }
   /** When the run ended, as the runtime reported it. */
   endedAt?: string
 }
 
+export interface AgentWorkflowEndedCounts {
+  done: number
+  failed: number
+  stopped: number
+}
+
 /** The most agents a row keeps by name; past it the earliest finished ones are only counted (`unlisted`). */
 export const AGENT_WORKFLOW_AGENTS_KEPT = 400
+
+/** The longest phase name kept. */
+const PHASE_NAME_CHARS = 120
+
+/**
+ * A phase's name as the run's script declares it and as its journal names it, kept the same way on both sides so the
+ * two match: one line, at most `PHASE_NAME_CHARS`.
+ */
+export function agentWorkflowPhaseName(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const line = value.replace(/\s+/g, ' ').trim()
+  if (!line) return undefined
+  return line.length > PHASE_NAME_CHARS ? `${line.slice(0, PHASE_NAME_CHARS - 1)}…` : line
+}
 
 export type AgentWorkflowPhaseState = 'waiting' | 'active' | 'done'
 
@@ -82,17 +105,24 @@ export function agentWorkflowCounts(progress: AgentWorkflowProgress | undefined)
  * later one started (or the run ended) and nothing of it runs; one nothing started yet waits.
  */
 export function agentWorkflowPhases(declared: readonly string[] | undefined, progress: AgentWorkflowProgress | undefined): AgentWorkflowPhaseView[] {
-  const names: string[] = [...new Set((declared ?? []).filter((name) => typeof name === 'string' && name.trim()))]
-  for (const agent of progress?.agents ?? []) if (agent.phase && !names.includes(agent.phase)) names.push(agent.phase)
+  const names: string[] = []
+  const add = (name: string | undefined) => {
+    if (name && !names.includes(name)) names.push(name)
+  }
+  for (const name of declared ?? []) add(agentWorkflowPhaseName(name))
+  for (const agent of progress?.agents ?? []) add(agent.phase)
+  for (const name of Object.keys(progress?.unlisted?.phases ?? {})) add(name || undefined)
   const over = progress !== undefined && progress.state !== 'running'
   const views = names.map((name): AgentWorkflowPhaseView => {
     const mine = (progress?.agents ?? []).filter((agent) => agent.phase === name)
+    const left = progress?.unlisted?.phases?.[name]
     const count = (state: AgentWorkflowAgentState) => mine.filter((agent) => agent.state === state).length
     const running = count('running')
-    const done = count('done')
-    const failed = count('failed')
-    const stopped = count('stopped')
-    return { name, running, done, failed, stopped, ended: done + failed + stopped, state: mine.length ? 'active' : 'waiting' }
+    const done = count('done') + (left?.done ?? 0)
+    const failed = count('failed') + (left?.failed ?? 0)
+    const stopped = count('stopped') + (left?.stopped ?? 0)
+    const ended = done + failed + stopped
+    return { name, running, done, failed, stopped, ended, state: running || ended ? 'active' : 'waiting' }
   })
   // A started phase with nothing running is done once a later phase started, or the run is over.
   const lastStarted = views.reduce((found, view, index) => (view.running || view.ended ? index : found), -1)

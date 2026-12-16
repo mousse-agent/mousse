@@ -3676,10 +3676,11 @@ export function registerGuiIpc(
     const res = await guiMms.request<{ ok: boolean }>('threads.stopBackground', { threadId, id })
     return res.ok
   })
-  // A runtime workflow's agent log, read where the run writes it on this computer: only a run folder's own agent log.
+  // A runtime workflow's agent log, read where the run writes it on this computer: only a run folder's own agent log,
+  // its end only, off the window's event loop.
   registerHandler('agentWorkflows:agentLog', async (_e, dir: unknown, agentId: unknown) => {
     const path = workflowAgentLogPath(dir, agentId)
-    return path ? readWorkflowAgentLogFile(path, `wfagent-${agentId as string}`) : null
+    return path ? await readWorkflowAgentLogFile(path, `wfagent-${agentId as string}`) : null
   })
   registerHandler('subagents:list', async (_e, threadId: string) => {
     const res = await guiMms.request<{ subagents: SubagentSummary[]; removed?: SubagentSummary[] }>('subagents.list', { threadId })

@@ -2,6 +2,7 @@ import { closeSync, fstatSync, openSync, readSync, statSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import {
   AGENT_WORKFLOW_AGENTS_KEPT,
+  agentWorkflowPhaseName,
   type AgentWorkflowAgent,
   type AgentWorkflowAgentState,
   type AgentWorkflowProgress,
@@ -35,21 +36,18 @@ function text(value: unknown, max = 200): string | undefined {
   return line ? line.slice(0, max) : undefined
 }
 
-/** How a `result` line, or a line of another type that names an agent, says the agent ended; undefined when it does not. */
+/**
+ * How a `result` line says its agent ended: failed when it carries an error or a failed status, stopped when its status
+ * says so, done otherwise. Undefined for any other line: a type this version does not know is skipped, never guessed
+ * from its name.
+ */
 export function journalAgentEnd(line: Record<string, unknown>): Exclude<AgentWorkflowAgentState, 'running'> | undefined {
-  const type = typeof line.type === 'string' ? line.type.toLowerCase() : ''
+  if (line.type !== 'result') return undefined
   const status = typeof line.status === 'string' ? line.status.toLowerCase() : ''
-  const failedWord = /fail|error/
-  const stoppedWord = /cancel|kill|stop|abort|skip/
-  if (type === 'result') {
-    if (line.error !== undefined && line.error !== null && line.error !== false) return 'failed'
-    if (line.is_error === true || failedWord.test(status)) return 'failed'
-    if (stoppedWord.test(status)) return 'stopped'
-    return 'done'
-  }
-  if (failedWord.test(type)) return 'failed'
-  if (stoppedWord.test(type)) return 'stopped'
-  return undefined
+  if (line.error !== undefined && line.error !== null && line.error !== false) return 'failed'
+  if (line.is_error === true || status === 'failed' || status === 'error') return 'failed'
+  if (status === 'stopped' || status === 'cancelled' || status === 'killed') return 'stopped'
+  return 'done'
 }
 
 /**
@@ -117,8 +115,15 @@ export class WorkflowJournal {
           this.skipping = true
         }
       }
+    } catch {
+      // A journal that cannot be read now (a folder in its place, an I/O error) is read again on the next poll, from
+      // where the last whole line ended: what was read so far is kept.
     } finally {
-      closeSync(fd)
+      try {
+        closeSync(fd)
+      } catch {
+        // Already closed or gone: nothing to release.
+      }
     }
     if (first) this.stampFromFiles(now)
     return changed
@@ -140,7 +145,7 @@ export class WorkflowJournal {
     const known = this.agents.get(id)
     if (line.type === 'started') {
       const label = text(line.label) ?? known?.label ?? id
-      const phase = text(line.phase, 80) ?? known?.phase
+      const phase = agentWorkflowPhaseName(line.phase) ?? known?.phase
       // A resumed run starts an agent again: it runs again.
       this.agents.set(id, { id, label, ...(phase ? { phase } : {}), state: 'running', ...(at ? { startedAt: at } : known?.startedAt ? { startedAt: known.startedAt } : {}) })
       return true
@@ -176,17 +181,21 @@ export class WorkflowJournal {
     if (all.length > AGENT_WORKFLOW_AGENTS_KEPT) {
       let drop = all.length - AGENT_WORKFLOW_AGENTS_KEPT
       const dropped = new Set<string>()
-      unlisted = { done: 0, failed: 0, stopped: 0 }
+      const counts = { done: 0, failed: 0, stopped: 0 }
+      const phases: Record<string, { done: number; failed: number; stopped: number }> = {}
       // Failed agents are what a person looks for: the earliest done ones go first, then stopped, then failed.
       for (const wanted of ['done', 'stopped', 'failed'] as const) {
         for (const agent of all) {
           if (drop === 0) break
           if (agent.state !== wanted) continue
           dropped.add(agent.id)
-          unlisted[wanted] += 1
+          counts[wanted] += 1
+          const phase = (phases[agent.phase ?? ''] ??= { done: 0, failed: 0, stopped: 0 })
+          phase[wanted] += 1
           drop -= 1
         }
       }
+      unlisted = { ...counts, phases }
       agents = all.filter((agent) => !dropped.has(agent.id))
     }
     return { rev, state, agents, ...(unlisted ? { unlisted } : {}), ...(endedAt ? { endedAt } : {}) }
@@ -237,6 +246,23 @@ interface Watched {
 
 /** How many polls an ended run's last record is still put back on its row. */
 const ENDED_POLLS = 10
+/** The most ends kept for calls no watch follows yet (an end that came before its run's watch started). */
+const EARLY_ENDS_KEPT = 64
+
+/**
+ * A run's record once nothing follows it any more (the daemon that followed it is gone, and its Claude Code process
+ * with it): stopped, with every agent still running stopped at `now`. An ended record is returned as it is.
+ */
+export function orphanedWorkflowProgress(progress: AgentWorkflowProgress | undefined, now: string): AgentWorkflowProgress {
+  if (progress && progress.state !== 'running') return progress
+  return {
+    ...(progress ?? { agents: [] }),
+    rev: (progress?.rev ?? 0) + 1,
+    state: 'stopped',
+    agents: (progress?.agents ?? []).map((agent) => (agent.state === 'running' ? { ...agent, state: 'stopped' as const, endedAt: now } : agent)),
+    endedAt: now
+  }
+}
 
 export interface AgentWorkflowRunsOptions {
   /** Puts the run's record on its call's row; false when the thread or the row is gone, which ends the watch. */
@@ -252,6 +278,9 @@ export interface AgentWorkflowRunsOptions {
  */
 export class AgentWorkflowRuns {
   private readonly runs = new Map<string, Watched>()
+  /** Ends that came for calls no watch followed yet, by call: the watch that starts later ends at once. */
+  private readonly earlyEnds = new Map<string, string>()
+  private closed = false
   private timer: ReturnType<typeof setInterval> | undefined
   private readonly pollMs: number
   private readonly now: () => string
@@ -272,11 +301,18 @@ export class AgentWorkflowRuns {
   /** Starts following a run (once per call). Reads it at once and puts what it found on the row. */
   watch(threadId: string, callId: string, dir: string): void {
     const key = this.key(threadId, callId)
-    if (this.runs.has(key) || !isWorkflowRunDir(dir)) return
+    if (this.closed || this.runs.has(key) || !isWorkflowRunDir(dir)) return
     const journal = new WorkflowJournal(dir)
-    journal.read(this.now())
+    const now = this.now()
+    journal.read(now)
     const watched: Watched = { threadId, callId, journal, rev: 1, latest: journal.progress('running', 1) }
     this.runs.set(key, watched)
+    // The runtime already said the run ended: its record is the end, not a run going on.
+    const ended = this.earlyEnds.get(key)
+    if (ended !== undefined) {
+      this.earlyEnds.delete(key)
+      this.finish(watched, ended, now)
+    }
     this.push(watched)
     this.arm()
   }
@@ -304,22 +340,46 @@ export class AgentWorkflowRuns {
    * Returns the run's last record, or undefined for a call no run is followed for.
    */
   end(threadId: string, callId: string, status: string): AgentWorkflowProgress | undefined {
-    const watched = this.runs.get(this.key(threadId, callId))
-    if (!watched || watched.ending !== undefined) return undefined
-    const now = this.now()
+    const key = this.key(threadId, callId)
+    const watched = this.runs.get(key)
+    if (!watched) {
+      // Its watch may not have started yet: kept, so it ends at once when it does.
+      if (!this.closed) {
+        this.earlyEnds.delete(key)
+        this.earlyEnds.set(key, status)
+        for (const old of this.earlyEnds.keys()) {
+          if (this.earlyEnds.size <= EARLY_ENDS_KEPT) break
+          this.earlyEnds.delete(old)
+        }
+      }
+      return undefined
+    }
+    if (watched.ending !== undefined) return undefined
+    this.finish(watched, status, this.now())
+    return watched.latest
+  }
+
+  /** One last read, every agent still running ends with the run, and the record is put back for `ENDED_POLLS` polls. */
+  private finish(watched: Watched, status: string, now: string): void {
     watched.journal.read(now)
     const state = workflowEndState(status)
     watched.journal.endRunning(state === 'done' ? 'stopped' : state, now)
     watched.rev += 1
     watched.latest = watched.journal.progress(state, watched.rev, now)
     watched.ending = ENDED_POLLS
-    return watched.latest
   }
 
   /** Stops following every run of a thread (it was deleted), or every run. */
   stop(threadId?: string): void {
     for (const [key, watched] of this.runs) if (threadId === undefined || watched.threadId === threadId) this.runs.delete(key)
     if (!this.runs.size) this.disarm()
+  }
+
+  /** The daemon shuts down: every watch stops, and none starts again. */
+  close(): void {
+    this.closed = true
+    this.earlyEnds.clear()
+    this.stop()
   }
 
   private push(watched: Watched): void {

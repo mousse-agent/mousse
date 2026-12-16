@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import { openThread } from '../lib/openThread'
 import { useAppStore } from './appStore'
 
 /** A request to show a runtime workflow's node in Nest: its thread and its call's row. */
@@ -34,4 +35,13 @@ export function revealAgentWorkflow(threadId: string, runId: string): void {
   // Nest's saved fold choice keeps the key the section had when it was called Lineage.
   app.setSideCardSectionCollapsed('Lineage', false)
   useAgentWorkflowViewStore.getState().show(threadId, runId)
+}
+
+/**
+ * Shows a run in Nest from wherever its card is: Nest shows only the open thread's work, so a run of another thread (a
+ * subagent's transcript beside its parent's) opens that thread first.
+ */
+export async function showAgentWorkflow(threadId: string, runId: string): Promise<void> {
+  if (useAppStore.getState().activeThreadId !== threadId) await openThread(threadId)
+  revealAgentWorkflow(threadId, runId)
 }

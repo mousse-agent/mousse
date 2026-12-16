@@ -1,8 +1,12 @@
-import { Fragment, useEffect, useState } from "react";
+import { Fragment, useContext, useEffect, useState } from "react";
 import { Workflow } from "../../../../lib/icons";
 import { useAppStore } from "../../../../stores/appStore";
 import { useBackgroundLive } from "../../../../hooks/useNativeSubagents";
-import { revealAgentWorkflow } from "../../../../stores/agentWorkflowViewStore";
+import { showAgentWorkflow } from "../../../../stores/agentWorkflowViewStore";
+import { getToolStatus } from "../utils/format-tool";
+import { TranscriptThread } from "../thread-images";
+import { GenericTool } from "./generic-tool";
+import { toolRegistry } from "./tool-registry";
 import {
   agentWorkflowNote,
   agentWorkflowRunOf,
@@ -50,14 +54,29 @@ function PhaseChip({ phase }: { phase: AgentWorkflowRun["phases"][number] }) {
  * opens the run in Nest, where its agents are.
  */
 export function WorkflowTool({ part }: { part: any }) {
-  const threadId = useAppStore((state) => state.activeThreadId);
+  // A row saved before workflows were followed is a plain call with its result text: it keeps the plain row.
+  const typed = Boolean(part.output) && typeof part.output === "object" && typeof part.output.status === "string";
+  return typed ? <WorkflowCard part={part} /> : <PlainWorkflowRow part={part} />;
+}
+
+/** A Workflow call with no record of its run: the registry's row, in the state the call ended in. */
+function PlainWorkflowRow({ part }: { part: any }) {
+  const meta = toolRegistry["tool-Workflow"]!;
+  const { isPending, isError } = getToolStatus(part);
+  return <GenericTool icon={meta.icon} title={meta.title(part)} subtitle={meta.subtitle?.(part)} isPending={isPending} isError={isError} />;
+}
+
+function WorkflowCard({ part }: { part: any }) {
+  // The thread whose transcript holds the call (a subagent's beside its parent's), else the open one.
+  const activeThreadId = useAppStore((state) => state.activeThreadId);
+  const threadId = useContext(TranscriptThread) ?? activeThreadId;
   const live = useBackgroundLive(threadId);
   const record = { ...(part.input ?? {}), ...(part.output ?? {}) } as AgentWorkflowRecord;
   const run = agentWorkflowRunOf(String(part.toolCallId ?? ""), record, live);
   const over = isAgentWorkflowOver(run);
   const now = useNow(!over);
   const time = workflowElapsed(run, now);
-  const reveal = threadId ? () => revealAgentWorkflow(threadId, run.id) : undefined;
+  const reveal = threadId ? () => void showAgentWorkflow(threadId, run.id) : undefined;
 
   if (over) {
     const note = agentWorkflowNote(run);

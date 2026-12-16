@@ -1,3 +1,5 @@
+import { agentWorkflowPhaseName } from '../../../../shared/agentWorkflow'
+
 /**
  * What Claude Code's `Workflow` call says about its run: the script's `meta` literal (its name, description and phases)
  * from the call's arguments, and from its result where the run writes (`transcriptDir`), its run id and its task id.
@@ -58,6 +60,34 @@ function bracketed(source: string, open: number): string | undefined {
   return undefined
 }
 
+/** The text with its comments blanked out (strings kept as they are): `// name: 'old'` names nothing. */
+function withoutComments(source: string): string {
+  let out = ''
+  for (let index = 0; index < source.length; index += 1) {
+    const char = source[index]!
+    if (char === '"' || char === "'" || char === '`') {
+      const start = index
+      for (index += 1; index < source.length && source[index] !== char; index += 1) if (source[index] === '\\') index += 1
+      out += source.slice(start, index + 1)
+      continue
+    }
+    if (char === '/' && source[index + 1] === '/') {
+      const end = source.indexOf('\n', index)
+      out += ' '
+      index = end === -1 ? source.length : end - 1
+      continue
+    }
+    if (char === '/' && source[index + 1] === '*') {
+      const end = source.indexOf('*/', index + 2)
+      out += ' '
+      index = end === -1 ? source.length : end + 1
+      continue
+    }
+    out += char
+  }
+  return out
+}
+
 /** The value of `key: '<string>'` at the top level of an object literal's text, unescaped loosely. */
 function stringField(objectText: string, key: string): string | undefined {
   // Only the object's own keys: nested objects are blanked out first.
@@ -84,8 +114,9 @@ export function claudeWorkflowMeta(script: unknown): ClaudeWorkflowMeta {
   if (typeof script !== 'string') return {}
   const at = script.search(/\bmeta\s*=\s*\{/)
   if (at === -1) return {}
-  const meta = bracketed(script, script.indexOf('{', at))
-  if (!meta) return {}
+  const found = bracketed(script, script.indexOf('{', at))
+  if (!found) return {}
+  const meta = withoutComments(found)
   const name = oneLine(stringField(meta, 'name'), NAME_CHARS)
   const description = oneLine(stringField(meta, 'description'), DESCRIPTION_CHARS)
   const phasesAt = meta.search(/\bphases\s*:\s*\[/)
@@ -96,7 +127,7 @@ export function claudeWorkflowMeta(script: unknown): ClaudeWorkflowMeta {
       if (list[index] !== '{') continue
       const entry = bracketed(list, index)
       if (!entry) break
-      const title = oneLine(stringField(entry, 'title'), NAME_CHARS)
+      const title = agentWorkflowPhaseName(stringField(entry, 'title'))
       if (title && !phases.includes(title)) phases.push(title)
       index += entry.length - 1
     }

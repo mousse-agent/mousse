@@ -20,6 +20,10 @@ import type { AgentWorkflowProgress } from '../../src/shared/agentWorkflow'
 import type { ThreadBackgroundWork } from '../../src/shared/backgroundWork'
 import type { ChatMessage } from '../../src/shared/types'
 import { workflowAgentLog } from '../../src/mms/harness/vendors/claude/workflowAgentLog'
+import { openThread } from '../../src/renderer/lib/openThread'
+import { setThreadPathInTitleBar } from '../../src/renderer/lib/threadPathSetting'
+
+vi.mock('../../src/renderer/lib/openThread', () => ({ openThread: vi.fn(async () => undefined), isThreadShownOrOpening: () => false }))
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -80,7 +84,10 @@ describe('a running Claude Code workflow in its thread', () => {
   const stopBackground = vi.fn(async () => true)
 
   beforeEach(() => {
-    agentLog.mockClear()
+    agentLog.mockReset()
+    agentLog.mockImplementation(async (_dir: string, agentId: string) => workflowAgentLog(AGENT_LOG, `wfagent-${agentId}`))
+    vi.mocked(openThread).mockClear()
+    setThreadPathInTitleBar(true)
     stopBackground.mockClear()
     ;(globalThis as { ResizeObserver?: unknown }).ResizeObserver ??= class {
       observe() {}
@@ -192,5 +199,80 @@ describe('a running Claude Code workflow in its thread', () => {
     // The card shows the run in Nest: the node opens.
     await act(async () => summary.click())
     expect(node.getAttribute('aria-expanded')).toBe('true')
+  })
+
+  it('keeps a Workflow call saved before runs were followed as a plain row, never one starting forever', async () => {
+    const legacy = {
+      id: 'wf0', role: 'system', kind: 'tool_call', content: '', timestamp: at(0), turnId: RUN,
+      toolCall: { title: 'Workflow', summary: 'Workflow', details: [], status: 'complete', toolName: 'Workflow', input: { script: 'x' } },
+      activity: { id: 'wf0', callId: 'toolu_wf0', toolName: 'Workflow', runId: RUN, startedAt: at(0), status: 'done', endedAt: at(1), kind: 'generic', input: { script: 'x' }, output: 'Workflow launched in background.' }
+    } as unknown as ChatMessage
+    const shown = [transcript(running)[0]!, legacy]
+    // The saved row still draws as the Workflow tool.
+    expect((mousseToUIMessages(shown).at(-1)?.parts[0] as { type?: string }).type).toBe('tool-Workflow')
+    await render(shown, { threadId: 't1', items: [], providerWork: false })
+    expect(host.querySelector('main .awf-card')).toBeNull()
+    expect(text('main')).toContain('Workflow')
+    expect(text('main')).not.toContain('Starting')
+  })
+
+  it('shows a run of the thread whose transcript holds it (a subagent beside its parent) in that thread\'s Nest, opening it first', async () => {
+    useAppStore.setState({ threadActivity: { t1: 'waiting', t2: 'waiting' } })
+    const ui = mousseToUIMessages(transcript(running))
+    await act(async () => {
+      root.render(createElement(MessageList, { messages: ui, status: chatStatusFromTurn({ phase: 'completed', turnId: RUN }), threadId: 't2' }))
+    })
+    await act(async () => host.querySelector<HTMLButtonElement>('.awf-head')!.click())
+    expect(openThread).toHaveBeenCalledWith('t2')
+    expect(useAgentWorkflowViewStore.getState().reveal).toMatchObject({ threadId: 't2', runId: 'wf1' })
+  })
+
+  it('shows only the agent it opened: another agent\'s page never shows the last one\'s log', async () => {
+    agentLog.mockImplementation(async (_dir: string, agentId: string) => (agentId === 'a3' ? workflowAgentLog(AGENT_LOG, 'wfagent-a3') : new Promise(() => undefined)))
+    await render(transcript(running))
+    await act(async () => buttonIn('aside', 'relay-pairing')!.click())
+    await vi.waitFor(() => expect(text('.native-subagent-page')).toContain('Audit tests/relay.'))
+    await act(async () => buttonIn('aside', 'net-engine')!.click())
+    expect(text('.native-subagent-title')).toBe('net-engine')
+    expect(text('.native-subagent-page')).not.toContain('Audit tests/relay.')
+  })
+
+  it('keeps an open agent done when the row stops listing it (past the agents a row keeps)', async () => {
+    await render(transcript(running))
+    await act(async () => useNativeSubagentViewStore.getState().show({ threadId: 't1', toolCallId: 'wf1', workflowAgent: { agentId: 'a1', dir: DIR, label: 'chat-store', phase: 'Audit', runTitle: 'Purge low signal tests' } }))
+    await vi.waitFor(() => expect(text('.native-subagent-status')).toBe('Done'))
+    const compacted: AgentWorkflowProgress = {
+      ...running,
+      rev: 4,
+      agents: running.agents.filter((agent) => agent.id !== 'a1'),
+      unlisted: { done: 1, failed: 0, stopped: 0, phases: { Audit: { done: 1, failed: 0, stopped: 0 } } }
+    }
+    await render(transcript(compacted))
+    expect(text('.native-subagent-status')).toBe('Done')
+  })
+
+  it('offers the way back to the thread on an agent\'s page when the title bar shows no path', async () => {
+    setThreadPathInTitleBar(false)
+    useAppStore.setState({ threads: [{ id: 't1', name: 'Purge tests', projectId: 'p1' } as never], projects: [{ id: 'p1', name: 'Mousse', path: '/p' } as never] })
+    await render(transcript(running))
+    await act(async () => buttonIn('aside', 'relay-pairing')!.click())
+    const back = host.querySelector<HTMLButtonElement>('.native-subagent-page .subagent-breadcrumb-parent')
+    expect(back?.textContent).toBe('Purge tests')
+    await act(async () => back!.click())
+    expect(host.querySelector('.native-subagent-page')).toBeNull()
+  })
+
+  it('lists the agents of a thread on another computer without opening their logs, which are there', async () => {
+    const remote = 'nod_3sgqzw1bm3zhskkjv5bza33apt:t9'
+    useAppStore.setState({ activeThreadId: remote, messages: transcript(running), threadActivity: { [remote]: 'waiting' } })
+    await act(async () => root.render(createElement(Fragment, null,
+      createElement(NativeSubagentPage, { threadId: remote }),
+      createElement('aside', null, createElement(LineageSection, { threadId: remote, projectId: null })))))
+    const agent = buttonIn('aside', 'relay-pairing')!
+    expect(agent.getAttribute('aria-disabled')).toBe('true')
+    expect(agent.getAttribute('aria-label')).toContain('Its log is on the computer that runs the workflow')
+    await act(async () => agent.click())
+    expect(host.querySelector('.native-subagent-page')).toBeNull()
+    expect(agentLog).not.toHaveBeenCalled()
   })
 })

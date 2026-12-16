@@ -15,6 +15,7 @@ import { useThreadPathInTitleBar } from '../lib/threadPathSetting'
 import { useAppStore } from '../stores/appStore'
 import { useNativeSubagentViewStore, type NativeSubagentView } from '../stores/nativeSubagentViewStore'
 import { useAgentWorkflows } from '../hooks/useAgentWorkflows'
+import { isAgentWorkflowOver } from '../chat/adapters/agentWorkflows'
 import type { AgentWorkflowAgent, AgentWorkflowAgentLog } from '../../shared/agentWorkflow'
 import { nativeSubagentLabel } from './sideCard/lineageLogic'
 import { SubagentAvatar, useThreadProviderId } from './SubagentAvatar'
@@ -87,6 +88,8 @@ interface NativeSubagentPageViewProps {
   label?: string | null
   /** The pill where the composer was: who directs it. */
   note?: string
+  /** What the Activity section says while it lists no call, in place of "No calls yet". */
+  emptyNote?: string
   onBack: () => void
 }
 
@@ -95,7 +98,7 @@ interface NativeSubagentPageViewProps {
  * they stream in, and its report once it ends. It has no thread to write to, so where the composer was a pill says
  * only its agent directs it.
  */
-export function NativeSubagentPageView({ card, task, calls, chatStatus, inheritedProvider, now, path = null, label: shownLabel, note = 'Native subagent · only its agent can direct it', onBack }: NativeSubagentPageViewProps) {
+export function NativeSubagentPageView({ card, task, calls, chatStatus, inheritedProvider, now, path = null, label: shownLabel, note = 'Native subagent · only its agent can direct it', emptyNote, onBack }: NativeSubagentPageViewProps) {
   const pageRef = useRef<HTMLElement>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
   const pinned = useRef(true)
@@ -187,7 +190,7 @@ export function NativeSubagentPageView({ card, task, calls, chatStatus, inherite
                 })}
               </div>
             ) : (
-              <p className="native-subagent-empty">{running ? 'No calls yet' : 'It made no calls'}</p>
+              <p className="native-subagent-empty">{emptyNote ?? (running ? 'No calls yet' : 'It made no calls')}</p>
             )}
           </section>
           {report?.trim() && (
@@ -215,7 +218,11 @@ export function NativeSubagentPageView({ card, task, calls, chatStatus, inherite
  */
 export function NativeSubagentPage({ threadId }: { threadId: string | null }) {
   const view = useNativeSubagentViewStore((state) => state.open)
-  if (view?.workflowAgent && view.threadId === threadId) return <WorkflowAgentPage view={view as WorkflowAgentView} />
+  if (view?.workflowAgent && view.threadId === threadId) {
+    const { agentId, dir } = view.workflowAgent
+    // Another agent is another page: nothing read for the last one carries over.
+    return <WorkflowAgentPage key={[view.threadId, view.toolCallId, dir, agentId].join('\n')} view={view as WorkflowAgentView} />
+  }
   return <NativeHelperPage threadId={threadId} />
 }
 
@@ -283,17 +290,39 @@ function WorkflowAgentPage({ view }: { view: WorkflowAgentView }) {
   const close = useNativeSubagentViewStore((state) => state.close)
   const runs = useAgentWorkflows(view.threadId)
   const run = runs.find((entry) => entry.id === view.toolCallId)
-  const agent = run?.agents.find((entry) => entry.id === view.workflowAgent.agentId)
+  const listed = run?.agents.find((entry) => entry.id === view.workflowAgent.agentId)
+  // A run past the agents a row keeps by name stops listing its earliest finished ones: the agent keeps how it was last seen.
+  const lastSeen = useRef<AgentWorkflowAgent | undefined>(undefined)
+  if (listed) lastSeen.current = listed
+  const seen = listed ?? lastSeen.current
+  const over = run ? isAgentWorkflowOver(run) : false
+  // An agent the run's end left running was stopped with it.
+  const agent = seen && over && seen.state === 'running' ? { ...seen, state: 'stopped' as const } : seen
   const inheritedProvider = useThreadProviderId(view.threadId)
+  const pathInTitleBar = useThreadPathInTitleBar()
+  const threads = useAppStore((s) => s.threads)
+  const projects = useAppStore((s) => s.projects)
+  const path = useMemo(() => {
+    if (pathInTitleBar) return null
+    const segments = withProjectLead(threadPath(view.threadId, threads, projects))
+    const thread = segments.at(-1)
+    return thread ? { project: segments[0]!.name, thread: thread.name } : null
+  }, [pathInTitleBar, view.threadId, threads, projects])
   const [log, setLog] = useState<AgentWorkflowAgentLog | null>(null)
-  const running = !agent || agent.state === 'running'
+  // The run's folder is not on this computer: its log cannot be read here.
+  const [elsewhere, setElsewhere] = useState(false)
+  const running = agent ? agent.state === 'running' : !over
   const { agentId, dir } = view.workflowAgent
 
   useEffect(() => {
     let cancelled = false
     const read = () => {
       void window.mousse.agentWorkflows?.agentLog(dir, agentId).then(
-        (next) => { if (!cancelled && next) setLog((previous) => (previous && previous.updatedAt === next.updatedAt && previous.rows.length === next.rows.length ? previous : next)) },
+        (next) => {
+          if (cancelled) return
+          setElsewhere(next === null)
+          if (next) setLog((previous) => (previous && previous.updatedAt === next.updatedAt && previous.rows.length === next.rows.length ? previous : next))
+        },
         () => undefined
       )
     }
@@ -342,8 +371,10 @@ function WorkflowAgentPage({ view }: { view: WorkflowAgentView }) {
       chatStatus={running ? 'streaming' : 'ready'}
       inheritedProvider={inheritedProvider}
       now={now}
+      path={path}
       label={[view.workflowAgent.phase, view.workflowAgent.runTitle].filter(Boolean).join(' · ') || null}
       note="Workflow agent · only its workflow can direct it"
+      {...(elsewhere ? { emptyNote: 'Its log is on the computer that runs the workflow' } : {})}
       onBack={close}
     />
   )

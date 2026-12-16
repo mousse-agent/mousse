@@ -6,6 +6,7 @@ import { formatElapsed } from '../../chat/components/agent-elements/tools/subage
 import { useAgentWorkflowViewStore } from '../../stores/agentWorkflowViewStore'
 import { useNativeSubagentViewStore } from '../../stores/nativeSubagentViewStore'
 import { Collapse } from '../ui/Collapse'
+import { isQualifiedId } from '../../../shared/threadRef'
 import { SubagentAvatar } from '../SubagentAvatar'
 import { LINEAGE_RUNNING_COUNT, sliceLineage } from './lineageLogic'
 
@@ -37,8 +38,10 @@ function WorkflowAgentRow({ agent, run, threadId, inheritedProvider, now }: { ag
   const started = msOf(agent.startedAt)
   const status = running ? (started !== null ? formatElapsed(now - started) : 'Working') : AGENT_STATUS[agent.state]
   const tone = running ? 'running' : agent.state === 'done' ? 'done' : agent.state === 'failed' ? 'failed' : 'idle'
+  // An agent's log is read where the run writes it: a thread on another computer has it there, not here.
+  const readable = Boolean(run.dir) && !isQualifiedId(threadId)
   const open = () =>
-    useNativeSubagentViewStore.getState().show({
+    readable && useNativeSubagentViewStore.getState().show({
       threadId,
       toolCallId: run.id,
       workflowAgent: { agentId: agent.id, dir: run.dir ?? '', label: agent.label, ...(agent.phase ? { phase: agent.phase } : {}), runTitle: run.title }
@@ -48,9 +51,9 @@ function WorkflowAgentRow({ agent, run, threadId, inheritedProvider, now }: { ag
       <button
         type="button"
         className={`lineage-row${running ? ' is-working' : ''}`}
-        title={agent.label}
-        aria-label={`${agent.label}${agent.phase ? `, ${agent.phase}` : ''}, ${running ? `working ${status}` : status}. Open its log`}
-        disabled={!run.dir}
+        title={readable ? agent.label : `${agent.label}: its log is on the computer that runs the workflow`}
+        aria-label={`${agent.label}${agent.phase ? `, ${agent.phase}` : ''}, ${running ? `working ${status}` : status}. ${readable ? 'Open its log' : 'Its log is on the computer that runs the workflow'}`}
+        aria-disabled={!readable || undefined}
         onClick={open}
       >
         <SubagentAvatar providerId={inheritedProvider ?? ''} tone={tone} />
