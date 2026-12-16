@@ -26,6 +26,8 @@ import {
 import { NetError, newId, type NodeDelegation, type WireMessage } from '../../../../src/shared/net'
 import { memoryPair } from '../../harness/MemoryTransport'
 import { PeerDirectory } from '../../../../src/mms/bridge/peers'
+import { testHarness } from '../../../../src/mms/run/testkit/harness'
+import { piAdapter } from '../../../run/phase6Fixture'
 
 const resources: Array<() => void | Promise<void>> = [],
   paths: string[] = []
@@ -376,6 +378,11 @@ describe('remote approval requests (SPEC §17)', () => {
       { b } = await p.connect(),
       thread = p.mms.threads.createThread('Waits'),
       { outcome, requestId } = ask(p, thread.id)
+    // The phone's message runs on the profile's default model, a pi instance over a scripted adapter: nothing leaves
+    // the process.
+    const pi = piAdapter(() => 'ok')
+    p.mms.orchestrator.setHarness(testHarness({ adapters: [pi], profileHome: p.mms.getProfileHomeDir() }))
+    p.mms.settings.set({ provider: { llmProvider: 'openai', model: 'fixture' } })
     let settled = false
     void outcome.then(() => { settled = true })
     await b.rpc('orchestrator.send', { threadId: thread.id, content: 'no, skip it' }, rpc('phone-send'))
