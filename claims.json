@@ -170,6 +170,19 @@
       "expiresAt": "2026-12-15T14:57:12.488Z"
     },
     {
+      "task": "relay-names-and-trust",
+      "session": "animatrix-k-d21b8c",
+      "machine": "animatrix-k",
+      "branch": "relay-names-and-trust",
+      "paths": [
+        "src/mms/netEngine/relays.ts",
+        "src/renderer/components/netEngine/engineRows.ts",
+        "src/renderer/components/netEngine/EnginePlusGroup.tsx"
+      ],
+      "claimedAt": "2026-12-16T14:29:31.383Z",
+      "expiresAt": "2026-12-16T16:29:31.383Z"
+    },
+    {
       "task": "self-hosted-linux-release",
       "session": "animatrix-k-926117",
       "machine": "animatrix-k",
