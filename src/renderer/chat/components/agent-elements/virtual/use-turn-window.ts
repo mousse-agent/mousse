@@ -157,6 +157,8 @@ function createEngine(
   const measured = new Map<string, number>();
   const estimates = new Map<string, number>();
   const rowEls = new Map<string, Element>();
+  /** Rows put on the page since the last commit: `commit` measures them, even ones measured before. */
+  const mountedSinceCommit = new Set<string>();
   const keyOfEl = new WeakMap<Element, string>();
   const refCallbacks = new Map<string, (el: HTMLElement | null) => void>();
   const listeners = new Set<() => void>();
@@ -502,6 +504,7 @@ function createEngine(
           // bottom spacer is dropped, clamps `scrollTop` back to the old
           // content). `commit` measures once the spacers are written.
           rowEls.set(key, el);
+          mountedSinceCommit.add(key);
           keyOfEl.set(el, key);
           getObserver().observe(el);
         } else {
@@ -657,9 +660,16 @@ function createEngine(
     // content is whole again before any row is measured (see `rowRef`).
     rebuildLayout();
     writeSpacers();
+    // A row that comes back keeps the height it had when it left, which is stale
+    // if it would lay out differently now (the transcript got narrower while it
+    // was off the page). Its edge is then in one place on the page and another
+    // in the layout, so a window computed from the layout can drop it, take it
+    // back after the reading point is held, and drop it again, every commit
+    // until React gives up. It is measured again as it comes back.
     for (const [key, el] of rowEls) {
-      if (!measured.has(key)) measured.set(key, el.getBoundingClientRect().height);
+      if (mountedSinceCommit.has(key) || !measured.has(key)) measured.set(key, el.getBoundingClientRect().height);
     }
+    mountedSinceCommit.clear();
     transact(opening);
     if (keysChanged) prune();
     if (opening && getOptions().modeRef.current === "following-end") void settleToEnd();
