@@ -7,7 +7,7 @@ import { currentLinuxWindowShape, LINUX_SHAPE_EVENTS } from './linuxWindowShape'
 /**
  * KWin's blur-behind hint. KDE Plasma blurs whatever sits behind the listed
  * window-local rectangles (physical pixels). It is an X11 window property, so it
- * works only when Mousse runs on X11 or Xwayland (`--ozone-platform=x11`), in
+ * works only when Mousse runs on X11 or Xwayland, in
  * Plasma's X11 and Wayland sessions. Other compositors ignore it.
  */
 export const BLUR_BEHIND_PROPERTY = '_KDE_NET_WM_BLUR_BEHIND_REGION'

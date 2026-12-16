@@ -39,8 +39,7 @@ export function linuxDisplayBackend(
   return env.DISPLAY ? 'x11' : undefined
 }
 
-/** A Wayland session runs natively on Wayland by default: resizing works there, and Xwayland composition cost far
- * more GPU time. An X11 Chromium (an X11 session, or an explicit `--ozone-platform=x11`) relaunches once with that
+/** A Wayland session runs natively on Wayland by default, Electron's own choice there. An X11 Chromium (an X11 session, or an explicit `--ozone-platform=x11`) relaunches once with that
  * argument and without the Wayland socket. Explicit backends are kept. */
 export function configureLinuxWindowing(
   app: LinuxAppLauncher, platform: NodeJS.Platform, env: NodeJS.ProcessEnv, argv: readonly string[] = process.argv,
