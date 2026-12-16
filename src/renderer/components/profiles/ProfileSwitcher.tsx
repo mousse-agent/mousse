@@ -13,6 +13,7 @@ import { runWithToast } from '../../lib/actionToast'
 import { planLine } from '../netEngine/plusRows'
 import { openPlusDashboard, plusAccountName, signOutOfPlus, startPlusSignIn, usePlusAccount, signInTurningNetworkingOn } from '../netEngine/usePlusAccount'
 import { PlusAvatar } from './PlusAvatar'
+import { MaskedEmail } from '../ui/MaskedEmail'
 import { showToast } from '../ui/Toast'
 import { ProfileEditDialog, type ProfileEditMode, type ProfileEditValues } from './ProfileEditDialog'
 import { ProfileRowMenu } from './ProfileRowMenu'
@@ -373,6 +374,7 @@ export function ProfileSwitcher({ onSwitched, variant = 'sidebar' }: ProfileSwit
       <PlusAvatar plus={plusAccount.plus} large />
       {plusLinked && <>
         <strong>{accountName}</strong>
+        {plusAccount.plus?.linkedAccount && <MaskedEmail email={plusAccount.plus.linkedAccount} className="profile-account-email" />}
         <span>{plusPlan ? `Mousse ID · ${plusPlan}` : 'Mousse ID'}</span>
         {/* Plus names the email only on a browser sign-in; an older sign-in on this computer never saved it. */}
         {!plusAccount.plus?.linkedAccount && <span id="profile-account-hint" className="profile-account-hint">Sign out and sign in again to show your email.</span>}

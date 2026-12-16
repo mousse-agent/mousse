@@ -370,6 +370,54 @@
   user-select: text;
 }
 
+/* The Mousse ID email, masked and blurred until the eye is clicked (ui/MaskedEmail). */
+.masked-email {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  max-width: 100%;
+  min-width: 0;
+  vertical-align: bottom;
+}
+
+.masked-email-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  filter: blur(3px);
+  user-select: none;
+  transition: filter calc(200ms * var(--ui-motion-scale, 1)) ease;
+}
+
+.masked-email.is-revealed .masked-email-text {
+  filter: none;
+  user-select: text;
+}
+
+.masked-email-eye {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.masked-email-eye:hover {
+  background: var(--ui-hover);
+  color: var(--text-primary);
+}
+
+.masked-email-eye:focus-visible {
+  outline: none;
+  background-image: var(--ui-focus-layer);
+}
+
 html[data-theme='high-contrast'] .prov-status-badge {
   outline: 1px solid var(--prov-tone);
 }

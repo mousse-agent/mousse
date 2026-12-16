@@ -16,6 +16,8 @@ import {
   useOfflineSignIn
 } from './usePlusAccount'
 import { linkResultText, planLine, plusNotices, poolLine, relayClassLine, resetLine } from './plusRows'
+import { MaskedEmail } from '../ui/MaskedEmail'
+import { PlusAvatar } from '../profiles/PlusAvatar'
 import './plus-sign-in.css'
 
 /** Where "Use a self-hosted relay" goes: Your own relay, under This computer → Reach. */
@@ -284,11 +286,18 @@ export function EnginePlusGroup({ status, read }: { status: NetEngineStatus; rea
     return (
       <SettingsGroup anchor="account-mousse-plus" className="account-group plus-signin">
         <SettingsRow
-          leading={<Cloud size={18} aria-hidden="true" />}
+          leading={<PlusAvatar plus={plus} />}
           title="Mousse ID"
           description={
             <>
-              {plus.linkedAccount && <span data-plus-account="">Linked to {plus.linkedAccount} · </span>}
+              {(plus.profile?.username || plus.linkedAccount) && (
+                <span data-plus-account="">
+                  Linked to {plus.profile?.username && <strong className="plus-account-username">{plus.profile.username}</strong>}
+                  {plus.profile?.username && plus.linkedAccount && ' · '}
+                  {plus.linkedAccount && <MaskedEmail email={plus.linkedAccount} />}
+                  {' · '}
+                </span>
+              )}
               {[planLine(plus), reset].filter(Boolean).join(' · ')} ·{' '}
               <span className="settings-status-ok">Connected</span>
             </>

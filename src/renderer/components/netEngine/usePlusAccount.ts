@@ -75,8 +75,11 @@ export async function signInTurningNetworkingOn(): Promise<void> {
   }
 }
 
-/** The name the account shows by: its email, or Mousse ID when Plus did not name it. */
-export const plusAccountName = (plus: NetEnginePlus | undefined): string => plus?.linkedAccount ?? 'Mousse ID'
+/**
+ * The name the account shows by: its Mousse ID username, or "Mousse ID" without one (an older helper, or the profile
+ * not read yet). Never the email: that is only shown masked (ui/MaskedEmail).
+ */
+export const plusAccountName = (plus: NetEnginePlus | undefined): string => plus?.profile?.username ?? 'Mousse ID'
 
 /** Opens a page in the system browser: only an https page (or http on loopback, for a local stand-in). */
 export function openPlusPage(url: string): void {
