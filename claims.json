@@ -75,14 +75,16 @@
       "branch": "fix-quoted-reply-chips",
       "paths": [
         "src/renderer/components/QuotePill.tsx",
-        "src/renderer/lib/composerQuotes.ts",
-        "src/renderer/components/bots",
+        "src/renderer/components/bots/botMessageJump.ts",
         "src/renderer/chat/components/agent-elements/quote-jump.ts",
+        "src/renderer/lib/composerQuotes.ts",
+        "src/renderer/components/bots/BotChatView.tsx",
+        "src/renderer/stores/botsStore.ts",
         "src/renderer/styles/bots.css",
-        "src/renderer/stores/botsStore.ts"
+        "src/renderer/components/SelectionReplyButton.tsx"
       ],
       "claimedAt": "2026-12-16T16:01:13.603Z",
-      "expiresAt": "2026-12-16T18:01:13.603Z"
+      "expiresAt": "2026-12-16T18:13:56.495Z"
     },
     {
       "task": "fix-turn-window-remount-loop",
