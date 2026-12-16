@@ -98,7 +98,9 @@ describe('Settings > Appearance and General', () => {
       restartRequired: false,
       onRestart: () => {},
       onPreviewAcrylicIntensity: () => {},
-      onCommitAcrylicIntensity: () => {}
+      onCommitAcrylicIntensity: () => {},
+      onPreviewAppGlassIntensity: () => {},
+      onCommitAppGlassIntensity: () => {}
     })))
     draw()
   }
@@ -147,10 +149,10 @@ describe('Settings > Appearance and General', () => {
     expect(store.get().appearance.accentColor).toBe('#60a5fa')
   })
 
-  it('describes the glass in two words', () => {
+  it('describes window transparency in one short line', () => {
     show()
     const row = host.querySelector('[data-settings-anchor="appearance-acrylic"]')!
-    expect(row.querySelector('.settings-item-desc')!.textContent).toBe('Translucent window')
+    expect(row.querySelector('.settings-item-desc')!.textContent).toBe('The desktop shows through')
     expect(row.textContent).not.toContain('Restart to apply')
   })
 

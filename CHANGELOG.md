@@ -6,6 +6,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Appearance settings have separate controls for window transparency and for frosted glass on menus and dialogs.
+- On Linux Wayland desktops, Mousse now runs natively on Wayland. The translucent window has no background blur there.
 - Pairing again with a device makes a fresh pairing, and the old one's access goes with it.
 - The account menu now says to sign in again when this computer has no email saved for your Mousse ID.
 - A message you send while an agent runs a tool now waits for it, and is never read as you declining it.

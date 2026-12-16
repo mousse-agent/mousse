@@ -1,6 +1,7 @@
 import { findListedModel } from '../../shared/modelChoice'
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { applyAcrylicIntensity, persistLinuxAcrylicIntensity } from '../lib/acrylicIntensity'
+import { applyAppGlass } from '../lib/appGlass'
 import { applyFrostedComposer, createFrostedComposerSaver } from '../lib/frostedComposer'
 import { Activity, ArrowLeft, Bot, FlaskConical, Folder, GitBranch, Keyboard, Laptop, MessagesSquare, Monitor, Network, Palette, PictureInPicture, Plug, Server, Settings, ShieldCheck, Sparkles, VolumeHigh } from '../lib/icons'
 import { SettingsPageTitle } from './settings/SettingsRow'
@@ -285,6 +286,22 @@ function ProfileSettingsPage({ profileId }: { profileId: string }) {
     }, 120)
   }, [settings])
 
+  /** In-app glass slider: applied at once, saved after the slider rests. Only the changed field is sent, so a slow save
+   * cannot undo another change. */
+  const appGlassTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  useEffect(() => () => { if (appGlassTimer.current) clearTimeout(appGlassTimer.current) }, [])
+  const previewAppGlassIntensity = useCallback((appGlassIntensity: number) => {
+    applyAppGlass(true, appGlassIntensity)
+    setSettings((prev) => (prev ? { ...prev, appearance: { ...prev.appearance, appGlassIntensity } } : prev))
+  }, [])
+  const commitAppGlassIntensity = useCallback((appGlassIntensity: number) => {
+    if (appGlassTimer.current) clearTimeout(appGlassTimer.current)
+    appGlassTimer.current = setTimeout(() => {
+      appGlassTimer.current = null
+      void window.mousse.settings.set({ appearance: { appGlassIntensity } } as MousseSettingsUpdate)
+    }, 120)
+  }, [])
+
   /** Frosted composer sliders: the same live preview and debounced save as glass intensity. */
   // Created in an effect so a StrictMode remount gets a fresh one. Closing Settings mid-drag still saves the last value.
   const frostedSaver = useRef<ReturnType<typeof createFrostedComposerSaver<MousseSettings>> | null>(null)
@@ -531,6 +548,8 @@ function ProfileSettingsPage({ profileId }: { profileId: string }) {
               onRestart={handleRestart}
               onPreviewAcrylicIntensity={previewAcrylicIntensity}
               onCommitAcrylicIntensity={commitAcrylicIntensity}
+              onPreviewAppGlassIntensity={previewAppGlassIntensity}
+              onCommitAppGlassIntensity={commitAppGlassIntensity}
             />
           )}
           {activeSection === 'chat' && (

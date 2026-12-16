@@ -57,7 +57,9 @@ const show = () => {
     restartRequired: false,
     onRestart: () => {},
     onPreviewAcrylicIntensity: () => {},
-    onCommitAcrylicIntensity: () => {}
+    onCommitAcrylicIntensity: () => {},
+    onPreviewAppGlassIntensity: () => {},
+    onCommitAppGlassIntensity: () => {}
   })))
   draw()
 }
