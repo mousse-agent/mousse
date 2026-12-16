@@ -177,6 +177,24 @@ describe('a steer on Claude Code never cancels a tool call; Send now does, and s
     expect(w.claude.backgroundCalls).toEqual([])
   })
 
+  it('Send now names the calls open when the steer is pushed, not when it was drained: a call that ended meanwhile is left out, one that started is named', async () => {
+    const w = await running()
+    // A subagent to move first (its move is held open), and a command that runs.
+    w.claude.emit(textDelta('working', w.prompt), toolStart('agent-1', 'Agent', w.prompt), taskStarted('agent-1', 'task-agent'), toolStart('bash-1', 'Bash', w.prompt), toolUse('bash-1', 'Bash', { command: 'sleep 30' }))
+    await later(30)
+    let open!: () => void
+    w.claude.backgroundGate = new Promise<void>((resolve) => { open = resolve })
+    await w.steerSentNow('stop that')
+    await waitFor(() => w.claude.backgroundCalls.length === 1, 'the subagent moving')
+    // While the move is awaited, the command ends and another call starts.
+    w.claude.emit(toolResult('bash-1'), toolStart('issue-1', 'mcp__github__create_issue', w.prompt), toolUse('issue-1', 'mcp__github__create_issue', { title: 'x' }))
+    await later(50)
+    open()
+    await waitFor(() => w.claude.inputs.length === 2, 'pushed')
+    expect(w.pushed()[0]).toContain('your call Create Issue was still running')
+    expect(w.pushed()[0]).not.toContain('Bash')
+  })
+
   it('a steer that arrives before the model wrote anything waits: the response is a call, and the steer goes in only after its result', async () => {
     const w = await running()
     // The request is out and nothing came back yet: Claude Code could already be running a call Mousse has not read.

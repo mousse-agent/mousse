@@ -18695,6 +18695,7 @@ export class OrchestratorService extends EventEmitter {
       const acceptTakenDrains = (): void => {
         for (const [token, entry] of takenDrains) {
           acceptedDrains.add(token)
+          hold.accepted(token)
           botSteersRead(entry.entries)
         }
         takenDrains.clear()
@@ -18967,11 +18968,14 @@ export class OrchestratorService extends EventEmitter {
             drained.delete(token)
             takenDrains.delete(token)
             acceptedDrains.add(token)
+            hold.accepted(token)
+          hold.accepted(token)
             botSteersRead(entry!.entries)
           } else if (opts?.bot?.steer) {
             // Without a token every drained item is accepted: a bot turn's too.
             for (const [drainToken, held] of drained) {
               acceptedDrains.add(drainToken)
+              hold.accepted(drainToken)
               botSteersRead(held.entries)
             }
             drained.clear()
@@ -19015,7 +19019,9 @@ export class OrchestratorService extends EventEmitter {
       const turnSink = Object.fromEntries(Object.entries(sinkCalls).map(([key, call]) => [key, typeof call === 'function'
         ? (...args: unknown[]): unknown => { watched.progress(); return (call as (...params: unknown[]) => unknown)(...args) }
         : call])) as unknown as TurnSink
-      const drainEntry = (drainOpts?: { expect?: SteerDelivery | SteerDelivery[] }): { text: string; token: string; cut: boolean; forced?: boolean; images?: ChatImageAttachment[] } | undefined => {
+      /** Drains that cut in, with what forced them, for the note at their dispatch (`TurnControl.steerNote`). */
+      const cutDrains = new Map<string, 'send_now' | 'limit' | undefined>()
+      const drainEntry = (drainOpts?: { expect?: SteerDelivery | SteerDelivery[] }): { text: string; token: string; cut: boolean; forced?: boolean; images?: ChatImageAttachment[]; note?: string } | undefined => {
         // An adapter on the hold takes only what it can deliver now: nothing while a steer is held.
         let forced = false
         let forcedBy: 'send_now' | 'limit' | undefined
@@ -19047,17 +19053,19 @@ export class OrchestratorService extends EventEmitter {
         // A held batch goes in here: its Steer block moves after what the agent wrote while it waited (since the last poll).
         if (hold.holdGeneration !== undefined) this.keepHeldEchoesLast(session, entries)
         // The hold is over; the same steers handed back resume it in the same generation.
-        hold.drained(token, forced)
+        // The same keys the peek gives each entry (`pendingFacts`), so a hand-back finds its deadline and force again.
+        hold.drained(token, forced, [...external.map((entry, index) => entry.itemId ?? `remote:${index}:${entry.text.trim()}`), ...(own?.entries ?? []).filter((steer) => steer.text.trim()).map(keyOf)], forcedBy)
         this.setHeldSteer(session.threadId, undefined)
         // The images go with the text: a steer sent with a screenshot reaches the model with it.
         const images = steerImages(entries)
         const rawText = entries.map((steer) => steer.text.trim()).join('\n').trim()
         // A cut that may end one of the turn's calls says so to the model, which would otherwise read the runtime's
         // "the user doesn't want…" as a refusal. Only the model reads it: the saved message keeps the user's words.
+        if (cutting) cutDrains.set(token, forcedBy)
         const note = cutting ? steerCutNote(hold.openCalls(), forcedBy) : undefined
         const spokenText = entries.some((steer) => steer.spoken) ? withSpokenSteerPreamble(rawText) : rawText
         const text = note ? `${spokenText}\n\n${note}` : spokenText
-        return { text, token, cut, ...(forced ? { forced: true } : {}), ...(images.length ? { images } : {}) }
+        return { text, token, cut, ...(note ? { note } : {}), ...(forced ? { forced: true } : {}), ...(images.length ? { images } : {}) }
       }
       // A late drain would take the newer turn's steers into this one: dropped, as a late sink call is.
       const turnControl = this.inTurn<TurnControl>(session, turn, turnId, 'control', {
@@ -19070,7 +19078,8 @@ export class OrchestratorService extends EventEmitter {
             const decision = decideSteer()
             return decision ? { delivery: decision.delivery, ...(decision.holdGeneration !== undefined ? { holdGeneration: decision.holdGeneration } : {}) } : undefined
           },
-          mayCut: (token: string) => hold.mayCut(token)
+          mayCut: (token: string) => hold.mayCut(token),
+          steerNote: (token: string) => (cutDrains.has(token) ? steerCutNote(hold.openCalls(), cutDrains.get(token)) : undefined)
         } : {}),
         // Only a note that the provider has the text: the drain is kept, whole, until `steerAccepted` saves it or
         // `returnSteer` hands it back.

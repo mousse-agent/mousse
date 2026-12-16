@@ -98,7 +98,18 @@ export class SteerHold {
   private heldKeys: Set<string> | undefined
   private heldSince: string | undefined
   /** The hold a drain took, so a hand-back of the same steers resumes it in the same generation. */
-  private released: { keys: Set<string>; generation: number; forced: boolean; waitingSince: number | undefined } | undefined
+  private released: { keys: Set<string>; generation: number } | undefined
+  /**
+   * When each steer of this turn first waited, by its key: the hold's limit counts from the earliest steer held, whatever
+   * drains, hand-backs and other steers came between. A steer that went in never comes back, so its entry is inert.
+   */
+  private readonly firstWaited = new Map<string, number>()
+  /** Steers a forced drain took (Send now, or the limit): handed back, they are still forced, with any batch they join. */
+  private readonly forcedKeys = new Set<string>()
+  /** Each drain's steers, by its token, until the provider reads them (`accepted`). */
+  private readonly drainedKeys = new Map<string, string[]>()
+  /** Calls a person was asked about in this turn: the cut note never names them (the person may have denied them). */
+  private readonly askedCalls = new Set<string>()
   /** The last tool the hold named: kept while the release window is open after its result. */
   private lastWaitsFor: { name: string; detail?: string } | undefined
   /** Send now requests not yet consumed. */
@@ -112,8 +123,6 @@ export class SteerHold {
   private readonly settleMs: number
   private readonly holdLimitMs: number
   private readonly now: () => number
-  /** When the steers held now began to wait (kept across a hand-back of the same steers), for `holdLimitMs`. */
-  private waitingSince: number | undefined
 
   constructor(private readonly options: SteerHoldOptions) {
     this.settleMs = options.settleMs ?? STEER_SETTLE_MS
@@ -169,8 +178,10 @@ export class SteerHold {
 
   /** A person is asked about `callId`: it is not a foreground tool while they are. */
   awaiting(callId: string, waiting: boolean): void {
-    if (waiting) this.waitingOnPerson.add(callId)
-    else this.waitingOnPerson.delete(callId)
+    if (waiting) {
+      this.waitingOnPerson.add(callId)
+      this.askedCalls.add(callId)
+    } else this.waitingOnPerson.delete(callId)
   }
 
   /** A compaction of the turn's context starts (`true`) or ends: while it runs, a held steer waits for it. */
@@ -192,7 +203,17 @@ export class SteerHold {
 
   /** The turn's open calls a cut would end now (`steerCutNote`). */
   openCalls(): ForegroundTool[] {
-    return this.options.openCalls?.(this.waitingOnPerson) ?? []
+    return this.options.openCalls?.(new Set([...this.waitingOnPerson, ...this.askedCalls])) ?? []
+  }
+
+  /** When the steers held now first waited: the earliest of them. */
+  private heldSinceMs(): number | undefined {
+    let earliest: number | undefined
+    for (const key of this.heldKeys ?? []) {
+      const at = this.firstWaited.get(key)
+      if (at !== undefined && (earliest === undefined || at < earliest)) earliest = at
+    }
+    return earliest
   }
 
   /** The window after the last foreground tool's result is still open (`start` providers only). */
@@ -280,7 +301,8 @@ export class SteerHold {
     // window nor strict release keeps the steer back. It cuts, and answers the ask (§2.1).
     const asking = this.askingOnly(tools)
     // Held for the limit: it goes in as Send now would, so a call that never ends cannot keep it out for good.
-    const expired = this.adopted && this.heldKeys !== undefined && this.waitingSince !== undefined && this.now() - this.waitingSince >= this.holdLimitMs
+    const since = this.heldSinceMs()
+    const expired = this.adopted && this.heldKeys !== undefined && since !== undefined && this.now() - since >= this.holdLimitMs
     const delivery = steerDelivery(this.options.caps, {
       foreground: tools.length,
       releaseOpen: this.adopted && !asking && this.releaseOpen(),
@@ -314,21 +336,18 @@ export class SteerHold {
    */
   hold(pending: PendingSteerFacts, tools: ForegroundTool[], runId: string | undefined): HeldSteer {
     if (!this.heldKeys) {
-      const released = this.released
-      const resumed = released !== undefined && sameSet(released.keys, pending.keys)
-      // Steers handed back from a drain, with or without others that came meanwhile.
-      const returned = released !== undefined && [...released.keys].every((key) => pending.keys.includes(key))
+      const resumed = this.released !== undefined && sameSet(this.released.keys, pending.keys)
       if (!resumed) this.generation++
-      // The returned steers keep their deadline: the hold's limit counts from when they first waited.
-      this.waitingSince = (returned ? released.waitingSince : undefined) ?? this.now()
-      // Send now's force outlives a hand-back (an agent that refused the steer's prompt): the next decision cuts again,
-      // rather than waiting for the call the person asked to stop. A drain takes every pending steer, so one that came
-      // meanwhile goes in with them.
-      if (returned && released.forced) this.forcedGeneration = this.generation
       this.heldSince = new Date(this.now()).toISOString()
     } else if (!sameSet(this.heldKeys, pending.keys)) {
       this.generation++
     }
+    // Each steer keeps the time it first waited (`firstWaited`), so the limit counts from the earliest held one.
+    for (const key of pending.keys) if (!this.firstWaited.has(key)) this.firstWaited.set(key, this.now())
+    // Send now's force outlives a hand-back (an agent that refused the steer's prompt, a call that started before the
+    // push): the next decision cuts again, rather than waiting for the call the person asked to stop. A drain takes every
+    // pending steer, so one that came meanwhile goes in with them.
+    if (pending.keys.some((key) => this.forcedKeys.has(key))) this.forcedGeneration = this.generation
     this.released = undefined
     this.heldKeys = new Set(pending.keys)
     const oldest = tools[0]
@@ -349,13 +368,19 @@ export class SteerHold {
     }
   }
 
-  /** A drain took the pending steers under `token`. A forced drain may always cut; the hold is over until a hand-back. */
-  drained(token: string, forced: boolean): void {
+  /**
+   * A drain took the pending steers `keys` under `token`. A forced drain may always cut, and its steers stay forced if
+   * they come back; the hold is over until a hand-back.
+   */
+  drained(token: string, forced: boolean, keys: readonly string[] = [...(this.heldKeys ?? [])], by?: 'send_now' | 'limit'): void {
+    this.drainedKeys.set(token, [...keys])
     if (forced) {
       this.forcedTokens.add(token)
       this.forcedGeneration = undefined
+      // Send now's force is kept for a hand-back; the limit needs none, since the steers keep their deadline.
+      if (by !== 'limit') for (const key of keys) this.forcedKeys.add(key)
     }
-    if (this.heldKeys) this.released = { keys: this.heldKeys, generation: this.generation, forced, waitingSince: this.waitingSince }
+    if (this.heldKeys) this.released = { keys: this.heldKeys, generation: this.generation }
     this.heldKeys = undefined
     this.heldSince = undefined
   }
@@ -364,8 +389,16 @@ export class SteerHold {
   clear(): void {
     this.heldKeys = undefined
     this.heldSince = undefined
-    this.waitingSince = undefined
     this.forcedGeneration = undefined
+  }
+
+  /** The drain `token` went in for good (the provider read it): its steers' deadline and force are over. */
+  accepted(token: string): void {
+    for (const key of this.drainedKeys.get(token) ?? []) {
+      this.firstWaited.delete(key)
+      this.forcedKeys.delete(key)
+    }
+    this.drainedKeys.delete(token)
   }
 
   /** The check at dispatch (`TurnControl.mayCut`). */

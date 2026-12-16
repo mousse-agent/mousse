@@ -65,6 +65,76 @@ describe('SteerHold', () => {
     expect(s.hold.decide(s.facts('A'))).toMatchObject({ delivery: 'cut', forced: true, forcedBy: 'limit' })
   })
 
+  it('a steer that comes back into a batch held meanwhile keeps its own deadline: the limit counts from the earliest steer', () => {
+    const s = setup()
+    s.hold.modelOutput('delta')
+    s.running('Bash')
+    s.poll(s.facts('A'))
+    // 20 minutes on, the call ends and A drains; its dispatch waits (images being prepared).
+    s.at(20 * 60_000)
+    s.running()
+    expect(s.hold.decide(s.facts('A'))!.delivery).toBe('cut')
+    s.hold.drained('drain-A', false, ['A'])
+    s.hold.clear()
+    // A new call starts, and B arrives and is held on its own.
+    s.running('Bash')
+    s.at(21 * 60_000)
+    expect(s.poll(s.facts('B')).delivery).toBe('hold')
+    // A's dispatch finds the call and hands A back: it joins B.
+    expect(s.poll(s.facts('A', 'B')).delivery).toBe('hold')
+    s.at(STEER_HOLD_LIMIT_MS)
+    expect(s.hold.decide(s.facts('A', 'B'))).toMatchObject({ delivery: 'cut', forced: true, forcedBy: 'limit' })
+  })
+
+  it('a steer held alone keeps its own deadline even while an earlier drain is out', () => {
+    const s = setup()
+    s.hold.modelOutput('delta')
+    s.running('Bash')
+    s.poll(s.facts('A'))
+    s.at(20 * 60_000)
+    s.running()
+    s.hold.decide(s.facts('A'))
+    s.hold.drained('drain-A', false, ['A'])
+    s.hold.clear()
+    s.running('Bash')
+    s.at(21 * 60_000)
+    s.poll(s.facts('B'))
+    s.at(STEER_HOLD_LIMIT_MS + 60_000)
+    expect(s.hold.decide(s.facts('B'))!.delivery).toBe('hold')
+    s.at(21 * 60_000 + STEER_HOLD_LIMIT_MS)
+    expect(s.hold.decide(s.facts('B'))).toMatchObject({ delivery: 'cut', forcedBy: 'limit' })
+  })
+
+  it('a steer accepted for good drops its deadline and force: a later steer with the same key starts afresh', () => {
+    const s = setup()
+    s.hold.modelOutput('delta')
+    s.running('Bash')
+    s.poll(s.facts('remote:0:hi'))
+    s.hold.requestForce({ holdGeneration: s.hold.holdGeneration!, requestId: 'now-1', itemIds: [] })
+    s.hold.settleForces()
+    s.hold.decide(s.facts('remote:0:hi'))
+    s.hold.drained('drain-1', true, ['remote:0:hi'])
+    s.hold.accepted('drain-1')
+    s.hold.clear()
+    s.at(STEER_HOLD_LIMIT_MS + 1)
+    expect(s.poll(s.facts('remote:0:hi'))).toMatchObject({ delivery: 'hold', forced: false })
+    expect(s.hold.decide(s.facts('remote:0:hi'))).toMatchObject({ delivery: 'hold', forced: false })
+  })
+
+  it('a steer the limit forced, handed back, is cut again by the limit (not as Send now)', () => {
+    const s = setup()
+    s.hold.modelOutput('delta')
+    s.running('Bash')
+    s.poll(s.facts('A'))
+    s.at(STEER_HOLD_LIMIT_MS)
+    const decision = s.hold.decide(s.facts('A'))!
+    expect(decision).toMatchObject({ delivery: 'cut', forced: true, forcedBy: 'limit' })
+    s.hold.drained('drain-1', true, ['A'], 'limit')
+    s.at(STEER_HOLD_LIMIT_MS + 1_000)
+    expect(s.poll(s.facts('A')).delivery).toBe('hold')
+    expect(s.hold.decide(s.facts('A'))).toMatchObject({ delivery: 'cut', forced: true, forcedBy: 'limit' })
+  })
+
   it('a new steer after the previous one went in starts its own deadline', () => {
     const s = setup()
     s.hold.modelOutput('delta')

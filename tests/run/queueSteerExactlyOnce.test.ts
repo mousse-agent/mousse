@@ -1852,6 +1852,24 @@ describe('the hold: a steer never cancels a tool call; it waits for every call\'
     await w.finish()
   })
 
+  it('Send now never names a call a person was asked about (they may have denied it): only the other calls are in the note', async () => {
+    const w = await world()
+    w.adapter.toolStart('e1', 'Write', { toolName: 'Write', kind: 'file_change', changes: [{ path: 'a.ts', change: 'update' }] } as ActivityPatch)
+    w.adapter.awaiting('e1', true)
+    // The person denies it: the call no longer waits for them, and its result has not come in yet.
+    w.adapter.awaiting('e1', false)
+    w.adapter.toolStart('b1')
+    await w.steer('stop that')
+    await waitFor(() => w.held() !== undefined, 'held')
+    expect(await sendNow(w, { clientRequestId: 'now-denied' })).toMatchObject({ status: 'accepted' })
+    await waitFor(() => w.delivered().length > 0, 'sent now')
+    expect(w.delivered()[0]).toContain('your call Bash was still running')
+    expect(w.delivered()[0]).not.toMatch(/Write|Edit/)
+    w.adapter.toolDone('e1', 'Write')
+    w.adapter.toolDone('b1')
+    await w.finish()
+  })
+
   it('a steer held past the limit goes in as Send now would, and the model is told why the call stopped', async () => {
     const w = await world('announce', { holdLimitMs: 300 })
     w.adapter.toolStart('b1')

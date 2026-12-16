@@ -351,7 +351,9 @@ export type ClaudeSubscriptionChatInput = {
    */
   /** `AdapterHost.prepareImages`, applied to steer images right before they are sent. */
   prepareImages?: PrepareImages
-  drainSteerEntry?: (opts?: { expect?: 'cut' }) => { text: string; token: string; forced?: boolean; images?: ChatImageAttachment[] } | undefined
+  drainSteerEntry?: (opts?: { expect?: 'cut' }) => { text: string; token: string; forced?: boolean; images?: ChatImageAttachment[]; note?: string } | undefined
+  /** The note a cut of drain `token` carries, from the calls open now (`TurnControl.steerNote`). */
+  steerNote?: (token: string) => string | undefined
   /** What a drain now would do, without taking anything (`TurnControl.peekSteer`): only `cut` is drained here. */
   peekSteer?: () => { delivery: 'cut' | 'native' | 'hold' } | undefined
   /** The check right before the cut is sent (`TurnControl.mayCut`): false hands the drain back, and the hold resumes. */
@@ -3933,6 +3935,12 @@ export class ClaudeSubscriptionProviderService {
       const forced = drained?.forced === true
       // The check at dispatch, right before the cut is sent: a tool announced meanwhile keeps the steer waiting. On a
       // bot's turn, so does a call its gate let start that Mousse has not seen announced yet (`ClaudeLockedGate.busy`).
+      /** The steer's text with the note of this moment in place of the one taken at its drain. */
+      const withNoteNow = (text: string, entry: { token: string; note?: string }): string => {
+        const base = entry.note && text.endsWith(`\n\n${entry.note}`) ? text.slice(0, -(entry.note.length + 2)) : text
+        const note = input.steerNote ? input.steerNote(entry.token) : entry.note
+        return note ? `${base}\n\n${note}` : base
+      }
       const mayCut = (): boolean => !turn.locked?.busy && (!drained || !input.mayCut || input.mayCut(drained.token))
       // Accepted by its drain's token, when the drain has one (`TurnSink.steerAccepted`).
       const steered = (): void => {
@@ -3957,7 +3965,9 @@ export class ClaudeSubscriptionProviderService {
         if (pending) pendingLiveSteers.push(pending)
         const dispatch = (prepared: readonly ChatImageAttachment[]): Promise<void> => {
           if (pending?.returned) return Promise.resolve()
-          return liveSession.steer(run, steerContent(steer, prepared), (id) => {
+          // The note names the calls open at the push (image preparation or a subagent's move can take a while).
+          const content = () => steerContent(drained ? withNoteNow(steer, drained) : steer, prepared)
+          return liveSession.steer(run, content, (id) => {
             if (pending) dropPendingLiveSteer(pending)
             pushed(id)
           }, {
