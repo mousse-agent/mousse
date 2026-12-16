@@ -421,6 +421,15 @@ export function relayText(destination: string): string {
 }
 
 /**
+ * Whether a relay destination is one of Mousse's hosted relays by its name: a `mousse.work` host
+ * (`relay://relay-eu1.mousse.work:443`), as the phone names them too.
+ */
+export function mousseRelayHost(destination: string): boolean {
+  const host = parseRelayDestination(destination)?.host
+  return !!host && (host === 'mousse.work' || host.endsWith('.mousse.work'))
+}
+
+/**
  * A relay as a sentence names it, by whose it is: "your relay", "the Mousse relay", or "a relay" for one known as
  * neither. Its address (`relayText`) is for details and tooltips only.
  */

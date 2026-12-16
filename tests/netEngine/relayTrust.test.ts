@@ -73,6 +73,17 @@ describe('the relay trust rule', () => {
       trust: 'mousse'
     },
     {
+      name: 'Mousse relay, by its mousse.work name, with no id heard',
+      route: { destination: 'relay://relay-eu1.mousse.work:443', approved: false, relay: OTHER_ID },
+      known: { hostedIds: new Set() },
+      trust: 'mousse'
+    },
+    {
+      name: 'a name that only looks like mousse.work',
+      route: { destination: 'relay://relay.notmousse.work:443', approved: false, relay: OTHER_ID },
+      trust: undefined
+    },
+    {
       name: 'allowed for another device',
       route: { destination: STRANGER, approved: false, relay: OTHER_ID },
       others: { [LAPTOP]: [{ destination: STRANGER, approved: true, source: 'manifest', relay: OTHER_ID }] },

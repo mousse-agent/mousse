@@ -1838,6 +1838,36 @@ describe('relays (Phase 3 §B.5, §B.9, §B.11)', () => {
     expect(d.called('netEngine.relay.allow')).toEqual([])
   })
 
+  it('never shows a Mousse relay’s address, in text, tooltips or labels', async () => {
+    const MOUSSE = 'relay://203.0.113.77:8443'
+    const MOUSSE_NEW = 'relay://203.0.113.78:9443'
+    daemon({
+      devices: [
+        device({
+          node: 'n1',
+          route: 'relay',
+          viaKind: 'mousse',
+          viaDestination: MOUSSE,
+          transport: 'relay',
+          relay: { allowed: [MOUSSE], offered: [MOUSSE_NEW], kinds: { [MOUSSE]: 'mousse', [MOUSSE_NEW]: 'mousse' } }
+        })
+      ]
+    })
+    await mount()
+    const shown = () =>
+      [
+        host.textContent ?? '',
+        ...[...document.querySelectorAll('[title],[aria-label]')].flatMap((el) => [
+          el.getAttribute('title') ?? '',
+          el.getAttribute('aria-label') ?? ''
+        ])
+      ].join('\n')
+    expect(detailText()).toContain('through the Mousse relay')
+    expect(detailText()).toContain('Studio can also be reached through the Mousse relay. Allow?')
+    expect(await menuItems('Studio')).toContain('Stop using the Mousse relay')
+    expect(shown()).not.toMatch(/203\.0\.113\.7[78]|8443|9443/)
+  })
+
   it('names a relay it asks about by whose it is, when its own allow did not go through', async () => {
     daemon({ devices: [device({ node: 'n1', relay: { offered: [DESTINATION], kinds: { [DESTINATION]: 'own' } } })] })
     await mount()

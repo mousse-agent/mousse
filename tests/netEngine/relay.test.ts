@@ -385,6 +385,8 @@ describe('relays trusted without asking', () => {
       })
     )
     expect(device(g, hOnG)?.viaKind).toBe('mousse')
+    // A Mousse relay's address is not sent to the window at all.
+    expect(device(g, hOnG)?.via).toBeUndefined()
 
     // Stop using the Mousse relay: it is not allowed again on its own, even after a restart.
     await g.dispatch('netEngine.relay.disallow', { node: hOnG, destination: MOUSSE }, true)

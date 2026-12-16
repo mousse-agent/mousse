@@ -6,7 +6,7 @@ import {
   type NetEngineRelayKind,
   type NetEngineRelays
 } from '../../shared/netEngine/local'
-import { parseRelayDestination } from '../../shared/netEngine/routes'
+import { mousseRelayHost, parseRelayDestination } from '../../shared/netEngine/routes'
 import { helperCode } from './helper/appChannel'
 
 /**
@@ -148,7 +148,8 @@ const ownDestination = (relay: NetEngineRelay): string | undefined =>
 
 /**
  * Whose relay `destination` (with its relay id, where known) is: `own`, one of this computer's own relays, by id or
- * destination; `mousse`, a Mousse hosted relay; undefined, neither as far as this computer knows.
+ * destination; `mousse`, a Mousse hosted relay (by the hosted relay ids its helper named, a destination its own
+ * inbound session came through, or a `mousse.work` host); undefined, neither as far as this computer knows.
  */
 export function relayKind(
   view: RelayView | undefined,
@@ -160,7 +161,7 @@ export function relayKind(
   for (const relay of view?.relays.values() ?? [])
     if ((id && relay.id.toLowerCase() === id) || ownDestination(relay) === destination) return 'own'
   if (id && known.hostedIds.has(id)) return 'mousse'
-  if (known.mousseDestinations.has(destination)) return 'mousse'
+  if (known.mousseDestinations.has(destination) || mousseRelayHost(destination)) return 'mousse'
   for (const peer of view?.peers.values() ?? [])
     if (peer.routes.some((route) => route.destination === destination && route.relay && known.hostedIds.has(route.relay)))
       return 'mousse'

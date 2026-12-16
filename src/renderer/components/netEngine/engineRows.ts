@@ -76,8 +76,12 @@ export const relayOfferLine = (name: string, kind?: NetEngineRelayKind): string 
 export const stopRelayLabel = (kind?: NetEngineRelayKind): string =>
   kind ? `Stop using ${relayName(kind)}` : 'Stop using this relay'
 
-/** A relay's address for a tooltip: "Relay 203.0.113.9:8443". */
-export const relayTooltip = (destination: string): string => `Relay ${relayText(destination)}`
+/**
+ * A relay's address for a tooltip: "Relay 203.0.113.9:8443". None for a Mousse relay: its address is never shown,
+ * not even in details.
+ */
+export const relayTooltip = (destination: string, kind?: NetEngineRelayKind): string | undefined =>
+  kind === 'mousse' ? undefined : `Relay ${relayText(destination)}`
 
 /**
  * What to do when one direction to a device does not come up, by the route it uses: the one its connection runs
@@ -646,7 +650,7 @@ export function deviceRoutes(device: NetEngineDevice): DeviceRoute[] {
       key: destination,
       cls: 'relay',
       address: relayLabel(device.relay?.kinds?.[destination]),
-      full: relayTooltip(destination),
+      full: relayTooltip(destination, device.relay?.kinds?.[destination]),
       state: 'available',
       remove: { method: 'netEngine.relay.disallow', params: { node: device.node, destination } }
     })

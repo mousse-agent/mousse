@@ -2259,7 +2259,8 @@ export class NetEngineService implements EngineDirectoryPort {
             : {}),
           ...(row.ssh && !row.ssh.removed && row.ssh.routeId ? { sshRoute: `ssh://mousse-${row.ssh.routeId}` } : {}),
           ...(route ? { route } : {}),
-          ...(via ? { via } : {}),
+          // A Mousse relay's address is never shown anywhere, so it is not sent: its kind names it.
+          ...(via && viaKind !== 'mousse' ? { via } : {}),
           ...(via && viaKind ? { viaKind } : {}),
           ...(via && connectedOn?.kind === 'relay' && connectedOn.destination
             ? { viaDestination: connectedOn.destination }

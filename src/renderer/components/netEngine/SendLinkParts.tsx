@@ -360,7 +360,10 @@ export function JoinRoutes({
       {!!preview.destinations?.length && (
         <p
           className="settings-muted engine-destinations"
-          title={`Connect lets this computer dial these addresses: ${preview.destinations.map((item) => item.label).join(', ')}.`}
+          // A Mousse relay's address is never shown, not even here.
+          title={`Connect lets this computer dial these addresses: ${preview.destinations
+            .map((item) => (item.kind === 'mousse' ? 'Mousse relay' : item.label))
+            .join(', ')}.`}
         >
           {preview.destinations
             .map((item) =>

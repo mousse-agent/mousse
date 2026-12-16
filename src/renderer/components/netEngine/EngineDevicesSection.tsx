@@ -488,7 +488,9 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
         menu.push({
           label: stopRelayLabel(relay?.kinds?.[destination]),
           action: 'engine-relay-disallow',
-          title: `${device.name} is no longer reached through relay ${relayText(destination)}.`,
+          title: `${device.name} is no longer reached through ${
+            relay?.kinds?.[destination] === 'mousse' ? 'the Mousse relay' : `relay ${relayText(destination)}`
+          }.`,
           onSelect: () => void action('netEngine.relay.disallow', { node: device.node, destination })
         })
     // A phone let in from the Mousse ID account is removed from the account, not here (the helper refuses it).
@@ -569,7 +571,11 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
       ...(device.relay?.offered ?? []).map((destination) => (
         <SettingsRow
           key={`relay-${destination}`}
-          title={<span title={relayTooltip(destination)}>{relayOfferLine(device.name, device.relay?.kinds?.[destination])}</span>}
+          title={
+            <span title={relayTooltip(destination, device.relay?.kinds?.[destination])}>
+              {relayOfferLine(device.name, device.relay?.kinds?.[destination])}
+            </span>
+          }
           control={
             <span className="engine-reach-control" data-mousse-decision="">
               <button
