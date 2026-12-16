@@ -2,7 +2,7 @@
 /**
  * The code-free pairing link and Active invites. Let a device in shows a link to copy, with no code, and Show QR
  * for the same invitation; the link survives a tab switch, a way picked and back, and the dialog closing (a reopened
- * dialog shows the same one); one revoked elsewhere says so and waits for New link. Use another computer takes a
+ * dialog shows the same one); one revoked elsewhere says so and waits for New link. Connect to a computer takes a
  * pasted link with no code field and joins with it (a sent link, kind 2, asking for six digits is covered in
  * `sendLinkDialog.test.ts`). Settings → Devices lists each open invitation with Copy and Revoke and its Allow, lets the
  * owner pick which asking device to answer, opens at the request a notification named, and drops an invitation when
@@ -386,7 +386,7 @@ describe('Let a device in → Link', () => {
   })
 })
 
-describe('Use another computer → Link', () => {
+describe('Connect to a computer → Link', () => {
   async function paste(link: string) {
     const input = field('Pairing link')!
     await act(async () => {

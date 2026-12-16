@@ -390,7 +390,7 @@ function stepLine(running: NetEngineDirectJoin): string {
 }
 
 /**
- * Use another computer → Pair with IP: the computer (its name where networking dials names, else its IP address), its
+ * Connect to a computer → Pair with IP: the computer (its name where networking dials names, else its IP address), its
  * port and the code in ordinary fields, then Connect. While it runs, its step
  * and Cancel; while it waits for Allow, this computer's short id to compare. How it ended is one line under the
  * fields, which keep what was typed so one wrong character can be fixed. The code lives only in this panel's state:

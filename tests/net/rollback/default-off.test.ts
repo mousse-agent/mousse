@@ -55,7 +55,7 @@ it('rejects every non-opt-in Net method without composing runtime or creating an
         'net.editor.ssh.status',
         'net.editor.ssh.disable',
         'net.editor.ssh.ack',
-        // Start as a new computer: the computer's own key, which exists with networking off too (no net files).
+        // Reset connections: the computer's own key, which exists with networking off too (no net files).
         'net.computer.reset'
       ].includes(method)
     )

@@ -141,13 +141,17 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
   const { devices: nodes } = useComputers(!!status?.on || v1Ready)
   const current = useUpdateStore((s) => s.currentVersion) || undefined
   const [busy, setBusy] = useState(false)
-  /** The Start as a new computer confirmation is open. */
-  const [startingNew, setStartingNew] = useState(false)
+  /** The Reset connections confirmation (Diagnostics) is open. */
+  const [resetting, setResetting] = useState(false)
   /** The page itself: where focus goes when the row a dialog was opened from is gone after it. */
   const pageRef = useRef<HTMLDivElement>(null)
   const identityMissing = legacy.status?.computerIdentity === 'missing'
-  // The missing-identity row goes once this computer starts as a new one, and with it the button the dialog gave focus
-  // back to: focus stays on the page instead of falling to the window.
+  // Diagnostics opens once the identity is missing, and stays open after the reset fixes it: the Reset… button focus
+  // goes back to is never folded away under it.
+  const diagnosticsOpen = useRef(false)
+  if (identityMissing) diagnosticsOpen.current = true
+  // The missing-identity line goes once connections are reset: should focus have been inside it, it stays on the page
+  // instead of falling to the window.
   const wasMissing = useRef(false)
   useEffect(() => {
     const gone = wasMissing.current && !identityMissing
@@ -157,7 +161,7 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
     if (!focused || focused === document.body || !focused.isConnected) pageRef.current?.focus({ preventScroll: true })
   }, [identityMissing])
   const [error, setError] = useState('')
-  // Which add dialog is open: `in`, Let a device in; `out`, Use another computer.
+  // Which add dialog is open: `in`, Let a device in; `out`, Connect to a computer.
   const [adding, setAdding] = useState<EngineSide>()
   // The device whose detail shows; the first one until one is chosen.
   const [selected, setSelected] = useState<string>()
@@ -552,7 +556,7 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
           key="older-in"
           title={<span className="settings-status-warn">{device.name} runs an older Mousse</span>}
           description={
-            <span title={`It asks to be used from here as well, but only this computer decides that. To use ${device.name} from here, add it with Use another computer.`}>
+            <span title={`It asks to be used from here as well, but only this computer decides that. To use ${device.name} from here, add it with Connect to a computer.`}>
               To use it from here, add it from this computer.
             </span>
           }
@@ -873,23 +877,12 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
     unlock && (
       <LegacyUnlockRow key="unlock" busy={busy} onUnlock={(passphrase) => void action('net.unlock', { passphrase })} />
     ),
-    v1?.computerIdentity === 'missing' && (
-      <SettingsRow
-        key="identity-missing"
-        title="This computer’s identity file is missing"
-        description="Other devices can’t tell it is this computer until it starts as a new one."
-        control={
-          <button type="button" className="settings-btn" disabled={busy} onClick={() => setStartingNew(true)}>
-            Start as a new computer
-          </button>
-        }
-      />
-    ),
+    // One device proven from two endpoints at once: almost always a copied profile, which resets its connections.
     ...(status?.computerConflicts ?? []).map((conflict) => (
       <SettingsRow
         key={`conflict-${conflict.refused}`}
-        title={`Two computers say they are ${conflict.name}`}
-        description="Start as a new computer on one of them, then pair it again with your other devices."
+        title={`${conflict.name} showed up on two computers at once`}
+        description="Usually a copied Mousse profile. On the copy, open Devices → Diagnostics → Reset connections."
       />
     )),
     status?.keyReplaced && (
@@ -1078,7 +1071,7 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
                 onClick={() => void addDevice('out')}
               >
                 <Plus size={14} aria-hidden="true" />
-                Use another computer
+                Connect to a computer
               </button>
             )}
             {canLetIn && (
@@ -1141,30 +1134,39 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
 
       <SettingsAdvanced>
         <EditorSshSettings />
-        <SettingsGroup>
+      </SettingsAdvanced>
+
+      {/* A repair, not a way to pair: pairing again goes through Connect to a computer and Let a device in. Open when
+          this computer's identity is missing, the one case it is the fix for here. */}
+      <SettingsAdvanced label="Diagnostics" defaultOpen={diagnosticsOpen.current}>
+        <SettingsGroup anchor="devices-reset">
           <SettingsRow
-            title="Start as a new computer"
-            description="For a copied profile that other devices take for another computer."
+            title="Reset connections"
+            description={
+              identityMissing
+                ? 'This computer’s network identity is missing. Reset connections to fix it.'
+                : 'Gives this computer a new network identity. Your other devices will need to connect to it again.'
+            }
             control={
-              <button type="button" className="settings-btn" disabled={busy} onClick={() => setStartingNew(true)}>
-                Start as new
+              <button type="button" className="settings-btn" disabled={busy} onClick={() => setResetting(true)}>
+                Reset…
               </button>
             }
           />
         </SettingsGroup>
       </SettingsAdvanced>
 
-      {startingNew && (
-        <StartAsNewDialog
+      {resetting && (
+        <ResetConnectionsDialog
           // From the settings the reset sets aside, so it is said with networking off too.
           plusLinked={!!status?.resetLoses?.plus}
           relays={!!status?.resetLoses?.relays}
-          onClose={() => setStartingNew(false)}
-          onStart={async () => {
+          onClose={() => setResetting(false)}
+          onReset={async () => {
             await window.mousse.platformRequest.request('net.computer.reset', {})
           }}
           onDone={() => {
-            setStartingNew(false)
+            setResetting(false)
             reloadAll()
           }}
         />
@@ -1388,15 +1390,15 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
  * Where networking can't end one direction yet, it says Remove ends both.
  */
 /**
- * Start as a new computer: what happens, said plainly, before a new id is made. While it runs there is nothing to cancel
- * (the key may already be replaced), so the dialog says it is working and stays until it ends; a failure is told inside
- * it, where focus is.
+ * Reset connections (Diagnostics): what happens, said plainly, before this computer gets a new identity. While it runs
+ * there is nothing to cancel (the key may already be replaced), so the dialog says it is working and stays until it
+ * ends; a failure is told inside it, where focus is.
  */
-function StartAsNewDialog({
+function ResetConnectionsDialog({
   plusLinked,
   relays,
   onClose,
-  onStart,
+  onReset,
   onDone
 }: {
   /** This computer is signed in to Mousse Plus, a sign-in that stays with the old network key. */
@@ -1404,8 +1406,8 @@ function StartAsNewDialog({
   /** This computer has relays, which stay with the old network key too. */
   relays: boolean
   onClose: () => void
-  /** Makes the new key; throws when it could not. */
-  onStart: () => Promise<void>
+  /** Makes the new identity; throws when it could not. */
+  onReset: () => Promise<void>
   onDone: () => void
 }) {
   const [pending, setPending] = useState(false)
@@ -1414,7 +1416,7 @@ function StartAsNewDialog({
     setPending(true)
     setFailure('')
     try {
-      await onStart()
+      await onReset()
     } catch (cause) {
       setFailure(errorText(cause))
       setPending(false)
@@ -1425,7 +1427,7 @@ function StartAsNewDialog({
   return (
     <Modal
       open
-      title="Start as a new computer?"
+      title="Reset connections?"
       onClose={() => {
         if (!pending) onClose()
       }}
@@ -1433,7 +1435,7 @@ function StartAsNewDialog({
       keepOnBackdrop={pending}
     >
       <p className="settings-muted">
-        This computer gets a new id and a new network key. Pair your other devices with it again.
+        Your other devices will need to connect to this computer again.
         {plusLinked || relays
           ? ` You’ll also need to ${[plusLinked && 'sign in to Mousse Plus', relays && 'add your relays'].filter(Boolean).join(' and ')} again.`
           : ''}
@@ -1456,7 +1458,7 @@ function StartAsNewDialog({
           aria-busy={pending}
           onClick={() => void start()}
         >
-          {pending ? 'Starting…' : failure ? 'Try again' : 'Start as new'}
+          {pending ? 'Resetting…' : failure ? 'Try again' : 'Reset'}
         </button>
       </div>
     </Modal>

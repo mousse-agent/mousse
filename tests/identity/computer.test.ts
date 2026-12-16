@@ -184,7 +184,7 @@ describe('net.status.computer', () => {
     expect(existsSync(join(dir, COMPUTER_IDENTITY_FILE))).toBe(false)
   })
 
-  it('Start as a new computer (net.computer.reset) makes a new id from the missing state, recorded for the next start', async () => {
+  it('Reset connections (net.computer.reset) makes a new id from the missing state, recorded for the next start', async () => {
     const dir = profile()
     const first = await initialised(dir)
     unlinkSync(join(dir, COMPUTER_IDENTITY_FILE))

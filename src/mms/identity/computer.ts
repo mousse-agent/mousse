@@ -174,7 +174,7 @@ export class ComputerIdentity {
   }
 
   /**
-   * "Start as a new computer": a new key in place of whatever is there, with its id recorded. Crash-safe across the key
+   * Reset connections: a new key in place of whatever is there, with its id recorded. Crash-safe across the key
    * file and the database: the new key is staged first, its id recorded, and only then moved into place; a stop at any
    * step leaves either the old key with the old id, or a staged key whose recorded id the next load finishes with.
    * A record that fails leaves the old key and id as they were. Listeners hear the new id (live sessions start again).

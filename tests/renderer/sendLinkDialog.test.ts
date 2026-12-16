@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 /**
- * Enter link (design 1b §5): in Use another computer, a sent link (kind 2) made before Let a device in stopped making
+ * Enter link (design 1b §5): in Connect to a computer, a sent link (kind 2) made before Let a device in stopped making
  * them still works: the joiner's paste, the consent with the destinations,
  * "Also let" unticked and "Also share" under it, the six code boxes and the swapped-link text; the "Pairing didn't
  * finish" row; and a `mousse://` link that opened Mousse, with the profile choice when more than one profile has
@@ -179,7 +179,7 @@ const submit = async (input: HTMLInputElement) => {
 
 /**
  * A dialog with the status the daemon gives now; the answer re-renders it with a changed status. `in`: Let a device
- * in; `out`: Use another computer.
+ * in; `out`: Connect to a computer.
  */
 async function dialog(d: ReturnType<typeof daemon>, side: 'in' | 'out') {
   const render = () =>

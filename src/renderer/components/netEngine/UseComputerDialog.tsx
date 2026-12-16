@@ -34,7 +34,7 @@ const UNNAMED_HOST = 'the other computer'
 const OTHER_SIDE = 'On the other computer, choose Let a device in.'
 
 /**
- * Use another computer from here: the link pasted first (Pair with IP beside it when the helper offers it), and Scan
+ * Connect to a computer from here: the link pasted first (Pair with IP beside it when the helper offers it), and Scan
  * QR code and SSH under More options. A link is read and, where networking can, checked from here before anything is
  * sent; this computer only uses it unless "Also let" is on.
  */
@@ -114,7 +114,7 @@ export function UseComputerDialog({
       open
       className="engine-pair-modal"
       keepOnBackdrop
-      title={aside ? (more.find((item) => item.value === tab)?.label ?? 'Use another computer') : 'Use another computer'}
+      title={aside ? (more.find((item) => item.value === tab)?.label ?? 'Connect to a computer') : 'Connect to a computer'}
       headerStart={
         !choosing ? (
           <BackButton onBack={() => setStep({ kind: 'choose' })} />
