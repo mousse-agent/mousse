@@ -34,27 +34,6 @@
       "expiresAt": "2026-12-15T19:23:58.834Z"
     },
     {
-      "task": "feat/spaces-channels",
-      "session": "Aeonix-1c2985",
-      "machine": "Aeonix",
-      "branch": "feat/desktop-group-access",
-      "paths": [
-        "src/renderer/components/chats/ChatsSidebar.tsx",
-        "src/renderer/components/chats/NewChatDialog.tsx",
-        "src/renderer/components/groups",
-        "src/renderer/stores/groupsStore.ts",
-        "src/shared/groups.ts",
-        "src/renderer/components/chats/ChatWorkspace.tsx",
-        "src/renderer/stores/chatsStore.ts",
-        "src/renderer/styles/groups.css",
-        "tests/renderer/groups.test.ts",
-        "tests/renderer/groupsWorkspace.test.ts",
-        "tests/fixtures/groups"
-      ],
-      "claimedAt": "2026-12-15T09:57:04.475Z",
-      "expiresAt": "2026-12-15T18:26:24.619Z"
-    },
-    {
       "task": "fix-bot-folder-command-approval",
       "session": "animatrix-k-7bc0e0",
       "machine": "animatrix-k",
@@ -188,7 +167,7 @@
         "src/renderer/components/sideCard/LineageSection.tsx"
       ],
       "claimedAt": "2026-12-16T17:51:22.354Z",
-      "expiresAt": "2026-12-16T19:51:22.354Z"
+      "expiresAt": "2026-12-16T20:38:18.985Z"
     }
   ]
 }
