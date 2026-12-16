@@ -424,13 +424,15 @@ describe('a bot\'s work subagents as delegations', () => {
     const shape = (db: DatabaseSync) => ({
       tables: tables(db),
       columns: db.prepare('SELECT name, type, "notnull", dflt_value FROM pragma_table_info(\'delegations\') ORDER BY cid').all(),
-      indexes: db.prepare('SELECT name FROM sqlite_master WHERE type = \'index\' AND tbl_name = \'delegations\' ORDER BY name').all()
+      // Every index: one a later migration adds and the rewind leaves behind fails that migration at boot.
+      indexes: db.prepare('SELECT name FROM sqlite_master WHERE type = \'index\' AND name NOT LIKE \'sqlite_%\' ORDER BY name').all()
     })
     await f.restart({
       crashed: true,
       whileDown: (paths) => {
         const run = new DatabaseSync(paths.runDb)
-        run.exec(`DROP INDEX runs_non_terminal; DROP INDEX inbox_pending; DROP INDEX inbox_delivered_effect; DROP INDEX tool_invocations_started; DELETE FROM run_schema_migrations WHERE version = 35;
+        run.exec(`DROP INDEX thread_events_thread_type_run; DROP INDEX inbox_child_result_delegation; DELETE FROM run_schema_migrations WHERE version = 36;
+          DROP INDEX runs_non_terminal; DROP INDEX inbox_pending; DROP INDEX inbox_delivered_effect; DROP INDEX tool_invocations_started; DELETE FROM run_schema_migrations WHERE version = 35;
           ALTER TABLE daemon_epochs DROP COLUMN end_cause; DELETE FROM run_schema_migrations WHERE version = 34;
           ALTER TABLE remote_subagents DROP COLUMN read_only; DELETE FROM run_schema_migrations WHERE version = 33;
           DROP TABLE remote_held_sends; DELETE FROM run_schema_migrations WHERE version = 32;

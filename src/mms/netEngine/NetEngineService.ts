@@ -2998,6 +2998,8 @@ export class NetEngineService implements EngineDirectoryPort {
     const before = started.rt.policy.get(row.localId)
     try {
       await this.setPolicy(row.localId, access)
+      // The row shows the level its grant holds now: read it at once, not at the account's next list.
+      await this.plus.account.refresh()
     } catch (error) {
       if (started.roles.reason(row.localId) !== 'managed_by_account') throw error
       const { work, terminal, editor, maxPermissionMode, agentReach, bots } = before

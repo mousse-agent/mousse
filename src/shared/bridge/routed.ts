@@ -1792,6 +1792,11 @@ export const ROUTED_LOCAL_METHODS: readonly RoutedLocalRule[] = [
     reason: 'Shared chats, spaces and bots are their own Net features with their own routing.'
   },
   {
+    methods: ['groups.list', 'groups.info', 'groups.channels.info', 'groups.open', 'groups.send'],
+    reason:
+      'Group channels are read and sent through the profile’s own Groups client on the computer itself; only a local window may call them.'
+  },
+  {
     methods: ['quickActions.get', 'quickActions.change'],
     reason: "A window reads and changes its own computer's quick actions; another computer reads them with quickActions.list."
   },

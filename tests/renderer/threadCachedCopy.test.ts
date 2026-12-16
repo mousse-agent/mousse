@@ -1,13 +1,15 @@
 // @vitest-environment jsdom
 /**
  * The bar above a thread of another computer says when the transcript is a cached copy that may be out of date, from
- * when, and while it is being read again; it goes once the copy is current, and its Retry opens the thread again.
+ * when, and while it is being read again once that takes longer than the thread's "Syncing…" line waits; it goes once
+ * the copy is current, and its Retry opens the thread again.
  */
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ThreadComputerBar, ThreadComputerBarView } from '../../src/renderer/components/ThreadComputerBar'
 import { cachedCopyLabel } from '../../src/renderer/hooks/useThreadFreshness'
+import { SYNC_GIVE_UP_MS } from '../../src/renderer/hooks/useThreadCatchUp'
 import { useComputersStore, NO_COMPUTERS } from '../../src/renderer/lib/computers'
 import { useAppStore } from '../../src/renderer/stores/appStore'
 import type { Thread, ThreadFreshness } from '../../src/shared/types'
@@ -56,27 +58,38 @@ afterEach(() => {
 const text = () => host.querySelector('[role="status"]')?.textContent ?? ''
 
 describe('the bar above a thread of another computer that shows a cached copy', () => {
-  it('says the copy is cached from when it was last current while it is read again, and goes once it is current', async () => {
-    act(() => root.render(createElement(ThreadComputerBar)))
-    // Connected and current: nothing above the chat.
-    expect(host.querySelector('[role="status"]')).toBeNull()
-    expect(push).toBeDefined()
-    act(() => push!({ threadId: THREAD, cached: true, since: SINCE, refreshing: true }))
-    expect(text()).toContain(cachedCopyLabel({ since: SINCE, refreshing: true }, Date.now()))
-    expect(text()).toContain('refreshing…')
-    // Another thread's copy does not change this one.
-    act(() => push!({ threadId: `${NODE}:t2`, cached: false }))
-    expect(text()).toContain('refreshing…')
-    // Not being read again (refused): it still says the copy is cached, with Retry.
-    act(() => push!({ threadId: THREAD, cached: true, since: SINCE, refreshing: false }))
-    expect(text()).toContain('Showing cached copy from')
-    expect(text()).not.toContain('refreshing')
-    const retry = host.querySelector('button')!
-    expect(retry.textContent).toContain('Retry')
-    await act(async () => retry.click())
-    expect(select).toHaveBeenCalledWith(THREAD)
-    act(() => push!({ threadId: THREAD, cached: false }))
-    expect(host.querySelector('[role="status"]')).toBeNull()
+  it('stays quiet while the copy is read again, says it is cached once that takes too long, and goes once it is current', async () => {
+    vi.useFakeTimers()
+    try {
+      act(() => root.render(createElement(ThreadComputerBar)))
+      // Connected and current: nothing above the chat.
+      expect(host.querySelector('[role="status"]')).toBeNull()
+      expect(push).toBeDefined()
+      // Being read again: the thread's status line says "Syncing…" (`useThreadCatchUp`), so the bar says nothing.
+      act(() => push!({ threadId: THREAD, cached: true, since: SINCE, refreshing: true }))
+      expect(host.querySelector('[role="status"]')).toBeNull()
+      act(() => { vi.advanceTimersByTime(SYNC_GIVE_UP_MS - 1_000) })
+      expect(host.querySelector('[role="status"]')).toBeNull()
+      // Too long: the status line gives up, and the bar says the copy is cached, from when, and read again.
+      act(() => { vi.advanceTimersByTime(1_000) })
+      expect(text()).toContain(cachedCopyLabel({ since: SINCE, refreshing: true }, Date.now()))
+      expect(text()).toContain('refreshing…')
+      // Another thread's copy does not change this one.
+      act(() => push!({ threadId: `${NODE}:t2`, cached: false }))
+      expect(text()).toContain('refreshing…')
+      // Not being read again (refused): it still says the copy is cached, with Retry.
+      act(() => push!({ threadId: THREAD, cached: true, since: SINCE, refreshing: false }))
+      expect(text()).toContain('Showing cached copy from')
+      expect(text()).not.toContain('refreshing')
+      const retry = host.querySelector('button')!
+      expect(retry.textContent).toContain('Retry')
+      await act(async () => retry.click())
+      expect(select).toHaveBeenCalledWith(THREAD)
+      act(() => push!({ threadId: THREAD, cached: false }))
+      expect(host.querySelector('[role="status"]')).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('keeps the time of the cached copy while its computer is offline, without saying it is read again', () => {

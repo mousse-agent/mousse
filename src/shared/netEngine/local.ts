@@ -73,6 +73,8 @@ export const NET_ENGINE_LOCAL_METHODS = [
   'netEngine.account.autoAllow',
   // An allowed phone's level, from its row in Phones on your account
   'netEngine.account.setLevel',
+  // Unblock on a blocked phone's row: it waits for Allow again
+  'netEngine.account.unblock',
   // This computer's network key was replaced: Dismiss on its one notice
   'netEngine.keyNotice.dismiss',
   // Pair with IP, joiner side (pair-with-IP design §4): an address and a code typed here, its Cancel, and the
@@ -742,6 +744,8 @@ export interface NetEngineAccountPhone {
   level?: 'view' | 'work' | 'full'
   /** Waiting for Allow here: its request, to open the card again after Not now. */
   waiting?: string
+  /** Blocked on this computer, as the helper says (`account.devices` member `blocked`; not reported before it does). */
+  blocked?: true
 }
 
 /** Account trust as the helper sees it (`account.status`). */

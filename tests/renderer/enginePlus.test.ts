@@ -657,7 +657,7 @@ describe('a phone let in from the Mousse ID account (release E2E, F3)', () => {
     expect(menuItem('Remove…')).toBeUndefined()
     expect(menuItem('Remove on all my hosts…')).toBeUndefined()
     await click(menuItem('Remove from your account in the dashboard'))
-    expect(d.openLoginUrl).toHaveBeenCalledWith(expect.stringMatching(/^https:\/\//))
+    expect(d.openLoginUrl).toHaveBeenCalledWith('https://dash.mousse.work/devices')
     expect(d.called('netEngine.remove')).toEqual([])
   })
 

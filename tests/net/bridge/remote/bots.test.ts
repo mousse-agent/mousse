@@ -332,7 +332,7 @@ describe('bot method params', () => {
     expect(methods.map((entry) => entry.method).sort()).toEqual(Object.keys(REMOTE_BOT_METHODS).sort())
     // A read's result (the chat, the model rows, the devices) is never kept in the request ledger; nor is an offer's
     // outcome, which the same report again leaves as it was.
-    expect(methods.filter((entry) => entry.ephemeral).map((entry) => entry.method).sort()).toEqual(['bots.applets.get', 'bots.applets.state.get', 'bots.botMessage.outbox', 'bots.browser.get', 'bots.browser.hold', 'bots.browser.open', 'bots.browser.send', 'bots.browser.tab', 'bots.chat.attachment', 'bots.chat.file', 'bots.chat.list', 'bots.chat.webPicture', 'bots.devices.get', 'bots.fileAccess.get', 'bots.files.list', 'bots.get', 'bots.memory.list', 'bots.model.choices', 'bots.model.get', 'bots.offers.outcome', 'bots.sandbox.get', 'bots.sandbox.install', 'bots.secrets.list', 'bots.systemInstructions.get', 'bots.transfer.read'])
+    expect(methods.filter((entry) => entry.ephemeral).map((entry) => entry.method).sort()).toEqual(['bots.applets.get', 'bots.applets.state.get', 'bots.botMessage.outbox', 'bots.browser.get', 'bots.browser.hold', 'bots.browser.open', 'bots.browser.resume', 'bots.browser.send', 'bots.browser.tab', 'bots.chat.attachment', 'bots.chat.file', 'bots.chat.list', 'bots.chat.webPicture', 'bots.devices.get', 'bots.fileAccess.get', 'bots.files.list', 'bots.get', 'bots.memory.list', 'bots.model.choices', 'bots.model.get', 'bots.offers.outcome', 'bots.sandbox.get', 'bots.sandbox.install', 'bots.secrets.list', 'bots.systemInstructions.get', 'bots.transfer.read'])
     expect(REMOTE_BOT_METHODS).toMatchObject({ 'bots.offers.outcome': { capability: 'chat', mutating: false } })
     expect(REMOTE_BOT_METHODS).toMatchObject({
       'bots.chat.attachment': { capability: 'read', mutating: false },
@@ -385,13 +385,14 @@ describe('bot method params', () => {
       'bots.model.setCustom': { capability: 'write', mutating: true },
       'bots.schedules.add': { capability: 'write', mutating: true }
     })
-    // A bot's browser: its state read at Use; taking over, input and opening at Full, none of them kept.
+    // A bot's browser: its state read at Use; taking over, input, tabs, opening and Resume at Full, none of them kept.
     expect(REMOTE_BOT_METHODS).toMatchObject({
       'bots.browser.get': { capability: 'read', mutating: false },
       'bots.browser.open': { capability: 'write', mutating: false },
       'bots.browser.hold': { capability: 'write', mutating: false },
       'bots.browser.send': { capability: 'write', mutating: false },
-      'bots.browser.tab': { capability: 'write', mutating: false }
+      'bots.browser.tab': { capability: 'write', mutating: false },
+      'bots.browser.resume': { capability: 'write', mutating: false }
     })
     // A memory export into a folder there, at Full.
     expect(REMOTE_BOT_METHODS['bots.memory.export']).toMatchObject({ capability: 'write', mutating: true })
@@ -954,7 +955,8 @@ describe('the bot level of the calling device', () => {
     'bots.transfer.read': { botId: BOT, transferId: 'trf_12345678', kind: 'bundle', offset: 0 },
     'bots.transfer.finalize': { botId: BOT, transferId: 'trf_12345678', action: 'abort' },
     'bots.transfer.import': { transferId: 'trf_12345678', op: 'abort' },
-    'bots.browser.tab': { botId: BOT, viewId: 'v1', request: { op: 'new' } }
+    'bots.browser.tab': { botId: BOT, viewId: 'v1', request: { op: 'new' } },
+    'bots.browser.resume': { botId: BOT, viewId: 'v1', holdId: 'hold_1', requestId: 'ask-1' }
   }
   const names = Object.keys(REMOTE_BOT_METHODS) as RemoteBotMethod[]
   /** The rows another device may call at Use; every other remote row needs Full. */
