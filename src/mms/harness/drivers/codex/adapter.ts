@@ -277,6 +277,7 @@ export class CodexAdapter implements ProviderAdapter {
       // The hold (docs/design/steer-and-interruptions.md §2.5): offered only for a turn on it.
       ...(ctl.peekSteer ? { peekSteer: () => ctl.peekSteer!() } : {}),
       ...(ctl.mayCut ? { mayCut: (token: string) => ctl.mayCut!(token) } : {}),
+      ...(ctl.steerNote ? { steerNote: (token: string) => ctl.steerNote!(token) } : {}),
       onBoundary: () => sink.boundary?.(),
       onProviderTurn: () => sink.providerTurn?.(),
       onToolAwaiting: (callId, waiting) => sink.toolAwaiting?.(callId, waiting),

@@ -1,6 +1,8 @@
 /**
- * Live check: a person's steer on the real Claude Code cuts into what the turn is doing (a long command, a long
- * reply), reaches the model promptly, shows once, and the turn goes on with it to an answer. The real `claude` runs
+ * Live check: a person's steer on the real Claude Code. Sent from the composer during a command, it waits for the
+ * command's result (the command is never cancelled, so its result is never "The user doesn't want…"), then reaches the
+ * model; Send now cuts in at once and stops it; during a long reply either cuts in at once. Each shows once, and the turn
+ * goes on with it to an answer. The real `claude` runs
  * through the Agent SDK under a real orchestrator, run engine and Claude adapter, with a throwaway `CLAUDE_CONFIG_DIR`,
  * against a fake Messages endpoint in this process (fake key, no sign-in). Runs only with MOUSSE_LIVE_CLAUDE=1;
  * MOUSSE_CLAUDE_BINARY may name the executable (default: the Agent SDK's own).
@@ -36,7 +38,7 @@ describe.skipIf(!live || !existsSync(binary))("a person's steer on the real Clau
   /** The case running now: a request from an earlier case's process (a command that ended late) is answered and ignored. */
   let label = ''
   /** Main-loop requests, when they arrived, and whether they carried the steer. */
-  const requests: Array<{ at: number; steer: boolean; interruptedTool: boolean }> = []
+  const requests: Array<{ at: number; steer: boolean; interruptedTool: boolean; toolText: string; noted: boolean }> = []
   const open = new Set<ServerResponse>()
 
   beforeAll(async () => {
@@ -49,10 +51,11 @@ describe.skipIf(!live || !existsSync(binary))("a person's steer on the real Clau
         const body = JSON.parse(raw) as { model: string; messages: Message[]; tools?: unknown[]; stream?: boolean }
         const all = body.messages.filter((message) => message.role === 'user').map(textOf).join('\n')
         const steer = all.includes(STEER)
-        const last = body.messages.at(-1)
-        const toolResult = Array.isArray(last?.content) ? last.content.find((block) => block.type === 'tool_result') : undefined
+        // Claude Code may send its own text after the tool's result: the call's result is the latest in the conversation.
+        const toolResult = body.messages.flatMap((message) => (Array.isArray(message.content) ? message.content : [])).filter((block) => block.type === 'tool_result').at(-1)
         const main = Boolean(body.tools?.length) && all.includes(`start ${label}`)
-        if (main) requests.push({ at: Date.now(), steer, interruptedTool: Boolean(toolResult?.is_error) })
+        const toolText = toolResult ? (typeof toolResult.content === 'string' ? toolResult.content : JSON.stringify(toolResult.content ?? '')) : ''
+        if (main) requests.push({ at: Date.now(), steer, interruptedTool: Boolean(toolResult?.is_error), toolText, noted: all.includes('nobody declined') })
         res.writeHead(200, { 'content-type': 'text/event-stream' })
         open.add(res)
         res.on('close', () => open.delete(res))
@@ -71,10 +74,24 @@ describe.skipIf(!live || !existsSync(binary))("a person's steer on the real Clau
         }
         if (!main) return text('ok')
         if (steer) return text(`ACK ${STEER}`)
-        if (toolResult) return text('The command finished.')
+        // A model takes a moment to answer a tool's result: a steer released at the result lands while it writes.
+        if (toolResult) {
+          // Streamed a word at a time, as a model writes: a steer that waits for the model's first words cuts in here.
+          send('content_block_start', { index: 0, content_block: { type: 'text', text: '' } })
+          let n = 0
+          const words = setInterval(() => {
+            if (res.destroyed || ++n > 15) {
+              clearInterval(words)
+              if (!res.destroyed) { send('content_block_stop', { index: 0 }); end('end_turn') }
+              return
+            }
+            send('content_block_delta', { index: 0, delta: { type: 'text_delta', text: n === 1 ? 'The command finished' : '.' } })
+          }, 100)
+          return
+        }
         if (scenario === 'tool') {
           send('content_block_start', { index: 0, content_block: { type: 'tool_use', id: `toolu_${Date.now()}`, name: 'Bash', input: {} } })
-          send('content_block_delta', { index: 0, delta: { type: 'input_json_delta', partial_json: JSON.stringify({ command: 'sleep 40 && echo slept', description: 'Wait' }) } })
+          send('content_block_delta', { index: 0, delta: { type: 'input_json_delta', partial_json: JSON.stringify({ command: 'sleep 12 && echo slept', description: 'Wait' }) } })
           send('content_block_stop', { index: 0 })
           return end('tool_use')
         }
@@ -136,8 +153,9 @@ describe.skipIf(!live || !existsSync(binary))("a person's steer on the real Clau
     return { d, thread, send }
   }
 
-  // [entry, what the turn does when the steer lands, how long after it began]. A command younger than about 3 s has no
-  // task Claude Code named yet, so it is stopped with an interrupt; an older one by its task.
+  // [entry, what the turn does when the steer lands, how long after it began]. From the composer, a steer during the
+  // command waits for its result. With Send now, a command younger than about 3 s has no task Claude Code named yet, so
+  // it is stopped with an interrupt; an older one by its task.
   const CASES: Array<['composer' | 'send-now', 'tool' | 'reply', number]> = [
     ['composer', 'tool', 1_000],
     ['composer', 'tool', 5_000],
@@ -164,9 +182,16 @@ describe.skipIf(!live || !existsSync(binary))("a person's steer on the real Clau
     else {
       const queued = await w.send(STEER)
       expect(w.d.orch.promoteQueueItem(w.thread.id, queued.queueItem!.id)).toMatchObject({ ok: true })
+      // During a command the steer waits (shown, with Send now); during a reply it is already in.
+      if (what === 'tool') {
+        await waitFor(() => w.d.orch.getTurnState(w.thread.id).heldSteer !== undefined, 'the steer to wait for the command', 10_000)
+        const held = w.d.orch.getTurnState(w.thread.id).heldSteer!
+        expect(await w.d.orch.steerNow({ threadId: w.thread.id, runId: held.runId!, holdGeneration: held.holdGeneration, itemIds: held.itemIds, clientRequestId: `now-${label}` })).toMatchObject({ status: 'accepted' })
+      }
     }
     await waitFor(() => requests.some((request) => request.steer), 'the model to get the steer', 60_000)
-    const latency = requests.find((request) => request.steer)!.at - steeredAt
+    const steered = requests.find((request) => request.steer)!
+    const latency = steered.at - steeredAt
     await waitFor(() => !w.d.engine.getActiveRun(w.thread.id), 'the turn to end', 60_000)
     clearInterval(watch)
     const messages = w.d.orch.getMessages(w.thread.id)
@@ -179,6 +204,13 @@ describe.skipIf(!live || !existsSync(binary))("a person's steer on the real Clau
     expect(queueSeen.filter((state) => state === 'pending')).toEqual([])
     expect(steerRows).toHaveLength(1)
     expect(answer).toHaveLength(1)
-    expect(latency).toBeLessThan(5_000)
+    if (entry === 'composer' && what === 'tool') {
+      // It waited for the command, which ran to its end: its own output, never a refusal.
+      expect(steered.interruptedTool).toBe(false)
+      expect(steered.toolText).toContain('slept')
+      expect(latency).toBeLessThan(15_000)
+    } else expect(latency).toBeLessThan(5_000)
+    // Send now stopped the command: the model is told it was stopped for the message, not declined.
+    if (entry === 'send-now' && what === 'tool') expect(steered.noted).toBe(true)
   }, 180_000)
 })

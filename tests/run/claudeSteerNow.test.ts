@@ -1,12 +1,12 @@
 /**
- * A person's steer on Claude Code goes in now: a real orchestrator, run engine, Claude adapter and provider service
- * against a fake Claude Code process (hand-authored frames; tests/live/claudeSteerCutsIn.test.ts runs the real Claude
- * Code). The steer is pushed at once as an immediate message, whatever the turn does. An immediate message waits for a
- * running command on Claude Code (spike S1), so the command is stopped too: by its task once Claude Code named one,
- * otherwise with one interrupt. Foreground subagents Claude Code runs as a task are moved to the background first, each
- * by its id, never with the call that has no id (it also moves a running command, #874); one that cannot be moved is
- * stopped with the commands. With no command left to stop, the push alone is the cut. An agent's steer still waits for a
- * running tool and is never shown as waiting.
+ * Steers on Claude Code: a real orchestrator, run engine, Claude adapter and provider service against a fake Claude
+ * Code process (hand-authored frames; tests/live/claudeSteerCutsIn.test.ts runs the real Claude Code). No steer cancels
+ * a tool call: a person's steer waits for every call the model wrote, from its `content_block_start` to its
+ * `tool_result` (shown as waiting, with Send now), then is pushed as an immediate message. Send now pushes it at once and
+ * stops the calls: by its task once Claude Code named one, otherwise with one interrupt (an immediate message waits for a
+ * running command, spike S1). Foreground subagents Claude Code runs as a task are moved to the background first, each by
+ * its id, never with the call that has no id (it also moves a running command, #874); one that cannot be moved is waited
+ * for, or stopped by Send now. An agent's steer waits the same way and is never shown as waiting.
  */
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -46,7 +46,7 @@ const answerSteer = (process: FakeClaudeProcess, id: string, text: string): void
   process.emit(lifecycle(id, 'started'), messageStart(id), textDelta(text, id), resultFrame({ uuids: [id], text }))
 }
 
-describe('a person\'s steer on Claude Code goes in now', () => {
+describe('a steer on Claude Code never cancels a tool call; Send now does, and says so', () => {
   let home: string | undefined
   let previousHome: string | undefined
   const stops: Array<() => Promise<void>> = []
@@ -113,7 +113,15 @@ describe('a person\'s steer on Claude Code goes in now', () => {
     const inContext = (text: string) => d.orch.getNativeContext(thread.id).messages.filter((message) => message.role === 'user' && JSON.stringify(message).includes(text)).length
     const sendNow = (clientRequestId: string, hold = held()!) =>
       d.orch.steerNow({ threadId: thread.id, runId: hold.runId ?? runId, holdGeneration: hold.holdGeneration, itemIds: hold.itemIds, clientRequestId })
-    return { d, cli, claude, thread, prompt, runId, first, steer, held, pushed, outcomes, inContext, sendNow }
+    /** A person's steer during a call: it waits, shown; then they press Send now. */
+    const steerSentNow = async (text: string): Promise<string> => {
+      const id = await steer(text)
+      await waitFor(() => held()?.itemIds.includes(id) === true, `"${text}" waiting for the call`)
+      expect(claude.inputs.filter((_, index) => index > 0 && claude.text(index).includes(text))).toEqual([])
+      expect(await sendNow(`now-${id}`)).toMatchObject({ status: 'accepted' })
+      return id
+    }
+    return { d, cli, claude, thread, prompt, runId, first, steer, held, pushed, outcomes, inContext, sendNow, steerSentNow }
   }
 
   it('an agent\'s steer is not pushed while a tool_use is open, from its content_block_start to its tool_result; then one push, as an immediate message', async () => {
@@ -124,7 +132,7 @@ describe('a person\'s steer on Claude Code goes in now', () => {
     await later(350)
     expect(w.claude.inputs).toHaveLength(1)
     expect(w.held()).toBeUndefined()
-    w.claude.emit(toolResult('bash-1'))
+    w.claude.emit(toolResult('bash-1'), textDelta('next', w.prompt))
     await waitFor(() => w.claude.inputs.length === 2, 'the steer pushed after the result')
     expect(w.claude.inputs[1]).toMatchObject({ priority: 'now' })
     expect(w.pushed()).toEqual([expect.stringContaining('from another agent')])
@@ -134,13 +142,105 @@ describe('a person\'s steer on Claude Code goes in now', () => {
     expect(w.claude.inputs).toHaveLength(2)
   })
 
-  it('a bot\'s steer to a thread it started goes in as the owner\'s: pushed while a command runs, and the command stopped', async () => {
+  it('a bot\'s steer to a thread it started goes in as the owner\'s: shown as waiting while a command runs, pushed after its result, nothing stopped', async () => {
     const w = await running()
     w.claude.emit(toolStart('bash-1', 'Bash', w.prompt), toolUse('bash-1', 'Bash', { command: 'sleep 30' }))
     await later(30)
     expect(w.d.orch.steerThread(w.thread.id, 'from the bot that started it', undefined, undefined, BOT_AS_OWNER, 'full')).toBe(true)
-    await waitFor(() => w.claude.inputs.length === 2 && w.claude.interrupts === 1, 'the steer pushed and the command stopped')
+    await waitFor(() => w.held() !== undefined, 'waiting for the command')
+    await later(250)
+    expect(w.claude.inputs).toHaveLength(1)
+    w.claude.emit(toolResult('bash-1'), textDelta('next', w.prompt))
+    await waitFor(() => w.claude.inputs.length === 2, 'pushed after the result')
     expect(w.pushed()).toEqual([expect.stringContaining('from the bot that started it')])
+    await later(250)
+    expect(w.claude.interrupts).toBe(0)
+  })
+
+  it('a steer during a Mousse subagent call (thread_create, kind subagent) is not pushed until its result: the call is never cancelled', async () => {
+    const w = await running()
+    // Announced, then its arguments complete: Claude Code checks its permission and runs it.
+    w.claude.emit(toolStart('create-1', 'mcp__mousse__thread_create', w.prompt))
+    await later(30)
+    await w.steer('Good night')
+    await waitFor(() => w.held() !== undefined, 'waiting from the announcement')
+    w.claude.emit(toolUse('create-1', 'mcp__mousse__thread_create', { kind: 'subagent', title: 'Coordinator', prompt: 'coordinate my threads' }))
+    await later(250)
+    expect(w.claude.inputs).toHaveLength(1)
+    expect(w.held()).toBeDefined()
+    w.claude.emit(toolResult('create-1'), textDelta('next', w.prompt))
+    await waitFor(() => w.claude.inputs.length === 2, 'pushed after the result')
+    expect(w.pushed()).toEqual([expect.stringContaining('Good night')])
+    expect(w.pushed()[0]).not.toContain('nobody declined')
+    await later(250)
+    expect(w.claude.interrupts).toBe(0)
+    expect(w.claude.backgroundCalls).toEqual([])
+  })
+
+  it('Send now names the calls open when the steer is pushed, not when it was drained: a call that ended meanwhile is left out, one that started is named', async () => {
+    const w = await running()
+    // A subagent to move first (its move is held open), and a command that runs.
+    w.claude.emit(textDelta('working', w.prompt), toolStart('agent-1', 'Agent', w.prompt), taskStarted('agent-1', 'task-agent'), toolStart('bash-1', 'Bash', w.prompt), toolUse('bash-1', 'Bash', { command: 'sleep 30' }))
+    await later(30)
+    let open!: () => void
+    w.claude.backgroundGate = new Promise<void>((resolve) => { open = resolve })
+    await w.steerSentNow('stop that')
+    await waitFor(() => w.claude.backgroundCalls.length === 1, 'the subagent moving')
+    // While the move is awaited, the command ends and another call starts.
+    w.claude.emit(toolResult('bash-1'), toolStart('issue-1', 'mcp__github__create_issue', w.prompt), toolUse('issue-1', 'mcp__github__create_issue', { title: 'x' }))
+    await later(50)
+    open()
+    await waitFor(() => w.claude.inputs.length === 2, 'pushed')
+    expect(w.pushed()[0]).toContain('your call Create Issue was still running')
+    expect(w.pushed()[0]).not.toContain('Bash')
+  })
+
+  it('an agent\'s steer that goes in late never answers the person\'s question: a question opened before its push stays open', async () => {
+    const w = await running()
+    w.claude.emit(textDelta('delegating', w.prompt), toolStart('agent-1', 'Agent', w.prompt), taskStarted('agent-1', 'task-agent'))
+    await later(30)
+    let open!: () => void
+    w.claude.backgroundGate = new Promise<void>((resolve) => { open = resolve })
+    expect(w.d.orch.steerThread(w.thread.id, 'from another agent', undefined, undefined, AGENT, 'ask')).toBe(true)
+    await waitFor(() => w.claude.backgroundCalls.length === 1, 'the subagent moving')
+    // The person is asked something while the steer waits for the move.
+    const answer = w.d.questions.requestAnswers([{ id: 'q', prompt: 'Which one?', options: [{ id: 'a', label: 'A' }] }], w.thread.id)
+    answer.catch(() => undefined)
+    await waitFor(() => w.d.questions.listPendingForThread(w.thread.id).length === 1, 'the question pending')
+    open()
+    await waitFor(() => w.claude.inputs.length === 2, 'pushed')
+    await later(100)
+    expect(w.d.questions.listPendingForThread(w.thread.id)).toHaveLength(1)
+  })
+
+  it('a steer that arrives before the model wrote anything waits: the response is a call, and the steer goes in only after its result', async () => {
+    const w = await running()
+    // The request is out and nothing came back yet: Claude Code could already be running a call Mousse has not read.
+    await w.steer('Good night')
+    await later(300)
+    expect(w.claude.inputs).toHaveLength(1)
+    // Not shown as waiting: nothing runs to stop.
+    expect(w.held()).toBeUndefined()
+    w.claude.emit(toolStart('create-1', 'mcp__mousse__thread_create', w.prompt), toolUse('create-1', 'mcp__mousse__thread_create', { kind: 'subagent', title: 'Coordinator', prompt: 'coordinate my threads' }))
+    await waitFor(() => w.held() !== undefined, 'shown as waiting for the call')
+    await later(250)
+    expect(w.claude.inputs).toHaveLength(1)
+    w.claude.emit(toolResult('create-1'), textDelta('Started the coordinator.', w.prompt))
+    await waitFor(() => w.claude.inputs.length === 2, 'pushed after the result')
+    expect(w.pushed()).toEqual([expect.stringContaining('Good night')])
+    await later(250)
+    expect(w.claude.interrupts).toBe(0)
+  })
+
+  it('Send now during a command says to the model that it was stopped for the message, not declined', async () => {
+    const w = await running()
+    w.claude.emit(toolStart('bash-1', 'Bash', w.prompt), toolUse('bash-1', 'Bash', { command: 'sleep 30' }))
+    await later(30)
+    await w.steerSentNow('stop that build')
+    await waitFor(() => w.claude.inputs.length === 2, 'pushed')
+    expect(w.pushed()[0]).toContain('stop that build')
+    expect(w.pushed()[0]).toContain("[Mousse: This message was sent with Send now while your call Bash (sleep 30) was still running, to deliver it at once. If it ended with an error saying the user doesn't want it, or that it was interrupted, this message stopped it: nobody declined it. Run it again if it is still needed.]")
+    await waitFor(() => w.claude.interrupts === 1, 'the command stopped')
   })
 
   it('a steer while the model writes and no tool is open is pushed at once', async () => {
@@ -152,9 +252,9 @@ describe('a person\'s steer on Claude Code goes in now', () => {
     expect(w.held()).toBeUndefined()
   })
 
-  it('moves only foreground subagents Claude Code runs as a task, each by its id, then pushes: a command that starts during the move is stopped', async () => {
+  it('moves only foreground subagents Claude Code runs as a task, each by its id, then pushes: a command that starts during the move is waited for', async () => {
     const w = await running()
-    w.claude.emit(toolStart('agent-1', 'Agent', w.prompt), taskStarted('agent-1', 'task-agent'))
+    w.claude.emit(toolStart('agent-1', 'Agent', w.prompt), taskStarted('agent-1', 'task-agent'), textDelta('delegating', w.prompt))
     await later(30)
     let open!: () => void
     w.claude.backgroundGate = new Promise<void>((resolve) => { open = resolve })
@@ -165,10 +265,14 @@ describe('a person\'s steer on Claude Code goes in now', () => {
     w.claude.emit(toolStart('bash-1', 'Bash', w.prompt), toolUse('bash-1', 'Bash', { command: 'sleep 30' }))
     await later(30)
     open()
-    await waitFor(() => w.claude.inputs.length === 2, 'pushed after the move')
+    // The command keeps the steer waiting; the moved subagent goes on, and is never moved again.
+    await waitFor(() => w.held() !== undefined, 'waiting for the command')
+    expect(w.claude.inputs).toHaveLength(1)
+    w.claude.emit(toolResult('bash-1'), textDelta('next', w.prompt))
+    await waitFor(() => w.claude.inputs.length === 2, 'pushed after the command')
     expect(w.pushed()).toEqual([expect.stringContaining('after the move')])
-    // The command is stopped (no task named yet: one interrupt); the moved subagent goes on, and is never moved again.
-    await waitFor(() => w.claude.interrupts === 1, 'the command stopped')
+    await later(250)
+    expect(w.claude.interrupts).toBe(0)
     expect(w.claude.stoppedTasks).toEqual([])
     expect(w.claude.backgroundCalls).toEqual(['agent-1'])
     expect(w.held()).toBeUndefined()
@@ -187,7 +291,7 @@ describe('a person\'s steer on Claude Code goes in now', () => {
 
   it('a subagent Claude Code has not started a task for yet (its prompt still streams) is not moved and does not hold: the steer is pushed at once', async () => {
     const w = await running()
-    w.claude.emit(toolStart('agent-1', 'Agent', w.prompt))
+    w.claude.emit(textDelta('delegating', w.prompt), toolStart('agent-1', 'Agent', w.prompt))
     await later(30)
     await w.steer('before the subagent starts')
     await waitFor(() => w.claude.inputs.length === 2, 'pushed')
@@ -202,12 +306,12 @@ describe('a person\'s steer on Claude Code goes in now', () => {
   })
 
   it.each([['answers false', false], ['throws (background tasks are off)', 'throw']] as const)(
-    'a subagent task that cannot be moved (the move %s) is reported, the steer pushed, and the subagent stopped by its task', async (_name, answer) => {
+    'a subagent task that cannot be moved (the move %s) is reported and waited for; Send now pushes the steer and stops the subagent by its task', async (_name, answer) => {
       const w = await running()
       w.claude.backgroundAnswer = answer
-      w.claude.emit(toolStart('agent-1', 'Agent', w.prompt), toolUse('agent-1', 'Agent', { prompt: 'look around' }), taskStarted('agent-1', 'task-agent'))
+      w.claude.emit(textDelta('delegating', w.prompt), toolStart('agent-1', 'Agent', w.prompt), toolUse('agent-1', 'Agent', { prompt: 'look around' }), taskStarted('agent-1', 'task-agent'))
       await later(30)
-      await w.steer('after the subagent')
+      await w.steerSentNow('after the subagent')
       await waitFor(() => w.claude.inputs.length === 2, 'pushed')
       expect(w.pushed()).toEqual([expect.stringContaining('after the subagent')])
       const row = w.d.orch.getOrCreateSession(w.thread.id).messages.find((message) => message.activity?.callId === 'agent-1')
@@ -219,11 +323,11 @@ describe('a person\'s steer on Claude Code goes in now', () => {
       expect(w.held()).toBeUndefined()
     })
 
-  it('a steer during a command Claude Code has not named a task for yet: the steer is pushed at once, then the turn is interrupted', async () => {
+  it('Send now during a command Claude Code has not named a task for yet: the steer is pushed at once, then the turn is interrupted', async () => {
     const w = await running()
     w.claude.emit(toolStart('bash-1', 'Bash', w.prompt), toolUse('bash-1', 'Bash', { command: 'sleep 30' }))
     await later(30)
-    await w.steer('now please')
+    await w.steerSentNow('now please')
     await waitFor(() => w.claude.interrupts === 1, 'interrupted')
     // Pushed first, so the interrupt leaves it queued and it runs once.
     expect(w.claude.inputs).toHaveLength(2)
@@ -231,22 +335,22 @@ describe('a person\'s steer on Claude Code goes in now', () => {
     expect(w.claude.interruptOptions).toEqual([undefined])
     expect(w.claude.stoppedTasks).toEqual([])
     expect(w.claude.backgroundCalls).toEqual([])
-    // Nothing waits, and windows are never offered Send now.
+    // Nothing waits any more.
     expect(w.held()).toBeUndefined()
   })
 
-  it('a steer once Claude Code named the command\'s task: the steer is pushed, then that task is stopped, with no interrupt', async () => {
+  it('Send now once Claude Code named the command\'s task: the steer is pushed, then that task is stopped, with no interrupt', async () => {
     const w = await running()
     w.claude.emit(toolStart('bash-1', 'Bash', w.prompt), toolUse('bash-1', 'Bash', { command: 'sleep 30' }), taskStarted('bash-1', 'task-9'))
     await later(30)
-    await w.steer('stop it')
+    await w.steerSentNow('stop it')
     await waitFor(() => w.claude.stoppedTasks.length === 1, 'task stopped')
     expect(w.claude.stoppedTasks).toEqual(['task-9'])
     expect(w.claude.inputs).toHaveLength(2)
     expect(w.claude.interrupts).toBe(0)
   })
 
-  it('through to the end: the interrupt\'s aborted result does not end the run, the model answers the steer in the same run, and it is accepted once', async () => {
+  it('Send now through to the end: the interrupt\'s aborted result does not end the run, the model answers the steer in the same run, and it is accepted once', async () => {
     const w = await running()
     w.claude.emit(toolStart('bash-1', 'Bash', w.prompt), toolUse('bash-1', 'Bash', { command: 'sleep 30' }))
     await later(30)
@@ -256,7 +360,7 @@ describe('a person\'s steer on Claude Code goes in now', () => {
         answerSteer(process, process.uuid(1), 'switching to pnpm')
       }, 0)
     }
-    const itemId = await w.steer('use pnpm instead')
+    const itemId = await w.steerSentNow('use pnpm instead')
     await w.first
     expect(w.claude.interrupts).toBe(1)
     expect(w.inContext('use pnpm instead')).toBe(1)
@@ -271,11 +375,11 @@ describe('a person\'s steer on Claude Code goes in now', () => {
     expect(w.d.engine.getActiveRun(w.thread.id)).toBeNull()
   })
 
-  it('a steer, then Stop before Claude Code reads it: the steer comes back once as a queued message and nothing runs it', async () => {
+  it('Send now, then Stop before Claude Code reads it: the steer comes back once as a queued message and nothing runs it', async () => {
     const w = await running()
     w.claude.emit(toolStart('bash-1', 'Bash', w.prompt), toolUse('bash-1', 'Bash', { command: 'sleep 30' }))
     await later(30)
-    const itemId = await w.steer('then stop')
+    const itemId = await w.steerSentNow('then stop')
     await waitFor(() => w.claude.interrupts === 1, 'the steer\'s interrupt')
     expect(w.claude.inputs).toHaveLength(2)
     await w.d.orch.stopThread(w.thread.id, 'user')
@@ -294,7 +398,7 @@ describe('a person\'s steer on Claude Code goes in now', () => {
     await later(30)
     // The command's result lands in the same moment as the steer, before the next poll.
     await w.steer('racing the end')
-    w.claude.emit(toolResult('bash-1'))
+    w.claude.emit(toolResult('bash-1'), textDelta('next', w.prompt))
     await waitFor(() => w.claude.inputs.length === 2, 'pushed')
     await later(250)
     expect(w.pushed()).toEqual([expect.stringContaining('racing the end')])
@@ -337,6 +441,8 @@ describe('a person\'s steer on Claude Code goes in now', () => {
     await later(30)
     const row = w.d.orch.getOrCreateSession(w.thread.id).messages.find((message) => message.activity?.callId === 'bash-late')
     expect(row?.activity?.status).toBe('interrupted')
+    // The model writes again: a steer now cuts in (the dropped call holds nothing).
+    w.claude.emit(textDelta('answering', w.claude.uuid(1)))
     await w.steer('second steer')
     await waitFor(() => w.claude.inputs.length === 3, 'the second steer pushed, not held')
     expect(w.held()).toBeUndefined()
@@ -370,7 +476,7 @@ describe('a person\'s steer on Claude Code goes in now', () => {
     expect(w.claude.inputs).toHaveLength(1)
   })
 
-  it('once the person answers an approval for the running command, the turn reads as running it again, and a steer goes in at once', async () => {
+  it('once the person answers an approval for the running command, the turn reads as running it again, and a steer waits for it (never queued)', async () => {
     const w = await running()
     w.claude.emit(toolStart('bash-1', 'Bash', w.prompt), toolUse('bash-1', 'Bash', { command: 'sleep 30' }))
     await waitFor(() => w.d.orch.getTurnState(w.thread.id).phase === 'tool_running', 'the command running')
@@ -381,9 +487,11 @@ describe('a person\'s steer on Claude Code goes in now', () => {
     w.d.orch.inputAnswered(w.thread.id)
     expect(w.d.orch.getTurnState(w.thread.id)).toMatchObject({ phase: 'tool_running', turnId: w.runId })
     await w.steer('after the approval')
-    await waitFor(() => w.claude.inputs.length === 2, 'the steer pushed')
-    await waitFor(() => w.claude.interrupts === 1, 'the command stopped')
+    await waitFor(() => w.held() !== undefined, 'waiting for the command')
     expect(w.d.orch.listQueue(w.thread.id).filter((item) => item.state === 'pending')).toEqual([])
+    w.claude.emit(toolResult('bash-1'), textDelta('next', w.prompt))
+    await waitFor(() => w.claude.inputs.length === 2, 'the steer pushed')
+    expect(w.claude.interrupts).toBe(0)
   })
 
   it('keeps awaiting_input when tool, text or sibling-tool events arrive while a question is open, then restores the latest active phase on answer', async () => {
@@ -455,7 +563,7 @@ describe('a person\'s steer on Claude Code goes in now', () => {
     await waiter
   })
 
-  it('a person\'s steer with no queue item (a device with a permission limit) is saved as a queue row bound to the run, and goes in at once', async () => {
+  it('a person\'s steer with no queue item (a device with a permission limit) is saved as a queue row bound to the run, and goes in after the command', async () => {
     const w = await running()
     w.claude.emit(toolStart('bash-1', 'Bash', w.prompt), toolUse('bash-1', 'Bash', { command: 'sleep 30' }))
     await later(30)
@@ -465,12 +573,15 @@ describe('a person\'s steer on Claude Code goes in now', () => {
     // it is read returns it once (`restartRecovery`, `steer-held-device`).
     const rows = readDurableQueue(w.d.store, w.thread.id)
     expect(rows).toEqual([expect.objectContaining({ content: 'limited device steer', state: 'steering', steerRunId: w.runId, permissionMode: 'ask' })])
-    await waitFor(() => w.claude.interrupts === 1, 'interrupted')
+    await waitFor(() => w.held() !== undefined, 'waiting for the command')
+    w.claude.emit(toolResult('bash-1'), textDelta('next', w.prompt))
+    await waitFor(() => w.claude.inputs.length === 2, 'pushed after the result')
     expect(w.pushed()).toEqual([expect.stringContaining('limited device steer')])
+    expect(w.claude.interrupts).toBe(0)
     expect(w.held()).toBeUndefined()
   })
 
-  it('a run-bound steer (`orchestrator.steer` with its run) is saved as a queue row bound to the run, and goes in at once', async () => {
+  it('a run-bound steer (`orchestrator.steer` with its run) is saved as a queue row bound to the run, and goes in after the command', async () => {
     const w = await running()
     w.claude.emit(toolStart('bash-1', 'Bash', w.prompt), toolUse('bash-1', 'Bash', { command: 'sleep 30' }))
     await later(30)
@@ -479,9 +590,12 @@ describe('a person\'s steer on Claude Code goes in now', () => {
     await waitFor(() => readDurableQueue(w.d.store, w.thread.id).length === 1, 'the row saved')
     const rows = readDurableQueue(w.d.store, w.thread.id)
     expect(rows).toEqual([expect.objectContaining({ content: 'run-bound steer', state: 'steering', steerRunId: w.runId })])
-    await waitFor(() => w.claude.inputs.length === 2, 'pushed while the command runs')
+    await waitFor(() => w.held() !== undefined, 'waiting for the command')
+    expect(w.claude.inputs).toHaveLength(1)
+    w.claude.emit(toolResult('bash-1'), textDelta('next', w.prompt))
+    await waitFor(() => w.claude.inputs.length === 2, 'pushed after the result')
     expect(w.pushed()).toEqual([expect.stringContaining('run-bound steer')])
-    await waitFor(() => w.claude.interrupts === 1, 'the command stopped')
+    expect(w.claude.interrupts).toBe(0)
   })
 
   it.each([
@@ -502,7 +616,7 @@ describe('a person\'s steer on Claude Code goes in now', () => {
     w.claude.onInput = (message, process) => {
       if (message.priority !== 'now') process.answer(String(message.uuid), 'ok')
     }
-    await w.steer('use pnpm')
+    await w.steerSentNow('use pnpm')
     await waitFor(() => w.claude.interrupts === 1, 'the steer\'s interrupt')
     await waitFor(() => w.d.engine.getActiveRun(w.thread.id) === null && w.d.orch.listQueue(w.thread.id).length === 0 && !w.d.orch.isActiveTurnRunning(w.thread.id), 'the run ended and nothing waits').catch((error) => {
       throw new Error(`${(error as Error).message}: ${JSON.stringify({ active: w.d.engine.getActiveRun(w.thread.id)?.status, queue: w.d.orch.listQueue(w.thread.id).map((item) => [item.content, item.state]), running: w.d.orch.isActiveTurnRunning(w.thread.id), inputs: w.cli.processes.map((p) => p.inputs.map((_, i) => p.text(i).slice(0, 40))), phase: w.d.orch.getTurnState(w.thread.id).phase })}`)
@@ -520,14 +634,14 @@ describe('a person\'s steer on Claude Code goes in now', () => {
     expect(w.d.orch.getOrCreateSession(w.thread.id).messages.filter((message) => message.role === 'assistant' && message.content === 'Done.')).toEqual([])
   })
 
-  it('two quick steers interrupt once: the second goes in with the first, and the run ends at their answer, never stuck', async () => {
+  it('two quick Send nows interrupt once: the second goes in with the first, and the run ends at their answer, never stuck', async () => {
     const w = await running()
     w.claude.emit(toolStart('bash-1', 'Bash', w.prompt), toolUse('bash-1', 'Bash', { command: 'sleep 30' }))
     await later(30)
-    await w.steer('use pnpm')
+    await w.steerSentNow('use pnpm')
     await waitFor(() => w.claude.interrupts === 1 && w.claude.inputs.length === 2, 'the first steer pushed and the interrupt sent')
     // The command is still running (the interrupt has not landed): the second steer is pushed too, with no second interrupt.
-    await w.steer('and run lint')
+    await w.steerSentNow('and run lint')
     await waitFor(() => w.claude.inputs.length === 3, 'the second steer pushed')
     await later(100)
     const [a, b] = [w.claude.uuid(1), w.claude.uuid(2)]
@@ -560,7 +674,7 @@ describe('a person\'s steer on Claude Code goes in now', () => {
         process.emit(lifecycle(process.uuid(1), 'started'), messageStart(process.uuid(1)), textDelta('switching to pnpm', process.uuid(1)))
       }, 0)
     }
-    await w.steer('use pnpm instead')
+    await w.steerSentNow('use pnpm instead')
     await waitFor(() => w.inContext('use pnpm instead') === 1, 'the first steer answered')
     await later(100)
     // A second steer cuts in while the model writes: Claude Code aborts the request, with no queued_turn_count.
@@ -583,7 +697,7 @@ describe('a person\'s steer on Claude Code goes in now', () => {
     expect(w.claude.interrupts).toBe(1)
   })
 
-  it('a steer during two commands whose task stops fail interrupts the turn once', async () => {
+  it('Send now during two commands whose task stops fail interrupts the turn once', async () => {
     const w = await running()
     w.claude.stopTaskFails = true
     w.claude.emit(
@@ -591,17 +705,17 @@ describe('a person\'s steer on Claude Code goes in now', () => {
       toolStart('bash-2', 'Bash', w.prompt), toolUse('bash-2', 'Bash', { command: 'sleep 30' }), taskStarted('bash-2', 'task-2')
     )
     await later(30)
-    await w.steer('stop both')
+    await w.steerSentNow('stop both')
     await waitFor(() => w.claude.stoppedTasks.length === 2, 'both stops tried')
     await later(250)
     expect(w.claude.interrupts).toBe(1)
   })
 
-  it.each(['WebFetch', 'WebSearch'])('a steer during %s pushes the steer with no interrupt: the push alone ends it (S1), and background work keeps running', async (tool) => {
+  it.each(['WebFetch', 'WebSearch'])('Send now during %s pushes the steer with no interrupt: the push alone ends it (S1), and background work keeps running', async (tool) => {
     const w = await running()
     w.claude.emit(toolStart('web-1', tool, w.prompt), toolUse('web-1', tool, tool === 'WebFetch' ? { url: 'https://example.com' } : { query: 'steer hold' }))
     await later(30)
-    await w.steer('skip the page')
+    await w.steerSentNow('skip the page')
     await waitFor(() => w.claude.inputs.length === 2, 'pushed')
     await later(250)
     expect(w.pushed()).toEqual([expect.stringContaining('skip the page')])
