@@ -301,6 +301,18 @@ export class RoutedClient {
     return this.guard(node, session, computer, () => this.versions(node, session))
   }
 
+  /** Whether a call to `node` goes out now: its status is not a refusal and a session is open. Asks nothing of it. */
+  reachable(node: NodeId): boolean {
+    const status = this.deps.status?.(node)
+    if (status && statusRefusal(status, this.deps.computer(node))) return false
+    try {
+      this.deps.session(node)
+      return true
+    } catch {
+      return false
+    }
+  }
+
   /** The name a person knows `node` by. */
   nameOf(node: NodeId): string {
     return this.deps.computer(node).name
