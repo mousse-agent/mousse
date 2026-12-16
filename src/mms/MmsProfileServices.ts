@@ -1947,6 +1947,8 @@ export class MmsProfileServices {
           }
         })
     })
+    // A lost computer key is replaced on this start, with the network endpoint, before any helper runs.
+    this.netEngine.recoverIdentity()
     this.peers = new PeerDirectory({ net: this.net, engine: () => this.netEngine, nicknames: this.deviceNicknames })
     // A nickname given or cleared: the windows read their devices, computers and pickers again.
     this.platform.onDispose(

@@ -414,7 +414,7 @@ export const NET_ENGINE_HELP = `Usage:
   mousse-cli net-engine remove <device>
   mousse-cli net-engine addresses <device> <route>...
   mousse-cli net-engine routes [--lan on|off] [--tailnet on|off] [--public <host:port>] [--tunnel <url>] [--port <N>] [--test]
-  mousse-cli net-engine reset --yes
+  mousse-cli net-engine reset [--profile <name>] --yes
   mousse-cli net-engine ssh add <target> [--profile <selector> | --new <label>] [--local-profile <profile>]
   mousse-cli net-engine ssh
 
@@ -442,7 +442,8 @@ internet (--public, the address the router forwards to) and tunnels (--tunnel, t
 keeps the listening port. --test checks each route from this computer. Some changes restart networking for about
 a second.
 reset gives this computer a new identity (a new id and a new network key), for a copied Mousse profile that other
-devices take for this computer. Every other device must pair with it again. It can't be undone, so it needs --yes.
+devices take for this computer. Every other device must pair with it again. It can't be undone, so it needs --yes,
+and --profile when this computer has more than one profile.
 ssh add adds the computer at <target> (user@host, or a name from ~/.ssh/config) over SSH, with your SSH keys or
 agent. It shows the server's key fingerprint and asks you to trust it the first time. Without --profile or --new
 it lists the profiles there and asks which one.

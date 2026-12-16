@@ -4,7 +4,7 @@
  * computer meets an endpoint it doesn't know, so the next pairing is a real ceremony on both sides: a plain "pair it
  * again" makes fresh rows there, and the new id proves on them. Two real engines over the fake helper fabric.
  */
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterAll, expect, it, vi } from 'vitest'
 import { ComputerResetUnfinished } from '../../src/mms/identity/computer'
@@ -80,22 +80,90 @@ it('gives this computer a new network key: its pairings are retired, and the nex
   })
 }, 180_000)
 
-it('a computer key lost and replaced at load gets a new network key too at the next start, as a lost network key does', async () => {
+/** The caller's computer key file is lost while the app is stopped; the next start reads its identity afresh. */
+async function loseComputerKey(on: Computer) {
+  const services = await on.mms.getProfileServices(on.mms.getInstallationHost()!.getDefaultProfileId())
+  const before = services.computer.id()!
+  rmSync(join(on.mms.netEngine.profileDir, 'computer-identity', 'key.json'))
+  // A new process reads the key again; this one forgets what it read.
+  ;(services.computer as unknown as { current?: unknown }).current = undefined
+  return { services, before }
+}
+
+it('a lost computer key is replaced on the next start together with the network key, never one without the other (R1, R3)', async () => {
   const owner = await computer('lost-key-owner'),
     caller = await computer('lost-key-caller')
   const first = await fabric.pair(owner, caller)
   const next = Buffer.from('endpoint-lost-key-caller-new').toString('hex')
   newKeyOnNextStart(caller, next)
-  // What a load does for a lost key file: a new key and id, recorded, with the endpoint still in place.
-  const services = await caller.mms.getProfileServices(caller.mms.getInstallationHost()!.getDefaultProfileId())
-  const fresh = services.computer.reset().computer
-  await fabric.restartEngine(caller)
+  await caller.mms.netEngine.stop()
+  const { services, before } = await loseComputerKey(caller)
+  // A profile from before any record of which id its endpoint serves (R1).
+  rmSync(join(caller.mms.netEngine.profileDir, 'net-engine', 'endpoint-computer.json'), { force: true })
+  await caller.mms.netEngine.enable()
+  await caller.mms.netEngine.startHelper()
   await eventually(() => expect(caller.mms.netEngine.status().identity).toBe(next), 60_000)
+  const fresh = services.computer.id()!
+  expect(fresh).not.toBe(before)
   await eventually(() => expect(peersOf(caller).get(first.ownerOnCaller)?.state).toBe('key_replaced'))
   // Pairing again is a real ceremony, and the new id proves on the owner's new row.
   caller.endpoint = next
   const again = await fabric.pair(owner, caller)
   await eventually(() => expect(new EngineComputers(peersOf(owner)).computerOf(again.callerOnOwner)).toBe(fresh))
+}, 180_000)
+
+it('a lost computer key whose endpoint can’t be set aside is not replaced: the id stays missing and the old endpoint runs, until a start can (R3)', async () => {
+  const caller = await computer('lost-key-blocked')
+  const next = Buffer.from('endpoint-lost-key-blocked-new').toString('hex')
+  newKeyOnNextStart(caller, next)
+  await caller.mms.netEngine.stop()
+  const { services, before } = await loseComputerKey(caller)
+  // The key-replacement record can't be written: a folder stands where it goes.
+  const record = join(caller.mms.netEngine.profileDir, 'net-engine', 'recovery.json')
+  mkdirSync(record, { recursive: true })
+  await caller.mms.netEngine.enable()
+  await caller.mms.netEngine.startHelper()
+  await eventually(() => expect(caller.mms.netEngine.status().helper.state).toBe('running'))
+  expect(caller.mms.netEngine.status().identity).toBe(caller.endpoint)
+  expect(services.computer.id()).toBeNull()
+  expect(services.computer.load()).toMatchObject({ state: 'missing', recorded: before })
+  // The next start can: both change together.
+  rmSync(record, { recursive: true, force: true })
+  await fabric.restartEngine(caller)
+  await eventually(() => expect(caller.mms.netEngine.status().identity).toBe(next), 60_000)
+  expect(services.computer.id()).toMatch(/^cmp_/)
+  expect(services.computer.id()).not.toBe(before)
+}, 180_000)
+
+it('a reset while the helper is still making its endpoint (no identity.json yet) sets that endpoint aside too (R5)', async () => {
+  const caller = await computer('reset-half-made')
+  newKeyOnNextStart(caller, Buffer.from('endpoint-reset-half-made-new').toString('hex'))
+  await caller.mms.netEngine.stop()
+  const engine = join(caller.mms.netEngine.profileDir, 'net-engine')
+  // What a helper leaves mid-init: the folder, and no identity yet.
+  rmSync(join(endpointFolder(caller), 'identity.json'))
+  writeFileSync(join(endpointFolder(caller), 'half-made'), '')
+  await caller.dispatch('net.computer.reset', {}, true)
+  expect(existsSync(join(endpointFolder(caller), 'half-made'))).toBe(false)
+  expect(readdirSync(engine).some((name) => name.startsWith('endpoint.reset-'))).toBe(true)
+}, 120_000)
+
+it('a reset while the helper is still starting waits for it, and the next start changes nothing more (R5)', async () => {
+  const caller = await computer('reset-while-starting')
+  const next = Buffer.from('endpoint-reset-while-starting-new').toString('hex')
+  newKeyOnNextStart(caller, next)
+  await caller.mms.netEngine.stop()
+  await caller.mms.netEngine.enable()
+  const starting = caller.mms.netEngine.startHelper()
+  const reset = caller.dispatch('net.computer.reset', {}, true)
+  await Promise.all([starting, reset])
+  await eventually(() => expect(caller.mms.netEngine.status().identity).toBe(next), 60_000)
+  const services = await caller.mms.getProfileServices(caller.mms.getInstallationHost()!.getDefaultProfileId())
+  const id = services.computer.id()
+  await fabric.restartEngine(caller)
+  await eventually(() => expect(caller.mms.netEngine.status().helper.state).toBe('running'))
+  expect(caller.mms.netEngine.status().identity).toBe(next)
+  expect(services.computer.id()).toBe(id)
 }, 180_000)
 
 it('an endpoint made under the computer id in use stays at the next start', async () => {

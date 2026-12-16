@@ -27,8 +27,8 @@ export type NetEngineCliRequest =
   /** `both`: the other computer may use this one too (Connect's "Also let"); unset pairs one way. */
   | { kind: 'join'; ticket: string; yes: boolean; both: boolean }
   | { kind: 'remove'; device: string }
-  /** A new identity for this computer (`net.computer.reset`): for a copied profile. */
-  | { kind: 'reset' }
+  /** A new identity for this computer (`net.computer.reset`): for a copied profile. `profile`: the one it resets, named. */
+  | { kind: 'reset'; profile?: string }
   | { kind: 'addresses'; device: string; routes: string[] }
   | { kind: 'routes'; config: NetEngineRoutesChange; test: boolean }
   | {
@@ -124,6 +124,9 @@ export function prepareNetEngineCommand(args: ParsedArgs): NetEngineCliRequest {
       return { kind: 'remove', device: first }
     case 'reset': {
       none()
+      // A mistyped flag (`--profiel`) would reset the profile it didn't name: every flag but --yes and --profile is refused.
+      const unknown = [...args.flags.keys()].filter((name) => name !== 'yes' && name !== 'profile')
+      if (unknown.length) invalid(`net-engine reset takes only --profile and --yes, not --${unknown[0]}.`)
       // It can't be undone: every other device has to pair with this computer again.
       const yes = args.flags.get('yes')
       if (yes !== true)
@@ -355,9 +358,10 @@ export async function executeNetEngineCommand(
     }
     case 'reset': {
       const value = await client.request<{ computer?: string }>(NET_ENGINE_CLI_METHODS.reset)
+      const named = request.profile ? ` (profile ${request.profile})` : ''
       io.emit(
-        { computer: value.computer ?? null },
-        `This computer has a new identity${value.computer ? ` (${value.computer})` : ''}. Pair your other devices with it again.`
+        { computer: value.computer ?? null, ...(request.profile ? { profile: request.profile } : {}) },
+        `This computer${named} has a new identity${value.computer ? ` (${value.computer})` : ''}. Pair your other devices with it again.`
       )
       return 0
     }
@@ -787,6 +791,7 @@ export async function runNetEngine(args: ParsedArgs): Promise<void> {
     const profile =
       (request.kind === 'ssh-add' ? request.localProfile : args.globals.profile) ??
       (await client.request<{ defaultProfileId: string }>('profiles.status')).defaultProfileId
+    if (request.kind === 'reset') Object.assign(request, { profile: await resetProfile(client, args.globals.profile, profile) })
     await client.request('profiles.bind', { profile })
     process.exitCode = await executeNetEngineCommand(request, client.client, terminalIO(args, client, request.kind === 'invite'))
   } catch (error) {
@@ -803,6 +808,25 @@ export async function runNetEngine(args: ParsedArgs): Promise<void> {
   } finally {
     await client?.close()
   }
+}
+
+/**
+ * The profile a reset gives a new identity, by its name. With more than one profile, it must be named (--profile): a
+ * reset of the default one by mistake can't be undone.
+ */
+export async function resetProfile(
+  client: { request<T>(method: string, params?: Record<string, unknown>): Promise<T> },
+  named: string | undefined,
+  profile: string
+): Promise<string> {
+  const listed = await client.request<{ profiles?: Array<{ id: string; slug?: string; displayName?: string }> }>('profiles.list')
+  const profiles = listed.profiles ?? []
+  if (!named && profiles.length > 1)
+    invalid(
+      `This computer has ${profiles.length} profiles: name the one to reset with --profile (${profiles.map((item) => item.slug || item.id).join(', ')}).`
+    )
+  const found = profiles.find((item) => item.id === profile || item.slug === profile || item.displayName === profile)
+  return found?.displayName || found?.slug || profile
 }
 
 /** The service's refusal in plain words: its own message when it gave one, else the error code's. */

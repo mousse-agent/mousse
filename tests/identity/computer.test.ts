@@ -175,16 +175,19 @@ describe('net.status.computer', () => {
     expect(after.computer).toBe(first.computer)
   })
 
-  it('replaces a key file that was deleted: a new id, recorded, and kept by the next start', async () => {
+  it('a deleted key file is lost: a status read only says so, and recover makes a new id, kept by the next start', async () => {
     const dir = profile()
     const first = await initialised(dir)
     unlinkSync(join(dir, COMPUTER_IDENTITY_FILE))
-    const status = await statusAfterStart(dir)
-    expect(status.computer).toMatch(/^cmp_/)
-    expect(status.computer).not.toBe(first.computer)
-    expect(status.computerIdentity).toBeUndefined()
-    expect(existsSync(join(dir, COMPUTER_IDENTITY_FILE))).toBe(true)
-    expect((await statusAfterStart(dir)).computer).toBe(status.computer)
+    // Reading never replaces a key (R4): only the engine's start does, with the endpoint.
+    expect(await statusAfterStart(dir)).toMatchObject({ computer: first.computer, computerIdentity: 'missing' })
+    expect(existsSync(join(dir, COMPUTER_IDENTITY_FILE))).toBe(false)
+    const { identity, db } = open(dir)
+    expect(identity.lost()).toBe(true)
+    const fresh = identity.recover()
+    expect(fresh.computer).not.toBe(first.computer)
+    expect(recorded(db)).toBe(fresh.computer)
+    expect((await statusAfterStart(dir)).computer).toBe(fresh.computer)
   })
 
   it('The computer reset (net.computer.reset) makes a new id from the missing state, recorded for the next start', async () => {
@@ -228,17 +231,20 @@ describe('a key file that cannot be used', () => {
     { name: 'a valid key for another id (mismatched)', bytes: keyFile(other.seed!) }
   ]
   const lostFiles = (dir: string) =>
-    readdirSync(join(dir, 'computer-identity')).filter((name) => /^key\.lost-\d+\.json$/.test(name))
+    readdirSync(join(dir, 'computer-identity')).filter((name) => /^key\.lost-[\d-]+\.json$/.test(name))
 
-  it.each(rows)('$name: set aside, and a new key and id take its place', ({ bytes }) => {
+  it.each(rows)('$name: lost; recover sets it aside and a new key and id take its place', ({ bytes }) => {
     const dir = profile()
     writeKey(dir, keyFile(vector.seed!))
     expect(open(dir).identity.load()).toMatchObject({ state: 'ready', computer: vector.computer })
     writeKey(dir, bytes)
     const { identity, db } = open(dir)
-    const state = identity.load()
-    expect(state.state).toBe('ready')
-    const computer = state.state === 'ready' ? state.computer : undefined
+    expect(identity.load()).toMatchObject({ state: 'missing', recorded: vector.computer })
+    expect(identity.lost()).toBe(true)
+    // Loading changed nothing.
+    expect(readFileSync(join(dir, COMPUTER_IDENTITY_FILE), 'utf8')).toBe(bytes)
+    expect(recorded(db)).toBe(vector.computer)
+    const computer = identity.recover().computer
     expect(computer).not.toBe(vector.computer)
     expect(computer).not.toBe(other.computer)
     expect(recorded(db)).toBe(computer)
@@ -248,13 +254,13 @@ describe('a key file that cannot be used', () => {
     expect(open(dir).identity.id()).toBe(computer)
   })
 
-  it('a corrupt file with nothing recorded is set aside and replaced too', () => {
+  it('a corrupt file with nothing recorded is lost too, and recover sets it aside', () => {
     const dir = profile()
     writeKey(dir, '{')
     const { identity, db } = open(dir)
-    const state = identity.load()
-    expect(state.state).toBe('ready')
-    expect(recorded(db)).toBe(state.state === 'ready' ? state.computer : undefined)
+    expect(identity.load()).toEqual({ state: 'missing', recorded: null, reason: 'unreadable' })
+    const fresh = identity.recover()
+    expect(recorded(db)).toBe(fresh.computer)
     expect(lostFiles(dir)).toHaveLength(1)
   })
 
@@ -269,6 +275,50 @@ describe('a key file that cannot be used', () => {
     })
     expect(identity.load()).toEqual({ state: 'ready', computer: vector.computer })
     expect(lostFiles(dir)).toEqual([])
+  })
+
+  it('a file moved away for a moment (a backup restore) and put back keeps its id (R2)', () => {
+    const dir = profile()
+    writeKey(dir, keyFile(vector.seed!))
+    expect(open(dir).identity.id()).toBe(vector.computer)
+    let reads = 0
+    const identity = new ComputerIdentity({
+      profileDir: dir,
+      readFile: (file) => {
+        if (file.endsWith('key.json') && reads++ === 0) throw Object.assign(new Error('gone'), { code: 'ENOENT' })
+        return readFileSync(file, 'utf8')
+      }
+    })
+    expect(identity.load()).toEqual({ state: 'ready', computer: vector.computer })
+    expect(lostFiles(dir)).toEqual([])
+  })
+
+  it('recover keeps a key with the recorded id that came back since it was found lost (R2)', () => {
+    const dir = profile()
+    writeKey(dir, keyFile(vector.seed!))
+    expect(open(dir).identity.id()).toBe(vector.computer)
+    const key = join(dir, COMPUTER_IDENTITY_FILE)
+    renameSync(key, `${key}.away`)
+    const { identity } = open(dir)
+    expect(identity.lost()).toBe(true)
+    renameSync(`${key}.away`, key)
+    expect(identity.recover()).toEqual({ state: 'ready', computer: vector.computer })
+    expect(lostFiles(dir)).toEqual([])
+  })
+
+  it('a new key never writes over a key file that appears while it is made: that file is set aside, kept (R2)', () => {
+    const dir = profile()
+    writeKey(dir, keyFile(vector.seed!))
+    expect(open(dir).identity.id()).toBe(vector.computer)
+    unlinkSync(join(dir, COMPUTER_IDENTITY_FILE))
+    const { identity } = open(dir)
+    expect(identity.lost()).toBe(true)
+    // A restore puts a key back while the new one is being made.
+    hooks.beforeKeyMade = () => writeKey(dir, keyFile(other.seed!))
+    const fresh = identity.recover()
+    expect(fresh.computer).not.toBe(other.computer)
+    const kept = readdirSync(join(dir, 'computer-identity')).filter((name) => /^key\.lost-/.test(name))
+    expect(kept.map((name) => readFileSync(join(dir, 'computer-identity', name), 'utf8'))).toEqual([keyFile(other.seed!)])
   })
 
   it('a file that fails to open for a moment is read again and keeps its id', () => {
@@ -287,7 +337,7 @@ describe('a key file that cannot be used', () => {
     expect(lostFiles(dir)).toEqual([])
   })
 
-  it('a file that keeps failing to open is never replaced: missing for now, and the next load reads it again', () => {
+  it('a file that keeps failing to open is not lost: never replaced, and a later read that finds it damaged changes nothing either (R4)', () => {
     const dir = profile()
     writeKey(dir, keyFile(vector.seed!))
     expect(open(dir).identity.id()).toBe(vector.computer)
@@ -299,11 +349,17 @@ describe('a key file that cannot be used', () => {
         return readFileSync(file, 'utf8')
       }
     })
-    expect(identity.load()).toEqual({ state: 'missing', recorded: vector.computer, reason: 'unreadable' })
+    expect(identity.load()).toEqual({ state: 'missing', recorded: vector.computer, reason: 'failed' })
+    expect(identity.lost()).toBe(false)
+    expect(() => identity.recover()).toThrow(/did not open/)
     expect(readFileSync(join(dir, COMPUTER_IDENTITY_FILE), 'utf8')).toBe(keyFile(vector.seed!))
-    expect(lostFiles(dir)).toEqual([])
+    // Later the file opens but is damaged: reads say missing, and nothing is replaced until the engine's start.
     failing = false
-    expect(identity.load()).toEqual({ state: 'ready', computer: vector.computer })
+    writeKey(dir, '{')
+    expect(identity.id()).toBeNull()
+    expect(identity.load()).toMatchObject({ state: 'missing' })
+    expect(lostFiles(dir)).toEqual([])
+    expect(recorded(open(dir).db)).toBe(vector.computer)
   })
 })
 
@@ -404,10 +460,11 @@ describe('review fixes', () => {
     await net.shutdown()
     const { db } = open(dir)
     expect(recorded(db)).toBe(id)
-    // So a later start with the key file gone knows it lost a key, and records the new id that replaces it.
+    // So a later start with the key file gone knows it lost a key, and its replacement is recorded there.
     unlinkSync(join(dir, COMPUTER_IDENTITY_FILE))
-    const replaced = new ComputerIdentity({ profileDir: dir }).id()
-    expect(replaced).toMatch(/^cmp_/)
+    const later = new ComputerIdentity({ profileDir: dir })
+    expect(later.load()).toEqual({ state: 'missing', recorded: id, reason: 'absent' })
+    const replaced = later.recover().computer
     expect(replaced).not.toBe(id)
     expect(recorded(open(dir).db)).toBe(replaced)
   })

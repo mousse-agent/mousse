@@ -11,6 +11,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import {
   executeNetEngineCommand,
   netEngineFailure,
+  resetProfile,
   prepareNetEngineCommand,
   type NetEngineCliClient,
   type NetEngineCliIO
@@ -77,6 +78,8 @@ describe('net-engine command lines', () => {
     // A new identity can't be undone: it needs --yes.
     [['reset'], /new identity, and every other device must pair with it again.*--yes/],
     [['reset', 'now', '--yes'], /takes no arguments/],
+    // A mistyped flag would reset a profile it didn't name (R6).
+    [['reset', '--profiel', 'copy', '--yes'], /takes only --profile and --yes, not --profiel/],
     [['routes', '--lan', 'maybe'], /on or off/],
     [['routes', '--port', '70000'], /port number/],
     [['routes', '--tunnel', 'http://box.example'], /https:\/\//],
@@ -190,6 +193,18 @@ describe('net-engine through a profile\'s local methods', () => {
       value: { computer: 'cmp_0123456789abcdefghjkmnpqrs' },
       text: 'This computer has a new identity (cmp_0123456789abcdefghjkmnpqrs). Pair your other devices with it again.'
     })
+  })
+
+  it('reset with more than one profile needs the profile named, and says which one it resets (R6)', async () => {
+    const two = { request: async () => ({ profiles: [{ id: 'p1', slug: 'default', displayName: 'Default' }, { id: 'p2', slug: 'copy', displayName: 'Copy' }] }) as never }
+    await expect(resetProfile(two, undefined, 'p1')).rejects.toThrow(/2 profiles: name the one to reset with --profile \(default, copy\)/)
+    expect(await resetProfile(two, 'copy', 'copy')).toBe('Copy')
+    const one = { request: async () => ({ profiles: [{ id: 'p1', slug: 'default', displayName: 'Default' }] }) as never }
+    expect(await resetProfile(one, undefined, 'p1')).toBe('Default')
+    const term = terminal()
+    const client: NetEngineCliClient = { request: async () => ({ computer: 'cmp_0123456789abcdefghjkmnpqrs' }) as never }
+    await executeNetEngineCommand({ kind: 'reset', profile: 'Copy' }, client, term.io)
+    expect(term.emitted[0]!.text).toBe('This computer (profile Copy) has a new identity (cmp_0123456789abcdefghjkmnpqrs). Pair your other devices with it again.')
   })
 
   it('reset runs the real computer reset in the service: a new computer id', async () => {
