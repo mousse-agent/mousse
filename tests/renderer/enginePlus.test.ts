@@ -404,7 +404,10 @@ describe('Mousse ID in Settings → Devices', () => {
     const d = daemon({ plus: { ...LINKED, linkedAccount: 'ada@example.com' } })
     await mount()
     const line = host.querySelector('[data-settings-anchor="account-mousse-plus"] .settings-item-desc')?.textContent
-    expect(line?.startsWith('Linked to ada@example.com · ')).toBe(true)
+    expect(line?.startsWith('Linked to ')).toBe(true)
+    // The email is scrambled until clicked, as provider account emails are.
+    expect(line).not.toContain('ada@example.com')
+    expect(host.querySelector('[data-plus-account] .hidden-email')?.getAttribute('aria-label')).toBe('Show email')
     await click(button('Manage in dashboard'))
     expect(d.openLoginUrl).toHaveBeenLastCalledWith('https://dash.mousse.work')
   })
@@ -633,7 +636,8 @@ describe('Mousse ID sign-in through the browser (a newer Plus)', () => {
     const d = daemon({ plus: BROWSER_PENDING })
     await mount()
     await d.change({ plus: { ...LINKED, linkResult: 'approved', linkedAccount: 'ada@example.com' } })
-    expect(text()).toContain('Linked to ada@example.com')
+    expect(text()).toContain('Linked to')
+    expect(text()).not.toContain('ada@example.com')
     await d.change({ plus: { ...LINKED, linkResult: 'approved' } })
     expect(text()).not.toContain('Linked to')
   })
