@@ -15,7 +15,7 @@ import {
   signInTurningNetworkingOn,
   useOfflineSignIn
 } from './usePlusAccount'
-import { linkResultText, planLine, plusNotices, poolLine, relayClassLine, resetLine } from './plusRows'
+import { linkResultText, mousseRelayLine, planLine, plusNotices } from './plusRows'
 import './plus-sign-in.css'
 
 /** Where "Use a self-hosted relay" goes: Your own relay, under This computer → Reach. */
@@ -272,15 +272,8 @@ export function EnginePlusGroup({ status, read }: { status: NetEngineStatus; rea
   }
 
   if (plus.linked) {
-    const usage = [
-      { label: 'Typing', pool: poolLine(plus.interactive) },
-      { label: 'Copies', pool: poolLine(plus.bulk) }
-    ].filter((item) => item.pool)
-    const reset = resetLine(plus)
-    const relayParts = [
-      relayClassLine(plus.relay?.interactive) && `Typing: ${relayClassLine(plus.relay?.interactive)}`,
-      relayClassLine(plus.relay?.bulk) && `Copies: ${relayClassLine(plus.relay?.bulk)}`
-    ].filter(Boolean)
+    // The Mousse relay's allowance, only while a connection runs through it.
+    const relay = plus.relayInUse ? mousseRelayLine(plus) : undefined
     return (
       <SettingsGroup anchor="account-mousse-plus" className="account-group plus-signin">
         <SettingsRow
@@ -289,7 +282,7 @@ export function EnginePlusGroup({ status, read }: { status: NetEngineStatus; rea
           description={
             <>
               {plus.linkedAccount && <span data-plus-account="">Linked to {plus.linkedAccount} · </span>}
-              {[planLine(plus), reset].filter(Boolean).join(' · ')} ·{' '}
+              {planLine(plus)} ·{' '}
               <span className="settings-status-ok">Connected</span>
             </>
           }
@@ -321,27 +314,15 @@ export function EnginePlusGroup({ status, read }: { status: NetEngineStatus; rea
             </span>
           }
         />
-        {usage.map(({ label, pool }) => (
-          <SettingsRow
-            key={label}
-            indent
-            title={label}
-            control={
-              <span
-                data-plus-usage={label.toLowerCase()}
-                className={pool!.warn ? 'settings-status-warn' : 'settings-muted'}
-              >
-                {pool!.line}
-              </span>
-            }
-          />
-        ))}
-        {/* Only while a connection runs through a Mousse relay: held blocks alone say nothing about use. */}
-        {plus.relayInUse && relayParts.length > 0 && (
+        {relay && (
           <SettingsRow
             indent
             title="Mousse relay"
-            description={<span data-plus-relay="">{relayParts.join(' · ')}</span>}
+            control={
+              <span data-plus-relay="" className={relay.warn ? 'settings-status-warn' : 'settings-muted'}>
+                {relay.line}
+              </span>
+            }
           />
         )}
         {noticeLines}

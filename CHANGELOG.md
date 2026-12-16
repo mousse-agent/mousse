@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- While a connection runs through the Mousse relay, Devices shows one line with what is left this month and when it resets, instead of a countdown.
 - Devices names relays as your relay or the Mousse relay instead of showing their addresses, and uses a relay you already trust without asking.
 - Pairing again with a device makes a fresh pairing, and the old one's access goes with it.
 - The account menu now says to sign in again when this computer has no email saved for your Mousse ID.

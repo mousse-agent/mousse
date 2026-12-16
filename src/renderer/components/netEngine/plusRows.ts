@@ -1,11 +1,8 @@
 import type {
   NetEnginePlus,
-  NetEnginePlusPool,
-  NetEngineRelayClass,
   NetEngineRemoval
 } from '../../../shared/netEngine/local'
 import { formatBytes } from '../../../shared/storage'
-import { formatDurationShort } from '../../utils/responseTimeline'
 
 /** A host as the user knows it: its name here, else the start of its id. */
 export const hostLabel = (item: { host: string; hostName?: string }): string =>
@@ -86,35 +83,31 @@ export function planLine(plus: NetEnginePlus): string {
 /** At this share of an allowance used, its line turns amber. */
 export const USAGE_WARN_SHARE = 0.8
 
-/** What is used of one allowance: "120 MB of 1 GB used" (`warn` from 80%), or what is left when Plus sends no use. */
-export function poolLine(
-  pool: NetEnginePlusPool | undefined
-): { line: string; warn: boolean } | undefined {
-  if (!pool) return undefined
-  // Only a reported use counts: what is available also leaves out bytes held for transfers under way.
-  if (pool.allowance && pool.used !== undefined)
-    return {
-      line: `${formatBytes(pool.used)} of ${formatBytes(pool.allowance)} used`,
-      warn: pool.used >= pool.allowance * USAGE_WARN_SHARE
-    }
-  if (pool.available === undefined) return undefined
-  const left = formatBytes(pool.available)
-  return { line: pool.allowance ? `${left} of ${formatBytes(pool.allowance)} left` : `${left} left`, warn: false }
-}
-
-/** "Allowance resets 1 Jan": when the allowances start again. */
-export function resetLine(plus: NetEnginePlus): string | undefined {
-  return plus.usageResetsAt ? `Allowance resets ${shortDate(plus.usageResetsAt)}` : undefined
-}
-
-/** One class on the Plus relay: "about 2h left", "paused", "used up". */
-export function relayClassLine(cls: NetEngineRelayClass | undefined): string | undefined {
-  if (!cls) return undefined
-  if (cls.state === 'paused') return 'paused'
-  if (cls.state === 'unfunded') return 'used up'
-  return cls.lastsSecs !== undefined
-    ? `about ${formatDurationShort(cls.lastsSecs * 1000)} left`
-    : `${formatBytes(cls.bytesLeft)} left`
+/**
+ * The Mousse relay's one line: what is left this month of the allowance closer to running out, "3.2 GB of 5 GB
+ * left · resets 1 Jan". Copies (bulk) and Typing (interactive) are separate pools that can't pay for each other, so
+ * they are never added up; the one with the smaller share left shows, named only when it is Typing, and one used up
+ * says so. Nothing used shows the whole allowance. No time: a block's lifetime is not a limit. Undefined without an
+ * allowance.
+ */
+export function mousseRelayLine(plus: NetEnginePlus): { line: string; warn: boolean } | undefined {
+  const pools = [
+    { name: 'Copies', pool: plus.bulk },
+    { name: 'Typing', pool: plus.interactive }
+  ].flatMap(({ name, pool }) => {
+    if (!pool?.allowance) return []
+    const left = Math.max(0, pool.available ?? pool.allowance - (pool.used ?? 0))
+    return [{ name, left, total: pool.allowance, share: left / pool.allowance }]
+  })
+  if (!pools.length) return undefined
+  // Copies first, so it shows when both have the same share left.
+  const low = pools.reduce((a, b) => (b.share < a.share ? b : a))
+  const reset = plus.usageResetsAt ? ` · resets ${shortDate(plus.usageResetsAt)}` : ''
+  const words =
+    low.left === 0
+      ? `${low.name} used up`
+      : `${low.name === 'Typing' ? 'Typing: ' : ''}${formatBytes(low.left)} of ${formatBytes(low.total)} left`
+  return { line: `${words}${reset}`, warn: low.total - low.left >= low.total * USAGE_WARN_SHARE }
 }
 
 /**
