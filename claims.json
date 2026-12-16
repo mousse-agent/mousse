@@ -127,17 +127,6 @@
       "expiresAt": "2026-12-15T19:56:14.948Z"
     },
     {
-      "task": "native-wayland-default",
-      "session": "animatrix-k-ac79b1",
-      "machine": "animatrix-k",
-      "branch": "native-wayland-default",
-      "paths": [
-        "src/renderer/components/settings/AppearanceSettings.tsx"
-      ],
-      "claimedAt": "2026-12-16T17:53:50.730Z",
-      "expiresAt": "2026-12-16T19:53:50.730Z"
-    },
-    {
       "task": "prune-low-signal-tests",
       "session": "animatrix-k-5abe85",
       "machine": "animatrix-k",
