@@ -6,6 +6,13 @@ describe('Linux GUI launch arguments', () => {
     expect(linuxGuiLaunchArgs(['dev', '--watch'], 'linux', { DISPLAY: ':0' })).toEqual(['dev', '--watch', '--', '--ozone-platform=x11'])
     expect(linuxGuiLaunchArgs(['preview', '--', '--inspect'], 'linux', { DISPLAY: ':0' })).toEqual(['preview', '--', '--inspect', '--ozone-platform=x11'])
   })
+  it('leaves a Wayland session to run natively on Wayland, and keeps an explicit hint', () => {
+    const args = ['dev', '--watch']
+    expect(linuxGuiLaunchArgs(args, 'linux', { DISPLAY: ':0', WAYLAND_DISPLAY: 'wayland-0', XDG_SESSION_TYPE: 'wayland' })).toBe(args)
+    expect(linuxGuiLaunchEnv(args, 'linux', { DISPLAY: ':0', WAYLAND_DISPLAY: 'wayland-0', XDG_SESSION_TYPE: 'wayland' })).toEqual({ DISPLAY: ':0', WAYLAND_DISPLAY: 'wayland-0', XDG_SESSION_TYPE: 'wayland' })
+    const hinted = ['dev', '--', '--ozone-platform-hint=x11']
+    expect(linuxGuiLaunchArgs(hinted, 'linux', { DISPLAY: ':0' })).toBe(hinted)
+  })
   it('preserves explicit Wayland/X11 and does not touch CLI-only, other-platform or display-less launch arguments', () => {
     for (const args of [['dev', '--', '--ozone-platform=wayland'], ['preview', '--', '--ozone-platform', 'x11']]) expect(linuxGuiLaunchArgs(args, 'linux', { DISPLAY: ':0' })).toBe(args)
     const args = ['dev']

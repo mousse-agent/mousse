@@ -363,7 +363,7 @@ export function AppearanceSettings({
           title="Acrylic glass"
           anchor="appearance-acrylic"
           description={<>
-            <span title="The desktop shows blurred through the window on Windows, macOS and KDE Plasma.">Translucent window</span>
+            <span title="The desktop shows blurred through the window on Windows, macOS and KDE Plasma. On a KDE Wayland desktop, start Mousse with --ozone-platform=x11 for the blur.">Translucent window</span>
             {restartRequired && (
               <>
                 {' · '}

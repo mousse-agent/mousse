@@ -15,15 +15,39 @@ function ozonePlatform(argv: readonly string[]): string | undefined {
   return switchArgs(argv).filter(arg => arg.startsWith('--ozone-platform=')).at(-1)?.slice('--ozone-platform='.length)
 }
 
-/** Client-side resizing needs global cursor/bounds support, which Wayland denies.
- * Use the Xwayland display when available; retain explicit backend overrides. */
+/** The last `--ozone-platform-hint=<name>`, Electron's softer form of the same choice. */
+function ozonePlatformHint(argv: readonly string[]): string | undefined {
+  return switchArgs(argv).filter(arg => arg.startsWith('--ozone-platform-hint=')).at(-1)?.slice('--ozone-platform-hint='.length)
+}
+
+/**
+ * The display backend Chromium uses on Linux. An explicit `--ozone-platform` wins, then an `x11` or `wayland` hint.
+ * Otherwise Electron picks native Wayland when `XDG_SESSION_TYPE` is `wayland` (checked on Electron 43 and 44; it ignores
+ * `WAYLAND_DISPLAY` for this), else X11 when there is a `DISPLAY`. `other` is an explicit backend such as headless.
+ * If a Wayland session has no reachable compositor, Chromium falls back to X11; callers then treat it as Wayland,
+ * which only skips X11-only extras such as the KDE blur hint.
+ */
+export function linuxDisplayBackend(
+  platform: NodeJS.Platform, env: NodeJS.ProcessEnv, argv: readonly string[] = process.argv
+): 'wayland' | 'x11' | 'other' | undefined {
+  if (platform !== 'linux') return undefined
+  const ozone = ozonePlatform(argv)
+  if (ozone !== undefined) return ozone === 'wayland' || ozone === 'x11' ? ozone : 'other'
+  const hint = ozonePlatformHint(argv)
+  if (hint === 'wayland' || hint === 'x11') return hint
+  if (env.XDG_SESSION_TYPE === 'wayland') return 'wayland'
+  return env.DISPLAY ? 'x11' : undefined
+}
+
+/** A Wayland session runs natively on Wayland by default: resizing works there, and Xwayland composition cost far
+ * more GPU time. An X11 Chromium (an X11 session, or an explicit `--ozone-platform=x11`) relaunches once with that
+ * argument and without the Wayland socket. Explicit backends are kept. */
 export function configureLinuxWindowing(
   app: LinuxAppLauncher, platform: NodeJS.Platform, env: NodeJS.ProcessEnv, argv: readonly string[] = process.argv,
   startAppImage: typeof startAfterExit = startAfterExit
 ): boolean {
-  if (platform !== 'linux' || !env.DISPLAY) return false
+  if (!env.DISPLAY || linuxDisplayBackend(platform, env, argv) !== 'x11') return false
   const ozone = ozonePlatform(argv)
-  if (ozone !== undefined && ozone !== 'x11') return false
   // Chromium starts its zygotes, which fork the GPU process, before main JS runs, so an X11 Chromium that
   // can see the Wayland socket relaunches once without it (see configureLinuxGpuEnvironment). This also
   // covers explicit X11 launches and Mousse's own restarts, which pass the restored variable on.
