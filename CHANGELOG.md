@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- An empty message box no longer opens far too tall in the side panel.
 - A phone you blocked on your Mousse ID account now shows Blocked on its row, with Unblock to let it ask again.
 - A thread on another computer you read before opens at once from its copy here. A slow update says "Syncing…".
 - A phone's level now changes at once on its row, and Remove from your account opens Devices.
