@@ -647,7 +647,7 @@ describe('ACP sessions', () => {
     })
   })
 
-  describe("the hold: a person's steer cuts in at once; an agent's steer waits for a running tool (docs/design/steer-and-interruptions.md §2.7)", () => {
+  describe("the hold: a steer waits for a running tool; Send now cancels it (docs/design/steer-and-interruptions.md §2.7)", () => {
     const STEER = 'Use pnpm, not npm'
     const gate = () => {
       let open!: () => void
@@ -691,7 +691,7 @@ describe('ACP sessions', () => {
       }
     }
 
-    it('strict boundary drain: an agent\'s steer held during a tool goes in as the next prompt when the prompt ends, and nothing is cancelled', async () => {
+    it.each([['a person\'s', true], ['an agent\'s', false]] as const)('strict boundary drain: %s steer held during a tool goes in as the next prompt when the prompt ends, and nothing is cancelled', async (_name, person) => {
       const toolStarted = gate()
       const finishTool = gate()
       const endPrompt = gate()
@@ -712,7 +712,7 @@ describe('ACP sessions', () => {
       })
       const turn = holdTurn(agent)
       await toolStarted.opened
-      turn.hold.steer(STEER, { person: false })
+      turn.hold.steer(STEER, { person })
       await vi.waitFor(() => expect(turn.hold.held()).toBe(true))
       finishTool.open()
       // The tool ended and the agent wrote: an agent whose gaps were never measured still holds (strict release).
@@ -779,7 +779,7 @@ describe('ACP sessions', () => {
       expect(turn.events().filter((event) => event.startsWith('accepted:'))).toEqual([`accepted:${STEER}@drain-2`])
     })
 
-    it('a person\'s steer during a tool cancels at once, holds nothing, and the turn goes on with it as the next prompt, once', async () => {
+    it('Send now on a person\'s steer held during a tool cancels at once, and the turn goes on with it as the next prompt, once', async () => {
       const toolStarted = gate()
       const agent = scriptedAgent({
         prompt: async (text, ctx) => {
@@ -797,8 +797,12 @@ describe('ACP sessions', () => {
       const turn = holdTurn(agent)
       await toolStarted.opened
       turn.hold.steer(STEER)
+      await vi.waitFor(() => expect(turn.hold.held()).toBe(true))
+      await sleep(100)
+      expect(agent.cancels).toEqual([])
+      expect(turn.hold.drained()).toEqual([])
+      turn.hold.sendNow()
       expect((await turn.result).text).toBe('then Use pnpm, not npm')
-      expect(turn.hold.held()).toBe(false)
       expect(agent.cancels).toEqual(['native-1'])
       expect(turn.prompts()).toEqual(['work', STEER])
       order(turn.events(), 'tool:start:call-1', `drain:${STEER}`, 'mayCut:true', 'taken:drain-1', `accepted:${STEER}@drain-1`)
@@ -1803,10 +1807,11 @@ describe('ACP rows keep the agent\'s words', () => {
   })
 
   // A person's steer with its drain token (`drainSteerEntry`) cuts the prompt; the next prompt carries it, and Mousse
-  // puts a blank line into the reply's text between the two prompts' words.
+  // puts a blank line into the reply's text between the two prompts' words. After a tool the steer is held (strict
+  // release), so Send now cuts it in.
   it.each([
     ['while the reply row is still open', false],
-    ['after a tool call, with a lone space written after it', true]
+    ['sent now after a tool call, with a lone space written after it', true]
   ])('a steer %s: the continuation row is the agent\'s words exactly', async (_name, afterTool) => {
     const steerable = gate()
     const agent = scriptedAgent({
@@ -1829,6 +1834,10 @@ describe('ACP rows keep the agent\'s words', () => {
     const turn = savedTurn(agent)
     await steerable.opened
     turn.hold.steer('Use pnpm')
+    if (afterTool) {
+      await vi.waitFor(() => expect(turn.hold.held()).toBe(true))
+      turn.hold.sendNow()
+    }
     const result = await turn.result
     expect(result.text).toBe(afterTool ? 'old \n\n    next' : 'old\n\n    next')
     expect(turn.hold.log.filter(([event]) => event === 'accepted').map(([, detail]) => detail)).toEqual(['Use pnpm@drain-1'])

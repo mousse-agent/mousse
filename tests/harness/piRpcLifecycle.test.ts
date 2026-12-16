@@ -895,11 +895,11 @@ describe('Pi cuts in (stub Pi)', () => {
     expect(h.record.returned).toEqual([])
   }, 30_000)
 
-  it('a tool announced while the cut waits for the native steer’s answer: that cut gives up, and the steer, handed back once, stops the tool at once', async () => {
+  it('a tool announced while the cut waits for the native steer’s answer: no abort, the steer is held again and goes in after the tool', async () => {
     const { engine, project } = setup()
     const cwd = project('p', {
       onPrompt: 'script', steerDelayMs: 500,
-      runs: [[gapStep(), { text: 'checking', tools: [{ name: 'bash', args: { command: 'npm test' }, runMs: 5000 }] }, { forever: true }], [{ text: 'answered' }]]
+      runs: [[gapStep(), { text: 'checking', tools: [{ name: 'bash', args: { command: 'npm test' }, runMs: 1500 }] }, { forever: true }], [{ text: 'answered' }]]
     })
     const t = turn(cwd)
     const h = onHold(t)
@@ -908,14 +908,12 @@ describe('Pi cuts in (stub Pi)', () => {
     h.steer('use pnpm')
     const result = await pending
     expect(result.aborted).toBeFalsy()
-    // The check at dispatch handed it back once; the person's steer then cut the second command while it ran.
+    // The check at dispatch handed it back once; nothing was aborted until the second command had its result.
     expect(h.record.returned).toEqual(['use pnpm'])
-    expect(h.record.held).toEqual([])
+    expect(h.record.held).toContain('bash')
     expect(h.record.toolEnds).toHaveLength(2)
-    const abortAt = firstAt(cwd, (entry) => entry.command === 'abort')!
-    expect(abortAt).toBeGreaterThanOrEqual(h.record.toolStarts[1])
-    expect(abortAt - h.record.toolStarts[1]).toBeLessThan(3000)
-    expect(h.record.closed.get('call_2')).not.toBe('done')
+    expect(firstAt(cwd, (entry) => entry.command === 'abort')!).toBeGreaterThanOrEqual(h.record.toolEnds[1])
+    expect(h.record.closed.get('call_2')).toBe('The tool returned successfully.')
     expect(h.record.accepted).toEqual(['use pnpm'])
     expect(promptsIn(cwd)).toEqual(['hi', 'use pnpm'])
   }, 30_000)
@@ -1015,21 +1013,44 @@ describe('Pi cuts in (stub Pi)', () => {
     expect(h.record.accepted).toEqual(['use pnpm'])
   }, 30_000)
 
-  it('a person’s steer during a running tool cuts it at once: it is never held', async () => {
+  it('a person’s steer held during a tool goes in natively at its end, never cut while it runs, and is read once', async () => {
+    const { engine, project } = setup()
+    const cwd = project('p', { onPrompt: 'script', runs: [[toolStep(), { forever: true }], [{ text: 'answered' }]] })
+    const t = turn(cwd)
+    const h = onHold(t)
+    const pending = run(engine, t)
+    await h.toolStarted()
+    h.steer('wait, use pnpm')
+    const result = await pending
+    expect(result.aborted).toBeFalsy()
+    // Held for the tool, never cut while it ran.
+    expect(h.record.held).toContain('bash')
+    expect(h.record.forced).toEqual([])
+    expect(h.record.closed.get('call_1')).toBe('The tool returned successfully.')
+    expect(firstAt(cwd, (entry) => entry.command === 'steer')!).toBeGreaterThanOrEqual(h.record.toolEnds[0])
+    expect(firstAt(cwd, (entry) => entry.command === 'abort')!).toBeGreaterThanOrEqual(h.record.toolEnds[0])
+    expect(commandsIn(cwd)).toEqual(['prompt', 'steer', 'clear_queue', 'abort', 'prompt'])
+    expect(promptsIn(cwd)).toEqual(['hi', 'wait, use pnpm'])
+    expect(h.record.accepted).toEqual(['wait, use pnpm'])
+  }, 30_000)
+
+  it('Send now during a running tool cuts it at once', async () => {
     const { engine, project } = setup()
     const cwd = project('p', { onPrompt: 'script', runs: [[{ tools: [{ name: 'bash', args: { command: 'sleep 60' }, runMs: 60_000 }] }], [{ text: 'answered' }]] })
     const t = turn(cwd)
     const h = onHold(t)
     const pending = run(engine, t)
     await h.toolStarted()
-    await sleep(300)
-    const steeredAt = Date.now()
     h.steer('use pnpm')
+    await vi.waitFor(() => expect(h.record.held).toContain('bash'), { timeout: 5000, interval: 20 })
+    await sleep(300)
+    expect(commandsIn(cwd)).toEqual(['prompt'])
+    const nowAt = Date.now()
+    h.sendNow()
     await vi.waitFor(() => expect(commandsIn(cwd)).toContain('abort'), { timeout: 5000, interval: 20 })
-    expect(firstAt(cwd, (entry) => entry.command === 'abort')! - steeredAt).toBeLessThan(2000)
+    expect(firstAt(cwd, (entry) => entry.command === 'abort')! - nowAt).toBeLessThan(2000)
     const result = await pending
     expect(result.aborted).toBeFalsy()
-    expect(h.record.held).toEqual([])
     expect(h.record.forced).toHaveLength(1)
     expect(commandsIn(cwd)).toEqual(['prompt', 'clear_queue', 'abort', 'prompt'])
     expect(h.record.accepted).toEqual(['use pnpm'])
@@ -1317,7 +1338,7 @@ describe('Pi cuts in (stub Pi)', () => {
       expect(h.record.closed.get('call_1')).toBeDefined()
     }, 30_000)
 
-    it('a person’s steer while a call waits for the writer cuts at once: the abort does not wait for the writer', async () => {
+    it('Send now while a call waits for the writer cuts at once: the abort does not wait for the writer', async () => {
       const { engine, project } = setup()
       const cwd = project('p', { onPrompt: 'script', runs: [[{ tools: [gated('npm run build')] }], [{ text: 'answered' }]] })
       const t = turn(cwd, { permissionMode: 'full' })
@@ -1326,14 +1347,17 @@ describe('Pi cuts in (stub Pi)', () => {
       const h = onHold(t)
       const pending = run(engine, t)
       await h.toolStarted()
-      await sleep(200)
-      const steeredAt = Date.now()
       h.steer('skip the build')
+      await vi.waitFor(() => expect(h.record.held).toContain('bash'), { timeout: 5000, interval: 20 })
+      await sleep(200)
+      expect(commandsIn(cwd)).toEqual(['prompt'])
+      const nowAt = Date.now()
+      h.sendNow()
       await vi.waitFor(() => expect(promptsIn(cwd)).toEqual(['hi', 'skip the build']), { timeout: 5000, interval: 20 })
-      expect(Date.now() - steeredAt).toBeLessThan(5000)
+      expect(Date.now() - nowAt).toBeLessThan(5000)
       const result = await pending
       expect(result.aborted).toBeFalsy()
-      expect(h.record.held).toEqual([])
+      expect(h.record.forced).toHaveLength(1)
       expect(promptsIn(cwd)).toEqual(['hi', 'skip the build'])
     }, 30_000)
 
@@ -1446,11 +1470,11 @@ describe('Pi cuts in (stub Pi)', () => {
       expect(h.record.returned).toEqual([])
     }, 30_000)
 
-    it('a retry starts while the cut clears and a call is announced: the cut goes on and stops the call, and the steer goes in once', async () => {
+    it('a retry starts while the cut clears and a call is announced: the cut gives up and the turn runs again, so the steer goes in at the step’s end', async () => {
       const { engine, project } = setup()
       const cwd = project('p', {
         onPrompt: 'script', clearDelayMs: 700,
-        runs: [[{ fail: true, delayMs: 300 }, { tools: [{ name: 'bash', args: { command: 'npm test' }, runMs: 5000 }] }, { forever: true }], [{ text: 'answered' }]]
+        runs: [[{ fail: true, delayMs: 300 }, { tools: [{ name: 'bash', args: { command: 'npm test' }, runMs: 900 }] }, { forever: true }], [{ text: 'answered' }]]
       })
       const t = turn(cwd)
       const h = onHold(t)
@@ -1459,25 +1483,24 @@ describe('Pi cuts in (stub Pi)', () => {
       h.steer('use pnpm')
       const result = await pending
       expect(result.aborted).toBeFalsy()
-      expect(commandsIn(cwd)).toEqual(['prompt', 'clear_queue', 'abort', 'prompt'])
-      // The call started before the abort, which ended it long before its own end.
-      const abortAt = firstAt(cwd, (entry) => entry.command === 'abort')!
-      expect(abortAt).toBeGreaterThanOrEqual(firstAt(cwd, (entry) => entry.event === 'tool_execution_start')!)
-      expect(abortAt - firstAt(cwd, (entry) => entry.event === 'tool_execution_start')!).toBeLessThan(3000)
-      expect(h.record.returned).toEqual([])
+      expect(commandsIn(cwd)).toEqual(['prompt', 'clear_queue', 'steer', 'clear_queue', 'abort', 'prompt'])
+      // The call ran to its end: nothing aborted it.
+      expect(firstAt(cwd, (entry) => entry.command === 'abort')!).toBeGreaterThanOrEqual(firstAt(cwd, (entry) => entry.event === 'tool_execution_end')!)
       expect(promptsIn(cwd)).toEqual(['hi', 'use pnpm'])
       expect(h.record.accepted).toEqual(['use pnpm'])
     }, 30_000)
 
-    it('a person’s steer whose clear_queue lands as Pi starts a compaction waits for it: a steer never stops a compaction', async () => {
+    it('Send now whose clear_queue lands as Pi starts a compaction waits for it: a steer never stops a compaction', async () => {
       const { engine, project } = setup()
       const cwd = project('p', { onPrompt: 'script', clearDelayMs: 400, runs: [[toolStep(600), { compactMs: 1000, forever: true }], [{ text: 'answered' }]] })
       const t = turn(cwd)
       const h = onHold(t)
       const pending = run(engine, t)
       await h.toolStarted()
-      await sleep(250)
       h.steer('use pnpm')
+      await vi.waitFor(() => expect(h.record.held).toContain('bash'), { timeout: 5000, interval: 20 })
+      await sleep(250)
+      h.sendNow()
       // The cut starts while the tool runs; Pi answers its clear_queue once the tool ended and the compaction began.
       await vi.waitFor(() => expect(commandsIn(cwd)).toContain('clear_queue'), { timeout: 2000, interval: 20 })
       expect(firstAt(cwd, (entry) => entry.command === 'clear_queue')!).toBeLessThan(firstAt(cwd, (entry) => entry.event === 'compaction_start') ?? Infinity)

@@ -324,7 +324,14 @@ export interface TurnControl {
    * `images`: the images the drained messages carry, in order, for a provider whose steer can take them; one that
    * cannot sends the text alone. The orchestrator keeps them with the drain, so the transcript shows them either way.
    */
-  drainSteerEntry?(opts?: { expect?: SteerDelivery | SteerDelivery[] }): { text: string; token: string; cut?: boolean; forced?: boolean; images?: ChatImageAttachment[] } | undefined
+  drainSteerEntry?(opts?: { expect?: SteerDelivery | SteerDelivery[] }): { text: string; token: string; cut?: boolean; forced?: boolean; images?: ChatImageAttachment[]; note?: string } | undefined
+  /**
+   * The note for the model a cut of drain `token` carries (`steerCutNote`), from the turn's calls open now; undefined
+   * when none is open. `drainSteerEntry` puts the note of the drain's own moment at the end of `text` (and in `note`):
+   * an adapter that sends the drain later (after preparing images, moving subagents) swaps it for this one, so it names
+   * the calls that are open when the steer goes in.
+   */
+  steerNote?(token: string): string | undefined
   /**
    * What a drain now would do, without taking anything; undefined when nothing is pending
    * (docs/design/steer-and-interruptions.md §2.2). An adapter on the hold (`steerBoundary` not `none`)

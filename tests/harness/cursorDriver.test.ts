@@ -286,7 +286,7 @@ describe('Cursor behind the gateway', () => {
   })
 })
 
-describe("the hold: a person's steer cuts in at once; an agent's steer waits for a running tool (docs/design/steer-and-interruptions.md §2.7)", () => {
+describe("the hold: a steer waits for a running tool; Send now cancels it (docs/design/steer-and-interruptions.md §2.7)", () => {
   const STEER = 'Use pnpm, not npm'
   const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
   function held(options: { cancel?: 'ends' | 'never' } = {}) {
@@ -350,12 +350,12 @@ describe("the hold: a person's steer cuts in at once; an agent's steer waits for
     expect(c.events().filter((event) => event.startsWith('accepted:'))).toEqual([`accepted:${STEER}@drain-1`])
   })
 
-  it('strict boundary drain: an agent\'s steer held during a tool goes in as the next run when the run ends, and nothing is cancelled', async () => {
+  it.each([['a person\'s', true], ['an agent\'s', false]] as const)('strict boundary drain: %s steer held during a tool goes in as the next run when the run ends, and nothing is cancelled', async (_name, person) => {
     const c = held()
     const handle = await c.turn()
     await c.running(1)
     c.toolStart('run-1', 'call-1')
-    c.hold.steer(STEER, { person: false })
+    c.hold.steer(STEER, { person })
     await vi.waitFor(() => expect(c.hold.held()).toBe(true))
     c.toolDone('run-1', 'call-1')
     c.writes('run-1', 'All 12 passed.')
@@ -447,15 +447,19 @@ describe("the hold: a person's steer cuts in at once; an agent's steer waits for
     expect(c.events().filter((event) => event.startsWith('accepted:'))).toEqual([`accepted:${STEER}@drain-2`])
   })
 
-  it('a person\'s steer during a tool cancels the run at once, holds nothing, and the turn goes on with it as the next run, once', async () => {
+  it('Send now on a person\'s steer held during a tool cancels the run at once, and the turn goes on with it as the next run, once', async () => {
     const c = held()
     const handle = await c.turn()
     await c.running(1)
     c.toolStart('run-1', 'call-1')
     c.hold.steer(STEER)
+    await vi.waitFor(() => expect(c.hold.held()).toBe(true))
+    await sleep(100)
+    expect(c.host.calls('cancel')).toEqual([])
+    expect(c.events().filter((event) => event.startsWith('drain:'))).toEqual([])
+    c.hold.sendNow()
     // The tool never reports a result: the cancel comes during it.
     await vi.waitFor(() => expect(c.host.calls('cancel')).toEqual([{ runId: 'run-1' }]))
-    expect(c.hold.held()).toBe(false)
     await c.running(2)
     c.writes('run-2', 'Switching to pnpm')
     c.end('run-2')

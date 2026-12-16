@@ -52,7 +52,7 @@ export interface HoldControl {
 
 export function holdControl(
   caps: Pick<HarnessCaps, 'steer' | 'steerBoundary' | 'steerSettleMs'>,
-  options: { strict?: boolean; settleMs?: number; questions?: { pending: () => boolean } } = {}
+  options: { strict?: boolean; settleMs?: number; questions?: { pending: () => boolean }; steerNote?: (token: string) => string | undefined } = {}
 ): HoldControl {
   const startedAt = Date.now()
   const log: Array<[string, string, number]> = []
@@ -105,6 +105,7 @@ export function holdControl(
     return { delivery: decision.delivery, forced: decision.forced }
   }
   const ctl: TurnControl = {
+    ...(options.steerNote ? { steerNote: options.steerNote } : {}),
     drainSteer: () => undefined,
     heartbeat: () => {},
     peekSteer: () => {
