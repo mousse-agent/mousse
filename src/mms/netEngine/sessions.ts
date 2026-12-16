@@ -188,6 +188,18 @@ export class EngineSessions {
     return undefined
   }
 
+  /** The routes of every open connection, either way: which relays carry traffic now. */
+  openRoutes(): Array<{ node: NodeId; direction: 'inbound' | 'outbound'; route: EngineRoute }> {
+    const out: Array<{ node: NodeId; direction: 'inbound' | 'outbound'; route: EngineRoute }> = []
+    for (const [node, client] of this.ready)
+      if (client.state() === 'open' && client.connection.route)
+        out.push({ node, direction: client.connection.direction, route: client.connection.route })
+    for (const host of this.hosts)
+      if (host.connection.isOpen() && host.connection.route)
+        out.push({ node: host.connection.peer, direction: 'inbound', route: host.connection.route })
+    return out
+  }
+
   /**
    * Whether the other computer has a connection open to this one (it can reach this computer); with `grant`, one
    * made with that grant.

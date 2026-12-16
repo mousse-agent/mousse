@@ -421,6 +421,19 @@ export function relayText(destination: string): string {
 }
 
 /**
+ * A relay as a sentence names it, by whose it is: "your relay", "the Mousse relay", or "a relay" for one known as
+ * neither. Its address (`relayText`) is for details and tooltips only.
+ */
+export function relayName(kind: 'own' | 'mousse' | undefined): string {
+  return kind === 'own' ? 'your relay' : kind === 'mousse' ? 'the Mousse relay' : 'a relay'
+}
+
+/** A relay as a label names it: "Your relay", "Mousse relay", or "Other relay". */
+export function relayLabel(kind: 'own' | 'mousse' | undefined): string {
+  return kind === 'own' ? 'Your relay' : kind === 'mousse' ? 'Mousse relay' : 'Other relay'
+}
+
+/**
  * Whether a relay endpoint may be listed for dialling (§B.11): a public or tailnet literal, or a name. LAN and
  * forbidden literals are dropped (the helper drops them too); loopback is kept where `loopback` is set.
  */
@@ -440,6 +453,8 @@ export interface TicketDestination {
   automatic: boolean
   /** A relay hint's destination, `relay://host:port`: what Connect approves for it. */
   destination?: string
+  /** A relay hint's relay: whose it is, where this computer knows. */
+  kind?: 'own' | 'mousse'
 }
 
 /** A destination as the Connect dialog says it: "Through relay host:port", or "host:port (Class)". */

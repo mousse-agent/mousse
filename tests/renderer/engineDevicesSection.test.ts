@@ -1415,9 +1415,10 @@ describe('relays (Phase 3 §B.5, §B.9, §B.11)', () => {
     callersMax: 256,
     ...fields
   })
+  // An own relay's row is named, not addressed: its address is the title's tooltip.
   const relayRow = (endpoint: string) =>
     [...host.querySelectorAll<HTMLElement>('.settings-item')].find(
-      (item) => item.querySelector('.settings-item-title')?.textContent === endpoint
+      (item) => item.querySelector<HTMLElement>('.settings-item-title [title]')?.title === `Relay ${endpoint}`
     )
 
   it('adds your own relay from a pasted link, with Reach shown for relays alone', async () => {
@@ -1449,6 +1450,8 @@ describe('relays (Phase 3 §B.5, §B.9, §B.11)', () => {
     const d = daemon({ relays: { available: true, list: [relay()] } })
     await mount()
     expect(relayRow('relay.example.net:443')?.textContent).toContain('Connected · 3 of 256 devices')
+    expect(relayRow('relay.example.net:443')?.querySelector('.settings-item-title')?.textContent).toBe('Your relay')
+    expect(relayRow('relay.example.net:443')?.querySelector('.settings-item-title')?.textContent).not.toContain('relay.example.net')
 
     await click(button('New relay key'))
     expect(d.called('netEngine.relay.rotate')).toEqual([{ relay: 'aa11' }])
@@ -1483,7 +1486,7 @@ describe('relays (Phase 3 §B.5, §B.9, §B.11)', () => {
     expect(relayRow('relay.example.net:443')?.textContent).not.toContain('of 256 devices')
     expect(button('New relay key')?.disabled).toBe(true)
 
-    await click(button('Remove relay relay.example.net:443'))
+    await click(button('Remove your relay'))
     await click(button('Remove'))
     expect(d.called('netEngine.relay.remove')).toEqual([{ relay: 'aa11' }])
   })
@@ -1535,10 +1538,17 @@ describe('relays (Phase 3 §B.5, §B.9, §B.11)', () => {
     expect(relayRow('relay.example.net:443')?.textContent).toContain('The relay refused this computer')
   })
 
-  it('labels a connection through a relay with the relay', async () => {
-    daemon({ devices: [device({ node: 'n1', route: 'relay', via: 'relay.example.net:443' })] })
+  it.each([
+    ['own', 'Connected · through your relay'],
+    ['mousse', 'Connected · through the Mousse relay'],
+    [undefined, 'Connected · through a relay']
+  ] as const)('names a connection through a relay by whose it is (%s), never by its address', async (viaKind, line) => {
+    daemon({
+      devices: [device({ node: 'n1', route: 'relay', via: 'relay.example.net:443', ...(viaKind ? { viaKind } : {}) })]
+    })
     await mount()
-    expect(detailText()).toContain('Connected · through relay relay.example.net:443')
+    expect(detailText()).toContain(line)
+    expect(detailText()).not.toContain('relay.example.net')
   })
 
   const routeRows = (): string[] =>
@@ -1561,8 +1571,8 @@ describe('relays (Phase 3 §B.5, §B.9, §B.11)', () => {
       ]
     })
     await mount()
-    expect(routeRows()[0]).toMatch(/^Relay\s*relay\.example\.net:443 · In use · TCP\/WebSocket via relay · 48 ms$/)
-    expect(detailText()).toContain('through relay relay.example.net:443 · TCP/WebSocket via relay · 48 ms')
+    expect(routeRows()[0]).toMatch(/^Relay\s*Other relay · In use · TCP\/WebSocket via relay · 48 ms$/)
+    expect(detailText()).toContain('through a relay · TCP/WebSocket via relay · 48 ms')
   })
 
   it('names a Direct QUIC path as QUIC', async () => {
@@ -1594,7 +1604,7 @@ describe('relays (Phase 3 §B.5, §B.9, §B.11)', () => {
     })
     await mount()
     const rows = routeRows()
-    expect(rows[0]).toMatch(/^Relay\s*relay\.example\.net:443 · In use · TCP\/WebSocket via relay$/)
+    expect(rows[0]).toMatch(/^Relay\s*Other relay · In use · TCP\/WebSocket via relay$/)
     // A failed search is about no one route: none is called failed, and none available, as it was just tried.
     expect(rows).toContainEqual(expect.stringMatching(/^Same network\s*Looked for automatically · Not confirmed$/))
     expect(rows).toContainEqual(expect.stringMatching(/^Tailscale\s*100\.101\.7\.9:47100 · Not confirmed$/))
@@ -1775,7 +1785,7 @@ describe('relays (Phase 3 §B.5, §B.9, §B.11)', () => {
     })
     await mount()
     const rows = routeRows()
-    expect(rows[0]).toMatch(/^Relay\s*relay\.example\.net:443 · In use/)
+    expect(rows[0]).toMatch(/^Relay\s*Other relay · In use/)
     expect(rows).toContainEqual(expect.stringMatching(/^Same network\s*192\.168\.0\.45:47100 · Not confirmed$/))
     expect(rows.filter((row) => row.startsWith('Same network'))).toHaveLength(1)
     expect(rows.join('\n')).not.toMatch(/Same network.*Available/)
@@ -1807,10 +1817,15 @@ describe('relays (Phase 3 §B.5, §B.9, §B.11)', () => {
     expect(rows.join('\n')).not.toContain("Couldn't reach")
   })
 
-  it('asks once in its detail before dialling an offered relay, and Allow goes to the daemon', async () => {
+  it('asks once in its detail before dialling a relay never trusted here, in plain words, and Allow goes to the daemon', async () => {
     const d = daemon({ devices: [device({ node: 'n1', relay: { offered: [DESTINATION] } })] })
     await mount()
-    expect(host.textContent).toContain('Studio can be reached through relay relay.example.net:443. Allow?')
+    const line =
+      "Studio can also be reached through a relay you haven't used before. Mousse traffic stays encrypted end to end. Allow?"
+    const asked = [...host.querySelectorAll<HTMLElement>('[title]')].find((item) => item.textContent === line)
+    // The address is only in the tooltip.
+    expect(asked?.title).toBe('Relay relay.example.net:443')
+    expect(detailText()).not.toContain('relay.example.net')
     await click(button('Allow'))
     expect(d.called('netEngine.relay.allow')).toEqual([{ node: 'n1', destination: DESTINATION }])
   })
@@ -1823,12 +1838,19 @@ describe('relays (Phase 3 §B.5, §B.9, §B.11)', () => {
     expect(d.called('netEngine.relay.allow')).toEqual([])
   })
 
-  it('takes an allowed relay back from its menu', async () => {
-    const d = daemon({ devices: [device({ node: 'n1', relay: { allowed: [DESTINATION] } })] })
+  it('names a relay it asks about by whose it is, when its own allow did not go through', async () => {
+    daemon({ devices: [device({ node: 'n1', relay: { offered: [DESTINATION], kinds: { [DESTINATION]: 'own' } } })] })
+    await mount()
+    expect(detailText()).toContain('Studio can also be reached through your relay. Allow?')
+  })
+
+  it('takes an allowed relay back from its menu, named by whose it is', async () => {
+    const d = daemon({ devices: [device({ node: 'n1', relay: { allowed: [DESTINATION], kinds: { [DESTINATION]: 'mousse' } } })] })
     await mount()
     expect(host.textContent).not.toContain('Allow?')
-    expect(await menuItems('Studio')).toContain('Stop using relay relay.example.net:443')
-    await click(button('Stop using relay relay.example.net:443'))
+    expect(routeRows()).toContainEqual(expect.stringMatching(/^Relay\s*Mousse relay · /))
+    expect(await menuItems('Studio')).toContain('Stop using the Mousse relay')
+    await click(button('Stop using the Mousse relay'))
     expect(d.called('netEngine.relay.disallow')).toEqual([{ node: 'n1', destination: DESTINATION }])
   })
 
@@ -1865,7 +1887,8 @@ describe('relays (Phase 3 §B.5, §B.9, §B.11)', () => {
     })
     await useDialog(d.state.status)
     await pasteLink()
-    expect(document.body.textContent).toContain('Through relay relay.example.net:443')
+    expect(document.body.textContent).toContain('Through a relay')
+    expect(document.querySelector<HTMLElement>('.engine-destinations')?.title).toContain('relay.example.net:443')
   })
 
   it('says nothing for the device when there was no direct route to try, and still says when a try failed', async () => {
@@ -1900,6 +1923,11 @@ describe('relays (Phase 3 §B.5, §B.9, §B.11)', () => {
 
   it('marks in use only the relay of the exact destination, never another relay of the device', async () => {
     const OTHER = 'relay://relay-b.example.net:443'
+    // Each route row's state and the address its tooltip names: rows name relays, never by address.
+    const relayTips = () =>
+      [...host.querySelectorAll<HTMLElement>('[aria-label="Routes to Studio"] [data-route-state]')]
+        .filter((row) => row.textContent?.startsWith('Relay'))
+        .map((row) => [row.dataset.routeState, row.querySelector<HTMLElement>('[title^="Relay "]')?.title])
     const d = daemon({
       devices: [
         device({
@@ -1913,8 +1941,10 @@ describe('relays (Phase 3 §B.5, §B.9, §B.11)', () => {
       ]
     })
     await mount()
-    expect(routeRows()[0]).toMatch(/^Relay\s*relay-b\.example\.net:443 · In use/)
-    expect(routeRows()).toContainEqual(expect.stringMatching(/^Relay\s*relay\.example\.net:443 · Available$/))
+    expect(relayTips()).toEqual([
+      ['in use', 'Relay relay-b.example.net:443'],
+      ['available', 'Relay relay.example.net:443']
+    ])
     // A relay the device has no row for gets a row of its own; neither listed relay is marked.
     await d.change({
       devices: [
@@ -1928,10 +1958,11 @@ describe('relays (Phase 3 §B.5, §B.9, §B.11)', () => {
         })
       ]
     })
-    const rows = routeRows()
-    expect(rows[0]).toMatch(/^Relay\s*relay-c\.example\.net:443 · In use/)
-    expect(rows).toContainEqual(expect.stringMatching(/^Relay\s*relay\.example\.net:443 · Available$/))
-    expect(rows).toHaveLength(3)
+    expect(relayTips()).toEqual([
+      ['in use', 'Relay relay-c.example.net:443'],
+      ['available', 'Relay relay.example.net:443']
+    ])
+    expect(routeRows()).toHaveLength(3)
   })
 
   it('tells two tunnels on one host and port apart by their path', async () => {

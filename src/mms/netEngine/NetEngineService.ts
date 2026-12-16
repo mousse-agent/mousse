@@ -112,6 +112,11 @@ import { routeSetupProbes } from './probes'
 import {
   deviceRelay,
   dismissKey,
+  relayKind,
+  relayTrust,
+  type PeerRelayView,
+  type RelayKnown,
+  type RelayTrust,
   nextStale,
   offeredBy,
   readGrantRelays,
@@ -331,7 +336,10 @@ export class NetEngineService implements EngineDirectoryPort {
   /** Wakes the windows when a condition is due to show (`rowStuckMs` after it began). */
   private stuckTimer?: ReturnType<typeof setTimeout>
   /** Mousse Plus and "Remove on all my hosts", as the helper reports them (Phase 4). */
-  readonly plus = new EnginePlus(() => this.changed())
+  readonly plus = new EnginePlus(
+    () => this.changed(),
+    () => this.autoAllowRelays()
+  )
   /**
    * What the helper running now said of relays (Phase 3): undefined until it answered, null when it has none (it
    * refused `relay.list`).
@@ -356,6 +364,16 @@ export class NetEngineService implements EngineDirectoryPort {
   private relayReading?: Promise<void>
   /** The relay destinations the owner said Not now to, or stopped using: not asked about again (`dismissKey`). */
   private relayDismissed?: Set<string>
+  /**
+   * Destinations inbound relay sessions came through that are not this computer's own relays: its Mousse hosted
+   * relay's, as the helper takes inbound relay sessions on no other. Kept for this run.
+   */
+  private readonly mousseRelays = new Set<string>()
+  /**
+   * Relay routes (`dismissKey`) allowed without asking (`relayTrust`) since the helper said hello: `pending` while the
+   * allow runs, then `done` or `failed`. Each is tried once; one still waiting after that is asked about.
+   */
+  private readonly autoAllowed = new Map<string, 'pending' | 'done' | 'failed'>()
   /**
    * Each device's last refusal for version (pair-with-IP design §5), by identity, as the helper running now lists
    * them; undefined until read, and always for a helper without `version-refusals`. Read again after the events that
@@ -614,6 +632,8 @@ export class NetEngineService implements EngineDirectoryPort {
     const helper = this.helperStatus()
     const text = 'text' in helper ? helper.text : undefined
     const cloudflare = this.cloudflare.status()
+    // Before the rows, so a row names a Mousse relay its session came through.
+    const mousseRelayInUse = this.mousseRelayInUse()
     return {
       enabled: !!this.settings()?.enabled,
       on: this.on(),
@@ -654,7 +674,7 @@ export class NetEngineService implements EngineDirectoryPort {
       ...(this.options.net.v1On()
         ? {}
         : { workOnThreads: this.options.net.nodePolicyConfig().workOnThreads !== false }),
-      ...(this.helper ? this.plus.view((identity) => this.peerName(identity)) : {}),
+      ...(this.helper ? this.plus.view((identity) => this.peerName(identity), mousseRelayInUse) : {}),
       plusAddress: this.plusAddress(),
       ...(enginePlusOn() ? {} : { plusOff: true as const })
     }
@@ -721,7 +741,8 @@ export class NetEngineService implements EngineDirectoryPort {
   }
 
   /**
-   * Allow on "<host> can be reached through relay <host:port>. Allow?" (§B.11), or Stop using relay on its row: the
+   * Allow on "<host> can also be reached through a relay you haven't used before… Allow?" (§B.11), the same without
+   * asking for a relay the trust rule allows (`autoAllowRelays`), or Stop using on its row: the
    * pairing's relay route to `destination` is dialled from now on, or no longer. Only a destination that pairing's
    * relay info offers here is taken. Stopping is also Not now: the row does not ask about it again.
    */
@@ -1184,6 +1205,73 @@ export class NetEngineService implements EngineDirectoryPort {
       grants: grants ? readGrantRelays(grants) : (before?.grants ?? new Map())
     }
     this.changed()
+    this.autoAllowRelays()
+  }
+
+  /** What this computer knows of Mousse's relays: the hosted relays its helper named, and what its sessions came on. */
+  private relayKnown(): RelayKnown {
+    return { hostedIds: this.plus.hostedRelays(), mousseDestinations: this.mousseRelays }
+  }
+
+  /** Why a pairing's offered relay route is allowed without asking (the relay trust rule), if it is. */
+  private relayTrusted(identity: string, route: PeerRelayView['routes'][number]): RelayTrust | undefined {
+    return relayTrust(this.relayView ?? undefined, identity, route, {
+      known: this.relayKnown(),
+      dismissed: this.dismissed(),
+      fromAccount: (endpoint) => this.plus.account.isAccountGrant(endpoint)
+    })
+  }
+
+  /**
+   * Allows, without asking, each relay route a pairing offers that the trust rule allows (`relayTrust`): through the
+   * same `peer.relay.allow` as Allow, once per route until the helper says hello again. One that fails, or that the
+   * helper still lists as waiting, is asked about instead.
+   */
+  private autoAllowRelays(): void {
+    const started = this.started
+    const view = this.relayView
+    if (!started || !view || !this.helper) return
+    for (const row of started.peers.all()) {
+      if (!started.peers.serving(row.localId)) continue
+      for (const route of view.peers.get(row.endpoint.toLowerCase())?.routes ?? []) {
+        const key = dismissKey(row.endpoint, route.destination)
+        if (this.autoAllowed.has(key) || !this.relayTrusted(row.endpoint, route)) continue
+        this.autoAllowed.set(key, 'pending')
+        void this.allowRelay(row.localId, route.destination, true).then(
+          () => this.autoAllowed.set(key, 'done'),
+          () => {
+            this.autoAllowed.set(key, 'failed')
+            this.changed()
+          }
+        )
+      }
+    }
+  }
+
+  /**
+   * Learns the Mousse relays this computer's inbound relay sessions came through (any not its own relay), and says
+   * whether a connection runs through a Mousse relay now.
+   */
+  private mousseRelayInUse(): boolean {
+    const started = this.started
+    const view = this.relayView
+    if (!started) return false
+    let learned = false
+    let inUse = false
+    const linked = this.plus.linked()
+    for (const { direction, route } of started.sessions.openRoutes()) {
+      if (route.kind !== 'relay' || !route.destination) continue
+      // Only once the own relays are known, so an own relay is never taken for Mousse's, and only while signed in to
+      // Mousse ID, as a hosted relay is registered on only then.
+      if (direction === 'inbound' && view && linked && !this.mousseRelays.has(route.destination) &&
+        relayKind(view, undefined, route.destination, route.relay) !== 'own') {
+        this.mousseRelays.add(route.destination)
+        learned = true
+      }
+      if (relayKind(view ?? undefined, this.relayKnown(), route.destination, route.relay) === 'mousse') inUse = true
+    }
+    if (learned) queueMicrotask(() => this.autoAllowRelays())
+    return inUse
   }
 
   // ---------------------------------------------------------------- this computer's routes (Phase 1b §1.5)
@@ -1699,7 +1787,17 @@ export class NetEngineService implements EngineDirectoryPort {
       // A loopback hint a check maps to another class reads as that class, and needs Connect as it would.
       destinations: ticketDestinations(facts.routes, loopback).map((item) => {
         const mapped = loopbackClass(item.route)
-        return { ...item, ...(mapped ? { cls: mapped } : {}), automatic: automatic(item.route) }
+        // A relay hint names its relay (`relay://host:port/<relay id>/<handle>`): whose it is, where known.
+        const hintId = item.cls === 'relay' ? item.route.split('/')[3] : undefined
+        const kind =
+          item.destination &&
+          relayKind(
+            this.relayView ?? undefined,
+            this.relayKnown(),
+            item.destination,
+            hintId ? Buffer.from(hintId, 'base64url').toString('hex') : undefined
+          )
+        return { ...item, ...(mapped ? { cls: mapped } : {}), ...(kind ? { kind } : {}), automatic: automatic(item.route) }
       }),
       sameWay: this.sameWays(ticket).flatMap((route) => this.shareEntry(route)),
       shareable: this.shareable()
@@ -2034,6 +2132,7 @@ export class NetEngineService implements EngineDirectoryPort {
       return now - at
     }
     const rows = started.peers.all()
+    const known = this.relayKnown()
     // A pairing made with this computer's old key stays until removed, unless that computer was paired again.
     const pairedAgain = new Set(rows.filter((row) => isServingState(row.state)).map((row) => row.endpoint))
     const devices = rows
@@ -2095,8 +2194,23 @@ export class NetEngineService implements EngineDirectoryPort {
           route === 'relay' && !dialledThere && Number.isSafeInteger(conn) ? this.direct.missesOf(row.endpoint, conn) : []
         const routeAddress = connectedOn && 'address' in connectedOn ? connectedOn.address : undefined
         const via = connectedOn?.kind === 'relay' && connectedOn.destination ? relayText(connectedOn.destination) : undefined
+        const viaKind =
+          connectedOn?.kind === 'relay' && connectedOn.destination
+            ? relayKind(this.relayView ?? undefined, known, connectedOn.destination, connectedOn.relay)
+            : undefined
         const relay = this.relayView
-          ? deviceRelay(this.relayView, row.endpoint, now, this.dismissed(), engineLimits().relayOffersShown)
+          ? deviceRelay(this.relayView, row.endpoint, now, this.dismissed(), engineLimits().relayOffersShown, {
+              known,
+              // Being allowed without asking: not asked about. Tried and still waiting: asked about.
+              skip: (destination) => {
+                const tried = this.autoAllowed.get(dismissKey(row.endpoint, destination))
+                if (tried) return tried === 'pending'
+                const route = this.relayView?.peers.get(row.endpoint.toLowerCase())?.routes.find(
+                  (item) => item.destination === destination
+                )
+                return !!route && started.peers.serving(node) !== undefined && !!this.relayTrusted(row.endpoint, route)
+              }
+            })
           : undefined
         const other = started.access.other(row)
         // The ticket's approved hints beyond the same network (LAN ones are found automatically anyway).
@@ -2146,6 +2260,7 @@ export class NetEngineService implements EngineDirectoryPort {
           ...(row.ssh && !row.ssh.removed && row.ssh.routeId ? { sshRoute: `ssh://mousse-${row.ssh.routeId}` } : {}),
           ...(route ? { route } : {}),
           ...(via ? { via } : {}),
+          ...(via && viaKind ? { viaKind } : {}),
           ...(via && connectedOn?.kind === 'relay' && connectedOn.destination
             ? { viaDestination: connectedOn.destination }
             : {}),
@@ -3058,6 +3173,7 @@ export class NetEngineService implements EngineDirectoryPort {
     this.helper = helper
     this.relayView = undefined
     this.relayWanted.clear()
+    this.autoAllowed.clear()
     this.dropRefusals()
     helper.onEvent((event) => started.pairing.event(event))
     helper.onEvent((event) => this.relayEvent(helper, event))

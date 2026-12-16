@@ -130,17 +130,17 @@ export function plusNotices(plus: NetEnginePlus): Array<{ line: string; detail?:
     out.push({
       line: 'Typing allowance used up for this period.',
       detail:
-        'Typing over the hosted relay waits until the allowance resets. The local network and your own addresses still work.'
+        'Typing over the Mousse relay waits until the allowance resets. The local network and your own addresses still work.'
     })
   if (bulk?.refillError === 'allowance_used')
     out.push({
       line: 'Copy allowance used up for this period.',
       detail:
-        'Copies over the hosted relay wait until the allowance resets. The local network still works.'
+        'Copies over the Mousse relay wait until the allowance resets. The local network still works.'
     })
   if (bulk?.state === 'paused')
     out.push({
-      line: 'Copies over the hosted relay are paused.',
+      line: 'Copies over the Mousse relay are paused.',
       detail:
         'They resume on their own when more data is available, or finish over the local network.'
     })

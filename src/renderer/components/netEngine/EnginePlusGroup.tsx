@@ -336,10 +336,11 @@ export function EnginePlusGroup({ status, read }: { status: NetEngineStatus; rea
             }
           />
         ))}
-        {relayParts.length > 0 && (
+        {/* Only while a connection runs through a Mousse relay: held blocks alone say nothing about use. */}
+        {plus.relayInUse && relayParts.length > 0 && (
           <SettingsRow
             indent
-            title="Hosted relay"
+            title="Mousse relay"
             description={<span data-plus-relay="">{relayParts.join(' · ')}</span>}
           />
         )}

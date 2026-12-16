@@ -329,30 +329,35 @@ describe('Mousse ID in Settings → Devices', () => {
     expect(text()).not.toMatch(/\bPlus ·/)
   })
 
-  it('shows the plan, and the hosted relay per class with its remaining time', async () => {
-    daemon({
-      plus: {
-        ...LINKED,
-        relay: {
-          interactive: { state: 'funded', bytesLeft: 1000, lastsSecs: 7200 },
-          bulk: { state: 'funded', bytesLeft: 1000, lastsSecs: 300 }
-        }
-      }
-    })
+  it('shows the plan, and the Mousse relay per class with its remaining time only while a connection runs through it', async () => {
+    const relay = {
+      interactive: { state: 'funded' as const, bytesLeft: 1000, lastsSecs: 7200 },
+      bulk: { state: 'funded' as const, bytesLeft: 1000, lastsSecs: 300 }
+    }
+    const d = daemon({ plus: { ...LINKED, relay } })
     await mount()
+    // Blocks held, nothing running through it: no relay row.
+    expect(host.querySelector('[data-plus-relay]')).toBeNull()
+    expect(text()).not.toContain('Mousse relay')
+    await d.change({ plus: { ...LINKED, relay, relayInUse: true } })
     expect(text()).toContain('Plus · Connected')
     // With no use sent, only what is left shows, and never a warning.
     const typing = host.querySelector('[data-plus-usage="typing"]')!
     expect(typing.textContent).toBe('512.0 MB of 1.00 GB left')
     expect(typing.classList.contains('settings-status-warn')).toBe(false)
     expect(host.querySelector('[data-plus-relay]')?.textContent).toBe('Typing: about 2h left · Copies: about 5m left')
+    expect(host.querySelector('[data-plus-relay]')?.closest('.settings-item')?.querySelector('.settings-item-title')?.textContent).toBe('Mousse relay')
     expect(statusLines()).toEqual([])
+    // The connection moved off it: the row goes.
+    await d.change({ plus: { ...LINKED, relay } })
+    expect(host.querySelector('[data-plus-relay]')).toBeNull()
   })
 
-  it('pauses copies over the hosted relay with a line, never a prompt, while typing goes on', async () => {
+  it('pauses copies over the Mousse relay with a line, never a prompt, while typing goes on', async () => {
     const d = daemon({
       plus: {
         ...LINKED,
+        relayInUse: true,
         relay: {
           interactive: { state: 'funded', bytesLeft: 1000, lastsSecs: 7200 },
           bulk: { state: 'funded', bytesLeft: 0 }
@@ -363,6 +368,7 @@ describe('Mousse ID in Settings → Devices', () => {
     await d.change({
       plus: {
         ...LINKED,
+        relayInUse: true,
         relay: {
           interactive: { state: 'funded', bytesLeft: 1000, lastsSecs: 7200 },
           bulk: { state: 'paused', bytesLeft: 0, refillError: 'allowance_used' }
@@ -372,7 +378,7 @@ describe('Mousse ID in Settings → Devices', () => {
     expect(host.querySelector('[data-plus-relay]')?.textContent).toBe('Typing: about 2h left · Copies: paused')
     expect(statusLines()).toEqual([
       'Copy allowance used up for this period.',
-      'Copies over the hosted relay are paused.'
+      'Copies over the Mousse relay are paused.'
     ])
     expect(document.querySelector('[role="dialog"]')).toBeNull()
     // Resumed on its own: the line goes.

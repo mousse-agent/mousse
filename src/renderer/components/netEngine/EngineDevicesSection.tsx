@@ -64,6 +64,8 @@ import {
   relayLimitDetail,
   relayLimitLine,
   relayOfferLine,
+  relayTooltip,
+  stopRelayLabel,
   RELAY_STALE_DETAIL,
   RELAY_STALE_LINE,
   SHARED_ACCOUNT_DETAIL,
@@ -484,9 +486,9 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
     if (sides.includes('out') && !removingNow)
       for (const destination of relay?.allowed ?? [])
         menu.push({
-          label: `Stop using relay ${relayText(destination)}`,
+          label: stopRelayLabel(relay?.kinds?.[destination]),
           action: 'engine-relay-disallow',
-          title: `${device.name} is no longer reached through this relay.`,
+          title: `${device.name} is no longer reached through relay ${relayText(destination)}.`,
           onSelect: () => void action('netEngine.relay.disallow', { node: device.node, destination })
         })
     // A phone let in from the Mousse ID account is removed from the account, not here (the helper refuses it).
@@ -567,7 +569,7 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
       ...(device.relay?.offered ?? []).map((destination) => (
         <SettingsRow
           key={`relay-${destination}`}
-          title={relayOfferLine(device.name, destination)}
+          title={<span title={relayTooltip(destination)}>{relayOfferLine(device.name, device.relay?.kinds?.[destination])}</span>}
           control={
             <span className="engine-reach-control" data-mousse-decision="">
               <button
@@ -633,7 +635,7 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
       ...(device.offered?.length ? [{ word: 'New route', line: `${device.name} offered new ways to reach it` }] : []),
       ...(device.relay?.offered ?? []).map((destination) => ({
         word: 'New relay',
-        line: relayOfferLine(device.name, destination)
+        line: relayOfferLine(device.name, device.relay?.kinds?.[destination])
       })),
       ...(asked && !asked.waiting
         ? [{ word: device.other?.asked === 'declined' ? 'Said Not now' : 'No answer', line: asked.line }]
