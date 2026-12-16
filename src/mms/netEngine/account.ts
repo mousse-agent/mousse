@@ -39,6 +39,13 @@ export const accountReservation = (identity: string): string => `account:${ident
 export const MANAGED_BY_ACCOUNT_TEXT =
   'This phone is on your Mousse ID account. Remove it from your account in the dashboard.'
 
+/** What `account.unblock` fails with, in plain words. */
+const UNBLOCK_TEXT: Record<string, string> = {
+  bad_request: "That phone couldn't be unblocked. Try again.",
+  store_failed: "Unblocked, but this computer couldn't save it. It may be blocked again after a restart.",
+  account_off: 'Phones on your Mousse ID account are off on this computer.'
+}
+
 /** What the helper's account answers fail with, in plain words. */
 const ANSWER_TEXT: Record<string, string> = {
   stale: 'This phone signed in again. Answer its newer request.',
@@ -103,12 +110,19 @@ export function accountPhoneName(platform: string): string {
 }
 
 /** The client apps in an `account.devices` reply (`{members: [{identity, kind, platform, endpoint}]}`). */
-function clientsOf(reply: Json): Array<{ id: string; platform: string }> {
+function clientsOf(reply: Json): Array<{ id: string; platform: string; blocked?: true }> {
   const members = Array.isArray(reply.members) ? reply.members : []
   return members.flatMap((m) => {
     const member = m && typeof m === 'object' ? (m as Json) : undefined
     if (!member || member.kind !== 'client' || typeof member.identity !== 'string' || !member.identity) return []
-    return [{ id: member.identity, platform: typeof member.platform === 'string' ? member.platform : '' }]
+    return [
+      {
+        id: member.identity,
+        platform: typeof member.platform === 'string' ? member.platform : '',
+        // Blocked on this computer, when a helper says so (none does yet: mousse-net 85b9e04 lists no denials).
+        ...(member.blocked === true ? { blocked: true as const } : {})
+      }
+    ]
   })
 }
 
@@ -140,6 +154,8 @@ export class EngineAccount {
   private autoAllow?: string | null
   /** Answers on their way, by request: a second window's answer is refused. */
   private answering = new Set<string>()
+  /** Phones being unblocked now, by identity. */
+  private unblocking = new Set<string>()
   /** Requests `approval.ended` closed in this helper's run: a start's stale pending list never shows them again. */
   private ended = new Set<string>()
   /** A start's cards of waiting phones are still owed: shown by the first `account.pending` read that succeeds. */
@@ -238,6 +254,34 @@ export class EngineAccount {
     return this.roles.has(identity) || this.roles.has(identity.toLowerCase())
   }
 
+  /**
+   * Unblock on a blocked phone's row (`account.unblock {identity}`, mousse-net 8b5b93a): the helper lifts this
+   * computer's block, and a phone on the account waits for Allow again at once (its new card comes as an `approval`
+   * event). The account is read again before this resolves, so the row says Waiting for Allow, not Blocked. A second
+   * Unblock for the same phone while one runs is refused here.
+   */
+  async unblock(identity: string): Promise<void> {
+    const helper = this.require()
+    if (this.unblocking.has(identity))
+      throw new NetError('bad_request', 'Unblocking already.', { details: { reason: 'answered' } })
+    this.unblocking.add(identity)
+    try {
+      try {
+        await helper.request('account.unblock', { identity })
+      } catch (error) {
+        const code = helperCode(error)
+        const words = code ? UNBLOCK_TEXT[code] : undefined
+        // Lifted but not saved: the row shows what the helper says now.
+        if (code === 'store_failed') await this.refresh()
+        if (!words) throw error instanceof NetError ? error : new NetError('internal', "That didn't go through.")
+        throw new NetError(code === 'store_failed' ? 'internal' : 'bad_request', words, { details: { reason: code } })
+      }
+      await this.refresh()
+    } finally {
+      this.unblocking.delete(identity)
+    }
+  }
+
   /** Allow… on a waiting phone's row: its card shows again. */
   reopen(request: string): void {
     const card = this.waiting.find((item) => item.request === request)
@@ -286,7 +330,10 @@ export class EngineAccount {
   }
 
   private event(event: Json): void {
-    if (event.ev === 'account' || event.ev === 'account.joined') void this.reread()
+    // A grant's role changed or it closed: an allowed phone's level is read from `grants.list`, so it is read again
+    // now, not at the account's next list (seconds later).
+    if (event.ev === 'account' || event.ev === 'account.joined' || event.ev === 'grant.role_changed' || event.ev === 'grant.closed')
+      void this.reread()
     if (event.kind !== 'account') return
     if (event.ev === 'approval') {
       const card = cardOf(event)
@@ -302,6 +349,12 @@ export class EngineAccount {
       this.changed()
       void this.reread()
     }
+  }
+
+  /** Reads the account again now (a level just set here): resolves once the read that follows has run. */
+  async refresh(): Promise<void> {
+    await this.reread()
+    if (this.reading) await this.reading
   }
 
   /** Plus linked or unlinked: the account behind this computer changed. */
@@ -407,7 +460,7 @@ export class EngineAccount {
     this.retryTimer.unref?.()
   }
 
-  private apply(state: string, clients: Array<{ id: string; platform: string }>): void {
+  private apply(state: string, clients: Array<{ id: string; platform: string; blocked?: true }>): void {
     const baseline = !this.baselined && state === 'active'
     const joined: NetEngineAccountPhone[] = []
     const now = Date.now()
@@ -429,7 +482,8 @@ export class EngineAccount {
         platform: client.platform,
         ...(joinedAt !== undefined ? { joinedAt } : {}),
         ...(level && !waiting ? { level } : {}),
-        ...(waiting ? { waiting } : {})
+        ...(waiting ? { waiting } : {}),
+        ...(client.blocked ? { blocked: true as const } : {})
       }
     })
     for (const phone of joined) this.joined(phone)

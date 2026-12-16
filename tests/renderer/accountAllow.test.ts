@@ -101,6 +101,10 @@ const click = async (target: HTMLElement | undefined | null) => {
 }
 const text = () => (document.body.textContent ?? '').replace(/\s+/g, ' ')
 const picked = () => document.querySelector('[role="radio"][aria-checked="true"]')?.textContent ?? ''
+const levelOption = (label: string) =>
+  [...document.querySelectorAll<HTMLElement>('[aria-label="Access for Android phone"] [role="radio"]')].find(
+    (el) => el.textContent?.trim() === label
+  )
 
 describe('the card for a phone on the account', () => {
   it('asks with its name, platform and short device id, starting at Work on threads', async () => {
@@ -166,18 +170,66 @@ describe('Phones on your account, with Allow', () => {
     expect(button('Allow…')).toBeUndefined()
   })
 
-  it('changing an allowed phone\'s level sends the preset picked, and a refusal shows on the page', async () => {
+  it("changing an allowed phone's level moves at once, says Saving… until it is applied, then shows the new level", async () => {
+    current = status({}, { state: 'active', phones: [{ ...phone, level: 'view' }], autoAllow: null })
+    let answer!: () => void
+    const request = (window as unknown as { mousse: { platformRequest: { request: ReturnType<typeof vi.fn> } } }).mousse
+      .platformRequest.request
+    request.mockImplementation(async (method: string, params: Record<string, unknown>) => {
+      if (method !== 'netEngine.status') calls.push([method, params])
+      if (method === 'netEngine.account.setLevel') await new Promise<void>((resolve) => (answer = resolve))
+      return current
+    })
+    await mount(createElement(EngineAccountPhonesGroup, { status: current }))
+    await click(levelOption('Full'))
+    // At once: Full is picked, and the change is shown as under way.
+    expect(picked()).toBe('Full')
+    expect(text()).toContain('Saving…')
+    expect(calls).toEqual([['netEngine.account.setLevel', { id: 'aa', access: accessPreset('full').fields }]])
+    // Applied: the daemon answers, and the row reads the new level.
+    current = status({}, { state: 'active', phones: [{ ...phone, level: 'full' }], autoAllow: null })
+    await act(async () => answer())
+    await mount(createElement(EngineAccountPhonesGroup, { status: current }))
+    expect(picked()).toBe('Full')
+    expect(text()).not.toContain('Saving…')
+  })
+
+  it('a refused level change goes back to the level it had, with the daemon’s words', async () => {
+    current = status({}, { state: 'active', phones: [{ ...phone, level: 'view' }], autoAllow: null })
+    fail['netEngine.account.setLevel'] = new Error('Phones let in without asking get the level that setting names. Turn it off to set one here.')
+    await mount(createElement(EngineAccountPhonesGroup, { status: current }))
+    await click(levelOption('Work'))
+    expect(picked()).toBe('View')
+    expect(text()).not.toContain('Saving…')
+    const alert = document.querySelector('[role="alert"]')?.textContent ?? ''
+    expect(alert).toContain('Android phone stays at View and chat.')
+    expect(alert).toContain('Turn it off to set one here.')
+  })
+
+  it('a blocked phone shows neither a level nor Allow…, even with a level or a request still on its row', async () => {
+    current = status({}, { state: 'active', phones: [{ ...phone, blocked: true, level: 'work', waiting: 'account-aa-bb' }], autoAllow: null })
+    await mount(createElement(EngineAccountPhonesGroup, { status: current }))
+    expect(text()).toContain('Android · Blocked')
+    expect(document.querySelector('[aria-label="Access for Android phone"]')).toBeNull()
+    expect(button('Allow…')).toBeUndefined()
+  })
+
+  it('a level the daemon applied but could not read back leaves no Saving… behind', async () => {
+    // The change went through, but the status still says View (the account read after it failed).
     current = status({}, { state: 'active', phones: [{ ...phone, level: 'view' }], autoAllow: null })
     await mount(createElement(EngineAccountPhonesGroup, { status: current }))
-    const option = (label: string) =>
-      [...document.querySelectorAll<HTMLElement>('[aria-label="Access for Android phone"] button, [aria-label="Access for Android phone"] [role="radio"]')].find(
-        (el) => el.textContent?.trim() === label
-      )
-    await click(option('Full'))
-    expect(calls).toEqual([['netEngine.account.setLevel', { id: 'aa', access: accessPreset('full').fields }]])
-    fail['netEngine.account.setLevel'] = new Error('Phones let in without asking get the level that setting names. Turn it off to set one here.')
-    await click(option('Work'))
-    expect(document.querySelector('[role="alert"]')?.textContent).toContain('Turn it off to set one here.')
+    await click(levelOption('Full'))
+    expect(text()).not.toContain('Saving…')
+    // The control works again: it shows what the status says, not stuck.
+    expect(picked()).toBe('View')
+    expect(levelOption('Work')?.getAttribute('aria-disabled')).not.toBe('true')
+  })
+
+  it('a phone the helper says is blocked reads Blocked', async () => {
+    current = status({}, { state: 'active', phones: [{ ...phone, blocked: true }], autoAllow: null })
+    await mount(createElement(EngineAccountPhonesGroup, { status: current }))
+    expect(text()).toContain('Android · Blocked')
+    expect(document.querySelector('[aria-label="Access for Android phone"]')).toBeNull()
   })
 
   it('an allowed phone offers no Remove and no Block, but the dashboard, with why', async () => {
@@ -189,7 +241,8 @@ describe('Phones on your account, with Allow', () => {
     expect(button('Block')).toBeUndefined()
     expect(text()).toContain('To remove a phone, remove it from your Mousse ID account in the dashboard.')
     await click(button('Remove from your account in the dashboard'))
-    expect(openLoginUrl).toHaveBeenCalledWith(expect.stringMatching(/^https:\/\//))
+    // The dashboard's Devices page, where a phone is removed.
+    expect(openLoginUrl).toHaveBeenCalledWith('https://dash.mousse.work/devices')
   })
 
   it('a phone let in without asking shows the setting\'s level, fixed, with why', async () => {
@@ -311,5 +364,60 @@ describe('the auto-allow level', () => {
     expect(dialog()?.textContent).toContain('Every phone gets this level.')
     await click(button('Turn on'))
     expect(dialog()?.querySelector('[role="alert"]')?.textContent).toContain("That didn't go through.")
+  })
+})
+
+describe('Unblock on a blocked phone (mousse-net 8b5b93a)', () => {
+  const phone = { id: 'aa', name: 'Android phone', platform: 'android' }
+  const blocked = () => status({}, { state: 'active', phones: [{ ...phone, blocked: true }], autoAllow: null })
+  const waiting = () =>
+    status({ approvals: [CARD] }, { state: 'active', phones: [{ ...phone, waiting: CARD.request }], autoAllow: null })
+
+  it('shows Unblock; Unblock says Unblocking… while it runs, then the row waits and the Allow card comes on its own', async () => {
+    current = blocked()
+    let answer!: () => void
+    const changed = new Set<(change: { profileId?: string }) => void>()
+    const mousse = window as unknown as { mousse: { platformRequest: { request: ReturnType<typeof vi.fn> }; netEngine: unknown } }
+    mousse.mousse.netEngine = {
+      onChanged: (cb: (change: { profileId?: string }) => void) => (changed.add(cb), () => changed.delete(cb))
+    }
+    mousse.mousse.platformRequest.request.mockImplementation(async (method: string, params: Record<string, unknown>) => {
+      if (method !== 'netEngine.status') calls.push([method, params])
+      if (method === 'netEngine.account.unblock') {
+        await new Promise<void>((resolve) => (answer = resolve))
+        current = waiting()
+      }
+      return current
+    })
+    function Page({ value }: { value: NetEngineStatus }) {
+      return createElement('div', null, createElement(EngineAccountPhonesGroup, { status: value }), createElement(AccountAllowHost))
+    }
+    await mount(createElement(Page, { value: current }))
+    expect(text()).toContain('Android · Blocked')
+    expect(document.querySelector('[aria-label="Access for Android phone"]')).toBeNull()
+    expect(button('Allow…')).toBeUndefined()
+    await click(button('Unblock'))
+    expect(button('Unblocking…')?.disabled).toBe(true)
+    // A second click while it runs sends nothing more.
+    await click(button('Unblocking…'))
+    expect(calls.filter(([method]) => method === 'netEngine.account.unblock')).toEqual([['netEngine.account.unblock', { id: 'aa' }]])
+    await act(async () => answer())
+    await flush()
+    await act(async () => {
+      for (const cb of changed) cb({})
+    })
+    await mount(createElement(Page, { value: current }))
+    expect(text()).toContain('Android · Waiting for Allow')
+    expect(text()).not.toContain('Blocked')
+    expect(text()).toContain('Let Mousse app (Android) use this computer?')
+  })
+
+  it('a failed Unblock says why on the page, and the button works again', async () => {
+    current = blocked()
+    fail['netEngine.account.unblock'] = new Error("That phone couldn't be unblocked. Try again.")
+    await mount(createElement(EngineAccountPhonesGroup, { status: current }))
+    await click(button('Unblock'))
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain("That phone couldn't be unblocked. Try again.")
+    expect(button('Unblock')?.disabled).toBe(false)
   })
 })

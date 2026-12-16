@@ -409,3 +409,92 @@ describe('the row an allowed phone gets (pairing)', () => {
     expect(rows).toEqual([])
   })
 })
+
+describe('an allowed phone’s level follows its grant at once (release E2E 2)', () => {
+  it('reads the account again on grant.role_changed, not at the next list', async () => {
+    let role = 'work'
+    const { account, h } = await setup({ 'grants.list': () => ({ grants: [{ identity: ID, source: 'account', role }] }) })
+    expect(account.view().account?.phones[0]).toMatchObject({ level: 'work' })
+    role = 'owner'
+    h.emit({ ev: 'grant.role_changed', grant: 7, identity: ID, role: 'owner', revision: 2 })
+    await settle()
+    expect(account.view().account?.phones[0]).toMatchObject({ level: 'full' })
+  })
+
+  it('refresh() reads it again and resolves once read', async () => {
+    let role = 'view'
+    const { account } = await setup({ 'grants.list': () => ({ grants: [{ identity: ID, source: 'account', role }] }) })
+    role = 'owner'
+    await account.refresh()
+    expect(account.view().account?.phones[0]).toMatchObject({ level: 'full' })
+  })
+
+  it('shows a phone as blocked only when the helper says so (a member\'s blocked)', async () => {
+    const plain = await setup()
+    expect(plain.account.view().account?.phones[0]).not.toHaveProperty('blocked')
+    const said = await setup({ 'account.devices': { members: [{ ...MEMBER, blocked: true }] } })
+    expect(said.account.view().account?.phones[0]).toMatchObject({ blocked: true })
+  })
+})
+
+describe('Unblock (mousse-net 8b5b93a: members carry blocked, account.unblock)', () => {
+  /** A helper where the phone is blocked until `account.unblock`, then waits for Allow with a new card. */
+  async function blockedPhone(unblockReply?: Reply) {
+    let blocked = true
+    const r = await setup({
+      'account.devices': () => ({ members: [{ ...MEMBER, blocked }] }),
+      'account.pending': () => ({ pending: blocked ? [] : [CARD] }),
+      'account.unblock':
+        unblockReply ??
+        ((fields) => {
+          blocked = false
+          return { unblocked: true, identity: fields.identity }
+        })
+    })
+    return r
+  }
+
+  it('reads blocked from the member, false as not blocked', async () => {
+    const { account } = await blockedPhone()
+    expect(account.view().account?.phones[0]).toMatchObject({ id: ID, blocked: true })
+    const open = await setup({ 'account.devices': { members: [{ ...MEMBER, blocked: false }] } })
+    expect(open.account.view().account?.phones[0]).not.toHaveProperty('blocked')
+  })
+
+  it('sends account.unblock {identity}, then reads again: the row waits for Allow, not Blocked', async () => {
+    const { account, h } = await blockedPhone()
+    await account.unblock(ID)
+    expect(h.sent('account.unblock')).toEqual([{ identity: ID }])
+    const row = account.view().account?.phones[0]
+    expect(row).not.toHaveProperty('blocked')
+    expect(row).toMatchObject({ waiting: REQUEST })
+    // The helper's new card shows as any other.
+    h.emit({ ev: 'approval', ...CARD })
+    expect(account.approvals()).toEqual([CARD])
+  })
+
+  it.each([
+    ['bad_request', "That phone couldn't be unblocked. Try again."],
+    ['store_failed', "Unblocked, but this computer couldn't save it. It may be blocked again after a restart."],
+    ['account_off', 'Phones on your Mousse ID account are off on this computer.']
+  ])('%s reads "%s"', async (code, words) => {
+    const { account } = await blockedPhone(helperError(code))
+    await expect(account.unblock(ID)).rejects.toMatchObject({ message: words, details: { reason: code } })
+  })
+
+  it('a second Unblock while one runs is refused, and sends nothing more', async () => {
+    let release!: () => void
+    const held = new Promise<void>((resolve) => (release = resolve))
+    const { account, h } = await blockedPhone(() => ({ unblocked: true }))
+    const slow = h.stub.request
+    ;(h.stub as unknown as { request: typeof slow }).request = async (op: string, fields?: Json) => {
+      if (op === 'account.unblock') await held
+      return slow(op, fields)
+    }
+    const first = account.unblock(ID)
+    await expect(account.unblock(ID)).rejects.toThrow('Unblocking already.')
+    release()
+    await first
+    expect(h.sent('account.unblock')).toHaveLength(1)
+  })
+})
