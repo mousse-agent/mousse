@@ -2824,7 +2824,7 @@ describe('a bot turn on Codex', () => {
       out({ id: 'srv-1', result: { decision: 'accept' } }),
       command('srv-2', 'curl https://example.com', files, 'command failed; retry without sandbox?'),
       out({ id: 'srv-2', result: { decision: 'accept' } }),
-      command('srv-3', 'touch ~/outside-test || exit 1', files, 'Needs to write to the home folder.'),
+      command('srv-3', 'touch made.txt || exit 1', files, 'Needs to write outside the sandbox.'),
       out({ id: 'srv-3', result: { decision: 'accept' } }),
       ...message('msg-1', ['Done']),
       completed('completed')

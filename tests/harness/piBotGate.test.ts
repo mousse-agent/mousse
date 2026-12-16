@@ -324,11 +324,13 @@ describe("a bot's bash runs as its command sandbox says (Pi RPC engine, real chi
     let outside = ''
     const ran = await turnUnder(
       () => sandboxOf({ kind: 'held', revision: 3, network: { kind: 'blocked' } }),
-      ({ root }) => {
+      ({ root, files }) => {
         // A sibling folder outside the bot's own folders (not mounted into bwrap's private `/tmp`, and not writable under Seatbelt).
         outside = join(root, '..', 'outside')
         mkdirSync(outside, { recursive: true })
-        return `echo made > made.txt; touch "${join(outside, 'outside.txt')}"; echo exit=$?`
+        // The write outside sits in a script of its own, which the command classifier can't read, so the sandbox is what stops it.
+        writeFileSync(join(files, 'escape.sh'), `touch "${join(outside, 'outside.txt')}"\n`)
+        return 'echo made > made.txt; sh ./escape.sh; echo exit=$?'
       }
     )
     expect(ran.bash).toMatch(/exit=[1-9]/)
