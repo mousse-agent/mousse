@@ -409,3 +409,30 @@ describe('the row an allowed phone gets (pairing)', () => {
     expect(rows).toEqual([])
   })
 })
+
+describe('an allowed phone’s level follows its grant at once (release E2E 2)', () => {
+  it('reads the account again on grant.role_changed, not at the next list', async () => {
+    let role = 'work'
+    const { account, h } = await setup({ 'grants.list': () => ({ grants: [{ identity: ID, source: 'account', role }] }) })
+    expect(account.view().account?.phones[0]).toMatchObject({ level: 'work' })
+    role = 'owner'
+    h.emit({ ev: 'grant.role_changed', grant: 7, identity: ID, role: 'owner', revision: 2 })
+    await settle()
+    expect(account.view().account?.phones[0]).toMatchObject({ level: 'full' })
+  })
+
+  it('refresh() reads it again and resolves once read', async () => {
+    let role = 'view'
+    const { account } = await setup({ 'grants.list': () => ({ grants: [{ identity: ID, source: 'account', role }] }) })
+    role = 'owner'
+    await account.refresh()
+    expect(account.view().account?.phones[0]).toMatchObject({ level: 'full' })
+  })
+
+  it('shows a phone as blocked only when the helper says so (a member\'s blocked)', async () => {
+    const plain = await setup()
+    expect(plain.account.view().account?.phones[0]).not.toHaveProperty('blocked')
+    const said = await setup({ 'account.devices': { members: [{ ...MEMBER, blocked: true }] } })
+    expect(said.account.view().account?.phones[0]).toMatchObject({ blocked: true })
+  })
+})

@@ -742,6 +742,8 @@ export interface NetEngineAccountPhone {
   level?: 'view' | 'work' | 'full'
   /** Waiting for Allow here: its request, to open the card again after Not now. */
   waiting?: string
+  /** Blocked on this computer, as the helper says (`account.devices` member `blocked`; not reported before it does). */
+  blocked?: true
 }
 
 /** Account trust as the helper sees it (`account.status`). */
