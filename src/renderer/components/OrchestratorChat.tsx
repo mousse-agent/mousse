@@ -297,8 +297,14 @@ function withoutFirstSend(sends: ReadonlyMap<string, PermissionMode>, id: string
   return next
 }
 
-function continueUnready(busy: boolean): string | undefined {
+/** Why Continue waits while the interrupted run's approval request does: answering it continues the run. */
+export const CONTINUE_WAITS_FOR_ANSWER = 'Answer the waiting request first. Answering it continues the run.'
+
+function continueUnready(busy: boolean, answerWaits = false): string | undefined {
   if (busy) return 'Another run is starting. Try again when it has.'
+  // A message never answers a waiting request: a Continue now would only wait for it, then run beside the continue turn
+  // the answer starts.
+  if (answerWaits) return CONTINUE_WAITS_FOR_ANSWER
   if (!useAppStore.getState().workspaceReady) return 'Mousse is still starting. Try again in a moment.'
   return undefined
 }
@@ -1732,6 +1738,8 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   )
   // Retry and Continue on the last turn send through the normal path, never while a run is going.
   const resendBusy = turnActive || loading
+  // An approval request waits (read at the click; set below once the requests are known).
+  const approvalWaitingNow = useRef(false)
   const watchOnly = isWatchOnlyThread(activeThread)
   const turnActions = useMemo<TurnActions | null>(() => {
     if (!activeThreadId) return null
@@ -1749,13 +1757,13 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       // Continue goes through the normal send (a new turn, which resumes the provider's session where it can); a refusal
       // is said on the "Run interrupted" notice, not above the composer.
       sendContinuation: (content, failed) => {
-        const unready = continueUnready(resendBusy)
+        const unready = continueUnready(resendBusy, approvalWaitingNow.current)
         if (unready) return failed(unready)
         void sendMessage(content, chatMode, undefined, activeThreadId, undefined, undefined, undefined, undefined, undefined, undefined, failed)
       },
       // SPEC §16.4: a run a restart left uncertain continues as itself, with the tools the person confirmed acknowledged.
       continueRunOf: (runId, failed) => {
-        const unready = continueUnready(resendBusy)
+        const unready = continueUnready(resendBusy, approvalWaitingNow.current)
         if (unready) return failed(unready)
         void window.mousse.orchestrator.sendToThread(activeThreadId, { content: 'Continue where you left off.', mode: chatMode, continuationOfRunId: runId, acknowledgeUncertain: true })
           .then((result) => {
@@ -2737,8 +2745,9 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     ? remotePermissionCeiling(activeThread?.lineage ? permissionCeiling : undefined, remoteMode.limit, remoteComputer?.name ?? UNKNOWN_COMPUTER_NAME)
     : { ceiling: activeThread?.lineage ? permissionCeiling : undefined }
 
-  // Sending while an approval waits denies it (with the message as the reason); the composer says so.
+  // A message sent while an approval waits waits for its answer, and never answers it; the composer says so.
   const approvalWaiting = permissionRequests.waiting || Boolean(pendingQuestions?.approval)
+  approvalWaitingNow.current = approvalWaiting
   const composerHasContent = input.trim().length > 0 || attachedFiles.length > 0
 
   const retryConnection = () => {

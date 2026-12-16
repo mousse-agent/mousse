@@ -774,7 +774,8 @@ export class TranscriptAssembler {
    *
    * `asksPerson`: while the thread has a question pending that no provider call reported (`waitingOnPerson` only knows
    * the provider's own approvals and questions), the calls that may be the one asking it: Mousse's own tools that ask
-   * the person (`question_ask`, an approval). The steer answers such a question, as it answers the provider's.
+   * the person (`question_ask`, an approval). Such a call is left out: the steer waits for the person's answer instead
+   * (`SteerHold` `asking`), as for the provider's own questions.
    */
   foregroundTools(waitingOnPerson: ReadonlySet<string> = new Set(), asksPerson?: (toolName: string) => boolean): ForegroundTool[] {
     const tools: ForegroundTool[] = []

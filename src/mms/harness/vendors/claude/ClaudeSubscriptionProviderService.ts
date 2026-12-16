@@ -3501,7 +3501,7 @@ export class ClaudeSubscriptionProviderService {
         }
         const childDenial = claudeChildToolDenial(input.child, toolName, args)
         if (childDenial) return { behavior: 'deny', message: childDenial }
-        // While a person is asked about the call it does not run: a steer does not wait for it (it answers it).
+        // While a person is asked about the call it does not run: a steer waits for their answer instead, and never gives it.
         const asking = <T>(ask: () => Promise<T>): Promise<T> => {
           input.onToolAwaiting?.(context.toolUseID, true)
           return ask().finally(() => input.onToolAwaiting?.(context.toolUseID, false))

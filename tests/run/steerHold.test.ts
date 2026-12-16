@@ -208,6 +208,23 @@ describe('SteerHold', () => {
     expect(s.hold.decide(s.facts('A'))).toMatchObject({ delivery: 'cut', forcedBy: 'limit' })
   })
 
+  it('a Send now that arrives while a call waits for the person\'s answer is stale: it never cuts the call once approved', () => {
+    const s = setup()
+    s.hold.modelOutput('delta')
+    s.running('Bash')
+    expect(s.poll(s.facts('A')).delivery).toBe('hold')
+    // The click was made for the running call; the next call asks the person as it arrives.
+    s.running()
+    s.hold.awaiting('c1', true)
+    s.hold.requestForce({ holdGeneration: s.hold.holdGeneration!, requestId: 'now-1', itemIds: ['A'] })
+    expect(s.poll(s.facts('A')).delivery).toBe('hold')
+    expect(s.hold.settleForces()).toMatchObject({ applied: [], stale: [expect.objectContaining({ requestId: 'now-1' })] })
+    // Approved: the call runs, and the steer waits for its result.
+    s.hold.awaiting('c1', false)
+    s.running('Bash')
+    expect(s.hold.decide(s.facts('A'))).toMatchObject({ delivery: 'hold', forced: false })
+  })
+
   it('on Claude Code the wait for the first output ends when the model announces a call that holds nothing (a wait, a subagent)', () => {
     const s = setup()
     expect(s.poll(s.facts('A'))).toMatchObject({ delivery: 'hold', quietOnly: true })

@@ -287,8 +287,11 @@ export class SteerHold {
     const unrecorded = this.forces.filter((force) => force.ready === false)
     const recorded = this.forces.filter((force) => force.ready !== false)
     this.forces.splice(0, this.forces.length, ...unrecorded)
+    // While a call waits for the person's answer nothing is cut (§2.1): a click that arrives then (one already on its way
+    // as the card appeared, or a window that offers Send now there) is stale, so it never cuts the call once approved.
+    const asking = this.adopted && this.asking()
     for (const force of recorded) {
-      const valid = person && this.heldKeys !== undefined && force.holdGeneration === this.generation && force.itemIds.every((id) => this.heldKeys!.has(id))
+      const valid = person && !asking && this.heldKeys !== undefined && force.holdGeneration === this.generation && force.itemIds.every((id) => this.heldKeys!.has(id))
       if (valid && this.forcedGeneration !== this.generation) {
         this.forcedGeneration = this.generation
         applied.push(force)

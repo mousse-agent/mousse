@@ -3518,7 +3518,7 @@ export class CodexProviderService {
         if (!run || run.questionSignal.aborted) throw new Error('No Mousse turn is waiting for this answer')
         // Nobody answers a run whose approvals are `never`, or a bot's turn.
         if (run.refusesApprovals || run.bot) throw new Error(QUESTIONS_REFUSED_MESSAGE)
-        // While a person is asked, the call is not a foreground tool: a person's steer answers it rather than waiting.
+        // While a person is asked, the call is not a foreground tool: a steer waits for their answer instead, and never gives it.
         run.toolAwaiting(input.itemId, true)
         const answers = await this.questions.requestAnswers(
           input.questions.map((question) => ({
@@ -3563,7 +3563,7 @@ export class CodexProviderService {
     /** The native helper's thread when the request is a helper's: shown on its mirror thread too, never answered by a rule. */
     helper?: string
   ): Promise<'accept' | 'decline' | 'cancel'> {
-    // While a person is asked, the call is not a foreground tool: a person's steer answers it rather than waiting.
+    // While a person is asked, the call is not a foreground tool: a steer waits for their answer instead, and never gives it.
     if (itemId) run.toolAwaiting(itemId, true)
     try {
       const answer = await this.questions.requestAnswers(
