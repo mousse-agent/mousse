@@ -366,3 +366,58 @@ describe('the auto-allow level', () => {
     expect(dialog()?.querySelector('[role="alert"]')?.textContent).toContain("That didn't go through.")
   })
 })
+
+describe('Unblock on a blocked phone (mousse-net 8b5b93a)', () => {
+  const phone = { id: 'aa', name: 'Android phone', platform: 'android' }
+  const blocked = () => status({}, { state: 'active', phones: [{ ...phone, blocked: true }], autoAllow: null })
+  const waiting = () =>
+    status({ approvals: [CARD] }, { state: 'active', phones: [{ ...phone, waiting: CARD.request }], autoAllow: null })
+
+  it('shows Unblock; Unblock says Unblocking… while it runs, then the row waits and the Allow card comes on its own', async () => {
+    current = blocked()
+    let answer!: () => void
+    const changed = new Set<(change: { profileId?: string }) => void>()
+    const mousse = window as unknown as { mousse: { platformRequest: { request: ReturnType<typeof vi.fn> }; netEngine: unknown } }
+    mousse.mousse.netEngine = {
+      onChanged: (cb: (change: { profileId?: string }) => void) => (changed.add(cb), () => changed.delete(cb))
+    }
+    mousse.mousse.platformRequest.request.mockImplementation(async (method: string, params: Record<string, unknown>) => {
+      if (method !== 'netEngine.status') calls.push([method, params])
+      if (method === 'netEngine.account.unblock') {
+        await new Promise<void>((resolve) => (answer = resolve))
+        current = waiting()
+      }
+      return current
+    })
+    function Page({ value }: { value: NetEngineStatus }) {
+      return createElement('div', null, createElement(EngineAccountPhonesGroup, { status: value }), createElement(AccountAllowHost))
+    }
+    await mount(createElement(Page, { value: current }))
+    expect(text()).toContain('Android · Blocked')
+    expect(document.querySelector('[aria-label="Access for Android phone"]')).toBeNull()
+    expect(button('Allow…')).toBeUndefined()
+    await click(button('Unblock'))
+    expect(button('Unblocking…')?.disabled).toBe(true)
+    // A second click while it runs sends nothing more.
+    await click(button('Unblocking…'))
+    expect(calls.filter(([method]) => method === 'netEngine.account.unblock')).toEqual([['netEngine.account.unblock', { id: 'aa' }]])
+    await act(async () => answer())
+    await flush()
+    await act(async () => {
+      for (const cb of changed) cb({})
+    })
+    await mount(createElement(Page, { value: current }))
+    expect(text()).toContain('Android · Waiting for Allow')
+    expect(text()).not.toContain('Blocked')
+    expect(text()).toContain('Let Mousse app (Android) use this computer?')
+  })
+
+  it('a failed Unblock says why on the page, and the button works again', async () => {
+    current = blocked()
+    fail['netEngine.account.unblock'] = new Error("That phone couldn't be unblocked. Try again.")
+    await mount(createElement(EngineAccountPhonesGroup, { status: current }))
+    await click(button('Unblock'))
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain("That phone couldn't be unblocked. Try again.")
+    expect(button('Unblock')?.disabled).toBe(false)
+  })
+})
