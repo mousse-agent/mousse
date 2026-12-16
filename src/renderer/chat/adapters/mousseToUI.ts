@@ -190,6 +190,13 @@ function activityPart(msg: ChatMessage, activity: AgentActivityItem, nativeProvi
           : withInterruption(activity, compact({ totalDurationMs: activity.durationMs, summary: activity.summary, startedAt: activity.startedAt, endedAt: activity.endedAt })),
       }
     }
+    case 'agent_workflow':
+      // The card reads the run from both halves (`agentWorkflowRunOf`): what the call named, and what the daemon read.
+      return {
+        type: 'tool-Workflow',
+        input: compact({ name: activity.name, description: activity.description, phases: activity.phases, nativeId: activity.nativeId, dir: activity.dir }),
+        output: compact({ progress: activity.progress, status: activity.status, summary: activity.summary, startedAt: activity.startedAt, endedAt: activity.endedAt }),
+      }
     default:
       // `generic`, and a kind a newer app wrote that this one does not know.
       return undefined

@@ -172,6 +172,8 @@ import { ThreadResidency } from './ThreadResidency'
 import { isDeepStrictEqual } from 'node:util'
 import type { ContinuationInfo, NamingOrigin, OneShotTask, ProviderTaskEnd } from '../harness/driver'
 import { ACTIVITY_DESCRIPTION_CHARS, BACKGROUND_SUMMARY, taskEndSummary, type AgentActivityItem } from '../../shared/agentActivity'
+import type { AgentWorkflowProgress } from '../../shared/agentWorkflow'
+import { AgentWorkflowRuns } from '../run/agentWorkflowRuns'
 import { createHarnessGateway, type AdapterHost, type BindInput, type ChildTurnPolicy, type HarnessGateway, type ProviderMetrics, type RecoveredContext, type ResolvedTurnSelection, type ToolHost, type TurnAppContext, type TurnControl, type TurnInput, type TurnSink } from '../harness/gateway'
 import { piDriver } from '../harness/drivers/pi'
 import { contextGauge, policyOrigin, threadTurnOrigin } from '../harness/policy'
@@ -1286,7 +1288,7 @@ function backgroundNoticeOf(info: ContinuationInfo): BackgroundTaskNoticeItem[] 
  * summary and duration. Undefined unless the row is one a settled turn left "in the background".
  */
 function settledBackgroundEnd(activity: AgentActivityItem, end: ProviderTaskEnd): AgentActivityItem | undefined {
-  if (activity.kind !== 'subagent' && activity.kind !== 'command') return undefined
+  if (activity.kind !== 'subagent' && activity.kind !== 'command' && activity.kind !== 'agent_workflow') return undefined
   if (activity.status !== 'done' || activity.summary !== BACKGROUND_SUMMARY) return undefined
   if (activity.nativeId && activity.nativeId !== end.taskId) return undefined
   const summary = taskEndSummary(end.summary, activity.kind)
@@ -3201,6 +3203,8 @@ export class OrchestratorService extends EventEmitter {
   private readonly providerBackground = new Set<string>()
   /** The provider's background tasks by thread, as it names them (`setProviderBackgroundTasks`); absent when it names none. */
   private readonly providerBackgroundTasks = new Map<string, ProviderBackgroundTask[]>()
+  /** The runtime workflows this daemon follows (`agentWorkflowRuns.ts`): each puts what it read on its call's row. */
+  private readonly agentWorkflows = new AgentWorkflowRuns({ apply: (threadId, callId, progress) => this.showAgentWorkflow(threadId, callId, progress) })
   /** How long a Mousse tool call waits for a continuation's run (tests shorten it). */
   private continuationCallWaitMs = CONTINUATION_CALL_WAIT_MS
   /**
@@ -4200,12 +4204,15 @@ export class OrchestratorService extends EventEmitter {
    */
   private noteProviderTaskEnded(threadId: string, info: ProviderTaskEnd): void {
     try {
-      const session = this.loadedSession(threadId)
+      // A workflow's last record: its run is read once more and every agent still running ends with it.
+      const workflow = this.agentWorkflows.end(threadId, info.toolUseId, info.status)
+      const session = workflow ? this.getOrCreateSession(threadId) : this.loadedSession(threadId)
       if (!session || session.deleted) return
       this.sessionAls.run(session, () => {
         const index = session.messages.findIndex((message) => message.activity?.callId === info.toolUseId)
         const message = index >= 0 ? session.messages[index] : undefined
-        const updated = message?.activity ? settledBackgroundEnd(message.activity, info) : undefined
+        const settled = message?.activity ? settledBackgroundEnd(message.activity, info) : undefined
+        const updated = workflow && message?.activity?.kind === 'agent_workflow' ? ({ ...(settled ?? message.activity), progress: workflow } as AgentActivityItem) : settled
         if (!message || !updated) return
         const next: ChatMessage = { ...message, activity: updated }
         session.messages[index] = next
@@ -4215,6 +4222,41 @@ export class OrchestratorService extends EventEmitter {
     } catch (error) {
       console.warn('a background task end could not be shown', { threadId, error: error instanceof Error ? error.message : String(error) })
     }
+  }
+
+  /**
+   * A workflow call's row that names its run's folder starts a watch of the run, once. A row whose run ended, or whose
+   * call failed, starts none. The first read waits for this emit to finish, so the row it updates is the one just sent.
+   */
+  private followAgentWorkflow(threadId: string, message: ChatMessage): void {
+    const activity = message.activity
+    if (activity?.kind !== 'agent_workflow' || !activity.dir || threadId === '__unbound__') return
+    if ((activity.progress && activity.progress.state !== 'running') || activity.status === 'failed' || activity.status === 'interrupted') return
+    if (this.agentWorkflows.has(threadId, activity.callId)) return
+    const { callId, dir } = activity
+    setTimeout(() => this.agentWorkflows.watch(threadId, callId, dir), 0).unref?.()
+  }
+
+  /**
+   * Puts a workflow run's latest record on its call's row, unless the row has it already. A thread that is not loaded
+   * keeps the watch going (the row gets the record once it loads); a deleted thread or a row that is gone ends it.
+   */
+  private showAgentWorkflow(threadId: string, callId: string, progress: AgentWorkflowProgress): boolean {
+    const session = this.loadedSession(threadId)
+    if (!session) return true
+    if (session.deleted) return false
+    return this.sessionAls.run(session, () => {
+      const index = session.messages.findIndex((message) => message.activity?.callId === callId)
+      const message = index >= 0 ? session.messages[index] : undefined
+      if (!message || message.activity?.kind !== 'agent_workflow') return false
+      const shown = message.activity.progress
+      if (shown && shown.rev >= progress.rev) return true
+      const next: ChatMessage = { ...message, activity: { ...message.activity, progress } }
+      session.messages[index] = next
+      this.emitMessageUpdated(next)
+      this.persist()
+      return true
+    })
   }
 
   /** A line in a thread from outside a turn, such as work an older version left unfinished. */
@@ -13261,6 +13303,7 @@ export class OrchestratorService extends EventEmitter {
   private emitMessageAdded(message: ChatMessage): void {
     const threadId = this.session.threadId
     this.noteTranscriptChanged(threadId, this.session)
+    this.followAgentWorkflow(threadId, message)
     this.maskThreadSecrets(threadId, [message])
     const shown = this.shownMessage(threadId, message)
     this.emit('thread-message', { threadId, message: shown })
@@ -13273,6 +13316,7 @@ export class OrchestratorService extends EventEmitter {
   private emitMessageUpdated(message: ChatMessage): void {
     const threadId = this.session.threadId
     this.noteTranscriptChanged(threadId, this.session)
+    this.followAgentWorkflow(threadId, message)
     this.maskThreadSecrets(threadId, [message])
     const shown = this.shownMessage(threadId, message)
     this.emit('thread-message-updated', { threadId, message: shown })
