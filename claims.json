@@ -17,31 +17,6 @@
       "expiresAt": "2026-12-15T15:47:36.791Z"
     },
     {
-      "task": "computer-id-key",
-      "session": "animatrix-k-429cd8",
-      "machine": "animatrix-k",
-      "branch": "computer-id-key",
-      "paths": [
-        "src/mms/identity",
-        "tests/identity",
-        "test-vectors/computer-id.json"
-      ],
-      "claimedAt": "2026-12-14T19:44:42.636Z",
-      "expiresAt": "2026-12-14T22:01:48.697Z"
-    },
-    {
-      "task": "computer-resolve",
-      "session": "animatrix-k-429cd8",
-      "machine": "animatrix-k",
-      "branch": "computer-resolve",
-      "paths": [
-        "src/mms/netEngine/computers.ts",
-        "tests/refs/resolve.test.ts"
-      ],
-      "claimedAt": "2026-12-15T01:28:22.024Z",
-      "expiresAt": "2026-12-15T03:28:22.024Z"
-    },
-    {
       "task": "feat/enrolled-group-chats",
       "session": "Aeonix-4ff747",
       "machine": "Aeonix",
@@ -110,57 +85,6 @@
       "expiresAt": "2026-12-15T19:56:14.948Z"
     },
     {
-      "task": "issue-3033-bot-file-roots",
-      "session": "animatrix-k-b8127d",
-      "machine": "animatrix-k",
-      "branch": "issue-3033-bot-file-roots",
-      "paths": [
-        "src/mms/protocol/handlers.ts",
-        "src/mms/MmsProfileServices.ts",
-        "src/mms/protocol/types.ts",
-        "src/main/ipc/registerGuiIpc.ts",
-        "src/main/ipc/botFilesScope.ts",
-        "src/main/mms/GuiMmsController.ts",
-        "src/preload/index.ts",
-        "src/shared/botFilesScope.ts"
-      ],
-      "claimedAt": "2026-12-14T20:28:36.321Z",
-      "expiresAt": "2026-12-14T23:04:46.386Z"
-    },
-    {
-      "task": "issue-3033-bot-files-panel",
-      "session": "animatrix-k-c7f055",
-      "machine": "animatrix-k",
-      "branch": "issue-3033-bot-files-panel",
-      "paths": [
-        "src/renderer/components/FilesPanel.tsx"
-      ],
-      "claimedAt": "2026-12-14T21:04:50.841Z",
-      "expiresAt": "2026-12-15T00:33:58.478Z"
-    },
-    {
-      "task": "issue-3033-shared-side-panel",
-      "session": "animatrix-k-f792e2",
-      "machine": "animatrix-k",
-      "branch": "issue-3033-shared-side-panel",
-      "paths": [
-        "src/renderer/App.tsx"
-      ],
-      "claimedAt": "2026-12-14T19:33:06.063Z",
-      "expiresAt": "2026-12-15T00:12:30.072Z"
-    },
-    {
-      "task": "issue-3033-shared-terminal",
-      "session": "animatrix-k-4adb87",
-      "machine": "animatrix-k",
-      "branch": "issue-3033-shared-terminal",
-      "paths": [
-        "src/renderer/components/ProjectTerminalPanel.tsx"
-      ],
-      "claimedAt": "2026-12-14T19:59:18.909Z",
-      "expiresAt": "2026-12-14T21:59:18.909Z"
-    },
-    {
       "task": "issue-3182-browser-pipe-decoder",
       "session": "animatrix-k-871fbb",
       "machine": "animatrix-k",
@@ -187,28 +111,6 @@
       "expiresAt": "2026-12-15T15:11:53.474Z"
     },
     {
-      "task": "issue-3182-host-tab-inventory",
-      "session": "animatrix-k-314604",
-      "machine": "animatrix-k",
-      "branch": "issue-3182-host-tab-inventory",
-      "paths": [
-        "src/mms/bots/browser/BotTabs.ts"
-      ],
-      "claimedAt": "2026-12-14T19:32:58.488Z",
-      "expiresAt": "2026-12-15T02:33:15.436Z"
-    },
-    {
-      "task": "issue-3182-independent-browser-tabs",
-      "session": "animatrix-k-142b6c",
-      "machine": "animatrix-k",
-      "branch": "issue-3182-independent-browser-tabs",
-      "paths": [
-        "src/browser-worker"
-      ],
-      "claimedAt": "2026-12-14T19:32:11.467Z",
-      "expiresAt": "2026-12-14T23:50:33.419Z"
-    },
-    {
       "task": "issue-3182-single-browser-tab-strip",
       "session": "animatrix-k-f792e2",
       "machine": "animatrix-k",
@@ -220,17 +122,6 @@
       "expiresAt": "2026-12-15T17:07:27.793Z"
     },
     {
-      "task": "issue-3182-still-echo-window",
-      "session": "animatrix-k-442030",
-      "machine": "animatrix-k",
-      "branch": "issue-3182-still-echo-window",
-      "paths": [
-        "src/browser-worker/observation/screencast.ts"
-      ],
-      "claimedAt": "2026-12-14T21:45:07.085Z",
-      "expiresAt": "2026-12-14T23:45:07.085Z"
-    },
-    {
       "task": "issue-3182-thread-browser-routes",
       "session": "animatrix-k-8665aa",
       "machine": "animatrix-k",
@@ -240,31 +131,6 @@
       ],
       "claimedAt": "2026-12-15T14:49:53.606Z",
       "expiresAt": "2026-12-15T16:49:53.606Z"
-    },
-    {
-      "task": "issue-3182-thread-tab-route",
-      "session": "animatrix-k-8665aa",
-      "machine": "animatrix-k",
-      "branch": "issue-3182-thread-tab-route",
-      "paths": [
-        "src/shared/browser/watched.ts"
-      ],
-      "claimedAt": "2026-12-14T19:44:14.665Z",
-      "expiresAt": "2026-12-14T23:35:23.155Z"
-    },
-    {
-      "task": "issue-3183-reference-declarations",
-      "session": "animatrix-k-7a639a",
-      "machine": "animatrix-k",
-      "branch": "issue-3183-reference-declarations",
-      "paths": [
-        "src/shared/bridge/routedIds.ts",
-        "src/shared/bridge/routed.ts",
-        "src/mms/bridge/routed/botIds.ts",
-        "src/shared/bridge/refDeclarations.ts"
-      ],
-      "claimedAt": "2026-12-14T21:19:13.942Z",
-      "expiresAt": "2026-12-14T23:19:13.942Z"
     },
     {
       "task": "issue-3210-open-from-saved-copy",
@@ -303,20 +169,6 @@
       ],
       "claimedAt": "2026-12-15T05:27:04.230Z",
       "expiresAt": "2026-12-15T07:27:04.230Z"
-    },
-    {
-      "task": "steer-waits-for-tool-calls",
-      "session": "animatrix-k-6543b5",
-      "machine": "animatrix-k",
-      "branch": "steer-waits-for-tool-calls",
-      "paths": [
-        "src/mms/run/CommandPolicy.ts",
-        "src/mms/orchestrator/steerHold.ts",
-        "src/mms/harness/vendors/claude",
-        "docs/design/steer-and-interruptions.md"
-      ],
-      "claimedAt": "2026-12-15T19:37:41.945Z",
-      "expiresAt": "2026-12-15T21:37:41.945Z"
     }
   ]
 }
