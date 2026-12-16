@@ -319,11 +319,11 @@ export class EngineAccount {
   async setAutoAllow(access: AccessPresetFields | null): Promise<void> {
     const helper = this.require()
     const role = access ? (this.port?.role(access) ?? 'work') : null
+    // The owner's own choice, before it is sent: a default never goes out behind it, and never after it.
+    this.port?.settleAutoAllow?.()
     try {
       const reply = await helper.request('account.auto_allow', { role })
       this.autoAllow = typeof reply.autoAllow === 'string' ? reply.autoAllow : null
-      // The owner's own choice: never turned on by default after it.
-      this.port?.settleAutoAllow?.()
     } catch (error) {
       // Account access is off here: no setting to show.
       if (helperCode(error) === 'account_off') this.autoAllow = undefined
@@ -488,11 +488,9 @@ export class EngineAccount {
     const port = this.port
     // A helper that does not say the setting has none to turn on.
     if (!port?.autoAllowSettled || this.autoAllow === undefined || port.autoAllowSettled()) return false
-    if (this.autoAllow !== null) {
-      // On already (set by the owner before): it stands.
-      port.settleAutoAllow?.()
-      return false
-    }
+    // On already (set by the owner before): it stands. Not recorded as settled: a read can show a setting the helper
+    // holds but could not save, and after a restart it is off again and the default is still owed.
+    if (this.autoAllow !== null) return false
     try {
       const reply = await helper.request('account.auto_allow', { role: port.role(DEFAULT_AUTO_ALLOW) })
       port.settleAutoAllow?.()

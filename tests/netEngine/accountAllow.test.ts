@@ -7,7 +7,7 @@
  */
 import { describe, expect, it, vi } from 'vitest'
 import { engineLimits } from '../../src/mms/netEngine/limits'
-import { accessPreset } from '../../src/shared/net/accessPresets'
+import { accessPreset, type AccessPresetFields } from '../../src/shared/net/accessPresets'
 import { NetError } from '../../src/shared/net'
 import { EngineAccount, type AccountPort } from '../../src/mms/netEngine/account'
 import { roleForLevel } from '../../src/mms/netEngine/roles'
@@ -311,8 +311,19 @@ describe('auto-allow starts on at Full control (owner, 2026-12-16)', () => {
    * waits. `settled` is the daemon's record that the setting was settled on this computer.
    */
   async function start(
-    options: { settled?: boolean; autoAllow?: string | null; state?: string; fail?: number; card?: boolean } = {}
+    options: {
+      settled?: boolean
+      autoAllow?: string | null
+      state?: string
+      fail?: number
+      card?: boolean
+      /** The helper's store_failed: the setting changed in memory, not on disk. */
+      unsaved?: boolean
+      /** The owner's own choice, sent as the first read starts; its reply waits for `answer()`. */
+      owner?: AccessPresetFields
+    } = {}
   ) {
+    let answer = () => {}
     let autoAllow = options.autoAllow ?? null
     let failures = options.fail ?? 0
     let settled = options.settled ?? false
@@ -324,6 +335,9 @@ describe('auto-allow starts on at Full control (owner, 2026-12-16)', () => {
       'account.auto_allow': (fields) => {
         if (failures-- > 0) return helperError('store_failed')
         autoAllow = (fields.role as string | null) ?? null
+        if (options.unsaved) return helperError('store_failed')
+        if (options.owner && fields.role !== 'owner')
+          return new Promise<Json>((resolve) => (answer = () => resolve({ autoAllow }))) as unknown as Json
         return { autoAllow }
       }
     })
@@ -339,6 +353,7 @@ describe('auto-allow starts on at Full control (owner, 2026-12-16)', () => {
     const account = new EngineAccount(() => undefined)
     account.connect(port)
     account.attach(h.stub)
+    const owner = options.owner ? account.setAutoAllow(options.owner) : undefined
     // The helper announces a waiting phone as soon as the account is active, ahead of the daemon's first read.
     let early: unknown[] | undefined
     if (options.card) {
@@ -346,7 +361,7 @@ describe('auto-allow starts on at Full control (owner, 2026-12-16)', () => {
       early = account.approvals()
     }
     await settle()
-    return { account, h, settled: () => settled, early }
+    return { account, h, settled: () => settled, early, owner, answer: () => answer() }
   }
 
   it('turns on at Full control the first time the account is active, so the phone is in with no card', async () => {
@@ -384,9 +399,24 @@ describe('auto-allow starts on at Full control (owner, 2026-12-16)', () => {
   })
 
   it('an owner who turns it on at another level keeps that level', async () => {
-    const { h, settled } = await start({ autoAllow: 'work' })
+    const { h } = await start({ autoAllow: 'work' })
     expect(h.sent('account.auto_allow')).toEqual([])
-    expect(settled()).toBe(true)
+  })
+
+  it('never sends the default behind an owner choice still waiting for its reply', async () => {
+    const run = await start({ owner: accessPreset('view').fields })
+    run.answer()
+    await run.owner
+    await settle()
+    expect(run.h.sent('account.auto_allow')).toEqual([{ role: 'view' }])
+    expect(run.account.view().account?.autoAllow).toBe('view')
+  })
+
+  it('a default the helper holds but could not save is still owed: a read of it records nothing', async () => {
+    const { h, settled } = await start({ unsaved: true })
+    h.emit({ ev: 'account' })
+    await settle()
+    expect(settled()).toBe(false)
   })
 
   it('a default the helper could not save is tried again at the next read, and not recorded meanwhile', async () => {
