@@ -488,7 +488,7 @@ export class NetService {
       /** This computer's key and id, loaded by the profile at startup; a service built alone loads its own. */
       computer?: ComputerIdentity
       /**
-       * Reset connections' network half (the engine's `replaceKey`): sets the network key aside, runs `commit`
+       * The computer reset's network half (the engine's `replaceKey`): sets the network key aside, runs `commit`
        * (the new computer key), and starts networking again; a failure puts both back. Absent: only `commit` runs.
        */
       replaceComputer?(commit: () => void): Promise<void>
@@ -1054,7 +1054,7 @@ export class NetService {
   request(method: NetLocalMethod, params: Record<string, unknown>): unknown | Promise<unknown> {
     if (this.stopped) throw new NetError('cancelled')
     if (method === 'net.status') return this.status()
-    // Reset connections: a new key and id, on or off the network (the identity file is missing, or a copied
+    // The computer reset: a new key and id, on or off the network (the identity file is missing, or a copied
     // profile says it is another computer). Other devices pair with it again.
     if (method === 'net.computer.reset') return this.resetComputer()
     if (method === 'net.disable') return this.disable()
@@ -4021,7 +4021,7 @@ export class NetService {
     }
   }
   /**
-   * Reset connections: a new computer key, and a new network key with it, as one staged commit
+   * The computer reset: a new computer key, and a new network key with it, as one staged commit
    * (`replaceComputer`, the engine's `replaceKey`). It answers only once both are done; a failure at either step leaves
    * both as they were and says so in words the dialog can show (`identity_unsaved`).
    */

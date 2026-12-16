@@ -2,7 +2,7 @@
 /**
  * Settings → Devices for the new networking (design §5.2, §7): the switch, the list of devices with which way each
  * works and the chosen one's detail (routes, access, actions), the same-account notice, and the two add
- * dialogs: Let a device in (how it connects, the code, Allow with a level) and Connect to a computer (the check
+ * dialogs: Let a device in (how it connects, the code, Allow with a level) and Use another computer (the check
  * before Connect, one way unless "Also let" is ticked, SSH). The daemon is stubbed at `platformRequest`.
  */
 import { act, createElement, Fragment } from 'react'
@@ -422,7 +422,7 @@ describe('Settings → Devices, new networking', () => {
     expect(rowText('uses')).toContain('I use it')
     expect(rowText('usedBy')).toContain('Uses this computer')
     expect(rowOf('usedBy')!.querySelector('[title="It uses this computer; this one doesn’t use it"]')).toBeTruthy()
-    expect(button(/Connect to a computer/)).toBeTruthy()
+    expect(button(/Use another computer/)).toBeTruthy()
     expect(button(/Let a device in/)).toBeTruthy()
   })
 
@@ -751,7 +751,7 @@ describe('Settings → Devices, new networking', () => {
 const DEVICE = '0a1b2c3d4e5f6071'
 /** Networking that pairs from a pasted in-person link once its host's id is confirmed. */
 const CONFIRMS = 'confirmed-link'
-/** Connect to a computer, on its Link tab. */
+/** Use another computer, on its Link tab. */
 const useDialog = async (status: NetEngineStatus, camera: () => Promise<MediaStream | undefined> = async () => undefined) => {
   const onClose = vi.fn()
   await mount(createElement(UseComputerDialog, { status, onClose, camera }))
@@ -775,7 +775,7 @@ const ALSO_LET = (name: string) =>
 /** Let a device in's way row: "Connects over <way>" and Pick another way, which opens the list of ways. */
 const wayRow = () => document.querySelector<HTMLElement>('.engine-pair-row')
 const pickAnotherWay = () => click(button('Pick another way'))
-/** Connect to a computer: More options, then one of the ways it opens (Scan QR code, SSH). */
+/** Use another computer: More options, then one of the ways it opens (Scan QR code, SSH). */
 const openMore = async (name: string) => {
   await click(button('More options'))
   await click(button(name))
@@ -1012,7 +1012,7 @@ describe('Let a device in', () => {
   })
 })
 
-describe('Connect to a computer', () => {
+describe('Use another computer', () => {
   const lanHint = { route: 'tcp://192.168.1.20:47100', way: 'lan', eligibility: 'automatic', local: 'interface_present' }
   const checked = (probe: unknown, hints: unknown[] = [lanHint]) => ({
     'netEngine.join.preview': () => ({ kind: 1, name: 'Studio', destinations: [], shareable: [] }),
@@ -2256,147 +2256,37 @@ describe('Settings → Devices, a name on this computer only', () => {
 
 describe('Settings → Devices, this computer’s id', () => {
   const ID = 'cmp_0123456789abcdefghjkmnpqrs'
-  const diagnostics = () =>
-    [...host.querySelectorAll<HTMLDetailsElement>('details')].find((item) => item.querySelector('summary')?.textContent?.trim() === 'Diagnostics')
-  const openDiagnostics = async () => {
-    const group = diagnostics()
-    expect(group).toBeTruthy()
-    if (!group!.open) await click(group!.querySelector('summary') ?? undefined)
-  }
 
-  it('says when one device shows up on two computers at once, naming it, with the copy’s fix and no action of its own', async () => {
+  it('says when two computers prove the same id, naming it, with no action and no hint', async () => {
     daemon({ computerConflicts: [{ computer: ID, name: 'Studio (Work)', holder: 'n1', refused: 'n2', at: 1 }] })
     await mount()
-    expect(host.textContent).toContain('Studio (Work) showed up on two computers at once')
-    expect(host.textContent).toContain('Usually a copied Mousse profile. On the copy, open Devices → Diagnostics → Reset connections.')
-    // Opening Devices takes no focus.
-    expect(document.activeElement?.classList.contains('engine-devices')).toBe(false)
+    const row = [...host.querySelectorAll<HTMLElement>('.settings-item')].find((item) => item.textContent?.includes('Two computers say they are Studio (Work)'))
+    expect(row).toBeTruthy()
+    expect(row!.textContent?.trim()).toBe('Two computers say they are Studio (Work)')
+    expect(row!.querySelector('button')).toBeNull()
   })
 
-  it('names no new computer anywhere in Devices: pairing again uses Connect to a computer and Let a device in', async () => {
-    daemon()
-    await mount()
-    expect(button(/Connect to a computer/)).toBeTruthy()
-    expect(button(/Let a device in/)).toBeTruthy()
-    expect(host.textContent).not.toMatch(/Start as (a )?new|Use another computer/)
-    expect(diagnostics()?.open).toBe(false)
-  })
-
-  it('opens Diagnostics when the identity is missing, says so there only, and resets only after its confirmation', async () => {
-    let missing = true
-    const d = daemon({}, {
-      'net.status': () => ({ enabled: false, ...(missing ? { computer: ID, computerIdentity: 'missing' } : { computer: ID }) }),
-      'net.computer.reset': () => {
-        missing = false
-        return { enabled: false, computer: ID }
-      },
+  it('says when this computer’s identity file is missing, with no action', async () => {
+    daemon({}, {
+      'net.status': () => ({ enabled: false, computer: ID, computerIdentity: 'missing' }),
       // The old networking's add-ons, read with its status: none.
       'net.transport.list': () => ({ manifests: [], records: {}, settings: {} })
     })
     await mount()
-    expect(diagnostics()?.open).toBe(true)
-    expect(diagnostics()?.textContent).toContain('This computer’s network identity is missing. Reset connections to fix it.')
-    // No row of its own above the list.
-    expect(host.querySelector('.engine-devices')?.textContent).not.toContain('identity is missing')
-    await click(button('Reset…'))
-    const dialog = document.querySelector('[role="dialog"]')
-    expect(dialog?.textContent).toContain('Reset connections?')
-    expect(dialog?.textContent).toContain('Your other devices will need to connect to this computer again.')
-    expect(dialog?.textContent).not.toContain('Mousse Plus')
-    expect(d.called('net.computer.reset')).toEqual([])
-    await click(button('Cancel'))
-    expect(document.querySelector('[role="dialog"]')).toBeNull()
-    expect(d.called('net.computer.reset')).toEqual([])
-    await click(button('Reset…'))
-    const confirm = [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find((item) => item.textContent?.trim() === 'Reset')
-    await click(confirm)
-    expect(d.called('net.computer.reset')).toEqual([{}])
-    await flush()
-    expect(document.querySelector('[role="dialog"]')).toBeNull()
-    expect(host.textContent).not.toContain('identity is missing')
-    expect(diagnostics()?.textContent).toContain('Gives this computer a new network identity. Your other devices will need to connect to it again.')
+    const row = [...host.querySelectorAll<HTMLElement>('.settings-item')].find((item) => item.textContent?.includes('This computer’s identity file is missing'))
+    expect(row).toBeTruthy()
+    expect(row!.textContent?.trim()).toBe('This computer’s identity file is missing')
+    expect(row!.querySelector('button')).toBeNull()
   })
 
-  it('keeps Reset connections in a folded Diagnostics group, behind the same confirmation', async () => {
-    const d = daemon()
+  it('offers no new computer anywhere in Devices, Advanced included: pairing again is the usual pairing', async () => {
+    daemon({ computerConflicts: [{ computer: ID, name: 'Studio', holder: 'n1', refused: 'n2', at: 1 }] })
     await mount()
-    expect(diagnostics()?.textContent).toContain('Gives this computer a new network identity. Your other devices will need to connect to it again.')
-    await openDiagnostics()
-    await click(button('Reset…'))
-    expect(document.querySelector('[role="dialog"]')?.textContent).toContain('Your other devices will need to connect to this computer again.')
-    expect(d.called('net.computer.reset')).toEqual([])
-  })
-})
-
-describe('Reset connections while it runs (review of #3203)', () => {
-  const ID = 'cmp_0123456789abcdefghjkmnpqrs'
-  const confirmButton = () =>
-    [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] .devices-dialog-actions button')].at(-1)
-  const missingDaemon = (reset: () => unknown) => {
-    let missing = true
-    return daemon({}, {
-      'net.status': () => ({ enabled: false, computer: ID, ...(missing ? { computerIdentity: 'missing' } : {}) }),
-      'net.computer.reset': async () => {
-        const answer = await reset()
-        missing = false
-        return answer
-      },
-      'net.transport.list': () => ({ manifests: [], records: {}, settings: {} })
-    })
-  }
-
-  it('says it is working, offers no Cancel and stays open through Escape until it ends; then focus is back on Reset… (R4, R6)', async () => {
-    let finish!: () => void
-    missingDaemon(() => new Promise<unknown>((resolve) => (finish = () => resolve({ enabled: false, computer: ID }))))
-    await mount()
-    await click(button('Reset…'))
-    await click(confirmButton())
-    const dialog = document.querySelector('[role="dialog"]')!
-    expect(confirmButton()?.textContent).toBe('Resetting…')
-    expect(confirmButton()?.disabled).toBe(true)
-    expect([...dialog.querySelectorAll('button')].some((item) => item.textContent?.trim() === 'Cancel')).toBe(false)
-    await act(async () => {
-      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
-      dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
-    })
-    await flush()
-    expect(document.querySelector('[role="dialog"]')).not.toBeNull()
-    await act(async () => finish())
-    await flush()
-    expect(document.querySelector('[role="dialog"]')).toBeNull()
-    expect(host.textContent).not.toContain('identity is missing')
-    // Diagnostics stays open, so the button the dialog came from still holds focus, never the window.
-    const focused = document.activeElement
-    expect(focused === button('Reset…') || focused?.classList.contains('engine-devices')).toBe(true)
-  })
-
-  it('tells a failure inside the dialog, where focus is, and offers to try again (R5)', async () => {
-    missingDaemon(() => Promise.reject(new Error('The new key could not be saved.')))
-    await mount()
-    await click(button('Reset…'))
-    await click(confirmButton())
-    const alert = document.querySelector('[role="dialog"] [role="alert"]')
-    expect(alert?.textContent).toContain('The new key could not be saved.')
-    expect(confirmButton()?.textContent).toBe('Try again')
-    expect([...document.querySelectorAll('[role="dialog"] button')].some((item) => item.textContent?.trim() === 'Cancel')).toBe(true)
-    expect(host.querySelector('.devices-error')).toBeNull()
-  })
-})
-
-describe('Reset connections, with what stays with the old network key', () => {
-  // Read from the endpoint's saved settings (`resetLoses`), so it is said with networking off too.
-  it.each([
-    ['signed in to Mousse Plus', { plus: true, relays: false }, ' You’ll also need to sign in to Mousse Plus again.'],
-    ['with relays', { plus: false, relays: true }, ' You’ll also need to add your relays again.'],
-    ['with both', { plus: true, relays: true }, ' You’ll also need to sign in to Mousse Plus and add your relays again.']
-  ])('says what needs setting up again when it is %s, with networking off', async (_name, resetLoses, line) => {
-    daemon({ enabled: false, on: false, helper: { state: 'off' }, resetLoses } as never, {
-      'net.transport.list': () => ({ manifests: [], records: {}, settings: {} })
-    })
-    await mount()
-    const summary = [...host.querySelectorAll<HTMLElement>('summary')].find((item) => item.textContent?.trim() === 'Diagnostics')
-    if (summary && !(summary.parentElement as HTMLDetailsElement).open) await click(summary)
-    await click(button('Reset…'))
-    expect(document.querySelector('[role="dialog"]')?.textContent).toContain(line)
+    for (const summary of host.querySelectorAll<HTMLElement>('summary')) {
+      if (!(summary.parentElement as HTMLDetailsElement).open) await click(summary)
+    }
+    expect(host.textContent).not.toMatch(/start as (a )?new/i)
+    expect(button(/Use another computer/)).toBeTruthy()
+    expect(button(/Let a device in/)).toBeTruthy()
   })
 })

@@ -245,18 +245,9 @@ export function Switch({
 }
 
 /** The one "Advanced" disclosure a page may have, for rarely changed settings; `label` names another (More ways). */
-export function SettingsAdvanced({
-  label = 'Advanced',
-  defaultOpen,
-  children
-}: {
-  label?: string
-  /** Starts open (something in it needs the person); they can still fold it. */
-  defaultOpen?: boolean
-  children: ReactNode
-}) {
+export function SettingsAdvanced({ label = 'Advanced', children }: { label?: string; children: ReactNode }) {
   return (
-    <details className={`settings-advanced ${COLLAPSE_DETAILS_CLASS}`} open={defaultOpen || undefined}>
+    <details className={`settings-advanced ${COLLAPSE_DETAILS_CLASS}`}>
       <summary>
         <ChevronRight size={14} aria-hidden="true" className="settings-advanced-chevron" />
         {label}

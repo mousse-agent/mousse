@@ -863,7 +863,7 @@ export class NetEngineService implements EngineDirectoryPort {
   }
 
   /**
-   * The key replacement's first step, for a lost key or for Reset connections (`reset`): `recovery.json` says a
+   * The key replacement's first step, for a lost key or for the computer reset (`reset`): `recovery.json` says a
    * replacement runs, and the endpoint goes aside as `endpoint.<why>-<time>`, kept. The next helper start makes a new
    * endpoint (a new key) with its listener settings, and the pairings made with the old key are retired then.
    */
@@ -3474,7 +3474,7 @@ export class NetEngineService implements EngineDirectoryPort {
   }
   private storedPeers?: { db: NetDatabase; peers: EnginePeerStore }
 
-  /** What Reset connections leaves behind with the old network key, from the endpoint's saved settings. */
+  /** What the computer reset leaves behind with the old network key, from the endpoint's saved settings. */
   private resetLoses(): Pick<NetEngineStatus, 'resetLoses'> {
     const lost = lostWithEndpoint(this.endpointPath)
     return lost.plus || lost.relays ? { resetLoses: lost } : {}
@@ -3486,7 +3486,7 @@ export class NetEngineService implements EngineDirectoryPort {
   }
 
   /**
-   * Reset connections, as one staged commit: a new network key too, so every device meets an endpoint it doesn't
+   * The computer reset, as one staged commit: a new network key too, so every device meets an endpoint it doesn't
    * know and the next pairing with it is a real ceremony on both sides. The helper stops; its endpoint goes aside through
    * the key-replacement path (`recovery.json` first); then `commit` makes the new computer key. A failure before the new
    * id is recorded puts the endpoint back and starts the helper again, and the reset fails as a whole; one after it

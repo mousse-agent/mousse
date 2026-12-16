@@ -104,7 +104,7 @@ describe('Settings → Devices', () => {
     // The first device shows at once.
     expect(detailText()).toContain('Connected · same network · Both ways')
     expect(detailText()).toContain('Access here')
-    expect(buttons('Connect to a computer')).toHaveLength(1)
+    expect(buttons('Use another computer')).toHaveLength(1)
     expect(buttons('Let a device in')).toHaveLength(1)
     expect([...host.querySelectorAll('[role="switch"][aria-label="Networking"]')]).toHaveLength(1)
     for (const gone of ['Start over', 'Connection checks', 'Connection add-ons', 'Advertised routes', 'Device name', 'cloudflared'])

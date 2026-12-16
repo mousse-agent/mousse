@@ -1,4 +1,4 @@
-/* New networking (design §7): Settings -> Devices and its Let a device in and Connect to a computer dialogs. */
+/* New networking (design §7): Settings -> Devices and its Let a device in and Use another computer dialogs. */
 
 .engine-group-actions {
   display: inline-flex;
@@ -169,7 +169,7 @@
   min-width: 280px;
 }
 
-/* Let a device in and Connect to a computer: compact, one column. */
+/* Let a device in and Use another computer: compact, one column. */
 .engine-pair-modal .modal {
   width: 440px;
 }
@@ -219,7 +219,7 @@
   margin-right: calc(-1 * var(--space-8));
 }
 
-/* Connect to a computer: More options (a chevron that turns when open), then the other ways on their own row. */
+/* Use another computer: More options (a chevron that turns when open), then the other ways on their own row. */
 .engine-more {
   display: flex;
   flex-direction: column;

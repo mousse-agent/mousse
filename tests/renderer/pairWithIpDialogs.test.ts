@@ -446,7 +446,7 @@ describe('Let a device in → Pair with IP, with computer names', () => {
   })
 })
 
-describe('Connect to a computer → Pair with IP, with computer names', () => {
+describe('Use another computer → Pair with IP, with computer names', () => {
   const NAMES = ['invite-way', 'route-readiness', 'pair-with-ip', 'pair-with-ip-names'] as NetEngineStatus['features']
 
   it('takes a computer name and port, and says to try the IP when the name can’t be found', async () => {
@@ -484,7 +484,7 @@ describe('Connect to a computer → Pair with IP, with computer names', () => {
   })
 })
 
-describe('Connect to a computer → Pair with IP', () => {
+describe('Use another computer → Pair with IP', () => {
   async function fill(d: ReturnType<typeof daemon>, code: string) {
     await click(tab('Pair with IP'))
     await type(input('IP address'), '192.168.1.20')
