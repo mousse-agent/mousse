@@ -70,6 +70,20 @@
       "expiresAt": "2026-12-15T18:26:24.619Z"
     },
     {
+      "task": "fix-bot-folder-command-approval",
+      "session": "animatrix-k-7bc0e0",
+      "machine": "animatrix-k",
+      "branch": "fix-bot-folder-command-approval",
+      "paths": [
+        "src/shared/bots/personal/commandRisk.ts",
+        "src/mms/bots/authority/botAuthority.ts",
+        "tests/bots/commandRisk.test.ts",
+        "docs/bots.md"
+      ],
+      "claimedAt": "2026-12-16T15:18:54.574Z",
+      "expiresAt": "2026-12-16T17:18:54.574Z"
+    },
+    {
       "task": "fix-turn-window-remount-loop",
       "session": "animatrix-k-585dc4",
       "machine": "animatrix-k",
@@ -94,32 +108,6 @@
       ],
       "claimedAt": "2026-12-15T17:56:14.948Z",
       "expiresAt": "2026-12-15T19:56:14.948Z"
-    },
-    {
-      "task": "issue-3182-browser-pipe-decoder",
-      "session": "animatrix-k-871fbb",
-      "machine": "animatrix-k",
-      "branch": "issue-3182-browser-pipe-decoder",
-      "paths": [
-        "src/browser-worker/cdp/framing.ts"
-      ],
-      "claimedAt": "2026-12-14T21:39:51.395Z",
-      "expiresAt": "2026-12-15T15:17:14.966Z"
-    },
-    {
-      "task": "issue-3182-host-browser-pilot",
-      "session": "animatrix-k-314604",
-      "machine": "animatrix-k",
-      "branch": "issue-3182-host-tab-inventory",
-      "paths": [
-        "src/mms/browser/host",
-        "src/mms/browser/viewer",
-        "src/mms/browser/MmsBrowserService.ts",
-        "src/mms/bots/browser",
-        "src/shared/browser"
-      ],
-      "claimedAt": "2026-12-15T13:11:53.474Z",
-      "expiresAt": "2026-12-15T15:11:53.474Z"
     },
     {
       "task": "issue-3182-single-browser-tab-strip",
@@ -155,19 +143,6 @@
       ],
       "claimedAt": "2026-12-15T13:47:24.405Z",
       "expiresAt": "2026-12-15T16:39:40.129Z"
-    },
-    {
-      "task": "issue-683-delete-agent-sessions",
-      "session": "animatrix-k-d3f4fb",
-      "machine": "animatrix-k",
-      "branch": "issue-683-delete-agent-sessions",
-      "paths": [
-        "src/mms/harness",
-        "src/mms/MmsProfileServices.ts",
-        "src/mms/orchestrator/OrchestratorService.ts"
-      ],
-      "claimedAt": "2026-12-15T12:57:12.488Z",
-      "expiresAt": "2026-12-15T14:57:12.488Z"
     },
     {
       "task": "relay-names-and-trust",
