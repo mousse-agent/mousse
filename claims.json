@@ -168,6 +168,17 @@
       ],
       "claimedAt": "2026-12-15T12:57:12.488Z",
       "expiresAt": "2026-12-15T14:57:12.488Z"
+    },
+    {
+      "task": "self-hosted-linux-release",
+      "session": "animatrix-k-926117",
+      "machine": "animatrix-k",
+      "branch": "self-hosted-linux-release",
+      "paths": [
+        ".github/workflows/package.yml"
+      ],
+      "claimedAt": "2026-12-16T14:17:37.248Z",
+      "expiresAt": "2026-12-16T16:17:37.248Z"
     }
   ]
 }
