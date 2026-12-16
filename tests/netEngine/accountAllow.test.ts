@@ -347,6 +347,8 @@ describe('the row an allowed phone gets (pairing)', () => {
         rows.push(added)
         return added
       },
+      replaceWith: (older: string | undefined, row: { endpoint: string; grant: string }, options: { reservedFor?: string } = {}) =>
+        older ? expect.unreachable() : peers.add(row, options.reservedFor),
       directChoiceByGrant: () => undefined,
       all: () => rows
     }

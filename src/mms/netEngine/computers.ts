@@ -1,6 +1,6 @@
 import type { NodeId } from '../../shared/net'
 import type { ComputerId, Ref } from '../../shared/ref'
-import { isServingState, type EnginePeerStore } from './store'
+import { isServingState, type EnginePeerRow, type EnginePeerStore } from './store'
 
 /** Why a reference cannot be opened: the closed set of "Honest failures" (`docs/plans/computer-ids.md`, rule 9). */
 export type ResolveReason = 'deleted_here' | 'offline' | 'needs_pairing' | 'removed' | 'unknown_computer' | 'not_found'
@@ -71,21 +71,32 @@ export class EngineComputers {
     pairing: NodeId,
     computer: ComputerId,
     /** What the proven hello named the computer, recorded in `known_computers` with the time (display only). */
-    seen?: { name: string; at: number }
+    seen?: { name: string; at: number },
+    /**
+     * Another serving row holds the computer and may give way (`replace`): `may` says whether it can now (it is not
+     * connected); then it is fenced (`replaced`) in the same write as the pin, and `done` runs after that write.
+     */
+    holder?: { may(holder: NodeId): boolean; done(holder: EnginePeerRow): void }
   ): 'pinned' | 'same' | 'taken' | 'changed' | 'not_serving' {
     const row = this.peers.serving(pairing)
     if (!row) return 'not_serving'
+    let fenced: EnginePeerRow | undefined
     const outcome = this.peers.computerTransaction((tx) => {
       const pinned = this.peers.computerColumn(pairing)
       if (pinned === computer) return 'same'
       if (pinned) return 'changed'
       const other = this.peers.servingByComputer(computer)
-      if (other && other !== pairing) return 'taken'
+      if (other && other !== pairing) {
+        const older = this.peers.get(other)
+        if (!older || !holder?.may(other) || !tx.fence(other)) return 'taken'
+        fenced = older
+      }
       tx.set(pairing, computer)
       this.alias(tx, row.localId, computer, 'pairing')
       this.alias(tx, row.endpoint, computer, 'endpoint')
       return 'pinned' as const
     })
+    if (fenced) holder?.done(fenced)
     if (seen && (outcome === 'pinned' || outcome === 'same')) this.peers.rememberComputer(computer, seen.name, seen.at)
     return outcome
   }

@@ -157,6 +157,8 @@ export class FakeNetwork {
    * the grant lives, as the helper does).
    */
   readonly receipts = new Map<string, string>()
+  /** Grants the account made (a Plus phone's), as the helper lists them (`source: 'account'`); it never removes one. */
+  readonly accountGrants = new Set<string>()
   /** By helper identity: an op fails (`busy`, a helper still starting) this many more times before it answers. */
   readonly failing = new Map<string, Record<string, number>>()
   /**
@@ -1940,6 +1942,14 @@ export class FakeHelper {
             step: 'connecting',
             route: 'fake'
           })
+          // Existing access, as the helper (AUTHORIZED live at its step 2): the host lets this computer in on its live
+          // grant, asks nobody and enrolls nothing.
+          if (this.network.holds(open.host, this.identity)) {
+            // The join names the host: its peer record is kept again, as the link path's answer does.
+            this.network.peer(this.identity, open.host)
+            const conn = this.network.dial(this, open.host, candidates)
+            return reply({ identity: open.host, name: host.hello?.name ?? open.host, role: 'owner', already: true, conn })
+          }
           host.askApproval(open.invitation, this, this.hello?.name ?? this.identity, (fields) => {
             if (fields.error) return reply(fields)
             // As the helper: the connection comes up before the join's reply.
@@ -2096,11 +2106,14 @@ export class FakeHelper {
               ...(this.lists('grant-roles') ? { revision } : {}),
               expires_at: null,
               receipt: this.network.receipts.get(String(grant)) ?? null,
+              ...(this.network.accountGrants.has(String(grant)) ? { source: 'account' } : {}),
               ...(this.relays ? { relay: this.relays.grants.get(caller) ?? 'no_key' } : {}),
               ...this.versionRefusal(caller)
             }))
           })
         case 'grant.remove': {
+          if (this.network.accountGrants.has(String(message.grant)))
+            return reply({ error: 'managed_by_account', reason: 'the account manages this grant' })
           // A provisional Pair with IP grant goes as a cancel would undo it.
           for (const [identity, held] of this.directProvisional)
             if (String(held.grant) === String(message.grant)) {

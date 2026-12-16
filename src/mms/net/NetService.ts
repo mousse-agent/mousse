@@ -487,6 +487,11 @@ export class NetService {
       phoneLan?: { hostAddresses?: () => ReadonlySet<string> }
       /** This computer's key and id, loaded by the profile at startup; a service built alone loads its own. */
       computer?: ComputerIdentity
+      /**
+       * The computer reset's network half (the engine's `replaceKey`): sets the network key aside, runs `commit`
+       * (the new computer key), and starts networking again; a failure puts both back. Absent: only `commit` runs.
+       */
+      replaceComputer?(commit: () => void): Promise<void>
     }
   ) {
     this.clock = options.clock ?? systemClock
@@ -1049,18 +1054,9 @@ export class NetService {
   request(method: NetLocalMethod, params: Record<string, unknown>): unknown | Promise<unknown> {
     if (this.stopped) throw new NetError('cancelled')
     if (method === 'net.status') return this.status()
-    // Start as a new computer: a new key and id, on or off the network (the identity file is missing, or a copied
+    // The computer reset: a new key and id, on or off the network (the identity file is missing, or a copied
     // profile says it is another computer). Other devices pair with it again.
-    if (method === 'net.computer.reset') {
-      try {
-        this.computer.reset()
-      } catch (cause) {
-        // A locked or full database, a file that could not be written: said in words the dialog can show.
-        throw new NetError('identity_unsaved', undefined, { cause })
-      }
-      this.emit()
-      return this.status()
-    }
+    if (method === 'net.computer.reset') return this.resetComputer()
     if (method === 'net.disable') return this.disable()
     // What an add-on changed outside Mousse can always be seen and undone, also while networking is off.
     if (method === 'net.transport.action.undo') return this.undoAddon(params)
@@ -4024,6 +4020,36 @@ export class NetService {
       }
     }
   }
+  /**
+   * The computer reset: a new computer key, and a new network key with it, as one staged commit
+   * (`replaceComputer`, the engine's `replaceKey`). It answers only once both are done; a failure at either step leaves
+   * both as they were and says so in words the dialog can show (`identity_unsaved`).
+   */
+  private resetComputer(): Promise<NetStatus> {
+    // A second click while one runs joins it: two resets never race through the helper's stop and the key moves.
+    this.resetting ??= this.runReset().finally(() => {
+      this.resetting = undefined
+    })
+    return this.resetting
+  }
+
+  private resetting: Promise<NetStatus> | undefined
+
+  private async runReset(): Promise<NetStatus> {
+    const commit = () => void this.computer.reset()
+    try {
+      await (this.options.replaceComputer ? this.options.replaceComputer(commit) : commit())
+    } catch (cause) {
+      throw cause instanceof NetError && cause.code === 'identity_unsaved'
+        ? cause
+        : new NetError('identity_unsaved', undefined, { cause })
+    } finally {
+      // An unfinished reset still changed the id: the status says so either way.
+      this.emit()
+    }
+    return this.status()
+  }
+
   /**
    * `computer` and `computerIdentity` of `net.status`. A key that can't be loaded or recorded is left out of the status
    * rather than failing it: nothing depends on the id yet.

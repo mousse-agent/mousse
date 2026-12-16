@@ -1,9 +1,10 @@
 import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { computerIdOf } from '../../src/mms/identity/computer'
 import { EngineComputers } from '../../src/mms/netEngine/computers'
+import { helloProofPort } from '../../src/mms/netEngine/helloProof'
 import { EnginePeerStore, type EnginePeerRow } from '../../src/mms/netEngine/store'
 import { NetDatabase } from '../../src/mms/net/store/database'
 import type { NodeId } from '../../src/shared/net'
@@ -127,5 +128,84 @@ describe('computers.ts', () => {
     peers.prune(a.localId)
     expect(computers.pin(a.localId as NodeId, computer(1))).toBe('not_serving')
     expect(computers.aliasOf(a.localId)).toBeUndefined()
+  })
+})
+
+describe('replace in one write', () => {
+  it('writes no new row when the older pairing it fences no longer serves (removed, or replaced meanwhile)', () => {
+    const peers = new EnginePeerStore(database(profile()))
+    const removed = peers.add(row('a'.repeat(64)))
+    peers.update(removed.localId, { state: 'removed' })
+    expect(() => peers.replaceWith(removed.localId, row('a'.repeat(64)))).toThrow()
+    const older = peers.add(row('b'.repeat(64)))
+    const first = peers.replaceWith(older.localId, row('b'.repeat(64)))
+    // A late completion for the same older row: it was replaced already, so a second successor is refused.
+    expect(() => peers.replaceWith(older.localId, row('b'.repeat(64)))).toThrow()
+    expect(peers.all().filter((item) => item.endpoint === 'b'.repeat(64) && item.state === 'connected').map((item) => item.localId)).toEqual([
+      first.localId
+    ])
+    expect(peers.all().filter((item) => item.endpoint === 'a'.repeat(64)).map((item) => item.state)).toEqual(['removed'])
+  })
+
+  it('a hello that proves a computer an older row holds retires that row and pins the new one together', () => {
+    const peers = new EnginePeerStore(database(profile()))
+    const computers = new EngineComputers(peers)
+    const holder = peers.add(row('a'.repeat(64)))
+    computers.pin(holder.localId, computer(1))
+    const fresh = peers.add(row('b'.repeat(64)))
+    const retired: string[] = []
+    const port = helloProofPort({
+      identity: {} as never,
+      peers,
+      endpoint: () => undefined,
+      holder: {
+        mayRetire: () => true,
+        retired: (old) => {
+          // Only after the write: the holder is fenced and the new row holds the computer.
+          expect(peers.get(old.localId)?.state).toBe('replaced')
+          expect(computers.computerOf(fresh.localId)).toBe(computer(1))
+          retired.push(old.localId)
+        }
+      }
+    })
+    // The pin fails inside its write: the holder was not fenced, and nothing follows.
+    const transaction = peers.computerTransaction.bind(peers)
+    const failing = vi
+      .spyOn(peers, 'computerTransaction')
+      .mockImplementationOnce((work) =>
+        transaction((tx) =>
+          work({
+            ...tx,
+            set: () => {
+              throw new Error('disk full')
+            }
+          })
+        )
+      )
+    expect(() => port.proven(fresh.localId, computer(1))).toThrow('disk full')
+    failing.mockRestore()
+    expect(peers.get(holder.localId)?.state).toBe('connected')
+    expect(computers.pairingOf(computer(1))).toBe(holder.localId)
+    expect(retired).toEqual([])
+
+    expect(port.proven(fresh.localId, computer(1))).toBeUndefined()
+    expect(retired).toEqual([holder.localId])
+    expect(computers.pairingOf(computer(1))).toBe(fresh.localId)
+  })
+
+  it('a connected holder keeps the computer: the newer hello is refused and nothing is fenced', () => {
+    const peers = new EnginePeerStore(database(profile()))
+    const computers = new EngineComputers(peers)
+    const holder = peers.add(row('a'.repeat(64)))
+    computers.pin(holder.localId, computer(1))
+    const fresh = peers.add(row('b'.repeat(64)))
+    const port = helloProofPort({
+      identity: {} as never,
+      peers,
+      endpoint: () => undefined,
+      holder: { mayRetire: () => false, retired: () => expect.unreachable() }
+    })
+    expect(port.proven(fresh.localId, computer(1))).toBe('computer_taken')
+    expect(peers.get(holder.localId)?.state).toBe('connected')
   })
 })

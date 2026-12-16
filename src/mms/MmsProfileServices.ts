@@ -1871,6 +1871,7 @@ export class MmsProfileServices {
     this.net = new NetService({
       profileDir: this.homeDir,
       computer: this.computer,
+      replaceComputer: (commit) => this.netEngine.replaceKey(commit),
       editorSsh: { home: homedir(), mousseHome: this.installationHome, profile: this.profileId },
       selfUpdate: () => readSelfUpdateReport(this.installationHome),
       remoteUpdates: remoteUpdatesFor(this.installationHome),

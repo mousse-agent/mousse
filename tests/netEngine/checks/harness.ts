@@ -1258,9 +1258,12 @@ function fixtureRow(
 
 /** A computer's row for another (by its endpoint), in any state but removed. */
 export function rowFor(on: Computer, other: Computer) {
-  return on.mms.netEngine
+  const rows = on.mms.netEngine
     .peerRows()
-    .find((row) => row.endpoint === other.endpoint && row.state !== 'removed')
+    // A row a newer ceremony replaced is no longer the pairing, though it waits to be pruned.
+    .filter((row) => row.endpoint === other.endpoint && row.state !== 'removed' && row.state !== 'replaced')
+  // The pairing in use, before one this computer's old key made (`key_replaced`).
+  return rows.find((row) => row.state !== 'key_replaced') ?? rows[0]
 }
 
 /** What a computer's Devices list shows for `node`. */
