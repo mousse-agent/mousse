@@ -212,7 +212,11 @@ it.each(['digest', 'schema', 'configuration', 'device'] as const)('refuses a sta
   if (change === 'digest') answer.digest = 'old-digest'
   if (change === 'schema') t.descriptor.inputSchema = { type: 'object', required: ['extra'] } as never
   if (change === 'configuration') t.server.configDigest = 'changed'
-  if (change === 'device') f.store.narrowOwnerLimit(t.chatId, 'ask')
+  if (change === 'device') {
+    const chat = f.store.activation(t.chatId)!
+    if (chat.trigger.kind !== 'manual') throw new Error('expected a chat turn')
+    f.store.run('UPDATE bot_activations SET trigger_json = ? WHERE id = ?', JSON.stringify({ ...chat.trigger, owner: { ...chat.trigger.owner, limit: 'ask' } }), t.chatId)
+  }
   await expect(f.bots.actions.answer(answer)).rejects.toThrow('changed since')
   expect(t.calls).toEqual([])
   expect(f.bots.actions.forWork(t.workId)?.status).toBe('open')

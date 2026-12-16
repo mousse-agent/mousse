@@ -212,7 +212,7 @@ describe('a question in the chat', () => {
 })
 
 describe('what a question never does', () => {
-  it('question_ask after escalate in the same turn is refused: a tap at the wall would count as Not now', async () => {
+  it('question_ask after escalate in the same turn is refused: a tap at the wall would only wait behind it', async () => {
     const turn = await chatTurn('Book the viewing for me', 'w1')
     expect(turn.prepared.authority.escalate!({ permission: { tool: 'browser' }, reason: 'To book it on the site.' })).toBe(botAskedText('use the browser', BOT_ASK_DEFERRED_TEXT))
     expect(await tool('question_ask', turn.prepared, turn.payload.threadId, FLATS)).toEqual({ text: QUESTION_AFTER_ASK_TEXT, isError: true })

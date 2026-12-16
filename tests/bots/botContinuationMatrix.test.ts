@@ -47,7 +47,7 @@ it.each(liveWaitCells)('$reason / $update with a live wait keeps the master reas
   } else expect(prompt).not.toContain(NOTE)
   if (input.answered) expect(prompt.split(ANSWER)).toHaveLength(2)
   for (const answer of input.answers) {
-    const line = answer.status === 'denied' ? input.ownerText ? 'The owner wrote instead of answering, so the answer is not now: run commands.' : 'The owner said not now: run commands.' : 'The owner allowed: run commands.'
+    const line = answer.status === 'denied' ? 'The owner said not now: run commands.' : 'The owner allowed: run commands.'
     expect(prompt.split(line)).toHaveLength(2)
   }
   if (reason === 'replay') expect(prompt).toContain(REPLAY)
@@ -85,7 +85,7 @@ it.each(actionCells)('action $status / waited=$hasWaited / cause=$cause / $reaso
   expect(prompt.split(actionText)).toHaveLength(2)
   if (input.notes) expect(prompt.split(NOTE)).toHaveLength(2)
   if (input.answered) expect(prompt.split(ANSWER)).toHaveLength(2)
-  for (const answer of input.answers) expect(prompt.split(answer.status === 'denied' ? 'The owner wrote instead of answering' : 'The owner allowed: run commands.')).toHaveLength(2)
+  for (const answer of input.answers) expect(prompt.split(answer.status === 'denied' ? 'The owner said not now: run commands.' : 'The owner allowed: run commands.')).toHaveLength(2)
   if (cause) expect(prompt.startsWith(`[Mousse] ${status === 'declined' ? 'Your owner chose Not now; nothing was sent. Carry on without it and say what you skipped.' : line}`)).toBe(true)
   else if (input.notes) expect(prompt.indexOf(NOTE)).toBeLessThan(prompt.indexOf(actionText))
   expect(prompt).not.toContain('Continue where you left off. Continue.')

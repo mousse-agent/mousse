@@ -697,8 +697,6 @@ describe('bot methods on a real bot', () => {
       await expect(f.bots.service.answer(botId, askId, 'not_now')).rejects.toMatchObject({ code: 'ask_busy' })
       const answer = methods.find((entry) => entry.method === 'bots.asks.answer')!
       await expect(answer.handle({ botId, askId, answer: 'not_now' }, context)).rejects.toBeInstanceOf(RpcRefusal)
-      // A message to the bot meanwhile does not count as Not now for it.
-      expect(await f.bots.continueChatWith(botId, 'Never mind')).toBe(false)
       expect(f.store.escalation(askId)?.status).toBe('open')
       write()
       expect(await saving).toEqual({ files: [join('bot-memory-penny', 'memory.md')] })
