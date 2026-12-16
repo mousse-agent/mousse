@@ -487,3 +487,15 @@ describe('net-engine status with a Plus sign-in under way', () => {
     expect(JSON.stringify(term.emitted)).not.toContain('secret')
   })
 })
+
+describe('net-engine status signed in to Mousse ID', () => {
+  it('prints the account email masked, and the username as it is', async () => {
+    const plus = { configured: true, linked: true, linkedAccount: 'alice@gmail.com', profile: { username: 'alice', revision: 2 } }
+    const client = { request: async () => ({ enabled: true, on: true, helper: { state: 'running' }, identity: 'me', devices: [], approvals: [], plus }) }
+    const term = terminal()
+    expect(await executeNetEngineCommand({ kind: 'status' }, client as never, term.io)).toBe(0)
+    expect(term.emitted[0]!.value.plus.linkedAccount).toBe('al•••@g•••.com')
+    expect(term.emitted[0]!.value.plus.profile.username).toBe('alice')
+    expect(JSON.stringify(term.emitted)).not.toContain('alice@gmail.com')
+  })
+})

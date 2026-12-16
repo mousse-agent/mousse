@@ -445,7 +445,7 @@ export function ProfileSwitcher({ onSwitched, variant = 'sidebar' }: ProfileSwit
       {avatar(selected)}
     </button>
     : <button ref={triggerRef} className="profile-sidebar-trigger"
-        type="button" aria-label={withAccount ? `${signedIn ? `Mousse ID: ${accountName}` : 'Sign in'}, Mousse profile: ${selected.displayName}` : `Mousse profile: ${selected.displayName}`}
+        type="button" aria-label={withAccount ? `${signedIn ? (plusAccount.plus?.profile?.username ? `Mousse ID: ${accountName}` : 'Mousse ID') : 'Sign in'}, Mousse profile: ${selected.displayName}` : `Mousse profile: ${selected.displayName}`}
         title={withAccount ? (signedIn ? accountName : selected.displayName) : selected.displayName} aria-haspopup="menu" aria-expanded={open}
         onClick={() => { if (!warmPending) setOpen((value) => !value) }}>
         {withAccount ? <>

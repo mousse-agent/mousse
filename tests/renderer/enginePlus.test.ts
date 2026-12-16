@@ -401,10 +401,12 @@ describe('Mousse ID in Settings → Devices', () => {
   })
 
   it('says the linked account first, and opens the Plus dashboard from Manage in dashboard', async () => {
-    const d = daemon({ plus: { ...LINKED, linkedAccount: 'ada@example.com' } })
+    const d = daemon({ plus: { ...LINKED, linkedAccount: 'ada@example.com', profile: { username: 'ada.l', revision: 1 } } })
     await mount()
     const line = host.querySelector('[data-settings-anchor="account-mousse-plus"] .settings-item-desc')?.textContent
-    expect(line?.startsWith('Linked to ada@example.com · ')).toBe(true)
+    // The username, then the email masked; the real address is nowhere on the page.
+    expect(line?.startsWith('Linked to ada.l · a•••@e•••.com · ')).toBe(true)
+    expect(host.innerHTML).not.toContain('ada@example.com')
     await click(button('Manage in dashboard'))
     expect(d.openLoginUrl).toHaveBeenLastCalledWith('https://dash.mousse.work')
   })
@@ -633,7 +635,8 @@ describe('Mousse ID sign-in through the browser (a newer Plus)', () => {
     const d = daemon({ plus: BROWSER_PENDING })
     await mount()
     await d.change({ plus: { ...LINKED, linkResult: 'approved', linkedAccount: 'ada@example.com' } })
-    expect(text()).toContain('Linked to ada@example.com')
+    expect(text()).toContain('Linked to a•••@e•••.com')
+    expect(host.innerHTML).not.toContain('ada@example.com')
     await d.change({ plus: { ...LINKED, linkResult: 'approved' } })
     expect(text()).not.toContain('Linked to')
   })

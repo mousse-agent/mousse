@@ -73,11 +73,12 @@ const row = (label: string) =>
 describe('the profile footer with Mousse ID', () => {
   it('shows the linked email, the plan, Manage in dashboard and Sign out', async () => {
     await render()
-    expect(trigger().getAttribute('aria-label')).toBe('Mousse ID: ada@example.com, Mousse profile: Work')
-    expect(trigger().querySelector('strong')?.textContent).toBe('ada@example.com')
+    expect(trigger().getAttribute('aria-label')).toBe('Mousse ID, Mousse profile: Work')
+    expect(trigger().querySelector('strong')?.textContent).toBe('Mousse ID')
     await openMenu()
     const identity = document.querySelector('.profile-account-identity')?.textContent
-    expect(identity).toContain('ada@example.com')
+    expect(identity).toContain('a•••@e•••.com')
+    expect(document.body.innerHTML).not.toContain('ada@example.com')
     expect(identity).toContain('Mousse ID · Plus')
     expect(document.querySelector('.profile-account-hint')).toBeNull()
     expect(row('Sign out')!.hasAttribute('aria-describedby')).toBe(false)
@@ -169,5 +170,59 @@ describe('the profile footer with networking off (release E2E, first run)', () =
     const methods = request.mock.calls.map(([method]) => method)
     expect(methods.indexOf('netEngine.enable')).toBeLessThan(methods.indexOf('netEngine.plus.signIn'))
     expect(openLoginUrl).toHaveBeenCalledWith('https://dash.mousse.work/link/r/h#v=x')
+  })
+})
+
+describe('the profile footer with a Mousse ID profile (username and picture)', () => {
+  const PICTURE = 'https://cdn.example/avatars/7f3a.webp'
+
+  it('shows the username and the picture, never the email', async () => {
+    plus = { ...LINKED, profile: { username: 'ada.l', avatarUrl: PICTURE, revision: 7 } }
+    await render()
+    expect(trigger().getAttribute('aria-label')).toBe('Mousse ID: ada.l, Mousse profile: Work')
+    expect(trigger().getAttribute('title')).toBe('ada.l')
+    expect(trigger().querySelector('strong')?.textContent).toBe('ada.l')
+    expect(trigger().querySelector<HTMLImageElement>('[data-plus-avatar="picture"] img')?.getAttribute('src')).toBe(PICTURE)
+    await openMenu()
+    const identity = document.querySelector('.profile-account-identity')!
+    expect(identity.querySelector('strong')?.textContent).toBe('ada.l')
+    expect(identity.querySelector('[data-plus-avatar="picture"] img')).toBeTruthy()
+    expect(identity.textContent).toContain('a•••@e•••.com')
+    expect(document.body.innerHTML).not.toContain('ada@example.com')
+  })
+
+  it('falls back to the initial when the picture fails to load', async () => {
+    plus = { ...LINKED, profile: { username: 'ada.l', avatarUrl: PICTURE, revision: 7 } }
+    await render()
+    const img = trigger().querySelector('img')!
+    await act(async () => img.dispatchEvent(new Event('error')))
+    expect(trigger().querySelector('[data-plus-avatar="initial"]')?.textContent).toBe('A')
+  })
+
+  it('shows the initial with a username and no picture, and Mousse ID with neither', async () => {
+    plus = { ...LINKED, profile: { username: 'bea', revision: 1 } }
+    await render()
+    expect(trigger().querySelector('[data-plus-avatar="initial"]')?.textContent).toBe('B')
+    plus = LINKED
+    await act(async () => root.unmount())
+    root = createRoot(host)
+    await render()
+    expect(trigger().querySelector('[data-plus-avatar="initial"]')?.textContent).toBe('M')
+    expect(trigger().querySelector('strong')?.textContent).toBe('Mousse ID')
+  })
+
+  it('reveals the email in the menu from the eye, and masks it again once the menu closes', async () => {
+    plus = { ...LINKED, profile: { username: 'ada.l', revision: 1 } }
+    await render()
+    await openMenu()
+    const eye = () => document.querySelector<HTMLButtonElement>('.profile-account-identity .masked-email-eye')!
+    await act(async () => eye().click())
+    expect(document.querySelector('.profile-account-identity')?.textContent).toContain('ada@example.com')
+    // The eye shows the email only: the menu stays open.
+    expect(document.querySelector('[role=menu]')).toBeTruthy()
+    await act(async () => trigger().click())
+    await openMenu()
+    expect(document.body.innerHTML).not.toContain('ada@example.com')
+    expect(eye().getAttribute('aria-label')).toBe('Show email')
   })
 })

@@ -477,3 +477,57 @@ describe('sign out after Plus unlinked this computer already (mousse-net 85b9e04
     expect(plus.view().plus?.codeRejected).toBeUndefined()
   })
 })
+
+describe('the Mousse ID profile (mousse-net #128)', () => {
+  const PROFILE = { username: 'ada.l-1', avatarUrl: 'https://cdn.example/avatars/7f3a.webp', revision: 7 }
+
+  it('reads the username and picture from plus.status', async () => {
+    const h = helper({ 'plus.status': { ...LINKED, linked_account: 'ada@example.com', profile: PROFILE } })
+    const plus = new EnginePlus(() => undefined)
+    plus.attach(h.stub)
+    await settle()
+    expect(plus.view().plus).toMatchObject({ linkedAccount: 'ada@example.com', profile: PROFILE })
+  })
+
+  it('shows no profile with a helper that sends none, or a null one', async () => {
+    for (const profile of [undefined, null, {}, { username: null, avatarUrl: null, revision: 1 }]) {
+      const h = helper({ 'plus.status': { ...LINKED, ...(profile === undefined ? {} : { profile }) } })
+      const plus = new EnginePlus(() => undefined)
+      plus.attach(h.stub)
+      await settle()
+      expect(plus.view().plus?.linked).toBe(true)
+      expect(plus.view().plus?.profile).toBeUndefined()
+    }
+  })
+
+  it('keeps only an https picture', async () => {
+    for (const avatarUrl of ['http://cdn.example/a.png', 'javascript:alert(1)', 'data:image/png;base64,AA', 'https://u:p@cdn.example/a.png', 'not a url']) {
+      const h = helper({ 'plus.status': { ...LINKED, profile: { username: 'ada', avatarUrl, revision: 1 } } })
+      const plus = new EnginePlus(() => undefined)
+      plus.attach(h.stub)
+      await settle()
+      expect(plus.view().plus?.profile).toEqual({ username: 'ada', revision: 1 })
+    }
+  })
+
+  it('follows a newer plus.profile event and drops an older one', async () => {
+    const changes: number[] = []
+    const h = helper({ 'plus.status': { ...LINKED, profile: PROFILE } })
+    const plus = new EnginePlus(() => changes.push(1))
+    plus.attach(h.stub)
+    await settle()
+    h.emit({ ev: 'plus.profile', username: 'ada', avatarUrl: 'https://cdn.example/new.png', revision: 8 })
+    expect(plus.view().plus?.profile).toEqual({ username: 'ada', avatarUrl: 'https://cdn.example/new.png', revision: 8 })
+    h.emit({ ev: 'plus.profile', username: 'old', avatarUrl: null, revision: 3 })
+    expect(plus.view().plus?.profile?.username).toBe('ada')
+  })
+
+  it('ignores a plus.profile event while signed out', async () => {
+    const h = helper({ 'plus.status': { configured: true, linked: false, url: 'https://plus.test' } })
+    const plus = new EnginePlus(() => undefined)
+    plus.attach(h.stub)
+    await settle()
+    h.emit({ ev: 'plus.profile', ...PROFILE })
+    expect(plus.view().plus?.profile).toBeUndefined()
+  })
+})
