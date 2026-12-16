@@ -44,6 +44,15 @@ Nightlies stop with an error while `master` still holds a version that is alread
 
 Installed builds see the new stable release only once its draft is published.
 
+### Linux only, on the self-hosted runner
+
+`release-linux.yml` drafts a stable release with only the Linux x64 files (`Mousse-<version>.AppImage`, the Linux CLI, `latest-linux.yml` and `SHA256SUMS-<version>.txt`), built on the self-hosted runner labelled `mousse-release` instead of hosted runners. Run it by hand from `master` (Actions → Release (Linux, self-hosted) → Run workflow) with the version, and optionally a commit on `master` (default: its head).
+
+- It refuses a version that does not match `package.json` on `master` and at that commit, a version that already has a tag or a release, and a commit whose CI run on `master` has not passed "Static checks" and "Build". It does not run the full suite.
+- Do not push the tag yourself: that would start `release.yml` on hosted runners. The workflow creates the tag with its own token, which starts no runs, and then the draft. If a run fails after tagging, delete the tag (`git push origin :refs/tags/v<version>`) before running it again.
+- The notes, checksums and publishing are as above. Windows and macOS users get no update from such a release.
+- The runner takes only manual runs and pushes of `v*` tags or `release/*` branches; pull request jobs never run on it. It has no display: the packaged CLI's version check runs headless there.
+
 ## In-app updates
 
 Installed Mousse updates itself from these GitHub releases (`src/main/updates/`, built on `electron-updater`).

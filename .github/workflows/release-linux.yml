@@ -1,0 +1,121 @@
+name: Release (Linux, self-hosted)
+
+# Builds a stable version's Linux x64 files on the self-hosted mousse-release runner and creates a draft
+# release with them, so a release costs no hosted runner minutes. Run by hand only (docs/releases.md).
+# It pushes no tag: the tag is created with this run's token, which starts no runs, so release.yml
+# does not also build the version on hosted runners.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to release; must match package.json on master, such as 0.2.1
+        type: string
+        required: true
+      commit:
+        description: Commit on master to build; empty builds the head of master
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+# Shares release.yml's group for the same version, so the two never draft it at once.
+concurrency:
+  group: release-refs/tags/v${{ inputs.version }}
+  cancel-in-progress: false
+
+env:
+  GH_REPO: ${{ github.repository }}
+
+jobs:
+  resolve:
+    name: Check the version and commit
+    runs-on: mousse-release
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      checks: read
+    outputs:
+      version: ${{ steps.resolve.outputs.version }}
+      sha: ${{ steps.resolve.outputs.sha }}
+      previous: ${{ steps.resolve.outputs.previous }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+          COMMIT: ${{ inputs.commit }}
+        run: |
+          # Only master's copy of this workflow and of package.yml may build a release.
+          test "$GITHUB_REF" = refs/heads/master || { echo "::error::Run this workflow from master"; exit 1; }
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::$VERSION is not an x.y.z version"; exit 1; }
+          sha=$(git rev-parse --verify "${COMMIT:-origin/master}^{commit}")
+          git merge-base --is-ancestor "$sha" origin/master || { echo "::error::$sha is not on master"; exit 1; }
+          for rev in origin/master "$sha"; do
+            have=$(git show "$rev:package.json" | jq -r .version)
+            test "$have" = "$VERSION" || { echo "::error::package.json at $rev holds $have, not $VERSION"; exit 1; }
+          done
+          if gh api "repos/$GH_REPO/git/ref/tags/v$VERSION" --silent 2>/dev/null; then
+            echo "::error::v$VERSION is already tagged"; exit 1
+          fi
+          # A draft has no tag yet, so look for one by name too.
+          if gh release view "v$VERSION" >/dev/null 2>&1; then
+            echo "::error::A release named v$VERSION already exists"; exit 1
+          fi
+          # The push to master ran CI on this commit; its static checks and build must have passed.
+          names=$(gh api --paginate "repos/$GH_REPO/commits/$sha/check-runs?filter=latest&per_page=100" \
+            --jq '.check_runs[] | select(.app.slug == "github-actions" and .conclusion == "success") | .name' | sort -u)
+          for check in 'Static checks' Build; do
+            grep -qxF "$check" <<<"$names" || { echo "::error::CI's \"$check\" has not passed on $sha"; exit 1; }
+          done
+          tags=$(gh api --paginate "repos/$GH_REPO/tags" --jq '.[].name')
+          previous=$({ grep -xE 'v[0-9]+\.[0-9]+\.[0-9]+' <<<"$tags" || true; echo "v$VERSION"; } | sort -uV |
+            awk -v current="v$VERSION" '$0 == current { print previous; exit } { previous = $0 }')
+          echo "Building v$VERSION from $sha; notes start at ${previous:-the first commit}."
+          { echo "version=$VERSION"; echo "sha=$sha"; echo "previous=$previous"; } >> "$GITHUB_OUTPUT"
+
+  package:
+    name: Package
+    needs: resolve
+    uses: ./.github/workflows/package.yml
+    with:
+      version: ${{ needs.resolve.outputs.version }}
+      ref: ${{ needs.resolve.outputs.sha }}
+      linux-only: true
+      linux-x64-runner: mousse-release
+
+  draft:
+    name: Draft the release
+    needs: [resolve, package]
+    runs-on: mousse-release
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.resolve.outputs.version }}
+      SHA: ${{ needs.resolve.outputs.sha }}
+      PREVIOUS: ${{ needs.resolve.outputs.previous }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          pattern: mousse-*
+          merge-multiple: true
+      - name: Write checksums
+        working-directory: dist
+        run: sha256sum -- * > "SHA256SUMS-$VERSION.txt" && cat "SHA256SUMS-$VERSION.txt"
+      # A draft creates its tag only when published, by whoever publishes it, and that tag push would start
+      # release.yml. This run's token creates it now instead; events it causes start no runs.
+      - name: Tag the commit
+        run: gh api "repos/$GH_REPO/git/refs" -f ref="refs/tags/v$VERSION" -f sha="$SHA" --silent
+      - name: Create the draft release
+        run: |
+          grep -qx "path: Mousse-$VERSION.AppImage" dist/latest-linux.yml
+          args=(--draft --verify-tag --title "Mousse v$VERSION" --generate-notes)
+          if [ -n "$PREVIOUS" ]; then args+=(--notes-start-tag "$PREVIOUS"); fi
+          gh release create "v$VERSION" "${args[@]}" dist/*
