@@ -818,9 +818,9 @@ export class NetEngineService implements EngineDirectoryPort {
     return this.autoAllow.settled()
   }
 
-  private settleAutoAllow(): void {
+  private settleAutoAllow(): boolean {
     this.autoAllowSettled()
-    this.autoAllow!.settle()
+    return this.autoAllow!.settle()
   }
 
   // ---------------------------------------------------------------- a lost network key

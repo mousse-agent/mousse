@@ -84,8 +84,8 @@ export interface AccountPort {
    * owner. Until it is, the first active account turns it on at Full control. Absent: never turned on by default.
    */
   autoAllowSettled?(): boolean
-  /** Records that the setting is settled, so an owner's Off stays off. */
-  settleAutoAllow?(): void
+  /** Records that the setting is settled, so an owner's Off stays off; whether the record is on disk. */
+  settleAutoAllow?(): boolean
 }
 
 /**
@@ -319,8 +319,10 @@ export class EngineAccount {
   async setAutoAllow(access: AccessPresetFields | null): Promise<void> {
     const helper = this.require()
     const role = access ? (this.port?.role(access) ?? 'work') : null
-    // The owner's own choice, before it is sent: a default never goes out behind it, and never after it.
-    this.port?.settleAutoAllow?.()
+    // The owner's own choice, before it is sent: a default never goes out behind it, and never after it. A choice
+    // whose record can't be saved is refused: after a restart the default would undo it.
+    if (this.port?.settleAutoAllow?.() === false)
+      throw new NetError('internal', AUTO_ALLOW_TEXT.store_failed!, { details: { reason: 'store_failed' } })
     try {
       const reply = await helper.request('account.auto_allow', { role })
       this.autoAllow = typeof reply.autoAllow === 'string' ? reply.autoAllow : null

@@ -319,6 +319,8 @@ describe('auto-allow starts on at Full control (owner, 2026-12-16)', () => {
       card?: boolean
       /** The helper's store_failed: the setting changed in memory, not on disk. */
       unsaved?: boolean
+      /** This computer's record of the setting can't be written. */
+      unrecorded?: boolean
       /** The owner's own choice, sent as the first read starts; its reply waits for `answer()`. */
       owner?: AccessPresetFields
     } = {}
@@ -348,6 +350,7 @@ describe('auto-allow starts on at Full control (owner, 2026-12-16)', () => {
       autoAllowSettled: () => settled,
       settleAutoAllow: () => {
         settled = true
+        return !options.unrecorded
       }
     }
     const account = new EngineAccount(() => undefined)
@@ -410,6 +413,12 @@ describe('auto-allow starts on at Full control (owner, 2026-12-16)', () => {
     await settle()
     expect(run.h.sent('account.auto_allow')).toEqual([{ role: 'view' }])
     expect(run.account.view().account?.autoAllow).toBe('view')
+  })
+
+  it("refuses an owner's choice whose record can't be saved, so a restart can't undo it", async () => {
+    const { account, h } = await start({ autoAllow: 'work', unrecorded: true })
+    await expect(account.setAutoAllow(null)).rejects.toThrow("This computer couldn't save that setting. Try again.")
+    expect(h.sent('account.auto_allow')).toEqual([])
   })
 
   it('a default the helper holds but could not save is still owed: a read of it records nothing', async () => {
