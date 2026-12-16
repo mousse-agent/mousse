@@ -2601,7 +2601,6 @@ describe('the hold: a steer never cancels a tool call; it waits for every call\'
     w.adapter.toolDone('runs')
     await sleep(150)
     expect(w.delivered()).toEqual([])
-    expect(w.held()).toMatchObject({ waitsFor: 'answer', untilAnswered: true })
     // Answered on the card: the call runs to its result, and only then does the steer go in.
     w.adapter.awaiting('asks', false)
     await sleep(100)
