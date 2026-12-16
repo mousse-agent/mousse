@@ -584,16 +584,24 @@ export function ChatComposer({
     resizeFrameRef.current = null
     const inputElement = composerInputRef.current
     if (!inputElement) return
-    const next = { value: inputElement.value, width: inputElement.clientWidth }
+    // During voice chat the heard words show as the placeholder while the draft stays empty: they size the box as text.
+    const voiceWords = inputElement.dataset.voiceWords !== undefined ? inputElement.placeholder : ''
+    const next = { value: inputElement.value || voiceWords, width: inputElement.clientWidth }
     const last = draftSizeRef.current
     if (last && draftHeightUnchanged(last, next)) {
       draftSizeRef.current = { ...next, height: last.height }
       if (backdropRef.current) backdropRef.current.scrollTop = inputElement.scrollTop
       return
     }
-    inputElement.style.height = '0px'
-    const height = Math.max(DRAFT_MIN_HEIGHT, Math.min(DRAFT_MAX_HEIGHT, inputElement.scrollHeight))
-    inputElement.style.removeProperty('height')
+    // An empty box is always the shortest. Chromium counts a wrapped placeholder in an empty box's scrollHeight, so an
+    // empty box measured while narrow (a side panel opening) would otherwise stay at the tallest height. Heard words
+    // are the one placeholder that is measured.
+    let height = DRAFT_MIN_HEIGHT
+    if (next.value) {
+      inputElement.style.height = '0px'
+      height = Math.max(DRAFT_MIN_HEIGHT, Math.min(DRAFT_MAX_HEIGHT, inputElement.scrollHeight))
+      inputElement.style.removeProperty('height')
+    }
     inputElement.style.setProperty('--draft-input-height', `${height}px`)
     draftSizeRef.current = { ...next, height }
     if (backdropRef.current) backdropRef.current.scrollTop = inputElement.scrollTop
@@ -683,6 +691,9 @@ export function ChatComposer({
   const voiceChat = voiceSession ?? ownVoiceChat
   const voiceState = voiceChat.snapshot?.state ?? null
   const voiceActive = voiceState !== null
+  // Heard words fill the box as they come (measureDraft sizes it to them), and leave it at its shortest when voice ends.
+  const heardWords = voiceActive ? voiceChat.snapshot?.partial ?? '' : ''
+  useLayoutEffect(() => { resizeDraft() }, [heardWords, resizeDraft])
   const voiceStateListener = useRef(onVoiceChatStateChange)
   voiceStateListener.current = onVoiceChatStateChange
   useEffect(() => { voiceStateListener.current?.(voiceState) }, [voiceState])
