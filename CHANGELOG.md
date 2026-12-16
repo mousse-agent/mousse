@@ -7,6 +7,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - Pairing again with a device makes a fresh pairing, and the old one's access goes with it.
+- A computer whose identity file was lost or damaged now makes a new one by itself; pair your other devices with it again.
 - The account menu now says to sign in again when this computer has no email saved for your Mousse ID.
 - A message you send while an agent runs a tool now waits for it, and is never read as you declining it.
 - An empty message box no longer opens far too tall in the side panel.

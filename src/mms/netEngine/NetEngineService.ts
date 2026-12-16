@@ -897,6 +897,42 @@ export class NetEngineService implements EngineDirectoryPort {
     return { outcome: 'again', path: aside }
   }
 
+  /** `endpoint-computer.json`: the computer id the endpoint in place serves, outside `endpoint/`. */
+  private get endpointComputerPath(): string {
+    return join(this.directory, 'endpoint-computer.json')
+  }
+
+  /**
+   * Before each helper start: an endpoint made under another computer id than this computer's now (its key file was
+   * lost and replaced at load, `ComputerIdentity.load`) goes aside through the key-replacement path, as a lost network
+   * key does, so the other devices meet an endpoint they don't know and pairing again is a real ceremony. The reset
+   * (`replaceKey`) sets it aside itself; this finds nothing left to do then. A profile from before this record keeps
+   * its endpoint, and records the id it runs under now.
+   */
+  private endpointFollowsComputer(): void {
+    const computer = this.options.computer?.id()
+    if (!computer) return
+    let served: unknown
+    try {
+      served = existsSync(this.endpointComputerPath)
+        ? (JSON.parse(readFileSync(this.endpointComputerPath, 'utf8')) as { computer?: unknown }).computer
+        : undefined
+    } catch {
+      served = undefined
+    }
+    if (served === computer) return
+    if (typeof served === 'string' && existsSync(join(this.endpointPath, 'identity.json'))) {
+      // Not set aside now (a replacement already runs, or the rename failed): asked again at the next start.
+      if (this.setKeyAside('reset').outcome !== 'again') return
+    }
+    try {
+      mkdirSync(this.directory, { recursive: true })
+      atomicWriteJsonSync(this.endpointComputerPath, { computer })
+    } catch (error) {
+      console.warn(`could not record the computer id the endpoint serves: ${errorText(error)}`)
+    }
+  }
+
   /**
    * The pairings made with the old key become `key_replaced` (kept, shown as "Pair again"), removals of the old key
    * finish here, and this profile's Add over SSH requests end, so a new request gets a new grant. Runs before the new
@@ -2746,7 +2782,10 @@ export class NetEngineService implements EngineDirectoryPort {
     this.keyRetries = 0
     this.problem = undefined
     this.supervisor ??= new HelperSupervisor({
-      launch: () => (this.launcher ? this.launcher(this.helperEnvironment()) : this.launchBuilt()),
+      launch: () => {
+        this.endpointFollowsComputer()
+        return this.launcher ? this.launcher(this.helperEnvironment()) : this.launchBuilt()
+      },
       use: (pipe, pid) => this.useHelper(pipe, pid),
       // An installed app runs only the helper it was packaged with (`launchBuilt` reads which).
       expectedBuild: () => (this.launcher ? undefined : this.packagedCommit),

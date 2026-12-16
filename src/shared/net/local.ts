@@ -285,11 +285,14 @@ export interface NetStatus {
   self?: { node: NodeId; user: UserId; isAuthority: boolean; removed?: true }
   /**
    * This computer's id (`cmp_…`, `src/mms/identity/computer.ts`), the same on every device, unlike `self.node`. With
-   * `computerIdentity: 'missing'` it is the id the net database recorded, whose key file is gone or unusable; then it is
+   * `computerIdentity: 'missing'` it is the id the net database recorded, whose key file did not open; then it is
    * absent when nothing was recorded. Present only while networking's storage is open.
    */
   computer?: ComputerId
-  /** The key file behind `computer` is gone, unreadable or holds another key; none was made in its place. */
+  /**
+   * The key file behind `computer` did not open now (a lost key is replaced at load instead); the next load reads it
+   * again.
+   */
   computerIdentity?: 'missing'
   rosterState?: RosterState
   /**

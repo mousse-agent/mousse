@@ -80,6 +80,32 @@ it('gives this computer a new network key: its pairings are retired, and the nex
   })
 }, 180_000)
 
+it('a computer key lost and replaced at load gets a new network key too at the next start, as a lost network key does', async () => {
+  const owner = await computer('lost-key-owner'),
+    caller = await computer('lost-key-caller')
+  const first = await fabric.pair(owner, caller)
+  const next = Buffer.from('endpoint-lost-key-caller-new').toString('hex')
+  newKeyOnNextStart(caller, next)
+  // What a load does for a lost key file: a new key and id, recorded, with the endpoint still in place.
+  const services = await caller.mms.getProfileServices(caller.mms.getInstallationHost()!.getDefaultProfileId())
+  const fresh = services.computer.reset().computer
+  await fabric.restartEngine(caller)
+  await eventually(() => expect(caller.mms.netEngine.status().identity).toBe(next), 60_000)
+  await eventually(() => expect(peersOf(caller).get(first.ownerOnCaller)?.state).toBe('key_replaced'))
+  // Pairing again is a real ceremony, and the new id proves on the owner's new row.
+  caller.endpoint = next
+  const again = await fabric.pair(owner, caller)
+  await eventually(() => expect(new EngineComputers(peersOf(owner)).computerOf(again.callerOnOwner)).toBe(fresh))
+}, 180_000)
+
+it('an endpoint made under the computer id in use stays at the next start', async () => {
+  const caller = await computer('same-key-caller')
+  newKeyOnNextStart(caller, Buffer.from('endpoint-same-key-caller-new').toString('hex'))
+  await fabric.restartEngine(caller)
+  await eventually(() => expect(caller.mms.netEngine.status().helper.state).toBe('running'))
+  expect(caller.mms.netEngine.status().identity).toBe(caller.endpoint)
+}, 120_000)
+
 it('a join answered "already paired" changes nothing on either side', async () => {
   const owner = await computer('already-owner'),
     caller = await computer('already-caller')
