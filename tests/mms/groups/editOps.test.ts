@@ -34,6 +34,28 @@ class Child extends EventEmitter {
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0))
 
 describe('Groups hello negotiation', () => {
+  it('a newer client may list operations MMS does not know, and a hosted-only profile may leave joins out', async () => {
+    const child = new Child()
+    const groups = new GroupService('p', 'home', vi.fn(), () => child)
+    const listed = [...GROUP_CHAT_METHODS, 'groups.issuers.set', 'groups.watch', 'groups.create', 'groups.pass.supply']
+    const page = groups.call('groups.list', {})
+    child.receive({ re: 1, result: { version: 2, capabilities: listed } })
+    await tick()
+    child.receive({ re: 2, result: { groups: [] } })
+    await expect(page).resolves.toEqual({ groups: [] })
+    await expect(groups.capabilities()).resolves.toEqual([...GROUP_CHAT_METHODS])
+    await expect(groups.call('groups.join.status', { operationId: 'j1' })).rejects.toMatchObject({ code: 'unsupported' })
+    await groups.close()
+  })
+
+  it('refuses a capability list that is not operation names', async () => {
+    const child = new Child()
+    const groups = new GroupService('p', 'home', vi.fn(), () => child)
+    const page = groups.call('groups.list', {})
+    child.receive({ re: 1, result: { version: 2, capabilities: [...GROUP_CHAT_METHODS, 'Groups.Watch!'] } })
+    await expect(page).rejects.toMatchObject({ code: 'unavailable' })
+  })
+
   it('says version 2 and forwards an edit the client advertises', async () => {
     const child = new Child()
     const groups = new GroupService('p', 'home', vi.fn(), () => child)
@@ -162,6 +184,11 @@ describe('Groups version 2 validation', () => {
     expect(validReply('groups.join', join, { operationId: 'j', state: 'joined', groupId, memberId })).toBe(true)
     expect(validReply('groups.join', join, { operationId: 'k', state: 'cancelled' })).toBe(false)
     expect(validReply('groups.join', join, { operationId: 'j', state: 'failed', errorCode: 'other' })).toBe(false)
+    // The server holds no request for a lost join: status and cancel say retry; a join itself never does.
+    expect(validReply('groups.join.status', { operationId: 'j' }, { operationId: 'j', state: 'retry' })).toBe(true)
+    expect(validReply('groups.join.cancel', { operationId: 'j' }, { operationId: 'j', state: 'retry' })).toBe(true)
+    expect(validReply('groups.join.status', { operationId: 'j' }, { operationId: 'k', state: 'retry' })).toBe(false)
+    expect(validReply('groups.join', join, { operationId: 'j', state: 'retry' })).toBe(false)
     const message = (sequence: string) => ({ messageId: sequence.padStart(32, '0'), sequence, memberId, text: 'hi' })
     const older = { groupId, channelId, before: '4' }
     expect(validReply('groups.history', older, { groupId, channelId, head: '9', messages: [message('2'), message('3')] })).toBe(true)
