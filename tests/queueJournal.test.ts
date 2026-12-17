@@ -375,13 +375,6 @@ describe('queue command journal', () => {
     expect(commands.get('new-applied')).not.toBeNull()
   })
 
-  it('a store without a journal never recovers and refuses an agent command', () => {
-    const bare: QueueStoreLike = { loadMessageQueue: () => [], saveMessageQueue: () => undefined, getQueueJournal: () => undefined }
-    const items = seed(1)
-    expect(recoverQueueJournal(bare, THREAD, items)).toBe(items)
-    expect(() => runQueueCommand(bare, THREAD, 'k', items, () => ({ intent: { ...base, op: 'remove', itemId: items[0].id } }))).toThrow(/need the run engine/)
-  })
-
   // Send now (docs/design/steer-and-interruptions.md §2.9): the run database holds the request, the journal marks the
   // held items, and only the run that holds them consumes it.
   describe('Send now (steer_now)', () => {

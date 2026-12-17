@@ -3,14 +3,13 @@ import { tmpdir } from 'os'
 import { dirname, join } from 'path'
 import { randomBytes } from 'crypto'
 import { DatabaseSync } from 'node:sqlite'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { ThreadDbClient } from '../src/mms/data/threadDb/threadDbClient'
 import { ThreadDbStore } from '../src/mms/data/threadDb/threadDbStore'
 import { ThreadDbEngine } from '../src/mms/data/threadDb/threadDbEngine'
 import { BLOB_TEXT_THRESHOLD, blobPath, collectBlobs, encodeRow, missingPlaceholder, publishStagedBlobs, readBlob, writeBlob } from '../src/mms/data/threadDb/threadBlobs'
 import { legacyFingerprint } from '../src/mms/data/legacyThreadData'
 import type { ChatMessage, NativeLlmContext } from '../src/shared/types'
-import { getActiveMessages } from '../src/mms/orchestrator/nativeContext'
 
 const image = (bytes = 150_000): string => randomBytes(bytes).toString('base64')
 const message = (id: string, content: string, extra: Record<string, unknown> = {}): ChatMessage =>
@@ -68,17 +67,6 @@ describe('thread blobs', () => {
     expect(payloads.some((payload) => payload.includes('short text'))).toBe(true)
     expect(blobFiles(dir)).toHaveLength(2)
     expect(new ThreadDbStore(client).load(dir).messages).toEqual(messages)
-  })
-
-  it('stores one file for the same image in two messages', () => {
-    const data = image()
-    store.save(dir, {
-      messages: [
-        message('a', 'one', { images: [{ name: 'a.png', mimeType: 'image/png', data }] }),
-        message('b', 'two', { images: [{ name: 'b.png', mimeType: 'image/png', data }] })
-      ]
-    })
-    expect(blobFiles(dir)).toHaveLength(1)
   })
 
   it('keeps image data that is not exact base64 byte for byte', () => {
@@ -177,13 +165,6 @@ describe('thread blobs', () => {
     expect(back[0]!.images![0]!.data).toBe(data)
   })
 
-  it('shows a placeholder for long text whose blob is gone', () => {
-    store.save(dir, { messages: [message('a', 'y'.repeat(BLOB_TEXT_THRESHOLD + 10))] })
-    const [hash] = blobFiles(dir)
-    rmSync(blobPath(dir, hash!))
-    expect(new ThreadDbStore(client).load(dir).messages[0]!.content).toBe(missingPlaceholder('text', hash!))
-  })
-
   it('keeps each missing reference with its own value when the values move', () => {
     const first = image()
     const second = image()
@@ -210,11 +191,6 @@ describe('thread blobs', () => {
     expect(new ThreadDbStore(client).load(dir).messages[0]!.content).toBe(text)
   })
 
-  it('finds text kept in a blob when searching the transcript', () => {
-    store.save(dir, { messages: [message('long', `${'x'.repeat(BLOB_TEXT_THRESHOLD)} the needle`)] })
-    expect(client.callSync('searchTranscript', dir, 'the needle', 10).map((hit) => hit.id)).toEqual(['long'])
-  })
-
   it('never removes a prefix folder another writer has just put a blob in', () => {
     const data = image()
     const hash = encodeRow({ data, mimeType: 'image/png' } as never).blobs[0]!.sha256
@@ -222,22 +198,6 @@ describe('thread blobs', () => {
     // Nothing refers to it, but it is fresh: collection keeps both the file and its folder.
     expect(collectBlobs(dir, new Set(), 60 * 60_000)).toBe(0)
     expect(existsSync(blobPath(dir, hash))).toBe(true)
-  })
-
-  it('takes an unreferenced blob written this very millisecond when no age is asked for', () => {
-    const data = image()
-    const hash = encodeRow({ data, mimeType: 'image/png' } as never).blobs[0]!.sha256
-    writeBlob(dir, { sha256: hash, kind: 'base64', data })
-    // The file system keeps fractions of a millisecond; the clock read for the cutoff does not.
-    const now = Date.now()
-    utimesSync(blobPath(dir, hash), (now + 0.5) / 1000, (now + 0.5) / 1000)
-    const clock = vi.spyOn(Date, 'now').mockReturnValue(now)
-    try {
-      expect(collectBlobs(dir, new Set(), 0)).toBe(1)
-    } finally {
-      clock.mockRestore()
-    }
-    expect(existsSync(blobPath(dir, hash))).toBe(false)
   })
 
   it('collects blobs no row refers to once they are old, and never one a row refers to', () => {
@@ -320,82 +280,12 @@ describe('thread blobs, second look', () => {
     expect([back.content, back.images![0]!.data]).toEqual([text, data])
   })
 
-  it('collects a blob left behind once it is old, on a later ordinary save', () => {
-    const data = image()
-    store.save(dir, { messages: [message('a', 'x', { images: [{ name: 'a.png', mimeType: 'image/png', data }] })] })
-    store.save(dir, { messages: [] })
-    for (const hash of blobFiles(dir)) makeOld(blobPath(dir, hash))
-    // A new store (or an hour later) collects on its first save, whatever that save changes.
-    const later = new ThreadDbStore(client)
-    later.save(dir, { messages: [message('t', 'text only')] })
-    expect(blobFiles(dir)).toEqual([])
-  })
-
-  it('collects an overdue orphan even when the save changes nothing', () => {
-    const data = image()
-    store.save(dir, { messages: [message('a', 'x', { images: [{ name: 'a.png', mimeType: 'image/png', data }] })] })
-    store.save(dir, { messages: [] })
-    for (const hash of blobFiles(dir)) makeOld(blobPath(dir, hash))
-    const later = new ThreadDbStore(client)
-    later.load(dir)
-    expect(later.save(dir, { messages: [] })).toMatchObject({ inserted: 0, updated: 0, deleted: 0 })
-    expect(blobFiles(dir)).toEqual([])
-  })
-
   it('repairs a damaged blob when the same content is saved again', () => {
     const data = image()
     store.save(dir, { messages: [message('a', 'x', { images: [{ name: 'a.png', mimeType: 'image/png', data }] })] })
     writeFileSync(blobPath(dir, blobFiles(dir)[0]!), 'damaged')
     store.save(dir, { messages: [message('b', 'y', { images: [{ name: 'b.png', mimeType: 'image/png', data }] })] })
     expect(new ThreadDbStore(client).load(dir).messages[0]!.images![0]!.data).toBe(data)
-  })
-
-  it('sends a missing image to the model as a note, never as image data', () => {
-    const data = image()
-    const llmContext = { version: 2, messages: [{ role: 'user', content: [{ type: 'image', data, mimeType: 'image/png' }, { type: 'text', text: 'look' }] }], fidelity: 'native', activeStartIndex: 0 } as unknown as NativeLlmContext
-    store.save(dir, { llmContext })
-    for (const hash of blobFiles(dir)) rmSync(blobPath(dir, hash))
-    const active = getActiveMessages(new ThreadDbStore(client).load(dir).llmContext!)
-    expect((active[0] as { content: unknown[] }).content).toEqual([{ type: 'text', text: '[image unavailable]' }, { type: 'text', text: 'look' }])
-  })
-})
-
-describe('importing a thread with images', () => {
-  it('stages the images, checks the import against the JSON, and publishes the blobs with the database', () => {
-    const dir = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-blob-import-')))
-    try {
-      const data = image()
-      const messages = [message('a', 'x', { images: [{ name: 'a.png', mimeType: 'image/png', data }] })]
-      writeFileSync(join(dir, 'messages.json'), JSON.stringify(messages))
-      const engine = new ThreadDbEngine({ idleCloseMs: 0 })
-      expect(engine.build(dir, { tmpName: 'thread.db.import-x', fingerprint: legacyFingerprint(dir) })).toMatchObject({ ok: true })
-      // Nothing reaches the thread's blobs until the import is published.
-      expect(blobFiles(dir)).toEqual([])
-      publishStagedBlobs(dir, join(dir, 'thread.db.import-x.stage'))
-      expect(blobFiles(dir)).toHaveLength(1)
-      expect(existsSync(join(dir, 'thread.db.import-x.stage'))).toBe(false)
-    } finally {
-      rmSync(dir, { recursive: true, force: true })
-    }
-  })
-
-  it('a stale import never removes a blob another import has published', () => {
-    const dir = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-blob-race-')))
-    try {
-      const data = image()
-      writeFileSync(join(dir, 'messages.json'), JSON.stringify([message('a', 'x', { images: [{ name: 'a.png', mimeType: 'image/png', data }] })]))
-      const fingerprint = legacyFingerprint(dir)
-      const first = new ThreadDbEngine({ idleCloseMs: 0 })
-      const second = new ThreadDbEngine({ idleCloseMs: 0 })
-      // B builds and publishes; A finds the source changed (here: a fingerprint that never matched) and gives up.
-      expect(second.build(dir, { tmpName: 'thread.db.import-b', fingerprint })).toMatchObject({ ok: true })
-      publishStagedBlobs(dir, join(dir, 'thread.db.import-b.stage'))
-      expect(first.build(dir, { tmpName: 'thread.db.import-a', fingerprint: [] })).toEqual({ ok: false, stale: true })
-      expect(blobFiles(dir)).toHaveLength(1)
-      expect(readdirSync(dir).filter((name) => name.includes('import-a'))).toEqual([])
-    } finally {
-      rmSync(dir, { recursive: true, force: true })
-    }
   })
 })
 

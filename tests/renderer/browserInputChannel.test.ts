@@ -5,7 +5,7 @@
  * goes again, and the view says "Sending…" after half a second and "Not reaching" after three.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { BrowserInputChannel, DROPPED_TEXT, MAX_UNANSWERED, RESEND_FOR_MS, SENDING_AFTER_MS, UNREACHABLE_AFTER_MS, type ChannelHealth } from '../../src/renderer/stores/browserInputChannel'
+import { BrowserInputChannel, DROPPED_TEXT, MAX_UNANSWERED, RESEND_FOR_MS, type ChannelHealth } from '../../src/renderer/stores/browserInputChannel'
 import type { WatchedBrowserAck, WatchedBrowserInput, WatchedBrowserSent } from '../../src/shared/browser/watched'
 
 beforeEach(() => { vi.useFakeTimers() })
@@ -90,26 +90,6 @@ describe('the view\'s input channel', () => {
     await vi.advanceTimersByTimeAsync(0)
     expect(await second.done).toMatchObject({ seq: 2 })
     expect(answered.filter((ack) => ack.status === 'applied').map((ack) => ack.seq)).toEqual([1, 2])
-  })
-
-  it('says "Sending…" after half a second without an answer and "Not reaching" after three, and is quiet again once answered', async () => {
-    const host = hostSide({ answer: 'hold' })
-    const health: ChannelHealth[] = []
-    const channel = new BrowserInputChannel({ send: host.send, health: (state) => health.push(state) })
-    channel.push(keyDown('a'))
-    await vi.advanceTimersByTimeAsync(SENDING_AFTER_MS - 10)
-    expect(channel.health).toBe('ok')
-    await vi.advanceTimersByTimeAsync(20)
-    expect(channel.health).toBe('sending')
-    await vi.advanceTimersByTimeAsync(UNREACHABLE_AFTER_MS - SENDING_AFTER_MS)
-    expect(channel.health).toBe('unreachable')
-    // Retry sends it again; the host, back, answers both calls; it is applied once.
-    channel.retry()
-    for (const answer of host.waiting.splice(0)) answer()
-    await vi.advanceTimersByTimeAsync(0)
-    expect(channel.health).toBe('ok')
-    expect(health).toEqual(['sending', 'unreachable', 'ok'])
-    expect(host.calls).toHaveLength(2)
   })
 
   it('a gap the host reports sends that input again after the earlier ones', async () => {

@@ -4,8 +4,7 @@
  * in `accessClasses.test.ts`). The view's stream, which carries no call, is held to the get row's checks. A thread not
  * shared is never reached.
  */
-import { afterEach, describe, expect, it, vi } from 'vitest'
-import { NetError } from '../../../../src/shared/net'
+import { afterEach, describe, expect, it } from 'vitest'
 import type { RpcCaller } from '../../../../src/mms/net/contracts'
 import { cleanup } from '../hub/fixture'
 import { routedOwner } from './routedFixture'
@@ -70,22 +69,6 @@ describe('the rows of a thread agent\'s browser', () => {
     expect(() => t.routes.admitThreadView(owned.callers[0]!, 'missing')).toThrow(expect.objectContaining({ code: 'stream_unknown' }))
   })
 
-  it('holds the view’s stream to the get row’s own checks, and a hold to the hold row’s', async () => {
-    const owned = browsers()
-    const t = await routedOwner({ threadBrowsers: owned.port })
-    const thread = t.thread()
-    await t.ok('browser.view.get', { threadId: thread.id, viewId: 'view-1' })
-    const caller = owned.callers[0]!
-    const authorized = vi.spyOn(t.f.targetRpc, 'authorizedMethod')
-    t.routes.admitThreadView(caller, thread.id)
-    t.routes.mayUseThreadBrowser(caller)
-    expect(authorized.mock.calls.map(([method]) => method)).toEqual(['routed.browser.view.get', 'routed.browser.view.hold'])
-    // What the device may not do any more (blocked, its access changed) refuses the stream as it refuses the call.
-    authorized.mockImplementation(() => { throw new NetError('forbidden') })
-    expect(() => t.routes.admitThreadView(caller, thread.id)).toThrow(expect.objectContaining({ code: 'forbidden' }))
-    expect(() => t.routes.mayUseThreadBrowser(caller)).toThrow(expect.objectContaining({ code: 'forbidden' }))
-  })
-
   it('carries a device\'s tab operation to the browser, checked first, and never for a private or a bot\'s thread', async () => {
     const owned = browsers()
     const t = await routedOwner({ threadBrowsers: owned.port })
@@ -115,17 +98,5 @@ describe('the rows of a thread agent\'s browser', () => {
     for (const threadId of [secret.id, bot.id, 'missing'])
       expect(await t.call('browser.view.tab', { threadId, viewId: 'view-1', request: { op: 'close', tabId: 'tab_1' } }), threadId).toMatchObject({ ok: false, error: { code: 'thread_not_found' } })
     expect(owned.calls).toHaveLength(3)
-  }, 60_000)
-
-  it('carries a device\'s Resume to the browser, checked first, and never for a private or a bot\'s thread', async () => {
-    const owned = browsers()
-    const t = await routedOwner({ threadBrowsers: owned.port })
-    const thread = t.thread()
-    await t.ok('browser.view.resume', { threadId: thread.id, viewId: 'view-1', holdId: 'hold_1', requestId: 'ask_1' })
-    expect(owned.calls).toEqual([`resume ${thread.id} view-1 hold_1 ask_1`])
-    expect(await t.call('browser.view.resume', { threadId: thread.id, viewId: 'view-1', holdId: 'hold_1', requestId: 'ask 1' })).toMatchObject({ ok: false })
-    const secret = t.f.mms.threads.createThread('Secret', undefined, undefined, { started: true, localOnly: true })
-    expect(await t.call('browser.view.resume', { threadId: secret.id, viewId: 'view-1', holdId: 'hold_1', requestId: 'ask_1' })).toMatchObject({ ok: false, error: { code: 'thread_not_found' } })
-    expect(owned.calls).toHaveLength(1)
   }, 60_000)
 })

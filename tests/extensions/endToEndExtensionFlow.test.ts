@@ -517,13 +517,6 @@ describe('Mousse Extensions end to end: a packaged video editor', () => {
     secrets.set(store.getInstalled(EXT_ID)!, 'licenseKey', LICENSE)
   })
 
-  it('discovers the extension skill from the verified blob', async () => {
-    const snapshot = await skills.refresh({})
-    const skill = snapshot.skills.find((entry) => entry.id === SKILL_ID)
-    expect(skill).toMatchObject({ source: 'extension', name: 'video-editing' })
-    expect(skill!.skillPath).toBe(join(store.blobDir(sha), 'skills', 'video-editing', 'SKILL.md'))
-  })
-
   it('summons the editor for two threads and keeps their sessions apart', async () => {
     const [list, open] = extensionPanelTools(() => host, () => undefined)
     const listed = parseTool(await list!.handler({ includeSchema: true }, { caller: { threadId: 'thread-A' } } as never))

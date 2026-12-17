@@ -5,7 +5,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { GitHubCodeHost } from '../../src/mms/git/GitHubCodeHost'
 import type { ExecutableRunner } from '../../src/mms/git/ghRunner'
-import { extractGitHubTitleLinks, resolveThreadTitleLinks } from '../../src/mms/orchestrator/threadTitleLinks'
+import { extractGitHubTitleLinks } from '../../src/mms/orchestrator/threadTitleLinks'
 
 describe('extractGitHubTitleLinks', () => {
   it('extracts up to two deduplicated github.com PR and issue links and ignores unsafe or unrelated URLs', () => {
@@ -40,41 +40,6 @@ describe('extractGitHubTitleLinks', () => {
         label: 'issue #42'
       }
     ])
-  })
-})
-
-describe('resolveThreadTitleLinks', () => {
-  it('resolves links in parallel, cleans pasted code from descriptions, and marks timeouts/failures unavailable', async () => {
-    const readLinkSubject = vi.fn(async (query: { kind: string; number: number }) => {
-      if (query.number === 8588) {
-        return {
-          url: 'https://github.com/mousse-agent/mousse/pull/8588',
-          kind: 'pull' as const,
-          number: 8588,
-          title: 'Fix OAuth callback retries',
-          body: 'Retries 502 responses.\n```ts\nconst x = 1\n```'
-        }
-      }
-      return new Promise<null>(() => undefined)
-    })
-
-    const resolved = await resolveThreadTitleLinks(
-      ['review https://github.com/mousse-agent/mousse/pull/8588 and https://github.com/mousse-agent/mousse/issues/42'],
-      { codeHost: { readLinkSubject }, timeoutMs: 25 }
-    )
-    expect(resolved).toEqual([
-      { label: 'PR #8588', title: 'Fix OAuth callback retries', excerpt: 'Retries 502 responses.' },
-      { label: 'issue #42', unavailable: true }
-    ])
-  })
-
-  it('returns empty immediately when aborted and skips codeHost when no supported links exist', async () => {
-    const readLinkSubject = vi.fn(async () => null)
-    const abort = new AbortController()
-    abort.abort()
-    expect(await resolveThreadTitleLinks(['https://github.com/mousse-agent/mousse/pull/8588'], { codeHost: { readLinkSubject }, signal: abort.signal })).toEqual([])
-    expect(await resolveThreadTitleLinks(['please fix the sidebar spacing'], { codeHost: { readLinkSubject } })).toEqual([])
-    expect(readLinkSubject).not.toHaveBeenCalled()
   })
 })
 

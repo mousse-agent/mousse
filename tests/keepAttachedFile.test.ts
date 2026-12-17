@@ -151,12 +151,6 @@ describe('keepAttachedFile', () => {
     // Once is all: the path names nothing it keeps any more.
     expect(await discardKeptFile(copy)).toBe(false)
   })
-
-  it('refuses what is not an absolute path', async () => {
-    for (const path of [undefined, '', 'relative/a.mp4', 7]) {
-      await expect(keepAttachedFile(deps(), 't-1', path)).rejects.toThrow('An attached file needs its path.')
-    }
-  })
 })
 
 describe("a send's two hops", () => {

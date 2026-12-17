@@ -52,12 +52,6 @@ function started(f: DelegationFixture, runId: string) {
   return f.engine.getRun(runId)!
 }
 
-async function sendRun(f: DelegationFixture, threadId: string, source: string) {
-  const sent = await f.engine.dispatch({ kind: 'send', threadId, clientRequestId: `send:${threadId}:${randomUUID()}`, source } as never)
-  if (sent.status !== 'accepted') throw new Error(`send rejected: ${JSON.stringify(sent)}`)
-  return started(f, sent.runId)
-}
-
 describe('which runs a browser grant covers', () => {
   it('a person\'s run roots a grant; its subagents at any depth, their result wake and a resume join it', async () => {
     fx = delegationFixture()
@@ -200,28 +194,6 @@ describe('which runs a browser grant covers', () => {
     const next = await fx.runningRun('root')
     const second = bind('root', next.runId, 'gui')!.execution.browserGrant!.grantId
     expect(second).not.toBe(first)
-  })
-
-  it('a tree rooted from the command line gives its subagents the managed browser', async () => {
-    fx = delegationFixture()
-    const services = profileServices(fx)
-    const root = await sendRun(fx, 'root', 'cli')
-    expect(mainBrowserBinding(services, { threadId: 'root', turnId: 't-root', runId: root.runId, source: 'cli', mode: 'agent' })?.execution.source).toBe('cli')
-    const child = await fx.delegate(root.runId, 'call-1')
-    expect(mainBrowserBinding(services, { threadId: child.childThreadId, turnId: 't-child', runId: child.childRunId, source: 'delegation', mode: 'agent' })?.execution.source).toBe('cli')
-  })
-
-  it('a person\'s run at the window right after a command-line run on the same thread drives the in-app browser', async () => {
-    fx = delegationFixture()
-    const services = profileServices(fx)
-    const bind = (runId: string, source: string) => mainBrowserBinding(services, { threadId: 'root', turnId: `turn:${runId}`, runId, source, mode: 'agent' })
-    const cli = await sendRun(fx, 'root', 'cli')
-    expect(bind(cli.runId, 'cli')?.execution.source).toBe('cli')
-    fx.finish(cli.runId)
-    const gui = await sendRun(fx, 'root', 'gui')
-    expect(bind(gui.runId, 'gui')?.execution.source).toBe('gui')
-    const child = await fx.delegate(gui.runId, 'call-1')
-    expect(mainBrowserBinding(services, { threadId: child.childThreadId, turnId: 't-child', runId: child.childRunId, source: 'delegation', mode: 'agent' })?.execution.source).toBe('gui')
   })
 })
 

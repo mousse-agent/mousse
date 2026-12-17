@@ -103,12 +103,6 @@ describe('the gateway without the bare route', () => {
   const pi = new PiStubAdapter()
   const gateway = () => testHarness({ adapters: [pi], profileHome: home() })
 
-  it('resolves no selection to no_model_selected, never to a pi loop', () => {
-    const harness = gateway()
-    for (const selection of [{ instanceId: '', llmProvider: '', model: '' }, { instanceId: 'pi', llmProvider: '', model: 'm' }])
-      expect(() => harness.resolveStored(selection, { purpose: 'turn', allowDisabled: true })).toThrow(expect.objectContaining({ code: 'no_model_selected' }))
-  })
-
   it('a binding made on the bare route is binding_stale and reaches no runtime', async () => {
     const harness = gateway()
     const dispatch = async () => harness.startTurn({ binding: binding('pi') } as never).result

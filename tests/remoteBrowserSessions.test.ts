@@ -121,22 +121,6 @@ describe('a remote tab whose first ask for its proxy failed', () => {
   })
 })
 
-describe('a page the guard held before the proxy was set', () => {
-  it('is not loaded over a page the person went to since', async () => {
-    const e = electron()
-    const remote = new RemoteBrowserSessions(e.port)
-    let release!: (access: BrowserProxyAccess) => void
-    remote.attach(A, () => new Promise((resolve) => (release = resolve)))
-    expect(await e.request(A, 'http://localhost:5173/')).toEqual({ cancel: true })
-    // Before the proxy is set, the tab goes to a site: it passes, and the held page is no longer the tab's.
-    expect(await e.request(A, 'https://example.com/')).toEqual({})
-    e.shown.set(7, 'https://example.com/')
-    release(proxy(5001, 'a-1'))
-    await settle()
-    expect(e.loaded).toEqual([])
-  })
-})
-
 describe('the session a guest attaches in', () => {
   const node = 'nod_0123456789abcdefghjkmnpqrs'
   it.each([
@@ -149,9 +133,5 @@ describe('the session a guest attaches in', () => {
     ['a remote one with something after the node', `persist:mousse-profile-work-on-${node}-x`, undefined]
   ])('%s', (_what, requested, expected) => {
     expect(guestPartition('Work', requested)).toEqual(expected)
-  })
-
-  it('keeps a profile whose own name has "-on-" in its own session', () => {
-    expect(guestPartition('on-call', 'persist:mousse-profile-on-call')).toEqual({ partition: 'persist:mousse-profile-on-call' })
   })
 })

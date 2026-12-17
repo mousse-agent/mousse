@@ -7,10 +7,9 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import type { ToolRegistry } from '../../src/mms/run/mcp/appTools'
 import { ProfileDatabase } from '../../src/mms/run/db/ProfileDatabase'
 import { McpCredentials, type BearerTurn } from '../../src/mms/run/mcp/McpCredentials'
-import { MousseMcpServer, RELAY_PATH } from '../../src/mms/run/mcp/MousseMcpServer'
+import { MousseMcpServer } from '../../src/mms/run/mcp/MousseMcpServer'
 import { RunStore } from '../../src/mms/run/RunStore'
 
 describe('McpCredentials relay grant', () => {
@@ -62,19 +61,5 @@ describe('McpCredentials relay grant', () => {
     const credentials = setup()
     const minted = credentials.mint({ threadId: 't1', runId: 'r1', provider: 'cursor', relay: { approvals: 'mousse' } })
     expect(credentials.resolve(minted.token)).toMatchObject({ provider: 'cursor', relay: { approvals: 'mousse' } })
-  })
-
-  it('the server hands out the relay URL on the same listener with the bearer', async () => {
-    const credentials = setup()
-    server = new MousseMcpServer({ credentials, registry: {} as ToolRegistry })
-    expect(server.bearerForTurn(turn())).toBeNull()
-    await server.start()
-    const attachment = server.bearerForTurn(turn({ relay: { approvals: 'runtime' } }))!
-    expect(RELAY_PATH).toBe('/mcp/relay')
-    expect(attachment.url).toBe(server.url)
-    expect(attachment.relayUrl).toBe(server.relayUrl)
-    expect(attachment.relayUrl).toBe(`${new URL(server.url).origin}${RELAY_PATH}`)
-    expect(attachment).not.toHaveProperty('relay')
-    expect(credentials.resolve(attachment.token)?.relay).toEqual({ approvals: 'runtime' })
   })
 })

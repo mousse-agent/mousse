@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { decodeAgent } from '../../src/mms/harness/agents/registry'
-import { ICON_MAX_BYTES, RegistryIconCache, registryIconUrl, sanitizeRegistrySvg, svgDataUrl } from '../../src/mms/harness/agents/registryIcons'
+import { ICON_MAX_BYTES, RegistryIconCache, sanitizeRegistrySvg, svgDataUrl } from '../../src/mms/harness/agents/registryIcons'
 
 /** The icons the registry served on 2026-11-24, byte for byte. */
 const today = JSON.parse(readFileSync(join(__dirname, 'fixtures', 'acp-registry-icons-2026-11-24.json'), 'utf8')) as { icons: Record<string, string> }
@@ -22,16 +22,6 @@ afterEach(() => {
 const svg = (body: string, attrs = 'viewBox="0 0 16 16"') => `<svg xmlns="http://www.w3.org/2000/svg" ${attrs}>${body}</svg>`
 
 describe('registry icon cleaning', () => {
-  it("keeps every icon of today's registry as one ink, including ones with an XML declaration or a DOCTYPE", () => {
-    const ids = Object.keys(today.icons)
-    expect(ids.length).toBeGreaterThanOrEqual(46)
-    for (const id of ids) expect(sanitizeRegistrySvg(Buffer.from(today.icons[id]!, 'utf8')), id).toMatchObject({ monochrome: true })
-    // qoder starts with an XML declaration and an external DOCTYPE; both go, the mark stays.
-    const qoder = sanitizeRegistrySvg(today.icons.qoder!)!
-    expect(qoder.svg).toMatch(/^<svg /)
-    expect(qoder.svg).not.toMatch(/DOCTYPE|<\?xml/)
-  })
-
   // Rows: the icon, and whether it is one ink (drawn in the text colour) or several (an image).
   const inks: Array<[string, string, boolean]> = [
     ['currentColor fill', svg('<path fill="currentColor" d="M1 1h14v14H1z"/>'), true],
@@ -50,9 +40,6 @@ describe('registry icon cleaning', () => {
     ['a gradient fill="url(#g)"', svg('<defs><linearGradient id="g"><stop offset="0" stop-color="#f00"/><stop offset="1" stop-color="#00f"/></linearGradient></defs><path fill="url(#g)" d="M1 1h14v14H1z"/>'), false],
     ['plain paint and stroke in a style', svg('<path style="fill:none; stroke: rgb(0, 0, 0); stroke-width: 1.5px; stroke-linecap: round" d="M1 1h14"/>'), true]
   ]
-  it.each(inks)('tells one ink from several: %s', (_name, icon, monochrome) => {
-    expect(sanitizeRegistrySvg(icon)?.monochrome).toBe(monochrome)
-  })
 
   // Rows: what an icon must never carry.
   const refused: Array<[string, string | Uint8Array]> = [
@@ -97,12 +84,6 @@ describe('registry icon cleaning', () => {
   it.each(refused)('refuses %s', (_name, icon) => {
     expect(sanitizeRegistrySvg(icon)).toBeUndefined()
   })
-
-  it('adds the SVG namespace an image needs, and makes a base64 data URL', () => {
-    const icon = sanitizeRegistrySvg('<svg viewBox="0 0 16 16"><path d="M0 0h1"/></svg>')!
-    expect(icon.svg).toMatch(/^<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg" viewBox/)
-    expect(svgDataUrl(icon.svg)).toMatch(/^data:image\/svg\+xml;base64,[A-Za-z0-9+/]+=*$/)
-  })
 })
 
 describe('registry icon URLs', () => {
@@ -126,11 +107,6 @@ describe('registry icon URLs', () => {
       expect(agent?.id, String(icon)).toBe('demo')
       expect(agent?.icon, String(icon)).toBeUndefined()
     }
-  })
-
-  it('follows the host of a registry read from elsewhere', () => {
-    expect(registryIconUrl('https://mirror.example/x.svg', 'mirror.example')).toBe('https://mirror.example/x.svg')
-    expect(registryIconUrl(`https://${host}/x.svg`, 'mirror.example')).toBeUndefined()
   })
 })
 

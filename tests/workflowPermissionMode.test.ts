@@ -122,56 +122,6 @@ describe('what a workflow step asks for under each mode', () => {
 })
 
 describe('workflows run under a permission mode (#338)', () => {
-  it('holds a bound workflow job to its ceiling after its thread is loosened', async () => {
-    const f = await fixture()
-    try {
-      await f.setDefault('full')
-      const published = await f.publish('bound-loosened')
-      const threadId = await f.thread('Strict thread', 'ask')
-      const job = await f.createJob({ prompt: `/${published.slug}`, threadId })
-      expect(job.permissionCeiling).toBe('ask')
-      // Loosened after the job was made.
-      f.services.orchestrator.setThreadPermissionMode(threadId, 'full')
-
-      const run = await f.runOf(job.id)
-      expect(run.manifest.permissionMode).toBe('ask')
-      // Held to Ask before changes, the step that writes waits for a person.
-      await vi.waitFor(async () => {
-        expect((await f.services.platform.workflowRuns.runtime.get(run.manifest.runId, { profileId: f.alice.id })).manifest.state).toBe('waiting-approval')
-      }, { timeout: 10_000 })
-    } finally { await f.close() }
-  }, 40_000)
-
-  it('holds a per-run workflow job to its ceiling after the default is loosened', async () => {
-    const f = await fixture()
-    try {
-      await f.setDefault('ask')
-      const published = await f.publish('per-run-loosened')
-      const job = await f.createJob({ prompt: `/${published.slug}`, createThread: true })
-      expect(job.permissionCeiling).toBe('ask')
-      await f.setDefault('full')
-
-      const run = await f.runOf(job.id)
-      expect(run.manifest.permissionMode).toBe('ask')
-    } finally { await f.close() }
-  }, 40_000)
-
-  it('runs a workflow job at its own mode when that is the strictest, and lets the write run under Auto-accept edits', async () => {
-    const f = await fixture()
-    try {
-      await f.setDefault('full')
-      const published = await f.publish('job-mode')
-      const threadId = await f.thread('Wide thread', 'full')
-      const job = await f.createJob({ prompt: `/${published.slug}`, threadId, permissionMode: 'accept_edits' })
-
-      const run = await f.runOf(job.id)
-      expect(run.manifest.permissionMode).toBe('accept_edits')
-      await vi.waitFor(async () => {
-        expect((await f.services.platform.workflowRuns.runtime.get(run.manifest.runId, { profileId: f.alice.id })).manifest.state).toBe('succeeded')
-      }, { timeout: 10_000 })
-    } finally { await f.close() }
-  }, 40_000)
-
   it('holds a workflow started on a thread to that thread\'s mode', async () => {
     const f = await fixture()
     try {

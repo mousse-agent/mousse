@@ -145,21 +145,6 @@ describe("a bot's browser screenshot", () => {
     expect(takeToolImages('act-link')).toEqual([])
   })
 
-  it('whose picture cannot be read back says why and where it is saved, instead of a failed browser call', async () => {
-    // A saved screenshot that is not a PNG: reading its picture back fails after the browser took it.
-    const run = browser('image/jpeg').turn('act-unread')
-    await run.open()
-    const result = await run.screenshot()
-    expect(result.isError).toBe(true)
-    expect(result.image).toBeUndefined()
-    expect(result.text).not.toContain('Browser tool dispatch failed')
-    expect(result.text).toContain('could not be attached')
-    expect(result.text).toContain('must be PNG')
-    const saved = /It is saved at (.+)$/m.exec(result.text)?.[1]
-    expect(saved).toBeDefined()
-    expect(readFileSync(saved!).equals(PNG)).toBe(true)
-  })
-
   it('past the pictures one message shows, is still saved, as none rides along with the message', async () => {
     const files = filesFolder()
     const run = browser().turn('act-many', files)

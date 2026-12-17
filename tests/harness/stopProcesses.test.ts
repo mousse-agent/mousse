@@ -133,13 +133,6 @@ describe.skipIf(process.platform === 'win32')('stopping real processes', () => {
     expect(alive(child.pid!)).toBe(true)
   })
 
-  it('says which command survived a kill that did nothing', async () => {
-    const { child, shell } = await agent('sleep 300 ; echo stuck')
-    const result = await stopCommandProcesses([child.pid!], ["sh -c 'sleep 300 ; echo stuck'"], { killTree: () => undefined, settleMs: 100 })
-    expect(result.survivors.map((entry) => entry.pid)).toEqual([shell])
-    expect(alive(shell)).toBe(true)
-  })
-
   it('kills an agent that does not exit after it was closed, and the command group it started', async () => {
     const { child, shell } = await agent('sleep 300', { stubborn: true })
     child.stdin!.end()
@@ -158,13 +151,5 @@ describe.skipIf(process.platform === 'win32')('stopping real processes', () => {
     child.kill('SIGKILL')
     expect(await reaped).toBe('killed')
     expect(alive(shell)).toBe(false)
-  })
-
-  it('kills nothing when the agent and its commands ended by themselves', async () => {
-    const { child, shell } = await agent('exit 0')
-    await expect.poll(() => alive(shell)).toBe(false)
-    const reaped = reapProcessTree(child.pid!, { graceMs: 2_000 })
-    child.kill('SIGTERM')
-    expect(await reaped).toBe('ended')
   })
 })

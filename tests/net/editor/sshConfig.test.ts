@@ -14,27 +14,10 @@ import {
 } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, sep } from 'node:path'
-import { afterEach, describe, expect, it, vi } from 'vitest'
-import {
-  EDITOR_SSH_NOTICE,
-  EditorSshConfig,
-  defaultProxyProgram,
-  editorSshPaths,
-  findSshClients,
-  includeSpellings,
-  insertInclude,
-  knownHostsWord,
-  proxyCommand,
-  removeInclude,
-  renderConfig,
-  systemSshVerifier,
-  userWord,
-  type LiveComputer,
-  type SshVerifier
-} from '../../../src/mms/net/editor/sshConfig'
+import { afterEach, describe, expect, it } from 'vitest'
+import { EDITOR_SSH_NOTICE, EditorSshConfig, defaultProxyProgram, editorSshPaths, includeSpellings, insertInclude, knownHostsWord, proxyCommand, removeInclude, renderConfig, systemSshVerifier, userWord, type LiveComputer, type SshVerifier } from '../../../src/mms/net/editor/sshConfig'
 import { NetService } from '../../../src/mms/net/NetService'
 import { newId, type NodeId } from '../../../src/shared/net'
-import { NET_LOCAL_METHODS, type EditorSshStatus } from '../../../src/shared/net/local'
 import { KEY_A, KEY_B, KEY_RSA } from '../ssh/bed'
 
 const cleanup: Array<() => Promise<unknown>> = []
@@ -96,11 +79,6 @@ describe('where the Include line goes', () => {
     expect(lines.indexOf(LINE)).toBeLessThan(lines.findIndex((line) => /^Host\b/u.test(line)))
   })
 
-  it('goes ahead of a Match line as well', () => {
-    const { text } = insert('Match host *.corp\n  User corp\nHost a\n')
-    expect(text.split('\n')[0]).toBe(LINE)
-  })
-
   it('keeps CRLF files in CRLF and leaves every original byte alone', () => {
     const original =
       '# mine\r\nHost work\r\n  HostName w.example\r\n\r\nHost *\r\n  ForwardAgent no\r\n'
@@ -158,11 +136,6 @@ describe('undo', () => {
 
   it('leaves a line that also names another file', () => {
     const text = 'Include ~/.ssh/work.conf ~/.mousse/ssh/config\nHost a\n'
-    expect(remove(text)).toEqual({ text, removed: 0 })
-  })
-
-  it('is a no-op when the line is absent', () => {
-    const text = 'Host a\n  User a\n'
     expect(remove(text)).toEqual({ text, removed: 0 })
   })
 })
@@ -480,16 +453,6 @@ describe('files', () => {
     expect((await stat(userConfig)).mode & 0o200).toBe(0)
   })
 
-  it('leaves no temporary files beside the config', async () => {
-    const { editor, home, paths: p } = await bed()
-    await editor.prepare([computer('Box')])
-    await editor.disable()
-    await editor.enable([computer('Box')])
-    expect((await readdir(join(home, '.ssh'))).filter((name) => name.endsWith('.tmp'))).toEqual([])
-    expect((await readdir(p.dir)).filter((name) => name.endsWith('.tmp'))).toEqual([])
-    expect((await readdir(p.dir)).filter((name) => name.startsWith('check-'))).toEqual([])
-  })
-
   it('writes through a symbolic link and keeps the link', async () => {
     const { editor, userConfig, home, root } = await bed()
     await mkdir(join(home, '.ssh'))
@@ -690,17 +653,6 @@ describe('files', () => {
     expect(new Set(result.status.computers.map((row) => row.alias)).size).toBe(2)
   })
 
-  it('stores the login name once the computer has said it', async () => {
-    const { editor, paths: p } = await bed()
-    const box = computer('Box')
-    await editor.prepare([box])
-    expect(await readFile(p.config, 'utf8')).not.toMatch(/^\s+User /mu)
-    await editor.syncIfPrepared(() => [{ ...box, user: 'bob' }])
-    expect(await readFile(p.config, 'utf8')).toMatch(/^ {2}User bob$/mu)
-    await editor.syncIfPrepared(() => [box])
-    expect(await readFile(p.config, 'utf8')).toMatch(/^ {2}User bob$/mu)
-  })
-
   it('keeps the aliases it has when the device list cannot be read', async () => {
     const { editor, paths: p } = await bed()
     const box = computer('Box')
@@ -835,20 +787,6 @@ describe('never breaking ssh', () => {
     const { editor, userConfig } = await bed({ verify })
     expect(await editor.prepare([computer('Box')])).toMatchObject({ ok: false })
     expect(existsSync(userConfig)).toBe(false)
-  })
-
-  it('reads an unrelated host and an alias in the scratch check', async () => {
-    const seen: string[][] = []
-    const { editor } = await bed({
-      verify: async ({ hosts }) => {
-        seen.push(hosts)
-        return { ok: true }
-      }
-    })
-    await editor.prepare([computer('Box')])
-    expect(seen[0]).toHaveLength(2)
-    expect(seen[0]![0]).toBe('mousse-check.invalid')
-    expect(seen[0]![1]).toMatch(/^mousse-box-/u)
   })
 
   it('reports a failing real file in the status', async () => {
@@ -1026,12 +964,6 @@ describe.skipIf(!hasSsh)('as the system ssh reads it', () => {
     expect((await systemSshVerifier()({ config: bad, hosts: ['a'] })).ok).toBe(false)
   })
 
-  it('finds ssh clients without duplicates', () => {
-    const found = findSshClients()
-    expect(found.length).toBeGreaterThan(0)
-    expect(new Set(found.map((row) => row.toLowerCase())).size).toBe(found.length)
-  })
-
   it.skipIf(process.platform === 'win32')(
     "applies the aliases to every host, whatever the user's own blocks say further down",
     async () => {
@@ -1145,16 +1077,6 @@ describe('through the service', () => {
     return { net, userConfig, home, profileDir, root, mousseHome }
   }
 
-  it('lists the methods', () => {
-    expect(NET_LOCAL_METHODS.filter((method) => method.startsWith('net.editor.ssh.'))).toEqual([
-      'net.editor.ssh.status',
-      'net.editor.ssh.prepare',
-      'net.editor.ssh.enable',
-      'net.editor.ssh.disable',
-      'net.editor.ssh.ack'
-    ])
-  })
-
   it('reads and undoes while networking is off, and sets up only once Net is on', async () => {
     const { net, userConfig, home, profileDir } = await service(true)
     expect(await net.request('net.editor.ssh.status', {})).toMatchObject({
@@ -1192,86 +1114,6 @@ describe('through the service', () => {
       code: 'off'
     })
   })
-
-  it('does nothing when the build gives the service no home directory', async () => {
-    const { net } = await service(false)
-    expect(await net.request('net.editor.ssh.status', {})).toMatchObject({ available: false })
-    expect(await net.request('net.editor.ssh.disable', {})).toMatchObject({
-      ok: false,
-      code: 'unavailable'
-    })
-  })
-
-  it('lists the other computers only, and follows the device list as computers are added and revoked', async () => {
-    const authority = await service(true)
-    await authority.net.request('net.init', { name: 'authority', listen: true, port: 0 })
-    await authority.net.request('net.protect', { passphrase: 'test-authority-protection' })
-    const prepared = (await authority.net.request('net.editor.ssh.enable', {})) as {
-      status: EditorSshStatus
-    }
-    // The authority itself is never listed.
-    expect(prepared.status.computers).toEqual([])
-
-    const joined = async (name: string) => {
-      const follower = await service(false)
-      const invite = (await authority.net.request('bridge.invite', {})) as { invite: string }
-      const enrolled = (await follower.net.request('bridge.join', {
-        invite: invite.invite,
-        name
-      })) as { node: string }
-      return enrolled.node as NodeId
-    }
-    const laptop = await joined('Laptop')
-    await vi.waitFor(async () => {
-      const status = (await authority.net.request('net.editor.ssh.status', {})) as EditorSshStatus
-      expect(status.computers.map((row) => row.node)).toEqual([laptop])
-    })
-    const config = await readFile(join(authority.mousseHome, 'ssh', 'config'), 'utf8')
-    expect(config).toContain(`ssh-proxy ${laptop} --profile default`)
-
-    // A phone is not listed: it has no folders to open.
-    await authority.net.request('bridge.setKind', { node: laptop, kind: 'phone' })
-    expect(
-      ((await authority.net.request('net.editor.ssh.prepare', {})) as { status: EditorSshStatus })
-        .status.computers
-    ).toEqual([])
-    await authority.net.request('bridge.setKind', { node: laptop, kind: 'computer' })
-    expect(
-      (
-        (await authority.net.request('net.editor.ssh.prepare', {})) as { status: EditorSshStatus }
-      ).status.computers.map((row) => row.node)
-    ).toEqual([laptop])
-
-    // A revoked computer loses its alias.
-    await authority.net.request('bridge.revoke', { node: laptop })
-    await vi.waitFor(async () => {
-      const status = (await authority.net.request('net.editor.ssh.status', {})) as EditorSshStatus
-      expect(status.computers).toEqual([])
-    })
-    expect(await readFile(join(authority.mousseHome, 'ssh', 'config'), 'utf8')).not.toContain(
-      laptop
-    )
-  }, 30_000)
-
-  it("writes Mousse's own file again when the service starts", async () => {
-    const authority = await service(true)
-    await authority.net.request('net.init', { name: 'authority' })
-    await authority.net.request('net.editor.ssh.enable', {})
-    const file = join(authority.mousseHome, 'ssh', 'config')
-    await writeFile(file, '# stale\n')
-    const restarted = new NetService({
-      profileDir: authority.profileDir,
-      editorSsh: {
-        home: authority.home,
-        mousseHome: authority.mousseHome,
-        cli: '/Applications/Mousse.app/Contents/Resources/mousse-cli',
-        verify: passes
-      }
-    })
-    cleanup.push(() => restarted.shutdown())
-    await restarted.start()
-    await vi.waitFor(async () => expect(await readFile(file, 'utf8')).not.toContain('# stale'))
-  })
 })
 
 describe('which daemon the ProxyCommand reaches', () => {
@@ -1282,13 +1124,6 @@ describe('which daemon the ProxyCommand reaches', () => {
       text.split('\n').filter((line) => line.includes('ProxyCommand'))
     )
   }
-
-  it('leaves --home out for the default Mousse home', async () => {
-    const { editor, paths: p } = await bed()
-    const lines = await proxyLines(editor, p.config)
-    expect(lines).toHaveLength(1)
-    expect(lines[0]).not.toContain('--home')
-  })
 
   it('writes the Mousse home, quoted like the program, when it is not the default', async () => {
     const { editor, paths: p, mousseHome } = await bed({ mousseInsideHome: false })

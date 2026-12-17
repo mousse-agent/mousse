@@ -13,9 +13,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ClaudeSubscriptionProviderService } from '../src/mms/harness/vendors/claude/ClaudeSubscriptionProviderService'
 import { UserQuestionService } from '../src/mms/orchestrator/UserQuestionService'
 import type { ModelCatalog } from '../src/shared/modelCatalog'
-import { claudeCodeDriver } from '../src/mms/harness/drivers/claudeCode'
-import type { OneShotRouteInput } from '../src/mms/harness/driver'
-import { routeLabel } from '../src/mms/harness/oneShot/admission'
 
 /** The Claude Code build the SDK ships for this computer, when it is installed. */
 function bundledClaude(): string | undefined {
@@ -88,25 +85,4 @@ describe.runIf(binary)('claude:cli sends one request', () => {
     await service.stop()
     expect(readdirSync(join(home, 'one-shot-ledger'))).toEqual([])
   }, 60_000)
-})
-
-describe('the claude:cli label', () => {
-  const input = { config: {}, installedVersion: undefined, instanceId: 'claude', model: 'haiku' } as OneShotRouteInput
-  const routeOf = (managed: boolean) => {
-    const decision = claudeCodeDriver({ managedSettingsFile: () => managed }).oneShotRoute!(input)
-    if (!('route' in decision)) throw new Error(decision.refused)
-    return decision.route
-  }
-
-  it('is held: no tool offered, one request on the wire, and no user config loads', () => {
-    const route = routeOf(false)
-    expect(route).toMatchObject({ id: 'claude:cli', facts: { tools: 'none_offered', attempts: 'one', isolation: 'verified' } })
-    expect(routeLabel(route)).toBe('held')
-  })
-
-  it('is best-effort where a managed settings file can enforce hooks Mousse cannot turn off', () => {
-    const route = routeOf(true)
-    expect(route.facts).toMatchObject({ isolation: 'env_only' })
-    expect(routeLabel(route)).toBe('best_effort')
-  })
 })

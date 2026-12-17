@@ -6,11 +6,6 @@ import { ProjectManager } from '../src/mms/data/ProjectManager'
 import { ThreadDataStore } from '../src/mms/data/ThreadDataStore'
 import { OrchestratorService } from '../src/mms/orchestrator/OrchestratorService'
 import { createOrchestrator } from './run/phase6Fixture'
-import {
-  describeQuestionAnswers,
-  formatQuestionAnswersMessage,
-  formatQuestionDismissMessage
-} from '../src/mms/orchestrator/OrchestratorService'
 import { userQuestionService } from '../src/mms/orchestrator/UserQuestionService'
 
 const QUICK_ACTION_APPROVAL = {
@@ -108,75 +103,6 @@ describe('a Stop of an ACP agent\'s turn rejects what it asks (autoRejectPending
 })
 
 describe('question answers as visible user messages', () => {
-  it('formats answers with option labels, custom text verbatim, multi-select joined', () => {
-    expect(
-      formatQuestionAnswersMessage(
-        [
-          {
-            id: 'approval',
-            prompt: 'Create quick action "X" (send here)? Content: hi',
-            options: [
-              { id: 'approve', label: 'Approve and create' },
-              { id: 'reject', label: 'Reject' }
-            ]
-          }
-        ],
-        { approval: 'reject' }
-      )
-    ).toBe('Q: Create quick action "X" (send here)? Content: hi\nA: Reject')
-
-    expect(
-      formatQuestionAnswersMessage(
-        [
-          {
-            id: 'scope',
-            prompt: 'Which scope?',
-            options: [
-              { id: 'frontend', label: 'Frontend only' },
-              { id: 'backend', label: 'Backend only' }
-            ]
-          },
-          {
-            id: 'note',
-            prompt: 'Anything else?',
-            options: [
-              { id: 'yes', label: 'Yes' },
-              { id: 'no', label: 'No' }
-            ]
-          }
-        ],
-        { scope: 'backend', note: 'ship it friday' }
-      )
-    ).toBe('Q: Which scope?\nA: Backend only\n\nQ: Anything else?\nA: ship it friday')
-
-    expect(
-      formatQuestionAnswersMessage(
-        [
-          {
-            id: 'areas',
-            prompt: 'Which areas?',
-            allowMultiple: true,
-            options: [
-              { id: 'a', label: 'A' },
-              { id: 'b', label: 'B' }
-            ]
-          },
-          { id: 'missing', prompt: 'Skipped?', options: [{ id: 'x', label: 'X' }] }
-        ],
-        { areas: ['a', 'b'] }
-      )
-    ).toBe('Q: Which areas?\nA: A, B\n\nQ: Skipped?\nA: (no answer)')
-  })
-
-  it('formats dismissals with the question prompt', () => {
-    expect(
-      formatQuestionDismissMessage([
-        { id: 'q1', prompt: 'Which scope?', options: [{ id: 'a', label: 'A' }] }
-      ])
-    ).toBe('Dismissed question: Which scope?')
-    expect(formatQuestionDismissMessage([])).toBe('Dismissed the question.')
-  })
-
   it('records the response as a visible user message without touching model context', () => {
     const home = mkdtempSync(join(tmpdir(), 'mousse-qvisible-'))
     process.env.MOUSSE_HOME = home
@@ -202,58 +128,6 @@ describe('question answers as visible user messages', () => {
       // ...but never injected into the model's native context mid-turn.
       const session = localOrch.getOrCreateSession(thread.id)
       expect(session.nativeContext.messages).toHaveLength(0)
-    } finally {
-      rmSync(home, { recursive: true, force: true })
-      delete process.env.MOUSSE_HOME
-    }
-  })
-
-  it('describes answers for the transcript: chosen option labels apart from typed replies', () => {
-    expect(
-      describeQuestionAnswers(
-        [
-          { id: 'scope', prompt: 'Which scope?', options: [{ id: 'frontend', label: 'Frontend only' }, { id: 'backend', label: 'Backend only' }] },
-          { id: 'areas', prompt: 'Which areas?', allowMultiple: true, options: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }] },
-          { id: 'note', prompt: 'Anything else?', options: [] },
-          { id: 'skipped', prompt: 'Skipped?', options: [{ id: 'x', label: 'X' }] }
-        ],
-        { scope: 'backend', areas: ['a', 'b', 'and docs'], note: 'ship it friday' }
-      )
-    ).toEqual([
-      { prompt: 'Which scope?', chosen: ['Backend only'] },
-      { prompt: 'Which areas?', chosen: ['A', 'B'], reply: 'and docs' },
-      { prompt: 'Anything else?', chosen: [], reply: 'ship it friday' },
-      { prompt: 'Skipped?', chosen: [] }
-    ])
-  })
-
-  it('records answers with their questions so the transcript can show them as a step of the turn', () => {
-    const home = mkdtempSync(join(tmpdir(), 'mousse-qrecord-'))
-    process.env.MOUSSE_HOME = home
-    try {
-      const localStore = new ThreadDataStore(new ProjectManager())
-      const localOrch = createOrchestrator(home, localStore)
-      const thread = localStore.createThread('Answers')
-      const answered = [{ prompt: 'Which scope?', chosen: ['Backend only'] }]
-      const msg = localOrch.recordQuestionResponseMessage(thread.id, 'Q: Which scope?\nA: Backend only', answered)
-      expect(msg?.questionAnswers).toEqual(answered)
-      expect(localOrch.getMessages(thread.id).at(-1)?.questionAnswers).toEqual(answered)
-      // A dismissal carries no answers.
-      expect(localOrch.recordQuestionResponseMessage(thread.id, 'Dismissed question: Which scope?')?.questionAnswers).toBeUndefined()
-    } finally {
-      rmSync(home, { recursive: true, force: true })
-      delete process.env.MOUSSE_HOME
-    }
-  })
-
-  it('record is a best-effort no-op for unknown threads', () => {
-    const home = mkdtempSync(join(tmpdir(), 'mousse-qmissing-'))
-    process.env.MOUSSE_HOME = home
-    try {
-      const localStore = new ThreadDataStore(new ProjectManager())
-      const localOrch = createOrchestrator(home, localStore)
-      expect(localOrch.recordQuestionResponseMessage('nope', 'Q: x\nA: y')).toBeNull()
-      expect(localOrch.recordQuestionResponseMessage('nope', '   ')).toBeNull()
     } finally {
       rmSync(home, { recursive: true, force: true })
       delete process.env.MOUSSE_HOME

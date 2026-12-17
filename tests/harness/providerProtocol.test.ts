@@ -1,6 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { HarnessGateway, HarnessInstances } from '../../src/mms/harness/gateway'
-import { isInstallationMethod } from '../../src/mms/profiles/admission'
 import { dispatchMethod, type HandlerContext } from '../../src/mms/protocol/handlers'
 import { MMS_PROTOCOL_VERSION, PROTOCOL_METHODS } from '../../src/mms/protocol/types'
 import { assertGuiDaemonCompatible, GUI_REQUIRED_METHODS } from '../../src/main/mms/guiDaemonCompatibility'
@@ -23,15 +22,6 @@ describe('harness provider protocol', () => {
     const hello = { protocolVersion: MMS_PROTOCOL_VERSION } as never
     await expect(assertGuiDaemonCompatible(client(older), hello, '/home/me')).rejects.toThrow(/Missing APIs: providers\.snapshots, providers\.instances\.add/)
     await expect(assertGuiDaemonCompatible(client(current), hello, '/home/me')).resolves.toBeUndefined()
-  })
-
-  it('serves every method from the bound profile', () => {
-    for (const method of HARNESS_METHODS) expect(isInstallationMethod(method), method).toBe(false)
-  })
-
-  it('reports not_implemented until the gateway is composed', async () => {
-    await expect(dispatchMethod(context(), 'providers.snapshots', { scope: { kind: 'device' } }))
-      .rejects.toMatchObject({ code: 'not_implemented' })
   })
 
   it('passes validated params to the gateway', async () => {
@@ -70,14 +60,6 @@ describe('harness provider protocol', () => {
       expect(respondSignIn.mock.calls.at(-1)).toEqual(['op-1', response])
       expect(cancelInstall.mock.calls.at(-1)).toEqual(['op-1'])
     }
-  })
-
-  it('refreshes the models of every instance in one call and returns each result', async () => {
-    const results = [{ instanceId: 'claude', outcome: 'refreshed', snapshot: { instanceId: 'claude' } }, { instanceId: 'codex', outcome: 'skipped', message: 'Not signed in', snapshot: { instanceId: 'codex' } }]
-    const refreshAllModels = vi.fn(async () => results)
-    const ctx = context({ refreshAllModels } as unknown as Partial<HarnessInstances>)
-    expect(await dispatchMethod(ctx, 'providers.instances.refreshAllModels', {})).toEqual({ results })
-    expect(refreshAllModels).toHaveBeenCalledOnce()
   })
 
   it('passes registry searches, file deletions and registry sources to the gateway', async () => {

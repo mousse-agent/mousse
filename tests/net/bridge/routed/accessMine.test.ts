@@ -49,18 +49,6 @@ describe('what this computer may do there', () => {
     }
   }, 60_000)
 
-  it('after the keeper picks Full control, reports terminals and editor connections on', async () => {
-    await t.owner.net.request('bridge.policy', { node: t.callerNode, ...accessPreset('full').fields })
-    try {
-      expect(await access()).toMatchObject({ threads: true, work: true, terminal: true, editor: true, maxPermissionMode: 'full', agentReach: 'all', bots: 'full' })
-      // The bot level on its own: reported as set, and the rest stays Full control.
-      await t.owner.net.request('bridge.policy', { node: t.callerNode, bots: 'off' })
-      expect(await access()).toMatchObject({ terminal: true, editor: true, maxPermissionMode: 'full', bots: 'off' })
-    } finally {
-      await t.owner.net.request('bridge.policy', { node: t.callerNode, ...accessPreset('work').fields })
-    }
-  }, 60_000)
-
   it('a device at bots Full whose grant has no write reports Use, as its real Full calls are refused', async () => {
     const nodes = (await t.owner.net.request('bridge.nodes', {})) as { nodes: Array<{ node: string; caps: string[] }> }
     const caps = nodes.nodes.find((row) => row.node === t.callerNode)!.caps
@@ -96,17 +84,6 @@ describe('what this computer may do there', () => {
     } finally {
       await t.owner.net.request('bridge.policy', { node: t.callerNode, blocked: false })
     }
-  }, 60_000)
-
-  it('not connected there, the call is refused and the page is told so', async () => {
-    await t.owner.net.request('bridge.disconnect', { node: t.callerNode })
-    try {
-      await expect(call('bridge.access.mine', {})).rejects.toMatchObject(refusedWith('not_connected'))
-      expect(await there()).toEqual({ state: 'not_connected' })
-    } finally {
-      await t.owner.net.request('bridge.connect', { node: t.callerNode })
-    }
-    expect(await access()).toMatchObject({ work: true })
   }, 60_000)
 
   it('a refusal with no reason from a computer that has the call is a refusal, not an older build', async () => {

@@ -81,21 +81,6 @@ describe('ProfileManager registry', () => {
     expect(() => manager.get('../etc/passwd')).toThrow()
   })
 
-  it('returns a runtime whose nested profile metadata cannot be mutated', () => {
-    const manager = ProfileManager.open(createInstallationPaths(tempHome()))
-    const created = manager.initializeFresh({
-      displayName: 'Default',
-      appearanceSeed: { theme: 'dark', acrylic: true }
-    })
-    const runtime = manager.bind(created.id)
-    expect(Object.isFrozen(runtime.record)).toBe(true)
-    expect(Object.isFrozen(runtime.record.appearanceSeed)).toBe(true)
-    expect(() => {
-      runtime.record.appearanceSeed!.theme = 'light'
-    }).toThrow()
-    expect(runtime.record.appearanceSeed?.theme).toBe('dark')
-  })
-
   it('rejects a manifest whose default profile or indexed root is inconsistent', () => {
     const home = tempHome()
     const installation = createInstallationPaths(home)

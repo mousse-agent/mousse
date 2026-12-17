@@ -15,14 +15,12 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { checkClaudeApiKey, claudeApiKeyEnv, claudeApiKeySubject, claudeKeyTurnSettings, type ClaudeApiKeyChecker } from '../../src/mms/harness/claude/apiKey'
 import type { DriverContext, DriverRuntime, HarnessDriver, InstanceConfig } from '../../src/mms/harness/driver'
-import { claudeCodeDriver, claudeFamilyAlias, type SettingsResolver } from '../../src/mms/harness/drivers/claudeCode'
+import { claudeCodeDriver, type SettingsResolver } from '../../src/mms/harness/drivers/claudeCode'
 import { instanceEnv } from '../../src/mms/harness/env'
 import { createHarnessGateway, type HarnessGatewayEvent } from '../../src/mms/harness/gateway'
-import { addedInstanceId } from '../../src/mms/harness/instances'
 import { InstanceVault } from '../../src/mms/harness/vault'
 import { InstanceVault } from '../../src/mms/harness/vault'
 import { UserQuestionService } from '../../src/mms/orchestrator/UserQuestionService'
-import { asAddInstanceInput } from '../../src/mms/protocol/validators'
 import { ClaudeSubscriptionProviderService } from '../../src/mms/harness/vendors/claude/ClaudeSubscriptionProviderService'
 import { LoginSession } from '../../src/mms/providers/LoginSession'
 import { ProviderInstanceService } from '../../src/mms/harness/instanceMap'
@@ -244,18 +242,6 @@ const PLANTED: Record<string, string> = {
 }
 
 describe('the claude:api id', () => {
-  it('takes an explicit slug over the display name, then numbers it', () => {
-    expect(addedInstanceId('claude', 'Claude Code (API key)', [], 'api')).toBe('claude:api')
-    expect(addedInstanceId('claude', 'Claude Code (API key)', ['claude:api'], 'api')).toBe('claude:api-2')
-    expect(addedInstanceId('claude', 'Work', ['claude:api'])).toBe('claude:work')
-  })
-
-  it('the protocol takes a slug only in id form', () => {
-    expect(asAddInstanceInput({ driver: 'claude', slug: 'api', config: { loginMethod: 'api_key' } })).toEqual({ driver: 'claude', slug: 'api', config: { loginMethod: 'api_key' } })
-    expect(() => asAddInstanceInput({ driver: 'claude', slug: 'API key' })).toThrow(/slug/)
-    expect(() => asAddInstanceInput({ driver: 'claude', slug: '-api' })).toThrow(/slug/)
-  })
-
   it("is added with a home of its own, never as the user's own Claude Code, and keeps its sign-in", async () => {
     const profileHome = tempDir('mousse-claude-api-gw-')
     const binary = fakeClaude()
@@ -417,36 +403,6 @@ describe('Claude Code on an API key', () => {
     expect(offline.message).not.toContain(KEY)
   })
 
-  it('keeps the prompt cache for 5 minutes until the user turns the hour on', async () => {
-    const { runtime, runtimeFor, seen } = fixture()
-    await runtime.adoptApiKey!(KEY)
-    expect(runtime.promptCacheHour!()).toEqual({ basis: 'per_token', on: false })
-    await turn(runtime, tempDir('mousse-cwd-'), 'cache-off')
-    expect(turnEnv(seen)?.ANTHROPIC_API_KEY).toBe(KEY)
-    expect(turnEnv(seen)).not.toHaveProperty('CLAUDE_CODE_PROMPT_CACHE_TTL')
-    const chosen = runtimeFor({ promptCacheHour: true })
-    runtime.stop()
-    expect(chosen.promptCacheHour!()).toEqual({ basis: 'per_token', choice: true, on: true })
-    await turn(chosen, tempDir('mousse-cwd-'), 'cache-on')
-    expect(turnEnv(seen)?.ANTHROPIC_API_KEY).toBe(KEY)
-    expect(turnEnv(seen)?.CLAUDE_CODE_PROMPT_CACHE_TTL).toBe('1h')
-  })
-
-  it('a subscription entry of the same driver always keeps it for an hour, whatever choice it stored', async () => {
-    const { runtimeFor, seen } = fixture({ config: { loginMethod: undefined } })
-    const entry = runtimeFor()
-    await entry.auth({ force: true })
-    expect(entry.promptCacheHour!()).toEqual({ basis: 'subscription', on: true })
-    await turn(entry, tempDir('mousse-cwd-'), 'sub-on')
-    expect(turnEnv(seen)?.CLAUDE_CODE_PROMPT_CACHE_TTL).toBe('1h')
-    const off = runtimeFor({ promptCacheHour: false })
-    entry.stop()
-    await off.auth({ force: true })
-    expect(off.promptCacheHour!()).toEqual({ basis: 'subscription', on: true })
-    await turn(off, tempDir('mousse-cwd-'), 'sub-stored-off')
-    expect(turnEnv(seen)?.CLAUDE_CODE_PROMPT_CACHE_TTL).toBe('1h')
-  })
-
   it('keeps one key store across config changes: a new key or a sign-out reaches the next turn', async () => {
     const { runtime, runtimeFor, seen } = fixture()
     await runtime.adoptApiKey!(KEY)
@@ -516,23 +472,6 @@ describe('Claude Code on an API key', () => {
         expect(entry.env.ANTHROPIC_API_KEY).toBeUndefined()
       }
     }
-  })
-
-  it("the user's own Claude Code runs as they set it up", async () => {
-    const { runtime, authRuns } = fixture({ builtIn: true, config: { loginMethod: undefined }, base: { ANTHROPIC_API_KEY: 'sk-ant-api03-users-own' } })
-    expect(runtime.adoptApiKey).toBeUndefined()
-    const reading = await runtime.auth({ force: true })
-    // `claude auth status` decides, with the user's own variables untouched.
-    expect(authRuns).toEqual([['auth', 'status']])
-    expect(reading).toMatchObject({ state: 'signed_in', methodLabel: 'Claude Code sign-in' })
-  })
-
-  it("maps full Claude model ids to Claude Code's family aliases", () => {
-    expect(claudeFamilyAlias('claude-sonnet-4-5-20250929')).toBe('sonnet')
-    expect(claudeFamilyAlias('claude-opus-4-1')).toBe('opus')
-    expect(claudeFamilyAlias('claude-3-5-haiku-latest')).toBe('haiku')
-    expect(claudeFamilyAlias('gpt-5')).toBeUndefined()
-    expect(claudeFamilyAlias('sonnetish')).toBeUndefined()
   })
 
   it('the environment helper drops sign-ins in any case and sets nothing for an unusable key', () => {

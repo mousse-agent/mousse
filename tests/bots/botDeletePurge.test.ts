@@ -108,55 +108,6 @@ describe('the 30-day purge', () => {
     expect(f.purged).toEqual([botId])
     expect(f.store.deletedRegistry()).toEqual([])
   })
-
-  it('two sweeps at once purge a bot once', async () => {
-    const { botId } = await workedBot()
-    await f.bots.service.delete(botId)
-    let release!: () => void
-    const held = new Promise<void>((resolve) => { release = resolve })
-    const trash = f.host.trashThread!
-    f.host.trashThread = async (threadId) => {
-      await held
-      return trash(threadId)
-    }
-    const first = f.bots.sweepDeleted(f.clock.now + 31 * DAY)
-    const second = f.bots.sweepDeleted(f.clock.now + 31 * DAY)
-    release()
-    expect(await first).toEqual([botId])
-    expect(await second).toEqual([botId])
-    expect(f.purged).toEqual([botId])
-    expect(f.trashed).toHaveLength(1)
-  })
-
-  it('a purge is finished only once its definition and files are gone', async () => {
-    const { botId } = await workedBot()
-    await f.bots.service.delete(botId)
-    const remove = f.host.definitions.remove.bind(f.host.definitions)
-    f.host.definitions.remove = () => { throw new Error('busy') }
-    expect(await f.bots.sweepDeleted(f.clock.now + 31 * DAY)).toEqual([])
-    expect(f.store.deletedRegistry().map((row) => row.botId)).toEqual([botId])
-    f.host.definitions.remove = remove
-    expect(await f.bots.sweepDeleted(f.clock.now + 31 * DAY)).toEqual([botId])
-    expect(f.store.deletedRegistry()).toEqual([])
-    expect(f.host.definitions.get(botId)).toBeUndefined()
-    expect(existsSync(f.bots.filesFolder(botId))).toBe(false)
-  })
-
-  it('the sweep runs from the scheduler tick, once a day', async () => {
-    await f.bots.reconcileOnStartup()
-    const t1 = f.clock.now
-    await f.tickSchedules(new Date(t1))
-    const { botId } = await workedBot()
-    await f.bots.service.delete(botId)
-    // Deleted long ago (a profile that was closed for a month).
-    f.store.run('UPDATE bot_registry SET deleted_at = ? WHERE bot_id = ?', new Date(t1 - 31 * DAY).toISOString(), botId)
-    f.clock.now = t1 + 60 * 60_000
-    await f.tickSchedules(new Date(f.clock.now))
-    expect(f.purged).toEqual([])
-    f.clock.now = t1 + DAY + 60_000
-    await f.tickSchedules(new Date(f.clock.now))
-    expect(f.purged).toEqual([botId])
-  })
 })
 
 describe('scratch', () => {

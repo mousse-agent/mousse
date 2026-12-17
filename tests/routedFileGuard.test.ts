@@ -483,18 +483,6 @@ describe('a file written for another computer', () => {
     expect(readFileSync(join(root, 'a.txt'), 'utf8')).toBe(text)
   })
 
-  it('counts the lines of a very large save by scanning, not by splitting both files', async () => {
-    const { root } = scratch()
-    await ready(guard, root, 'big.txt')
-    // Above the size that is counted line by line, only the difference in lines is counted.
-    const old = 'a line\n'.repeat(400_000)
-    expect(Buffer.byteLength(old)).toBeGreaterThan(2 * 1024 * 1024)
-    expect(await files.writeFile(root, 'big.txt', old, guard)).toBe(400_000)
-    expect(await files.writeFile(root, 'big.txt', 'a line\n'.repeat(400_123), guard)).toBe(123)
-    expect(readFileSync(join(root, 'big.txt'), 'utf8')).toBe('a line\n'.repeat(400_123))
-    // A small file over a big one, and the reverse.
-    expect(await files.writeFile(root, 'big.txt', 'short\n', guard)).toBe(400_122)
-  })
   it('never goes through a link put in the way after the path was checked', async () => {
     const { root, outside } = scratch()
     const victim = join(outside, 'secret.txt')

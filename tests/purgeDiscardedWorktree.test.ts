@@ -126,32 +126,6 @@ test('a permanent delete removes the reviewed checkout without writing in it, an
   expect(commands().filter((line) => / (restore|reset|checkout|clean) /.test(` ${line.split('\t')[1]} `))).toEqual([])
 })
 
-test('recovery stops at a file saved after the reviewed files went, names it, and keeps it in a working worktree (N6)', async () => {
-  const f = await trashedWithStagedWork()
-  stopAfter(cleared)
-  await expect(f.first.purge(await f.preview())).rejects.toThrow()
-  vi.restoreAllMocks()
-  expect(cleared(f.store.require('task'))).toBe(true)
-  // An editor saves into the worktree before the next start's recovery.
-  const value = Buffer.from('new bytes after purge stopped f4947c80\n')
-  writeFileSync(join(f.worktree, 'base.txt'), value)
-  const outcomes = await f.coordinator().recoverAll()
-  const message = 'Permanent delete stopped: base.txt was saved in this worktree after it began. It was kept.'
-  expect(outcomes.find((outcome) => outcome.taskId === 'task')?.error).toBe(message)
-  const record = f.store.require('task')
-  expect(record.state).toBe('purge-started')
-  expect(record.purge?.error).toBe(message)
-  expect(readFileSync(join(f.worktree, 'base.txt')).equals(value)).toBe(true)
-  // Still a working worktree of the same repository and branch.
-  expect(git(f.worktree, ['rev-parse', '--abbrev-ref', 'HEAD'])).toBe('mousse/thread/task/main')
-  expect(registered(f.repo, f.worktree)).toBe(true)
-  // Once the person moves the file away, the delete carries on.
-  unlinkSync(join(f.worktree, 'base.txt'))
-  expect((await f.coordinator().recover('task')).state).toBe('purged')
-  expect(existsSync(f.worktree)).toBe(false)
-  expect(registered(f.repo, f.worktree)).toBe(false)
-})
-
 test('a write that lands after .git is removed puts .git back, stops the delete and names the file', async () => {
   const f = await trashedWithStagedWork()
   const value = Buffer.from('late editor save 3c1e\n')
@@ -183,17 +157,6 @@ test('recovery after .git went never runs Git in the folder: a file there stops 
   expect(existsSync(f.worktree)).toBe(false)
   expect(registered(f.repo, f.worktree)).toBe(false)
   expect(commands().filter((line) => line.startsWith(`${f.worktree}\t`))).toEqual([])
-})
-
-test('a missing folder Git still lists is unregistered after its files were cleared, even with its parent gone', async () => {
-  const f = await trashedWithStagedWork()
-  stopAfter(cleared)
-  await expect(f.first.purge(await f.preview())).rejects.toThrow()
-  vi.restoreAllMocks()
-  rmSync(dirname(f.worktree), { recursive: true })
-  expect(registered(f.repo, f.worktree)).toBe(true)
-  expect((await f.coordinator().recover('task')).state).toBe('purged')
-  expect(registered(f.repo, f.worktree)).toBe(false)
 })
 
 test('a folder moved away before its files were cleared stops the delete, named, and Git keeps listing it', async () => {

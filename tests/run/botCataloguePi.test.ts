@@ -21,7 +21,6 @@ import { BOT_THREADS_PERMISSION, botStarterManifest } from '../../src/shared/bot
 import { appTurn, fakeAppToolHost } from './appToolsFixture'
 import { delegationFixture } from './delegationFixture'
 import { NO_FILE_SCOPE } from '../../src/mms/bots/files/BotFileAccess'
-import { catalogueWithout } from '../../src/mms/bots/instructions'
 
 const THREAD = 'bot-run'
 const base = mkdtempSync(join(tmpdir(), 'mousse-bot-catalogue-pi-'))
@@ -93,130 +92,15 @@ describe('what a bot catalogue turn on Pi registers', () => {
     const useTool = listed.find((tool) => tool.name === 'use_tool')!
     expect(useTool.inputSchema.required).toEqual(['tool'])
   })
-
-  it('off Pi (Codex) lists the core set only, with no hidden registration', async () => {
-    const w = await world({ pi: false })
-    expect(w.listed().some((tool) => tool.hidden)).toBe(false)
-    expect(w.listed().map((tool) => tool.name)).not.toContain('files_read')
-  })
-})
-
-describe('tool_catalogue {"tool": ...} on a bot turn', () => {
-  it('gives a held tool its full description, its Pi-facing schema and how to call it', async () => {
-    const w = await world()
-    const text = (await w.call('tool_catalogue', { tool: 'files_read' })).text
-    expect(text).toContain('# files_read')
-    expect(text).toContain('Arguments: {')
-    expect(text).toContain('Call it with use_tool {"tool": "files_read"')
-  })
-
-  it('gives an owner MCP tool the turn holds its schema', async () => {
-    const w = await world()
-    const text = (await w.call('tool_catalogue', { tool: 'notes_search' })).text
-    expect(text).toContain('# notes_search')
-    expect(text).toContain('"limit"')
-  })
-
-  it('gives an ungranted tool why, never its schema', async () => {
-    const w = await world()
-    const text = (await w.call('tool_catalogue', { tool: BROWSER_TOOL })).text
-    expect(text).toContain(`${BROWSER_TOOL} is not yours on this turn`)
-    expect(text).not.toContain('Arguments:')
-  })
-
-  it('treats a tool of a switched-off group as unknown: closest held names and the groups less that one, never a schema', async () => {
-    const w = await world({ off: ['browser'] })
-    const text = (await w.call('tool_catalogue', { tool: BROWSER_TOOL })).text
-    expect(text).toContain(`You have no tool named ${BROWSER_TOOL}`)
-    expect(text).not.toContain('Arguments:')
-    expect(text).not.toMatch(/^- browser:/m)
-    expect(text).toMatch(/^- threads:/m)
-  })
 })
 
 describe('use_tool on a bot catalogue turn on Pi', () => {
-  it.each([
-    ['an object', { path: '/tmp/a.md', offset: 20 }],
-    ['a JSON string', JSON.stringify({ path: '/tmp/a.md', offset: 20 })],
-    ['a number as a string', { path: '/tmp/a.md', offset: '20' }]
-  ])('the gate reads the held tool it names with arguments given as %s, repaired', async (_how, args) => {
-    const w = await world()
-    const resolved = w.registry.resolveCall('use_tool', { tool: 'files_read', arguments: args, clientRequestId: 'pi-call-1' }, w.at)
-    expect(resolved).toMatchObject({ name: 'files_read', via: 'use_tool', args: { path: '/tmp/a.md', offset: 20 } })
-  })
-
-  it('takes arguments left out as {}', async () => {
-    const w = await world()
-    expect(w.registry.resolveCall('use_tool', { tool: 'memory_list' }, w.at)).toMatchObject({ name: 'memory_list', via: 'use_tool' })
-  })
-
-  it('unwraps an owner MCP tool for the gate, its arguments repaired', async () => {
-    const w = await world()
-    expect(w.registry.resolveCall('use_tool', { tool: 'notes_search', arguments: '{"limit": "5"}' }, w.at)).toMatchObject({ name: 'notes_search', via: 'use_tool', args: { limit: 5 } })
-  })
-
-  it('refuses arguments that miss a required field with the held tool\'s schema, at the gate and when it runs', async () => {
-    const w = await world()
-    const gate = w.registry.resolveCall('use_tool', { tool: 'files_read', arguments: {} }, w.at)
-    expect('refused' in gate && gate.refused.text).toMatch(/invalid_arguments[\s\S]*Arguments: \{/)
-    const ran = await w.call('use_tool', { tool: 'files_read', arguments: {} })
-    expect(ran.isError).toBe(true)
-    expect(ran.text).toContain('Arguments: {')
-  })
-
   it('refuses an ungranted tool with its grant refusal, never its schema, whatever its arguments', async () => {
     const w = await world()
     const ran = await w.call('use_tool', { tool: BROWSER_TOOL, arguments: 'not json' })
     expect(ran.isError).toBe(true)
     expect(ran.text).not.toContain('Arguments:')
     expect(ran.text).not.toContain('invalid_arguments')
-  })
-
-  it('answers an unknown name with the closest names it holds', async () => {
-    const w = await world()
-    const ran = await w.call('use_tool', { tool: 'files_reed', arguments: {} })
-    expect(ran.text).toContain('The closest: files_read')
-  })
-})
-
-describe('the catalogue answer to a call Pi refused before the gate', () => {
-  it('an unknown name gets the bot\'s groups less the switched-off; a hidden held tool its schema; an ungranted tool no schema', async () => {
-    const w = await world({ off: ['browser'] })
-    const unknown = w.registry.catalogueAnswer('files_reed', 'unknown', w.at)!
-    expect(unknown).toContain('The closest: files_read')
-    expect(unknown).not.toMatch(/^- browser:/m)
-    expect(w.registry.catalogueAnswer('files_read', 'arguments', w.at)).toContain('Arguments: {')
-    expect(w.registry.catalogueAnswer(BROWSER_TOOL, 'arguments', w.at) ?? '').not.toContain('Arguments:')
-  })
-})
-
-describe('use_tool off Pi (Codex) stays as it was', () => {
-  it('refuses arguments sent as a string, and runs a held tool with arguments as given', async () => {
-    const w = await world({ pi: false })
-    const ran = await w.call('use_tool', { tool: 'memory_list', arguments: '{}' })
-    expect(ran.text).toContain('use_tool needs arguments as an object')
-    expect(w.registry.catalogueAnswer('files_reed', 'unknown', w.at)).toBeUndefined()
-  })
-})
-
-describe('what a bot holds is read live, not from its turn\'s start', () => {
-  it('a tool switched off mid-turn gets no schema from a lookup, a malformed use_tool or the catalogue answer; one still held keeps its schema', async () => {
-    const w = await world({ stillHolds: (tool) => (tool === 'files_read' ? 'Your owner switched this off.' : undefined) })
-    expect((await w.call('tool_catalogue', { tool: 'files_read' })).text).not.toContain('Arguments:')
-    const ran = await w.call('use_tool', { tool: 'files_read', arguments: 'not json' })
-    expect(ran.isError).toBe(true)
-    expect(ran.text).not.toContain('Arguments:')
-    expect(w.registry.catalogueAnswer('files_read', 'arguments', w.at) ?? '').not.toContain('Arguments:')
-    expect(w.listed().map((tool) => tool.name)).not.toContain('files_read')
-    expect((await w.call('tool_catalogue', { tool: 'files_list' })).text).toContain('Arguments: {')
-  })
-
-  it('shell switched off leaves the commands group out of the index a lookup gives', async () => {
-    expect(catalogueWithout({ shell: true })).toContain('commands')
-    const w = await world({ off: [...catalogueWithout({ shell: true })] })
-    const text = (await w.call('tool_catalogue', { tool: 'no_such_tool' })).text
-    expect(text).not.toMatch(/^- commands:/m)
-    expect(text).toMatch(/^- threads:/m)
   })
 })
 

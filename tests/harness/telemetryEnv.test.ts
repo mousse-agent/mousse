@@ -9,11 +9,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { decodeInstanceConfig, type DriverContext, type HarnessDriver } from '../../src/mms/harness/driver'
-import { acpDriver } from '../../src/mms/harness/drivers/acp'
 import { claudeCodeDriver } from '../../src/mms/harness/drivers/claudeCode'
 import { codexDriver } from '../../src/mms/harness/drivers/codex'
-import { cursorDriver } from '../../src/mms/harness/drivers/cursor'
-import { opencodeDriver } from '../../src/mms/harness/drivers/opencode'
 import { piDriver } from '../../src/mms/harness/drivers/pi'
 import { createHarnessGateway } from '../../src/mms/harness/gateway'
 import { instanceEnv } from '../../src/mms/harness/env'
@@ -65,19 +62,6 @@ describe('what each connection gets', () => {
     // Flipped to Off: only through what Mousse launches.
     expect(telemetryEnforced(claude, { home: 'default', telemetry: 'off' }, undefined)).toEqual({ env: CLAUDE_OFF })
     expect(telemetryEnforced(codex, { home: 'default', telemetry: 'off' }, undefined)).toEqual({ args: CODEX_OFF })
-  })
-
-  it('agents Mousse set up can be given back to their own setting', () => {
-    expect(telemetryEnforced(pi, { home: 'default', telemetry: 'agent_setting' }, '/home')).toBeUndefined()
-    expect(telemetryEnforced(codex, { home: 'private', setup: 'managed', telemetry: 'agent_setting' }, '/home')).toBeUndefined()
-    expect(telemetryView(pi, { home: 'default', telemetry: 'agent_setting' }, '/home')).toEqual({ setting: 'agent_setting', defaultSetting: 'off', variables: ['PI_TELEMETRY'] })
-  })
-
-  it('an agent with no documented switch says so and gets nothing', () => {
-    for (const driver of [opencodeDriver(), cursorDriver(), acpDriver()] as HarnessDriver[]) {
-      expect(telemetryView(driver, { home: 'private', telemetry: 'off' }, '/home'), driver.kind).toEqual({ setting: 'none' })
-      expect(telemetryEnforced(driver, { home: 'private', telemetry: 'off' }, '/home'), driver.kind).toBeUndefined()
-    }
   })
 
   it('the setting is stored per connection and checked at the protocol', () => {

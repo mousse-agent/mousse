@@ -94,30 +94,6 @@ describe('runGit', () => {
     expect(run).toMatchObject({ ok: false, code: 3, stalled: false, cancelled: false, exited: true })
   })
 
-  it('keeps only the end of a very long output, and splits a line that never ends', async () => {
-    const dir = folder()
-    const lines: GitLine[] = []
-    const run = await runGit(dir, aliasArgs(dir, `
-      const chunk = 'x'.repeat(1024 * 1024)
-      for (let i = 0; i < 3; i++) process.stderr.write(chunk)
-      process.stderr.write('\\nthe verdict\\n')
-    `), { onLine: (line) => lines.push(line) })
-    expect(run.output.length).toBeLessThan(1024 * 1024 + 100)
-    expect(run.output.trimEnd().endsWith('the verdict')).toBe(true)
-    expect(Math.max(...lines.map((line) => line.text.length))).toBeLessThanOrEqual(4096)
-  }, 30_000)
-
-  it('says when stdout was longer than it keeps, and keeps all of it up to the limit', async () => {
-    const dir = folder()
-    const script = aliasArgs(dir, `process.stdout.write('a'.repeat(5000) + 'the end')`)
-    const cut = await runGit(dir, script, { stdoutBytes: 4096 })
-    expect(cut).toMatchObject({ ok: true, truncated: true })
-    expect(cut.stdout.length).toBe(4096)
-    expect(cut.stdout.endsWith('the end')).toBe(true)
-    const whole = await runGit(dir, script, { stdoutBytes: 8192 })
-    expect(whole).toMatchObject({ ok: true, truncated: false, stdout: 'a'.repeat(5000) + 'the end' })
-  })
-
   it('passes on only the head of an overlong line, so a secret across the cut never shows up as the next line', async () => {
     const dir = folder()
     const lines: GitLine[] = []

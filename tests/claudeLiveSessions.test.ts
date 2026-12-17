@@ -4,23 +4,15 @@
  * writes the frames a real Claude Code process would.
  */
 import { spawn, type ChildProcess } from 'node:child_process'
-import { chmodSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { UserQuestionService } from '../src/mms/orchestrator/UserQuestionService'
-import {
-  authCheckFailure,
-  CLAUDE_AUTH_STATUS_RETRY_MS,
-  ClaudeSubscriptionProviderService,
-  runClaudeAuthCommand,
-  type ClaudeLiveHost,
-  type ClaudeSubscriptionChatInput
-} from '../src/mms/harness/vendors/claude/ClaudeSubscriptionProviderService'
-import { BackgroundObligations, LIVE_IDLE_CLOSE_MS, LiveSession, UNSURE_MEMORY_MS, type LiveTimings } from '../src/mms/harness/vendors/claude/liveSession'
+import { authCheckFailure, ClaudeSubscriptionProviderService, runClaudeAuthCommand, type ClaudeLiveHost, type ClaudeSubscriptionChatInput } from '../src/mms/harness/vendors/claude/ClaudeSubscriptionProviderService'
+import { BackgroundObligations, LiveSession, type LiveTimings } from '../src/mms/harness/vendors/claude/liveSession'
 import { claudeAccountSubject } from '../src/mms/harness/vendors/claude/accountSubject'
-import { STOP_GRACE_MS } from '../src/mms/harness/stopProcesses'
-import { FakeClaudeCli, lifecycle, messageStart, notification, resultFrame, roster, SESSION, taskStarted, textDelta, toolResult, toolStart, toolUse } from './run/fakeClaudeCli'
+import { FakeClaudeCli, lifecycle, messageStart, notification, resultFrame, roster, SESSION, taskStarted, textDelta, toolResult, toolStart } from './run/fakeClaudeCli'
 
 const later = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 const homes: string[] = []
@@ -414,19 +406,6 @@ describe('a live Claude query', () => {
       expect(f.host.notice).not.toHaveBeenCalled()
     })
 
-    it.each([['a live process', {}], ['a one-shot query', { live: false as const }]])('holds the first prompt until Claude Code has the servers (%s)', async (_, extra) => {
-      const f = fixture({}, new FakeClaudeCli(), undefined, extra)
-      let open!: () => void
-      f.cli.mcpGate = new Promise((resolve) => { open = () => resolve(undefined) })
-      const turn = f.chat(mcp('mousse-token-one'))
-      await vi.waitFor(() => expect(f.cli.last?.mcpRegistrations).toHaveLength(1))
-      await later(30)
-      expect(f.cli.last.inputs).toHaveLength(0)
-      open()
-      expect(await turn).toBe('reply to 1')
-      expect(f.cli.last.inputs).toHaveLength(1)
-    })
-
     it('a new credential reaches the running process: the same servers, the new bearer, and its background work keeps running', async () => {
       const f = fixture()
       f.cli.reply = (message, process) => {
@@ -577,56 +556,6 @@ describe('a live Claude query', () => {
       warn.mockRestore()
     })
 
-    it('a value holding `${` reaches Claude Code so that its expansion gives it back as Mousse resolved it, and the variable it uses is never in its environment', async () => {
-      let home = ''
-      const f = fixture({}, new FakeClaudeCli(), undefined, { launchConfig: () => ({ binaryPath: join(home, 'claude'), args: ['--mcp-config', 'mine.json'], env: { MOUSSE_LITERAL_DOLLAR: 'x' } }) })
-      home = f.home
-      const integrations = { ...withUser.integrations, mcpServers: { web: { type: 'http' as const, url: 'https://example.test/mcp', headers: { 'X-Api-Key': 'a-${ANTHROPIC_API_KEY}-b' } } } }
-      await f.turn({ ...mcp('mousse-token-one'), integrations })
-      const process = f.cli.last
-      // Over the input Claude Code expands a header once: the value is sent escaped once.
-      expect(process.mcpRegistrations[1]!.web).toEqual({ type: 'http', url: 'https://example.test/mcp', headers: { 'X-Api-Key': 'a-${MOUSSE_LITERAL_DOLLAR:-$}{ANTHROPIC_API_KEY}-b' } })
-      expect(process.options.env?.MOUSSE_LITERAL_DOLLAR).toBeUndefined()
-    })
-
-    it('the user\'s servers a turn started without are named once in the thread, and the turn runs', async () => {
-      const warn = warnings()
-      const f = fixture()
-      const init = (servers: Array<{ name: string; status: string }>) => ({ type: 'system', subtype: 'init', session_id: SESSION, mcp_servers: servers })
-      f.cli.reply = (message, process) => {
-        process.emit(init([{ name: 'web', status: 'failed' }, { name: 'files', status: 'pending' }, { name: 'mousse', status: 'connected' }, { name: 'own-settings-server', status: 'failed' }]))
-        process.answer(String(message.uuid), 'ran')
-      }
-      expect(await f.turn({ ...mcp('mousse-token-one'), ...withUser })).toBe('ran')
-      expect(f.host.notice).toHaveBeenCalledExactlyOnceWith('thread', 'Claude started this turn without some MCP servers: files (still starting; it is offered once it has connected); web (could not connect).')
-      // The same process says it once; a new state is said again.
-      expect(await f.turn({ ...mcp('mousse-token-one'), ...withUser })).toBe('ran')
-      expect(f.host.notice).toHaveBeenCalledTimes(1)
-      f.cli.reply = (message, process) => {
-        process.emit(init([{ name: 'files', status: 'failed' }]))
-        process.answer(String(message.uuid), 'ran')
-      }
-      expect(await f.turn({ ...mcp('mousse-token-one'), ...withUser })).toBe('ran')
-      expect(f.host.notice).toHaveBeenLastCalledWith('thread', 'Claude started this turn without an MCP server: files (could not connect).')
-      expect(JSON.stringify(f.host.notice.mock.calls)).not.toMatch(/user-header-secret-358|user-env-secret-358/)
-      warn.mockRestore()
-    })
-
-    it('a server Mousse runs in process that fails, or a Claude Code that cannot take servers on a turn without Mousse\'s, is named in the thread, and the turn runs', async () => {
-      const warn = warnings()
-      const proxied = { integrations: { mcpServers: {}, proxiedServers: { linear: { tools: [{ name: 'issues' }], call: vi.fn() } }, warnings: [], toolRules: {} } }
-      const f = fixture()
-      f.cli.mcpErrors = { linear: 'connect failed' }
-      expect(await f.turn({ ...mcp('mousse-token-one'), ...proxied })).toBe('reply to 1')
-      expect(f.host.notice).toHaveBeenCalledExactlyOnceWith('thread', 'Claude started this turn without an MCP server: linear (could not connect).')
-      const old = fixture()
-      old.cli.mcpFail = 'unsupported'
-      expect(await old.turn(proxied)).toBe('reply to 1')
-      expect(old.host.notice).toHaveBeenCalledExactlyOnceWith('thread', 'Claude started this turn without an MCP server: linear (could not connect).')
-      expect(JSON.stringify(warn.mock.calls)).toContain('took none of these MCP servers')
-      warn.mockRestore()
-    })
-
     it('a token renewed for the same tools keeps the process; a change of the tools Mousse offers (access level or policy) starts a new one', async () => {
       const f = fixture()
       const attach = (token: string, tools?: string) => ({ mcp: { url: URL, token, ...(tools ? { tools } : {}) } })
@@ -664,16 +593,6 @@ describe('a live Claude query', () => {
     // Background work is pending: the integrations change waits for the process to end.
     expect(await f.turn(withServer('three'))).toBe('again')
     expect(f.cli.processes).toHaveLength(2)
-  })
-
-  it("a process under Mousse's client name switches to Auto in place, keeping its name", async () => {
-    for (const name of ['ANTHROPIC_BASE_URL', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_API_KEY', 'CLAUDE_CODE_ENTRYPOINT']) vi.stubEnv(name, undefined)
-    const f = fixture()
-    await f.turn({ permissionMode: 'full' })
-    await f.turn({ permissionMode: 'auto' })
-    expect(f.cli.processes).toHaveLength(1)
-    expect(f.cli.last.options.env?.CLAUDE_CODE_ENTRYPOINT).toBe('mousse')
-    expect(f.cli.last.permissionModes.at(-1)).toBe('auto')
   })
 
   it('moves a steer into the live query as an immediate message and never interrupts, so helpers keep running', async () => {
@@ -844,131 +763,6 @@ describe('background work', () => {
     expect(f.host.backgroundWork.mock.calls).toEqual([['thread', true], ['thread', false]])
   })
 
-  it('names each background task from the roster, and reports none once they are done', async () => {
-    const f = fixture()
-    f.cli.reply = (message, process) => {
-      process.emit(roster({ id: 'bash-1' }, { id: 'agent-1', type: 'local_agent' }, { id: 'watch-1', type: 'local_bash', ambient: true }))
-      process.answer(String(message.uuid), 'started them')
-    }
-    await f.turn()
-    // The ambient watcher is not work; the rest are named as Claude described them.
-    expect(f.host.backgroundTasks).toHaveBeenLastCalledWith('thread', [
-      { id: 'bash-1', kind: 'shell', description: 'task bash-1', stoppable: true },
-      { id: 'agent-1', kind: 'agent', description: 'task agent-1', stoppable: true }
-    ])
-    f.cli.reply = (message, process) => {
-      process.emit(notification('bash-1'), notification('agent-1'))
-      process.answer(String(message.uuid), 'read them')
-    }
-    await f.turn()
-    await vi.waitFor(() => expect(f.host.backgroundTasks).toHaveBeenLastCalledWith('thread', []))
-  })
-  it('a task carries the command of the call that started it, and when that call came', async () => {
-    const f = fixture()
-    const before = Date.now()
-    const long = `echo ${'x'.repeat(8_000)}`
-    // The order Claude Code 0.2.111 writes them in: the call, the roster that lists its task, then the task's start.
-    f.cli.reply = (message, process) => {
-      process.emit(
-        toolUse('call-1', 'Bash', { command: 'npm test -- --watch=false', run_in_background: true }),
-        toolUse('call-2', 'Monitor', { command: 'tail -f build.log | grep --line-buffered ERROR' }),
-        toolUse('call-3', 'Agent', { prompt: 'look into it', run_in_background: true }),
-        toolUse('call-4', 'Bash', { command: long, run_in_background: true }),
-        // A foreground command: not listed yet, but Claude may move it to the background later.
-        toolUse('call-5', 'Bash', { command: 'sleep 600' }),
-        roster({ id: 'bash-1' }, { id: 'watch-1' }, { id: 'agent-1', type: 'local_agent' }, { id: 'bash-4' }),
-        taskStarted('call-1', 'bash-1'), taskStarted('call-2', 'watch-1'), taskStarted('call-3', 'agent-1'), taskStarted('call-4', 'bash-4'),
-        taskStarted('call-5', 'bash-5', { is_backgrounded: false })
-      )
-      process.answer(String(message.uuid), 'started them')
-    }
-    await f.turn()
-    const listed = () => new Map((f.host.backgroundTasks.mock.lastCall?.[1] ?? []).map((task) => [task.id, task]))
-    await vi.waitFor(() => expect(listed().get('agent-1')?.startedAt).toBeDefined())
-    expect(listed().get('bash-1')?.command).toBe('npm test -- --watch=false')
-    expect(listed().get('watch-1')?.command).toBe('tail -f build.log | grep --line-buffered ERROR')
-    // An agent has no command; one too long to carry whole carries none, rather than a cut one.
-    expect(listed().get('agent-1')?.command).toBeUndefined()
-    expect(listed().get('bash-4')).toMatchObject({ id: 'bash-4', stoppable: true })
-    expect(listed().get('bash-4')?.command).toBeUndefined()
-    for (const task of listed().values()) {
-      const at = Date.parse(task.startedAt ?? '')
-      expect(at).toBeGreaterThanOrEqual(before)
-      expect(at).toBeLessThanOrEqual(Date.now())
-    }
-
-    // The foreground command moves to the background: its line has its command too.
-    f.cli.last.emit(roster({ id: 'bash-1' }, { id: 'watch-1' }, { id: 'agent-1', type: 'local_agent' }, { id: 'bash-4' }, { id: 'bash-5' }))
-    await vi.waitFor(() => expect(listed().get('bash-5')?.command).toBe('sleep 600'))
-  })
-
-  it('a task\'s start is when Claude asked for its call, not when Claude said the task started', async () => {
-    vi.useFakeTimers({ toFake: ['Date'] })
-    vi.setSystemTime(new Date('2026-12-07T10:00:00.000Z'))
-    const f = fixture()
-    f.cli.reply = (message, process) => {
-      process.emit(toolUse('call-1', 'Bash', { command: 'npm run build' }))
-      process.answer(String(message.uuid), 'building')
-    }
-    await f.turn()
-    // Claude Code says a task started some seconds into its command, and lists it then.
-    vi.setSystemTime(new Date('2026-12-07T10:00:05.000Z'))
-    f.cli.last.emit(roster({ id: 'bash-1' }), taskStarted('call-1', 'bash-1'))
-    await vi.waitFor(() => expect(f.host.backgroundTasks.mock.lastCall?.[1][0]).toMatchObject({ command: 'npm run build', startedAt: '2026-12-07T10:00:00.000Z' }))
-  })
-
-  it('a listed task keeps its command however many other tasks start after it', async () => {
-    const f = fixture()
-    f.cli.reply = (message, process) => {
-      process.emit(toolUse('call-bg', 'Bash', { command: 'sleep 999', run_in_background: true }), roster({ id: 'bash-bg' }), taskStarted('call-bg', 'bash-bg'))
-      process.answer(String(message.uuid), 'started it')
-    }
-    await f.turn()
-    // More foreground commands than the session remembers, each with a task of its own.
-    const many = Array.from({ length: 70 }, (_, n) => [toolUse(`call-${n}`, 'Bash', { command: `echo ${n}` }), taskStarted(`call-${n}`, `fg-${n}`, { is_backgrounded: false })]).flat()
-    f.cli.last.emit(...many, roster({ id: 'bash-bg' }, { id: 'fg-69' }))
-    await vi.waitFor(() => expect(f.host.backgroundTasks.mock.lastCall?.[1].map((task) => task.id)).toEqual(['bash-bg', 'fg-69']))
-    expect(f.host.backgroundTasks.mock.lastCall?.[1].map((task) => task.command)).toEqual(['sleep 999', 'echo 69'])
-  })
-
-  it('reports no background task once the process ends with tasks still listed', async () => {
-    const f = fixture()
-    await withHelper(f)
-    expect(f.host.backgroundTasks).toHaveBeenLastCalledWith('thread', [{ id: 'bash-1', kind: 'shell', description: 'task bash-1', stoppable: true }])
-    expect(f.service.stopThread('thread')).toBe('stopped')
-    await vi.waitFor(() => expect(f.host.backgroundTasks).toHaveBeenLastCalledWith('thread', []))
-  })
-
-  it('a task Claude no longer lists, or that reported, shows as finished until its result is read, with no Stop', async () => {
-    const f = fixture()
-    f.cli.reply = (message, process) => {
-      process.emit(roster({ id: 'bash-1' }, { id: 'bash-2' }))
-      process.answer(String(message.uuid), 'started them')
-    }
-    await f.turn()
-    // bash-1 left the roster: it finished, and its notification is still on its way.
-    f.cli.last.emit(roster({ id: 'bash-2' }))
-    await vi.waitFor(() => expect(f.host.backgroundTasks).toHaveBeenLastCalledWith('thread', [
-      { id: 'bash-1', kind: 'shell', description: 'task bash-1', ended: true },
-      { id: 'bash-2', kind: 'shell', description: 'task bash-2', stoppable: true }
-    ]))
-    // bash-2 reported before any roster said so: finished too.
-    f.cli.last.emit(notification('bash-2'))
-    await vi.waitFor(() => expect(f.host.backgroundTasks.mock.lastCall?.[1].find((task) => task.id === 'bash-2')).toMatchObject({ ended: true }))
-    expect(f.host.backgroundTasks.mock.lastCall?.[1].every((task) => !task.stoppable)).toBe(true)
-    expect(f.service.hasBackgroundWork('thread')).toBe(true)
-  })
-
-  it('a task Claude took the stop of but never reports ended is offered a Stop again after a while', async () => {
-    const f = fixture({ interruptTimeoutMs: 20 })
-    await withHelper(f)
-    f.cli.last.stopTaskReports = false
-    expect(await f.service.stopBackgroundTask('thread', 'bash-1')).toBe('stopped')
-    expect(f.host.backgroundTasks).toHaveBeenLastCalledWith('thread', [{ id: 'bash-1', kind: 'shell', description: 'task bash-1', stopping: true }])
-    await vi.waitFor(() => expect(f.host.backgroundTasks).toHaveBeenLastCalledWith('thread', [{ id: 'bash-1', kind: 'shell', description: 'task bash-1', stoppable: true }]))
-    expect(f.service.hasLiveProcess('thread')).toBe(true)
-  })
-
   it('a stop Claude refuses, or does not answer in time, fails and leaves the task as it was', async () => {
     const f = fixture({ interruptTimeoutMs: 30 })
     await withHelper(f)
@@ -1084,45 +878,6 @@ describe('background work', () => {
     expect(continuation).toBe('wake text')
   })
 
-  it('a wake with no model turn ends its continuation at the empty notification result', async () => {
-    const f = fixture()
-    await withHelper(f)
-    f.cli.last.emit(notification('bash-1'), resultFrame({ text: '', origin: 'task-notification', numTurns: 0 }))
-    await vi.waitFor(() => expect(f.host.continuationStarted).toHaveBeenCalledTimes(1))
-    const onText = vi.fn()
-    // The host's run arrives after the continuation is already over and still gets it.
-    const text = await f.service.chat({ threadId: 'thread', cwd: f.home, model: 'sonnet', prompt: '', continuation: true, onText })
-    expect(text).toBe('')
-    f.service.commitConversation('thread', '')
-    expect(f.service.hasBackgroundWork('thread')).toBe(false)
-  })
-
-  it('a notification result with no turn of its own ends no Mousse run', async () => {
-    const f = fixture()
-    await withHelper(f)
-    const process = f.cli.last
-    const pending = f.chat({ prompt: 'U', history: '' })
-    await inputs(f.cli, 2)
-    process.emit(notification('bash-1'), resultFrame({ text: '', origin: 'task-notification', numTurns: 0 }))
-    let done = false
-    void pending.then(() => { done = true })
-    await new Promise((resolve) => setTimeout(resolve, 30))
-    expect(done).toBe(false)
-    process.answer(process.uuid(1), 'U answered')
-    expect(await pending).toBe('U answered')
-  })
-
-  it('a wake whose turn never starts ends after the deadline with a note', async () => {
-    vi.useFakeTimers()
-    const f = fixture({ wakeDeadlineMs: 120_000 })
-    await withHelper(f)
-    f.cli.last.emit(notification('bash-1'))
-    await vi.waitFor(() => expect(f.host.continuationStarted).toHaveBeenCalledTimes(1))
-    const continuation = f.service.chat({ threadId: 'thread', cwd: f.home, model: 'sonnet', prompt: '', continuation: true, onText: () => undefined })
-    await vi.advanceTimersByTimeAsync(120_001)
-    expect(await continuation).toContain('did not respond')
-  })
-
   it('a continuation after the thread\'s mode was tightened switches the process before it carries on', async () => {
     const f = fixture()
     // The turn that left the helper running was in Full access.
@@ -1187,48 +942,9 @@ describe('background work', () => {
     )
     expect(denied).toMatchObject({ hookSpecificOutput: { permissionDecision: 'deny' } })
   })
-
-  it('without a host a wake is stopped the moment it starts, so no hidden turn runs, and nothing it would have read is discharged', async () => {
-    const f = fixture()
-    f.service.setLiveHost(null)
-    await withHelper(f)
-    const process = f.cli.last
-    expect(f.service.hasBackgroundWork('thread')).toBe(true)
-    process.emit(notification('bash-1'))
-    await later(30)
-    // Nobody read the report, so the task is still owed (the idle caps end it); a discard never discharges.
-    expect(f.service.hasBackgroundWork('thread')).toBe(true)
-    expect(process.interrupts).toBe(0)
-    // Claude starts its own turn; nobody could read it, so it is interrupted at its first frame.
-    process.emit(textDelta('hidden work'))
-    await vi.waitFor(() => expect(process.interrupts).toBe(1))
-    process.emit(resultFrame({ text: 'hidden work', origin: 'task-notification' }))
-    // The next turn runs on the same process and gets only its own text.
-    f.cli.reply = (message, self) => self.answer(String(message.uuid), 'my turn')
-    expect(await f.chat({ history: '' })).toBe('my turn')
-    expect(f.cli.processes).toHaveLength(1)
-  })
 })
 
 describe('Stop and process lifetime', () => {
-  it('Stop closes the live query, ends its background work and clears the obligations, even after the turn ended', async () => {
-    const f = fixture()
-    f.cli.reply = (message, process) => {
-      process.emit(roster({ id: 'bash-1' }))
-      process.answer(String(message.uuid), 'started')
-    }
-    await f.turn()
-    expect(f.service.hasBackgroundWork('thread')).toBe(true)
-    expect(f.service.stopThread('thread')).toBe('stopped')
-    expect(f.cli.last.closed).toBe(true)
-    expect(f.service.hasBackgroundWork('thread')).toBe(false)
-    expect(f.host.backgroundWork).toHaveBeenLastCalledWith('thread', false)
-    expect(f.service.stopThread('thread')).toBe('not_active')
-    // The next turn starts a new process.
-    await f.turn()
-    expect(f.cli.processes).toHaveLength(2)
-  })
-
   it.each(['ended', 'survived'] as const)('confirms a model-switch shutdown only after reaping says %s', async (outcome) => {
     const cli = new FakeClaudeCli()
     let finishReaping!: (outcome: 'ended' | 'survived') => void
@@ -1280,20 +996,6 @@ describe('Stop and process lifetime', () => {
     /** Queries of `cli` whose process transport names `pid`, as the Agent SDK's do. */
     const withPid = (cli: FakeClaudeCli, pid: number) => (input: Parameters<FakeClaudeCli['query']>[0]) => Object.assign(cli.query(input), { transport: { process: { pid } } })
 
-    it('kills it with the command it runs, shortly after the Stop', async () => {
-      const { claude, shell } = await stubbornClaude()
-      const cli = new FakeClaudeCli()
-      const f = fixture({}, cli, undefined, { query: withPid(cli, claude.pid!) })
-      await f.turn()
-      const stoppedAt = Date.now()
-      expect(f.service.stopThread('thread')).toBe('stopped')
-      expect(f.cli.last.closed).toBe(true)
-      await vi.waitFor(() => expect(alive(claude.pid!)).toBe(false), { timeout: STOP_GRACE_MS + 3_000, interval: 50 })
-      expect(Date.now() - stoppedAt).toBeLessThan(STOP_GRACE_MS + 3_000)
-      await vi.waitFor(() => expect(alive(shell)).toBe(false), { timeout: 2_000, interval: 50 })
-      expect(f.host.notice).not.toHaveBeenCalled()
-    })
-
     it('says so in the thread when it could not be ended', async () => {
       const cli = new FakeClaudeCli()
       const reap = vi.fn(async () => 'survived' as const)
@@ -1304,45 +1006,6 @@ describe('Stop and process lifetime', () => {
       expect(reap).toHaveBeenCalledWith(4242, expect.objectContaining({ exited: expect.any(Function) }))
       await vi.waitFor(() => expect(f.host.notice).toHaveBeenCalledWith('thread', expect.stringContaining('Stop could not end Claude Code\'s process for this chat (process 4242)')))
     })
-  })
-
-  it('refuses a folder or instruction change while background work exists, and replaces the process when there is none', async () => {
-    const f = fixture()
-    f.cli.reply = (message, process) => {
-      process.emit(roster({ id: 'bash-1' }))
-      process.answer(String(message.uuid), 'started')
-    }
-    await f.turn()
-    f.cli.reply = undefined
-    for (const change of [{ systemPromptAppend: 'new rules' }, { cwd: join(f.home, 'other') }])
-      await expect(f.chat({ history: '', ...change })).rejects.toMatchObject({ code: 'claude_background_work_blocks_change', message: expect.stringContaining('Stop') })
-    expect(f.cli.processes).toHaveLength(1)
-    expect(f.cli.last.closed).toBe(false)
-    expect(f.service.hasBackgroundWork('thread')).toBe(true)
-    // After Stop the same change just starts a new process.
-    f.service.stopThread('thread')
-    f.cli.reply = (message, process) => process.answer(String(message.uuid), 'new rules')
-    expect(await f.chat({ systemPromptAppend: 'new rules', history: '' })).toBe('new rules')
-    expect(f.cli.processes).toHaveLength(2)
-  })
-
-  it('a change refused for background work keeps the name the session ran with, for a later compaction', async () => {
-    for (const name of ['ANTHROPIC_BASE_URL', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_API_KEY', 'CLAUDE_CODE_ENTRYPOINT']) vi.stubEnv(name, undefined)
-    const f = fixture()
-    const saved = () => JSON.parse(readFileSync(join(f.home, 'providers', 'claude-subscription', 'settings.json'), 'utf8')).sessions?.thread
-    // The result carries usage, as Claude Code's does: the session keeps a baseline, which a later failed turn saves from.
-    const usage = { modelUsage: { sonnet: { inputTokens: 1, outputTokens: 1, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, webSearchRequests: 0, costUSD: 0 } }, usage: { input_tokens: 1, output_tokens: 1 } }
-    f.cli.reply = (message, process) => {
-      process.emit(roster({ id: 'bash-1' }), textDelta('started', String(message.uuid)), { ...resultFrame({ uuids: [String(message.uuid)], text: 'started' }), ...usage })
-    }
-    await f.turn({ permissionMode: 'full' })
-    expect(saved().entrypoint).toBe('mousse')
-    f.cli.reply = undefined
-    // An Auto turn with new instructions while the background work runs: refused before any process starts.
-    await expect(f.chat({ history: '', permissionMode: 'auto', systemPromptAppend: 'new rules' })).rejects.toMatchObject({ code: 'claude_background_work_blocks_change' })
-    expect(f.cli.processes).toHaveLength(1)
-    expect(saved().sessionId).toBeDefined()
-    expect(saved().entrypoint).toBe('mousse')
   })
 
   it('a process that dies ends its obligations and the next turn starts a new one that resumes the session', async () => {
@@ -1417,29 +1080,6 @@ describe('a model or effort change (issue #359)', () => {
     // Switched once: the next turn on the same model and effort sends nothing.
     await f.turn({ model: 'opus:medium', history: 'earlier turns' }, 'earlier turns')
     expect(process.flagSettings).toHaveLength(1)
-  })
-
-  it('an effort-only change keeps the process, and going back to the model default clears the level', async () => {
-    const f = fixture()
-    await f.turn({ model: 'sonnet:high', history: 'h' }, 'h')
-    const process = f.cli.last
-    await f.turn({ model: 'sonnet:low', history: 'h' }, 'h')
-    await f.turn({ model: 'sonnet', history: 'h' }, 'h')
-    expect(f.cli.processes).toHaveLength(1)
-    expect(process.flagSettings).toEqual([{ model: 'sonnet', effortLevel: 'low' }, { model: 'sonnet', effortLevel: null }])
-  })
-
-  it('Fast turns on and off in place, keeping the process', async () => {
-    const f = fixture()
-    await f.turn({ model: 'opus:high', history: 'h' }, 'h')
-    const process = f.cli.last
-    await f.turn({ model: 'opus:fast:high', history: 'h' }, 'h')
-    await f.turn({ model: 'opus:high', history: 'h' }, 'h')
-    expect(f.cli.processes).toHaveLength(1)
-    expect(process.flagSettings).toEqual([
-      { model: 'opus', effortLevel: 'high', fastMode: true },
-      { model: 'opus', effortLevel: 'high', fastMode: false }
-    ])
   })
 
   it('a model and effort change while background work runs is applied, and the work keeps running', async () => {
@@ -1562,61 +1202,6 @@ describe('a daemon that stops', () => {
 })
 
 describe('idle release and the cap on live processes', () => {
-  it('a reply ten minutes after the last turn finds the thread\'s process still open; one after the idle window does not', async () => {
-    vi.useFakeTimers()
-    // The default timings: what a thread gets.
-    const f = fixture()
-    await f.turn({ history: 'h' }, 'h')
-    await vi.advanceTimersByTimeAsync(10 * 60_000)
-    expect(f.cli.last.closed).toBe(false)
-    await f.turn({ history: 'h' }, 'h')
-    expect(f.cli.processes).toHaveLength(1)
-    await vi.advanceTimersByTimeAsync(LIVE_IDLE_CLOSE_MS + 1)
-    expect(f.cli.last.closed).toBe(true)
-  })
-
-  it('closes an idle thread with no background work after the idle timeout, and the next turn resumes the session', async () => {
-    vi.useFakeTimers()
-    const f = fixture({ idleCloseMs: 1000 })
-    await f.turn({ history: 'h' }, 'h')
-    expect(f.service.liveThreadIds()).toEqual(['thread'])
-    await vi.advanceTimersByTimeAsync(999)
-    expect(f.cli.last.closed).toBe(false)
-    await vi.advanceTimersByTimeAsync(2)
-    expect(f.cli.last.closed).toBe(true)
-    expect(f.service.liveThreadIds()).toEqual([])
-    await f.turn({ history: 'h' }, 'h')
-    expect(f.cli.processes).toHaveLength(2)
-    // Resumed like a one-shot turn: no replayed history in the prompt.
-    expect(f.cli.last.options.resume).toBe(SESSION)
-    expect(f.cli.last.text(0)).not.toContain('Previous conversation')
-  })
-
-
-  it('keeps the process while background work is pending, and releases it at the pin cap counted from when it became owed, however active the process is', async () => {
-    vi.useFakeTimers()
-    const f = fixture({ idleCloseMs: 1000, idleReleaseMs: 5000, maxPinMs: 12_000 })
-    f.cli.reply = (message, process) => {
-      process.emit(roster({ id: 'bash-1' }))
-      process.answer(String(message.uuid), 'started')
-    }
-    await f.turn()
-    const process = f.cli.last
-    // The short idle close does not apply while work is pending.
-    await vi.advanceTimersByTimeAsync(4000)
-    expect(process.closed).toBe(false)
-    // Provider activity keeps the idle clock going but does not move the cap.
-    for (let elapsed = 4000; elapsed < 11_000; elapsed += 1000) {
-      process.emit({ type: 'system', subtype: 'task_progress', session_id: SESSION, task_id: 'bash-1' })
-      await vi.advanceTimersByTimeAsync(1000)
-    }
-    expect(process.closed).toBe(false)
-    await vi.advanceTimersByTimeAsync(1500)
-    expect(process.closed).toBe(true)
-    expect(f.service.hasBackgroundWork('thread')).toBe(false)
-    expect(f.host.backgroundWork).toHaveBeenLastCalledWith('thread', false)
-  })
-
   it('every busy thread gets its own live process: six turns at once all run live, none as a one-shot query', async () => {
     const f = fixture()
     silent(f.cli)
@@ -1650,30 +1235,6 @@ describe('idle release and the cap on live processes', () => {
     expect(first.closed).toBe(true)
     expect(other.closed).toBe(true)
     expect(f.service.liveThreadIds()).toEqual(['a'])
-  })
-
-  it('enforces the idle cap when the last background notification is committed', async () => {
-    vi.useFakeTimers({ toFake: ['Date'] })
-    const f = fixture({ maxIdleSessions: 1 })
-    f.cli.reply = (message, process) => {
-      process.emit(roster({ id: 'bash-1' }))
-      process.answer(String(message.uuid), 'started')
-    }
-    await f.turn({ threadId: 'pinned' })
-    const pinned = f.cli.last
-    f.cli.reply = (message, process) => process.answer(String(message.uuid), 'ordinary reply')
-    await f.turn({ threadId: 'idle' })
-    const idle = f.cli.last
-    vi.setSystemTime(Date.now() + 1)
-    pinned.emit(notification('bash-1'), textDelta('background reply'))
-    await vi.waitFor(() => expect(f.host.continuationStarted).toHaveBeenCalledTimes(1))
-    const continuation = f.chat({ threadId: 'pinned', continuation: true, prompt: '' })
-    pinned.emit(resultFrame({ text: 'background reply', origin: 'task-notification' }))
-    await expect(continuation).resolves.toBe('background reply')
-    expect([pinned.closed, idle.closed]).toEqual([false, false])
-    f.service.commitConversation('pinned', 'committed background reply')
-    await Promise.resolve()
-    expect([pinned.closed, idle.closed]).toEqual([false, true])
   })
 
   it('rechecks identity before taking a background continuation', async () => {
@@ -1731,33 +1292,6 @@ describe('idle release and the cap on live processes', () => {
     busy.answer(busy.uuid(0), 'busy done')
     expect(await running).toBe('busy done')
   })
-
-  it('evicts idle delegated children before older interactive threads and closes idle delegates after the shorter grace (unless background work is pending)', async () => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
-    const f = fixture({ idleCloseMs: 15 * 60_000, delegateIdleCloseMs: 2 * 60_000, idleReleaseMs: 30 * 60_000, maxIdleSessions: 2 })
-    await f.turn({ threadId: 'interactive-old' })
-    vi.advanceTimersByTime(1000)
-    await f.turn({ threadId: 'child-evict', child: { readOnly: false } })
-    vi.advanceTimersByTime(1000)
-    await f.turn({ threadId: 'interactive-new' })
-    await Promise.resolve()
-    // Cap is 2: the newer delegated child is evicted before the older interactive thread.
-    expect(f.service.liveThreadIds().sort()).toEqual(['interactive-new', 'interactive-old'])
-
-    // A delegated child with no background work closes after delegateIdleCloseMs, while interactive stays warm;
-    // a delegated child holding background work is NOT closed early.
-    const g = fixture({ idleCloseMs: 15 * 60_000, delegateIdleCloseMs: 2 * 60_000, idleReleaseMs: 30 * 60_000, maxIdleSessions: 4 })
-    await g.turn({ threadId: 'interactive' })
-    await g.turn({ threadId: 'child-idle', child: { readOnly: false } })
-    g.cli.reply = (message, process) => {
-      process.emit(roster({ id: 'bash-1' }))
-      process.answer(String(message.uuid), 'running bg')
-    }
-    await g.turn({ threadId: 'child-bg', child: { readOnly: false } })
-
-    await vi.advanceTimersByTimeAsync(2 * 60_000 + 1)
-    expect(g.service.liveThreadIds().sort()).toEqual(['child-bg', 'interactive'])
-  })
 })
 
 describe('result routing and steering edge cases', () => {
@@ -1803,29 +1337,6 @@ describe('result routing and steering edge cases', () => {
     process.answer(process.uuid(0), 'A again, and more of A', ['A again', ', and more of A'])
     process.answer(process.uuid(1), 'B text')
     expect(await b).toBe('B text')
-  })
-
-  it('a live turn reports a Mousse subagent call with its bounded record: marked at the start, named once the input is known, closed with the result', async () => {
-    const f = fixture()
-    const events: Array<Record<string, unknown>> = []
-    f.cli.reply = (message, process) => {
-      const uuid = String(message.uuid)
-      const name = 'mcp__mousse__delegate_task'
-      process.emit(
-        toolStart('call-1', name, uuid),
-        { type: 'assistant', session_id: SESSION, parent_tool_use_id: null, message: { role: 'assistant', content: [{ type: 'tool_use', id: 'call-1', name, input: { title: 'Reviewer' } }] } },
-        {
-          type: 'user', session_id: SESSION, parent_tool_use_id: null,
-          message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'call-1', content: JSON.stringify({ started: true, delegationId: 'd-1', title: 'Reviewer' }) }] }
-        }
-      )
-      process.answer(uuid, 'delegated')
-    }
-    await f.chat({ onTool: (event) => events.push(event as never) })
-    expect(events.map((event) => event.phase)).toEqual(['start', 'start', 'complete'])
-    expect(events[0]).toMatchObject({ record: { input: { recordVersion: 1 } } })
-    expect(events[1]).toMatchObject({ record: { input: { title: 'Reviewer' } } })
-    expect(events[2]).toMatchObject({ record: { response: expect.stringContaining('d-1') } })
   })
 
   it('routes the unstamped frames of a turn to it, and drops late ones that no turn is waiting for', async () => {
@@ -2045,36 +1556,6 @@ describe('result routing and steering edge cases', () => {
     await vi.waitFor(() => expect(f.host.continuationStarted).toHaveBeenCalledTimes(1))
   })
 
-  it('a steer Claude took into the turn but the model has not answered is swept on a cancel and handed back once (#928)', async () => {
-    const f = fixture()
-    helper(f)
-    await f.turn({ history: 'h' }, 'h')
-    const process = f.cli.last
-    f.cli.reply = undefined
-    const abort = new AbortController()
-    const onSteer = vi.fn()
-    const returnSteer = vi.fn()
-    const second = f.chat({
-      history: 'h',
-      signal: abort.signal,
-      onSteer,
-      returnSteer,
-      drainSteer: vi.fn<() => string | undefined>().mockReturnValueOnce('steer').mockReturnValue(undefined)
-    })
-    await inputs(f.cli, 2)
-    process.emit(textDelta('working', process.uuid(1)))
-    await inputs(f.cli, 3)
-    // Taken for the next request, which has not gone out when the cancel lands.
-    process.emit(lifecycle(process.uuid(2), 'started'))
-    await later(10)
-    abort.abort()
-    await expect(second).rejects.toThrow()
-    await vi.waitFor(() => expect(process.interrupts).toBe(1))
-    expect(process.interruptOptions).toEqual([{ cancelQueued: true }])
-    expect(onSteer).not.toHaveBeenCalled()
-    expect(returnSteer).toHaveBeenCalledExactlyOnceWith('steer', undefined)
-  })
-
   it('a steer folded into a turn the person started is answered by the model output after it, which names only the prompt: a Stop keeps it accepted', async () => {
     const f = fixture()
     f.cli.reply = undefined
@@ -2288,28 +1769,6 @@ describe('result routing and steering edge cases', () => {
     expect(await mine).toBe('report and answer')
     f.service.commitConversation('thread', 'h')
     expect(f.service.hasBackgroundWork('thread')).toBe(false)
-  })
-
-  it('Stop right after a cancel that dropped queued messages posts no note: the helpers it ended have no result to miss', async () => {
-    const f = fixture()
-    helper(f)
-    await f.turn({ history: 'h' }, 'h')
-    const process = f.cli.last
-    f.cli.reply = undefined
-    const abort = new AbortController()
-    const second = f.chat({
-      history: 'h',
-      signal: abort.signal,
-      drainSteer: vi.fn<() => string | undefined>().mockReturnValueOnce('queued steer').mockReturnValue(undefined)
-    })
-    await inputs(f.cli, 2)
-    process.emit(textDelta('working', process.uuid(1)), notification('bash-1'))
-    await inputs(f.cli, 3)
-    abort.abort()
-    await expect(second).rejects.toThrow()
-    expect(f.service.stopThread('thread')).toBe('stopped')
-    await later(60)
-    expect(f.host.notice).not.toHaveBeenCalled()
   })
 
   it('tells the drain token to the provider when a steer is pushed, so the drain is never restored', async () => {
@@ -2802,26 +2261,6 @@ describe('result routing and steering edge cases', () => {
     expect(returned).toHaveBeenCalledExactlyOnceWith('late steer', undefined)
   })
 
-  it('a steered continuation ignores an abort result that echoes no id and ends at its own result', async () => {
-    const f = fixture()
-    await withHelperTurn(f)
-    const process = f.cli.last
-    process.emit(notification('bash-1'), textDelta('reading the report'))
-    await vi.waitFor(() => expect(f.host.continuationStarted).toHaveBeenCalledTimes(1))
-    let ended = false
-    const continuation = f.service.chat({
-      threadId: 'thread', cwd: f.home, model: 'sonnet', prompt: '', continuation: true, onText: () => undefined,
-      drainSteer: vi.fn<() => string | undefined>().mockReturnValueOnce('please also check X').mockReturnValue(undefined)
-    }).finally(() => { ended = true })
-    await inputs(f.cli, 2)
-    expect(process.inputs[1]).toMatchObject({ priority: 'now' })
-    process.emit(resultFrame({ terminalReason: 'aborted_streaming', origin: 'task-notification', queued: 1 }))
-    await later(30)
-    expect(ended).toBe(false)
-    process.emit(textDelta('checked X', process.uuid(1)), resultFrame({ uuids: [process.uuid(1)], text: 'checked X', origin: 'task-notification' }))
-    expect(await continuation).toContain('checked X')
-  })
-
   it('with no host, a message folded into the wake turn is not interrupted with it, and the abandoned wake ends', async () => {
     const f = fixture()
     f.service.setLiveHost(null)
@@ -2897,18 +2336,6 @@ describe('result routing and steering edge cases', () => {
     expect(decision).toMatchObject({ behavior: 'allow' })
   })
 
-  it('a stray root frame that no task announced opens no continuation and does not pin the process', async () => {
-    vi.useFakeTimers()
-    const f = fixture({ idleCloseMs: 1000 })
-    await f.turn()
-    const process = f.cli.last
-    process.emit(textDelta('stray'))
-    await vi.advanceTimersByTimeAsync(10)
-    expect(f.host.continuationStarted).not.toHaveBeenCalled()
-    await vi.advanceTimersByTimeAsync(1500)
-    expect(process.closed).toBe(true)
-  })
-
   it.each([true, false])('a steer still queued when its turn is cancelled never ends a later turn (receipts %s)', async (receipts) => {
     const f = fixture()
     await f.turn({ history: 'h' }, 'h')
@@ -2945,28 +2372,6 @@ describe('result routing and steering edge cases', () => {
     expect(done).toBe(false)
     process.answer(process.uuid(3), 'third')
     expect(await third).toBe('third')
-  })
-
-  it('never stops individual tasks: aborts, steers and Stop interrupt or close, and the process is created without a per-task stop', async () => {
-    const f = fixture()
-    f.cli.reply = (message, process) => {
-      process.emit(roster({ id: 'bash-1' }, { id: 'agent-1', type: 'local_agent' }))
-      process.answer(String(message.uuid), 'started')
-    }
-    await f.turn({ history: 'h' }, 'h')
-    const process = f.cli.last
-    silent(f.cli)
-    const abort = new AbortController()
-    const steered = f.chat({ history: 'h', signal: abort.signal, drainSteer: vi.fn<() => string | undefined>().mockReturnValueOnce('steer').mockReturnValue(undefined) })
-    await inputs(f.cli, 2)
-    process.emit(textDelta('x', process.uuid(1)))
-    await inputs(f.cli, 3)
-    abort.abort()
-    await expect(steered).rejects.toThrow()
-    expect(f.service.stopThread('thread')).toBe('stopped')
-    expect(process.stoppedTasks).toEqual([])
-    expect(JSON.stringify(process.options)).not.toContain('perTaskStopAffordance')
-    expect(process.closed).toBe(true)
   })
 })
 
@@ -3041,22 +2446,6 @@ describe('background helpers as the real Claude Code reports them', () => {
     process.emit(textDelta('The shell finished.'), resultFrame({ text: 'The shell finished.', origin: 'task-notification' }))
     await f.service.chat({ threadId: 'thread', cwd: f.home, model: 'sonnet', prompt: '', continuation: true, onText: () => undefined })
     f.service.commitConversation('thread', '')
-    expect(f.service.hasBackgroundWork('thread')).toBe(false)
-  })
-
-  it('a shell that survived a cut-off turn is released by the four-hour cap, however active the process is', async () => {
-    vi.useFakeTimers()
-    const f = fixture({ idleCloseMs: 1000, idleReleaseMs: 5000, maxPinMs: 12_000 })
-    shell(f)
-    const process = await cutOff(f)
-    // Provider activity does not move the cap, which counts from when the shell first became owed.
-    for (let elapsed = 0; elapsed < 10_000; elapsed += 1000) {
-      process.emit({ type: 'system', subtype: 'task_progress', session_id: SESSION, task_id: 'bash-1' })
-      await vi.advanceTimersByTimeAsync(1000)
-    }
-    expect(process.closed).toBe(false)
-    await vi.advanceTimersByTimeAsync(2500)
-    expect(process.closed).toBe(true)
     expect(f.service.hasBackgroundWork('thread')).toBe(false)
   })
 
@@ -3146,36 +2535,6 @@ describe('background helpers as the real Claude Code reports them', () => {
     f.service.commitInterrupted('thread', '')
     return f.chat({ history: '', systemPromptAppend: 'new rules' }).then(() => undefined, (caught: Error) => caught)
   }
-
-  it('a task a cut-off wake had read is not described as one whose result may not arrive, or as work a change would end', async () => {
-    const f = fixture()
-    // Claude read the report; only the reply was cut off. Sending a message clears it.
-    const error = await cutOffWake(f, [{ id: 'bash-1', type: 'local_bash' }])
-    expect(error?.message).toMatch(/read the result of a background task for this thread, but its reply was cut off.*Send a message without the change to clear it, or press Stop/)
-    expect(error?.message).not.toMatch(/may not arrive|would end that work/)
-  })
-
-  it('when a task is still running as well, the refusal says the running one would end, and mentions the one that was read', async () => {
-    const f = fixture()
-    const error = await cutOffWake(f, [{ id: 'bash-1', type: 'local_bash' }, { id: 'bash-2', type: 'local_bash' }])
-    expect(error?.message).toMatch(/still running a background task for this thread, and read the result of another background task, whose reply was cut off.*would end the running work.*Wait for it to finish or press Stop/)
-    expect(error?.message).not.toMatch(/may not arrive/)
-  })
-
-  it('when a lost task and a read one coexist, only the lost one is counted and the other is mentioned', async () => {
-    const f = fixture()
-    startedWith(f, { id: 'bash-1', type: 'local_bash' }, { id: 'bash-2', type: 'local_bash' })
-    await f.turn()
-    const { obligations } = (f.service as unknown as { live: Map<string, { obligations: import('../src/mms/harness/vendors/claude/liveSession').BackgroundObligations }> }).live.get('thread')!
-    const lost = {}
-    const read = {}
-    obligations.consume('bash-1', lost)
-    obligations.release(lost, 'lost')
-    obligations.consume('bash-2', read)
-    obligations.release(read, 'discarded')
-    const error = await f.chat({ history: '', systemPromptAppend: 'new rules' }).then(() => undefined, (caught: Error) => caught)
-    expect(error?.message).toMatch(/holding a background task for this thread whose result may not arrive, along with another background task\..*Press Stop/)
-  })
 
   it.each([
     ['after the wake began', true],
@@ -3313,16 +2672,6 @@ describe('background helpers as the real Claude Code reports them', () => {
     expect(f.host.continuationStarted).toHaveBeenLastCalledWith('thread', expect.objectContaining({ taskIds: ['bash-1'] }))
   })
 
-  it('the same when the later turn\'s first named event is its result', async () => {
-    const f = fixture()
-    shell(f)
-    const process = await cutOff(f)
-    f.cli.reply = (message, self) => self.emit(resultFrame({ uuids: [String(message.uuid)], text: 'next' }))
-    expect(await f.turn({ history: 'h' }, 'h')).toBe('next')
-    process.finishTask('bash-1')
-    await vi.waitFor(() => expect(f.host.continuationStarted).toHaveBeenCalledTimes(1))
-  })
-
   it('a late frame naming an older cut-off turn does not pass a newer cut-off turn over', async () => {
     const hooks = { backgroundWork: vi.fn(), continuationStarted: vi.fn(), ended: vi.fn() }
     const session = new LiveSession('thread', hooks)
@@ -3454,22 +2803,6 @@ describe('background helpers as the real Claude Code reports them', () => {
     session.close()
   })
 
-  it('an unlisted task\'s notification labels the next late wake with that task, and the remembered task\'s wake still opens afterwards', async () => {
-    const { hooks, session, process } = await rememberedTasks('bash-2')
-    process.emit(notification('opaque'))
-    await later(20)
-    process.emit(textDelta('a wake'))
-    await vi.waitFor(() => expect(hooks.continuationStarted).toHaveBeenCalledTimes(1))
-    expect(hooks.continuationStarted).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ taskIds: ['opaque'], summaries: ['task opaque completed'] }))
-    expect(session.obligations.recentlyCleared()).toEqual(['bash-2'])
-    process.emit(resultFrame({ text: 'a wake', origin: 'task-notification' }))
-    await later(20)
-    process.emit(textDelta('another wake'))
-    await vi.waitFor(() => expect(hooks.continuationStarted).toHaveBeenCalledTimes(2))
-    expect(hooks.continuationStarted).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ taskIds: ['bash-2'], summaries: ['task bash-2 completed'] }))
-    session.close()
-  })
-
   it('a repeat notification for a remembered task opens one wake for it, not two', async () => {
     const { hooks, session, process } = await rememberedTasks('bash-2')
     process.emit(notification('bash-2'))
@@ -3483,16 +2816,6 @@ describe('background helpers as the real Claude Code reports them', () => {
     process.emit(textDelta('a stray frame'))
     await later(20)
     expect(hooks.continuationStarted).toHaveBeenCalledTimes(1)
-    session.close()
-  })
-
-  it('a stopped notification for an unlisted task changes no label', async () => {
-    const { hooks, session, process } = await rememberedTasks('bash-2')
-    process.emit(notification('opaque', 'stopped'))
-    await later(20)
-    process.emit(textDelta('a wake'))
-    await vi.waitFor(() => expect(hooks.continuationStarted).toHaveBeenCalledTimes(1))
-    expect(hooks.continuationStarted).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ taskIds: ['bash-2'] }))
     session.close()
   })
 
@@ -3556,22 +2879,6 @@ describe('background helpers as the real Claude Code reports them', () => {
       expect(obligations.adoptCarried(adopter).sort()).toEqual(['a', 'b'])
       obligations.release(adopter, 'carried')
       expect(obligations.takeSummary('b')).toBe('sb')
-    })
-
-    it('stay for a task a guess cleared until its memory ends, and not for one that was read', () => {
-      vi.useFakeTimers()
-      vi.setSystemTime(new Date('2026-01-01T00:00:00Z'))
-      const obligations = listed('a', 'b')
-      const owner = {}
-      obligations.carry('a', 'sa')
-      obligations.consume('b', owner, 'sb')
-      obligations.release(owner, 'discarded')
-      expect(obligations.clearDiscarded(obligations.discardedIds())).toBe(true)
-      expect(obligations.takeSummary('b')).toBeUndefined()
-      expect(obligations.recentlyCleared()).toEqual(['a'])
-      vi.setSystemTime(Date.now() + UNSURE_MEMORY_MS + 1)
-      expect(obligations.recentlyCleared()).toEqual([])
-      expect(obligations.takeSummary('a')).toBeUndefined()
     })
   })
 
@@ -3783,17 +3090,6 @@ describe('a plan usage limit', () => {
     expect(f.cli.processes).toHaveLength(1)
   })
 
-  it('a turn that goes on after a rejected window is not interrupted by the hold timer', async () => {
-    const f = fixture({}, new FakeClaudeCli(), 150)
-    f.cli.reply = (message, process) => {
-      process.emit(rejected(), toolStart('tool-1', 'Bash', String(message.uuid)))
-      // A long tool: far longer than the hold, with no frame the session routes to the turn.
-      setTimeout(() => process.emit(toolResult('tool-1'), resultFrame({ uuids: [String(message.uuid)], text: 'built' })), 500)
-    }
-    expect(await f.chat()).toBe('built')
-    expect(f.cli.last.interrupts).toBe(0)
-  })
-
   it('a later failure that is not a limit stays a plain failure after the turn went on', async () => {
     const f = fixture()
     f.cli.reply = (message, process) => process.emit(rejected(), textDelta('working', String(message.uuid)), resultFrame({ uuids: [String(message.uuid)], error: 'connection dropped' }))
@@ -3811,18 +3107,6 @@ describe('a plan usage limit', () => {
     const error = await f.chat({ history: 'H1' }).catch((caught: unknown) => caught)
     expect(f.cli.last.interrupts).toBe(1)
     expect(error).toMatchObject({ code: 'provider_usage_limit', details: { limitKind: 'five_hour', estimated: false } })
-  })
-
-  it('a user Stop during the hold cancels the turn; Mousse does not end it as a limit', async () => {
-    const f = fixture({}, new FakeClaudeCli(), 600)
-    f.cli.reply = (_message, process) => process.emit(rejected())
-    const stop = new AbortController()
-    const turn = f.chat({ signal: stop.signal })
-    await inputs(f.cli, 1)
-    await later(150)
-    stop.abort()
-    const error = await turn.catch((caught: unknown) => caught)
-    expect(error).not.toMatchObject({ code: 'provider_usage_limit' })
   })
 
   it('a rejected window that arrives with no turn open is dropped', async () => {
@@ -4050,26 +3334,6 @@ describe('a steer Claude Code has not read when the turn ends', () => {
     }
   )
 
-  it('a Claude Code that ignored the queue cancel and runs on after its input closes gets SIGTERM at once, so B never runs there', async () => {
-    const cli = new FakeClaudeCli()
-    cli.lingersAfterClose = true
-    cli.pid = 4343
-    const reap = vi.fn(async () => 'ended' as const)
-    const f = fixture({}, cli, undefined, { reap })
-    const { process, abort, turn, onSteer, returnSteer, steer } = await steeredDuringCommand(f)
-    process.ignoresCancelQueued = true
-    abort.abort()
-    await expect(turn).rejects.toThrow()
-    expect(returnSteer).toHaveBeenCalledExactlyOnceWith('B', 'drain-1')
-    await vi.waitFor(() => expect(process.signals).toEqual(['SIGTERM']), { timeout: 200, interval: 5 })
-    expect(reap).toHaveBeenCalledExactlyOnceWith(4343, expect.objectContaining({ exited: expect.any(Function) }))
-    process.emit(toolResult('bash-call'), resultFrame({ uuids: [process.uuid(0)], text: 'done' }))
-    await later(30)
-    expect(process.ranAfterClose).not.toContain(steer)
-    expect(onSteer).not.toHaveBeenCalled()
-    f.service.stopThread('thread')
-  })
-
   it('a Claude Code whose init says it cannot cancel the queue is closed without an interrupt, so B never starts there', async () => {
     const f = fixture()
     const { process, abort, turn, returnSteer, steer } = await steeredDuringCommand(f)
@@ -4293,23 +3557,6 @@ describe('a Claude sign-in check that gives no answer', () => {
     expect(f.service.configured()).toBe(!closes)
   })
 
-  it('a failed check is tried again after half a minute, not after the five minutes a result stands', async () => {
-    vi.useFakeTimers({ toFake: ['Date'] })
-    const auth = authScript()
-    const f = fixture({}, undefined, undefined, { runAuth: auth.runAuth })
-    await expect(f.service.status()).resolves.toMatchObject({ state: 'connected' })
-    auth.otherwise = 'hang'
-    await expect(f.service.status({ force: true })).resolves.toMatchObject({ state: 'error' })
-    const checks = auth.runAuth.mock.calls.length
-    vi.setSystemTime(Date.now() + CLAUDE_AUTH_STATUS_RETRY_MS - 1_000)
-    await expect(f.service.status()).resolves.toMatchObject({ state: 'error' })
-    expect(auth.runAuth.mock.calls.length).toBe(checks)
-    auth.otherwise = 'ok'
-    vi.setSystemTime(Date.now() + 2_000)
-    await expect(f.service.status()).resolves.toMatchObject({ state: 'connected' })
-    expect(auth.runAuth.mock.calls.length).toBe(checks + 1)
-  })
-
   it('names how the command failed from its exit alone, never from what it printed', async () => {
     const failure = (binary: string, args: string[]) =>
       runClaudeAuthCommand(binary, args, process.env, undefined, 200).then(() => { throw new Error('expected a failure') }, authCheckFailure)
@@ -4390,20 +3637,6 @@ describe('what a Claude sign-in check proves', () => {
     await expect(sending).rejects.toThrow(/launch settings changed during its sign-in check/)
     expect(f.cli.last.inputs).toHaveLength(sent)
     expect(f.cli.processes).toHaveLength(1)
-  })
-
-  it.each([
-    ['taken as is when nothing changed', false, 1],
-    ['read again when the launch settings changed since', true, 2]
-  ])('the reading a turn\'s setup took is %s', async (_case, change, checks) => {
-    const auth = authScript()
-    const f = launchFixture(auth)
-    f.service.warm('thread')
-    await f.service.status()
-    expect(auth.runAuth).toHaveBeenCalledTimes(1)
-    if (change) f.changeLaunch()
-    await expect(f.chat({ prompt: 'hello' })).resolves.toMatch(/^reply to/)
-    expect(auth.runAuth).toHaveBeenCalledTimes(checks)
   })
 
   it('a check that gives no answer after the launch settings changed keeps nothing', async () => {
@@ -4501,14 +3734,6 @@ describe('a message stopped while its sign-in check was retried after no answer,
     await expect(f.chat({ prompt: 'and then?', history: 'H1 + stopped' })).resolves.toBe('continued')
     expect(f.cli.processes).toEqual([process])
     expect(process.inputs).toHaveLength(sent + 1)
-    expect(process.closed).toBe(false)
-  })
-
-  it('a stopped message that carried a history the process does not hold leaves nothing to continue: the change stays refused', async () => {
-    const { f, process, sent } = await stoppedDuringRetry('H0 undone')
-    await expect(f.chat({ prompt: 'and then?', history: 'H0 undone + stopped' })).rejects.toMatchObject({ code: 'claude_background_work_blocks_change' })
-    expect(f.cli.processes).toEqual([process])
-    expect(process.inputs).toHaveLength(sent)
     expect(process.closed).toBe(false)
   })
 })

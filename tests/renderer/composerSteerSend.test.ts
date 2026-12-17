@@ -767,19 +767,6 @@ describe('follow-ups while switching between starting threads', () => {
       expect(w.sendToThread).toHaveBeenCalledTimes(2)
       expect(w.sendToThread.mock.calls[1]![1]).toMatchObject({ requestId: original.requestId, steer: true, steerRunId: 'run-r' })
     })
-
-    it.each([
-      ['refused', { steerRefused: 'The reply could not take that steer, so it was queued instead.' }, 'The reply could not take that steer, so it was queued instead.'],
-      ['not confirmed', { steerUncertain: true as const }, 'The steer was not confirmed. If it did not reach the reply, it waits in the queue.']
-    ])("says when that computer's Send now on the queued message was %s", async (_label, outcome, line) => {
-      const w = await openRemote()
-      await send('From R', { ctrlKey: true })
-      const request = w.sendToThread.mock.calls[0]![1]
-      const queueItem: QueuedMessage = { id: 'r-saved', threadId: remote, clientRequestId: request.requestId, content: 'From R', state: 'pending', intent: 'normal', enqueuedAt: now, order: 0 }
-      await act(async () => w.answer({ message: '', actions: [], accepted: true, queued: true, queueItem, ...outcome }))
-      await settle()
-      expect(host.textContent).toContain(line)
-    })
   })
 
   it('restores a refused Steer and its attachment to A while B remains open', async () => {

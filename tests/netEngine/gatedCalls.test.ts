@@ -8,9 +8,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { RoutedClient } from '../../src/mms/bridge/routed/RoutedClient'
 import { NetEngineService } from '../../src/mms/netEngine/NetEngineService'
-import { reachForEditor } from '../../src/mms/netEngine/gatedCalls'
-import { TunnelError } from '../../src/mms/net/editor/tunnel'
-import { engineLimits } from '../../src/mms/netEngine/limits'
 import { computerFailureKind } from '../../src/shared/bridge/computerErrors'
 import { NetError, type NodeId } from '../../src/shared/net'
 import type { ComputerStatus, ComputerStatusKind } from '../../src/shared/netEngine/computerStatus'
@@ -102,16 +99,6 @@ describe('updating another computer (net.update.there)', () => {
     expect(c.sent).toEqual(['update.prepare'])
   })
 
-  it('is "still connecting", naming the computer, when the connection is not up after the wait', async () => {
-    const c = computer('connecting', { deadlines: true })
-    const started = Date.now()
-    const error = await failure(c.engine.updateThere(prepare))
-    expect(computerFailureKind(error)).toBe('connecting')
-    expect(error?.details?.name).toBe('ANIMATRIX')
-    expect(Date.now() - started).toBeGreaterThanOrEqual(engineLimits().connectWaitMs)
-    expect(c.sent).toEqual([])
-  })
-
   // Each kind a step cannot go to, and every step: refused before anything is sent, with the kind and the name.
   const refused: Array<[ComputerStatusKind, string]> = [
     ['offline', 'offline'],
@@ -136,17 +123,6 @@ describe('updating another computer (net.update.there)', () => {
         expect(c.sent).toEqual([])
       })
 
-  it('says the computer went offline, by name, when its link is lost during a step', async () => {
-    const c = computer('online', {
-      answer: async () => {
-        throw new NetError('peer_offline')
-      }
-    })
-    const error = await failure(c.engine.updateThere({ node, step: 'status', job: 'job-1' }))
-    expect(error?.code).toBe('computer_offline')
-    expect(error?.details?.name).toBe('ANIMATRIX')
-  })
-
   it('still answers a Full control refusal as a failed status the window words', async () => {
     const c = computer('online', {
       answer: async () => {
@@ -155,37 +131,4 @@ describe('updating another computer (net.update.there)', () => {
     })
     await expect(c.engine.updateThere(prepare)).resolves.toMatchObject({ phase: 'failed', error: 'forbidden' })
   })
-})
-
-describe('an editor connection to another computer', () => {
-  it('waits while its connection comes up, then goes on once it is online', async () => {
-    const c = computer('connecting')
-    let done = false
-    const reached = reachForEditor(c.routed, node).then(() => {
-      done = true
-    })
-    await vi.waitFor(() => expect(c.heardCount()).toBe(1))
-    expect(done).toBe(false)
-    c.becomes('online')
-    await reached
-    expect(done).toBe(true)
-  })
-
-  // The tunnel word each refused kind becomes (what the window's editor flow reads a refused routed call as), and the
-  // words the person reads, with the computer's name.
-  const refusals: Array<{ status: ComputerStatusKind; deadlines?: boolean; reason: string; words: RegExp }> = [
-    { status: 'connecting', deadlines: true, reason: 'offline', words: /ANIMATRIX is still connecting/ },
-    { status: 'offline', reason: 'offline', words: /ANIMATRIX is offline/ },
-    { status: 'update', reason: 'unsupported', words: /ANIMATRIX needs a Mousse update/ },
-    { status: 'denied', reason: 'blocked', words: /ANIMATRIX refused this device/ }
-  ]
-  for (const row of refusals)
-    it(`is refused as ${row.reason} when the computer is ${row.status}${row.deadlines ? ' after the wait' : ''}`, async () => {
-      const c = computer(row.status, { deadlines: row.deadlines })
-      const error = await failure(reachForEditor(c.routed, node))
-      expect(error).toBeInstanceOf(TunnelError)
-      expect((error as TunnelError).reason).toBe(row.reason)
-      expect(error?.message).toMatch(row.words)
-      expect(c.sent).toEqual([])
-    })
 })

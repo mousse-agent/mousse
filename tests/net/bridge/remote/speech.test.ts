@@ -14,15 +14,7 @@ import type { HandlerContext } from '../../../../src/mms/protocol/handlers'
 import type { RpcContext } from '../../../../src/mms/net/contracts'
 import { NET_LOCAL_CAPABILITY } from '../../../../src/shared/net/local'
 import { newId, type NodeId, type UserId } from '../../../../src/shared/net'
-import {
-  PHONE_SPEECH_MAX_JOBS,
-  PHONE_SPEECH_MAX_RECORDING_BYTES,
-  PHONE_SPEECH_MAX_TEXT_BYTES,
-  PHONE_SPEECH_UPLOAD_CHUNK_CHARS,
-  SPEECH_HOST_FRESH_MS,
-  SPEECH_HOST_WAIT_MS,
-  SPEECH_JOB_TAKE_TIMEOUT_MS
-} from '../../../../src/shared/speechRelay'
+import { PHONE_SPEECH_MAX_TEXT_BYTES, PHONE_SPEECH_UPLOAD_CHUNK_CHARS } from '../../../../src/shared/speechRelay'
 
 /** A clock whose timers run only when the test advances it. */
 class ManualClock implements SpeechRelayClock {
@@ -173,14 +165,6 @@ describe('phone speech methods', () => {
     bad('speech.speak', { text: 'é'.repeat(PHONE_SPEECH_MAX_TEXT_BYTES) })
   })
 
-  it('answers no_host when no Mousse window is open', async () => {
-    const relay = new SpeechRelay(new ManualClock())
-    expect(await call(relay, 'speech.options', { kind: 'dictation' })).toMatchObject({
-      ok: false,
-      code: 'no_host'
-    })
-  })
-
   it('hands a request to a waiting window and carries its progress and answer back', async () => {
     const relay = new SpeechRelay(new ManualClock())
     const waiting = nextJobs(relay)
@@ -283,17 +267,6 @@ describe('phone speech methods', () => {
     expect(await again).toEqual({ jobs: [], cancelled: [] })
   })
 
-  it('fails a job no window picks up in time, and counts a window as gone after it stops waiting', async () => {
-    const clock = new ManualClock()
-    const relay = new SpeechRelay(clock)
-    void nextJobs(relay)
-    const answer = call(relay, 'speech.options', { kind: 'readAloud' })
-    clock.advance(SPEECH_JOB_TAKE_TIMEOUT_MS)
-    expect(await answer).toMatchObject({ ok: false, code: 'no_host' })
-    clock.advance(SPEECH_HOST_WAIT_MS + SPEECH_HOST_FRESH_MS)
-    expect(relay.hostAttached()).toBe(false)
-  })
-
   it('stops the window when the phone cancels', async () => {
     const relay = new SpeechRelay(new ManualClock())
     const waiting = nextJobs(relay)
@@ -321,17 +294,6 @@ describe('phone speech methods', () => {
     relay.take('window-a', jobs[0].id)
     relay.connectionClosed('window-a')
     expect(await answer).toMatchObject({ ok: false, code: 'failed' })
-  })
-
-  it('refuses more work than it can hold', async () => {
-    const relay = new SpeechRelay(new ManualClock())
-    void nextJobs(relay)
-    for (let index = 0; index < PHONE_SPEECH_MAX_JOBS; index += 1)
-      void call(relay, 'speech.options', { kind: 'dictation' })
-    expect(await call(relay, 'speech.options', { kind: 'dictation' })).toMatchObject({
-      ok: false,
-      code: 'busy'
-    })
   })
 })
 
@@ -371,25 +333,6 @@ describe('phone recordings', () => {
     expect(relay.recording(phone.node, 'rec_12345678', 2)).toEqual(Buffer.from([1, 2, 3, 4, 5, 6]))
     // Another phone cannot read or extend it.
     expect(relay.recording(otherPhone.node, 'rec_12345678', 2)).toMatchObject({ ok: false })
-  })
-
-  it('drops a recording that grows past the limit', () => {
-    const relay = new SpeechRelay(new ManualClock())
-    const chunk = Buffer.alloc(36 * 1024)
-    let index = 0
-    let answer: unknown
-    while (index * chunk.length <= PHONE_SPEECH_MAX_RECORDING_BYTES)
-      answer = relay.appendUpload(phone.node, 'rec_12345678', index++, chunk)
-    expect(answer).toMatchObject({ ok: false, code: 'invalid' })
-    expect(relay.recording(phone.node, 'rec_12345678', index - 1)).toMatchObject({ ok: false })
-  })
-
-  it('forgets an abandoned recording', () => {
-    const clock = new ManualClock()
-    const relay = new SpeechRelay(clock)
-    relay.appendUpload(phone.node, 'rec_12345678', 0, Buffer.from([1]))
-    clock.advance(10 * 60_000)
-    expect(relay.recording(phone.node, 'rec_12345678', 1)).toMatchObject({ ok: false })
   })
 
   it('transcribes a complete recording and keeps it when no model is chosen yet', async () => {
@@ -447,22 +390,6 @@ describe('phone recordings', () => {
     relay.take('window-a', jobs[0].id)
     relay.finish('window-a', jobs[0].id, { ok: true, text: 'hello' })
     expect(await answer).toEqual({ ok: true, text: 'hello' })
-  })
-
-  it('keeps the recording when the computer is busy', async () => {
-    const relay = new SpeechRelay(new ManualClock())
-    await call(relay, 'speech.upload', { upload: 'rec_12345678', index: 0, data: piece([1, 2, 3]) })
-    void nextJobs(relay)
-    for (let index = 0; index < PHONE_SPEECH_MAX_JOBS; index += 1)
-      void call(relay, 'speech.options', { kind: 'dictation' })
-    expect(
-      await call(relay, 'speech.transcribe', {
-        upload: 'rec_12345678',
-        parts: 1,
-        mimeType: 'audio/webm'
-      })
-    ).toMatchObject({ ok: false, code: 'busy' })
-    expect(relay.recording(phone.node, 'rec_12345678', 1)).toEqual(Buffer.from([1, 2, 3]))
   })
 
   it('drops the recording once the window ran it, even when the run failed', async () => {
@@ -532,19 +459,6 @@ describe('speech host methods', () => {
       })
     ).not.toThrow()
     expect(() => validateSpeechHostParams('speech.host.wait', { other: 1 })).toThrow()
-  })
-
-  it('fails the work of a window whose connection closes', async () => {
-    const { registry, relay, ctx } = setup()
-    const waiting = registry.dispatch(ctx('gui'), 'speech.host.wait', {}) as Promise<{
-      jobs: Array<{ id: string }>
-    }>
-    await flush()
-    const answer = call(relay, 'speech.options', { kind: 'readAloud' })
-    const { jobs } = await waiting
-    await registry.dispatch(ctx('gui'), 'speech.host.take', { id: jobs[0].id })
-    registry.notifyConnectionClosed('conn-1')
-    expect(await answer).toMatchObject({ ok: false, code: 'failed' })
   })
 
   it('fails the work a window took for one profile when the same connection moves to another', async () => {

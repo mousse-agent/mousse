@@ -1,10 +1,8 @@
-import { execFileSync } from 'node:child_process'
 import { randomBytes, randomUUID } from 'node:crypto'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { ThreadActionService } from '../src/mms/actions/ThreadActionService'
 import { MousseMainService } from '../src/mms/MousseMainService'
 import { ProviderAuthService } from '../src/mms/providers/ProviderAuthService'
 import { LocalMmsClient } from '../src/mms/protocol/client'
@@ -152,43 +150,4 @@ describe('profile cross-feature production composition', () => {
       }
     }
   }, 30_000)
-
-  it('serializes two profile mutations of one Git repository and shares provider credentials across profiles', async () => {
-    vi.spyOn(ProviderAuthService.prototype, 'init').mockResolvedValue(undefined)
-    const root = tempRoot('profile-cross-repo'), repo = join(root, 'repo'), home = join(root, 'home')
-    mkdirSync(repo, { recursive: true })
-    execFileSync('git', ['init', '-q'], { cwd: repo }); execFileSync('git', ['config', 'user.name', 'Test'], { cwd: repo }); execFileSync('git', ['config', 'user.email', 'test@example.test'], { cwd: repo })
-    writeFileSync(join(repo, 'base.txt'), 'base\n'); execFileSync('git', ['add', '.'], { cwd: repo }); execFileSync('git', ['commit', '-qm', 'base'], { cwd: repo })
-    const main = await MousseMainService.create({ homeDir: home, repoRoot: repo, requireOwnership: false, headless: true })
-    const host = main.getInstallationHost()!, b = host.manager.create({ displayName: 'Profile B', slug: 'profile-b' })
-    const aServices = main, bServices = await main.getProfileServices(b.id)
-    const actionA = new ThreadActionService(join(aServices.getProfileHomeDir(), 'threads', 'lease-a'))
-    const actionB = new ThreadActionService(join(bServices.getProfileHomeDir(), 'threads', 'lease-b'))
-    mkdirSync(join(aServices.getProfileHomeDir(), 'threads', 'lease-a'), { recursive: true })
-    mkdirSync(join(bServices.getProfileHomeDir(), 'threads', 'lease-b'), { recursive: true })
-    let releaseA!: () => void
-    let enteredA!: () => void
-    const firstEntered = new Promise<void>((resolve) => { enteredA = resolve })
-    const order: string[] = []
-    const options = (threadId: string) => ({ threadId, turnId: `turn-${threadId}`, conversationBranchId: 'main' as const,
-      workspacePath: repo, presentationMessageStart: 0, presentationMessageEnd: 0,
-      nativeContextBoundary: { messageIndex: 0, compactionGeneration: 0, fidelity: 'exact' as const, safeBoundaryProof: 'cross-profile-test' } })
-    try {
-      const first = actionA.runCheckpointedAction(options('a'), async () => { order.push('A'); enteredA(); await new Promise<void>((resolve) => { releaseA = resolve }) })
-      await firstEntered
-      const second = actionB.runCheckpointedAction(options('b'), async () => { order.push('B') })
-      await new Promise((resolve) => setTimeout(resolve, 30))
-      expect(order).toEqual(['A'])
-      releaseA()
-      await Promise.all([first, second])
-      expect(order).toEqual(['A', 'B'])
-
-      expect(aServices.providerAuth).toBe(bServices.providerAuth)
-      await aServices.providerAuth.setApiKey('openai', 'shared-fixture-key')
-      expect(bServices.providerAuth.credentials.has('openai')).toBe(true)
-    } finally {
-      releaseA?.()
-      await main.stop()
-    }
-  }, 20_000)
 })

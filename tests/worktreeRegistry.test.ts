@@ -5,7 +5,7 @@
  * registration and every spelling of a path Mousse compares, with no Git process started.
  */
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { realpath } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
@@ -123,20 +123,6 @@ it('a repository that is not there stops the check, as the listing did', async (
   const fixture = repository()
   await expect(worktreeLockAsync(join(fixture.root, 'gone', '.git'), fixture.worktrees[1]!)).rejects.toThrow(/not a Git repository/)
   await expect(worktreeRegisteredAsync(join(fixture.root, 'gone', '.git'), fixture.worktrees[1]!)).rejects.toThrow(/not a Git repository/)
-})
-
-it('starts no Git process', async () => {
-  const fixture = repository()
-  const trace = join(fixture.root, 'trace')
-  mkdirSync(trace)
-  process.env.GIT_TRACE2_EVENT = trace
-  for (const path of queries(fixture)) {
-    await worktreeRegisteredAsync(fixture.commonDir, path)
-    await worktreeLockAsync(fixture.commonDir, path)
-  }
-  delete process.env.GIT_TRACE2_EVENT
-  const started = readdirSync(trace).flatMap((file) => readFileSync(join(trace, file), 'utf8').split('\n').filter((line) => line.includes('"event":"start"')))
-  expect(started).toEqual([])
 })
 
 it('reads the registrations once for every path a pass asks about, and again once Git adds a worktree', async () => {

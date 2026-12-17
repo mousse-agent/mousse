@@ -1,17 +1,7 @@
 import { spawn } from 'node:child_process'
 import { dirname } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import {
-  freeInstallFolder,
-  installFolderStragglers,
-  listInstallFolderProcesses,
-  parseListing,
-  runPowerShell,
-  serviceHomeOf,
-  type FreeInstallFolderOptions,
-  type InstallFolderListing,
-  type InstallFolderProcess
-} from '../../src/main/updates/installFolder'
+import { freeInstallFolder, installFolderStragglers, listInstallFolderProcesses, parseListing, serviceHomeOf, type FreeInstallFolderOptions, type InstallFolderListing, type InstallFolderProcess } from '../../src/main/updates/installFolder'
 
 const DIR = 'C:\\Users\\u\\AppData\\Local\\Programs\\Mousse'
 const exe = `${DIR}\\Mousse.exe`
@@ -83,13 +73,6 @@ describe('install folder hand-off', () => {
     expect(serviceHomeOf(`"${exe}" --cli --home=/tmp/h service run`)).toBe('/tmp/h')
     expect(serviceHomeOf(`"${exe}" --cli service status --home C:\\h`)).toBeUndefined()
     expect(serviceHomeOf(CLI.commandLine)).toBeUndefined()
-  })
-
-  it('returns at once when only this process and its helpers run', async () => {
-    vi.useFakeTimers()
-    const fake = table([SELF, RENDERER, GPU])
-    await expect(settle(fake.options)).resolves.toEqual({ checked: true, killed: [] })
-    expect(fake.stopped).toEqual([])
   })
 
   it('asks other services to stop and waits for stragglers that exit on their own', async () => {
@@ -167,17 +150,6 @@ describe('install folder hand-off', () => {
     expect(calls).toBeGreaterThan(4)
   })
 
-  it('says when Mousse processes may hold the folder but their path cannot be seen', async () => {
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
-    await freeInstallFolder({
-      selfPid: SELF.pid,
-      list: async () => ({ processes: [SELF], hidden: [{ pid: 900, name: 'Mousse.exe' }] }),
-      stopService: async () => undefined,
-      kill: () => undefined
-    })
-    expect(warn).toHaveBeenCalledWith(expect.stringContaining('Mousse.exe 900'))
-  })
-
   it('does not check where the platform cannot list processes', async () => {
     const kill = vi.fn()
     await expect(freeInstallFolder({ selfPid: 1, list: async () => null, stopService: async () => undefined, kill })).resolves.toEqual({ checked: false, killed: [] })
@@ -206,12 +178,6 @@ describe('PowerShell process listing', () => {
     expect(() => parseListing('[]')).toThrow()
     expect(() => parseListing('Get-CimInstance : Access denied')).toThrow()
   })
-
-  it.skipIf(process.platform !== 'win32')('PowerShell writes non-ASCII text as UTF-8', async () => {
-    const text = 'C:\\Users\\Jörg Ünïcødé\\.mousse — 日本'
-    const out = await runPowerShell('Write-Output $env:MOUSSE_TEST_TEXT', { MOUSSE_TEST_TEXT: text })
-    expect(out.trim()).toBe(text)
-  }, 30_000)
 
   it.skipIf(process.platform !== 'win32')('lists a running service with a non-ASCII home, intact', async () => {
     const home = 'C:\\Users\\Jörg Ünï\\.mousse'

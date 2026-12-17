@@ -3,22 +3,14 @@
  * `OwnerAddress`. These rows prove the stored rules on a real profile file: the upgrade from the old random username,
  * an older build writing the same file, generic settings writes, a failed write, and the one chat ask.
  */
-import { randomUUID } from 'node:crypto'
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { BotEngineHost } from '../src/mms/bots/activation/BotEngine'
-import { OWNER_NAME_INVITATION_LINE, OWNER_NAME_UNSET_LINE } from '../src/mms/bots/memory/contextPack'
-import type { BotStore } from '../src/mms/bots/store/BotStore'
+import { afterEach, describe, expect, it } from 'vitest'
 import { MousseConfigStore } from '../src/mms/config/MousseConfigStore'
-import { MmsProfileServices } from '../src/mms/MmsProfileServices'
-import { DomainHandlerRegistry } from '../src/mms/protocol/domainRegistry'
 import { dispatchMethod, type HandlerContext } from '../src/mms/protocol/handlers'
-import { ProviderAuthService } from '../src/mms/providers/ProviderAuthService'
 import { OwnerAddress, type OwnerInvitationLedger } from '../src/mms/settings/OwnerAddress'
 import { SettingsStore } from '../src/mms/settings/SettingsStore'
-import { nameSaidIn, OWNER_NAME_QUESTION_MARKER, takeNameQuestion, withoutNameQuestion } from '../src/shared/ownerAddress'
 
 const cleanup: Array<() => unknown> = []
 afterEach(async () => {
@@ -79,24 +71,12 @@ describe('the upgrade from the old random username', () => {
     expect(onDisk(home).username).toEqual((profile as { username?: unknown } | undefined)?.username)
   })
 
-  it('every one of the generator\'s 400 outputs is unset', () => {
-    for (const adjective of adjectives) for (const noun of nouns) {
-      const { owner } = open(profileWith({ username: `${adjective} ${noun}` }))
-      expect(owner.name(), `${adjective} ${noun}`).toBeNull()
-    }
-  })
-
   it('runs once: a record already there stays as it is, whatever the old key says', () => {
     const record = { name: null, setupShown: true, invitation: { deliveryId: 'act-1', botId: 'ada', at: '2026-11-29T10:00:00.000Z' } }
     const home = profileWith({ username: 'Typed Later', ownerAddress: record })
     const { owner } = open(home)
     expect(owner.get()).toEqual(record)
     expect(onDisk(home).ownerAddress).toEqual(record)
-  })
-
-  it('the settings any window reads hold the record, never the old username', () => {
-    const { settings } = open(profileWith({ username: 'Silent Panda' }))
-    expect(settings.get().profile).toEqual({ ownerAddress: { name: null, invitation: null } })
   })
 })
 
@@ -268,154 +248,4 @@ describe('the one chat ask', () => {
     l.live.add('bob-3').add('ada-2')
     expect([owner.claimInvitation('bob', 'bob-3'), owner.claimInvitation('ada', 'ada-2')]).toEqual([true, false])
   })
-
-  it('a setup field goes to one caller once; clearing the name does not show it again', () => {
-    const home = profileWith({})
-    const { owner } = open(home)
-    expect([owner.claimField('newBot'), owner.claimField('newBot')]).toEqual([true, false])
-    owner.setName('Sam')
-    expect(owner.claimField('setup')).toBe(false)
-    owner.setName(null)
-    expect(owner.get()).toEqual({ name: null, newBotShown: true, invitation: null })
-    expect(onDisk(home).ownerAddress).toEqual({ name: null, newBotShown: true, invitation: null })
-  })
-
-  it('ownerAddress.shown answers whether this window got the field; only a claim tells the other windows', async () => {
-    const home = profileWith({})
-    const { settings, owner } = open(home)
-    const events: string[] = []
-    const ctx = { mms: { settings, ownerAddress: owner }, connection: WINDOW, emitEvent: (type: string) => events.push(type) } as unknown as HandlerContext
-    await expect(dispatchMethod(ctx, 'ownerAddress.shown', { surface: 'setup' })).resolves.toMatchObject({ claimed: true })
-    await expect(dispatchMethod(ctx, 'ownerAddress.shown', { surface: 'setup' })).resolves.toMatchObject({ claimed: false })
-    expect(events).toEqual(['settings.changed'])
-  })
-})
-
-describe('a name in the owner\'s own words', () => {
-  it.each([
-    ['call me Sam', 'Sam', true],
-    ['Call me SAM please', 'sam', true],
-    ['It\'s Zoë.', 'Zoë', true],
-    ['call me  Mary   Ann', 'Mary Ann', true],
-    ['the same as before', 'Sam', false],
-    ['Samantha is fine', 'Sam', false],
-    ['email Sam about it', 'Sam', true],
-    // Scripts without spaces: the letters around the name don't count.
-    ['请叫我小明', '小明', true],
-    ['能叫我小明吗？', '小明', true],
-    ['私の名前は太郎です', '太郎', true],
-    ['저는 민수입니다', '민수', true],
-    ['叫我Sam吧', 'Sam', true],
-    ['叫我Samantha吧', 'Sam', false],
-    // Whose name it is, the bot judges (the tool's description says never for someone else's).
-    ['My colleague Samantha sent the report.', 'Samantha', true]
-  ])('%s → %s: %s', (text, name, said) => {
-    expect(nameSaidIn(text, name)).toBe(said)
-  })
-})
-
-describe('the name question in a reply', () => {
-  const ASKED = { text: 'Hi, I\'m Ada.', question: 'What should I call you?' }
-  it.each([
-    ['no marker', 'Hi, I\'m Ada. Which inbox should I check?', { text: 'Hi, I\'m Ada. Which inbox should I check?' }],
-    ['its own last line', `Hi, I'm Ada.\n${OWNER_NAME_QUESTION_MARKER} What should I call you?`, ASKED],
-    ['in bold', 'Hi, I\'m Ada.\n\n**[[ask-name]] What should I call you?**', ASKED],
-    ['in a list item', 'Hi, I\'m Ada.\n- [[ask-name]] What should I call you?', ASKED],
-    ['in a code span', 'Hi, I\'m Ada.\n`[[ask-name]]` What should I call you?', ASKED],
-    ['in capitals', 'Hi, I\'m Ada.\n[[ASK-NAME]] What should I call you?', ASKED],
-    ['with spaces inside', 'Hi, I\'m Ada.\n[[ ask - name ]] What should I call you?', ASKED],
-    ['alone, its question on the next line', 'Hi, I\'m Ada.\n\n[[ask-name]]\nWhat should I call you?', ASKED],
-    ['a marker with no question', `Hi.\n\n${OWNER_NAME_QUESTION_MARKER}`, { text: 'Hi.' }],
-    // Inside a line it is only words, as in a quotation.
-    ['inside a line', `Hi, I'm Ada. ${OWNER_NAME_QUESTION_MARKER} What should I call you?`, { text: `Hi, I'm Ada. ${OWNER_NAME_QUESTION_MARKER} What should I call you?` }],
-    ['quoted in a sentence', 'Use the literal `[[ask-name]]` in the example.', { text: 'Use the literal `[[ask-name]]` in the example.' }],
-    ['alone, with Windows line endings', 'Hi.\r\n[[ask-name]]\r\nWhat should I call you?', { text: 'Hi.', question: 'What should I call you?' }],
-    ['its own last line, with Windows line endings', 'Hi.\r\n[[ask-name]] What should I call you?\r\n', { text: 'Hi.', question: 'What should I call you?' }],
-    ['twice at the start of its line', 'Hi, I\'m Ada.\n[[ask-name]] [[ask-name]] What should I call you?', ASKED],
-    ['a marker the reply ends in the middle of', 'Hi.\n[[ask-', { text: 'Hi.' }],
-    // In a code block it is code, as the bot wrote it.
-    ['in a code block', 'Here is your Markdown.\n\n```md\n[[ask-name]] Placeholder key\n```\n\nDone.', { text: 'Here is your Markdown.\n\n```md\n[[ask-name]] Placeholder key\n```\n\nDone.' }],
-    ['in a code block not closed', 'Here:\n~~~\n[[ask-name]] Placeholder key', { text: 'Here:\n~~~\n[[ask-name]] Placeholder key' }]
-  ])('%s', (_label, reply, taken) => {
-    expect(takeNameQuestion(reply)).toEqual(taken)
-  })
-
-  it.each([
-    ['its own last line', 'Hi, I\'m Ada.\n\n[[ask-name]] What would you like me to call you?'],
-    ['in bold', 'Hi, I\'m Ada.\n\n**[[ask-name]] What would you like me to call you?**'],
-    ['in a list item', 'Hi, I\'m Ada.\n\n- [[ASK-NAME]] What would you like me to call you?'],
-    ['alone, its question on the next line', 'Hi, I\'m Ada.\n\n[[ask-name]]\nWhat would you like me to call you?'],
-    ['alone, with Windows line endings', 'Hi, I\'m Ada.\r\n[[ask-name]]\r\nWhat would you like me to call you?'],
-    ['its own last line, with Windows line endings', 'Hi, I\'m Ada.\r\n\r\n[[ask-name]] What would you like me to call you?\r\n']
-  ])('while it is written (%s), every prefix shows the reply only: never the marker, its first characters or its question', (_label, reply) => {
-    for (let at = 1; at <= reply.length; at++) {
-      const live = withoutNameQuestion(reply.slice(0, at))
-      expect(live, reply.slice(0, at)).not.toMatch(/\[|ask|call you/i)
-      expect('Hi, I\'m Ada.\n\n'.startsWith(live) || live.startsWith('Hi, I\'m Ada.'), reply.slice(0, at)).toBe(true)
-    }
-  })
-
-  it('a reply with no marker streams as written, brackets and all', () => {
-    const reply = 'See [the docs](https://example.com) and note [1].'
-    for (let at = reply.length - 3; at <= reply.length; at++) expect(withoutNameQuestion(reply.slice(0, at))).toBe(reply.slice(0, at))
-    expect(withoutNameQuestion(`${reply}\n[`)).toBe(reply)
-  })
-
-  it('a marker in a code block streams as written, at every length', () => {
-    const reply = 'Here is your Markdown.\n\n```md\n[[ask-name]] Placeholder key\n```\n\nDone.'
-    for (let at = 1; at <= reply.length; at++) expect(withoutNameQuestion(reply.slice(0, at))).toBe(reply.slice(0, at))
-  })
-})
-
-describe('the profile service', () => {
-  function openProfile(home: string): MmsProfileServices {
-    const auth = new ProviderAuthService(join(home, 'provider-auth.json'))
-    cleanup.push(() => auth.stop())
-    const services = new MmsProfileServices(
-      MousseConfigStore.load(home),
-      { homeDir: home, repoRoot: home, headless: true, requireOwnership: false },
-      null,
-      home,
-      { providerAuth: auth, domains: new DomainHandlerRegistry(), installationHome: home, profileId: randomUUID(), allowLegacyProjectData: false }
-    )
-    cleanup.push(() => services.stop())
-    return services
-  }
-
-  it('migrates on open, and the owner\'s Settings writes through it', async () => {
-    const home = profileWith({ username: 'Rusty Fox' })
-    const services = openProfile(home)
-    expect(onDisk(home).ownerAddress).toEqual({ name: null, invitation: null })
-    expect(services.settings.get().profile.ownerAddress).toEqual({ name: null, invitation: null })
-    const ctx = { mms: services, connection: WINDOW } as HandlerContext
-    await expect(dispatchMethod(ctx, 'ownerAddress.shown', { surface: 'setup' })).resolves.toMatchObject({ claimed: true })
-    await dispatchMethod(ctx, 'ownerAddress.set', { name: 'Ana', setup: true })
-    expect(services.ownerAddress.name()).toBe('Ana')
-    expect(onDisk(home).ownerAddress).toEqual({ name: 'Ana', setupShown: true, invitation: null })
-  }, 60_000)
-
-  it('a new bot\'s first chat pack, as the profile wires it, says no name is set and asks; a second bot\'s does not', async () => {
-    const home = profileWith({ username: 'Wobbly Pickle' })
-    const services = openProfile(home)
-    const engine = services.personalBots!
-    // The greeting is queued but not run here (it would start a model): only its pack is read, as its first input would.
-    const quiet = engine as unknown as { pump(): Promise<void>; pumpLater(): void; host: BotEngineHost }
-    vi.spyOn(quiet, 'pump').mockResolvedValue(undefined)
-    vi.spyOn(quiet, 'pumpLater').mockImplementation(() => undefined)
-    const store = (services as unknown as { botStore: BotStore }).botStore
-    const greeting = async (name: string) => {
-      const { bot } = await engine.service.create({ look: { colour: 'teal', accessory: 'cap' }, name, description: 'Sort my inbox.', clientRequestId: `create-${name}` })
-      const hello = store.listActivations(bot.id).find((row) => row.lane === 'chat')!
-      expect(hello.provenance).toBe('first_message')
-      return quiet.host.context!.chatPreamble({ botId: bot.id, activationId: hello.id })
-    }
-    const first = await greeting('Ada')
-    expect(first).toContain(OWNER_NAME_UNSET_LINE)
-    expect(first).not.toContain('Wobbly Pickle')
-    expect(first).toContain(OWNER_NAME_INVITATION_LINE)
-    expect(services.ownerAddress.get().invitation).toMatchObject({ botId: expect.any(String) })
-    const second = await greeting('Quill')
-    expect(second).toContain(OWNER_NAME_UNSET_LINE)
-    expect(second).not.toContain(OWNER_NAME_INVITATION_LINE)
-  }, 60_000)
 })

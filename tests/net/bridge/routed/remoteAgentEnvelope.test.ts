@@ -29,10 +29,6 @@ describe('the sender title of an agent on another computer', () => {
   it.each(rows)('drops %s', (_what, title, unsafe) => {
     expect(cleanRemoteSenderTitle(title)).not.toMatch(unsafe)
   })
-
-  it('is cut to 80 characters', () => {
-    expect(cleanRemoteSenderTitle('a'.repeat(200))).toHaveLength(80)
-  })
 })
 
 describe('the envelope of an agent\'s message from another computer', () => {

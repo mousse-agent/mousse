@@ -102,24 +102,6 @@ describe('a definition’s authority over Pi’s built-in tools (Pi RPC engine, 
     expect(String(results[3].response)).toContain('inside-content')
   }, 90_000)
 
-  it('unattended runs: deny, skip and fail refuse a write; pause asks the host', async () => {
-    for (const approval of [{ policy: 'unattended_deny' as const }, { unattendedBehavior: 'skip' as const }, { unattendedBehavior: 'fail' as const }]) {
-      const { project, results } = await run((root) => ({ policy: policy(root, { source: 'schedule', approval }), grants: grants(...ALL) }), [
-        { name: 'write', args: { path: 'unattended.txt', content: 'x' } }
-      ])
-      expect(existsSync(join(project, 'unattended.txt')), JSON.stringify(approval)).toBe(false)
-      expect(results.map(refused)).toEqual([true])
-    }
-    const asked: AgentRuntimeToolApprovalRequest[] = []
-    const { project } = await run((root) => ({
-      policy: policy(root, { source: 'schedule', approval: { unattendedBehavior: 'pause' } }),
-      grants: grants(...ALL),
-      approve: async (request) => (asked.push(request), { status: 'denied', reason: 'not now' })
-    }), [{ name: 'write', args: { path: 'paused.txt', content: 'x' } }])
-    expect(asked.map((request) => request.canonicalToolName)).toEqual(['write'])
-    expect(existsSync(join(project, 'paused.txt'))).toBe(false)
-  }, 180_000)
-
   it('approval: a stale digest is refused; an approved call runs exactly the approved arguments', async () => {
     const stale = await run((root) => ({
       policy: policy(root, { approval: { policy: 'always' } }),

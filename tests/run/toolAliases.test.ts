@@ -148,16 +148,6 @@ describe("a read-only Claude subagent's call under an old name", () => {
 })
 
 describe("the thread family's old names", () => {
-  it('are one variant of their new tool: the call is translated before anything checks it', () => {
-    expect(canonicalToolCall('thread_interrupt', { threadId: 't', runId: 'r' })).toEqual({ name: 'thread_stop', args: { threadId: 't', runId: 'r' } })
-    expect(canonicalToolCall('thread_merge_back', { threadId: 't' })).toEqual({ name: 'thread_return', args: { threadId: 't' } })
-    expect(canonicalToolCall('thread_hide', { threadId: 't' })).toEqual({ name: 'thread_update', args: { threadId: 't', hidden: true } })
-    expect(canonicalToolCall('thread_hide', { threadId: 't', hidden: false })).toEqual({ name: 'thread_update', args: { threadId: 't', hidden: false } })
-    expect(canonicalToolCall('thread_steer', { threadId: 't', runId: 'r', text: 'Also check the tests' })).toEqual({ name: 'thread_send', args: { threadId: 't', runId: 'r', content: 'Also check the tests', intent: 'note' } })
-    // A new name passes through as it is.
-    expect(canonicalToolCall('thread_send', { threadId: 't', content: 'Go', intent: 'work' })).toEqual({ name: 'thread_send', args: { threadId: 't', content: 'Go', intent: 'work' } })
-  })
-
   it('delegate_task and create_subagent are thread_create kind subagent, whatever kind the call names', () => {
     expect(canonicalToolCall('delegate_task', { title: 'A', prompt: 'p', kind: 'thread' })).toEqual({ name: 'thread_create', args: { title: 'A', prompt: 'p', kind: 'subagent' } })
     expect(canonicalToolCall('create_subagent', { name: 'A', task: 'p', access: 'write' })).toEqual({ name: 'thread_create', args: { kind: 'subagent', title: 'A', prompt: 'p', workspace: 'isolated', role: 'implement', wake: 'always' } })

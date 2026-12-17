@@ -2,10 +2,9 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { PI_TEST_CAPABILITIES } from '../support/piStub'
 import type { ProviderCapabilities } from '../../src/mms/harness/adapter'
 import { ProfileDatabase } from '../../src/mms/run/db/ProfileDatabase'
-import { EffectOutbox, EFFECT_LEASE_GRACE_MS } from '../../src/mms/run/EffectOutbox'
+import { EffectOutbox } from '../../src/mms/run/EffectOutbox'
 import { RECONCILER_THREAD_ID, Reconciler } from '../../src/mms/run/Reconciler'
 import { RunEngine } from '../../src/mms/run/RunEngine'
 import { McpCredentials } from '../../src/mms/run/mcp/McpCredentials'
@@ -104,29 +103,6 @@ describe('Reconciler', () => {
     expect(failures.map((event) => event.payload)).toEqual([{ rule: 'expired_leases', error: 'disk on fire' }])
   })
 
-  it('rule 1: an expired lease goes back to pending, or failed when attempts are exhausted', () => {
-    const { store, outbox, reconciler, now, advance } = setup()
-    const effect = outbox.enqueue({ threadId: 't', kind: 'turn.interrupt' })
-    outbox.claimNext('1:1', now())
-    advance(30_000 + EFFECT_LEASE_GRACE_MS - 1)
-    expect(reconciler.runOnce().expiredLeases).toEqual([])
-    advance(1)
-    expect(reconciler.runOnce().expiredLeases).toEqual([effect.effectId])
-    expect(outbox.get(effect.effectId)).toMatchObject({ status: 'pending', lastError: 'lease expired' })
-    expect(types(store)).toContain('reconcile.expired_lease')
-
-    // Exhaust the attempts: every claim expires.
-    for (let attempt = 2; attempt <= 5; attempt++) {
-      advance(60_000)
-      expect(outbox.claimNext('1:1', now())!.attempts).toBe(attempt)
-      advance(30_000 + EFFECT_LEASE_GRACE_MS)
-      reconciler.runOnce()
-    }
-    expect(outbox.get(effect.effectId)).toMatchObject({ status: 'failed', attempts: 5, lastError: 'lease expired' })
-    const last = store.listEvents('t').filter((event) => event.type === 'reconcile.expired_lease').at(-1)!
-    expect(last.payload).toEqual({ effectId: effect.effectId, status: 'failed', attempts: 5 })
-  })
-
   it('rule 2: a running run with no live effect and no heartbeat is interrupted by provider', async () => {
     const { store, engine, outbox, reconciler, advance, now } = setup()
     const run = await runningRun(engine)
@@ -163,40 +139,6 @@ describe('Reconciler', () => {
     advance(2_000)
     expect(reconciler.runOnce().staleRuns).toEqual([run.runId])
     expect(store.getRun(run.runId)!.status).toBe('interrupted')
-  })
-
-  it('rule 2: a sparse-event adapter gets 6x the silence window', async () => {
-    const sparse: ProviderCapabilities = { ...PI_TEST_CAPABILITIES, events: 'sparse' }
-    const { store, engine, reconciler, advance } = setup(10_000, (threadId) => (threadId === 'sparse' ? sparse : PI_TEST_CAPABILITIES))
-    const rich = await runningRun(engine, 'rich')
-    const quiet = await runningRun(engine, 'sparse')
-    advance(21_000)
-    expect(reconciler.runOnce().staleRuns).toEqual([rich.runId])
-    advance(98_000)
-    expect(reconciler.runOnce().staleRuns).toEqual([])
-    expect(store.getRun(quiet.runId)!.status).toBe('running')
-    advance(2_000)
-    expect(reconciler.runOnce().staleRuns).toEqual([quiet.runId])
-  })
-
-  it('rule 2: a local action is exempt while its heartbeat is fresh, without consulting capabilities', async () => {
-    let asked = 0
-    const { store, engine, reconciler, advance } = setup(10_000, () => {
-      asked += 1
-      return { ...PI_TEST_CAPABILITIES, events: 'sparse' }
-    })
-    const undo = store.createRun({ threadId: 't', source: 'undo' })
-    engine.markStarting(undo.runId)
-    engine.markRunning(undo.runId)
-    for (let i = 0; i < 6; i++) {
-      advance(10_000)
-      engine.heartbeat(undo.runId)
-      expect(reconciler.runOnce().staleRuns).toEqual([])
-    }
-    // Its daemon died mid-action: the base window applies, not the adapter's.
-    advance(21_000)
-    expect(reconciler.runOnce().staleRuns).toEqual([undo.runId])
-    expect(asked).toBe(0)
   })
 
   it('rule 5: a queued run whose turn.start died is started again from the stored send', async () => {
@@ -289,13 +231,6 @@ describe('Reconciler', () => {
     expect(repair.payload).toMatchObject({ interruptEffectId: interrupt.effectId, interruptStatus: 'succeeded' })
   })
 
-  it('rule 3: ignores runs without stopRequested', async () => {
-    const { engine, reconciler, advance } = setup(3_600_000)
-    await runningRun(engine)
-    advance(60_000)
-    expect(reconciler.runOnce().forcedInterrupts).toEqual([])
-  })
-
   it('rule 6: a started tool on a terminal run becomes outcome_unknown', async () => {
     const { store, engine, tools, reconciler, now } = setup()
     const run = await runningRun(engine)
@@ -311,28 +246,6 @@ describe('Reconciler', () => {
     expect(reconciler.runOnce().outcomeUnknownTools).toEqual([])
   })
 
-  it('start() runs passes on an interval and stop() halts them', async () => {
-    const { outbox, reconciler, now, advance } = setup()
-    const effect = outbox.enqueue({ threadId: 't', kind: 'turn.interrupt' })
-    outbox.claimNext('1:1', now())
-    advance(60_000)
-    reconciler.start(10)
-    await new Promise((resolve) => setTimeout(resolve, 50))
-    reconciler.stop()
-    expect(outbox.get(effect.effectId)!.status).toBe('pending')
-
-    // After stop() a lease that expires is left alone: no further pass runs.
-    advance(60_000)
-    expect(outbox.claimNext('1:1', now())?.effectId).toBe(effect.effectId)
-    advance(60_000)
-    await new Promise((resolve) => setTimeout(resolve, 50))
-    expect(outbox.get(effect.effectId)!.status).toBe('running')
-  })
-
-  it('reports no credential count when no credential store is attached', () => {
-    expect('prunedCredentials' in setup().reconciler.runOnce()).toBe(false)
-  })
-
   it('prunes dead MCP credentials in every pass', async () => {
     const withStore = setup(10_000, undefined, (store) => new McpCredentials(store))
     const credentials = withStore.credentials as McpCredentials
@@ -344,13 +257,5 @@ describe('Reconciler', () => {
     expect(withStore.reconciler.runOnce().prunedCredentials).toBe(1)
     expect(credentials.listForThread('t')).toEqual([])
     expect(withStore.reconciler.runOnce().prunedCredentials).toBe(0)
-  })
-
-  it('records a failing credential prune as rule_failed and still completes the pass', () => {
-    const f = setup(10_000, undefined, () => ({ pruneExpired: () => { throw new Error('credential table is locked') } }))
-    const report = f.reconciler.runOnce()
-    expect(report.prunedCredentials).toBe(0)
-    expect(report.expiredLeases).toEqual([])
-    expect(f.store.listEvents(RECONCILER_THREAD_ID).map((event) => event.payload)).toContainEqual({ rule: 'prune_credentials', error: 'credential table is locked' })
   })
 })

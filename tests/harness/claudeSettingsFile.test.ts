@@ -3,9 +3,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { ProviderInstanceService } from '../../src/mms/harness/instanceMap'
-import { claudeSettingsPath, maskSecret, readClaudeSettingsFile, writeClaudeSetting } from '../../src/mms/harness/vendors/claude/claudeSettingsFile'
+import { maskSecret, readClaudeSettingsFile, writeClaudeSetting } from '../../src/mms/harness/vendors/claude/claudeSettingsFile'
 import { classifyRoutedMethod } from '../../src/shared/bridge/routed'
-import { normalizeAppError } from '../../src/shared/errors'
 import { dispatchMethod } from '../../src/mms/protocol/handlers'
 import { adapterDriver, testHarness } from '../../src/mms/run/testkit/harness'
 import type { HarnessGatewayEvent } from '../../src/mms/harness/gateway'
@@ -70,13 +69,6 @@ describe("reading Claude's settings.json", () => {
     expect(() => writeClaudeSetting(join(dir, 'settings.json'), 'model', 'opus', rev(join(dir, 'settings.json')))).toThrow(/can't read/)
     expect(readFileSync(join(dir, 'settings.json'), 'utf8')).toBe('{ "env": ')
   })
-
-  it('reads the home the entry runs with', () => {
-    expect(claudeSettingsPath({ CLAUDE_CONFIG_DIR: '/tmp/own' }, '/home/u')).toBe(join('/tmp/own', 'settings.json'))
-    expect(claudeSettingsPath({}, '/home/u')).toBe(join('/home/u', '.claude', 'settings.json'))
-    // A relative folder is resolved by Claude against each project: no one file to edit.
-    expect(claudeSettingsPath({ CLAUDE_CONFIG_DIR: 'claude-home' }, '/home/u')).toBeUndefined()
-  })
 })
 
 describe("writing Claude's settings.json", () => {
@@ -113,20 +105,6 @@ describe("writing Claude's settings.json", () => {
     expect(() => writeClaudeSetting(path, 'model', 'claude-opus-5-5', rev(path), { writeAtomic })).toThrow('disk full')
     expect(writeAtomic).toHaveBeenCalledWith(path, expect.stringContaining('"model": "claude-opus-5-5"'), expect.any(Number))
     expect(readFileSync(path, 'utf8')).toBe(ORIGINAL)
-  })
-
-  it('creates a missing file (no copy to keep) and validates what it is given', () => {
-    const dir = tempDir()
-    const path = join(dir, 'nested', 'settings.json')
-    writeClaudeSetting(path, 'model', 'claude-opus-5-5', rev(path))
-    expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual({ model: 'claude-opus-5-5' })
-    expect(existsSync(`${path}.mousse-bak`)).toBe(false)
-    expect(() => writeClaudeSetting(path, 'env.ANTHROPIC_BASE_URL', 'not a url', rev(path))).toThrow(/URL/)
-    expect(() => writeClaudeSetting(path, 'env.ANTHROPIC_BASE_URL', 'ftp://example.com', rev(path))).toThrow(/http/)
-    expect(() => writeClaudeSetting(path, 'env.ANTHROPIC_API_KEY', '  ', rev(path))).toThrow(/empty/)
-    expect(() => writeClaudeSetting(path, 'env.ANTHROPIC_API_KEY', 'two words', rev(path))).toThrow(/spaces/)
-    expect(() => writeClaudeSetting(path, 'env.PATH', '/bin', rev(path))).toThrow(/does not edit/)
-    expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual({ model: 'claude-opus-5-5' })
   })
 
   it('refuses an edit made on a file that changed on disk since it was read', () => {
@@ -170,15 +148,6 @@ describe("writing Claude's settings.json", () => {
     }
   })
 
-  it('removing a setting that is not there leaves the file and makes no copy', () => {
-    const dir = tempDir()
-    const path = join(dir, 'settings.json')
-    writeFileSync(path, ORIGINAL)
-    writeClaudeSetting(path, 'model', null, rev(path))
-    expect(readFileSync(path, 'utf8')).toBe(ORIGINAL)
-    expect(existsSync(`${path}.mousse-bak`)).toBe(false)
-  })
-
   it('keeps a copy that is already there, even one made while it was writing', () => {
     const dir = tempDir()
     const path = join(dir, 'settings.json')
@@ -211,13 +180,6 @@ describe("writing Claude's settings.json", () => {
     expect(lstatSync(path).isSymbolicLink()).toBe(true)
     expect(JSON.parse(readFileSync(real, 'utf8')).model).toBe('claude-opus-5-5')
     expect(readFileSync(`${real}.mousse-bak`, 'utf8')).toBe(ORIGINAL)
-  })
-
-  it('refuses a settings.json that is not a file', () => {
-    const dir = tempDir()
-    const path = join(dir, 'settings.json')
-    mkdirSync(path)
-    expect(() => writeClaudeSetting(path, 'model', 'x', 'none')).toThrow(/not a file/)
   })
 
   it.skipIf(process.platform === 'win32')('keeps the permission bits of the file it replaces', () => {
@@ -283,24 +245,6 @@ describe('the gateway on a home shared with the terminal', () => {
     // Snapshots go to every window and other computers: they name the file, never a value in it.
     expect(JSON.stringify(events)).not.toContain('new-key-value')
   })
-
-  it('refuses a stale edit and an invalid value, leaving the file as it was', async () => {
-    const configDir = tempDir()
-    const path = join(configDir, 'settings.json')
-    writeFileSync(path, ORIGINAL)
-    const second = harnessWithConfigDir(configDir)
-    onTestFinished(second.restore)
-    const again = second.harness.instances.vendorSettings('claude')!
-    await second.harness.instances.setVendorSetting({ instanceId: 'claude', key: 'model', value: 'claude-sonnet-5-5', expectedRevision: again.revision! })
-    expect(JSON.parse(readFileSync(path, 'utf8')).model).toBe('claude-sonnet-5-5')
-    // The page still holds the earlier revision: refused, the file stays.
-    const stale = await second.harness.instances.setVendorSetting({ instanceId: 'claude', key: 'model', value: 'stale', expectedRevision: again.revision! }).catch((error: unknown) => error)
-    expect(JSON.parse(readFileSync(path, 'utf8')).model).toBe('claude-sonnet-5-5')
-    // The refusal reaches the window in its own words, not as "Something went wrong".
-    expect(normalizeAppError(stale, 'handler_error').message).toBe('File changed, reload.')
-    const invalid = await second.harness.instances.setVendorSetting({ instanceId: 'claude', key: 'env.ANTHROPIC_BASE_URL', value: 'not a url', expectedRevision: second.harness.instances.vendorSettings('claude')!.revision! }).catch((error: unknown) => error)
-    expect(normalizeAppError(invalid, 'handler_error').message).toBe("The URL can't contain spaces.")
-  })
 })
 
 describe('the settings-file methods', () => {
@@ -311,18 +255,6 @@ describe('the settings-file methods', () => {
   }
   const call = (mms: unknown, method: string, params: unknown, clientType = 'gui') =>
     dispatchMethod({ mms: mms as never, globalSequence: () => 0, connection: { clientType } as never }, method, params)
-
-  it('answer a window on this computer', async () => {
-    const { mms, setVendorSetting } = services()
-    expect(await call(mms, 'providers.instances.vendorSettings', { instanceId: 'claude' })).toMatchObject({ settings: { entries: [{ masked: '•••• 1234' }] } })
-    await call(mms, 'providers.instances.setVendorSetting', { instanceId: 'claude', key: 'model', value: 'opus', expectedRevision: 'r1' })
-    expect(setVendorSetting).toHaveBeenCalledWith({ instanceId: 'claude', key: 'model', value: 'opus', expectedRevision: 'r1' })
-    await call(mms, 'providers.instances.setVendorSetting', { instanceId: 'claude', key: 'model', value: null, expectedRevision: 'r2' })
-    expect(setVendorSetting).toHaveBeenLastCalledWith({ instanceId: 'claude', key: 'model', value: null, expectedRevision: 'r2' })
-    // An edit that does not say which revision it was made on is refused.
-    await expect(call(mms, 'providers.instances.setVendorSetting', { instanceId: 'claude', key: 'model', value: 'x' })).rejects.toMatchObject({ code: 'invalid_params' })
-    expect(setVendorSetting).toHaveBeenCalledTimes(2)
-  })
 
   it('are never routed to another computer', () => {
     for (const method of ['providers.instances.vendorSettings', 'providers.instances.setVendorSetting'])

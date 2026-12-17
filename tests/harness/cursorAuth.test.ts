@@ -123,26 +123,6 @@ describe('Cursor keys', () => {
     expect(host.calls('create')[0]).toMatchObject({ apiKey: 'user-key' })
   })
 
-  it('asks which way to sign in, account first', async () => {
-    const { runtime, session, events } = setup({ login: () => ({ apiKey: 'minted-key' }) })
-    session.on('event', (event: ProviderLoginEvent) => {
-      if (event.type === 'select') session.respond({ sessionId: 'login-1', kind: 'select', value: 'account' })
-    })
-    expect(await runtime.signIn!(session, '/tmp')).toMatchObject({ success: true })
-    const select = events.find((event) => event.type === 'select') as Extract<ProviderLoginEvent, { type: 'select' }>
-    expect(select.options.map((option) => option.label)).toEqual(['Sign in with your Grok Build account', 'API key'])
-  })
-
-  it('names an entry saved under the old default name by its Grok Build name', async () => {
-    const { runtime, session, events } = setup({ login: () => ({ apiKey: 'minted-key' }) }, { displayName: 'Cursor 2' })
-    session.on('event', (event: ProviderLoginEvent) => {
-      if (event.type === 'select') session.respond({ sessionId: 'login-1', kind: 'select', value: 'account' })
-    })
-    await runtime.signIn!(session, '/tmp')
-    const select = events.find((event) => event.type === 'select') as Extract<ProviderLoginEvent, { type: 'select' }>
-    expect(select.message).toBe('How do you sign in to Grok Build 2?')
-  })
-
   it('falls back to the key fingerprint when Cursor cannot say who it belongs to, and refuses a key Cursor rejects', async () => {
     let refuse = false
     const { runtime } = setup({

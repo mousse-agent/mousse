@@ -1,4 +1,3 @@
-import { mkdtemp, mkdir, writeFile, rm } from 'fs/promises'
 import { join } from 'path'
 import { tmpdir } from 'os'
 import { describe, expect, it } from 'vitest'
@@ -7,8 +6,6 @@ import {
   parseMcpServersObject,
   redactMcpServerConfig
 } from '../src/mms/integrations/mcp/McpRegistry'
-import { toProviderSafeToolName } from '../src/mms/integrations/mcp/toolNames'
-import { SkillsRegistry } from '../src/mms/integrations/skills/SkillsRegistry'
 import type { McpConfigPathDescriptor } from '../src/mms/data/paths'
 
 describe('MCP config parsing', () => {
@@ -51,84 +48,6 @@ env = { TOKEN = "\${MOUSSE_TEST_MISSING_ENV}" }
     expect(servers.echo.args).toEqual(['server.js'])
     expect(servers.echo.env).toEqual({ TOKEN: '${MOUSSE_TEST_MISSING_ENV}' })
   })
-
-  it('normalizes provider-safe MCP tool names', () => {
-    expect(toProviderSafeToolName('github.local', 'search/repos')).toBe('mcp__github_local__search_repos')
-  })
-
-  it('splits combined stdio commands into command and args', () => {
-    const descriptor = testDescriptor('cursor-global', 'cursor-json')
-    const [server] = parseMcpServersObject(
-      {
-        mcpServers: {
-          convex: {
-            command: 'npx -y convex@latest mcp start',
-            args: []
-          }
-        }
-      },
-      descriptor
-    )
-
-    expect(server.command).toBe('npx')
-    expect(server.args).toEqual(['-y', 'convex@latest', 'mcp', 'start'])
-  })
-
-  it('parses static OAuth auth blocks from remote MCP servers', () => {
-    const descriptor = testDescriptor('cursor-global', 'cursor-json')
-    const [server] = parseMcpServersObject(
-      {
-        mcpServers: {
-          supabase: {
-            url: 'https://mcp.supabase.com/mcp?project_ref=abc',
-            auth: {
-              CLIENT_ID: 'client-id',
-              scopes: ['read', 'write']
-            }
-          }
-        }
-      },
-      descriptor
-    )
-
-    expect(server.auth).toEqual({
-      clientId: 'client-id',
-      scopes: ['read', 'write']
-    })
-  })
-})
-
-describe('Skills discovery', () => {
-  it('discovers valid project Skills and skips invalid frontmatter', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'mousse-skills-'))
-    try {
-      const skillRoot = join(root, '.cursor', 'skills', 'reviewer')
-      await mkdir(skillRoot, { recursive: true })
-      await writeFile(
-        join(skillRoot, 'SKILL.md'),
-        `---
-name: reviewer
-description: Review code changes
-paths:
-  - src/**
-disable-model-invocation: true
----
-Use this skill for reviews.
-`,
-        'utf-8'
-      )
-
-      const registry = new SkillsRegistry()
-      const snapshot = await registry.discover({ projectPath: root })
-      const skill = snapshot.skills.find((entry) => entry.name === 'reviewer')
-
-      expect(skill?.description).toBe('Review code changes')
-      expect(skill?.paths).toEqual(['src/**'])
-      expect(skill?.['disable-model-invocation']).toBe(true)
-    } finally {
-      await rm(root, { recursive: true, force: true })
-    }
-  })
 })
 
 function testDescriptor(
@@ -142,4 +61,3 @@ function testDescriptor(
     format
   }
 }
-

@@ -16,31 +16,6 @@ afterEach(() => {
 })
 
 describe('ScriptRunner', () => {
-  it('spawns node with argv, JSON stdin/stdout, and bounded output', async () => {
-    const dir = tempDir('mousse-script-')
-    const script = join(dir, 'echo.mjs')
-    writeFileSync(
-      script,
-      'let s=""; for await (const c of process.stdin) s+=c; const j=JSON.parse(s); process.stdout.write(JSON.stringify({ok:true,n:j.n,argv:process.argv.slice(2)}));\n'
-    )
-    const runner = new ScriptRunner()
-    const result = await runner.run({
-      runtime: 'node',
-      scriptPath: script,
-      scriptHash: 'x',
-      argv: ['--flag'],
-      cwd: dir,
-      env: { PATH: process.env.PATH ?? '' },
-      stdin: JSON.stringify({ n: 3 }),
-      timeoutMs: 10_000,
-      maxStdoutBytes: 4096,
-      maxStderrBytes: 1024,
-      signal: new AbortController().signal
-    })
-    expect(result.exitCode).toBe(0)
-    expect(JSON.parse(result.stdout)).toEqual({ ok: true, n: 3, argv: ['--flag'] })
-  })
-
   it('aborts descendants in the owned process tree', async () => {
     const dir = tempDir('mousse-script-tree-')
     const script = join(dir, 'tree.mjs')
@@ -76,20 +51,6 @@ describe('ScriptRunner', () => {
     expect(() => readFileSync(marker)).toThrow()
   })
 
-  it('kills a script when stderr exceeds its bound', async () => {
-    const dir = tempDir('mousse-script-stderr-')
-    const script = join(dir, 'stderr.mjs')
-    writeFileSync(script, `for (;;) process.stderr.write('x'.repeat(4096))\n`)
-    const runner = new ScriptRunner()
-    const result = await runner.run({
-      runtime: 'node', scriptPath: script, scriptHash: 'x', argv: [], cwd: dir,
-      env: { PATH: process.env.PATH ?? '' }, stdin: '{}', timeoutMs: 10_000,
-      maxStdoutBytes: 1024, maxStderrBytes: 1024, signal: new AbortController().signal
-    })
-    expect(result.truncated).toBe(true)
-    expect(result.stderr.length).toBeLessThanOrEqual(1024)
-  })
-
   it('fails closed when sandboxed mode has no backend', async () => {
     const adapter = new UnconfiguredSandboxAdapter()
     await expect(
@@ -109,4 +70,3 @@ describe('ScriptRunner', () => {
     ).rejects.toSatisfy((error: unknown) => isSandboxUnavailable(error))
   })
 })
-

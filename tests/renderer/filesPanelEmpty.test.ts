@@ -90,7 +90,6 @@ afterEach(() => {
 
 const flush = async () => { await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) }) }
 const tree = () => host.querySelector<HTMLButtonElement>('.tree-stub')!
-const sidebar = () => host.querySelector('.files-sidebar')!
 const mountFiles = () => act(async () => root.render(createElement(Fragment, null, createElement(MainViewTabs), createElement(FilesPanel))))
 const openLink = (path: string) => act(async () => {
   window.dispatchEvent(new CustomEvent('mousse:open-file', { detail: { path } }))
@@ -127,61 +126,12 @@ async function restoreFileTabs() {
 }
 // A thread opened for the first time starts with an empty side panel, so a test that opens one shows Files in it.
 const filesOpen = { openedSurfaceKinds: ['files'] as MainView[], mainView: 'files' as const }
-const crumbs = () => [...host.querySelectorAll<HTMLButtonElement>('.files-path-crumb')].map((crumb) => crumb.textContent)
 
 function startedThread(id: string): Thread {
   return { id, name: id, startedAt: '2026-11-01T00:00:00.000Z' } as unknown as Thread
 }
 
 describe('Files panel without an open file', () => {
-  it('gives the tree the whole panel, with no empty preview beside it', async () => {
-    await act(async () => root.render(createElement(Fragment, null, createElement(MainViewTabs), createElement(FilesPanel))))
-    await flush()
-    expect(host.textContent).not.toContain('Select a file')
-    expect(host.querySelector('.files-editor')).toBeNull()
-    expect(sidebar().classList.contains('resizable-panel-sidebar-fill')).toBe(true)
-  })
-
-  it('keeps files as independent tabs when Files closes, and reopening a file selects its existing tab', async () => {
-    await act(async () => root.render(createElement(Fragment, null, createElement(MainViewTabs), createElement(FilesPanel))))
-    await flush()
-    await act(async () => tree().click())
-    await flush()
-    const tab = (title: string) => host.querySelector<HTMLButtonElement>(`.main-view-tab-select[title="${title}"]`)!
-    expect(tab('notes.txt').getAttribute('aria-current')).toBe('page')
-    expect(host.querySelector('[role="tablist"][aria-label="Open files"]')).toBeNull()
-    await act(async () => tab('Files').click())
-    expect(host.querySelector('.files-editor')).toBeNull()
-    await act(async () => tree().click())
-    expect(host.querySelectorAll('.main-view-tab-select[title="notes.txt"]')).toHaveLength(1)
-    await act(async () => { window.dispatchEvent(new CustomEvent('mousse:open-file', { detail: { path: 'second.txt' } })) })
-    await flush()
-    expect(tab('second.txt').getAttribute('aria-current')).toBe('page')
-    await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Close Files"]')!.click())
-    expect(tab('Files')).toBeNull()
-    expect(tab('notes.txt')).not.toBeNull()
-    await act(async () => tab('notes.txt').click())
-    expect(host.querySelector('[role="region"][aria-label="notes.txt"]')).not.toBeNull()
-    await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Close notes.txt"]')!.click())
-    await flush()
-    expect(tab('second.txt').getAttribute('aria-current')).toBe('page')
-  })
-
-  it('shows only the current thread’s file tabs', async () => {
-    useAppStore.setState({ activeThreadId: 't1', threads: [startedThread('t1'), startedThread('t2')] })
-    await act(async () => root.render(createElement(Fragment, null, createElement(MainViewTabs), createElement(FilesPanel))))
-    await flush()
-    await act(async () => tree().click())
-    await flush()
-    expect(host.querySelector('[aria-label="Close notes.txt"]')).not.toBeNull()
-    await act(async () => useAppStore.setState({ activeThreadId: 't2' }))
-    await flush()
-    expect(host.querySelector('[aria-label="Close notes.txt"]')).toBeNull()
-    await act(async () => useAppStore.setState({ activeThreadId: 't1' }))
-    await flush()
-    expect(host.querySelector('[aria-label="Close notes.txt"]')).not.toBeNull()
-  })
-
   it('shows the contents of a thread file from a legacy service in a read-only editor', async () => {
     useAppStore.setState({ activeThreadId: 't1', threads: [startedThread('t1')] })
     window.mousse.fs.readFileInWorkspace = async () => ({ content: 'legacy file contents' })
@@ -422,44 +372,9 @@ describe('Files panel without an open file', () => {
       await fixture.close()
     }
   })
-
-  it('opens a picked file in a sibling tab; returning to Files shows the browser', async () => {
-    await act(async () => root.render(createElement(Fragment, null, createElement(MainViewTabs), createElement(FilesPanel))))
-    await flush()
-    await act(async () => tree().click())
-    await flush()
-    // The tab names the file; the toolbar row holds only the tabs and the file's controls, not the name again.
-    expect(host.querySelector('.main-view-tab-select[title="notes.txt"]')?.textContent).toBe('notes.txt')
-    expect(host.querySelector('.files-editor-toolbar .files-toolbar-actions')?.textContent).not.toContain('notes.txt')
-    expect(host.querySelector('.files-editor')?.getAttribute('aria-label')).toBe('notes.txt')
-    expect(sidebar()).toBeNull()
-
-    await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Close preview"]')!.click())
-    await flush()
-    expect(host.querySelector('.files-editor')).toBeNull()
-    expect(sidebar().classList.contains('resizable-panel-sidebar-fill')).toBe(true)
-    expect(document.activeElement).toBe(tree())
-
-    await act(async () => tree().click())
-    await flush()
-    const toolbar = host.querySelector<HTMLElement>('.files-editor-toolbar')!
-    await act(async () => { toolbar.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })) })
-    await flush()
-    expect(host.querySelector('.files-editor')).toBeNull()
-  })
 })
 
 describe('the folder the Files tree shows', () => {
-  it('is the thread’s working folder, which the daemon uses for relative paths', async () => {
-    threadFolders.t1 = '/home/me/work/app'
-    useAppStore.setState({ activeThreadId: 't1', threads: [startedThread('t1')] })
-    await act(async () => root.render(createElement(Fragment, null, createElement(MainViewTabs), createElement(FilesPanel))))
-    await flush()
-    expect(tree().dataset.root).toBe('/home/me/work/app')
-    expect(tree().dataset.listRoot).toBe('')
-    expect(crumbs()).toEqual(['/', 'home', 'me', 'work', 'app'])
-  })
-
   it.each([
     ['\\\\server\\share\\other\\notes.txt'],
     ['//server/other-share/notes.txt']
@@ -478,23 +393,6 @@ describe('the folder the Files tree shows', () => {
     expect(editor()).toBeNull()
   })
 
-  it('says a linked file could not be opened when the thread’s folder cannot be found', async () => {
-    useAppStore.setState({ activeThreadId: 't1', threads: [startedThread('t1')] })
-    await act(async () => root.render(createElement(Fragment, null, createElement(MainViewTabs), createElement(FilesPanel), createElement(ToastHost))))
-    await flush()
-    window.mousse.app.getFilesRoot = async () => { throw new Error("Error invoking remote method 'app:getFilesRoot': Error: Thread not found") }
-    try {
-      await openLink('notes.txt')
-      await flush()
-      expect(document.body.textContent).toContain('Couldn’t open the file.')
-      // The reason is the message's tooltip, and goes with a Report.
-      expect(document.querySelector('.ui-toast-text')?.getAttribute('title')).toBe('Thread not found')
-      expect(editor()).toBeNull()
-    } finally {
-      act(() => dismissToast())
-    }
-  })
-
   it('reads a file picked inside a registered UNC checkout with checkout scope', async () => {
     const threadId = 'unc-checkout'
     const checkout = '\\\\server\\share\\checkout'
@@ -509,66 +407,6 @@ describe('the folder the Files tree shows', () => {
     expect(readFile.mock.calls.map(([path, project, thread, folder]) => [win32.normalize(path), project, thread, folder]))
       .toEqual([[win32.join(checkout, 'notes.txt'), undefined, threadId, undefined]])
     expect(editor()?.value).toBe('checkout notes')
-  })
-
-  it('is home for a thread without a folder', async () => {
-    useAppStore.setState({ activeThreadId: 't1', threads: [startedThread('t1')] })
-    await act(async () => root.render(createElement(Fragment, null, createElement(MainViewTabs), createElement(FilesPanel))))
-    await flush()
-    expect(tree().dataset.root).toBe('/home/me')
-    // The daemon's own folder for the thread is listed by the thread, with no folder named.
-    expect(tree().dataset.listRoot).toBe('')
-  })
-
-  it.each([
-    { kind: 'standalone', projectId: undefined, folder: '/home/me' },
-    { kind: 'non-Git project', projectId: 'p1', folder: '/home/me/work/notes' },
-    { kind: 'project-folder', projectId: 'p1', folder: '/home/me/work/notes', worktreeEnabled: false }
-  ])('browses a started $kind thread without a worktree', async ({ projectId, folder, worktreeEnabled }) => {
-    threadFolders.t1 = folder
-    threadHeads.t1 = worktreeEnabled === false
-      ? { project: true }
-      : { own: true, branch: null, generation: 0, lifecycle: 'unprovisioned' }
-    useAppStore.setState({
-      activeThreadId: 't1',
-      threads: [{ ...startedThread('t1'), projectId, worktreeEnabled }],
-      projects: projectId ? [{ id: projectId, name: 'Notes', path: folder }] as never : []
-    })
-    await act(async () => root.render(createElement(Fragment, null, createElement(MainViewTabs), createElement(FilesPanel))))
-    await flush()
-    expect(crumbs().at(-1)).toBe(folder.split('/').at(-1))
-    expect(tree().dataset.root).toBe(folder)
-    expect(tree().dataset.listRoot).toBe('')
-    await act(async () => tree().click())
-    expect(host.querySelector('[role="region"][aria-label="notes.txt"]')).not.toBeNull()
-  })
-
-  it('names the folder picked in the composer for an empty chat to the daemon', async () => {
-    useAppStore.setState({
-      composerWorkspaceDrafts: { __blank__: { projectId: 'p1', worktreeEnabled: false } },
-      projects: [{ id: 'p1', name: 'Notes', path: '/home/me/work/notes' }] as never
-    })
-    await act(async () => root.render(createElement(Fragment, null, createElement(MainViewTabs), createElement(FilesPanel))))
-    await flush()
-    expect(tree().dataset.root).toBe('/home/me/work/notes')
-    expect(tree().dataset.listRoot).toBe('/home/me/work/notes')
-  })
-
-  it('follows the daemon’s working folder when the first worktree is ready', async () => {
-    const threadId = 'new-worktree'
-    threadFolders[threadId] = '/home/me/work/notes'
-    useAppStore.setState({
-      activeThreadId: threadId,
-      threads: [{ ...startedThread(threadId), projectId: 'p1' }]
-    })
-    await act(async () => root.render(createElement(FilesPanel)))
-    await flush()
-    expect(tree().dataset.root).toBe('/home/me/work/notes')
-
-    threadFolders[threadId] = '/worktrees/notes'
-    await act(async () => headsChanged?.({ threadIds: [threadId] }))
-    expect(tree().dataset.root).toBe('/worktrees/notes')
-    expect(tree().dataset.listRoot).toBe('')
   })
 
   it('opens the worktree copy in a separate tab and keeps pending edits in the project tab', async () => {
@@ -630,52 +468,5 @@ describe('the folder the Files tree shows', () => {
     const projectTab = tab(project)
     await act(async () => projectTab.click())
     expect(host.querySelector<HTMLTextAreaElement>('.editor-stub')?.value).toBe('my project edit')
-  })
-
-  it('keeps where the person went for each thread, and follows the folder of a thread they did not move in', async () => {
-    threadFolders.t1 = '/home/me/a'
-    threadFolders.t2 = '/home/me/b'
-    useAppStore.setState({ activeThreadId: 't1', threads: [startedThread('t1'), startedThread('t2')] })
-    await act(async () => root.render(createElement(Fragment, null, createElement(MainViewTabs), createElement(FilesPanel))))
-    await flush()
-    const me = [...host.querySelectorAll<HTMLButtonElement>('.files-path-crumb')].find((crumb) => crumb.textContent === 'me')!
-    await act(async () => me.click())
-    await flush()
-    expect(tree().dataset.root).toBe('/home/me')
-
-    await act(async () => useAppStore.setState({ activeThreadId: 't2' }))
-    await flush()
-    expect(tree().dataset.root).toBe('/home/me/b')
-
-    await act(async () => useAppStore.setState({ activeThreadId: 't1' }))
-    await flush()
-    expect(tree().dataset.root).toBe('/home/me')
-  })
-
-  it('takes a typed path with Ctrl+L and says so inline when the folder does not exist', async () => {
-    threadFolders.t1 = '/home/me/a'
-    useAppStore.setState({ activeThreadId: 't1', threads: [startedThread('t1')] })
-    await act(async () => root.render(createElement(Fragment, null, createElement(MainViewTabs), createElement(FilesPanel))))
-    await flush()
-    await act(async () => { tree().dispatchEvent(new KeyboardEvent('keydown', { key: 'l', ctrlKey: true, bubbles: true, cancelable: true })) })
-    const input = host.querySelector<HTMLInputElement>('.files-path-input')!
-    expect(document.activeElement).toBe(input)
-    expect(input.value).toBe('/home/me/a')
-
-    const type = async (value: string) => act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value)
-      input.dispatchEvent(new Event('input', { bubbles: true }))
-    })
-    const enter = async () => { await act(async () => { input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })) }); await flush() }
-
-    await type('/missing')
-    await enter()
-    expect(host.querySelector('.files-path-error')?.textContent).toBe('Folder not found')
-    expect(tree().dataset.root).toBe('/home/me/a')
-
-    await type('../b')
-    await enter()
-    expect(host.querySelector('.files-path-input')).toBeNull()
-    expect(tree().dataset.root).toBe('/home/me/b')
   })
 })

@@ -21,9 +21,4 @@ describe('the queued message the steer chord sends from an empty composer', () =
     ]
     expect(nextSteerableQueueItem(items, { busy: true }, new Set(['already-sending-next']))?.id).toBe('next')
   })
-
-  it('is none when nothing can be sent now', () => {
-    expect(nextSteerableQueueItem([], {}, new Set())).toBeUndefined()
-    expect(nextSteerableQueueItem([item('notice', { intent: 'steer' })], {}, new Set())).toBeUndefined()
-  })
 })

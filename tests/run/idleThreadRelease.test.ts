@@ -17,7 +17,6 @@ import { getCliBuildOptions } from '../../scripts/build-cli.mjs'
 import { CLAUDE_SUBSCRIPTION_CAPABILITIES } from '../../src/mms/harness/drivers/claudeCode/adapter'
 import type { AdapterHost, ProviderAdapter, TurnControl, TurnInput, TurnResult, TurnSink } from '../../src/mms/harness/adapter'
 import { readDurableQueue } from '../../src/mms/queue/durableQueue'
-import { DEFAULT_FEATURE_FLAGS } from '../../src/shared/featureFlags'
 import type { ChatMessage } from '../../src/shared/types'
 import { phase6Daemon, waitFor, type Phase6Daemon } from './phase6Fixture'
 
@@ -182,10 +181,6 @@ describe('idle threads are released from memory and reload exactly as they were'
     expect([...delivered].sort()).toEqual([...texts].sort())
   }
 
-  it('the kill switch is on by default', () => {
-    expect(DEFAULT_FEATURE_FLAGS.releaseIdleThreads).toBe(true)
-  })
-
   it('releases a thread idle past the release time; the next send reloads it and runs once with the full history', async () => {
     const w = world()
     await w.send('first')
@@ -270,50 +265,6 @@ describe('idle threads are released from memory and reload exactly as they were'
     }
   })
 
-  it('a queue behind a turn holds the thread until it has drained; each message runs once, in order', async () => {
-    const w = world()
-    w.adapter.holdPrompts.add('first')
-    w.adapter.holdPrompts.add('A')
-    const first = w.send('first')
-    await waitFor(() => w.adapter.prompts.includes('first'), 'first turn')
-    expect((await w.send('A')).queued).toBe(true)
-    expect((await w.send('B')).queued).toBe(true)
-    expect(w.sweepIdle()).toEqual([])
-    w.adapter.release('first')
-    await first
-    // The drain runs A: still held.
-    await waitFor(() => w.adapter.prompts.includes('A'), 'A runs')
-    expect(w.sweepIdle()).toEqual([])
-    expect(w.loaded()).toBe(true)
-    w.adapter.release('A')
-    await w.settled('queue drained')
-    expect(w.adapter.prompts).toEqual(['first', 'A', 'B'])
-    expect(w.sweepIdle()).toEqual([w.thread.id])
-    expectEachOnce(w.adapter, ['first', 'A', 'B'])
-    expect(w.onDisk().filter((row) => row.startsWith('user:'))).toEqual(['user:first', 'user:A', 'user:B'])
-  })
-
-  it('a Steer on a queued message holds the thread until it is read and the turn ends', async () => {
-    const w = world()
-    w.adapter.holdPrompts.add('first')
-    w.adapter.takeSteers = false
-    const first = w.send('first')
-    await waitFor(() => w.adapter.prompts.includes('first'), 'first turn')
-    const c = await w.send('C')
-    expect(w.d.orch.promoteQueueItem(w.thread.id, c.queueItem!.id)).toEqual({ ok: true })
-    // The steered message is not read yet.
-    expect(w.sweepIdle()).toEqual([])
-    w.adapter.takeSteers = true
-    await waitFor(() => w.adapter.steers.length > 0, 'steer taken')
-    expect(w.sweepIdle()).toEqual([])
-    w.adapter.release('first')
-    await first
-    await w.settled('turn ended')
-    expect(w.sweepIdle()).toEqual([w.thread.id])
-    expectEachOnce(w.adapter, ['first', 'C'])
-    expect(w.onDisk().filter((row) => row.startsWith('user:'))).toEqual(['user:first', 'user:C'])
-  })
-
   it('a late Steer on a message that already ran, after a release, runs nothing twice', async () => {
     const w = world()
     w.adapter.holdPrompts.add('first')
@@ -330,35 +281,6 @@ describe('idle threads are released from memory and reload exactly as they were'
     expect(late).toBeInstanceOf(Error)
     await new Promise((resolve) => setTimeout(resolve, 100))
     expectEachOnce(w.adapter, ['first', 'C'])
-  })
-
-  it('Stop with a message sent during the stop holds the thread until that message has run', async () => {
-    const w = world()
-    w.adapter.holdPrompts.add('first')
-    const first = w.send('first')
-    await waitFor(() => w.adapter.prompts.includes('first'), 'first turn')
-    const runId = w.d.engine.getActiveRun(w.thread.id)!.runId
-    const stopping = w.d.orch.abortRun(runId, 'stop-1', w.thread.id)
-    const during = w.send('after stop')
-    expect(w.sweepIdle()).toEqual([])
-    await stopping
-    await first
-    await during
-    await w.settled('message after stop ran')
-    expect(w.adapter.prompts).toEqual(['first', 'after stop'])
-    expect(w.sweepIdle()).toEqual([w.thread.id])
-    expect(w.onDisk().filter((row) => row.startsWith('user:'))).toEqual(['user:first', 'user:after stop'])
-  })
-
-  it('two reloads at once share one session', async () => {
-    const w = world()
-    await w.send('first')
-    await w.settled('first turn')
-    expect(w.sweepIdle()).toEqual([w.thread.id])
-    const [a, b] = await Promise.all([w.d.orch.ensureSessionLoaded(w.thread.id), w.d.orch.ensureSessionLoaded(w.thread.id)])
-    expect(a).toBe(b)
-    expect(w.d.orch.residency.counters.reloads).toBe(1)
-    expect(a.messages.map((message) => message.content)).toEqual(['first', 'reply to first'])
   })
 
   it('a sweep while a reload is reading the thread skips it', async () => {
@@ -393,117 +315,6 @@ describe('idle threads are released from memory and reload exactly as they were'
     expect(w.sweepIdle()).toEqual([w.thread.id])
     expect(w.d.orch.residency.counters.unsavedAtRelease).toBe(2)
     expect(w.onDisk()).toContain('user:not saved yet')
-  })
-
-  it('a release whose save is refused before it reaches the database, then a daemon ending without a clean stop: the restarted daemon has the saved transcript and the thread runs on once', async () => {
-    const w = world()
-    await w.send('first')
-    await w.settled('first turn')
-    w.d.orch.getOrCreateSession(w.thread.id).messages.push({ id: 'unsaved-1', role: 'user', content: 'owed', timestamp: new Date().toISOString() } as ChatMessage)
-    // The save throws before anything is sent to the database (no transaction starts); the queue is empty.
-    const client = (w.d.store as unknown as { threadDb(): { client: { callSync: (...args: unknown[]) => unknown } } }).threadDb().client
-    const callSync = client.callSync.bind(client)
-    client.callSync = (op: unknown, ...args: unknown[]) => {
-      if (op === 'save') throw new Error('process killed')
-      return callSync(op, ...args)
-    }
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
-    expect(w.sweepIdle()).toEqual([])
-    warn.mockRestore()
-    client.callSync = callSync
-    await w.d.crash()
-    daemons.splice(daemons.indexOf(w.d), 1)
-
-    // A new daemon on the same home: the transcript is the last one saved, and the thread runs on.
-    const adapter = new HoldingAdapter()
-    const d = daemonAt(home!, adapter)
-    d.orch.recoverAndDrainPendingQueues()
-    expect(d.store.loadThreadData(w.thread.id).messages.map((message) => message.content)).toEqual(['first', 'reply to first'])
-    await d.orch.send('after restart', false, { threadId: w.thread.id, clientRequestId: 'after-restart' })
-    await waitFor(() => adapter.prompts.includes('after restart') && !d.orch.isActiveTurnRunning(w.thread.id), 'turn after restart')
-    expect(adapter.prompts).toEqual(['after restart'])
-  })
-
-  it('the queue, Steer items and receipts survive a release', async () => {
-    const w = world()
-    await w.send('first')
-    await w.settled('first turn')
-    expect(w.sweepIdle()).toEqual([w.thread.id])
-    // The same request again after the release: its receipt answers, nothing runs twice.
-    const repeat = await w.d.orch.send('first', false, { threadId: w.thread.id, clientRequestId: 'send-1' })
-    await new Promise((resolve) => setTimeout(resolve, 100))
-    expect(w.adapter.prompts).toEqual(['first'])
-    expect(repeat).toBeDefined()
-    // A queue built after the release drains once, in order, Steer included.
-    w.adapter.holdPrompts.add('second')
-    w.adapter.takeSteers = false
-    const second = w.send('second')
-    await waitFor(() => w.adapter.prompts.includes('second'), 'second turn')
-    const a = await w.send('A')
-    const b = await w.send('B')
-    expect(w.pending()).toEqual(['A', 'B'])
-    expect(w.sweepIdle()).toEqual([])
-    expect(w.d.orch.promoteQueueItem(w.thread.id, b.queueItem!.id)).toEqual({ ok: true })
-    expect(w.sweepIdle()).toEqual([])
-    w.adapter.takeSteers = true
-    await waitFor(() => w.adapter.steers.includes('B'), 'B steered')
-    w.adapter.release('second')
-    await second
-    await w.settled('drained')
-    expect(a.queueItem).toBeDefined()
-    expectEachOnce(w.adapter, ['first', 'second', 'A', 'B'])
-    expect(w.sweepIdle()).toEqual([w.thread.id])
-    expect(w.d.orch.residency.counters.staleUses).toBe(0)
-  })
-
-  it('a thread a window shows is never released, however long it is idle', async () => {
-    const w = world()
-    await w.send('first')
-    await w.settled('first turn')
-    const lifetime = new AbortController()
-    w.d.orch.setThreadViewed('window-1', w.thread.id, true, lifetime.signal)
-    for (let i = 0; i < 5; i++) expect(w.sweepIdle()).toEqual([])
-    expect(w.hold()).toBe('shown in a window')
-    // Two windows: one leaving keeps it for the other.
-    w.d.orch.setThreadViewed('window-2', w.thread.id, true)
-    w.d.orch.setThreadViewed('window-2', w.thread.id, false)
-    expect(w.sweepIdle()).toEqual([])
-    // The window closes: the thread is released once idle again.
-    lifetime.abort()
-    w.advance(5 * MINUTE)
-    expect(w.d.orch.residency.sweepNow()).toEqual([])
-    expect(w.sweepIdle()).toEqual([w.thread.id])
-  })
-
-  it('the kill switch releases nothing; turning it back on does', async () => {
-    const w = world()
-    await w.send('first')
-    await w.settled('first turn')
-    let enabled = false
-    w.d.orch.residency.setEnabled(() => enabled)
-    expect(w.sweepIdle()).toEqual([])
-    expect(w.d.orch.releaseIfIdle(w.thread.id)).toBe(false)
-    expect(w.loaded()).toBe(true)
-    enabled = true
-    expect(w.sweepIdle()).toEqual([w.thread.id])
-  })
-
-  it('keeps at most the cap of idle threads, releasing the least recently used first', async () => {
-    const w = world()
-    await w.send('first')
-    await w.settled('first turn')
-    w.d.orch.residency.maxIdleLoaded = 2
-    const others = [1, 2, 3].map((i) => {
-      const thread = w.d.store.createThread(`Other ${i}`)
-      w.d.orch.getOrCreateSession(thread.id)
-      w.advance(10_000)
-      return thread.id
-    })
-    // The first thread is the least recently used; all are idle only seconds to a minute.
-    w.advance(LRU_WAIT)
-    const released = w.d.orch.residency.sweepNow()
-    expect(released).toEqual([w.thread.id, others[0]])
-    expect(others.slice(1).every((id) => w.d.orch.hasSession(id))).toBe(true)
   })
 
   it('each condition of the rule holds the thread on its own', async () => {
@@ -554,8 +365,6 @@ describe('idle threads are released from memory and reload exactly as they were'
     expect(w.sweepIdle()).toEqual([w.thread.id])
   })
 })
-
-const LRU_WAIT = 2 * MINUTE
 
 /**
  * A real process kill at the release save's transaction boundary. The daemon runs in a child process

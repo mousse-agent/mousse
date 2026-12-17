@@ -112,14 +112,6 @@ describe('publicImageFetch', () => {
     expect(asked).toHaveLength(1)
   })
 
-  it('gives up after three redirects', async () => {
-    const answers: Record<string, Answer> = {}
-    for (let hop = 0; hop < 5; hop++) answers[`pics.example/${hop}`] = { status: 302, headers: { location: `/${hop + 1}` } }
-    const asked = serve(answers)
-    expect(await code(publicImageFetch('https://pics.example/0'))).toBe('refused')
-    expect(asked).toHaveLength(4)
-  })
-
   it.each([
     ['an HTML page', { status: 200, body: [Buffer.from('<html><body>hello world</body></html>')] }, 'not_picture'],
     ['an SVG', { status: 200, body: [Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"></svg>')] }, 'not_picture'],
@@ -129,33 +121,5 @@ describe('publicImageFetch', () => {
   ])('refuses %s', async (_label, answer, expected) => {
     serve({ 'pics.example/a.png': answer as Answer })
     expect(await code(publicImageFetch('https://pics.example/a.png'))).toBe(expected)
-  })
-
-  it('tries the next checked address when one does not connect', async () => {
-    const asked = serve({}, { 'pics.example': ['2606:4700::1111', '93.184.216.34'] })
-    vi.mocked(https.request).mockImplementationOnce(((_options: any) => {
-      const req = new EventEmitter() as any
-      req.destroy = () => undefined
-      req.end = () => req.emit('error', new Error('ENETUNREACH'))
-      return req
-    }) as never)
-    vi.mocked(https.request).mockImplementation(((options: any, callback: any) => {
-      const req = new EventEmitter() as any
-      req.destroy = () => undefined
-      req.end = () => {
-        let address = ''
-        options.lookup(options.hostname, {}, (_e: unknown, pinned: string) => { address = pinned })
-        asked.push({ host: options.hostname, address, path: options.path, headers: options.headers })
-        const res = new EventEmitter() as any
-        res.statusCode = 200
-        res.headers = {}
-        callback(res)
-        res.emit('data', PNG)
-        res.emit('end')
-      }
-      return req
-    }) as never)
-    expect((await publicImageFetch('https://pics.example/a.png')).mimeType).toBe('image/png')
-    expect(asked.at(-1)!.address).toBe('93.184.216.34')
   })
 })

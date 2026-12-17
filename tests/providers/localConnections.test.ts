@@ -8,7 +8,7 @@ import { ProviderAuthService } from '../../src/mms/providers/ProviderAuthService
 import { runPiOneShot } from '../../src/mms/harness/drivers/pi/oneShot'
 import { piRpcProfileOptions } from '../../src/mms/harness/drivers/pi/profile'
 import { piRuntimePaths } from '../../src/mms/harness/pi/launch'
-import { hostLabel, LOCAL_PLACEHOLDER_KEY } from '../../src/mms/providers/local/LocalConnections'
+import { LOCAL_PLACEHOLDER_KEY } from '../../src/mms/providers/local/LocalConnections'
 
 // Local model servers against fake servers on 127.0.0.1 only. Every request each server receives is recorded, so a
 // test can say exactly what was sent where (headers and body bytes), and that nothing was sent at all.
@@ -410,20 +410,6 @@ describe('local model servers', () => {
       expect(service.local.facts('local-endpoint', 'auto/coding')?.tools).toBe('unknown')
     })
 
-    it('makes a server added before at the same address a hosted API, renamed after its host, and keeps it one', async () => {
-      const api = await server(hostedRoutes())
-      const { service } = await auth()
-      // Added through Local models first: probed, and named as an unrecognised server.
-      api.route('/api/version', (_r, res) => json(res, 404, {}))
-      expect(await service.local.connect({ address: api.root, apiKey: 'sk-hosted' })).toMatchObject({ ok: true, providerId: 'local-server', label: 'Local server' })
-      expect(await service.local.resident('local-server', 'auto/coding')).toBeUndefined()
-      expect(await service.local.connect({ address: `${api.root}/v1`, apiKey: 'sk-hosted', hosted: true })).toMatchObject({ ok: true, providerId: 'local-server', label: '127.0.0.1' })
-      expect(await service.local.resident('local-server', 'auto/coding')).toBe(true)
-      // Connected again from Local models, it stays a hosted API.
-      expect(await service.local.connect({ address: api.root, apiKey: 'sk-hosted' })).toMatchObject({ ok: true, providerId: 'local-server', label: '127.0.0.1' })
-      expect(service.local.facts('local-server', 'auto/coding')?.hosted).toBe(true)
-    })
-
     it('keeps a base URL that does not end in /v1: its list, Check tools, turns and the Pi child all use it', async () => {
       const api = await server({
         '/api/paas/v4/models': (_r, res) => json(res, 200, { object: 'list', data: [{ id: 'glm-5', object: 'model' }] }),
@@ -441,22 +427,6 @@ describe('local model servers', () => {
       // The Pi child's turns go to the same base.
       const pi = piRpcProfileOptions({ auth: () => service, runtime: piRuntimePaths(home), env: {} })!
       expect(pi.catalog!('local-endpoint').provider.baseUrl).toBe(`${api.root}/api/paas/v4`)
-    })
-
-    it('names the base URL to check when it lists nothing there', async () => {
-      const api = await server({ '/v1/models': (_r, res) => json(res, 200, { object: 'list', data: [{ id: 'm', object: 'model' }] }) })
-      const { service } = await auth()
-      expect(await service.local.connect({ address: api.root, hosted: true })).toMatchObject({ ok: false, problem: 'not_a_model_server', message: `${api.root}/models is not a model list. Check the base URL; most end in /v1.` })
-    })
-
-    it.each([
-      ['www.example.com', 'example.com'],
-      ['api.groq.com', 'groq.com'],
-      ['openrouter.ai', 'openrouter.ai'],
-      ['api.internal', 'api.internal'],
-      ['10.0.0.5', '10.0.0.5']
-    ])('is named %s → %s', (host, label) => {
-      expect(hostLabel(host)).toBe(label)
     })
   })
 

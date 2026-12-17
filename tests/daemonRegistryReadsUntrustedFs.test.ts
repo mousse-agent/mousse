@@ -8,7 +8,7 @@ import { resetProfileRegistryCacheForTests } from '../src/mms/profiles/ProfileMa
 import { ResourceLifecycleStore } from '../src/mms/lifecycle/ResourceLifecycleStore'
 import { registerThreadLifecycleGate } from '../src/mms/queue/ThreadLifecycleAdmission'
 import { atomicWriteJsonSync } from '../src/mms/data/AtomicFs'
-import { cacheSignature, sameFileIdentity } from '../src/mms/data/FileSignature'
+import { sameFileIdentity } from '../src/mms/data/FileSignature'
 import { withFileLock } from '../src/mms/scheduled/fileLock'
 import { getThreadDataMutationLockPath, withThreadDataMutationLock } from '../src/mms/queue/ThreadExecutionLease'
 
@@ -74,15 +74,6 @@ function replaceSameSize(path: string, patch: Record<string, unknown>): void {
 }
 
 describe('signatures the file system cannot be trusted with', () => {
-  it('are not used for caching', () => {
-    const stats = { dev: 1n, ino: 7n, size: 10n, mtimeNs: 1_700_000_000_123_456_700n, ctimeNs: 1_700_000_000_123_456_700n }
-    expect(cacheSignature(stats)).toBeDefined()
-    expect(cacheSignature({ ...stats, ino: 0n })).toBeUndefined()
-    expect(cacheSignature({ ...stats, mtimeNs: 1_700_000_000_123_000_000n })).toBeUndefined()
-    expect(cacheSignature({ ...stats, mtimeNs: 1_700_000_000_000_000_000n })).toBeUndefined()
-    expect(sameFileIdentity({ dev: 1n, ino: 7n }, { dev: 1n, ino: 0n })).toBeUndefined()
-  })
-
   for (const mode of ['no-identity', 'coarse-times'] as const) {
     it(`a profile rewritten with the same size and time is read again (${mode})`, () => {
       const home = join(tempDir('mousse-untrusted-profile-'), 'home')

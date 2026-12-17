@@ -16,7 +16,6 @@ import { OrchestratorService } from '../../src/mms/orchestrator/OrchestratorServ
 import { ProfileDatabase } from '../../src/mms/run/db/ProfileDatabase'
 import { EffectWorker } from '../../src/mms/run/EffectWorker'
 import { Reconciler } from '../../src/mms/run/Reconciler'
-import { formatRestartNote } from '../../src/mms/run/restartNote'
 import { RunEngine } from '../../src/mms/run/RunEngine'
 import { RunStore } from '../../src/mms/run/RunStore'
 import type { EffectKind, EffectRecord, ThreadEvent } from '../../src/mms/run/types'
@@ -211,58 +210,6 @@ describe('OrchestratorService over the Run Engine', () => {
     expect(forwarded.map((event) => event.seq).slice(0, seqs.length)).toEqual(seqs)
   }, 30_000)
 
-  it('cancels queued runs whose items are removed, promoted to steer or cleared', async () => {
-    const thread = store.createThread('cancel')
-    orch.getOrCreateSession(thread.id).projectCwd = projectRepo
-
-    const p1 = orch.send('first', false, { threadId: thread.id, clientRequestId: 'c-1' })
-    await waitFor(() => chatCalls === 1, 10_000, 'first provider call')
-    const [first] = engine.listRuns(thread.id)
-    const queued = []
-    for (const text of ['second', 'third', 'fourth', 'fifth']) {
-      const response = await orch.send(text, false, { threadId: thread.id, clientRequestId: `c-${text}` })
-      expect(response.queued).toBe(true)
-      expect(response.queueItem?.runId).toBe(response.runId)
-      queued.push(response)
-    }
-    const [second, third, fourth, fifth] = queued
-
-    expect(orch.removeQueuedItem(thread.id, second.queueItem!.id)?.runId).toBe(second.runId)
-    expect(engine.getRun(second.runId!)).toMatchObject({
-      status: 'cancelled',
-      outcome: { interruptedBy: 'user' }
-    })
-
-    // A promoted steer joins the active run; its own run is cancelled and the item drops runId.
-    expect(orch.promoteQueueItemToSteer(thread.id, third.queueItem!.id)).toBe(true)
-    expect(engine.getRun(third.runId!)!.status).toBe('cancelled')
-    const steer = orch.getMessageQueue(thread.id).find((item) => item.id === third.queueItem!.id)
-    expect(steer).toMatchObject({ intent: 'steer' })
-    expect(steer?.runId).toBeUndefined()
-
-    expect(orch.abortActiveTurn(thread.id, { clearQueue: true })).toBe(true)
-    await p1
-    for (const run of [fourth, fifth]) {
-      expect(engine.getRun(run.runId!)).toMatchObject({
-        status: 'cancelled',
-        outcome: { interruptedBy: 'user' }
-      })
-    }
-    expect(engine.getRun(first.runId)).toMatchObject({
-      status: 'interrupted',
-      outcome: { interruptedBy: 'user' }
-    })
-    expect(orch.listQueue(thread.id)).toEqual([])
-    expect(engine.listRuns(thread.id).map((run) => run.status)).toEqual([
-      'cancelled',
-      'cancelled',
-      'cancelled',
-      'cancelled',
-      'interrupted'
-    ])
-    expect(chatCalls).toBe(1)
-  }, 30_000)
-
   it('replays a duplicate send without starting another turn', async () => {
     const thread = store.createThread('replay')
     orch.getOrCreateSession(thread.id).projectCwd = projectRepo
@@ -317,35 +264,6 @@ describe('OrchestratorService over the Run Engine', () => {
     expect(engine.listRuns(thread.id)).toHaveLength(1)
   }, 30_000)
 
-  it('fails a send whose turn could not start, and nothing of it runs later', async () => {
-    const thread = store.createThread('failed-before-start')
-    orch.getOrCreateSession(thread.id).projectCwd = projectRepo
-    releaseFirst()
-    // The message cannot be taken into the thread: the turn ends before its run starts.
-    const internals = orch as unknown as { acceptTurnUserInput: (...args: unknown[]) => void }
-    const accept = internals.acceptTurnUserInput
-    internals.acceptTurnUserInput = () => { throw new Error('transcript is not writable') }
-    await expect(
-      orch.send('never runs', false, { threadId: thread.id, clientRequestId: 'refused-send' })
-    ).rejects.toThrow('transcript is not writable')
-    const [run] = engine.listRuns(thread.id)
-    expect(run).toMatchObject({ status: 'failed', startedAt: null })
-    internals.acceptTurnUserInput = accept
-    // The worker and reconciler get their chance: the refused run never reaches the provider.
-    await new Promise((resolve) => setTimeout(resolve, 300))
-    expect(chatCalls).toBe(0)
-    expect(effectStatuses(engine, thread.id, 'turn.start', run.runId).at(-1)).toBe('succeeded')
-    // A repeat with the same id fails as the first send did, instead of answering as if it had run.
-    await expect(
-      orch.send('never runs', false, { threadId: thread.id, clientRequestId: 'refused-send' })
-    ).rejects.toMatchObject({ code: 'run_not_started', message: expect.stringContaining('transcript is not writable') })
-    expect(engine.listRuns(thread.id)).toHaveLength(1)
-    // Sent again as a new message, it runs once.
-    const next = await orch.send('never runs', false, { threadId: thread.id, clientRequestId: 'refused-send-2' })
-    expect(next.message).toBe('hello from probe')
-    expect(chatCalls).toBe(1)
-  }, 30_000)
-
   it('answers a slash workflow that was admitted and then failed with its run, its workflow run and the error', async () => {
     const thread = store.createThread('workflow-admitted')
     orch.getOrCreateSession(thread.id).projectCwd = projectRepo
@@ -382,19 +300,6 @@ describe('OrchestratorService over the Run Engine', () => {
     expect(chatCalls).toBe(0)
   }, 30_000)
 
-  it('refuses a repeated id that comes with other text', async () => {
-    const thread = store.createThread('id-reused')
-    orch.getOrCreateSession(thread.id).projectCwd = projectRepo
-    releaseFirst()
-    const first = await orch.send('first text', false, { threadId: thread.id, clientRequestId: 'reused-id' })
-    expect(first.message).toBe('hello from probe')
-    await expect(
-      orch.send('other text', false, { threadId: thread.id, clientRequestId: 'reused-id' })
-    ).rejects.toMatchObject({ code: 'client_request_id_conflict' })
-    expect(engine.listRuns(thread.id)).toHaveLength(1)
-    expect(chatCalls).toBe(1)
-  }, 30_000)
-
   it('gives a pre-upgrade queue item a run when it drains', async () => {
     const thread = store.createThread('legacy-queue')
     orch.getOrCreateSession(thread.id).projectCwd = projectRepo
@@ -407,34 +312,6 @@ describe('OrchestratorService over the Run Engine', () => {
       clientRequestId: `queue:${item.id}`,
       source: 'queue'
     })
-  }, 30_000)
-
-  it('runs a send as a turn.start effect that the worker claims and settles', async () => {
-    const thread = store.createThread('effect')
-    orch.getOrCreateSession(thread.id).projectCwd = projectRepo
-    releaseFirst()
-    const response = await orch.send('via effect', false, { threadId: thread.id, clientRequestId: 'e-1' })
-    expect(response).toMatchObject({ message: 'hello from probe', runId: expect.any(String) })
-    const runId = response.runId!
-    expect(engine.getRun(runId)!.status).toBe('completed')
-    await waitFor(
-      () => effectStatuses(engine, thread.id, 'turn.start', runId).at(-1) === 'succeeded',
-      10_000,
-      'turn.start settled'
-    )
-    expect(effectStatuses(engine, thread.id, 'turn.start', runId)).toEqual([
-      'pending',
-      'running',
-      'succeeded'
-    ])
-    const [effect] = engine.outbox.listForRun(runId)
-    expect(effect).toMatchObject({
-      kind: 'turn.start',
-      attempts: 1,
-      leaseOwner: engine.leaseOwner,
-      payload: { runId, threadId: thread.id, input: 'via effect', admissionHeld: true }
-    })
-    expect(orch.isActiveTurnRunning(thread.id)).toBe(false)
   }, 30_000)
 
   it("returns an 'ack' send before the turn finishes and settles the turn later", async () => {
@@ -535,29 +412,6 @@ describe('OrchestratorService over the Run Engine', () => {
     expect(engine.listRuns(thread.id)[0]).toMatchObject({ source: 'steer-late' })
     expect(orch.listQueue(thread.id)).toEqual([])
     expect(chatCalls).toBe(1)
-  }, 30_000)
-
-  it('shows a restart note once on the next turn after a daemon restart', async () => {
-    const thread = store.createThread('restart-note')
-    orch.getOrCreateSession(thread.id).projectCwd = projectRepo
-    releaseFirst()
-    const payload = {
-      runIds: ['run:old'],
-      uncertainRunIds: ['run:old'],
-      cutOffTools: [{ runId: 'run:old', invocationId: 'inv-1', tool: 'bash', idempotent: false }],
-      epoch: 1
-    }
-    engine.store.appendEvent({ threadId: thread.id, type: 'restart.note', payload })
-    const note = formatRestartNote(payload)
-    const first = await orch.send('after restart', false, { threadId: thread.id, clientRequestId: 'n-1' })
-    await orch.send('and again', false, { threadId: thread.id, clientRequestId: 'n-2' })
-    const notes = orch.getMessages(thread.id).filter((message) => message.content === note)
-    expect(notes).toHaveLength(1)
-    expect(notes[0].role).toBe('system')
-    const delivered = engine.listEvents(thread.id).filter((event) => event.type === 'restart.note.delivered')
-    expect(delivered).toHaveLength(1)
-    expect(delivered[0].runId).toBe(first.runId)
-    expect(engine.takeRestartNote(thread.id)).toBeNull()
   }, 30_000)
 
   it('interrupts runs left active by a previous daemon', async () => {

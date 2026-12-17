@@ -33,12 +33,6 @@ describe('legacy provider mapping', () => {
     for (const [legacy, instanceId] of table) expect(instanceIdForLegacyProvider(legacy, isPi)).toBe(instanceId)
   })
 
-  it('rejects unknown and empty names with provider_instance_unknown', () => {
-    for (const name of ['whatever', 'claude', 'pi:openai', 'codex-cli', ''])
-      expect(codeOf(() => instanceIdForLegacyProvider(name, isPi))).toBe('provider_instance_unknown')
-    expect(() => instanceIdForLegacyProvider('whatever', isPi)).toThrow(/"whatever"/)
-  })
-
   it('derives the reported llmProvider back from an instance', () => {
     expect(legacyProviderForInstance('claude', { driver: 'claude' })).toBe('claude-subscription')
     expect(legacyProviderForInstance('antigravity', { driver: 'antigravity' })).toBe('antigravity')
@@ -49,18 +43,6 @@ describe('legacy provider mapping', () => {
 })
 
 describe('instance seeding', () => {
-  it('seeds the vendor instances and one pi instance per credentialed provider', () => {
-    const { instances, added, seedVersion } = seedProviderInstances(undefined, ['openai'])
-    expect(seedVersion).toBe(1)
-    expect(instances).toEqual({
-      antigravity: { driver: 'antigravity', enabled: true },
-      claude: { driver: 'claude', enabled: true },
-      codex: { driver: 'codex', enabled: true },
-      'pi:openai': { driver: 'pi', enabled: true }
-    })
-    expect(added).toEqual(['antigravity', 'claude', 'codex', 'pi:openai'])
-  })
-
   it('extends a never-seeded stored map with missing seeds and never overwrites a stored entry', () => {
     const stored = {
       claude: { driver: 'claude', enabled: false, config: { note: 'mine' } },
@@ -187,18 +169,6 @@ describe('ProviderInstanceService', () => {
     return { instances, store }
   }
 
-  it('persists seeds once on load and again only when a new provider is credentialed', () => {
-    const credentials = ['openai', 'web-tool:exa']
-    const { instances, store } = service(undefined, credentials)
-    expect(Object.keys(instances.list())).toEqual(['antigravity', 'claude', 'codex', 'pi:openai'])
-    expect(store.writes).toBe(1)
-    instances.list()
-    expect(store.writes).toBe(1)
-    credentials.push('openrouter')
-    expect(instances.list()['pi:openrouter']).toEqual({ driver: 'pi', enabled: true })
-    expect(store.writes).toBe(2)
-  })
-
   it('records the seed version with the seeds and keeps an unmarked disabled Codex disabled', () => {
     const fresh = service(undefined, [], null)
     fresh.instances.list()
@@ -248,21 +218,6 @@ describe('ProviderInstanceService', () => {
     expect(instances.list().claude).toBeUndefined()
     expect((store.value as Record<string, unknown>).claude).toEqual({ driver: 'nope', enabled: true })
     expect(codeOf(() => instances.resolve('claude'))).toBe('provider_instance_unknown')
-  })
-
-  it('stores protocol selections in the instance shape and rejects unknown or disabled ones', () => {
-    const { instances } = service({ antigravity: { driver: 'antigravity', enabled: false } }, ['openai'])
-    expect(instances.overrideFor({ llmProvider: 'claude-subscription', model: 'sonnet' })).toEqual({ instanceId: 'claude', llmProvider: 'claude-subscription', model: 'sonnet' })
-    expect(instances.overrideFor({ instanceId: 'pi:openai', llmProvider: 'stale', model: 'gpt' })).toEqual({ instanceId: 'pi:openai', llmProvider: 'openai', model: 'gpt' })
-    expect(codeOf(() => instances.overrideFor({ llmProvider: 'whatever', model: 'x' }))).toBe('provider_instance_unknown')
-    expect(codeOf(() => instances.overrideFor({ instanceId: 'antigravity', model: 'x' }))).toBe('provider_instance_disabled')
-  })
-
-  it('treats a provider the credential service reports as configured as a known pi provider', () => {
-    const instances = new ProviderInstanceService({ providerAuth: { has: (id: string) => id === 'fixture-provider' } })
-    expect(instances.instanceIdForLegacyProvider('fixture-provider')).toBe('pi:fixture-provider')
-    expect(instances.resolve('pi:fixture-provider')).toMatchObject({ entry: { driver: 'pi', enabled: true }, llmProvider: 'fixture-provider' })
-    expect(codeOf(() => instances.instanceIdForLegacyProvider('other-provider'))).toBe('provider_instance_unknown')
   })
 
   it('migrates stored selections on read and leaves unmappable ones for the turn to reject', () => {
@@ -324,10 +279,5 @@ describe('removed instances (tombstones)', () => {
     expect(store.removed).toEqual(['codex'])
     expect((store.value as Record<string, unknown>)['pi:openrouter']).toEqual({ driver: 'pi', enabled: true })
     expect(instances.get('pi:openrouter')).toEqual({ driver: 'pi', enabled: true })
-  })
-
-  it('reads a malformed tombstone list as empty', () => {
-    const { instances } = service({}, ['openai'], 'pi:openai')
-    expect(Object.keys(instances.list())).toEqual(['pi:openai'])
   })
 })

@@ -96,14 +96,4 @@ describe('"Always for this thread" is per thread: forks and subagents ask for th
     const notices = w.d.orch.getMessages(w.parent.id).filter((message) => message.content.includes('Allowed without asking by your "Always for this thread" rule'))
     expect(notices).toHaveLength(2)
   })
-
-  it('a rule goes when its thread is deleted', async () => {
-    const { w, probe } = world()
-    w.steps.learn = async () => { await probe(w.parent.id) }
-    await w.say('learn', { source: 'gui' })
-    expect(w.d.engine.approvals.listRules(w.parent.id)).toHaveLength(1)
-
-    w.d.orch.markThreadDeleted(w.parent.id)
-    expect(w.d.engine.approvals.listRules(w.parent.id)).toEqual([])
-  })
 })

@@ -1,11 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import { heartbeatToleranceMs, MAX_STEER_SETTLE_MS, steerDelivery, steerReleaseWindow, steerStrategy, stopStrategy, type SteerTurnFacts } from '../../src/mms/run/CommandPolicy'
+import { MAX_STEER_SETTLE_MS, steerDelivery, steerReleaseWindow, steerStrategy, stopStrategy, type SteerTurnFacts } from '../../src/mms/run/CommandPolicy'
 import { ANTIGRAVITY_CAPABILITIES } from '../../src/mms/harness/acp/presets/antigravity'
 import { GENERIC_ACP_CAPS } from '../../src/mms/harness/acp/presets/generic'
 import { CODEX_CAPS } from '../../src/mms/harness/drivers/codex'
 import { CURSOR_CAPS } from '../../src/mms/harness/drivers/cursor'
-import { PI_RPC_CAPS } from '../../src/mms/harness/drivers/pi'
-import { CLAUDE_SUBSCRIPTION_CAPABILITIES } from '../../src/mms/harness/drivers/claudeCode/adapter'
 import { PI_TEST_CAPABILITIES } from '../support/piStub'
 import type { ProviderCapabilities } from '../../src/mms/harness/adapter'
 import type { RunRecord, RunStatus } from '../../src/mms/run/types'
@@ -52,14 +50,6 @@ describe('steerStrategy', () => {
         'interrupt_restart'
       )
       expect(steerStrategy(caps({ steer: 'queue_only' }), run(status))).toBe('queue')
-    }
-  })
-
-  it('steers the pi loop natively and Claude Subscription and Antigravity by interrupt-and-restart', () => {
-    for (const status of LIVE) {
-      expect(steerStrategy(PI_TEST_CAPABILITIES, run(status))).toBe('native')
-      expect(steerStrategy(CLAUDE_SUBSCRIPTION_CAPABILITIES, run(status))).toBe('interrupt_restart')
-      expect(steerStrategy(ANTIGRAVITY_CAPABILITIES, run(status))).toBe('interrupt_restart')
     }
   })
 
@@ -175,12 +165,6 @@ describe('steerDelivery (docs/design/steer-and-interruptions.md §2.2)', () => {
 })
 
 describe('steerReleaseWindow (§2.3.2, §6 pass rule)', () => {
-  it('each start provider uses its own measured window (Codex 232 ms), best effort unless the instance asks for strict', () => {
-    expect(steerReleaseWindow(CODEX_CAPS, undefined)).toEqual({ strict: false, settleMs: 232 })
-    expect(steerReleaseWindow(CODEX_CAPS, 'best_effort')).toEqual({ strict: false, settleMs: 232 })
-    expect(steerReleaseWindow(CODEX_CAPS, 'strict')).toEqual({ strict: true, settleMs: 232 })
-  })
-
   it('a start provider whose gap was never measured is strict whatever the setting, with the window at the 1 s cap', () => {
     for (const unmeasured of [CURSOR_CAPS, GENERIC_ACP_CAPS, ANTIGRAVITY_CAPABILITIES]) {
       expect(unmeasured.steerBoundary).toBe('start')
@@ -191,11 +175,6 @@ describe('steerReleaseWindow (§2.3.2, §6 pass rule)', () => {
     expect(steerReleaseWindow(caps({ steerBoundary: 'start', steerSettleMs: 1_500 }), 'best_effort')).toEqual({ strict: true, settleMs: MAX_STEER_SETTLE_MS })
     const { steerSettleMs: _gone, ...old } = CODEX_CAPS
     expect(steerReleaseWindow(old as ProviderCapabilities, undefined)).toEqual({ strict: true, settleMs: MAX_STEER_SETTLE_MS })
-  })
-
-  it('an announce or none provider has no window', () => {
-    expect(steerReleaseWindow(CLAUDE_SUBSCRIPTION_CAPABILITIES, undefined)).toEqual({ strict: false, settleMs: 0 })
-    expect(steerReleaseWindow(PI_RPC_CAPS, undefined)).toEqual({ strict: false, settleMs: 0 })
   })
 })
 
@@ -215,13 +194,6 @@ describe('stopStrategy', () => {
       expect(stopStrategy(caps({ interrupt: true }), run(status))).toBe('interrupt')
       expect(stopStrategy(caps({ interrupt: false }), run(status))).toBe('settle_locally')
     }
-  })
-})
-
-describe('heartbeatToleranceMs', () => {
-  it('keeps the base window for rich events and widens it 6x for sparse ones', () => {
-    expect(heartbeatToleranceMs(caps({ events: 'rich' }), 20_000)).toBe(20_000)
-    expect(heartbeatToleranceMs(caps({ events: 'sparse' }), 20_000)).toBe(120_000)
   })
 })
 

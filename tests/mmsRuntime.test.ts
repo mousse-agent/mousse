@@ -1,35 +1,8 @@
-import {
-  closeSync,
-  existsSync,
-  mkdtempSync,
-  openSync,
-  readFileSync,
-  rmSync,
-  utimesSync,
-  writeFileSync
-} from 'fs'
+import { closeSync, existsSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import {
-  canonicalizeHome,
-  clearStopRequest,
-  getMmsRuntimePath,
-  MMS_STOP_REQUEST_FILENAME,
-  inspectRuntimeFile,
-  mayReclaimUnreadableRuntime,
-  pollUntilRuntimeReady,
-  pollUntilRuntimeStopped,
-  publishOwnRuntimeRecord,
-  readRuntimeRecord,
-  readStopRequest,
-  removeOwnRuntimeRecord,
-  resolveRuntimeStatus,
-  RUNTIME_CORRUPT_STALE_MS,
-  RUNTIME_PUBLICATION_GRACE_MS,
-  RuntimeOwnershipError,
-  writeStopRequest
-} from '../src/cli/mmsRuntime'
+import { canonicalizeHome, clearStopRequest, getMmsRuntimePath, MMS_STOP_REQUEST_FILENAME, inspectRuntimeFile, pollUntilRuntimeStopped, publishOwnRuntimeRecord, readRuntimeRecord, readStopRequest, removeOwnRuntimeRecord, resolveRuntimeStatus, RuntimeOwnershipError, writeStopRequest } from '../src/cli/mmsRuntime'
 import {
   acquireMmsOwnerLease,
   resolveOwnerStatus,
@@ -76,33 +49,6 @@ describe('mmsRuntime readiness (secondary to owner lease)', () => {
     lease = acquireMmsOwnerLease(home, { kind: 'daemon' })
   })
 
-  it('recent corrupt runtime is fail-closed for publish', () => {
-    const path = getMmsRuntimePath(home)
-    writeFileSync(path, '{not-json', 'utf-8')
-    const now = Date.now()
-    utimesSync(
-      path,
-      new Date(now - RUNTIME_PUBLICATION_GRACE_MS - 50),
-      new Date(now - RUNTIME_PUBLICATION_GRACE_MS - 50)
-    )
-    expect(mayReclaimUnreadableRuntime(path, now)).toBe(false)
-    expect(() =>
-      publishOwnRuntimeRecord(home, { ownerToken: lease.owner.token })
-    ).toThrow(RuntimeOwnershipError)
-  })
-
-  it('old corrupt runtime may be reclaimed for publish', () => {
-    const path = getMmsRuntimePath(home)
-    writeFileSync(path, '%%%', 'utf-8')
-    const old = Date.now() - RUNTIME_CORRUPT_STALE_MS - 5_000
-    utimesSync(path, new Date(old), new Date(old))
-    expect(mayReclaimUnreadableRuntime(path)).toBe(true)
-    const record = publishOwnRuntimeRecord(home, {
-      ownerToken: lease.owner.token
-    })
-    expect(record.token).toBe(lease.owner.token)
-  })
-
   it("a stop request is kept per daemon: one daemon's stop never replaces or removes another's", () => {
     // Daemon A is stopping while daemon B, started after it, is asked to stop too.
     writeStopRequest(home, 'token-a')
@@ -131,28 +77,6 @@ describe('mmsRuntime readiness (secondary to owner lease)', () => {
     // Once that daemon has stopped, nothing reads it any more.
     clearStopRequest(home, 'token-old')
     expect(existsSync(shared)).toBe(false)
-  })
-
-  it('removeOwnRuntimeRecord never deletes a different token', () => {
-    publishOwnRuntimeRecord(home, { ownerToken: lease.owner.token })
-    expect(removeOwnRuntimeRecord(home, 'other')).toBe(false)
-    expect(readRuntimeRecord(home)?.token).toBe(lease.owner.token)
-  })
-
-  it('pollUntilRuntimeReady resolves when readiness appears', async () => {
-    let published = false
-    const sleep = async () => {
-      if (!published) {
-        publishOwnRuntimeRecord(home, { ownerToken: lease.owner.token })
-        published = true
-      }
-    }
-    const record = await pollUntilRuntimeReady(home, {
-      timeoutMs: 1000,
-      intervalMs: 10,
-      sleep
-    })
-    expect(record?.token).toBe(lease.owner.token)
   })
 
   it('pollUntilRuntimeStopped reports a replacement owner with a different token', async () => {

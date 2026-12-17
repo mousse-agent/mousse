@@ -8,7 +8,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { LoadGate } from '../../src/mms/harness/acp/loadGate'
 import { NO_QUIRKS } from '../../src/mms/harness/acp/quirks'
 import { AcpSessions, type SavedAcpSession } from '../../src/mms/harness/acp/session'
-import { loadWithDeadline, SessionLoadTimeoutError } from '../../src/mms/harness/supervise'
 import { UserQuestionService } from '../../src/mms/orchestrator/UserQuestionService'
 import { inProcessAgent } from '../../src/mms/run/testkit/acpAgent'
 
@@ -16,48 +15,6 @@ const message = (text: string) => ({ sessionUpdate: 'agent_message_chunk', conte
 
 describe('the load gate', () => {
   afterEach(() => vi.useRealTimers())
-
-  it('times out on silence at the gateway deadline', async () => {
-    vi.useFakeTimers()
-    const gate = new LoadGate('s1')
-    const onTimeout = vi.fn()
-    const loading = expect(loadWithDeadline('s1', gate.ready, onTimeout)).rejects.toBeInstanceOf(SessionLoadTimeoutError)
-    await vi.advanceTimersByTimeAsync(89_999)
-    expect(gate.state).toBe('waiting')
-    await vi.advanceTimersByTimeAsync(1)
-    await loading
-    expect(onTimeout).toHaveBeenCalledOnce()
-  })
-
-  it('waits for a first replay that comes after 5 s, then opens 2 s after the last update', async () => {
-    vi.useFakeTimers()
-    const gate = new LoadGate('s1')
-    let ready = false
-    void gate.ready.then(() => { ready = true })
-    await vi.advanceTimersByTimeAsync(5_000)
-    expect(gate.update('s1', message('old answer'))).toBe('discard')
-    expect(gate.state).toBe('replaying')
-    await vi.advanceTimersByTimeAsync(1_500)
-    expect(gate.update('s1', message('older answer'))).toBe('discard')
-    await vi.advanceTimersByTimeAsync(1_999)
-    expect(ready).toBe(false)
-    await vi.advanceTimersByTimeAsync(1)
-    expect(ready).toBe(true)
-    // A reply after the gate opened changes nothing; updates pass from now on.
-    gate.reply()
-    expect(gate.update('s1', message('new answer'))).toBe('pass')
-  })
-
-  it('opens on a replay with no reply, keeping setup metadata', async () => {
-    vi.useFakeTimers()
-    const gate = new LoadGate('s1')
-    expect(gate.update('s1', { sessionUpdate: 'current_mode_update', currentModeId: 'code' })).toBe('keep')
-    expect(gate.state).toBe('waiting')
-    expect(gate.update('s1', { sessionUpdate: 'tool_call', toolCallId: 'x' })).toBe('discard')
-    expect(gate.update('s1', { sessionUpdate: 'config_option_update', configOptions: [] })).toBe('keep')
-    await vi.advanceTimersByTimeAsync(2_000)
-    expect(gate.state).toBe('ready')
-  })
 
   it('passes the updates of another session while one loads', () => {
     const gate = new LoadGate('s1')

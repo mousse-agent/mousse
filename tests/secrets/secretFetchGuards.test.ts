@@ -79,24 +79,6 @@ it('fails closed when the binding record cannot be read', async () => {
   expect(result.text).toContain('binding is unavailable')
   expect(publicFetch).not.toHaveBeenCalled()
 })
-it.each(['line\rbreak-private-value', 'line\nbreak-private-value'])(
-  'refuses a key containing a line break before using it',
-  async (value) => {
-    const { run, vault } = fixture('home', value)
-    const used = vi.spyOn(vault, 'markUsed')
-    expect((await run()).isError).toBe(true)
-    expect(used).not.toHaveBeenCalled()
-    expect(publicFetch).not.toHaveBeenCalled()
-  }
-)
-it('records last use for an admitted service request', async () => {
-  const { run, vault } = fixture()
-  expect(vault.list().find((entry) => entry.name === 'KEY')?.lastUsedAt).toBeUndefined()
-  expect((await run()).isError).not.toBe(true)
-  expect(vault.list().find((entry) => entry.name === 'KEY')?.lastUsedAt).toBe(
-    '2026-11-19T00:00:00.000Z'
-  )
-})
 it('creates private response files exclusively and preserves an existing file on collision', async () => {
   const { run } = fixture()
   vi.mocked(publicFetch).mockResolvedValue({

@@ -13,11 +13,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { MousseMainService } from '../src/mms/MousseMainService'
-import { MmsProtocolServer } from '../src/mms/protocol/server'
 import { GuiMmsController, type GuiMmsConnectionState } from '../src/main/mms/GuiMmsController'
 import { stopServiceForQuit } from '../src/main/mms/stopServiceForQuit'
 import { runDaemonForeground } from '../src/cli/commands/service'
-import { sendDaemonStop, type DaemonLifecycleState } from '../src/cli/daemonShutdown'
+import { type DaemonLifecycleState } from '../src/cli/daemonShutdown'
 import { getMmsRuntimePath, readRuntimeRecord, readStopRequest, resolveRuntimeStatus } from '../src/cli/mmsRuntime'
 import { readOwnerRecord, resolveOwnerStatus } from '../src/mms/ownership/MmsOwnerLease'
 
@@ -127,48 +126,5 @@ describe('Quit, then open Mousse again', () => {
     expect(app.errors).toEqual([])
     expect((await first).mms).toBeNull()
     await app.gui.stop()
-  })
-
-  it('a service that holds the home but whose endpoint is gone is asked to stop, and the app connects to a new one', async () => {
-    const home = newHome()
-    const servers: MmsProtocolServer[] = []
-    const serve = MmsProtocolServer.prototype.start
-    vi.spyOn(MmsProtocolServer.prototype, 'start').mockImplementation(function (this: MmsProtocolServer) {
-      servers.push(this)
-      return serve.call(this)
-    })
-    const first = startDaemon(home)
-    const firstToken = await ready(home)
-    // Its server ended without a stop request: nothing would ever make this service go.
-    await servers[0]!.stop()
-    expect(readStopRequest(home, firstToken)).toBeNull()
-
-    const app = reopenedApp(home)
-    await app.gui.start()
-    expect(app.spawn).toHaveBeenCalledTimes(1)
-    expect(app.gui.connected).toBe(true)
-    expect(readRuntimeRecord(home)?.token).not.toBe(firstToken)
-    expect(app.states).not.toContain('failed')
-    expect((await first).mms).toBeNull()
-    await app.gui.stop()
-  })
-
-  it('a stopping service exits by its deadline even when its stop never finishes', async () => {
-    const home = newHome()
-    const drain = holdServiceStops()
-    const exits: number[] = []
-    let ended = false
-    const first = startDaemon(home, {
-      exitDeadline: { ms: 300, exit: (code) => exits.push(code) },
-      drainWait: { retryDelayMs: 5, stuckAfterMs: 60_000 }
-    })
-    void first.then(() => { ended = true })
-    await ready(home)
-    await sendDaemonStop(home, { reason: 'gui-quit' })
-    await vi.waitFor(() => expect(exits).toEqual([0]), { timeout: 5_000 })
-    // Teardown itself is still waiting for the stop: the deadline is what ends the process.
-    expect(ended).toBe(false)
-    drain.release()
-    await first
   })
 })

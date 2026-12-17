@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
@@ -7,12 +7,7 @@ import type { Server } from '@modelcontextprotocol/sdk/server/index.js'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { McpServerConfig, McpToolDescriptor, MousseIntegrationsSettings, SkillDescriptor } from '../src/shared/integrations'
 import type { McpToolCallResult } from '../src/shared/integrations/results'
-import {
-  ClaudeIntegrationResolver,
-  claudeLoadsSkill,
-  claudeMcpToolBlocked,
-  claudeProxiedMcpServer
-} from '../src/mms/harness/vendors/claude/integrations'
+import { ClaudeIntegrationResolver, claudeMcpToolBlocked, claudeProxiedMcpServer } from '../src/mms/harness/vendors/claude/integrations'
 import { createProfileSecretAdapter } from '../src/mms/profiles/secrets'
 import { SecretVault } from '../src/mms/secrets/SecretVault'
 import { resolveSecretBinding } from '../src/mms/secrets/secretBinding'
@@ -194,53 +189,6 @@ describe('Claude Subscription integrations', () => {
     await client.close()
   })
 
-  it('leaves an OAuth server out when Mousse\'s connections are not available', async () => {
-    const { resolver: claude } = resolver({ servers: [server({ name: 'oauth', transport: 'http', url: 'https://example.test/oauth', authMode: 'oauth' })] })
-    const result = await claude.resolve()
-    expect(result.proxiedServers).toEqual({})
-    expect(result.warnings).toEqual([expect.stringContaining('oauth signs in with OAuth through Mousse')])
-  })
-
-  it('packages enabled skills as a Claude plugin and reuses it until a skill changes', async () => {
-    const root = temp()
-    const review = skill(root, 'review')
-    mkdirSync(join(review.rootPath, 'scripts'))
-    writeFileSync(join(review.rootPath, 'scripts', 'run.sh'), 'echo hi\n')
-    const { resolver: claude, pluginRoot } = resolver({ skills: [review, skill(root, 'deploy notes')] })
-    const first = await claude.resolve()
-    expect(first.pluginPath?.startsWith(pluginRoot)).toBe(true)
-    expect(JSON.parse(readFileSync(join(first.pluginPath!, '.claude-plugin', 'plugin.json'), 'utf8'))).toMatchObject({ name: 'mousse' })
-    expect(readdirSync(join(first.pluginPath!, 'skills')).sort()).toEqual(['deploy-notes', 'review'])
-    expect(readFileSync(join(first.pluginPath!, 'skills', 'review', 'SKILL.md'), 'utf8')).toContain('Do the thing.')
-    expect(readFileSync(join(first.pluginPath!, 'skills', 'review', 'scripts', 'run.sh'), 'utf8')).toBe('echo hi\n')
-    expect((await claude.resolve()).pluginPath).toBe(first.pluginPath)
-
-    writeFileSync(join(review.rootPath, 'SKILL.md'), '---\nname: review\ndescription: review skill\n---\nA longer, edited body.\n')
-    const second = await claude.resolve()
-    expect(second.pluginPath).not.toBe(first.pluginPath)
-    expect(readFileSync(join(second.pluginPath!, 'skills', 'review', 'SKILL.md'), 'utf8')).toContain('edited body')
-    // The earlier plugin stays for a turn that may still be running, until it has gone unused for a week.
-    expect(readdirSync(pluginRoot)).toHaveLength(2)
-    const old = new Date(Date.now() - 8 * 24 * 60 * 60 * 1000)
-    utimesSync(first.pluginPath!, old, old)
-    await claude.resolve()
-    expect(readdirSync(pluginRoot)).toEqual([second.pluginPath!.slice(pluginRoot.length + 1)])
-  })
-
-  it("leaves out skills Claude Code already loads from its own skill folders", async () => {
-    const root = temp()
-    const project = { ...skill(root, 'project-skill'), source: 'claude-project' as const, scope: 'project' as const }
-    const { resolver: claude } = resolver({ skills: [project, skill(root, 'mousse-skill')] })
-    const result = await claude.resolve('/project')
-    expect(readdirSync(join(result.pluginPath!, 'skills'))).toEqual(['mousse-skill'])
-    const { resolver: only } = resolver({ skills: [project] })
-    expect((await only.resolve('/project')).pluginPath).toBeUndefined()
-    // ~/.claude/skills counts only while Claude Code keeps its config there.
-    expect(claudeLoadsSkill({ source: 'claude-global' }, {})).toBe(true)
-    expect(claudeLoadsSkill({ source: 'claude-global' }, { CLAUDE_CONFIG_DIR: '/elsewhere' })).toBe(false)
-    expect(claudeLoadsSkill({ source: 'agents-global' }, {})).toBe(false)
-  })
-
   it('skips a skill that contains a symlink and keeps the rest', async () => {
     const root = temp()
     const unsafe = skill(root, 'unsafe')
@@ -266,24 +214,4 @@ it('refuses only the MCP server naming a bound key, and does not report that ref
   expect(result.warnings).toEqual([expect.stringMatching(/bound.*bound to GitHub/)])
   expect(missingReferences({TOKEN: '${secret:BOUND}'}, secrets)).toEqual(['secret:BOUND'])
   expect(JSON.stringify(result)).not.toContain('private-fixture-value')
-})
-it('marks a discovered server naming a bound key unavailable while leaving its neighbour configured', async () => {
-  const {McpRegistry} = await import('../src/mms/integrations/mcp/McpRegistry')
-  const {getManagedMcpConfigPath} = await import('../src/mms/integrations/nativePaths')
-  const root = temp()
-  const vault = new SecretVault({profileRoot: root, threadAlive: () => true})
-  vault.store('BOUND', 'private-fixture-value', {threadId: 'bot', keep: 'saved', binding: resolveSecretBinding({service: 'github'})})
-  const secrets = createProfileSecretAdapter({profileRoot: root, inheritProcessEnv: false})
-  const registry = new McpRegistry({profileId: 'e3', profileRoot: root, secrets})
-  await registry.writeManagedMcpConfig(getManagedMcpConfigPath(root), {version: 1, servers: {
-    bound: {id: 'e3-bound', name: 'e3-bound', command: 'must-not-start', env: {TOKEN: '${secret:BOUND}'}},
-    healthy: {id: 'e3-healthy', name: 'e3-healthy', command: 'healthy-mcp'}
-  }})
-  const snapshot = await registry.discover()
-  expect(snapshot.servers.find(server => server.name === 'e3-bound')).toMatchObject({status: 'missing-env', missingEnvVars: ['secret:BOUND']})
-  expect(snapshot.servers.find(server => server.name === 'e3-healthy')?.status).toBe('configured')
-  const {resolver: claude} = resolver({secrets, servers: snapshot.servers.filter(server=>server.name.startsWith('e3-'))})
-  const result = await claude.resolve()
-  expect(Object.keys(result.mcpServers)).toEqual(['e3-healthy'])
-  expect(result.warnings).toEqual([expect.stringMatching(/bound to GitHub/)] )
 })

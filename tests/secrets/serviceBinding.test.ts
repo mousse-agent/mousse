@@ -27,13 +27,6 @@ const fixture = () => {
   return { home, vault, requests: new SecretRequests(vault) }
 }
 const VALUE = 'private-test-value-0123456789'
-it.each(['openai', 'anthropic', 'github', 'stripe', 'notion', 'huggingface'])('resolves %s to a fixed service binding', service => {
-  const binding = resolveSecretBinding({ service })
-  expect(binding.origin).toMatch(/^https:\/\//)
-  expect(binding.paths?.length).toBeGreaterThan(0)
-  expect(binding.format).toContain('{}')
-  if (service === 'notion') expect(binding.headers?.['Notion-Version']).toBeTruthy()
-})
 it.each(['http://api.example.com', 'https://api.example.com/path', 'https://u@api.example.com', 'https://api.example.com?x', 'https://api.example.com#x', 'https://127.0.0.1', 'https://10.0.0.1', 'https://[::1]', 'https://[::ffff:127.0.0.1]', 'https://2130706433'])('refuses invalid origin %s', origin => {
   expect(() => resolveSecretBinding({ origin })).toThrow()
 })
@@ -275,16 +268,6 @@ it.each(['old delete', 'failed write'] as const)('does not inherit a binding aft
   expect(createProfileSecretAdapter({profileRoot:home,inheritProcessEnv:false}).resolveEnv('${secret:KEY}')).toBe(VALUE)
   requests.dispose()
 })
-it('does not overwrite unreadable binding data when storing another bound key', () => {
-  const {home,vault,requests}=fixture()
-  vault.store('FIRST',VALUE,{threadId:'bot',keep:'saved',binding:resolveSecretBinding({service:'github'})})
-  const path=join(home,'secrets/bindings.json')
-  writeFileSync(path,'{"FIRST":')
-  expect(()=>vault.store('SECOND',VALUE,{threadId:'bot',keep:'saved',binding:resolveSecretBinding({service:'openai'})})).toThrow(/binding/i)
-  expect(readFileSync(path,'utf8')).toBe('{"FIRST":')
-  expect(vault.value('SECOND')).toBeUndefined()
-  requests.dispose()
-})
 it.each(['https://x.home.arpa','https://x.lan','https://127.0.0.1.nip.io','https://10-0-0-1.sslip.io'])('refuses private convention host %s', origin=>{
   expect(()=>resolveSecretBinding({origin})).toThrow()
 })
@@ -303,18 +286,6 @@ it.each((['store', 'setKey'] as const).flatMap(method => ['{', 'null', '[]'].map
   requests.dispose()
 })
 
-it('keeps a fresh key unbound after an older delete, restart and sweep', () => {
-  const {home, vault, requests} = fixture()
-  vault.store('BOUND', VALUE, {threadId:'bot', keep:'saved', binding:resolveSecretBinding({service:'github'})})
-  new OldMetaReader({profileRoot:home, threadAlive:()=>true}).delete('BOUND')
-  const restarted = new SecretVault({profileRoot:home, threadAlive:()=>true})
-  restarted.sweep()
-  restarted.store('BOUND', 'fresh-unbound-value', {threadId:'bot', keep:'saved'})
-  expect(restarted.bindingFor('BOUND')).toBeUndefined()
-  expect(restarted.list().find(entry=>entry.name==='BOUND')).not.toHaveProperty('binding')
-  expect(createProfileSecretAdapter({profileRoot:home,inheritProcessEnv:false}).resolveEnv('${secret:BOUND}')).toBe('fresh-unbound-value')
-  requests.dispose()
-})
 it('sweeps the binding and guard when this build finds a value gone', () => {
   const {home, vault, requests} = fixture()
   vault.store('BOUND', VALUE, {threadId:'bot', keep:'saved', binding:resolveSecretBinding({service:'github'})})

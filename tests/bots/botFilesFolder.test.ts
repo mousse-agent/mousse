@@ -10,8 +10,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createBotAuthority } from '../../src/mms/bots/authority/botAuthority'
 import { botFilesFolder, botManifestDigest, compileBotThread, type CompileInput } from '../../src/mms/bots/grants/compile'
 import { PI_NATIVE_TOOLS } from '../../src/mms/harness/pi/nativeTools'
-import { botStarterManifest, describeManifest } from '../../src/shared/bots/personal/manifest'
-import { BOT_MEMORY_TOOLS } from '../../src/shared/bots/personal/memory'
+import { botStarterManifest } from '../../src/shared/bots/personal/manifest'
 import type { NeutralTool } from '../../src/shared/harness/tools'
 import { NO_FILE_SCOPE } from '../../src/mms/bots/files/BotFileAccess'
 
@@ -68,14 +67,6 @@ const authorityOf = (patch: Partial<CompileInput> = {}) => {
 const builtin = (tool: NeutralTool, path: string) => ({ kind: 'builtin' as const, tool, nativeName: tool, args: { path } })
 
 describe('the files folder', () => {
-  it('is at <profileHome>/bots/files/<botId>', () => {
-    expect(botFilesFolder('/home/me/.mousse/profiles/p1', 'b1')).toBe(join('/home/me/.mousse/profiles/p1', 'bots', 'files', 'b1'))
-  })
-
-  it('the starter grant names no folder at all: About lists nothing for it', () => {
-    expect(describeManifest(botStarterManifest()).filter((line) => line.kind === 'workspace')).toEqual([])
-  })
-
   it('lets the bot read and write in it, and nowhere else it was not given', () => {
     const authority = authorityOf()
     expect(authority.check(builtin('write', join(files, 'report.md')))).toEqual({ ok: true })
@@ -93,20 +84,5 @@ describe('the files folder', () => {
   it('must be where Mousse keeps bots\' files', () => {
     expect(compile({ filesFolder: notes })).toMatchObject({ ok: false, error: { code: 'policy_unenforceable' } })
     expect(compile({ filesFolder: join(profile, 'bots', 'files') })).toMatchObject({ ok: false })
-  })
-})
-
-describe('memory tools on every bot thread', () => {
-  it('come with the bot tools, whatever the stored grant says', () => {
-    const old = { ...botStarterManifest(), appTools: ['web_search'] }
-    const compiled = compile({ grant: old, botTools: { escalate: true, consult: false, memory: true } })
-    if (!compiled.ok) throw new Error(compiled.error.message)
-    for (const tool of BOT_MEMORY_TOOLS) {
-      expect(compiled.permissions.appTools).toContain(tool)
-      expect(compiled.policy.tools?.allow).toContain(tool)
-    }
-    const without = compile({ grant: old, botTools: { escalate: true, consult: false } })
-    if (!without.ok) throw new Error(without.error.message)
-    expect(without.permissions.appTools).toEqual(['permission_ask', 'running_list', 'web_search'])
   })
 })

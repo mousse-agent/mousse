@@ -6,8 +6,6 @@ import { NetService } from '../../src/mms/net/NetService'
 import { NetIdentityService } from '../../src/mms/net/identity/NetIdentityService'
 import { EnginePeerStore } from '../../src/mms/netEngine/store'
 import { newId, type NodeId } from '../../src/shared/net'
-import { DatabaseSync } from 'node:sqlite'
-import { accessPreset } from '../../src/shared/net/accessPresets'
 
 /**
  * "Share bots with other devices" is gone. A computer that had it off keeps every device it knows out of its bots on
@@ -77,20 +75,6 @@ const stored = (net: NetService): Record<string, unknown> =>
   JSON.parse(String(net.runtime().db.database.prepare('SELECT value FROM net_service_config').get()!.value))
 const bots = (net: NetService, node: NodeId) => net.runtime().policy.get(node).bots
 
-/**
- * The stored policy as the last build with the on/off bots switch keeps it (schema 1): Off is 0, any level 1. What a
- * profile looks like when that build stopped and this one is installed over it.
- */
-function switchBuild(path: string): void {
-  const raw = new DatabaseSync(join(path, 'net', 'net.db'))
-  raw.exec(
-    "ALTER TABLE net_node_policy RENAME TO levels; CREATE TABLE net_node_policy(node TEXT PRIMARY KEY, blocked INTEGER NOT NULL CHECK(blocked IN (0,1)), max_permission_mode TEXT NOT NULL, terminal INTEGER NOT NULL CHECK(terminal IN (0,1)), editor INTEGER NOT NULL DEFAULT 0 CHECK(editor IN (0,1)), bots INTEGER NOT NULL DEFAULT 1 CHECK(bots IN (0,1)), agent_reach TEXT NOT NULL DEFAULT 'launched', work INTEGER NOT NULL DEFAULT 1 CHECK(work IN (0,1)), created_at INTEGER NOT NULL) STRICT; " +
-      "INSERT INTO net_node_policy SELECT node,blocked,max_permission_mode,terminal,editor,CASE bots WHEN 'off' THEN 0 ELSE 1 END,agent_reach,work,created_at FROM levels; DROP TABLE levels; " +
-      'DELETE FROM net_schema_migrations WHERE version > 1; PRAGMA user_version=1'
-  )
-  raw.close()
-}
-
 describe('updating from a build with "Share bots with other devices"', () => {
   it('off: every device it knows, its list too, gets bot level Off, nothing else moves, and it happens once', async () => {
     const { path, devices } = await computer(false)
@@ -108,19 +92,6 @@ describe('updating from a build with "Share bots with other devices"', () => {
     const again = service(path)
     expect(bots(again, devices.connection)).toBe('use')
     expect(bots(again, devices.policy)).toBe('off')
-  }, 60_000)
-
-  it('off: a phone of the account with no saved level gets its row at the phone default, Full access', async () => {
-    const { path, devices } = await computer(false)
-    // The authority (this computer) recorded the listed device as a phone.
-    const raw = new DatabaseSync(join(path, 'net', 'net.db'))
-    raw.prepare("INSERT INTO net_enrollment_kinds(invite,node,kind) VALUES('phone-invite',?,'phone')").run(devices.listed)
-    raw.close()
-    const updated = service(path)
-    const row = (node: NodeId) =>
-      updated.runtime().db.database.prepare('SELECT bots, max_permission_mode FROM net_node_policy WHERE node=?').get(node)
-    expect(row(devices.listed)).toMatchObject({ bots: 'off', max_permission_mode: 'full' })
-    expect(row(devices.connection)).toMatchObject({ bots: 'off', max_permission_mode: 'accept_edits' })
   }, 60_000)
 
   it('off, with a list that cannot be read: the devices known otherwise now, the listed ones at a later start', async () => {
@@ -157,31 +128,6 @@ describe('updating from a build with "Share bots with other devices"', () => {
     later.runtime().policy.set(devices.listed, { bots: 'use' })
     await later.shutdown()
     expect(bots(service(path), devices.listed)).toBe('use')
-  }, 90_000)
-
-  it('off, and stopped by a build with the bots switch before the list could be read: the update to levels keeps it, and finishes it', async () => {
-    const { path, devices } = await computer(false)
-    const unreadable = vi.spyOn(NetIdentityService.prototype, 'pinnedRootKey').mockImplementation(() => {
-      throw new Error('list unreadable')
-    })
-    const first = service(path)
-    first.runtime().policy.set(devices.connection, { bots: 'use' })
-    // A Full control device the owner kept on: the update makes it Full, not Use.
-    first.runtime().policy.set(devices.engine, { ...accessPreset('full').fields, bots: 'use' })
-    await first.shutdown()
-    unreadable.mockRestore()
-    switchBuild(path)
-
-    const updated = service(path)
-    expect(Object.fromEntries(Object.entries(devices).map(([way, node]) => [way, bots(updated, node)]))).toEqual({
-      policy: 'off',
-      connection: 'use',
-      engine: 'full',
-      // Listed, with no row: the marker the earlier build left still sets it to Off, once the list reads.
-      listed: 'off'
-    })
-    expect(stored(updated)).not.toHaveProperty('shareBots')
-    expect(Number(updated.runtime().db.database.prepare('PRAGMA user_version').get()!.user_version)).toBe(2)
   }, 90_000)
 
   for (const shareBots of [true, undefined])

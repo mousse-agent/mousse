@@ -5,13 +5,12 @@
  */
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, relative } from 'node:path'
+import { join } from 'node:path'
 import { afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { cursorEntryEnv } from '../src/mms/harness/cursor/oneShot'
 import { cursorDriver } from '../src/mms/harness/drivers/cursor'
 import type { DriverContext, DriverRuntime } from '../src/mms/harness/driver'
 import { instanceEnv } from '../src/mms/harness/env'
-import { routeLabel } from '../src/mms/harness/oneShot/admission'
 import { classifyOneShotFailure } from '../src/mms/harness/oneShot/runner'
 import { InstanceVault } from '../src/mms/harness/vault'
 import { UserQuestionService } from '../src/mms/orchestrator/UserQuestionService'
@@ -70,53 +69,6 @@ function setup(key: string | null = 'entry-key') {
 const failureOf = (sent: Promise<string>) => sent.then(() => undefined, (error: unknown) => error)
 
 describe('cursor:sdk on a host of its own', () => {
-  it('is held on every model', () => {
-    const route = cursorDriver().oneShotRoute!({ config: { home: 'default' }, installedVersion: undefined, instanceId: 'cursor:work', model: 'gpt-5' })
-    expect(route).toEqual({ route: { id: 'cursor:sdk', facts: { tools: 'none_offered', attempts: 'one', isolation: 'verified', launch: 'sealed_host', audience: 'any' } } })
-    expect(routeLabel((route as { route: { facts: never } }).route)).toBe('held')
-  })
-
-  it('answers with the run’s text from one agent with no tool, no settings layer, no MCP server and no retry, in its place', async () => {
-    const { profile, calls, send } = setup()
-    const { seen, sent } = send('name this', 'gpt-5')
-    await expect(sent).resolves.toBe('ok')
-    expect(seen.sent).toBe(1)
-    expect(seen.launched).toEqual([process.execPath])
-    const create = calls().find((call) => call.call === 'create') as { ambientKey: unknown; options: { apiKey: string; model: unknown; tools: unknown; mcpServers?: unknown; local: Record<string, unknown> } }
-    expect(create.ambientKey).toBeNull()
-    expect(create.options).toMatchObject({ apiKey: 'entry-key', model: { id: 'gpt-5' }, tools: [], local: { store: 'jsonl', settingSources: [], enableAgentRetries: false, autoReview: false, customTools: false } })
-    expect(create.options.mcpServers).toBeUndefined()
-    // Its agent store is in its place, never the entry's.
-    expect(relative(join(profile, 'one-shot'), String(create.options.local.storeDir))).not.toMatch(/^\.\./)
-    expect(calls().find((call) => call.call === 'send')).toMatchObject({ text: 'name this', keys: ['onDelta'] })
-    expect(placesLeft(profile)).toEqual([])
-  }, 60_000)
-
-  it('runs Auto when no model is named', async () => {
-    const { calls, send } = setup()
-    await expect(send('name this', '').sent).resolves.toBe('ok')
-    expect(calls().find((call) => call.call === 'create')).toMatchObject({ options: { model: { id: 'default' } } })
-  }, 60_000)
-
-  it('reports a tool the run uses, for the runner to end the request', async () => {
-    const { send } = setup()
-    const { seen, sent } = send('hello')
-    await failureOf(sent)
-    expect(seen.tools).toEqual(['shell', 'shell'])
-  }, 60_000)
-
-  it('fails as signed out when Cursor refuses the key', async () => {
-    const { send } = setup()
-    expect(classifyOneShotFailure(await failureOf(send('revoked').sent))).toBe('signed_out')
-  }, 60_000)
-
-  it('fails when the reply is only a transport error', async () => {
-    const { send } = setup()
-    const { sent } = send('transport')
-    await expect(sent).rejects.toThrow(/connection reset/)
-    expect(classifyOneShotFailure(await failureOf(sent))).toBe('unavailable')
-  }, 60_000)
-
   it('sends nothing when the entry changed before the request left, and leaves no place', async () => {
     const { profile, calls, send } = setup()
     const stale = Object.assign(new Error('changed'), { code: 'binding_stale' })

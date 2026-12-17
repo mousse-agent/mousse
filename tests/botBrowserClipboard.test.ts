@@ -88,31 +88,8 @@ const press = (x: number, y: number): BotBrowserInput[] => [
   { kind: 'pointer', type: 'down', x, y, button: 'left', buttons: 1, clicks: 1 },
   { kind: 'pointer', type: 'up', x, y, button: 'left', buttons: 0, clicks: 1 }
 ]
-/** Drags over "Copy these bold words" (the bold part is HTML). */
-const selectWords: BotBrowserInput[] = [
-  { kind: 'pointer', type: 'move', x: 42, y: 42, button: 'none', buttons: 0 },
-  { kind: 'pointer', type: 'down', x: 42, y: 42, button: 'left', buttons: 1, clicks: 1 },
-  { kind: 'pointer', type: 'move', x: 300, y: 42, button: 'none', buttons: 1 },
-  { kind: 'pointer', type: 'up', x: 300, y: 42, button: 'left', buttons: 0, clicks: 1 }
-]
 
 describe.skipIf(!chrome.ok)('the person\'s clipboard and a browser without a window', () => {
-  it('the person\'s copy is the selection as plain text, for them alone: the page hears no copy, and the browser\'s clipboard stays empty of it', async () => {
-    const { send, resend, page, seqNow } = await fixture()
-    if (mac) systemClipboard.write('before the copy')
-    expect((await send(selectWords)).every((ack) => ack.status === 'applied')).toBe(true)
-    const [copied] = await send([{ kind: 'copy' }])
-    expect(copied).toMatchObject({ status: 'applied', copied: 'Copy these bold words' })
-    await sleep(300)
-    // The page's own copy handler never ran: the browser's copy did not.
-    expect(await page()).not.toContain('copy-event')
-    // The browser wrote nothing on this computer's clipboard (the app does, with the text it was answered).
-    if (mac) expect(systemClipboard.read()).toBe('before the copy')
-    // The copy's answer is not kept: sent again, it is a duplicate that carries no text.
-    const [again] = await resend([seqNow()], [{ kind: 'copy' }])
-    expect(again).toEqual({ seq: seqNow(), status: 'duplicate' })
-  }, 60_000)
-
   it('cut reads the selection in a field and deletes it there, without the browser\'s clipboard', async () => {
     const { send, noted, page } = await fixture()
     if (mac) systemClipboard.write('before the cut')

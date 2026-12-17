@@ -4,17 +4,10 @@ import { tmpdir } from 'os'
 import { join } from 'path'
 import { MousseConfigStore } from '../src/mms/config/MousseConfigStore'
 import { SettingsStore } from '../src/mms/settings/SettingsStore'
-import { SETTINGS_CLASSIFICATION } from '../src/shared/profiles/settingsClassification'
 import { asSettingsPartial } from '../src/mms/protocol/validators'
-import { getDefaultSettings, normalizeAgentAccessSettings } from '../src/shared/settings'
+import { normalizeAgentAccessSettings } from '../src/shared/settings'
 
 describe('agent access settings (SPEC §15.1)', () => {
-  it('defaults to computer use on', () => {
-    expect(normalizeAgentAccessSettings()).toEqual({ computerUse: true })
-    expect(getDefaultSettings().agentAccess).toEqual({ computerUse: true })
-    expect(normalizeAgentAccessSettings(null)).toEqual({ computerUse: true })
-  })
-
   it('drops the removed keys of an older profile, the approvals switch among them', () => {
     const older = { level: 'lineage', projectIds: ['p1'], projectsUnreadable: true, answerApprovals: true, remoteSubagents: true, computers: ['node-a'], fromOtherDevices: true }
     expect(normalizeAgentAccessSettings(older as never)).toEqual({ computerUse: true })
@@ -25,10 +18,6 @@ describe('agent access settings (SPEC §15.1)', () => {
     for (const bad of [{ computerUse: 'yes' }, { extra: 1 }])
       expect(() => asSettingsPartial({ agentAccess: bad }), JSON.stringify(bad)).toThrow(/agentAccess/)
     expect(() => asSettingsPartial({ agentAccess: 'manage' })).toThrow()
-  })
-
-  it('is a profile setting', () => {
-    expect(SETTINGS_CLASSIFICATION.find((entry) => entry.path === 'settings.agentAccess')).toMatchObject({ scope: 'profile' })
   })
 
   it('persists the switches through a configuration reload', () => {

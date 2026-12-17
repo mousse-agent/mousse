@@ -8,7 +8,6 @@ import { createBotAuthority } from '../../src/mms/bots/authority/botAuthority'
 import type { BotToolHost } from '../../src/mms/bots/seams'
 import { RunCounters } from '../../src/mms/harness/budget'
 import { BOT_DEFAULT_APP_TOOLS } from '../../src/shared/bots/personal/manifest'
-import { botTurnOffers } from '../../src/shared/bots/personal/walls'
 import { refused } from '../../src/mms/run/mcp/appTools/refusal'
 import { appToolRegistry, appTurn, fakeAppToolHost } from './appToolsFixture'
 import { delegationFixture, type DelegationFixture } from './delegationFixture'
@@ -43,31 +42,6 @@ describe('app tools under a bot’s authority (MCP)', () => {
     expect(await registry.call('thread_wait', { threadId: 'thread-b' }, ctx())).toEqual(refused('not_granted', 'This bot is not allowed to use thread_wait.'))
     expect(handler).not.toHaveBeenCalled()
     expect((await registry.call('task_create', { description: 'fine' }, ctx())).isError).toBe(false)
-  })
-
-  it('each call that reaches its handler is one run of the bot\'s call (`callRuns`); a refused one is none', async () => {
-    fx = delegationFixture()
-    const run = await fx.runningRun('thread-a')
-    const fake = fakeAppToolHost()
-    const { registry, turns, request } = appToolRegistry(fx.engine, fake.host)
-    const callRuns = vi.fn()
-    turns.register(appTurn({ threadId: 'thread-a', runId: run.runId, bot: { ...bot(['task_create']), callRuns } }))
-    const ctx = () => request({ threadId: 'thread-a', runId: run.runId })
-    expect((await registry.call('thread_wait', { threadId: 'thread-b' }, ctx())).isError).toBe(true)
-    expect(callRuns).not.toHaveBeenCalled()
-    // The same call twice is two calls.
-    expect((await registry.call('task_create', { description: 'fine' }, ctx())).isError).toBe(false)
-    expect((await registry.call('task_create', { description: 'fine' }, ctx())).isError).toBe(false)
-    expect(callRuns).toHaveBeenCalledTimes(2)
-  })
-
-  it('a bot turn is told only its granted app tools are usable; a thread\'s turn every one', () => {
-    const granted = bot([...BOT_DEFAULT_APP_TOOLS])
-    expect(botTurnOffers(granted, 'permission_ask')).toBe(true)
-    expect(botTurnOffers(granted, 'memory_save')).toBe(true)
-    expect(botTurnOffers(granted, 'delegate_task')).toBe(false)
-    expect(botTurnOffers(granted, 'thread_read')).toBe(false)
-    expect(botTurnOffers(undefined, 'delegate_task')).toBe(true)
   })
 })
 

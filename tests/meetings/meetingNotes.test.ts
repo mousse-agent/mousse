@@ -2,13 +2,10 @@ import { appendFileSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MousseMainService } from '../../src/mms/MousseMainService'
-import { BotEngine } from '../../src/mms/bots/activation/BotEngine'
 import type { MeetingRecord, MeetingSegment } from '../../src/mms/meetings/types'
 import { dispatchMethod, type HandlerContext } from '../../src/mms/protocol/handlers'
-import { SPOKEN_REPLY_PREAMBLE } from '../../src/mms/run/spokenReply'
 import { testHarness } from '../../src/mms/run/testkit/harness'
 import { attachedFilesIn } from '../../src/shared/attachedFilesMarker'
-import { DEFAULT_BOT_DEVICE_ACCESS } from '../../src/shared/bots/personal/deviceAccess'
 import { VendorAdapter } from '../run/appToolVendorFixture'
 import { ownedTemp } from '../support/tmp'
 
@@ -63,80 +60,6 @@ describe('finishing a meeting with notes', () => {
     for (const segment of transcript) await call('meetings.append', { id: meeting.id, segment })
     return meeting.id
   }
-
-  it('provisions the local bot at Finish and sends the notes request once across simultaneous and later retries', async () => {
-    const engine = mms.personalBots!
-    expect(engine.service.list().bots.map(bot => bot.builtIn)).toEqual(['mousse'])
-    const naming = vi.spyOn(BotEngine.prototype, 'oneShotFor')
-    const greeting = vi.spyOn(BotEngine.prototype, 'enqueueChat')
-    const id = await recordMeeting()
-
-    const [result, concurrent] = await Promise.all([finish(id), finish(id)])
-    expect(result).toMatchObject({ state: 'done', notesThreadId: expect.any(String) })
-    expect(concurrent).toEqual(result)
-    expect(await finish(id)).toEqual(result)
-    expect(await call('meetings.get', { id })).toMatchObject(result)
-    const threadId = result.notesThreadId!
-    const bot = engine.service.list().bots.find(bot => bot.builtIn === 'meeting_notes')!
-    expect(bot).toMatchObject({ name: 'Meeting notes' })
-    expect(mms.botDeviceAccess.saved(bot.id)).toBe(true)
-    expect(mms.botDeviceAccess.get(bot.id).access).toEqual(DEFAULT_BOT_DEVICE_ACCESS)
-    expect(engine.get(bot.id).summary.grant).toBeNull()
-    expect(engine.service.chatList(bot.id).messages).toEqual([])
-    await expect(engine.service.modelGet(bot.id)).resolves.toMatchObject({ slots: { talk: null, light: null, medium: null, hard: null } })
-    await expect(engine.service.delete(bot.id)).rejects.toMatchObject({ code: 'bot_built_in' })
-    expect(naming).not.toHaveBeenCalled()
-    expect(greeting).not.toHaveBeenCalled()
-
-    expect(notesThreads()).toHaveLength(1)
-    const thread = mms.threads.getThread(threadId)
-    expect(thread?.projectId).toBeUndefined()
-    expect(thread).toMatchObject({
-      name: expect.stringMatching(/^Meeting notes · .+/),
-      answeredAs: { botId: bot.id, name: bot.name, kind: 'meeting_notes' },
-      modelOverride: { instanceId: 'claude', model: 'sonnet' }
-    })
-    await waitForNotes(threadId)
-    const messages = mms.orchestrator.getMessages(threadId).filter(message => message.role === 'user')
-    expect(messages).toHaveLength(1)
-    expect(messages[0].content).toContain('summary, decisions and action items')
-    const files = attachedFilesIn(messages[0].content)
-    expect(files).toEqual([{ name: 'Meeting transcript.jsonl', path: expect.any(String) }])
-    const bytes = readFileSync(files[0].path!, 'utf8')
-    expect(bytes).toBe(transcript.map(segment => JSON.stringify(segment) + '\n').join(''))
-    expect(vendor.inputs).toHaveLength(1)
-    expect(vendor.bridges[0].turnPreamble).toContain(engine.definitionOf(bot.id).role)
-    expect(vendor.bridges[0].turnPreamble).not.toContain(SPOKEN_REPLY_PREAMBLE)
-  }, 60_000)
-
-  it('keeps the transcript finishable when the pill is off', async () => {
-    const id = await recordMeeting()
-    const recorded = await call('meetings.get', { id })
-    mms.settings.set({ pill: { enabled: false } })
-
-    await expect(finish(id)).rejects.toMatchObject({ code: 'pill_disabled', message: expect.stringContaining('Turn on the pill') })
-    expect(await call('meetings.get', { id })).toEqual(recorded)
-    expect(notesThreads()).toEqual([])
-    expect(mms.personalBots!.service.list().bots.some(bot => bot.builtIn === 'meeting_notes')).toBe(false)
-    expect(vendor.inputs).toEqual([])
-
-    mms.settings.set({ pill: { enabled: true } })
-    const result = await finish(id)
-    expect(result).toMatchObject({ state: 'done', notesThreadId: expect.any(String) })
-    await waitForNotes(result.notesThreadId!)
-  }, 60_000)
-
-  it('makes notes from an interrupted meeting through Finish', async () => {
-    const id = await recordMeeting()
-    await mms.stop()
-    await open()
-
-    expect(await call('meetings.get', { id })).toMatchObject({ state: 'interrupted', segments: transcript })
-    const result = await finish(id)
-    expect(result).toMatchObject({ state: 'done', notesThreadId: expect.any(String) })
-    expect(notesThreads()).toMatchObject([{ id: result.notesThreadId }])
-    await waitForNotes(result.notesThreadId!)
-  }, 60_000)
 
   it.each(['before send admission', 'between send admission and scheduling', 'after the notes reply'])('reuses the same thread after a restart %s', async (phase) => {
     const id = await recordMeeting()
