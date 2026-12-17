@@ -6,6 +6,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- While a connection runs through the Mousse relay, Devices shows one line with what is left this month and when it resets, instead of a countdown.
+- Devices names relays as your relay or the Mousse relay instead of showing their addresses, and uses a relay you already trust without asking.
 - A Claude Code workflow now shows its phases and agents while it runs: above the message box, in Nest and in the chat.
 - A message to a bot that waits for your permission no longer counts as Not now. The ask stays open until you answer it.
 - The sidebar's Working section now shows two threads at rest and grows only while you point at it.

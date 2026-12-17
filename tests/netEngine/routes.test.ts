@@ -15,6 +15,7 @@ import {
 } from '../../src/shared/netEngine/routes'
 import { approvedHints, pairbackRoutes, splitPairback } from '../../src/mms/netEngine/routes'
 import { readRoute } from '../../src/mms/netEngine/helper/connections'
+import { relayKind } from '../../src/mms/netEngine/relays'
 import { engineWhere } from '../../src/renderer/components/netEngine/engineRows'
 
 describe('classifyIp (forbidden first, then the allowlist)', () => {
@@ -210,12 +211,17 @@ describe('loopback in a debug build (MOUSSE_NET_TEST_CLASS_MAP)', () => {
 
 describe('a connection over a relay (Phase 3 own relays, Phase 4 the paid relay)', () => {
   const device = { node: 'n1', name: 'Phone', shortId: 'a1b2c3d4', state: 'connected', online: true } as const
+  // The paid relay's id, as its helper's hosted relay events name it.
+  const known = { hostedIds: new Set(['ab'.repeat(32)]), mousseDestinations: new Set<string>() }
   const label = (value: unknown) => {
     const route = readRoute(value)
+    const viaKind =
+      route?.kind === 'relay' && route.destination ? relayKind(undefined, known, route.destination, route.relay) : undefined
     return engineWhere({
       ...device,
       ...(route ? { route: route.kind === 'relay' ? 'relay' : (route.class as 'lan') } : {}),
-      ...(route?.destination ? { via: relayText(route.destination) } : {})
+      ...(route?.destination ? { via: relayText(route.destination) } : {}),
+      ...(viaKind ? { viaKind } : {})
     })
   }
 
@@ -223,12 +229,17 @@ describe('a connection over a relay (Phase 3 own relays, Phase 4 the paid relay)
     [
       'the paid relay, typing',
       { kind: 'relay', class: 'relay', destination: 'relay://r1.plus.example:443', relay: 'ab'.repeat(32) },
-      'through relay r1.plus.example:443'
+      'through the Mousse relay'
     ],
     [
       'the paid relay, copies',
       { kind: 'relay', class: 'relay_bulk', destination: 'relay://r1.plus.example:443', relay: 'ab'.repeat(32) },
-      'through relay r1.plus.example:443'
+      'through the Mousse relay'
+    ],
+    [
+      'a relay known as neither its own nor Mousse’s',
+      { kind: 'relay', class: 'relay', destination: 'relay://r9.example:443', relay: 'cd'.repeat(32) },
+      'through a relay'
     ],
     ['a relay this computer does not name', { kind: 'relay', class: 'relay', destination: null }, 'through a relay']
   ])('reads %s as a relay, never as LAN', (_name, route, line) => {

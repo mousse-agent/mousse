@@ -1180,7 +1180,7 @@ export function guardEgress(): void {
 }
 
 /**
- * Taps Allow on every "<host> can be reached through relay <host:port>. Allow?" on `computer`, as its window would,
+ * Taps Allow on every "<host> can also be reached through … Allow?" on `computer`, as its window would,
  * until stopped (Phase 3 §B.11).
  */
 export function allowRelays(computer: Pick<Computer, 'mms' | 'dispatch'>): () => void {
