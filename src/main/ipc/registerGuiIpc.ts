@@ -65,8 +65,7 @@ import { daemonGitParams, daemonGitReadParams } from './daemonGitParams'
 import { headsFromOlderService } from './gitHeadsFallback'
 import { PROJECT_ICON_EXTENSIONS, type ProjectIconChoice, type ProjectIconImage } from '../../shared/projectIcon'
 import { getComputerName } from '../../mms/computerName'
-import { workflowAgentLogPath } from '../../mms/run/agentWorkflowRuns'
-import { readWorkflowAgentLogFile } from '../../mms/harness/vendors/claude/workflowAgentLog'
+import { readWorkflowAgentLog } from '../../mms/harness/drivers/claudeCode/workflowAgentLog'
 import { createHash, randomUUID } from 'node:crypto'
 import type { WarmStartCache } from '../warmStartCache'
 import type { ProfilePublicDto } from '../../shared/profiles/types'
@@ -3679,10 +3678,7 @@ export function registerGuiIpc(
   })
   // A runtime workflow's agent log, read where the run writes it on this computer: only a run folder's own agent log,
   // its end only, off the window's event loop.
-  registerHandler('agentWorkflows:agentLog', async (_e, dir: unknown, agentId: unknown) => {
-    const path = workflowAgentLogPath(dir, agentId)
-    return path ? await readWorkflowAgentLogFile(path, `wfagent-${agentId as string}`) : null
-  })
+  registerHandler('agentWorkflows:agentLog', async (_e, dir: unknown, agentId: unknown) => readWorkflowAgentLog(dir, agentId))
   registerHandler('subagents:list', async (_e, threadId: string) => {
     const res = await guiMms.request<{ subagents: SubagentSummary[]; removed?: SubagentSummary[] }>('subagents.list', { threadId })
     // Subagents whose thread is gone follow the live ones, each marked `removed` (an older daemon sends none).

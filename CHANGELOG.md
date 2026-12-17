@@ -11,6 +11,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Browser actions now say when nothing checked their result, instead of always saying it worked.
 - A bot's browser screenshots are saved to its files but no longer sent to you on their own. The bot shows one when it chooses.
 - Every browser view has one take-over button: press it to use the page yourself, and press it again to hand it back to the agent.
+- Nightly builds now offer a newer stable release when there is one, and stay on nightly after installing it.
 - Reloading an in-app browser tab from another device reloads just that tab, not the whole Mousse window.
 - The account menu and Devices scramble your Mousse ID email until you click it, like provider emails.
 - With Asks first on, a bot can use a connected extension's tools again. Only tools that change things ask first.
