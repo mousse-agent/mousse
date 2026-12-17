@@ -1252,6 +1252,23 @@ describe('while it works', () => {
   const presence = () => host.querySelector('.chat-conversation-header .bot-presence')
   const sticker = () => host.querySelector('.bot-header-about .bot-sticker')
 
+  it('keeps its typing bubble under the owner’s newest message: one on its way, then the same one saved', async () => {
+    fake.chats.inbox = [message(1, { id: 'o1', author: 'owner', text: 'again' })]
+    fake.live.inbox = { activationId: 'act1' }
+    await open({ ...inbox, state: 'working', stateText: 'Working…' })
+    let answer: ((row: ReturnType<typeof message>) => void) | undefined
+    vi.mocked(fake.client.send).mockImplementationOnce((_botId, text, clientRequestId) => new Promise((resolve) => { answer = (row) => resolve({ ...row, text, clientRequestId }) }))
+    await type(box(), 'and this')
+    await press('Enter')
+    /** The owner's messages and the typing bubble, top to bottom. */
+    const order = () => [...transcript().querySelectorAll<HTMLElement>('.bot-you, .bot-typing')].map((node) => (node.matches('.bot-typing') ? 'typing' : node.querySelector('.bot-you-bubble')?.textContent?.replace(/\d{1,2}:\d{2}.*$/, '').trim()))
+    expect(order()).toEqual(['again', 'and this', 'typing'])
+    // Saved, under an id of the service's own.
+    await act(async () => answer!(message(2, { id: 'srv-2', author: 'owner', text: '' })))
+    expect(order()).toEqual(['again', 'and this', 'typing'])
+    expect(transcript().querySelector('.bot-you.is-pending')).toBeNull()
+  })
+
   it('types as a messenger does: dots in a bubble, "typing…" and a pen in the header, no spinner or chip; Stop and the mic stay', async () => {
     fake.chats.inbox = [message(1, { id: 'o1', author: 'owner', text: 'again' })]
     fake.live.inbox = { activationId: 'act1', chip: { icon: 'search', text: 'searching the web' } }
