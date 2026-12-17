@@ -245,10 +245,12 @@
         "src/renderer/chat/components/agent-elements/code-highlighter.ts",
         "src/main/mms/daemonCommand.ts",
         "src/cli/cliLaunch.ts",
-        "tests/daemonCommand.test.ts"
+        "tests/daemonCommand.test.ts",
+        "src/mms/harness/vendors/codex/directOneShot.ts",
+        "tests/harness/codexDirectImports.test.ts"
       ],
       "claimedAt": "2026-12-17T11:28:39.870Z",
-      "expiresAt": "2026-12-17T14:09:08.509Z"
+      "expiresAt": "2026-12-17T15:20:02.384Z"
     },
     {
       "task": "relay-names-and-trust",
