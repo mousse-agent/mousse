@@ -28,7 +28,8 @@ export interface KeyReaderIo {
   env: NodeJS.ProcessEnv
   /** The encrypted payload, base64, as the service writes it to stdin. */
   readInput(): Promise<string>
-  write(line: string): void
+  /** Resolves once the line is out: the process exits right after, and a pipe on macOS writes later. */
+  write(line: string): Promise<void> | void
 }
 
 function readStdin(): Promise<string> {
@@ -50,13 +51,14 @@ export function startMousseKeyReaderInstead(app: KeyReaderApp, safeStorage: () =
   const argv = io?.argv ?? process.argv
   if (!argv.includes(MOUSSE_KEY_READER_SWITCH)) return false
   const env = io?.env ?? process.env
-  const write = io?.write ?? ((line: string) => process.stdout.write(line))
-  const answer = (value: KeyReaderAnswer): void => write(`${JSON.stringify(value)}\n`)
+  const write = io?.write ?? ((line: string) => new Promise<void>((resolve) => process.stdout.write(line, () => resolve())))
+  const answer = async (value: KeyReaderAnswer): Promise<void> => {
+    await write(`${JSON.stringify(value)}\n`)
+  }
   const userData = env[MOUSSE_KEY_READER_USER_DATA_ENV]
   const name = env[MOUSSE_KEY_READER_APP_NAME_ENV]
   if (!userData || !name) {
-    answer({ error: 'The key reader was started without its data folder or app name.' })
-    app.exit(1)
+    void answer({ error: 'The key reader was started without its data folder or app name.' }).finally(() => app.exit(1))
     return true
   }
   app.setPath('userData', userData)
@@ -67,23 +69,23 @@ export function startMousseKeyReaderInstead(app: KeyReaderApp, safeStorage: () =
   app.disableHardwareAcceleration()
   const input = (io?.readInput ?? readStdin)()
   void Promise.all([input, app.whenReady()])
-    .then(([payload]) => {
+    .then(async ([payload]) => {
       let plain: string
       try {
         plain = safeStorage().decryptString(Buffer.from(payload, 'base64'))
       } catch {
         // Never the vault's own message: it may name what it holds.
-        answer({ error: 'The saved keys could not be read with Mousse’s vault key.' })
+        await answer({ error: 'The saved keys could not be read with Mousse’s vault key.' })
         return
       }
       let credentials: unknown
       try {
         credentials = JSON.parse(plain)
       } catch {
-        answer({ error: 'The saved keys are not readable.' })
+        await answer({ error: 'The saved keys are not readable.' })
         return
       }
-      answer({ keys: apiKeysOf(credentials) })
+      await answer({ keys: apiKeysOf(credentials) })
     })
     .catch(() => answer({ error: 'The key reader could not start.' }))
     .finally(() => app.exit(0))

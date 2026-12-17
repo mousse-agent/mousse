@@ -301,11 +301,12 @@ describe('the reader process', () => {
     expect(lines.map((line) => JSON.parse(line))).toEqual([{ error: 'The saved keys could not be read with Mousse’s vault key.' }])
   })
 
-  it('without its folder or name it stops before touching anything', () => {
+  it('without its folder or name it stops before touching anything', async () => {
     const { app, steps } = fakeApp()
     const lines: string[] = []
     startMousseKeyReaderInstead(app, () => ({ decryptString: () => '' }), { argv: [MOUSSE_KEY_READER_SWITCH], env: {}, write: (line) => lines.push(line) })
     expect(steps).toEqual([])
+    await new Promise((resolve) => setTimeout(resolve, 0))
     expect(app.exited).toBe(1)
   })
 })
