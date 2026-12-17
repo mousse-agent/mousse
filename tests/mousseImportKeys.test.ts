@@ -22,6 +22,7 @@ import {
   type KeyReaderRun
 } from '../src/mms/profiles/mousseImport/keys'
 import { MOUSSE_KEY_READER_SWITCH } from '../src/shared/mousseKeyReader'
+import { mousseImportSummary, type MousseImportResult } from '../src/shared/mousseImport'
 
 const cleanup: Array<() => void> = []
 afterEach(() => {
@@ -337,5 +338,15 @@ describe('saving with this app\'s own vault', () => {
     const base = { profileRoot: join(root, 'p'), setSettings: () => undefined, openProject: () => undefined }
     await expect(applyMousseImport(plan, { ...base, importApiKeys: async () => ({ brought: 2, state: 'brought' }) })).resolves.toMatchObject({ settings: true, keys: { brought: 2, state: 'brought' } })
     await expect(applyMousseImport(plan, { ...base, importApiKeys: async () => { throw new Error('boom') } })).resolves.toMatchObject({ settings: true, keys: { brought: 0, state: 'skipped' } })
+  })
+})
+
+describe('the command line says what happened to the keys', () => {
+  const result = (keys: MousseImportResult['keys']): MousseImportResult => ({ settings: true, providers: { brought: ['pi:openrouter'], notBrought: [] }, projects: { brought: 0, missing: 0 }, skills: { brought: [], alreadyHere: [] }, wallpapers: 0, extensions: { brought: [], notBrought: [] }, keys })
+  it.each([
+    [{ brought: 1, state: 'brought' as const }, 'Brought settings and look, 1 provider, 1 API key. Sign in again where a provider asks.'],
+    [{ brought: 0, state: 'skipped' as const, reason: 'Mousse’s vault key is not in the keyring.' }, 'Brought settings and look, 1 provider. API keys stayed in Mousse: Mousse’s vault key is not in the keyring. Sign in or add keys where a provider asks.']
+  ])('%o', (keys, line) => {
+    expect(mousseImportSummary(result(keys))).toBe(line)
   })
 })
