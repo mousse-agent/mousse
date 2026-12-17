@@ -1,6 +1,18 @@
 import { spawn } from 'node:child_process'
 import type { EventEmitter } from 'node:events'
-import { lstatSync, readFileSync } from 'node:fs'
+import {
+  chmodSync,
+  closeSync,
+  fsyncSync,
+  linkSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  unlinkSync,
+  writeSync
+} from 'node:fs'
+import { randomBytes } from 'node:crypto'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import type { Readable, Writable } from 'node:stream'
 import { fileURLToPath } from 'node:url'
@@ -71,6 +83,91 @@ export function groupProfileHasIssuers(home: string): boolean {
     return Array.isArray(profile?.plusIssuers) && profile.plusIssuers.length > 0
   } catch {
     return false
+  }
+}
+
+/**
+ * Writes a hosted-only chat profile (issue #3287 D3, mousse-spaces S11b): `{version, profileId, plusIssuers}` with no
+ * private server. Only when none exists; an existing profile is never changed here. Owner-only folder and file.
+ */
+export function provisionHostedProfile(home: string, issuers: readonly string[]): boolean {
+  if (!home || !isAbsolute(home) || groupProfileProvisioned(home)) return false
+  if (!issuers.length || issuers.length > 8 || !issuers.every((key) => /^04[0-9a-f]{128}$/u.test(key))) return false
+  const dir = join(home, 'groups')
+  mkdirSync(dir, { recursive: true, mode: 0o700 })
+  if (process.platform !== 'win32') chmodSync(dir, 0o700)
+  // Rule 3: public keys only.
+  const profile = { version: 1, profileId: randomBytes(16).toString('hex'), plusIssuers: [...issuers] }
+  return publishExclusive(join(dir, 'profile.json'), JSON.stringify(profile))
+}
+
+const errno = (error: unknown) => (error as NodeJS.ErrnoException)?.code
+
+export type WriteFn = (fd: number, buffer: Uint8Array, offset: number, length: number) => number
+
+/** Writes every byte, looping over short writes; a write that makes no progress fails. Then syncs. */
+function writeFully(fd: number, bytes: Uint8Array, write: WriteFn) {
+  let offset = 0
+  while (offset < bytes.length) {
+    const written = write(fd, bytes, offset, bytes.length - offset)
+    if (!Number.isInteger(written) || written <= 0) throw new Error('short write')
+    offset += written
+  }
+  fsyncSync(fd)
+}
+
+function writeAll(path: string, bytes: Uint8Array, write: WriteFn) {
+  const fd = openSync(path, 'wx', 0o600)
+  try {
+    writeFully(fd, bytes, write)
+  } finally {
+    closeSync(fd)
+  }
+}
+
+/**
+ * Publishes a complete file at `path` only if nothing is there, never replacing a file that appeared meanwhile:
+ * written whole to a temporary file, then hard-linked into place (`EEXIST` when taken). Where links are not
+ * supported, an exclusive create (`wx`) is written and synced instead, and removed again if that write fails.
+ * False when `path` already exists.
+ */
+export function publishExclusive(path: string, data: string, write: WriteFn = writeSync): boolean {
+  const bytes = Buffer.from(data, 'utf8')
+  const temporary = `${path}.${process.pid}.${randomBytes(8).toString('hex')}.tmp`
+  try {
+    writeAll(temporary, bytes, write)
+    try {
+      linkSync(temporary, path)
+      return true
+    } catch (error) {
+      if (errno(error) === 'EEXIST') return false
+      if (!['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EXDEV', 'EMLINK'].includes(errno(error) ?? '')) throw error
+    }
+  } finally {
+    try {
+      unlinkSync(temporary)
+    } catch {
+      /* not written */
+    }
+  }
+  let fd: number
+  try {
+    fd = openSync(path, 'wx', 0o600)
+  } catch (error) {
+    if (errno(error) === 'EEXIST') return false
+    throw error
+  }
+  // Only a file this call created is removed again.
+  try {
+    try {
+      writeFully(fd, bytes, write)
+    } finally {
+      closeSync(fd)
+    }
+    return true
+  } catch (error) {
+    unlinkSync(path)
+    throw error
   }
 }
 
