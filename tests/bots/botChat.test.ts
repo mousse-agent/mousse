@@ -5,7 +5,8 @@
  * chat row is journaled in its own transaction, capture runs after every dispatch, and a journal
  * that cannot be written makes the bot stuck rather than run unrecorded (bot-context.md §4).
  */
-import { join } from 'node:path'
+import { readdirSync, writeFileSync } from 'node:fs'
+import { basename, dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { BotEngine } from '../../src/mms/bots/activation/BotEngine'
 import { SPOKEN_REPLY_PREAMBLE } from '../../src/mms/run/spokenReply'
@@ -329,6 +330,24 @@ describe('bots.chat.send', () => {
     expect(chatOf(f, botId).find((message) => message.author === 'owner')?.clientRequestId).toBe('same')
     expect(chatOf(f, botId).filter((message) => message.author === 'owner')).toHaveLength(1)
     expect(f.store.listActivations(botId).filter((row) => row.idempotencyKey === 'chat:same')).toHaveLength(1)
+  })
+
+  it('two sends of one request at once (a device sending again before the first answered) save it once, reach the running turn once and keep one copy of its file', async () => {
+    const first = await f.bots.service.chatAccept({ botId, text: 'First', clientRequestId: 'twice-1' })
+    await flush()
+    const running = await start(f, first.message.activationId!)
+    const steer = running.prepared.steer!
+    steer.attached()
+    writeFileSync(join(f.base, 'list.txt'), 'milk, eggs')
+    const input = { botId, text: 'Use this list', attachments: [{ name: 'list.txt', path: join(f.base, 'list.txt') }], clientRequestId: 'twice-2' }
+    const [one, two] = await Promise.all([f.bots.service.chatAccept(input), f.bots.service.chatAccept(input)])
+    expect(two.message.id).toBe(one.message.id)
+    expect(chatOf(f, botId).filter((row) => row.clientRequestId === 'twice-2')).toHaveLength(1)
+    const steered = [steer.take(), steer.take()].map((taken) => taken?.text ?? '').join('\n')
+    expect(steered.split('Use this list').length - 1).toBe(1)
+    const saved = one.message.attachments![0]!.path
+    expect(readdirSync(dirname(saved))).toEqual([basename(saved)])
+    await finish(f, running.payload, 'completed', { text: 'Done.' })
   })
 })
 

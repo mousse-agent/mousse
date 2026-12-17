@@ -251,8 +251,9 @@ describe('ElectronAttachedBrowserBackend fake-port races', () => {
     expect(pair.page.nameValue).toBe('Ada')
     // Typed a key at a time: each of its three characters once.
     expect(pair.debugger.insertedTextCount).toBe(3)
-    // The guest's focus is made sure of before every key event: select-all's two, then down, character and up per letter.
-    expect(pair.guest.keyboardFocusCalls).toBe(2 + 3 * 'Ada'.length)
+    // The guest's focus is made sure of before every key event: select-all's four (Control down, A down and up, Control
+    // up), then down, character and up per letter.
+    expect(pair.guest.keyboardFocusCalls).toBe(4 + 3 * 'Ada'.length)
     expect(pair.guest.keyboardReleaseRestores).toEqual([true])
     expect(pair.debugger.focusEmulated).toBe(false)
     const after = (filled.result as BrowserActionResult).observation!
@@ -716,7 +717,7 @@ describe('attached session fencing and parity with the managed browser', () => {
     // (265, 282) in the picture is (212, 225.6) in CSS pixels: CDP is asked for whole pixels only.
     const clicked = await backend.call(actReq(opened, screenshot, { type: 'click', target: { kind: 'image-point', point: { x: 265, y: 282 } } }))
     expect(clicked.ok, JSON.stringify(clicked.error)).toBe(true)
-    expect((clicked.result as BrowserActionResult).outcome).toBe('verified')
+    expect((clicked.result as BrowserActionResult).outcome).toBe('unverified')
     expect(pair.page.result).toBe('wide-clicked')
 
     const plain = await backend.call(req('observe', { sessionId: opened.session.id }))

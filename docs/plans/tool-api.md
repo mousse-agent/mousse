@@ -376,6 +376,7 @@ The real case this fixes: a read-only reviewer has no shell, so the parent is to
 - Each agent with `browser.act` holds a lease keyed by (root, agent thread). A lease may hold several tabs.
 - A missing lease opens a new tab. It never borrows a free tab, which `selectedTarget` does today (`MmsBrowserService.ts:316`).
 - A tab has one driver. Trying to drive another agent's tab is refused `browser_busy`, naming the owner.
+- A subagent may take a session of its direct parent (`browser_tabs` `take`) and drive it until it hands it back (`hand_back`) or its run ends, whatever the end, or pauses for a usage limit. Meanwhile the parent agent's calls on it are refused `browser_busy`, naming the subagent; the person's take-over and input hold the subagent off as they hold any agent. A reader, a subagent of another thread and a subagent of a bot's home thread cannot take one. Not for the host browser pilot's tabs.
 - A reader has no tab of its own. It observes tabs in its tree through a host-made session. If it needs its own page, it gets a `lacks` refusal and §2.4 applies.
 
 **Backend.**

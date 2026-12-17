@@ -421,3 +421,68 @@ describe('Unblock on a blocked phone (mousse-net 8b5b93a)', () => {
     expect(button('Unblock')?.disabled).toBe(false)
   })
 })
+
+describe('Also allow on (account trust §16)', () => {
+  const STUDIO = { endpoint: 'c1'.repeat(16), name: 'Studio', device: '1a2b3c4d5e6f7a8b' }
+  const LAPTOP = { endpoint: 'd2'.repeat(16), name: 'Windows PC', device: '9f8e7d6c5b4a3921' }
+  const withComputers = () =>
+    status({ approvals: [CARD] }, { state: 'active', phones: [], autoAllow: null, computers: [STUDIO, LAPTOP] })
+  const boxes = () => [...document.querySelectorAll<HTMLInputElement>('fieldset input[type="checkbox"]')]
+
+  it('lists the other computers with their short device id, all ticked', async () => {
+    current = withComputers()
+    await mount(createElement(AccountAllowHost))
+    expect(document.querySelector('fieldset legend')?.textContent).toBe('Also allow on')
+    expect(text()).toContain('Studio1a2b 3c4d 5e6f 7a8b')
+    expect(text()).toContain('Windows PC9f8e 7d6c 5b4a 3921')
+    expect(boxes().map((box) => box.checked)).toEqual([true, true])
+  })
+
+  it('Allow names every ticked computer, and none unticked', async () => {
+    current = withComputers()
+    await mount(createElement(AccountAllowHost))
+    await click(boxes()[0])
+    await click(button('Allow'))
+    expect(calls).toEqual([
+      [
+        'netEngine.account.answer',
+        { request: CARD.request, choice: 'allow', access: accessPreset('work').fields, computers: [LAPTOP.endpoint] }
+      ]
+    ])
+  })
+
+  it('Allow with every computer unticked names none', async () => {
+    current = withComputers()
+    await mount(createElement(AccountAllowHost))
+    for (const box of boxes()) await click(box)
+    await click(button('Allow'))
+    expect(calls).toEqual([['netEngine.account.answer', { request: CARD.request, choice: 'allow', access: accessPreset('work').fields }]])
+  })
+
+  it('is not on the card when the account names no other computer', async () => {
+    current = status({ approvals: [CARD] }, { state: 'active', phones: [], autoAllow: null })
+    await mount(createElement(AccountAllowHost))
+    expect(text()).not.toContain('Also allow on')
+    expect(boxes()).toHaveLength(0)
+  })
+})
+
+describe('Accept phone approvals from your other computers (account trust §16)', () => {
+  const NAME = 'Accept phone approvals from your other computers'
+  const toggle = () => document.querySelector<HTMLElement>(`[role="switch"][aria-label="${NAME}"]`)
+
+  it('shows on when the helper says so, and turning it off asks the daemon', async () => {
+    current = status({}, { state: 'active', phones: [], autoAllow: null, acceptShared: true })
+    await mount(createElement(EngineAccountPhonesGroup, { status: current }))
+    expect(toggle()?.getAttribute('aria-checked')).toBe('true')
+    await click(toggle())
+    expect(calls).toEqual([['netEngine.account.acceptShared', { on: false }]])
+  })
+
+  it('is absent when the helper does not say (an older helper)', async () => {
+    current = status({}, { state: 'active', phones: [], autoAllow: null })
+    await mount(createElement(EngineAccountPhonesGroup, { status: current }))
+    expect(text()).toContain('Phones on your account')
+    expect(toggle()).toBeNull()
+  })
+})

@@ -11,5 +11,11 @@ export interface BrowserRuntimePort {
   /** Readies the browser for the call (a thread agent at the window waits for a tab of its thread). It asks nobody. */
   requestAccess?(context: ExecutionContext, signal?: AbortSignal): Promise<'already-allowed'>
   resolveTarget(context: ExecutionContext): BrowserToolContext['target']
+  /**
+   * The target of a call a subagent makes on its parent's session (`browser_tabs` take or hand_back, or any call naming
+   * a session lent to it): the session's own. Undefined for every other call. When defined, the call asks for no tab of
+   * the caller's own (`requestAccess`) and needs no `resolveTarget`.
+   */
+  borrowedTarget?(context: ExecutionContext, name: BrowserAutomationTool, args: unknown): BrowserToolContext['target']
   dispatch(context: BrowserToolContext, name: BrowserAutomationTool, args: unknown): Promise<BrowserToolOutput>
 }

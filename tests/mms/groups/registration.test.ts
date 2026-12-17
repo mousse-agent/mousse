@@ -28,15 +28,27 @@ function context(overrides: Partial<DomainConnectionContext> = {}): HandlerConte
 }
 
 describe('Groups local dispatch', () => {
-  it('registers only the five named calls and checks authority before resolution', async () => {
+  it('registers only the named calls and checks authority before resolution', async () => {
     const domains = new DomainHandlerRegistry()
     const resolve = vi.fn(async () => new GroupService('other', '', vi.fn(), () => undefined))
     registerGroupMethods(domains, resolve)
     expect([...domains.methods()].sort()).toEqual([
+      'groups.channels.create',
       'groups.channels.info',
+      'groups.channels.update',
+      'groups.commands.status',
+      'groups.history',
       'groups.info',
+      'groups.invite',
+      'groups.join',
+      'groups.join.cancel',
+      'groups.join.preview',
+      'groups.join.status',
       'groups.list',
       'groups.open',
+      'groups.pending.decide',
+      'groups.pending.list',
+      'groups.permissions',
       'groups.send'
     ])
     expect(domains.capabilities()).toEqual([CHAT_CAPABILITY])
@@ -137,6 +149,14 @@ describe('Groups list with Plus Spaces', () => {
     registerGroupMethods(domains, async () => groups, async () => hosted)
     return { list: () => domains.dispatch(context(), 'groups.list', {}), start, check }
   }
+
+  it('marks each hosted Group in the merged list so a window gives it only hosted edits', async () => {
+    const summary = { groupId: 'h'.repeat(32), name: 'Plus', revision: '1', myMemberId: 'm'.repeat(32), role: 'owner', membersCanAddChannels: false, membersCanInvite: false, channels: [] }
+    const listed = { ...hosted, list: () => [summary] } as unknown as HostedGroups
+    const domains = new DomainHandlerRegistry()
+    registerGroupMethods(domains, async () => new GroupService('one', '', vi.fn(), () => undefined, () => false), async () => listed)
+    expect(await domains.dispatch(context(), 'groups.list', {})).toEqual({ groups: [{ ...summary, hosted: true }] })
+  })
 
   it('lists hosted Groups with no alert when this app has no chat Group client', async () => {
     const { list, start } = dispatch(false)

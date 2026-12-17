@@ -1,0 +1,255 @@
+import { EventEmitter } from 'node:events'
+import { PassThrough, Writable } from 'node:stream'
+import { describe, expect, it, vi } from 'vitest'
+import { CHAT_CAPABILITY } from '../../../src/shared/chats'
+import { GROUP_CHAT_METHODS, GROUP_EDIT_METHODS } from '../../../src/shared/groups'
+import { GroupService } from '../../../src/mms/groups/GroupService'
+import { registerGroupCapabilities, registerGroupMethods } from '../../../src/mms/groups/registerMethods'
+import { validInput, validReply } from '../../../src/mms/groups/validation'
+import { jsonFrame } from '../../../src/mms/netEngine/helper/appChannel'
+import { DomainHandlerRegistry, type DomainConnectionContext } from '../../../src/mms/protocol/domainRegistry'
+import type { HandlerContext } from '../../../src/mms/protocol/handlers'
+
+const frame = (value: unknown) => Buffer.from(jsonFrame(value))
+const groupId = 'a'.repeat(32)
+const channelId = 'c'.repeat(32)
+const memberId = 'b'.repeat(32)
+const inviteId = 'd'.repeat(32)
+const all = [...GROUP_CHAT_METHODS, ...GROUP_EDIT_METHODS]
+
+class Child extends EventEmitter {
+  requests: { id: number; op: string; input: unknown }[] = []
+  stdin = new Writable({
+    write: (bytes: Buffer, _encoding, done) => {
+      this.requests.push(JSON.parse(bytes.subarray(5).toString()))
+      done()
+    }
+  })
+  stdout = new PassThrough()
+  kill = vi.fn((_signal?: NodeJS.Signals) => this.emit('close'))
+  receive(value: unknown) {
+    this.stdout.emit('data', frame(value))
+  }
+}
+const tick = () => new Promise((resolve) => setTimeout(resolve, 0))
+
+describe('Groups hello negotiation', () => {
+  it('a newer client may list operations MMS does not know, and a hosted-only profile may leave joins out', async () => {
+    const child = new Child()
+    const groups = new GroupService('p', 'home', vi.fn(), () => child)
+    const listed = [...GROUP_CHAT_METHODS, 'groups.issuers.set', 'groups.watch', 'groups.create', 'groups.pass.supply']
+    const page = groups.call('groups.list', {})
+    child.receive({ re: 1, result: { version: 2, capabilities: listed } })
+    await tick()
+    child.receive({ re: 2, result: { groups: [] } })
+    await expect(page).resolves.toEqual({ groups: [] })
+    // `groups.watch` is forwarded too; the rest are never called.
+    await expect(groups.capabilities()).resolves.toEqual([...GROUP_CHAT_METHODS, 'groups.watch'])
+    await expect(groups.call('groups.join.status', { operationId: 'j1' })).rejects.toMatchObject({ code: 'unsupported' })
+    await groups.close()
+  })
+
+  it.each(['groups.create..status', 'groups.', 'groups.watch.', 'groups.9x'])(
+    'refuses the malformed operation name %s',
+    async (name) => {
+      const child = new Child()
+      const groups = new GroupService('p', 'home', vi.fn(), () => child)
+      const page = groups.call('groups.list', {})
+      child.receive({ re: 1, result: { version: 2, capabilities: [...GROUP_CHAT_METHODS, name] } })
+      await expect(page).rejects.toMatchObject({ code: 'unavailable' })
+    }
+  )
+
+  it('refuses a capability list that is not operation names', async () => {
+    const child = new Child()
+    const groups = new GroupService('p', 'home', vi.fn(), () => child)
+    const page = groups.call('groups.list', {})
+    child.receive({ re: 1, result: { version: 2, capabilities: [...GROUP_CHAT_METHODS, 'Groups.Watch!'] } })
+    await expect(page).rejects.toMatchObject({ code: 'unavailable' })
+  })
+
+  it('says version 2 and forwards an edit the client advertises', async () => {
+    const child = new Child()
+    const groups = new GroupService('p', 'home', vi.fn(), () => child)
+    const issue = { groupId, opId: 'op-1', action: 'invite.issue', purpose: 'member', expires: 1_900_000_000_000 } as const
+    const call = groups.call('groups.invite', issue)
+    expect(child.requests).toEqual([{ id: 1, op: 'hello', input: { version: 2 } }])
+    child.receive({ re: 1, result: { version: 2, capabilities: all } })
+    await tick()
+    expect(child.requests[1]).toEqual({ id: 2, op: 'groups.invite', input: issue })
+    const invite = { groupId, inviteId, purpose: 'member', locator: 'mousse:join/abc', expires: issue.expires }
+    child.receive({ re: 2, result: invite })
+    await expect(call).resolves.toEqual(invite)
+    await expect(groups.capabilities()).resolves.toEqual(all)
+    await groups.close()
+  })
+
+  it('falls back to version 1 on a new client when an older one refuses version 2', async () => {
+    const children = [new Child(), new Child()]
+    const start = vi.fn(() => children[start.mock.calls.length - 1])
+    const groups = new GroupService('p', 'home', vi.fn(), start)
+    const list = groups.call('groups.list', {})
+    // The pinned version 1 client's real refusal.
+    children[0].receive({ re: 1, error: 'unsupported' })
+    await tick()
+    expect(start).toHaveBeenCalledTimes(2)
+    expect(children[1].requests).toEqual([{ id: 1, op: 'hello', input: { version: 1 } }])
+    children[1].receive({ re: 1, result: { version: 1, capabilities: GROUP_CHAT_METHODS } })
+    await tick()
+    children[1].receive({ re: 2, result: { groups: [] } })
+    await expect(list).resolves.toEqual({ groups: [] })
+    await expect(groups.capabilities()).resolves.toEqual([...GROUP_CHAT_METHODS])
+    // Edits stay unsupported and are never sent to a version 1 client.
+    await expect(groups.call('groups.join.status', { operationId: 'j1' })).rejects.toMatchObject({ code: 'unsupported' })
+    expect(children[1].requests).toHaveLength(2)
+    await groups.close()
+  })
+
+  it('refuses a version 1 hello that lists an edit, and an edit the client did not advertise', async () => {
+    const child = new Child()
+    const groups = new GroupService('p', 'home', vi.fn(), () => child)
+    const call = groups.call('groups.list', {})
+    child.receive({ re: 1, result: { version: 1, capabilities: [...GROUP_CHAT_METHODS, 'groups.invite'] } })
+    await expect(call).rejects.toMatchObject({ code: 'unavailable' })
+
+    const next = new Child()
+    const other = new GroupService('p', 'home', vi.fn(), () => next)
+    const edit = other.call('groups.permissions', {
+      groupId, opId: 'o', expectedRevision: '3', membersCanAddChannels: true, membersCanInvite: false
+    })
+    next.receive({ re: 1, result: { version: 2, capabilities: GROUP_CHAT_METHODS } })
+    await expect(edit).rejects.toMatchObject({ code: 'unsupported' })
+    expect(next.requests).toHaveLength(1)
+    await other.close()
+  })
+
+  it('passes the journal codes through so a lost reply is read back, not replayed', async () => {
+    const child = new Child()
+    const groups = new GroupService('p', 'home', vi.fn(), () => child)
+    const status = groups.call('groups.commands.status', { groupId, opId: 'op-9' })
+    child.receive({ re: 1, result: { version: 2, capabilities: all } })
+    await tick()
+    child.receive({ re: 2, error: 'unknown_operation' })
+    await expect(status).rejects.toMatchObject({ code: 'unknown_operation' })
+    const join = groups.call('groups.join.status', { operationId: 'join-1' })
+    await tick()
+    child.receive({ re: 3, error: 'uncertain' })
+    await expect(join).rejects.toMatchObject({ code: 'uncertain' })
+    expect(child.requests.map((r) => r.op)).toEqual(['hello', 'groups.commands.status', 'groups.join.status'])
+    await groups.close()
+  })
+})
+
+const edit = { groupId, opId: 'op:1', expectedRevision: '4' }
+const roster = { name: 'design', memberIds: [memberId], botIds: [] }
+describe('Groups version 2 validation', () => {
+  it('accepts each exact input and refuses extra or malformed fields', () => {
+    const good: [string, unknown][] = [
+      ['groups.invite', { groupId, opId: 'a', action: 'invite.issue', purpose: 'member', expires: 1 }],
+      ['groups.invite', { groupId, opId: 'a', action: 'invite.revoke', inviteId }],
+      ['groups.pending.list', { groupId }],
+      ['groups.pending.decide', { ...edit, requestId: inviteId, approve: true }],
+      ['groups.commands.status', { groupId, opId: 'a' }],
+      ['groups.channels.create', { ...edit, ...roster }],
+      ['groups.channels.update', { ...edit, ...roster, channelId }],
+      ['groups.history', { groupId, channelId, before: '13' }],
+      ['groups.permissions', { ...edit, membersCanAddChannels: false, membersCanInvite: true }],
+      ['groups.join.preview', { locator: 'mousse:join/abc' }],
+      ['groups.join', { operationId: 'j', locator: 'mousse:join/abc', displayName: 'Jo' }],
+      ['groups.join.status', { operationId: 'j' }],
+      ['groups.join.cancel', { operationId: 'j' }]
+    ]
+    for (const [method, input] of good) {
+      expect(validInput(method as never, input), method).toBe(true)
+      expect(validInput(method as never, { ...(input as object), extra: 1 }), method).toBe(false)
+    }
+    for (const [method, input] of [
+      ['groups.invite', { groupId, opId: 'a', action: 'invite.issue', purpose: 'member', inviteId }],
+      ['groups.invite', { groupId, opId: 'a', action: 'invite.revoke', purpose: 'member', expires: 1 }],
+      ['groups.invite', { groupId, opId: 'a'.repeat(129), action: 'invite.revoke', inviteId }],
+      ['groups.channels.create', { ...edit, ...roster, memberIds: [memberId, memberId] }],
+      ['groups.history', { groupId, channelId, before: '0' }],
+      ['groups.join', { operationId: 'j', locator: 'two words', displayName: 'Jo' }],
+      ['groups.join', { operationId: 'j', locator: 'x', displayName: ' Jo' }],
+      ['groups.permissions', { ...edit, expectedRevision: 4, membersCanAddChannels: false, membersCanInvite: true }]
+    ] as const)
+      expect(validInput(method, input), method).toBe(false)
+  })
+
+  it('accepts only replies that answer the request', () => {
+    const issue = { groupId, opId: 'a', action: 'invite.issue', purpose: 'member', expires: 5 } as const
+    const invite = { groupId, inviteId, purpose: 'member', locator: 'L', expires: 5 }
+    expect(validReply('groups.invite', issue, invite)).toBe(true)
+    expect(validReply('groups.invite', issue, { ...invite, expires: 6 })).toBe(false)
+    expect(validReply('groups.invite', issue, { revision: '5' })).toBe(false)
+    expect(validReply('groups.invite', { groupId, opId: 'a', action: 'invite.revoke', inviteId }, { revision: '5' })).toBe(true)
+    const update = { ...edit, ...roster, channelId }
+    expect(validReply('groups.channels.update', update, { revision: '5', channelId })).toBe(true)
+    expect(validReply('groups.channels.update', update, { revision: '5', channelId: inviteId })).toBe(false)
+    expect(validReply('groups.commands.status', { groupId, opId: 'a' }, { opId: 'a', state: 'committed', result: { revision: '5' } })).toBe(true)
+    expect(validReply('groups.commands.status', { groupId, opId: 'a' }, { opId: 'b', state: 'committed', result: { revision: '5' } })).toBe(false)
+    const foreign = { groupId: memberId, inviteId, purpose: 'member', locator: 'L', expires: 5 }
+    expect(validReply('groups.commands.status', { groupId, opId: 'a' }, { opId: 'a', state: 'committed', result: foreign })).toBe(false)
+    expect(validReply('groups.commands.status', { groupId, opId: 'a' }, { opId: 'a', state: 'committed', result: { ...foreign, groupId } })).toBe(true)
+    const join = { operationId: 'j', locator: 'L', displayName: 'Jo' }
+    expect(validReply('groups.join', join, { operationId: 'j', state: 'pending', comparison: 'ab12', expires: 9 })).toBe(true)
+    expect(validReply('groups.join', join, { operationId: 'j', state: 'joined', groupId, memberId })).toBe(true)
+    expect(validReply('groups.join', join, { operationId: 'k', state: 'cancelled' })).toBe(false)
+    expect(validReply('groups.join', join, { operationId: 'j', state: 'failed', errorCode: 'other' })).toBe(false)
+    // The server holds no request for a lost join: status and cancel say retry; a join itself never does.
+    expect(validReply('groups.join.status', { operationId: 'j' }, { operationId: 'j', state: 'retry' })).toBe(true)
+    expect(validReply('groups.join.cancel', { operationId: 'j' }, { operationId: 'j', state: 'retry' })).toBe(true)
+    expect(validReply('groups.join.status', { operationId: 'j' }, { operationId: 'k', state: 'retry' })).toBe(false)
+    expect(validReply('groups.join', join, { operationId: 'j', state: 'retry' })).toBe(false)
+    const message = (sequence: string) => ({ messageId: sequence.padStart(32, '0'), sequence, memberId, text: 'hi' })
+    const older = { groupId, channelId, before: '4' }
+    expect(validReply('groups.history', older, { groupId, channelId, head: '9', messages: [message('2'), message('3')] })).toBe(true)
+    expect(validReply('groups.history', older, { groupId, channelId, head: '9', messages: [message('1'), message('2')] })).toBe(false)
+    // A cursor past the head starts at the head.
+    const past = { groupId, channelId, before: '50' }
+    expect(validReply('groups.history', past, { groupId, channelId, head: '3', messages: [message('2'), message('3')] })).toBe(true)
+    expect(validReply('groups.history', past, { groupId, channelId, head: '3', messages: [message('1'), message('2')] })).toBe(false)
+    expect(validReply('groups.join.preview', { locator: 'L' }, { kind: 'standalone', host: 'spaces.example', fingerprint: 'ab', expires: 1 })).toBe(true)
+    expect(validReply('groups.join.preview', { locator: 'L' }, { kind: 'managed', host: 'x', fingerprint: 'ab', expires: 1 })).toBe(false)
+  })
+})
+
+function context(overrides: Partial<DomainConnectionContext> = {}): HandlerContext {
+  return {
+    connection: {
+      id: 'local',
+      clientType: 'gui',
+      capabilities: new Set([CHAT_CAPABILITY]),
+      binding: { profileId: 'one', epoch: 1 },
+      ...overrides
+    }
+  } as HandlerContext
+}
+
+describe('Groups version 2 dispatch', () => {
+  it('forwards a new method only from a local window, and reports the advertised list', async () => {
+    const domains = new DomainHandlerRegistry()
+    const service = new GroupService('one', '', vi.fn(), () => undefined, () => true, () => true)
+    const call = vi.spyOn(service, 'call').mockResolvedValue({ revision: '5' } as never)
+    vi.spyOn(service, 'capabilities').mockResolvedValue(['groups.list', 'groups.permissions'])
+    registerGroupMethods(domains, async () => service)
+    registerGroupCapabilities(domains, async () => service)
+    const input = { ...edit, membersCanAddChannels: true, membersCanInvite: true }
+    await expect(domains.dispatch(context(), 'groups.permissions', input)).resolves.toEqual({ revision: '5' })
+    expect(call).toHaveBeenCalledWith('groups.permissions', input, undefined, true)
+    await expect(domains.dispatch(context({ clientType: 'bridge' }), 'groups.permissions', input)).rejects.toMatchObject({ code: 'access_denied' })
+    await expect(domains.dispatch(context(), 'groups.permissions', { ...input, role: 'owner' })).rejects.toMatchObject({ code: 'invalid_params' })
+    await expect(domains.dispatch(context(), 'groups.capabilities', {})).resolves.toEqual({
+      capabilities: ['groups.list', 'groups.permissions']
+    })
+    await expect(domains.dispatch({ ...context(), routedAgent: true } as HandlerContext, 'groups.capabilities', {})).rejects.toMatchObject({ code: 'access_denied' })
+  })
+
+  it('reports no capabilities without starting anything when the app has no client', async () => {
+    const domains = new DomainHandlerRegistry()
+    const start = vi.fn(() => undefined)
+    registerGroupCapabilities(domains, async () => new GroupService('one', '', vi.fn(), start, () => false))
+    await expect(domains.dispatch(context(), 'groups.capabilities', {})).resolves.toEqual({ capabilities: [] })
+    expect(start).not.toHaveBeenCalled()
+  })
+})

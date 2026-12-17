@@ -1,8 +1,7 @@
 /**
- * What sites see of who drives the managed browser, on real Chromium. A page reads
- * `navigator.webdriver` as false only while a person holds the browser and drives it; anything the
- * agent loads or drives reads true from its first script, on every page, frame and popup, and when
- * the worker cannot be sure, the answer is true. A tab sees only its own frames.
+ * What sites see of who drives the managed browser, on real Chromium. Like the in-app browser, it
+ * never marks a page as automated: `navigator.webdriver` reads false on every page, frame and popup
+ * from its first script, whether the agent drives or a person holds it. A tab sees only its own frames.
  */
 import { mkdtemp } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -86,27 +85,27 @@ function act(session: BrowserSessionRecord, observation: BrowserObservation, act
 }
 
 describe.skipIf(!chrome.ok)('what pages see of who drives the browser', () => {
-  it('reads as automated on every page, frame and opened page while the agent drives, and not while a person holds it', async () => {
+  it('never reads as automated, on any page, frame or opened page, whether the agent drives or a person holds it', async () => {
     const { site, ok, open, shows, take, close } = await markFixture()
     try {
       const { session, observation } = await open(`${site.parentOrigin}/automation-parent.html`)
-      // The agent drives: the page and the frame from another site read true from their first script.
+      // The agent drives: the page and the frame from another site read false from their first script.
       // The browser names itself as the Chrome it is, and a page's worker still runs.
-      await shows(session, observation.tabId, ['top-first:true', 'top-now:true', 'child-first:true', 'child-now:true', 'identity:chrome', 'worker:ran'])
+      await shows(session, observation.tabId, ['top-first:false', 'top-now:false', 'child-first:false', 'child-now:false', 'identity:chrome', 'worker:ran'])
       const before = await ok<BrowserObservation>('observe', { sessionId: session.id, tabId: observation.tabId })
       await ok('act', act(session, before, { type: 'click', target: { kind: 'ref', ref: named(before, 'Open popup').ref } }))
-      await shows(session, observation.tabId, ['popup:true'])
+      await shows(session, observation.tabId, ['popup:false'])
       // A tab the agent opens on a page: the same from that page's first script, frames included.
       const tab = await ok<BrowserTab>('tabs.new', { sessionId: session.id, url: `${site.parentOrigin}/automation-parent.html` })
-      await shows(session, tab.id, ['top-first:true', 'child-first:true', 'identity:chrome'])
+      await shows(session, tab.id, ['top-first:false', 'child-first:false', 'identity:chrome'])
 
-      // A person holds the browser: the same documents now read false.
+      // A person holds the browser, then gives it back: the same documents still read false.
       const taken = await take(session)
       await shows(session, observation.tabId, ['top-now:false', 'child-now:false'])
-
-      // Given back: true again.
       await ok('control.release', { sessionId: session.id, controlLeaseId: taken.controlLeaseId })
-      await shows(session, observation.tabId, ['top-now:true', 'child-now:true'])
+      await new Promise((resolve) => setTimeout(resolve, 500))
+      await shows(session, observation.tabId, ['top-now:false', 'child-now:false'])
+      expect(textOf(await ok<BrowserObservation>('observe', { sessionId: session.id, tabId: observation.tabId }))).not.toContain('now:true')
     } finally {
       await close()
     }
@@ -118,15 +117,15 @@ describe.skipIf(!chrome.ok)('what pages see of who drives the browser', () => {
       // Tab A has a frame from another site and two of its own site (which run in the page and are no targets).
       const { session, observation: a } = await open(page('tab-a', { sameSite: '2', frame: page('frame-a', {}, site.childOrigin) }))
       const b = await ok<BrowserTab>('tabs.new', { sessionId: session.id, url: page('tab-b', { frame: page('frame-b', {}, site.childOrigin) }) })
-      await shows(session, a.tabId, ['frame-a-first:true'])
-      await shows(session, b.id, ['frame-b-first:true'])
+      await shows(session, a.tabId, ['frame-a-first:false'])
+      await shows(session, b.id, ['frame-b-first:false'])
       // Each tab's observation holds its own frame alone, whichever is asked first and however often.
       for (let round = 0; round < 3; round += 1) {
         const seenA = textOf(await observe(session, a.tabId))
         const seenB = textOf(await observe(session, b.id))
-        expect(seenA).toContain('frame-a-first:true')
+        expect(seenA).toContain('frame-a-first:false')
         expect(seenA).not.toContain('frame-b')
-        expect(seenB).toContain('frame-b-first:true')
+        expect(seenB).toContain('frame-b-first:false')
         expect(seenB).not.toContain('frame-a')
       }
       // An action on tab A reaches tab A's frame only: B's frame refs are not A's.
@@ -137,26 +136,26 @@ describe.skipIf(!chrome.ok)('what pages see of who drives the browser', () => {
     }
   }, 120_000)
 
-  it('marks frames inside frames from their first script, and they belong to their tab', async () => {
+  it('attaches frames inside frames before their first script, and they belong to their tab', async () => {
     const { site, page, open, shows, take, giveBack, reported, close } = await markFixture()
     try {
       // The top page (this site) holds a frame from another site, which holds a frame from this site again.
       const grandchild = page('nested-grandchild', {}, site.parentOrigin)
       const { session, observation } = await open(page('nested-top', { frame: page('nested-child', { frame: grandchild }, site.childOrigin) }))
-      expect(await reported('nested-top')).toEqual(['true'])
-      expect(await reported('nested-child')).toEqual(['true'])
-      expect(await reported('nested-grandchild')).toEqual(['true'])
-      await shows(session, observation.tabId, ['nested-child-first:true', 'nested-grandchild-first:true', 'nested-grandchild-now:true'])
+      expect(await reported('nested-top')).toEqual(['false'])
+      expect(await reported('nested-child')).toEqual(['false'])
+      expect(await reported('nested-grandchild')).toEqual(['false'])
+      // Each frame is the tab's own: its observation shows them all.
+      await shows(session, observation.tabId, ['nested-child-first:false', 'nested-grandchild-first:false', 'nested-grandchild-now:false'])
       await take(session)
-      await shows(session, observation.tabId, ['nested-top-now:false', 'nested-child-now:false', 'nested-grandchild-now:false'])
       await giveBack(session)
-      await shows(session, observation.tabId, ['nested-top-now:true', 'nested-child-now:true', 'nested-grandchild-now:true'])
+      await shows(session, observation.tabId, ['nested-top-now:false', 'nested-child-now:false', 'nested-grandchild-now:false'])
     } finally {
       await close()
     }
   }, 120_000)
 
-  it('marks a page a site opens without an opener, and its frames, from their first script, at once', async () => {
+  it('opens a page a site opens without an opener, and its frames, at once and unmarked', async () => {
     const { site, ok, page, open, observe, reported, close } = await markFixture()
     try {
       const popup = page('lone-popup', { frame: page('lone-popup-frame', {}, site.childOrigin) })
@@ -167,27 +166,26 @@ describe.skipIf(!chrome.ok)('what pages see of who drives the browser', () => {
         await ok('act', act(session, seen, { type: 'click', target: { kind: 'ref', ref: named(seen, label).ref } }))
         return started
       }
-      // window.open with noopener: Chromium gives the page no renderer until it runs, so its mark
-      // lands only then; it still reads true from its first script, and it opens at once.
+      // window.open with noopener: Chromium gives the page no renderer until it runs; it opens at once.
       let started = await click('Open without opener')
-      expect(await reported('lone-popup')).toEqual(['true'])
-      expect(await reported('lone-popup-frame')).toEqual(['true'])
+      expect(await reported('lone-popup')).toEqual(['false'])
+      expect(await reported('lone-popup-frame')).toEqual(['false'])
       expect(site.reports.find((report) => report.key === 'lone-popup')!.at - started).toBeLessThan(5_000)
       // A link with target=_blank and rel=noopener: the same. (Chromium itself takes about five seconds
       // to open a window from a link clicked through CDP, held or not.)
       started = await click('Open link')
-      expect(await reported('lone-popup', 2, 12_000)).toEqual(['true', 'true'])
-      expect(await reported('lone-popup-frame', 2)).toEqual(['true', 'true'])
+      expect(await reported('lone-popup', 2, 12_000)).toEqual(['false', 'false'])
+      expect(await reported('lone-popup-frame', 2)).toEqual(['false', 'false'])
       expect(site.reports.filter((report) => report.key === 'lone-popup')[1]!.at - started).toBeLessThan(9_000)
-      // A blank page read at once by the page that opened it: the opener waits until it is marked.
+      // A blank page read at once by the page that opened it.
       await click('Open blank')
-      expect(await reported('opener-blank-at-once')).toEqual(['true'])
+      expect(await reported('opener-blank-at-once')).toEqual(['false'])
     } finally {
       await close()
     }
   }, 120_000)
 
-  it('lets the agent open and load nothing while a person holds the browser, and marks what the person opens as theirs', async () => {
+  it('lets the agent open and load nothing while a person holds the browser, and opens what the person opens', async () => {
     const { site, call, ok, page, open, observe, shows, take, giveBack, reported, close, personClick } = await markFixture()
     try {
       const { session, observation } = await open(page('held', { popup: page('person-popup', { beacon: '1' }) }))
@@ -205,17 +203,17 @@ describe.skipIf(!chrome.ok)('what pages see of who drives the browser', () => {
       await new Promise((resolve) => setTimeout(resolve, 500))
       expect(site.requests.some((request) => request.path.includes('during-hold'))).toBe(false)
 
-      // The person opens a page from theirs: it is theirs, and reads false from its first script.
+      // The person opens a page from theirs: it opens, unmarked.
       const button = named(seen, 'Open popup').bounds!
       await personClick(session, lease.controlLeaseId, observation.tabId, button.x + button.width / 2, button.y + button.height / 2)
       expect(await reported('person-popup')).toEqual(['false'])
-      // Given back, the agent has it: that page reads true now, and the agent's new tab opens as before.
+      // Given back, the agent has it: that page still reads false, and the agent's new tab opens as before.
       await giveBack(session)
       const reportsAtGiveBack = site.reports.length
-      await expect.poll(() => site.reports.slice(reportsAtGiveBack).filter((report) => report.key === 'person-popup-now').map((report) => report.value).at(-1), { timeout: 5_000 }).toBe('true')
+      await expect.poll(() => site.reports.slice(reportsAtGiveBack).filter((report) => report.key === 'person-popup-now').map((report) => report.value).at(-1), { timeout: 5_000 }).toBe('false')
       const tab = await ok<BrowserTab>('tabs.new', { sessionId: session.id, url: page('agent-after-hold') })
-      expect(await reported('agent-after-hold')).toEqual(['true'])
-      await shows(session, tab.id, ['agent-after-hold-now:true'])
+      expect(await reported('agent-after-hold')).toEqual(['false'])
+      await shows(session, tab.id, ['agent-after-hold-now:false'])
     } finally {
       await close()
     }
@@ -285,7 +283,7 @@ describe.skipIf(!chrome.ok)('what pages see of who drives the browser', () => {
       const { session, observation } = await open(page('agent-opener', { popup: page('agent-popup') }))
       const seen = await observe(session, observation.tabId)
       await ok('act', act(session, seen, { type: 'click', target: { kind: 'ref', ref: named(seen, 'Open popup').ref } }))
-      expect(await reported('agent-popup')).toEqual(['true'])
+      expect(await reported('agent-popup')).toEqual(['false'])
       await expect.poll(async () => (await ok<{ tabs: BrowserTab[] }>('tabs.list', { sessionId: session.id })).tabs, { timeout: 8_000 }).toHaveLength(2)
       const watched = await ok<BrowserViewerUpdate>('frame.next', { sessionId: session.id, tabId: observation.tabId, watchKey: 'watch_agent', maxWidth: 640, maxFps: 5, afterFrame: 0, afterState: 0, waitMs: 0 })
       expect(watched.behind).toBe(false)
@@ -317,8 +315,8 @@ describe.skipIf(!chrome.ok)('what pages see of who drives the browser', () => {
     }
   }, 120_000)
 
-  it('takes over and gives back at once with a dialog left open, and closes a page that cannot take its mark back', async () => {
-    const { site, ok, page, open, take, giveBack, close } = await markFixture()
+  it('takes over and gives back at once with a dialog left open, and the page behind it stays open', async () => {
+    const { ok, page, open, take, giveBack, close } = await markFixture()
     try {
       const { session } = await open(page('steady'))
       const dialogTab = await ok<BrowserTab>('tabs.new', { sessionId: session.id, url: page('left-open', { alert: '1' }) })
@@ -329,11 +327,9 @@ describe.skipIf(!chrome.ok)('what pages see of who drives the browser', () => {
       started = Date.now()
       await giveBack(session)
       expect(Date.now() - started).toBeLessThan(8_000)
-      // The page behind the dialog could not read true again, so it is gone rather than left reading false.
-      await expect.poll(async () => (await ok<{ tabs: BrowserTab[] }>('tabs.list', { sessionId: session.id })).tabs.map((tab) => tab.id), { timeout: 3_000 }).not.toContain(dialogTab.id)
-      expect((await ok<{ tabs: BrowserTab[] }>('tabs.list', { sessionId: session.id })).tabs).toHaveLength(1)
-      await new Promise((resolve) => setTimeout(resolve, 500))
-      expect(site.reports.filter((report) => report.key === 'left-open-after-alert').map((report) => report.value)).not.toContain('false')
+      // Nothing closes a page for who holds the browser: the page behind the dialog is still a tab.
+      await new Promise((resolve) => setTimeout(resolve, 1_000))
+      expect((await ok<{ tabs: BrowserTab[] }>('tabs.list', { sessionId: session.id })).tabs.map((tab) => tab.id)).toContain(dialogTab.id)
     } finally {
       await close()
     }

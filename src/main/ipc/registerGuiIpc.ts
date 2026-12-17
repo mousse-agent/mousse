@@ -22,7 +22,7 @@ import type { ThreadBackgroundWork } from '../../shared/backgroundWork'
 import type { SetVendorSettingInput } from '../../shared/harness/vendorSettings'
 import type { SetModelRouteInput } from '../../shared/harness/modelRoute'
 import { CHAT_METHODS } from '../../shared/chats'
-import { GROUP_CHAT_METHODS, HOSTED_GROUP_METHODS } from '../../shared/groups'
+import { GROUP_CHAT_METHODS, GROUP_EDIT_METHODS, HOSTED_GROUP_METHODS } from '../../shared/groups'
 import { CHAT_RESOURCE_METHODS } from '../../shared/chatResources'
 import { CHAT_NETWORK_METHODS } from '../../shared/chatsNetwork'
 import { NET_LOCAL_METHODS } from '../../shared/net/local'
@@ -65,8 +65,7 @@ import { daemonGitParams, daemonGitReadParams } from './daemonGitParams'
 import { headsFromOlderService } from './gitHeadsFallback'
 import { PROJECT_ICON_EXTENSIONS, type ProjectIconChoice, type ProjectIconImage } from '../../shared/projectIcon'
 import { getComputerName } from '../../mms/computerName'
-import { workflowAgentLogPath } from '../../mms/run/agentWorkflowRuns'
-import { readWorkflowAgentLogFile } from '../../mms/harness/vendors/claude/workflowAgentLog'
+import { readWorkflowAgentLog } from '../../mms/harness/drivers/claudeCode/workflowAgentLog'
 import { createHash, randomUUID } from 'node:crypto'
 import type { WarmStartCache } from '../warmStartCache'
 import type { ProfilePublicDto } from '../../shared/profiles/types'
@@ -329,6 +328,10 @@ const EARLIER_PAGE_MESSAGES = 300
 export const PLATFORM_REQUEST_METHODS: ReadonlySet<PlatformRequestMethod> = new Set([
   ...CHAT_METHODS,
   ...GROUP_CHAT_METHODS,
+  ...GROUP_EDIT_METHODS,
+  'groups.capabilities',
+  'groups.watch',
+  'groups.unwatch',
   ...HOSTED_GROUP_METHODS,
   ...CHAT_RESOURCE_METHODS,
   ...CHAT_NETWORK_METHODS,
@@ -3679,10 +3682,7 @@ export function registerGuiIpc(
   })
   // A runtime workflow's agent log, read where the run writes it on this computer: only a run folder's own agent log,
   // its end only, off the window's event loop.
-  registerHandler('agentWorkflows:agentLog', async (_e, dir: unknown, agentId: unknown) => {
-    const path = workflowAgentLogPath(dir, agentId)
-    return path ? await readWorkflowAgentLogFile(path, `wfagent-${agentId as string}`) : null
-  })
+  registerHandler('agentWorkflows:agentLog', async (_e, dir: unknown, agentId: unknown) => readWorkflowAgentLog(dir, agentId))
   registerHandler('subagents:list', async (_e, threadId: string) => {
     const res = await guiMms.request<{ subagents: SubagentSummary[]; removed?: SubagentSummary[] }>('subagents.list', { threadId })
     // Subagents whose thread is gone follow the live ones, each marked `removed` (an older daemon sends none).

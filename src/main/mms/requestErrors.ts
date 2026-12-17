@@ -32,6 +32,16 @@ function transportFailure(error: unknown): 'lost' | 'timeout' | undefined {
   return undefined
 }
 
+/**
+ * This app's own refusals while its connection to the service is down or being opened again (`GuiMmsController`): the
+ * request was never written. The window may send it again once the service is back.
+ */
+const BETWEEN_CONNECTIONS = new Set(['not_connected', 'window_not_connected', 'window_closing', 'reconnect_timeout', 'service_start_timeout', 'service_not_ready', 'service_exiting', 'service_exited', 'service_unresponsive'])
+function betweenConnections(error: unknown): boolean {
+  const code = error instanceof Error && 'code' in error ? (error as { code?: unknown }).code : undefined
+  return typeof code === 'string' && BETWEEN_CONNECTIONS.has(code)
+}
+
 /** A disconnected send has an unknown outcome; it must never invite blind replay. */
 export function guiChatRequestError(error: unknown): AppError {
   // `Client closed` is this app closing its own connection (quitting, restarting) with requests still waiting. The
@@ -55,7 +65,7 @@ export function guiChatRequestError(error: unknown): AppError {
 export function guiPlatformRequestError(error: unknown, method?: string): AppError {
   if (error instanceof MmsProtocolError) return knownAppError({ code: error.code, message: error.message, details: error.details, errorInfo: error.errorInfo })
   const transport = transportFailure(error)
-  if (transport === 'lost' || (error instanceof Error && error.message === 'Not connected')) return connectionErrors.create('service_connection_lost', error)
+  if (transport === 'lost' || (error instanceof Error && error.message === 'Not connected') || betweenConnections(error)) return connectionErrors.create('service_connection_lost', error)
   if (transport === 'timeout') return connectionErrors.create('service_timeout', error)
   return normalizeAppError(error, 'platform_request_failed', method)
 }

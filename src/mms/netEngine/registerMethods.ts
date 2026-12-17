@@ -70,6 +70,10 @@ const text = (value: unknown): string | undefined =>
 const strings = (value: unknown): value is string[] =>
   Array.isArray(value) && value.length <= 64 && value.every((item) => typeof item === 'string')
 
+/** Up to 63 memberships (hex), as an account approval names its computers (account trust §16). */
+const hexList = (value: unknown): value is string[] =>
+  Array.isArray(value) && value.length <= 63 && value.every((item) => typeof item === 'string' && /^[0-9a-f]{32}$/i.test(item))
+
 /** Allow's access level: every field a preset sets, each of its type, and nothing else. */
 function accessFields(value: unknown): value is AccessPresetFields {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false
@@ -158,6 +162,15 @@ function validate(method: NetEngineLocalMethod, params: unknown): Record<string,
   // An account phone is let in at the level the owner saw: Allow always names it.
   if (method === 'netEngine.account.answer' && fields.choice === 'allow' && !accessFields(fields.access))
     throw new DomainRpcError('bad_request', `${method} needs access as a preset's fields with allow`)
+  // "Also allow on": the other computers' memberships (hex), only with allow, at most the 63 an approval names.
+  if (
+    method === 'netEngine.account.answer' &&
+    fields.computers !== undefined &&
+    (fields.choice !== 'allow' || !hexList(fields.computers))
+  )
+    throw new DomainRpcError('bad_request', `${method} takes computers, a list of memberships, with allow`)
+  if (method === 'netEngine.account.acceptShared' && typeof fields.on !== 'boolean')
+    throw new DomainRpcError('bad_request', `${method} needs on`)
   if (method === 'netEngine.account.setLevel' && !accessFields(fields.access))
     throw new DomainRpcError('bad_request', `${method} needs access as a preset's fields`)
   if (method === 'netEngine.account.autoAllow' && fields.access !== null && !accessFields(fields.access))
@@ -428,7 +441,12 @@ export function registerNetEngineMethods(
               engine.dismissKeyNotice()
               return engine.status()
             case 'netEngine.account.answer':
-              await engine.plus.account.answer(p.request, p.choice, p.choice === 'allow' ? p.access : undefined)
+              await engine.plus.account.answer(
+                p.request,
+                p.choice,
+                p.choice === 'allow' ? p.access : undefined,
+                p.choice === 'allow' ? p.computers : undefined
+              )
               return engine.status()
             case 'netEngine.account.unblock':
               await engine.plus.account.unblock(p.id)
@@ -438,6 +456,9 @@ export function registerNetEngineMethods(
               return engine.status()
             case 'netEngine.account.reopen':
               engine.plus.account.reopen(p.request)
+              return engine.status()
+            case 'netEngine.account.acceptShared':
+              await engine.plus.account.setAcceptShared(p.on)
               return engine.status()
             case 'netEngine.account.autoAllow':
               await engine.plus.account.setAutoAllow(p.access ?? null)

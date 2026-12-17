@@ -1,0 +1,130 @@
+import { spawn } from 'node:child_process'
+import { createECDH, randomBytes } from 'node:crypto'
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterAll, describe, expect, it, vi } from 'vitest'
+import { GroupService } from '../../../src/mms/groups/GroupService'
+import { groupClientInstalled } from '../../../src/mms/groups/pipe'
+import { GROUP_CHAT_METHODS, GROUP_EDIT_METHODS } from '../../../src/shared/groups'
+
+// Smoke check against the staged native build (`node scripts/build-spaces-client.mjs`). Skipped when it is absent.
+// The profile is provisioned offline only: hello loads it, and nothing connects to a server.
+const home = mkdtempSync(join(tmpdir(), 'spaces-smoke-'))
+afterAll(() => rmSync(home, { recursive: true, force: true }))
+
+// Node drops leading zero bytes of a private key (1 in 256 keys has 31 bytes). The client reads exactly 32.
+function secret32(key: Buffer): Buffer {
+  if (key.length > 32) throw new Error('Not a P-256 private key')
+  return Buffer.concat([Buffer.alloc(32 - key.length), key])
+}
+
+describe('the provisioned key file', () => {
+  it('is always 32 bytes, padded on the left', () => {
+    const short = Buffer.alloc(31, 7)
+    expect(secret32(short)).toEqual(Buffer.concat([Buffer.alloc(1), short]))
+    expect(secret32(Buffer.alloc(32, 9))).toHaveLength(32)
+  })
+})
+
+function provision(home: string) {
+  const dir = join(home, 'groups')
+  mkdirSync(dir, { mode: 0o700 })
+  const group = randomBytes(16).toString('hex')
+  const server = createECDH('prime256v1')
+  server.generateKeys()
+  const owner = createECDH('prime256v1')
+  owner.generateKeys()
+  const file = (name: string, data: string | Buffer) => writeFileSync(join(dir, name), data, { mode: 0o600 })
+  file(
+    'profile.json',
+    JSON.stringify({
+      version: 1,
+      profileId: randomBytes(16).toString('hex'),
+      address: '127.0.0.1:9',
+      serverKey: server.getPublicKey('hex', 'uncompressed'),
+      spki: randomBytes(32).toString('hex'),
+      groups: [group]
+    })
+  )
+  file('ca.der', randomBytes(64))
+  file(group + '.key', secret32(owner.getPrivateKey()))
+}
+
+describe.skipIf(!groupClientInstalled())('the staged mousse-spaces-client', () => {
+  it('negotiates hello version 2 and advertises every Group operation', async () => {
+    provision(home)
+    const groups = new GroupService('smoke', home, vi.fn())
+    try {
+      const capabilities = await groups.capabilities()
+      // `groups.watch` too: this smoke profile has a private server.
+      expect([...capabilities].sort()).toEqual([...GROUP_CHAT_METHODS, ...GROUP_EDIT_METHODS, 'groups.watch'].sort())
+      // The full version 2 list: what a window gets, plus pairing, devices, hosted Groups and `groups.unwatch`, which
+      // MMS uses itself or does not forward from this client yet (they stay out of the window's list).
+      const listed = await groups.listed()
+      expect(listed).toHaveLength(28)
+      const unforwarded = listed.filter((op) => !(capabilities as string[]).includes(op)).sort()
+      expect(unforwarded).toEqual(
+        [
+          'groups.confirm',
+          'groups.connect',
+          'groups.create',
+          'groups.create.status',
+          'groups.devices',
+          'groups.issuers.set',
+          'groups.pass.supply',
+          'groups.protect',
+          'groups.status',
+          'groups.unwatch'
+        ].sort()
+      )
+    } finally {
+      await groups.close()
+    }
+  }, 20000)
+
+  it('answers a watch and an unwatch in shapes MMS accepts, without closing the pipe', async () => {
+    const watchHome = mkdtempSync(join(tmpdir(), 'spaces-watch-'))
+    provision(watchHome)
+    const groups = new GroupService('watch', watchHome, vi.fn())
+    try {
+      const groupId = randomBytes(16).toString('hex')
+      // Nothing listens at this profile's server: the client refuses with one of its own codes, not a malformed frame.
+      const refused = await groups.watch({ groupId, channelIds: [randomBytes(16).toString('hex')] }, 'w', vi.fn()).then(
+        () => 'watched',
+        (error: { code?: string }) => error.code
+      )
+      expect(['access_denied', 'unavailable', 'trust_failed', 'limit']).toContain(refused)
+      // The real `groups.unwatch` reply parses (`{groupId, unwatched: false}`: nothing to end), on the same client.
+      const session = (groups as unknown as { session?: { unwatch(id: string): Promise<boolean | null> } }).session
+      await expect(session?.unwatch(groupId)).resolves.toBe(false)
+      await expect(groups.capabilities()).resolves.toContain('groups.watch')
+    } finally {
+      await groups.close()
+      rmSync(watchHome, { recursive: true, force: true })
+    }
+  }, 30000)
+})
+
+// A build of the previous pin (version 1 only), when one is at hand: MOUSSE_SPACES_V1_CLIENT names the executable.
+const v1 = process.env.MOUSSE_SPACES_V1_CLIENT
+describe.skipIf(!v1 || !existsSync(v1))('a version 1 mousse-spaces-client', () => {
+  it('refuses version 2, and the service keeps the five chat methods over version 1', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'spaces-v1-'))
+    try {
+      provision(root)
+      const start = vi.fn((dir: string) =>
+        spawn(v1!, ['stdio'], { cwd: join(dir, 'groups'), stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true })
+      )
+      const groups = new GroupService('smoke', root, vi.fn(), start)
+      try {
+        expect([...(await groups.capabilities())].sort()).toEqual([...GROUP_CHAT_METHODS].sort())
+        expect(start).toHaveBeenCalledTimes(2)
+      } finally {
+        await groups.close()
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  }, 20000)
+})

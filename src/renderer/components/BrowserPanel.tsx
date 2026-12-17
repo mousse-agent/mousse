@@ -544,6 +544,8 @@ function ProfileBrowserPanel({ profileId, active, botBrowser, fullScreen }: { pr
   const setBrowserError = useCallback((error: unknown) => setNotice({ kind: 'error', text: browserErrorMessage(error) }), [])
   const activeControl = activeTab ? controlByTab[activeTab.id] : undefined
   const activity = browserTabActivity(activeControl)
+  // An agent's session is on the shown tab (as `BrowserWebview`'s `agentBound`): only then is there anyone to take it from.
+  const agentOnActiveTab = activeControl?.owner === 'agent' || activeControl?.owner === 'human'
   const picker = useRef<{ webview: HTMLWebViewElement; tabId: string } | null>(null)
   useEffect(() => {
     let disposed = false
@@ -927,19 +929,28 @@ function ProfileBrowserPanel({ profileId, active, botBrowser, fullScreen }: { pr
     updateTab(activeTab.id, { zoomFactor: Math.min(2, Math.max(0.5, activeTab.zoomFactor + delta)) })
   }
 
-  /** Hands a tab the agent gave the person (`browser_request_human`) back to the agent. */
-  const resumeAgent = async () => {
+  /**
+   * The take-over toggle: takes the active tab over until it is handed back, or hands it straight back to the agent
+   * (its lease ends at once), answering a hand-over the agent asked for (`browser_request_human`) too.
+   */
+  const toggleTakeOver = async (take: boolean) => {
     if (!activeTab || browserBusy) return
     const tabId = activeTab.id
     const api = window.mousse?.inAppBrowser
+    const handedOver = activeControl?.activity === 'waiting-human'
     setBrowserBusy(true); setNotice(null)
     try {
       if (!api) throw new Error('In-app browser automation is unavailable')
-      await api.resumeAgent(tabId)
+      await api.reportActivity({ localTabId: tabId, kind: take ? 'take-over' : 'hand-back' })
+      if (!take && handedOver) await api.resumeAgent(tabId)
     } catch (error) { setBrowserError(error) }
     finally { setBrowserBusy(false) }
   }
-  const reportToolbarInput = () => { if (activeTab) reportBrowserActivity({ localTabId: activeTab.id, kind: 'input' }) }
+  // The take-over toggle says itself what the press means: it is not the person's use of the tab.
+  const reportToolbarInput = (event: { target: EventTarget | null }) => {
+    if (event.target instanceof Element && event.target.closest('.browser-take-over')) return
+    if (activeTab) reportBrowserActivity({ localTabId: activeTab.id, kind: 'input' })
+  }
   const pinAddress = (pinned: boolean) => {
     addressFocused.current = pinned
     unpinAddress()
@@ -997,7 +1008,9 @@ function ProfileBrowserPanel({ profileId, active, botBrowser, fullScreen }: { pr
             </button>}
             {/* Who has the bot's tab, and the handover: Share with bot, or Take back. */}
             {forBot && activeTab?.bot && <BotTabHandover botId={botBrowser!.botId} homeThreadId={botBrowser!.homeThreadId} tab={activeTab} />}
-            <BrowserActivityIndicator activity={activity} busy={browserBusy} onResume={() => void resumeAgent()} />
+            {/* Who has the tab, and the take-over toggle, while an agent's session is on it. */}
+            {activeTab && agentOnActiveTab && <BrowserActivityIndicator activity={activity} busy={browserBusy}
+              onTakeOver={() => void toggleTakeOver(true)} onHandBack={() => void toggleTakeOver(false)} />}
             <div className="browser-menu-wrap">
               <button
                 ref={menuButtonRef}

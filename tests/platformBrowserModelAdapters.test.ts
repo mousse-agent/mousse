@@ -176,7 +176,8 @@ describe('M03 browser model adapters', () => {
       return { outcome: actionResult.outcome ?? 'verified' }
     }, undefined, openAiComputerAdapter.encodeResult, call.continuation, openAiComputerAdapter.encodeResults)
     expect(execution.results).toHaveLength(2)
-    expect(execution.results).toEqual([{ outcome: 'verified' }, { outcome: 'verified' }])
+    // The screenshot is verified; the click ran and nothing checked its effect.
+    expect(execution.results).toEqual([{ outcome: 'verified' }, { outcome: 'unverified' }])
     await new Promise((resolve) => setTimeout(resolve, 150))
     expect(submitCount()).toBe(1)
     const clippedResponse = await broker.call(workerRequest(PROFILE_ID, 'observe', { sessionId: session!.id, tabId: current.tabId, includeScreenshot: true, deviceScaleFactor: 2, clip: { x: 4, y: 4, width: 300, height: 200 } }))

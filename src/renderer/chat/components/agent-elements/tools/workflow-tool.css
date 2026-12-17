@@ -28,9 +28,9 @@
 
 .awf-head:focus-visible,
 .awf-summary:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
+  outline: none;
   border-radius: 6px;
+  background-image: var(--ui-focus-layer);
 }
 
 /* The live lines, inset to the row's text (its 18px icon and 8px gap). */

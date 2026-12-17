@@ -39,12 +39,6 @@ export interface LaunchChromeOptions {
   signal?: AbortSignal
   /** The browser's version (`153.0.8010.36`): without a window it still reports the user agent it has with one. */
   browserVersion?: string
-  /**
-   * The session sets `navigator.webdriver` on each page and frame itself (`Emulation.setAutomationOverride`),
-   * so it can be false while a person holds the browser. Chromium marks every page of a pipe-driven
-   * browser as automated and that mark cannot be lifted per page, so the process starts without it.
-   */
-  automationMarkedPerPage?: boolean
 }
 
 /**
@@ -120,6 +114,9 @@ export function chromeLaunchArgs(options: LaunchChromeOptions): string[] {
     '--disable-ipc-flooding-protection',
     '--disable-prompt-on-repost',
     '--disable-renderer-backgrounding',
+    // A pipe-driven browser would mark every page as automated (`navigator.webdriver`); the in-app
+    // browser marks none, and neither does this one.
+    '--disable-blink-features=AutomationControlled',
     '--disable-sync',
     '--metrics-recording-only',
     '--password-store=basic',
@@ -136,7 +133,6 @@ export function chromeLaunchArgs(options: LaunchChromeOptions): string[] {
     const userAgent = windowedChromeUserAgent(options.browserVersion)
     if (userAgent) args.push(`--user-agent=${userAgent}`)
   }
-  if (options.automationMarkedPerPage) args.push('--disable-blink-features=AutomationControlled')
   if (options.deviceScaleFactor && options.deviceScaleFactor !== 1) args.push(`--force-device-scale-factor=${options.deviceScaleFactor}`)
   if (options.extraArgs) args.push(...options.extraArgs)
   // The browser is driven over its private pipe alone, with a window or without: no port a page or another program could reach.

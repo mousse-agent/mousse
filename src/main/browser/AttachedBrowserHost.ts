@@ -170,6 +170,15 @@ export class AttachedBrowserHost {
     })
   }
 
+  /** Whether an agent is sending its own keys to this guest's tab now (`TabActivity.agentKeys`). */
+  agentSendsKeys(guest: WebContents): boolean {
+    const sender = guest.hostWebContents
+    const host = sender ? this.windows.get(sender.id) : undefined
+    if (!host) return false
+    for (const record of host.records.values()) if (record.guest === guest && record.activity.agentKeys()) return true
+    return false
+  }
+
   /**
    * A page of a registered tab asked for a new tab (`classifyWindowOpen`): the window opens `url` in a tab next to
    * that tab, in its thread or bot (and so the bot's partition). False when the page has no registered tab.
@@ -353,11 +362,16 @@ export class AttachedBrowserHost {
     try { return await operation } finally { record.pending.delete(operation) }
   }
 
-  /** The person used a tab outside its page: the toolbar, the agent's shield, the address bar or the element picker. */
+  /**
+   * The person used a tab outside its page: the toolbar, the agent's shield, the address bar or the element picker; or
+   * took it over, or handed it back, with the toolbar's take-over toggle.
+   */
   reportActivity(sender: WebContents, input: InAppBrowserActivity): void {
     const record = this.windows.get(sender.id)?.records.get(identifier(input.localTabId))
     if (!record || record.stopping) return
     if (input.kind === 'input') record.activity.noteUserInput('window')
+    else if (input.kind === 'take-over') record.activity.takeOver()
+    else if (input.kind === 'hand-back') record.activity.handBack()
     else if (input.pin !== 'address' && input.pin !== 'picker') invalid('Invalid browser activity')
     else if (input.kind === 'pin') record.activity.pin(input.pin)
     else if (input.kind === 'unpin') record.activity.unpin(input.pin)
@@ -475,7 +489,10 @@ export class AttachedBrowserHost {
     return captureGuestThumbnail(record.guest, THUMBNAIL_WIDTH, 2_000)
   }
 
-  /** **Resume agent**: the person hands a tab back to the agent that asked them to step in. Taking over needs no call. */
+  /**
+   * The take-over toggle's hand back of a tab the agent handed to the person (`browser_request_human`): the agent that
+   * asked them to step in goes on. Taking a tab over needs no call to the service (`reportActivity`).
+   */
   async resumeAgent(sender: WebContents, localTabId: string): Promise<void> {
     const host = this.windows.get(sender.id), record = host?.records.get(identifier(localTabId))
     if (!host || !record?.state?.sessionId || !record.threadId || host.stopping || record.stopping || !sameBinding(this.connection.binding(sender.id), record.binding)) invalid('No active browser session on this tab')
@@ -644,8 +661,9 @@ export class AttachedBrowserHost {
         const record = byUiTab(uiTabId)
         return Boolean(record && record.botHomeThreadId === threadId && !record.kept)
       },
-      // Typing in one tab takes the window's keyboard focus from the tab, address bar or picker the person uses.
-      personBusyElsewhere: (uiTabId) => [...records.values()].some((record) => record.uiTabId !== uiTabId && live(record) && record.activity.userActive()),
+      // Typing in one tab takes the window's keyboard focus from the tab, address bar or picker the person uses. A tab
+      // they only took over, with their hands off it now, loses nothing.
+      personBusyElsewhere: (uiTabId) => [...records.values()].some((record) => record.uiTabId !== uiTabId && live(record) && record.activity.inputActive()),
       close: (uiTabId) => {
         const record = byUiTab(uiTabId)
         if (record && !sender.isDestroyed()) sender.send('browser:tab-command', { kind: 'close', localTabId: record.localTabId } satisfies InAppBrowserTabCommand)
