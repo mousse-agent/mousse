@@ -178,6 +178,23 @@ describe('a Plus that cannot take approvals (helper answers unsupported)', () =>
     expect(account.view().account?.computers).toBeUndefined()
   })
 
+  it('after a refused Allow, only sharedAllow supported offers the computers again', async () => {
+    let sharedAllow: string | undefined = 'unknown'
+    const { account, emit } = await setup({
+      replies: { ...unsupported, 'account.status': () => ({ ...ACTIVE, ...(sharedAllow ? { sharedAllow } : {}) }) }
+    })
+    await emit({ ev: 'approval', ...CARD })
+    await account.answer(REQUEST, 'allow', accessPreset('work').fields, [STUDIO.endpoint])
+    await emit({ ev: 'account' })
+    expect(account.view().account?.computers).toBeUndefined()
+    sharedAllow = undefined
+    await emit({ ev: 'account' })
+    expect(account.view().account?.computers).toBeUndefined()
+    sharedAllow = 'supported'
+    await emit({ ev: 'account' })
+    expect(account.view().account?.computers).toHaveLength(2)
+  })
+
   it.each(['unknown', undefined])('account.status sharedAllow %s keeps them', async (sharedAllow) => {
     const { account } = await setup({ replies: { 'account.status': { ...ACTIVE, ...(sharedAllow ? { sharedAllow } : {}) } } })
     expect(account.view().account?.computers).toHaveLength(2)

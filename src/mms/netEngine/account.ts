@@ -250,7 +250,8 @@ export class EngineAccount {
   private labelling = false
   /**
    * Plus cannot take approvals: this helper refused an Allow that named computers (`unsupported`), or
-   * `account.status.sharedAllow` says so. "Also allow on" is not offered meanwhile.
+   * `account.status.sharedAllow` says so. "Also allow on" is not offered meanwhile; a refusal lasts until the helper
+   * restarts or `sharedAllow` says `supported`.
    */
   private sharedRefused = false
   /** `account.status`'s `sharedAllow` (`supported`, `unsupported`, `unknown`), when it says. */
@@ -665,6 +666,8 @@ export class EngineAccount {
     this.autoAllow = 'autoAllow' in status ? (typeof status.autoAllow === 'string' ? status.autoAllow : null) : undefined
     this.acceptShared = typeof status.acceptShared === 'boolean' ? status.acceptShared : undefined
     this.sharedAllow = typeof status.sharedAllow === 'string' ? status.sharedAllow : undefined
+    // The helper says now that Plus takes approvals (a newer Plus since an Allow was refused): offer them again.
+    if (this.sharedAllow === 'supported') this.sharedRefused = false
     this.computers = computersOf(devices)
     if (pending) {
       this.waiting = (Array.isArray(pending.pending) ? pending.pending : []).flatMap((item) => cardOf(item) ?? [])
