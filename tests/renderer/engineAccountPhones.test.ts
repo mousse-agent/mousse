@@ -270,3 +270,32 @@ describe('the notice says whether the phone waits for Allow', () => {
     ])
   })
 })
+
+describe('notices about phones from the account’s other computers (account trust §16)', () => {
+  const allowed = { id: 'allowed-account-aa01-e1', kind: 'allowed_by' as const, name: 'Android phone', at: Date.now() }
+
+  it.each([
+    ['names the computer that allowed it', { ...allowed, by: 'Studio' }, 'Android phone: Allowed by Studio'],
+    ['says another computer when it set no name', allowed, 'Android phone: Allowed by another of your computers'],
+    [
+      'says the other computers still ask when the approval did not reach them',
+      { ...allowed, id: 'shared-account-aa01-e1', kind: 'shared_failed' as const },
+      'Android phone: Allowed here. Your other computers will still ask.'
+    ]
+  ])('%s, once, in the window that claims it', async (_case, notice, shown) => {
+    const value = status({ state: 'active', phones: [ANDROID], notices: [notice] })
+    tellAccountPhones(value)
+    await flush()
+    tellAccountPhones(value)
+    await flush()
+    expect(toasts.map((t) => `${t.title}: ${t.message}`)).toEqual([shown])
+    expect(toasts[0]?.action?.label).toBe('Show')
+  })
+
+  it('shows nothing when another window claimed it first', async () => {
+    claimed.add(allowed.id)
+    tellAccountPhones(status({ state: 'active', phones: [ANDROID], notices: [allowed] }))
+    await flush()
+    expect(toasts).toHaveLength(0)
+  })
+})
