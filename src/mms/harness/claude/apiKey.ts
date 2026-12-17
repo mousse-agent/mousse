@@ -1,6 +1,5 @@
 import { createHash, createHmac } from 'node:crypto'
 import type { ResolvedSettings, Settings } from '@anthropic-ai/claude-agent-sdk'
-import Anthropic from '@anthropic-ai/sdk'
 import { isClaudeSubscriptionToken } from '../../providers/claudeSdkProvider'
 
 /**
@@ -113,6 +112,9 @@ export type ClaudeApiKeyChecker = (input: { apiKey: string; baseUrl: string; sig
  * other failure throws (it says nothing about the key).
  */
 export const checkClaudeApiKey: ClaudeApiKeyChecker = async ({ apiKey, baseUrl, signal }) => {
+  signal?.throwIfAborted()
+  const { default: Anthropic } = await import('@anthropic-ai/sdk')
+  signal?.throwIfAborted()
   const client = new Anthropic({
     apiKey,
     authToken: null,
