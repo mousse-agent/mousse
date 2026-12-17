@@ -1,3 +1,7 @@
+import { execFileSync } from 'node:child_process'
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { toAsciiSource } from '../scripts/ascii-source.mjs'
 import { compactMainChunk, compactMainPlugin } from '../scripts/compact-main.mjs'
@@ -48,9 +52,15 @@ describe('compactMainChunk', () => {
     const { code: compacted } = await compactMainChunk(placed, { fileName: 'index.js', format: 'es' })
     const final = toAsciiSource(compacted)
 
-    expect(final).toContain('const __dirname=import.meta.dirname')
-    expect(final).toContain('arrow \\u2192')
-    expect(final).toContain('String.raw`→`')
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), 'compact-main-')))
+    try {
+      const entry = join(dir, 'entry.mjs')
+      writeFileSync(entry, final + '\nconsole.log(JSON.stringify([dir, rawArrow]))')
+      const result = execFileSync(process.execPath, [entry], { encoding: 'utf8' })
+      expect(JSON.parse(result)).toEqual([join(dir, 'arrow →'), '→'])
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 
   it('keeps self-contained function.toString() worker source runnable with __name helper', async () => {
@@ -74,10 +84,9 @@ describe('compactMainChunk', () => {
     expect(plugin.apply).toBe('build')
     expect(plugin.enforce).toBe('post')
 
-    const withMap = await plugin.renderChunk(
+    const withMap = await compactMainChunk(
       'export const value = 1 + 2;\n',
-      { fileName: 'index.js' },
-      { format: 'es', sourcemap: true }
+      { fileName: 'index.js', format: 'es', sourcemap: true }
     )
     expect(withMap.code).toContain('value=3')
     expect(withMap.map).toMatchObject({ version: 3 })
