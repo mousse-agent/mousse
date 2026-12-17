@@ -4,7 +4,7 @@
  * C was never paired with B.
  */
 import { describe, expect, it } from 'vitest'
-import { openThreadRef, refTargetsToIds, threadRefLinkOf, type ThreadRefPlaces } from '../../src/mms/refs/threadRefs'
+import { agentThreadRefLink, openThreadRef, refTargetsToIds, threadRefLinkOf, type ThreadRefPlaces } from '../../src/mms/refs/threadRefs'
 import type { NodeId } from '../../src/shared/net'
 import { parseRef, type Ref } from '../../src/shared/ref'
 import { parseThreadLink } from '../../src/shared/threadLink'
@@ -56,6 +56,20 @@ describe('a link copied on A', () => {
     expect(openThreadRef(places(c), pasted(link))).toEqual({
       failed: { reason: 'unknown_computer', sentence: "This is on a computer this device isn't connected to." }
     })
+  })
+
+  it('gives an agent’s thread tools the same link once another computer is paired on the new networking, else the old one', async () => {
+    const { a, b } = await three()
+    const old = `nod_${'v'.repeat(26)}`
+    // B is paired with A on the new networking and names A by an id of its own: A's thread is named by A's id.
+    expect(agentThreadRefLink(places(a), 'thread-1', () => [a.rows.get('B')!])).toBe(`mousse://thread/${a.id}:thread-1`)
+    expect(openThreadRef(places(b), pasted(`mousse://thread/${a.id}:thread-1`))).toMatchObject({ threadId: qualifyId(b.rows.get('A')!, 'thread-1') })
+    // A thread on B, by B's id.
+    expect(agentThreadRefLink(places(a), qualifyId(a.rows.get('B')!, 'thread-2'), () => [a.rows.get('B')!])).toBe(`mousse://thread/${b.id}:thread-2`)
+    // Only computers of the old networking, which name A by its node, or none: the link as before.
+    expect(agentThreadRefLink(places(a), 'thread-1', () => [old])).toBeUndefined()
+    expect(agentThreadRefLink(places(a), 'thread-1', () => undefined)).toBeUndefined()
+    expect(agentThreadRefLink(places(a), qualifyId(old, 'thread-3'), () => [old])).toBeUndefined()
   })
 
   it('keeps the old link for a computer whose id is not known yet', async () => {

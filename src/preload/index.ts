@@ -376,6 +376,12 @@ const api = {
       ipcRenderer.on('groups:changed', handler)
       return () => ipcRenderer.removeListener('groups:changed', handler)
     },
+    /** A change to a Group this window watches (`groups.watch`), sent on this window's own connection. */
+    onGroupWatch: (cb: (event: import('../shared/groups').GroupWatchEvent) => void): (() => void) => {
+      const handler = (_: Electron.IpcRendererEvent, event: Parameters<typeof cb>[0]) => cb(event)
+      ipcRenderer.on('groups:watch', handler)
+      return () => ipcRenderer.removeListener('groups:watch', handler)
+    },
     onChanged: (cb: () => void): (() => void) => {
       const handler = () => cb()
       ipcRenderer.on('chats:changed', handler)
@@ -1816,6 +1822,8 @@ const api = {
     /** The conversation the voice chat holding this claim talks in, or null for none yet. Its replies do not alert. */
     voiceConversation: (token: number, conversation: import('../shared/microphone').VoiceConversation | null): Promise<void> =>
       invoke('speech:voiceConversation', token, conversation),
+    /** This window is (true) or no longer (false) doing speech work for another device; it keeps normal priority meanwhile. */
+    setWorking: (working: boolean): Promise<void> => invoke('speech:working', working),
     /** Live progress of a remote speech RPC (`speech.remote.call`) sent by this window. */
     onRemoteProgress: (
       cb: (event: import('../shared/speechRelay').SpeechRemoteProgressEvent) => void

@@ -1,7 +1,7 @@
 import { registerUpdateRolloutMethods } from './updates/registerRollout'
 import type { DaemonEndCause } from './run/types'
 import { registerChatMethods } from './chats/registerMethods'
-import { registerGroupMethods, registerHostedGroupMethods } from './groups/registerMethods'
+import { registerGroupCapabilities, registerGroupMethods, registerGroupWatch, registerHostedGroupMethods } from './groups/registerMethods'
 import { registerChatNetworkMethods } from './chats/network/registerMethods'
 import { registerChatResourceMethods } from './chats/resources/registerMethods'
 import { homedir } from 'os'
@@ -53,6 +53,7 @@ import { ConnectionCommandRouter } from './protocol/connectionCommands'
 import { registerBrowserMethods, type BrowserDomainRegistration } from './browser/registerBrowserMethods'
 import { registerBrowserViewMethods } from './browser/viewer/registerBrowserViewMethods'
 import type { BrowserRuntimePort } from '../shared/browser/runtime'
+import type { BrowserToolContext } from '../shared/browser/automation'
 import { BrowserAutomationError } from './browser/automation/BrowserSessionManager'
 import { mainBrowserBinding } from './platform/mainBrowserBinding'
 import { createBrowserSetupService, type BrowserSetupService } from './browser/BrowserSetupService'
@@ -361,6 +362,8 @@ export class MousseMainService extends MmsProfileServices {
       async (profileId) => (await profile(profileId)).groups,
       async (profileId) => (await profile(profileId)).hostedGroups
     )
+    registerGroupCapabilities(this.domains, async (profileId) => (await profile(profileId)).groups)
+    registerGroupWatch(this.domains, async (profileId) => (await profile(profileId)).groups)
     registerHostedGroupMethods(this.domains, async (profileId) => (await profile(profileId)).hostedGroups)
     registerChatMethods(this.domains, async (profileId) => (await profile(profileId)).platform.chats, async profileId => (await profile(profileId)).chatNetwork)
     registerChatNetworkMethods(this.domains, async profileId => (await profile(profileId)).chatNetwork)
@@ -517,11 +520,16 @@ export class MousseMainService extends MmsProfileServices {
       }
     })
     services.platform.setBrowserCommandRouter(this.browserCommandRouter)
+    // Whose a screenshot is: the session's owner, or the subagent that took the session (it keeps what it took there).
+    const screenshotOwner = (context: BrowserToolContext, sessionId: string): { threadId: string; runId?: string } =>
+      services.platform.browser.sessions.lentTo(sessionId)?.threadId === context.execution.threadId
+        ? { threadId: context.execution.threadId, ...(context.execution.runId === undefined ? {} : { runId: context.execution.runId }) }
+        : services.platform.browser.sessions.trustedSessionScope({ profileId: services.profileId, threadId: context.execution.threadId, sessionId })
     const runtime: BrowserRuntimePort = {
       capabilities: (context) => context.profileId === services.profileId ? services.platform.browser.runtimeCapabilities(context) : undefined,
       readScreenshot: async (context, sessionId, artifactId) => {
         if (!context.vision || context.execution.profileId !== services.profileId) throw new BrowserAutomationError({ code: 'policy_denied', message: 'Screenshot image delivery requires a vision-capable model in the owning profile' })
-        const owner = services.platform.browser.sessions.trustedSessionScope({ profileId: services.profileId, threadId: context.execution.threadId, sessionId })
+        const owner = screenshotOwner(context, sessionId)
         if (owner.runId !== context.execution.runId) throw new BrowserAutomationError({ code: 'policy_denied', message: 'Screenshot belongs to another execution' })
         const artifact = await services.platform.browser.artifacts.read({ profileId: services.profileId, threadId: owner.threadId, runId: owner.runId, sessionId }, artifactId, Math.min(context.policy.maxArtifactBytes, 16 * 1024 * 1024))
         if (artifact.ref.mediaType !== 'image/png') throw new BrowserAutomationError({ code: 'invalid_action', message: 'Browser screenshot must be PNG' })
@@ -530,7 +538,7 @@ export class MousseMainService extends MmsProfileServices {
       screenshotPath: (context, sessionId, artifactId) => {
         if (context.execution.profileId !== services.profileId) return undefined
         try {
-          const owner = services.platform.browser.sessions.trustedSessionScope({ profileId: services.profileId, threadId: context.execution.threadId, sessionId })
+          const owner = screenshotOwner(context, sessionId)
           if (owner.runId !== context.execution.runId) return undefined
           return services.platform.browser.artifacts.savedPath({ profileId: services.profileId, threadId: owner.threadId, runId: owner.runId, sessionId }, artifactId)
         } catch { return undefined }
@@ -540,6 +548,7 @@ export class MousseMainService extends MmsProfileServices {
         if (context.profileId !== services.profileId) throw new BrowserAutomationError({ code: 'profile_mismatch', message: 'Browser context belongs to another profile' })
         return services.platform.browser.runtimeTarget(context)
       },
+      borrowedTarget: (context, name, args) => context.profileId === services.profileId ? services.platform.browser.borrowedTarget(context, name, args) : undefined,
       dispatch: async (context, name, args) => {
         const result = await services.platform.browser.dispatch(context, name, args)
         if (!result.ok) throw new BrowserAutomationError(result.error)

@@ -1,0 +1,23 @@
+{
+  "name": "mousse-browser-bench-widgets",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Real widget libraries bundled into the browser engine bench fixture pages. Test-only; built by build.mjs.",
+  "license": "UNLICENSED",
+  "dependencies": {
+    "@emotion/react": "11.14.0",
+    "@emotion/styled": "11.14.1",
+    "@mui/material": "9.6.0",
+    "@radix-ui/react-select": "2.5.0",
+    "prosemirror-commands": "1.7.2",
+    "prosemirror-history": "1.5.3",
+    "prosemirror-keymap": "1.2.3",
+    "prosemirror-model": "1.25.13",
+    "prosemirror-schema-basic": "1.2.5",
+    "prosemirror-state": "1.4.4",
+    "prosemirror-view": "1.44.4",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "react-select": "5.10.2"
+  }
+}

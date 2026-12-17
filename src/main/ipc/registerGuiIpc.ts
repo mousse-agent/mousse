@@ -22,7 +22,7 @@ import type { ThreadBackgroundWork } from '../../shared/backgroundWork'
 import type { SetVendorSettingInput } from '../../shared/harness/vendorSettings'
 import type { SetModelRouteInput } from '../../shared/harness/modelRoute'
 import { CHAT_METHODS } from '../../shared/chats'
-import { GROUP_CHAT_METHODS, HOSTED_GROUP_METHODS } from '../../shared/groups'
+import { GROUP_CHAT_METHODS, GROUP_EDIT_METHODS, HOSTED_GROUP_METHODS } from '../../shared/groups'
 import { CHAT_RESOURCE_METHODS } from '../../shared/chatResources'
 import { CHAT_NETWORK_METHODS } from '../../shared/chatsNetwork'
 import { NET_LOCAL_METHODS } from '../../shared/net/local'
@@ -114,6 +114,7 @@ import {
 import { LocalModelManager, defaultLocalModelsRoot } from '../localModels/LocalModelManager'
 import { NativeTtsSlots } from '../readAloud/NativeTtsSlots'
 import { registerMicrophoneIpc } from './microphoneIpc'
+import { registerSpeechWorkIpc } from './speechWorkIpc'
 import { registerMeetingIpc } from './meetingIpc'
 import { kokoroOnnxFile, spawnVoiceEngine, voiceEnginePath } from '../readAloud/voiceEngineProcess'
 import type { KokoroFrontEnd } from '../readAloud/kokoroText'
@@ -328,6 +329,10 @@ const EARLIER_PAGE_MESSAGES = 300
 export const PLATFORM_REQUEST_METHODS: ReadonlySet<PlatformRequestMethod> = new Set([
   ...CHAT_METHODS,
   ...GROUP_CHAT_METHODS,
+  ...GROUP_EDIT_METHODS,
+  'groups.capabilities',
+  'groups.watch',
+  'groups.unwatch',
   ...HOSTED_GROUP_METHODS,
   ...CHAT_RESOURCE_METHODS,
   ...CHAT_NETWORK_METHODS,
@@ -948,6 +953,8 @@ export function registerGuiIpc(
   // One microphone use at a time, across windows and profiles. A voice chat's claim also says which conversation it talks
   // in, so that conversation's replies, which it speaks, do not alert as well.
   const microphones = registerMicrophoneIpc(registerHandler)
+  // A window doing speech work for another device keeps normal priority while it works, even when hidden.
+  registerSpeechWorkIpc(registerHandler)
   const voiceChatQuiet = new VoiceChatQuiet(() => {
     const running = microphones.voiceChat()
     if (!running || running.owner.isDestroyed()) return undefined

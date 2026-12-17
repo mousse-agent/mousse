@@ -67,6 +67,22 @@ describe("a queued message's images that came by name only", () => {
     expect(queueImage).toHaveBeenCalledOnce()
   })
 
+  it('keeps them on the message the daemon took for its turn, which the transcript shows as that turn\'s prompt', async () => {
+    let opening: QueuedMessage | null = null
+    function Taken() {
+      const queue = useThreadQueue({ threadId: REMOTE, lastPromptId: 'p1' })
+      opening = queue.opening
+      return createElement(QueuedMessages, { queue })
+    }
+    lists[REMOTE] = [queued('q1', 'Compare these', [image('a.png', 'AAAA'), image('b.png')]), queued('q2', 'Then this', [])]
+    await act(async () => root.render(createElement(Taken)))
+    await vi.waitFor(() => expect(host.querySelectorAll('.queued-message')).toHaveLength(2))
+    // The daemon takes q1 for its turn before b.png was fetched: it leaves the queue for the transcript, pictures and all.
+    await act(async () => push!({ threadId: REMOTE, items: [queued('q2', 'Then this', [])] }))
+    await vi.waitFor(() => expect((opening as QueuedMessage | null)?.images?.map((picture) => picture.data)).toEqual(['AAAA', 'bytes-q1-1']))
+    expect(queueImage).toHaveBeenCalledWith(REMOTE, 'q1', 1)
+  })
+
   it('leaves one that cannot be fetched as its name, and still shows the others', async () => {
     vi.useFakeTimers()
     try {

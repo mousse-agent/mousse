@@ -7,7 +7,7 @@ import { AgentConnectStep, CustomCommandStep, addChoices, onFoldedKey, type AddC
 import { moveTargets } from '../src/renderer/components/providers/MoveProviderDialog'
 import { SetupRow, UpdateChip, type InstanceActions } from '../src/renderer/components/providers/CliSections'
 import { agentInfoRows } from '../src/renderer/components/providers/ProviderInfo'
-import { ProviderModelsSection, bulkVisibilityPatch, capabilityChips, displayModels, modelsSummary, movedOrder, nextOrder } from '../src/renderer/components/providers/ProviderModelsSection'
+import { ProviderModelsSection, bulkVisibility, capabilityChips, displayModels, modelsSummary, movedOrder, nextOrder } from '../src/renderer/components/providers/ProviderModelsSection'
 import { AgentEditor, ModelsEditorSection, allowsCustomModels } from '../src/renderer/components/providers/ProviderEditor'
 import { ProviderListRow, StatusLine, shortStatus } from '../src/renderer/components/providers/parts'
 import { offersRedirectPaste, refusedText } from '../src/renderer/components/providers/SignInDialog'
@@ -606,8 +606,8 @@ describe('models section switches', () => {
 
   it('"Hide all" and "Show all" change the built-in models only, leaving a hidden custom model hidden', () => {
     const custom = model('mine', { source: 'custom', hidden: true })
-    expect(bulkVisibilityPatch([model('a'), model('b', { hidden: true }), custom])).toEqual({ hide: ['a', 'b'] })
-    expect(bulkVisibilityPatch([model('a', { hidden: true }), model('b', { hidden: true }), custom])).toEqual({ unhide: ['a', 'b'] })
+    expect(bulkVisibility([model('a'), model('b', { hidden: true }), custom])?.patch).toEqual({ hide: ['a', 'b'] })
+    expect(bulkVisibility([model('a', { hidden: true }), model('b', { hidden: true }), custom])?.patch).toEqual({ unhide: ['a', 'b'] })
   })
 })
 

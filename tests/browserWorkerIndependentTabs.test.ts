@@ -123,7 +123,7 @@ describe.skipIf(!chrome.ok)('a browser with independent tabs, on real Chromium',
     })
     const [personDone, agentDone] = await Promise.all([person, agent])
     expect(personDone.results.every((result) => result.applied)).toBe(true)
-    expect(agentDone.outcome).toBe('verified')
+    expect(agentDone.outcome).toBe('unverified')
     await read(sessionId, a, /Alpha\|value=person\|keys=\d+\|width=700\b/)
     await read(sessionId, b, new RegExp(`Bravo\\|value=agent\\|keys=\\d+\\|width=${widthB}\\b`))
 
@@ -280,7 +280,7 @@ describe.skipIf(!chrome.ok)('a browser with independent tabs, on real Chromium',
     controlLeaseId: lease, timeoutMs: 5_000, action: { type: 'key', key: 'Tab' }
   })
 
-  it('a leave-page prompt survives giving the browser back: no mark closes it, the agent waits, the person stays, types and leaves', async () => {
+  it('a leave-page prompt survives giving the browser back: nothing closes it, the agent waits, the person stays, types and leaves', async () => {
     const opened = await call<{ session: BrowserSessionRecord; observation: BrowserObservation }>('session.open', { url: `${origin}/a`, independentTabs: true })
     const sessionId = opened.session.id
     const a = opened.observation.tabId
@@ -289,7 +289,7 @@ describe.skipIf(!chrome.ok)('a browser with independent tabs, on real Chromium',
     await read(sessionId, a, /Alpha\|value=draft\|/)
     expect(await call('tabs.close', { sessionId, tabId: a })).toEqual({ closed: false, reason: 'beforeunload' })
 
-    // Given back while the prompt is open (a release, as on a disconnect): longer than every mark wait, nothing closes.
+    // Given back while the prompt is open (a release, as on a disconnect): seconds later, nothing has closed it.
     const released = await call<{ lifecycle: string }>('control.release', { sessionId, controlLeaseId: held.controlLeaseId })
     expect(released.lifecycle).toBe('agent-controlled')
     await new Promise((resolve) => setTimeout(resolve, 7_000))
@@ -297,7 +297,7 @@ describe.skipIf(!chrome.ok)('a browser with independent tabs, on real Chromium',
     const agentLease = (await call<{ tabs: Tab[] }>('tabs.list', { sessionId })).tabs[0]!.controlLeaseId
     await expect(agentAct(sessionId, a, agentLease)).rejects.toMatchObject({ code: 'human_controlled' })
 
-    // Taken again without waiting on the page's mark; Stay keeps the tab and its draft, and it takes more typing.
+    // Taken again at once; Stay keeps the tab and its draft, and it takes more typing.
     const taking = Date.now()
     held = await call<{ controlLeaseId: string }>('control.take', { sessionId, owner: 'human', tabId: a })
     expect(Date.now() - taking).toBeLessThan(1_500)

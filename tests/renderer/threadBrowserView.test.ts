@@ -2,9 +2,9 @@
 /**
  * A thread agent's browser without a window, in that thread's Browser panel: one line while the agent
  * has one open (nothing streams), View opens it over the tabs and watches it, using its page (a key, a
- * click) hands it to this window, what the person types goes to that thread's browser, and Give back or
- * closing the view returns it. While the agent asks for the person the page is theirs at once. A thread
- * with no such browser shows no line.
+ * click) hands it to this window, what the person types goes to that thread's browser, and the take-over
+ * toggle's hand back or closing the view returns it. While the agent asks for the person the page is theirs
+ * at once. A thread with no such browser shows no line.
  */
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -67,9 +67,10 @@ afterEach(() => {
 const settle = () => act(async () => { for (let i = 0; i < 6; i += 1) await Promise.resolve() })
 const button = (name: string) => [...host.querySelectorAll('button')].find((entry) => entry.textContent === name || entry.getAttribute('aria-label') === name)
 const methods = () => calls.map((call) => call.method)
+const toggle = () => host.querySelector<HTMLButtonElement>('.watched-browser-bar button[aria-label="Take over"]')
 
 describe('a thread agent\'s browser without a window, in its Browser panel', () => {
-  it('shows one line until View; then it is watched, taken by a key on its page, typed into, and given back by Give back and by closing the view', async () => {
+  it('shows one line until View; then it is watched, taken by a key on its page, typed into, and given back by the toggle\'s hand back and by closing the view', async () => {
     act(() => root.render(createElement(BrowserPanel)))
     await vi.waitFor(() => expect(host.querySelector('[aria-label="The agent\'s browser"]')?.textContent).toContain('Agent\'s browser'))
     // Nothing streams until the person opens it.
@@ -82,7 +83,9 @@ describe('a thread agent\'s browser without a window, in its Browser panel', () 
     expect(pane.getAttribute('aria-label')).toBe('The agent\'s browser')
     await vi.waitFor(() => expect(methods()).toContain('browser.view.watch'))
     expect(host.querySelector('.watched-browser-note')!.textContent).toBe('The agent is using it')
-    expect(button('Take over')).toBeUndefined()
+    // One control for who has it, in the bar: the agent has it now.
+    expect(toggle()!.getAttribute('aria-pressed')).toBe('false')
+    expect(button('Give back')).toBeUndefined()
 
     // A key on the page (reached with Tab) takes it, and the key reaches this thread's browser, on the hold.
     const page = host.querySelector<HTMLElement>('[aria-label="Use The agent\'s browser"]')!
@@ -97,11 +100,12 @@ describe('a thread agent\'s browser without a window, in its Browser panel', () 
       { kind: 'keys', type: 'up', key: 'a', code: 'KeyA', keyCode: 65, modifiers: 0 }
     ])
     expect(host.querySelector('.watched-browser-note span')!.textContent).toBe('You\'re using it. The agent waits.')
+    expect(toggle()!.getAttribute('aria-pressed')).toBe('true')
     const releases = () => calls.filter((call) => call.method === 'browser.view.hold' && (call.params.request as { op: string }).op === 'release').length
 
-    act(() => button('Give back')!.click())
+    act(() => toggle()!.click())
     await vi.waitFor(() => expect(releases()).toBe(1))
-    await vi.waitFor(() => expect(button('Give back')).toBeUndefined())
+    await vi.waitFor(() => expect(toggle()!.getAttribute('aria-pressed')).toBe('false'))
 
     // Taken again, then closed: the view goes, and the browser goes back with it.
     await act(async () => { await useThreadBrowserStore.getState().takeOver('thread_a') })
@@ -122,8 +126,10 @@ describe('a thread agent\'s browser without a window, in its Browser panel', () 
     expect(note().getAttribute('title')).toBe('Sign in to the shop. Use the page; the agent has it again when you reply.')
     const page = host.querySelector<HTMLElement>('[aria-label="Use The agent\'s browser"]')!
     const releases = () => calls.filter((call) => call.method === 'browser.view.hold' && (call.params.request as { op: string }).op === 'release').length
+    // Asked for, the page is the person's: the toggle shows it so before this window takes it.
+    expect(toggle()!.getAttribute('aria-pressed')).toBe('true')
     act(() => { page.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true, cancelable: true })) })
-    await vi.waitFor(() => expect(button('Give back')).toBeDefined())
+    await vi.waitFor(() => expect(useThreadBrowserStore.getState().holds.thread_a).toBeDefined())
     expect(calls.find((call) => call.method === 'browser.view.hold')!.params).toMatchObject({ threadId: 'thread_a', request: { op: 'take', force: true } })
     // The person answers in the thread: the browser goes back to the agent.
     await act(async () => { useThreadBrowserStore.getState().answered('thread_a') })

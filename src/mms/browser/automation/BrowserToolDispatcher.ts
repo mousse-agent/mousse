@@ -40,15 +40,21 @@ export class BrowserToolDispatcher {
       if (descriptor.vision && !context.vision && name === 'browser_act' && containsImagePoint(args)) {
         return { ok: false, error: { code: 'unsupported', message: 'Coordinate browser actions require a B2 vision-capable adapter and an exact screenshot observation' } }
       }
+      // A session lent to the caller's subagent is the subagent's until it comes back.
+      const named = args && typeof args === 'object' && !Array.isArray(args) ? (args as { sessionId?: unknown }).sessionId : undefined
+      if (name !== 'browser_open' && typeof named === 'string') this.options.sessions.assertNotLent?.(context.execution, named)
       if (name === 'browser_open') {
         const input = object(args, ['url', 'persistent', 'workspaceId'])
         if (input.url !== undefined) browserNavigationUrl(input.url)
         return { ok: true, value: await this.options.sessions.open(context, { url: optionalString(input.url, 4096, 'url'), persistent: optionalBoolean(input.persistent, 'persistent'), workspaceId: optionalString(input.workspaceId, 4096, 'workspaceId') }) }
       }
       if (name === 'browser_tabs') {
-        if (args && typeof args === 'object' && !Array.isArray(args) && 'action' in args) throw new BrowserAutomationError({ code: 'invalid_action', message: 'browser_tabs takes operation (list, new, switch or close), not action' })
+        if (args && typeof args === 'object' && !Array.isArray(args) && 'action' in args) throw new BrowserAutomationError({ code: 'invalid_action', message: 'browser_tabs takes operation (list, new, switch, close, take or hand_back), not action' })
         const input = object(args, ['sessionId', 'operation', 'tabId', 'url'])
-        return { ok: true, value: await this.options.sessions.tabs(context, requiredString(input.sessionId, 160, 'sessionId'), { operation: optionalEnum(input.operation, ['list', 'new', 'switch', 'close'], 'operation'), tabId: optionalString(input.tabId, 4096, 'tabId'), url: optionalString(input.url, 4096, 'url') }) }
+        const operation = optionalEnum(input.operation, ['list', 'new', 'switch', 'close', 'take', 'hand_back'], 'operation')
+        // take and hand_back may leave the session out (the parent's newest; every one held).
+        const sessionId = operation === 'take' || operation === 'hand_back' ? optionalString(input.sessionId, 160, 'sessionId') : requiredString(input.sessionId, 160, 'sessionId')
+        return { ok: true, value: await this.options.sessions.tabs(context, sessionId, { operation, tabId: optionalString(input.tabId, 4096, 'tabId'), url: optionalString(input.url, 4096, 'url') }) }
       }
       if (name === 'browser_observe') {
         const input = object(args)

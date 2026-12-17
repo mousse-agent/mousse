@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Agent form</title>
+<style>
+  body { font: 15px system-ui, sans-serif; margin: 24px; max-width: 640px; }
+  .row { margin: 14px 0; display: block; }
+  label.f { display: block; font-weight: 600; margin-bottom: 4px; }
+  input[type=text], input[type=tel] { width: 100%; padding: 6px; box-sizing: border-box; }
+  /* Radix-like select trigger + portal listbox */
+  .trigger { width: 100%; text-align: left; padding: 6px; border: 1px solid #888; background: #fff; border-radius: 4px; }
+  .popup { position: absolute; z-index: 10; background: #fff; border: 1px solid #888; border-radius: 4px; box-shadow: 0 4px 12px #0003; min-width: 200px; padding: 4px 0; }
+  .popup [role=option] { padding: 6px 10px; cursor: default; }
+  .popup [role=option][data-highlighted] { background: #def; }
+  .popup [role=option][aria-disabled=true] { color: #aaa; }
+  /* MUI-like checkbox: real input invisible, laid over a styled box */
+  .cb { position: relative; display: inline-flex; align-items: center; gap: 8px; cursor: pointer; }
+  .cb .box { width: 18px; height: 18px; border: 2px solid #555; border-radius: 3px; display: inline-block; }
+  .cb input { position: absolute; left: 0; top: 0; width: 22px; height: 22px; margin: 0; opacity: 0; cursor: pointer; }
+  .cb input:checked + .box { background: #36c; border-color: #36c; }
+  /* Rich editor that keeps its own model (ProseMirror/Lexical style) */
+  .editor { border: 1px solid #888; min-height: 60px; padding: 6px; border-radius: 4px; white-space: pre-wrap; }
+  .editor p { margin: 0; }
+  textarea { width: 100%; height: 72px; padding: 6px; box-sizing: border-box; font: 15px system-ui, sans-serif; }
+  #state, #keylog { font: 12px ui-monospace, monospace; background: #f4f4f4; padding: 6px; white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<!-- A sign-up form an agent fills: a text field, a masked phone field, a custom list box, a checkbox laid over its
+     drawing, a notes box already holding text, a rich editor that keeps its own model, and a log of the key combinations
+     that reach the page. What the page took is shown under "What the page received" and kept in window.__state. -->
+<h1>Sample signup</h1>
+<form id="f" onsubmit="return false">
+  <div class="row">
+    <label class="f" for="name">Full name</label>
+    <input id="name" type="text" autocomplete="off">
+  </div>
+  <div class="row">
+    <label class="f" for="phone">Phone</label>
+    <input id="phone" type="tel" placeholder="(555) 123-4567" autocomplete="off">
+  </div>
+  <div class="row">
+    <label class="f" id="city-label">City</label>
+    <button type="button" id="city" class="trigger" role="combobox" aria-haspopup="listbox" aria-expanded="false" aria-labelledby="city-label city-value" aria-controls="city-listbox"><span id="city-value">Choose a city…</span></button>
+  </div>
+  <div class="row">
+    <label class="cb"><input id="agree" type="checkbox"><span class="box"></span><span>I agree to the terms</span></label>
+  </div>
+  <div class="row">
+    <label class="f" for="notes">Notes</label>
+    <textarea id="notes">First line of the notes
+Second line of the notes
+Third line of the notes</textarea>
+  </div>
+  <div class="row">
+    <label class="f" id="bio-label">Bio</label>
+    <div id="bio" class="editor" contenteditable="true" role="textbox" aria-multiline="true" aria-labelledby="bio-label"><p><br></p></div>
+  </div>
+  <div class="row"><button type="button" id="send">Send</button></div>
+</form>
+<h2>What the page received</h2>
+<div id="keylog" role="log" aria-label="Key log">(no key combos yet)</div>
+<div id="state" role="status" aria-label="Form state"></div>
+
+<script>
+(() => {
+  const state = { name: '', phone: '', city: '', agree: false, notes: '', bio: '', submittedVia: '', combos: [] };
+  window.__state = state;
+  const $ = (id) => document.getElementById(id);
+  const render = () => {
+    // Each value in brackets: "name=[Ada]" is not read in "name=[Ada Lovelace]".
+    $('state').textContent = `name=[${state.name}]\nphone=[${state.phone}]\ncity=[${state.city}]\nagree=[${state.agree}]\nnotes=[${state.notes}]\nbio=[${state.bio}]\nsubmitted=[${state.submittedVia || 'no'}]`;
+  };
+
+  // Text input
+  $('name').addEventListener('input', (e) => { state.name = e.target.value; render(); });
+
+  // Masked phone: keeps digits, rewrites to (555) 123-4567 on every input
+  $('phone').addEventListener('input', (e) => {
+    const d = e.target.value.replace(/\D/g, '').slice(0, 10);
+    let out = d;
+    if (d.length > 6) out = `(${d.slice(0, 3)}) ${d.slice(3, 6)}-${d.slice(6)}`;
+    else if (d.length > 3) out = `(${d.slice(0, 3)}) ${d.slice(3)}`;
+    else if (d.length > 0) out = `(${d}`;
+    e.target.value = out;
+    state.phone = out;
+    render();
+  });
+
+  // Radix-like select: options exist only while open, in a portal at the end of <body>.
+  // Opens on pointerdown or Enter/Space/ArrowDown, picks on pointerup/click or Enter. Closes on outside pointerdown/Escape.
+  // ?strict: only real (trusted) pointer input opens the list and picks an option, like some widget libraries.
+  const STRICT = new URLSearchParams(location.search).has('strict');
+  const cities = [['paris', 'Paris'], ['tokyo', 'Tokyo'], ['lima', 'Lima'], ['oslo', 'Oslo (closed)', true]];
+  const trigger = $('city');
+  let popup = null; let active = 0;
+  const close = (focusBack = true) => {
+    if (!popup) return; popup.remove(); popup = null;
+    trigger.setAttribute('aria-expanded', 'false'); trigger.removeAttribute('aria-activedescendant');
+    if (focusBack) trigger.focus();
+  };
+  const choose = (i) => {
+    const [value, label, disabled] = cities[i];
+    if (disabled) return;
+    state.city = value; $('city-value').textContent = label; render(); close();
+  };
+  const highlight = (i) => {
+    active = i;
+    popup.querySelectorAll('[role=option]').forEach((el, j) => { el.toggleAttribute('data-highlighted', j === i); });
+    trigger.setAttribute('aria-activedescendant', `city-opt-${i}`);
+  };
+  const open = () => {
+    if (popup) return;
+    popup = document.createElement('div');
+    popup.className = 'popup'; popup.id = 'city-listbox'; popup.setAttribute('role', 'listbox'); popup.setAttribute('aria-labelledby', 'city-label');
+    cities.forEach(([value, label, disabled], i) => {
+      const o = document.createElement('div');
+      o.id = `city-opt-${i}`; o.setAttribute('role', 'option'); o.textContent = label; o.dataset.value = value;
+      o.setAttribute('aria-selected', String(state.city === value));
+      if (disabled) o.setAttribute('aria-disabled', 'true');
+      o.addEventListener('pointermove', () => highlight(i));
+      o.addEventListener('click', (e) => { if (STRICT && !e.isTrusted) return; choose(i); });
+      popup.appendChild(o);
+    });
+    const r = trigger.getBoundingClientRect();
+    popup.style.left = `${r.left + scrollX}px`; popup.style.top = `${r.bottom + scrollY + 2}px`; popup.style.width = `${r.width}px`;
+    document.body.appendChild(popup);
+    trigger.setAttribute('aria-expanded', 'true');
+    highlight(Math.max(0, cities.findIndex(([v]) => v === state.city)));
+  };
+  trigger.addEventListener('pointerdown', (e) => { if (e.button !== 0) return; e.preventDefault(); popup ? close() : open(); });
+  // A synthetic el.click() (no pointer events) still works, like many real widgets:
+  trigger.addEventListener('click', (e) => { if (!STRICT && e.detail === 0 && !popup) open(); });
+  trigger.addEventListener('keydown', (e) => {
+    if (!popup && ['Enter', ' ', 'ArrowDown'].includes(e.key)) { e.preventDefault(); open(); return; }
+    if (!popup) return;
+    if (e.key === 'ArrowDown') { e.preventDefault(); highlight(Math.min(cities.length - 1, active + 1)); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); highlight(Math.max(0, active - 1)); }
+    else if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); choose(active); }
+    else if (e.key === 'Escape') { e.preventDefault(); close(); }
+  });
+  document.addEventListener('pointerdown', (e) => { if (popup && !popup.contains(e.target) && e.target !== trigger && !trigger.contains(e.target)) close(false); }, true);
+
+  // Notes, already holding three lines
+  state.notes = $('notes').value;
+  $('notes').addEventListener('input', (e) => { state.notes = e.target.value; render(); });
+
+  // Checkbox
+  $('agree').addEventListener('change', (e) => { state.agree = e.target.checked; render(); });
+
+  // Rich editor with its own model. DOM is re-rendered from the model on every edit.
+  // Edits only count when they arrive as beforeinput (real typing, insertText, execCommand).
+  // Setting textContent/innerText from a script bypasses the model (as in ProseMirror/Lexical).
+  const bio = $('bio');
+  const caretOffset = () => {
+    const sel = getSelection();
+    if (!sel.rangeCount || !bio.contains(sel.anchorNode)) return [state.bio.length, state.bio.length];
+    const off = (node, o) => { const r = document.createRange(); r.selectNodeContents(bio); r.setEnd(node, o); return r.toString().length; };
+    const a = off(sel.anchorNode, sel.anchorOffset), b = off(sel.focusNode, sel.focusOffset);
+    return [Math.min(a, b), Math.max(a, b)];
+  };
+  const renderBio = (caret) => {
+    bio.innerHTML = '';
+    const p = document.createElement('p');
+    if (state.bio) p.textContent = state.bio; else p.appendChild(document.createElement('br'));
+    bio.appendChild(p);
+    if (document.activeElement === bio && p.firstChild && p.firstChild.nodeType === 3) {
+      const r = document.createRange(); r.setStart(p.firstChild, Math.min(caret, state.bio.length)); r.collapse(true);
+      const s = getSelection(); s.removeAllRanges(); s.addRange(r);
+    }
+  };
+  bio.addEventListener('beforeinput', (e) => {
+    e.preventDefault();
+    const [s, t] = caretOffset();
+    let caret = s;
+    if (e.inputType === 'insertText' || e.inputType === 'insertReplacementText' || e.inputType === 'insertFromPaste') {
+      const text = e.data ?? e.dataTransfer?.getData('text/plain') ?? '';
+      state.bio = state.bio.slice(0, s) + text + state.bio.slice(t); caret = s + text.length;
+    } else if (e.inputType === 'deleteContentBackward') {
+      if (s !== t) { state.bio = state.bio.slice(0, s) + state.bio.slice(t); caret = s; }
+      else if (s > 0) { state.bio = state.bio.slice(0, s - 1) + state.bio.slice(s); caret = s - 1; }
+    } else if (e.inputType === 'deleteContentForward' || e.inputType === 'deleteByCut') {
+      if (s !== t) { state.bio = state.bio.slice(0, s) + state.bio.slice(t); }
+      else state.bio = state.bio.slice(0, s) + state.bio.slice(s + 1);
+    } else { return; }
+    renderBio(caret); render();
+  });
+
+  // Key combos: log every keydown that has a modifier, plus Shift+Tab. Ctrl/Cmd+Enter submits.
+  document.addEventListener('keydown', (e) => {
+    const mods = [e.ctrlKey && 'Control', e.metaKey && 'Meta', e.altKey && 'Alt', e.shiftKey && 'Shift'].filter(Boolean);
+    const isCombo = (mods.length && !['Control', 'Meta', 'Alt', 'Shift'].includes(e.key)) || (e.key === 'Tab' && e.shiftKey);
+    if (!isCombo) return;
+    const combo = [...mods, e.key.length === 1 ? e.key.toLowerCase() : e.key].join('+');
+    state.combos.push(`${combo} in #${document.activeElement?.id || document.activeElement?.tagName}`);
+    $('keylog').textContent = state.combos.slice(-5).join('\n');
+    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); state.submittedVia = 'Ctrl+Enter'; render(); }
+  }, true);
+  $('send').addEventListener('click', () => { state.submittedVia = 'button'; render(); });
+  render();
+})();
+</script>
+</body>
+</html>

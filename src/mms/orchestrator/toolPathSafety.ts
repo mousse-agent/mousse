@@ -47,22 +47,27 @@ export function isPathInsideCwd(filePath: string, cwd: string): boolean {
   return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel))
 }
 
+/** Why a search from a filesystem or drive root is refused; tool results show it to the model. */
+export const FILESYSTEM_WIDE_SEARCH_REFUSAL =
+  'Blocked filesystem-wide search: searches from a filesystem or drive root (`/`, `C:\\`) are refused because they take hours.'
+
 /**
- * Detect shell commands that search or traverse from a filesystem root.
+ * Detect shell commands that search or traverse from a filesystem root. A folder under a root
+ * (`find /home/me/project`, `grep -R foo /c/Users/me`) is not one.
  * These commonly hang for hours on Windows (e.g. `grep -rl foo /`, `find /`).
  */
 export function isFilesystemWideBashCommand(command: string): boolean {
   const compact = command.replace(/\s+/g, ' ').trim()
   if (!compact) return false
 
-  // find /  find /c/...  find C:\...
-  if (/\bfind(?:\.exe)?\s+["']?\/(?!\.)/i.test(compact)) return true
-  if (/\bfind(?:\.exe)?\s+["']?[a-zA-Z]:[\\/]/i.test(compact)) return true
+  // find /  find //  find /*  find /c/  find /mnt/c/  find C:\  find C:/ (the root itself, not a folder under it)
+  if (/\bfind(?:\.exe)?\s+["']?\/(?:\/|[a-zA-Z]\/?|mnt(?:\/(?:[a-zA-Z]\/?)?)?)?(?=$|[\s"'*;|&)<>`])/i.test(compact)) return true
+  if (/\bfind(?:\.exe)?\s+["']?[a-zA-Z]:[\\/]+(?=$|[\s"'*;|&)<>`])/i.test(compact)) return true
 
   // grep/rg with a root path argument: " /" , " /c/...", or " C:\"
   if (/\b(?:grep|rg)(?:\.exe)?\b/i.test(compact)) {
     if (/(?:^|[\s])\/(?:[\s;|&]|$)/.test(compact)) return true
-    if (/(?:^|[\s])\/[a-zA-Z](?:\/|[\s;|&]|$)/.test(compact)) return true
+    if (/(?:^|[\s])\/[a-zA-Z]\/?(?:[\s;|&]|$)/.test(compact)) return true
     if (/(?:^|[\s])[a-zA-Z]:\\?(?:[\s;|&]|$)/.test(compact)) return true
   }
 
@@ -123,9 +128,7 @@ export function sanitizeToolArgs(
     if (isFilesystemWideBashCommand(command)) {
       return {
         args: next,
-        error:
-          'Blocked filesystem-wide shell command. Search/list only inside the project/worktree ' +
-          '(e.g. `find .`, `grep -R pattern .`). Root paths like `/` or `C:\\` are not allowed.'
+        error: FILESYSTEM_WIDE_SEARCH_REFUSAL
       }
     }
     next.timeout = clampBashTimeoutSeconds(next.timeout)

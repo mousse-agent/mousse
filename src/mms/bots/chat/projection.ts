@@ -148,8 +148,8 @@ export interface PostInput {
   cards?: BotCard[]
   /**
    * A bot's message that asks its owner while its work waits (its question's bubble, a held action's card): it takes the
-   * pictures the activation's tools handed it since its last message (`takeToolFiles`), as a dispatch's message does, so
-   * the owner sees a screenshot before they answer, not under the work's later report.
+   * pictures and files the activation kept for its next message since its last one (`takeToolFiles`: what it attached),
+   * as a dispatch's message does, so the owner sees them before they answer, not under the work's later report.
    */
   toolImages?: true
   /** A service notice that stays in chat without its own notification. */

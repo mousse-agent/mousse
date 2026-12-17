@@ -68,9 +68,16 @@ export interface BrowserOpenArgs {
   workspaceId?: string
 }
 
+/**
+ * What `browser_tabs` does: the session's tabs (`list`, `new`, `switch`, `close`), or a subagent's use of its parent's
+ * session (`take`, `hand_back`).
+ */
+export type BrowserTabsOperation = 'list' | 'new' | 'switch' | 'close' | 'take' | 'hand_back'
+
 export interface BrowserTabsArgs {
-  sessionId: string
-  operation?: 'list' | 'new' | 'switch' | 'close'
+  /** Every operation names its session, except `take` (default: the parent's newest) and `hand_back` (default: all held). */
+  sessionId?: string
+  operation?: BrowserTabsOperation
   tabId?: string
   url?: string
 }
@@ -152,6 +159,8 @@ export interface BrowserToolOutput {
   readonly handoff?: { requestId: string; state: 'waiting-human'; message?: string }
   /** How the page `browser_open` (or a tab opened on a URL) went: ready, still loading, or failed with its class. */
   readonly navigation?: import('./navigation').BrowserNavigation
+  /** `browser_tabs` `hand_back`: the sessions that went back to the parent thread. */
+  readonly handedBack?: string[]
 }
 
 export interface BrowserToolError {

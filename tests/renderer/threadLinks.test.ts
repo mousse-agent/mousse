@@ -202,11 +202,12 @@ describe('a thread link in a bot\'s message', () => {
   describe('from a bot of another computer', () => {
     const SELF = 'nod_here0000000000000000000000'
     const mouskey = summary(`${DESK}:b2`, { name: 'Mouskey', lives: { node: DESK, name: 'Desk' } })
-    async function showRemote(chat: ReturnType<typeof message>[]) {
+    /** `answer`: what the service says to a call other than the computers' reads (undefined: not answered here). */
+    async function showRemote(chat: ReturnType<typeof message>[], answer?: (method: string, params: unknown) => unknown) {
       const here = { node: SELF, name: 'Laptop', caps: [], keyEpoch: 1, expiresAt: 0, kind: 'computer', self: true, revoked: false, state: 'open' }
-      const request = vi.fn(async (method: string) => method === 'net.status'
+      const request = vi.fn(async (method: string, params: unknown) => answer?.(method, params) ?? (method === 'net.status'
         ? { enabled: true, self: { node: SELF }, keystore: 'unlocked', features: { netBridge: true, netBridgeThreads: true } }
-        : { nodes: [here, { ...here, node: DESK, name: 'Desk', self: false }] })
+        : { nodes: [here, { ...here, node: DESK, name: 'Desk', self: false }] }))
       installPreload(fake, { threads: { select }, platformRequest: { request } })
       useAppStore.setState({ threads: [...useAppStore.getState().threads, { ...thread(`${DESK}:t-plan`, 'Plan the trip'), node: DESK }] })
       fake.bots = [mouskey]
@@ -251,6 +252,40 @@ describe('a thread link in a bot\'s message', () => {
       expect(select).toHaveBeenLastCalledWith('t-fix')
       await click(links()[1]!)
       expect(select).toHaveBeenLastCalledWith(`${THIRD}:t-mini`)
+    })
+
+    it('an older link naming its computer by an id this window doesn’t know opens the thread this window lists with that id', async () => {
+      // How a bot wrote a link to a thread of its own computer before links named computers by their computer id: with
+      // the old networking's id for itself, which this computer, paired on the new networking, names Desk by another id.
+      const OLD = 'nod_3sgqzw1bm3zhskkjv5bza33apt'
+      await showRemote([
+        message(1, { text: `Done.\n\n[CEO 2-page PDF](mousse://thread/${OLD}:t-plan)` }),
+        message(2, { text: `[Old notes](mousse://thread/${OLD}:t-gone)` })
+      ])
+      expect(titled()).toEqual([['CEO 2-page PDF', `mousse://thread/${DESK}:t-plan`], ['Old notes', `mousse://thread/${OLD}:t-gone`]])
+      expect(links()[0]!.dataset.state).toBe('listed')
+      await click(links()[0]!)
+      expect(select).toHaveBeenCalledWith(`${DESK}:t-plan`)
+      // One it lists nowhere can't be placed: it says so plainly, never that a computer is not connected.
+      const unplaced = 'Couldn’t tell which of your computers has this thread. Ask for a new link to it.'
+      expect(said(links()[1]!)).toEqual(['Old notes', unplaced])
+      select.mockClear()
+      await click(links()[1]!)
+      expect(select).not.toHaveBeenCalled()
+      expect(document.body.textContent).toContain(unplaced)
+      expect(document.body.textContent).not.toContain('not connected')
+    })
+
+    it('a link naming a computer by its computer id opens there through this computer’s pairing with it', async () => {
+      // What a bot's thread tools write now: the same link on every device (`cmp_<computer>:<thread>`).
+      const DESK_ID = `cmp_${'d'.repeat(26)}`
+      await showRemote([message(1, { text: `[CEO 2-page PDF](mousse://thread/${DESK_ID}:t-plan)` })], (method, params) =>
+        method === 'refs.openThread' ? ((params as { ref?: string }).ref === `${DESK_ID}:t-plan` ? { threadId: `${DESK}:t-plan` } : { failed: { reason: 'unknown_computer', sentence: 'x' } }) : undefined)
+      await act(async () => {})
+      expect(titled()).toEqual([['CEO 2-page PDF', `mousse://thread/${DESK_ID}:t-plan`]])
+      expect(links()[0]!.dataset.state).toBe('listed')
+      await click(links()[0]!)
+      expect(select).toHaveBeenCalledWith(`${DESK}:t-plan`)
     })
 
     it('a step\'s Open shows the thread on its computer', async () => {

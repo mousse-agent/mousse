@@ -37,7 +37,7 @@ import { useTurnActions } from "./turn-actions";
 import { sentMessageWords } from "../../../lib/composerReply";
 import type { CustomToolRendererProps } from "./types";
 import { ToolRowBase } from "./tools/tool-row-base";
-import { ArrowShrink, CircleCheck, GitFork, History, ThinkingIcon, IconChevronDown, IconChevronRight, IconInfoCircle, IconX, MessageSquare, RefreshCw, Reply, RowSubagent, RowTools, Square } from "../../../lib/icons";
+import { ArrowShrink, CircleCheck, Clock, GitFork, History, ThinkingIcon, IconChevronDown, IconChevronRight, IconInfoCircle, IconX, MessageSquare, RefreshCw, Reply, RowSubagent, RowTools, Square } from "../../../lib/icons";
 import {
   formatResponseTime,
   formatTokens,
@@ -149,6 +149,11 @@ export type MessageListProps = {
   openingTurn?: import("./types").OpeningTurn | null;
   /** When an optimistically starting empty thread began, before the daemon reports a turn state. */
   startingSince?: string;
+  /**
+   * The queued message the daemon took for the turn now starting, until that turn's saved prompt shows: drawn as the
+   * turn's prompt, above its Working row.
+   */
+  openingPrompt?: UIMessage | null;
   /** The thread shown: the folds, rows and groups the person opens stay open for it while the app runs. */
   threadId?: string | null;
   className?: string;
@@ -394,7 +399,16 @@ type WorkClock = { turnId: string; startedAt: number; endedAt: number | null };
  * the same Working header and Starting… progress row that a turn with a prompt shows before its
  * first output arrives. The list's work clock owns the timer and hands it off when the prompt lands.
  */
-function StartingTurnRow({ startedAt }: { startedAt: number | null }) {
+function StartingTurnRow({ startedAt, prompt = null, working = true, CustomUserMessage, userMessageClassName, enableImagePreview }: {
+  startedAt: number | null;
+  /** Its prompt, not saved yet (a queued message the daemon took for this turn): above the Working row, as a turn's. */
+  prompt?: UIMessage | null;
+  /** Its Working row: off while a prompt shows before its run is reported. */
+  working?: boolean;
+  CustomUserMessage: React.ComponentType<React.ComponentProps<typeof UserMessage>>;
+  userMessageClassName?: string;
+  enableImagePreview?: boolean;
+}) {
   const state = useTurnProgressState();
   const resolvedStart = useMemo(() => {
     if (startedAt != null) return startedAt;
@@ -404,13 +418,35 @@ function StartingTurnRow({ startedAt }: { startedAt: number | null }) {
   }, [startedAt, state?.startedAt]);
   return (
     <div data-turn-key={STARTING_TURN_ID} className="relative space-y-2">
-      <div className="group/assistant-turn">
-        <TurnWorkStatus active startedAt={resolvedStart} durationMs={null} />
-        <div data-mousse="assistant-message" className="turn-answer flex flex-col gap-3">
-          <TurnProgressRow messages={EMPTY_UI_MESSAGES} standalone />
+      {prompt && (
+        <div className="group/user-message relative" data-prompt-id={prompt.id}>
+          <CustomUserMessage message={prompt} className={userMessageClassName} enableImagePreview={enableImagePreview} />
+          {/* Where a saved prompt's toolbar goes: the turn keeps its height when that prompt takes this one's place. */}
+          <div aria-hidden className="h-[28px]" />
+          <SendingClock />
         </div>
-      </div>
+      )}
+      {working && (
+        <div className="group/assistant-turn">
+          <TurnWorkStatus active startedAt={resolvedStart} durationMs={null} />
+          <div data-mousse="assistant-message" className="turn-answer flex flex-col gap-3">
+            <TurnProgressRow messages={EMPTY_UI_MESSAGES} standalone />
+          </div>
+        </div>
+      )}
     </div>
+  );
+}
+
+/**
+ * A prompt on its way, not saved yet: a small clock under its bubble's corner, where its time shows on hover, and gone
+ * once the saved prompt takes its place. No words, no motion.
+ */
+function SendingClock() {
+  return (
+    <span className="chat-user-sending" role="img" aria-label="Sending" title="Sending">
+      <Clock size={10} strokeWidth={1.5} />
+    </span>
   );
 }
 
@@ -1526,6 +1562,7 @@ export const MessageList = memo(function MessageList({
   status,
   openingTurn = null,
   startingSince,
+  openingPrompt = null,
   className,
   showCopyToolbar = true,
   lastTurnNotice,
@@ -2676,7 +2713,16 @@ export const MessageList = memo(function MessageList({
               />
             );
           })}
-          {startingShown && <StartingTurnRow startedAt={startingStartedAt} />}
+          {(startingShown || openingPrompt) && (
+            <StartingTurnRow
+              startedAt={startingStartedAt}
+              prompt={openingPrompt}
+              working={startingShown}
+              CustomUserMessage={CustomUserMessage}
+              userMessageClassName={classNames?.userMessage}
+              enableImagePreview={enableImagePreview}
+            />
+          )}
           {!startingShown && turns.length === 0 && syncLine && (
             <div className="turn-answer flex flex-col gap-3">
               <TurnProgressRow messages={EMPTY_UI_MESSAGES} standalone quiet syncing={syncLine} />
@@ -3032,9 +3078,10 @@ const TurnRow = memo(function TurnRow({
           const editPrompt = fromAgent ? undefined : turnActionsForEdit?.editPrompt;
           return (
             <div
-              className="group/user-message"
+              className="group/user-message relative"
               data-prompt-id={turn.userMsg.id}
             >
+              {turn.userMsg.id.startsWith("optimistic:") && editingPromptId !== turn.userMsg.id && <SendingClock />}
               {editingPromptId === turn.userMsg.id && promptTurnId && editPrompt ? (
                 <PromptEditor
                   initial={text}

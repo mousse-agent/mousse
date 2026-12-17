@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import {
   ACCESS_PRESETS,
   accessPreset,
@@ -146,7 +146,8 @@ export function AllowPrompt({
   fields: held,
   onFields,
   question,
-  onBlock
+  onBlock,
+  children
 }: {
   approval: Pick<NetEngineApproval, 'name'> & { device?: string }
   busy: boolean
@@ -162,6 +163,8 @@ export function AllowPrompt({
   question?: string
   /** Block: it is refused here for good, until unblocked on its row (a phone on the Plus account). */
   onBlock?: () => void
+  /** Under the level, above the answers (a phone on the Plus account: "Also allow on"). */
+  children?: ReactNode
 }) {
   const [own, setOwn] = useState<AccessPresetFields>(defaultLevel)
   const fields = held ?? own
@@ -177,6 +180,7 @@ export function AllowPrompt({
       )}
       {line && <p className="settings-muted">{line}</p>}
       <LevelPicker fields={fields} onChange={setFields} busy={busy} />
+      {children}
       <div className="devices-dialog-actions">
         {onBlock && (
           <button

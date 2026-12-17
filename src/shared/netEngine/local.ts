@@ -75,6 +75,8 @@ export const NET_ENGINE_LOCAL_METHODS = [
   'netEngine.account.setLevel',
   // Unblock on a blocked phone's row: it waits for Allow again
   'netEngine.account.unblock',
+  // "Accept phone approvals from your other computers" (account trust §16), on or off
+  'netEngine.account.acceptShared',
   // This computer's network key was replaced: Dismiss on its one notice
   'netEngine.keyNotice.dismiss',
   // Pair with IP, joiner side (pair-with-IP design §4): an address and a code typed here, its Cancel, and the
@@ -608,7 +610,13 @@ export const ENGINE_FEATURES = [
   // Why a relayed path stays relayed (`path.direct`), and a connection's round trip (`conn.rtt {conn}` → `{ms}`).
   'direct-status',
   // Account trust: client apps on this computer's Mousse Plus account (`account.status`, `account.devices`).
-  'account-access'
+  'account-access',
+  // One Allow for chosen computers (account trust §16): `approval.answer {computers}`, `account.devices` labels,
+  // `account.label`, `account.accept_shared`, and `approval.ended {by}` for a phone another computer allowed.
+  'account-shared-allow',
+  // Plus Space passes for hosted Groups (`plus.spaces` routes `resolve` and `issuers`, issue #3287 D3).
+  'plus-spaces-resolve',
+  'plus-spaces-issuers'
 ] as const
 export type EngineFeature = (typeof ENGINE_FEATURES)[number]
 
@@ -774,6 +782,40 @@ export interface NetEngineAccount {
    * each). Absent when the helper does not say (an older helper, or account access off).
    */
   autoAllow?: string | null
+  /**
+   * The account's other computers, for "Also allow on" on a phone's card (account trust §16). Only while the helper
+   * has `account-shared-allow` and the list names one.
+   */
+  computers?: NetEngineAccountComputer[]
+  /** "Accept phone approvals from your other computers": absent while the helper does not say (an older helper). */
+  acceptShared?: boolean
+  /** Notices about phones a window shows once (`netEngine.accountPhoneNotice.claim` with the notice's id). */
+  notices?: NetEngineAccountNotice[]
+}
+
+/** Another computer on this computer's Mousse ID account (`account.devices`, kind `computer`). */
+export interface NetEngineAccountComputer {
+  /** Its membership (hex): what `approval.answer`'s `computers` names. */
+  endpoint: string
+  /** The name it gave itself (`account.label`), else its platform's (`Mac`, `Windows PC`, `Linux computer`). */
+  name: string
+  /** Its short device id. */
+  device: string
+}
+
+/**
+ * Something about a phone that happened away from its card: `allowed_by`, another computer of the account allowed it
+ * here (`by` names that computer when it set a name); `shared_failed`, an Allow here could not reach the computers
+ * ticked under "Also allow on", so they still ask.
+ */
+export interface NetEngineAccountNotice {
+  /** `allowed-<request>` or `shared-<request>`. */
+  id: string
+  kind: 'allowed_by' | 'shared_failed'
+  /** The phone's name. */
+  name: string
+  by?: string
+  at: number
 }
 
 /**

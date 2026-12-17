@@ -9,7 +9,7 @@ import { useAppStore } from '../../stores/appStore'
 import { BrowserPreview } from './BrowserPreview'
 import { useComputer, useComputers } from '../../lib/computers'
 import { useShallow } from 'zustand/react/shallow'
-import { WatchedBrowserPane, watchedBrowserStatus, type WatchedBrowserFullScreen, type WatchedBrowserHolding } from './WatchedBrowserPane'
+import { WatchedBrowserPane, useWatchedTakeOver, watchedBrowserStatus, type WatchedBrowserFullScreen, type WatchedBrowserHolding } from './WatchedBrowserPane'
 import './threadBrowser.css'
 
 /**
@@ -389,8 +389,10 @@ function useComposerTop(area: RefObject<HTMLElement | null>, composer: RefObject
 /**
  * The agent's browser as a small live picture over the thread's transcript, above the composer, while the agent has one
  * open and the Browser panel does not show it: on this computer or the thread's own. Expand opens it in the Browser
- * panel, where the person can use it; the preview itself is view-only. The page's icon is asked for only when the
- * thread runs here (another computer's page may be one only it reaches).
+ * panel, where the person can use it; the preview's page is view-only, and its take-over toggle takes the browser from
+ * the agent and hands it back. While it shows it counts as a view of the browser: a hold taken from it goes back once
+ * it leaves the screen. The page's icon is asked for only when the thread runs here (another computer's page may be
+ * one only it reaches).
  */
 export function ThreadBrowserPreview({ threadId, remote, area, composer }: {
   threadId: string
@@ -424,11 +426,16 @@ export function ThreadBrowserPreview({ threadId, remote, area, composer }: {
   const live = useThreadBrowserStore((state) => state.views[threadId])
   const status = eligible && live?.frame?.data && stream?.live ? watchedBrowserStatus(live, stream, 'The agent', Date.now()) : undefined
   const bottom = useComposerTop(area, composer)
+  const { toggle } = useWatchedTakeOver(threadBrowserKit, threadId, live)
+  // On screen with its toggle, the preview is a view of the browser: a hold taken here goes back when it leaves.
+  const toggleShown = Boolean(status?.live) && !dismissed
+  useEffect(() => toggleShown ? useThreadBrowserStore.getState().viewShown(threadId) : undefined, [toggleShown, threadId])
   if (!view?.open || panelShown) return null
   return <div className="thread-browser-preview-area" style={{ bottom }}>
     <BrowserPreview view={live} label="The agent's browser" title={live?.tab?.title || page?.hostname || ''}
       {...(page && !remote ? { favicon: page.origin } : {})}
       status={status} dismissed={eligible && dismissed} positionKey={PREVIEW_POSITION_KEY}
+      {...(toggle ? { takeOver: { ...toggle, user: 'the agent' } } : {})}
       onExpand={() => {
         useThreadBrowserStore.getState().openPane(threadId)
         // A host that lists its pages has them as tabs of the panel's strip: the Browser view opens on them, and no

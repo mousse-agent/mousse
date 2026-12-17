@@ -131,16 +131,22 @@ export async function dispatchBrowserTool(input: {
     }
   }
 
-  try {
-    // A thread agent at the window waits here for a tab of its thread; nothing asks the person.
-    await input.port.requestAccess?.(input.binding.execution, input.signal)
-  } catch (error) {
-    return { text: formatBrowserError(error, 'Browser access request failed.'), isError: true, dispatched: false }
+  // A subagent's call on its parent's session goes to that session: it needs no tab of its own.
+  let borrowed: BrowserToolContext['target']
+  try { borrowed = input.port.borrowedTarget?.(input.binding.execution, input.name, args) }
+  catch (error) { return { text: formatBrowserError(error, 'Failed to resolve the host browser target.'), isError: true, dispatched: false } }
+  if (!borrowed) {
+    try {
+      // A thread agent at the window waits here for a tab of its thread; nothing asks the person.
+      await input.port.requestAccess?.(input.binding.execution, input.signal)
+    } catch (error) {
+      return { text: formatBrowserError(error, 'Browser access request failed.'), isError: true, dispatched: false }
+    }
   }
   if (input.name === 'browser_screenshot' && !input.binding.vision) {
     return { text: 'This model does not support image input. Use browser_observe or browser_find instead.', isError: true, dispatched: false }
   }
-  const resolved = resolveTrustedBrowserTarget(input.port, input.binding.execution)
+  const resolved = borrowed ? { target: borrowed } : resolveTrustedBrowserTarget(input.port, input.binding.execution)
   if (resolved.error) return { text: resolved.error, isError: true, dispatched: false }
 
   const context: BrowserToolContext = {
@@ -188,19 +194,19 @@ export async function dispatchBrowserTool(input: {
     }
     return result
   } catch (error) {
-    // A page that failed in its class: a bot hears what to do next in its owner's terms.
+    // A navigation that opened no page, in its class: a bot hears it as a plain fact.
     const problem = (error as { details?: { problem?: BrowserProblem } } | undefined)?.details?.problem
     const text = problem && reader === 'bot' && BROWSER_PROBLEM_CODES[problem.kind]
-      ? `${BROWSER_PROBLEM_CODES[problem.kind]}: ${browserProblemForAgent(problem, reader)}`
+      ? `${BROWSER_PROBLEM_CODES[problem.kind]}: ${browserProblemForAgent(problem)}`
       : formatBrowserError(error, 'Browser tool dispatch failed.')
     return { text, isError: true, dispatched: true }
   }
 }
 
 /**
- * How a page went, for the model: its state; for a failure, its class and what to do next; for a
- * page that opened, what it shows that the model may deal with (never an order to stop); a download
- * it started instead, or the address the tab really ended on. Still loading is no failure.
+ * How a page went, for the model, as facts: its state; for a failure, its class; for a page that
+ * opened, what it shows; a download it started instead, or the address the tab really ended on.
+ * Still loading is no failure.
  */
 function navigationForModel(navigation: BrowserNavigation | undefined, reader: BrowserNoteReader): Record<string, unknown> | undefined {
   if (!navigation) return undefined
@@ -216,7 +222,7 @@ function navigationForModel(navigation: BrowserNavigation | undefined, reader: B
     ...(navigation.download ? { download: navigation.download.name } : {}),
     ...(navigation.notes?.length ? { shows: navigation.notes.map((note) => note.kind === 'http-status' ? `http-${note.status}` : note.kind) } : {}),
     ...(notes.length ? { note: notes.join(' ') } : {}),
-    ...(navigation.problem ? { problem: BROWSER_PROBLEM_CODES[navigation.problem.kind], ...(navigation.problem.reason ? { reason: navigation.problem.reason } : {}), next: browserProblemForAgent(navigation.problem, reader) } : {})
+    ...(navigation.problem ? { problem: BROWSER_PROBLEM_CODES[navigation.problem.kind], ...(navigation.problem.reason ? { reason: navigation.problem.reason } : {}), detail: browserProblemForAgent(navigation.problem) } : {})
   }
 }
 
@@ -260,7 +266,8 @@ export function formatBrowserToolOutput(output: BrowserToolOutput, reader: Brows
       byteLength: artifact.byteLength,
       displayName: artifact.displayName
     })),
-    handoff: output.handoff
+    handoff: output.handoff,
+    handedBack: output.handedBack
   }
   return {
     text: boundJson(payload),

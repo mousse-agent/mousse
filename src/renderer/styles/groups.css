@@ -344,3 +344,9 @@
   max-width: 100%;
   height: auto;
 }
+
+/* Join requests waiting for an owner or admin: a quiet count on the Group row, two buttons on each request. */
+.group-requests-count { display: inline-flex; align-items: center; gap: 2px; color: var(--text-secondary); }
+.group-request-actions { display: inline-flex; gap: 4px; }
+.group-request-approve { color: var(--accent); }
+.group-request-code { white-space: nowrap; font-variant-numeric: tabular-nums; }

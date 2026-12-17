@@ -7,7 +7,7 @@ import type { BotSummary } from '../../../shared/bots/personal/chat'
 import { BOT_BROWSER_PREVIEW_WATCH, type BotBrowserView } from '../../../shared/bots/personal/browser'
 import { botBrowserKit, useBotBrowserStore, useBotBrowserStream, useBotBrowserWatch, type BotBrowserStream } from '../../stores/botBrowserStore'
 import { BrowserPreview } from '../browser/BrowserPreview'
-import { WatchedBrowserPane, sinceText, watchedBrowserStatus, type WatchedBrowserFullScreen, type WatchedBrowserStatus } from '../browser/WatchedBrowserPane'
+import { WatchedBrowserPane, sinceText, useWatchedTakeOver, watchedBrowserStatus, type WatchedBrowserFullScreen, type WatchedBrowserStatus } from '../browser/WatchedBrowserPane'
 import { botSetupBlock } from './botSetup'
 import './botBrowser.css'
 
@@ -183,11 +183,18 @@ function WatchedBotPreview({ bot, anchor }: {
   useBotBrowserWatch(bot.id, anchor, eligible && !dismissed ? BOT_BROWSER_PREVIEW_WATCH : undefined)
   const stream = useBotBrowserStream(bot.id)
   const status = eligible && view.frame?.data && stream?.live ? browserStatus(view, stream, bot.name, Date.now()) : undefined
+  // The take-over toggle, as in the side panel: none where this computer can only watch the bot's browser. On screen
+  // with it, the preview is a view of the browser: a hold taken here goes back when it leaves.
+  const blocked = botSetupBlock(bot)
+  const { toggle } = useWatchedTakeOver(botBrowserKit, bot.id, view, blocked)
+  const toggleShown = Boolean(status?.live) && !dismissed && toggle !== undefined
+  useEffect(() => toggleShown ? useBotBrowserStore.getState().viewShown(bot.id) : undefined, [toggleShown, bot.id])
   // Kept mounted while ineligible, so a page change keeps its last shape. Another computer's bot browses there:
   // this computer never asks that page for its icon.
   return <BrowserPreview view={view} label={`${bot.name}'s browser`} title={view?.tab?.title || page?.hostname || ''}
     {...(page && !bot.lives ? { favicon: page.origin } : {})}
     status={status} dismissed={Boolean(eligible && dismissed)} positionKey={POSITION_KEY}
+    {...(toggle ? { takeOver: { ...toggle, user: bot.name } } : {})}
     onExpand={() => useBotBrowserStore.getState().openPane(bot.id)}
     // Dismissing only hides the preview on this desktop: the page stays open, in the side panel's tab and for the bot.
     // Closing a page is the tab's Close alone.
@@ -198,7 +205,8 @@ function WatchedBotPreview({ bot, anchor }: {
 /**
  * The bot's browser in its side panel (the general `WatchedBrowserPane`), or full screen over the centre pane. The
  * owner watches; using the page takes it for this window (the bot's actions wait), and everything they do then reaches
- * the page in order, each input answered. It goes back when they message the bot, close the view, or press Give back.
+ * the page in order, each input answered. It goes back when they message the bot, close the view, or hand it back with
+ * the take-over toggle in its bar.
  * A closed browser can be opened again here, under the owner's control.
  */
 export function BotBrowserPane({ bot, view, fullScreen }: { bot: BotSummary; view: BotBrowserView; fullScreen?: WatchedBrowserFullScreen }) {
