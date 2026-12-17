@@ -565,6 +565,32 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   const selectionThreadModel = createsThread && !remoteNode
     ? (pickedModel ?? rememberedOffered ?? lastPickOffered)
     : activeThreadModelOverride ?? (ownEmptyThread ? lastPickOffered : undefined)
+  // The local empty thread behind a draft for that computer is not the chat; a thread already made there is.
+  const remoteThreadModel = activeThread && (activeThread.node ?? undefined) === remoteNode ? activeThreadModelOverride : undefined
+  // A chat that runs on another computer: its own model, else one last picked for that computer (or anywhere) while
+  // that computer offers it; without either it shows that computer's default.
+  const remoteOwnModel = remoteNode ? pickedModel ?? remoteThreadModel ?? remoteProjectModel ?? (remoteDraft ? lastPickOffered : undefined) : undefined
+  // The picker is one per window, not one per thread. The chat opened shows its own model in the render that opens
+  // it, as does a chat whose own model changes; settings or that computer's models, read after, only refine a default.
+  // Waiting for that read left the model of the chat shown before on screen for as long as the read took (right after
+  // a start, until every provider's first check is done), or until the next read when it failed.
+  const ownModel = remoteNode ? remoteOwnModel : selectionThreadModel?.model ? selectionThreadModel : undefined
+  const openedChat = activeThreadId ?? '__blank__'
+  const ownModelKey = ownModel ? selectionKey({ instanceId: ownModel.instanceId, llmProvider: ownModel.llmProvider, pickerId: pickerModelId(ownModel) }) : ''
+  const [shownChat, setShownChat] = useState({ chat: openedChat, own: ownModelKey })
+  if (shownChat.chat !== openedChat || shownChat.own !== ownModelKey) {
+    const opened = shownChat.chat !== openedChat
+    setShownChat({ chat: openedChat, own: ownModelKey })
+    // Without its own model: the default already read for where it runs, else none until it is read.
+    const shown = ownModel ?? (remoteNode
+      ? remoteOptions.loaded ? remoteComposerSelection(undefined, remoteOptions.defaultModel, providers) : undefined
+      : profileDefault && composerSelection({ threadModel: undefined, profileDefault, providers }))
+    if (shown || opened) {
+      setSelectedLlmProvider(shown?.llmProvider ?? '')
+      setSelectedInstanceId(shown?.instanceId)
+      setSelectedModelId(shown ? pickerModelId(shown) : '')
+    }
+  }
   // With no thread model and no default the picker offers, the composer starts on the first ready
   // provider's model, and a send stamps it on the thread.
   const autoModel = useMemo(
@@ -1086,12 +1112,11 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     // Rejection is still surfaced by the await below; this only avoids an
     // unhandled rejection when the settings requests fail first.
     skillsRequest.catch(() => undefined)
-    // Show the model as soon as settings/options arrive; skill discovery is slower.
-    const [settings, options] = await Promise.all([
-      window.mousse.settings.get(),
-      window.mousse.settings.getOptions()
-    ])
-    setCatalog((current) => keepCatalog(current, options.llmProviders))
+    // Show the model as soon as settings arrive: the model list can take much longer (right after a start it waits for
+    // every provider's first check), and skill discovery longer still. The list is kept when it answers.
+    const optionsRequest = window.mousse.settings.getOptions()
+    optionsRequest.catch(() => undefined)
+    const settings = await window.mousse.settings.get()
     setReadDefaultMode({ profileId, mode: normalizePermissionMode(settings.permissions?.defaultMode) })
     const compaction = normalizeContextSettings(settings.context)
     setContextCompactionSetting((current) =>
@@ -1119,6 +1144,8 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       }
     }
 
+    const options = await optionsRequest
+    setCatalog((current) => keepCatalog(current, options.llmProviders))
     const skillsSnapshot = await skillsRequest
     const enabled = new Set(settings.integrations.skills.enabledSkills)
     setLocalSkills(
@@ -1159,12 +1186,9 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     wasRemoteRef.current = false
     void refreshSelectionRef.current()
   }, [remoteNode])
-  // The local empty thread behind a draft for that computer is not the chat; a thread already made there is.
-  const remoteThreadModel = activeThread && (activeThread.node ?? undefined) === remoteNode ? activeThreadModelOverride : undefined
   useEffect(() => {
     if (!remoteNode || !remoteOptions.loaded) return
-    // A model last picked for that computer (or anywhere) only while that computer offers it; else its default.
-    const own = pickedModel ?? remoteThreadModel ?? remoteProjectModel ?? (remoteDraft ? lastPickOffered : undefined)
+    const own = remoteOwnModel
     const pick = remoteComposerSelection(own, remoteDefaultRef.current, providersRef.current)
     const context = `${remoteNode}\u0000${remoteDraft}\u0000${own ? JSON.stringify(own) : ''}`
     const applied = remoteAppliedRef.current
@@ -1176,7 +1200,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       context,
       shown: pick ? selectionKey({ instanceId: pick.instanceId, llmProvider: pick.llmProvider, pickerId: pickerModelId(pick) }) : selectionKey({ llmProvider: '', pickerId: '' })
     }
-  }, [remoteNode, remoteDraft, remoteOptions.loaded, remoteDefaultKey, remoteThreadModel, remoteProjectModel, pickedModel, lastPickOffered, providers])
+  }, [remoteNode, remoteDraft, remoteOptions.loaded, remoteDefaultKey, remoteOwnModel, providers])
 
   useEffect(() => {
     // A read that fails changes nothing shown; one that leaves the profile's default unread is tried again (below).

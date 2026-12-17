@@ -6,8 +6,9 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
-- A message you send no longer gets stuck showing "Sending…". A small clock shows by its time until it is sent, and a message that can't be sent says "Not sent" with Retry.
-- Your message now always shows above the agent's Thinking row when a queued message starts its turn.
+- Opening a thread shows its own model in the model picker at once, not the model of the thread you had open before.
+- Sent messages no longer get stuck on "Sending…": a small clock shows until sent, or "Not sent" with Retry.
+- Your message now shows above the agent's Thinking row when a queued message starts its turn.
 - A phone on your Mousse ID account can be allowed on your other computers too, from one Allow.
 - Turning Networking back on works again on a computer that joined another computer's network, instead of showing "Couldn't start" and no devices.
 - Agents can now search inside any folder by its full path, and run commands like `git log --format` or `npm run format`. Searches of a whole disk and disk formatting are still refused.
