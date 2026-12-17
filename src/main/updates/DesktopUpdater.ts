@@ -124,6 +124,8 @@ export class DesktopUpdater {
     if (install) {
       // Still on the version the installer was meant to replace: the update did not apply.
       if (install.from === options.currentVersion && install.to !== options.currentVersion) notAppliedVersion = install.to
+      // A stable build installed from the nightly channel keeps following nightlies, once it is running.
+      if (install.fromNightly && install.to === options.currentVersion) kept.stableFromNightly = options.currentVersion
       options.store.write(kept)
     }
     this.state = {
@@ -290,9 +292,8 @@ export class DesktopUpdater {
     this.installRelease = release
     this.update({ phase: 'installing' }, ['error', 'notAppliedVersion'])
     const record = this.options.store.read()
-    // A stable build installed from the nightly channel keeps following nightlies.
-    const fromNightly = this.state.channel === 'nightly' && channelForVersion(target) === 'stable' ? { stableFromNightly: target } : {}
-    this.options.store.write({ ...record, ...fromNightly, install: { from: this.state.currentVersion, to: target, at: this.now() } })
+    const fromNightly = this.state.channel === 'nightly' && channelForVersion(target) === 'stable' ? { fromNightly: true as const } : {}
+    this.options.store.write({ ...record, install: { from: this.state.currentVersion, to: target, at: this.now(), ...fromNightly } })
     try {
       const backend = await this.loadBackend()
       await this.options.prepareInstall()
@@ -393,29 +394,30 @@ export class DesktopUpdater {
       this.useFeed(backend, 'stable')
       return backend.checkForUpdates()
     }
-    // A feed with nothing to update to counts as no update; both feeds empty is reported as such.
-    let empty: unknown = null
-    const check = async (feed: UpdateChannel): Promise<CheckResult> => {
+    const check = async (feed: UpdateChannel): Promise<{ result?: CheckResult; error?: unknown }> => {
       this.useFeed(backend, feed)
       try {
-        return await backend.checkForUpdates()
+        return { result: await backend.checkForUpdates() }
       } catch (error) {
-        if (!isNothingToUpdate(error)) throw error
-        empty = error
-        return null
+        return { error }
       }
     }
+    const offerOf = (outcome: { result?: CheckResult }) => (outcome.result?.isUpdateAvailable ? outcome.result : null)
+    // Stable releases are extra for a nightly build: a failed stable check never blocks the nightly one. That also
+    // covers a repository without a stable release, which electron-updater reports as an unreadable feed.
     const stable = await check('stable')
     const nightly = await check('nightly')
-    const stableOffer = stable?.isUpdateAvailable ? stable : null
-    const nightlyOffer = nightly?.isUpdateAvailable ? nightly : null
+    const stableOffer = offerOf(stable)
+    const nightlyOffer = offerOf(nightly)
+    // The backend downloads what its last check that offered an update found, so the result returned must be that one.
     if (stableOffer && nightlyOffer && compareVersions(stableOffer.updateInfo.version, nightlyOffer.updateInfo.version) === 1) {
-      // The backend downloads what its last check offered, which was the nightly: check stable again.
-      return check('stable')
+      // The nightly check came last: check stable again. If that finds nothing now, the backend still holds the nightly.
+      return offerOf(await check('stable')) ?? nightlyOffer
     }
-    if (stableOffer || nightlyOffer) return nightlyOffer ?? stableOffer
-    if (!stable && !nightly && empty) throw empty
-    return nightly ?? stable
+    // A failed nightly check after a stable offer leaves the backend holding the stable offer.
+    if (nightlyOffer ?? stableOffer) return nightlyOffer ?? stableOffer
+    if ('error' in nightly) throw nightly.error
+    return nightly.result ?? null
   }
 
   private onProgress(percent: number): void {

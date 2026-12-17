@@ -38,9 +38,12 @@ class FakeBackend implements UpdaterBackend {
   /**
    * When set, checks answer from these releases (hand-authored after electron-updater 6.8.9's GitHub provider): the
    * stable feed has the newest stable release, the nightly feed (channel 'nightly' with prereleases) the newest
-   * nightly only. A check that offers an update becomes what a download fetches; one that offers none leaves it.
+   * nightly only. A check that offers an update becomes what a download fetches; one that offers none, or fails,
+   * leaves it. A feed set to an error fails with it.
    */
-  releases: { stable?: string; nightly?: string } | undefined
+  releases: { stable?: string | Error; nightly?: string | Error } | undefined
+  /** Runs before each check, to change the releases between the checks of one update check. */
+  beforeCheck: (() => void) | undefined
   currentVersion = ''
   held: string | undefined
   downloaded: Array<string | undefined> = []
@@ -48,8 +51,10 @@ class FakeBackend implements UpdaterBackend {
 
   async checkForUpdates() {
     this.checks += 1
+    this.beforeCheck?.()
     if (this.releases) {
       const version = this.releases[this.channel === 'nightly' && this.allowPrerelease ? 'nightly' : 'stable']
+      if (version instanceof Error) throw version
       if (!version) throw Object.assign(new Error('No published versions on GitHub'), { code: 'ERR_UPDATER_NO_PUBLISHED_VERSIONS' })
       const isUpdateAvailable = compareVersions(version, this.currentVersion) === 1
       if (isUpdateAvailable) this.held = version
@@ -146,9 +151,9 @@ describe('DesktopUpdater', () => {
     await vi.advanceTimersByTimeAsync(FIRST_CHECK_DELAY_MS)
     expect(updater.getState().phase).toBe('idle')
     await vi.advanceTimersByTimeAsync(5 * 60_000)
-    expect(backend.checks).toBe(2)
+    expect(backend.checks).toBe(4)
     await vi.advanceTimersByTimeAsync(5 * 60_000)
-    expect(backend.checks).toBe(2)
+    expect(backend.checks).toBe(4)
     await updater.check(true)
     expect(updater.getState()).toMatchObject({ phase: 'error', error: { message: 'net::ERR_INTERNET_DISCONNECTED', during: 'check' } })
     updater.dispose()
@@ -474,6 +479,83 @@ describe('DesktopUpdater', () => {
     other.updater.dispose()
   })
 
+  it('a nightly is offered nightlies when the repository has no stable release yet', async () => {
+    const { backend, updater } = setup({ version: '0.2.1-nightly.20261216.310' })
+    // What electron-updater 6.8.9 reports when /releases/latest answers 404.
+    const noStable = Object.assign(
+      new Error('Cannot parse releases feed: Error: Unable to find latest version on GitHub (https://github.com/mousse-agent/mousse/releases/latest), please ensure a production release exists: HttpError: 404'),
+      { code: 'ERR_UPDATER_INVALID_RELEASE_FEED' }
+    )
+    backend.releases = { stable: noStable, nightly: '0.2.1-nightly.20261216.312' }
+    await updater.check(true)
+    expect(updater.getState()).toMatchObject({ phase: 'available', availableVersion: '0.2.1-nightly.20261216.312' })
+    backend.releases = { stable: noStable, nightly: '0.2.1-nightly.20261216.310' }
+    await updater.check(true)
+    expect(updater.getState()).toMatchObject({ phase: 'up-to-date' })
+    updater.dispose()
+  })
+
+  it('offers and downloads the stable release when the nightly check fails after it', async () => {
+    const { backend, updater } = setup({ version: '0.2.1-nightly.20261216.310' })
+    backend.releases = { nightly: '0.2.1-nightly.20261216.312' }
+    await updater.check(true)
+    expect(updater.getState()).toMatchObject({ phase: 'available', availableVersion: '0.2.1-nightly.20261216.312' })
+    backend.releases = { stable: '0.3.0', nightly: new Error('net::ERR_INTERNET_DISCONNECTED') }
+    await updater.check(true)
+    expect(updater.getState()).toMatchObject({ phase: 'available', availableVersion: '0.3.0' })
+    await updater.download()
+    expect(backend.downloaded).toEqual(['0.3.0'])
+    updater.dispose()
+  })
+
+  it('reports a failed nightly check when stable offers nothing', async () => {
+    const { backend, updater } = setup({ version: '0.2.1-nightly.20261216.310' })
+    backend.releases = { stable: '0.2.0', nightly: new Error('net::ERR_INTERNET_DISCONNECTED') }
+    await updater.check(true)
+    expect(updater.getState()).toMatchObject({ phase: 'error', error: { message: 'net::ERR_INTERNET_DISCONNECTED', during: 'check' } })
+    updater.dispose()
+  })
+
+  it.each([
+    ['finds nothing', undefined],
+    ['fails', new Error('net::ERR_INTERNET_DISCONNECTED')]
+  ])('keeps the nightly offer when stable won but its second check %s', async (_case, second) => {
+    const { backend, updater } = setup({ version: '0.2.1-nightly.20261216.310' })
+    backend.releases = { stable: '0.3.0', nightly: '0.2.1-nightly.20261216.312' }
+    backend.beforeCheck = () => {
+      if (backend.checks === 3) backend.releases = { ...(second ? { stable: second } : {}), nightly: '0.2.1-nightly.20261216.312' }
+    }
+    await updater.check(true)
+    expect(backend.checks).toBe(3)
+    expect(updater.getState()).toMatchObject({ phase: 'available', availableVersion: '0.2.1-nightly.20261216.312' })
+    await updater.download()
+    expect(backend.downloaded).toEqual(['0.2.1-nightly.20261216.312'])
+    updater.dispose()
+  })
+
+  it.each([
+    ['preparing the install fails', async () => { throw new Error('busy') }, false],
+    ['the installer starts but the update does not apply', undefined, true]
+  ])('a stable build following nightlies keeps following them when %s', async (_case, prepareInstall, started) => {
+    const store = memoryStore({ stableFromNightly: '0.3.0' })
+    const first = setup({ version: '0.3.0', store, ...(prepareInstall ? { prepareInstall } : {}) })
+    expect(first.updater.getState().channel).toBe('nightly')
+    first.backend.releases = { stable: '0.3.1', nightly: '0.3.1-nightly.20261217.311' }
+    await first.updater.check(true)
+    expect(first.updater.getState().availableVersion).toBe('0.3.1')
+    await first.updater.download()
+    await first.updater.install()
+    expect(first.backend.installs).toHaveLength(started ? 1 : 0)
+    expect(store.record.stableFromNightly).toBe('0.3.0')
+    first.updater.dispose()
+
+    // The next launch still runs 0.3.0.
+    const second = setup({ version: '0.3.0', store })
+    expect(second.updater.getState()).toMatchObject({ channel: 'nightly', ...(started ? { notAppliedVersion: '0.3.1' } : {}) })
+    expect(store.record).toEqual({ stableFromNightly: '0.3.0' })
+    second.updater.dispose()
+  })
+
   it('does nothing when disabled', async () => {
     const { backend, updater } = setup({ disabledReason: 'Updates on macOS need a signed build.' })
     updater.start()
@@ -496,8 +578,8 @@ describe('updaterRecordFile', () => {
     const path = join(directory, 'nested', 'updates.json')
     const store = updaterRecordFile(path)
     expect(store.read()).toEqual({})
-    store.write({ channel: 'nightly', stableFromNightly: '0.3.0', install: { from: 'a', to: 'b', at: 2 } })
-    expect(store.read()).toEqual({ channel: 'nightly', stableFromNightly: '0.3.0', install: { from: 'a', to: 'b', at: 2 } })
+    store.write({ channel: 'nightly', stableFromNightly: '0.3.0', install: { from: 'a', to: 'b', at: 2, fromNightly: true } })
+    expect(store.read()).toEqual({ channel: 'nightly', stableFromNightly: '0.3.0', install: { from: 'a', to: 'b', at: 2, fromNightly: true } })
     writeFileSync(path, '{"channel":"beta","install":{"from":1}}')
     expect(store.read()).toEqual({})
     writeFileSync(path, 'not json')
