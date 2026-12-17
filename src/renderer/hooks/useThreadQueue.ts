@@ -716,16 +716,19 @@ export function useThreadQueue({ threadId, sidePanel = false, optimisticItems = 
   const fetchedImages = useSyncExternalStore(subscribeQueuedImages, queuedImagesVersion)
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const shownWithImages = useMemo(() => (threadId ? withQueuedImageBytes(threadId, shown) : shown), [threadId, shown, fetchedImages])
+  // The message taken for its turn shows its pictures in the transcript as it did in the queue.
+  const opening = useMemo(() => (startingShown && threadId ? withQueuedImageBytes(threadId, [startingShown])[0] ?? startingShown : startingShown), [threadId, startingShown, fetchedImages])
+  const withOpening = useMemo(() => (startingShown ? [startingShown, ...shown] : shown), [startingShown, shown])
   useEffect(() => {
-    showQueuedImagesOf(threadId, shown)
-    if (threadId) void hydrateQueuedImages(threadId, shown)
-  }, [threadId, shown])
+    showQueuedImagesOf(threadId, withOpening)
+    if (threadId) void hydrateQueuedImages(threadId, withOpening)
+  }, [threadId, withOpening])
   useEffect(() => () => showQueuedImagesOf(null, []), [])
   // The message on its way into its turn takes no change.
   const busy = useMemo(() => (startingShown ? { ...busyIds, [startingShown.id]: true } : busyIds), [busyIds, startingShown])
 
   return useMemo(
-    () => ({ threadId, items: shownWithImages, opening: startingShown, busyIds: busy, error, clearError, notice, clearNotice, draftMoved, dismissDraftMoved, editDraft, startEdit, updateEdit, closeEdit, hold, steer, beginComposerSteer, endComposerSteer, steersOnTheWay, sendingNext: next, remove, reorder, edit }),
-    [threadId, shownWithImages, startingShown, busy, error, clearError, notice, clearNotice, draftMoved, dismissDraftMoved, editDraft, startEdit, updateEdit, closeEdit, hold, steer, beginComposerSteer, endComposerSteer, steersOnTheWay, next, remove, reorder, edit]
+    () => ({ threadId, items: shownWithImages, opening, busyIds: busy, error, clearError, notice, clearNotice, draftMoved, dismissDraftMoved, editDraft, startEdit, updateEdit, closeEdit, hold, steer, beginComposerSteer, endComposerSteer, steersOnTheWay, sendingNext: next, remove, reorder, edit }),
+    [threadId, shownWithImages, opening, busy, error, clearError, notice, clearNotice, draftMoved, dismissDraftMoved, editDraft, startEdit, updateEdit, closeEdit, hold, steer, beginComposerSteer, endComposerSteer, steersOnTheWay, next, remove, reorder, edit]
   )
 }

@@ -126,3 +126,101 @@ describe('a bot chat send whose answer is lost', () => {
     expect(useBotsStore.getState().error).toContain('moving')
   })
 })
+
+describe('sending again with the same request id', () => {
+  it('waits for the first attempt while another computer answers the second as not known yet, and the first answer ends it', async () => {
+    vi.useFakeTimers()
+    const fake = await openChat()
+    let first: ((row: BotChatMessage) => void) | undefined
+    vi.mocked(fake.client.send).mockImplementation((botId, text, clientRequestId) => {
+      fake.calls.push(['send', botId, text, clientRequestId])
+      // A bot of another computer: the first attempt is slow; that computer answers any other with the same id as
+      // not known yet, while the first still runs.
+      return fake.calls.filter(([name]) => name === 'send').length === 1
+        ? new Promise<BotChatMessage>((resolve) => { first = resolve })
+        : Promise.reject(Object.assign(new Error('The outcome is not known yet.'), { code: 'outcome_uncertain' }))
+    })
+    useBotsStore.getState().setDraft('loki', 'slow one')
+    void useBotsStore.getState().send('loki')
+    await vi.advanceTimersByTimeAsync(BOT_SEND_ATTEMPT_MS + 1_000)
+    const [bubble] = pendingOf()
+    expect(bubble).toBeDefined()
+    expect(useBotsStore.getState().unsent[bubble!.id]).toBeUndefined()
+
+    const key = fake.calls.find(([name]) => name === 'send')![3] as string
+    first!(message(970, { id: 'srv-970', author: 'owner', text: 'slow one', clientRequestId: key }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(pendingOf()).toEqual([])
+    expect(ownerRows().map((row) => row.id)).toEqual(['srv-970'])
+  })
+
+  it('never starts a message with files again while an attempt is still going up; only after one failed', async () => {
+    vi.useFakeTimers()
+    const fake = await openChat()
+    let fail: ((error: Error) => void) | undefined
+    vi.mocked(fake.client.send).mockImplementation((botId, text, clientRequestId) => {
+      fake.calls.push(['send', botId, text, clientRequestId])
+      return new Promise<BotChatMessage>((_resolve, reject) => { fail = reject })
+    })
+    useBotsStore.setState({ attachments: { loki: [{ id: 'f1', file: new File(['x'], 'notes.txt') }] } } as never)
+    useBotsStore.getState().setDraft('loki', 'with a file')
+    void useBotsStore.getState().send('loki')
+    await vi.advanceTimersByTimeAsync(BOT_SEND_ATTEMPT_MS * 3)
+    expect(fake.calls.filter(([name]) => name === 'send')).toHaveLength(1)
+
+    fail!(Object.assign(new Error('Connection closed'), { code: 'service_connection_lost' }))
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(fake.calls.filter(([name]) => name === 'send')).toHaveLength(2)
+  })
+})
+
+describe('a message shown as not sent', () => {
+  async function notSent() {
+    vi.useFakeTimers()
+    const fake = await openChat()
+    vi.mocked(fake.client.send).mockImplementation((botId, text, clientRequestId) => {
+      fake.calls.push(['send', botId, text, clientRequestId])
+      return new Promise<BotChatMessage>(() => undefined)
+    })
+    useBotsStore.getState().setDraft('loki', 'hello')
+    void useBotsStore.getState().send('loki')
+    await vi.advanceTimersByTimeAsync(BOT_SEND_LIMIT_MS + 1)
+    const [bubble] = pendingOf()
+    expect(useBotsStore.getState().unsent[bubble!.id]).toBe(true)
+    return { fake, bubble: bubble! }
+  }
+
+  it('sends once on a double click of Retry', async () => {
+    const { fake, bubble } = await notSent()
+    const before = fake.calls.filter(([name]) => name === 'send').length
+    void useBotsStore.getState().retryUnsent('loki', bubble.id)
+    void useBotsStore.getState().retryUnsent('loki', bubble.id)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(fake.calls.filter(([name]) => name === 'send').length - before).toBe(1)
+  })
+
+  it('lets go of the pictures it showed once the chat shows it saved (a guard: the saved copy takes them or they go)', async () => {
+    vi.useFakeTimers()
+    const revoke = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined)
+    const fake = await openChat()
+    // Every attempt is lost on the way (one with files is sent again only after a failure).
+    vi.mocked(fake.client.send).mockImplementation((botId, text, clientRequestId) => {
+      fake.calls.push(['send', botId, text, clientRequestId])
+      return Promise.reject(Object.assign(new Error('Connection closed'), { code: 'service_connection_lost' }))
+    })
+    useBotsStore.setState({ attachments: { loki: [{ id: 'f1', file: new File(['x'], 'image-1.png', { type: 'image/png' }), previewUrl: 'blob:preview-1' }] } } as never)
+    useBotsStore.getState().setDraft('loki', 'a picture')
+    void useBotsStore.getState().send('loki')
+    await vi.advanceTimersByTimeAsync(BOT_SEND_LIMIT_MS + 1)
+    const [bubble] = pendingOf()
+    expect(useBotsStore.getState().unsent[bubble!.id]).toBe(true)
+
+    // It turns out saved (no copy of the picture came with it): the bubble goes, and so does its preview.
+    const key = fake.calls.find(([name]) => name === 'send')![3] as string
+    fake.emit.message('loki', message(980, { id: 'srv-980', author: 'owner', text: 'a picture', clientRequestId: key }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(pendingOf()).toEqual([])
+    expect(revoke).toHaveBeenCalledWith('blob:preview-1')
+    revoke.mockRestore()
+  })
+})

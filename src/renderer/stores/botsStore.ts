@@ -435,7 +435,11 @@ function withoutSent(state: Pick<BotsState, 'pending' | 'unsent'>, botId: string
   if (after.length === before.length) return {}
   // One shown as not sent that turns out saved is sent: Retry has nothing left to do.
   const gone = before.filter((message) => sent.has(message.id) && (state.unsent[message.id] || unsentSends.has(message.id)))
-  for (const message of gone) unsentSends.delete(message.id)
+  for (const message of gone) {
+    // Its composer pictures were handed to the saved message (`handOverPreviews`), or are let go here.
+    for (const url of unsentSends.get(message.id)?.previews ?? []) if (!handedOver.delete(url)) URL.revokeObjectURL(url)
+    unsentSends.delete(message.id)
+  }
   const unsent = gone.length ? Object.fromEntries(Object.entries(state.unsent).filter(([id]) => !gone.some((message) => message.id === id))) as Record<string, true> : undefined
   return { pending: { ...state.pending, [botId]: after }, ...(unsent ? { unsent } : {}) }
 }
@@ -443,7 +447,9 @@ function withoutSent(state: Pick<BotsState, 'pending' | 'unsent'>, botId: string
  * The sends shown as not sent, by bubble id: one more attempt with the same request id (`retryUnsent`), and the composer
  * pictures the bubble still shows, let go once it is sent.
  */
-const unsentSends = new Map<string, { botId: string; clientRequestId: string; attempt: () => Promise<BotChatMessage>; previews: readonly string[] }>()
+const unsentSends = new Map<string, { botId: string; clientRequestId: string; attempt: () => Promise<BotChatMessage>; previews: readonly string[]; overlap: boolean }>()
+/** The not-sent bubbles whose Retry is on its way: a second click sends nothing more. */
+const retryingUnsent = new Set<string>()
 /** Sends still waiting for their answer end with their message, seen saved. */
 const settleSends = (incoming: readonly BotChatMessage[]) => { for (const message of ownSent(incoming)) settleBotSend(message.clientRequestId, message) }
 /** Composer pictures already handed over (or revoked) while their message was being sent; `send` settles the rest. */
@@ -925,6 +931,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
       refreshAgain = false
       failedSends.clear()
       unsentSends.clear()
+      retryingUnsent.clear()
       olderLoads.clear()
       pendingCreate = undefined
       createOperation = undefined
@@ -1279,14 +1286,15 @@ export const useBotsStore = create<BotsState>((set, get) => {
         const files = await Promise.all(attachments.map(attachmentOf))
         attempt = () => bots().send(botId, text, admission.clientRequestId, files, replyTo?.id, ...(options?.spoken ? [options] as const : []))
         // Sent again with the same request id while no answer comes, and ended in a bounded time (`botSendRetry.ts`).
-        const message = settleSent(owner, botId, shown, previews, await sendUntilSettled(admission.clientRequestId, attempt))
+        // A message with files is sent again only after an attempt failed, never beside one still going up.
+        const message = settleSent(owner, botId, shown, previews, await sendUntilSettled(admission.clientRequestId, attempt, { overlap: files.length === 0 }))
         if (message) onSaved?.(message)
       } catch (cause) {
         if (owner !== epoch) return
         // It failed on its way and may have arrived: the bubble stays in the chat, "Not sent · Retry", with its words and
         // pictures; Retry sends it again with the same request id, so it is never saved twice.
         if (attempt && notSentOnItsWay(cause)) {
-          unsentSends.set(shown.id, { botId, clientRequestId: admission.clientRequestId, attempt, previews })
+          unsentSends.set(shown.id, { botId, clientRequestId: admission.clientRequestId, attempt, previews, overlap: attachments.length === 0 })
           set((state) => (state.pending[botId]?.some((entry) => entry.id === shown.id) ? { unsent: { ...state.unsent, [shown.id]: true } } : {}))
           if (spokenText !== undefined) throw cause
           return
@@ -1310,11 +1318,12 @@ export const useBotsStore = create<BotsState>((set, get) => {
     async retryUnsent(botId, bubbleId) {
       const unsent = unsentSends.get(bubbleId)
       const shown = get().pending[botId]?.find((entry) => entry.id === bubbleId)
-      if (!unsent || unsent.botId !== botId || !shown) return
+      if (!unsent || unsent.botId !== botId || !shown || retryingUnsent.has(bubbleId)) return
+      retryingUnsent.add(bubbleId)
       const owner = epoch
       set((state) => ({ error: null, unsent: withoutKey(state.unsent, bubbleId) }))
       try {
-        settleSent(owner, botId, shown, unsent.previews, await sendUntilSettled(unsent.clientRequestId, unsent.attempt))
+        settleSent(owner, botId, shown, unsent.previews, await sendUntilSettled(unsent.clientRequestId, unsent.attempt, { overlap: unsent.overlap }))
         unsentSends.delete(bubbleId)
       } catch (cause) {
         if (owner !== epoch || !get().pending[botId]?.some((entry) => entry.id === bubbleId)) return
@@ -1331,6 +1340,8 @@ export const useBotsStore = create<BotsState>((set, get) => {
           drafts: { ...state.drafts, [botId]: state.drafts[botId] || shown.text },
           pending: { ...state.pending, [botId]: (state.pending[botId] ?? []).filter((entry) => entry.id !== bubbleId) }
         }))
+      } finally {
+        retryingUnsent.delete(bubbleId)
       }
     },
 
