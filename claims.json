@@ -55,6 +55,19 @@
       "expiresAt": "2026-12-17T09:12:21.663Z"
     },
     {
+      "task": "dictation-speed",
+      "session": "animatrix-k-e922a8",
+      "machine": "animatrix-k",
+      "branch": "dictation-speed",
+      "paths": [
+        "src/renderer/speechRelay",
+        "src/main/ipc/speechWorkIpc.ts",
+        "src/preload/index.ts"
+      ],
+      "claimedAt": "2026-12-17T18:31:05.584Z",
+      "expiresAt": "2026-12-17T20:31:05.584Z"
+    },
+    {
       "task": "fix-bot-send-hang",
       "session": "animatrix-k-535994",
       "machine": "animatrix-k",
@@ -84,24 +97,6 @@
       "expiresAt": "2026-12-17T09:03:43.582Z"
     },
     {
-      "task": "fix-quoted-reply-chips",
-      "session": "animatrix-k-b94118",
-      "machine": "animatrix-k",
-      "branch": "fix-quoted-reply-chips",
-      "paths": [
-        "src/renderer/components/QuotePill.tsx",
-        "src/renderer/components/bots/botMessageJump.ts",
-        "src/renderer/chat/components/agent-elements/quote-jump.ts",
-        "src/renderer/lib/composerQuotes.ts",
-        "src/renderer/components/bots/BotChatView.tsx",
-        "src/renderer/stores/botsStore.ts",
-        "src/renderer/styles/bots.css",
-        "src/renderer/components/SelectionReplyButton.tsx"
-      ],
-      "claimedAt": "2026-12-16T16:01:13.603Z",
-      "expiresAt": "2026-12-16T18:13:56.495Z"
-    },
-    {
       "task": "fix-run-interrupted-on-thread-open",
       "session": "animatrix-k-81f0a0",
       "machine": "animatrix-k",
@@ -113,20 +108,6 @@
       ],
       "claimedAt": "2026-12-17T18:01:21.291Z",
       "expiresAt": "2026-12-17T20:01:21.291Z"
-    },
-    {
-      "task": "fix/engine-forbidden-reasons",
-      "session": "animatrix-k-5e583e",
-      "machine": "animatrix-k",
-      "branch": "fix/engine-forbidden-reasons",
-      "paths": [
-        "src/mms/net/sync/rpcDispatcher.ts",
-        "src/mms/netEngine/NetEngineService.ts",
-        "src/mms/netEngine/session",
-        "src/mms/netEngine/sessions.ts"
-      ],
-      "claimedAt": "2026-12-16T16:15:47.985Z",
-      "expiresAt": "2026-12-16T18:15:47.985Z"
     },
     {
       "task": "helper-takes-parent-tab",
@@ -273,17 +254,6 @@
       ],
       "claimedAt": "2026-12-17T08:21:07.487Z",
       "expiresAt": "2026-12-17T11:55:59.447Z"
-    },
-    {
-      "task": "prune-low-signal-tests",
-      "session": "animatrix-k-5abe85",
-      "machine": "animatrix-k",
-      "branch": "prune-low-signal-tests",
-      "paths": [
-        "tests"
-      ],
-      "claimedAt": "2026-12-16T15:57:59.386Z",
-      "expiresAt": "2026-12-16T18:12:50.582Z"
     },
     {
       "task": "reduce-core-memory",
