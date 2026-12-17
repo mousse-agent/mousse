@@ -677,7 +677,8 @@ describe('Your phone with Mousse ID', () => {
     engine = plusEngine({ linked: true, plan: 'none', linkedAccount: 'ada@example.com' })
     await mount()
     await toPage('Use Mousse on your phone')
-    expect(document.body.textContent).toContain('Linked to ada@example.com')
+    expect(document.body.textContent).toContain('Linked to')
+    expect(document.body.textContent).not.toContain('ada@example.com')
     expect(button('Manage in dashboard')).toBeTruthy()
   })
 

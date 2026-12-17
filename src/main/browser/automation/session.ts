@@ -907,6 +907,7 @@ export class AttachedPageSession {
       documentId: () => tab.state.documentId,
       frameId: () => tab.state.frameId,
       visible: () => tab.guest.guest.windowVisible?.() ?? true,
+      ...(tab.guest.guest.reload ? { reload: () => tab.guest.guest.reload!() } : {}),
       held: () => this.controlOwner === 'human' && this.heldTab === tab,
       now: () => this.clock().getTime()
     })

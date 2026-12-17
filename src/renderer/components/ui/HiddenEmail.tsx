@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { scaleMotionMs } from '../../lib/motion'
+import './hidden-email.css'
 
 const SCRAMBLE_CHARS = 'abcdefghijklmnopqrstuvwxyz0123456789'
 /** How long a reveal or a hide takes to settle, before the speed scale. */
