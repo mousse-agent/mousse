@@ -115,7 +115,8 @@ function streamClaude(
   options?: StreamOptions
 ): AssistantMessageEventStream {
   // Validate synchronously before returning a stream. An injected client owns its own authentication.
-  const next: AnthropicOptions = { ...options }
+  // Each transport keeps its own toolChoice format. Only client injection is shared.
+  const next: StreamOptions & Pick<AnthropicOptions, 'client'> = { ...options }
   let apiKey: string | undefined
   if (!next.client) {
     if (authorizationToken(next.headers)) throw new Error('Bearer credentials cannot be used with the Anthropic Messages provider.')
