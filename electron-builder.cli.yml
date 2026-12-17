@@ -66,11 +66,14 @@ win:
   signExecutable: false
   # The helper of the SSH endpoint (scripts/build-sshd-helper.mjs); without it Windows uses its own OpenSSH server.
   # The helper of bots' command runner (scripts/build-bot-runner.mjs); without it a bot's command runs without its Job object.
+  # The chat Group client (scripts/build-spaces-client.mjs), on Linux too; without it Groups are not offered.
   extraResources:
     - from: native/sshd-helper/target/release/sshd.exe
       to: editor-ssh/sshd.exe
     - from: native/bot-runner/target/release/mousse-bot-run.exe
       to: bot-runner/mousse-bot-run.exe
+    - from: native/spaces-client/target/package
+      to: spaces-client
 linux:
   target:
     - AppImage
@@ -80,6 +83,8 @@ linux:
   extraResources:
     - from: native/sandbox-helpers/target/package
       to: sandbox-helpers
+    - from: native/spaces-client/target/package
+      to: spaces-client
 mac:
   target:
     - zip
