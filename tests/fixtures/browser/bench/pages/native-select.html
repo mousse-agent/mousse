@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Choose a plan</title>
+<style>
+  body { font: 15px system-ui, sans-serif; margin: 24px; max-width: 640px; color: #222; }
+  .row { margin: 16px 0; }
+  label.f { display: block; font-weight: 600; margin-bottom: 4px; }
+  select { padding: 6px; font: inherit; min-width: 220px; }
+  button { font: inherit; padding: 6px 14px; }
+  .msg { margin-left: 10px; color: #2a7a2a; }
+</style>
+</head>
+<body>
+<h1>Choose a plan</h1>
+<div class="row">
+  <label class="f" for="plan">Plan</label>
+  <select id="plan">
+    <option value="" disabled selected>Choose a plan</option>
+    <option value="free">Free</option>
+    <option value="pro">Pro</option>
+    <option value="team">Team</option>
+  </select>
+</div>
+<div class="row">
+  <label class="f" for="billing">Billing</label>
+  <select id="billing">
+    <option value="monthly">Monthly</option>
+    <option value="yearly">Yearly</option>
+  </select>
+</div>
+<div class="row"><button type="button" id="save">Save</button><span id="msg" class="msg" role="status"></span></div>
+<script src="/truth.js"></script>
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const state = { plan: '', billing: 'monthly', saved: false, savedPlan: null, savedBilling: null };
+  const report = () => benchTruth.report('native-select', { ...state });
+  $('plan').addEventListener('change', (e) => { state.plan = e.target.value; report(); });
+  $('billing').addEventListener('change', (e) => { state.billing = e.target.value; report(); });
+  $('save').addEventListener('click', () => {
+    state.saved = true; state.savedPlan = state.plan; state.savedBilling = state.billing;
+    $('msg').textContent = 'Saved.';
+    report();
+  });
+  state.plan = $('plan').value; state.billing = $('billing').value;
+  report();
+})();
+</script>
+</body>
+</html>
