@@ -43,13 +43,20 @@ export function movedOrder(display: readonly InstanceModel[], id: string, direct
 }
 
 /**
- * "Hide all" or "Show all": an edit of the built-in models only, so a custom model's stored hidden
- * flag is left as it is.
+ * "Hide all" or "Show all" of `models` (every model, or the ones a filter shows): shows them when
+ * every one is hidden, else hides them. An edit of the built-in models only, so a custom model's
+ * stored hidden flag is left as it is. With a filter typed the label says how many ("Hide 12").
  */
-export function bulkVisibilityPatch(entries: readonly InstanceModel[]): ModelPrefsPatch {
-  const builtIn = entries.filter((model) => model.source !== 'custom')
-  const ids = builtIn.map((model) => model.id)
-  return builtIn.length > 0 && builtIn.every((model) => model.hidden) ? { unhide: ids } : { hide: ids }
+export function bulkVisibility(models: readonly InstanceModel[], filtering = false): { label: string; title?: string; patch: ModelPrefsPatch } | null {
+  const ids = models.filter((model) => model.source !== 'custom').map((model) => model.id)
+  if (ids.length === 0) return null
+  const show = models.every((model) => model.source === 'custom' || model.hidden)
+  const verb = show ? 'Show' : 'Hide'
+  return {
+    label: `${verb} ${filtering ? ids.length : 'all'}`,
+    ...(filtering ? { title: `${verb} the ${ids.length} matching model${ids.length === 1 ? '' : 's'}` } : {}),
+    patch: show ? { unhide: ids } : { hide: ids }
+  }
 }
 
 /** The entries in a saved order not yet reported back; models it does not name keep their place after it. */
@@ -152,13 +159,13 @@ export function ProviderModelsSection({
 
   const entries = snapshot.models.entries
   const display = displayModels(inOrder(entries, shownOrder))
-  const builtIn = entries.filter((model) => model.source !== 'custom')
   const favoriteCount = entries.filter((model) => model.favorite).length
   const showFilter = entries.length > FILTER_THRESHOLD
   const query = filter.trim().toLowerCase()
   const filtering = showFilter && query.length > 0
   const visible = filtering ? display.filter((model) => model.label.toLowerCase().includes(query) || model.id.toLowerCase().includes(query)) : display
-  const allHidden = builtIn.length > 0 && builtIn.every((model) => model.hidden)
+  // "Hide all" and "Show all" act on the models the filter shows, or on every model without one.
+  const bulk = bulkVisibility(visible, filtering)
   const favorites = visible.filter((model) => modelGroupOf(model) === 'favorite')
   const rest = visible.filter((model) => modelGroupOf(model) === 'visible')
   const hiddenGroup = visible.filter((model) => modelGroupOf(model) === 'hidden')
@@ -302,9 +309,9 @@ export function ProviderModelsSection({
           />
         )}
         <span className="prov-models-actions">
-          {builtIn.length > 0 && (
-            <button type="button" className="prov-text-btn" onClick={() => write(bulkVisibilityPatch(entries))}>
-              {allHidden ? 'Show all' : 'Hide all'}
+          {bulk && (
+            <button type="button" className="prov-text-btn" title={bulk.title} onClick={() => write(bulk.patch)}>
+              {bulk.label}
             </button>
           )}
           {allowCustom && !editing && (

@@ -1,6 +1,6 @@
 import { isThreadStarted } from '../../shared/threadTitle'
 import type { ComputerStatusKind } from '../../shared/netEngine/computerStatus'
-import { openThreadRef, type ThreadRefPlaces } from '../refs/threadRefs'
+import { agentThreadRefLink, openThreadRef, type ThreadRefPlaces } from '../refs/threadRefs'
 import type { Ref } from '../../shared/ref'
 import { profilerService } from '../diagnostics/profilerService'
 import type { BugReportService } from '../bugReports/BugReportService'
@@ -6142,7 +6142,7 @@ export class OrchestratorService extends EventEmitter {
       createThread: (input, options) => this.createThreadAsAgent(input, options),
       createRemoteThread: (input, options) => this.createRemoteThreadAsAgent(input, options),
       ...(this.remoteThreads ? { remoteThreads: this.remoteThreadsHost(this.remoteThreads) } : {}),
-      ...(this.threadRefPlaces ? { threadRef: (ref: Ref) => openThreadRef(this.threadRefPlaces!, ref) } : {}),
+      ...(this.threadRefPlaces ? { threadRef: (ref: Ref) => openThreadRef(this.threadRefPlaces!, ref), threadRefLink: (threadId: string) => agentThreadRefLink(this.threadRefPlaces!, threadId, () => this.remoteComputers?.computers()?.map((computer) => computer.node)) } : {}),
       noteOnThread: (threadId, text, launched) => this.noteAgentLaunch(threadId, text, launched),
       stopRun: (threadId, runId, options) => this.stopRunAsAgent(threadId, runId, options),
       setThreadArchived: (threadId, archived, options) => this.setThreadArchivedAsAgent(threadId, archived, options),

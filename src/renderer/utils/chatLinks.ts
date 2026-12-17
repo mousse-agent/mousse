@@ -8,7 +8,7 @@ import { parseBotLink } from '../../shared/botLink'
 import { parseBotMessageLink } from '../../shared/ownerRelay'
 import { openBotMessage } from '../lib/botMessageLink'
 import { useChatsStore } from '../stores/chatsStore'
-import { UNKNOWN_COMPUTER_NAME, refreshComputers, threadIdOfHere, useComputersStore } from '../lib/computers'
+import { UNKNOWN_COMPUTER_NAME, UNPLACED_THREAD_TEXT, linkedThreadIdHere, refreshComputers, threadIdOfHere, unplacedNode, useComputersStore } from '../lib/computers'
 import { isQualifiedId, parseQualifiedId } from '../../shared/threadRef'
 import { parseRef } from '../../shared/ref'
 import { readUnlistedThread } from '../lib/unlistedThreads'
@@ -192,7 +192,8 @@ export function routeLink(href: string, context?: { threadId?: string; projectId
 
 /**
  * Opens the thread a `mousse://thread/<id>` link names, in the app (out of Chats or a bot's chat). A link another
- * computer wrote may name a thread of this one by this computer's node: it is that thread here. A thread this window
+ * computer wrote may name a thread of this one by this computer's node: it is that thread here. An older link that names
+ * its computer by an id this computer doesn't know is read by its thread's id, or says so (`linkedThreadIdHere`). A thread this window
  * does not list is read from its service first (`readUnlistedThread`): one it still has opens, one it no longer has
  * (deleted) gets a short toast, and so does one it could not read (its computer out of reach or not sharing). That read
  * opens nothing once the person moved on: another profile, another thread or chat, or a newer link clicked meanwhile.
@@ -256,12 +257,26 @@ export function openLinkedThread(linked: string): void {
     )
     return
   }
-  const threadId = threadIdOfHere(linked)
-  if (isQualifiedId(threadId) && !useComputersStore.getState().loaded) {
-    void refreshComputers().then(() => { if (current()) resolve(threadIdOfHere(linked)) })
+  // An older link may name its computer by an id this computer doesn't know: it is read by its thread's id, or says it
+  // can't tell which computer that is (`linkedThreadIdHere`).
+  const placed = (): string | null => {
+    const computers = useComputersStore.getState()
+    const threads = useAppStore.getState().threads
+    const threadId = linkedThreadIdHere(linked, computers, threads)
+    if (!unplacedNode(threadId, computers, threads)) return threadId
+    if (sameProfile()) showToast({ key: 'thread-link-missing', message: UNPLACED_THREAD_TEXT })
+    return null
+  }
+  if (isQualifiedId(threadIdOfHere(linked)) && !useComputersStore.getState().loaded) {
+    void refreshComputers().then(() => {
+      if (!current()) return
+      const threadId = placed()
+      if (threadId !== null) resolve(threadId)
+    })
     return
   }
-  resolve(threadId)
+  const threadId = placed()
+  if (threadId !== null) resolve(threadId)
 }
 
 /** Where a reference opens, as the service resolves it (`refs.openThread`). */

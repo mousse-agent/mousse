@@ -65,7 +65,8 @@ export function FixedReports() {
 
 /**
  * Settings → General → Your reports: every report filed from this computer (anonymous ones too), with its state and
- * date, a link, and Revoke, which asks first and then closes the issue (or takes back a +1).
+ * date, a link, and Revoke, which asks first and then closes the issue (or takes back a +1). An anonymous report sent
+ * before Mousse kept its revoke key cannot be closed from here, so Revoke says so and links the issue.
  */
 export function FiledReportsList() {
   const { reports, error, reload } = useFiledReports()
@@ -114,18 +115,32 @@ export function FiledReportsList() {
             })}
           </ul>
         )}
-      <Modal open={confirm !== null} title="Revoke this report?" onClose={() => { if (!busy) setConfirm(null) }} closeDisabled={busy} footer={<>
-        <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => setConfirm(null)}>Cancel</button>
-        <button type="button" className="btn btn-danger" disabled={busy} onClick={() => void revoke()}>{busy ? 'Revoking…' : 'Revoke'}</button>
-      </>}>
-        {confirm && <>
-          <p><strong>{confirm.title}</strong> · #{confirm.number}</p>
-          <p className="bug-report-muted">{confirm.existing
-            ? 'Your +1 is taken back. The issue stays open for the person who filed it.'
-            : 'The issue is closed on GitHub as not planned, with a note that you withdrew it.'}</p>
-          {revokeError && <p role="alert" className="bug-report-error">{revokeError}</p>}
-        </>}
-      </Modal>
+      {confirm?.revocable === false
+        ? (
+          // Sent before Mousse kept a key to revoke it: only GitHub can close it now.
+          <Modal open title="This report can’t be revoked here" onClose={() => setConfirm(null)} footer={
+            <a className="btn btn-ghost" href={confirm.url} target="_blank" rel="noopener noreferrer">Open #{confirm.number} on GitHub</a>
+          }>
+            <p><strong>{confirm.title}</strong> · #{confirm.number}</p>
+            <p className="bug-report-muted">It was sent before Mousse kept a key to revoke it. Ask on the issue for it to be closed.</p>
+          </Modal>
+        )
+        : (
+          <Modal open={confirm !== null} title="Revoke this report?" onClose={() => { if (!busy) setConfirm(null) }} closeDisabled={busy} footer={<>
+            <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => setConfirm(null)}>Cancel</button>
+            <button type="button" className="btn btn-danger" disabled={busy} onClick={() => void revoke()}>{busy ? 'Revoking…' : 'Revoke'}</button>
+          </>}>
+            {confirm && <>
+              <p><strong>{confirm.title}</strong> · #{confirm.number}</p>
+              <p className="bug-report-muted">{confirm.existing
+                ? 'Your +1 is taken back. The issue stays open for the person who filed it.'
+                : confirm.anonymous && !confirm.browser
+                  ? 'The issue is closed on GitHub as not planned.'
+                  : 'The issue is closed on GitHub as not planned, with a note that you withdrew it.'}</p>
+              {revokeError && <p role="alert" className="bug-report-error">{revokeError}</p>}
+            </>}
+          </Modal>
+        )}
     </>
   )
 }
