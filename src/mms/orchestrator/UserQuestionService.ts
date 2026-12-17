@@ -857,16 +857,12 @@ export class UserQuestionService extends EventEmitter {
   }
 
   /**
-   * Auto-reject every pending question for a thread with its default answer.
-   * Used when a new chat message preempts a turn blocked on question_ask / plan
-   * ask / quick-action approval: the fresh message must not strand behind an
-   * unanswered prompt. Falls back to dismiss when a question has no
-   * reject-like option (dismissal also unblocks the tool loop as rejection).
+   * Rejects every pending question for a thread with its default answer, when the turn that asks them is stopped (an
+   * ACP agent's Stop or cancel). Falls back to dismiss when a question has no reject-like option. A message never calls
+   * this: no send answers what the person is asked (SPEC §17.3).
    *
-   * An approval is rejected on behalf of `actor` (the sender): one the actor may not answer stays
-   * pending and is counted in `refused`, so an agent that may not answer cannot deny either.
-   * Without an actor the sender is the user. Saved approvals are denied by the send itself, inside
-   * its admission; this only reaches the ones that send left alone.
+   * An approval is rejected on behalf of `actor`: one the actor may not answer stays pending and is counted in
+   * `refused`. Without an actor it is the user.
    */
   autoRejectPendingForThread(threadId: string, actor: Answerer = { kind: 'user' }): { answered: number; dismissed: number; refused: number } {
     let answered = 0

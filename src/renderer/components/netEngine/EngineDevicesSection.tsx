@@ -64,6 +64,8 @@ import {
   relayLimitDetail,
   relayLimitLine,
   relayOfferLine,
+  relayTooltip,
+  stopRelayLabel,
   RELAY_STALE_DETAIL,
   RELAY_STALE_LINE,
   SHARED_ACCOUNT_DETAIL,
@@ -141,21 +143,6 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
   const { devices: nodes } = useComputers(!!status?.on || v1Ready)
   const current = useUpdateStore((s) => s.currentVersion) || undefined
   const [busy, setBusy] = useState(false)
-  /** The Start as a new computer confirmation is open. */
-  const [startingNew, setStartingNew] = useState(false)
-  /** The page itself: where focus goes when the row a dialog was opened from is gone after it. */
-  const pageRef = useRef<HTMLDivElement>(null)
-  const identityMissing = legacy.status?.computerIdentity === 'missing'
-  // The missing-identity row goes once this computer starts as a new one, and with it the button the dialog gave focus
-  // back to: focus stays on the page instead of falling to the window.
-  const wasMissing = useRef(false)
-  useEffect(() => {
-    const gone = wasMissing.current && !identityMissing
-    wasMissing.current = identityMissing
-    if (!gone) return
-    const focused = document.activeElement
-    if (!focused || focused === document.body || !focused.isConnected) pageRef.current?.focus({ preventScroll: true })
-  }, [identityMissing])
   const [error, setError] = useState('')
   // Which add dialog is open: `in`, Let a device in; `out`, Use another computer.
   const [adding, setAdding] = useState<EngineSide>()
@@ -499,9 +486,11 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
     if (sides.includes('out') && !removingNow)
       for (const destination of relay?.allowed ?? [])
         menu.push({
-          label: `Stop using relay ${relayText(destination)}`,
+          label: stopRelayLabel(relay?.kinds?.[destination]),
           action: 'engine-relay-disallow',
-          title: `${device.name} is no longer reached through this relay.`,
+          title: `${device.name} is no longer reached through ${
+            relay?.kinds?.[destination] === 'mousse' ? 'the Mousse relay' : `relay ${relayText(destination)}`
+          }.`,
           onSelect: () => void action('netEngine.relay.disallow', { node: device.node, destination })
         })
     // A phone let in from the Mousse ID account is removed from the account, not here (the helper refuses it).
@@ -582,7 +571,11 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
       ...(device.relay?.offered ?? []).map((destination) => (
         <SettingsRow
           key={`relay-${destination}`}
-          title={relayOfferLine(device.name, destination)}
+          title={
+            <span title={relayTooltip(destination, device.relay?.kinds?.[destination])}>
+              {relayOfferLine(device.name, device.relay?.kinds?.[destination])}
+            </span>
+          }
           control={
             <span className="engine-reach-control" data-mousse-decision="">
               <button
@@ -648,7 +641,7 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
       ...(device.offered?.length ? [{ word: 'New route', line: `${device.name} offered new ways to reach it` }] : []),
       ...(device.relay?.offered ?? []).map((destination) => ({
         word: 'New relay',
-        line: relayOfferLine(device.name, destination)
+        line: relayOfferLine(device.name, device.relay?.kinds?.[destination])
       })),
       ...(asked && !asked.waiting
         ? [{ word: device.other?.asked === 'declined' ? 'Said Not now' : 'No answer', line: asked.line }]
@@ -874,23 +867,10 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
       <LegacyUnlockRow key="unlock" busy={busy} onUnlock={(passphrase) => void action('net.unlock', { passphrase })} />
     ),
     v1?.computerIdentity === 'missing' && (
-      <SettingsRow
-        key="identity-missing"
-        title="This computer’s identity file is missing"
-        description="Other devices can’t tell it is this computer until it starts as a new one."
-        control={
-          <button type="button" className="settings-btn" disabled={busy} onClick={() => setStartingNew(true)}>
-            Start as a new computer
-          </button>
-        }
-      />
+      <SettingsRow key="identity-missing" title="This computer’s identity file is missing" />
     ),
     ...(status?.computerConflicts ?? []).map((conflict) => (
-      <SettingsRow
-        key={`conflict-${conflict.refused}`}
-        title={`Two computers say they are ${conflict.name}`}
-        description="Start as a new computer on one of them, then on your other devices remove it and pair it again."
-      />
+      <SettingsRow key={`conflict-${conflict.refused}`} title={`Two computers say they are ${conflict.name}`} />
     )),
     status?.keyReplaced && (
       <SettingsRow
@@ -1066,7 +1046,7 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
       {plusFirst && <EngineAccountPhonesGroup status={status} read={read} />}
       {lapsedNote}
 
-      <div ref={pageRef} tabIndex={-1} className="prov-page engine-devices" data-settings-anchor="devices-list">
+      <div className="prov-page engine-devices" data-settings-anchor="devices-list">
         <div className="prov-toolbar">
           <span className="engine-group-actions">
             {canUse && (
@@ -1141,31 +1121,8 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
 
       <SettingsAdvanced>
         <EditorSshSettings />
-        <SettingsGroup>
-          <SettingsRow
-            title="Start as a new computer"
-            description="For a copied profile that other devices take for another computer."
-            control={
-              <button type="button" className="settings-btn" disabled={busy} onClick={() => setStartingNew(true)}>
-                Start as new
-              </button>
-            }
-          />
-        </SettingsGroup>
       </SettingsAdvanced>
 
-      {startingNew && (
-        <StartAsNewDialog
-          onClose={() => setStartingNew(false)}
-          onStart={async () => {
-            await window.mousse.platformRequest.request('net.computer.reset', {})
-          }}
-          onDone={() => {
-            setStartingNew(false)
-            reloadAll()
-          }}
-        />
-      )}
 
       {adding === 'in' && (
         <LetDeviceInDialog
@@ -1384,73 +1341,6 @@ export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNod
  * Remove one row: on a pairing both ways, only that direction (the other row stays); otherwise the whole pairing.
  * Where networking can't end one direction yet, it says Remove ends both.
  */
-/**
- * Start as a new computer: what happens, said plainly, before a new id is made. While it runs there is nothing to cancel
- * (the key may already be replaced), so the dialog says it is working and stays until it ends; a failure is told inside
- * it, where focus is.
- */
-function StartAsNewDialog({
-  onClose,
-  onStart,
-  onDone
-}: {
-  onClose: () => void
-  /** Makes the new key; throws when it could not. */
-  onStart: () => Promise<void>
-  onDone: () => void
-}) {
-  const [pending, setPending] = useState(false)
-  const [failure, setFailure] = useState('')
-  const start = async () => {
-    setPending(true)
-    setFailure('')
-    try {
-      await onStart()
-    } catch (cause) {
-      setFailure(errorText(cause))
-      setPending(false)
-      return
-    }
-    onDone()
-  }
-  return (
-    <Modal
-      open
-      title="Start as a new computer?"
-      onClose={() => {
-        if (!pending) onClose()
-      }}
-      closeDisabled={pending}
-      keepOnBackdrop={pending}
-    >
-      <p className="settings-muted">
-        This computer gets a new id. On your other devices, remove this computer, then pair it again.
-      </p>
-      {failure && (
-        <p role="alert" className="chat-error">
-          {failure}
-        </p>
-      )}
-      <div className="devices-dialog-actions">
-        {!pending && (
-          <button type="button" className="settings-btn" onClick={onClose}>
-            Cancel
-          </button>
-        )}
-        <button
-          type="button"
-          className="settings-btn danger-fill"
-          disabled={pending}
-          aria-busy={pending}
-          onClick={() => void start()}
-        >
-          {pending ? 'Starting…' : failure ? 'Try again' : 'Start as new'}
-        </button>
-      </div>
-    </Modal>
-  )
-}
-
 function RemoveDialog({
   device,
   side,

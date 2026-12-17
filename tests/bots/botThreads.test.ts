@@ -12,7 +12,7 @@ import { botInstructions } from '../../src/mms/bots/instructions'
 import { botCatalogueGroup } from '../../src/shared/bots/personal/catalogue'
 import { THREADS_TEXT } from '../../src/shared/bots/personal/askText'
 import type { NormalisedCall } from '../../src/shared/bots/personal/authority'
-import { botFixture, chatOf, createBot, finish, start, type BotFixture } from './botFixture'
+import { botFixture, chatOf, createBot, finish, flush, start, type BotFixture } from './botFixture'
 
 const app = (tool: string): NormalisedCall => ({ kind: 'app', tool, args: {} })
 const SWITCHED_OFF = /switched that off/
@@ -167,43 +167,22 @@ describe('"use your threads" in the bot engine', () => {
     const phone = f.store.laneActivations(botId, 'chat', ['running'])[0]!
     expect(f.bots.ownerTurn(phone.id)).toEqual({ limit: 'ask' })
     const turn = await start(f, phone.id)
-    // It asks, and waits at the wall; the owner's reply from this computer continues it, still held to the phone.
+    // It asks, and waits at the wall; the owner's answer from this computer continues it, still held to the phone.
     turn.prepared.authority.escalate!({ permission: { tool: 'threads' }, reason: 'You asked.' })
     await finish(f, turn.payload, 'completed', { text: 'Asked.' })
-    await f.bots.service.chatSend({ botId, text: 'Never mind the card, go on.', clientRequestId: 'p2' })
+    await f.bots.service.answer(botId, cards().find((card) => card.ask?.status === 'open')!.ask!.askId, 'not_now')
+    await flush()
     expect(f.bots.ownerTurn(phone.id)).toEqual({ limit: 'ask' })
     await finish(f, (await start(f, phone.id, 2)).payload, 'completed', { text: 'OK.' })
 
     const desk = await chat('From the computer.', 'd1')
     expect(f.bots.ownerTurn(desk.activation.id)).toEqual({})
-    // A computer's turn its owner then continues from a phone is held to the phone from there on.
-    desk.prepared.authority.escalate!({ permission: { tool: 'shell_full' }, reason: 'You asked.' })
-    await finish(f, desk.payload, 'completed', { text: 'Asked.' })
-    await f.bots.service.chatSend({ botId, text: 'Go on without it.', clientRequestId: 'd2', from: { limit: 'accept_edits' } })
-    expect(f.bots.ownerTurn(desk.activation.id)).toEqual({ limit: 'accept_edits' })
-    await finish(f, (await start(f, desk.activation.id, 2)).payload, 'completed', { text: 'OK.' })
+    await finish(f, desk.payload, 'completed', { text: 'OK.' })
 
     // Work may act on threads, held to no other device's limit.
     const work = await run('w1')
     expect(f.bots.ownerTurn(work.id)).toEqual({})
     await finish(f, work.payload, 'completed', { text: 'Done.' })
-  })
-
-  it('a phone\'s message that continues a turn at its wall keeps the phone\'s limit when Mousse stops before the turn goes on', async () => {
-    const desk = await chat('From the computer.', 'd1')
-    desk.prepared.authority.escalate!({ permission: { tool: 'shell_full' }, reason: 'You asked.' })
-    await finish(f, desk.payload, 'completed', { text: 'Asked.' })
-    // The phone's message is saved, then Mousse stops before the turn continues with it.
-    const stopped = vi.spyOn(f.bots, 'continueChatWith').mockRejectedValueOnce(new Error('Mousse stopped'))
-    await expect(f.bots.service.chatSend({ botId, text: 'Go on without it.', clientRequestId: 'phone-1', from: { limit: 'accept_edits' } })).rejects.toThrow('Mousse stopped')
-    stopped.mockRestore()
-    expect(f.store.activation(desk.activation.id)!.status).toBe('waiting_grant')
-    // At the next start the saved message continues the turn, still held to the phone.
-    await f.bots.reconcileOnStartup()
-    expect(f.bots.ownerTurn(desk.activation.id)).toEqual({ limit: 'accept_edits' })
-    const continued = await start(f, desk.activation.id, 2)
-    expect(f.bots.ownerTurn(desk.activation.id)).toEqual({ limit: 'accept_edits' })
-    await finish(f, continued.payload, 'completed', { text: 'OK.' })
   })
 
   it('deleting a bot withdraws its messages still waiting in its owner\'s threads, under its name', async () => {

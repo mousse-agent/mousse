@@ -7,7 +7,7 @@ import {
   rmSync,
   writeFileSync
 } from 'node:fs'
-import type { ComputerIdentity } from '../identity/computer'
+import { ComputerResetUnfinished, type ComputerIdentity } from '../identity/computer'
 import { helloProofPort } from './helloProof'
 import { EngineComputers } from './computers'
 import { connect as netConnect, createServer as createNetServer, type Socket } from 'node:net'
@@ -109,9 +109,17 @@ import { DEFAULT_LEVEL, EngineRoles, levelAfter, roleForLevel, ROLES_UNSUPPORTED
 import { EngineEditor, engineEditorRefusal, type EngineEditorRights, type EngineEditorTestOptions } from './editor'
 import { TunnelError } from '../net/editor/tunnel'
 import { routeSetupProbes } from './probes'
+import { createHmac, randomBytes } from 'node:crypto'
 import {
   deviceRelay,
   dismissKey,
+  HIDDEN_RELAY_PREFIX,
+  hideRelays,
+  relayKind,
+  relayTrust,
+  type PeerRelayView,
+  type RelayKnown,
+  type RelayTrust,
   nextStale,
   offeredBy,
   readGrantRelays,
@@ -331,7 +339,14 @@ export class NetEngineService implements EngineDirectoryPort {
   /** Wakes the windows when a condition is due to show (`rowStuckMs` after it began). */
   private stuckTimer?: ReturnType<typeof setTimeout>
   /** Mousse Plus and "Remove on all my hosts", as the helper reports them (Phase 4). */
-  readonly plus = new EnginePlus(() => this.changed())
+  // A change to the account (which phones are on it) or a hosted relay heard may allow a relay without asking.
+  readonly plus = new EnginePlus(
+    () => {
+      this.autoAllowRelays()
+      this.changed()
+    },
+    () => this.autoAllowRelays()
+  )
   /**
    * What the helper running now said of relays (Phase 3): undefined until it answered, null when it has none (it
    * refused `relay.list`).
@@ -356,6 +371,20 @@ export class NetEngineService implements EngineDirectoryPort {
   private relayReading?: Promise<void>
   /** The relay destinations the owner said Not now to, or stopped using: not asked about again (`dismissKey`). */
   private relayDismissed?: Set<string>
+  /** Keys this run's Mousse relay destinations are sent to the window by (`hiddenRelay`): random per run. */
+  private readonly relayHideKey = randomBytes(32)
+  /** `relay-dismissed.json` is there but can't be read: no relay is allowed without asking until it is written again. */
+  private dismissedUnreadable = false
+  /**
+   * Destinations inbound relay sessions came through that are not this computer's own relays: its Mousse hosted
+   * relay's, as the helper takes inbound relay sessions on no other. Kept for this run.
+   */
+  private readonly mousseRelays = new Set<string>()
+  /**
+   * Relay routes (`dismissKey`) allowed without asking (`relayTrust`) since the helper said hello: `pending` while the
+   * allow runs, then `done` or `failed`. Each is tried once; one still waiting after that is asked about.
+   */
+  private readonly autoAllowed = new Map<string, 'pending' | 'done' | 'failed'>()
   /**
    * Each device's last refusal for version (pair-with-IP design §5), by identity, as the helper running now lists
    * them; undefined until read, and always for a helper without `version-refusals`. Read again after the events that
@@ -400,9 +429,6 @@ export class NetEngineService implements EngineDirectoryPort {
       loginStart?: LoginStartQuestion
     }
   ) {
-    // Start as a new computer: every live connection was proven under the old id. The helper starts again, so each
-    // connection goes, and every peer meets the new id through a fresh hello.
-    options.computer?.onReset(() => void this.restartHelper())
     this.statuses.onChange((node, status, before) => {
       this.callBackWhenIn(node, status, before)
       this.tellBridge(node, status, before)
@@ -617,6 +643,8 @@ export class NetEngineService implements EngineDirectoryPort {
     const helper = this.helperStatus()
     const text = 'text' in helper ? helper.text : undefined
     const cloudflare = this.cloudflare.status()
+    // Before the rows, so a row names a Mousse relay its session came through.
+    const mousseRelayInUse = this.mousseRelayInUse()
     return {
       enabled: !!this.settings()?.enabled,
       on: this.on(),
@@ -635,6 +663,7 @@ export class NetEngineService implements EngineDirectoryPort {
         : {}),
       devices: this.devices(),
       ...(this.computerConflicts().length ? { computerConflicts: this.computerConflicts() } : {}),
+      ...this.resetLoses(),
       approvals: [...(this.started?.pairing.pendingApprovals() ?? []), ...(this.helper ? this.plus.account.approvals() : [])],
       ...(this.started?.access.pending().length ? { accessAsks: this.started.access.pending() } : {}),
       ...(this.routes().length ? { routes: this.routes() } : {}),
@@ -656,7 +685,7 @@ export class NetEngineService implements EngineDirectoryPort {
       ...(this.options.net.v1On()
         ? {}
         : { workOnThreads: this.options.net.nodePolicyConfig().workOnThreads !== false }),
-      ...(this.helper ? this.plus.view((identity) => this.peerName(identity)) : {}),
+      ...(this.helper ? this.plus.view((identity) => this.peerName(identity), mousseRelayInUse) : {}),
       plusAddress: this.plusAddress(),
       ...(enginePlusOn() ? {} : { plusOff: true as const })
     }
@@ -723,7 +752,8 @@ export class NetEngineService implements EngineDirectoryPort {
   }
 
   /**
-   * Allow on "<host> can be reached through relay <host:port>. Allow?" (§B.11), or Stop using relay on its row: the
+   * Allow on "<host> can also be reached through a relay you haven't used before… Allow?" (§B.11), the same without
+   * asking for a relay the trust rule allows (`autoAllowRelays`), or Stop using on its row: the
    * pairing's relay route to `destination` is dialled from now on, or no longer. Only a destination that pairing's
    * relay info offers here is taken. Stopping is also Not now: the row does not ask about it again.
    */
@@ -764,7 +794,12 @@ export class NetEngineService implements EngineDirectoryPort {
     const row = started.peers.serving(node)
     if (!row) throw new NetError('bad_request', 'Unknown device.')
     this.refuseCutOff(node)
-    const parsed = parseRelayDestination(destination)
+    // A Mousse relay reaches the window only as its key: the route it names here.
+    const parsed = destination.startsWith(HIDDEN_RELAY_PREFIX)
+      ? this.relayView?.peers
+        .get(row.endpoint.toLowerCase())
+        ?.routes.find((route) => this.hiddenRelay(route.destination) === destination)
+      : parseRelayDestination(destination)
     if (!parsed)
       throw new NetError('bad_request', "That isn't a relay.", { details: { reason: 'bad_destination' } })
     if (!offeredBy(this.relayView ?? undefined, row.endpoint, parsed.destination))
@@ -772,6 +807,11 @@ export class NetEngineService implements EngineDirectoryPort {
         details: { reason: 'not_offered' }
       })
     return { row, parsed }
+  }
+
+  /** The key a Mousse relay's destination is sent to the window as, so its address never leaves this process. */
+  private hiddenRelay(destination: string): string {
+    return HIDDEN_RELAY_PREFIX + createHmac('sha256', this.relayHideKey).update(destination).digest('hex').slice(0, 24)
   }
 
   /** `relay-dismissed.json` in this profile's engine folder: the destinations not to ask about again. */
@@ -786,13 +826,19 @@ export class NetEngineService implements EngineDirectoryPort {
       const value = JSON.parse(readFileSync(this.dismissedPath, 'utf8')) as { dismissed?: unknown }
       if (Array.isArray(value?.dismissed))
         keys = value.dismissed.filter((key): key is string => typeof key === 'string')
+      else throw new Error('not a list')
     } catch {
-      // None yet.
+      // None yet; one that is there but can't be read may hold a Not now: nothing is allowed without asking then.
+      if (existsSync(this.dismissedPath)) this.dismissedUnreadable = true
     }
     this.relayDismissed = new Set(keys)
     return this.relayDismissed
   }
 
+  /**
+   * Records the owner's Not now or Stop using (`dismissed`), or takes it back. A Not now that can't be saved fails:
+   * after a restart it would be gone, and the relay could be allowed without asking. It still holds for this run.
+   */
   private setDismissed(identity: string, destination: string, dismissed: boolean): void {
     const keys = this.dismissed()
     const key = dismissKey(identity, destination)
@@ -801,9 +847,13 @@ export class NetEngineService implements EngineDirectoryPort {
     else keys.delete(key)
     try {
       mkdirSync(this.directory, { recursive: true })
-      writeFileSync(this.dismissedPath, JSON.stringify({ dismissed: [...keys] }))
+      atomicWriteJsonSync(this.dismissedPath, { dismissed: [...keys] })
+      this.dismissedUnreadable = false
     } catch {
-      // Kept for this run.
+      if (dismissed)
+        throw new NetError('internal', "Done, but this computer couldn't save it. It may ask again after a restart.", {
+          details: { reason: 'store_failed' }
+        })
     }
   }
 
@@ -861,18 +911,27 @@ export class NetEngineService implements EngineDirectoryPort {
    * place. A replacement that is lost too before its hello stops the restarts instead.
    */
   private identityLost(): 'again' | 'backoff' | 'stop' {
+    return this.setKeyAside('lost').outcome
+  }
+
+  /**
+   * The key replacement's first step, for a lost key or for the computer reset (`reset`): `recovery.json` says a
+   * replacement runs, and the endpoint goes aside as `endpoint.<why>-<time>`, kept. The next helper start makes a new
+   * endpoint (a new key) with its listener settings, and the pairings made with the old key are retired then.
+   */
+  private setKeyAside(why: 'lost' | 'reset'): { outcome: 'again' | 'backoff' | 'stop'; path: string } {
     const earlier = this.recovery()
-    // The set-aside happened, and the new key went before it ever said hello: no second replacement.
-    if (earlier?.state === 'replacing' && (!earlier.aside || existsSync(earlier.aside))) return 'stop'
     const at = Date.now()
-    const aside = `${this.endpointPath}.lost-${at}`
+    const aside = `${this.endpointPath}.${why}-${at}`
+    // The set-aside happened, and the new key went before it ever said hello: no second replacement.
+    if (earlier?.state === 'replacing' && (!earlier.aside || existsSync(earlier.aside))) return { outcome: 'stop', path: aside }
     // Recorded before the rename: a stop between them finds the record and an endpoint still in place, and goes on.
     try {
       mkdirSync(this.directory, { recursive: true })
       atomicWriteJsonSync(this.recoveryPath, { state: 'replacing', aside, at } satisfies KeyRecovery)
     } catch (error) {
       console.warn(`could not record the network key's replacement: ${errorText(error)}`)
-      return 'backoff'
+      return { outcome: 'backoff', path: aside }
     }
     try {
       if (existsSync(this.endpointPath)) renameSync(this.endpointPath, aside)
@@ -884,10 +943,10 @@ export class NetEngineService implements EngineDirectoryPort {
       } catch {
         // The record says replacing with an aside that does not exist: the next loss tries again.
       }
-      return 'backoff'
+      return { outcome: 'backoff', path: aside }
     }
     this.changed()
-    return 'again'
+    return { outcome: 'again', path: aside }
   }
 
   /**
@@ -1176,7 +1235,79 @@ export class NetEngineService implements EngineDirectoryPort {
       peers: peers ? readPeerRelays(peers) : (before?.peers ?? new Map()),
       grants: grants ? readGrantRelays(grants) : (before?.grants ?? new Map())
     }
+    // Allowed without asking first, so no window is shown a card for a relay about to be allowed.
+    this.autoAllowRelays()
     this.changed()
+  }
+
+  /** What this computer knows of Mousse's relays: the hosted relays its helper named, and what its sessions came on. */
+  private relayKnown(): RelayKnown {
+    return { hostedIds: this.plus.hostedRelays(), mousseDestinations: this.mousseRelays }
+  }
+
+  /** Why a pairing's offered relay route is allowed without asking (the relay trust rule), if it is. */
+  private relayTrusted(identity: string, route: PeerRelayView['routes'][number]): RelayTrust | undefined {
+    return relayTrust(this.relayView ?? undefined, identity, route, {
+      known: this.relayKnown(),
+      dismissed: this.dismissed(),
+      fromAccount: (endpoint) => this.plus.account.isAccountGrant(endpoint)
+    })
+  }
+
+  /**
+   * Allows, without asking, each relay route a pairing offers that the trust rule allows (`relayTrust`): through the
+   * same `peer.relay.allow` as Allow, once per route until the helper says hello again. One that fails, or that the
+   * helper still lists as waiting, is asked about instead.
+   */
+  private autoAllowRelays(): void {
+    const started = this.started
+    const view = this.relayView
+    if (!started || !view || !this.helper) return
+    // The owner's Not now answers can't be read: nothing is allowed on its own.
+    this.dismissed()
+    if (this.dismissedUnreadable) return
+    for (const row of started.peers.all()) {
+      if (!started.peers.serving(row.localId)) continue
+      for (const route of view.peers.get(row.endpoint.toLowerCase())?.routes ?? []) {
+        const key = dismissKey(row.endpoint, route.destination)
+        if (this.autoAllowed.has(key) || !this.relayTrusted(row.endpoint, route)) continue
+        this.autoAllowed.set(key, 'pending')
+        void this.allowRelay(row.localId, route.destination, true).then(
+          () => this.autoAllowed.set(key, 'done'),
+          () => {
+            this.autoAllowed.set(key, 'failed')
+            this.changed()
+          }
+        )
+      }
+    }
+  }
+
+  /**
+   * Learns the Mousse relays this computer's inbound relay sessions came through (any not its own relay), and says
+   * whether a connection runs through a Mousse relay now.
+   */
+  private mousseRelayInUse(): boolean {
+    const started = this.started
+    const view = this.relayView
+    if (!started) return false
+    let learned = false
+    let inUse = false
+    const linked = this.plus.linked()
+    for (const { direction, reversed, route } of started.sessions.openRoutes()) {
+      if (route.kind !== 'relay' || !route.destination) continue
+      // Only once the own relays are known, so an own relay is never taken for Mousse's, and only while signed in to
+      // Mousse ID, as a hosted relay is registered on only then.
+      // A reversed connection rides one this computer dialled: no evidence of where an inbound session came from.
+      if (direction === 'inbound' && !reversed && view && linked && !this.mousseRelays.has(route.destination) &&
+        relayKind(view, undefined, route.destination, route.relay) !== 'own') {
+        this.mousseRelays.add(route.destination)
+        learned = true
+      }
+      if (relayKind(view ?? undefined, this.relayKnown(), route.destination, route.relay) === 'mousse') inUse = true
+    }
+    if (learned) queueMicrotask(() => this.autoAllowRelays())
+    return inUse
   }
 
   // ---------------------------------------------------------------- this computer's routes (Phase 1b §1.5)
@@ -1529,11 +1660,10 @@ export class NetEngineService implements EngineDirectoryPort {
       name: this.selfName(),
       ...(this.leak ? { listener: this.leak.route } : {}),
       rowFor: (joiner) => {
-        // A row being removed counts too: the request waits for it (busy).
-        // A row made with this computer's old key holds no grant here: a new request makes a new one.
-        const row = started.peers
-          .all()
-          .find((item) => item.endpoint === joiner && item.state !== 'removed' && item.state !== 'key_replaced')
+        // The row serving that computer; else one being removed, which the request waits for (busy). A row made with
+        // this computer's old key, or one a newer pairing replaced, holds no grant here: a new request makes a new one.
+        const rows = started.peers.all().filter((item) => item.endpoint === joiner)
+        const row = rows.find((item) => isServingState(item.state)) ?? rows.find((item) => item.state === 'removing')
         if (!row) return undefined
         return {
           key: row.localId,
@@ -1693,7 +1823,17 @@ export class NetEngineService implements EngineDirectoryPort {
       // A loopback hint a check maps to another class reads as that class, and needs Connect as it would.
       destinations: ticketDestinations(facts.routes, loopback).map((item) => {
         const mapped = loopbackClass(item.route)
-        return { ...item, ...(mapped ? { cls: mapped } : {}), automatic: automatic(item.route) }
+        // Whose a relay hint's relay is, by its address (the link's relay id is the other computer's word only).
+        const kind = item.destination && relayKind(this.relayView ?? undefined, this.relayKnown(), item.destination)
+        // A Mousse relay's address is not sent to the window: Connect reads the link again, not these.
+        const hidden = kind === 'mousse' && item.destination ? this.hiddenRelay(item.destination) : undefined
+        return {
+          ...item,
+          ...(hidden ? { route: hidden, label: 'Mousse relay', destination: hidden } : {}),
+          ...(mapped ? { cls: mapped } : {}),
+          ...(kind ? { kind } : {}),
+          automatic: automatic(item.route)
+        }
       }),
       sameWay: this.sameWays(ticket).flatMap((route) => this.shareEntry(route)),
       shareable: this.shareable()
@@ -2028,10 +2168,17 @@ export class NetEngineService implements EngineDirectoryPort {
       return now - at
     }
     const rows = started.peers.all()
+    const known = this.relayKnown()
     // A pairing made with this computer's old key stays until removed, unless that computer was paired again.
     const pairedAgain = new Set(rows.filter((row) => isServingState(row.state)).map((row) => row.endpoint))
     const devices = rows
-      .filter((row) => row.state !== 'removed' && !(row.state === 'key_replaced' && pairedAgain.has(row.endpoint)))
+      // A replaced row is on its way out (`replace`): its newer pairing is the one shown.
+      .filter(
+        (row) =>
+          row.state !== 'removed' &&
+          row.state !== 'replaced' &&
+          !(row.state === 'key_replaced' && pairedAgain.has(row.endpoint))
+      )
       .map((row): NetEngineDevice => {
         const node = row.localId
         const online = started.sessions.online(node)
@@ -2083,9 +2230,24 @@ export class NetEngineService implements EngineDirectoryPort {
           route === 'relay' && !dialledThere && Number.isSafeInteger(conn) ? this.direct.missesOf(row.endpoint, conn) : []
         const routeAddress = connectedOn && 'address' in connectedOn ? connectedOn.address : undefined
         const via = connectedOn?.kind === 'relay' && connectedOn.destination ? relayText(connectedOn.destination) : undefined
-        const relay = this.relayView
-          ? deviceRelay(this.relayView, row.endpoint, now, this.dismissed(), engineLimits().relayOffersShown)
+        const viaKind =
+          connectedOn?.kind === 'relay' && connectedOn.destination
+            ? relayKind(this.relayView ?? undefined, known, connectedOn.destination, connectedOn.relay)
+            : undefined
+        const shownRelay = this.relayView
+          ? deviceRelay(this.relayView, row.endpoint, now, this.dismissed(), engineLimits().relayOffersShown, {
+              known,
+              // Being allowed without asking: not asked about. Tried and still waiting: asked about.
+              skip: (destination) => this.autoAllowed.get(dismissKey(row.endpoint, destination)) === 'pending'
+            })
           : undefined
+        // A Mousse relay's destination is sent as its key, whether its address or the connection in use says so.
+        const inUseMousse = viaKind === 'mousse' && connectedOn?.kind === 'relay' ? connectedOn.destination : undefined
+        const hide = (destination: string): string | undefined =>
+          destination === inUseMousse || shownRelay?.kinds?.[destination] === 'mousse'
+            ? this.hiddenRelay(destination)
+            : undefined
+        const relay = hideRelays(shownRelay, hide)
         const other = started.access.other(row)
         // The ticket's approved hints beyond the same network (LAN ones are found automatically anyway).
         const approvedAddresses = (row.approved ?? []).filter((address) => {
@@ -2133,9 +2295,11 @@ export class NetEngineService implements EngineDirectoryPort {
             : {}),
           ...(row.ssh && !row.ssh.removed && row.ssh.routeId ? { sshRoute: `ssh://mousse-${row.ssh.routeId}` } : {}),
           ...(route ? { route } : {}),
-          ...(via ? { via } : {}),
+          // A Mousse relay's address is never shown anywhere, so it is not sent: its kind names it.
+          ...(via && viaKind !== 'mousse' ? { via } : {}),
+          ...(via && viaKind ? { viaKind } : {}),
           ...(via && connectedOn?.kind === 'relay' && connectedOn.destination
-            ? { viaDestination: connectedOn.destination }
+            ? { viaDestination: hide(connectedOn.destination) ?? connectedOn.destination }
             : {}),
           ...(transport ? { transport } : {}),
           ...(transport && dialledThere ? { dialledThere } : {}),
@@ -2375,7 +2539,16 @@ export class NetEngineService implements EngineDirectoryPort {
             : DEFAULT_LEVEL
       )
     const proof = this.options.computer
-      ? helloProofPort({ identity: this.options.computer, peers, endpoint: () => this.helperIdentity() })
+      ? helloProofPort({
+          identity: this.options.computer,
+          peers,
+          endpoint: () => this.helperIdentity(),
+          // Retired only when it is not connected now; a live one is the "two computers say they are" conflict.
+          holder: {
+            mayRetire: (holder) => !sessions.online(holder) && !sessions.serving(holder),
+            retired: (holder) => pairing.retiredOlder(holder)
+          }
+        })
       : undefined
     const sessions: EngineSessions = new EngineSessions({
       name: () => this.selfName(),
@@ -2887,6 +3060,9 @@ export class NetEngineService implements EngineDirectoryPort {
     this.helper?.close()
     this.helper = undefined
     this.relayView = undefined
+    // The owner's Not now answers are read from disk again on the next start, as after an app restart.
+    this.relayDismissed = undefined
+    this.dismissedUnreadable = false
     if (this.relayTimer) clearTimeout(this.relayTimer)
     this.relayTimer = undefined
     this.relayWanted.clear()
@@ -3037,6 +3213,7 @@ export class NetEngineService implements EngineDirectoryPort {
     this.helper = helper
     this.relayView = undefined
     this.relayWanted.clear()
+    this.autoAllowed.clear()
     this.dropRefusals()
     helper.onEvent((event) => started.pairing.event(event))
     helper.onEvent((event) => this.relayEvent(helper, event))
@@ -3453,9 +3630,61 @@ export class NetEngineService implements EngineDirectoryPort {
   }
   private storedPeers?: { db: NetDatabase; peers: EnginePeerStore }
 
+  /** What the computer reset leaves behind with the old network key, from the endpoint's saved settings. */
+  private resetLoses(): Pick<NetEngineStatus, 'resetLoses'> {
+    const lost = lostWithEndpoint(this.endpointPath)
+    return lost.plus || lost.relays ? { resetLoses: lost } : {}
+  }
+
   /** Computers proven from two endpoints at once (`EngineComputers.conflicts`), for Devices. */
   private computerConflicts(): NonNullable<NetEngineStatus['computerConflicts']> {
     return this.started ? new EngineComputers(this.started.peers).conflicts() : []
+  }
+
+  /**
+   * The computer reset, as one staged commit: a new network key too, so every device meets an endpoint it doesn't
+   * know and the next pairing with it is a real ceremony on both sides. The helper stops; its endpoint goes aside through
+   * the key-replacement path (`recovery.json` first); then `commit` makes the new computer key. A failure before the new
+   * id is recorded puts the endpoint back and starts the helper again, and the reset fails as a whole; one after it
+   * (`ComputerResetUnfinished`: the key file did not move into place) keeps the endpoint aside, so the new id never
+   * meets the old network key, and the next load finishes the computer key. A stop between the two steps
+   * leaves a new network key under the old computer id, as a lost key does, never the other way round. Every live
+   * connection goes with the helper. With no endpoint made yet, only `commit` runs.
+   */
+  async replaceKey(commit: () => void): Promise<void> {
+    if (!existsSync(join(this.endpointPath, 'identity.json'))) return commit()
+    const supervisor = this.supervisor
+    await supervisor?.stop()
+    const restart = () => {
+      if (supervisor && this.supervisor === supervisor && this.started && !this.started.ending && this.settings()?.enabled)
+        supervisor.start()
+    }
+    const earlier = this.recovery()
+    const aside = this.setKeyAside('reset')
+    if (aside.outcome !== 'again') {
+      restart()
+      throw new NetError('identity_unsaved', 'The network key could not be set aside.')
+    }
+    try {
+      commit()
+    } catch (error) {
+      // The new id is committed: the reset goes on, with a new network key too.
+      if (error instanceof ComputerResetUnfinished) {
+        restart()
+        throw error
+      }
+      // The computer key stays as it was, and so does the network key.
+      try {
+        renameSync(aside.path, this.endpointPath)
+        if (earlier) atomicWriteJsonSync(this.recoveryPath, earlier)
+        else rmSync(this.recoveryPath, { force: true })
+      } catch {
+        // The endpoint stays aside: the next start makes a new one, under the old computer id, as a lost key does.
+      }
+      restart()
+      throw error
+    }
+    restart()
   }
 
   /** This computer's endpoint while its helper runs (the helper's `hello` names it). */

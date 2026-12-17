@@ -238,13 +238,13 @@ function withoutOutcome(patch: ActivityPatch): ActivityPatch {
 }
 
 /**
- * An item whose call ended without a result. A settled turn's backgrounded subagent and open plan
- * (`no_result` only) are done: the first handed its work off, the second has no completion event.
+ * An item whose call ended without a result. A settled turn's backgrounded subagent or launched workflow and open
+ * plan (`no_result` only) are done: the first two handed their work off, the last has no completion event.
  * Stop and a restart always win, so they stay interrupted and a restart note can still name them.
  */
 function settleInterrupted(item: AgentActivityItem, by: ActivityInterruptedBy, summary: string, endedAt: string): AgentActivityItem {
   const { interruptedBy: _by, ...rest } = item
-  if (by === 'no_result' && item.kind === 'subagent' && item.background) {
+  if (by === 'no_result' && ((item.kind === 'subagent' && item.background) || (item.kind === 'agent_workflow' && item.dir))) {
     return { ...rest, status: 'done', summary: BACKGROUND_SUMMARY, endedAt } as AgentActivityItem
   }
   if (by === 'no_result' && item.kind === 'plan') return { ...rest, status: 'done', endedAt } as AgentActivityItem
@@ -774,7 +774,8 @@ export class TranscriptAssembler {
    *
    * `asksPerson`: while the thread has a question pending that no provider call reported (`waitingOnPerson` only knows
    * the provider's own approvals and questions), the calls that may be the one asking it: Mousse's own tools that ask
-   * the person (`question_ask`, an approval). The steer answers such a question, as it answers the provider's.
+   * the person (`question_ask`, an approval). Such a call is left out: the steer waits for the person's answer instead
+   * (`SteerHold` `asking`), as for the provider's own questions.
    */
   foregroundTools(waitingOnPerson: ReadonlySet<string> = new Set(), asksPerson?: (toolName: string) => boolean): ForegroundTool[] {
     const tools: ForegroundTool[] = []

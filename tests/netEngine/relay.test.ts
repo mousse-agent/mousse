@@ -4,6 +4,8 @@
  * Allow and taken back, its stale relay info, the 256-caller limit, the "Through relay" route, and a ticket's relay
  * hint approved at Connect. A helper without relays shows none.
  */
+import { writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { FakeRelays } from './fakeHelper'
 import { eventually, Fabric, type Computer } from './checks/harness'
@@ -312,4 +314,118 @@ describe('relays (Phase 3)', () => {
       details: { reason: 'no_relays' }
     })
   })
+})
+
+/**
+ * The relay trust rule through the service and its helper: a relay this computer already trusts is allowed through
+ * `peer.relay.allow` without a card; a relay never trusted here asks; and the Mousse relay's blocks show only while
+ * a connection runs through it. H is reached only through Mousse's relay (every dial to H comes up on it); both are
+ * signed in to Mousse ID.
+ */
+describe('relays trusted without asking', () => {
+  const fabric = new Fabric()
+  const MOUSSE = 'relay://relay-eu1.mousse.work:443'
+  const HOSTED_ID = '22'.repeat(32)
+  const STRANGER = 'relay://198.51.100.7:443'
+  const LINKED = { configured: true, linked: true, url: 'https://plus.test', account: { plan: 'active', plan_id: 'free' } }
+  const blocks = { state: 'funded', bytes_left: 5000, lasts_secs: 7200 }
+  let h: Computer, g: Computer
+  let hOnG = ''
+  const gRelays = relays()
+  beforeAll(async () => {
+    fabric.network.minor = 1
+    for (const name of ['h', 'g']) {
+      fabric.network.routes.set(identity(name), [`tcp://192.168.62.${name === 'h' ? 1 : 2}:47100`])
+      fabric.network.ports.set(identity(name), 47100)
+      fabric.network.plus.set(identity(name), { answers: { 'plus.status': LINKED, 'removal.list': {} } })
+    }
+    fabric.network.relayed.set(identity('h'), MOUSSE)
+    fabric.network.relays.set(identity('h'), relays())
+    fabric.network.relays.set(identity('g'), gRelays)
+    h = await fabric.computer('h')
+    g = await fabric.computer('g')
+  }, 120_000)
+  afterAll(() => fabric.close(), 120_000)
+
+  const device = (on: Computer, node: string) =>
+    on.mms.netEngine.status().devices.find((row) => row.node === node)
+
+  it('shows the Mousse relay’s blocks only while a connection runs through it', async () => {
+    h.fake!.emit({ ev: 'plus.relay', relay: HOSTED_ID, interactive: blocks, bulk: blocks })
+    await eventually(() => expect(h.mms.netEngine.status().plus?.relay?.interactive).toBeDefined())
+    // Signed in, blocks held, nothing paired: not in use.
+    expect(h.mms.netEngine.status().plus?.relayInUse).toBeUndefined()
+    ;({ ownerOnCaller: hOnG } = await fabric.pair(h, g))
+    // G's dial to H comes up on the Mousse relay: H's own inbound session runs through it.
+    await eventually(() => expect(h.mms.netEngine.status().plus?.relayInUse).toBe(true))
+    await eventually(() => expect(device(g, hOnG)).toMatchObject({ route: 'relay', viaKind: 'mousse' }))
+  }, 120_000)
+
+  it('allows the Mousse relay without asking, asks about a relay never trusted here, and never takes back Not now', async () => {
+    // Paired here when this test runs alone.
+    if (!hOnG) ({ ownerOnCaller: hOnG } = await fabric.pair(h, g))
+    // The stranger lists the hosted relay's id beside its own address: the id is its word, and trusts nothing.
+    g.fake!.emit({ ev: 'plus.relay', relay: HOSTED_ID, interactive: blocks })
+    const route = (destination: string, relay: string) => ({ destination, relay, from: 'manifest', approved: false, source: null })
+    const manifest = { sequence: 1, issued_at: 1, expires_at: Math.floor(Date.now() / 1000) + 3600, stale: false }
+    const before = g.fake!.requests.length
+    gRelays.peers.set(h.endpoint, {
+      routes: [route(MOUSSE, HOSTED_ID), route(STRANGER, HOSTED_ID)],
+      manifest,
+      keys: true,
+      caller: null
+    })
+    g.fake!.emit({ ev: 'peer.relay.offered', identity: h.endpoint, destination: STRANGER })
+    await eventually(() =>
+      expect(g.fake!.requests.slice(before).filter((request) => request.op === 'peer.relay.allow')).toEqual([
+        expect.objectContaining({ identity: h.endpoint, destination: MOUSSE })
+      ])
+    )
+    // The Mousse relay is in use without a card, named by whose it is; the stranger asks.
+    // A Mousse relay reaches the window only as a key, never its address.
+    let mousseKey = ''
+    await eventually(() => {
+      const relay = device(g, hOnG)?.relay
+      mousseKey = relay?.allowed?.[0] ?? ''
+      expect(mousseKey).toMatch(/^mousse-relay:[0-9a-f]{24}$/)
+      expect(relay).toEqual({ offered: [STRANGER], allowed: [mousseKey], kinds: { [mousseKey]: 'mousse' } })
+    })
+    expect(device(g, hOnG)?.viaKind).toBe('mousse')
+    expect(device(g, hOnG)?.via).toBeUndefined()
+    expect(JSON.stringify(g.mms.netEngine.status())).not.toContain(MOUSSE.slice('relay://'.length))
+
+    // Stop using the Mousse relay: it is not allowed again on its own, even after a restart.
+    // By the key the window has: this run's service resolves it to the route.
+    await g.dispatch('netEngine.relay.disallow', { node: hOnG, destination: mousseKey }, true)
+    expect(g.fake!.requests.filter((request) => request.op === 'peer.relay.disallow')).toEqual([
+      expect.objectContaining({ identity: h.endpoint, destination: MOUSSE })
+    ])
+    await g.dispatch('netEngine.relay.dismiss', { node: hOnG, destination: STRANGER }, true)
+    await fabric.restartEngine(g)
+    // The restarted helper's app reads the relay info again, and hears of the hosted relay again.
+    g.fake!.emit({ ev: 'plus.relay', relay: HOSTED_ID, interactive: blocks })
+    g.fake!.emit({ ev: 'peer.relay.offered', identity: h.endpoint, destination: MOUSSE })
+    await eventually(() => expect(g.fake!.requests.some((request) => request.op === 'peers.list')).toBe(true))
+    await new Promise((resolve) => setTimeout(resolve, 600))
+    expect(g.fake!.requests.filter((request) => request.op === 'peer.relay.allow')).toEqual([])
+    expect(device(g, hOnG)?.relay?.offered).toBeUndefined()
+  }, 120_000)
+
+  it('allows nothing without asking while the owner’s Not now answers can’t be read', async () => {
+    const OTHER_MOUSSE = 'relay://relay-us1.mousse.work:443'
+    const folder = (g.mms.netEngine as unknown as { directory: string }).directory
+    writeFileSync(join(folder, 'relay-dismissed.json'), '{ not json')
+    await fabric.restartEngine(g)
+    const before = g.fake!.requests.length
+    gRelays.peers.get(h.endpoint)!.routes.push({ destination: OTHER_MOUSSE, relay: HOSTED_ID, from: 'manifest', approved: false, source: null })
+    g.fake!.emit({ ev: 'peer.relay.offered', identity: h.endpoint, destination: OTHER_MOUSSE })
+    // Every relay asks instead, the new Mousse relay too, as the earlier answers can't be read.
+    await eventually(() =>
+      expect(device(g, hOnG)?.relay?.offered).toEqual(
+        expect.arrayContaining([STRANGER, expect.stringMatching(/^mousse-relay:[0-9a-f]{24}$/)])
+      )
+    )
+    expect(JSON.stringify(device(g, hOnG))).not.toContain('relay-us1')
+    expect(g.fake!.requests.slice(before).filter((request) => request.op === 'peer.relay.allow')).toEqual([])
+  }, 120_000)
 })

@@ -710,7 +710,6 @@ const gapStep = (runMs = 300) => ({ ...toolStep(runMs), endMs: 600 })
  */
 function asker(options: { allowAfterMs?: number; deaf?: boolean; allowFirst?: boolean } = {}) {
   const asked: string[] = []
-  let rejected = 0
   const waiting = new Set<(answer: string | undefined) => void>()
   const permission: PermissionPrompter = {
     choose: (request, wait) => new Promise((resolve) => {
@@ -724,15 +723,10 @@ function asker(options: { allowAfterMs?: number; deaf?: boolean; allowFirst?: bo
       waiting.add(answer)
       wait?.signal?.addEventListener('abort', () => answer(undefined), { once: true })
       if (options.allowAfterMs !== undefined) setTimeout(() => answer('allow'), options.allowAfterMs)
-    }),
-    rejectPending: () => {
-      if (options.deaf) return
-      rejected += 1
-      for (const answer of [...waiting]) answer('reject')
-    }
+    })
   }
   const bridge = { mcp: null, turnToken: 'turn-token', sessionInstructions: '', turnPreamble: '', userMcp: 'proxy' as const, permission }
-  return { bridge, asked, rejected: () => rejected }
+  return { bridge, asked }
 }
 
 describe('Pi cuts in (stub Pi)', () => {
@@ -1290,52 +1284,26 @@ describe('Pi cuts in (stub Pi)', () => {
   describe('review fixes', () => {
     const gated = (command: string, runMs = 50) => ({ name: 'bash', args: { command }, gate: true, runMs })
 
-    it('a steer while the first of two calls waits for approval cuts at once: it answers the approval, the call Pi never starts is closed, and a later steer cuts the continuation', async () => {
+    it('a steer while a call waits for approval waits for the person\'s answer: nothing is cut or answered for them, and it goes in after the call', async () => {
       const { engine, project } = setup()
-      const cwd = project('p', { onPrompt: 'script', runs: [[{ tools: [gated('echo one'), gated('echo two')] }], [{ forever: true }], [{ text: 'second answered' }]] })
+      const cwd = project('p', { onPrompt: 'script', runs: [[{ tools: [gated('rm -rf build')] }, { text: 'removed' }], [{ text: 'answered' }]] })
       const t = turn(cwd, { permissionMode: 'ask' })
-      const ask = asker({ allowAfterMs: 2500 })
+      const ask = asker({ allowAfterMs: 1500 })
       t.host.bridge = ask.bridge
       const h = onHold(t)
       const pending = run(engine, t)
       await vi.waitFor(() => expect(ask.asked).toHaveLength(1), { timeout: 10_000 })
-      // The call asking is not running, and neither is the second: Pi starts it only after the first passes the gate.
-      const steeredAt = Date.now()
-      h.steer('use pnpm')
-      await vi.waitFor(() => expect(promptsIn(cwd)).toEqual(['hi', 'use pnpm']), { timeout: 10_000 })
-      expect(Date.now() - steeredAt).toBeLessThan(2000)
-      expect(h.record.held).not.toContain('bash')
-      expect(ask.rejected()).toBe(1)
-      await sleep(300)
-      h.steer('and one more thing')
+      // Whatever the words say, they are not the answer: the card still needs one.
+      h.steer('no, do not delete it')
+      await sleep(1000)
+      expect(promptsIn(cwd)).toEqual(['hi'])
+      expect(commandsIn(cwd)).toEqual(['prompt'])
+      // The person allows it on the card: the call runs, and the steer goes in after its result.
       const result = await pending
       expect(result.aborted).toBeFalsy()
-      expect(promptsIn(cwd)).toEqual(['hi', 'use pnpm', 'and one more thing'])
-      // Every row that opened closed; the call Pi never started says so.
-      expect(h.record.opened.every((callId) => h.record.closed.has(callId))).toBe(true)
-      expect(h.record.closed.get('call_2')).toMatch(/^Not run/)
-      expect(stubLog(cwd).some((entry) => entry.event === 'tool_execution_start' && (entry as { call?: string }).call === 'call_2')).toBe(false)
-      expect(h.record.accepted).toEqual(['use pnpm', 'and one more thing'])
-    }, 30_000)
-
-    it('a steer while the only call waits for approval cuts at once and answers it as the person', async () => {
-      const { engine, project } = setup()
-      const cwd = project('p', { onPrompt: 'script', runs: [[{ tools: [gated('rm -rf build')] }], [{ text: 'answered' }]] })
-      const t = turn(cwd, { permissionMode: 'ask' })
-      const ask = asker()
-      t.host.bridge = ask.bridge
-      const h = onHold(t)
-      const pending = run(engine, t)
-      await vi.waitFor(() => expect(ask.asked).toHaveLength(1), { timeout: 10_000 })
-      const steeredAt = Date.now()
-      h.steer('do not delete it')
-      const result = await pending
-      expect(result.aborted).toBeFalsy()
-      expect(Date.now() - steeredAt).toBeLessThan(5000)
-      expect(h.record.held).not.toContain('bash')
-      expect(ask.rejected()).toBe(1)
-      expect(promptsIn(cwd)).toEqual(['hi', 'do not delete it'])
-      expect(h.record.closed.get('call_1')).toBeDefined()
+      expect(h.record.closed.get('call_1')).not.toMatch(/^Not run/)
+      expect(stubLog(cwd).some((entry) => entry.event === 'tool_execution_start' && (entry as { call?: string }).call === 'call_1')).toBe(true)
+      expect(h.record.accepted).toEqual(['no, do not delete it'])
     }, 30_000)
 
     it('Send now while a call waits for the writer cuts at once: the abort does not wait for the writer', async () => {
@@ -1379,25 +1347,6 @@ describe('Pi cuts in (stub Pi)', () => {
       expect(h.record.responses.get('call_1')).toMatch(/stopped the run/)
     }, 30_000)
 
-    it('a steer while the second of two calls waits for approval cuts at once, though the first was approved: it has not run yet', async () => {
-      const { engine, project } = setup()
-      const cwd = project('p', { onPrompt: 'script', runs: [[{ tools: [gated('echo one', 20_000), gated('echo two')] }], [{ text: 'answered' }]] })
-      const t = turn(cwd, { permissionMode: 'ask' })
-      const ask = asker({ allowFirst: true })
-      t.host.bridge = ask.bridge
-      const h = onHold(t)
-      const pending = run(engine, t)
-      await vi.waitFor(() => expect(ask.asked).toHaveLength(2), { timeout: 10_000 })
-      const steeredAt = Date.now()
-      h.steer('use pnpm')
-      const result = await pending
-      expect(result.aborted).toBeFalsy()
-      expect(Date.now() - steeredAt).toBeLessThan(3000)
-      expect(h.record.held).not.toContain('bash')
-      expect(ask.rejected()).toBe(1)
-      expect(promptsIn(cwd)).toEqual(['hi', 'use pnpm'])
-    }, 30_000)
-
     it('Stop while the turn’s end waits for a native steer’s answer: the steer is back by the time the turn ends', async () => {
       const { engine, project } = setup()
       // The last step ends with an agent's note sent natively; Pi answers it 1.5 s later, and settles meanwhile without it.
@@ -1415,24 +1364,6 @@ describe('Pi cuts in (stub Pi)', () => {
       expect(result.aborted).toBe(true)
       expect(h.record.returned).toEqual(['a note from an agent'])
       expect(h.record.accepted).toEqual([])
-    }, 30_000)
-
-    it('a person’s steer that cuts answers every question pending on the thread, Mousse’s own as well as Pi’s', async () => {
-      const { engine, project } = setup()
-      const cwd = project('p', { onPrompt: 'script', runs: [[{ forever: true }], [{ text: 'answered' }]] })
-      const t = turn(cwd)
-      const ask = asker()
-      t.host.bridge = ask.bridge
-      const h = onHold(t)
-      const pending = run(engine, t)
-      await vi.waitFor(() => expect(promptsIn(cwd)).toEqual(['hi']), { timeout: 10_000 })
-      await sleep(200)
-      // A Mousse tool's question (an `question_ask`) is pending on the thread; Pi asks nothing.
-      h.steer('use pnpm')
-      const result = await pending
-      expect(result.aborted).toBeFalsy()
-      expect(ask.rejected()).toBe(1)
-      expect(h.record.accepted).toEqual(['use pnpm'])
     }, 30_000)
 
     it('a cut whose clear_queue Pi answers after its agent_end and during its compaction aborts nothing: the steer runs next, the compaction ends, and no cut starts before Pi settles', async () => {

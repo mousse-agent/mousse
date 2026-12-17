@@ -55,9 +55,14 @@ export interface SteerTurnFacts {
   /**
    * The model has written nothing since the turn (or the provider's own turn) began or since the last tool event. Its
    * next output may be a call the provider has not reported yet (Claude Code runs a call it has just read before Mousse
-   * reads the frame that announces it), so a cut now could cancel that call. Not set while a person is asked.
+   * reads the frame that announces it), so a cut now could cancel that call.
    */
   quiet?: boolean
+  /**
+   * One of the turn's own calls waits for a person's answer (an approval, a question). Nothing goes in that would end
+   * it: a message never answers, denies or dismisses what the person is asked. Send now and the hold's limit wait too.
+   */
+  asking?: boolean
   /** The steer has been held for `STEER_HOLD_LIMIT_MS`: it goes in now, as Send now would. */
   expired?: boolean
 }
@@ -65,8 +70,8 @@ export interface SteerTurnFacts {
 /**
  * How long a steer waits for the turn's tool calls at most (`SteerHold`). Past it, the steer goes in as Send now would:
  * the adapter stops the calls it waits for, and the model is told they were stopped, not declined. Only a call that
- * hangs reaches it: Claude Code ends a command after 10 minutes at most, and a call a person is asked about, a wait
- * (`thread_wait`), a subagent and a background call never hold.
+ * hangs reaches it: Claude Code ends a command after 10 minutes at most, and a wait (`thread_wait`), a subagent and a
+ * background call never hold. Time spent waiting for a person's answer does not count.
  */
 export const STEER_HOLD_LIMIT_MS = 30 * 60_000
 
@@ -80,7 +85,9 @@ export const STEER_HOLD_LIMIT_MS = 30 * 60_000
  *   call, and the model is told why.
  * - An agent's steer or a subagent notice follows the provider's `steer` capability: a `native` provider takes it at
  *   its next step by itself; on an `interrupt_restart` provider it waits as a person's does. It is never forced.
- * - A call a person is asked about does not hold (`SteerHold`): the steer goes in and answers it.
+ * - While a call waits for a person's answer (`asking`), every steer waits, Send now and an expired one too: the
+ *   person answers the card, and a message never does. Only an agent's steer on a `native` provider goes in, which
+ *   leaves the waiting call alone.
  * - A steer held for `STEER_HOLD_LIMIT_MS` (`expired`) goes in as Send now would, so a call that never ends cannot keep
  *   it out for good.
  * A provider at `steerBoundary: 'none'` has not adopted the hold: a person's steer cuts, anything else follows the
@@ -91,6 +98,8 @@ export function steerDelivery(caps: Pick<ProviderCapabilities, 'steer' | 'steerB
   // Caps saved before the key existed read as `none`.
   const boundary: SteerBoundary = caps.steerBoundary ?? 'none'
   if (boundary === 'none') return steer.person ? 'cut' : capability
+  // A `native` provider takes an agent's steer at its next step by itself: it waits for the tool, and for the answer.
+  if (turn.asking) return !steer.person && caps.steer === 'native' ? 'native' : 'hold'
   if (turn.expired) return turn.atBoundary && turn.foreground === 0 ? 'native' : 'cut'
   if (steer.person && turn.forced) return 'cut'
   // A `native` provider takes an agent's steer at its next step by itself: it waits for the tool.

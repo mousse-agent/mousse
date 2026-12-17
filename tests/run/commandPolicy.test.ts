@@ -91,7 +91,11 @@ describe('steerDelivery (docs/design/steer-and-interruptions.md §2.2)', () => {
     ['Send now during a tool', { forced: true, foreground: 2 }, 'cut'],
     ['a tool runs past the hold\'s limit', { foreground: 1, expired: true }, 'cut'],
     ['the provider compacts past the hold\'s limit', { compacting: true, expired: true }, 'cut'],
-    ['the limit passed at the provider\'s own turn end', { atBoundary: true, expired: true }, 'native']
+    ['the limit passed at the provider\'s own turn end', { atBoundary: true, expired: true }, 'native'],
+    // A call waits for the person's answer: nothing goes in that would end it, whatever else is true.
+    ['a call waits for the person\'s answer', { asking: true }, 'hold'],
+    ['a call waits for the person\'s answer, and Send now', { asking: true, forced: true }, 'hold'],
+    ['a call waits for the person\'s answer past the hold\'s limit', { asking: true, expired: true }, 'hold']
   ]
   it.each((['announce', 'start'] as const).flatMap((boundary) => PERSON.map(([what, facts, want, onStart]) => [boundary, what, facts, boundary === 'start' ? onStart ?? want : want] as const)))(
     'a person\'s steer on a %s provider when %s: %s',
@@ -110,6 +114,14 @@ describe('steerDelivery (docs/design/steer-and-interruptions.md §2.2)', () => {
     }
     // A native provider takes an agent's steer at its next step by itself.
     expect(steerDelivery(hold('start', 'native'), turn({ quiet: true }), agent)).toBe('native')
+  })
+
+  it('while a call waits for the person\'s answer, an agent\'s steer holds too, except natively on a native provider', () => {
+    for (const boundary of ['announce', 'start'] as const) {
+      expect(steerDelivery(hold(boundary), turn({ asking: true }), agent)).toBe('hold')
+      expect(steerDelivery(hold(boundary), turn({ asking: true, expired: true }), agent)).toBe('hold')
+    }
+    expect(steerDelivery(hold('start', 'native'), turn({ asking: true }), agent)).toBe('native')
   })
 
   it('an agent\'s steer held past the limit cuts in, on every provider that holds it', () => {

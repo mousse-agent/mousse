@@ -374,6 +374,10 @@ export function relayLine(
   }
 }
 
+/** An own relay's name on its row: "Your relay", or "Your relay 2" and on when there are several. */
+export const ownRelayName = (count: number, index: number): string =>
+  count > 1 && index > 0 ? `Your relay ${index + 1}` : 'Your relay'
+
 /**
  * Your own relay (Phase 3 §B.9): paste the link `mousse-relay init` or `enroll` printed; each relay shows its
  * state, how many paired devices it lists, New relay key and Remove.
@@ -439,13 +443,14 @@ function OwnRelayRows({ relays, onChanged }: { relays: NetEngineRelays; onChange
           )
         }
       />
-      {relays.list.map((relay) => {
+      {relays.list.map((relay, index) => {
         const state = relayLine(relay)
         return (
           <SettingsRow
             key={relay.id}
             indent
-            title={relay.endpoint}
+            // Named, not addressed: the address is in the tooltip.
+            title={<span title={`Relay ${relay.endpoint}`}>{ownRelayName(relays.list.length, index)}</span>}
             description={
               <span className="engine-row-line">
                 <span
@@ -536,7 +541,7 @@ function OwnRelayRows({ relays, onChanged }: { relays: NetEngineRelays; onChange
                 <button
                   type="button"
                   className="settings-icon-btn"
-                  aria-label={`Remove relay ${relay.endpoint}`}
+                  aria-label={`Remove ${ownRelayName(relays.list.length, index).toLowerCase()}`}
                   disabled={busy}
                   onClick={() => setRemoving(relay)}
                 >
@@ -555,7 +560,7 @@ function OwnRelayRows({ relays, onChanged }: { relays: NetEngineRelays; onChange
       {removing && (
         <Modal
           open
-          title={`Remove relay ${removing.endpoint}?`}
+          title={`Remove ${ownRelayName(relays.list.length, relays.list.findIndex((item) => item.id === removing.id)).toLowerCase()}?`}
           onClose={() => setRemoving(undefined)}
         >
           <p

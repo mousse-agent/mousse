@@ -131,6 +131,29 @@ describe('Continue on a stopped run', () => {
     expect(notice()).toBeNull()
   })
 
+  it('while the interrupted run\'s approval waits, Continue sends nothing and says that answering it continues the run', async () => {
+    // A request a restart left: answering it is what continues the run, and a message never answers it.
+    let asked: ((question: unknown) => void) | undefined
+    orchestrator.onQuestionsPending = (listener: (question: unknown) => void) => { asked = listener; return () => undefined }
+    orchestrator.sendToThread = vi.fn(() => new Promise(() => undefined))
+    await openThread()
+    await act(async () => asked!({
+      requestId: 'req-1',
+      threadId: 'thread-a',
+      questions: [{ id: 'permission', prompt: 'Allow Claude Code to run a command (Bash)?\nnpm run deploy', options: [
+        { id: 'allow', label: 'Allow once', decision: 'allow', scope: 'once' },
+        { id: 'reject', label: 'Reject', decision: 'reject' }
+      ] }],
+      approval: { answerPath: 'continue' }
+    }))
+    await settle()
+    await act(async () => continueButton()!.click())
+    await settle()
+
+    expect(sent()).toHaveLength(0)
+    expect(notice()?.textContent).toContain("Couldn't continue: Answer the waiting request first. Answering it continues the run.")
+  })
+
   it('a message typed in the composer also clears the notice at once (#1451)', async () => {
     orchestrator.sendToThread = vi.fn(() => new Promise(() => undefined))
     await openThread()

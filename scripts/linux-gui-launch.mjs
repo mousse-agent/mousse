@@ -1,6 +1,7 @@
-/** Electron must receive its display backend before GTK initializes. */
+/** Electron must receive its display backend before GTK initializes. A Wayland session runs natively on Wayland,
+ * Electron's own choice there; an X11 session gets X11. Explicit backends and hints are kept. */
 export function linuxGuiLaunchArgs(args, platform = process.platform, env = process.env) {
-  if (platform !== 'linux' || !env.DISPLAY || args.some(arg => /^--ozone-platform(?:=|$)/.test(arg))) return args
+  if (platform !== 'linux' || !env.DISPLAY || env.XDG_SESSION_TYPE === 'wayland' || args.some(arg => /^--ozone-platform(?:-hint)?(?:=|$)/.test(arg))) return args
   return [...args, ...(args.includes('--') ? [] : ['--']), '--ozone-platform=x11']
 }
 

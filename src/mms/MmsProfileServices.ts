@@ -177,6 +177,9 @@ import { NetEngineService } from './netEngine/NetEngineService'
 import { loginStartQuestion } from './netEngine/loginStart'
 import { ChatNetworkBindingService } from './chats/network/ChatNetworkBindingService'
 import { GroupService } from './groups/GroupService'
+import { HostedGroups } from './groups/hosted/HostedGroups'
+import { engineSpacesTransport } from './groups/hosted/engineTransport'
+import { InstanceVault } from './harness/vault'
 import type { SpaceProfileService } from './spaces/SpaceProfileService'
 import type { BotProfileService } from './bots/space/BotProfileService'
 import { randomUUID } from 'crypto'
@@ -453,6 +456,8 @@ export class MmsProfileServices {
   private updateRolloutsInstance?: UpdateRollouts
   readonly chatNetwork: ChatNetworkBindingService
   readonly groups: GroupService
+  /** Groups this profile created on Mousse Plus (issue #3287). */
+  readonly hostedGroups: HostedGroups
   private bridgeService?: BridgeProfileService
   private speechRelayInstance?: SpeechRelay
 
@@ -1871,6 +1876,7 @@ export class MmsProfileServices {
     this.net = new NetService({
       profileDir: this.homeDir,
       computer: this.computer,
+      replaceComputer: (commit) => this.netEngine.replaceKey(commit),
       editorSsh: { home: homedir(), mousseHome: this.installationHome, profile: this.profileId },
       selfUpdate: () => readSelfUpdateReport(this.installationHome),
       remoteUpdates: remoteUpdatesFor(this.installationHome),
@@ -1964,6 +1970,13 @@ export class MmsProfileServices {
       })
     })
     this.platform.onDispose(() => this.groups.close())
+    this.hostedGroups = new HostedGroups(
+      this.profileId,
+      join(this.homeDir, 'groups', 'hosted.json'),
+      new InstanceVault(join(this.homeDir, 'groups', 'hosted-keys.json')),
+      engineSpacesTransport(this.netEngine),
+      () => this.ownerAddress.name() ?? 'Owner'
+    )
     this.chatNetwork = new ChatNetworkBindingService({
       profileId: this.profileId,
       profileHome: this.homeDir,

@@ -224,7 +224,7 @@ export interface EngineLimits {
   pairLinkMaxChars: number
   /** How long adding this computer's own relay (pasting its link, `relay.enroll`) may take: the helper resolves and dials it. */
   relayEnrollDeadlineMs: number
-  /** Most relay routes one device's row asks about at once ("<host> can be reached through relay … Allow?"). */
+  /** Most relay routes one device's row asks about at once ("<host> can also be reached through a relay you haven't used before… Allow?"). */
   relayOffersShown: number
   /** How long a burst of relay events is gathered before the relay lists are read again (once each). */
   relayReadDebounceMs: number

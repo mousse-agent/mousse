@@ -355,8 +355,10 @@ export interface NetEngineDevice {
    * `quic` on a Direct QUIC path punched from a relayed session.
    */
   route?: RouteClass | 'relay' | 'quic'
-  /** While connected through a relay: the relay's `host:port`. */
+  /** While connected through a relay: the relay's `host:port` (for details and tooltips; rows name it by `viaKind`). */
   via?: string
+  /** While connected through a relay: whose relay it is, when known. */
+  viaKind?: NetEngineRelayKind
   /** While connected through a relay: the relay's destination, `relay://host:port`, as its row is keyed. */
   viaDestination?: string
   /**
@@ -442,12 +444,24 @@ export interface NetEngineAccessAsk {
   name: string
 }
 
+/**
+ * Whose a relay is, as Settings names it: `own`, one of this computer's own relays ("your relay"); `mousse`, a relay
+ * Mousse hosts ("Mousse relay"). A relay known as neither has no kind.
+ */
+export type NetEngineRelayKind = 'own' | 'mousse'
+
 /** What a device's row shows about relays (Phase 3 §B.5, §B.11). */
 export interface NetEngineDeviceRelay {
-  /** Relay destinations (`relay://host:port`) it can be reached through that wait for Allow. */
+  /**
+   * Relay destinations (`relay://host:port`) it can be reached through that wait for Allow: relays this computer has
+   * never trusted. Its own relays, Mousse's, ones allowed for another device and ones a device on the owner's Mousse
+   * ID account offers are allowed without asking.
+   */
   offered?: string[]
   /** Relay destinations allowed for it (by a ticket, the owner or Allow) that can be taken back. */
   allowed?: string[]
+  /** Whose each offered or allowed relay is, by destination, where known. */
+  kinds?: Record<string, NetEngineRelayKind>
   /** The relay info it sent (its manifest) has expired: its routes are tried last until it sends new info. */
   stale?: boolean
   /**
@@ -721,8 +735,10 @@ export interface NetEnginePlus {
   interactive?: NetEnginePlusPool
   /** Plus can't be reached since this time (Unix seconds). */
   unreachableSince?: number
-  /** The Plus relay, per class, while this computer uses one. */
+  /** The Plus relay's held blocks, per class, while this computer is registered on one. */
   relay?: { interactive?: NetEngineRelayClass; bulk?: NetEngineRelayClass }
+  /** A connection with a paired device runs through a Mousse relay now: only then does Settings show `relay`. */
+  relayInUse?: boolean
 }
 
 /**
@@ -869,8 +885,13 @@ export interface NetEngineStatus {
   devices: NetEngineDevice[]
   /**
    * One computer id proven from two endpoints at once (a copied profile): the newer pairing (`refused`) is not used for
-   * it, and Devices says "Two computers say they are <name>". Start as a new computer on one of them fixes it.
+   * it, and Devices says "Two computers say they are <name>".
    */
+  /**
+   * What stays with this computer's network key when the computer reset (`net.computer.reset`) replaces it, read from the endpoint's
+   * saved settings, so it is known with networking off too: its Mousse Plus sign-in and its relays. Absent: neither.
+   */
+  resetLoses?: { plus: boolean; relays: boolean }
   computerConflicts?: Array<{ computer: string; name: string; holder?: string; refused: string; at: number }>
   /** Computers waiting for Yes or No. */
   approvals: NetEngineApproval[]

@@ -238,14 +238,18 @@ describe('Pair with IP', { timeout: 120_000 }, () => {
     expect(policyOf(owner, node)).toMatchObject(FULL)
     expect(rowFor(owner, caller)?.localId).toBe(node)
 
-    // A re-pair that commits takes the level picked for it.
+    // A re-pair that commits is a new pairing (`replace`): a new row at the level picked for it, and the old row's
+    // level goes with it, never carried over.
     const third = await invite(owner)
     await typeIn(caller, third, third.code)
     await owner.dispatch('netEngine.approve', { request: await requestOf(owner, caller), yes: true, access: VIEW }, true)
     await eventually(() => expect(status(owner).directs?.find((item) => item.invitation === third.invitation)?.enrolled).toBeDefined())
     expect(policyOf(owner, node)).toMatchObject(FULL)
     owner.fake!.directCommit(caller.fake!)
-    await eventually(() => expect(policyOf(owner, node)).toMatchObject(VIEW))
+    await eventually(() => expect(rowFor(owner, caller)?.localId).not.toBe(node))
+    const fresh = rowFor(owner, caller)!.localId
+    await eventually(() => expect(policyOf(owner, fresh)).toMatchObject(VIEW))
+    await eventually(() => expect(policyOf(owner, node)).toBeUndefined())
   })
 
   it('gives each of two devices allowed at once only its own level; the one the helper takes is let in', async () => {
@@ -389,6 +393,32 @@ describe('Pair with IP', { timeout: 120_000 }, () => {
     expect(caller.mms.netEngine.status().devices.filter((device) => device.name === 'Studio')).toHaveLength(1)
   })
 
+  it('takes up a QR join left at its consent one way, as Pair with IP pairs: no grant back, no pairback', async () => {
+    const owner = await computer(fabric, 'ip-consent-owner'),
+      caller = await computer(fabric, 'ip-consent-caller')
+    // A QR code's Connect (both ways) cut short at its consent.
+    const consent = peersOf(caller).add({
+      endpoint: owner.endpoint,
+      fingerprint: fingerprintOf(owner.endpoint),
+      grant: '',
+      name: 'Studio',
+      state: 'consented',
+      receipt: 'cd'.repeat(16),
+      invitation: 'cd'.repeat(16),
+      pairedAt: Date.now()
+    })
+    const invitation = 'ef'.repeat(16)
+    fabric.network.grant(owner.endpoint, caller.endpoint)
+    fabric.network.peer(caller.endpoint, owner.endpoint)
+    caller.fake!.emit({ ev: 'join.direct.ended', flow: 'f7', invitation, identity: owner.endpoint, name: 'Studio', role: 'owner', already: false, conn: null })
+    await eventually(() =>
+      expect(rowFor(caller, owner)).toMatchObject({ localId: consent.localId, state: 'connected', receipt: invitation, ways: 'out' })
+    )
+    await settled(caller)
+    expect(sent(caller, 'grant.add')).toEqual([])
+    expect(fabric.network.holds(caller.endpoint, owner.endpoint)).toBe(false)
+  })
+
   it('turns a host first added over SSH into an ordinary pairing, not one left connecting', async () => {
     const owner = await computer(fabric, 'ip-ssh-owner'),
       caller = await computer(fabric, 'ip-ssh-caller')
@@ -404,12 +434,14 @@ describe('Pair with IP', { timeout: 120_000 }, () => {
     const shown = await invite(owner)
     await typeIn(caller, shown, shown.code)
     await owner.dispatch('netEngine.approve', { request: await requestOf(owner, caller), yes: true }, true)
+    // A ceremony: a fresh row, and the SSH row gives way (rule 7), not converted in place.
     await eventually(() => {
       const row = rowFor(caller, owner)
-      expect(row?.localId).toBe(added.localId)
+      expect(row?.localId).not.toBe(added.localId)
       expect(row).toMatchObject({ state: 'connected', receipt: shown.invitation })
       expect(row?.source ?? null).toBeNull()
     })
+    await eventually(() => expect(peersOf(caller).get(added.localId)?.state ?? 'removed').toBe('removed'))
   })
   it('keeps the level picked through a restart between enrollment and commit', async () => {
     fabric.network.holdCommits = true

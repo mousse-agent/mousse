@@ -1,6 +1,6 @@
-import type { NetEngineDevice, NetEngineDirectMiss, NetEngineTransport } from '../../../shared/netEngine/local'
+import type { NetEngineDevice, NetEngineDirectMiss, NetEngineRelayKind, NetEngineTransport } from '../../../shared/netEngine/local'
 import type { RouteClass } from '../../../shared/netEngine/routes'
-import { parseRelayDestination, parseRoute, relayText, routeClass, routeText } from '../../../shared/netEngine/routes'
+import { parseRelayDestination, parseRoute, relayLabel, relayName, relayText, routeClass, routeText } from '../../../shared/netEngine/routes'
 import { WAY_LABEL } from './ways'
 
 /**
@@ -62,9 +62,26 @@ export const relayLimitLine = (callersMax?: number): string =>
 export const relayLimitDetail = (callersMax?: number): string =>
   `Your relays list the first ${callersMax ?? 'few hundred'} paired devices. LAN and other addresses still work.`
 
-/** The one line a device's row shows for a relay route waiting for the owner's Allow (§B.11). */
-export const relayOfferLine = (name: string, destination: string): string =>
-  `${name} can be reached through relay ${relayText(destination)}. Allow?`
+/**
+ * The one line a device's row shows for a relay route waiting for the owner's Allow (§B.11), naming the relay by
+ * whose it is (`kind`); its address goes in the tooltip. A relay known as neither this computer's nor Mousse's is
+ * one the owner has never trusted here, and the line says what allowing it means.
+ */
+export const relayOfferLine = (name: string, kind?: NetEngineRelayKind): string =>
+  kind
+    ? `${name} can also be reached through ${relayName(kind)}. Allow?`
+    : `${name} can also be reached through a relay you haven't used before. Mousse traffic stays encrypted end to end. Allow?`
+
+/** The menu item that takes an allowed relay back, by whose it is; the address goes in its tooltip. */
+export const stopRelayLabel = (kind?: NetEngineRelayKind): string =>
+  kind ? `Stop using ${relayName(kind)}` : 'Stop using this relay'
+
+/**
+ * A relay's address for a tooltip: "Relay 203.0.113.9:8443". None for a Mousse relay: its address is never shown,
+ * not even in details.
+ */
+export const relayTooltip = (destination: string, kind?: NetEngineRelayKind): string | undefined =>
+  kind === 'mousse' ? undefined : `Relay ${relayText(destination)}`
 
 /**
  * What to do when one direction to a device does not come up, by the route it uses: the one its connection runs
@@ -332,10 +349,11 @@ function sideActions(view: EngineRowView, side: EngineSide): EngineRowView {
 
 /**
  * How a device is connected, in plain words: the class of the route it is connected on (1b §7 `conn.up.route`),
- * "through relay host:port" on a relay (Phase 3), else "same network". The addresses go in the tooltip.
+ * "through your relay" (or "the Mousse relay", "a relay") on a relay (Phase 3), else "same network". The addresses go
+ * in the tooltip.
  */
 export function engineWhere(device: NetEngineDevice): string {
-  if (device.route === 'relay') return device.via ? `through relay ${device.via}` : 'through a relay'
+  if (device.route === 'relay') return `through ${relayName(device.viaKind)}`
   if (device.route === 'quic') return 'over Direct QUIC'
   return device.route ? HOW[device.route] : HOW.lan
 }
@@ -359,7 +377,7 @@ export function engineLink(device: NetEngineDevice): string | undefined {
   return device.rttMs === undefined ? words : `${words} · ${msText(device.rttMs)}`
 }
 
-/** How a device is connected with the transport in use: "through relay 203.0.113.9:8443 · TCP/WebSocket via relay". */
+/** How a device is connected with the transport in use: "through your relay · TCP/WebSocket via relay". */
 export function engineWhereWithLink(device: NetEngineDevice): string {
   const link = engineLink(device)
   return link ? `${engineWhere(device)} · ${link}` : engineWhere(device)
@@ -469,7 +487,7 @@ export function directMissWords(miss: NetEngineDirectMiss, name: string): string
  */
 export function engineWay(device: NetEngineDevice): string {
   const route = device.route ?? 'lan'
-  if (route === 'relay') return device.via ? `relay ${device.via}` : WAY_LABEL.relay
+  if (route === 'relay') return relayName(device.viaKind)
   if (route === 'quic') return ROUTE_KIND.quic
   return route === 'ssh' ? ROUTE_WORDS.ssh : WAY_LABEL[route]
 }
@@ -631,7 +649,8 @@ export function deviceRoutes(device: NetEngineDevice): DeviceRoute[] {
     routes.push({
       key: destination,
       cls: 'relay',
-      ...shown(relayText(destination)),
+      address: relayLabel(device.relay?.kinds?.[destination]),
+      full: relayTooltip(destination, device.relay?.kinds?.[destination]),
       state: 'available',
       remove: { method: 'netEngine.relay.disallow', params: { node: device.node, destination } }
     })
@@ -662,17 +681,29 @@ export function deviceRoutes(device: NetEngineDevice): DeviceRoute[] {
     else if (device.route === 'lan') used = routes.find((route) => route.key === 'local')
     else if (device.route === 'ssh' && !routes.some((route) => route.cls === 'ssh' && route.key !== 'ssh'))
       used = routes.find((route) => route.key === 'ssh')
-    if (used)
+    if (used) {
       Object.assign(used, {
         state: 'in use',
         ...(used.key === 'local' && address ? shown(routeText(address)) : {}),
         ...(note ? { link: note } : {})
       })
+      // A relay in use is named by the connection, whose relay key the helper checked: it may know more than the address.
+      if (used.cls === 'relay' && device.viaKind) {
+        used.address = relayLabel(device.viaKind)
+        const tip = device.viaDestination ? relayTooltip(device.viaDestination, device.viaKind) : undefined
+        if (tip) used.full = tip
+        else delete used.full
+      }
+    }
     else
       routes.unshift({
         key: `in-use-${device.route}`,
         cls: device.route,
-        ...(device.via ? shown(device.via) : address ? shown(routeText(address)) : {}),
+        ...(device.route === 'relay'
+          ? { address: relayLabel(device.viaKind), ...(device.via ? { full: `Relay ${device.via}` } : {}) }
+          : address
+            ? shown(routeText(address))
+            : {}),
         state: 'in use',
         ...(note ? { link: note } : {})
       })

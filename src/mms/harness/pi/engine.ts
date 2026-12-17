@@ -1698,15 +1698,16 @@ export class PiRpcEngine implements ProviderAdapter {
     if (!prompter || prompter.approvals === 'never') return denied(`${GATE_REFUSALS.denied}: ${toolName} needs the user's approval and this turn cannot ask`)
     const detail = typeof input.command === 'string' ? input.command : target ?? JSON.stringify(input)
     const what = write?.action === 'command' ? "change Git's own files" : kind === 'command' ? 'run this command' : 'edit this file'
-    // A person's steer that cuts in answers the question (docs/design/steer-and-interruptions.md §2.1), and a Stop ends
-    // it: Pi's abort waits for this gate, so the wait ends with the cut or the Stop (`gateRelease`).
+    // A steer never answers the question: it waits for the person's answer (docs/design/steer-and-interruptions.md §2.1).
+    // A Stop ends it, and so does a cut forced before the call asked: Pi's abort waits for this gate, so the wait ends
+    // with the Stop or the cut (`gateRelease`).
     const release = turn.gateRelease.signal
     const steered = (): PiGateResponse => turn.phase === 'stopping' || turn.input.signal.aborted
       ? denied(`The user stopped the run before approving the request to ${what}.`)
-      : denied(`The user sent a new message instead of approving the request to ${what}. Do not retry it unless they ask.`)
+      : denied(`The request to ${what} was not answered: the run was cut to deliver a new message. Nobody declined it; run it again if it is still needed.`)
     if (release.aborted) return steered()
-    // While the person is asked, the call is not a running tool: a steer cuts in, and answers it. Nor is any other
-    // call of its batch: Pi passes every call of a batch through this gate before it runs any (in parallel mode), or
+    // While the person is asked, the call is not a running tool: a steer waits for their answer instead. Nor is any
+    // other call of its batch: Pi passes every call of a batch through this gate before it runs any (in parallel mode), or
     // runs them one after another (sequential mode, where the earlier ones have ended), so none runs meanwhile.
     const behind = callId ? [...turn.openTools.keys()].filter((id) => id !== callId) : []
     if (callId) {
@@ -2073,7 +2074,7 @@ export class PiRpcEngine implements ProviderAdapter {
     turn.cut?.barrier?.()
     // Pi's abort waits for the gate: a call waiting there (an approval, the writer) is refused now, so neither a cut's
     // abort nor Stop's own waits for a person who may never answer.
-    this.releaseGate(turn, false)
+    this.releaseGate(turn)
     turn.wake()
     turn.episode.revoke()
     if (!thread.alive) {
@@ -2886,8 +2887,8 @@ export class PiRpcEngine implements ProviderAdapter {
     // 2.4–2.5 `abort`, then the settlement barrier, within one deadline together.
     const deadlineMs = this.options.interruptDeadlineMs ?? INTERRUPT_DEADLINE_MS
     cut.stage = 'aborting'
-    // Pi's abort waits for the gate: the steer answers what the turn asks the person, and a writer wait lets go.
-    this.releaseGate(turn, held().some((steer) => steer.person))
+    // Pi's abort waits for the gate: a writer wait lets go. The hold never cuts while a call waits for the person.
+    this.releaseGate(turn)
     const settled = new Promise<void>((resolve) => { cut.barrier = resolve })
     const aborted = this.send(thread, { type: 'abort' }, deadlineMs + COMMAND_DEADLINE_MS).catch(() => undefined)
     const inTime = await new Promise<boolean>((resolve) => {
@@ -2976,20 +2977,8 @@ export class PiRpcEngine implements ProviderAdapter {
     }
   }
 
-  /**
-   * The gate lets go of every call of the prompt being aborted: Pi's abort waits for the gate. `answer`: a person's
-   * steer answers the questions the turn asks them, as the person (docs/design/steer-and-interruptions.md §2.1).
-   */
-  private releaseGate(turn: PiTurn, answer: boolean): void {
-    // Every question pending on the thread, Mousse's own (`question_ask`, a quick action's approval) as well as Pi's, as
-    // a steer on the other agents does (§2.1).
-    if (answer) {
-      try {
-        turn.host.bridge?.permission?.rejectPending?.(turn.input.threadId)
-      } catch (error) {
-        logWarn('PiRpcEngine', 'a pending approval could not be answered for a steer', error, { instanceId: this.options.instanceId, threadId: turn.input.threadId })
-      }
-    }
+  /** The gate lets go of every call of the prompt being aborted: Pi's abort waits for the gate. */
+  private releaseGate(turn: PiTurn): void {
     turn.gateRelease.abort()
   }
 

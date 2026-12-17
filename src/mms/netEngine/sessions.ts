@@ -32,6 +32,12 @@ export class EngineSessions {
   private readonly ready = new Map<NodeId, EngineClient>()
   private readonly clients = new Map<NodeId, Set<EngineClient>>()
   private readonly hosts = new Set<EngineHost>()
+  /**
+   * Inbound connections whose hello failed (or never came): they serve nothing and count as no way in, but their
+   * wrappers are still closed with their pairing's (`teardown`, `closeHosts`, `closeAll`), so a pairing that replaces
+   * that one can attach the transport again.
+   */
+  private readonly refusedHosts = new Set<EngineHost>()
   /** What each pairing's app said it understands, in the last hello a client of it heard. */
   private readonly said = new Map<NodeId, string[]>()
   /** Each client's generation: the order its connection came up in, so the newest wins the slot. */
@@ -53,12 +59,15 @@ export class EngineSessions {
       // computer can reach this one on. Its transport stays the helper's; every stream on it is refused.
       const host: EngineHost = new EngineHost(connection, this.options.host, {
         closed: () => {
-          if (this.hosts.delete(host)) this.options.hooks.onServingChanged?.(connection.peer)
+          if (!this.hosts.delete(host)) return
+          this.refusedHosts.add(host)
+          this.options.hooks.onServingChanged?.(connection.peer)
         }
       })
       this.hosts.add(host)
       connection.onClose(() => {
         this.hosts.delete(host)
+        this.refusedHosts.delete(host)
         this.options.hooks.onServingChanged?.(connection.peer)
       })
       this.options.hooks.onServingChanged?.(connection.peer)
@@ -180,6 +189,31 @@ export class EngineSessions {
   }
 
   /**
+   * The routes of every open connection, either way: which relays carry traffic now. `reversed`: the connection rides
+   * one dialled the other way (its direction is not the physical one).
+   */
+  openRoutes(): Array<{ node: NodeId; direction: 'inbound' | 'outbound'; reversed: boolean; route: EngineRoute }> {
+    const out: Array<{ node: NodeId; direction: 'inbound' | 'outbound'; reversed: boolean; route: EngineRoute }> = []
+    for (const [node, client] of this.ready)
+      if (client.state() === 'open' && client.connection.route)
+        out.push({
+          node,
+          direction: client.connection.direction,
+          reversed: !!client.connection.reversed,
+          route: client.connection.route
+        })
+    for (const host of this.hosts)
+      if (host.connection.isOpen() && host.connection.route)
+        out.push({
+          node: host.connection.peer,
+          direction: host.connection.direction,
+          reversed: !!host.connection.reversed,
+          route: host.connection.route
+        })
+    return out
+  }
+
+  /**
    * Whether the other computer has a connection open to this one (it can reach this computer); with `grant`, one
    * made with that grant.
    */
@@ -222,7 +256,7 @@ export class EngineSessions {
 
   /** Closes every connection of a pairing (revocation or removal). */
   teardown(node: NodeId, reason: string): void {
-    for (const host of [...this.hosts])
+    for (const host of [...this.hosts, ...this.refusedHosts])
       if (host.connection.peer === node) {
         host.endSubscriptions()
         host.connection.close(reason)
@@ -232,7 +266,7 @@ export class EngineSessions {
 
   /** Closes only what this computer serves to a pairing (one direction removed): its own clients stay. */
   closeHosts(node: NodeId, reason: string): void {
-    for (const host of [...this.hosts])
+    for (const host of [...this.hosts, ...this.refusedHosts])
       if (host.connection.peer === node) {
         host.endSubscriptions()
         host.connection.close(reason)
@@ -245,7 +279,7 @@ export class EngineSessions {
   }
 
   closeAll(reason: string): void {
-    for (const host of [...this.hosts]) host.connection.close(reason)
+    for (const host of [...this.hosts, ...this.refusedHosts]) host.connection.close(reason)
     for (const held of this.clients.values()) for (const client of [...held]) client.close(reason)
   }
 }

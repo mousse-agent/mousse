@@ -59,7 +59,8 @@ export type GroupReceipt = Channel & {
   sequence: string
 }
 export type GroupCalls = {
-  'groups.list': [{ cursor?: string }, { groups: GroupSummary[]; next?: string }]
+  // `chatUnavailable`: only hosted Groups are listed because the local chat client did not answer.
+  'groups.list': [{ cursor?: string }, { groups: GroupSummary[]; next?: string; chatUnavailable?: true }]
   'groups.info': [Group, GroupInfo]
   'groups.channels.info': [Channel, ChannelInfo]
   'groups.open': [Channel & { after?: string }, GroupPage]
@@ -108,7 +109,10 @@ export interface GroupsAdapter {
   'groups.invite'?: Method<InviteRequest, InviteResult>
   online(): boolean
   subscribe(invalidate: () => void): () => void
-  'groups.list': Method<{ cursor?: string }, { groups: GroupSummary[]; next?: string }>
+  'groups.list': Method<
+    { cursor?: string },
+    { groups: GroupSummary[]; next?: string; chatUnavailable?: true }
+  >
   'groups.info': Method<Group, GroupInfo>
   'groups.channels.info': Method<Channel, ChannelInfo>
   'groups.channels.create': Method<ChannelEdit, SavedChannel>
@@ -195,7 +199,7 @@ export interface GroupJoinAdapter {
   'groups.cancel': Method<{ operationId: string }, { state: 'cancelled'; operationId: string }>
 }
 
-type Prepared = { state: 'ready' } | { state: 'sign_in' } | { state: 'failed'; errorCode?: string }
+export type Prepared = { state: 'ready' } | { state: 'sign_in' } | { state: 'failed'; errorCode?: string }
 
 /**
  * Optional, profile-local capability. The service binds reviewed candidates to
@@ -227,3 +231,27 @@ export interface GroupCreationAdapter {
   'groups.create': Method<GroupCreateRequest, CreationResult>
   'groups.status': Method<CreationOperation, CreationResult>
 }
+
+/** Whether this profile can create Groups hosted by Mousse Plus (the helper serves `plus.spaces`). */
+export type HostedGroupsState = {
+  available: boolean
+  linked: boolean
+  recoveryScope: string
+  displayName: string
+}
+/** Profile methods behind the hosted creation adapter. Keys and request IDs stay in the profile process. */
+export type HostedGroupCalls = {
+  'groups.hosted.state': [Record<string, never>, HostedGroupsState]
+  'groups.hosted.prepare': [{ draftId: string; target: 'hosted' }, Prepared]
+  'groups.hosted.create': [GroupCreateRequest, CreationResult]
+  'groups.hosted.status': [{ operationId: string }, CreationResult]
+  'groups.hosted.cancel': [{ operationId: string }, { state: 'cancelled' }]
+}
+export type HostedGroupMethod = keyof HostedGroupCalls
+export const HOSTED_GROUP_METHODS = [
+  'groups.hosted.state',
+  'groups.hosted.prepare',
+  'groups.hosted.create',
+  'groups.hosted.status',
+  'groups.hosted.cancel'
+] as const satisfies readonly HostedGroupMethod[]

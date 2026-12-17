@@ -292,25 +292,52 @@ describe('Mousse ID in Settings → Devices', () => {
     expect(button('Sign out')).toBeTruthy()
   })
 
-  it('shows what is used of typing and copies separately, the reset date, and turns amber from 80%', async () => {
-    daemon({
-      plus: {
-        ...LINKED,
-        plan: 'none',
-        usageResetsAt: Date.UTC(2027, 0, 1, 12) / 1000,
-        interactive: { allowance: 1024 ** 3, used: 512 * 1024 ** 2, available: 512 * 1024 ** 2 },
-        bulk: { allowance: 10 * 1024 ** 3, used: 8 * 1024 ** 3, available: 2 * 1024 ** 3 }
-      }
-    })
+  const GB = 1024 ** 3
+  const RESETS = Date.UTC(2027, 0, 1, 12) / 1000
+  const resets = `resets ${new Date(RESETS * 1000).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}`
+  it.each([
+    {
+      name: 'nothing used: the whole allowance',
+      pools: { interactive: { allowance: GB, used: 0, available: GB }, bulk: { allowance: 10 * GB, used: 0, available: 10 * GB } },
+      line: `10.00 GB of 10.00 GB left · ${resets}`,
+      warn: false
+    },
+    {
+      name: 'copies closer to running out, never added to typing',
+      pools: { interactive: { allowance: GB, used: GB / 2, available: GB / 2 }, bulk: { allowance: 10 * GB, used: 8 * GB, available: 2 * GB } },
+      line: `2.00 GB of 10.00 GB left · ${resets}`,
+      warn: true
+    },
+    {
+      name: 'typing closer to running out, named',
+      pools: { interactive: { allowance: GB, used: 0.875 * GB, available: 0.125 * GB }, bulk: { allowance: 10 * GB, used: GB, available: 9 * GB } },
+      line: `Typing: 128.0 MB of 1.00 GB left · ${resets}`,
+      warn: true
+    },
+    {
+      name: 'the reported use counts, not what open transfers hold',
+      pools: { interactive: { allowance: GB, used: 0, available: GB }, bulk: { allowance: 10 * GB, used: GB, available: 7 * GB } },
+      line: `9.00 GB of 10.00 GB left · ${resets}`,
+      warn: false
+    },
+    {
+      name: 'copies used up, said as such',
+      pools: { interactive: { allowance: GB, available: GB }, bulk: { allowance: 10 * GB, used: 10 * GB, available: 0 } },
+      line: `Copies used up · ${resets}`,
+      warn: true
+    }
+  ])('says the Mousse relay allowance in one line while it is in use: $name', async ({ pools, line, warn }) => {
+    const d = daemon({ plus: { ...LINKED, ...pools, usageResetsAt: RESETS, relayInUse: true } })
     await mount()
-    const reset = `Allowance resets ${new Date(Date.UTC(2027, 0, 1, 12)).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}`
-    expect(text()).toContain(`Free · ${reset} · Connected`)
-    const typing = host.querySelector('[data-plus-usage="typing"]')!
-    const copies = host.querySelector('[data-plus-usage="copies"]')!
-    expect(typing.textContent).toBe('512.0 MB of 1.00 GB used')
-    expect(typing.classList.contains('settings-status-warn')).toBe(false)
-    expect(copies.textContent).toBe('8.00 GB of 10.00 GB used')
-    expect(copies.classList.contains('settings-status-warn')).toBe(true)
+    const relay = host.querySelector('[data-plus-relay]')!
+    expect(relay.textContent).toBe(line)
+    expect(relay.classList.contains('settings-status-warn')).toBe(warn)
+    expect(relay.closest('.settings-item')?.querySelector('.settings-item-title')?.textContent).toBe('Mousse relay')
+    // One line: no separate Typing or Copies rows.
+    expect(host.querySelector('[data-plus-usage]')).toBeNull()
+    // Not in use: no line at all.
+    await d.change({ plus: { ...LINKED, ...pools, usageResetsAt: RESETS } })
+    expect(host.querySelector('[data-plus-relay]')).toBeNull()
   })
 
   it('shows a free account as Free, never Plus or a renewal, although its free period is active', async () => {
@@ -323,36 +350,34 @@ describe('Mousse ID in Settings → Devices', () => {
       }
     })
     await mount()
-    const reset = `Allowance resets ${new Date(Date.UTC(2027, 0, 1, 12)).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}`
-    expect(text()).toContain(`Free · ${reset} · Connected`)
+    expect(text()).toContain('Free · Connected')
     expect(text()).not.toContain('renews')
     expect(text()).not.toMatch(/\bPlus ·/)
   })
 
-  it('shows the plan, and the hosted relay per class with its remaining time', async () => {
-    daemon({
-      plus: {
-        ...LINKED,
-        relay: {
-          interactive: { state: 'funded', bytesLeft: 1000, lastsSecs: 7200 },
-          bulk: { state: 'funded', bytesLeft: 1000, lastsSecs: 300 }
-        }
-      }
-    })
+  it('shows the plan, and never a block’s lifetime as time left on the Mousse relay', async () => {
+    // Blocks that last about 2h and 5m: their lifetime is not a limit, and shows nowhere.
+    const relay = {
+      interactive: { state: 'funded' as const, bytesLeft: 1000, lastsSecs: 7200 },
+      bulk: { state: 'funded' as const, bytesLeft: 1000, lastsSecs: 300 }
+    }
+    const d = daemon({ plus: { ...LINKED, relay } })
     await mount()
     expect(text()).toContain('Plus · Connected')
-    // With no use sent, only what is left shows, and never a warning.
-    const typing = host.querySelector('[data-plus-usage="typing"]')!
-    expect(typing.textContent).toBe('512.0 MB of 1.00 GB left')
-    expect(typing.classList.contains('settings-status-warn')).toBe(false)
-    expect(host.querySelector('[data-plus-relay]')?.textContent).toBe('Typing: about 2h left · Copies: about 5m left')
+    // Blocks held, nothing running through it: no relay row.
+    expect(host.querySelector('[data-plus-relay]')).toBeNull()
+    expect(text()).not.toContain('Mousse relay')
+    await d.change({ plus: { ...LINKED, relay, relayInUse: true } })
+    expect(host.querySelector('[data-plus-relay]')?.textContent).toBe('20.00 GB of 50.00 GB left')
+    expect(text()).not.toMatch(/\d+(h|m) left|about/)
     expect(statusLines()).toEqual([])
   })
 
-  it('pauses copies over the hosted relay with a line, never a prompt, while typing goes on', async () => {
+  it('pauses copies over the Mousse relay with a line, never a prompt, while typing goes on', async () => {
     const d = daemon({
       plus: {
         ...LINKED,
+        relayInUse: true,
         relay: {
           interactive: { state: 'funded', bytesLeft: 1000, lastsSecs: 7200 },
           bulk: { state: 'funded', bytesLeft: 0 }
@@ -363,16 +388,16 @@ describe('Mousse ID in Settings → Devices', () => {
     await d.change({
       plus: {
         ...LINKED,
+        relayInUse: true,
         relay: {
           interactive: { state: 'funded', bytesLeft: 1000, lastsSecs: 7200 },
           bulk: { state: 'paused', bytesLeft: 0, refillError: 'allowance_used' }
         }
       }
     })
-    expect(host.querySelector('[data-plus-relay]')?.textContent).toBe('Typing: about 2h left · Copies: paused')
     expect(statusLines()).toEqual([
       'Copy allowance used up for this period.',
-      'Copies over the hosted relay are paused.'
+      'Copies over the Mousse relay are paused.'
     ])
     expect(document.querySelector('[role="dialog"]')).toBeNull()
     // Resumed on its own: the line goes.

@@ -120,10 +120,6 @@ export type SettleOutcome =
       cancelReason?: string
     }
 
-/** What a send that denies the thread's saved approvals did (`ThreadApprovals.settleForSend`). */
-export type SendSettlement =
-  | { refused: true }
-  | { refused?: false; requestIds: string[]; denied: string[] }
 
 export interface BootRecovery {
   /** Pending requests whose run died: answering them now continues the thread. */
@@ -577,31 +573,23 @@ export class ThreadApprovals {
   }
 
   /**
-   * A message sent while approvals wait denies them with the message as the reason (SPEC §17.3),
-   * inside the send's own admission transaction. The thread's whole delivery group is settled: every
-   * pending request, and the answered requests of a dead run that no turn has been given yet. The
-   * caller binds the returned ids to the message's run (`bindDelivery`).
-   *
-   * Nothing is settled when the sender may not answer one of them (an agent that cannot deny
-   * cannot answer): the group stays as it was and the message queues.
+   * The answers a message's run takes with it (SPEC §17.3): the answered requests of a dead run that no turn has been
+   * given yet, so none is left undelivered. Nothing while any request of the thread still waits: a message never answers
+   * one, and it waits for the person's answer (the continue turn then delivers the group). Read in the send's own
+   * admission transaction; the caller binds the ids to the message's run (`bindDelivery`).
    */
-  settleForSend(threadId: string, send: { feedback?: string; answeredBy: Answerer }): SendSettlement {
-    return this.db.transaction(() => {
-      const pending = this.listPending(threadId)
-      for (const row of pending) {
-        const rights = canAnswerApproval({ threadId: row.threadId, action: row.action, permissionKey: row.permissionKey, reason: row.reason }, send.answeredBy, { decision: 'reject' })
-        if (!rights.ok) return { refused: true }
-      }
-      const denied: string[] = []
-      for (const row of pending) {
-        const answers: UserQuestionAnswers = { ...answersFor(row.questions, 'reject'), ...(send.feedback ? { feedback: send.feedback } : {}) }
-        const outcome = this.settleRow(row, answers, send.answeredBy, false)
-        if (outcome.ok) denied.push(row.requestId)
-      }
-      const waiting = select(this.store, "thread_id = ? AND status = 'answered' AND delivered_at IS NULL AND answer_path = 'continue'", threadId)
-      const requestIds = [...new Set([...denied, ...waiting.map((row) => row.requestId)])]
-      return { requestIds, denied }
-    })
+  deliveryForSend(threadId: string): string[] {
+    if (this.listPending(threadId).length) return []
+    return select(this.store, "thread_id = ? AND status = 'answered' AND delivered_at IS NULL AND answer_path = 'continue'", threadId).map((row) => row.requestId)
+  }
+
+  /**
+   * A dead run's answers wait for the continue turn their last answer starts (`continuationDue`): every request of the
+   * run is answered and a person gave one of them. What queued behind the requests waits for that turn too.
+   */
+  continuationWaits(threadId: string): boolean {
+    return select(this.store, "thread_id = ? AND status = 'answered' AND delivered_at IS NULL AND answer_path = 'continue'", threadId)
+      .some((row) => this.continuationDue(row) !== null)
   }
 
   /**

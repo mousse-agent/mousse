@@ -578,11 +578,12 @@ export class EngineHelper {
 
   /**
    * Attaches again each outbound connection to `identity` the helper still holds up but whose use here ended (a
-   * `mousse.hello` the other computer refused before it recorded the pairing).
+   * `mousse.hello` the other computer refused before it recorded the pairing). `inbound`: its inbound ones too (a newer
+   * ceremony replaced the pairing they were attached to, and they belong to the new row now).
    */
-  reattach(identity: string): void {
+  reattach(identity: string, inbound = false): void {
     for (const [conn, event] of [...this.ups]) {
-      if (event.identity !== identity || event.dir !== 'out' || this.unclaimed.has(conn)) continue
+      if (event.identity !== identity || (!inbound && event.dir !== 'out') || this.unclaimed.has(conn)) continue
       const connection = this.connections.get(conn)
       if (connection?.isOpen()) continue
       connection?.resetStreams('cancelled')
@@ -960,11 +961,12 @@ type PipeRoute = Exclude<EngineRoute, { kind: 'quic' }>
 /** `conn.up.route` as the app keeps it; anything else is no route. */
 export function readRoute(value: unknown): EngineRoute | undefined {
   if (!value || typeof value !== 'object') return undefined
-  const { kind, class: cls, destination, address } = value as {
+  const { kind, class: cls, destination, address, relay } = value as {
     kind?: unknown
     class?: unknown
     destination?: unknown
     address?: unknown
+    relay?: unknown
   }
   // A Direct QUIC path (Phase 7): the dialling side names the class it reached, the answering side none.
   if (kind === 'quic') return cls === 'lan' || cls === 'public' ? { kind, class: cls } : { kind }
@@ -977,7 +979,8 @@ export function readRoute(value: unknown): EngineRoute | undefined {
           class: cls as PipeRoute['class'],
           ...(typeof destination === 'string' && parseRelayDestination(destination)
             ? { destination }
-            : {})
+            : {}),
+          ...(typeof relay === 'string' && /^[0-9a-f]{64}$/i.test(relay) ? { relay: relay.toLowerCase() } : {})
         }
       : undefined
   return ROUTE_KINDS.has(kind) && ROUTE_CLASSES.has(cls)

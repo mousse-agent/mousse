@@ -76,6 +76,18 @@ export type ComputerIdentityState =
    */
   | { state: 'missing'; recorded: ComputerId | null; reason: 'absent' | 'unreadable' | 'mismatch' }
 
+/**
+ * A reset whose new id is recorded (its commit) but whose key did not move into place: the next load, or a retry,
+ * finishes it. Until then this computer has no usable key.
+ */
+export class ComputerResetUnfinished extends Error {
+  readonly committed = true
+  constructor(readonly computer: ComputerId, options: { cause: unknown }) {
+    super('The new computer key could not be moved into place.', options)
+    this.name = 'ComputerResetUnfinished'
+  }
+}
+
 /** Where the id is recorded the first time it is made. `write` returns false when there is nowhere to record it yet. */
 export interface ComputerRecord {
   read(): ComputerId | null
@@ -162,7 +174,7 @@ export class ComputerIdentity {
   }
 
   /**
-   * "Start as a new computer": a new key in place of whatever is there, with its id recorded. Crash-safe across the key
+   * The computer reset (`net.computer.reset`): a new key in place of whatever is there, with its id recorded. Crash-safe across the key
    * file and the database: the new key is staged first, its id recorded, and only then moved into place; a stop at any
    * step leaves either the old key with the old id, or a staged key whose recorded id the next load finishes with.
    * A record that fails leaves the old key and id as they were. Listeners hear the new id (live sessions start again).
@@ -196,7 +208,7 @@ export class ComputerIdentity {
       // The new id is committed: the next load (or a retry) finishes the move; until then this computer has no key.
       this.current = undefined
       this.key = undefined
-      throw error
+      throw new ComputerResetUnfinished(computer, { cause: error })
     }
     this.key = { publicKey: raw, privateKey }
     const ready = { state: 'ready' as const, computer }
