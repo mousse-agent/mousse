@@ -174,8 +174,8 @@ export class HostedGroups {
     if (!this.transport.linked()) return { state: 'failed', errorCode: 'unauthorized' }
     let operation = this.load().operations[request.opId]
     if (operation) {
-      if (operation.name !== request.name || operation.displayName !== request.displayName)
-        return { state: 'failed', errorCode: 'id_conflict' }
+      // The saved display name stands: the owner's name may have changed since the first attempt.
+      if (operation.name !== request.name) return { state: 'failed', errorCode: 'id_conflict' }
       const settled = this.settled(operation)
       if (settled) return settled
     } else {
@@ -197,6 +197,7 @@ export class HostedGroups {
         display: operation.displayName
       })
     } catch (error) {
+      if (this.lostKey(request.opId, operation, error)) return { state: 'failed', errorCode: 'storage_unavailable' }
       // The helper refused before posting (signed out, Plus off, a bad body): nothing reached Plus. None of these is
       // saved, so the same draft can go again once the cause is fixed.
       if (error instanceof SpacesTransportError && REFUSED_BEFORE_SEND.has(error.code))
@@ -205,6 +206,17 @@ export class HostedGroups {
       return { state: 'pending' }
     }
     return this.answer(request.opId, operation, reply)
+  }
+
+  /**
+   * The device key is gone (the vault was set aside after a keychain change): this opId can never sign again, so it
+   * ends here instead of cycling between create, status and retry.
+   */
+  private lostKey(opId: string, operation: Operation, error: unknown): boolean {
+    if (!(error instanceof SpacesTransportError) || error.code !== 'storage_unavailable' || operation.state === 'created')
+      return false
+    this.save(opId, { ...operation, state: 'failed', errorCode: 'storage_unavailable' })
+    return true
   }
 
   private settled(operation: Operation): CreationResult | undefined {
@@ -288,7 +300,8 @@ export class HostedGroups {
       const opened = await this.send(operationId, operation, { action: 'open' })
       if (opened.status !== 200) return { state: 'pending' }
       return this.answer(operationId, operation, opened)
-    } catch {
+    } catch (error) {
+      if (this.lostKey(operationId, operation, error)) return { state: 'failed', errorCode: 'storage_unavailable' }
       return { state: 'pending' }
     }
   }

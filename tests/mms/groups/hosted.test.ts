@@ -279,6 +279,38 @@ describe('hosted Groups', () => {
     expect(await hosted.create(request())).toEqual(expect.objectContaining({ state: 'created' }))
   })
 
+  it('ends an opId whose device key was lost instead of retrying it forever', async () => {
+    const { hosted, plus, vault } = setup()
+    plus.loseNext()
+    expect(await hosted.create(request())).toEqual({ state: 'pending' })
+    vault.clear()
+    expect(await hosted.status('a'.repeat(32))).toEqual({ state: 'failed', errorCode: 'storage_unavailable' })
+    expect(await hosted.create(request())).toEqual({ state: 'failed', errorCode: 'storage_unavailable' })
+    const lost = setup()
+    lost.plus.refuse(429, 'rate_limited')
+    expect(await lost.hosted.create(request())).toEqual({ state: 'retry' })
+    lost.vault.clear()
+    lost.plus.allow()
+    expect(await lost.hosted.create(request())).toEqual({ state: 'failed', errorCode: 'storage_unavailable' })
+    expect(await lost.hosted.status('a'.repeat(32))).toEqual({ state: 'failed', errorCode: 'storage_unavailable' })
+  })
+
+  it('fails open on a created Group with storage_unavailable once its key is gone', async () => {
+    const { hosted, vault } = setup()
+    await hosted.create(request())
+    vault.clear()
+    await expect(hosted.open('01'.repeat(16), 'bb'.repeat(16))).rejects.toMatchObject({ code: 'storage_unavailable' })
+  })
+
+  it('reuses the saved display name when the owner renamed themselves before a retry', async () => {
+    const { hosted, plus } = setup()
+    plus.refuse(429, 'rate_limited')
+    await hosted.create(request())
+    plus.allow()
+    expect(await hosted.create({ ...request(), displayName: 'Ana B' })).toEqual(expect.objectContaining({ state: 'created' }))
+    expect(hosted.info('01'.repeat(16)).members[0]!.name).toBe('Ana')
+  })
+
   it('refuses a reused opId with a different intent', async () => {
     const { hosted } = setup()
     await hosted.create(request())
@@ -335,5 +367,11 @@ describe('Groups list with hosted Groups', () => {
     await hosted.create(request())
     const page = await hostedListMerge(hosted, {}, () => Promise.reject(new Error('no chat')))
     expect(page.groups.map((g) => g.name)).toEqual(['Atlas'])
+    expect(page.chatUnavailable).toBe(true)
+  })
+
+  it('keeps the chat failure when the helper serves Spaces but the profile has no hosted Groups', async () => {
+    const { hosted } = setup()
+    await expect(hostedListMerge(hosted, {}, () => Promise.reject(new Error('no chat')))).rejects.toThrow('no chat')
   })
 })
