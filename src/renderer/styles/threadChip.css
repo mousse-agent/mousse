@@ -2,7 +2,8 @@
  * A link to a Mousse thread, drawn as text in the sentence: a small icon, then the title at the surrounding weight.
  * A live thread reads in the accent, an archived or unreachable one in secondary text; the icon's colour carries the
  * status (`threadLinkStatus`, in the Threads tab's status colours, also for an archived thread), and the hover card
- * names it. Hover tints the link faintly.
+ * names it. Hover underlines the link, as any link in text: no box around it, so a link alone in a bot's bubble never
+ * reads as a box inside the bubble.
  */
 
 .thread-chip {
@@ -15,8 +16,9 @@
   overflow-wrap: anywhere;
 }
 
-.thread-chip:hover {
-  background: color-mix(in srgb, var(--accent) 14%, transparent);
+:is(a, button).thread-chip:not([data-state='missing']):hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
 }
 
 .thread-chip:focus-visible {

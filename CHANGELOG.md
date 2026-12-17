@@ -6,6 +6,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- A thread link a bot or agent sends now opens on all your computers. An older link opens the thread when this computer lists it, and otherwise says it can't tell which computer has it.
+- Pointing at a thread link underlines it instead of drawing a box around it.
 - With Asks first on, a bot can use the tools of an extension connected to it again: read-only tools run at once and other tools ask you first.
 - A bot's list of running work and threads no longer gets cut off by the pane around it.
 - The + next to Groups creates a Group hosted by Mousse Plus, and the new Group shows in the sidebar with #general.
