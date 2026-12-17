@@ -45,7 +45,7 @@ import '../styles/usage.css'
 
 /** How often an open Usage page reads the limits again. */
 export const USAGE_REFRESH_MS = 5 * 60_000
-/** While another computer is reading a provider's limits, it is asked again this soon, at most this many times in a row. */
+/** While another computer is reading a provider's limits (or shows an old reading), it is asked again this soon, at most this many times in a row. */
 export const REMOTE_READING_RECHECK_MS = 10_000
 const REMOTE_READING_RECHECKS = 6
 
@@ -537,9 +537,10 @@ export function SubscriptionUsagePage({ onClose }: { onClose: () => void }) {
           if (!current) return
           setRemoteReads((shown) => ({ ...shown, [target.id]: reading }))
           setRemoteStatus((shown) => ({ ...shown, [target.id]: {} }))
-          // A provider being read there now (one read only when asked): ask again shortly instead of at the next refresh.
+          // A provider being read there now, or one whose reading is older than a refresh (this ask has it read again):
+          // ask again shortly instead of at the next refresh.
           const rechecks = remoteRechecks.current.get(target.id) ?? 0
-          if (!remoteUsageReading(reply)) remoteRechecks.current.delete(target.id)
+          if (!remoteUsageReading(reply, USAGE_REFRESH_MS)) remoteRechecks.current.delete(target.id)
           else if (rechecks < REMOTE_READING_RECHECKS) {
             remoteRechecks.current.set(target.id, rechecks + 1)
             recheck ??= setTimeout(() => setRemoteTick((tick) => tick + 1), REMOTE_READING_RECHECK_MS)

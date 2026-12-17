@@ -194,16 +194,23 @@ export function cliFingerprint(launch: CliLaunch | undefined): string | undefine
   }
 }
 
-/** How long a `--version` check that failed or gave no version is kept before it is run again. */
+/**
+ * How long a `--version` check that failed or gave no version is kept before it is run again: this
+ * after the first, doubled after each further one in a row, at most `CLI_VERSION_RETRY_MAX_MS`.
+ */
 export const CLI_VERSION_RETRY_MS = 30_000
+export const CLI_VERSION_RETRY_MAX_MS = 10 * 60_000
+
+type KeptVersion = { version: Promise<string | undefined>; failedAt?: number; failures: number }
 
 /**
  * `<binary> --version` run the way the CLI launches (a resolved shim runs its target), cached per
  * program file (`cliFingerprint`). A version is kept until the file changes; a check that failed or
- * gave no version (a busy computer can time it out) is run again once `CLI_VERSION_RETRY_MS` passed.
+ * gave no version (a busy computer can time it out) is run again once its wait passed, so a program
+ * that never answers is not started every half minute. A changed file starts over.
  */
 export class CliVersionCache {
-  private readonly cache = new Map<string, { version: Promise<string | undefined>; failedAt?: number }>()
+  private readonly cache = new Map<string, KeptVersion>()
   constructor(private readonly run: VersionRunner = runVersion, private readonly clock: () => number = Date.now) {}
 
   version(launch: CliLaunch | undefined, env: NodeJS.ProcessEnv): Promise<string | undefined> {
@@ -211,16 +218,24 @@ export class CliVersionCache {
     const key = cliFingerprint(launch)
     if (key === undefined) return Promise.resolve(undefined)
     const kept = this.cache.get(key)
-    if (kept && (kept.failedAt === undefined || this.clock() - kept.failedAt < CLI_VERSION_RETRY_MS)) return kept.version
-    const entry: { version: Promise<string | undefined>; failedAt?: number } = {
+    if (kept && (kept.failedAt === undefined || this.clock() - kept.failedAt < retryWait(kept.failures))) return kept.version
+    const entry: KeptVersion = {
+      failures: kept?.failures ?? 0,
       version: this.run(launch, env).then(parseCliVersion, () => undefined).then((version) => {
-        if (version === undefined) entry.failedAt = this.clock()
+        if (version === undefined) {
+          entry.failures += 1
+          entry.failedAt = this.clock()
+        }
         return version
       })
     }
     this.cache.set(key, entry)
     return entry.version
   }
+}
+
+function retryWait(failures: number): number {
+  return Math.min(CLI_VERSION_RETRY_MS * 2 ** Math.max(0, failures - 1), CLI_VERSION_RETRY_MAX_MS)
 }
 
 /** Shared across profiles: the same executable reports the same version. */

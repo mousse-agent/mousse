@@ -12,6 +12,7 @@ import type { CodexLaunch, CodexProcess } from '../src/mms/harness/vendors/codex
 import { CodexProviderService } from '../src/mms/harness/vendors/codex/CodexProviderService'
 import {
   claudeExtraArgs,
+  CLI_VERSION_RETRY_MAX_MS,
   CLI_VERSION_RETRY_MS,
   CliVersionCache,
   parseCliConfigPatch,
@@ -147,6 +148,30 @@ describe('CLI provider config validation', () => {
       expect(await cache.version(binary, {})).toBe('1.5.32')
       expect(run).toHaveBeenCalledTimes(2)
     }
+  })
+
+  it('waits twice as long after each `--version` check in a row that gives no version, up to ten minutes, and starts over when the file changes', async () => {
+    const path = executable(join(tempHome(), 'tool'))
+    let now = 1_000_000
+    const run = vi.fn(async () => { throw new Error('version check timed out') })
+    const cache = new CliVersionCache(run, () => now)
+    expect(await cache.version(directLaunch(path), {})).toBeUndefined()
+    // Each wait: nothing is started a moment before it ends, one check right when it does.
+    const waits = [30_000, 60_000, 120_000, 240_000, 480_000, 600_000, 600_000]
+    expect(waits.at(-1)).toBe(CLI_VERSION_RETRY_MAX_MS)
+    for (const [index, wait] of waits.entries()) {
+      now += wait - 1
+      expect(await cache.version(directLaunch(path), {})).toBeUndefined()
+      expect(run).toHaveBeenCalledTimes(index + 1)
+      now += 1
+      expect(await cache.version(directLaunch(path), {})).toBeUndefined()
+      expect(run).toHaveBeenCalledTimes(index + 2)
+    }
+    // A changed program file is checked at once, and a version it gets is kept.
+    writeFileSync(path, '#!/bin/sh\necho tool 2.0.0\n')
+    run.mockImplementation(async () => 'tool 2.0.0')
+    expect(await cache.version(directLaunch(path), {})).toBe('2.0.0')
+    expect(run).toHaveBeenCalledTimes(waits.length + 2)
   })
 })
 
