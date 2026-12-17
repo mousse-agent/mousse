@@ -10,7 +10,9 @@ import type {
   GroupJoinRequest,
   GroupCreateRequest,
   InviteRequest,
-  InviteResult
+  InviteResult,
+  PendingDecision,
+  PendingRequest
 } from '../../shared/groups'
 
 export type GroupView = { group: GroupInfo; channel: ChannelInfo }
@@ -294,7 +296,23 @@ export type PendingJoin = Readonly<{
   cancelRetryAt?: number
 }>
 
+/** Join requests of one Group, as last read. `deciding`: the request whose decision is in flight. */
+export type JoinRequests = Readonly<{
+  items: readonly PendingRequest[]
+  deciding?: string
+  error?: string
+  // Where focus goes once a decided row is gone: the row now at this index, or the panel heading.
+  refocus?: number
+}>
+export const canApprove = (group: GroupSummary) => group.role === 'owner' || group.role === 'admin'
+
 interface GroupsState {
+  requests: ReadonlyMap<string, JoinRequests>
+  approvals: boolean
+  loadRequests(groupId: string): Promise<void>
+  // The panel moved focus after a decided row was removed.
+  focused(groupId: string): void
+  decide(view: GroupView, requestId: string, approve: boolean): Promise<void>
   join: JoinSession | null
   pendingJoin: PendingJoin | null
   invitationOps: ReadonlyMap<string, InviteOperation>
@@ -337,6 +355,8 @@ const initial = {
   join: null,
   pendingJoin: null,
   invitationOps: new Map<string, InviteOperation>(),
+  requests: new Map<string, JoinRequests>(),
+  approvals: false,
   invitations: null,
   creation: null,
   pendingCreation: null,
@@ -355,6 +375,11 @@ const initial = {
 
 export const useGroupsStore = create<GroupsState>((set, get) => {
   let api: GroupsAdapter | ChatPort | null = null
+  // Join request decisions whose outcome is unknown, by Group and request.
+  const undecided = new Map<string, PendingDecision>()
+  // Groups with a decision being written now: their list stays busy until it settles.
+  // Group → the request whose decision is being written. Only the write settling clears it.
+  const writing = new Map<string, string>()
   // An edit whose outcome is unknown (a lost reply): its retry reuses this opId and reads status first.
   // Every edit whose outcome is unknown, each under its own opId: saving another edit never drops one.
   const unsettled = new Map<string, { key: string; opId: string; expectedRevision: string }>()
@@ -579,6 +604,8 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
     activate(profile) {
       clear()
       unsettled.clear()
+      undecided.clear()
+      writing.clear()
       set({ ...initial, profile })
     },
     async connect(profile, port) {
@@ -635,6 +662,7 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
         ...initial,
         chat: port && 'chat' in port ? port.chat : null,
         edits: port && 'chat' in port ? port.edits : null,
+        approvals: !!(port?.['groups.pending.list'] && port['groups.pending.decide'] && port['groups.commands.status']),
         connected: !!port,
         join,
         pendingJoin,
@@ -662,6 +690,145 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
         if (owner === session) void get().refresh()
       })
       await get().refresh()
+    },
+    async loadRequests(groupId) {
+      const port = api
+      const group = get().groups.find((g) => g.groupId === groupId)
+      const list = port?.['groups.pending.list']
+      // A hosted Group's requests belong to the hosted provider (slice D3), never the chat client.
+      if (!port || !list || !get().approvals || !group || group.hosted || !canApprove(group) || !port.online()) return
+      const owner = session
+      const items: PendingRequest[] = []
+      let cursor: string | undefined
+      try {
+        // Bounded: a handful of pages of up to 16 requests.
+        for (let page = 0; page < 8; page++) {
+          const result = await list.call(port, { groupId, ...(cursor ? { cursor } : {}) })
+          if (owner !== session || result.groupId !== groupId) return
+          items.push(...result.requests)
+          cursor = result.next
+          if (!cursor) break
+        }
+      } catch {
+        if (owner !== session) return
+        const requests = new Map(get().requests)
+        // A failed read never clears a decision still being written: keep its row and keep the list busy.
+        const busy = writing.get(groupId)
+        const kept = get().requests.get(groupId)
+        if (busy && kept) requests.set(groupId, { ...kept, deciding: busy })
+        else requests.delete(groupId)
+        set({ requests })
+        return
+      }
+      const requests = new Map(get().requests)
+      const before = get().requests.get(groupId)
+      const fresh = items.filter((r) => r.expires > Date.now())
+      // A decision still in flight keeps its row busy through any refresh.
+      // A decision still being written keeps the list busy, whether or not this read still shows its row.
+      const deciding = writing.get(groupId)
+      requests.set(groupId, {
+        items: fresh,
+        ...(deciding ? { deciding } : {}),
+        ...(before?.refocus !== undefined ? { refocus: before.refocus } : {})
+      })
+      set({ requests })
+    },
+    focused(groupId) {
+      const entry = get().requests.get(groupId)
+      if (entry?.refocus === undefined) return
+      const requests = new Map(get().requests)
+      requests.set(groupId, { ...entry, refocus: undefined })
+      set({ requests })
+    },
+    async decide(view, requestId, approve) {
+      const port = api
+      const { group } = view
+      const decide = port?.['groups.pending.decide']
+      const status = port?.['groups.commands.status']
+      const current = get().requests.get(group.groupId)
+      if (
+        !port ||
+        !decide ||
+        !status ||
+        !canApprove(group) ||
+        get().groups.find((g) => g.groupId === group.groupId)?.hosted ||
+        !port.online() ||
+        current?.deciding ||
+        !current?.items.some((r) => r.requestId === requestId)
+      )
+        return
+      const owner = session
+      const groupId = group.groupId
+      const mark = (next: JoinRequests) => {
+        if (owner !== session) return
+        const requests = new Map(get().requests)
+        requests.set(groupId, next)
+        set({ requests })
+      }
+      mark({ ...current, deciding: requestId, error: undefined })
+      const index = current.items.findIndex((r) => r.requestId === requestId)
+      const key = groupId + '/' + requestId
+      // A decision keeps its opId until it settles. The next click reads that receipt before writing anything.
+      const kept = undecided.get(key)
+      const input = kept ?? {
+        groupId,
+        opId: crypto.randomUUID().replaceAll('-', ''),
+        expectedRevision: group.revision,
+        requestId,
+        approve
+      }
+      undecided.set(key, input)
+      writing.set(groupId, requestId)
+      // Reads the receipt of the latest attempt for this request, whichever choice it was.
+      // true: committed; false: the journal never saw it; undefined: still unknown.
+      const receipt = (opId = undecided.get(key)?.opId ?? input.opId) =>
+        status.call(port, { groupId, opId }).then(
+          (r) => r.opId === opId,
+          (e: unknown) => (codeOf(e) === 'unknown_operation' ? false : undefined)
+        )
+      let done = false
+      let code: string | undefined
+      try {
+        const found = kept ? await receipt() : false
+        if (found === undefined) throw Object.assign(new Error(), { code: 'unavailable' })
+        if (found) done = true
+        else {
+          // Nothing landed: a new choice is a new decision; the same one keeps its opId.
+          const send = kept && kept.approve !== approve ? { ...input, opId: crypto.randomUUID().replaceAll('-', ''), approve } : input
+          if (send !== input) undecided.set(key, send)
+          await decide.call(port, send)
+          done = true
+        }
+      } catch (error) {
+        code = codeOf(error)
+        // A lost reply: read the journal instead of deciding again.
+        if (code !== 'access_denied' && code !== 'stale_revision' && code !== 'not_found')
+          done = (await receipt()) === true
+      }
+      const settledNow = done || code === 'access_denied' || code === 'stale_revision' || code === 'not_found'
+      if (settledNow) undecided.delete(key)
+      if (!done) {
+        writing.delete(groupId)
+        if (owner === session)
+          mark({
+            ...current,
+            error:
+              code === 'not_found'
+                ? 'This request is no longer waiting.'
+                : code === 'stale_revision'
+                  ? 'Group changed. Try again.'
+                  : 'Could not save the decision. Try again.'
+          })
+        return
+      }
+      if (owner !== session) return
+      // Every decision changes the Group's revision: read the Group and the list again before the next one.
+      mark({ ...(get().requests.get(groupId) ?? current), deciding: requestId, refocus: Math.max(0, index) })
+      await get().refresh()
+      writing.delete(groupId)
+      await get().loadRequests(groupId)
+      const after = get().requests.get(groupId)
+      if (owner === session && after) mark({ ...after, deciding: undefined })
     },
     async refresh() {
       if (!api) return
