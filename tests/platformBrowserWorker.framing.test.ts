@@ -1,6 +1,7 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
+import ts from 'typescript'
 import { describe, expect, it } from 'vitest'
 import { CDP_MAX_MESSAGE_BYTES, CdpAsciiDecoder, CdpFrameDecodeError, CdpFrameTooLargeError, encodeCdpMessage } from '../src/browser-worker/cdp/framing'
 import { CdpConnection, CdpDisconnectedError } from '../src/browser-worker/cdp/connection'
@@ -8,7 +9,26 @@ import { encodeWorkerFrame, WorkerFrameDecoder, WorkerFrameTooLargeError } from 
 import { validateBrowserWorkerRequest } from '../src/shared/browser/envelope'
 import { BrowserReferenceStore } from '../src/browser-worker/observation/ReferenceStore'
 
+/** Every module a file loads (imports, re-exports, `import()` and `require()`), read as TypeScript does, so comments don't count. */
+const modulesOf = (source: string): string[] => ts.preProcessFile(source, true, true).importedFiles.map(({ fileName }) => fileName)
+/** Electron and the browser automation libraries the worker replaces. */
+const FORBIDDEN_MODULE = /^electron(\/|$)|playwright|puppeteer|browser-use|stagehand/i
+
 describe('browser worker isolation', () => {
+  it('finds every way a file loads a module, and only those', () => {
+    const loads = [
+      "import { chromium } from 'playwright'",
+      "import type { Page } from 'playwright-core'",
+      "export * from '@browserbasehq/stagehand'",
+      "const puppeteer = await import('puppeteer')",
+      "const { app } = require('electron')",
+      "import 'browser-use'"
+    ]
+    for (const line of loads) expect(modulesOf(line).filter((name) => FORBIDDEN_MODULE.test(name)), line).toHaveLength(1)
+    // A credit or a note that names a library loads nothing.
+    expect(modulesOf("// Copied from Playwright (https://github.com/microsoft/playwright).\nconst note = 'read as Playwright reads it'")).toEqual([])
+  })
+
   it('does not import Electron, Playwright, Puppeteer, BrowserUse or Stagehand', () => {
     const root = join(process.cwd(), 'src/browser-worker')
     const files: string[] = []
@@ -23,7 +43,7 @@ describe('browser worker isolation', () => {
     expect(files.length).toBeGreaterThan(5)
     for (const file of files) {
       const source = readFileSync(file, 'utf-8')
-      expect(source, file).not.toMatch(/from ['"]electron['"]|playwright|puppeteer|browser-use|stagehand/i)
+      expect(modulesOf(source).filter((name) => FORBIDDEN_MODULE.test(name)), file).toEqual([])
     }
   })
 })
