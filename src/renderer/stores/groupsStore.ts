@@ -244,6 +244,8 @@ interface GroupsState {
   ): Promise<boolean>
   profile: string | null
   chat: ProfileChat | null
+  // The edits a chat Group client advertised; `null` for a full adapter (Rule 7).
+  edits: ReadonlySet<string> | null
   connected: boolean
   online: boolean
   groups: GroupSummary[]
@@ -271,6 +273,7 @@ const initial = {
   creation: null,
   pendingCreation: null,
   chat: null,
+  edits: null,
   connected: false,
   online: false,
   groups: [],
@@ -549,6 +552,7 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
       set({
         ...initial,
         chat: port && 'chat' in port ? port.chat : null,
+        edits: port && 'chat' in port ? port.edits : null,
         connected: !!port,
         join,
         pendingJoin,
