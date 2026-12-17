@@ -14,6 +14,7 @@ export interface ControlStep {
   outcome: string | null
   code: string | null
   message: string | null
+  scrollY: { before: number; after: number }
   /** The page's own line after the step: `terms=on dark=off ... plan=pro avatar=a.txt`. */
   state: Record<string, string>
 }
@@ -34,7 +35,9 @@ export const CONTROL_STEPS = {
   disabled: { name: 'Locked option', role: 'checkbox', action: { type: 'check', checked: true } },
   covered: { name: 'Covered option', role: 'checkbox', action: { type: 'check', checked: true } },
   invisible: { name: 'Ghost option', role: 'checkbox', action: { type: 'check', checked: true } },
-  unlabelled: { name: 'Tiny option', role: 'checkbox', action: { type: 'check', checked: true } }
+  unlabelled: { name: 'Tiny option', role: 'checkbox', action: { type: 'check', checked: true } },
+  ordinaryFile: { name: 'Ordinary upload', role: 'button', action: { type: 'upload', files: ['/home/sam/avatar.txt'] } },
+  coveredFile: { name: 'Covered ordinary upload', role: 'button', action: { type: 'upload', files: ['/home/sam/avatar.txt'] } }
 } as const
 export type ControlStepName = keyof typeof CONTROL_STEPS
 
@@ -42,8 +45,9 @@ type Call = (request: BrowserWorkerRequest) => Promise<BrowserWorkerResponse>
 type Request = (method: BrowserWorkerRequest['method'], params: Record<string, unknown>) => BrowserWorkerRequest
 
 function pageState(observation: BrowserObservation): Record<string, string> {
-  const line = observation.elements.map((element) => element.name ?? '').find((name) => name.startsWith('Page state:')) ?? ''
-  return Object.fromEntries([...line.matchAll(/(\w+)=(\S+)/g)].map((match) => [match[1]!, match[2]!]))
+  const lines = observation.elements.map((element) => element.name ?? '')
+    .filter((name) => name.startsWith('Page state:') || name.startsWith('Upload state:'))
+  return Object.fromEntries([...lines.join(' ').matchAll(/(\w+)=(\S+)/g)].map((match) => [match[1]!, match[2]!]))
 }
 
 /**
@@ -72,13 +76,15 @@ export async function tickCustomControls(call: Call, request: Request, opened: {
       }))
       : undefined
     const result = response?.ok ? response.result as BrowserActionResult : undefined
+    const after = await observe(false)
     steps[key] = {
       listed: seen ? { visible: true, states: seen.states } : target ? { visible: false, states: target.states } : null,
       ok: response?.ok === true,
       outcome: result?.outcome ?? null,
       code: response && !response.ok ? response.error?.code ?? null : target ? null : 'not_listed',
       message: response?.ok ? result?.message ?? null : response?.error?.message ?? null,
-      state: pageState(await observe(false))
+      scrollY: { before: all.viewport.scrollY, after: after.viewport.scrollY },
+      state: pageState(after)
     }
   }
   return steps

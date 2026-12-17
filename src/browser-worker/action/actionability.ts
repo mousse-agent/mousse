@@ -42,8 +42,9 @@ interface ControlState {
   checked?: boolean
   /** `opacity: 0`. */
   transparent?: boolean
-  /** Why a checkbox, radio button or file input has no box of its own a click reaches (1px or smaller, clipped out of sight, off the page), else ''. */
+  /** Why a checkbox, radio button or file input has no usable box (1px or smaller, or clipped), else ''. */
   boxless?: string
+  offscreen?: boolean
 }
 
 /**
@@ -60,6 +61,7 @@ const TRUSTED_STATE = `function() {
   const checkOrFile = type === 'checkbox' || type === 'radio' || type === 'file';
   const drawnByPage = transparent && checkOrFile;
   let boxless = '';
+  let offscreen = false;
   if (checkOrFile) {
     const r = el.getBoundingClientRect();
     const view = globalThis.visualViewport;
@@ -67,7 +69,7 @@ const TRUSTED_STATE = `function() {
     const height = view ? view.height : globalThis.innerHeight;
     if (r.width <= 1 || r.height <= 1) boxless = 'is 1px or smaller';
     else if ((cs.clip && cs.clip !== 'auto') || (cs.clipPath && cs.clipPath !== 'none')) boxless = 'is clipped out of sight';
-    else if (r.right <= 0 || r.bottom <= 0 || r.left >= width || r.top >= height) boxless = 'lies off the page';
+    offscreen = r.right <= 0 || r.bottom <= 0 || r.left >= width || r.top >= height;
   }
   return {
     tag: el.tagName || '',
@@ -77,7 +79,8 @@ const TRUSTED_STATE = `function() {
     hidden: cs.display === 'none' || cs.visibility === 'hidden' || (transparent && !drawnByPage),
     checked: !!(el.checked),
     transparent,
-    boxless
+    boxless,
+    offscreen
   };
 }`
 
@@ -243,10 +246,11 @@ export async function prepareActionableTarget(
   } catch {
     fail('stale_ref', 'Observed node is detached')
   }
-  if (options?.fileInput && isFileInput(described.node)) {
+  const fileUpload = options?.fileInput && isFileInput(described.node)
+  if (fileUpload) {
     const unplacedObject = await resolveObject(cdp, cdpSessionId, node.backendNodeId, signal)
     const value = await readState(cdp, cdpSessionId, unplacedObject, signal)
-    // A file input takes its files with no click: one drawn by the page (invisible, 1px, clipped) needs no place either.
+    // Hidden, transparent and clipped file inputs can take files without a pointer target. Ordinary inputs still scroll into view.
     if (value.hidden || value.transparent || value.boxless) {
       return {
         cdpSessionId, backendNodeId: node.backendNodeId, ...(node.frameId ? { frameId: node.frameId } : {}), objectId: unplacedObject,
@@ -266,7 +270,8 @@ export async function prepareActionableTarget(
   }
   const objectId = await resolveObject(cdp, cdpSessionId, node.backendNodeId, signal)
   const value = await readState(cdp, cdpSessionId, objectId, signal)
-  if (measureFailure && (value.hidden || !value.boxless)) throw measureFailure
+  const labelReason = !fileUpload && (value.boxless || (value.offscreen ? 'lies off the page' : ''))
+  if (measureFailure && (value.hidden || !labelReason)) throw measureFailure
   if (value.hidden) fail('not_actionable', 'Target is hidden')
   let point = second && (requestedPoint
     ? { x: requestedPoint.x, y: requestedPoint.y }
@@ -274,9 +279,9 @@ export async function prepareActionableTarget(
   let hitValue = point ? await hitAt(cdp, cdpSessionId, objectId, point, signal) : undefined
   // A real input the page keeps 1px, clipped or off the page (for screen readers), with a label the person clicks: the
   // click goes to the label's box, and reaches the input through it (`TRUSTED_HIT`). A covered input is not one of these.
-  if (!hitValue?.ok && value.boxless && !requestedPoint) {
+  if (!hitValue?.ok && labelReason && !requestedPoint) {
     const label = await labelWithBox(cdp, cdpSessionId, objectId, signal)
-    if (!label) fail('not_actionable', `Target ${value.boxless} and no visible label names it, so a click cannot reach it`)
+    if (!label) fail('not_actionable', `Target ${labelReason} and no visible label names it, so a click cannot reach it`)
     second = await measure(cdp, cdpSessionId, label, undefined, signal)
     point = { x: second.x + second.width / 2, y: second.y + second.height / 2 }
     hitValue = await hitAt(cdp, cdpSessionId, objectId, point, signal)

@@ -53,5 +53,19 @@ export const CUSTOM_CONTROL_CLAIMS: Array<[string, (steps: Record<ControlStepNam
     expect(steps.unlabelled).toMatchObject({ ok: false, code: 'not_actionable', message: expect.stringMatching(/no visible label/i) })
     const last = steps.unlabelled.state
     for (const field of ['locked', 'covered', 'ghost', 'tiny']) expect(last[field], field).toBe('off')
+  }],
+  ['scrolls an ordinary file input into view before uploading to it', (steps) => {
+    const ordinary = steps.ordinaryFile
+    expect(ordinary.listed?.visible).toBe(false)
+    expect(ordinary.scrollY.after).toBeGreaterThan(ordinary.scrollY.before)
+    expect(ordinary.ok, ordinary.message ?? '').toBe(true)
+    expect(ordinary.state.ordinaryFile).toBe('avatar.txt')
+  }],
+  ['scrolls to a covered ordinary file input and refuses the upload', (steps) => {
+    const covered = steps.coveredFile
+    expect(covered.listed?.visible).toBe(false)
+    expect(covered).toMatchObject({ ok: false, code: 'not_actionable', message: expect.stringMatching(/intercepted/i) })
+    expect(covered.scrollY.after).toBeGreaterThan(covered.scrollY.before)
+    expect(covered.state.coveredFile).toBe('none')
   }]
 ]

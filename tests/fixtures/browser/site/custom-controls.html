@@ -23,6 +23,7 @@
   .covered { position: relative; display: inline-flex; align-items: center; gap: 8px; padding: 4px; }
   .modal { position: absolute; inset: 0; background: rgba(255, 255, 255, 0.9); border: 1px solid #888; font-size: 12px; display: flex; align-items: center; justify-content: center; }
   .invisible { visibility: hidden; }
+  .below-fold { margin-top: 105vh; }
 </style>
 </head>
 <body>
@@ -59,10 +60,23 @@
 <fieldset class="row" disabled style="border: 0; padding: 0;"><label for="fieldset-file" class="button">Locked group upload</label><input type="file" class="sr-only" id="fieldset-file"></fieldset>
 
 <p id="state" role="status"></p>
+
+<section class="below-fold">
+  <h2>Ordinary upload</h2>
+  <input type="file" id="ordinary-file" aria-label="Ordinary upload">
+</section>
+
+<section class="below-fold">
+  <h2>Covered ordinary upload</h2>
+  <span class="covered"><input type="file" id="covered-file" aria-label="Covered ordinary upload"><span class="modal">Please wait</span></span>
+  <p id="upload-state" role="status"></p>
+</section>
+
 <script>
 (() => {
   const ids = ['terms', 'dark', 'updates', 'sms', 'locked', 'covered', 'ghost', 'tiny'];
   const state = document.getElementById('state');
+  const uploadState = document.getElementById('upload-state');
   const show = () => {
     const plan = document.querySelector('input[name=plan]:checked');
     const fileName = id => document.getElementById(id).files[0]?.name ?? 'none';
@@ -70,6 +84,7 @@
       + ' plan=' + (plan ? plan.value : 'none') + ' avatar=' + fileName('avatar')
       + ' invisibleLabel=' + (document.getElementById('transparent-label').checked ? 'on' : 'off')
       + ' disabledFile=' + fileName('disabled-file') + ' fieldsetFile=' + fileName('fieldset-file');
+    uploadState.textContent = 'Upload state: ordinaryFile=' + fileName('ordinary-file') + ' coveredFile=' + fileName('covered-file');
   };
   document.addEventListener('change', show);
   show();
