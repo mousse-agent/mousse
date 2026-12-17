@@ -251,8 +251,23 @@ describe('a helper takes its parent\'s in-app tab', () => {
       for (const registration of registered) service.unregisterAttachment(registration, owner)
       await service.dispose(); await artifacts.dispose(); removeBrowserCommandTempRoot(root)
     })
-    return { service, call: caller(service, 'gui'), commands, register, refuseActs: (error: typeof refuse) => { refuse = error } }
+    const select = (uiTabId: string, threadId: string) => service.selectAttachment({ uiTabId, threadId }, owner)
+    return { service, call: caller(service, 'gui'), commands, register, select, refuseActs: (error: typeof refuse) => { refuse = error } }
   }
+
+  it('the parent opens none of its in-app tabs while the helper holds its session, not only the tab the session began on', async () => {
+    const { call, commands, register, select } = inAppFixture()
+    register('parent_tab', PARENT)
+    const sessionId = ((await call(PARENT, 'browser_open', {})).json.session as BrowserSessionRecord).id
+    expect((await call(HELPER, 'browser_tabs', { operation: 'take', sessionId })).isError).toBe(false)
+    // The person shows the parent another of its tabs (the lent session may have moved there too).
+    register('parent_tab_2', PARENT)
+    select('parent_tab_2', PARENT)
+    const before = commands.length
+    const opened = await call(PARENT, 'browser_open', { url: 'https://example.com/other' })
+    expect(opened.text).toMatch(HELD)
+    expect(commands.length).toBe(before)
+  })
 
   it('drives it through the same tab session, asks the window for no tab of its own, and the parent cannot open it meanwhile', async () => {
     const { service, call, commands, register, refuseActs } = inAppFixture()

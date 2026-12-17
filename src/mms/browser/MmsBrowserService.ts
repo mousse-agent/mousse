@@ -393,9 +393,12 @@ export class MmsBrowserService {
       // A run of a pilot owner's thread uses the host browser's tabs (its run grant and the turn's policy decide each call).
       if (this.hostTools && hostGrantKey(context.execution) && this.hostOwnerOf(context.execution.threadId)) return await this.hostTools.invoke(name, args, context)
       const target = this.resolveTarget(context)
-      // The parent's in-app tab lent to its subagent: opening it again would reach the subagent's session.
+      // While a subagent holds one of the thread's in-app sessions, the thread opens none: the window would reopen the
+      // lent session on whichever of the thread's tabs it now drives.
       if (name === 'browser_open' && target.backend === 'electron-attached') {
-        for (const sessionId of this.attached.sessionsOnUiTab(target.uiTabId)) this.sessions.assertNotLent(context.execution, sessionId)
+        for (const record of this.sessions.listThreadSessions({ profileId: this.options.profileId, threadId: context.execution.threadId })) {
+          if (record.backend === 'electron-attached') this.sessions.assertNotLent(context.execution, record.id)
+        }
       }
       const signal = context.signal
       const invoke = (held?: AbortSignal): Promise<BrowserToolResult> => this.tools.invoke(name, args, { ...context, target, signal: held ? (signal ? AbortSignal.any([signal, held]) : held) : signal })

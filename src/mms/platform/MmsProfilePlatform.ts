@@ -235,6 +235,11 @@ export class MmsProfilePlatform {
     void this.browserAssembly?.runEnded(runId, threadId, options).catch(() => undefined)
   }
 
+  /** A run of `threadId` paused: the browser sessions it took from its parent go back (`BrowserSessionManager.releaseLoans`). */
+  browserLoansEnd(threadId: string): void {
+    this.browserAssembly?.sessions.releaseLoans(threadId)
+  }
+
   private ensureBrowser(): MmsBrowserService {
     if (this.browserAssembly) return this.browserAssembly
     const { profileId, integrationContext: { profileRoot } } = this.services

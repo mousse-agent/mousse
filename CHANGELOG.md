@@ -11,7 +11,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Browser actions now say when nothing checked their result, instead of always saying it worked.
 - A bot's browser screenshots are saved to its files but no longer sent to you on their own. The bot shows one when it chooses.
 - Every browser view has one take-over button: press it to use the page yourself, and press it again to hand it back to the agent.
-- A subagent can take over its parent's browser tab and hand it back. The tab goes back by itself when the subagent finishes or is stopped.
+- A subagent can take over its parent's browser tab and hand it back. The tab goes back by itself when the subagent finishes, is stopped or pauses.
 - Nightly builds now offer a newer stable release when there is one, and stay on nightly after installing it.
 - Reloading an in-app browser tab from another device reloads just that tab, not the whole Mousse window.
 - The account menu and Devices scramble your Mousse ID email until you click it, like provider emails.

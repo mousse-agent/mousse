@@ -26,7 +26,7 @@ export const BROWSER_TOOL_DESCRIPTORS: readonly BrowserToolDescriptor[] = [
   },
   {
     name: 'browser_tabs',
-    description: 'List or change the tabs of a browser session. A subagent can take its parent thread\'s session (operation take: sessionId names it, default the parent\'s newest open session; the answer lists its tabs), use it with the other browser tools, and hand it back (operation hand_back). While a subagent holds it, the parent agent\'s calls on that session are refused; it goes back on hand_back or when the subagent\'s run ends.',
+    description: 'List or change the tabs of a browser session. A subagent can take its parent thread\'s session (operation take: sessionId names it, default the parent\'s newest open session; the answer lists its tabs), use it with the other browser tools, and hand it back (operation hand_back). While a subagent holds it, the parent agent\'s calls on that session are refused; it goes back on hand_back or when the subagent\'s run ends or pauses.',
     capability: 'browser.session',
     vision: false,
     effect: 'external'
