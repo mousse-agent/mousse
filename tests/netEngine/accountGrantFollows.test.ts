@@ -46,6 +46,26 @@ describe('a phone on the Plus account let in again under a new grant', () => {
     expect((project.project ?? project).id).toBeTruthy()
   }, 120_000)
 
+  it('reached only through the Mousse relay, it is served and keeps getting answers past ten seconds', async () => {
+    const { owner, phone, ownerOnCaller } = await letInAgain('relay', 9304)
+    // From here the phone reaches the computer only through the Mousse relay, as an account phone does.
+    fabric.network.relayed.set(owner.endpoint, 'relay://relay-eu1.mousse.work:443')
+    await fabric.restartHelper(phone)
+    await eventually(() => expect(rowFor(owner, phone)!.grant).toBe('9304'))
+    await eventually(() => expect(phone.mms.netEngine.online(ownerOnCaller)).toBe(true), 30_000)
+    const node = rowFor(owner, phone)!.localId
+    expect(owner.mms.netEngine.status().devices.find((row) => row.node === node)?.route).toBe('relay')
+    // Answers keep coming for more than ten seconds: nothing refuses or closes the session after its hello.
+    const path = fabric.folder()
+    const until = Date.now() + 12_000
+    while (Date.now() < until) {
+      const project = await phone.dispatch('projects.open', { node: ownerOnCaller, path })
+      expect((project.project ?? project).id).toBeTruthy()
+      await new Promise((resolve) => setTimeout(resolve, 2_000))
+    }
+    expect(phone.mms.netEngine.online(ownerOnCaller)).toBe(true)
+  }, 120_000)
+
   it('a connection whose wait ends with its row replaced is attached again under the new row', async () => {
     const owner = await computer('replaced-owner'),
       phone = await computer('replaced-phone')
