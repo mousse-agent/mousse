@@ -4,7 +4,6 @@ import { useChatsStore } from './stores/chatsStore'
 import { useProfileGroups } from './stores/profileGroups'
 import { followPushedList } from './lib/followPushedList'
 import { OrchestratorChat } from './components/OrchestratorChat'
-import { scheduleHighlighterWarmup } from './chat/components/agent-elements/code-highlighter'
 
 import { MainViewTabs } from './components/MainViewTabs'
 
@@ -148,11 +147,6 @@ export default function App() {
   // opened (including before the workspace is ready) and then stays mounted so its state survives.
   const [automationsMounted, setAutomationsMounted] = useState(false)
   if (!automationsMounted && profileReady && automationsOpen) setAutomationsMounted(true)
-  // The code highlighter loads once the window is idle after startup, so the first code block of a session is
-  // coloured as it streams. It does not wait for a thread to load: a window that opens on a new thread has none.
-  useEffect(() => {
-    if (profileReady) scheduleHighlighterWarmup()
-  }, [profileReady])
   const sidebarMode = useAppStore((s) => s.sidebarMode)
   // Only whether the sidebar shows Chats: switching it between Projects and Threads redraws the sidebar, not the app.
   const chatsListShown = useAppStore((s) => s.threadsSidebarView === 'chats')
