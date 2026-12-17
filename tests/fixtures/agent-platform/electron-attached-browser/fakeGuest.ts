@@ -249,7 +249,6 @@ export class FakeDebugger extends EventEmitter implements GuestDebuggerHandle {
                 disabled: false,
                 readOnly: false,
                 hidden: false,
-                valueLength: node?.backendNodeId === 2 ? this.page.nameValue.length : 0,
                 checked: false
               }
             }
@@ -264,7 +263,6 @@ export class FakeDebugger extends EventEmitter implements GuestDebuggerHandle {
             result: {
               value: {
                 value: node?.backendNodeId === 2 ? this.page.nameValue : '',
-                valueLength: node?.backendNodeId === 2 ? this.page.nameValue.length : 0,
                 type: node?.type ?? '',
                 checked: false,
                 selected: []

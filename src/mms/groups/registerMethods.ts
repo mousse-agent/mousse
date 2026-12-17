@@ -1,6 +1,6 @@
 import type { MethodRefs } from '../../shared/bridge/refDeclarations'
 import { CHAT_CAPABILITY } from '../../shared/chats'
-import type { GroupCalls, GroupCapabilities, GroupMethod, GroupWatchInput, HostedGroupMethod } from '../../shared/groups'
+import { GROUP_BOT_METHODS, type GroupCalls, type GroupCapabilities, type GroupMethod, type GroupWatchInput, type HostedGroupMethod } from '../../shared/groups'
 import { DomainHandlerRegistry, DomainRpcError } from '../protocol/domainRegistry'
 import { connectionIsLocal } from '../protocol/threadVisibility'
 import type { GroupService } from './GroupService'
@@ -25,7 +25,14 @@ const refs: Record<GroupMethod, MethodRefs> = {
   'groups.join.preview': 'none',
   'groups.join': 'none',
   'groups.join.status': 'none',
-  'groups.join.cancel': 'none'
+  'groups.join.cancel': 'none',
+  'groups.bots.register': { params: { text: ['name'] } },
+  'groups.bots.remove': 'none',
+  'groups.bots.list': { result: { text: ['bots[].name'] } },
+  'groups.bots.pending': { result: { text: ['bots[].name'] } },
+  'groups.bots.mentions': { result: { text: ['mentions[].text'] } },
+  'groups.bots.reply': { params: { text: ['text'] } },
+  'groups.bots.reply.status': 'none'
 }
 
 // These are local chat commands. Only the profile process negotiates Groups
@@ -74,6 +81,16 @@ export function registerGroupMethods(
         if (groups.profileId !== binding.profileId)
           throw new DomainRpcError('profile_mismatch', 'Group profile changed')
         const hosted = await hostedOf(binding.profileId)
+        // Bots run only in Groups on the profile's own private server: never in a hosted one, whoever hosts it.
+        if (hosted && (GROUP_BOT_METHODS as readonly string[]).includes(method)) {
+          let isHosted: boolean
+          try {
+            isHosted = hosted.hostedGroup((params as { groupId: string }).groupId)
+          } catch {
+            throw new DomainRpcError('unavailable', 'Group profile unavailable')
+          }
+          if (isHosted) throw new DomainRpcError('unsupported', 'Bots are not available in hosted Groups')
+        }
         let result: unknown
         if (hosted && ownsHosted(hosted, method, params)) result = await hostedCall(hosted, method, params)
         else if (hosted && method === 'groups.list')
@@ -118,7 +135,11 @@ export function registerGroupCapabilities(
         throw new DomainRpcError('unavailable', 'Group profile unavailable')
       }
       if (!groups.clientInstalled()) return { capabilities: [] } satisfies GroupCapabilities
-      return { capabilities: await groups.capabilities(connection?.lifetime) } satisfies GroupCapabilities
+      // The bot ops are for MMS's bot bridge: windows aren't offered them (the window bridge blocks them too).
+      const offered = (await groups.capabilities(connection?.lifetime)).filter(
+        (method) => !(GROUP_BOT_METHODS as readonly string[]).includes(method)
+      )
+      return { capabilities: offered } satisfies GroupCapabilities
     }
   })
 }

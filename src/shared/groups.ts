@@ -67,7 +67,8 @@ export type GroupCalls = {
   'groups.channels.info': [Channel, ChannelInfo]
   'groups.open': [Channel & { after?: string }, GroupPage]
   'groups.send': [GroupSend, GroupReceipt]
-} & GroupEditCalls
+} & GroupEditCalls &
+  GroupBotCalls
 export type GroupMethod = keyof GroupCalls
 export const GROUP_CHAT_METHODS = [
   'groups.list',
@@ -112,7 +113,10 @@ export type GroupEditCalls = {
   'groups.invite': [InviteRequest, InviteResult]
   'groups.pending.list': [Group & { cursor?: string }, Group & { requests: PendingRequest[]; next?: string }]
   'groups.pending.decide': [PendingDecision, Revision]
-  'groups.commands.status': [Group & Operation, Operation & { state: 'committed'; result: InviteResult | SavedChannel }]
+  'groups.commands.status': [
+    Group & Operation,
+    Operation & { state: 'committed'; result: InviteResult | SavedChannel | RegisteredBot }
+  ]
   'groups.channels.create': [ChannelEdit, SavedChannel]
   'groups.channels.update': [ChannelEdit & Channel, SavedChannel]
   'groups.history': [Channel & { before: string }, GroupPage]
@@ -136,6 +140,56 @@ export const GROUP_EDIT_METHODS = [
   'groups.join.status',
   'groups.join.cancel'
 ] as const satisfies readonly (keyof GroupEditCalls)[]
+/** A bot a member registered for itself: the client made and keeps its key; MMS sees only the ID. */
+export type RegisteredBot = Revision & { botId: string }
+/** A person's mention of a bot this profile runs. Only people's mentions are listed, never a bot's. */
+export type BotMention = {
+  cursor: string
+  channelId: string
+  messageId: string
+  memberId: string
+  sequence: string
+  text: string
+  /** The text was shortened to fit one reply frame; read the whole message with `groups.history`. */
+  truncated?: true
+}
+/** Where a bot's reply stands, read without sending it. */
+export type BotReplyStatus =
+  | { state: 'committed' | 'purged'; messageId: string; sequence: string }
+  | { state: 'not_committed'; messageId: string }
+/**
+ * The chat Group client's bot operations (mousse-spaces #59 and #60, version 2, private server only). Bot keys stay in
+ * the client: no call or reply carries one. A member registers only its own bots.
+ */
+export type GroupBotCalls = {
+  'groups.bots.register': [Group & Operation & { expectedRevision: string; name: string }, RegisteredBot]
+  'groups.bots.remove': [Group & Operation & { expectedRevision: string; botId: string }, Revision]
+  'groups.bots.list': [Group, Group & { bots: { botId: string; name: string }[] }]
+  'groups.bots.pending': [Group, Group & { bots: { botId: string; name: string; ownerMemberId: string }[] }]
+  /**
+   * Mentions after `after` and never before the bot's recorded `start`; the first read records the start and lists
+   * none, so earlier mentions are never invocations.
+   */
+  'groups.bots.mentions': [
+    Group & { botId: string; after?: string },
+    Group & { botId: string; start: string; head: string; mentions: BotMention[] }
+  ]
+  /** Kept under its `opId` before it is sent; a retry reads its status and sends again only if it never committed. */
+  'groups.bots.reply': [
+    Channel & Operation & { botId: string; text: string },
+    { messageId: string; sequence: string }
+  ]
+  'groups.bots.reply.status': [Group & Operation & { botId: string }, BotReplyStatus]
+}
+export const GROUP_BOT_METHODS = [
+  'groups.bots.register',
+  'groups.bots.remove',
+  'groups.bots.list',
+  'groups.bots.pending',
+  'groups.bots.mentions',
+  'groups.bots.reply',
+  'groups.bots.reply.status'
+] as const satisfies readonly (keyof GroupBotCalls)[]
 /**
  * Live updates for one open Group (mousse-spaces `groups.watch`, hello version 2, private server profiles only). MMS
  * keeps the client's watch and sends its changes only to the local windows that asked for them.

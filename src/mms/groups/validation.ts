@@ -1,6 +1,7 @@
 import {
   isGroupMessageText as text,
   GROUP_CHAT_METHODS,
+  type GroupBotCalls,
   type GroupCalls,
   type GroupEditCalls,
   type GroupMethod,
@@ -113,7 +114,11 @@ const editOutputs = {
     { next: id }
   ),
   'groups.pending.decide': revision,
-  'groups.commands.status': exact({ ...op, state: (s) => s === 'committed', result: (r) => memberInvite(r) || saved(r) || revision(r) }),
+  'groups.commands.status': exact({
+    ...op,
+    state: (s) => s === 'committed',
+    result: (r) => memberInvite(r) || saved(r) || registered(r) || revision(r)
+  }),
   'groups.channels.create': saved,
   'groups.channels.update': saved,
   'groups.history': page,
@@ -125,8 +130,39 @@ const editOutputs = {
   'groups.join.cancel': (v) => joinResult(v) || exact({ ...joinOp, state: (s) => s === 'retry' })(v)
 } satisfies Record<keyof GroupEditCalls, Rule>
 
+// Bot ops (mousse-spaces #59, #60). Exact shapes: nothing else, so no key, ever crosses into MMS.
+const registered = exact({ revision: count, botId: id })
+const ownBot = { ...group, botId: id }
+const botInputs = {
+  'groups.bots.register': exact({ ...edit, name }),
+  'groups.bots.remove': exact({ ...edit, botId: id }),
+  'groups.bots.list': exact(group),
+  'groups.bots.pending': exact(group),
+  'groups.bots.mentions': exact(ownBot, { after: count }),
+  'groups.bots.reply': exact({ ...channel, ...op, botId: id, text }),
+  'groups.bots.reply.status': exact({ ...ownBot, ...op })
+} satisfies Record<keyof GroupBotCalls, Rule>
+// A mention too large for one reply frame alone comes with its text shortened and `truncated: true` (#60).
+const mention = exact(
+  { cursor: sequence, channelId: id, messageId: id, memberId: id, sequence, text },
+  { truncated: (v) => v === true }
+)
+const botOutputs = {
+  'groups.bots.register': registered,
+  'groups.bots.remove': revision,
+  // The client's limits: at most 256 bots per Group (`MAX_BOTS`) and 256 bot keys per profile.
+  'groups.bots.list': exact({ ...group, bots: list(exact({ botId: id, name }), 'botId', 256) }),
+  'groups.bots.pending': exact({ ...group, bots: list(exact({ botId: id, name, ownerMemberId: id }), 'botId', 256) }),
+  'groups.bots.mentions': exact({ ...ownBot, start: count, head: count, mentions: list(mention, 'cursor', 12) }),
+  'groups.bots.reply': exact({ messageId: id, sequence }),
+  'groups.bots.reply.status': (v: unknown) =>
+    exact({ state: (s) => s === 'committed' || s === 'purged', messageId: id, sequence })(v) ||
+    exact({ state: (s) => s === 'not_committed', messageId: id })(v)
+} satisfies Record<keyof GroupBotCalls, Rule>
+
 const inputs: Record<GroupMethod, Rule> = {
   ...editInputs,
+  ...botInputs,
   'groups.list': exact({}, { cursor }),
   'groups.info': exact(group),
   'groups.channels.info': exact(channel),
@@ -159,7 +195,8 @@ const outputs: Record<GroupMethod, Rule> = {
   }),
   'groups.open': page,
   'groups.send': exact({ ...channel, clientMessageId: id, messageId: id, sequence }),
-  ...editOutputs
+  ...editOutputs,
+  ...botOutputs
 }
 /** The five chat methods a version 1 client advertises. */
 export const chatMethods: readonly GroupMethod[] = GROUP_CHAT_METHODS
@@ -190,6 +227,7 @@ export function validReply<M extends GroupMethod>(
   const input = anyInput as GroupCalls[(typeof GROUP_CHAT_METHODS)[number]][0]
   if (!outputs[method](value)) return false
   if (Object.hasOwn(editOutputs, method)) return validEdit(method as keyof GroupEditCalls, anyInput, value)
+  if (Object.hasOwn(botOutputs, method)) return validBot(method as keyof GroupBotCalls, anyInput, value)
   const result = value as GroupCalls[(typeof GROUP_CHAT_METHODS)[number]][1]
   if ('groups' in result)
     return (
@@ -290,6 +328,28 @@ export function watchEvent(value: Record<string, unknown>): { event: GroupWatchE
   if (!changes.some((rule) => rule(value))) return null
   const { ev: _ev, watchId, ...event } = value
   return { event: event as GroupWatchEvent, ...(typeof watchId === 'string' ? { watchId } : {}) }
+}
+
+// Bot replies echo the Group and bot they answer. Mentions come strictly after max(after, start), in order, up to the
+// head: never one from before the bot's start, so an older mention can never invoke it.
+function validBot(method: keyof GroupBotCalls, input: unknown, value: unknown): boolean {
+  const i = input as Record<string, unknown>
+  const r = value as Record<string, unknown>
+  if ('groupId' in r && r.groupId !== i.groupId) return false
+  // A registration names its new bot; every other reply names the bot it was asked about.
+  if ('botId' in r && 'botId' in i && r.botId !== i.botId) return false
+  if (method !== 'groups.bots.mentions') return true
+  const page = value as GroupCalls['groups.bots.mentions'][1]
+  const start = BigInt(page.start)
+  const head = BigInt(page.head)
+  if (head < start) return false
+  let last = typeof i.after === 'string' && BigInt(i.after) > start ? BigInt(i.after) : start
+  for (const m of page.mentions) {
+    const cursor = BigInt(m.cursor)
+    if (cursor <= last || cursor > head) return false
+    last = cursor
+  }
+  return true
 }
 
 const hostedOp = { operationId: id }
