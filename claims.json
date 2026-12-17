@@ -178,12 +178,10 @@
       "machine": "animatrix-k",
       "branch": "mousse/fix-nightly-user-offered-stale-build",
       "paths": [
-        "src/main/updates/DesktopUpdater.ts",
-        "src/main/updates/updaterRecord.ts",
-        "tests/updates/desktopUpdater.test.ts"
+        "src/main/updates"
       ],
       "claimedAt": "2026-12-17T09:35:52.669Z",
-      "expiresAt": "2026-12-17T11:35:52.669Z"
+      "expiresAt": "2026-12-17T11:58:43.926Z"
     },
     {
       "task": "mousse/safety-cdp-allowlist-owned-sessions",
