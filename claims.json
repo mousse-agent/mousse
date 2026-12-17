@@ -30,6 +30,19 @@
       "expiresAt": "2026-12-17T01:42:25.503Z"
     },
     {
+      "task": "browser-engine-bench",
+      "session": "animatrix-k-9d999a",
+      "machine": "animatrix-k",
+      "branch": "browser-engine-bench",
+      "paths": [
+        "tests/fixtures/browser/bench",
+        "scripts/browser-bench.mjs",
+        "tests/browserBench.test.ts"
+      ],
+      "claimedAt": "2026-12-17T14:21:06.170Z",
+      "expiresAt": "2026-12-17T16:21:06.170Z"
+    },
+    {
       "task": "dev-home-guard-account-home",
       "session": "animatrix-k-e9f416",
       "machine": "animatrix-k",
