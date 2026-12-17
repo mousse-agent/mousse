@@ -96,18 +96,6 @@
       "expiresAt": "2026-12-17T09:03:43.582Z"
     },
     {
-      "task": "fix-net-couldnt-start",
-      "session": "Aeonix-f7caa0",
-      "machine": "Aeonix",
-      "branch": "fix-net-couldnt-start",
-      "paths": [
-        "src/mms/netEngine/NetEngineService.ts",
-        "src/mms/net/NetService.ts"
-      ],
-      "claimedAt": "2026-12-17T14:18:43.178Z",
-      "expiresAt": "2026-12-17T16:18:43.178Z"
-    },
-    {
       "task": "fix-quoted-reply-chips",
       "session": "animatrix-k-b94118",
       "machine": "animatrix-k",
