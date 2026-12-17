@@ -631,13 +631,22 @@ export class MmsListsSource {
     on(s.threads as unknown as Emitter, 'created')
     on(s.threads as unknown as Emitter, 'updated')
     on(s.events as unknown as Emitter, 'threads:updated')
+    const refreshOrigins = (): void => {
+      if (!this.options.private) return
+      const projects = s.projects.listProjects()
+      if (!projects.length) return
+      const before = projects.map((project) => cachedProjectOrigin(project))
+      void refreshProjectOrigins(projects).then(() => {
+        if (projects.some((project, index) => cachedProjectOrigin(project) !== before[index])) poke()
+      }, onError)
+    }
     const projectsChanged = (): void => {
       poke()
-      if (this.options.private) void refreshProjectOrigins(s.projects.listProjects()).then(poke, onError)
+      refreshOrigins()
     }
     s.events.on('projects:updated', projectsChanged)
     disposers.push(() => s.events.off('projects:updated', projectsChanged))
-    if (this.options.private) void refreshProjectOrigins(s.projects.listProjects()).then(poke, onError)
+    refreshOrigins()
     for (const event of [
       'thread-started',
       'turn-state',
