@@ -27,12 +27,19 @@ export function keepReplyCard(activationId: string, card: BotCard): { kept: true
   return { kept: true }
 }
 
+/** The automation or reminder a card names, so one listed twice in a turn shows once. */
+const rowKey = (card: BotCard): string | undefined =>
+  card.type === 'automation' ? `automation:${card.jobId}` : card.type === 'reminder' ? `reminder:${card.reminderId}` : undefined
+
 /**
- * Keeps a card Mousse made (an automation the turn created) for `activationId`'s next message, whatever the bot's own
- * cards there: it never counts toward their limit, and it is never refused.
+ * Keeps a card Mousse made (an automation or reminder the turn created or listed) for `activationId`'s next message,
+ * whatever the bot's own cards there: it never counts toward their limit, and it is never refused. One that names an
+ * automation or reminder already waiting there is kept once.
  */
 export function keepMousseCard(activationId: string, card: BotCard): void {
   const held = waiting.get(activationId) ?? []
+  const key = rowKey(card)
+  if (key && held.some((kept) => rowKey(kept) === key)) return
   waiting.delete(activationId)
   waiting.set(activationId, [...held, card])
   while (waiting.size > MAX_WAITING_ACTIVATIONS) waiting.delete(waiting.keys().next().value as string)

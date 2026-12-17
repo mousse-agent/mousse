@@ -41,9 +41,9 @@ export interface BotGalleryCard {
 }
 
 /**
- * An automation the bot created (`bot_schedule_add`), on the message of the turn that created it. Mousse makes it, never
- * the bot (`show_card` refuses the type); the app draws it with Pause and Open, and reads whether it is paused, or gone,
- * from the bot's runs.
+ * An automation the bot created (`bot_schedule_add`), on the message of the turn that created it, or one it listed
+ * (`bot_schedule_list`). Mousse makes it, never the bot (`show_card` refuses the type); the app draws it as a reminder
+ * row with Pause and Cancel, and reads whether it is paused, or gone, from the bot's runs.
  */
 export interface BotAutomationCard {
   type: 'automation'
@@ -52,6 +52,20 @@ export interface BotAutomationCard {
   name: string
   /** "every weekday · 09:00". */
   label: string
+}
+
+/**
+ * A one-off reminder the bot set (`remind`) or listed (`reminder_list`), on the message of that turn. Mousse makes it,
+ * never the bot; the app draws it as a reminder row with Cancel, and reads whether it is still waiting from the bot's
+ * reminders.
+ */
+export interface BotReminderCard {
+  type: 'reminder'
+  /** Its row in `bot_reminders`. */
+  reminderId: string
+  text: string
+  /** When it is said (ISO). */
+  dueAt: string
 }
 
 /**
@@ -75,7 +89,7 @@ export interface BotWatcherResultRef { type: 'watcher_result'; watcherId: string
  * A card as the bot made it, or Mousse for it, and `bots.db` keeps it (`bot_messages.cards_json`). An offer
  * (`bot_offer`) is Mousse's, as an automation's and a background command's are.
  */
-export type BotCard = BotFactsCard | BotChecklistCard | BotProgressCard | BotGalleryCard | BotAutomationCard | BotWatcherCard | BotWatcherResultRef | BotOfferCard | BotSandboxCard
+export type BotCard = BotFactsCard | BotChecklistCard | BotProgressCard | BotGalleryCard | BotAutomationCard | BotReminderCard | BotWatcherCard | BotWatcherResultRef | BotOfferCard | BotSandboxCard
 
 /**
  * A gallery as the app gets it: each picture with its file's name too. `remote`: a picture of a bot of another
@@ -86,7 +100,7 @@ export interface BotChatGalleryCard extends Omit<BotGalleryCard, 'files'> {
 }
 
 /** A card on a chat message, as the app draws it. */
-export type BotChatCard = BotFactsCard | BotChecklistCard | BotProgressCard | BotChatGalleryCard | BotAutomationCard | BotWatcherCard | BotOfferCard | BotSandboxCard
+export type BotChatCard = BotFactsCard | BotChecklistCard | BotProgressCard | BotChatGalleryCard | BotAutomationCard | BotReminderCard | BotWatcherCard | BotOfferCard | BotSandboxCard
 
 export const BOT_CARD_TYPES = ['facts', 'checklist', 'progress', 'gallery'] as const
 export const BOT_CHECKLIST_STATES: readonly BotChecklistState[] = ['done', 'doing', 'todo', 'skipped']
@@ -103,6 +117,8 @@ export const MAX_PROGRESS_TOTAL = 1_000_000
 export const MAX_GALLERY_FILES = 8
 export const MAX_GALLERY_CAPTION_CHARS = 120
 export const MAX_GALLERY_PATH_CHARS = 1024
+/** A reminder row's text, as kept on its message: whole, as a reminder's own words are at most this long. */
+export const MAX_REMINDER_CARD_CHARS = 2_000
 /** At most this many bytes of cards on one message, as JSON. */
 export const MAX_CARDS_JSON_BYTES = 8 * 1024
 
@@ -111,7 +127,7 @@ export const CARD_SHOWN_TEXT = 'Shown with your next message. Don\'t repeat what
 /** Over `MAX_CARDS_JSON_BYTES` for one message. */
 export const CARDS_FULL_TEXT = `Your next message already has as many cards as it can hold (${MAX_CARDS_JSON_BYTES / 1024} KB). Say the rest in words.`
 
-const FIELDS: Record<Exclude<BotCard['type'], 'automation' | 'watcher' | 'watcher_result' | 'offer' | 'sandbox'>, readonly string[]> = {
+const FIELDS: Record<Exclude<BotCard['type'], 'automation' | 'reminder' | 'watcher' | 'watcher_result' | 'offer' | 'sandbox'>, readonly string[]> = {
   facts: ['type', 'title', 'rows'],
   checklist: ['type', 'title', 'items'],
   progress: ['type', 'label', 'done', 'total', 'note'],
@@ -219,6 +235,11 @@ export function keptCardOf(value: unknown): BotCard | undefined {
     if (typeof jobId !== 'string' || !jobId || typeof name !== 'string' || typeof label !== 'string') return undefined
     return { type: 'automation', jobId, name: oneLine(name).slice(0, 120), label: oneLine(label).slice(0, 120) }
   }
+  if (given?.type === 'reminder') {
+    const { reminderId, text, dueAt } = given
+    if (typeof reminderId !== 'string' || !reminderId || typeof text !== 'string' || typeof dueAt !== 'string' || !Number.isFinite(Date.parse(dueAt))) return undefined
+    return { type: 'reminder', reminderId, text: oneLine(text).slice(0, MAX_REMINDER_CARD_CHARS), dueAt }
+  }
   if (given?.type === 'watcher') {
     const { watcherId, title, command } = given
     if (typeof watcherId !== 'string' || !watcherId || typeof title !== 'string' || typeof command !== 'string') return undefined
@@ -290,6 +311,7 @@ const CHECK_MARKS: Record<BotChecklistState, string> = { done: '[x]', doing: '[~
  */
 export function plainCard(card: BotCard | BotChatCard): string {
   if (card.type === 'automation') return `Automation: ${card.name} · ${card.label}`
+  if (card.type === 'reminder') return `Reminder: ${card.text} · ${new Date(card.dueAt).toLocaleString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }).replace(',', '')}`
   if (card.type === 'watcher_result') return ''
   if (card.type === 'watcher') return `Background: ${card.title} · ${oneLine(card.command).slice(0, 300)}`
   if (card.type === 'sandbox') return plainSandboxCard(card)

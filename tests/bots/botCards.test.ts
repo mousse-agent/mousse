@@ -228,6 +228,45 @@ describe('a fixed-line automation card', () => {
   })
 })
 
+describe('reminders as rows on the reply', () => {
+  const replyOf = (activationId: string) => chatOf(f, botId).filter((row) => row.activationId === activationId && row.author === 'bot').at(-1)!
+
+  it('a reminder the bot sets shows as a row on its reply, in place of a chip, and reads as text elsewhere', async () => {
+    const turn = await chatTurn('Remind me to stretch in 30 minutes.', 'm1')
+    const set = await tool('remind', turn.prepared, turn.payload.threadId, { text: 'Stretch your hamstrings 🧘', inMinutes: 30 })
+    expect(set.isError, set.text).toBeFalsy()
+    const { reminderId, dueAt } = JSON.parse(set.text) as { reminderId: string; dueAt: string }
+    await finish(f, turn.payload, 'completed', { text: 'I will remind you.' })
+    const reply = replyOf(turn.activation.id)
+    expect(reply.cards).toEqual([{ type: 'reminder', reminderId, text: 'Stretch your hamstrings 🧘', dueAt }])
+    expect(reply.chips.map((chip) => chip.text)).not.toContain('reminder')
+    expect(reply.text.slice(reply.plainFrom)).toContain('Reminder: Stretch your hamstrings 🧘')
+  })
+
+  it('listing its schedules and reminders in the chat shows each once as a row, a wake not among them', async () => {
+    const first = await chatTurn('Remind me to stretch in 30 minutes, and to take my pills every hour.', 'm1')
+    const set = JSON.parse((await tool('remind', first.prepared, first.payload.threadId, { text: 'Stretch', inMinutes: 30 })).text) as { reminderId: string; dueAt: string }
+    expect((await tool('bot_schedule_add', first.prepared, first.payload.threadId, { when: { kind: 'interval', minutes: 60 }, say: 'Take your pills' })).isError).toBeFalsy()
+    expect((await tool('wake', first.prepared, first.payload.threadId, { brief: 'Check the build.', inMinutes: 90 })).isError).toBeFalsy()
+    await finish(f, first.payload, 'completed', { text: 'Set.' })
+    const [entry] = f.book.list(botId)
+
+    const second = await chatTurn('What reminders do I have?', 'm2')
+    for (let twice = 0; twice < 2; twice += 1) {
+      expect((await tool('bot_schedule_list', second.prepared, second.payload.threadId, {})).isError).toBeFalsy()
+      const listed = await tool('reminder_list', second.prepared, second.payload.threadId, {})
+      expect(listed.isError, listed.text).toBeFalsy()
+      // The bot still reads its wake in the list; only the reply leaves it out.
+      expect(listed.text).toContain('Check the build.')
+    }
+    await finish(f, second.payload, 'completed', { text: 'You have two.' })
+    expect(replyOf(second.activation.id).cards).toEqual([
+      { type: 'automation', jobId: entry!.jobId, name: entry!.name, label: entry!.label },
+      { type: 'reminder', reminderId: set.reminderId, text: 'Stretch', dueAt: set.dueAt }
+    ])
+  })
+})
+
 describe('a gallery', () => {
   const picture = (name: string, bytes: Buffer = PNG) => {
     const path = join(folder, 'images', name)

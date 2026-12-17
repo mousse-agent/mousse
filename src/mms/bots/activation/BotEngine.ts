@@ -739,6 +739,8 @@ export const BOT_JOURNAL_ERROR: BotError = { text: 'I can\'t save my work. Free 
 /** Work and reminders (docs/plans/bot-always-free.md). */
 const MAX_WORK_TITLE_CHARS = 80
 const MAX_REMINDER_TEXT_CHARS = 2_000
+/** At most this many rows a list in the chat shows on its message (`bot_schedule_list`, `reminder_list`), each kind. */
+const MAX_LISTED_ROWS = 20
 /** The longest the reminder timer waits before it looks again (a far timer would overflow, and clocks move). */
 const REMINDER_REARM_MS = 6 * 60 * 60_000
 /** A delayed watchdog callback detects sleep without an app-process resume event. */
@@ -1416,7 +1418,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         return tellingClass({ message, scheduleLine: input.scheduleLine, ownerTurn: !!activation && memoryLaneOf(activation) === 'chat',
           reminder: !!reminder, reminderOwner: reminder?.ownerSet, quiet: this.quietReport(this.store.message(message.id)!.botId, message) })
       },
-      schedules: (botId) => this.schedulesOf(botId).map((schedule) => ({ scheduleId: schedule.scheduleId, label: schedule.label, ...(schedule.nextAt ? { nextAt: schedule.nextAt } : {}), jobId: schedule.jobId, paused: schedule.paused, name: schedule.name, prompt: schedule.prompt })),
+      schedules: (botId) => this.schedulesOf(botId).map((schedule) => ({ scheduleId: schedule.scheduleId, label: schedule.label, ...(schedule.nextAt ? { nextAt: schedule.nextAt } : {}), jobId: schedule.jobId, paused: schedule.paused, name: schedule.name, prompt: schedule.prompt,
+        ...(schedule.when.kind === 'interval' || schedule.when.kind === 'cron' ? { when: schedule.when } : {}), ...(schedule.say !== undefined ? { say: schedule.say } : {}) })),
       // The threads it started that still work: it is busy while it manages them.
       launched: (botId) => this.launchedThreads(botId),
       watchers: (botId) => this.watchers.list(botId).map((view) => ({ id: view.id, title: view.title, command: view.command, startedAt: view.startedAt, until: view.until, ...(view.lastLine ? { lastLine: view.lastLine } : {}) })),
@@ -13603,7 +13606,12 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       },
       remove: (botId, scheduleId) => this.removeSchedule(botId, scheduleId),
       done: (threadId, why) => this.completeSchedule(threadId, why),
-      list: (botId) => this.listSchedules(botId)
+      // Listed in the chat, each shows on the turn's message as the same row a new one does: live, with Pause and Cancel.
+      list: (botId, from) => {
+        const listed = this.listSchedules(botId)
+        if (from) for (const schedule of this.schedulesOf(botId).slice(0, MAX_LISTED_ROWS)) keepMousseCard(from, { type: 'automation', jobId: schedule.jobId, name: schedule.name, label: schedule.label })
+        return listed
+      }
     },
     // A look the bot changes merges into the one it has, then goes the owner's way (`setProfile`), so the app's face
     // changes at once.
@@ -13698,13 +13706,23 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       output: (botId, watcherId) => this.watchers.output(botId, watcherId)
     },
     reminders: {
-      add: (botId, from, input) => this.addReminder(botId, from, input),
-      // Wakes are listed with them: a wake on an event shows what it waits for, and its time is when it gives up.
-      list: (botId) => this.store.waitingReminders(botId).filter((reminder) => !reminder.workId).map((reminder) => ({
-        reminderId: reminder.id, dueAt: reminder.dueAt, text: reminder.text, ownerSet: reminder.ownerSet,
-        ...(reminder.work ? { work: reminder.work.title } : {}),
-        ...(reminder.wake ? { wake: reminder.event ? (reminder.fired ? 'happened; you wake soon' : wakeEventLabel(reminder.event)) : 'at its time' } : {})
-      })),
+      // The turn's message shows it as a row, live, with Cancel (as a new automation's card does).
+      add: (botId, from, input) => {
+        const added = this.addReminder(botId, from, input)
+        keepMousseCard(from, { type: 'reminder', reminderId: added.reminderId, text: this.store.reminder(added.reminderId)?.text ?? input.text, dueAt: added.dueAt })
+        return { ...added, card: true as const }
+      },
+      // Wakes are listed with them: a wake on an event shows what it waits for, and its time is when it gives up. Listed
+      // in the chat, each reminder (not a wake: the bot's own follow-up) shows on the turn's message as a row too.
+      list: (botId, from) => {
+        const waiting = this.store.waitingReminders(botId).filter((reminder) => !reminder.workId)
+        if (from) for (const reminder of waiting.filter((row) => !row.wake).slice(0, MAX_LISTED_ROWS)) keepMousseCard(from, { type: 'reminder', reminderId: reminder.id, text: reminder.text, dueAt: reminder.dueAt })
+        return waiting.map((reminder) => ({
+          reminderId: reminder.id, dueAt: reminder.dueAt, text: reminder.text, ownerSet: reminder.ownerSet,
+          ...(reminder.work ? { work: reminder.work.title } : {}),
+          ...(reminder.wake ? { wake: reminder.event ? (reminder.fired ? 'happened; you wake soon' : wakeEventLabel(reminder.event)) : 'at its time' } : {})
+        }))
+      },
       cancel: (botId, reminderId) => {
         const reminder = this.store.reminder(reminderId)
         if (!reminder || reminder.botId !== botId) return false

@@ -55,6 +55,7 @@ import { SECFORM_OPEN_EVENT } from './runBotCommand'
 import type { SecformField } from '../../../shared/secform'
 import { ComputerUseSetupCard } from '../ComputerUseSetupCard'
 import { BotCards, galleryPaths } from './BotCards'
+import { useBubbleTime } from './bubbleTime'
 import { BotActivitySticker, BotPresenceLine } from './BotPresence'
 import { BotBackgroundWork } from './BotBackgroundWork'
 import { askAnswerLine } from '../asks/AskCard'
@@ -377,6 +378,9 @@ interface OwnerMessageProps { botId: string; message: BotChatMessage; pending: b
 // Messages render again only when they change: a poll, a live chip or the bot starting work leaves them alone.
 const OwnerMessage = memo(function OwnerMessage({ botId, message, pending, unsent = false, onRetrySend, botName, quote, starts, time, marks, delivery, onReply, expanded, onToggleExpand }: OwnerMessageProps) {
   const quoted = quote && message.replyTo
+  // Its time on its last line where that line has room, as in a bot's bubble (bubbleTime.ts).
+  const bubble = useRef<HTMLDivElement>(null)
+  useBubbleTime(bubble)
   return <article className={`chat-participant-message from-person bot-you${starts ? ' is-group-start' : ''}${quoted ? ' is-quoted' : ''}${pending ? ' is-pending' : ''}`} data-message-id={message.id} data-turn-key={message.id}>
     {quoted && <BotReplyQuote botId={botId} quote={message.replyTo!} botName={botName} />}
     <div className="bot-you-line">
@@ -387,7 +391,7 @@ const OwnerMessage = memo(function OwnerMessage({ botId, message, pending, unsen
       {/* As in a messaging app: the pictures first, the words under them, then any other files. */}
       <div className="bot-you-content">
         {!!message.attachments?.length && <BotImageFiles files={message.attachments} pictures={message.pictures} />}
-        {message.text && <div data-mousse="user-message" className="bot-you-bubble">
+        {message.text && <div ref={bubble} data-mousse="user-message" className="bot-you-bubble">
           <BotMessageFold id={message.id} measureKey={message.text} expanded={expanded} onToggle={onToggleExpand}
             foot={(time || pending) ? <BubbleTime message={message} pending={pending && !unsent} /> : undefined}>
             <div className="bot-find-text" data-find-text data-message-id={message.id} data-part-index="0">
@@ -595,6 +599,8 @@ function BotMessage({ bot, message: row, onAction, settled, quote, starts, time,
   // The tools hang off the bubble's right edge: beside a wide bubble they move left, inside the transcript.
   const tools = useRef<HTMLSpanElement>(null)
   const clampTools = () => { if (tools.current) clampBotTools(tools.current) }
+  // Its time on its last line where that line has room (bubbleTime.ts), clear of its tools when they sit inside.
+  useBubbleTime(bubble, tools)
   // Another bot's message shows its words alone: who sent it is its name and face, not a header.
   const words = from ? from.message : media.text
   const line = <div className="bot-message-line">

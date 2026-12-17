@@ -412,6 +412,8 @@ function outcomeChip(kind: ChipKind, call: BotChipCall): BotChip | null {
       return { icon: 'think', text: 'noted', ...(title ? { title: `For ${shortChipText(title, 60)}` } : {}) }
     }
     case 'remind': {
+      // Shown as a reminder row on the message instead.
+      if (result.card === true) return null
       const label = str(result.label)
       return { icon: 'schedule', text: 'reminder', ...(label ? { highlight: label } : {}) }
     }

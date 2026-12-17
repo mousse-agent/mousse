@@ -6,6 +6,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Reminders under a bot's reply are compact rows with a live countdown, Pause, and Cancel with Undo. Asking a bot for its reminders shows the same rows.
+- A bot chat message's time sits at the end of its last line when there is room.
 - Dictation sent to another computer is much faster when Mousse's window there is hidden or covered.
 - Thread links from bots and agents open on all your computers. Older ones open when this computer lists the thread.
 - Pointing at a thread link underlines it instead of drawing a box around it.
