@@ -55,20 +55,6 @@
       "expiresAt": "2026-12-17T09:12:21.663Z"
     },
     {
-      "task": "feat/account-shared-allow",
-      "session": "agibook-219c7a",
-      "machine": "agibook",
-      "branch": "feat/account-shared-allow",
-      "paths": [
-        "src/mms/netEngine/account.ts",
-        "src/renderer/components/netEngine",
-        "src/shared/netEngine/local.ts",
-        "src/mms/netEngine/registerMethods.ts"
-      ],
-      "claimedAt": "2026-12-17T07:22:58.067Z",
-      "expiresAt": "2026-12-17T09:22:58.067Z"
-    },
-    {
       "task": "fix-bot-folder-command-approval",
       "session": "animatrix-k-7bc0e0",
       "machine": "animatrix-k",
