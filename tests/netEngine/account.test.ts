@@ -95,6 +95,9 @@ describe('account phones at hello', () => {
 
   it('names a phone from its own platforms only, never from inherited keys', () => {
     expect(accountPhoneName('Android')).toBe('Android phone')
+    // The platform text Plus lists for a phone names its system, then its processor.
+    expect(accountPhoneName('Android arm64')).toBe('Android phone')
+    expect(accountPhoneName('iOS arm64')).toBe('iPhone')
     for (const odd of ['__proto__', 'constructor', 'toString', 'hasOwnProperty', '', 'windows']) expect(accountPhoneName(odd)).toBe('Phone')
   })
 })

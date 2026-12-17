@@ -2041,13 +2041,17 @@ export class EnginePairing {
 
   /**
    * The other computer said its name in `hello` (§5.1): a row still under its placeholder name (a Send link
-   * enrolls with no approval, so no name) takes it. A name the row already has stays.
+   * enrolls with no approval, so no name) takes it. So does a row under one of `defaults`, a name nobody picked (a
+   * phone's "Phone", the platform an account phone was let in under), unless the name said is one of them too. Any
+   * other name the row has stays.
    */
-  named(node: NodeId, said: string): void {
+  named(node: NodeId, said: string, defaults: readonly string[] = []): void {
     const row = this.port.peers.serving(node)
     // Printable text only, trimmed and bounded as a link's name is.
     const name = said.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 80)
-    if (!row || !name || row.name !== shortName(row.endpoint)) return
+    if (!row || !name || name === row.name) return
+    const unnamed = row.name === shortName(row.endpoint) || (defaults.includes(row.name) && !defaults.includes(name))
+    if (!unnamed) return
     this.port.peers.update(node, { name })
     this.port.changed()
   }
