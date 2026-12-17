@@ -102,6 +102,19 @@
       "expiresAt": "2026-12-16T18:13:56.495Z"
     },
     {
+      "task": "fix-run-interrupted-on-thread-open",
+      "session": "animatrix-k-81f0a0",
+      "machine": "animatrix-k",
+      "branch": "fix-run-interrupted-on-thread-open",
+      "paths": [
+        "src/main/ipc/registerGuiIpc.ts",
+        "src/main/mms/GuiMmsController.ts",
+        "src/renderer/stores/appStore.ts"
+      ],
+      "claimedAt": "2026-12-17T18:01:21.291Z",
+      "expiresAt": "2026-12-17T20:01:21.291Z"
+    },
+    {
       "task": "fix/engine-forbidden-reasons",
       "session": "animatrix-k-5e583e",
       "machine": "animatrix-k",
@@ -302,19 +315,6 @@
       ],
       "claimedAt": "2026-12-17T11:28:39.870Z",
       "expiresAt": "2026-12-17T16:37:59.598Z"
-    },
-    {
-      "task": "relay-names-and-trust",
-      "session": "animatrix-k-d21b8c",
-      "machine": "animatrix-k",
-      "branch": "relay-names-and-trust",
-      "paths": [
-        "src/mms/netEngine/relays.ts",
-        "src/renderer/components/netEngine/engineRows.ts",
-        "src/renderer/components/netEngine/EnginePlusGroup.tsx"
-      ],
-      "claimedAt": "2026-12-16T14:29:31.383Z",
-      "expiresAt": "2026-12-16T17:38:18.818Z"
     },
     {
       "task": "sidebar-working-rest-peek",
