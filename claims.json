@@ -170,6 +170,23 @@
       "expiresAt": "2026-12-17T11:49:14.503Z"
     },
     {
+      "task": "localstaging-flavour",
+      "session": "animatrix-k-3c238e",
+      "machine": "animatrix-k",
+      "branch": "localstaging-flavour",
+      "paths": [
+        "src/shared/appFlavour.ts",
+        "src/cli/electronContext.ts",
+        "src/main/pairLink.ts",
+        "src/mms/startup",
+        "src/main/serviceTray.ts",
+        "src/mms/computerName.ts",
+        "src/main/updates/index.ts"
+      ],
+      "claimedAt": "2026-12-17T13:59:26.492Z",
+      "expiresAt": "2026-12-17T15:59:26.492Z"
+    },
+    {
       "task": "mousse/fix-nightly-user-offered-stale-build",
       "session": "animatrix-k-06c30c",
       "machine": "animatrix-k",
