@@ -3,7 +3,7 @@ import App from './App'
 import { createAppRoot, RootErrorBoundary } from './lib/appRoot'
 import { installWindowErrorReporting } from './services/rendererErrors'
 import { keepShellUnscrolled } from './lib/shellScroll'
-// Settings loads as its own chunk the first time it opens (preloaded once the workspace has painted).
+// Settings loads as its own chunk the first time it is hovered, focused, or opened.
 import { SettingsPage } from './lib/lazySurfaces'
 import { applyAppearance, useTheme } from './hooks/useTheme'
 import { getDefaultSettings } from '../shared/settings'
@@ -52,12 +52,11 @@ startFaceFrameStore()
 
 function ProfilePages() {
   useTheme()
-  // Settings mounts once the workspace has painted (or when it is opened first), then stays mounted; closed, it
-  // draws nothing. Until its chunk is in, the app stays as it was: no empty page.
+  // Settings mounts when first opened (including before workspaceReady), then stays mounted; closed, it draws nothing.
+  // Until its chunk is in, the app stays as it was: no empty page.
   const settingsOpen = useAppStore((state) => state.settingsOpen)
-  const workspaceReady = useAppStore((state) => state.workspaceReady)
   const [mounted, setMounted] = useState(false)
-  if (!mounted && (settingsOpen || workspaceReady)) setMounted(true)
+  if (!mounted && settingsOpen) setMounted(true)
   if (!mounted) return null
   return (
     <Suspense fallback={null}>
