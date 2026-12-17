@@ -3541,7 +3541,12 @@ export function registerGuiIpc(
   const showSideThreadTurn = async (threadId: string, profileId: string): Promise<void> => {
     const senderId = guiMms.getCurrentSenderId()
     if (senderId === null) return
-    const status = await guiMms.turnStatusForSender(senderId, threadId).catch(() => undefined)
+    let status: Awaited<ReturnType<typeof guiMms.turnStatusForSender>> | undefined
+    try {
+      status = await guiMms.turnStatusForSender(senderId, threadId)
+    } catch {
+      return
+    }
     // A copy kept on disk is not the turn now: the live thread's `turn.state` is.
     if (!status || status.savedCopy) return
     const map = turnStateMapFor(profileId)
