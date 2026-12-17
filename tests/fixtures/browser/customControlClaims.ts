@@ -33,12 +33,24 @@ export const CUSTOM_CONTROL_CLAIMS: Array<[string, (steps: Record<ControlStepNam
     expect(steps.fileBehindLabel.code, steps.fileBehindLabel.message ?? '').toBeNull()
     expect(steps.fileBehindLabel.state.avatar).toBe('avatar.txt')
   }],
+  ['refuses staged uploads to a disabled file input, including inside a disabled fieldset', (steps) => {
+    for (const field of ['disabledFile', 'fieldsetFile'] as const) {
+      expect(steps[field].ok, field).toBe(false)
+      expect(steps[field].code, field).toBe('not_actionable')
+      expect(steps[field].message, field).toMatch(/disabled/i)
+      expect(steps[field].state[field], field).toBe('none')
+    }
+  }],
+  ['refuses to toggle a clipped input through a fully transparent label', (steps) => {
+    expect(steps.invisibleLabel).toMatchObject({ ok: false, code: 'not_actionable' })
+    expect(steps.invisibleLabel.state.invisibleLabel).toBe('off')
+  }],
   ['still refuses a disabled, covered, hidden or unlabelled 1px control, and leaves it unticked', (steps) => {
     expect(steps.disabled).toMatchObject({ ok: false, code: 'not_actionable', message: expect.stringMatching(/disabled/i) })
     expect(steps.covered).toMatchObject({ ok: false, code: 'not_actionable', message: expect.stringMatching(/intercepted/i) })
     // A `visibility: hidden` box is not in the page's reading at all, or is refused as hidden.
     if (steps.invisible.code !== 'not_listed') expect(steps.invisible).toMatchObject({ ok: false, message: expect.stringMatching(/hidden/i) })
-    expect(steps.unlabelled).toMatchObject({ ok: false, code: 'not_actionable', message: expect.stringMatching(/no label/i) })
+    expect(steps.unlabelled).toMatchObject({ ok: false, code: 'not_actionable', message: expect.stringMatching(/no visible label/i) })
     const last = steps.unlabelled.state
     for (const field of ['locked', 'covered', 'ghost', 'tiny']) expect(last[field], field).toBe('off')
   }]

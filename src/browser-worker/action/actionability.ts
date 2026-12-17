@@ -98,18 +98,21 @@ export const TRUSTED_HIT = `function(x, y) {
   if (!hit) return { ok: false, occluded: true, hitTag: '', hitText: '' };
   const control = el.closest(${JSON.stringify(INTERACTIVE_CONTROL)});
   const hitControl = hit.closest(${JSON.stringify(INTERACTIVE_CONTROL)});
-  const viaLabel = !!el.labels && Array.from(el.labels).some((label) => label.contains(hit) && (!hitControl || hitControl === el || hitControl.contains(label)));
+  const viaLabel = !!el.labels && Array.from(el.labels).some((label) =>
+    label.contains(hit) && label.checkVisibility({ opacityProperty: true, visibilityProperty: true }) &&
+    (!hitControl || hitControl === el || hitControl.contains(label))
+  );
   const ok = el === hit || el.contains(hit) || (!!control && control === hitControl) || viaLabel;
   return { ok, occluded: !ok, hitTag: hit.tagName || '', hitText: String(hit.innerText || hit.getAttribute('aria-label') || '').slice(0, 80) };
 }`
 
-/** The first of an element's labels that has a box on the page (wider and taller than 1px, not `visibility: hidden`). */
+/** The first visible label with a box wider and taller than 1px. */
 const LABEL_WITH_BOX = `function() {
   const el = this && this.nodeType === 3 ? this.parentElement : this;
   if (!el || !el.labels) return null;
   for (const label of Array.from(el.labels)) {
     const r = label.getBoundingClientRect();
-    if (r.width > 1 && r.height > 1 && globalThis.getComputedStyle(label).visibility !== 'hidden') return label;
+    if (r.width > 1 && r.height > 1 && label.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return label;
   }
   return null;
 }`
@@ -273,7 +276,7 @@ export async function prepareActionableTarget(
   // click goes to the label's box, and reaches the input through it (`TRUSTED_HIT`). A covered input is not one of these.
   if (!hitValue?.ok && value.boxless && !requestedPoint) {
     const label = await labelWithBox(cdp, cdpSessionId, objectId, signal)
-    if (!label) fail('not_actionable', `Target ${value.boxless} and no label names it, so a click cannot reach it`)
+    if (!label) fail('not_actionable', `Target ${value.boxless} and no visible label names it, so a click cannot reach it`)
     second = await measure(cdp, cdpSessionId, label, undefined, signal)
     point = { x: second.x + second.width / 2, y: second.y + second.height / 2 }
     hitValue = await hitAt(cdp, cdpSessionId, objectId, point, signal)

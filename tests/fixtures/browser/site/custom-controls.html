@@ -52,6 +52,12 @@
 
 <div class="row"><input type="checkbox" id="tiny" class="sr-only" aria-label="Tiny option"><span class="box"></span><span>Tiny option</span></div>
 
+<div class="row"><input type="checkbox" class="sr-only" id="transparent-label" style="left: -8px"><label for="transparent-label" class="choice" style="opacity: 0">Invisible label</label></div>
+
+<div class="row"><label for="disabled-file" class="button">Disabled upload</label><input type="file" class="sr-only" id="disabled-file" disabled></div>
+
+<fieldset class="row" disabled style="border: 0; padding: 0;"><label for="fieldset-file" class="button">Locked group upload</label><input type="file" class="sr-only" id="fieldset-file"></fieldset>
+
 <p id="state" role="status"></p>
 <script>
 (() => {
@@ -59,9 +65,11 @@
   const state = document.getElementById('state');
   const show = () => {
     const plan = document.querySelector('input[name=plan]:checked');
-    const avatar = document.getElementById('avatar').files[0];
+    const fileName = id => document.getElementById(id).files[0]?.name ?? 'none';
     state.textContent = 'Page state: ' + ids.map((id) => id + '=' + (document.getElementById(id).checked ? 'on' : 'off')).join(' ')
-      + ' plan=' + (plan ? plan.value : 'none') + ' avatar=' + (avatar ? avatar.name : 'none');
+      + ' plan=' + (plan ? plan.value : 'none') + ' avatar=' + fileName('avatar')
+      + ' invisibleLabel=' + (document.getElementById('transparent-label').checked ? 'on' : 'off')
+      + ' disabledFile=' + fileName('disabled-file') + ' fieldsetFile=' + fileName('fieldset-file');
   };
   document.addEventListener('change', show);
   show();
