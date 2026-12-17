@@ -7,6 +7,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - Hide all in a provider's model list now hides every model. With a filter typed, it hides only the ones that match.
+- Error reports are sent anonymously through Mousse, no GitHub account needed. File with gh still uses your own.
 - In the side panel browser, agents fill a field by its label and are told about CAPTCHAs, cookie walls and sign-ins.
 - An open chat Group now shows new messages and member changes as they happen.
 - Opening a thread shows its own model in the model picker at once, not the model of the thread you had open before.
