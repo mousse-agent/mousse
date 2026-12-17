@@ -10,12 +10,14 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Pages with a CAPTCHA, cookie wall, sign-in or access error now open for agents with a short note.
 - Mousse's own browser no longer tells sites it is automated, the same as the browser in the side panel.
 - Browser actions now say when nothing checked their result, instead of always saying it worked.
+- Agents can clear fields, append text, use keyboard shortcuts and enter rich text once when filling forms.
 - Bots save browser screenshots to their files and choose which ones to show you.
 - Use the same button in any browser view to take over from the agent and hand control back.
 - Nightly builds now offer a newer stable release when there is one, and stay on nightly after installing it.
 - Reloading an in-app browser tab from another device reloads just that tab, not the whole Mousse window.
 - The account menu and Devices scramble your Mousse ID email until you click it, like provider emails.
 - With Asks first on, a bot can use a connected extension's tools again. Only tools that change things ask first.
+- Agents can use models with unknown prices as fallbacks without enabling "Allow a more expensive fallback".
 - A bot's list of running work and threads no longer gets cut off by the pane around it.
 - The + next to Groups creates a Group hosted by Mousse Plus, and the new Group shows in the sidebar with #general.
 - While a connection runs through the Mousse relay, Devices shows what is left this month and when it resets.

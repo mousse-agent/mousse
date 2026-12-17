@@ -170,6 +170,15 @@ export class AttachedBrowserHost {
     })
   }
 
+  /** Whether an agent is sending its own keys to this guest's tab now (`TabActivity.agentKeys`). */
+  agentSendsKeys(guest: WebContents): boolean {
+    const sender = guest.hostWebContents
+    const host = sender ? this.windows.get(sender.id) : undefined
+    if (!host) return false
+    for (const record of host.records.values()) if (record.guest === guest && record.activity.agentKeys()) return true
+    return false
+  }
+
   /**
    * A page of a registered tab asked for a new tab (`classifyWindowOpen`): the window opens `url` in a tab next to
    * that tab, in its thread or bot (and so the bot's partition). False when the page has no registered tab.

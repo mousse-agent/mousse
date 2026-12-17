@@ -207,6 +207,14 @@ export class TabActivity {
     })
   }
 
+  /**
+   * The agent is sending its own keys to the page now (`beginSynthetic('key')`): a key the guest raises meanwhile is the
+   * agent's, and the page's alone (no app shortcut runs from it).
+   */
+  agentKeys(): boolean {
+    return !this.disposed && this.synthetic.key > 0
+  }
+
   /** The agent's own navigation (a URL it loads, or its back, forward or reload) is under way until the release. */
   beginOwnNavigation(): () => void { return this.counter(() => this.ownNavigation++, () => this.ownNavigation--) }
 

@@ -26,7 +26,7 @@ const { useBotsStore, setBotsClient } = await import('../../src/renderer/stores/
 let host: HTMLElement, root: Root, api: ReturnType<typeof atlas>
 let profile = 0
 const find = (label: string) =>
-  [...host.querySelectorAll('button')].find(
+  [...document.body.querySelectorAll('button')].find(
     (b) => (b.getAttribute('aria-label') ?? b.textContent?.trim()) === label
   )
 const button = (label: string) => {
@@ -38,7 +38,7 @@ const click = async (label: string) => {
   await act(async () => button(label).click())
 }
 const type = async (name: string, value: string) => {
-  const input = host.querySelector<HTMLInputElement>('input[aria-label="' + name + '"]')!
+  const input = document.body.querySelector<HTMLInputElement>('input[aria-label="' + name + '"]')!
   await act(async () => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value)
     input.dispatchEvent(new Event('input', { bubbles: true }))
@@ -164,7 +164,7 @@ function profileClient() {
 }
 
 async function typeMessage(text: string) {
-  const input = host.querySelector('textarea')!
+  const input = document.body.querySelector('textarea')!
   await act(async () => {
     Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(input, text)
     input.dispatchEvent(new Event('input', { bubbles: true }))
@@ -202,7 +202,7 @@ it('keeps local Chats when profile discovery is unavailable', async () => {
   expect(request).toHaveBeenCalledWith('groups.list', {})
   expect(find('Open a Space')).toBeTruthy()
   expect(find('Refresh Groups')).toBeUndefined()
-  expect(host.querySelector('[role="alert"]')).toBeNull()
+  expect(document.body.querySelector('[role="alert"]')).toBeNull()
 })
 
 it('reads all directory pages and advances history only at a confirmed head', async () => {
@@ -213,11 +213,11 @@ it('reads all directory pages and advances history only at a confirmed head', as
   for (const name of ['Create a new Group', 'Join Group', 'Add channel'])
     expect(find(name)).toBeUndefined()
   await click('Open #design')
-  expect(host.textContent).toContain('Notes for design')
-  expect(host.querySelector('[aria-label="2 unread"]')).toBeNull()
+  expect(document.body.textContent).toContain('Notes for design')
+  expect(document.body.querySelector('[aria-label="2 unread"]')).toBeNull()
   await click('Channel info')
   expect(find('Manage access')).toBeUndefined()
-  expect(host.querySelector('[role="switch"]')).toBeNull()
+  expect(document.body.querySelector('[role="switch"]')).toBeNull()
   open.mockResolvedValueOnce({
     groupId: 'atlas',
     channelId: 'design',
@@ -226,14 +226,14 @@ it('reads all directory pages and advances history only at a confirmed head', as
   })
   await click('Refresh messages')
   expect(open).toHaveBeenLastCalledWith({ groupId: 'atlas', channelId: 'design', after: '1' })
-  expect(host.textContent).toContain('Next message')
-  expect(host.textContent).toContain('Notes for design')
+  expect(document.body.textContent).toContain('Next message')
+  expect(document.body.textContent).toContain('Notes for design')
   open.mockRejectedValueOnce({ code: 'limit' })
   await click('Refresh messages')
   expect(open).toHaveBeenLastCalledWith({ groupId: 'atlas', channelId: 'design', after: '2' })
   await click('Show latest')
   expect(open).toHaveBeenLastCalledWith({ groupId: 'atlas', channelId: 'design' })
-  expect(host.textContent).not.toContain('Next message')
+  expect(document.body.textContent).not.toContain('Next message')
 })
 
 it('keeps unsent text through Refresh Groups only in its own channel and consumes it on send', async () => {
@@ -244,19 +244,19 @@ it('keeps unsent text through Refresh Groups only in its own channel and consume
   const note = ' \uFEFFReview\nnext steps  '
   await typeMessage(note)
   await click('Refresh Groups')
-  expect(host.querySelector('textarea')?.value).toBe(note)
+  expect(document.body.querySelector('textarea')?.value).toBe(note)
   await click('Open #general')
-  expect(host.querySelector('textarea')?.value).toBe('')
+  expect(document.body.querySelector('textarea')?.value).toBe('')
   await typeMessage('General notes')
   await click('Open #design')
-  expect(host.querySelector('textarea')?.value).toBe(note)
+  expect(document.body.querySelector('textarea')?.value).toBe(note)
   expect(send).not.toHaveBeenCalled()
   await click('Send message')
   expect(send).toHaveBeenCalledWith(expect.objectContaining({ text: note }))
   await click('Refresh Groups')
-  expect(host.querySelector('textarea')?.value).toBe('')
+  expect(document.body.querySelector('textarea')?.value).toBe('')
   await click('Open #general')
-  expect(host.querySelector('textarea')?.value).toBe('General notes')
+  expect(document.body.querySelector('textarea')?.value).toBe('General notes')
 })
 
 it('forgets a removed channel draft even when the same ID is granted again', async () => {
@@ -269,12 +269,12 @@ it('forgets a removed channel draft even when the same ID is granted again', asy
   await click('Refresh Groups')
   expect(find('Open #design')).toBeUndefined()
   expect(
-    host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message #general"]')?.value
+    document.body.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message #general"]')?.value
   ).toBe('')
   api.group.channels.unshift(removed)
   await click('Refresh Groups')
   await click('Open #design')
-  expect(host.querySelector('textarea')?.value).toBe('')
+  expect(document.body.querySelector('textarea')?.value).toBe('')
 })
 
 it('never revives a former membership or profile draft under matching channel IDs', async () => {
@@ -286,16 +286,16 @@ it('never revives a former membership or profile draft under matching channel ID
   api.group.myMemberId = 'jo'
   api.group.role = 'member'
   await click('Refresh Groups')
-  expect(host.querySelector('textarea')?.value).toBe('')
+  expect(document.body.querySelector('textarea')?.value).toBe('')
   api.group.myMemberId = 'mina'
   api.group.role = 'owner'
   await click('Refresh Groups')
-  expect(host.querySelector('textarea')?.value).toBe('')
+  expect(document.body.querySelector('textarea')?.value).toBe('')
   await typeMessage('First profile')
   await mount('profile')
   await click('Expand Atlas')
   await click('Open #design')
-  expect(host.querySelector('textarea')?.value).toBe('')
+  expect(document.body.querySelector('textarea')?.value).toBe('')
 })
 
 it.each(['detail', 'history'])(
@@ -314,7 +314,7 @@ it.each(['detail', 'history'])(
       await click('Refresh messages')
     }
     await click('Open #design')
-    expect(host.querySelector('textarea')?.value).toBe('')
+    expect(document.body.querySelector('textarea')?.value).toBe('')
   }
 )
 
@@ -332,9 +332,9 @@ it('does not restore a member draft after posting access is withdrawn and restor
     adminsOnly: true
   }))
   await click('Refresh Groups')
-  expect(host.textContent).toContain('Only admins can post')
+  expect(document.body.textContent).toContain('Only admins can post')
   await click('Refresh Groups')
-  expect(host.querySelector('textarea')?.value).toBe('')
+  expect(document.body.querySelector('textarea')?.value).toBe('')
   expect(send).not.toHaveBeenCalled()
 })
 
@@ -356,7 +356,7 @@ it('ignores a stale history denial after a newer authorized refresh', async () =
   await typeMessage('New text')
   await act(async () => deny())
   await click('Refresh Groups')
-  expect(host.querySelector('textarea')?.value).toBe('New text')
+  expect(document.body.querySelector('textarea')?.value).toBe('New text')
 })
 
 it('keeps an uncertain send across reconnect for explicit same-ID retry in its channel only', async () => {
@@ -376,13 +376,13 @@ it('keeps an uncertain send across reconnect for explicit same-ID retry in its c
   })
   expect(find('Retry send')).toBeTruthy()
   await connection('disconnected')
-  expect(host.textContent).not.toContain('Notes for design')
+  expect(document.body.textContent).not.toContain('Notes for design')
   await connection('ready')
   await click('Open #general')
   expect(find('Retry send')).toBeUndefined()
   await click('Open #design')
   expect(send).toHaveBeenCalledOnce()
-  expect(host.querySelector('textarea')?.value).toBe('Report')
+  expect(document.body.querySelector('textarea')?.value).toBe('Report')
   open.mockResolvedValueOnce({
     groupId: 'atlas',
     channelId: 'design',
@@ -391,8 +391,8 @@ it('keeps an uncertain send across reconnect for explicit same-ID retry in its c
   })
   await click('Retry send')
   expect(send.mock.calls).toEqual([[first], [first]])
-  expect(host.querySelector('[role="log"]')?.textContent).toContain('Report')
-  expect(host.querySelector('textarea')?.value).toBe('')
+  expect(document.body.querySelector('[role="log"]')?.textContent).toContain('Report')
+  expect(document.body.querySelector('textarea')?.value).toBe('')
 })
 
 it('drops a late history page after switching channels and clears the draft on profile change', async () => {
@@ -415,13 +415,13 @@ it('drops a late history page after switching channels and clears the draft on p
   await click('Open #design')
   await click('Open #general')
   await act(async () => release())
-  expect(host.textContent).not.toContain('Old notes')
-  expect(host.textContent).toContain('Notes for general')
+  expect(document.body.textContent).not.toContain('Old notes')
+  expect(document.body.textContent).toContain('Notes for general')
   send.mockRejectedValueOnce({ code: 'unavailable' })
   await composeMessage('Private draft')
   await act(async () => useChatsStore.getState().activate('other-profile'))
   expect(find('Retry send')).toBeUndefined()
-  expect(host.textContent).not.toContain('Notes for general')
+  expect(document.body.textContent).not.toContain('Notes for general')
 })
 
 it('invalidates only the affected profile and fences a late send receipt', async () => {
@@ -445,9 +445,9 @@ it('invalidates only the affected profile and fences a late send receipt', async
   await click('Open #general')
   await composeMessage('Held')
   await disconnect('different')
-  expect(host.textContent).toContain('Notes for general')
+  expect(document.body.textContent).toContain('Notes for general')
   await disconnect(useGroupsStore.getState().profile!)
-  expect(host.textContent).not.toContain('Notes for general')
+  expect(document.body.textContent).not.toContain('Notes for general')
   await click('Refresh Groups')
   await act(async () => release())
   expect(find('Retry send')).toBeTruthy()
@@ -466,8 +466,8 @@ it('does not offer a member a composer when only admins can post', async () => {
   await mount('profile')
   await click('Expand Atlas')
   await click('Open #general')
-  expect(host.textContent).toContain('Only admins can post')
-  expect(host.textContent).toContain('Notes for general')
+  expect(document.body.textContent).toContain('Only admins can post')
+  expect(document.body.textContent).toContain('Notes for general')
   expect(find('Send message')).toBeUndefined()
   expect(send).not.toHaveBeenCalled()
 })
@@ -476,7 +476,7 @@ it('keeps the legacy Groups section without a session', async () => {
   await mount(false)
   expect(find('Open a Space')).toBeTruthy()
   expect(find('Add channel')).toBeUndefined()
-  expect(host.textContent).toContain('No groups')
+  expect(document.body.textContent).toContain('No groups')
 })
 
 it('opens a keyboard-selected channel, creates a subset and confirms scoped removal', async () => {
@@ -508,13 +508,13 @@ it('opens a keyboard-selected channel, creates a subset and confirms scoped remo
   )
   expect(button('Open #Launch').getAttribute('aria-current')).toBe('true')
   await click('Channel info for Launch')
-  const panel = () => host.querySelector('aside')!.textContent!
+  const panel = () => document.body.querySelector('aside')!.textContent!
   expect(panel()).toContain('Notes')
   expect(panel()).not.toContain('Build')
   await click('Manage access')
   await click('Jo')
   await click('Save changes')
-  expect(host.querySelector('[role="dialog"]')?.textContent).toContain('Jo')
+  expect(document.body.querySelector('[role="dialog"]')?.textContent).toContain('Jo')
   await click('Confirm removal')
   expect(panel()).not.toContain('Jo')
   await click('Group info for Atlas')
@@ -532,7 +532,7 @@ it('can grant an offline bot access without its owner, and leaves local chats re
   await click('Build')
   await click('Create channel')
   await click('Channel info for Ops')
-  const panel = host.querySelector('aside')!
+  const panel = document.body.querySelector('aside')!
   expect(panel.textContent).toContain('Build')
   expect(panel.textContent).not.toContain('Jo')
   const local = {
@@ -556,12 +556,12 @@ it('can grant an offline bot access without its owner, and leaves local chats re
   await act(async () => {
     useChatsStore.setState({ snapshot: { agents: [], devices: [], chats: [local] } })
   })
-  const row = [...host.querySelectorAll('button')].find((b) =>
+  const row = [...document.body.querySelectorAll('button')].find((b) =>
     b.textContent?.includes('Local chat')
   )!
   await act(async () => row.click())
-  expect(host.querySelector('main h1')?.textContent).toContain('Local chat')
-  expect(host.querySelector('aside')).toBeNull()
+  expect(document.body.querySelector('main h1')?.textContent).toContain('Local chat')
+  expect(document.body.querySelector('aside')).toBeNull()
   expect(button('Open #Ops').hasAttribute('aria-current')).toBe(false)
 })
 
@@ -572,7 +572,7 @@ it('keeps a direct chat chosen during a disconnect when Groups reconnect', async
   api.online = () => false
   vi.spyOn(api, 'groups.list').mockRejectedValueOnce(new Error('offline'))
   await act(async () => api.changed())
-  expect(host.textContent).not.toContain('#design')
+  expect(document.body.textContent).not.toContain('#design')
 
   Object.assign(window.mousse, {
     platformRequest: {
@@ -589,7 +589,7 @@ it('keeps a direct chat chosen during a disconnect when Groups reconnect', async
   api.online = () => true
   await act(async () => api.changed())
   expect(button('Open #design').hasAttribute('aria-current')).toBe(false)
-  expect(host.querySelector('main h1')?.textContent).toContain('Local chat')
+  expect(document.body.querySelector('main h1')?.textContent).toContain('Local chat')
 })
 
 it('separates Group policy, channel posting and private mute, and protects general', async () => {
@@ -602,7 +602,7 @@ it('separates Group policy, channel posting and private mute, and protects gener
   expect(api.group.membersCanInvite).toBe(true)
   await click('Channel info for general')
   expect(find('Manage access')).toBeUndefined()
-  expect(host.querySelector('aside')?.textContent).toContain('Build')
+  expect(document.body.querySelector('aside')?.textContent).toContain('Build')
   await click('Mute notifications')
   expect(mute).toHaveBeenCalledWith({
     groupId: 'atlas',
@@ -638,7 +638,7 @@ it('lets a member disable only their own bot without exposing Group edits', asyn
   await mount()
   await click('Group info for Atlas')
   await click('Manage your bots')
-  expect(host.querySelector('input[aria-label="Group name"]')).toBeNull()
+  expect(document.body.querySelector('input[aria-label="Group name"]')).toBeNull()
   expect(button('Build').disabled).toBe(true)
   await click('Notes')
   expect(remove).not.toHaveBeenCalled()
@@ -647,7 +647,7 @@ it('lets a member disable only their own bot without exposing Group edits', asyn
     expect.objectContaining({ groupId: 'atlas', botId: 'notes', action: 'bot.remove' })
   )
   expect(find('Manage your bots')).toBeUndefined()
-  expect(host.querySelector('aside')?.textContent).toContain('Build')
+  expect(document.body.querySelector('aside')?.textContent).toContain('Build')
 })
 
 it('keeps a rejected name editable and drops a stale roster before another save', async () => {
@@ -656,14 +656,14 @@ it('keeps a rejected name editable and drops a stale roster before another save'
   await click('Add channel')
   await type('Channel name', 'design')
   await click('Create channel')
-  expect(host.querySelector<HTMLInputElement>('input[aria-label="Channel name"]')!.value).toBe(
+  expect(document.body.querySelector<HTMLInputElement>('input[aria-label="Channel name"]')!.value).toBe(
     'design'
   )
   await type('Channel name', 'Planning')
   api.group.revision = '9007199254740994'
   api.group.members.pop()
   await click('Create channel')
-  expect(host.querySelector('[role="dialog"]')).toBeNull()
+  expect(document.body.querySelector('[role="dialog"]')).toBeNull()
   expect(find('Open #Planning')).toBeUndefined()
   await click('Add channel')
   expect(find('Sam')).toBeUndefined()
@@ -677,7 +677,7 @@ it('requires a Group confirmation before removing a member and their bots', asyn
   expect(button('Mina').disabled).toBe(true)
   await click('Jo')
   expect(moderate).not.toHaveBeenCalled()
-  expect(host.querySelector('[role="dialog"]')?.textContent).toContain('Build')
+  expect(document.body.querySelector('[role="dialog"]')?.textContent).toContain('Build')
   await click('Remove from Group')
   expect(moderate).toHaveBeenCalledWith(
     expect.objectContaining({
@@ -687,10 +687,10 @@ it('requires a Group confirmation before removing a member and their bots', asyn
       expectedRevision: '9007199254740993'
     })
   )
-  expect(host.querySelector('aside')?.textContent).not.toContain('Jo')
-  expect(host.querySelector('aside')?.textContent).not.toContain('Build')
+  expect(document.body.querySelector('aside')?.textContent).not.toContain('Jo')
+  expect(document.body.querySelector('aside')?.textContent).not.toContain('Build')
   await click('Channel info for design')
-  expect(host.querySelector('aside')?.textContent).toContain('Notes')
+  expect(document.body.querySelector('aside')?.textContent).toContain('Notes')
 })
 
 it('discards a late create after switching profiles', async () => {
@@ -709,8 +709,8 @@ it('discards a late create after switching profiles', async () => {
     useChatsStore.getState().activate('other')
     finish()
   })
-  expect(host.textContent).not.toContain('Atlas')
-  expect(host.querySelector('[role="dialog"]')).toBeNull()
+  expect(document.body.textContent).not.toContain('Atlas')
+  expect(document.body.querySelector('[role="dialog"]')).toBeNull()
 })
 
 function pressEnter(field: HTMLInputElement, isComposing = false) {
@@ -736,8 +736,8 @@ it('creates with no agents from the keyboard and opens the new owner’s general
   const port = await startCreation('  Atlas  ')
   const prepare = vi.spyOn(port, 'groups.prepare')
   const create = vi.spyOn(port, 'groups.create')
-  expect(host.querySelector('[role="dialog"]')?.textContent).toContain('Operators can read')
-  const field = host.querySelector<HTMLInputElement>('input[aria-label="Group name"]')!
+  expect(document.body.querySelector('[role="dialog"]')?.textContent).toContain('Operators can read')
+  const field = document.body.querySelector<HTMLInputElement>('input[aria-label="Group name"]')!
   await act(async () => {
     pressEnter(field, true)
     expect(prepare).not.toHaveBeenCalled()
@@ -759,8 +759,8 @@ it('creates with no agents from the keyboard and opens the new owner’s general
     isGeneral: true
   })
   expect(useGroupsStore.getState().expanded.has('created-2')).toBe(true)
-  expect(host.querySelector('[role="dialog"]')).toBeNull()
-  expect(host.querySelector('.group-workspace header')?.textContent).toContain('#general')
+  expect(document.body.querySelector('[role="dialog"]')).toBeNull()
+  expect(document.body.querySelector('.group-workspace header')?.textContent).toContain('#general')
 })
 
 it('keeps private input out of the draft and reviews the verified server before creating there', async () => {
@@ -769,14 +769,14 @@ it('keeps private input out of the draft and reviews the verified server before 
   const confirm = vi.spyOn(port, 'groups.confirm')
   const create = vi.spyOn(port, 'groups.create')
   await click('selfhost your spaces')
-  const field = host.querySelector<HTMLInputElement>('input[type="password"]')!
+  const field = document.body.querySelector<HTMLInputElement>('input[type="password"]')!
   await type('Server link', crypto.randomUUID())
   await click('Back')
   expect(field.value).toBe('')
-  expect(document.activeElement).toBe(host.querySelector('input[aria-label="Group name"]'))
+  expect(document.activeElement).toBe(document.body.querySelector('input[aria-label="Group name"]'))
   expect((document.activeElement as HTMLInputElement).value).toBe('Launch')
   await click('selfhost your spaces')
-  const link = host.querySelector<HTMLInputElement>('input[type="password"]')!
+  const link = document.body.querySelector<HTMLInputElement>('input[type="password"]')!
   await type('Server link', crypto.randomUUID())
   await act(async () => {
     pressEnter(link, true)
@@ -784,8 +784,8 @@ it('keeps private input out of the draft and reviews the verified server before 
     pressEnter(link)
   })
   expect(link.value).toBe('')
-  expect(host.textContent).toContain('spaces.atlas.example')
-  expect(host.textContent).toContain('AB12 CD34')
+  expect(document.body.textContent).toContain('spaces.atlas.example')
+  expect(document.body.textContent).toContain('AB12 CD34')
   expect(confirm).not.toHaveBeenCalled()
   await click('Connect')
   expect(confirm).toHaveBeenCalledWith(
@@ -817,7 +817,7 @@ it.each([
   await click('selfhost your spaces')
   await type('Server link', crypto.randomUUID())
   await click('Review server')
-  expect(host.querySelector('[role="dialog"]')?.textContent).toContain(displayed)
+  expect(document.body.querySelector('[role="dialog"]')?.textContent).toContain(displayed)
   expect(confirm).not.toHaveBeenCalled()
   await click('Connect')
   expect(button('Create on ' + displayed).disabled).toBe(false)
@@ -833,7 +833,7 @@ it.each(['fd00::5', '[fd00:::5]', '[fd00::5]:0', '[fd00::5]:65536', '[fd00::5]/'
     await type('Server link', crypto.randomUUID())
     await click('Review server')
     expect(find('Connect')).toBeUndefined()
-    expect(host.querySelector('[role="alert"]')?.textContent).toContain('verified server')
+    expect(document.body.querySelector('[role="alert"]')?.textContent).toContain('verified server')
   }
 )
 
@@ -849,7 +849,7 @@ it.each(['unverified', 'join only'])('blocks a %s server before confirmation', a
   await click('selfhost your spaces')
   await type('Server link', crypto.randomUUID())
   await click('Review server')
-  expect(host.querySelector('[role="alert"]')?.textContent).toContain('permission')
+  expect(document.body.querySelector('[role="alert"]')?.textContent).toContain('permission')
   expect(find('Connect')).toBeUndefined()
   expect(confirm).not.toHaveBeenCalled()
 })
@@ -870,7 +870,7 @@ it.each(['hosted', 'server'])(
     }
     await click(mode === 'server' ? 'Create on spaces.atlas.example' : 'Create Group')
     const [request] = create.mock.calls[0]
-    expect(host.textContent).not.toContain('internal transport detail')
+    expect(document.body.textContent).not.toContain('internal transport detail')
     await click('Close')
     await click('Check Group creation')
     expect(find('selfhost your spaces')).toBeUndefined()
@@ -928,7 +928,7 @@ it.each(['Back', 'Close', 'profile', 'session'])(
     expect(cancel).toHaveBeenCalledTimes(1)
     expect(create).not.toHaveBeenCalled()
     if (mode === 'Back') expect(button('Create Group').disabled).toBe(false)
-    else expect(host.querySelector('[role="dialog"]')).toBeNull()
+    else expect(document.body.querySelector('[role="dialog"]')).toBeNull()
   }
 )
 
@@ -948,7 +948,7 @@ it('resumes the prepared draft after sign-in and asks separately before adding l
   const opId = prepare.mock.calls[0][0].draftId
   await type('Paste code', crypto.randomUUID())
   await act(async () =>
-    pressEnter(host.querySelector<HTMLInputElement>('input[aria-label="Paste code"]')!)
+    pressEnter(document.body.querySelector<HTMLInputElement>('input[aria-label="Paste code"]')!)
   )
   expect(confirm).toHaveBeenCalledTimes(1)
   expect(confirm).toHaveBeenCalledWith({
@@ -989,12 +989,12 @@ it('keeps the local group dialog when the session lacks creation', async () => {
 it('clears an unsubmitted server link when the same adapter reconnects', async () => {
   await startCreation()
   await click('selfhost your spaces')
-  const input = host.querySelector<HTMLInputElement>('input[type="password"]')!
+  const input = document.body.querySelector<HTMLInputElement>('input[type="password"]')!
   await type('Server link', crypto.randomUUID())
   expect(input.value.length).toBeGreaterThan(0)
   await act(async () => useGroupsStore.getState().connect(useGroupsStore.getState().profile!, api))
   expect(input.value).toBe('')
-  expect(host.querySelector('[role="dialog"]')).toBeNull()
+  expect(document.body.querySelector('[role="dialog"]')).toBeNull()
 })
 
 it('does not open a late authorized receipt when dismissed during channel verification', async () => {
@@ -1070,7 +1070,7 @@ it.each(['adapter', 'creation capability', 'account or trust', 'profile', 'disco
     })
     expect(useGroupsStore.getState().pendingCreation).toBeNull()
     expect(find('Check Group creation')).toBeUndefined()
-    expect(host.querySelector('[role="dialog"]')).toBeNull()
+    expect(document.body.querySelector('[role="dialog"]')).toBeNull()
   }
 )
 
@@ -1192,8 +1192,8 @@ function enableInvites() {
   return invite
 }
 
-const inviteLink = () => host.querySelector<HTMLInputElement>('input[aria-label="Invite link"]')
-const inviteQR = () => host.querySelector('svg[aria-label="Group invitation QR code"] path')
+const inviteLink = () => document.body.querySelector<HTMLInputElement>('input[aria-label="Invite link"]')
+const inviteQR = () => document.body.querySelector('svg[aria-label="Group invitation QR code"] path')
 
 it.each(['no agents', 'Not now', 'Add agents'])(
   'invites once after verified creation and the agent decision (%s)',
@@ -1220,7 +1220,7 @@ it.each(['no agents', 'Not now', 'Add agents'])(
     )
     expect(inviteLink()?.value).toMatch(/^mousse:\/\/spaces\/join#msj2_/)
     await click('Done')
-    expect(host.querySelector('[role="dialog"]')).toBeNull()
+    expect(document.body.querySelector('[role="dialog"]')).toBeNull()
     expect(useGroupsStore.getState().view?.channel.isGeneral).toBe(true)
   }
 )
@@ -1229,8 +1229,8 @@ it('retries a lost issuance with the identical operation while general stays ope
   const invite = enableInvites().mockRejectedValueOnce(new Error('raw server text'))
   await startCreation()
   await click('Create Group')
-  expect(host.textContent).not.toContain('raw server text')
-  expect(host.querySelector('.group-workspace header')?.textContent).toContain('#general')
+  expect(document.body.textContent).not.toContain('raw server text')
+  expect(document.body.querySelector('.group-workspace header')?.textContent).toContain('#general')
   expect(inviteLink()).toBeNull()
   await click('Try creating the link again')
   expect(invite.mock.calls[1][0]).toEqual(invite.mock.calls[0][0])
@@ -1243,8 +1243,8 @@ it('copies and encodes the same invitation and retires it immediately on revoke'
   await click('Group info for Atlas')
   await click('Invite people')
   const locator = inviteLink()!.value
-  expect(host.textContent).toContain('One use')
-  expect(host.textContent).toContain('Expires')
+  expect(document.body.textContent).toContain('One use')
+  expect(document.body.textContent).toContain('Expires')
   const before = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
   const writeText = vi.fn(async () => undefined)
   Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
@@ -1274,7 +1274,7 @@ it('copies and encodes the same invitation and retires it immediately on revoke'
   expect(revoke.opId).not.toBe(issued.opId)
   await click('Try revoking again')
   expect(invite.mock.calls[2][0]).toEqual(revoke)
-  expect(host.textContent).toContain('Link revoked')
+  expect(document.body.textContent).toContain('Link revoked')
 })
 
 it.each(['admin', 'permitted', 'blocked', 'offline', 'absent'])(
@@ -1310,7 +1310,7 @@ it.each(['Done', 'navigation', 'session', 'profile', 'permission loss', 'disconn
     await mount()
     await click('Group info for Atlas')
     await click('Invite people')
-    expect(host.textContent).toContain('Creating link')
+    expect(document.body.textContent).toContain('Creating link')
     if (mode === 'Done') await click('Done')
     else
       await act(async () => {
@@ -1333,7 +1333,7 @@ it.each(['Done', 'navigation', 'session', 'profile', 'permission loss', 'disconn
     })
     expect(inviteLink()).toBeNull()
     expect(find('Copy link')).toBeUndefined()
-    expect(host.querySelector('.group-invitation')).toBeNull()
+    expect(document.body.querySelector('.group-invitation')).toBeNull()
   }
 )
 
@@ -1355,7 +1355,7 @@ it('clears an expired link and its QR without another request', async () => {
     })
     expect(inviteLink()).toBeNull()
     expect(inviteQR()).toBeNull()
-    expect(host.textContent).toContain('expired')
+    expect(document.body.textContent).toContain('expired')
   } finally {
     vi.useRealTimers()
   }
@@ -1380,7 +1380,7 @@ it.each(['wrong Group', 'web address', 'device link'])(
     await mount()
     await click('Group info for Atlas')
     await click('Invite people')
-    expect(host.textContent).toContain('invitation is unavailable')
+    expect(document.body.textContent).toContain('invitation is unavailable')
     expect(inviteLink()).toBeNull()
     expect(find('Show QR')).toBeUndefined()
   }
@@ -1425,7 +1425,7 @@ it('recovers a committed issue after a cloned list refresh without sending on re
   const after = useGroupsStore.getState().groups[0]
   expect(after).toEqual(before)
   expect(after).not.toBe(before)
-  expect(host.querySelector('.group-invitation')).toBeNull()
+  expect(document.body.querySelector('.group-invitation')).toBeNull()
   await openInvitations()
   expect(invite).toHaveBeenCalledTimes(1)
   expect(inviteLink()).toBeNull()
@@ -1483,7 +1483,7 @@ it.each(['issue', 'revoke', 'reopen revoke', 'refresh issue'])(
       await click(retry)
       expect(invite).toHaveBeenCalledTimes(attempts + 1)
       expect(invite.mock.calls[attempts][0]).toEqual(request)
-      if (revoke) expect(host.textContent).toContain('Link revoked.')
+      if (revoke) expect(document.body.textContent).toContain('Link revoked.')
       else expect(inviteLink()).toBeTruthy()
     } finally {
       vi.useRealTimers()
@@ -1526,7 +1526,7 @@ it('keeps a late no-retry decision after closing and refreshing a pending revoke
   await click('Revoke link')
   await click('Done')
   await openInvitations()
-  expect(host.textContent).toContain('Revoking link')
+  expect(document.body.textContent).toContain('Revoking link')
   await act(async () => {
     gate.reject({ ...limited, canRetry: false })
   })
@@ -1535,7 +1535,7 @@ it('keeps a late no-retry decision after closing and refreshing a pending revoke
   expect(invite).toHaveBeenCalledTimes(2)
   expect(inviteLink()).toBeNull()
   expect(find('Try revoking again')).toBeUndefined()
-  expect(host.textContent).toContain('invitation is unavailable')
+  expect(document.body.textContent).toContain('invitation is unavailable')
 })
 
 it('expires a rate-limited revoke at the actual link expiry before retry is available', async () => {
@@ -1556,7 +1556,7 @@ it('expires a rate-limited revoke at the actual link expiry before retry is avai
     await act(async () => {
       await vi.advanceTimersByTimeAsync(1000)
     })
-    expect(host.textContent).toContain('expired')
+    expect(document.body.textContent).toContain('expired')
     expect(find('Try revoking again')).toBeUndefined()
     expect(inviteLink()).toBeNull()
     expect(invite).toHaveBeenCalledTimes(2)
@@ -1645,7 +1645,7 @@ it('reviews the private endpoint offline without sending the pasted material or 
   api.online = () => false
   await mount()
   await click('Join Group')
-  const field = host.querySelector<HTMLInputElement>('input[aria-label="Group invitation"]')!
+  const field = document.body.querySelector<HTMLInputElement>('input[aria-label="Group invitation"]')!
   await type('Group invitation', 'mousse://spaces/join#' + exampleInvite)
   expect(preview).not.toHaveBeenCalled()
   await act(async () => {
@@ -1655,9 +1655,9 @@ it('reviews the private endpoint offline without sending the pasted material or 
   expect(field.value).toBe('')
   expect(preview).toHaveBeenCalledOnce()
   expect(JSON.stringify(preview.mock.calls)).not.toContain(exampleInvite)
-  expect(host.textContent).toContain('[fd12:3456::7]:8443')
-  expect(host.textContent).toContain('ad01'.repeat(16))
-  expect(host.textContent).toContain('server operator')
+  expect(document.body.textContent).toContain('[fd12:3456::7]:8443')
+  expect(document.body.textContent).toContain('ad01'.repeat(16))
+  expect(document.body.textContent).toContain('server operator')
   expect(button('Continue').disabled).toBe(true)
   expect(confirm).not.toHaveBeenCalled()
   api.online = () => true
@@ -1686,13 +1686,13 @@ it('rejects other purposes before protected input and clears malformed or expire
     await type('Group invitation', value)
     await click('Review invitation')
     expect(
-      host.querySelector<HTMLInputElement>('input[aria-label="Group invitation"]')!.value
+      document.body.querySelector<HTMLInputElement>('input[aria-label="Group invitation"]')!.value
     ).toBe('')
   }
   expect(protect).not.toHaveBeenCalled()
   await type('Group invitation', exampleInvite)
   await click('Review invitation')
-  expect(host.textContent).toContain('has expired')
+  expect(document.body.textContent).toContain('has expired')
   expect(confirm).not.toHaveBeenCalled()
 })
 
@@ -1719,13 +1719,13 @@ it.each([
     try {
       await reviewInvitation()
       expect(!!find('Continue')).toBe(accepted)
-      if (!accepted) expect(host.querySelector('.group-join [role="alert"]')).toBeTruthy()
+      if (!accepted) expect(document.body.querySelector('.group-join [role="alert"]')).toBeTruthy()
       if (remaining === 1) {
         await act(async () => {
           await vi.advanceTimersByTimeAsync(1)
         })
         expect(find('Continue')).toBeUndefined()
-        expect(host.textContent).toContain('has expired')
+        expect(document.body.textContent).toContain('has expired')
       }
       expect(confirm).not.toHaveBeenCalled()
       expect(join).not.toHaveBeenCalled()
@@ -1743,8 +1743,8 @@ it('requires explicit hosted sign-in, cancels Back and ignores a late browser re
   const join = vi.spyOn(port, 'groups.join')
   await mount()
   await reviewInvitation()
-  expect(host.textContent).toContain('Hosted by Mousse')
-  expect(host.textContent).toContain('can also read')
+  expect(document.body.textContent).toContain('Hosted by Mousse')
+  expect(document.body.textContent).toContain('can also read')
   expect(confirm).not.toHaveBeenCalled()
   await click('Continue')
   expect(confirm).toHaveBeenCalledOnce()
@@ -1783,7 +1783,7 @@ it.each(['sign-in', 'different candidate'])('stops private confirmation on %s', 
   await click('Continue')
   expect(find('Continue in browser')).toBeUndefined()
   expect(find('Join')).toBeUndefined()
-  expect(host.textContent).toContain('invitation is unavailable')
+  expect(document.body.textContent).toContain('invitation is unavailable')
   expect(join).not.toHaveBeenCalled()
 })
 
@@ -1796,7 +1796,7 @@ it('keeps pending approval through dismissal, then freshly opens the actual gene
   await click('Join')
   const request = join.mock.calls[0][0]
   expect(request.displayName).toBe('Jo')
-  expect(host.textContent).toContain('A74B91F32E8D')
+  expect(document.body.textContent).toContain('A74B91F32E8D')
   expect(useGroupsStore.getState().target).toBeNull()
   await click('Close')
   await click('Join Group')
@@ -1811,7 +1811,7 @@ it('keeps pending approval through dismissal, then freshly opens the actual gene
   expect(useGroupsStore.getState().target).toEqual(joinedTarget)
   expect(useGroupsStore.getState().view?.group.role).toBe('member')
   expect(useGroupsStore.getState().pendingJoin).toBeNull()
-  expect(host.querySelector('.group-join')).toBeNull()
+  expect(document.body.querySelector('.group-join')).toBeNull()
 })
 
 it.each(['cancel', 'denied', 'returning'])('handles %s without another join', async (mode) => {
@@ -1824,7 +1824,7 @@ it.each(['cancel', 'denied', 'returning'])('handles %s without another join', as
     await click('Cancel request')
     expect(cancel).toHaveBeenCalledWith({ operationId: join.mock.calls[0][0].opId })
   }
-  if (mode === 'denied') expect(host.textContent).toContain('denied')
+  if (mode === 'denied') expect(document.body.textContent).toContain('denied')
   expect(useGroupsStore.getState().pendingJoin).toBeNull()
   expect(useGroupsStore.getState().target).toEqual(mode === 'returning' ? joinedTarget : null)
   expect(join).toHaveBeenCalledOnce()
@@ -1839,12 +1839,12 @@ it('checks a lost reply and requires a separate retry with the frozen request', 
   }))
   await prepareJoin()
   await click('Join')
-  expect(host.textContent).not.toContain('raw private error')
+  expect(document.body.textContent).not.toContain('raw private error')
   await click('Check status')
   expect(join).toHaveBeenCalledOnce()
-  await click('Try joining again')
+  await click('Apply again')
   expect(join.mock.calls[1][0]).toBe(join.mock.calls[0][0])
-  expect(host.textContent).toContain('Waiting for approval')
+  expect(document.body.textContent).toContain('Waiting for approval')
 })
 
 it.each(['candidate', 'operation', 'member', 'channel', 'roster'])(
@@ -1894,7 +1894,7 @@ it.each(['lost acknowledgement', 'pending approval'])(
     await reattachGroups()
     await click('Join Group')
     expect(useGroupsStore.getState().pendingJoin).toBe(saved)
-    if (saved.comparison) expect(host.textContent).toContain(saved.comparison)
+    if (saved.comparison) expect(document.body.textContent).toContain(saved.comparison)
     expect(status).not.toHaveBeenCalled()
     await click('Check status')
     expect(status).toHaveBeenCalledWith({
@@ -1923,7 +1923,7 @@ it('retires an outstanding status reply while keeping cancellation available on 
   await click('Check status')
   const saved = useGroupsStore.getState().pendingJoin!
   await reattachGroups()
-  expect(host.querySelector('.group-join')).toBeNull()
+  expect(document.body.querySelector('.group-join')).toBeNull()
   await click('Join Group')
   await act(async () => {
     gate.resolve()
@@ -1951,14 +1951,14 @@ it('lets an approval win a failed withdrawal without another submission', async 
   const [request] = join.mock.calls[0]
   await click('Cancel request')
   expect(cancel).toHaveBeenCalledWith({ operationId: request.opId })
-  expect(host.textContent).toContain('Cancellation is unconfirmed')
-  expect(host.textContent).not.toContain('was denied')
+  expect(document.body.textContent).toContain('Cancellation is unconfirmed')
+  expect(document.body.textContent).not.toContain('was denied')
   expect(useGroupsStore.getState().pendingJoin?.request).toBe(request)
   await click('Close')
   await reattachGroups()
   await click('Join Group')
   expect(status).not.toHaveBeenCalled()
-  expect(host.textContent).toContain('Cancellation is unconfirmed')
+  expect(document.body.textContent).toContain('Cancellation is unconfirmed')
   await click('Check status')
   expect(status).toHaveBeenCalledWith({
     operationId: request.opId,
@@ -1992,10 +1992,10 @@ it.each(['valid', 'expired'])(
         candidateId: request.candidateId
       })
       expect(useGroupsStore.getState().pendingJoin).toBeNull()
-      expect(host.textContent).not.toContain('was denied')
-      expect(host.querySelector('.group-join')).toBeNull()
+      expect(document.body.textContent).not.toContain('was denied')
+      expect(document.body.querySelector('.group-join')).toBeNull()
       await click('Join Group')
-      expect(host.querySelector('input[aria-label="Group invitation"]')).toBeTruthy()
+      expect(document.body.querySelector('input[aria-label="Group invitation"]')).toBeTruthy()
       expect(join).toHaveBeenCalledOnce()
     } finally {
       vi.useRealTimers()
@@ -2018,12 +2018,12 @@ it('keeps an uncertain withdrawal through a mismatched acknowledgement and a fai
   await click('Join')
   await click('Cancel request')
   await click('Check status')
-  expect(find('Try joining again')).toBeUndefined()
+  expect(find('Apply again')).toBeUndefined()
   expect(useGroupsStore.getState().pendingJoin?.request).toBe(join.mock.calls[0][0])
   await click('Check status')
   expect(status).toHaveBeenCalledTimes(2)
   expect(join).toHaveBeenCalledOnce()
-  expect(host.textContent).toContain('was denied')
+  expect(document.body.textContent).toContain('was denied')
   expect(useGroupsStore.getState().pendingJoin).toBeNull()
 })
 
@@ -2040,7 +2040,7 @@ it('rejects a contradictory unsent result after approval was requested', async (
   await click('Cancel request')
   await click('Check status')
   expect(useGroupsStore.getState().pendingJoin?.request).toBe(join.mock.calls[0][0])
-  expect(find('Try joining again')).toBeUndefined()
+  expect(find('Apply again')).toBeUndefined()
   await click('Check status')
   expect(useGroupsStore.getState().target).toEqual(joinedTarget)
   expect(join).toHaveBeenCalledOnce()
@@ -2098,18 +2098,18 @@ it.each([
       await act(async () => {
         gate.resolve()
       })
-      expect(host.textContent).toContain('A74B91F32E8D')
+      expect(document.body.textContent).toContain('A74B91F32E8D')
     }
     await acknowledge()
-    expect(host.querySelector('.group-join')).toBeNull()
+    expect(document.body.querySelector('.group-join')).toBeNull()
     expect(useGroupsStore.getState().pendingJoin).toBeNull()
     await click('Join Group')
     if (first === 'cancelled')
       await act(async () => {
         gate.resolve()
       })
-    expect(host.querySelector('input[aria-label="Group invitation"]')).toBeTruthy()
-    expect(host.textContent).not.toContain('A74B91F32E8D')
+    expect(document.body.querySelector('input[aria-label="Group invitation"]')).toBeTruthy()
+    expect(document.body.textContent).not.toContain('A74B91F32E8D')
     expect(useGroupsStore.getState().pendingJoin).toBeNull()
     expect(useGroupsStore.getState().target).toBeNull()
     expect(join).toHaveBeenCalledOnce()
@@ -2124,12 +2124,12 @@ it('keeps the application at the cancellation deadline and settles a later confi
     await act(async () => {
       await vi.advanceTimersByTimeAsync(10000)
     })
-    expect(host.textContent).toContain('Cancellation is unconfirmed')
+    expect(document.body.textContent).toContain('Cancellation is unconfirmed')
     expect(useGroupsStore.getState().pendingJoin?.request).toBe(join.mock.calls[0][0])
     expect(button('Check status').disabled).toBe(false)
     await acknowledge()
     expect(useGroupsStore.getState().pendingJoin).toBeNull()
-    expect(host.querySelector('.group-join')).toBeNull()
+    expect(document.body.querySelector('.group-join')).toBeNull()
   } finally {
     vi.useRealTimers()
   }
@@ -2153,7 +2153,7 @@ it('fences a held membership read when cancellation wins and leaves the selected
   await act(async () => {
     gate.resolve()
   })
-  expect(host.querySelector('.group-join')).toBeNull()
+  expect(document.body.querySelector('.group-join')).toBeNull()
   expect(useGroupsStore.getState().pendingJoin).toBeNull()
   expect(useGroupsStore.getState().target).toEqual({ groupId: 'atlas', channelId: 'design' })
 })
@@ -2182,7 +2182,7 @@ it.each(['same account', 'new scope'])(
     expect(join.mock.calls[1][0].opId).not.toBe(join.mock.calls[0][0].opId)
     await acknowledge()
     expect(useGroupsStore.getState().pendingJoin?.request).toBe(join.mock.calls[1][0])
-    expect(host.textContent).toContain('Waiting for approval')
+    expect(document.body.textContent).toContain('Waiting for approval')
   }
 )
 
@@ -2255,8 +2255,8 @@ it('keeps overlapping waits independent when a pending status arrives before can
     expect(button('Check status').disabled).toBe(false)
     expect(status).toHaveBeenCalledOnce()
     await click('Check status')
-    expect(host.textContent).toContain('Waiting for approval')
-    expect(host.textContent).toContain('Try cancelling after')
+    expect(document.body.textContent).toContain('Waiting for approval')
+    expect(document.body.textContent).toContain('Try cancelling after')
     await tick(1999)
     expect(button('Cancel request').disabled).toBe(true)
     await tick(1)
@@ -2309,7 +2309,7 @@ it('does not shorten the status retry delay when reattaching', async () => {
     })
     expect(button('Check status').disabled).toBe(true)
     expect(button('Cancel request').disabled).toBe(false)
-    expect(host.textContent).toContain('Check status after')
+    expect(document.body.textContent).toContain('Check status after')
     await act(async () => {
       await vi.advanceTimersByTimeAsync(1)
     })
@@ -2372,7 +2372,7 @@ it.each([
     expect(useGroupsStore.getState().pendingJoin).toBeTruthy()
   else {
     expect(useGroupsStore.getState().pendingJoin).toBeNull()
-    expect(host.querySelector('.group-join')).toBeNull()
+    expect(document.body.querySelector('.group-join')).toBeNull()
   }
   if (mode === 'capability') expect(find('Open a Space')).toBeTruthy()
 })

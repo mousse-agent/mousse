@@ -9,6 +9,7 @@ const SPACES_DEADLINE_MS = 15_000
 
 type Helper = {
   request(op: string, fields?: Record<string, unknown>, deadlineMs?: number): Promise<Record<string, unknown>>
+  features?(): readonly string[]
 }
 export type SpacesEngine = {
   currentHelper(): Helper | undefined
@@ -49,6 +50,7 @@ export function engineSpacesTransport(engine: SpacesEngine): SpacesTransport {
       return probe
     },
     linked: () => engine.plus.linked(),
+    features: () => engine.currentHelper()?.features?.() ?? [],
     account() {
       const email = engine.plus.view().plus?.linkedAccount
       return email ? createHash('sha256').update(email).digest('hex').slice(0, 32) : undefined
