@@ -10,6 +10,7 @@ import type { WatchedBrowserNeed, WatchedBrowserState, WatchedBrowserStream } fr
 import type { ChannelHealth } from '../../stores/browserInputChannel'
 import { useAppStore } from '../../stores/appStore'
 import { localDeviceName } from '../sideCard/deviceMenu'
+import { BrowserTakeOverToggle } from './BrowserTakeOverToggle'
 import { PageDropdown } from './PageDropdown'
 import { WatchedBrowserFrame } from './WatchedBrowserFrame'
 import { useBrowserInput } from './useBrowserInput'
@@ -23,12 +24,13 @@ import './watchedBrowser.css'
  * while it is on screen, with the agent cursor over them. Its bar is the thread browser's: Back, Forward, Reload, the
  * address and its menu (zoom).
  *
- * There is no switch. Using the page takes it for this window: a click, a wheel turn or a key on the page, Back,
- * Forward, Reload or an address (from another window that holds it, or while the agent asks for the person, too). The
- * agent's actions are then refused in plain words, and everything the person does reaches the page in order, each
- * input answered. It goes back by itself 15 seconds after their last input, and at once on their clear signals: a
- * message sent to the browser's user, the view closed or gone from the screen (`watchedBrowserStore`), or Give back,
- * shown in the line under the picture only while they have it. That line always says who is using it, with no countdown.
+ * Using the page takes it for this window: a click, a wheel turn or a key on the page, Back, Forward, Reload or an
+ * address (from another window that holds it, or while the agent asks for the person, too). The agent's actions are
+ * then refused in plain words, and everything the person does reaches the page in order, each input answered. It goes
+ * back by itself 15 seconds after their last input, and at once on their clear signals: a message sent to the browser's
+ * user, the view closed or gone from the screen (`watchedBrowserStore`), or the take-over toggle in the bar. That toggle
+ * is the one control for who has it: a press takes it over until it is pressed again, which hands it straight back
+ * (answering the agent's ask on the page, if it asked). The line under the picture says who is using it, with no countdown.
  */
 
 /** How long, in a few characters: "8 s", "3 min", "2 h". */
@@ -272,16 +274,18 @@ function BrowserMenu({ at, anchor, onClose, children }: { at: { x: number; y: nu
   </FloatingPortal>
 }
 
-/** How it goes back, for the tooltip of the line while the person has it. */
-const GOES_BACK = 'It goes back after 15 seconds without your input, or at once when you send a message, close the browser or press Give back.'
+/** How it goes back, for the tooltip of the line while the person has it: by itself, or (`kept`, taken with the toggle) only when they say. */
+const GOES_BACK = 'It goes back after 15 seconds without your input, or at once when you send a message, close the browser or hand it back.'
+const KEPT_UNTIL = 'It stays yours until you hand it back, send a message or close the browser.'
 
 /**
  * Who is using the browser, in the line under the picture when nothing else is to be said: `user` ("Noobesh", "The
- * agent"), or the person, here or in another window. `blocked`: why this window can only watch.
+ * agent"), or the person, here or in another window. `blocked`: why this window can only watch. `kept`: this window
+ * took it with the take-over toggle.
  */
-export function holdingLine(holding: WatchedBrowserHolding, user: string, blocked?: string): { text: string; detail?: string } {
+export function holdingLine(holding: WatchedBrowserHolding, user: string, blocked?: string, kept?: boolean): { text: string; detail?: string } {
   switch (holding) {
-    case 'this-window': return { text: `You're using it. ${user} waits.`, detail: GOES_BACK }
+    case 'this-window': return { text: `You're using it. ${user} waits.`, detail: kept ? KEPT_UNTIL : GOES_BACK }
     case 'another-window': return blocked !== undefined
       ? { text: `You're using it in another window · ${blocked}`, detail: blocked }
       : { text: `You're using it in another window. ${user} waits.`, detail: 'Use the page to use it here.' }
@@ -290,6 +294,76 @@ export function holdingLine(holding: WatchedBrowserHolding, user: string, blocke
       : { text: `${user} is using it`, detail: 'Click, scroll or type in the page to use it yourself.' }
     case 'closed': return { text: '' }
   }
+}
+
+/** Who uses a browser, in a sentence's middle: "the agent", or a bot's name as it is. */
+export function userInSentence(user: string): string {
+  return user.replace(/^The /, 'the ')
+}
+
+/** What a view of a watched browser shows of the take-over toggle, and what a press does. */
+export interface WatchedTakeOverToggle {
+  /** The person has the page: this window holds it, another window of theirs does, or the agent asks for them on it. */
+  held: boolean
+  /** A change of who holds it is on its way. */
+  busy: boolean
+  /** The agent asks for the person on the page shown, and waits for it back. */
+  waiting: boolean
+  press(): void
+}
+
+/**
+ * The take-over toggle of a watched browser (`browserKey` in `kit`'s store), as this window sees it, and the Take over
+ * that using its page shares with it (`take`, one at a time). `owner`: this window holds it; `elsewhere`: another window
+ * of the person's does. Unpressed, a press takes it over and keeps it (no idle time) until it is pressed again. Pressed,
+ * a press hands it straight back: taken here first when another window has it, then the agent's ask on the page shown
+ * is answered (Resume, which gives the hold back), or else the hold is given back. No toggle while the browser is
+ * closed, or while this window can only watch (`blocked`).
+ */
+export function useWatchedTakeOver<V extends WatchedBrowserView>(kit: WatchedBrowserKit<V>, browserKey: string, view: V | undefined, blocked?: string): {
+  owner: boolean
+  elsewhere: boolean
+  take(keep?: boolean): Promise<boolean>
+  toggle: WatchedTakeOverToggle | undefined
+} {
+  const hold = kit.useStore((state) => state.holds[browserKey])
+  const busy = kit.useStore((state) => state.busy)
+  const resumable = kit.useStore((state) => state.resumable)
+  const store = kit.useStore.getState
+  const open = Boolean(view?.open)
+  const owner = open && view!.control === 'owner' && Boolean(hold) && view!.holder !== 'another-view'
+  const elsewhere = open && view!.control === 'owner' && !owner
+  // The agent asks for the person on the page shown, and this browser's service lets them answer it.
+  const ask = open ? view!.ask : undefined
+  const asks = resumable && ask !== undefined && ask.tabId === view!.tabId
+  /**
+   * The Take over under way: every use of the page meanwhile waits for it, in order, and none starts a second. While
+   * another change of who holds it is under way (a hand back), the page is not taken.
+   */
+  const taking = useRef<Promise<boolean> | null>(null)
+  const take = (keep = false): Promise<boolean> => {
+    if (taking.current) return taking.current
+    if (store().busy) return Promise.resolve(false)
+    return taking.current = store().takeOver(browserKey, elsewhere, keep)
+      .then(() => Boolean(store().holds[browserKey]), () => false)
+      .finally(() => { taking.current = null })
+  }
+  const held = owner || elsewhere || asks
+  const press = () => {
+    if (!held) {
+      void take(true)
+      return
+    }
+    void (async () => {
+      if (!owner && !await take()) return
+      const now = store()
+      const shown = now.views[browserKey]
+      if (now.resumable && shown?.ask && shown.ask.tabId === shown.tabId) await now.resume(browserKey)
+      else await now.giveBack(browserKey)
+    })()
+  }
+  const toggle = open && blocked === undefined ? { held, busy, waiting: asks, press } : undefined
+  return { owner, elsewhere, take, toggle }
 }
 
 export function WatchedBrowserPane<V extends WatchedBrowserView & { setup?: { percent?: number } }>({ kit, browserKey, label, user, view: given, line, lineDetail, closed, open, fullScreen, className, blocked, remote, notice }: {
@@ -335,8 +409,7 @@ export function WatchedBrowserPane<V extends WatchedBrowserView & { setup?: { pe
   const note = kit.useStore((state) => state.inputNote[browserKey])
   const store = kit.useStore.getState
   // This window holds it: its input goes to the page. Another window may hold it instead.
-  const owner = view.open && view.control === 'owner' && Boolean(hold) && view.holder !== 'another-view'
-  const elsewhere = view.open && view.control === 'owner' && !owner
+  const { owner, elsewhere, take, toggle } = useWatchedTakeOver(kit, browserKey, view, blocked)
   const drives = owner
   // The shown tab's address: its entry in the tab list when the browser lists them (fresh at once when another tab is
   // shown), else the followed tab's.
@@ -384,18 +457,6 @@ export function WatchedBrowserPane<V extends WatchedBrowserView & { setup?: { pe
   // takes it for this window. Watching only (`blocked`), or in a real window, it can't be.
   const takes = view.open && !owner && blocked === undefined
   const usable = drives || takes
-  /**
-   * The Take over under way: every use of the page meanwhile waits for it, in order, and none starts a second. While
-   * another change of who holds it is under way (a Give back), the page is not taken.
-   */
-  const taking = useRef<Promise<boolean> | null>(null)
-  const take = (): Promise<boolean> => {
-    if (taking.current) return taking.current
-    if (store().busy) return Promise.resolve(false)
-    return taking.current = store().takeOver(browserKey, elsewhere)
-      .then(() => Boolean(store().holds[browserKey]), () => false)
-      .finally(() => { taking.current = null })
-  }
   // The list of a page's dropdown the person opened: drawn here, since a browser without a window never draws it. It
   // closes when they choose, close it, or the page, tab or hold changes under it.
   const [dropdown, setDropdown] = useState<BrowserSelectPicker | null>(null)
@@ -414,7 +475,7 @@ export function WatchedBrowserPane<V extends WatchedBrowserView & { setup?: { pe
     note: (text) => say(text),
     zoom: changeZoom,
     menu: (at) => setMenuAt(at),
-    ...(takes ? { take } : {})
+    ...(takes ? { take: () => take() } : {})
   })
   // The view is on screen: one that leaves it (another bot or thread shown, its panel collapsed) gives back what it held.
   useEffect(() => store().viewShown(browserKey), [browserKey, store])
@@ -483,14 +544,12 @@ export function WatchedBrowserPane<V extends WatchedBrowserView & { setup?: { pe
   // The line under the picture: what the person's input meets, an error, the page's problem, a quiet status, else
   // who is using it. Always there, one line tall: nothing under the picture moves when it changes.
   const problem = view.open && view.problem ? browserProblemForPerson(view.problem) : undefined
-  const who = holdingLine(holding, user, blocked)
+  const who = holdingLine(holding, user, blocked, Boolean(hold?.kept))
   const ownLine = line?.(holding)
-  // The agent's ask on the page shown here, and how many more wait on its other pages (counted when the list changes).
-  const resumable = kit.useStore((state) => state.resumable)
+  // The agent's ask on the page shown here (the toggle's hand back answers it), and how many more wait on its other
+  // pages (counted when the list changes).
   const shownAsk = view.open && view.ask && view.ask.tabId === view.tabId ? view.ask : undefined
   const otherAsks = useMemo(() => (view.hostAsks ?? []).filter((ask) => ask.requestId !== shownAsk?.requestId).length, [view.hostAsks, shownAsk?.requestId])
-  // Resume only for the page this window holds, with that page's own ask.
-  const canResume = resumable && owner && Boolean(hold) && shownAsk !== undefined
   // A host that offers tab operations says its ask on the shown page here; an older one through its own line.
   const askLine = shownAsk && view.asks && view.tabOperations !== undefined ? `${user} asks: ${view.asks}` : undefined
   const noteText = said ? said.text : error ? error : problem ? problem.line : quiet ? status.text : askLine ?? ownLine ?? who.text
@@ -551,6 +610,7 @@ export function WatchedBrowserPane<V extends WatchedBrowserView & { setup?: { pe
         <input ref={addressInput} className="browser-url-input" aria-label={`${label} address`} value={address} readOnly={view.open ? !usable : !open || blocked !== undefined} placeholder="Search or enter URL"
           onFocus={() => { editing.current = true }} onBlur={() => { editing.current = false }} onChange={(event) => setAddress(event.target.value)} spellCheck={false} />
       </form>
+      {toggle && <BrowserTakeOverToggle held={toggle.held} busy={toggle.busy} waiting={toggle.waiting} user={userInSentence(user)} onToggle={toggle.press} />}
       <button ref={menuButton} type="button" className={`browser-toolbar-btn${menuAt === 'bar' ? ' active' : ''}`} aria-label="Browser menu" title="More"
         aria-haspopup="menu" aria-expanded={menuAt === 'bar'} onClick={() => setMenuAt(menuAt === 'bar' ? null : 'bar')}><MoreVertical size={16} /></button>
       {fullScreen && <button type="button" className="browser-toolbar-btn" aria-label={fullScreen.on ? 'Exit full screen' : 'Full screen'} title={fullScreen.on ? 'Exit full screen' : 'Full screen'}
@@ -583,12 +643,7 @@ export function WatchedBrowserPane<V extends WatchedBrowserView & { setup?: { pe
     <p className={`watched-browser-note${said ? ' is-input' : quiet && !error && !problem ? ' is-quiet' : ''}`} role="status" title={noteTitle || undefined}>
       <span>{noteText}</span>
       {said?.retry && <button type="button" className="watched-browser-retry" onClick={() => store().retry(browserKey)}>Retry</button>}
-      {/* Only while this window has it. Give back also closes a window an older app opened it in. */}
       {otherAsks > 0 && <span className="watched-browser-asks" title={`${otherAsks} more ${otherAsks === 1 ? 'ask' : 'asks'} on other pages`}>+{otherAsks}</span>}
-      {canResume && <button type="button" className="watched-browser-resume" aria-label={`Resume ${user}`} title={`Let ${user} go on`}
-        disabled={busy} onClick={() => void store().resume(browserKey)}>Resume</button>}
-      {owner && <button type="button" className="watched-browser-give-back" title="Give the browser back"
-        disabled={busy} onClick={() => void store().giveBack(browserKey)}>Give back</button>}
     </p>
     {menuAt && <BrowserMenu at={menuAt} anchor={menuButton} onClose={closeMenu}>
       {menuAt !== 'bar' && <>
