@@ -195,6 +195,21 @@
       "expiresAt": "2026-12-17T11:49:14.503Z"
     },
     {
+      "task": "localstaging-checklist-panel",
+      "session": "animatrix-k-fd9d15",
+      "machine": "animatrix-k",
+      "branch": "mousse/localstaging-checklist-panel",
+      "paths": [
+        "src/renderer/components/localstaging",
+        "src/main/localstaging",
+        "src/shared/localstaging.ts",
+        "scripts/localstaging/combine.mjs",
+        "scripts/localstaging.mjs"
+      ],
+      "claimedAt": "2026-12-17T14:57:32.038Z",
+      "expiresAt": "2026-12-17T16:57:32.038Z"
+    },
+    {
       "task": "localstaging-flavour",
       "session": "animatrix-k-3c238e",
       "machine": "animatrix-k",
