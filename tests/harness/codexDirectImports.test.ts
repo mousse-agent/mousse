@@ -36,7 +36,7 @@ describe('codex directOneShot deferred transport imports', () => {
   let responsesLoads = 0
   let codexStream = fakeStream('codex reply')
   let responsesStream = fakeStream('responses reply')
-  let releaseResponsesLoad: (() => void) | undefined
+  let onResponsesLoad: (() => void) | undefined
 
   beforeEach(() => {
     vi.resetModules()
@@ -44,7 +44,7 @@ describe('codex directOneShot deferred transport imports', () => {
     responsesLoads = 0
     codexStream = fakeStream('codex reply')
     responsesStream = fakeStream('responses reply')
-    releaseResponsesLoad = undefined
+    onResponsesLoad = undefined
 
     vi.doMock('@earendil-works/pi-ai/api/openai-codex-responses', () => {
       codexLoads++
@@ -52,15 +52,7 @@ describe('codex directOneShot deferred transport imports', () => {
     })
     vi.doMock('@earendil-works/pi-ai/api/openai-responses', async () => {
       responsesLoads++
-      if (releaseResponsesLoad) {
-        await new Promise<void>((resolve) => {
-          const prev = releaseResponsesLoad!
-          releaseResponsesLoad = () => {
-            prev()
-            resolve()
-          }
-        })
-      }
+      onResponsesLoad?.()
       return { stream: responsesStream }
     })
   })
@@ -154,23 +146,19 @@ describe('codex directOneShot deferred transport imports', () => {
   })
 
   it('aborts after dynamic import resolves without calling sending or transport', async () => {
-    releaseResponsesLoad = () => undefined
     const { runCodexResponsesOneShot } = await import('../../src/mms/harness/vendors/codex/directOneShot')
     const controller = new AbortController()
     const sending = vi.fn()
     const events = { activity: vi.fn(), text: vi.fn(), sending }
 
+    onResponsesLoad = () => controller.abort(new Error('aborted during load'))
     const pending = runCodexResponsesOneShot(
       { model: 'gpt-6-luna', token: 'tok', baseUrl: 'https://api.openai.com/v1', system: 'sys', prompt: 'hi', events },
       controller.signal
     )
-    await new Promise<void>((resolve) => setImmediate(resolve))
-    expect(responsesLoads).toBe(1)
-    controller.abort(new Error('aborted during load'))
-    releaseResponsesLoad!()
-
     await expect(pending).rejects.toThrow('aborted during load')
     expect(sending).not.toHaveBeenCalled()
+    expect(responsesLoads).toBe(1)
     expect(responsesStream).not.toHaveBeenCalled()
   })
 })
