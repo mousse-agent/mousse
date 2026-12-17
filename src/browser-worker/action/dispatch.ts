@@ -55,9 +55,7 @@ async function focus(cdp: CdpTransport, sessionId: string, backendNodeId: number
 }
 
 async function selectAll(cdp: CdpTransport, sessionId: string, signal?: AbortSignal): Promise<void> {
-  const modifiers = process.platform === 'darwin' ? 4 : 2
-  await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', modifiers, key: 'a', code: 'KeyA', windowsVirtualKeyCode: 65 }, { sessionId, signal })
-  await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', modifiers, key: 'a', code: 'KeyA', windowsVirtualKeyCode: 65 }, { sessionId, signal })
+  await pressKey(cdp, sessionId, keyPress('ControlOrMeta+a'), signal)
 }
 
 /**
@@ -177,13 +175,9 @@ export async function dispatchAction(
       return
     }
     case 'key': {
+      const press = keyPress(action.key)
       if (target && !('from' in target)) await focus(cdp, cdpSessionId, target.backendNodeId, signal)
-      const known = ACTION_KEYS[action.key] ?? asciiKey(action.key)
-      const key = known?.key ?? action.key
-      const text = known ? known.text : action.key.length === 1 ? action.key : undefined
-      const codes = known ? { code: known.code, windowsVirtualKeyCode: known.keyCode } : {}
-      await cdp.send('Input.dispatchKeyEvent', { type: text ? 'keyDown' : 'rawKeyDown', key, ...codes, ...(text ? { text } : {}) }, { sessionId: cdpSessionId, signal })
-      await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key, ...codes }, { sessionId: cdpSessionId, signal })
+      await pressKey(cdp, cdpSessionId, press, signal)
       return
     }
     case 'select': {
@@ -478,6 +472,114 @@ function asciiKey(key: string): { code: string; keyCode: number; text: string } 
   if (/^[a-zA-Z]$/.test(key)) return { code: `Key${key.toUpperCase()}`, keyCode: key.toUpperCase().charCodeAt(0), text: key }
   if (/^[0-9]$/.test(key)) return { code: `Digit${key}`, keyCode: key.charCodeAt(0), text: key }
   return undefined
+}
+
+/** The modifier keys, with the key, code and Windows key code of their left-hand key and their bit in `modifiers`. */
+const MODIFIER_KEYS = {
+  alt: { key: 'Alt', code: 'AltLeft', keyCode: 18, bit: BROWSER_MODIFIERS.alt },
+  ctrl: { key: 'Control', code: 'ControlLeft', keyCode: 17, bit: BROWSER_MODIFIERS.ctrl },
+  meta: { key: 'Meta', code: 'MetaLeft', keyCode: 91, bit: BROWSER_MODIFIERS.meta },
+  shift: { key: 'Shift', code: 'ShiftLeft', keyCode: 16, bit: BROWSER_MODIFIERS.shift }
+} as const
+type Modifier = keyof typeof MODIFIER_KEYS
+
+/** A modifier by any of its usual names. `ControlOrMeta` (or `CmdOrCtrl`) is Command on a Mac, Control elsewhere. */
+function modifierNamed(name: string, mac: boolean): Modifier | undefined {
+  switch (name.toLowerCase()) {
+    case 'alt': case 'option': return 'alt'
+    case 'control': case 'ctrl': return 'ctrl'
+    case 'meta': case 'cmd': case 'command': return 'meta'
+    case 'shift': return 'shift'
+    case 'controlormeta': case 'cmdorctrl': case 'commandorcontrol': return mac ? 'meta' : 'ctrl'
+    default: return undefined
+  }
+}
+
+/** The characters Shift puts on the digit keys of a US keyboard, 0 to 9. */
+const SHIFTED_DIGITS = ')!@#$%^&*('
+
+/** A key press as `pressKey` sends it: the modifiers held around it, the key, and the text it types. */
+export interface KeyPress {
+  /** Modifiers pressed first, in this order, and let go in the other. */
+  held: Modifier[]
+  /** The key pressed while they are held (none: the combination is modifiers only). */
+  main?: { key: string; code?: string; keyCode?: number; text?: string }
+  /** The editing command a Mac shortcut stands for: there its menu runs it, and a page's key event alone does not. */
+  commands?: string[]
+}
+
+/**
+ * The key or combination an agent names: `Enter`, `a`, `Control+A`, `Shift+Tab`, `ControlOrMeta+Enter` (Command on a
+ * Mac), `Control++`. Modifiers may come in any case and order; a combination types text only with Shift at most held.
+ */
+export function keyPress(name: string, mac = process.platform === 'darwin'): KeyPress {
+  const parts = name === '+' ? ['+'] : name.endsWith('++') ? [...name.slice(0, -2).split('+'), '+'] : name.split('+')
+  const last = parts.pop()!
+  const combination = parts.length > 0
+  const held: Modifier[] = []
+  for (const part of parts) {
+    const modifier = modifierNamed(part.trim(), mac)
+    if (!modifier) fail('invalid_action', `"${name}" is not a key: name one key, such as Enter or a, or modifiers and a key, such as Control+A or Shift+Tab`)
+    if (!held.includes(modifier)) held.push(modifier)
+  }
+  const keyName = combination && last.trim() ? last.trim() : last
+  if (!keyName) fail('invalid_action', `"${name}" names no key after its modifiers`)
+  const alone = modifierNamed(keyName, mac)
+  if (alone) return { held: held.includes(alone) ? held : [...held, alone] }
+  // A named key (Enter, Tab, ArrowDown) in any case, else a letter or digit.
+  const namedAs = keyName in ACTION_KEYS ? keyName : Object.keys(ACTION_KEYS).find((entry) => entry.length > 1 && entry.toLowerCase() === keyName.toLowerCase())
+  const named = namedAs === undefined ? undefined : { ...ACTION_KEYS[namedAs]!, key: ACTION_KEYS[namedAs]!.key ?? namedAs }
+  const letter = named ? undefined : asciiKey(keyName)
+  let key = named?.key ?? keyName
+  let text = named ? named.text : keyName.length === 1 ? keyName : undefined
+  // In a combination a letter is the one Shift gives or not (Control+A presses "a"), and a digit with Shift its symbol, as on a US keyboard.
+  if (letter && combination) {
+    const shift = held.includes('shift')
+    key = /^[0-9]$/.test(keyName) ? shift ? SHIFTED_DIGITS[Number(keyName)]! : keyName : shift ? keyName.toUpperCase() : keyName.toLowerCase()
+    text = key
+  }
+  const codes = named ?? letter
+  // Control, Alt or Command held: a shortcut, which types nothing.
+  const types = held.every((modifier) => modifier === 'shift')
+  const main = { key, ...(codes ? { code: codes.code, keyCode: codes.keyCode } : {}), ...(text && types ? { text } : {}) }
+  const command = mac ? macEditCommand(held, codes?.code) : undefined
+  return { held, main, ...(command ? { commands: [command] } : {}) }
+}
+
+/** Select all, undo and redo by their Mac shortcuts (Command+A, Command+Z, Shift+Command+Z). */
+function macEditCommand(held: Modifier[], code: string | undefined): string | undefined {
+  if (!held.includes('meta') || held.includes('ctrl') || held.includes('alt')) return undefined
+  const shift = held.includes('shift')
+  if (code === 'KeyA' && !shift) return 'selectAll'
+  if (code === 'KeyZ') return shift ? 'redo' : 'undo'
+  return undefined
+}
+
+/**
+ * Presses a key as a keyboard does: each modifier goes down (the page reads it held from then on), then the key down
+ * and up with the modifiers, its code and Windows key code, so a page's shortcut handlers see the combination; then the
+ * modifiers come up in the other order.
+ */
+async function pressKey(cdp: CdpTransport, sessionId: string, press: KeyPress, signal?: AbortSignal): Promise<void> {
+  const send = (params: Record<string, unknown>) => cdp.send('Input.dispatchKeyEvent', params, { sessionId, signal })
+  let modifiers = 0
+  for (const name of press.held) {
+    const modifier = MODIFIER_KEYS[name]
+    modifiers |= modifier.bit
+    await send({ type: 'rawKeyDown', key: modifier.key, code: modifier.code, windowsVirtualKeyCode: modifier.keyCode, modifiers, location: 1 })
+  }
+  const main = press.main
+  if (main) {
+    const codes = main.code ? { code: main.code, windowsVirtualKeyCode: main.keyCode } : {}
+    const held = modifiers ? { modifiers } : {}
+    await send({ type: main.text ? 'keyDown' : 'rawKeyDown', key: main.key, ...codes, ...held, ...(main.text ? { text: main.text } : {}), ...(press.commands ? { commands: press.commands } : {}) })
+    await send({ type: 'keyUp', key: main.key, ...codes, ...held })
+  }
+  for (const name of [...press.held].reverse()) {
+    const modifier = MODIFIER_KEYS[name]
+    modifiers &= ~modifier.bit
+    await send({ type: 'keyUp', key: modifier.key, code: modifier.code, windowsVirtualKeyCode: modifier.keyCode, modifiers, location: 1 })
+  }
 }
 
 /** The input `dispatchHumanInput` sends itself: pointer, wheel, keys and text (the session answers the rest). */
