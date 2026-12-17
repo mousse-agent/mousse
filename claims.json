@@ -43,18 +43,6 @@
       "expiresAt": "2026-12-17T16:21:06.170Z"
     },
     {
-      "task": "dev-home-guard-account-home",
-      "session": "animatrix-k-e9f416",
-      "machine": "animatrix-k",
-      "branch": "dev-home-guard-account-home",
-      "paths": [
-        "scripts/development-runtime.mjs",
-        "tests/platformDevelopmentRuntime.test.ts"
-      ],
-      "claimedAt": "2026-12-17T07:12:21.663Z",
-      "expiresAt": "2026-12-17T09:12:21.663Z"
-    },
-    {
       "task": "dictation-speed",
       "session": "animatrix-k-e922a8",
       "machine": "animatrix-k",
