@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Custom controls</title>
+<style>
+  body { font: 15px system-ui, sans-serif; margin: 24px; max-width: 760px; color: #222; }
+  .row { margin: 14px 0; display: flex; align-items: center; gap: 10px; position: relative; }
+  .box { width: 20px; height: 20px; border: 2px solid #555; border-radius: 4px; box-sizing: border-box; display: inline-block; }
+  .dot { width: 18px; height: 18px; border: 2px solid #555; border-radius: 50%; box-sizing: border-box; display: inline-block; }
+  .track { width: 40px; height: 22px; border-radius: 11px; background: #bbb; display: inline-block; }
+  input:checked + .box, input:checked + .dot { background: #36c; border-color: #36c; }
+  input:checked + .track { background: #36c; }
+  /* A real input made invisible and laid over the box it draws. */
+  .over { position: relative; display: inline-flex; }
+  .over input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+  .pill { position: relative; display: inline-flex; align-items: center; gap: 6px; padding: 4px 12px; border: 1px solid #888; border-radius: 14px; }
+  .pill input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+  /* A real input kept for screen readers only: 1px and clipped. */
+  .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+  .choice { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; }
+  .button { display: inline-block; padding: 6px 14px; border: 1px solid #36c; border-radius: 4px; color: #36c; cursor: pointer; }
+  .covered { position: relative; display: inline-flex; align-items: center; gap: 8px; padding: 4px; }
+  .modal { position: absolute; inset: 0; background: rgba(255, 255, 255, 0.9); border: 1px solid #888; font-size: 12px; display: flex; align-items: center; justify-content: center; }
+  .invisible { visibility: hidden; }
+</style>
+</head>
+<body>
+<h1>Custom controls</h1>
+
+<div class="row"><span class="over"><input type="checkbox" id="terms" aria-label="Accept terms"><span class="box"></span></span><span aria-hidden="true">Accept terms</span></div>
+
+<fieldset class="row" style="border: 0; padding: 0;">
+  <legend>Plan</legend>
+  <label class="pill"><input type="radio" name="plan" value="basic">Basic</label>
+  <label class="pill"><input type="radio" name="plan" value="pro">Pro</label>
+</fieldset>
+
+<div class="row"><span class="over"><input type="checkbox" role="switch" id="dark" aria-label="Dark mode"><span class="track"></span></span><span aria-hidden="true">Dark mode</span></div>
+
+<div class="row"><label class="choice"><input type="checkbox" class="sr-only" id="updates"><span class="box"></span><span>Email me updates</span></label></div>
+
+<div class="row"><input type="checkbox" class="sr-only" id="sms"><label for="sms" class="choice"><span class="box"></span><span>Text me offers</span></label></div>
+
+<div class="row"><label for="avatar" class="button">Choose avatar</label><input type="file" class="sr-only" id="avatar"><span id="avatar-name"></span></div>
+
+<div class="row"><label class="choice"><input type="checkbox" class="sr-only" id="locked" disabled><span class="box"></span><span>Locked option</span></label></div>
+
+<div class="row"><span class="covered"><input type="checkbox" id="covered" aria-label="Covered option"><span>Covered option</span><span class="modal">Please wait</span></span></div>
+
+<div class="row"><input type="checkbox" id="ghost" class="invisible" aria-label="Ghost option"><span>Ghost option</span></div>
+
+<div class="row"><input type="checkbox" id="tiny" class="sr-only" aria-label="Tiny option"><span class="box"></span><span>Tiny option</span></div>
+
+<p id="state" role="status"></p>
+<script>
+(() => {
+  const ids = ['terms', 'dark', 'updates', 'sms', 'locked', 'covered', 'ghost', 'tiny'];
+  const state = document.getElementById('state');
+  const show = () => {
+    const plan = document.querySelector('input[name=plan]:checked');
+    const avatar = document.getElementById('avatar').files[0];
+    state.textContent = 'Page state: ' + ids.map((id) => id + '=' + (document.getElementById(id).checked ? 'on' : 'off')).join(' ')
+      + ' plan=' + (plan ? plan.value : 'none') + ' avatar=' + (avatar ? avatar.name : 'none');
+  };
+  document.addEventListener('change', show);
+  show();
+})();
+</script>
+</body>
+</html>

@@ -6,7 +6,8 @@
  * - key combinations reach the page's handlers with their modifiers (Control+A selects the field, Control+Enter sends);
  * - a rich editor gets the text once and is read back by its text; a masked field reports what the page made of it;
  * - a fill aimed at a label's words goes to the field the label names;
- * - a navigation's result, and opening the tab with an address, say how the page went and what it shows.
+ * - a navigation's result, and opening the tab with an address, say how the page went and what it shows;
+ * - custom checkboxes, radios, a switch and a file input made of invisible real inputs are ticked (`customControls.ts`).
  * Mousse's own Chrome runs the same steps in `platformBrowserWorker.formFixes.test.ts`.
  */
 import { spawn } from 'node:child_process'
@@ -18,6 +19,8 @@ import electron from 'electron'
 import { build } from 'esbuild'
 import { makeAttachedTempRoot, removeOwnedTempRoot } from './fixtures/agent-platform/electron-attached-browser/ownedTemp'
 import { PASSWORD_READS, passwordParts, type PasswordRead } from './fixtures/browser/passwordReads'
+import type { ControlStep, ControlStepName } from './fixtures/browser/customControls'
+import { CUSTOM_CONTROL_CLAIMS } from './fixtures/browser/customControlClaims'
 
 interface FormState { name: string; phone: string; notes: string; bio: string; submittedVia: string; combos: string[] }
 interface Step { error: { code?: string; message?: string } | null; outcome: string | null; message: string | null; state: FormState }
@@ -25,6 +28,7 @@ interface Navigated { outcome?: string; navigation?: { url: string; state: strin
 type Evidence = {
   passed?: boolean; error?: string; agentCommands?: unknown[]; personCommands?: unknown[]; secretFill?: { ok: boolean; result: string }
   checkNavigate?: Navigated; checkOpen?: Navigated; plainOpen?: Navigated; passwordReads?: Record<PasswordRead, string>
+  customControls?: Record<ControlStepName, ControlStep>
 } & Partial<Record<string, Step>>
 
 let evidence: Evidence = {}
@@ -74,7 +78,7 @@ beforeAll(async () => {
   if (!existsSync(evidencePath)) throw new Error(`electron fixture produced no evidence (exit ${code}): ${stderr.join('').slice(-4000)}`)
   evidence = JSON.parse(readFileSync(evidencePath, 'utf8')) as Evidence
   if (!evidence.passed) throw new Error(`electron fixture failed: ${evidence.error}`)
-}, 120_000)
+}, 180_000)
 
 afterAll(() => { if (root) removeOwnedTempRoot(root) })
 
@@ -188,5 +192,11 @@ describe("an agent fills a form in the sidebar's browser", () => {
     expect(step('fillPhone').outcome).toBe('unverified')
     expect(step('fillPhone').message).toContain('"(555) 123-4567"')
     expect(step('fillPhone').state.phone).toBe('(555) 123-4567')
+  })
+
+  // Mousse's own Chrome runs the same steps in `platformBrowserWorker.customControls.test.ts`.
+  it.each(CUSTOM_CONTROL_CLAIMS)('custom controls: %s', (_claim, check) => {
+    if (!evidence.customControls) throw new Error('no evidence for the custom controls')
+    check(evidence.customControls)
   })
 })

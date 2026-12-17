@@ -16,6 +16,7 @@ import { TabActivity } from '../../../../src/main/browser/automation/tabActivity
 import { attachGuestShortcuts, setGuestShortcuts } from '../../../../src/main/menu/guestShortcutForward'
 import type { BrowserActionResult, BrowserObservation, BrowserSessionRecord, BrowserWorkerRequest, BrowserWorkerResponse } from '../../../../src/shared/browser/types'
 import { readPasswordPage } from '../../browser/passwordReads'
+import { tickCustomControls } from '../../browser/customControls'
 
 /**
  * Fills the sign-up form (`tests/fixtures/browser/site/agent-form.html`) in a real Electron webview through the attached
@@ -39,7 +40,7 @@ app.commandLine.appendSwitch('in-process-gpu')
 setTimeout(() => {
   process.stderr.write('Attached form fixture timed out\n')
   app.exit(1)
-}, 90_000).unref()
+}, 150_000).unref()
 
 // The tab is a bot's own (its partition and home thread): a saved password is typed only there.
 const profileId = '0f3c7a52-6a1e-4c8e-9a51-2d7f0b3e9c11'
@@ -228,6 +229,16 @@ async function main(): Promise<void> {
   const passwordPage = await backend.call(request('session.open', { uiTabId, threadId, url: `${site.origin}/password-reads.html` }))
   if (!passwordPage.ok) throw new Error('password page failed: ' + passwordPage.error?.message)
   evidence.passwordReads = await readPasswordPage((sent) => backend.call(sent), request, passwordPage.result as { session: BrowserSessionRecord; observation: BrowserObservation })
+
+  // Custom checkboxes, radios, a switch and a file input made of invisible real inputs (`customControls.ts`).
+  const controlsPage = await backend.call(request('session.open', { uiTabId, threadId, url: `${site.origin}/custom-controls.html` }))
+  if (!controlsPage.ok) throw new Error('custom controls page failed: ' + controlsPage.error?.message)
+  evidence.customControls = await tickCustomControls((sent) => backend.call(sent), request, controlsPage.result as { session: BrowserSessionRecord }, async (sessionId) => {
+    const path = join(artifactRoot!, profileId, sessionId, 'uploads', 'upload_1', 'avatar.txt')
+    mkdirSync(dirname(path), { recursive: true })
+    writeFileSync(path, 'avatar')
+    return { artifactId: 'upload_1', path, byteLength: 6, displayName: 'avatar.txt', mediaType: 'text/plain' }
+  })
 
   writeFileSync(evidencePath!, JSON.stringify(evidence, null, 2))
   await backend.call(request('session.close', { sessionId: session.id }))

@@ -341,6 +341,14 @@ function parseSnapshot(snapshot: Record<string, unknown>, scale = 1): Map<number
   return out
 }
 
+/**
+ * A checkbox or radio button at `opacity: 0`: pages lay one, invisible, over the box they draw for it, so it is listed as
+ * the control it is (the act step's hit test says whether a click reaches it). Other invisible elements stay hidden.
+ */
+function drawnByPage(box: LayoutBox): boolean {
+  return (box.tag ?? '').toUpperCase() === 'INPUT' && ['checkbox', 'radio'].includes((box.inputType ?? '').toLowerCase())
+}
+
 function toViewportBounds(bounds: BrowserBounds, viewport: BrowserViewport): BrowserBounds {
   return { x: bounds.x - viewport.scrollX, y: bounds.y - viewport.scrollY, width: bounds.width, height: bounds.height }
 }
@@ -558,7 +566,7 @@ export async function collectStructuredObservation(
     if (!MEANINGFUL_UNNAMED_ROLES.has(role) && !axString(node.name) && !axString(node.value) && !axString(node.description)
       && !focused && !modal && checked === undefined) continue
     const box = layout.get(node.backendDOMNodeId)
-    const hiddenProp = axProperty(node, 'hidden') === true || box?.hiddenAttr || box?.display === 'none' || box?.visibility === 'hidden' || box?.opacity === 0
+    const hiddenProp = axProperty(node, 'hidden') === true || box?.hiddenAttr || box?.display === 'none' || box?.visibility === 'hidden' || (box?.opacity === 0 && !drawnByPage(box))
     const localBounds = box ? toViewportBounds(box.bounds, viewport) : undefined
     if (visibleOnly && (hiddenProp || (localBounds && !intersectsViewport(localBounds, viewport)))) continue
     if (visibleOnly && !localBounds && !['dialog', 'alert', 'heading'].includes(role) && !(layoutMissing && INTERACTIVE_ROLES.has(role))) continue
