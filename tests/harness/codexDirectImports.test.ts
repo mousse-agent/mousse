@@ -36,7 +36,7 @@ describe('codex directOneShot deferred transport imports', () => {
   let responsesLoads = 0
   let codexStream = fakeStream('codex reply')
   let responsesStream = fakeStream('responses reply')
-  let onResponsesLoad: (() => void) | undefined
+  let onTransportLoad: (() => void) | undefined
 
   beforeEach(() => {
     vi.resetModules()
@@ -44,15 +44,16 @@ describe('codex directOneShot deferred transport imports', () => {
     responsesLoads = 0
     codexStream = fakeStream('codex reply')
     responsesStream = fakeStream('responses reply')
-    onResponsesLoad = undefined
+    onTransportLoad = undefined
 
     vi.doMock('@earendil-works/pi-ai/api/openai-codex-responses', () => {
       codexLoads++
+      onTransportLoad?.()
       return { stream: codexStream }
     })
     vi.doMock('@earendil-works/pi-ai/api/openai-responses', async () => {
       responsesLoads++
-      onResponsesLoad?.()
+      onTransportLoad?.()
       return { stream: responsesStream }
     })
   })
@@ -145,20 +146,22 @@ describe('codex directOneShot deferred transport imports', () => {
     expect(responsesLoads).toBe(0)
   })
 
-  it('aborts after dynamic import resolves without calling sending or transport', async () => {
-    const { runCodexResponsesOneShot } = await import('../../src/mms/harness/vendors/codex/directOneShot')
-    const controller = new AbortController()
-    const sending = vi.fn()
-    const events = { activity: vi.fn(), text: vi.fn(), sending }
-
-    onResponsesLoad = () => controller.abort(new Error('aborted during load'))
-    const pending = runCodexResponsesOneShot(
-      { model: 'gpt-6-luna', token: 'tok', baseUrl: 'https://api.openai.com/v1', system: 'sys', prompt: 'hi', events },
-      controller.signal
-    )
-    await expect(pending).rejects.toThrow('aborted during load')
-    expect(sending).not.toHaveBeenCalled()
-    expect(responsesLoads).toBe(1)
-    expect(responsesStream).not.toHaveBeenCalled()
-  })
+  it.each(['runCodexDirectOneShot', 'runCodexResponsesOneShot'] as const)(
+    '%s stops before sending if cancelled while loading its transport',
+    async (route) => {
+      const transports = await import('../../src/mms/harness/vendors/codex/directOneShot')
+      const controller = new AbortController()
+      const events = { activity: vi.fn(), text: vi.fn(), sending: vi.fn() }
+      onTransportLoad = () => controller.abort(new Error('aborted during load'))
+      const pending = transports[route](
+        { model: 'gpt-6-luna', token: 'tok', baseUrl: 'https://api.openai.com/v1', system: 'sys', prompt: 'hi', events },
+        controller.signal
+      )
+      await expect(pending).rejects.toThrow('aborted during load')
+      expect(events.sending).not.toHaveBeenCalled()
+      expect(codexLoads + responsesLoads).toBe(1)
+      expect(codexStream).not.toHaveBeenCalled()
+      expect(responsesStream).not.toHaveBeenCalled()
+    }
+  )
 })
