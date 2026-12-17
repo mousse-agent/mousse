@@ -1816,7 +1816,6 @@ export class MmsProfileServices {
       installationHome: this.installationHome,
       profileHome: homeDir,
       settings: () => normalizeErrorReportSettings(this.settings.get().errorReports),
-      secret: (name) => (vault.has(name) ? vault.value(name) : undefined),
       ghToken: async () => {
         try {
           const token = (await runner('gh', ['auth', 'token'], { timeoutMs: 10_000, userRequested: userAction('button', 'File a bug report') })).stdout.trim()
