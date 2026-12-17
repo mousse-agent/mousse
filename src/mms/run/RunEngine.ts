@@ -96,11 +96,10 @@ export type RunCommand =
       /** Recoverable queue payload of a person's Steer, written with the send's receipt. */
       steer?: { runId: string; message: Omit<EnqueueMessageInput, 'threadId' | 'runId' | 'clientRequestId' | 'steerOnStart'> }
       /**
-       * SPEC §17.3: the send denies the thread's saved approval requests with `feedback` as the
-       * reason, inside its own admission, and hands the whole delivery group to the run it creates.
-       * Nothing is settled (and the run still queues) when `answeredBy` may not answer one of them.
+       * SPEC §17.3: the run takes the answers of a dead run's approval requests that no turn was given yet, inside the
+       * send's own admission, when no request of the thread still waits. A send never answers a request.
        */
-      settleApprovals?: { feedback?: string; answeredBy: Answerer }
+      deliverApprovals?: true
       /**
        * SPEC §17.4: the answered approval requests this send is the continue turn of; handed to the
        * run it creates in the same transaction, so the answers cannot be delivered twice or lost.
@@ -2383,15 +2382,14 @@ un_time_limits). */
       // Not stored: the same `continue:<runId>` request succeeds once the user acknowledges.
       if (refusal) return refuse(refusal)
       if (command.delegation) this.checkFollowUp(command.threadId, command.delegation)
-      // The message denies the thread's saved approval requests in this same transaction: either every
-      // request is settled and the run exists, or nothing is (SPEC §17.3).
       // A continue turn that would deliver nothing (a send already took the group) is not a run.
       if (command.bindDelivery && this.approvals.deliverableCount(command.bindDelivery.requestIds) === 0) return refuse('approvals_already_delivered')
       const hold = command.chainHold ? this.chains.getHold(command.chainHold) : null
       // Sent with notify asked for: the hold says so in this transaction, so a restart before the watches exist makes them.
       if (command.chainHold && (!hold || !this.chains.settleHold(command.chainHold, 'continued', 'held', holdAsksNotify(hold) ? { watches: 'pending' } : undefined))) return refuse('hold_settled')
       if (hold) this.chains.count(hold.chainId)
-      const settlement = command.settleApprovals ? this.approvals.settleForSend(command.threadId, command.settleApprovals) : null
+      // The answers no turn was given yet go with this run, in this same transaction (SPEC §17.3).
+      const delivered = command.deliverApprovals ? this.approvals.deliveryForSend(command.threadId) : []
       const continuationOf = command.continuationOfRunId
       // A run that carries on agent work (a provider's continuation, the resume after a pause) keeps the count of agent
       // messages in a row; it is not itself an agent's message.
@@ -2447,9 +2445,8 @@ un_time_limits). */
           role: tracked.role
         })
       }
-      // The run now owns every answer it was started for: the group a message denied (and the earlier
-      // approvals of a partly answered group), or the answers of a continue turn.
-      if (settlement && !settlement.refused && settlement.requestIds.length) this.approvals.bindDelivery(settlement.requestIds, run.runId)
+      // The run now owns every answer it was started for: a dead run's answers no turn was given, or a continue turn's.
+      if (delivered.length) this.approvals.bindDelivery(delivered, run.runId)
       if (command.bindDelivery?.requestIds.length) this.approvals.bindDelivery(command.bindDelivery.requestIds, run.runId)
       // The replacement exists before the pause ends, so a subagent's task stays `running` across the hand-over.
       let endedPause: { runId: string; resumeItemId?: string } | undefined

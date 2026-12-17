@@ -98,7 +98,7 @@ import { usePendingQuestions } from '../hooks/usePendingQuestions'
 import { isWaitingPermissionRequest } from '../chat/components/agent-elements/tools/permission-request'
 import { showQuote, usePendingRequestFocus } from '../stores/chatNavigationStore'
 import { clearSentReply, composerReplyFor, replyOpening, restoreUnsentReply, setComposerReply, useComposerReply, withReplyQuote, type ComposerReply } from '../lib/composerReply'
-import { ApprovalNotice, DENY_AND_SEND_LABEL } from './ApprovalNotice'
+import { ApprovalNotice, SEND_AFTER_ANSWER_LABEL } from './ApprovalNotice'
 import {
   findQuickActionCardForApproval,
   questionAnswerThreadId,
@@ -297,8 +297,14 @@ function withoutFirstSend(sends: ReadonlyMap<string, PermissionMode>, id: string
   return next
 }
 
-function continueUnready(busy: boolean): string | undefined {
+/** Why Continue waits while the interrupted run's approval request does: answering it continues the run. */
+export const CONTINUE_WAITS_FOR_ANSWER = 'Answer the waiting request first. Answering it continues the run.'
+
+function continueUnready(busy: boolean, answerWaits = false): string | undefined {
   if (busy) return 'Another run is starting. Try again when it has.'
+  // A message never answers a waiting request: a Continue now would only wait for it, then run beside the continue turn
+  // the answer starts.
+  if (answerWaits) return CONTINUE_WAITS_FOR_ANSWER
   if (!useAppStore.getState().workspaceReady) return 'Mousse is still starting. Try again in a moment.'
   return undefined
 }
@@ -984,7 +990,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   // questions are open answers the one the card shows. The card's height animates in and out so there
   // is no layout jump. Inline quick-action approvals have no card (the decision UI lives on the card itself).
   const showQuestions = Boolean(pendingQuestions && !quickActionApproval)
-  // Agent questions (not an approval request, whose message denies it) take the composer's message as an answer.
+  // Agent questions (not an approval request, which only its buttons answer) take the composer's message as an answer.
   const questionsTakeMessage = showQuestions && !pendingQuestions?.approval
   // The card's handle for answering its shown question, and whether that answer would be the last one (and submit).
   const questionCardRef = useRef<QuestionCardHandle | null>(null)
@@ -1732,6 +1738,8 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   )
   // Retry and Continue on the last turn send through the normal path, never while a run is going.
   const resendBusy = turnActive || loading
+  // An approval request waits (read at the click; set below once the requests are known).
+  const approvalWaitingNow = useRef(false)
   const watchOnly = isWatchOnlyThread(activeThread)
   const turnActions = useMemo<TurnActions | null>(() => {
     if (!activeThreadId) return null
@@ -1749,13 +1757,13 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       // Continue goes through the normal send (a new turn, which resumes the provider's session where it can); a refusal
       // is said on the "Run interrupted" notice, not above the composer.
       sendContinuation: (content, failed) => {
-        const unready = continueUnready(resendBusy)
+        const unready = continueUnready(resendBusy, approvalWaitingNow.current)
         if (unready) return failed(unready)
         void sendMessage(content, chatMode, undefined, activeThreadId, undefined, undefined, undefined, undefined, undefined, undefined, failed)
       },
       // SPEC §16.4: a run a restart left uncertain continues as itself, with the tools the person confirmed acknowledged.
       continueRunOf: (runId, failed) => {
-        const unready = continueUnready(resendBusy)
+        const unready = continueUnready(resendBusy, approvalWaitingNow.current)
         if (unready) return failed(unready)
         void window.mousse.orchestrator.sendToThread(activeThreadId, { content: 'Continue where you left off.', mode: chatMode, continuationOfRunId: runId, acknowledgeUncertain: true })
           .then((result) => {
@@ -2737,8 +2745,9 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     ? remotePermissionCeiling(activeThread?.lineage ? permissionCeiling : undefined, remoteMode.limit, remoteComputer?.name ?? UNKNOWN_COMPUTER_NAME)
     : { ceiling: activeThread?.lineage ? permissionCeiling : undefined }
 
-  // Sending while an approval waits denies it (with the message as the reason); the composer says so.
+  // A message sent while an approval waits waits for its answer, and never answers it; the composer says so.
   const approvalWaiting = permissionRequests.waiting || Boolean(pendingQuestions?.approval)
+  approvalWaitingNow.current = approvalWaiting
   const composerHasContent = input.trim().length > 0 || attachedFiles.length > 0
 
   const retryConnection = () => {
@@ -2941,10 +2950,28 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
                   })
                 }}
                 onDismiss={() => {
-                  void window.mousse.orchestrator.dismissQuestions(questionsSnapshot.requestId, questionAnswerThreadId(questionsSnapshot, activeThreadId))
-                  setPendingQuestions(null)
+                  // The card goes once the service has dismissed the questions: one still pending there and hidden here
+                  // would keep every message waiting behind it.
+                  const requestId = questionsSnapshot.requestId
+                  void Promise.resolve()
+                    .then(() => window.mousse.orchestrator.dismissQuestions(requestId, questionAnswerThreadId(questionsSnapshot, activeThreadId)))
+                    .then(
+                      () => setPendingQuestions((current) => (current?.requestId === requestId ? null : current)),
+                      (error: unknown) => setSendError(readableError(error, "Couldn't dismiss the questions. Try again."))
+                    )
                 }}
-                {...(composerHasContent ? { onSkipAndSend: () => void handleSend(undefined, { skipQuestions: true }) } : {})}
+                {...(composerHasContent ? { onSkipAndSend: () => {
+                  // Skipping is the card's own answer: the questions are dismissed, then the message goes as usual. A
+                  // message alone never answers them.
+                  // A dismissal that does not reach the service keeps the card and the message: the message would only
+                  // wait behind questions the card no longer shows.
+                  void Promise.resolve()
+                    .then(() => window.mousse.orchestrator.dismissQuestions(questionsSnapshot.requestId, questionAnswerThreadId(questionsSnapshot, activeThreadId)))
+                    .then(() => {
+                      setPendingQuestions((current) => (current?.requestId === questionsSnapshot.requestId ? null : current))
+                      return handleSend(undefined, { skipQuestions: true })
+                    }, (error: unknown) => setSendError(readableError(error, "Couldn't skip the questions. Try again.")))
+                } } : {})}
               />
             )}
           </div>
@@ -3061,10 +3088,10 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
                   : approvalWaiting ? APPROVAL_COMPOSER_PLACEHOLDER : undefined}
               sendLabel={questionsTakeMessage
                 ? questionComposerSendLabel(questionAnswerSubmits)
-                : approvalWaiting ? DENY_AND_SEND_LABEL : undefined}
+                : approvalWaiting ? SEND_AFTER_ANSWER_LABEL : undefined}
               onSend={(skillMode, options) => void handleSend(skillMode, options)}
               onSteerQueued={() => {
-                // A waiting approval or question is answered first; a steer then would deny it.
+                // A waiting approval or question is answered first: a steer would only wait for it.
                 if (approvalWaiting || questionsTakeMessage) return false
                 const next = nextSteerableQueueItem(queue.items, queue.busyIds, queue.sendingNext)
                 if (!next) return false

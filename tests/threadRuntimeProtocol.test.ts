@@ -706,7 +706,7 @@ describe('ThreadRuntime over the protocol', () => {
     it('orchestrator.send takes no approval or answerer fields: they are the daemon\'s own', async () => {
       const thread = mms.threads.createThread('NoInternals')
       const c = await clientAs('cli')
-      for (const field of [{ permissionDecisions: [] }, { bindDelivery: { requestIds: ['r'] } }, { settleApprovals: { answeredBy: { kind: 'user' } } }, { actor: { kind: 'user' } }])
+      for (const field of [{ permissionDecisions: [] }, { bindDelivery: { requestIds: ['r'] } }, { deliverApprovals: true }, { actor: { kind: 'user' } }])
         await expect(c.request('orchestrator.send', { threadId: thread.id, content: 'hi', ...field })).rejects.toBeTruthy()
       expect(mms.orchestrator.getMessagesForPersistence(thread.id)).toEqual([])
       await c.close()

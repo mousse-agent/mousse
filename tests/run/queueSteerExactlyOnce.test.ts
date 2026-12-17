@@ -2591,49 +2591,23 @@ describe('the hold: a steer never cancels a tool call; it waits for every call\'
     await w.finish()
   })
 
-  it('a call a person is asked about does not hold an agent\'s steer; a pending approval for one call never releases another that runs', async () => {
+  it('a call a person is asked about holds an agent\'s steer until they answer, after another call beside it has ended', async () => {
     const w = await world()
     w.adapter.toolStart('asks')
     w.adapter.awaiting('asks', true)
     w.adapter.toolStart('runs')
     w.agentSteer('answer it')
     await waitFor(() => w.holding(), 'held for the running call')
+    w.adapter.toolDone('runs')
+    await sleep(150)
+    expect(w.delivered()).toEqual([])
+    // Answered on the card: the call runs to its result, and only then does the steer go in.
+    w.adapter.awaiting('asks', false)
     await sleep(100)
     expect(w.delivered()).toEqual([])
-    w.adapter.toolDone('runs')
-    await waitFor(() => w.delivered().length > 0, 'cut while only the asking call is open')
+    w.adapter.toolDone('asks')
+    await waitFor(() => w.delivered().length > 0, 'released once the call is done')
     expect(w.delivered()).toEqual(['cut:answer it'])
-    w.adapter.toolDone('asks')
-    await w.finish()
-  })
-
-  it('start, strict release: a held agent\'s steer does not wait for a person\'s answer when nothing else runs; it cuts', async () => {
-    const w = await world('start', { strict: true })
-    w.adapter.toolStart('b1')
-    w.agentSteer('answer it')
-    await waitFor(() => w.holding(), 'held for the command')
-    w.adapter.toolDone('b1')
-    // The next call asks a person: the provider cannot go on (or end its turn) until they answer.
-    w.adapter.toolStart('asks')
-    w.adapter.awaiting('asks', true)
-    await waitFor(() => w.delivered().length > 0, 'cut while only the asking call is open')
-    expect(w.delivered()).toEqual(['cut:answer it'])
-    w.adapter.toolDone('asks')
-    await w.finish()
-  })
-
-  it('an approval granted while an agent\'s steer is on its way makes the call run: the steer is held again', async () => {
-    const w = await world()
-    w.adapter.toolStart('asks')
-    w.adapter.awaiting('asks', true)
-    w.adapter.beforeCut = () => w.adapter.awaiting('asks', false)
-    w.agentSteer('not now')
-    await waitFor(() => w.adapter.log.includes('held again:not now'), 'handed back')
-    await waitFor(() => w.holding(), 'held')
-    expect(w.delivered()).toEqual([])
-    w.adapter.toolDone('asks')
-    await waitFor(() => w.delivered().length > 0, 'released')
-    expect(w.delivered()).toEqual(['cut:not now'])
     await w.finish()
   })
 
@@ -2682,34 +2656,31 @@ describe('the hold: a steer never cancels a tool call; it waits for every call\'
     await w.finish()
   })
 
-  describe.each([
-    ['Codex (best effort, a long window)', { settleMs: 5_000 }],
-    ['Cursor or an ACP agent (no measured window: strict)', { settleMs: null }]
-  ] as const)("Mousse's question_ask on %s: the turn waits for a person, so a steer goes in at once", (_name, options) => {
-    const ask = (w: Awaited<ReturnType<typeof world>>) => {
-      const answer = w.d.questions.requestAnswers([{ id: 'q', prompt: 'Which one?', options: [{ id: 'a', label: 'A' }] }], w.thread.id)
-      answer.catch(() => undefined)
-      return waitFor(() => w.d.questions.listPendingForThread(w.thread.id).length === 1, 'the question pending')
-    }
-    it('a steer sent while Mousse asks goes in at once', async () => {
-      const w = await world('start', { settleMs: options.settleMs === null ? null : undefined })
-      if (options.settleMs !== null) (w.d.orch as unknown as { steerSettleMs: number }).steerSettleMs = options.settleMs
-      w.adapter.end()
-      await w.first
-      const turn = w.send('again')
-      await waitFor(() => w.adapter.prompts.includes('again') && w.adapter.runId !== undefined, 'a turn with the window under test')
-      w.adapter.toolStart('ask', 'mcp__mousse__ask_user', { toolName: 'mcp__mousse__ask_user', kind: 'generic' } as ActivityPatch)
-      await ask(w)
-      const sent = Date.now()
-      // The Steer button's path (`orchestrator.steer`): a send would answer the question and start over instead.
-      expect(w.d.orch.steerThreadOrEnqueueExternal(w.thread.id, 'use pnpm')).toMatchObject({ steered: true })
-      await waitFor(() => w.delivered().length > 0, 'cut at once')
-      expect(Date.now() - sent).toBeLessThan(800)
-      expect(w.held()).toBeUndefined()
-      w.adapter.end()
-      await turn
-      await w.finish()
-    })
+  it('Mousse\'s question_ask: a person\'s steer waits for their answer on the card, never gives it, and goes in after the call', async () => {
+    const w = await world('start')
+    w.adapter.end()
+    await w.first
+    const turn = w.send('again')
+    await waitFor(() => w.adapter.prompts.includes('again') && w.adapter.runId !== undefined, 'the next turn')
+    w.adapter.toolStart('ask', 'mcp__mousse__ask_user', { toolName: 'mcp__mousse__ask_user', kind: 'generic' } as ActivityPatch)
+    const answer = w.d.questions.requestAnswers([{ id: 'q', prompt: 'Which one?', options: [{ id: 'a', label: 'A' }, { id: 'reject', label: 'No' }] }], w.thread.id)
+    answer.catch(() => undefined)
+    await waitFor(() => w.d.questions.listPendingForThread(w.thread.id).length === 1, 'the question pending')
+    // The Steer button's path (`orchestrator.steer`).
+    expect(w.d.orch.steerThreadOrEnqueueExternal(w.thread.id, 'no, use pnpm')).toMatchObject({ steered: true })
+    await waitFor(() => w.held() !== undefined, 'held')
+    await sleep(300)
+    expect(w.delivered()).toEqual([])
+    expect(w.d.questions.listPendingForThread(w.thread.id)).toHaveLength(1)
+    const [pending] = w.d.questions.listPendingForThread(w.thread.id)
+    w.d.questions.settle(pending!.requestId, { q: 'a' }, { kind: 'user', via: 'gui' })
+    await expect(answer).resolves.toEqual({ q: 'a' })
+    w.adapter.toolDone('ask', 'mcp__mousse__ask_user')
+    await waitFor(() => w.delivered().length > 0, 'released after the call')
+    expect(w.delivered()).toEqual(['cut:no, use pnpm'])
+    w.adapter.end()
+    await turn
+    await w.finish()
   })
 
   it('runs.steerRelease set over the protocol reaches the next turn: strict holds an agent\'s steer past the window', async () => {

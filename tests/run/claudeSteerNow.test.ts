@@ -409,20 +409,32 @@ describe('a steer on Claude Code never cancels a tool call; Send now does, and s
   it.each([
     ['question_ask', 'mcp__mousse__ask_user', { questions: [{ question: 'Which?' }] }],
     ['an approval of a relayed tool', 'mcp__mousse-relay__github__create_issue', { title: 'x' }]
-  ] as const)('a question Mousse asks for %s does not hold the steer: the steer answers it', async (_name, toolName, input) => {
+  ] as const)('a question Mousse asks for %s holds the steer until the person answers it, and is never answered by it', async (_name, toolName, input) => {
     const w = await running()
     w.claude.emit(toolStart('mcp-1', toolName, w.prompt), toolUse('mcp-1', toolName, input))
     await later(30)
-    const answer = w.d.questions.requestAnswers([{ id: 'q', prompt: 'Which one?', options: [{ id: 'a', label: 'A' }] }], w.thread.id)
+    const answer = w.d.questions.requestAnswers([{ id: 'q', prompt: 'Which one?', options: [{ id: 'a', label: 'A' }, { id: 'reject', label: 'No' }] }], w.thread.id)
     answer.catch(() => undefined)
     await waitFor(() => w.d.questions.listPendingForThread(w.thread.id).length === 1, 'the question pending')
-    // The Steer button's path (`orchestrator.steer`): the steer joins the running turn.
-    expect(w.d.orch.steerThreadOrEnqueueExternal(w.thread.id, 'do B instead')).toMatchObject({ steered: true })
-    await waitFor(() => w.claude.inputs.length === 2, 'pushed at once')
-    expect(w.pushed()).toEqual([expect.stringContaining('do B instead')])
-    expect(w.held()).toBeUndefined()
-    // The steer answered the question as the person.
-    await waitFor(() => w.d.questions.listPendingForThread(w.thread.id).length === 0, 'the question answered')
+    // As the protocol server does on the question's `pending` event: the turn reads as waiting for the person.
+    w.d.orch.setAwaitingInput(w.thread.id)
+    expect(w.d.orch.getTurnState(w.thread.id).phase).toBe('awaiting_input')
+    // The Steer button's path (`orchestrator.steer`): the steer joins the running turn, and waits there.
+    expect(w.d.orch.steerThreadOrEnqueueExternal(w.thread.id, 'no, do B instead')).toMatchObject({ steered: true })
+    await waitFor(() => w.held() !== undefined, 'the steer held')
+    expect(w.held()).toMatchObject({ waitsFor: 'answer', untilAnswered: true })
+    await later(300)
+    expect(w.claude.inputs).toHaveLength(1)
+    expect(w.claude.interrupts).toBe(0)
+    expect(w.d.questions.listPendingForThread(w.thread.id)).toHaveLength(1)
+    // The person answers on the card; the call ends, and the steer goes in after its result.
+    const [pending] = w.d.questions.listPendingForThread(w.thread.id)
+    expect(w.d.questions.settle(pending!.requestId, { q: 'a' }, { kind: 'user', via: 'gui' })).toMatchObject({ ok: true })
+    await expect(answer).resolves.toEqual({ q: 'a' })
+    w.claude.emit(toolResult('mcp-1'), textDelta('next', w.prompt))
+    await waitFor(() => w.claude.inputs.length === 2, 'pushed after the call')
+    expect(w.pushed()).toEqual([expect.stringContaining('no, do B instead')])
+    expect(w.claude.interrupts).toBe(0)
   })
 
   it.each([
