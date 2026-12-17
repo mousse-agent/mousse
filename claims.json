@@ -239,10 +239,15 @@
       "branch": "reduce-core-memory",
       "paths": [
         "src/mms/diagnostics",
-        "src/renderer/diagnostics"
+        "src/renderer/App.tsx",
+        "src/renderer/main.tsx",
+        "src/renderer/lib/lazySurfaces.tsx",
+        "src/renderer/chat/components/agent-elements/code-highlighter.ts",
+        "tests/renderer/lazySurfaces.test.ts",
+        "tests/renderer/highlighterWarmup.test.ts"
       ],
       "claimedAt": "2026-12-17T11:28:39.870Z",
-      "expiresAt": "2026-12-17T13:28:39.870Z"
+      "expiresAt": "2026-12-17T13:33:48.187Z"
     },
     {
       "task": "relay-names-and-trust",
