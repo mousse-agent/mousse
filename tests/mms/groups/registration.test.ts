@@ -42,6 +42,10 @@ describe('Groups local dispatch', () => {
       'groups.channels.info',
       'groups.channels.update',
       'groups.commands.status',
+      'groups.confirm',
+      'groups.connect',
+      'groups.create',
+      'groups.devices',
       'groups.history',
       'groups.info',
       'groups.invite',
@@ -54,7 +58,9 @@ describe('Groups local dispatch', () => {
       'groups.pending.decide',
       'groups.pending.list',
       'groups.permissions',
-      'groups.send'
+      'groups.protect',
+      'groups.send',
+      'groups.status'
     ])
     expect(domains.capabilities()).toEqual([CHAT_CAPABILITY])
     for (const [ctx, code] of [
