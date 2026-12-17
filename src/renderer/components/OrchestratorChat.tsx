@@ -2950,8 +2950,15 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
                   })
                 }}
                 onDismiss={() => {
-                  void window.mousse.orchestrator.dismissQuestions(questionsSnapshot.requestId, questionAnswerThreadId(questionsSnapshot, activeThreadId))
-                  setPendingQuestions(null)
+                  // The card goes once the service has dismissed the questions: one still pending there and hidden here
+                  // would keep every message waiting behind it.
+                  const requestId = questionsSnapshot.requestId
+                  void Promise.resolve()
+                    .then(() => window.mousse.orchestrator.dismissQuestions(requestId, questionAnswerThreadId(questionsSnapshot, activeThreadId)))
+                    .then(
+                      () => setPendingQuestions((current) => (current?.requestId === requestId ? null : current)),
+                      (error: unknown) => setSendError(readableError(error, "Couldn't dismiss the questions. Try again."))
+                    )
                 }}
                 {...(composerHasContent ? { onSkipAndSend: () => {
                   // Skipping is the card's own answer: the questions are dismissed, then the message goes as usual. A
