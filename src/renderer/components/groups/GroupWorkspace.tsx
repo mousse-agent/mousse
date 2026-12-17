@@ -11,6 +11,7 @@ import {
 } from '../../stores/groupsStore'
 import { SettingsGroup, SettingsRow, Switch } from '../settings/SettingsRow'
 import { ChannelEditor, ManageGroup, RosterAvatar } from './GroupEditors'
+import { GroupDevices } from './GroupDevices'
 import { GroupInvitationDialog } from './GroupInvitationDialog'
 import { GroupConversation } from './GroupConversation'
 import '../../styles/groups.css'
@@ -245,6 +246,7 @@ function InfoPanel({ view, whole }: { view: GroupView; whole: boolean }) {
         </SettingsGroup>
       )}
       {whole && <JoinRequests view={view} />}
+      {whole && <GroupDevices view={view} />}
       <SettingsGroup title={'People · ' + members.length}>
         {members.map((m) => (
           <SettingsRow
