@@ -6,6 +6,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Thread links from bots and agents open on all your computers. Older ones open when this computer lists the thread.
+- Pointing at a thread link underlines it instead of drawing a box around it.
 - Hide all in a provider's model list now hides every model. With a filter typed, it hides only the ones that match.
 - Error reports are sent anonymously through Mousse, no GitHub account needed. File with gh still uses your own.
 - In the side panel browser, agents fill a field by its label and are told about CAPTCHAs, cookie walls and sign-ins.
