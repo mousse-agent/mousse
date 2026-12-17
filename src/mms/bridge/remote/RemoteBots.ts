@@ -1256,7 +1256,9 @@ export function remoteBotMethods(options: {
   const method = (
     name: RemoteBotMethod,
     handle: (p: Record<string, unknown>, port: RemoteBotsPort, context: RpcContext) => Promise<unknown>,
-    firstCheck?: { check: Check }
+    firstCheck?: { check: Check },
+    /** What an earlier run of this call did, when its outcome is unknown (`RpcMethod.recover`); undefined: nothing. */
+    recover?: (p: Record<string, unknown>, port: RemoteBotsPort, context: RpcContext) => unknown
   ): RpcMethod => ({
     method: name,
     family: 'bridge',
@@ -1275,6 +1277,16 @@ export function remoteBotMethods(options: {
             const checked = refusing(() => firstCheck.check(p, bots(context, name), context))
             // An async check (one that reads what this computer offers now) refuses as plainly.
             return checked instanceof Promise ? checked.catch(refusal) : undefined
+          }
+        }
+      : {}),
+    ...(recover
+      ? {
+          recover: async (value: unknown, context: RpcContext): Promise<unknown> => {
+            const p = value as Record<string, unknown>
+            if (typeof p.botId === 'string') reachable(p.botId, context)
+            const found = recover(p, bots(context, name), context)
+            return found === undefined ? undefined : phone(context) ? phoneBotResult(found) : found
           }
         }
       : {}),
@@ -1675,7 +1687,12 @@ export function remoteBotMethods(options: {
       if (staged?.length) stagingOf().check(context.caller.node, botId(p), staged)
       const ids = sentIds(p)
       if (ids.length) sentFiles(() => sentOf().checkFiles(context.caller.node, ids, botSendMethod(botId(p))))
-    })),
+    }), (p, port, context) => {
+      // A send whose first run stopped with no known outcome (this computer restarted as it ran): the message it saved,
+      // found by its request id, answers the retry. None saved: the send runs again.
+      const saved = port.sentByRequest(botId(p), p.clientRequestId as string)
+      return saved ? { message: fitted(remoteBotMessage(saved, botId(p), context.caller.node)) } : undefined
+    }),
     method('bots.botMessage.send', async (p, port, context) => {
       const from = p.from as { botId: string; name: string; chain: number }
       try {

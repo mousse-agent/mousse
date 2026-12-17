@@ -507,6 +507,18 @@ describe('bot methods on a real bot', () => {
     expect(JSON.stringify(detail)).not.toMatch(/instanceId|some\/model/)
   })
 
+  it('a send whose first run stopped with no known outcome is answered with the message it saved, found by its request id', async () => {
+    const send = methods.find((entry) => entry.method === 'bots.chat.send')!
+    const params = send.validate!({ botId, text: 'Sort my notes', clientRequestId: 'phone-lost' })
+    // Nothing saved under that id yet: the send runs again.
+    expect(await send.recover!(params, context)).toBeUndefined()
+    const sent = (await call(methods, 'bots.chat.send', { botId, text: 'Sort my notes', clientRequestId: 'phone-lost' })) as { message: BotChatMessage }
+    expect(await send.recover!(params, context)).toEqual({ message: sent.message })
+    // Another bot's chat never answers for it.
+    const other = (await createBot(f, { name: 'Otto', reply: 'Hi.' })).botId
+    expect(await send.recover!(send.validate!({ botId: other, text: 'Sort my notes', clientRequestId: 'phone-lost' }), context)).toBeUndefined()
+  })
+
   it('a device switches a permission off and restores it without another ask', async () => {
     const work = await f.bots.activate({ botId, input: 'Run', clientRequestId: 'switch-grant' })
     const turn = await start(f, work.id)

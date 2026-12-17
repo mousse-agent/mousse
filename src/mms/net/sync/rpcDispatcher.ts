@@ -51,6 +51,8 @@ export class DurableRpcDispatcher implements RpcDispatcher, SessionRpcPort {
     string,
     { controller: AbortController; caller: NodeId; done: Promise<void> }
   >()
+  /** A call run again for a key whose first run's outcome is unknown (`RpcMethod.recover`), by execution: one at a time. */
+  private recovering = new Map<string, Promise<unknown>>()
   private lastPruneAt = Number.NEGATIVE_INFINITY
   private resultPublisher?: (
     result: unknown,
@@ -234,7 +236,13 @@ export class DurableRpcDispatcher implements RpcDispatcher, SessionRpcPort {
       this.options.db.charge(1)
       return outcome
     })
-    if (outcome.kind === 'duplicate') return this.terminal(outcome.record)
+    if (outcome.kind === 'duplicate') {
+      const record = outcome.record
+      // Its first run stopped with no known outcome and nothing runs it now: the method may find what it did.
+      if (method.recover && record.state === 'uncertain' && !this.running.has(record.id))
+        return this.recover(method, record.id, params, context)
+      return this.terminal(record)
+    }
     const id = outcome.record.id,
       controller = new AbortController()
     const terminalEffects: Array<() => void> = []
@@ -451,6 +459,33 @@ export class DurableRpcDispatcher implements RpcDispatcher, SessionRpcPort {
       throw new NetError('forbidden', undefined, { details: { reason: 'capability' } })
     this.options.authorizeMethod?.(method, peer, required)
     return method
+  }
+  /**
+   * A retry of a call whose first run ended with no known outcome: what that run did, found by the method (`recover`),
+   * or, when it did nothing, the handler run again. The ledger keeps its record as it is; one retry at a time runs.
+   */
+  private recover(method: RpcMethod, id: string, params: unknown, context: RpcContext): Promise<unknown> {
+    const earlier = this.recovering.get(id)
+    if (earlier) return earlier
+    const run = (async (): Promise<unknown> => {
+      const found = await method.recover!(params, context)
+      if (found !== undefined) return found
+      await method.authorizeNew?.(params, context)
+      if (context.signal.aborted) throw new NetError('cancelled')
+      const effects: Array<() => void> = []
+      try {
+        const returned = await method.handle(params, { ...context, execution: id as ExecutionRecord['id'], onTerminalCommit: (work) => effects.push(work) })
+        for (const work of effects) work()
+        return returned === undefined ? null : returned
+      } catch (error) {
+        if (error instanceof RpcRefusal) throw error
+        throw new NetError('outcome_uncertain', undefined, { cause: error })
+      }
+    })()
+    this.recovering.set(id, run)
+    const clear = (): void => { if (this.recovering.get(id) === run) this.recovering.delete(id) }
+    run.then(clear, clear)
+    return run
   }
   private terminal(record: ExecutionRecord): unknown {
     if (record.state === 'completed') {

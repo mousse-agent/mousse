@@ -1,0 +1,127 @@
+/**
+ * A write whose computer stopped while it ran (recorded as running, then `uncertain` at the next start) is not told
+ * "outcome unknown" for good on every retry under its key: a method that can find what the first run did by the
+ * request's own id (`RpcMethod.recover`) answers with it, or runs again when it did nothing. A method without it keeps
+ * answering `outcome_uncertain`.
+ */
+import { afterEach, describe, expect, it } from 'vitest'
+import { systemClock } from '../../../src/mms/net/clock'
+import type { IdentityService } from '../../../src/mms/net/contracts'
+import { NetDatabase } from '../../../src/mms/net/store/database'
+import { SqliteExecutionLedger } from '../../../src/mms/net/store/executions'
+import { DurableRpcDispatcher } from '../../../src/mms/net/sync/rpcDispatcher'
+import { newId, type NodeDelegation, type Roster } from '../../../src/shared/net'
+import { makeTempDir } from '../harness/tmp'
+
+const closers: (() => void)[] = []
+afterEach(() => {
+  for (const close of closers.splice(0).reverse()) close()
+})
+
+/**
+ * A computer whose `test.send` saves a message by its `clientRequestId` (once), on a database that outlives the
+ * dispatcher, so a test can stop it mid-call and start it again.
+ */
+function computer() {
+  const dir = makeTempDir('recover-uncertain-').path
+  const node = newId('node'),
+    user = newId('user'),
+    delegation = { subject: node, keyEpoch: 1, issuedAt: 0, expiresAt: Number.MAX_SAFE_INTEGER, caps: ['write'] } as unknown as NodeDelegation
+  const identity = {
+    self: () => ({ user, node: newId('node') }),
+    pinnedRootKey: () => 'root',
+    roster: () => ({ nodes: [delegation], revoked: [] }) as unknown as Roster,
+    rosterState: () => 'ok',
+    verifySigned: (signed: unknown) => signed
+  } as unknown as IdentityService
+  /** The chat, kept across restarts: message id by request id. */
+  const saved = new Map<string, string>()
+  let runs = 0
+  const start = (options: { stopAfterSave?: boolean; stopBeforeSave?: boolean; recover?: boolean } = {}) => {
+    const db = new NetDatabase({ profileDir: dir })
+    closers.push(() => db.close())
+    const executions = new SqliteExecutionLedger(db)
+    // What a computer does as it starts: whatever ran when it stopped is now of unknown outcome.
+    executions.recoverAfterRestart(Date.now())
+    const rpc = new DurableRpcDispatcher({ db, executions, identity, clock: systemClock })
+    let stop!: () => void
+    const stopped = new Promise<never>((_resolve, reject) => (stop = () => reject(new Error('stopped'))))
+    rpc.register({
+      method: 'test.send',
+      capability: 'write',
+      mutating: true,
+      handle: async (params) => {
+        runs += 1
+        const { clientRequestId } = params as { clientRequestId: string }
+        if (options.stopBeforeSave) return stopped
+        if (!saved.has(clientRequestId)) saved.set(clientRequestId, `m${saved.size + 1}`)
+        // The computer stops after the message is saved, before the call is answered or recorded as done.
+        if (options.stopAfterSave) return stopped
+        return { message: saved.get(clientRequestId) }
+      },
+      ...(options.recover === false
+        ? {}
+        : {
+            recover: async (params: unknown) => {
+              const id = saved.get((params as { clientRequestId: string }).clientRequestId)
+              return id ? { message: id } : undefined
+            }
+          })
+    })
+    const call = (idem: string, clientRequestId: string) =>
+      rpc.dispatch('test.send', { clientRequestId }, idem, {
+        id: newId('rpc'),
+        caller: { node, user, delegation },
+        signal: new AbortController().signal,
+        deadlineAt: Date.now() + 60_000,
+        progress() {}
+      })
+    const stateOf = (idem: string) => executions.find({ scope: node, target: 'test.send', trigger: idem })?.state
+    /** Stops it as a crash would: the call never ends, and its database closes with the run recorded as running. */
+    const crash = () => { db.close() }
+    return { call, stateOf, crash, stop }
+  }
+  return { start, saved, runs: () => runs }
+}
+
+describe('a retry of a send whose computer stopped while it ran', () => {
+  it('gets the message the first run saved, once, under the same key', async () => {
+    const c = computer()
+    const before = c.start({ stopAfterSave: true })
+    void before.call('req-1', 'req-1').catch(() => undefined)
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(before.stateOf('req-1')).toBe('running')
+    before.crash()
+
+    const after = c.start()
+    expect(after.stateOf('req-1')).toBe('uncertain')
+    await expect(after.call('req-1', 'req-1')).resolves.toEqual({ message: 'm1' })
+    await expect(after.call('req-1', 'req-1')).resolves.toEqual({ message: 'm1' })
+    expect([...c.saved.values()]).toEqual(['m1'])
+    expect(c.runs()).toBe(1)
+  })
+
+  it('runs again when the first run saved nothing', async () => {
+    const c = computer()
+    const before = c.start({ stopBeforeSave: true })
+    void before.call('req-2', 'req-2').catch(() => undefined)
+    await new Promise((resolve) => setImmediate(resolve))
+    before.crash()
+
+    const after = c.start()
+    await expect(after.call('req-2', 'req-2')).resolves.toEqual({ message: 'm1' })
+    expect([...c.saved.values()]).toEqual(['m1'])
+  })
+
+  it('stays unknown for a method that cannot tell what its first run did', async () => {
+    const c = computer()
+    const before = c.start({ stopAfterSave: true, recover: false })
+    void before.call('req-3', 'req-3').catch(() => undefined)
+    await new Promise((resolve) => setImmediate(resolve))
+    before.crash()
+
+    const after = c.start({ recover: false })
+    await expect(after.call('req-3', 'req-3')).rejects.toMatchObject({ code: 'outcome_uncertain' })
+    expect(c.runs()).toBe(1)
+  })
+})
