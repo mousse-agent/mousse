@@ -15,7 +15,7 @@ import type {
 import { decodeCbor, encodeCbor, type CborMap, type CborValue } from './cbor'
 import { HOST_RECORD_TTL_MS, loadDeviceKey, newDeviceKey, signedHostRequest, type HostAction } from './record'
 
-export type SpacesRoute = 'group' | 'status' | 'list' | 'reserve' | 'resolve'
+export type SpacesRoute = 'group' | 'status' | 'list' | 'reserve' | 'resolve' | 'issuers'
 export type SpacesReply = { status: number; body: Uint8Array }
 
 /** A failure before Plus answered, by the helper's fixed code (`not_linked`, `unavailable`, ...). */

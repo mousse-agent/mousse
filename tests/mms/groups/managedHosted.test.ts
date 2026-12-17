@@ -1,3 +1,4 @@
+import { createECDH } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -7,7 +8,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { GroupService } from '../../../src/mms/groups/GroupService'
 import { decodeCbor, encodeCbor, type CborMap, type CborValue } from '../../../src/mms/groups/hosted/cbor'
 import { HostedGroups, SpacesTransportError, type SpacesRoute } from '../../../src/mms/groups/hosted/HostedGroups'
-import { childOrigin, ManagedHosted } from '../../../src/mms/groups/hosted/ManagedHosted'
+import { provisionHostedProfile, publishExclusive } from '../../../src/mms/groups/pipe'
+import { childOrigin, ManagedHosted, readIssuers } from '../../../src/mms/groups/hosted/ManagedHosted'
 import { jsonFrame } from '../../../src/mms/netEngine/helper/appChannel'
 
 const OP = '1'.repeat(32)
@@ -15,9 +17,11 @@ const SPACE = '2'.repeat(32)
 const DEVICE = '04' + '3'.repeat(128)
 const SERVER = '04' + '5'.repeat(128)
 const PASS = 'ab'.repeat(40)
+/** A real P-256 point, as Plus's issuer keys are. */
+const ISSUER = createECDH('prime256v1').generateKeys('hex', 'uncompressed')
 const GROUP = '8'.repeat(32)
 const CHANNEL = '6'.repeat(32)
-const CAPS = ['groups.list', 'groups.info', 'groups.channels.info', 'groups.open', 'groups.send', 'groups.create', 'groups.create.status', 'groups.pass.supply']
+const CAPS = ['groups.list', 'groups.info', 'groups.channels.info', 'groups.open', 'groups.send', 'groups.create', 'groups.create.status', 'groups.pass.supply', 'groups.issuers.set']
 
 type Req = { id: number; op: string; input: Record<string, unknown> }
 type Frame = Record<string, unknown>
@@ -277,6 +281,125 @@ describe('hosted Groups through the chat Group client (D3)', () => {
     expect(vault.size).toBe(0)
   })
 
+  it('writes a hosted-only chat profile once, with only the issuer keys', () => {
+    const home = mkdtempSync(join(tmpdir(), 'home-'))
+    dirs.push(home)
+    expect(provisionHostedProfile(home, ['bad'])).toBe(false)
+    expect(provisionHostedProfile(home, [SERVER])).toBe(true)
+    const profile = JSON.parse(readFileSync(join(home, 'groups', 'profile.json'), 'utf8'))
+    expect(Object.keys(profile).sort()).toEqual(['plusIssuers', 'profileId', 'version'])
+    expect(profile).toMatchObject({ version: 1, plusIssuers: [SERVER] })
+    expect(profile.profileId).toMatch(/^[0-9a-f]{32}$/u)
+    expect(provisionHostedProfile(home, [DEVICE])).toBe(false)
+  })
+
+  it('refreshes the issuer keys once when the child refuses a pass as invalid', async () => {
+    let pinned = false
+    const { dir, child, plus, groups } = setup((req) => {
+      if (req.op === 'groups.issuers.set') {
+        pinned = true
+        return { result: { generation: req.input.generation } }
+      }
+      if (req.op === 'groups.pass.supply') return pinned ? { result: {} } : { error: 'pass_invalid' }
+      if (!pinned) return { events: [{ ev: 'pass.needed', purpose: 'open', groupId: GROUP, spaceId: SPACE }], error: 'pass_required' }
+      return { result: { groupId: GROUP, channelId: CHANNEL, head: '0', messages: [] } }
+    })
+    const { atomicWriteFileSync } = await import('../../../src/mms/data/AtomicFs')
+    atomicWriteFileSync(join(dir, 'm2.json'), JSON.stringify({ v: 1, creations: { [OP]: { name: 'A', displayName: 'M', devicePublicKey: DEVICE, spaceId: SPACE, state: 'created', groupId: GROUP, channelId: CHANNEL } } }))
+    new ManagedHosted(join(dir, 'm2.json'), plus.transport, groups, dir, async () => ({ generation: 4, issuers: [SERVER] }))
+    await groups.call('groups.open', { groupId: GROUP, channelId: CHANNEL })
+    expect(child.ops().slice(1)).toEqual(['groups.open', 'groups.pass.supply', 'groups.issuers.set', 'groups.pass.supply', 'groups.open'])
+    expect(child.requests.find((r) => r.op === 'groups.issuers.set')!.input).toEqual({ issuers: [SERVER], generation: 4 })
+    expect(JSON.parse(readFileSync(join(dir, 'm2.json'), 'utf8')).issuerGeneration).toBe(4)
+  })
+
+  it('reads the issuer keys from the helper route issuers', async () => {
+    const posted: SpacesRoute[] = []
+    const keyId = Buffer.alloc(8, 9)
+    const transport = {
+      ...helper().transport,
+      async post(route: SpacesRoute) {
+        posted.push(route)
+        return {
+          status: 200,
+          body: encodeCbor(
+            new Map<number, CborValue>([
+              [1, 7],
+              [2, [new Map<number, CborValue>([[1, keyId], [2, Buffer.from(ISSUER, 'hex')]])]],
+              [3, 1_900_000_000_000]
+            ])
+          )
+        }
+      }
+    }
+    expect(await readIssuers(transport)).toEqual({ generation: 7, issuers: [ISSUER], expires: 1_900_000_000_000 })
+    expect(posted).toEqual(['issuers'])
+  })
+
+  it('refuses a malformed issuers reply', async () => {
+    const transport = {
+      ...helper().transport,
+      post: async () => ({ status: 200, body: encodeCbor(new Map<number, CborValue>([[1, 1], [2, [Buffer.alloc(65)]]])) })
+    }
+    await expect(readIssuers(transport)).rejects.toBeTruthy()
+  })
+
+  it('provisions a hosted-only profile atomically and pushes the keys under the Plus generation', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'home-'))
+    dirs.push(home)
+    const child = new Child((req) =>
+      req.op === 'groups.issuers.set' ? { result: { generation: req.input.generation } } : { error: 'unsupported' }
+    )
+    const plus = helper()
+    const groups = new GroupService('p', home, () => undefined, () => child, () => true, () => true, () => 2)
+    const managed = new ManagedHosted(join(home, 'groups', 'managed.json'), plus.transport, groups, home, async () => ({
+      generation: 3,
+      issuers: [SERVER]
+    }))
+    expect(await managed.on()).toBe(true)
+    const profile = JSON.parse(readFileSync(join(home, 'groups', 'profile.json'), 'utf8'))
+    expect(profile).toMatchObject({ version: 1, plusIssuers: [SERVER] })
+    expect(child.requests.find((r) => r.op === 'groups.issuers.set')!.input).toEqual({ issuers: [SERVER], generation: 3 })
+    // The same generation is not pushed again.
+    await managed.on()
+    expect(child.ops().filter((op) => op === 'groups.issuers.set')).toHaveLength(1)
+  })
+
+  it('treats stale_generation as done and logs id_conflict without key bytes', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    let answer = 'stale_generation'
+    const { dir, plus, groups } = setup((req) => (req.op === 'groups.issuers.set' ? { error: answer } : { error: 'unsupported' }))
+    let generation = 2
+    const managed = new ManagedHosted(join(dir, 'm.json'), plus.transport, groups, dir, async () => ({ generation: generation++, issuers: [SERVER] }))
+    expect(await managed.on()).toBe(true)
+    expect(warn).not.toHaveBeenCalled()
+    answer = 'id_conflict'
+    await managed.on()
+    expect(warn).toHaveBeenCalledOnce()
+    expect(String(warn.mock.calls[0])).not.toContain(SERVER.slice(2, 20))
+    warn.mockRestore()
+  })
+
+  it('refreshes the keys before the Plus expiry passes', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    vi.setSystemTime(1_000_000)
+    const { dir, child, plus, groups } = setup((req) =>
+      req.op === 'groups.issuers.set' ? { result: { generation: req.input.generation } } : { error: 'unsupported' }
+    )
+    let generation = 1
+    const managed = new ManagedHosted(join(dir, 'm.json'), plus.transport, groups, dir, async () => ({
+      generation: generation++,
+      issuers: [SERVER],
+      expires: Date.now() + 600_000
+    }))
+    await managed.on()
+    expect(child.ops().filter((op) => op === 'groups.issuers.set')).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(600_000)
+    expect(child.ops().filter((op) => op === 'groups.issuers.set')).toHaveLength(2)
+    managed.dispose()
+    vi.useRealTimers()
+  })
+
   it('a passed-through helper hello keeps both Spaces features (real feature filter)', async () => {
     const { EngineHelper } = await import('../../../src/mms/netEngine/helper/connections')
     const { engineSpacesTransport } = await import('../../../src/mms/groups/hosted/engineTransport')
@@ -439,5 +562,186 @@ describe('hosted Groups through the chat Group client (D3)', () => {
     pinned(dir)
     expect(await legacy.create(request)).toMatchObject({ state: 'created' })
     expect(plus.posted.map((p) => p.route)).not.toContain('group')
+  })
+
+  const issuersReply = (entries: CborValue[], generation: CborValue = 2) => ({
+    ...helper().transport,
+    post: async () => ({ status: 200, body: encodeCbor(new Map<number, CborValue>([[1, generation], [2, entries]])) })
+  })
+  const entry = (keyId: Uint8Array, key: string, extra?: [number, CborValue]) =>
+    new Map<number, CborValue>([[1, keyId], [2, Buffer.from(key, 'hex')], ...(extra ? [extra] : [])])
+
+  it('refuses issuer keys that are not P-256 points, odd key ids, extra keys or an unsafe generation', async () => {
+    const id = Buffer.alloc(8, 1)
+    await expect(readIssuers(issuersReply([entry(id, SERVER)]))).rejects.toBeTruthy() // 0x04 prefix, not on the curve
+    await expect(readIssuers(issuersReply([entry(Buffer.alloc(7), ISSUER)]))).rejects.toBeTruthy()
+    await expect(readIssuers(issuersReply([entry(id, ISSUER, [3, 'x'])]))).rejects.toBeTruthy()
+    await expect(readIssuers(issuersReply([entry(id, ISSUER)], 2 ** 53))).rejects.toBeTruthy()
+    await expect(readIssuers(issuersReply([entry(id, ISSUER)], 1.5))).rejects.toBeTruthy()
+    const extra = {
+      ...helper().transport,
+      post: async () => ({ status: 200, body: encodeCbor(new Map<number, CborValue>([[1, 2], [2, [entry(id, ISSUER)]], [9, 1]])) })
+    }
+    await expect(readIssuers(extra)).rejects.toBeTruthy()
+    expect(await readIssuers(issuersReply([entry(id, ISSUER)]))).toEqual({ generation: 2, issuers: [ISSUER] })
+  })
+
+  it('records a generation only when the child acknowledges exactly it', async () => {
+    let ack: unknown = {}
+    const { dir, plus, groups, child } = setup((req) =>
+      req.op === 'groups.issuers.set' ? { result: ack } : { error: 'unsupported' }
+    )
+    const managed = new ManagedHosted(join(dir, 'k.json'), plus.transport, groups, dir, async () => ({ generation: 5, issuers: [ISSUER] }))
+    await managed.on()
+    const journal = () => {
+      try {
+        return JSON.parse(readFileSync(join(dir, 'k.json'), 'utf8')).issuerGeneration
+      } catch {
+        return undefined
+      }
+    }
+    expect(journal()).toBeUndefined()
+    ack = { generation: 4 }
+    await managed.on()
+    expect(journal()).toBeUndefined()
+    ack = { generation: 5 }
+    await managed.on()
+    expect(journal()).toBe(5)
+    expect(child.ops().filter((op) => op === 'groups.issuers.set')).toHaveLength(3)
+    managed.dispose()
+  })
+
+  it('never replaces a profile that appears before the publish', () => {
+    const home = mkdtempSync(join(tmpdir(), 'pub-'))
+    dirs.push(home)
+    const target = join(home, 'profile.json')
+    require('node:fs').writeFileSync(target, 'private')
+    expect(publishExclusive(target, 'hosted')).toBe(false)
+    expect(readFileSync(target, 'utf8')).toBe('private')
+    expect(require('node:fs').readdirSync(home)).toEqual(['profile.json'])
+    expect(publishExclusive(join(home, 'other.json'), 'hosted')).toBe(true)
+    expect(readFileSync(join(home, 'other.json'), 'utf8')).toBe('hosted')
+  })
+
+  it('a failed scheduled fetch re-arms with backoff, and dispose stops it even mid-fetch', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    vi.setSystemTime(1_000_000)
+    const { dir, plus, groups } = setup((req) =>
+      req.op === 'groups.issuers.set' ? { result: { generation: req.input.generation } } : { error: 'unsupported' }
+    )
+    let calls = 0
+    let failing = false
+    let hold: (() => void) | undefined
+    const managed = new ManagedHosted(join(dir, 'b.json'), plus.transport, groups, dir, async () => {
+      calls++
+      if (hold) await new Promise<void>((resolve) => (hold = resolve))
+      if (failing) throw new SpacesTransportError('unavailable')
+      return { generation: calls, issuers: [ISSUER], expires: Date.now() + 120_000 }
+    })
+    await managed.on()
+    failing = true
+    await vi.advanceTimersByTimeAsync(60_000) // the refresh a minute before expiry fails
+    expect(calls).toBe(2)
+    await vi.advanceTimersByTimeAsync(30_000) // backoff floor
+    expect(calls).toBe(3)
+    await vi.advanceTimersByTimeAsync(60_000) // doubled
+    expect(calls).toBe(4)
+    // A fetch in flight when dispose runs never re-arms.
+    hold = () => undefined
+    await vi.advanceTimersByTimeAsync(120_000)
+    expect(calls).toBe(5)
+    managed.dispose()
+    failing = false
+    hold?.()
+    await vi.advanceTimersByTimeAsync(3_600_000)
+    expect(calls).toBe(5)
+    vi.useRealTimers()
+  })
+
+  it('a short write is completed byte by byte, and a write that stops is cleaned up, never a truncated profile', () => {
+    const fs = require('node:fs') as typeof import('node:fs')
+    const home = mkdtempSync(join(tmpdir(), 'short-'))
+    dirs.push(home)
+    const text = JSON.stringify({ version: 1, plusIssuers: [ISSUER] })
+    // At most 7 bytes per call, as a kernel may do.
+    const trickle = (fd: number, buffer: Uint8Array, offset: number, length: number) =>
+      fs.writeSync(fd, buffer, offset, Math.min(length, 7))
+    expect(publishExclusive(join(home, 'a.json'), text, trickle)).toBe(true)
+    expect(readFileSync(join(home, 'a.json'), 'utf8')).toBe(text)
+    // A write that makes no progress fails and leaves nothing behind.
+    let calls = 0
+    const stall = (fd: number, buffer: Uint8Array, offset: number, length: number) =>
+      calls++ === 0 ? fs.writeSync(fd, buffer, offset, Math.min(length, 5)) : 0
+    expect(() => publishExclusive(join(home, 'b.json'), text, stall)).toThrow()
+    expect(fs.readdirSync(home).sort()).toEqual(['a.json'])
+  })
+
+  it('a private profile becomes ready for hosted creates only once the child acknowledges issuer keys', async () => {
+    let fail = true
+    const { dir, plus, groups } = setup((req) =>
+      req.op === 'groups.issuers.set' ? (fail ? { error: 'unavailable' } : { result: { generation: req.input.generation } }) : { error: 'unsupported' }
+    )
+    pinned(dir) // private-server profile, no plusIssuers: never provisioned over
+    const managed = new ManagedHosted(join(dir, 'r.json'), plus.transport, groups, dir, async () => ({ generation: 2, issuers: [ISSUER] }))
+    expect(await managed.on()).toBe(false) // the push failed
+    fail = false
+    expect(await managed.on()).toBe(true)
+    managed.dispose()
+  })
+
+  it('a failed issuer fetch leaves a private profile not ready', async () => {
+    const { dir, plus, groups } = setup(() => ({ error: 'unsupported' }))
+    pinned(dir)
+    const managed = new ManagedHosted(join(dir, 'f.json'), plus.transport, groups, dir, async () => {
+      throw new SpacesTransportError('unavailable')
+    })
+    expect(await managed.on()).toBe(false)
+    managed.dispose()
+  })
+
+  it('a rotation Plus reported but the child has not acknowledged keeps new creates on HTTPS', async () => {
+    let failSet = false
+    const { dir, plus, groups } = setup((req) =>
+      req.op === 'groups.issuers.set'
+        ? failSet
+          ? { error: 'unavailable' }
+          : { result: { generation: req.input.generation } }
+        : { error: 'unsupported' }
+    )
+    let generation = 4
+    const managed = new ManagedHosted(join(dir, 'rot.json'), plus.transport, groups, dir, async () => ({ generation, issuers: [ISSUER] }))
+    expect(await managed.on()).toBe(true) // generation 4 acknowledged
+    generation = 5
+    failSet = true
+    expect(await managed.on()).toBe(false) // 5 reported, push failed: the profile's pins do not count
+    failSet = false
+    expect(await managed.on()).toBe(true)
+    managed.dispose()
+  })
+
+  it('a reported but unacknowledged rotation stays not ready after a restart, even when the fetch then fails', async () => {
+    let failSet = false
+    const { dir, plus, groups } = setup((req) =>
+      req.op === 'groups.issuers.set'
+        ? failSet
+          ? { error: 'unavailable' }
+          : { result: { generation: req.input.generation } }
+        : { error: 'unsupported' }
+    )
+    const journal = join(dir, 'restart.json')
+    let generation = 4
+    const first = new ManagedHosted(journal, plus.transport, groups, dir, async () => ({ generation, issuers: [ISSUER] }))
+    expect(await first.on()).toBe(true) // 4 acknowledged
+    generation = 5
+    failSet = true
+    expect(await first.on()).toBe(false) // 5 reported, push failed
+    first.dispose()
+    // A new broker after a restart; Plus cannot be reached.
+    const second = new ManagedHosted(journal, plus.transport, groups, dir, async () => {
+      throw new SpacesTransportError('unavailable')
+    })
+    expect(await second.on()).toBe(false)
+    expect(JSON.parse(readFileSync(journal, 'utf8'))).toMatchObject({ issuerGeneration: 4, reportedGeneration: 5 })
+    second.dispose()
   })
 })

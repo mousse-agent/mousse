@@ -23,7 +23,8 @@ const errors = new Set([
   // Hosted Groups (issue #3287 D3).
   'pass_required',
   'pass_invalid',
-  'pass_expired'
+  'pass_expired',
+  'stale_generation'
 ])
 function failure(code = 'unavailable') {
   return new DomainRpcError(code, 'Group request could not be completed')
@@ -31,7 +32,7 @@ function failure(code = 'unavailable') {
 
 /** The child's operations for Groups hosted by Mousse Plus. Never offered to a window. */
 export const MANAGED_OPS = ['groups.create', 'groups.create.status', 'groups.pass.supply'] as const
-export type ManagedOp = (typeof MANAGED_OPS)[number]
+export type ManagedOp = (typeof MANAGED_OPS)[number] | 'groups.issuers.set'
 
 /** `{"ev":"pass.needed"}`: the child wants a Space pass. It never carries a key or a pass. */
 export type PassNeeded = {
@@ -469,7 +470,7 @@ export class GroupService {
       const valid = (value: unknown): value is Record<string, unknown> =>
         !!value && typeof value === 'object' && !Array.isArray(value)
       // Supplying a pass never asks for another one.
-      if (op === 'groups.pass.supply') {
+      if (op === 'groups.pass.supply' || op === 'groups.issuers.set') {
         const { result } = await session.call(op, input, false, valid).catch((error: unknown) => {
           throw error instanceof DomainRpcError ? failure(error.code) : failure()
         })
