@@ -72,6 +72,24 @@
       "expiresAt": "2026-12-16T18:15:47.985Z"
     },
     {
+      "task": "mousse/browser-policing-removal-pr1",
+      "session": "animatrix-k-7a0208",
+      "machine": "animatrix-k",
+      "branch": "mousse/browser-policing-removal-pr1",
+      "paths": [
+        "src/shared/browser/navigation.ts",
+        "src/browser-worker/session/Session.ts",
+        "src/browser-worker/cdp/launch.ts",
+        "src/browser-worker/action/dispatch.ts",
+        "src/mms/orchestrator/browser",
+        "src/mms/bots/browser",
+        "src/main/browser/automation/session.ts",
+        "src/renderer/components/browser"
+      ],
+      "claimedAt": "2026-12-17T06:16:37.953Z",
+      "expiresAt": "2026-12-17T08:16:37.953Z"
+    },
+    {
       "task": "prune-low-signal-tests",
       "session": "animatrix-k-5abe85",
       "machine": "animatrix-k",
