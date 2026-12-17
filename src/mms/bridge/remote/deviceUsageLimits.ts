@@ -133,8 +133,16 @@ function accountOf(provider: string, identity: UsageAccountIdentity | undefined,
   }
 }
 
-/** One provider as a device sees it, from this computer's kept reading of it (none yet: `reading`). */
-export function deviceUsageOf(slot: { id: string; label: string; signedOut?: true }, provider: string, usage: ProviderUsage | undefined, now: number): DeviceUsageProvider {
+/**
+ * One provider as a device sees it, from this computer's kept reading of it (none yet: `reading`). `reading`: a read
+ * of it runs now, so a failed reading is told as `reading` until the new one lands.
+ */
+export function deviceUsageOf(slot: { id: string; label: string; signedOut?: true }, provider: string, usage: ProviderUsage | undefined, now: number, reading = false): DeviceUsageProvider {
+  const told = deviceUsageFrom(slot, provider, usage, now)
+  return reading && told.state === 'read_failed' ? { ...told, state: 'reading', accounts: [] } : told
+}
+
+function deviceUsageFrom(slot: { id: string; label: string; signedOut?: true }, provider: string, usage: ProviderUsage | undefined, now: number): DeviceUsageProvider {
   const base = { id: slot.id.slice(0, MAX_ID), provider: provider.slice(0, MAX_ID), label: (bounded(slot.label, 200) ?? slot.id).slice(0, 80) }
   if (slot.signedOut || usage?.signedOut) return { ...base, state: 'signed_out', accounts: [] }
   if (!usage) return { ...base, state: 'reading', accounts: [] }
@@ -168,10 +176,15 @@ export interface DeviceUsageDeps {
   cached(id: string): ProviderUsage | undefined
   /** Keeps a provider read for a lease (`UsageWatch.watch`). */
   watch(id: string): boolean
+  /** Reads a provider read only on request when its reading is due (`UsageWatch.readOnRequest`); true while one runs. */
+  readOnRequest(id: string): boolean
   clock?: () => number
 }
 
-/** What `usage.limits` answers. A provider read only when its page asks (`onRequestOnly`) is told from its last reading. */
+/**
+ * What `usage.limits` answers. A provider read only when asked (`onRequestOnly`) is never watched: this ask reads it in
+ * the background when it has no reading or an old one, and the reply says `reading` until that read lands.
+ */
 export async function deviceUsageLimits(deps: DeviceUsageDeps): Promise<DeviceUsageLimits> {
   const now = (deps.clock ?? Date.now)()
   let listing: LlmProviderOption[] = []
@@ -181,10 +194,11 @@ export async function deviceUsageLimits(deps: DeviceUsageDeps): Promise<DeviceUs
     // No listing: each provider is named by its own kind, or its id.
   }
   const providers = deps.slots().slice(0, MAX_DEVICE_PROVIDERS).map((slot) => {
+    const reading = !slot.signedOut && slot.onRequestOnly ? deps.readOnRequest(slot.id) : false
     if (!slot.signedOut && !slot.onRequestOnly) deps.watch(slot.id)
     const entry = listing.find((option) => option.instanceId === (slot.instanceId ?? slot.id))
     // The kind comes from the entry itself first, so a locked entry (not in the listing) keys as on any other computer.
-    return deviceUsageOf(slot, slot.kind ?? entry?.id ?? slot.id, deps.cached(slot.id), now)
+    return deviceUsageOf(slot, slot.kind ?? entry?.id ?? slot.id, deps.cached(slot.id), now, reading)
   })
   return { version: DEVICE_USAGE_VERSION, providers, now: new Date(now).toISOString() }
 }
@@ -195,6 +209,7 @@ export function profileUsageLimits(mms: MmsProfileServices): Promise<DeviceUsage
     slots: () => usageSlotList(mms),
     listing: () => mms.harness?.listedLlmProviders({ kind: 'device' }) ?? [],
     cached: (id) => cachedUsage(mms, id),
-    watch: (id) => usageWatch(mms).watch(id)
+    watch: (id) => usageWatch(mms).watch(id),
+    readOnRequest: (id) => usageWatch(mms).readOnRequest(id)
   })
 }

@@ -1,10 +1,15 @@
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { BRIDGE_REMOTE_METHODS, validateRemoteParams } from '../../../../src/mms/bridge/remote'
-import { deviceAccountKey, deviceUsageLimits, deviceUsageOf, type DeviceUsageLimits } from '../../../../src/mms/bridge/remote/deviceUsageLimits'
+import { deviceAccountKey, deviceUsageLimits, deviceUsageOf, profileUsageLimits, type DeviceUsageLimits } from '../../../../src/mms/bridge/remote/deviceUsageLimits'
+import type { MmsProfileServices } from '../../../../src/mms/MmsProfileServices'
+import { LimitPoller } from '../../../../src/mms/usageHistory/limitPoller'
 import { claudeUsageAccount } from '../../../../src/mms/harness/vendors/claude/ClaudeSubscriptionProviderService'
 import { usageEmail } from '../../../../src/mms/harness/vendors/codex/managedRuntime'
 import { keepUsage } from '../../../../src/mms/protocol/usageReads'
-import { usageWatch } from '../../../../src/mms/protocol/usageWatch'
+import { USAGE_WATCH_EVERY_MS, usageWatch } from '../../../../src/mms/protocol/usageWatch'
 import { METHOD_ACCESS } from '../../../../src/shared/net/accessClasses'
 import type { ProviderUsage } from '../../../../src/shared/providerAuth'
 import type { LlmProviderOption } from '../../../../src/shared/settings'
@@ -124,12 +129,18 @@ describe('usage.limits', () => {
     const failed = { id: 'c', label: 'c@example.com', windows: [], problem: 'Sign-in expired' }
     expect(deviceUsageOf(slot, 'p', reading({ windows: [], accounts: [failed, { id: 'd', label: 'd', windows: [], pending: true }] }), NOW).state).toBe('reading')
     expect(deviceUsageOf(slot, 'p', reading({ windows: [], accounts: [failed] }), NOW).state).toBe('read_failed')
+    // While a read of it runs, a failed reading is told as reading; numbers kept from before still show.
+    expect(deviceUsageOf(slot, 'p', reading({ status: 'error', windows: [] }), NOW, true)).toMatchObject({ state: 'reading', accounts: [] })
+    expect(deviceUsageOf(slot, 'p', reading({ windows: [], accounts: [failed] }), NOW, true)).toMatchObject({ state: 'reading', accounts: [] })
+    expect(deviceUsageOf(slot, 'p', reading(), NOW, true).state).toBe('shown')
+    expect(deviceUsageOf(slot, 'p', reading({ status: 'unavailable', windows: [] }), NOW, true).state).toBe('no_info')
     // A window whose reset passed is full again, as the Usage page counts it.
     expect(deviceUsageOf(slot, 'p', reading({ windows: [{ id: 'five_hour', label: '5-hour', remainingPercent: 3, resetsAt: iso(-1) }] }), NOW).accounts[0]!.limits[0]!.left).toBe(100)
   })
 
-  it('keeps each listed provider read through the shared watch, except one read only on request or signed out', async () => {
+  it('keeps each listed provider read through the shared watch, and asks for a read of one read only on request', async () => {
     const watch = vi.fn(() => true)
+    const readOnRequest = vi.fn(() => true)
     const listing = [{ id: 'openai-codex', instanceId: 'codex', label: 'Codex', models: [] }] as unknown as LlmProviderOption[]
     const told = await deviceUsageLimits({
       slots: () => [
@@ -138,23 +149,85 @@ describe('usage.limits', () => {
         // A locked entry runs bots only and is not in the listing: its own kind still names it.
         { id: 'codex:bots', label: 'Codex for bots', kind: 'openai-codex' },
         { id: 'agy', label: 'Antigravity', onRequestOnly: true },
+        { id: 'agy-2', label: 'Antigravity 2', onRequestOnly: true, signedOut: true },
         { id: 'gone', label: 'Gone', signedOut: true }
       ],
       listing: () => listing,
-      cached: (id) => (id === 'codex' ? reading({ id: 'codex', signedInAs: { email: 'dev@example.com' } }) : undefined),
+      cached: (id) => (id === 'codex' ? reading({ id: 'codex', signedInAs: { email: 'dev@example.com' } }) : id === 'agy' ? reading({ id: 'agy', status: 'error', windows: [] }) : undefined),
       watch,
+      readOnRequest,
       clock: () => NOW
     })
     expect(watch.mock.calls.map(([id]) => id)).toEqual(['claude-subscription', 'codex', 'codex:bots'])
+    expect(readOnRequest.mock.calls.map(([id]) => id)).toEqual(['agy'])
     expect(told.version).toBe(1)
     expect(told.now).toBe(iso(0))
     expect(told.providers.map((provider) => [provider.id, provider.provider, provider.state])).toEqual([
       ['claude-subscription', 'claude-subscription', 'reading'],
       ['codex', 'openai-codex', 'shown'],
       ['codex:bots', 'openai-codex', 'reading'],
+      // Its last read failed and a new one runs.
       ['agy', 'agy', 'reading'],
+      ['agy-2', 'agy-2', 'signed_out'],
       ['gone', 'gone', 'signed_out']
     ])
+  })
+
+  it('reads a provider read only on request when another device asks: one read at a time, at most one per interval, never in the background', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(NOW)
+    const dir = mkdtempSync(join(tmpdir(), 'usage-on-request-'))
+    try {
+      // A synthetic profile with only Antigravity on its Usage page; its read (the gateway's) is scripted.
+      let answer!: (usage: ProviderUsage) => void
+      const usageFor = vi.fn(() => new Promise<ProviderUsage>((resolve) => { answer = resolve }))
+      const slot = { id: 'antigravity', label: 'Antigravity', onRequestOnly: true as const, kind: 'antigravity' }
+      const mms = {
+        getProfileHomeDir: () => dir,
+        providerInstances: { isDisabled: () => false },
+        claudeSubscription: { configured: () => false },
+        providerAccess: { usageSlots: () => [] },
+        harness: { instances: { usageSlots: () => [slot], usageFor }, listedLlmProviders: () => [] }
+      } as unknown as MmsProfileServices
+      const ask = async () => (await profileUsageLimits(mms)).providers[0]!
+      const settle = () => new Promise((resolve) => setTimeout(resolve, 0))
+      const agy = (windows: ProviderUsage['windows'], status: ProviderUsage['status'] = 'available'): ProviderUsage => ({ id: 'antigravity', label: 'Antigravity', status, windows })
+      const weekly = [{ id: 'gemini-models:7d', label: 'Gemini weekly', remainingPercent: 96 }]
+
+      // No reading yet: the ask starts one read, and asks meanwhile share it.
+      expect((await ask()).state).toBe('reading')
+      expect((await ask()).state).toBe('reading')
+      expect(usageFor).toHaveBeenCalledTimes(1)
+      answer(agy(weekly))
+      await settle()
+      expect(await ask()).toMatchObject({ state: 'shown', accounts: [{ limits: [{ id: 'gemini-models:7d', left: 96 }] }] })
+      expect(usageFor).toHaveBeenCalledTimes(1)
+
+      // The background limit reads and the watch's own rounds never read it.
+      await new LimitPoller(mms).tick()
+      await usageWatch(mms).tick()
+      expect(usageFor).toHaveBeenCalledTimes(1)
+
+      // Once the interval has passed, an ask reads it again; the numbers from before show meanwhile.
+      vi.setSystemTime(NOW + USAGE_WATCH_EVERY_MS)
+      expect((await ask()).state).toBe('shown')
+      expect(usageFor).toHaveBeenCalledTimes(2)
+      answer(agy([], 'error'))
+      await settle()
+      expect((await ask()).state).toBe('read_failed')
+      expect(usageFor).toHaveBeenCalledTimes(2)
+
+      // A failed reading is read again on the next ask after the interval, told as reading until the new one lands.
+      vi.setSystemTime(NOW + 2 * USAGE_WATCH_EVERY_MS)
+      expect((await ask()).state).toBe('reading')
+      expect(usageFor).toHaveBeenCalledTimes(3)
+      answer(agy(weekly))
+      await settle()
+      expect((await ask()).state).toBe('shown')
+    } finally {
+      vi.useRealTimers()
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 
   it('answers a device with the read grant from the readings kept here, and refuses one without it', async () => {

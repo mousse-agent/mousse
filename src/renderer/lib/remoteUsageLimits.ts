@@ -99,6 +99,11 @@ export function parseRemoteUsageLimits(value: unknown, computer: { id: string; n
   return { id: computer.id, name: computer.name, providers }
 }
 
+/** Whether the other computer is reading one of its providers now (`reading`): its numbers follow within seconds. */
+export function remoteUsageReading(value: unknown): boolean {
+  return isRecord(value) && list(value.providers, MAX_PROVIDERS).some((row) => isRecord(row) && row.state === 'reading')
+}
+
 /** Codes that mean the other computer's Mousse is older than this read. */
 const OUTDATED_CODES = new Set(['computer_outdated', 'computer_needs_update', 'method_not_found', 'method_not_available', 'unknown_method', 'upgrade_required'])
 const OFFLINE_CODES = new Set(['peer_offline', 'computer_offline', 'route_unreachable', 'deadline_exceeded'])

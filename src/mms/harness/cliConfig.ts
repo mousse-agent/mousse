@@ -194,24 +194,32 @@ export function cliFingerprint(launch: CliLaunch | undefined): string | undefine
   }
 }
 
+/** How long a `--version` check that failed or gave no version is kept before it is run again. */
+export const CLI_VERSION_RETRY_MS = 30_000
+
 /**
  * `<binary> --version` run the way the CLI launches (a resolved shim runs its target), cached per
- * program file (`cliFingerprint`).
+ * program file (`cliFingerprint`). A version is kept until the file changes; a check that failed or
+ * gave no version (a busy computer can time it out) is run again once `CLI_VERSION_RETRY_MS` passed.
  */
 export class CliVersionCache {
-  private readonly cache = new Map<string, Promise<string | undefined>>()
-  constructor(private readonly run: VersionRunner = runVersion) {}
+  private readonly cache = new Map<string, { version: Promise<string | undefined>; failedAt?: number }>()
+  constructor(private readonly run: VersionRunner = runVersion, private readonly clock: () => number = Date.now) {}
 
   version(launch: CliLaunch | undefined, env: NodeJS.ProcessEnv): Promise<string | undefined> {
     if (!launch) return Promise.resolve(undefined)
     const key = cliFingerprint(launch)
     if (key === undefined) return Promise.resolve(undefined)
-    let pending = this.cache.get(key)
-    if (!pending) {
-      pending = this.run(launch, env).then(parseCliVersion, () => undefined)
-      this.cache.set(key, pending)
+    const kept = this.cache.get(key)
+    if (kept && (kept.failedAt === undefined || this.clock() - kept.failedAt < CLI_VERSION_RETRY_MS)) return kept.version
+    const entry: { version: Promise<string | undefined>; failedAt?: number } = {
+      version: this.run(launch, env).then(parseCliVersion, () => undefined).then((version) => {
+        if (version === undefined) entry.failedAt = this.clock()
+        return version
+      })
     }
-    return pending
+    this.cache.set(key, entry)
+    return entry.version
   }
 }
 

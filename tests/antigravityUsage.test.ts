@@ -10,7 +10,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AntigravityProviderService } from '../src/mms/harness/acp/presets/antigravity/AntigravityProviderService'
 import { AgyUsageTurnError, agyUsageRefusal, parseAgyUsage, runAgy, type AgyRunner } from '../src/mms/harness/acp/presets/antigravity/usage'
 import { antigravityDriver } from '../src/mms/harness/drivers/antigravity'
-import { CliVersionCache } from '../src/mms/harness/cliConfig'
+import { CLI_VERSION_RETRY_MS, CliVersionCache } from '../src/mms/harness/cliConfig'
 import type { DriverContext } from '../src/mms/harness/driver'
 import { UserQuestionService } from '../src/mms/orchestrator/UserQuestionService'
 
@@ -99,7 +99,7 @@ describe('which agy versions are asked', () => {
 })
 
 describe('the read Mousse runs', () => {
-  function setup(options: { version?: string; legacy?: boolean; reply?: string } = {}) {
+  function setup(options: { version?: string; legacy?: boolean; reply?: string; versions?: CliVersionCache } = {}) {
     const home = newHome()
     const own = join(home, 'own')
     mkdirSync(own, { recursive: true })
@@ -110,7 +110,7 @@ describe('the read Mousse runs', () => {
     writeFileSync(join(own, process.platform === 'win32' ? 'localharness_external.exe' : 'localharness_external'), 'helper')
     let reply = options.reply ?? RECORDED
     const run = vi.fn<AgyRunner>(async () => reply)
-    const service = new AntigravityProviderService(home, home, new UserQuestionService(), new CliVersionCache(async () => options.version ?? '1.5.13'), {
+    const service = new AntigravityProviderService(home, home, new UserQuestionService(), options.versions ?? new CliVersionCache(async () => options.version ?? '1.5.13'), {
       ...(options.legacy ? { launch: () => ({ binaryPath: legacyAgent }) } : {}),
       findUserAgy: () => agy,
       runAgy: run
@@ -171,6 +171,22 @@ describe('the read Mousse runs', () => {
 
   it('is read only when asked, never by the background limit reads', () => {
     expect(setup().runtime.usageOnRequest).toBe(true)
+  })
+
+  it('reads the limits once `agy --version` answers again after a check that timed out, without a restart', async () => {
+    let now = 1_000_000
+    let versionAnswers = false
+    const versions = new CliVersionCache(async () => {
+      if (!versionAnswers) throw new Error('version check timed out')
+      return 'agy 1.5.32'
+    }, () => now)
+    const { runtime, run } = setup({ versions })
+    await expect(runtime.usage!(signal())).rejects.toThrow(/could not read the Antigravity version/)
+    expect(run).not.toHaveBeenCalled()
+    versionAnswers = true
+    now += CLI_VERSION_RETRY_MS
+    expect(await runtime.usage!(signal())).toMatchObject({ status: 'available', windows: expect.arrayContaining([expect.objectContaining({ id: 'gemini-models:5h' })]) })
+    expect(run).toHaveBeenCalledTimes(1)
   })
 
   it('never asks an agy older than 1.1.11, where /usage would run a turn', async () => {

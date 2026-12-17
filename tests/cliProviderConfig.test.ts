@@ -12,6 +12,7 @@ import type { CodexLaunch, CodexProcess } from '../src/mms/harness/vendors/codex
 import { CodexProviderService } from '../src/mms/harness/vendors/codex/CodexProviderService'
 import {
   claudeExtraArgs,
+  CLI_VERSION_RETRY_MS,
   CliVersionCache,
   parseCliConfigPatch,
   parseCliVersion,
@@ -119,6 +120,33 @@ describe('CLI provider config validation', () => {
       throw new Error('timed out')
     })
     expect(await failing.version(binary, {})).toBeUndefined()
+  })
+
+  it('runs a `--version` check that failed or gave no version again once the retry wait passed, and keeps a version it got', async () => {
+    const binary = directLaunch(executable(join(tempHome(), 'tool')))
+    // Each row: how the first check ends. The second check answers.
+    const firstChecks: Array<[string, () => Promise<string>]> = [
+      ['timed out', async () => { throw new Error('version check timed out') }],
+      ['printed no version', async () => 'starting up…']
+    ]
+    for (const [, first] of firstChecks) {
+      let now = 1_000_000
+      const run = vi.fn(first)
+      const cache = new CliVersionCache(run, () => now)
+      expect(await cache.version(binary, {})).toBeUndefined()
+      // Within the wait, the failure stands and nothing is started.
+      now += CLI_VERSION_RETRY_MS - 1
+      expect(await cache.version(binary, {})).toBeUndefined()
+      expect(run).toHaveBeenCalledTimes(1)
+      run.mockImplementation(async () => 'agy 1.5.32')
+      now += 1
+      expect(await cache.version(binary, {})).toBe('1.5.32')
+      expect(run).toHaveBeenCalledTimes(2)
+      // A version it got is kept for good.
+      now += 10 * CLI_VERSION_RETRY_MS
+      expect(await cache.version(binary, {})).toBe('1.5.32')
+      expect(run).toHaveBeenCalledTimes(2)
+    }
   })
 })
 

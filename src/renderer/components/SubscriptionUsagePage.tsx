@@ -8,7 +8,7 @@ import { paceRemaining } from '../lib/usagePace'
 import { accountTrendProviders, type LimitTrend, type LimitTrendRange } from '../../shared/limitTrends'
 import { LimitTrendsReplyError, parseLimitTrends } from '../lib/limitTrends'
 import { machineStatusLabel } from '../lib/storageUsage'
-import { parseRemoteUsageLimits, remoteUsageFailure } from '../lib/remoteUsageLimits'
+import { parseRemoteUsageLimits, remoteUsageFailure, remoteUsageReading } from '../lib/remoteUsageLimits'
 import { AlertTriangle, ExternalLink, RefreshCw } from '../lib/icons'
 import { useComputers } from '../lib/computers'
 import {
@@ -45,6 +45,9 @@ import '../styles/usage.css'
 
 /** How often an open Usage page reads the limits again. */
 export const USAGE_REFRESH_MS = 5 * 60_000
+/** While another computer is reading a provider's limits, it is asked again this soon, at most this many times in a row. */
+export const REMOTE_READING_RECHECK_MS = 10_000
+const REMOTE_READING_RECHECKS = 6
 
 /**
  * One limit window: its label and the share left on one line, a bar filled to what is left (it drains
@@ -514,6 +517,7 @@ export function SubscriptionUsagePage({ onClose }: { onClose: () => void }) {
   const [remoteReads, setRemoteReads] = useState<Readonly<Record<string, ComputerUsage>>>({})
   const [remoteStatus, setRemoteStatus] = useState<Readonly<Record<string, RemoteUsageStatus>>>({})
   const [remoteTick, setRemoteTick] = useState(0)
+  const remoteRechecks = useRef(new Map<string, number>())
   useEffect(() => {
     if (!remoteKey) return
     const timer = setInterval(() => setRemoteTick((tick) => tick + 1), USAGE_REFRESH_MS)
@@ -522,6 +526,7 @@ export function SubscriptionUsagePage({ onClose }: { onClose: () => void }) {
   useEffect(() => {
     if (!remoteKey) return
     let current = true
+    let recheck: ReturnType<typeof setTimeout> | undefined
     const targets = remoteKey.split('\u0001').map((row) => { const [id, name] = row.split('\u0000'); return { id: id!, name: name! } })
     setRemoteStatus((shown) => Object.fromEntries(targets.map((target) => [target.id, { ...shown[target.id], loading: true }])))
     for (const target of targets) {
@@ -532,13 +537,20 @@ export function SubscriptionUsagePage({ onClose }: { onClose: () => void }) {
           if (!current) return
           setRemoteReads((shown) => ({ ...shown, [target.id]: reading }))
           setRemoteStatus((shown) => ({ ...shown, [target.id]: {} }))
+          // A provider being read there now (one read only when asked): ask again shortly instead of at the next refresh.
+          const rechecks = remoteRechecks.current.get(target.id) ?? 0
+          if (!remoteUsageReading(reply)) remoteRechecks.current.delete(target.id)
+          else if (rechecks < REMOTE_READING_RECHECKS) {
+            remoteRechecks.current.set(target.id, rechecks + 1)
+            recheck ??= setTimeout(() => setRemoteTick((tick) => tick + 1), REMOTE_READING_RECHECK_MS)
+          }
         })
         .catch((error: unknown) => {
           if (!current) return
           setRemoteStatus((shown) => ({ ...shown, [target.id]: { failed: remoteUsageFailure(error, target.name) } }))
         })
     }
-    return () => { current = false }
+    return () => { current = false; clearTimeout(recheck) }
   }, [remoteKey, remoteTick])
   const shownTargets = new Set<string>(remoteTargets.map((other) => other.id))
   // A computer whose last read failed shows nothing from before: its line says why.

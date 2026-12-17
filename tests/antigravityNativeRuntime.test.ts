@@ -12,7 +12,7 @@ import { AntigravityProviderService } from '../src/mms/harness/acp/presets/antig
 import { antigravityConnectionFactory, NO_BROWSER_SSH_CONNECTION, readAgyAcpFlags } from '../src/mms/harness/acp/presets/antigravity'
 import { antigravityDriver } from '../src/mms/harness/drivers/antigravity'
 import { NATIVE_AGENT_NAME } from '../src/mms/harness/acp/presets/antigravity/nativeRelease'
-import { CliVersionCache } from '../src/mms/harness/cliConfig'
+import { CLI_VERSION_RETRY_MS, CliVersionCache } from '../src/mms/harness/cliConfig'
 import { LoginSession } from '../src/mms/providers/LoginSession'
 import type { ProviderLoginEvent } from '../src/shared/providerAuth'
 import type { DriverContext } from '../src/mms/harness/driver'
@@ -99,6 +99,8 @@ interface Setup {
   signedOut?: boolean
   /** Use the gateway's lookup handed in by the driver, as in production. */
   gatewayLookup?: boolean
+  /** The `--version` checks, in place of one that answers `userAgy`. */
+  versions?: CliVersionCache
 }
 
 function setup(options: Setup = {}) {
@@ -125,7 +127,7 @@ function setup(options: Setup = {}) {
   const agent = { signedOut: options.signedOut ?? false }
   const feed = { version: options.feed ?? '1.5.13' }
   const fetchFile = google(feed)
-  const versions = new CliVersionCache(async () => options.userAgy ?? '')
+  const versions = options.versions ?? new CliVersionCache(async () => options.userAgy ?? '')
   const service = new AntigravityProviderService(home, home, new UserQuestionService(), versions, {
     launch: () => launch, saveLaunch,
     connect: () => agentProcess(requests, agent) as never,
@@ -199,6 +201,28 @@ describe('which Antigravity runs', () => {
     expect(resolved).toBeDefined()
     connectOnce(service)
     expect(spawned.calls.at(-1)?.args[0] === 'acp').toBe(row.kind === 'native')
+  })
+
+  it('checks the user\'s agy version again after a check that failed, and then passes over one older than 1.5.0', async () => {
+    const first = setup()
+    await first.service.install()
+    let now = 1_000_000
+    let answer: string | undefined
+    const versions = new CliVersionCache(async () => {
+      if (!answer) throw new Error('version check timed out')
+      return answer
+    }, () => now)
+    const { service, paths } = setup({ userAgy: '1.4.2', versions, home: first.home })
+    const resolved = async () => {
+      ;(await service.cliConfig())
+      await flush()
+      return (await service.cliConfig()).resolvedBinaryPath
+    }
+    // Its version unknown, the user's agy runs.
+    expect(await resolved()).toBe(paths.userAgy)
+    answer = 'agy 1.4.2'
+    now += CLI_VERSION_RETRY_MS
+    expect(await resolved()).toBe(service.managedRuntime()?.path)
   })
 
   it('offers the feed\'s release for Mousse\'s own copy and the user\'s agy, never for a manual path', async () => {
