@@ -238,7 +238,8 @@
       "machine": "agibook",
       "branch": "reduce-core-memory",
       "paths": [
-        "src/mms/diagnostics",
+        "src/mms/bridge/remote/MmsListsSource.ts",
+        "src/mms/sourceControl/projectOrigin.ts",
         "src/renderer/App.tsx",
         "src/renderer/main.tsx",
         "src/renderer/lib/lazySurfaces.tsx",
@@ -247,7 +248,7 @@
         "tests/renderer/highlighterWarmup.test.ts"
       ],
       "claimedAt": "2026-12-17T11:28:39.870Z",
-      "expiresAt": "2026-12-17T13:33:48.187Z"
+      "expiresAt": "2026-12-17T13:34:15.485Z"
     },
     {
       "task": "relay-names-and-trust",
