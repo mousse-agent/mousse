@@ -4,6 +4,7 @@ import { defineConfig, externalizeDepsPlugin } from 'electron-vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import { asciiSourcePlugin } from './scripts/ascii-source.mjs'
+import { compactMainPlugin } from './scripts/compact-main.mjs'
 import { esmShimPlacementPlugin } from './scripts/esm-shim-placement.mjs'
 import { buildChangelog } from './scripts/changelog.mjs'
 
@@ -82,7 +83,7 @@ export default defineConfig({
         'highlight.js/lib/index.js': 'highlight.js'
       }
     },
-    plugins: [externalizeDepsPlugin(), esmShimPlacementPlugin()],
+    plugins: [externalizeDepsPlugin(), esmShimPlacementPlugin(), compactMainPlugin()],
     build: {
       rollupOptions: {
         plugins: [
