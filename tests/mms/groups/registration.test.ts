@@ -5,6 +5,7 @@ import { describe, it, expect, vi } from 'vitest'
 import { CHAT_CAPABILITY } from '../../../src/shared/chats'
 import { GroupService } from '../../../src/mms/groups/GroupService'
 import { registerGroupMethods } from '../../../src/mms/groups/registerMethods'
+import type { HostedGroups } from '../../../src/mms/groups/hosted/HostedGroups'
 import { MousseMainService } from '../../../src/mms/MousseMainService'
 import { ProviderAuthService } from '../../../src/mms/providers/ProviderAuthService'
 import {
@@ -118,4 +119,35 @@ describe('Groups local dispatch', () => {
       rmSync(root, { recursive: true, force: true })
     }
   }, 30000)
+})
+
+describe('Groups list with Plus Spaces', () => {
+  // A helper that serves Spaces and a profile with no hosted Groups yet.
+  const hosted = {
+    state: async () => ({ available: true, linked: false, recoveryScope: 's', displayName: 'Ana' }),
+    list: () => [],
+    owns: () => false
+  } as unknown as HostedGroups
+  const dispatch = (installed: boolean) => {
+    const domains = new DomainHandlerRegistry()
+    const start = vi.fn(() => undefined)
+    const check = vi.fn(() => installed)
+    const groups = new GroupService('one', '', vi.fn(), start, check)
+    registerGroupMethods(domains, async () => groups, async () => hosted)
+    return { list: () => domains.dispatch(context(), 'groups.list', {}), start, check }
+  }
+
+  it('lists hosted Groups with no alert when this app has no chat Group client', async () => {
+    const { list, start } = dispatch(false)
+    expect(await list()).toEqual({ groups: [] })
+    expect(start).not.toHaveBeenCalled()
+  })
+
+  it('marks the list when the installed chat Group client does not answer', async () => {
+    const { list, start, check } = dispatch(true)
+    expect(await list()).toEqual({ groups: [], chatUnavailable: true })
+    // The alert comes only after the app found its client installed and that client failed.
+    expect(check).toHaveBeenCalled()
+    expect(start).toHaveBeenCalled()
+  })
 })

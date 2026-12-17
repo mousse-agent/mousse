@@ -23,7 +23,8 @@ export function ownsHosted(hosted: HostedGroups, method: GroupMethod | HostedGro
 export async function hostedListMerge(
   hosted: HostedGroups,
   params: GroupCalls['groups.list'][0],
-  chat: () => Promise<GroupCalls['groups.list'][1]>
+  chat: () => Promise<GroupCalls['groups.list'][1]>,
+  chatInstalled: () => boolean = () => true
 ): Promise<GroupCalls['groups.list'][1]> {
   if (params.cursor !== undefined || !(await hosted.state()).available) return chat()
   let own: GroupCalls['groups.list'][1]['groups'] = []
@@ -32,6 +33,8 @@ export async function hostedListMerge(
   } catch {
     // An unreadable journal hides nothing the chat client shows.
   }
+  // No chat Group client in this app (the usual install): only hosted Groups exist, and nothing failed.
+  if (!chatInstalled()) return { groups: own }
   let page: GroupCalls['groups.list'][1]
   try {
     page = await chat()

@@ -66,7 +66,8 @@ export function registerGroupMethods(
         if (hosted && ownsHosted(hosted, method, params)) result = await hostedCall(hosted, method, params)
         else if (hosted && method === 'groups.list')
           result = await hostedListMerge(hosted, params as GroupCalls['groups.list'][0], () =>
-            groups.call('groups.list', params as GroupCalls['groups.list'][0], lifetime, connection?.clientType === 'gui')
+            groups.call('groups.list', params as GroupCalls['groups.list'][0], lifetime, connection?.clientType === 'gui'),
+            () => groups.clientInstalled()
           )
         else result = await groups.call(method, params, lifetime, connection?.clientType === 'gui')
         if (lifetime?.aborted) throw new DomainRpcError('unavailable', 'Connection closed')
