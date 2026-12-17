@@ -136,6 +136,9 @@ export async function runCli(argv: string[], repoRoot: string): Promise<void> {
         for (const task of tasks) {
           const record = await runModelTask(task, backend, server, { ...options.model, scratch })
           run.records.push(record)
+          // The app's browser, as its session replies name it.
+          const version = record.calls.map((call) => /"browserVersion":"([^"]+)"/.exec(call.text)?.[1]).find(Boolean)
+          if (version && !run.meta.browsers[`${backend} (app)`]) run.meta.browsers[`${backend} (app)`] = version
           process.stdout.write(`${backend} model ${task.id}: ${record.truthCheck.ok ? 'met' : 'not met'}, claimed ${record.claim.done ? 'done' : 'not done'}${record.falseDone ? ' FALSE DONE' : ''}${record.error ? ` (${record.error.slice(0, 160)})` : ''}\n`)
           save()
         }
