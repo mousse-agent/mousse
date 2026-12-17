@@ -9,6 +9,7 @@ import type {
   GroupSend,
   GroupsAdapter,
   GroupSummary,
+  GroupWatchEvent,
   HostedGroupCalls,
   HostedGroupMethod,
   HostedGroupsState
@@ -33,7 +34,10 @@ function conversation(
   const store = createStore(() => ({
     drafts: new Map<string, string>(),
     pending: new Map<string, Attempt>(),
-    revision: 0
+    revision: 0,
+    // Live updates of the open Group: `paused` after its watch ended for a reason other than lost access.
+    // `full`: the client already watches as many Groups as it can.
+    live: 'off' as 'off' | 'on' | 'paused' | 'full'
   }))
   function update(id: string, attempt?: Attempt) {
     const pending = new Map(store.getState().pending)
@@ -220,6 +224,74 @@ export function profileGroups(profile: string) {
     return result
   }
   const chat = conversation(call)
+  // Live updates (`groups.watch`), only when this profile's client advertised them. Without that, nothing changes.
+  let watchable = false
+  // The Group this window asked to watch; it stays set after its watch ended, until the window opens another Group.
+  let watching: string | null = null
+  // The channels its watch covers, once the watch answered. Another channel of the Group is read only when opened.
+  let covered: ReadonlySet<string> | null = null
+  const liveFor = (channelId?: string) => (covered && channelId && covered.has(channelId) ? 'on' : 'off')
+  const request = (method: 'groups.capabilities' | 'groups.watch' | 'groups.unwatch', input: unknown) =>
+    window.mousse.platformRequest.request<unknown>(method, input)
+  function unwatch() {
+    const groupId = watching
+    watching = null
+    covered = null
+    chat.store.setState({ live: 'off' })
+    if (groupId) void request('groups.unwatch', { groupId }).catch(() => {})
+  }
+  // Follows the Group the window shows. A refresh clears the view for a moment but keeps the target, so it keeps the watch.
+  function follow() {
+    if (!watchable || !current() || !ready || state().chat !== chat) return void (watching && unwatch())
+    const target = state().target?.groupId ?? null
+    if (target === watching) {
+      // Another channel of the watched Group: live only if the watch covers it.
+      const live = chat.store.getState().live
+      if (covered && (live === 'on' || live === 'off')) {
+        const next = liveFor(state().view?.channel.channelId)
+        if (next !== live) chat.store.setState({ live: next })
+      }
+      return
+    }
+    if (watching) unwatch()
+    const view = state().view
+    if (!target || view?.group.groupId !== target) return
+    watching = target
+    const open = view.channel.channelId
+    const channelIds = [open, ...view.group.channels.map((c) => c.channelId).filter((id) => id !== open)].slice(0, 8)
+    const token = generation
+    request('groups.watch', { groupId: target, channelIds }).then(
+      (reply) => {
+        if (token !== generation || watching !== target) return
+        const channels = (reply as { channels?: { channelId: string }[] } | null)?.channels
+        covered = new Set(Array.isArray(channels) ? channels.map((c) => c.channelId) : [])
+        const shown = state().view
+        chat.store.setState({ live: liveFor(shown?.group.groupId === target ? shown.channel.channelId : undefined) })
+        // Messages that arrived between the first read and the watch's start are read now, after the shown head.
+        if (shown?.group.groupId === target && covered.has(shown.channel.channelId)) chat.invalidate()
+      },
+      (error: unknown) => {
+        if (token === generation && watching === target)
+          chat.store.setState({ live: (error as { code?: string } | null)?.code === 'limit' ? 'full' : 'off' })
+      }
+    )
+  }
+  function changed(event: GroupWatchEvent) {
+    if (!current() || !watchable || state().chat !== chat || event.groupId !== watching) return
+    const view = state().view
+    if (event.reason === 'message') {
+      if (view?.group.groupId === event.groupId && view.channel.channelId === event.channelId) chat.invalidate()
+    } else if (event.reason === 'revision') void state().refresh()
+    else if (event.error === 'unwatched') chat.store.setState({ live: 'off' })
+    else if (event.error === 'access_denied') {
+      // Removed from the Group: close it the way a denied read does.
+      chat.store.setState({ live: 'off' })
+      const group = state().groups.find((g) => g.groupId === event.groupId)
+      if (group) chat.forgetDrafts(group)
+      if (state().target?.groupId === event.groupId) state().leave()
+      void state().refresh()
+    } else chat.store.setState({ live: 'paused' })
+  }
   const port: ChatPort = {
     chat,
     online: () => current() && ready,
@@ -272,7 +344,9 @@ export function profileGroups(profile: string) {
       attachCreation(hosted)
       const advertised = await call('groups.capabilities', {}).catch(() => undefined)
       if (token !== generation || !current() || state().connected) return
-      attachCapabilities(Array.isArray(advertised?.capabilities) ? advertised.capabilities : [])
+      const listed: string[] = Array.isArray(advertised?.capabilities) ? advertised.capabilities : []
+      attachCapabilities(listed)
+      watchable = listed.includes('groups.watch')
       first = page
       await state().connect(profile, port)
     } catch {
@@ -312,6 +386,8 @@ export function profileGroups(profile: string) {
     first = undefined
     probing = false
     ready = up
+    // The service or its client restarted: watch again once the Group shows.
+    if (watching) unwatch()
     chat.interrupt()
     if (notify) notify()
     else if (up && requested) void discover()
@@ -324,6 +400,8 @@ export function profileGroups(profile: string) {
     }),
     app?.onServiceConnectionChanged?.((s) => connection(s === 'ready')),
     app?.onWindowReconnected?.(() => connection(true)),
+    chats?.onGroupWatch?.(changed),
+    useGroupsStore.subscribe(follow),
     chats?.onGroupsChanged?.((change) => {
       if (!current() || change.profileId !== profile || !notify) return
       if (change.reason === 'send') chat.invalidate()
@@ -331,14 +409,18 @@ export function profileGroups(profile: string) {
         const wasReady = ready
         connection(false)
         ready = wasReady
+        // Only the client restarted: with live updates, read the Groups again now that the service is up, and watch again.
+        // Without live updates this stays as before: the view waits for Refresh Groups.
+        if (wasReady && watchable && notify) notify()
       }
     })
   ]
   return {
     discover,
     dispose() {
-      live = false
       off.forEach((stop) => stop?.())
+      unwatch()
+      live = false
       if (state().chat === chat) void state().connect(profile, null)
     }
   }
