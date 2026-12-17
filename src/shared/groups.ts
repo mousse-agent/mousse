@@ -65,7 +65,7 @@ export type GroupCalls = {
   'groups.channels.info': [Channel, ChannelInfo]
   'groups.open': [Channel & { after?: string }, GroupPage]
   'groups.send': [GroupSend, GroupReceipt]
-}
+} & GroupEditCalls
 export type GroupMethod = keyof GroupCalls
 export const GROUP_CHAT_METHODS = [
   'groups.list',
@@ -89,6 +89,52 @@ export type InviteRequest = Group &
     | { action: 'invite.issue'; purpose: 'member'; expires: number }
     | { action: 'invite.revoke'; inviteId: string }
   )
+/** A join request waiting for an admin. `comparison` is shown to both sides to compare. */
+export type PendingRequest = { requestId: string; displayName: string; comparison: string; expires: number }
+export type ChildJoinResult =
+  | { operationId: string; state: 'pending'; comparison: string; expires: number }
+  | { operationId: string; state: 'joined'; groupId: string; memberId: string; channelId?: string }
+  | { operationId: string; state: 'failed'; errorCode: 'closed' }
+  | { operationId: string; state: 'cancelled' }
+export type ChildJoinPreview = { kind: 'standalone'; host: string; fingerprint: string; expires: number }
+export type ChannelEditInput = ChannelEdit
+export type PermissionsInput = Edit & Pick<GroupSummary, 'membersCanAddChannels' | 'membersCanInvite'>
+export type PendingDecision = Edit & { requestId: string; approve: boolean }
+/**
+ * The chat Group client's version 2 operations (mousse-spaces stdio IPC). Every edit carries an `opId` the
+ * client journals; a lost reply is read back with `groups.commands.status`, never replayed blindly.
+ */
+export type GroupEditCalls = {
+  'groups.invite': [InviteRequest, InviteResult]
+  'groups.pending.list': [Group & { cursor?: string }, Group & { requests: PendingRequest[]; next?: string }]
+  'groups.pending.decide': [PendingDecision, Revision]
+  'groups.commands.status': [Group & Operation, Operation & { state: 'committed'; result: InviteResult | SavedChannel }]
+  'groups.channels.create': [ChannelEdit, SavedChannel]
+  'groups.channels.update': [ChannelEdit & Channel, SavedChannel]
+  'groups.history': [Channel & { before: string }, GroupPage]
+  'groups.permissions': [PermissionsInput, Revision]
+  'groups.join.preview': [{ locator: string }, ChildJoinPreview]
+  'groups.join': [{ operationId: string; locator: string; displayName: string }, ChildJoinResult]
+  'groups.join.status': [{ operationId: string }, ChildJoinResult]
+  'groups.join.cancel': [{ operationId: string }, ChildJoinResult]
+}
+export const GROUP_EDIT_METHODS = [
+  'groups.invite',
+  'groups.pending.list',
+  'groups.pending.decide',
+  'groups.commands.status',
+  'groups.channels.create',
+  'groups.channels.update',
+  'groups.history',
+  'groups.permissions',
+  'groups.join.preview',
+  'groups.join',
+  'groups.join.status',
+  'groups.join.cancel'
+] as const satisfies readonly (keyof GroupEditCalls)[]
+/** What the profile's chat Group client advertised: only these methods may be offered in the UI. */
+export type GroupCapabilities = { capabilities: GroupMethod[] }
+
 export type MemberInvite = Group & {
   inviteId: string
   purpose: 'member'
