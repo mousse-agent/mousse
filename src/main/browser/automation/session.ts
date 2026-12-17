@@ -1251,8 +1251,9 @@ export class AttachedPageSession {
         this.refs.invalidateTab(state.publicId)
       }
       if (request.action.type === 'drag') await new Promise((resolve) => setTimeout(resolve, 100))
-      // A fill is read back once, as the field shows it: never typed again (the text may already be in).
-      const filled = request.action.type === 'fill' && target && !('from' in target) && !target.secret
+      // A fill is read back once, as the field shows it: never typed again (the text may already be in). A saved
+      // password's fill is never read back: its message would quote the password to the agent, whatever the field says it is.
+      const filled = request.action.type === 'fill' && !('secret' in request.action) && target && !('from' in target) && !target.secret
         ? fillReadBack(request.action.text, await readFilledText(this.requireCdp(tab), target.cdpSessionId, target.objectId, abort.signal))
         : undefined
       const observation = await this.observe({ tabId: state.publicId })

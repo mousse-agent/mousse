@@ -148,4 +148,12 @@ describe.skipIf(!chrome.ok)("an agent fills a form in Mousse's own Chrome", () =
     expect(filled.result?.outcome).toBe('unverified')
     expect(JSON.stringify(filled.result)).not.toMatch(/hunt|"4"|length/)
   }, 60_000)
+
+  it("never quotes a saved password back, even when its field tells the page's scripts it shows other text", async () => {
+    expect((await act({ type: 'navigate', url: `${origin}/password-faked-type.html` })).ok).toBe(true)
+    const filled = await act({ type: 'fill', target: ref('Site password'), text: 'hunter2', secret: 'SITE_PASSWORD', signInOrigin: origin })
+    expect(filled.ok, JSON.stringify(filled.error)).toBe(true)
+    expect(filled.result?.outcome).toBe('unverified')
+    expect(JSON.stringify(filled.result)).not.toMatch(/hunter|unter2/)
+  }, 60_000)
 })

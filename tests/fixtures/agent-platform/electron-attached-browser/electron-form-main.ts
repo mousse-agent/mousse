@@ -1,8 +1,8 @@
 import { app, BrowserWindow } from 'electron'
 import { runWithoutGpu } from '../../electronWithoutGpu.mjs'
 import { createServer, type AddressInfo } from 'node:http'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { basename, dirname, join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { ElectronAttachedBrowserBackend } from '../../../../src/main/browser/automation/backend'
 import { TrustedGuestRegistry } from '../../../../src/main/browser/automation/registry'
@@ -10,6 +10,7 @@ import { wrapElectronWebContents } from '../../../../src/main/browser/automation
 import { createLoopbackAttachedPolicy } from '../../../../src/main/browser/automation/policy'
 import { attachedUploadPort } from '../../../../src/main/browser/automation/uploads'
 import { profileBrowserPartition } from '../../../../src/main/browser/browserPolicy'
+import { botBrowserPartition } from '../../../../src/shared/browser/botTabs'
 import { createFilesystemArtifactPort } from '../../../../src/mms/browser/defaultPorts'
 import { TabActivity } from '../../../../src/main/browser/automation/tabActivity'
 import { attachGuestShortcuts, setGuestShortcuts } from '../../../../src/main/menu/guestShortcutForward'
@@ -39,10 +40,12 @@ setTimeout(() => {
   app.exit(1)
 }, 90_000).unref()
 
-const profileId = 'prof_attached'
+// The tab is a bot's own (its partition and home thread): a saved password is typed only there.
+const profileId = '0f3c7a52-6a1e-4c8e-9a51-2d7f0b3e9c11'
 const profileEpoch = 'epoch_1'
 const uiTabId = 'uitab_form'
-const threadId = 'thread_form'
+const threadId = '7b2d9e41-3c5a-4f60-8e12-a9c4d6f0b8e3'
+const botPartition = botBrowserPartition(profileId, threadId)!
 
 function request(method: BrowserWorkerRequest['method'], params: Record<string, unknown>): BrowserWorkerRequest {
   return { version: 1, id: 'id_' + randomUUID(), profileId, method, params }
@@ -52,7 +55,9 @@ async function startSite(): Promise<{ origin: string; close: () => Promise<void>
   const server = createServer((req, res) => {
     res.statusCode = 200
     res.setHeader('content-type', 'text/html; charset=utf-8')
-    res.end(readFileSync(pageHtml!))
+    // The form, or another page beside it in its folder (`/password-faked-type.html`).
+    const other = join(dirname(pageHtml!), basename(new URL(req.url ?? '/', 'http://127.0.0.1').pathname))
+    res.end(readFileSync(/\.html$/.test(other) && existsSync(other) ? other : pageHtml!))
     void req
   })
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
@@ -70,7 +75,7 @@ async function main(): Promise<void> {
   mkdirSync(artifactRoot!, { recursive: true })
   const site = await startSite()
   await app.whenReady()
-  const partition = profileBrowserPartition(profileId)
+  const partition = botPartition
   const registry = new TrustedGuestRegistry({
     expectedPartition: profileBrowserPartition,
     ownerBinding: ({ profileId: boundProfile, profileEpoch: boundEpoch, uiTabId: boundTab }) =>
@@ -111,7 +116,8 @@ async function main(): Promise<void> {
         profileId,
         profileEpoch,
         uiTabId,
-        thread: { kind: 'thread', threadId }
+        thread: { kind: 'thread', threadId },
+        botPartition
       })
       guest.once('did-finish-load', () => resolve(guest))
       guest.once('did-fail-load', (_event, code, description, url, mainFrame) => {
@@ -180,6 +186,24 @@ async function main(): Promise<void> {
   guest.sendInputEvent({ type: 'keyUp', keyCode: 'K', modifiers: [process.platform === 'darwin' ? 'meta' : 'control'] })
   await new Promise((resolve) => setTimeout(resolve, 300))
   evidence.personCommands = [...commands]
+
+  // A saved password on a page that tells its own scripts the password box is a plain field showing other text: the
+  // fill's result never quotes the password.
+  const toFaked = await observe()
+  const moved = await backend.call(request('act', {
+    requestId: 'req_' + randomUUID(), sessionId: session.id, tabId: toFaked.tabId, generation: toFaked.generation,
+    observationId: toFaked.observationId, controlLeaseId: session.controlLeaseId, timeoutMs: 10_000,
+    action: { type: 'navigate', url: `${site.origin}/password-faked-type.html` }
+  }))
+  if (!moved.ok) throw new Error('navigate failed: ' + moved.error?.message)
+  const faked = await observe()
+  const field = faked.elements.find((entry) => entry.role === 'textbox' && (entry.name ?? '').includes('Site password'))
+  const secretFill = await backend.call(request('act', {
+    requestId: 'req_' + randomUUID(), sessionId: session.id, tabId: faked.tabId, generation: faked.generation,
+    observationId: faked.observationId, controlLeaseId: session.controlLeaseId, timeoutMs: 10_000,
+    action: { type: 'fill', target: { kind: 'ref', ref: field?.ref ?? 'el_missing' }, text: 'hunter2', secret: 'SITE_PASSWORD', signInOrigin: site.origin }
+  }))
+  evidence.secretFill = { ok: secretFill.ok, result: JSON.stringify(secretFill.ok ? secretFill.result : secretFill.error) }
 
   writeFileSync(evidencePath!, JSON.stringify(evidence, null, 2))
   await backend.call(request('session.close', { sessionId: session.id }))

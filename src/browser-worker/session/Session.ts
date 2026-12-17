@@ -1394,8 +1394,9 @@ export class ManagedSession {
         // The cursor ends where the drag dropped.
         if (this.cursor && target && 'from' in target) this.cursor = { ...this.cursor, x: target.to.point.x, y: target.to.point.y, at: this.clock().getTime() }
       }
-      // A fill is read back once, as the field shows it: never typed again (the text may already be in).
-      const filled = request.action.type === 'fill' && target && !('from' in target) && !target.secret
+      // A fill is read back once, as the field shows it: never typed again (the text may already be in). A saved
+      // password's fill is never read back: its message would quote the password to the agent, whatever the field says it is.
+      const filled = request.action.type === 'fill' && !('secret' in request.action) && target && !('from' in target) && !target.secret
         ? fillReadBack(request.action.text, await readFilledText(this.requireChrome().cdp, target.cdpSessionId, target.objectId, abort.signal))
         : undefined
       const observation = await this.observe({ tabId: tab.publicId })

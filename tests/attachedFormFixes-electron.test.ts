@@ -18,7 +18,7 @@ import { makeAttachedTempRoot, removeOwnedTempRoot } from './fixtures/agent-plat
 
 interface FormState { name: string; phone: string; notes: string; bio: string; submittedVia: string; combos: string[] }
 interface Step { error: { code?: string; message?: string } | null; outcome: string | null; message: string | null; state: FormState }
-type Evidence = { passed?: boolean; error?: string; agentCommands?: unknown[]; personCommands?: unknown[] } & Partial<Record<string, Step>>
+type Evidence = { passed?: boolean; error?: string; agentCommands?: unknown[]; personCommands?: unknown[]; secretFill?: { ok: boolean; result: string } } & Partial<Record<string, Step>>
 
 let evidence: Evidence = {}
 let root = ''
@@ -129,6 +129,12 @@ describe("an agent fills a form in the sidebar's browser", () => {
     expect(step('agentCtrlK').state.combos).toContain(`${mod}+k in #name`)
     expect(evidence.agentCommands).toEqual([])
     expect(evidence.personCommands).toEqual([{ id: 'palette.open', source: 'guest' }])
+  })
+
+  it("never quotes a saved password back, even when its field tells the page's scripts it shows other text", () => {
+    expect(evidence.secretFill?.ok, evidence.secretFill?.result).toBe(true)
+    expect(evidence.secretFill?.result).toContain('"outcome":"unverified"')
+    expect(evidence.secretFill?.result).not.toMatch(/hunter|unter2/)
   })
 
   it('reports what a masked field shows instead of failing the fill', () => {
