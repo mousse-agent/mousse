@@ -1,5 +1,5 @@
 import * as fs from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { groupMessageTooLong, isGroupMessageText, type GroupCalls, type GroupMethod } from '../../../shared/groups'
 
 /**
@@ -103,9 +103,19 @@ export interface BridgeFiles {
 }
 const nodeFiles: BridgeFiles = {
   readFile: (path) => fs.readFileSync(path, 'utf8'),
-  writeFile: (path, data) => fs.writeFileSync(path, data, { mode: 0o600 }),
+  writeFile: (path, data) => {
+    fs.mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
+    fs.writeFileSync(path, data, { mode: 0o600 })
+  },
   rename: (from, to) => fs.renameSync(from, to),
-  list: (dir) => fs.readdirSync(dir),
+  list: (dir) => {
+    try {
+      return fs.readdirSync(dir)
+    } catch (error) {
+      if (codeOf(error) === 'ENOENT') return []
+      throw error
+    }
+  },
   remove: (path) => fs.rmSync(path, { force: true })
 }
 
