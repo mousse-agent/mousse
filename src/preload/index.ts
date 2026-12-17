@@ -25,6 +25,7 @@ import type { LocalSttModelId, LocalSttModelStatus, ProviderTranscriptionRequest
 import type { WindowResizeEdge } from '../shared/windowResize'
 import { UPDATE_IPC, type UpdateChannel, type UpdateState } from '../shared/updates'
 import { WHATS_NEW_IPC, type WhatsNewState } from '../shared/changelog'
+import { LOCALSTAGING_IPC, type LocalstagingPanelState, type LocalstagingResult, type LocalstagingVerdict } from '../shared/localstaging'
 import { REMOTE_UPDATE_IPC, type RemoteUpdateToast } from '../shared/remoteUpdates'
 import { ipcResult } from '../shared/ipcFailure'
 import type {
@@ -2024,6 +2025,14 @@ const api = {
       ipcRenderer.on('netEngine:openInviteAsk', handler)
       return () => ipcRenderer.removeListener('netEngine:openInviteAsk', handler)
     }
+  },
+  /** The Localstaging checklist (src/main/localstaging/localstagingPanel.ts); `get` is null outside Mousse localstaging. */
+  localstaging: {
+    get: (): Promise<LocalstagingPanelState | null> => invoke(LOCALSTAGING_IPC.get),
+    mark: (pr: number, verdict: LocalstagingVerdict | null): Promise<LocalstagingResult> => invoke(LOCALSTAGING_IPC.mark, pr, verdict),
+    note: (pr: number, note: string): Promise<LocalstagingResult> => invoke(LOCALSTAGING_IPC.note, pr, note),
+    send: (pr: number, note: string): Promise<LocalstagingResult> => invoke(LOCALSTAGING_IPC.send, pr, note),
+    undoSend: (pr: number): Promise<LocalstagingResult> => invoke(LOCALSTAGING_IPC.undoSend, pr)
   },
   /** "What's new" after an update (src/main/changelog/whatsNew.ts): the versions to show once, then never again. */
   whatsNew: {

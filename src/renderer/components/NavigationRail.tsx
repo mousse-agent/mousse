@@ -8,6 +8,7 @@ import { useAppStore } from '../stores/appStore'
 import { useExtensionsStore } from '../stores/extensionsStore'
 import { Puzzle } from './extensions/extensionIcons'
 import { DownloadsIndicator } from './downloads/DownloadsIndicator'
+import { LocalstagingRailItem } from './localstaging/LocalstagingRailItem'
 import { ProfileSwitcher } from './profiles/ProfileSwitcher'
 import '../styles/navigation-rail.css'
 import '../styles/extensions.css'
@@ -82,6 +83,7 @@ export function NavigationRail({ onMouseEnter, onMouseLeave, onPointerDown }: {
       </button>
       {shortcut('automations', 'Automations', Automations)}
       {shortcut('extensions', 'Extensions', Puzzle)}
+      <LocalstagingRailItem />
       {/* Pinned to the bottom; the empty space above it is still rail, so hovering it peeks. */}
       <div className="navigation-rail-bottom">
         <DownloadsIndicator variant="rail" />
