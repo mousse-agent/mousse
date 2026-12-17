@@ -11,6 +11,36 @@ const MAX_NAME = 240
 const MAX_TEXT = 240
 const CHAR_BUDGET = 12_000
 const SECRET_TYPES = new Set(['password'])
+/** A field's value as the accessibility tree gives it for a password field: one mask character per character typed. */
+const MASKED_VALUE = /^[\u2022\u25cf\u2219*]+$/
+/** How far up from a node a password field it lies in is looked for (its text sits a few levels under the field). */
+const SECRET_DEPTH = 6
+/** Password fields remembered per connection and page session (`rememberedSecrets`). */
+const MAX_REMEMBERED_SECRETS = 2_000
+const MAX_REMEMBERED_SESSIONS = 256
+const rememberedSecretsBy = new WeakMap<CdpTransport, Map<string, Set<number>>>()
+
+/**
+ * The fields of a page session seen as password fields. A field stays one when the page turns it into a plain field (a
+ * "Show password" button): its value is still the password. Node ids are never reused in a renderer, so none is
+ * mistaken for another.
+ */
+function rememberedSecrets(cdp: CdpTransport, cdpSessionId: string): Set<number> {
+  let bySession = rememberedSecretsBy.get(cdp)
+  if (!bySession) rememberedSecretsBy.set(cdp, bySession = new Map())
+  // The page sessions read last are kept: one read again moves to the end.
+  const secrets = bySession.get(cdpSessionId) ?? new Set<number>()
+  bySession.delete(cdpSessionId)
+  bySession.set(cdpSessionId, secrets)
+  while (bySession.size > MAX_REMEMBERED_SESSIONS) bySession.delete(bySession.keys().next().value!)
+  return secrets
+}
+
+function remember(secrets: Set<number>, backendNodeId: number): void {
+  secrets.delete(backendNodeId)
+  secrets.add(backendNodeId)
+  while (secrets.size > MAX_REMEMBERED_SECRETS) secrets.delete(secrets.values().next().value!)
+}
 /** Controls kept without a layout box when the page gave no layout at all: dropping them would hide the form. */
 const INTERACTIVE_ROLES = new Set(['textbox', 'button', 'combobox', 'checkbox', 'radio', 'link', 'listbox', 'menuitem', 'tab', 'switch', 'searchbox', 'spinbutton', 'slider'])
 /** Controls a person types into: one may be a password field, which only its layout box (its input type) tells. */
@@ -52,6 +82,8 @@ interface LayoutBox {
   pointerEvents?: string
   tag?: string
   inputType?: string
+  /** Its `autocomplete` attribute: `current-password` or `new-password` names a password field whatever its type. */
+  autocomplete?: string
   hiddenAttr?: boolean
 }
 
@@ -99,8 +131,8 @@ function documentOrder(nodes: AxNode[], byId: Map<string, AxNode>, parents: Map<
   return ordered
 }
 
-/** The words under a node, in order, leaving out one subtree (the control being named). */
-function subtreeText(root: AxNode, byId: Map<string, AxNode>, skip: string, max: number): string {
+/** The words under a node, in order, leaving out one subtree (the control being named) and what password fields hold. */
+function subtreeText(root: AxNode, byId: Map<string, AxNode>, skip: string, max: number, secret: (node: AxNode) => boolean): string {
   const parts: string[] = []
   let length = 0
   let visited = 0
@@ -108,7 +140,7 @@ function subtreeText(root: AxNode, byId: Map<string, AxNode>, skip: string, max:
   while (stack.length && length < max && visited < 400) {
     const node = stack.pop()!
     visited += 1
-    if (node.nodeId === skip) continue
+    if (node.nodeId === skip || secret(node)) continue
     if (axString(node.role) === 'StaticText' && !node.ignored) {
       const text = axString(node.name).trim()
       if (text) { parts.push(text); length += text.length + 1 }
@@ -124,7 +156,7 @@ function subtreeText(root: AxNode, byId: Map<string, AxNode>, skip: string, max:
 }
 
 /** Words for a control with no name: from beside it, or from its row (a checkbox in a mail list says which mail). */
-function contextLabel(node: AxNode, byId: Map<string, AxNode>, parents: Map<string, string>): string {
+function contextLabel(node: AxNode, byId: Map<string, AxNode>, parents: Map<string, string>, secret: (node: AxNode) => boolean): string {
   let current = node
   for (let depth = 0; depth < 4; depth += 1) {
     const parentId = parents.get(current.nodeId)
@@ -132,7 +164,7 @@ function contextLabel(node: AxNode, byId: Map<string, AxNode>, parents: Map<stri
     if (!parent) return ''
     const role = axString(parent.role) || axString(parent.chromeRole)
     if (LABEL_TOO_WIDE_ROLES.has(role)) return ''
-    const text = subtreeText(parent, byId, node.nodeId, MAX_CONTEXT_LABEL)
+    const text = subtreeText(parent, byId, node.nodeId, MAX_CONTEXT_LABEL, secret)
     if (text) return text
     if (LABEL_ROW_ROLES.has(role)) return ''
     current = parent
@@ -208,6 +240,11 @@ async function fileInputs(cdp: CdpTransport, cdpSessionId: string): Promise<File
   }
 }
 
+/** A password field by its input type, or by an `autocomplete` that names a password (a field a page shows as text). */
+function secretBox(box: LayoutBox): boolean {
+  return SECRET_TYPES.has((box.inputType ?? '').toLowerCase()) || /password/i.test(box.autocomplete ?? '')
+}
+
 function intersectsViewport(bounds: BrowserBounds, viewport: BrowserViewport): boolean {
   return bounds.x < viewport.cssWidth && bounds.y < viewport.cssHeight && bounds.x + bounds.width > 0 && bounds.y + bounds.height > 0 && bounds.width > 0 && bounds.height > 0
 }
@@ -264,11 +301,13 @@ function parseSnapshot(snapshot: Record<string, unknown>, scale = 1): Map<number
       if (!id || !box || box.length < 4) continue
       const attr = attributes[nodeIndex] ?? []
       let inputType = ''
+      let autocomplete = ''
       let hiddenAttr = false
       for (let a = 0; a + 1 < attr.length; a += 2) {
         const key = strings[attr[a]]
         const value = strings[attr[a + 1]]
         if (key === 'type') inputType = value ?? ''
+        if (key === 'autocomplete') autocomplete = value ?? ''
         if (key === 'hidden' || (key === 'aria-hidden' && value === 'true')) hiddenAttr = true
       }
       const styleIdx = styles[i] ?? []
@@ -284,6 +323,7 @@ function parseSnapshot(snapshot: Record<string, unknown>, scale = 1): Map<number
         pointerEvents: style['pointer-events'],
         tag: strings[nodeName[nodeIndex]] ?? '',
         inputType,
+        autocomplete,
         hiddenAttr
       })
     }
@@ -412,6 +452,36 @@ export async function collectStructuredObservation(
     && ax.nodes.some((node) => node.backendDOMNodeId && !node.ignored && INTERACTIVE_ROLES.has(axRole(node)))) {
     warnings.push('layout-snapshot-unavailable')
   }
+  // A password field is remembered wherever it is on the page, on screen or not: it stays one if the page shows its text.
+  const secrets = rememberedSecrets(cdp, cdpSessionId)
+  for (const [backendNodeId, box] of layout) if (secretBox(box)) remember(secrets, backendNodeId)
+  /**
+   * A text field whose text is never read, nor the text under it in the tree (the field's own words, or a mask of one
+   * character per character): a password field, or one whose type is not known (it may be one).
+   */
+  const textHidden = (node: AxNode): boolean => {
+    const id = node.backendDOMNodeId
+    if (id && secrets.has(id)) return true
+    if (!TEXT_ENTRY_ROLES.has(axRole(node))) return false
+    const box = id ? layout.get(id) : undefined
+    return !box || secretBox(box) || MASKED_VALUE.test(axString(node.value)) || /password/i.test(axString(node.name))
+  }
+  const underHidden = new Map<string, boolean>()
+  /** Whether a node lies in a field whose text is never read (`textHidden`). */
+  const inHiddenText = (node: AxNode): boolean => {
+    const known = underHidden.get(node.nodeId)
+    if (known !== undefined) return known
+    let hidden = false
+    let parentId = parents.get(node.nodeId)
+    for (let depth = 0; parentId && depth < SECRET_DEPTH && !hidden; depth += 1) {
+      const parent = axById.get(parentId)
+      if (!parent) break
+      hidden = textHidden(parent)
+      parentId = parents.get(parentId)
+    }
+    underHidden.set(node.nodeId, hidden)
+    return hidden
+  }
   /** Hidden file inputs, listed (or passed over) before the tree: not listed again from it. */
   const listedFiles = new Set<number>()
   const truncatedResult = (): CollectedObservation => ({
@@ -454,6 +524,8 @@ export async function collectStructuredObservation(
   for (const node of documentOrder(ax.nodes, axById, parents)) {
     const role = axRole(node)
     if (!node.backendDOMNodeId || listedFiles.has(node.backendDOMNodeId)) continue
+    // What a password field holds sits under it in the tree as text of its own: never listed.
+    if (inHiddenText(node)) continue
     const focused = axProperty(node, 'focused') === true
     const modal = axProperty(node, 'modal') === true
     const checked = axProperty(node, 'checked')
@@ -469,8 +541,10 @@ export async function collectStructuredObservation(
     if (options.include && !options.include({ backendNodeId: node.backendDOMNodeId, frameId: node.frameId || main.id, ...(bounds ? { bounds } : {}) })) continue
     // A control with no name of its own is named by the words beside it or in its row.
     const ownName = axString(node.name).trim()
-    const name = boundText(ownName || (INTERACTIVE_ROLES.has(role) ? contextLabel(node, axById, parents) : ''), MAX_NAME)
-    const isPassword = SECRET_TYPES.has((box?.inputType ?? '').toLowerCase()) || role === 'textbox' && /password/i.test(name)
+    const name = boundText(ownName || (INTERACTIVE_ROLES.has(role) ? contextLabel(node, axById, parents, textHidden) : ''), MAX_NAME)
+    const isPassword = secrets.has(node.backendDOMNodeId) || (box ? secretBox(box) : false) || TEXT_ENTRY_ROLES.has(role) && MASKED_VALUE.test(axString(node.value))
+      || role === 'textbox' && /password/i.test(name)
+    if (isPassword) remember(secrets, node.backendDOMNodeId)
     const disabled = axProperty(node, 'disabled') === true
     const readonly = axProperty(node, 'readonly') === true
     // A text control with no layout box has no known input type: it may be a password field whatever
@@ -507,7 +581,7 @@ export async function collectStructuredObservation(
       ...(bounds ? { bounds } : {}),
       states
     }
-    if (!keep(raw, { backendNodeId: node.backendDOMNodeId, frameRef, cdpSessionId, fingerprint, frameId: node.frameId || main.id })) return truncatedResult()
+    if (!keep(raw, { backendNodeId: node.backendDOMNodeId, frameRef, cdpSessionId, fingerprint, frameId: node.frameId || main.id, ...(isPassword ? { secret: true } : {}) })) return truncatedResult()
   }
   if (childFrameCount > 0 && ![...axById.values()].some((node) => node.frameId && node.frameId !== main.id)) {
     warnings.push('unsupported-oopif')

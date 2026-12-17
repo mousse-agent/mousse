@@ -17,13 +17,14 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import electron from 'electron'
 import { build } from 'esbuild'
 import { makeAttachedTempRoot, removeOwnedTempRoot } from './fixtures/agent-platform/electron-attached-browser/ownedTemp'
+import { PASSWORD_READS, passwordParts, type PasswordRead } from './fixtures/browser/passwordReads'
 
 interface FormState { name: string; phone: string; notes: string; bio: string; submittedVia: string; combos: string[] }
 interface Step { error: { code?: string; message?: string } | null; outcome: string | null; message: string | null; state: FormState }
 interface Navigated { outcome?: string; navigation?: { url: string; state: string; notes?: unknown[] } | null; error?: unknown }
 type Evidence = {
   passed?: boolean; error?: string; agentCommands?: unknown[]; personCommands?: unknown[]; secretFill?: { ok: boolean; result: string }
-  checkNavigate?: Navigated; checkOpen?: Navigated; plainOpen?: Navigated
+  checkNavigate?: Navigated; checkOpen?: Navigated; plainOpen?: Navigated; passwordReads?: Record<PasswordRead, string>
 } & Partial<Record<string, Step>>
 
 let evidence: Evidence = {}
@@ -141,6 +142,23 @@ describe("an agent fills a form in the sidebar's browser", () => {
     expect(evidence.secretFill?.ok, evidence.secretFill?.result).toBe(true)
     expect(evidence.secretFill?.result).toContain('"outcome":"unverified"')
     expect(evidence.secretFill?.result).not.toMatch(/hunter|unter2/)
+  })
+
+  // Mousse's own Chrome runs the same reads in `platformBrowserWorker.passwordReads.test.ts`.
+  it.each(PASSWORD_READS)("shows no part of any password, and no length, in the agent's %s of a sign-in page", (read) => {
+    expect(passwordParts(evidence.passwordReads?.[read] ?? 'missing')).toEqual([])
+    expect(evidence.passwordReads?.[read], read).toBeDefined()
+  })
+
+  it("never meets a wait for a password's text, and still lists each password field by its name", () => {
+    for (const read of ['fillTyped', 'fillFlipped', 'clickShow'] as const) expect(JSON.parse(evidence.passwordReads![read]).ok, read).toBe(true)
+    for (const read of ['waitTyped', 'waitFlipped', 'waitScripted'] as const) expect(JSON.parse(evidence.passwordReads![read]).met, read).toBe(false)
+    const observation = JSON.parse(evidence.passwordReads!.observeAll) as { elements: Array<{ role?: string; name?: string; states: string[] }> }
+    // The sidebar does not read a page's frames (its observation says so), so the frame's field is not listed there.
+    for (const name of ['Typed code', 'Scripted code', 'Shadow code', 'Passphrase']) {
+      const field = observation.elements.find((element) => element.role === 'textbox' && element.name === name)
+      expect(field?.states, name).toContain('secret')
+    }
   })
 
   it("fills the field a label names when the fill is aimed at the label's words", () => {

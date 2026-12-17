@@ -55,7 +55,7 @@ function scriptedPage(options: { state: State; radio?: boolean; onClick?: (page:
         // A hit test at a point: is the box what a click there reaches?
         if (args) return answer({ result: { value: { ok: inBox({ x: args[0]!.value, y: args[1]!.value }) } } })
         // Reading the box: its state, and the control facts a target is made ready with.
-        return answer({ result: { value: { state: page.state, radio: options.radio === true, tag: 'INPUT', type: options.radio ? 'radio' : 'checkbox', disabled: false, readOnly: false, hidden: false, valueLength: 0 } } })
+        return answer({ result: { value: { state: page.state, radio: options.radio === true, tag: 'INPUT', type: options.radio ? 'radio' : 'checkbox', disabled: false, readOnly: false, hidden: false } } })
       }
       return answer({})
     },

@@ -14,6 +14,8 @@ export interface ObservedNode {
   cdpSessionId?: string
   fingerprint: string
   frameId?: string
+  /** A password field when it was read (`collectStructuredObservation`): it stays one if the page later shows it as text. */
+  secret?: boolean
 }
 interface StoredReference extends ObservedNode { ref: string; identity: ReferenceIdentity }
 
