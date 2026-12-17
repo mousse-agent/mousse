@@ -155,10 +155,14 @@ describe("an agent fills a form in the sidebar's browser", () => {
     for (const read of ['waitTyped', 'waitFlipped', 'waitScripted'] as const) expect(JSON.parse(evidence.passwordReads![read]).met, read).toBe(false)
     const observation = JSON.parse(evidence.passwordReads!.observeAll) as { elements: Array<{ role?: string; name?: string; states: string[] }> }
     // The sidebar does not read a page's frames (its observation says so), so the frame's field is not listed there.
-    for (const name of ['Typed code', 'Scripted code', 'Shadow code', 'Passphrase']) {
+    for (const name of ['Typed code', 'Scripted code', 'Shadow code', 'Passphrase', 'Current code']) {
       const field = observation.elements.find((element) => element.role === 'textbox' && element.name === name)
       expect(field?.states, name).toContain('secret')
     }
+    // An ordinary field in a form kept out of autofill with autocomplete=new-password is listed with its text.
+    const street = observation.elements.find((element) => element.role === 'textbox' && element.name === 'Street') as { text?: string; states: string[] } | undefined
+    expect(street?.text).toBe('12 Main St')
+    expect(street?.states).not.toContain('secret')
   })
 
   it("fills the field a label names when the fill is aimed at the label's words", () => {

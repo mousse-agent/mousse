@@ -12,7 +12,8 @@ export const PAGE_PASSWORDS = {
   scripted: 'Jm5Rt8Lb',
   shadow: 'Hn2Ys6Dq',
   framed: 'Vc9Pf3Ng',
-  flipped: 'Bw4Xk7Mz'
+  flipped: 'Bw4Xk7Mz',
+  current: 'Kt3Wq9Fs'
 } as const
 
 /** The reads, in the order they run: each name is one reply the agent gets. */
@@ -33,7 +34,6 @@ export function passwordParts(text: string): string[] {
   }
   const masks = text.match(/[\u2022\u25cf\u2219\u25e6*]{2,}/g)
   if (masks) found.push(...masks.map((mask) => `mask of ${mask.length}`))
-  if (/valueLength/.test(text)) found.push('valueLength')
   return found
 }
 

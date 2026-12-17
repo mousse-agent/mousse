@@ -11,27 +11,28 @@ const MAX_NAME = 240
 const MAX_TEXT = 240
 const CHAR_BUDGET = 12_000
 const SECRET_TYPES = new Set(['password'])
-/** A field's value as the accessibility tree gives it for a password field: one mask character per character typed. */
-const MASKED_VALUE = /^[\u2022\u25cf\u2219*]+$/
+/** The characters a password field's text is masked with: in a name, a run of them is that field's text. */
+const MASK_RUN = /[\u2022\u25cf]{2,}/g
 /** How far up from a node a password field it lies in is looked for (its text sits a few levels under the field). */
 const SECRET_DEPTH = 6
-/** Password fields remembered per connection and page session (`rememberedSecrets`). */
+/** Password fields remembered per connection, page session and document (`rememberedSecrets`). */
 const MAX_REMEMBERED_SECRETS = 2_000
 const MAX_REMEMBERED_SESSIONS = 256
 const rememberedSecretsBy = new WeakMap<CdpTransport, Map<string, Set<number>>>()
 
 /**
- * The fields of a page session seen as password fields. A field stays one when the page turns it into a plain field (a
- * "Show password" button): its value is still the password. Node ids are never reused in a renderer, so none is
- * mistaken for another.
+ * The input fields of a document seen as password fields. A field stays one when the page turns it into a plain field
+ * (a "Show password" button keeps the document): its value is still the password. Kept per document (its loader):
+ * after a navigation, node ids may start again in a new renderer and name other nodes.
  */
-function rememberedSecrets(cdp: CdpTransport, cdpSessionId: string): Set<number> {
+function rememberedSecrets(cdp: CdpTransport, cdpSessionId: string, loaderId: string): Set<number> {
   let bySession = rememberedSecretsBy.get(cdp)
   if (!bySession) rememberedSecretsBy.set(cdp, bySession = new Map())
-  // The page sessions read last are kept: one read again moves to the end.
-  const secrets = bySession.get(cdpSessionId) ?? new Set<number>()
-  bySession.delete(cdpSessionId)
-  bySession.set(cdpSessionId, secrets)
+  // The documents read last are kept: one read again moves to the end.
+  const key = `${cdpSessionId}|${loaderId}`
+  const secrets = bySession.get(key) ?? new Set<number>()
+  bySession.delete(key)
+  bySession.set(key, secrets)
   while (bySession.size > MAX_REMEMBERED_SESSIONS) bySession.delete(bySession.keys().next().value!)
   return secrets
 }
@@ -82,7 +83,7 @@ interface LayoutBox {
   pointerEvents?: string
   tag?: string
   inputType?: string
-  /** Its `autocomplete` attribute: `current-password` or `new-password` names a password field whatever its type. */
+  /** Its `autocomplete` attribute: `current-password` on an input names a password field whatever its type. */
   autocomplete?: string
   hiddenAttr?: boolean
 }
@@ -240,9 +241,18 @@ async function fileInputs(cdp: CdpTransport, cdpSessionId: string): Promise<File
   }
 }
 
-/** A password field by its input type, or by an `autocomplete` that names a password (a field a page shows as text). */
+/**
+ * A password field by its input type, or an input whose `autocomplete` asks for the current password (one a page shows
+ * as text). `new-password` alone is not one: pages put it on ordinary fields and forms to stop autofill.
+ */
 function secretBox(box: LayoutBox): boolean {
-  return SECRET_TYPES.has((box.inputType ?? '').toLowerCase()) || /password/i.test(box.autocomplete ?? '')
+  return SECRET_TYPES.has((box.inputType ?? '').toLowerCase())
+    || box.tag === 'INPUT' && /(^|\s)current-password(\s|$)/i.test(box.autocomplete ?? '')
+}
+
+/** A password input remembered for its document (`rememberedSecrets`): only a real input, never a component's host. */
+function rememberedField(box: LayoutBox | undefined): boolean {
+  return !!box && box.tag === 'INPUT' && secretBox(box)
 }
 
 function intersectsViewport(bounds: BrowserBounds, viewport: BrowserViewport): boolean {
@@ -452,19 +462,34 @@ export async function collectStructuredObservation(
     && ax.nodes.some((node) => node.backendDOMNodeId && !node.ignored && INTERACTIVE_ROLES.has(axRole(node)))) {
     warnings.push('layout-snapshot-unavailable')
   }
-  // A password field is remembered wherever it is on the page, on screen or not: it stays one if the page shows its text.
-  const secrets = rememberedSecrets(cdp, cdpSessionId)
-  for (const [backendNodeId, box] of layout) if (secretBox(box)) remember(secrets, backendNodeId)
+  // A password input is remembered wherever it is on the page, on screen or not: it stays one if the page shows its text.
+  const secrets = rememberedSecrets(cdp, cdpSessionId, main.loaderId)
+  for (const [backendNodeId, box] of layout) if (rememberedField(box)) remember(secrets, backendNodeId)
+  /** A text field that is a password field: by its input type or autocomplete, or remembered as one. */
+  const passwordField = (node: AxNode): boolean => {
+    if (!TEXT_ENTRY_ROLES.has(axRole(node))) return false
+    const id = node.backendDOMNodeId
+    const box = id ? layout.get(id) : undefined
+    return (!!id && secrets.has(id)) || (!!box && secretBox(box))
+  }
   /**
    * A text field whose text is never read, nor the text under it in the tree (the field's own words, or a mask of one
    * character per character): a password field, or one whose type is not known (it may be one).
    */
   const textHidden = (node: AxNode): boolean => {
-    const id = node.backendDOMNodeId
-    if (id && secrets.has(id)) return true
     if (!TEXT_ENTRY_ROLES.has(axRole(node))) return false
-    const box = id ? layout.get(id) : undefined
-    return !box || secretBox(box) || MASKED_VALUE.test(axString(node.value)) || /password/i.test(axString(node.name))
+    const id = node.backendDOMNodeId
+    return !(id && layout.get(id)) || passwordField(node) || /password/i.test(axString(node.name))
+  }
+  /** Nodes a password field lies in: a name they take from its contents would carry its mask (one per character). */
+  const holdsSecret = new Set<string>()
+  for (const node of ax.nodes) {
+    if (!passwordField(node)) continue
+    let parentId = parents.get(node.nodeId)
+    for (let depth = 0; parentId && depth < SECRET_DEPTH; depth += 1) {
+      holdsSecret.add(parentId)
+      parentId = parents.get(parentId)
+    }
   }
   const underHidden = new Map<string, boolean>()
   /** Whether a node lies in a field whose text is never read (`textHidden`). */
@@ -540,11 +565,12 @@ export async function collectStructuredObservation(
     const bounds = localBounds ? translateBounds(localBounds, options.viewportOffset) : undefined
     if (options.include && !options.include({ backendNodeId: node.backendDOMNodeId, frameId: node.frameId || main.id, ...(bounds ? { bounds } : {}) })) continue
     // A control with no name of its own is named by the words beside it or in its row.
-    const ownName = axString(node.name).trim()
+    const ownName = (holdsSecret.has(node.nodeId) ? axString(node.name).replace(MASK_RUN, ' ').replace(/\s+/g, ' ') : axString(node.name)).trim()
     const name = boundText(ownName || (INTERACTIVE_ROLES.has(role) ? contextLabel(node, axById, parents, textHidden) : ''), MAX_NAME)
-    const isPassword = secrets.has(node.backendDOMNodeId) || (box ? secretBox(box) : false) || TEXT_ENTRY_ROLES.has(role) && MASKED_VALUE.test(axString(node.value))
-      || role === 'textbox' && /password/i.test(name)
-    if (isPassword) remember(secrets, node.backendDOMNodeId)
+    // `secretField`: a password field by what it is, not by its name; its fill is never read back (`ObservedNode.secret`).
+    const secretField = passwordField(node) || (box ? secretBox(box) : false)
+    const isPassword = secretField || role === 'textbox' && /password/i.test(name)
+    if (secretField && rememberedField(box)) remember(secrets, node.backendDOMNodeId)
     const disabled = axProperty(node, 'disabled') === true
     const readonly = axProperty(node, 'readonly') === true
     // A text control with no layout box has no known input type: it may be a password field whatever
@@ -581,7 +607,7 @@ export async function collectStructuredObservation(
       ...(bounds ? { bounds } : {}),
       states
     }
-    if (!keep(raw, { backendNodeId: node.backendDOMNodeId, frameRef, cdpSessionId, fingerprint, frameId: node.frameId || main.id, ...(isPassword ? { secret: true } : {}) })) return truncatedResult()
+    if (!keep(raw, { backendNodeId: node.backendDOMNodeId, frameRef, cdpSessionId, fingerprint, frameId: node.frameId || main.id, ...(secretField ? { secret: true } : {}) })) return truncatedResult()
   }
   if (childFrameCount > 0 && ![...axById.values()].some((node) => node.frameId && node.frameId !== main.id)) {
     warnings.push('unsupported-oopif')

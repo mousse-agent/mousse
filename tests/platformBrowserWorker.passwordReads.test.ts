@@ -45,10 +45,16 @@ describe.skipIf(!chrome.ok)("an agent's reads of a sign-in page in Mousse's own 
 
   it('still lists each password field by its name, as a secret field', () => {
     const observation = JSON.parse(replies.observeAll) as BrowserObservation
-    for (const name of ['Typed code', 'Scripted code', 'Shadow code', 'Frame code', 'Passphrase']) {
+    for (const name of ['Typed code', 'Scripted code', 'Shadow code', 'Frame code', 'Passphrase', 'Current code']) {
       const field = observation.elements.find((element) => element.role === 'textbox' && element.name === name)
       expect(field, name).toBeDefined()
       expect(field!.states, name).toContain('secret')
     }
+  })
+
+  it('lists an ordinary field in a form kept out of autofill with autocomplete=new-password, with its text', () => {
+    const street = (JSON.parse(replies.observeAll) as BrowserObservation).elements.find((element) => element.role === 'textbox' && element.name === 'Street')
+    expect(street?.text).toBe('12 Main St')
+    expect(street?.states).not.toContain('secret')
   })
 })
