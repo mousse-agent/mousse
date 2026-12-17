@@ -239,16 +239,16 @@
       "branch": "reduce-core-memory",
       "paths": [
         "src/mms/bridge/remote/MmsListsSource.ts",
-        "src/mms/sourceControl/projectOrigin.ts",
         "src/renderer/App.tsx",
         "src/renderer/main.tsx",
         "src/renderer/lib/lazySurfaces.tsx",
         "src/renderer/chat/components/agent-elements/code-highlighter.ts",
-        "tests/renderer/lazySurfaces.test.ts",
-        "tests/renderer/highlighterWarmup.test.ts"
+        "src/main/mms/daemonCommand.ts",
+        "src/cli/cliLaunch.ts",
+        "tests/daemonCommand.test.ts"
       ],
       "claimedAt": "2026-12-17T11:28:39.870Z",
-      "expiresAt": "2026-12-17T13:34:15.485Z"
+      "expiresAt": "2026-12-17T14:09:08.509Z"
     },
     {
       "task": "relay-names-and-trust",
