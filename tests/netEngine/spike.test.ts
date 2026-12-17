@@ -24,7 +24,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { MousseMainService } from '../../src/mms/MousseMainService'
-import { NON_KEEPER_MESSAGE } from '../../src/mms/netEngine/NetEngineService'
+import { NETWORKING_RESTART_MESSAGE } from '../../src/mms/net/NetService'
 import { Channel } from '../../src/mms/netEngine/session/transport'
 import type { DomainConnectionContext } from '../../src/mms/protocol/domainRegistry'
 import { dispatchMethod } from '../../src/mms/protocol/handlers'
@@ -840,18 +840,29 @@ describe('Bridge over an engine session, v1 off', () => {
 
 describe('a profile that joined another computer’s v1 network', () => {
   afterAll(cleanupV1)
-  it('turns the engine on while v1 is on, and is refused with v1 off', async () => {
+  it('turns v1 back on when the engine starts with v1 off, and asks for a restart after v1 was turned off this run', async () => {
     const t = await linked()
     expect(t.caller.net.runtime().identity.isKeeper()).toBe(false)
     await t.caller.netEngine.enable()
     expect(t.caller.netEngine.on()).toBe(true)
     await t.caller.netEngine.stop()
-    ;(t.caller.net as unknown as { config: { features: { netBridge: boolean } } }).config.features.netBridge = false
-    await expect(t.caller.netEngine.start()).rejects.toMatchObject({
-      code: 'forbidden',
-      message: NON_KEEPER_MESSAGE,
-      details: { reason: 'not_keeper' }
+
+    // v1 saved off, as a previous run's Networking switch off leaves it: the engine's start turns it back on.
+    const net = t.caller.net as unknown as { config: { enabled: boolean; features: { netBridge: boolean; netSpaces: boolean } } }
+    net.config.enabled = false
+    net.config.features = { ...net.config.features, netBridge: false, netSpaces: false }
+    await t.caller.netEngine.start()
+    expect(t.caller.netEngine.on()).toBe(true)
+    expect(t.caller.net.featureEnabled('netBridge')).toBe(true)
+    await t.caller.netEngine.stop()
+
+    // v1 turned off in this run cannot come back until a restart: turning it on says so, not "another computer".
+    await t.caller.net.request('net.disable', {})
+    await expect(t.caller.net.resumeForEngine()).rejects.toMatchObject({
+      code: 'disabled',
+      message: NETWORKING_RESTART_MESSAGE,
+      details: { reason: 'restart_required' }
     })
-    expect(t.caller.netEngine.on()).toBe(false)
+    expect(t.caller.net.featureEnabled('netBridge')).toBe(false)
   }, 120_000)
 })
