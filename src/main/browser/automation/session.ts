@@ -22,10 +22,10 @@ import type { BrowserArtifactPort, BrowserJournalPort } from '../../../mms/brows
 import { CdpDisconnectedError } from '../../../browser-worker/cdp/connection'
 import type { CdpCommandOptions, CdpTransport } from '../../../browser-worker/cdp/transport'
 import { BrowserWorkerError, fail, isBrowserWorkerError } from '../../../browser-worker/errors'
-import { prepareActionableTarget, readControlValue, type ActionableTarget } from '../../../browser-worker/action/actionability'
+import { prepareActionableTarget, readFilledText, type ActionableTarget } from '../../../browser-worker/action/actionability'
 import { dispatchAction, isFileInputTarget, waitForLoad, type ActionDispatched } from '../../../browser-worker/action/dispatch'
 import { watchAgentChoosers, withChooserGuidance, type AgentChooserWatch } from '../../../browser-worker/action/fileChooser'
-import { actionOutcome, UNCHECKED_ACTION_MESSAGE } from '../../../browser-worker/action/outcome'
+import { actionOutcome, fillReadBack, UNCHECKED_ACTION_MESSAGE } from '../../../browser-worker/action/outcome'
 import { parseBotBrowserPartition } from '../../../shared/browser/botTabs'
 import { collectStructuredObservation, MAX_OBSERVATION_ELEMENTS, readViewportScroll, type ObservationCandidate, type ObservationMatch, type ViewportScroll } from '../../../browser-worker/observation/collect'
 import { NO_PROGRESS_MESSAGE, RepeatedActionTracker, sameDocumentUrl, unknownEffectCode } from '../../../browser-worker/session/progress'
@@ -1251,11 +1251,11 @@ export class AttachedPageSession {
         this.refs.invalidateTab(state.publicId)
       }
       if (request.action.type === 'drag') await new Promise((resolve) => setTimeout(resolve, 100))
-      const readBack = request.action.type === 'fill' && target && !('from' in target) && !target.secret ? target : undefined
-      if (readBack) {
-        const value = await readControlValue(this.requireCdp(tab), readBack.cdpSessionId, readBack.objectId, abort.signal)
-        if (value.value !== (request.action as { text: string }).text) fail('not_actionable', 'Fill did not stick')
-      }
+      // A fill is read back once, as the field shows it: never typed again (the text may already be in). A saved
+      // password's fill is never read back: its message would quote the password to the agent, whatever the field says it is.
+      const filled = request.action.type === 'fill' && !('secret' in request.action) && target && !('from' in target) && !target.secret
+        ? fillReadBack(request.action.text, await readFilledText(this.requireCdp(tab), target.cdpSessionId, target.objectId, abort.signal))
+        : undefined
       const observation = await this.observe({ tabId: state.publicId })
       if (this.repeats.record(request.action, observation) && !request.expected) fail('no_progress', NO_PROGRESS_MESSAGE)
       if (request.expected && !(await this.matchWait(observation, request.expected, tab, expectedNode))) {
@@ -1272,8 +1272,8 @@ export class AttachedPageSession {
       // A hash change loads nothing: it is confirmed when the page now shows its address.
       if (sameDocument && request.action.type === 'navigate') loaded = observation.url === browserNavigationUrl(request.action.url)
       // Verified only when something confirmed the effect (a navigation's page reported loading above).
-      const outcome = actionOutcome(request.action, { readBack: Boolean(readBack), stateRead: actionEffect?.stateRead, loaded, expected: Boolean(request.expected) })
-      const message = withChooserGuidance(undefined, request.action, choosers) ?? (outcome === 'unverified' ? UNCHECKED_ACTION_MESSAGE : undefined)
+      const outcome = actionOutcome(request.action, { readBack: filled?.matched, stateRead: actionEffect?.stateRead, loaded, expected: Boolean(request.expected) })
+      const message = withChooserGuidance(undefined, request.action, choosers) ?? filled?.message ?? (outcome === 'unverified' ? UNCHECKED_ACTION_MESSAGE : undefined)
       const result: BrowserActionResult = {
         requestId: request.requestId, outcome, dispatched: true, observation,
         artifactIds: observation.screenshot ? [observation.screenshot.artifactId] : [],

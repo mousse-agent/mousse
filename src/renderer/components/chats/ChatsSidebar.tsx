@@ -1,3 +1,4 @@
+import { createPortal } from 'react-dom'
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
 import { BellOff, ChevronRight, EyeOff, Globe, Pin, Plus, RefreshCw } from '../../lib/icons'
 import type { ChatSummary } from '../../../shared/chats'
@@ -266,7 +267,8 @@ export function ChatsSidebar() {
     {!!recent.length && <section className="chat-recent-section" aria-label="Recent chats"><SectionHeading title="Recent" open={recentOpen} onToggle={toggleRecent} />
       <Collapse open={recentOpen} itemCount={recent.length}>{recent.map((entry) => entry.row())}</Collapse>
     </section>}
-    {joining && joining === join && <GroupJoinDialog session={joining} close={() => setJoining(null)} />}
+    {/* Portaled like the network chat dialog: the sidebar isolates its stacking, which would put the dialog under the workspace. */}
+    {joining && joining === join && createPortal(<GroupJoinDialog session={joining} close={() => setJoining(null)} />, document.body)}
     {networkOpen && <OpenNetworkChatDialog onClose={() => setNetworkOpen(false)} />}
     {/* A right-click on another row opens its menu as this one hears it and closes: only this menu's own closes it. */}
     {botMenu && <BotRowMenuAt key={`${botMenu.botId}:${botMenu.x}:${botMenu.y}`} at={botMenu} onClose={() => setBotMenu((shown) => (shown === botMenu ? null : shown))} />}

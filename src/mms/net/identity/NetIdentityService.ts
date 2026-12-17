@@ -912,6 +912,14 @@ export class NetIdentityService implements IdentityService {
    * Whether this profile keeps its own network: it holds the root and node keys of its current roster, however
    * long its own delegation has lapsed. A profile that joined another computer's network does not.
    */
+  /**
+   * Whether this profile joined another computer's network (it holds a place in a list another computer keeps).
+   * Read without the keys, so a locked keyring does not hide it.
+   */
+  joinedAnother(): boolean {
+    const state = this.load()
+    return !!state.self && state.writer === 'follower'
+  }
   isKeeper(): boolean {
     const self = this.load().self
     return !!self && this.authorityKeysHeld(self, 'any')

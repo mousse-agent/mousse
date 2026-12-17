@@ -26,17 +26,21 @@ function guest(entries: { binding: string; id: CommandId }[], platform = 'win32'
   const setIgnoreMenuShortcuts = vi.fn()
   const preventDefault = vi.fn()
   const send = vi.fn()
+  // An agent sending its own keys to the tab (`TabActivity.agentKeys`) while this is set.
+  let agentSending = false
   const handler = createGuestShortcutHandler({
     guest: { setIgnoreMenuShortcuts },
     getForwarded: () => guestShortcutsFor(1),
     send,
+    agentKeys: () => agentSending,
     platform
   })
   return {
     setIgnoreMenuShortcuts,
     preventDefault,
     send,
-    press: (input: Partial<MenuKeyInput>) => handler({ preventDefault }, { ...noKeys, ...input })
+    press: (input: Partial<MenuKeyInput>) => handler({ preventDefault }, { ...noKeys, ...input }),
+    agent: (sending: boolean) => { agentSending = sending }
   }
 }
 
@@ -143,6 +147,38 @@ describe('chords typed into the browser surface', () => {
     expect(setIgnoreMenuShortcuts).toHaveBeenLastCalledWith(true)
     expect(send).not.toHaveBeenCalled()
     expect(preventDefault).not.toHaveBeenCalled()
+  })
+})
+
+describe("an agent's own keys in the browser surface", () => {
+  it('reach the page only: no command runs and the menu is off, while the person\'s same chord still runs it', () => {
+    const { press, send, preventDefault, setIgnoreMenuShortcuts, agent } = guest(defaults)
+    agent(true)
+    press(ctrlK)
+    press({ key: 'n', code: 'KeyN', control: true })
+    expect(send).not.toHaveBeenCalled()
+    expect(preventDefault).not.toHaveBeenCalled()
+    expect(setIgnoreMenuShortcuts).toHaveBeenLastCalledWith(true)
+    agent(false)
+    press(ctrlK)
+    expect(send).toHaveBeenCalledWith({ id: 'palette.open', source: 'guest' })
+    expect(preventDefault).toHaveBeenCalledTimes(1)
+  })
+
+  it('never reach the menu, even on a chord the menu would take from the person (Control+W, Control+Z, Command+Q)', () => {
+    const { press, setIgnoreMenuShortcuts, agent } = guest(defaults)
+    agent(true)
+    for (const input of [{ key: 'w', code: 'KeyW', control: true }, { key: 'z', code: 'KeyZ', control: true }]) {
+      press(input)
+      expect(setIgnoreMenuShortcuts).toHaveBeenLastCalledWith(true)
+    }
+    const mac = guest(defaults, 'darwin')
+    mac.agent(true)
+    mac.press({ key: 'q', code: 'KeyQ', meta: true })
+    expect(mac.setIgnoreMenuShortcuts).toHaveBeenLastCalledWith(true)
+    mac.agent(false)
+    mac.press({ key: 'q', code: 'KeyQ', meta: true })
+    expect(mac.setIgnoreMenuShortcuts).toHaveBeenLastCalledWith(false)
   })
 })
 

@@ -613,7 +613,10 @@ export const ENGINE_FEATURES = [
   'account-access',
   // One Allow for chosen computers (account trust §16): `approval.answer {computers}`, `account.devices` labels,
   // `account.label`, `account.accept_shared`, and `approval.ended {by}` for a phone another computer allowed.
-  'account-shared-allow'
+  'account-shared-allow',
+  // Plus Space passes for hosted Groups (`plus.spaces` routes `resolve` and `issuers`, issue #3287 D3).
+  'plus-spaces-resolve',
+  'plus-spaces-issuers'
 ] as const
 export type EngineFeature = (typeof ENGINE_FEATURES)[number]
 

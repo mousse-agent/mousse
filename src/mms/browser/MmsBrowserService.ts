@@ -97,6 +97,8 @@ export interface MmsBrowserServiceOptions {
   threadExists: (threadId: string) => boolean
   /** The thread is a bot's home thread: its runs use only tabs in that bot's own session, never a free owner tab. */
   isBotHomeThread?: (threadId: string) => boolean
+  /** A subagent thread's parent and the subagent's title (`BrowserSessionManagerOptions.helperParent`): it may take that parent's session. */
+  helperParent?: (threadId: string) => { parentThreadId: string; title: string } | undefined
   commandRouter?: AttachedCommandDispatchPort
   /** Saved sign-in passwords a bot's `fill` may name (`BrowserSignInSecrets`). */
   signInSecrets?: BrowserSignInSecrets
@@ -210,6 +212,7 @@ export class MmsBrowserService {
       ...(options.signInSecrets ? { signInSecrets: options.signInSecrets } : {}),
       // Only a thread the profile names a bot's home: never one a window's tab alone says is.
       botHomeThread: (threadId) => this.options.isBotHomeThread?.(threadId) === true,
+      ...(options.helperParent ? { helperParent: options.helperParent } : {}),
       decorateObservation: (context, observation) => this.artifacts.decorateObservation(context, observation),
       stageUpload: (scope, file, maxBytes) => this.artifacts.stageUpload(scope, file, maxBytes),
       dropUploads: (scope) => this.artifacts.dropUploads(scope)
@@ -327,6 +330,8 @@ export class MmsBrowserService {
    * Nothing for other browsers.
    */
   async runEnded(runId: string, threadId?: string, options: { stopped?: boolean } = {}): Promise<void> {
+    // A subagent's run ended (done, failed or stopped): the sessions it took from its parent go back at once.
+    if (threadId) this.sessions.releaseLoans(threadId)
     if (!this.hostTabs) return
     const turns = threadId ? this.hostTurnGrants.get(threadId) : undefined
     if (threadId) this.hostTurnGrants.delete(threadId)
@@ -382,10 +387,19 @@ export class MmsBrowserService {
   async dispatch(context: BrowserToolContext, name: BrowserAutomationTool, args: unknown): Promise<BrowserToolResult> {
     this.assertActive()
     try {
+      const lent = this.lentCall(context, name, args)
+      if (lent) return await lent
       await this.requestAccess(context.execution, context.signal)
       // A run of a pilot owner's thread uses the host browser's tabs (its run grant and the turn's policy decide each call).
       if (this.hostTools && hostGrantKey(context.execution) && this.hostOwnerOf(context.execution.threadId)) return await this.hostTools.invoke(name, args, context)
       const target = this.resolveTarget(context)
+      // While a subagent holds one of the thread's in-app sessions, the thread opens none: the window would reopen the
+      // lent session on whichever of the thread's tabs it now drives.
+      if (name === 'browser_open' && target.backend === 'electron-attached') {
+        for (const record of this.sessions.listThreadSessions({ profileId: this.options.profileId, threadId: context.execution.threadId })) {
+          if (record.backend === 'electron-attached') this.sessions.assertNotLent(context.execution, record.id)
+        }
+      }
       const signal = context.signal
       const invoke = (held?: AbortSignal): Promise<BrowserToolResult> => this.tools.invoke(name, args, { ...context, target, signal: held ? (signal ? AbortSignal.any([signal, held]) : held) : signal })
       // A thread agent's browser without a window: the person's view of it follows the call, and a hold refuses what acts.
@@ -396,6 +410,56 @@ export class MmsBrowserService {
       }
       throw error
     }
+  }
+
+  /**
+   * The target of a subagent's call on its parent's session (the runtime's `borrowedTarget`): `browser_tabs` take or
+   * hand_back (the session it names, else the one it would take or holds), or any call naming a session lent to the
+   * caller. Undefined for every other call, which goes on as before.
+   */
+  borrowedTarget(execution: ExecutionContext, name: BrowserAutomationTool, args: unknown): BrowserToolContext['target'] {
+    if (execution.profileId !== this.options.profileId || this.hostAdmits(execution)) return undefined
+    const params = args && typeof args === 'object' && !Array.isArray(args) ? args as Record<string, unknown> : {}
+    const operation = name === 'browser_tabs' ? params.operation : undefined
+    const named = typeof params.sessionId === 'string' ? params.sessionId : undefined
+    if (operation === 'take' || operation === 'hand_back') {
+      const parent = this.options.helperParent?.(execution.threadId)?.parentThreadId
+      const sessionId = named ?? (operation === 'take' ? (parent ? this.sessions.newestLendable(parent) : undefined) : this.sessions.lentSessions(execution.threadId)[0])
+      // Take and hand back reach no page through the target; one that finds no session says so itself.
+      return (sessionId ? this.sessionTarget(sessionId) : undefined) ?? { backend: 'managed-chromium' }
+    }
+    if (!named || this.sessions.lentTo(named)?.threadId !== execution.threadId) return undefined
+    // A lent in-app session whose tab went away answers that itself: the caller still asks for no tab of its own.
+    return this.sessionTarget(named) ?? { backend: 'managed-chromium' }
+  }
+
+  /** Where a session's calls go: its in-app tab, or the managed browser. */
+  private sessionTarget(sessionId: string): BrowserToolContext['target'] {
+    const backend = this.sessions.backendOf(sessionId)
+    if (backend === 'managed-chromium') return { backend }
+    const binding = backend === 'electron-attached' ? this.attached.bindingForSession(sessionId) : undefined
+    return binding ? { backend: 'electron-attached', uiTabId: binding.uiTabId } : undefined
+  }
+
+  /**
+   * A subagent's call on its parent's session (`browser_tabs` `take`, `hand_back`, or a call naming a session lent to
+   * it): it needs no tab of its own, so none is asked for. It goes to the session as the parent's calls do: through the
+   * same in-app tab, or, on the managed browser, in the turn of the person's view of the parent's browser, so a person
+   * holding that browser holds the subagent off as they hold the parent. Undefined for every other call.
+   */
+  private lentCall(context: BrowserToolContext, name: BrowserAutomationTool, args: unknown): Promise<BrowserToolResult> | undefined {
+    if (this.hostTools && hostGrantKey(context.execution) && this.hostOwnerOf(context.execution.threadId)) return undefined
+    const params = args && typeof args === 'object' && !Array.isArray(args) ? args as Record<string, unknown> : {}
+    const operation = name === 'browser_tabs' ? params.operation : undefined
+    if (operation === 'take' || operation === 'hand_back') return this.tools.invoke(name, args, context)
+    const sessionId = typeof params.sessionId === 'string' ? params.sessionId : undefined
+    const loan = sessionId ? this.sessions.lentTo(sessionId) : undefined
+    if (!sessionId || !loan || loan.threadId !== context.execution.threadId) return undefined
+    const owner = this.sessions.threadOf(sessionId)
+    const backend = this.sessions.backendOf(sessionId)
+    const invoke = (held?: AbortSignal): Promise<BrowserToolResult> => this.tools.invoke(name, args, { ...context, signal: held ? (context.signal ? AbortSignal.any([context.signal, held]) : held) : context.signal })
+    if (backend !== 'managed-chromium' || !owner) return invoke()
+    return this.views.agentCall({ ...context, target: { backend }, execution: { ...context.execution, threadId: owner } }, name, args, invoke)
   }
 
   /**
