@@ -1330,7 +1330,7 @@ export function registerGuiIpc(
     broadcast('turns:state', Object.fromEntries(map), profileId)
     return held
   }
-  /** Another thread was opened before this one's read answered: it keeps the turn it had, unless one came since. */
+  /** The window moved on before the thread's read answered: it keeps the turn it had, unless one came since. */
   const keepForgottenTurn = (forgotten: TurnState | undefined, profileId: string): void => {
     const map = turnStateMapFor(profileId)
     if (!forgotten || map.has(forgotten.threadId)) return
@@ -3278,7 +3278,8 @@ export function registerGuiIpc(
     const snap = await guiMms.snapshotThread(threadId)
     // A newer select won the race — discard this snapshot.
     if (gen !== selectGeneration || currentPresentation().getActiveThreadId() !== threadId) {
-      keepForgottenTurn(forgotten, turnProfile)
+      // Opened again meanwhile (a double click, or away and back): that open's read says its turn.
+      if (currentPresentation().getActiveThreadId() !== threadId) keepForgottenTurn(forgotten, turnProfile)
       return
     }
 

@@ -157,6 +157,22 @@ describe('opening a thread the window last saw stopped', () => {
     expect((await held(REMOTE))?.phase).toBe('streaming')
   })
 
+  it.each([
+    ['opened twice in a row', [REMOTE]],
+    ['opened, left and opened again', [OTHER, REMOTE]]
+  ])('of another computer, %s before the first read answers: the stopped turn does not come back', async (_how, then) => {
+    await seenStopped(REMOTE)
+    const release = holdRead(REMOTE, answer(REMOTE, 'stopped', { savedCopy: true }))
+    const from = sent.length
+    const first = invoke('threads:select', REMOTE)
+    await vi.waitFor(() => expect(guiMms.snapshotThread).toHaveBeenLastCalledWith(REMOTE))
+    const later = then.map((threadId) => invoke('threads:select', threadId))
+    release()
+    await Promise.all([first, ...later])
+    expect(told(REMOTE, from)).not.toContain('stopped')
+    expect(await held(REMOTE)).toBeUndefined()
+  })
+
   it('keeps the stopped turn when another thread is opened before the read answers', async () => {
     await seenStopped(LOCAL)
     const release = holdRead(LOCAL, answer(LOCAL, 'stopped'))
