@@ -131,16 +131,22 @@ export async function dispatchBrowserTool(input: {
     }
   }
 
-  try {
-    // A thread agent at the window waits here for a tab of its thread; nothing asks the person.
-    await input.port.requestAccess?.(input.binding.execution, input.signal)
-  } catch (error) {
-    return { text: formatBrowserError(error, 'Browser access request failed.'), isError: true, dispatched: false }
+  // A subagent's call on its parent's session goes to that session: it needs no tab of its own.
+  let borrowed: BrowserToolContext['target']
+  try { borrowed = input.port.borrowedTarget?.(input.binding.execution, input.name, args) }
+  catch (error) { return { text: formatBrowserError(error, 'Failed to resolve the host browser target.'), isError: true, dispatched: false } }
+  if (!borrowed) {
+    try {
+      // A thread agent at the window waits here for a tab of its thread; nothing asks the person.
+      await input.port.requestAccess?.(input.binding.execution, input.signal)
+    } catch (error) {
+      return { text: formatBrowserError(error, 'Browser access request failed.'), isError: true, dispatched: false }
+    }
   }
   if (input.name === 'browser_screenshot' && !input.binding.vision) {
     return { text: 'This model does not support image input. Use browser_observe or browser_find instead.', isError: true, dispatched: false }
   }
-  const resolved = resolveTrustedBrowserTarget(input.port, input.binding.execution)
+  const resolved = borrowed ? { target: borrowed } : resolveTrustedBrowserTarget(input.port, input.binding.execution)
   if (resolved.error) return { text: resolved.error, isError: true, dispatched: false }
 
   const context: BrowserToolContext = {
@@ -260,7 +266,8 @@ export function formatBrowserToolOutput(output: BrowserToolOutput, reader: Brows
       byteLength: artifact.byteLength,
       displayName: artifact.displayName
     })),
-    handoff: output.handoff
+    handoff: output.handoff,
+    handedBack: output.handedBack
   }
   return {
     text: boundJson(payload),
