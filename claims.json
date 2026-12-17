@@ -253,10 +253,11 @@
         "tests/threadDbWorker.test.ts",
         "src/mms/providers/claudeSdkProvider.ts",
         "src/mms/harness/claude/apiKey.ts",
-        "tests/claudeSdkImports.test.ts"
+        "tests/claudeSdkImports.test.ts",
+        "tests/threadDbWorkerStats.test.ts"
       ],
       "claimedAt": "2026-12-17T11:28:39.870Z",
-      "expiresAt": "2026-12-17T16:27:26.235Z"
+      "expiresAt": "2026-12-17T16:31:22.545Z"
     },
     {
       "task": "relay-names-and-trust",
