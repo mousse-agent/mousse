@@ -11,6 +11,8 @@ import { createLoopbackAttachedPolicy } from '../../../../src/main/browser/autom
 import { attachedUploadPort } from '../../../../src/main/browser/automation/uploads'
 import { profileBrowserPartition } from '../../../../src/main/browser/browserPolicy'
 import { createFilesystemArtifactPort } from '../../../../src/mms/browser/defaultPorts'
+import { TabActivity } from '../../../../src/main/browser/automation/tabActivity'
+import { attachGuestShortcuts, setGuestShortcuts } from '../../../../src/main/menu/guestShortcutForward'
 import type { BrowserActionResult, BrowserObservation, BrowserSessionRecord, BrowserWorkerRequest, BrowserWorkerResponse } from '../../../../src/shared/browser/types'
 
 /**
@@ -74,8 +76,11 @@ async function main(): Promise<void> {
     ownerBinding: ({ profileId: boundProfile, profileEpoch: boundEpoch, uiTabId: boundTab }) =>
       boundProfile === profileId && boundEpoch === profileEpoch && boundTab === uiTabId
   })
+  // The tab's activity, as the app keeps one per tab: it knows when the agent sends keys.
+  const activity = new TabActivity()
   const backend = new ElectronAttachedBrowserBackend({
     registry,
+    activityFor: () => activity,
     policy: createLoopbackAttachedPolicy(),
     journal: { append() {} },
     artifacts: createFilesystemArtifactPort(artifactRoot!),
@@ -117,6 +122,13 @@ async function main(): Promise<void> {
   const initialHost = readFileSync(hostHtml!, 'utf8').replace('src="about:blank"', `src="${site.origin}/agent-form.html"`)
   await host.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(initialHost))
   const guest = await attached
+  // The window's chords in the tab, wired as the app wires each tab (`src/main/index.ts`): Mousse commands the window
+  // would run go to its renderer as `commands:run`, recorded here.
+  const commands: unknown[] = []
+  const owner = host.webContents
+  owner.send = ((channel: string, ...args: unknown[]) => { if (channel === 'commands:run') commands.push(args[0]) }) as typeof owner.send
+  setGuestShortcuts(owner.id, [{ binding: 'CommandOrControl+K', id: 'palette.open' }])
+  attachGuestShortcuts(guest, owner, { agentKeys: () => activity.agentKeys() })
 
   const opened = await backend.call(request('session.open', { uiTabId, threadId }))
   if (!opened.ok) throw new Error('session.open failed: ' + opened.error?.message)
@@ -160,6 +172,14 @@ async function main(): Promise<void> {
   await step('typeBio', 'Bio', { type: 'type', text: ' and more' })
   await step('clearBio', 'Bio', { type: 'fill', text: '' })
   await step('fillPhone', 'Phone', { type: 'fill', text: '5551234567' })
+  // An agent's Control+K is the page's (a page shortcut), and runs no Mousse command; the person's still opens the palette.
+  await step('agentCtrlK', 'Full name', { type: 'key', key: 'ControlOrMeta+k' })
+  evidence.agentCommands = [...commands]
+  guest.focus()
+  guest.sendInputEvent({ type: 'keyDown', keyCode: 'K', modifiers: [process.platform === 'darwin' ? 'meta' : 'control'] })
+  guest.sendInputEvent({ type: 'keyUp', keyCode: 'K', modifiers: [process.platform === 'darwin' ? 'meta' : 'control'] })
+  await new Promise((resolve) => setTimeout(resolve, 300))
+  evidence.personCommands = [...commands]
 
   writeFileSync(evidencePath!, JSON.stringify(evidence, null, 2))
   await backend.call(request('session.close', { sessionId: session.id }))

@@ -13,6 +13,7 @@ const electronState = vi.hoisted(() => ({ partition: {} }))
 vi.mock('electron', () => ({ session: { fromPartition: () => electronState.partition } }))
 
 import { AttachedBrowserHost } from '../src/main/browser/AttachedBrowserHost'
+import { attachGuestShortcuts, setGuestShortcuts } from '../src/main/menu/guestShortcutForward'
 
 const roots: string[] = []
 afterEach(async () => { await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true }))) })
@@ -29,6 +30,9 @@ class Contents extends EventEmitter {
   getURL() { return this.page.url }
   getTitle() { return this.page.title }
   send(channel: string, payload: unknown) { this.sent.push({ channel, payload }) }
+  /** Whether the app's menu shortcuts are off for the next key (`createGuestShortcutHandler`). */
+  menuIgnored: boolean | undefined
+  setIgnoreMenuShortcuts(ignore: boolean) { this.menuIgnored = ignore }
   /** The window's own script, as a step that types moves the keyboard to a tab's view: nothing to move here. */
   async executeJavaScript() { return undefined }
   destroy() { this.destroyed = true; this.page.destroyed = true; this.emit('destroyed') }
@@ -503,6 +507,40 @@ describe('AttachedBrowserHost tabs and the person using them', () => {
     expect((await action).result).toMatchObject({ outcome: 'unknown-effect', code: 'human_controlled' })
     expect(w.activityOf('local_a')).toBe('user-active')
     expect(w.sleeps).toEqual([])
+    await w.host.shutdown()
+  })
+
+  it('keeps an agent\'s key combination in the page: Control+K runs no Mousse command while the agent sends it, and the person\'s still does', async () => {
+    const w = await window()
+    const a = await w.tab('local_a', 'thread_host')
+    // As the app wires each tab (`src/main/index.ts`): the window's chords, and the host saying when the agent sends keys.
+    setGuestShortcuts(w.owner.id, [{ binding: 'Ctrl+K', id: 'palette.open' }], 'linux')
+    attachGuestShortcuts(a.guest as never, w.owner as never, { agentKeys: () => w.host.agentSendsKeys(a.guest as never), platform: 'linux' })
+    const ctrlK = { type: 'keyDown', key: 'k', code: 'KeyK', control: true, meta: false, alt: false, shift: false, isComposing: false, isAutoRepeat: false }
+    const commands = () => w.owner.sent.filter((event) => event.channel === 'commands:run')
+    const opened = await w.invoke(a.uiTabId, 'session.open', { uiTabId: a.uiTabId, threadId: 'thread_host' })
+    const session = (opened.result as { session: BrowserSessionRecord }).session
+    const observation = (await w.invoke(a.uiTabId, 'observe', { sessionId: session.id })).result as BrowserObservation
+    // The guest raises the agent's key while the debugger is sending it.
+    const release = a.guest.debugger.holdMethod('Input.dispatchKeyEvent')
+    const pressed = w.invoke(a.uiTabId, 'act', {
+      requestId: 'agent_ctrl_k', sessionId: session.id, tabId: observation.tabId, generation: observation.generation,
+      observationId: observation.observationId, controlLeaseId: session.controlLeaseId, action: { type: 'key', key: 'Control+k' }
+    })
+    await a.guest.debugger.waitUntilHeld('Input.dispatchKeyEvent')
+    expect(w.host.agentSendsKeys(a.guest as never)).toBe(true)
+    let prevented = false
+    a.guest.emit('before-input-event', { preventDefault: () => { prevented = true } }, ctrlK)
+    expect(prevented).toBe(false)
+    expect(a.guest.menuIgnored).toBe(true)
+    release()
+    expect((await pressed).error).toBeUndefined()
+    expect(commands()).toEqual([])
+    // The person's own Control+K, once the agent's key is sent, opens the palette as it always has.
+    expect(w.host.agentSendsKeys(a.guest as never)).toBe(false)
+    a.guest.emit('before-input-event', { preventDefault: () => { prevented = true } }, ctrlK)
+    expect(prevented).toBe(true)
+    expect(commands()).toEqual([{ channel: 'commands:run', payload: { id: 'palette.open', source: 'guest' } }])
     await w.host.shutdown()
   })
 

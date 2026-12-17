@@ -18,7 +18,7 @@ import { makeAttachedTempRoot, removeOwnedTempRoot } from './fixtures/agent-plat
 
 interface FormState { name: string; phone: string; notes: string; bio: string; submittedVia: string; combos: string[] }
 interface Step { error: { code?: string; message?: string } | null; outcome: string | null; message: string | null; state: FormState }
-type Evidence = { passed?: boolean; error?: string } & Partial<Record<string, Step>>
+type Evidence = { passed?: boolean; error?: string; agentCommands?: unknown[]; personCommands?: unknown[] } & Partial<Record<string, Step>>
 
 let evidence: Evidence = {}
 let root = ''
@@ -118,6 +118,17 @@ describe("an agent fills a form in the sidebar's browser", () => {
     expect(step('typeBio').state.bio).toBe('Second text and more')
     expect(step('clearBio').outcome).toBe('verified')
     expect(step('clearBio').state.bio).toBe('')
+  })
+
+  // The window's chords are wired as the app wires them. In this offscreen window the debugger's keys raise no
+  // `before-input-event`, so the agent's side of the gate is proven in `platformAttachedBrowserHost.test.ts`; here the
+  // page gets the key and the person's own chord still runs its command through the same handler.
+  it("keeps an agent's Control+K in the page: the page gets it, and no Mousse command runs, while the person's still does", () => {
+    const mod = process.platform === 'darwin' ? 'Meta' : 'Control'
+    expect(step('agentCtrlK').error).toBeNull()
+    expect(step('agentCtrlK').state.combos).toContain(`${mod}+k in #name`)
+    expect(evidence.agentCommands).toEqual([])
+    expect(evidence.personCommands).toEqual([{ id: 'palette.open', source: 'guest' }])
   })
 
   it('reports what a masked field shows instead of failing the fill', () => {
