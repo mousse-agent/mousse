@@ -57,9 +57,10 @@ describe.skipIf(!groupClientInstalled())('the staged mousse-spaces-client', () =
     const groups = new GroupService('smoke', home, vi.fn())
     try {
       const capabilities = await groups.capabilities()
-      expect([...capabilities].sort()).toEqual([...GROUP_CHAT_METHODS, ...GROUP_EDIT_METHODS].sort())
-      // The full version 2 list: what a window gets, plus pairing, devices, hosted Groups and live updates, which
-      // MMS does not forward from this client yet (they stay out of the window's list).
+      // `groups.watch` too: this smoke profile has a private server.
+      expect([...capabilities].sort()).toEqual([...GROUP_CHAT_METHODS, ...GROUP_EDIT_METHODS, 'groups.watch'].sort())
+      // The full version 2 list: what a window gets, plus pairing, devices, hosted Groups and `groups.unwatch`, which
+      // MMS uses itself or does not forward from this client yet (they stay out of the window's list).
       const listed = await groups.listed()
       expect(listed).toHaveLength(28)
       const unforwarded = listed.filter((op) => !(capabilities as string[]).includes(op)).sort()
@@ -74,14 +75,35 @@ describe.skipIf(!groupClientInstalled())('the staged mousse-spaces-client', () =
           'groups.pass.supply',
           'groups.protect',
           'groups.status',
-          'groups.unwatch',
-          'groups.watch'
+          'groups.unwatch'
         ].sort()
       )
     } finally {
       await groups.close()
     }
   }, 20000)
+
+  it('answers a watch and an unwatch in shapes MMS accepts, without closing the pipe', async () => {
+    const watchHome = mkdtempSync(join(tmpdir(), 'spaces-watch-'))
+    provision(watchHome)
+    const groups = new GroupService('watch', watchHome, vi.fn())
+    try {
+      const groupId = randomBytes(16).toString('hex')
+      // Nothing listens at this profile's server: the client refuses with one of its own codes, not a malformed frame.
+      const refused = await groups.watch({ groupId, channelIds: [randomBytes(16).toString('hex')] }, 'w', vi.fn()).then(
+        () => 'watched',
+        (error: { code?: string }) => error.code
+      )
+      expect(['access_denied', 'unavailable', 'trust_failed', 'limit']).toContain(refused)
+      // The real `groups.unwatch` reply parses (`{groupId, unwatched: false}`: nothing to end), on the same client.
+      const session = (groups as unknown as { session?: { unwatch(id: string): Promise<boolean | null> } }).session
+      await expect(session?.unwatch(groupId)).resolves.toBe(false)
+      await expect(groups.capabilities()).resolves.toContain('groups.watch')
+    } finally {
+      await groups.close()
+      rmSync(watchHome, { recursive: true, force: true })
+    }
+  }, 30000)
 })
 
 // A build of the previous pin (version 1 only), when one is at hand: MOUSSE_SPACES_V1_CLIENT names the executable.

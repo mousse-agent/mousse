@@ -136,8 +136,26 @@ export const GROUP_EDIT_METHODS = [
   'groups.join.status',
   'groups.join.cancel'
 ] as const satisfies readonly (keyof GroupEditCalls)[]
-/** What the profile's chat Group client advertised: only these methods may be offered in the UI. */
-export type GroupCapabilities = { capabilities: GroupMethod[] }
+/**
+ * Live updates for one open Group (mousse-spaces `groups.watch`, hello version 2, private server profiles only). MMS
+ * keeps the client's watch and sends its changes only to the local windows that asked for them.
+ */
+export const GROUP_WATCH = 'groups.watch'
+export type GroupCapability = GroupMethod | typeof GROUP_WATCH
+export type GroupWatchInput = Group & { channelIds: string[] }
+/**
+ * The channels the watch covers, each with the head it was watched from: every later message is pushed. A Group
+ * already watched keeps the channels it was first watched with. A window reads up to these heads after the reply.
+ */
+export type GroupWatchReply = Group & { channels: { channelId: string; head: string }[] }
+/** A change the window reads again: a new message (`groups.open` with `after`), or the Group's details. */
+export type GroupWatchEvent =
+  | (Channel & { reason: 'message'; head: string })
+  | (Group & { reason: 'revision'; revision: string })
+  // The watch stopped (`access_denied` after a removal, `unavailable` when the client or its connection went away).
+  | (Group & { reason: 'ended'; error: string })
+/** What the profile's chat Group client advertised: only these may be offered in the UI. */
+export type GroupCapabilities = { capabilities: GroupCapability[] }
 
 export type MemberInvite = Group & {
   inviteId: string
