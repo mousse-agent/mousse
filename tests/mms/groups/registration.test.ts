@@ -28,15 +28,27 @@ function context(overrides: Partial<DomainConnectionContext> = {}): HandlerConte
 }
 
 describe('Groups local dispatch', () => {
-  it('registers only the five named calls and checks authority before resolution', async () => {
+  it('registers only the named calls and checks authority before resolution', async () => {
     const domains = new DomainHandlerRegistry()
     const resolve = vi.fn(async () => new GroupService('other', '', vi.fn(), () => undefined))
     registerGroupMethods(domains, resolve)
     expect([...domains.methods()].sort()).toEqual([
+      'groups.channels.create',
       'groups.channels.info',
+      'groups.channels.update',
+      'groups.commands.status',
+      'groups.history',
       'groups.info',
+      'groups.invite',
+      'groups.join',
+      'groups.join.cancel',
+      'groups.join.preview',
+      'groups.join.status',
       'groups.list',
       'groups.open',
+      'groups.pending.decide',
+      'groups.pending.list',
+      'groups.permissions',
       'groups.send'
     ])
     expect(domains.capabilities()).toEqual([CHAT_CAPABILITY])
