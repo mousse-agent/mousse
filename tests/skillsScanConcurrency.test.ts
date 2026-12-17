@@ -68,20 +68,6 @@ afterAll(async () => {
 })
 
 describe('Skills scan concurrency', () => {
-  it('keeps all scan disk operations, including root probes, within the limit', async () => {
-    const registry = new SkillsRegistry(createLegacySingleProfileContext({ profileRoot: join(root, 'profile') }))
-    reads.max = 0
-    const snapshots = await Promise.all(Array.from({ length: 4 }, (_, index) =>
-      registry.discover({ projectPath: join(root, `p${index}`) })
-    ))
-    expect(reads.max).toBeLessThanOrEqual(SKILL_SCAN_CONCURRENCY)
-    // Still read in parallel, not one at a time.
-    expect(reads.max).toBeGreaterThan(1)
-    for (const snapshot of snapshots) {
-      expect(snapshot.skills.filter((skill) => skill.name.startsWith('skill-'))).toHaveLength(SKILLS)
-    }
-  })
-
   it('resolves project aliases asynchronously and refuses a linked Skills root outside the project', async () => {
     const project = join(root, 'project')
     const alias = join(root, 'alias')

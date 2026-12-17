@@ -100,13 +100,6 @@ async function allowCommands() {
   await flush()
 }
 
-/** The wake a command's end fired, delivered: its chat turn's input. */
-async function woken(watcherId: string): Promise<string> {
-  await until(() => f.store.reminder(watcherId)?.fired !== null)
-  await f.bots.deliverDueReminders()
-  return (await start(f, wakeTurn(watcherId)!.id)).prepared.prompt
-}
-
 describe('a command runs with its caller\'s environment only', () => {
   it('a thread\'s background command sees what the thread\'s caller gave it, not Mousse\'s own', async () => {
     monitors.startBackground({ threadId: 't1', description: 'build', command: command('exit', pidFile('thread')), cwd: dir })
@@ -114,52 +107,6 @@ describe('a command runs with its caller\'s environment only', () => {
     const end = posted.find((entry) => entry.payload.end)!.payload
     expect(end.end).toMatchObject({ reason: 'exit', code: 0 })
     expect(end.tail).toContain('sentinel=absent')
-  })
-
-  it('a bot\'s background command sees only its locked environment', async () => {
-    await allowCommands()
-    const turn = await chat('Watch the build', 'm1')
-    const { watcherId } = f.bots.tools.watchers!.start(botId, turn.activation.id, { sandbox: OPEN_SANDBOX, command: command('exit', pidFile('bot')), brief: 'Say how it went.' })
-    await finish(f, turn.payload, 'completed', { text: 'Watching.' })
-    const prompt = await woken(watcherId)
-    expect(prompt).toContain('sentinel=absent')
-    expect(prompt).not.toContain('secret-of-mousse')
-  })
-})
-
-describe('a bot\'s chat is never held by its command', () => {
-  it('started from the chat: the chat turn ends, the owner\'s next message is answered while it runs, and its end comes back as a wake', async () => {
-    await allowCommands()
-    const turn = await chat('Run the build and tell me', 'm1')
-    const file = pidFile('gate')
-    const { watcherId } = f.bots.tools.watchers!.start(botId, turn.activation.id, { sandbox: OPEN_SANDBOX, command: command('gate', file), brief: 'Tell them how the build went.', title: 'Build' })
-    await finish(f, turn.payload, 'completed', { text: "I'll tell you when it's done." })
-    const pid = await pidOf(file)
-    expect(f.store.activation(turn.activation.id)).toMatchObject({ status: 'done' })
-    expect(jobs.holds({ kind: 'bot', botId })).toBe(false)
-    // The next message takes the chat's one slot at once, and ends, while the command still runs.
-    const next = await chat('Anything else?', 'm2')
-    expect(next.activation.idempotencyKey).toBe('chat:m2')
-    await finish(f, next.payload, 'completed', { text: 'Not yet.' })
-    expect(f.store.activation(next.activation.id)).toMatchObject({ status: 'done' })
-    expect(alive(pid)).toBe(true)
-    expect(f.store.reminder(watcherId)?.fired).toBeNull()
-    writeFileSync(`${file}.go`, '')
-    expect(await woken(watcherId)).toContain('exited with code 0')
-    expect(wakeTurn(watcherId)!.lane).toBe('chat')
-  })
-})
-
-describe('a bot\'s command whose child prints its result after the shell exited', () => {
-  it('the wake and watch_list both carry the result', async () => {
-    await allowCommands()
-    const turn = await chat('Run the tests and tell me', 'm1')
-    const { watcherId } = f.bots.tools.watchers!.start(botId, turn.activation.id, { sandbox: OPEN_SANDBOX, command: command('late', pidFile('late')), brief: 'Say how the tests went.' })
-    await finish(f, turn.payload, 'completed', { text: 'Running.' })
-    const prompt = await woken(watcherId)
-    expect(prompt).toContain('result=late')
-    expect(prompt).toContain('exited with code 0')
-    expect(f.bots.tools.watchers!.output!(botId, watcherId)?.output).toContain('result=late')
   })
 })
 

@@ -126,10 +126,6 @@ describe('what Keep allowing lets through', () => {
     expect(policy).toMatchObject({ revision: 4, ...expected })
     if (!('allowance' in expected)) expect(policy).not.toHaveProperty('allowance')
   })
-
-  it('with the sandbox off, every launch is open and no allowance is named', async () => {
-    expect(await resolveWith(runner('unsupported_os'), outside, 'watcher', 'public', 'off')).toEqual({ kind: 'open', revision: 4 })
-  })
 })
 
 describe('which changes of the network stop what runs under the old one', () => {

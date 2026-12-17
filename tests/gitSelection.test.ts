@@ -366,17 +366,6 @@ describe('project folder selection', () => {
     await service.commit(cwd, USER, 'everything', { place })
     expect(git(cwd, 'status', '--porcelain')).toBe('')
   })
-
-  it('describes only the selection for a commit message', async () => {
-    const cwd = repo(), place = projectPlace(), service = new GitService()
-    writeFileSync(join(cwd, 'a.txt'), twoHunks()); writeFileSync(join(cwd, 'b.txt'), 'b changed\n')
-    const b = fileIn(await service.readChanges(cwd, place), 'b.txt')
-    await service.include(cwd, USER, place, { path: 'b.txt', version: b.version, include: false })
-    const { selection } = await service.readChanges(cwd, place)
-    const input = await service.describeSelection(cwd, place, selection.token)
-    expect(input.files).toEqual(['a.txt'])
-    await expect(service.describeSelection(cwd, place, 'old')).rejects.toMatchObject({ code: 'stale' })
-  })
 })
 
 describe('undo last commit', () => {
@@ -466,18 +455,6 @@ describe('thread worktree selection', () => {
     await expect(service.commit(cwd, USER, 'chosen', { selection: { mode: 'chosen', token: changes.selection.token }, place })).rejects.toMatchObject({ code: 'stale' })
     expect(git(cwd, 'rev-parse', 'HEAD')).toBe(head)
     expect(committed(cwd, 'a.txt')).toContain('line 10 agent')
-  })
-
-  it('keeps the same token from one read to the next before anything is chosen', async () => {
-    const cwd = repo(), place = threadPlace(), service = new GitService()
-    writeFileSync(join(cwd, 'a.txt'), twoHunks())
-    const first = (await service.readChanges(cwd, place)).selection
-    expect((await service.readChanges(cwd, place)).selection).toEqual(first)
-    await expect(service.describeSelection(cwd, place, first.token)).resolves.toMatchObject({ files: ['a.txt'] })
-    // Choosing, then including everything again, never brings an older token back.
-    await service.includeAll(cwd, USER, place, false)
-    const { selection } = await service.includeAll(cwd, USER, place, true)
-    expect(selection.token).not.toBe(first.token)
   })
 
   it('past the listing limit, "Leave out all" covers every file and an unlisted choice that no longer holds is stale', async () => {

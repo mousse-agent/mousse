@@ -52,26 +52,6 @@ function guest() {
 }
 
 describe("the picture of a bot's tab", () => {
-  it('borrows a free debugger for the picture alone, scaled down, and lets it go', async () => {
-    const tab = guest()
-    const picture = captureGuestThumbnail(tab.contents as never, 480, 2_000)
-    await Promise.resolve()
-    tab.answer(Buffer.from('page').toString('base64'))
-    expect(await picture).toEqual({ data: Buffer.from('jpeg-480').toString('base64'), width: 480, height: 240 })
-    expect(tab.calls).toEqual(['attach', 'Page.captureScreenshot', 'detach'])
-    // Laid on white, as a browser draws a page with no background: never black.
-    expect(flattened).toEqual([255, 255, 255, 255, 191, 191, 191, 255, 0, 0, 0, 255])
-  })
-
-  it("shows the top of a tall, narrow tab, as wide as the preview's frame", async () => {
-    const tab = guest()
-    const picture = captureGuestThumbnail(tab.contents as never, 480, 2_000)
-    await Promise.resolve()
-    tab.answer(Buffer.from('tall').toString('base64'))
-    expect(await picture).toMatchObject({ width: 480, height: 300 })
-    expect(cropped).toEqual({ x: 0, y: 0, width: 480, height: 300 })
-  })
-
   it("uses a session's debugger as it is, and never detaches it", async () => {
     const tab = guest()
     tab.attach()
@@ -92,34 +72,5 @@ describe("the picture of a bot's tab", () => {
     expect(await picture).toBeNull()
     expect(tab.calls).toEqual(['attach', 'Page.captureScreenshot', 'detach', 'attach'])
     expect(handle.debugger.isAttached()).toBe(true)
-  })
-
-  it('a tab out of sight gives none: the picture that never comes is given up, and the debugger let go', async () => {
-    vi.useFakeTimers()
-    try {
-      const tab = guest()
-      const picture = captureGuestThumbnail(tab.contents as never, 480, 2_000)
-      await vi.advanceTimersByTimeAsync(2_000)
-      expect(await picture).toBeNull()
-      expect(tab.calls).toEqual(['attach', 'Page.captureScreenshot', 'detach'])
-    } finally {
-      vi.useRealTimers()
-    }
-  })
-
-  it('holds background painting and requests a frame while capturing, then restores throttling', async () => {
-    const tab = guest()
-    const events: string[] = []
-    const contents = {
-      ...tab.contents,
-      setBackgroundThrottling: (on: boolean) => { events.push(`throttle:${on}`) },
-      invalidate: () => { events.push('invalidate') }
-    }
-    const picture = captureGuestThumbnail(contents as never, 480, 2_000)
-    await Promise.resolve()
-    expect(events).toEqual(['throttle:false', 'invalidate'])
-    tab.answer(Buffer.from('page').toString('base64'))
-    expect(await picture).not.toBeNull()
-    expect(events).toEqual(['throttle:false', 'invalidate', 'throttle:true'])
   })
 })

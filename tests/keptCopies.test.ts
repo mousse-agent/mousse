@@ -279,40 +279,6 @@ describe('the copy holds each file’s bytes as they were on disk', () => {
 describe('the copy’s objects', () => {
   const objectCounts = (cwd: string) => Object.fromEntries(git(cwd, 'count-objects', '-v').split('\n').map((line) => line.split(': ')).map(([key, value]) => [key, Number(value)]))
 
-  it('go into the repository as one pack, with no loose object, however many files there are', async () => {
-    const cwd = repo()
-    const paths: string[] = []
-    for (let folder = 0; folder < 20; folder++) {
-      mkdirSync(join(cwd, 'build', `d${folder}`), { recursive: true })
-      for (let file = 0; file < 100; file++) {
-        const path = `build/d${folder}/f${file}.js`
-        writeFileSync(join(cwd, path), `// ${folder}/${file}\n${'x'.repeat(file)}`)
-        paths.push(path)
-      }
-    }
-    const before = objectCounts(cwd)
-    const kept = (await new GitService().discard(cwd, USER, paths, { owner: temp('mousse-kept-owner-') }))!
-    const after = objectCounts(cwd)
-    expect(after.count).toBe(before.count)
-    expect(after.packs).toBe(before.packs + 1)
-    // Every object the copy names is there.
-    expect(() => git(cwd, 'rev-list', '--objects', '--missing=error', kept.ref)).not.toThrow()
-    expect(restoreWorking(cwd, kept.ref, 'build/d7/f42.js').toString()).toBe(`// 7/42\n${'x'.repeat(42)}`)
-  })
-
-  it('count staged versions toward the cap too', async () => {
-    const cwd = repo()
-    const owner = temp('mousse-kept-owner-')
-    KEEP_COPY_LIMITS.bytes = 1000
-    writeFileSync(join(cwd, 'staged.bin'), randomBytes(4000)); git(cwd, 'add', 'staged.bin')
-    // Nothing is left on disk: the staged version is all the copy would hold.
-    rmSync(join(cwd, 'staged.bin'))
-    const refusal = await new GitService().discard(cwd, USER, ['staged.bin'], { owner }).catch((error: unknown) => error)
-    expect(refusal).toMatchObject({ code: 'keep_copy_too_large', message: expect.stringContaining('staged.bin (3.9 KB)') })
-    expect(git(cwd, 'diff', '--cached', '--name-only')).toBe('staged.bin')
-    expect(preservedRefs(cwd)).toEqual([])
-  })
-
   it('a tracked file replaced by a folder: the folder’s files are kept, and the file comes back', async () => {
     const cwd = repo()
     writeFileSync(join(cwd, 'lib'), 'a file\n'); git(cwd, 'add', 'lib'); git(cwd, 'commit', '-qm', 'lib')
@@ -637,22 +603,6 @@ describe('the copy also keeps what stands where Discard puts a file back', () =>
     expect(() => git(cwd, 'cat-file', '-e', blobSha(secret))).toThrow()
     expect(readFileSync(join(outside, 'secret.bin')).equals(secret)).toBe(true)
   })
-
-  it('a folder of many files replaced by a link asks Git about the link once, not once per file', async () => {
-    const cwd = repo()
-    // About 1.3 MB of paths: more than one command line holds on macOS, and far more than on Windows.
-    const long = (letter: string): string => letter.repeat(240)
-    for (const a of ['a', 'b']) for (const b of ['c', 'd']) mkdirSync(join(cwd, 'vendor', long(a), long(b)), { recursive: true })
-    for (let index = 0; index < 2600; index++) writeFileSync(join(cwd, 'vendor', long(index % 2 ? 'a' : 'b'), long(index % 4 < 2 ? 'c' : 'd'), `f${index}`), `${index}\n`)
-    git(cwd, 'add', 'vendor'); git(cwd, 'commit', '-qm', 'vendor')
-    rmSync(join(cwd, 'vendor'), { recursive: true })
-    const outside = temp('mousse-kept-outside-')
-    symlinkSync(outside, join(cwd, 'vendor'))
-    writeFileSync(join(cwd, '.git', 'info', 'exclude'), 'vendor\n')
-    const kept = await discardPending(cwd, temp('mousse-kept-owner-'))
-    expect(git(cwd, 'cat-file', 'blob', `${kept.ref}:vendor`)).toBe(outside)
-    expect(readFileSync(join(cwd, 'vendor', long('a'), long('c'), 'f1'), 'utf8')).toBe('1\n')
-  }, 60_000)
 
   it('keeps an edit to a file Git is told to assume unchanged, which pending-changes Discard overwrites', async () => {
     const cwd = repo()

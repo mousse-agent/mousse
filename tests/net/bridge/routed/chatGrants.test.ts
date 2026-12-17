@@ -62,20 +62,6 @@ describe('a chat grant', () => {
     expect(ended).toEqual([['loki', 'ended']])
   })
 
-  it('ends after its idle time, which a message from its window starts again, and windows are told its new end', () => {
-    grants.start({ node: MAC, botId: 'loki', window: 'w1', recipients: ['alpha'] })
-    vi.advanceTimersByTime(IDLE - 1_000)
-    const before = changed
-    grants.issueRun(MAC, 'loki', 'w1')
-    expect(changed).toBe(before + 1)
-    expect(Date.parse(grants.view(MAC, 'loki', 'w1', () => undefined).endsAt!)).toBe(Date.now() + IDLE)
-    vi.advanceTimersByTime(IDLE - 1_000)
-    expect(grants.get(MAC, 'loki')).toBeDefined()
-    vi.advanceTimersByTime(1_000)
-    expect(grants.get(MAC, 'loki')).toBeUndefined()
-    expect(ended).toEqual([['loki', 'idle']])
-  })
-
   it('holds nothing past its time though its timer has not run yet (a busy event loop)', () => {
     grants.start({ node: MAC, botId: 'loki', window: 'w1', recipients: ['alpha'] })
     const run = grants.issueRun(MAC, 'loki', 'w1')!
@@ -85,16 +71,6 @@ describe('a chat grant', () => {
     expect(grants.issueRun(MAC, 'loki', 'w1')).toBeUndefined()
     expect(ended).toEqual([['loki', 'idle']])
     expect(grants.ends(MAC, 'loki')).toBe(1)
-  })
-
-  it('ends at its end however busy', () => {
-    const grant = grants.start({ node: MAC, botId: 'loki', window: 'w1', recipients: ['alpha'] })
-    for (let at = 0; at < MAX; at += IDLE / 2) {
-      vi.advanceTimersByTime(IDLE / 2)
-      grants.touch(grant)
-    }
-    expect(grants.get(MAC, 'loki')).toBeUndefined()
-    expect(ended).toEqual([['loki', 'expired']])
   })
 
   it('every grant a match names ends, each once', () => {

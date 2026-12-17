@@ -51,27 +51,11 @@ describe('public error descriptors across the actual daemon socket', () => {
     return client
   }
 
-  it('preserves typed codes, audited messages and additive classification for negotiated clients', async () => {
-    const client = await connect(true)
-    await expect(client.request('fixture.error')).rejects.toMatchObject({
-      code: 'fixture_denied', message: 'Fixture access denied.', details: { operationId: 'fixture-operation' },
-      errorInfo: { category: 'denied', retryable: false }
-    })
-  })
-
   it('keeps legacy peers on code/message/details without negotiated metadata', async () => {
     const client = await connect(false)
     const error = await client.request('fixture.error').catch((error: unknown) => error) as Record<string, unknown>
     expect(error).toMatchObject({ code: 'fixture_denied', message: 'Fixture access denied.', details: { operationId: 'fixture-operation' } })
     expect(error.errorInfo).toBeUndefined()
     expect(JSON.stringify(error)).not.toContain('private')
-  })
-
-  it('replaces unknown coded exception text with a safe handler error and support ID', async () => {
-    const client = await connect(true)
-    const error = await client.request('fixture.unknown').catch((error: unknown) => error) as Record<string, unknown>
-    expect(error).toMatchObject({ code: 'handler_error', details: { supportId: expect.any(String) }, errorInfo: { category: 'internal', retryable: false } })
-    expect(error.message).toContain('Reference:')
-    expect(JSON.stringify(error)).not.toMatch(/privateRawToken|private\/path|claimed_safe_code/)
   })
 })

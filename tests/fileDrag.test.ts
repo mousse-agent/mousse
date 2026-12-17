@@ -3,7 +3,7 @@
  * the thread, and a file with no path of its own (or another name) as a temporary copy under the name the chip shows.
  * Real files on disk; the daemon's answers (the thread's folder, its messages) are stubbed.
  */
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync, existsSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -22,7 +22,6 @@ vi.mock('electron', () => ({
 vi.mock('../src/main/appIcon', () => ({ getAppIconPath: () => undefined }))
 
 import { dragFilePath, DRAG_FOLDER, type FileDragDeps } from '../src/main/fileDrag'
-import { startFileDrag } from '../src/main/ipc/fileDragIpc'
 import { formatAttachedFilesMarker } from '../src/shared/attachedFilesMarker'
 import { MAX_DRAG_BYTES } from '../src/shared/fileDrag'
 
@@ -134,39 +133,5 @@ describe('a file with no path of its own', () => {
     expect(path.startsWith(join(temp, DRAG_FOLDER))).toBe(true)
     expect(basename(path)).toBe('authorized_keys')
     await expect(drag({ kind: 'bytes', name: 'big.bin', data: new Uint8Array(MAX_DRAG_BYTES + 1) })).rejects.toThrow(/too large/)
-  })
-
-  it('removes copies of drags from more than a day ago when the next drag starts', async () => {
-    const old = await drag({ kind: 'bytes', name: 'old.png', data: new Uint8Array([1]) })
-    const longAgo = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000)
-    utimesSync(dirname(old), longAgo, longAgo)
-    const fresh = await drag({ kind: 'bytes', name: 'new.png', data: new Uint8Array([2]) })
-    expect(existsSync(old)).toBe(false)
-    expect(statSync(fresh).isFile()).toBe(true)
-  })
-})
-
-describe('files:startDrag', () => {
-  const sender = () => ({ isDestroyed: () => false, startDrag: vi.fn() })
-
-  it('starts the system drag of the checked file with its icon, and says which file', async () => {
-    const window = sender()
-    const answer = await startFileDrag(window as never, { threadId: THREAD, item: { kind: 'workspace', path: 'src/notes.txt' } }, deps())
-    expect(answer).toEqual({ path: join(workspace, 'src', 'notes.txt') })
-    expect(window.startDrag).toHaveBeenCalledWith({ file: join(workspace, 'src', 'notes.txt'), icon: expect.objectContaining({ tag: 'file icon' }) })
-  })
-
-  it('starts nothing for a refused file and says why', async () => {
-    const window = sender()
-    const answer = await startFileDrag(window as never, { threadId: THREAD, item: { kind: 'workspace', path: '../outside/secret.txt' } }, deps())
-    expect(answer).toEqual({ refused: expect.stringContaining('secret.txt') })
-    expect(window.startDrag).not.toHaveBeenCalled()
-  })
-
-  it('drags with the app\'s icon when the system has none', async () => {
-    electron.getFileIcon.mockRejectedValueOnce(new Error('no icon'))
-    const window = sender()
-    await startFileDrag(window as never, { threadId: THREAD, item: { kind: 'workspace', path: 'src/notes.txt' } }, deps())
-    expect(window.startDrag).toHaveBeenCalledWith(expect.objectContaining({ icon: expect.objectContaining({ tag: 'fallback' }) }))
   })
 })

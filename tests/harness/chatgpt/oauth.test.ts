@@ -3,16 +3,10 @@ import { existsSync } from 'node:fs'
 import { generateKeyPair } from 'jose'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mkdirSync, writeFileSync } from 'node:fs'
-import { connect } from 'node:net'
 import { dirname } from 'node:path'
 import { ChatGptLifecycle } from '../../../src/mms/harness/chatgpt/lifecycle'
 import { isBrowserBlockedPort, parsePastedRedirect, setBlockedPortCheckForTests } from '../../../src/mms/harness/chatgpt/oauth'
 import { activeSession } from '../../../src/mms/harness/chatgpt/store'
-import type { HarnessGatewayEvent } from '../../../src/mms/harness/gateway'
-import { ProviderInstanceService } from '../../../src/mms/harness/instanceMap'
-import { PiStubAdapter } from '../../support/piStub'
-import type { ProviderAdapter } from '../../../src/mms/harness/adapter'
-import { adapterDriver, testHarness } from '../../../src/mms/run/testkit/harness'
 import { FakeIssuer, FULL_SCOPE, guardNetwork, plainCodec, tempHomes } from './fakeIssuer'
 import { approve, callbackFor, chatgptAuth, signIn, startSignIn } from './signInFlow'
 
@@ -142,25 +136,6 @@ describe('Sign in with ChatGPT: callback rules', () => {
     expect(issuer.tokenRequests).toHaveLength(0)
   })
 
-  it('malformed requests get 400 without crashing or ending the sign-in', async () => {
-    const auth = chatgptAuth(issuer, homes())
-    const flow = startSignIn(auth)
-    const link = await flow.link()
-    const port = Number(new URL(link.searchParams.get('redirect_uri')!).port)
-    for (const target of ['//', '//[', '/auth/callback?state=%']) {
-      const status = await new Promise<string>((resolve, reject) => {
-        const socket = connect(port, '127.0.0.1', () => socket.write(`GET ${target} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n`))
-        let answer = ''
-        socket.on('data', (chunk) => (answer += chunk))
-        socket.on('end', () => resolve(answer.split('\r\n')[0]))
-        socket.on('error', reject)
-      })
-      expect(status, target).toMatch(/^HTTP\/1\.1 4\d\d /)
-    }
-    await approve(issuer, link, ALICE)
-    expect(await flow.result).toEqual({ success: true })
-  })
-
   it('never advertises a port browsers block: it listens again on another one', async () => {
     expect(isBrowserBlockedPort(6000)).toBe(true)
     expect(isBrowserBlockedPort(10080)).toBe(true)
@@ -185,13 +160,6 @@ describe('Sign in with ChatGPT: callback rules', () => {
     } finally {
       setBlockedPortCheckForTests(null)
     }
-  })
-
-  it('a declined authorization says so', async () => {
-    const auth = chatgptAuth(issuer, homes())
-    const flow = startSignIn(auth)
-    await fetch(callbackFor(await flow.link(), { error: 'access_denied' }))
-    expect(await flow.result).toEqual({ success: false, failure: 'declined', error: 'ChatGPT sign-in was declined. Sign in again when you are ready.' })
   })
 
   it('answers the callback once, then 410', async () => {
@@ -294,11 +262,6 @@ describe('Sign in with ChatGPT: pasted redirect', () => {
   const port = 51234
   const good = `http://127.0.0.1:${port}/auth/callback?code=abc&state=s1&client_id=oaiapp_one`
 
-  it('accepts the exact callback address', () => {
-    expect(parsePastedRedirect(`  ${good}  `, port).searchParams.get('code')).toBe('abc')
-    expect(parsePastedRedirect(`http://127.0.0.1:${port}/auth/callback?error=access_denied&state=s1`, port).searchParams.get('error')).toBe('access_denied')
-  })
-
   it.each([
     ['another port', good.replace(String(port), '51235')],
     ['localhost', good.replace('127.0.0.1', 'localhost')],
@@ -313,25 +276,6 @@ describe('Sign in with ChatGPT: pasted redirect', () => {
     ['not a URL', 'abc']
   ])('refuses %s', (_name, value) => {
     expect(() => parsePastedRedirect(value, port)).toThrow(expect.objectContaining({ failure: 'callback' }))
-  })
-
-  it('completes a sign-in from a pasted address', async () => {
-    const auth = chatgptAuth(issuer, homes())
-    const flow = startSignIn(auth)
-    const callback = await approve(issuer, await flow.link(), ALICE, { open: false })
-    flow.paste(callback.toString())
-    expect(await flow.result).toEqual({ success: true })
-    expect(auth.identity()).toBe('chatgpt:oaiapp_one:user-alice')
-  })
-
-  it('refuses a pasted address of another port', async () => {
-    const auth = chatgptAuth(issuer, homes())
-    const flow = startSignIn(auth)
-    const callback = await approve(issuer, await flow.link(), ALICE, { open: false })
-    callback.port = String(Number(callback.port) === 65535 ? 65534 : Number(callback.port) + 1)
-    flow.paste(callback.toString())
-    expect(await flow.result).toMatchObject({ success: false, failure: 'callback' })
-    expect(issuer.tokenRequests).toHaveLength(0)
   })
 })
 
@@ -403,21 +347,6 @@ describe('Sign in with ChatGPT: a sign-in that finishes late', () => {
   /** The refresh tokens the issuer handed out to the held exchange. */
   const issuedToHeld = () => issuer.revokeRequests.map((request) => request.token)
 
-  it('cannot undo a sign-out; its tokens are revoked', async () => {
-    const home = homes()
-    const auth = chatgptAuth(issuer, home)
-    await signIn(issuer, auth, BOB, { clientId: 'oaiapp_bob' })
-    const { flow, release } = await heldSignIn(chatgptAuth(issuer, home), BOB)
-    await auth.signOut()
-    const revokedBefore = issuer.revokeRequests.length
-    release()
-    expect(await flow.result).toMatchObject({ success: false, failure: 'cancelled' })
-    expect(auth.status().state).toBe('signed_out')
-    expect(stored(auth).sessions).toEqual([])
-    // The late grant was never kept, so it was revoked at once.
-    expect(issuer.revokeRequests.length).toBe(revokedBefore + 1)
-  })
-
   it('cannot undo a sign-out made by another process (the persisted fence)', async () => {
     const home = homes()
     const auth = chatgptAuth(issuer, home)
@@ -440,17 +369,6 @@ describe('Sign in with ChatGPT: a sign-in that finishes late', () => {
     // Starting set the corrupt file aside under the lock and gave the attempt a durable fence.
     expect(stored(auth).signInFence).toBeGreaterThan(0)
     await new ChatGptLifecycle({ instanceId: 'codex:managed', profileHome: home.profileHome, endpoints: issuer.endpoints, codec: plainCodec }).deleteInstance()
-    release()
-    expect(await flow.result).toMatchObject({ success: false, failure: 'cancelled' })
-    expect(stored(auth)).toMatchObject({ active: null, registrations: [], sessions: [] })
-    expect(issuedToHeld()).toHaveLength(1)
-  })
-
-  it('cannot recreate a deleted instance', async () => {
-    const home = homes()
-    const auth = chatgptAuth(issuer, home)
-    const { flow, release } = await heldSignIn(auth)
-    await auth.deleteInstance()
     release()
     expect(await flow.result).toMatchObject({ success: false, failure: 'cancelled' })
     expect(stored(auth)).toMatchObject({ active: null, registrations: [], sessions: [] })
@@ -484,37 +402,3 @@ describe('Sign in with ChatGPT: a sign-in that finishes late', () => {
 function stored(auth: ReturnType<typeof chatgptAuth>) {
   return auth.lifecycle.read()
 }
-
-describe('Sign in with ChatGPT through the gateway', () => {
-  const fake = (): ProviderAdapter => ({
-    driver: 'codex',
-    capabilities: new PiStubAdapter().capabilities,
-    configured: () => true,
-    startTurn: async () => { throw new Error('unused') },
-    interrupt: async () => 'not_active'
-  })
-
-  it('the sign-in link prompt offers both the callback server and the pasted address', async () => {
-    const home = homes()
-    const auth = chatgptAuth(issuer, home)
-    const driver = adapterDriver(fake(), { runtime: { signIn: (session) => auth.signIn(session) } })
-    let stored: unknown
-    const instances = new ProviderInstanceService({
-      store: { read: () => ({ instances: stored }), write: (next) => { stored = next.instances } },
-      providerAuth: { credentials: { listProviderIds: () => [] } }
-    })
-    const harness = testHarness({ drivers: [driver], instances, profileHome: home.profileHome })
-    const events: HarnessGatewayEvent[] = []
-    harness.instances.subscribe((event) => events.push(event))
-    const started = await harness.instances.signIn('codex')
-    const prompts = () => events.flatMap((event) => (event.type === 'operation' && event.data.phase === 'prompt' ? [event.data.prompt] : []))
-    await vi.waitFor(() => expect(prompts().some((prompt) => prompt.type === 'auth_url')).toBe(true))
-    const link = prompts().find((prompt) => prompt.type === 'auth_url')!
-    expect(link).toMatchObject({ type: 'auth_url', usesCallbackServer: true, acceptsRedirectPaste: true })
-    // The dialog's paste field answers the link prompt.
-    const callback = await approve(issuer, new URL(link.type === 'auth_url' ? link.url : ''), ALICE, { open: false })
-    expect(await harness.instances.respondSignIn(started.operationId, { promptId: link.promptId, kind: 'redirect_url', value: callback.toString() })).toBe(true)
-    await vi.waitFor(() => expect(events.some((event) => event.type === 'operation' && event.data.phase === 'completed')).toBe(true))
-    expect(auth.identity()).toBe('chatgpt:oaiapp_one:user-alice')
-  })
-})

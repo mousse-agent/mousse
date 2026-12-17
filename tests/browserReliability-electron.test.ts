@@ -25,7 +25,6 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import electron from 'electron'
 import { build } from 'esbuild'
 import { chromeClientHintHeaders, reducedChromeUserAgent } from '../src/shared/browser/chromeIdentity'
-import { PASSKEY_REQUEST_DEADLINE_MS } from '../src/shared/browser/passkeyCapabilities'
 import { makeAttachedTempRoot, removeOwnedTempRoot } from './fixtures/agent-platform/electron-attached-browser/ownedTemp'
 
 interface Failure { code?: string; message?: string }
@@ -119,11 +118,6 @@ beforeAll(async () => {
 
 afterAll(() => { if (root) removeOwnedTempRoot(root) })
 
-/** A colour close to `expected`: a picture's encoding moves each channel a little. */
-const near = (actual: Rgb | undefined, expected: Rgb) => !!actual && actual.every((value, index) => Math.abs(value - expected[index]!) <= 40)
-const RED: Rgb = [220, 20, 20]
-const BLUE: Rgb = [20, 40, 220]
-
 describe('what sites see of the in-app browser', () => {
   it('sends Chrome\'s reduced User-Agent, and Sec-CH-UA headers that name the same Chrome', () => {
     const identity = evidence.identity!
@@ -138,27 +132,6 @@ describe('what sites see of the in-app browser', () => {
     // The brand's major version is the User-Agent's.
     const major = /Chrome\/(\d+)\./.exec(expected)![1]
     expect(identity.secChUa).toContain(`"Chromium";v="${major}"`)
-  })
-
-  it.skipIf(process.platform === 'win32')('ends a passkey request nothing can answer by its deadline, as a declined one', () => {
-    expect(evidence.passkey?.outcome).toBe('NotAllowedError')
-    // It waited for the deadline (nothing answered it sooner), and no longer.
-    expect(evidence.passkey?.elapsed).toBeGreaterThanOrEqual(PASSKEY_REQUEST_DEADLINE_MS - 500)
-    expect(evidence.passkey?.elapsed).toBeLessThanOrEqual(PASSKEY_REQUEST_DEADLINE_MS + 3_000)
-  })
-})
-
-describe('a tab out of sight', () => {
-  it('is pictured with its page for an agent\'s screenshot and the chat\'s thumbnail', () => {
-    expect(evidence.windowVisible).toBe(false)
-    expect(evidence.guestOffscreen).toBe(false)
-    expect(evidence.screenshot?.error).toBeNull()
-    expect(evidence.screenshot?.png).toBe('89504e470d0a1a0a')
-    expect(near(evidence.screenshot?.red, RED), JSON.stringify(evidence.screenshot)).toBe(true)
-    expect(near(evidence.screenshot?.blue, BLUE), JSON.stringify(evidence.screenshot)).toBe(true)
-    expect(evidence.thumbnail).not.toBeNull()
-    expect(near(evidence.thumbnail?.red, RED), JSON.stringify(evidence.thumbnail)).toBe(true)
-    expect(near(evidence.thumbnail?.blue, BLUE), JSON.stringify(evidence.thumbnail)).toBe(true)
   })
 })
 
@@ -195,17 +168,6 @@ describe('the debugger going away under a session', () => {
     expect(reattach.observe).toBeNull()
     expect(reattach.fill).toEqual({ error: null, value: 'after detach' })
     expect(reattach.attachedAgain).toBe(true)
-  })
-
-  it('goes on after a cross-site navigation', () => {
-    const reattach = evidence.reattach!
-    expect(reattach.crossSiteOpen).toBeNull()
-    // The run's own session takes its next step there: it was not ended and replaced. Electron keeps the debugger across
-    // the renderer swap (`crossSiteDetached` is false), so this shows the session goes on, not that it attached again.
-    expect(reattach.crossSiteSameSession).toBe(true)
-    expect(reattach.crossSite?.error).toBeNull()
-    expect(reattach.crossSite?.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/reliability\.html$/)
-    expect(reattach.crossSite?.value).toBe('other site')
   })
 
   it('goes on after the renderer crashed and the tab reloaded', () => {

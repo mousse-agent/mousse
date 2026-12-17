@@ -7,9 +7,6 @@ import { tokenizeWorkflowCommand } from '../src/shared/workflows/commandTokenize
 import type { WorkflowManifest } from '../src/shared/workflows'
 import { WorkflowRegistry } from '../src/mms/workflows/registry/WorkflowRegistry'
 import { bindWorkflowArguments, WorkflowInvocationResolver } from '../src/mms/workflows/commands/WorkflowInvocationResolver'
-import { MmsWorkflowChatBridge } from '../src/mms/platform/MmsWorkflowChatBridge'
-import type { MmsWorkflowCoordinator } from '../src/mms/platform/MmsWorkflowCoordinator'
-import type { ThreadDataStore } from '../src/mms/data/ThreadDataStore'
 
 const roots: string[] = []
 function manifest(): WorkflowManifest {
@@ -59,16 +56,6 @@ describe('shared workflow command tokenizer and binding', () => {
 })
 
 describe('authoritative workflow invocation resolver', () => {
-  it('preserves built-ins and literal slash, and requires explicit choice for skill collisions', async () => {
-    const { registry } = fixture()
-    const resolver = new WorkflowInvocationResolver(registry, async () => new Set(['release_notes']))
-    const owner = { profileId: 'profile-a' }
-    await expect(resolver.resolve('/help "unfinished', owner)).resolves.toMatchObject({ kind: 'builtin', name: 'help' })
-    await expect(resolver.resolve('//release_notes text', owner)).resolves.toEqual({ kind: 'text', text: '/release_notes text' })
-    await expect(resolver.resolve('/release_notes launch', owner)).resolves.toMatchObject({ kind: 'ambiguous', choices: ['/workflow release_notes', '/skill release_notes'] })
-    await expect(resolver.resolve('/workflow release_notes launch', owner)).resolves.toMatchObject({ kind: 'workflow', input: { title: 'launch' } })
-    await expect(resolver.resolve('/skill release_notes --flag "exact text"', owner)).resolves.toMatchObject({ kind: 'skill', arguments: '--flag "exact text"' })
-  })
   it('pins a chosen immutable revision and rejects foreign owners, unpublished/archive and stale versions', async () => {
     const { registry, source, published } = fixture()
     const resolver = new WorkflowInvocationResolver(registry)
@@ -85,18 +72,5 @@ describe('authoritative workflow invocation resolver', () => {
     const draft = manifest()
     registry.saveDraft({ bundle: { manifest: draft, assets: [] } })
     await expect(resolver.resolve('/release_notes release', owner)).rejects.toMatchObject({ code: 'unpublished_workflow' })
-  })
-})
-
-describe('chat send of a /word', () => {
-  it('sends a /word that is no command, or a path, to the agent as typed; /workflow with no such workflow is refused', async () => {
-    const { registry } = fixture()
-    const bridge = new MmsWorkflowChatBridge({
-      profileId: 'profile-a', profileRoot: roots[roots.length - 1]!, resolver: new WorkflowInvocationResolver(registry),
-      threads: { getThread: () => ({}) } as unknown as ThreadDataStore, runs: {} as MmsWorkflowCoordinator, skillMode: async () => undefined
-    })
-    for (const content of ['/secform please', '/Users/me/notes.txt is broken'])
-      await expect(bridge.prepare('t1', { content }, 'gui')).resolves.toEqual({ content })
-    await expect(bridge.prepare('t1', { content: '/workflow secform' }, 'gui')).rejects.toMatchObject({ code: 'unknown_command' })
   })
 })

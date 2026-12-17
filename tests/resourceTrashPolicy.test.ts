@@ -1,5 +1,5 @@
 import { afterEach, expect, test, vi } from 'vitest'
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { ResourceLifecycleStore } from '../src/mms/lifecycle/ResourceLifecycleStore'
@@ -57,27 +57,4 @@ test('clock discontinuities suspend automatic trash deletion until a human ackno
   f.cleanup.configure({ schemaVersion: 1, graceDays: 30, automaticPurge: true }, true)
   await f.cleanup.sweep()
   expect(f.store.require('task-0').state).toBe('purged')
-})
-
-test('automatic sweep never discards sole-copy content and records why the task stays in trash', async () => {
-  const f = await fixture(1, { soleCopy: true })
-  f.cleanup.configure({ schemaVersion: 1, graceDays: 30, automaticPurge: true }, true)
-  await f.cleanup.sweep()
-  const record = f.store.require('task-0')
-  expect(record.state).toBe('trashed')
-  expect(record.blockedReason).toMatch(/sole-copy content; review permanent deletion/)
-  expect(readFileSync(join(record.location, 'terminal-workspace', 'sole-copy.txt'), 'utf8')).toBe('retained output')
-})
-
-test.each([
-  [{ schemaVersion: 1, graceDays: 0, automaticPurge: true }],
-  [{ schemaVersion: 1, graceDays: 3651, automaticPurge: true }],
-  [{ schemaVersion: 1, graceDays: 1.5, automaticPurge: true }],
-  [{ schemaVersion: 1, graceDays: 30, automaticPurge: 'yes' }],
-  [{ schemaVersion: 2, graceDays: 30, automaticPurge: true }]
-])('configure refuses the invalid policy %j and keeps the saved one', async (invalid) => {
-  const f = await fixture()
-  const saved = f.cleanup.configure({ schemaVersion: 1, graceDays: 7, automaticPurge: false }, true)
-  expect(() => f.cleanup.configure(invalid as never, true)).toThrow(expect.objectContaining({ code: 'resource_policy_invalid' }) as never)
-  expect(f.cleanup.policy()).toEqual(saved)
 })

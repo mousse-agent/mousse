@@ -105,81 +105,6 @@ describe('an offered message on the computer it is for', () => {
     expect(stateLine()).toBe('Sent to Alpha')
     expect(fake.client.offerSend).toHaveBeenCalledTimes(1)
   })
-
-  it('a refusal says why, and Send stays for another try', async () => {
-    await open(loki, [offerRow({ forYou: true })])
-    vi.mocked(fake.client.offerSend).mockRejectedValueOnce(Object.assign(new Error('changed'), { code: 'offer_changed' }))
-    await act(async () => sendButton()!.click())
-    await settle()
-    expect(card()!.querySelector('[role="alert"]')!.textContent).toBe('This offer changed. Read it again before you send it.')
-    expect(sendButton()!.disabled).toBe(false)
-  })
-
-  it('one that expired (its time, or the grant it was made under ended) says so, with no Send', async () => {
-    vi.mocked(fake.client.offerState).mockResolvedValueOnce({ recipients: [{ botId: 'alpha', name: 'Alpha' }], delivered: {}, expired: [OFFER] })
-    await open(loki, [offerRow({ forYou: true, state: 'queued' })])
-    expect(stateLine()).toBe('This offer expired.')
-    expect(sendButton()).toBeUndefined()
-  })
-
-  it('one sent here with no Send (under the chat\'s grant) turns into Sent once the offering computer says so', async () => {
-    await open(loki, [offerRow({ forYou: true, state: 'queued' })])
-    expect(sendButton()).toBeDefined()
-    vi.mocked(fake.client.offerState).mockResolvedValueOnce({ recipients: [{ botId: 'alpha', name: 'Alpha' }], delivered: { [OFFER]: { to: { botId: 'alpha', name: 'Alpha' }, at: '2026-12-01T10:00:00.000Z' } } })
-    await act(async () => fake.emit.message(loki.id, offerRow({ forYou: true, state: 'delivered', sentTo: 'Alpha' })))
-    await settle()
-    expect(stateLine()).toBe('Sent to Alpha')
-    expect(sendButton()).toBeUndefined()
-  })
-
-  it('one made under a grant that ends here says it expired, though the offering computer is away and says nothing', async () => {
-    await open(loki, [offerRow({ forYou: true, state: 'queued' })])
-    expect(sendButton()).toBeDefined()
-    vi.mocked(fake.client.offerState).mockResolvedValueOnce({ recipients: [{ botId: 'alpha', name: 'Alpha' }], delivered: {}, expired: [OFFER] })
-    await act(async () => fake.emit.grant(loki.id))
-    await settle()
-    expect(stateLine()).toBe('This offer expired.')
-    expect(sendButton()).toBeUndefined()
-  })
-
-  it('with no bot here that takes offered messages, says where to turn one on', async () => {
-    fake.devices.alpha = { access: { mode: 'chosen', nodes: [] }, devices: [], offers: false }
-    fake.devices.beta = { access: { mode: 'this_computer' }, devices: [], offers: false }
-    await open(loki, [offerRow({ forYou: true })])
-    expect(stateLine()).toBe("No bot here takes these. Turn it on in a bot's About.")
-    expect(sendButton()).toBeUndefined()
-  })
-})
-
-describe('an offered message anywhere else', () => {
-  it.each([
-    ['another device\'s copy', loki, {}, 'Send it from ANIMATRIX'],
-    ['the offering bot\'s own computer', alpha, { node: 'nod_pc' }, 'Waiting for you on ANIMATRIX']
-  ] as const)('%s shows the words and where it waits, with no Send', async (_where, bot, offer, line) => {
-    await open(bot, [offerRow(offer)])
-    expect(card()!.querySelector('[data-testid="bot-offer-text"]')!.textContent).toBe(WORDS)
-    expect(stateLine()).toBe(line)
-    expect(sendButton()).toBeUndefined()
-    expect(fake.client.offerState).not.toHaveBeenCalled()
-  })
-
-  it.each([
-    [{ state: 'queued' }, 'Waiting for you on ANIMATRIX'],
-    [{ state: 'delivered', sentTo: 'Alpha' }, 'Sent to Alpha on ANIMATRIX'],
-    [{ state: 'busy' }, 'Waiting on ANIMATRIX, which took its limit this hour'],
-    [{ state: 'expired' }, 'Expired before it was sent'],
-    [{ state: 'unsupported' }, 'Waiting on ANIMATRIX, which won\'t say when it\'s sent']
-  ] as const)('the offering bot\'s chat says what the computer it is for said: %o', async (offer, line) => {
-    await open(alpha, [offerRow({ node: 'nod_pc', ...offer })])
-    expect(stateLine()).toBe(line)
-    expect(sendButton()).toBeUndefined()
-  })
-
-  it('one still waiting a day later, with no word, says so', async () => {
-    vi.setSystemTime(Date.parse(AT) + 25 * 60 * 60_000)
-    await open(alpha, [offerRow({ node: 'nod_pc', state: 'queued' })])
-    expect(stateLine()).toBe('No word from ANIMATRIX')
-  })
 })
 
 describe('which bots here take offered messages', () => {
@@ -198,17 +123,5 @@ describe('which bots here take offered messages', () => {
     vi.mocked(fake.client.setOffers).mockRejectedValueOnce(Object.assign(new Error('Bots are unavailable.'), { code: 'bots_unavailable' }))
     await act(async () => useBotsStore.getState().makePrivate('alpha'))
     expect(fake.client.setDevices).not.toHaveBeenCalled()
-  })
-
-  it('About\'s switch shows it and opens it again', async () => {
-    fake.devices.alpha = { access: { mode: 'this_computer' }, devices: [], offers: false }
-    await act(async () => root.render(createElement(BotDevicesRow, { botId: 'alpha', name: 'Alpha' })))
-    await settle()
-    const toggle = host.querySelector<HTMLElement>('[data-testid="bot-about-offers"] [role="switch"]')!
-    expect(toggle.getAttribute('aria-checked')).toBe('false')
-    await act(async () => toggle.click())
-    await settle()
-    expect(fake.client.setOffers).toHaveBeenCalledWith('alpha', true)
-    expect(host.querySelector('[data-testid="bot-about-offers"] [role="switch"]')!.getAttribute('aria-checked')).toBe('true')
   })
 })

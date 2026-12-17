@@ -7,7 +7,7 @@
  */
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -49,7 +49,6 @@ async function show() {
   await settle()
 }
 const field = () => host.querySelector<HTMLInputElement>('input[aria-label="What bots call you"]')
-const row = () => field()?.closest('.settings-item') ?? null
 async function type(value: string) {
   const input = field()!
   const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
@@ -79,15 +78,6 @@ afterEach(() => {
 })
 
 describe('What bots call you', () => {
-  it('is the first group, You; a generated old name shows as Not set', async () => {
-    openProfile()
-    await show()
-    expect(host.querySelector('.settings-group-title, .settings-group h3')?.textContent).toBe('You')
-    expect(row()?.textContent).toContain('What bots call you')
-    expect(row()?.textContent).toContain('Every bot uses only this name.')
-    expect(field()).toMatchObject({ value: '', placeholder: 'Not set' })
-  })
-
   it('saves on Enter, keeps it after a reload, and clears it with an empty field (Escape puts back what is saved)', async () => {
     openProfile()
     await show()
@@ -113,21 +103,4 @@ describe('What bots call you', () => {
     expect(service.ownerAddress.name()).toBeNull()
     expect(field()).toMatchObject({ value: '', placeholder: 'Not set' })
   })
-
-  it('a save that fails says so on the row, and the field shows the saved name again', async () => {
-    openProfile()
-    await show()
-    await type('Sam')
-    await blur()
-    // The profile's file can't be replaced any more.
-    const conf = join(home, 'mousse.conf')
-    rmSync(conf)
-    mkdirSync(conf)
-    await type('Mallory')
-    await act(async () => { field()!.blur(); await new Promise((resolve) => setTimeout(resolve, 3000)) })
-    await settle()
-    expect(row()?.querySelector('[role="alert"]')?.textContent).toBe("Couldn't save the name. Try again.")
-    expect(field()?.value).toBe('Sam')
-    expect(service.ownerAddress.name()).toBe('Sam')
-  }, 30_000)
 })

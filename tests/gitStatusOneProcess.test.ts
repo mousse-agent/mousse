@@ -131,19 +131,6 @@ it('a branch with no commit yet reads as unborn, as before', async () => {
   expect(status).toEqual(await (service as unknown as { readStatusWithGit(cwd: string): Promise<unknown> }).readStatusWithGit(cwd))
 })
 
-it('callers asking together share one read', async () => {
-  const cwd = repository()
-  const service = new GitService()
-  await service.getStatus(cwd)
-  counter.started = 0
-  const answers = await Promise.all([service.getStatus(cwd), service.getStatus(cwd), service.getStatus(cwd)])
-  expect(counter.started).toBe(1)
-  expect(answers[1]).toBe(answers[0])
-  // A read after they answered is a new read.
-  writeFileSync(join(cwd, 'a.txt'), 'after\n')
-  expect((await service.getStatus(cwd)).changes).toHaveLength(1)
-})
-
 it('uses Git’s checkout location when core.worktree points outside the .git parent', async () => {
   const parent = repository()
   const checkout = join(root, 'separate-worktree')

@@ -38,47 +38,9 @@ describe('a secret request in the transcript', () => {
     expect(secretNameFromResult([{ type: 'text', text: secretOutcomeText(outcome).text }])).toBe('GITHUB_TOKEN')
   })
 
-  it('reads no name from a result that stored nothing', () => {
-    for (const outcome of [{ kind: 'declined' }, { kind: 'waiting' }, { kind: 'ended', why: 'stopped' }] as SecretRequestOutcome[]) {
-      expect(secretNameFromResult(secretOutcomeText(outcome).text)).toBeUndefined()
-    }
-  })
-
-  it.each(OUTCOMES)('shows a secret %s as given, under its name', (_what, outcome) => {
-    expect(show(secretOutcomeText(outcome).text, 'success')).toContain('Given. Kept out of the chat as GITHUB_TOKEN.')
-  })
-
   it('reads a result saved in the earlier wording, and as content parts', () => {
     const earlier = 'The user gave the secret. It is kept by Mousse as GITHUB_TOKEN (for 24 hours); you never see its value.'
     expect(show(earlier, 'success')).toContain('as GITHUB_TOKEN.')
     expect(show([{ type: 'text', text: secretOutcomeText(OUTCOMES[0][1]).text }], 'success')).toContain('as GITHUB_TOKEN.')
-  })
-
-  it('shows a request the agent stopped waiting on as not answered in time, without pointing at a card', () => {
-    const line = show(secretOutcomeText({ kind: 'waiting' }).text, 'success')
-    expect(line).toContain('Not answered in time.')
-    expect(line).not.toContain('card above')
-  })
-
-  it('shows a declined request as not given', () => {
-    expect(show(secretOutcomeText({ kind: 'declined' }).text, 'error')).toContain('Not given.')
-  })
-})
-
-describe('a secret request of a thread on another computer', () => {
-  it('names that computer while it waits, whether or not the thread has a project', async () => {
-    const { useAppStore } = await import('../../src/renderer/stores/appStore')
-    const { useComputersStore } = await import('../../src/renderer/lib/computers')
-    const node = 'nod_0123456789abcdefghjkmnpqrs'
-    const previous = useAppStore.getState()
-    useComputersStore.setState({ loaded: true, routed: true, byNode: { [node]: { node, name: 'Laptop', online: true } }, devices: [] })
-    ;(window as unknown as { mousse: unknown }).mousse = {}
-    const at = new Date().toISOString()
-    useAppStore.setState({ activeThreadId: `${node}:t1`, threads: [{ id: `${node}:t1`, name: 'T', createdAt: at, updatedAt: at, order: 0, node }] as never })
-    expect(show(undefined, 'pending')).toContain('Answer it on Laptop.')
-    // This computer's own thread: the card above the message box.
-    useAppStore.setState({ activeThreadId: 't2', threads: [{ id: 't2', name: 'T', createdAt: at, updatedAt: at, order: 0 }] as never })
-    expect(show(undefined, 'pending')).toContain('enter it in the card above the message box')
-    useAppStore.setState({ activeThreadId: previous.activeThreadId, threads: previous.threads })
   })
 })

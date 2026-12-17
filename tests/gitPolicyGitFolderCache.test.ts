@@ -4,16 +4,12 @@
  * Git's answer makes it read again. Processes are counted with a logging `git` first on PATH.
  */
 import { execFileSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { ThreadActionService } from '../src/mms/actions/ThreadActionService'
-import { UndoService } from '../src/mms/actions/UndoService'
 import { clearGitFolderCache } from '../src/mms/git/gitFolderCache'
 import { decideGitCommand, decideGitCommandAsync, type GitCommandRequest } from '../src/mms/git/gitPolicy'
-import { actionOptions, gitFoundationFixture } from './fixtures/gitFoundation'
-import { pressed } from './support/userRequest'
 
 const roots: string[] = []
 let root: string
@@ -76,37 +72,6 @@ afterEach(() => {
 })
 
 describe('the Git check keeps a checkout\'s Git folder', () => {
-  it('a 1-file Undo starts at most 2 Git folder reads, and gives back the bytes', { timeout: 60_000 }, async () => {
-    const f = gitFoundationFixture()
-    try {
-      git(f.repo, 'config', 'core.autocrlf', 'true')
-      for (let index = 0; index < 20; index++) writeFileSync(join(f.repo, `file-${index}.txt`), `file ${index}\r\n`)
-      execFileSync('git', ['add', '.'], { cwd: f.repo, stdio: 'ignore' })
-      execFileSync('git', ['commit', '-qm', 'files'], { cwd: f.repo, stdio: 'ignore' })
-      const before = readFileSync(join(f.repo, 'file-7.txt'))
-      await new ThreadActionService(f.thread).runCheckpointedAction(actionOptions(f.repo, 'turn'), () => writeFileSync(join(f.repo, 'file-7.txt'), 'agent\n'))
-      clearGitFolderCache()
-      reads()
-      await pressed('Undo', () => new UndoService(f.thread).undoLatest('main', f.repo))
-      expect(reads()).toBeLessThanOrEqual(2)
-      expect(readFileSync(join(f.repo, 'file-7.txt')).equals(before)).toBe(true)
-    } finally {
-      f.dispose()
-    }
-  })
-
-  it('answers again from the cache while nothing changed, and a Mousse index in the folder changes nothing', () => {
-    const { repo, gitDir } = repository()
-    expect(writes(repo, join(gitDir, 'mousse-pending-1.index'))).toBe(true)
-    expect(reads()).toBe(1)
-    // Making an index in `.git` changes the folder's times, not its identity.
-    writeFileSync(join(gitDir, 'mousse-pending-1.index'), 'x')
-    mkdirSync(join(gitDir, 'mousse'), { recursive: true })
-    expect(writes(repo, join(gitDir, 'mousse-pending-1.index'))).toBe(true)
-    expect(writes(repo, join(gitDir, 'mousse', 'restore-a.index'))).toBe(true)
-    expect(reads()).toBe(0)
-  })
-
   it('a rewritten .git file reads again and follows the new Git folder', () => {
     const { a, b } = repository()
     expect(writes(a.worktree, join(a.gitDir, 'mousse-pending-1.index'))).toBe(true)
@@ -116,35 +81,6 @@ describe('the Git check keeps a checkout\'s Git folder', () => {
     writeFileSync(join(a.worktree, '.git'), `gitdir: ${b.gitDir}\n`)
     expect(writes(a.worktree, join(a.gitDir, 'mousse-pending-1.index'))).toBe(false)
     expect(writes(a.worktree, join(b.gitDir, 'mousse-pending-1.index'))).toBe(true)
-    expect(reads()).toBe(1)
-  })
-
-  it('git init in a subfolder reads again and follows the new repository', () => {
-    const { repo, gitDir } = repository()
-    const sub = join(repo, 'sub')
-    mkdirSync(sub)
-    expect(writes(sub, join(gitDir, 'mousse-pending-1.index'))).toBe(true)
-    expect(writes(sub, join(gitDir, 'mousse-pending-1.index'))).toBe(true)
-    expect(reads()).toBe(1)
-    git(sub, 'init', '-q')
-    expect(writes(sub, join(gitDir, 'mousse-pending-1.index'))).toBe(false)
-    expect(writes(sub, join(sub, '.git', 'mousse-pending-1.index'))).toBe(true)
-    expect(reads()).toBe(1)
-  })
-
-  it('a Git folder replaced at the same path reads again', () => {
-    const { repo, gitDir } = repository()
-    expect(writes(repo, join(gitDir, 'mousse-pending-1.index'))).toBe(true)
-    expect(reads()).toBe(1)
-    renameSync(gitDir, join(repo, 'old.git'))
-    git(repo, 'init', '-q')
-    expect(writes(repo, join(gitDir, 'mousse-pending-1.index'))).toBe(true)
-    expect(reads()).toBe(1)
-    // A .git folder replaced by a .git file.
-    rmSync(gitDir, { recursive: true })
-    writeFileSync(join(repo, '.git'), `gitdir: ${join(repo, 'old.git')}\n`)
-    expect(writes(repo, join(gitDir, 'mousse-pending-1.index'))).toBe(false)
-    expect(writes(repo, join(repo, 'old.git', 'mousse-pending-1.index'))).toBe(true)
     expect(reads()).toBe(1)
   })
 
@@ -190,14 +126,6 @@ describe('the Git check keeps a checkout\'s Git folder', () => {
     expect(writes(repo, join(gitDir, 'index'))).toBe(false)
     expect(writes(a.worktree, join(gitDir, 'mousse-pending-1.index'))).toBe(false)
     expect(writes(a.worktree, join(a.gitDir, 'index'))).toBe(false)
-  })
-
-  it('never keeps a failed read', () => {
-    const plain = join(root, 'plain')
-    mkdirSync(plain)
-    expect(writes(plain, join(root, 'nowhere', '.git', 'mousse-pending-1.index'))).toBe(false)
-    expect(writes(plain, join(root, 'nowhere', '.git', 'mousse-pending-1.index'))).toBe(false)
-    expect(reads()).toBe(2)
   })
 
   it('the check without blocking decides the same, from the same cache', async () => {

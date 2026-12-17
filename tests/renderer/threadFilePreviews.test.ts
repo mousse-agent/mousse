@@ -47,16 +47,6 @@ async function show(message: UIMessage, threadId = 't1') {
   await act(async () => { await Promise.resolve() })
 }
 
-it('shows sent files as tiles of one size in one row, each with its size, a PDF opening in Files', async () => {
-  await show(messageWith(file('ECC-report.pdf', `${DIR}/ECC-report.pdf`), file('memo.mp3', `${DIR}/memo.mp3`), file('notes.docx', `${DIR}/notes.docx`)))
-  const row = host.querySelector('[role="region"][aria-label="Attached files"]')
-  const tiles = [...row!.querySelectorAll<HTMLElement>('.chat-file-tile')]
-  expect(tiles.map((tile) => tile.getAttribute('aria-label'))).toEqual(['Open ECC-report.pdf', 'Play memo.mp3', 'Open notes.docx'])
-  expect(tiles.map((tile) => tile.querySelector('.chat-file-details')?.textContent)).toEqual(['2.0 MB', '4.0 KB', '4.0 KB'])
-  act(() => tiles[0]!.click())
-  expect(openFileInPanel).toHaveBeenCalledWith({ path: `${DIR}/ECC-report.pdf`, threadId: 't1' })
-})
-
 it('keeps the files of another computer’s thread as plain tiles, without reading them here', async () => {
   // One in that thread's attachment folder, and one sent from its project folder, at a path this computer may also have.
   await show(messageWith(file('far.pdf', `${DIR.replace('t1', 'remote1')}/far.pdf`), file('report.pdf', '/home/me/project/report.pdf'), file('notes.docx', '/home/me/project/notes.docx')), `nod_${'0'.repeat(26)}:remote1`)

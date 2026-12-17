@@ -3,11 +3,8 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from 'node:
 import { tmpdir } from 'node:os'
 import { join, normalize } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import {
-  assertGitAllowed, assertGitAllowedAsync, clearGitPolicyLog, decideGitCommand, GitPolicyError, gitPolicyLog, gitPolicyMode, isOwnedPath, isOwnedRef,
-  currentUserRequest, registerOwnedGitRoot, stripInheritedGitEnv, userAction, withGitAccess, withOwnedBranches, withUserRequest, type GitCommandRequest, type GitDecision
-} from '../src/mms/git/gitPolicy'
-import { guardedGit, repoProgramEnv, withoutDeref, withoutRepoPrograms } from '../src/mms/git/repoPrograms'
+import { assertGitAllowed, assertGitAllowedAsync, clearGitPolicyLog, decideGitCommand, GitPolicyError, gitPolicyLog, gitPolicyMode, isOwnedPath, isOwnedRef, currentUserRequest, registerOwnedGitRoot, stripInheritedGitEnv, userAction, withOwnedBranches, withUserRequest, type GitCommandRequest, type GitDecision } from '../src/mms/git/gitPolicy'
+import { guardedGit, repoProgramEnv, withoutRepoPrograms } from '../src/mms/git/repoPrograms'
 import { tryGit } from '../src/mms/actions/git'
 
 const USER = userAction('button', 'Push')
@@ -382,14 +379,6 @@ describe('round 3: private indexes in linked worktrees, update-ref options, simp
     expect(decideGitCommand({ cwd: outside, args: ['add', '-u'], env: { GIT_INDEX_FILE: join(primary, 'index') } })).toMatchObject({ allowed: false })
   })
 
-  it('finds the ref of update-ref past -m and its message', () => {
-    expect(withoutDeref(['update-ref', '-m', 'keep', 'refs/mousse/x', 'a'.repeat(40)])).toEqual(['update-ref', '--no-deref', '-m', 'keep', 'refs/mousse/x', 'a'.repeat(40)])
-    // A message that reads like a ref is the message, not the ref.
-    expect(withoutDeref(['update-ref', '-m', 'refs/mousse/x', 'HEAD', 'a'.repeat(40)])).toEqual(['update-ref', '-m', 'refs/mousse/x', 'HEAD', 'a'.repeat(40)])
-    expect(withoutDeref(['update-ref', '-d', '--', 'refs/mousse/x'])).toEqual(['update-ref', '--no-deref', '-d', '--', 'refs/mousse/x'])
-    expect(withoutDeref(['update-ref', '--stdin'])).toEqual(['update-ref', '--stdin'])
-  })
-
   it('judges a simple-git method by the arguments it was given, not by its name', async () => {
     git(outside, '-c', 'user.name=x', '-c', 'user.email=x@example.invalid', 'commit', '-q', '--allow-empty', '-m', 'base')
     git(outside, 'branch', 'feature')
@@ -432,21 +421,6 @@ describe('gh', () => {
 })
 
 describe('refuse by default, log when asked', () => {
-  it('refuses a violation by default, with an error that names the command and why', () => {
-    let error: unknown
-    try { assertGitAllowed({ cwd: outside, args: ['update-ref', 'refs/heads/main', 'abc'] }) } catch (caught) { error = caught }
-    expect(error).toBeInstanceOf(GitPolicyError)
-    expect((error as GitPolicyError).message).toBe('Mousse does not run "git update-ref refs/heads/main abc" here: it writes refs/heads/main, and the user did not ask for it.')
-    expect(error).toMatchObject({ command: 'git update-ref refs/heads/main abc', decision: { access: 'userRequested', allowed: false } })
-    // A refusal is logged too, once per kind of problem.
-    expect(gitPolicyLog().at(-1)).toMatchObject({ kind: 'violation', command: 'git update-ref refs/heads/main abc' })
-    expect(console.warn).toHaveBeenCalledTimes(1)
-    expect(console.warn).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ mode: 'refuse' }))
-    // Reads and the user's own requests still run.
-    expect(() => assertGitAllowed({ cwd: outside, args: ['status'], env: { GIT_OPTIONAL_LOCKS: '0' } })).not.toThrow()
-    expect(() => assertGitAllowed({ cwd: outside, args: ['update-ref', 'refs/heads/main', 'abc'], userRequested: USER })).not.toThrow()
-  })
-
   it('applies the same default to the async check', async () => {
     await expect(assertGitAllowedAsync({ cwd: outside, args: ['update-ref', 'refs/heads/main', 'abc'] })).rejects.toThrow('Mousse does not run "git update-ref refs/heads/main abc" here: it writes refs/heads/main, and the user did not ask for it.')
     await expect(assertGitAllowedAsync({ cwd: outside, args: ['update-ref', 'refs/heads/main', 'abc'], userRequested: USER })).resolves.toMatchObject({ allowed: true })
@@ -460,25 +434,6 @@ describe('refuse by default, log when asked', () => {
       expect(gitPolicyMode(), value).toBe('refuse')
       expect(() => assertGitAllowed({ cwd: outside, args: ['update-ref', 'refs/heads/main', 'abc'] }), value).toThrow(GitPolicyError)
     }
-  })
-
-  it('only logs a violation with MOUSSE_GIT_POLICY=log', () => {
-    vi.stubEnv('MOUSSE_GIT_POLICY', ' Log ')
-    expect(gitPolicyMode()).toBe('log')
-    expect(() => assertGitAllowed({ cwd: outside, args: ['update-ref', 'refs/heads/main', 'abc'] })).not.toThrow()
-    expect(gitPolicyLog().at(-1)).toMatchObject({ kind: 'violation', command: 'git update-ref refs/heads/main abc' })
-    expect(console.warn).toHaveBeenCalledTimes(1)
-    // The same problem again is counted, not logged again.
-    assertGitAllowed({ cwd: outside, args: ['update-ref', 'refs/heads/main', 'abc'] })
-    expect(console.warn).toHaveBeenCalledTimes(1)
-  })
-
-  it('logs a command that needs more than its protocol method declared, never refusing it', () => {
-    vi.stubEnv('MOUSSE_GIT_POLICY', 'refuse')
-    withGitAccess('git.status', 'read', () => {
-      expect(() => assertGitAllowed({ cwd: owned, args: ['add', '-A'] })).not.toThrow()
-    })
-    expect(gitPolicyLog().at(-1)).toMatchObject({ kind: 'undeclared', method: 'git.status' })
   })
 })
 

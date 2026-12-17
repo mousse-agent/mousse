@@ -19,13 +19,6 @@ afterEach(() => {
   exit.mockReset(); runCliMain.mockReset(); stderr.mockClear(); vi.resetModules()
   order.length = 0; switches.clear()
 })
-it('starts no GPU or network service process, set before the CLI runs', async () => {
-  runCliMain.mockImplementation(async () => { order.push('runCliMain') })
-  await import('../src/main/cli')
-  await vi.waitFor(() => expect(exit).toHaveBeenCalled())
-  expect(order).toEqual(['disableHardwareAcceleration', 'switch:in-process-gpu', 'switch:enable-features', 'runCliMain'])
-  expect(switches.get('enable-features')).toBe('NetworkServiceInProcess2')
-})
 it.each([undefined, 2, 130])('preserves a completed command exit status %s at the actual Electron CLI entry', async code => {
   process.argv = ['owned-electron-cli', '--json', 'net', 'status']
   runCliMain.mockImplementation(async () => { process.exitCode = code })

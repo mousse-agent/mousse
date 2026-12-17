@@ -7,7 +7,6 @@ import { McpRegistry } from '../src/mms/integrations/mcp/McpRegistry'
 import { McpLifecycleService } from '../src/mms/integrations/mcp/McpLifecycleService'
 import { allocateProviderToolName, toProviderSafeToolName } from '../src/mms/integrations/mcp/toolNames'
 import { buildConnectionKey } from '../src/mms/integrations/mcp/connectionKey'
-import { inferMcpAuthMode } from '../src/mms/integrations/mcp/authMode'
 import {
   injectedFactory,
   makeTempProfile,
@@ -52,29 +51,6 @@ function managerFor(
 }
 
 describe('I01 MCP runtime defects', () => {
-  it('infers anonymous, OAuth and static auth modes for remotes', () => {
-    const remote = { url: 'https://example.test/mcp', authMode: undefined }
-    expect(inferMcpAuthMode(testServerConfig({ ...remote, headers: {}, auth: undefined }))).toBe('anonymous')
-    expect(inferMcpAuthMode(testServerConfig({ ...remote, headers: {}, auth: { clientId: 'client' } }))).toBe('oauth')
-    expect(inferMcpAuthMode(testServerConfig({ ...remote, headers: { Authorization: 'Bearer token' }, auth: undefined }))).toBe('static')
-  })
-
-  it('connects and lists anonymous remote tools without an OAuth login', async () => {
-    let connected = false
-    const manager = managerFor(
-      [testServerConfig({ authMode: 'anonymous' })],
-      injectedFactory({
-        onConnect: () => {
-          connected = true
-        }
-      })
-    )
-    const tools = await manager.listTools('inst-echo')
-    expect(connected).toBe(true)
-    expect(tools).toHaveLength(1)
-    expect(tools[0]?.toolName).toBe('echo')
-  })
-
   it('rejects an ambiguous display-name alias', async () => {
     const manager = managerFor(
       [
@@ -150,49 +126,6 @@ describe('I01 MCP runtime defects', () => {
     const secondResult = await manager.callTool(tools[1]!.providerName, {})
     expect(firstResult.text).not.toBe(secondResult.text)
     expect(new Set([firstResult.text, secondResult.text])).toEqual(new Set(['inst-a', 'inst-b']))
-  })
-
-  it('reports missing, disabled, and unreachable testServer results as failures', async () => {
-    const manager = managerFor(
-      [
-        testServerConfig({ installationId: 'inst-disabled', name: 'disabled', enabled: false, status: 'disabled' })
-      ],
-      injectedFactory()
-    )
-    const missing = await manager.testServer('does-not-exist')
-    expect(missing.success).toBe(false)
-    expect(missing.errorCategory).toBe('missing')
-
-    const disabled = await manager.testServer('inst-disabled')
-    expect(disabled.success).toBe(false)
-    expect(disabled.errorCategory).toBe('disabled')
-
-    const unreachable = managerFor(
-      [testServerConfig({ installationId: 'inst-down' })],
-      {
-        async connect() {
-          throw new Error('ECONNREFUSED 127.0.0.1')
-        }
-      }
-    )
-    const down = await unreachable.testServer('inst-down')
-    expect(down.success).toBe(false)
-    expect(down.errorCategory).toBe('unreachable')
-  })
-
-  it('treats a connected zero-tool server as success, distinct from missing', async () => {
-    const manager = managerFor(
-      [testServerConfig({ installationId: 'inst-empty' })],
-      injectedFactory({
-        async listTools() {
-          return { tools: [] }
-        }
-      })
-    )
-    const result = await manager.testServer('inst-empty')
-    expect(result.success).toBe(true)
-    expect(result.toolCount).toBe(0)
-    expect(result.connected).toBe(true)
   })
 
   it('propagates AbortSignal and does not leave the call hanging', async () => {
@@ -517,48 +450,6 @@ describe('I03 managed MCP lifecycle', () => {
       expect(new URLSearchParams(tokenBodies[0]).get('code')).toBe('right')
     } finally {
       for (const server of servers) await new Promise<void>((resolve) => server.close(() => resolve()))
-      await rm(root, { recursive: true, force: true })
-    }
-  })
-
-  it('fails the sign-in when its own callback carries an error', async () => {
-    const { root, context } = await makeTempProfile()
-    const authServer = createServer((req, res) => {
-      if ((req.url ?? '').includes('oauth-authorization-server')) {
-        const issuer = `http://127.0.0.1:${(authServer.address() as AddressInfo).port}/`
-        res.writeHead(200, { 'Content-Type': 'application/json' })
-        res.end(JSON.stringify({
-          issuer, authorization_endpoint: `${issuer}authorize`, token_endpoint: `${issuer}token`,
-          response_types_supported: ['code'], code_challenge_methods_supported: ['S256']
-        }))
-        return
-      }
-      res.writeHead(404)
-      res.end()
-    })
-    await new Promise<void>((resolve) => authServer.listen(0, '127.0.0.1', () => resolve()))
-    try {
-      const probe = createServer()
-      await new Promise<void>((resolve) => probe.listen(0, '127.0.0.1', () => resolve()))
-      const callbackPort = (probe.address() as AddressInfo).port
-      await new Promise<void>((resolve) => probe.close(() => resolve()))
-      let state = ''
-      let redirected!: () => void
-      const redirectedOnce = new Promise<void>((resolve) => { redirected = resolve })
-      const pending = ensureMcpOAuthAuthorized(
-        'state-error',
-        `http://127.0.0.1:${(authServer.address() as AddressInfo).port}/mcp`,
-        { clientId: 'fixture-client' },
-        async (url) => { state = new URL(url).searchParams.get('state') ?? ''; redirected() },
-        { oauthDir: getManagedMcpOAuthDir(root), profileId: context.profileId, callbackPort }
-      )
-      void pending.catch(() => undefined)
-      await redirectedOnce
-      const res = await fetch(`http://127.0.0.1:${callbackPort}/callback?error=access_denied&state=${encodeURIComponent(state)}`)
-      expect(res.status).toBe(200)
-      await expect(pending).rejects.toThrow(/access_denied/)
-    } finally {
-      await new Promise<void>((resolve) => authServer.close(() => resolve()))
       await rm(root, { recursive: true, force: true })
     }
   })

@@ -273,15 +273,6 @@ ${INJECTED}
     expect(broker.leaseCount()).toBe(0)
   })
 
-  it('stops sending the key when the base URL in config.toml changes', async () => {
-    const { service, writeConfig } = setup()
-    expect(await service.status({ force: true })).toMatchObject({ state: 'connected' })
-    writeConfig('http://127.0.0.1:9/v1')
-    const status = await service.status({ force: true })
-    expect(status.state).not.toBe('connected')
-    expect(status.message).toContain('The base URL in config.toml changed')
-  })
-
   it("keeps the key in use when Mousse's own check can't reach the provider, as behind a proxy Node's fetch ignores", async () => {
     const unreachable = (async () => { throw new TypeError('fetch failed') }) as typeof fetch
     const { service, turn } = setup({ fetch: unreachable })

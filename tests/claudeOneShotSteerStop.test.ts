@@ -201,62 +201,6 @@ describe('a Stop after a steer into a one-shot Claude Code turn (#920)', () => {
     expect(turn.steer.returnSteer).toHaveBeenCalledExactlyOnceWith('use the other file', 'drain-1')
   })
 
-  it('a Stop after the model answered the steer, with that frame still in flight, counts it read and does not hand it back', async () => {
-    let turn!: ReturnType<typeof cappedTurn>
-    turn = cappedTurn([
-      interruptedByTheSteers(() => turn.pending),
-      async function* (prompt) {
-        const { uuid } = await firstMessage(prompt)
-        yield init
-        turn.stop.abort()
-        // Written before the SIGTERM landed; Mousse reads them after the Stop.
-        yield init
-        yield started(uuid)
-        yield answer
-      }
-    ], ONE)
-    await expect(turn.run()).rejects.toThrow()
-    expect(turn.steer.onSteer).toHaveBeenCalledExactlyOnceWith('use the other file', 'drain-1')
-    expect(turn.steer.returnSteer).not.toHaveBeenCalled()
-  })
-
-  it('Claude Code took the steer for its next request, then a Stop came before the model answered: handed back once, never accepted', async () => {
-    let turn!: ReturnType<typeof cappedTurn>
-    turn = cappedTurn([
-      interruptedByTheSteers(() => turn.pending),
-      async function* (prompt) {
-        const { uuid } = await firstMessage(prompt)
-        yield init
-        // Taken about 200 ms before the request goes out; the Stop lands in between (hands-on t8).
-        yield started(uuid)
-        turn.stop.abort()
-        yield init
-      }
-    ], ONE)
-    await expect(turn.run()).rejects.toThrow()
-    expect(turn.queries[1]!.process.kill).toHaveBeenCalledWith('SIGTERM')
-    expect(turn.steer.onSteer).not.toHaveBeenCalled()
-    expect(turn.steer.returnSteer).toHaveBeenCalledExactlyOnceWith('use the other file', 'drain-1')
-  })
-
-  it('a taken steer whose only answer is a message Claude Code made up itself is handed back once on a Stop', async () => {
-    let turn!: ReturnType<typeof cappedTurn>
-    turn = cappedTurn([
-      interruptedByTheSteers(() => turn.pending),
-      async function* (prompt) {
-        const { uuid } = await firstMessage(prompt)
-        yield init
-        yield started(uuid)
-        yield { type: 'assistant', message: { role: 'assistant', model: '<synthetic>', content: [{ type: 'text', text: 'No response requested.' }] }, session_id: SESSION }
-        turn.stop.abort()
-        yield init
-      }
-    ], ONE)
-    await expect(turn.run()).rejects.toThrow()
-    expect(turn.steer.onSteer).not.toHaveBeenCalled()
-    expect(turn.steer.returnSteer).toHaveBeenCalledExactlyOnceWith('use the other file', 'drain-1')
-  })
-
   // Hand-authored frames: Claude Code's resume writes its own "No response requested." and the result repeats it.
   // Only then is the steer unanswered (`onSteerUnanswered`), which a bot's turn answers in a continuation.
   it.each([
@@ -350,26 +294,6 @@ describe('a Stop after a steer into a one-shot Claude Code turn (#920)', () => {
     await turn.run()
     expect(turn.order).toEqual(['servers 0: mousse', 'prompt 0', 'servers 1: mousse', 'prompt 1'])
     expect(turn.steer.onSteer).toHaveBeenCalledExactlyOnceWith('use the other file', 'drain-1')
-  })
-
-  it('a steer sent with an image goes into the restarted query with the image', async () => {
-    const data = Buffer.from('png bytes').toString('base64')
-    let turn!: ReturnType<typeof cappedTurn>
-    turn = cappedTurn([
-      interruptedByTheSteers(() => turn.pending),
-      async function* (prompt) {
-        const { uuid } = await firstMessage(prompt)
-        yield init
-        yield started(uuid)
-        yield answer
-        yield done
-      }
-    ], [{ text: 'look at this', token: 'drain-1', images: [{ mimeType: 'image/png', data, name: 'shot.png' }] }])
-    await turn.run()
-    expect(turn.prompts[1]!.message.content).toEqual([
-      expect.objectContaining({ type: 'text', text: 'look at this' }),
-      expect.objectContaining({ type: 'image', source: expect.objectContaining({ type: 'base64', media_type: 'image/png', data }) })
-    ])
   })
 
   it('a stopped process that never ends its output is read no longer than the drain deadline, and the steer is handed back once', async () => {

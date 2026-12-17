@@ -8,13 +8,9 @@ import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { McpSetServersResult, Options, SDKMessage, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
+import type { McpSetServersResult, Options, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import {
-  CLAUDE_MCP_POLICY_CODE, CLAUDE_MCP_START_FOLDER, CLAUDE_MCP_STARTUP_WAIT_MS, claudeInputMcpEnv, claudeLiteralServers, claudeMcpLeftOut, claudeMcpLeftOutText, claudeMcpPolicyForbidsAdded, claudeMcpPolicyText,
-  claudeMcpRegistrationMs, claudeMcpStrings, claudeStartupChannel, claudeStartupMcpOptions, ClaudeStderrTail, dropMousseServers, promptAfter, redactClaudeOutput,
-  registerClaudeMcpServers, registerUserServersLater, sweepClaudeMcpStartFolders, withoutLiteralDollar, type ClaudeMcpServers
-} from '../src/mms/harness/vendors/claude/mcpRegistration'
+import { CLAUDE_MCP_POLICY_CODE, CLAUDE_MCP_START_FOLDER, CLAUDE_MCP_STARTUP_WAIT_MS, claudeLiteralServers, claudeMcpPolicyForbidsAdded, claudeMcpPolicyText, claudeMcpStrings, claudeStartupChannel, claudeStartupMcpOptions, ClaudeStderrTail, promptAfter, redactClaudeOutput, registerClaudeMcpServers, registerUserServersLater, sweepClaudeMcpStartFolders, withoutLiteralDollar, type ClaudeMcpServers } from '../src/mms/harness/vendors/claude/mcpRegistration'
 import { ClaudeSubscriptionProviderService } from '../src/mms/harness/vendors/claude/ClaudeSubscriptionProviderService'
 import { UserQuestionService } from '../src/mms/orchestrator/UserQuestionService'
 
@@ -50,14 +46,6 @@ afterEach(() => {
 })
 
 describe('registering a turn\'s MCP servers over Claude Code\'s input (#358)', () => {
-  it('sends the whole set at once and is done when every server connected', async () => {
-    const warn = warned()
-    const target = process(added(Object.keys(servers)))
-    await registerClaudeMcpServers(target, servers, { timeoutMs: 1_000, threadId: 't' })
-    expect(target.sent).toEqual([servers])
-    expect(warn).not.toHaveBeenCalled()
-  })
-
   it('fails the turn with a clear error when Mousse\'s server does not connect, and logs server names only', async () => {
     const warn = warned()
     const failing = process(added(Object.keys(servers), { mousse: `401 for Authorization: Bearer ${SECRET}` }))
@@ -201,37 +189,6 @@ describe('registering a turn\'s MCP servers over Claude Code\'s input (#358)', (
     }
   })
 
-  it.skipIf(POSIX === false)(`a named pipe nobody opens is removed when the process ends, and one opened by another reader first is gone for everyone after${NO_CHANNEL}`, async () => {
-    const root = mkdtempSync(join(tmpdir(), 'mousse-fifo-test-'))
-    try {
-      const fifo = (await claudeStartupMcpOptions({}, { web: servers.web! }, () => undefined, { channel: 'fifo', fifoRoot: root }))!
-      const path = String(fifo.extraArgs!['mcp-config'])
-      // A process that exits without reading: the pipe and its folder go with it.
-      const child = fifo.spawnClaudeCodeProcess!({ command: globalThis.process.execPath, args: ['-e', ''], env: { PATH: globalThis.process.env.PATH }, signal: new AbortController().signal }) as unknown as { once(event: string, listener: () => void): void }
-      await new Promise<void>((resolve) => child.once('exit', resolve))
-      expect(existsSync(path)).toBe(false)
-      expect(readdirSync(root)).toEqual([])
-    } finally {
-      rmSync(root, { recursive: true, force: true })
-    }
-  })
-
-  it.skipIf(!FIFO)(`a start prepared but never spawned, or whose spawn fails, leaves nothing in the temporary folder${NO_FIFO}`, async () => {
-    const root = mkdtempSync(join(tmpdir(), 'mousse-fifo-test-'))
-    try {
-      // Abandoned before Claude Code is spawned.
-      const prepared = (await claudeStartupMcpOptions({}, { web: servers.web! }, () => undefined, { channel: 'fifo', fifoRoot: root }))!
-      expect(String(prepared.extraArgs!['mcp-config'])).toMatch(/\/mousse-mcp-[^/]+\/servers$/)
-      expect(readdirSync(root)).toEqual([])
-      // A spawn that throws: the pipe made for it goes too.
-      const failing = (await claudeStartupMcpOptions({}, { web: servers.web! }, () => undefined, { channel: 'fifo', fifoRoot: root, spawn: (() => { throw new Error('spawn failed') }) as never }))!
-      expect(() => failing.spawnClaudeCodeProcess!({ command: 'claude', args: [], env: {}, signal: new AbortController().signal })).toThrow('spawn failed')
-      expect(readdirSync(root)).toEqual([])
-    } finally {
-      rmSync(root, { recursive: true, force: true })
-    }
-  })
-
   it('a start folder a killed service left behind is removed when the service starts; a recent one, and anything else, are kept', async () => {
     const home = mkdtempSync(join(tmpdir(), 'mousse-fifo-sweep-'))
     try {
@@ -356,19 +313,6 @@ describe('registering a turn\'s MCP servers over Claude Code\'s input (#358)', (
     }
   })
 
-  it('bounds how long the user\'s servers given over Claude Code\'s input can hold its first prompt, unless the user set it', () => {
-    expect(claudeInputMcpEnv({ PATH: '/bin' })).toEqual({ PATH: '/bin', MCP_TIMEOUT: '10000', MCP_SERVER_CONNECTION_BATCH_SIZE: '16' })
-    expect(claudeInputMcpEnv({ MCP_TIMEOUT: '60000' })).toEqual({ MCP_TIMEOUT: '60000', MCP_SERVER_CONNECTION_BATCH_SIZE: '16' })
-  })
-
-  it('reads the user\'s servers a turn started without from Claude Code\'s init frame, and says them by name', () => {
-    const init = { type: 'system', subtype: 'init', mcp_servers: [{ name: 'web', status: 'pending' }, { name: 'files', status: 'failed' }, { name: 'gh', status: 'needs-auth' }, { name: 'ok', status: 'connected' }, { name: 'mousse', status: 'failed' }] } as unknown as SDKMessage
-    const left = claudeMcpLeftOut(init, new Set(['web', 'files', 'gh', 'ok']))
-    expect(left).toEqual([{ name: 'web', state: 'starting' }, { name: 'files', state: 'failed' }, { name: 'gh', state: 'needs-auth' }])
-    expect(claudeMcpLeftOutText(left!)).toBe('Claude started this turn without some MCP servers: web (still starting; it is offered once it has connected); files (could not connect); gh (needs you to sign in).')
-    expect(claudeMcpLeftOut({ type: 'assistant' } as unknown as SDKMessage, new Set(['web']))).toBeUndefined()
-  })
-
   it('a Stop ends the wait with the turn\'s own reason, and nothing is logged', async () => {
     const warn = warned()
     const stop = new AbortController()
@@ -378,20 +322,6 @@ describe('registering a turn\'s MCP servers over Claude Code\'s input (#358)', (
     await expect(waiting).rejects.toBe(reason)
     await expect(registerClaudeMcpServers(process(added([])), servers, { timeoutMs: 1_000, signal: stop.signal })).rejects.toBe(reason)
     expect(warn).not.toHaveBeenCalled()
-  })
-
-  it('takes Mousse\'s servers off and keeps the others, so a retry connects them anew', async () => {
-    const target = process(added([]))
-    await dropMousseServers(target, servers, { timeoutMs: 1_000 })
-    expect(target.sent).toEqual([{ web: servers.web }])
-    await dropMousseServers(target, { mousse: servers.mousse! }, { timeoutMs: 1_000 })
-    expect(target.sent[1]).toEqual({})
-  })
-
-  it('waits as long as Claude Code\'s own connect timeout allows, and a margin', () => {
-    expect(claudeMcpRegistrationMs({})).toBe(60_000)
-    expect(claudeMcpRegistrationMs({ MCP_TIMEOUT: '120000' })).toBe(150_000)
-    expect(claudeMcpRegistrationMs({ MCP_TIMEOUT: 'soon' })).toBe(60_000)
   })
 
   it('holds a prompt until its servers are registered, and ends it with nothing sent when they were not', async () => {

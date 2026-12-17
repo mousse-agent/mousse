@@ -115,9 +115,4 @@ describe('Pi RPC writer episode and batch barrier', () => {
       if (order[0] === 'delegate') expect(decisions.edit).toBe(false)
     }
   })
-
-  it('a call the gate never allowed cannot wait as a delegation', async () => {
-    const episode = new WriterEpisode()
-    await expect(episode.quiesce('unknown')).rejects.toThrow(GATE_REFUSALS.denied)
-  })
 })

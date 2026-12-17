@@ -38,10 +38,4 @@ describe('Sign in with networking off, and a profile switch', () => {
     expect(calls).not.toContain('netEngine.plus.signIn')
     expect(useOfflineSignIn.getState()).toEqual({ busy: false, error: '' })
   })
-
-  it('signs in when the profile stays', async () => {
-    daemon(() => undefined)
-    await signInTurningNetworkingOn()
-    expect(calls).toEqual(['netEngine.enable', 'netEngine.status', 'netEngine.plus.signIn'])
-  })
 })

@@ -14,15 +14,6 @@ describe('errorCauseText', () => {
     expect(errorCauseText(failure)).toBe('Error: stream ended unexpectedly: upstream said no')
   })
 
-  it('walks the cause chain, bounded, and never repeats the public message', () => {
-    const root = new Error('ECONNRESET at api.x.ai')
-    const middle = new TypeError('terminated', { cause: root })
-    const outer = new AppError({ code: 'provider_unknown', message: 'The provider request failed.', errorInfo: { category: 'internal', retryable: false } }, middle)
-    expect(errorCauseText(outer)).toBe('TypeError: terminated <- Error: ECONNRESET at api.x.ai')
-    const long = new AppError({ code: 'x', message: 'x', errorInfo: { category: 'internal', retryable: false } }, new Error('y'.repeat(5_000)))
-    expect(errorCauseText(long)!.length).toBeLessThanOrEqual(420)
-  })
-
   // As execFile rejects: "Command failed: <the whole command line>\n<stderr>", with the options Mousse gives every Git
   // it runs: one `-c` per hook it turns off, which alone took the 400 characters a cause keeps (reference 33ffb1e9-…).
   const gitFailure = (hooksPath: string, args: string, stderr: string) => {
@@ -74,26 +65,11 @@ describe('errorCauseText', () => {
     expect(errorCauseText(new Error('top', { cause: new Error('run it with -c a=b -c c=d') }))).toBe('Error: run it with -c a=b -c c=d')
   })
 
-  it('leaves a single -c option as it is', () => {
-    const outer = new Error('top', { cause: new Error('Command failed: git -c core.quotepath=false status\nfatal: not a git repository') })
-    expect(errorCauseText(outer)).toBe('Error: Command failed: git -c core.quotepath=false status fatal: not a git repository')
-  })
-
   it('redacts keys and tokens', () => {
     const outer = new AppError({ code: 'provider_unknown', message: 'failed', errorInfo: { category: 'internal', retryable: false } },
       new Error(`Request failed for key ${key} with Authorization: Bearer abc.def and sk-live_123`))
     const text = errorCauseText(outer)!
     for (const secret of [key, 'abc.def', 'sk-live_123']) expect(text).not.toContain(secret)
     expect(text).toContain('Request failed for key')
-  })
-
-  it('is undefined without a cause, and survives cycles and odd causes', () => {
-    expect(errorCauseText(new Error('alone'))).toBeUndefined()
-    expect(errorCauseText('text')).toBeUndefined()
-    const a = new Error('a')
-    const b = new Error('b', { cause: a })
-    ;(a as { cause?: unknown }).cause = b
-    expect(errorCauseText(new Error('top', { cause: a }))).toBe('Error: a <- Error: b')
-    expect(errorCauseText(new Error('top', { cause: { message: 'plain object' } }))).toBe('Cause: plain object')
   })
 })

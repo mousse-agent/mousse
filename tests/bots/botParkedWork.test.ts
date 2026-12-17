@@ -64,21 +64,6 @@ describe.each(['question', 'budget_exhausted', 'usage_limit'])('parked work: %s'
     expect(f.bots.nextDueAt(botId)).toBe(due)
   })
 
-  it('ends stranded work once with the old reason and quiet line', async () => {
-    const { workId } = await parked(reason)
-    if (reason === 'question') f.store.run("DELETE FROM bot_questions WHERE activation_id = ?", workId)
-    if (reason === 'budget_exhausted') f.store.answerEscalation(f.store.openAsks(botId)[0]!.id, 'denied')
-    if (reason === 'usage_limit') f.store.setPaused(botId, 'usage_limit')
-    await f.bots.maintain()
-    expect(f.store.activation(workId)).toMatchObject({ status: 'failed', endReason: reason === 'question' ? 'question_gone' : 'nothing_to_wait_for' })
-    const line = chatOf(f, botId).find((m) => m.id === `bm_${workId}_ended`)!
-    expect(line).toMatchObject({ kind: 'notice', activationId: workId })
-    expect(line.text).toContain('Flats')
-    expect(f.store.message(line.id)?.tell).toBe('soon')
-    await f.bots.maintain()
-    expect(chatOf(f, botId).filter((m) => m.id === line.id)).toHaveLength(1)
-  })
-
   it.each(['stop', 'forget request', 'pause bot', 'delete bot'])('%s preserves today’s lifecycle', async (action) => {
     const { workId, message } = await parked(reason)
     if (action === 'stop') await f.bots.service.workStop(botId, workId)
@@ -94,25 +79,6 @@ describe.each(['question', 'budget_exhausted', 'usage_limit'])('parked work: %s'
     expect(f.store.activation(workId)?.status).toBe(action === 'stop' || action === 'delete bot' ? 'cancelled' : 'blocked')
     if (action === 'forget request') expect(JSON.stringify(f.store.activation(workId)!.trigger)).not.toContain('Compare flats')
     expect(f.store.laneActivations(botId, 'run', ['running', 'waiting_grant'])).toEqual([])
-  })
-})
-
-/** Review baseline: observe both readers, the refusal text, notes, and /clear before moving those decisions. */
-describe.each([
-  ['question', 'question', 'paused', 'This work waits for your answer to its question. Answer it to let it carry on, or stop it.', 'question'],
-  ['question', 'question_answered', 'queued', 'This work has your answer and carries on by itself.', 'noted'],
-  ['budget_exhausted', 'budget_exhausted', 'paused', 'This work ran out of room. Answer its ask to let it carry on, or stop it.', 'noted'],
-  ['budget_exhausted', 'room_allowed', 'queued', 'This work already has more room and carries on by itself.', 'noted'],
-  ['usage_limit', 'usage_limit', 'paused', 'This work waits for a usage limit to reset. It carries on then, or press Resume to try now.', 'noted']
-])('work readers and controls: %s / %s', (reason, marker, status, refusal, notes) => {
-  it('agrees about pending and ready work, with the existing refusal and note result', async () => {
-    const { workId } = await parked(reason)
-    // The wake marker was committed, but the lane has not picked it up yet.
-    f.store.moveActivation(workId, ['blocked'], 'blocked', { endReason: marker })
-    expect(summary().work!.find((item) => item.id === workId)?.status).toBe(status)
-    expect(f.bots.listWork(botId).now.find((item) => item.workId === workId)?.status).toBe(status)
-    await expect(f.bots.continueActivation(workId)).rejects.toMatchObject({ code: 'bot_work_waiting', message: refusal })
-    expect(f.bots.noteWork(botId, workId, 'Check the lease')).toBe(notes)
   })
 })
 

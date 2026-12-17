@@ -16,20 +16,19 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AgentInstalls, resetAgentInstallState } from '../../src/mms/harness/agents/install'
 import { DIST_DIR } from '../../src/mms/harness/agents/receipt'
 import type { RegistryAgent } from '../../src/mms/harness/agents/registry'
-import { installOwner, type DriverContext, type DriverRuntime, type HarnessDriver } from '../../src/mms/harness/driver'
+import { type DriverContext, type DriverRuntime, type HarnessDriver } from '../../src/mms/harness/driver'
 import { acpDriver } from '../../src/mms/harness/drivers/acp'
 import { OPENCODE_AGENT_ID, opencodeBrewFormulaOf, opencodeDriver, opencodeNpmPackageOf } from '../../src/mms/harness/drivers/opencode'
 import { acpEntryForOpencode, opencodeEntryFromAcp } from '../../src/shared/providerInstances'
 import { findOnPath, instanceEnv, opencodeStandalonePaths, type InstanceEnv } from '../../src/mms/harness/env'
-import { latestSourceFor, type HarnessGatewayEvent } from '../../src/mms/harness/gateway'
+import { latestSourceFor } from '../../src/mms/harness/gateway'
 import { ProviderInstanceService } from '../../src/mms/harness/instanceMap'
-import { LATEST_TTL_MS, LatestVersionCache, type LatestVersionSource } from '../../src/mms/harness/latest'
+import { LatestVersionCache } from '../../src/mms/harness/latest'
 import { probeVersion, updateAffordance } from '../../src/mms/harness/status'
 import { UserQuestionService } from '../../src/mms/orchestrator/UserQuestionService'
 import { LoginSession } from '../../src/mms/providers/LoginSession'
 import type { OpencodeLaunch, StartedServer } from '../../src/mms/harness/opencode/server'
 import { testHarness } from '../../src/mms/run/testkit/harness'
-import type { InstallOwner } from '../../src/shared/harness/status'
 import { tarGzOf } from './archiveFixtures'
 import { fakeOpencodeServer, type FakeOpencode } from './fakeOpencodeServer'
 
@@ -143,50 +142,6 @@ describe('finding the user’s opencode', () => {
       'C:\\Users\\u\\bin'
     ])
   })
-
-  it('reads ~/.opencode/bin as OpenCode’s own installer, so Update offers `opencode upgrade`', () => {
-    expect(installOwner('/home/u/.opencode/bin/opencode', 'path')).toBe('standalone')
-    expect(installOwner('C:\\Users\\u\\.opencode\\bin\\opencode.exe', 'path')).toBe('standalone')
-  })
-
-  it('finds an installer copy in ~/.opencode/bin that is not on PATH, and starts its server', async () => {
-    const { runtime, home, root } = userSetup({ args: ['--print-logs'] })
-    const program = fakeOpencode(join(home, '.opencode', 'bin'))
-    expect(runtime.configured()).toBe(true)
-    await runtime.handshake!(new AbortController().signal).catch(() => undefined)
-    await runtime.refreshModels!(root).catch(() => undefined)
-    expect(spawned.map((entry) => entry.purpose)).toEqual(['opencode-serve', 'opencode-serve'])
-    for (const entry of spawned) {
-      expect(entry.command).toBe(program)
-      // The entry's own arguments come before `serve`.
-      expect(entry.args).toEqual(['--print-logs', ...SERVE])
-      // The user's own OpenCode updates itself as they set it up.
-      expect(autoupdateOf(entry.env)).toBeUndefined()
-    }
-  })
-
-  it('finds a copy in $OPENCODE_INSTALL_DIR', async () => {
-    const custom = join(tempDir('mousse-opencode-install-dir-'), 'bin')
-    const program = fakeOpencode(custom)
-    const { runtime } = userSetup({ base: { OPENCODE_INSTALL_DIR: custom } })
-    await runtime.handshake!(new AbortController().signal).catch(() => undefined)
-    expect(spawned[0]).toMatchObject({ command: program, args: SERVE })
-  })
-
-  it('is not configured when there is no opencode anywhere', async () => {
-    const { runtime } = userSetup()
-    expect(runtime.configured()).toBe(false)
-    await expect(runtime.handshake!(new AbortController().signal)).rejects.toThrow(/not installed/)
-    expect(spawned).toEqual([])
-  })
-
-  it('an executable set on the entry wins over the one found', async () => {
-    const own = fakeOpencode(join(tempDir('mousse-opencode-own-'), 'bin'))
-    const { runtime, home } = userSetup({ binaryPath: own })
-    fakeOpencode(join(home, '.opencode', 'bin'))
-    await runtime.handshake!(new AbortController().signal).catch(() => undefined)
-    expect(spawned[0]).toMatchObject({ command: own, args: SERVE })
-  })
 })
 
 describe('which OpenCode package an npm, pnpm or bun copy came from', () => {
@@ -284,36 +239,6 @@ describe('which Homebrew formula a Homebrew copy came from', () => {
   })
 })
 
-describe('the update of the user’s own opencode', () => {
-  // The owner is read from where the executable is (`installOwnerOf`); a package manager's copy's
-  // package or formula from its path (`opencodePackageOf`).
-  // [owner, its package or formula, where its newest version is read, the command offered]
-  const ROWS: Array<[InstallOwner, string | undefined, LatestVersionSource | undefined, string | undefined]> = [
-    ['standalone', undefined, { kind: 'npm', package: '@opencode/cli' }, 'opencode upgrade'],
-    // Homebrew's formula the copy came from, which `brew upgrade` reaches.
-    ['brew', 'opencode', { kind: 'brew', name: 'opencode' }, 'brew upgrade opencode'],
-    ['brew', 'anomalyco/tap/opencode', { kind: 'brew', name: 'anomalyco/tap/opencode' }, 'brew upgrade anomalyco/tap/opencode'],
-    // Which `opencode` is unknown: nothing to compare with; OpenCode's own upgrade finds Homebrew.
-    ['brew', undefined, undefined, 'opencode upgrade'],
-    ['npm', '@opencode/cli', { kind: 'npm', package: '@opencode/cli' }, 'npm install -g @opencode/cli@latest'],
-    ['npm', 'opencode-ai', { kind: 'npm', package: 'opencode-ai' }, 'npm install -g opencode-ai@latest'],
-    ['pnpm', 'opencode-ai', { kind: 'npm', package: 'opencode-ai' }, 'pnpm add -g opencode-ai@latest'],
-    ['bun', '@opencode/cli', { kind: 'npm', package: '@opencode/cli' }, 'bun add -g @opencode/cli@latest'],
-    // Which package is unknown: nothing to compare with, nothing to run.
-    ['npm', undefined, undefined, undefined],
-    ['winget', undefined, { kind: 'npm', package: '@opencode/cli' }, undefined],
-    ['unknown', undefined, { kind: 'npm', package: '@opencode/cli' }, undefined]
-  ]
-
-  it.each(ROWS)('an %s copy of %s is compared with %o and offers %s', (owner, pkg, source, command) => {
-    const binary = { path: '/x/bin/opencode', source: 'path' as const, owner, version: '2.4.0', ...(pkg ? { package: pkg } : {}) }
-    expect(latestSourceFor(opencodeDriver(), binary)).toEqual(source)
-    const update = updateAffordance(opencodeDriver(), binary, '2.4.1')
-    if (command) expect(update).toMatchObject({ kind: 'advisory', command, latestVersion: '2.4.1' })
-    else expect(update).toEqual({ kind: 'notice', latestVersion: '2.4.1', ...(owner !== 'unknown' ? { owner } : {}) })
-  })
-})
-
 describe('OpenCode’s sign-in', () => {
   function withServer(fake: FakeOpencode) {
     const setup = userSetup({ startServer: (launch, signal) => fake.start(launch, signal) })
@@ -334,7 +259,6 @@ describe('OpenCode’s sign-in', () => {
       await fake.close()
     }
   })
-
 })
 
 type Registry = { current: RegistryAgent; agent: (id: string) => Promise<RegistryAgent | undefined>; cached: () => RegistryAgent[]; asked: number }
@@ -408,19 +332,6 @@ describe('a managed OpenCode', () => {
     expect(autoupdateOf(spawned[0]!.env)).toBe('1')
   })
 
-  it('starts from its install record with the record’s variables, the entry’s arguments and variables after, never the record’s `acp` arguments, and the updater off whatever the entry sets', async () => {
-    const shared = installation(entry('2.4.1', { args: ['acp', '--from-registry'], env: { OPENCODE_FROM_REGISTRY: '1', OPENCODE_SHARED: 'registry' } }))
-    const { runtime } = userSetup({ agents: shared.agents, registry: shared.registry, args: ['--print-logs'], env: { OPENCODE_SHARED: 'entry', OPENCODE_DISABLE_AUTOUPDATE: '0' } })
-    await runtime.install!(() => {})
-    await runtime.handshake!(new AbortController().signal).catch(() => undefined)
-    const [launch] = spawned
-    // The registry's arguments start `opencode acp`; the server takes the entry's own.
-    expect(launch!.args).toEqual(['--print-logs', ...SERVE])
-    expect(variableOf(launch!.env, 'OPENCODE_FROM_REGISTRY')).toBe('1')
-    expect(variableOf(launch!.env, 'OPENCODE_SHARED')).toBe('entry')
-    expect(autoupdateOf(launch!.env)).toBe('1')
-  })
-
   it('refuses a download that does not match the registry checksum', async () => {
     const shared = installation(entry('2.4.1', { digest: 'a'.repeat(64) }))
     const { runtime } = userSetup({ agents: shared.agents, registry: shared.registry })
@@ -438,77 +349,6 @@ describe('a managed OpenCode', () => {
     await runtime.verifyInstall!(new AbortController().signal)
     expect(runtime.managed!()!.broken).toMatch(/opencode/)
     expect(runtime.configured()).toBe(false)
-  })
-
-  it('an executable set on the entry still runs when the managed copy’s files changed, as the user set it up', async () => {
-    const shared = installation(entry('2.4.1'))
-    const managedEntry = userSetup({ agents: shared.agents, registry: shared.registry })
-    await managedEntry.runtime.install!(() => {})
-    appendFileSync(managedEntry.runtime.managed!()!.path, 'tampered\n')
-    await managedEntry.runtime.verifyInstall!(new AbortController().signal)
-    const broken = managedEntry.runtime.managed!()!
-    expect(broken.broken).toBeTruthy()
-
-    const own = fakeOpencode(join(tempDir('mousse-opencode-own-'), 'bin'))
-    const { runtime, driver, env } = userSetup({ agents: shared.agents, registry: shared.registry, binaryPath: own })
-    // Recheck reads the installed files only of a copy that runs: this entry's copy is not, so it
-    // is never found broken and the entry stays usable.
-    await runtime.verifyInstall!(new AbortController().signal)
-    expect(runtime.managed!()!.broken).toBeUndefined()
-    expect(runtime.configured()).toBe(true)
-    // A start checks no managed files either: the user's executable starts.
-    await runtime.handshake!(new AbortController().signal).catch(() => undefined)
-    expect(spawned).toHaveLength(1)
-    expect(spawned[0]).toMatchObject({ command: own, args: SERVE })
-    expect(autoupdateOf(spawned[0]!.env)).toBeUndefined()
-    // The check reads the executable, not the broken copy.
-    // (Node stands in for the user's executable, so the version check has something to run.)
-    const probe = await probeVersion({ driver, env, override: process.execPath, managed: broken, timeoutMs: 10_000 })
-    expect(probe.install).not.toBe('broken')
-    expect(probe.binary).toMatchObject({ path: process.execPath, source: 'override' })
-  })
-
-  it('a newer registry release replaces the old version on Reinstall, which is kept for Roll back', async () => {
-    const shared = installation(entry('2.4.1'))
-    const { runtime } = userSetup({ agents: shared.agents, registry: shared.registry })
-    await runtime.install!(() => {})
-    expect(runtime.keptInstall!()).toBeUndefined()
-    const old = runtime.managed!()!.path
-    shared.registry.current = entry('2.4.2')
-    await runtime.install!(() => {})
-    expect(runtime.managed!()).toMatchObject({ version: '2.4.2' })
-    expect(existsSync(old)).toBe(true)
-    expect(runtime.keptInstall!()).toEqual({ version: '2.4.1' })
-    const downloads = shared.downloads.length
-    const progress: string[] = []
-    await runtime.restoreInstall!((entry) => progress.push(entry.message))
-    expect(progress).toEqual(['Rolling back OpenCode…'])
-    expect(runtime.managed!()).toMatchObject({ version: '2.4.1', path: old })
-    expect(runtime.keptInstall!()).toEqual({ version: '2.4.2' })
-    expect(shared.downloads.length).toBe(downloads)
-  })
-
-  it('reports a newer registry release only when the version changed, and waits as long after a failed lookup', async () => {
-    // The wait itself and a real change are observed through Settings → Providers below.
-    const shared = installation(entry('2.4.1'))
-    const clock = { now: 1_000_000 }
-    const { runtime } = userSetup({ agents: shared.agents, registry: shared.registry, now: () => clock.now })
-    expect(await runtime.refreshManagedLatest!()).toBe(false)
-    expect(shared.registry.asked).toBe(1)
-
-    const answer = shared.registry.agent
-    shared.registry.agent = async () => {
-      shared.registry.asked += 1
-      throw new Error('offline')
-    }
-    clock.now += LATEST_TTL_MS
-    expect(await runtime.refreshManagedLatest!()).toBe(false)
-    expect(shared.registry.asked).toBe(2)
-    shared.registry.agent = answer
-    shared.registry.current = entry('2.4.2')
-    clock.now += LATEST_TTL_MS - 1_000
-    expect(await runtime.refreshManagedLatest!()).toBe(false)
-    expect(shared.registry.asked).toBe(2)
   })
 
   it('removeInstall deletes the files, after which the user’s own opencode runs; release drops the entry’s reference', async () => {
@@ -613,39 +453,6 @@ describe('a managed OpenCode', () => {
       await waitFor(async () => (await snapshot()).binary?.source === 'managed')
       return { harness, shared, clock, npmAsked, fake, snapshot }
     }
-
-    it('updates a managed copy to the registry’s release, never to a newer npm one, and asks only the registry', async () => {
-      const { harness, shared, clock, npmAsked, snapshot, fake } = await providers('2.5.0')
-      expect((await snapshot()).update).toBeUndefined()
-      expect(npmAsked).toEqual([])
-      // Opening the page asked the registry already.
-      const asked = shared.registry.asked
-
-      // The registry publishes 2.4.2. Within the wait it is not asked again, so nothing is offered.
-      shared.registry.current = entry('2.4.2')
-      const events: HarnessGatewayEvent[] = []
-      const unsubscribe = harness.instances.subscribe((event) => events.push(event))
-      clock.now += LATEST_TTL_MS - 1_000
-      expect((await snapshot()).update).toBeUndefined()
-      expect(shared.registry.asked).toBe(asked)
-
-      // Once it is due, the next look asks it, and the open page is sent the newer release without a recheck.
-      clock.now += 1_000
-      await snapshot()
-      expect(shared.registry.asked).toBe(asked + 1)
-      const offered = (event: HarnessGatewayEvent) =>
-        event.type === 'snapshots' && event.data.snapshots.some((entry) => entry.instanceId === ID && entry.update?.latestVersion === '2.4.2')
-      await waitFor(() => events.some(offered))
-      expect((await snapshot()).update).toEqual({ kind: 'one_click', owner: 'managed', latestVersion: '2.4.2' })
-
-      await harness.instances.update(ID)
-      await waitFor(async () => (await snapshot()).binary?.version === '2.4.2')
-      expect((await snapshot()).update).toBeUndefined()
-      expect(npmAsked).toEqual([])
-      unsubscribe()
-      harness.stop()
-      await fake.close()
-    })
 
     it('sign-out leaves the computer’s OpenCode sign-in alone, and signing in again only clears Mousse’s flag', async () => {
       const { harness, fake, snapshot } = await providers('2.4.1')

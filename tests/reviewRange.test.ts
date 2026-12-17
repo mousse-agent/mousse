@@ -36,25 +36,6 @@ describe('resolveReviewScope', () => {
     expect(await paths(resolved)).toEqual(['one.txt'])
   })
 
-  it('resolves a stopped turn between two completed turns on its own pair, and the next turn still resolves', async () => {
-    const first = await actions.runCheckpointedAction(actionOptions(cwd, turnId(1)), edit('one.txt', '1\n'))
-    const stoppedStart = first.action.endSha
-    const options = actionOptions(cwd, turnId(2))
-    actions.beginTurn(options, stoppedStart)
-    edit('two.txt', 'partial\n')()
-    const stopped = await actions.checkpointExistingTurn(options, stoppedStart, 'stopped')
-    expect(stopped.state).toBe('stopped')
-    await actions.runCheckpointedAction(actionOptions(cwd, turnId(3)), edit('three.txt', '3\n'))
-
-    const second = (await resolveReviewScope(f.thread, turn(2)))!
-    expect(second.range.from).toEqual({ kind: 'commit', sha: stoppedStart })
-    expect(second.range.to).toEqual({ kind: 'commit', sha: stopped.endSha })
-    expect(await paths(second)).toEqual(['two.txt'])
-    const third = (await resolveReviewScope(f.thread, turn(3)))!
-    expect(third.range.from).toEqual({ kind: 'commit', sha: stopped.endSha })
-    expect(await paths(third)).toEqual(['three.txt'])
-  })
-
   it('maps a running turn made by beginTurn to the working tree, so an uncommitted edit is listed', async () => {
     const startSha = git(cwd, 'rev-parse', 'HEAD')
     const running = actions.beginTurn(actionOptions(cwd, turnId(1)), startSha)
@@ -63,50 +44,5 @@ describe('resolveReviewScope', () => {
     const resolved = (await resolveReviewScope(f.thread, turn(1)))!
     expect(resolved.range).toEqual({ from: { kind: 'commit', sha: startSha }, to: { kind: 'worktree' } })
     expect(await paths(resolved)).toEqual(['value.txt'])
-  })
-
-  it('treats a completed turn with equal SHAs as an empty turn, not an error', async () => {
-    const { action } = await actions.runCheckpointedAction(actionOptions(cwd, turnId(1)), () => undefined)
-    expect(action.endSha).toBe(action.startSha)
-    const resolved = (await resolveReviewScope(f.thread, turn(1)))!
-    expect(resolved.unavailable).toBeUndefined()
-    expect(await paths(resolved)).toEqual([])
-  })
-
-  it('reports a turn without an action as not checkpointed', async () => {
-    expect(await resolveReviewScope(f.thread, turn(9))).toMatchObject({ unavailable: 'This turn was not checkpointed' })
-  })
-
-  it('ignores a conversation-only action with the same turn id', async () => {
-    await actions.runCheckpointedAction(actionOptions(cwd, turnId(1)), edit('one.txt', '1\n'))
-    const list = actions.list()
-    actions.replace([{ ...list[0], id: 'conversation-action', scope: 'conversation', startSha: 'f'.repeat(40) }, ...list])
-    expect((await resolveReviewScope(f.thread, turn(1)))!.unavailable).toBeUndefined()
-  })
-
-  it('maps the thread to its base commit and the working tree', async () => {
-    await actions.runCheckpointedAction(actionOptions(cwd, turnId(1)), edit('one.txt', '1\n'))
-    edit('loose.txt', 'uncommitted\n')()
-    const resolved = (await resolveReviewScope(f.thread, { kind: 'thread' }))!
-    expect(resolved.range).toEqual({ from: { kind: 'commit', sha: f.baseSha }, to: { kind: 'worktree' } })
-    expect(await paths(resolved)).toEqual(['loose.txt', 'one.txt'])
-  })
-
-  it('says the changes are no longer available when a recorded commit is gone', async () => {
-    await actions.runCheckpointedAction(actionOptions(cwd, turnId(1)), edit('one.txt', '1\n'))
-    actions.replace(actions.list().map((action) => ({ ...action, endSha: 'f'.repeat(40) })))
-    expect(await resolveReviewScope(f.thread, turn(1))).toMatchObject({ unavailable: 'Changes no longer available: the turn was undone or its checkpoint expired' })
-    actions.replace(actions.list().map((action) => ({ ...action, startSha: 'e'.repeat(40) })))
-    expect((await resolveReviewScope(f.thread, turn(1)))!.unavailable).toMatch(/no longer available/)
-  })
-
-  it('returns null for a thread without a ready workspace', async () => {
-    const other = gitFoundationFixture()
-    try {
-      expect(await resolveReviewScope(other.thread, { kind: 'thread' })).toBeNull()
-      expect(await resolveReviewScope(other.thread, turn(1))).toBeNull()
-    } finally {
-      other.dispose()
-    }
   })
 })

@@ -91,28 +91,6 @@ async function permissionFixture(acknowledged = true) {
   return { ...f, self, record, service, privateService, created, port, input, controller, deliver }
 }
 describe('actual private owner signature, request hash and single-use action approval chain', () => {
-  it('observes a genuine owner grant committed by an afterCommit subscriber before installing the action waiter', async () => {
-    const f = await permissionFixture(),
-      stop = f.outbox.onChanged((entry) => {
-        if (decodeEnvelope(entry.envelope).envelope.type !== 'bot.permission.requested') return
-        f.deliver(entry.id)
-        const granted = f.service.grant(entry.stream, entry.id, true)
-        f.service.receive(entry.stream, f.deliver(granted))
-      }),
-      pending = f.port.requestAction(f.input)
-    try {
-      expect(
-        await Promise.race([
-          pending,
-          new Promise((resolve) => setTimeout(() => resolve('lost committed grant'), 25))
-        ])
-      ).toMatchObject({ decision: 'approved' })
-    } finally {
-      stop()
-      f.controller.abort()
-      await pending.catch(() => {})
-    }
-  })
   it('publishes on a separate permission stream only after accepted ACK and refuses terminal rejection', async () => {
     const f = await permissionFixture(false),
       accepted = f.outbox

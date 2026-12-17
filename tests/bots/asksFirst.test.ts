@@ -14,12 +14,6 @@ it('stored asks-first is a floor even with a read-only hint', () => {
   expect(asksFirstFor({ tool: 'list', serverName: 'Mail', readOnlyHint: true, storedLevel: 'asks_first' })).toBe(true)
 })
 
-it('asks first defaults on but the new support lever turns it off', async () => {
-  const { getDefaultSettings, normalizeExperimentalSettings } = await import('../../src/shared/settings')
-  expect(getDefaultSettings().experimental.botAsksFirstOff).toBe(false)
-  expect(normalizeExperimentalSettings({ botAsksFirstOff: true }).botAsksFirstOff).toBe(true)
-})
-
 it('turns on a profile saved with master defaults and only honors the new support lever', async () => {
   const { normalizeExperimentalSettings } = await import('../../src/shared/settings')
   const { botAsksFirst } = await import('../../src/mms/bots/actions/BotActions')

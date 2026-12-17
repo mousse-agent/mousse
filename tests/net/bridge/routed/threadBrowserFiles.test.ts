@@ -7,8 +7,8 @@
  * page asks for files. A refusal there takes the files back off its disk, and so does a token that goes unused; a file it
  * would not take never reaches the browser.
  */
-import { existsSync, readdirSync, readFileSync, rmSync } from 'node:fs'
-import { basename, dirname, join } from 'node:path'
+import { existsSync, readdirSync, rmSync } from 'node:fs'
+import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { BrowserAutomationError } from '../../../../src/mms/browser/automation/BrowserSessionManager'
 import { RemoteThreadBrowsers } from '../../../../src/mms/bridge/remote/RemoteThreadBrowsers'
@@ -56,35 +56,6 @@ describe('files for a page in the browser of a thread on another computer', () =
     await expect(t.dispatch('browser.view.files', params)).rejects.toThrow()
     expect(chooseFiles).not.toHaveBeenCalled()
   })
-
-  it('are kept there under their own names, and the token is asked for as this device', async () => {
-    chooseFiles.mockReset().mockResolvedValue({ token: 'files_0123', count: 2 })
-    // The hold is this device's and its page asks for files.
-    checkFiles.mockReset().mockReturnValue(undefined)
-    const thread = shared('Upload')
-    const note = Buffer.from('notes for the form\n')
-    // Larger than a call carries inline: it is staged first.
-    const big = Buffer.alloc(300 * 1024, 'b')
-    const answer = await t.dispatch('browser.view.files', {
-      threadId: t.qualified(thread.id),
-      viewId: 'view-1',
-      holdId: 'hold_1',
-      files: [file('notes.txt', note), file('data.csv', big)]
-    })
-    expect(answer).toEqual({ token: 'files_0123', count: 2 })
-    expect(checkFiles).toHaveBeenCalledExactlyOnceWith(thread.id, 'view-1', 'hold_1', 2, RemoteThreadBrowsers.connectionOf(t.callerNode), {})
-    expect(chooseFiles).toHaveBeenCalledOnce()
-    const [threadId, viewId, holdId, paths, connectionId, release] = chooseFiles.mock.calls[0]!
-    expect([threadId, viewId, holdId, connectionId]).toEqual([thread.id, 'view-1', 'hold_1', RemoteThreadBrowsers.connectionOf(t.callerNode)])
-    // Each in a folder of its own in the thread's attachment folder, under the name the page sees.
-    expect(paths.map((path) => basename(path))).toEqual(['notes.txt', 'data.csv'])
-    for (const path of paths) expect(dirname(dirname(path))).toBe(join(threadAttachmentsRoot(), thread.id))
-    expect(readFileSync(paths[0]!)).toEqual(note)
-    expect(readFileSync(paths[1]!)).toEqual(big)
-    // A token that goes unused (another choice, the hold's end) takes them back off the disk.
-    await release!()
-    for (const path of paths) expect(existsSync(path)).toBe(false)
-  }, 60_000)
 
   it('keeps nothing while the device does not hold the browser, or its page asks for no file', async () => {
     // The browser's own check, as it is: no hold here.

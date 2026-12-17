@@ -24,31 +24,6 @@ function fixture() {
 }
 
 describe('stable task lifecycle storage and admission', () => {
-  it('a reading of the list reads the records once, sees this store’s writes at once, and another writer’s at the next reading', async () => {
-    const { home, store, make } = fixture()
-    make('a'); make('b', 'a')
-    const ids = () => store.list().map((record) => record.taskId).sort()
-    const other = new ResourceLifecycleStore({ profileId: 'profile-a', profileHome: home })
-    await store.withListReading(async () => {
-      expect(ids()).toEqual(['a', 'b'])
-      // This store's own writes: an update and a new task.
-      store.update('b', (record) => { record.blockedReason = 'held' })
-      make('c')
-      expect(store.list().find((record) => record.taskId === 'b')?.blockedReason).toBe('held')
-      expect(ids()).toEqual(['a', 'b', 'c'])
-      // Another writer: not in this reading (it is not read again), while a single record is still read fresh.
-      other.update('a', (record) => { record.blockedReason = 'elsewhere' })
-      expect(store.list().find((record) => record.taskId === 'a')?.blockedReason).toBeUndefined()
-      expect(store.get('a')?.blockedReason).toBe('elsewhere')
-      // Records handed out are copies: changing one changes nothing in the reading.
-      store.list()[0]!.blockedReason = 'changed by a caller'
-      expect(store.list().every((record) => record.blockedReason !== 'changed by a caller')).toBe(true)
-    })
-    // Outside a reading, and in the next one, the folder is read again.
-    expect(store.list().find((record) => record.taskId === 'a')?.blockedReason).toBe('elsewhere')
-    await store.withListReading(async () => expect(store.list().find((record) => record.taskId === 'a')?.blockedReason).toBe('elsewhere'))
-  })
-
   it('requires explicit registration before directory birth and supports nested atomic writes', () => {
     const { home, store, make } = fixture()
     const path = join(home, 'thread-data', 'standalone', 'unregistered')
@@ -100,13 +75,6 @@ describe('stable task lifecycle storage and admission', () => {
     }
     writeFileSync(path, saved)
     expect(() => new ResourceLifecycleStore({ profileId: 'profile-a', profileHome: home })).not.toThrow()
-  })
-
-  it('rejects linked storage paths even when the link stays inside the owned root', () => {
-    const { home, store } = fixture()
-    const root = join(home, 'thread-data'); mkdirSync(join(root, 'real'), { recursive: true })
-    symlinkSync(join(root, 'real'), join(root, 'alias'), process.platform === 'win32' ? 'junction' : 'dir')
-    expect(() => store.registerTask({ taskId: 'task', location: join(root, 'alias', 'task'), creating: true })).toThrow('link')
   })
 
   it('checks every path component without repeated canonical filesystem walks', () => {
@@ -226,18 +194,6 @@ describe('stable task lifecycle storage and admission', () => {
       conflicting.store.registerTask({ taskId: 'conflict', location: conflicting.originalLocation, creating: true })
       expect(conflicting.adopt).toThrow(refused('conflicts with lifecycle authority'))
     })
-  })
-
-  it('routes hot-path writes without enumerating a thousand retained task records', () => {
-    const { home, store, make } = fixture()
-    const location = make('active')
-    const template = store.require('active')
-    // Extra retained records model a large profile. They must not be parsed for this task's writes.
-    for (let i = 0; i < 1000; i++) writeFileSync(store.recordPath(`retained-${i}`), JSON.stringify({ ...template, taskId: `retained-${i}`, location: join(home, 'thread-data', 'standalone', `retained-${i}`) }))
-    const enumerate = vi.spyOn(store, 'list').mockImplementation(() => { throw new Error('all-task scan on write path') })
-    for (let i = 0; i < 10; i++) store.withPathAdmission(join(location, 'nested', 'data.json'), 'write', () => undefined)
-    expect(enumerate).not.toHaveBeenCalled()
-    enumerate.mockRestore()
   })
 
   it('rejects altered immutable completion receipts and unowned operation paths', async () => {

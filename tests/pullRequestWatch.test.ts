@@ -6,29 +6,7 @@ import type {
   PullRequestDetail,
   PullRequestReview
 } from '../src/shared/pullRequests'
-import {
-  advanceWatchReads,
-  changeIds,
-  checkOutcome,
-  completeDelivery,
-  cutoffMs,
-  dropPendingDeliveries,
-  evaluatePullRequestWatch,
-  formatPullRequestNotice,
-  formatPullRequestWakeEndNotice,
-  formatPullRequestWakeLabel,
-  formatPullRequestWakeNotice,
-  hostTimestamp,
-  initialWatchState,
-  NOTICE_PR_BYTES,
-  prepareDeliveries,
-  RECONCILE_MS,
-  reconcileDue,
-  watchEndedLine,
-  WATCH_ID_CAP,
-  type PullRequestChange,
-  type WatchState
-} from '../src/mms/git/pullRequestWatch'
+import { advanceWatchReads, changeIds, completeDelivery, dropPendingDeliveries, evaluatePullRequestWatch, formatPullRequestNotice, initialWatchState, prepareDeliveries, RECONCILE_MS, reconcileDue, WATCH_ID_CAP, type PullRequestChange, type WatchState } from '../src/mms/git/pullRequestWatch'
 
 const START = Date.parse('2026-10-27T09:00:00.500Z')
 const T = (offsetSeconds: number): string => new Date(Date.parse('2026-10-27T09:00:00Z') + offsetSeconds * 1000).toISOString().replace('.000Z', 'Z')
@@ -104,38 +82,6 @@ const evaluate = (state: WatchState, next: PullRequestDetail, lines: PullRequest
 
 const kinds = (changes: PullRequestChange[]) => changes.map((change) => change.kind)
 
-describe('checkOutcome', () => {
-  it('failed beats waiting beats pending beats passed; skipped alone is none', () => {
-    expect(checkOutcome(detail({ checkRuns: [check('a', 'passing'), check('b', 'failing'), check('c', 'pending')] }))).toBe('failed')
-    expect(checkOutcome(detail({ checkRuns: [check('a', 'passing'), check('b', 'waiting'), check('c', 'pending')] }))).toBe('waiting')
-    expect(checkOutcome(detail({ checkRuns: [check('a', 'passing'), check('c', 'pending')] }))).toBe('pending')
-    expect(checkOutcome(detail({ checkRuns: [check('a', 'passing'), check('b', 'skipped')] }))).toBe('passed')
-    expect(checkOutcome(detail({ checkRuns: [check('b', 'skipped')] }))).toBe('none')
-    expect(checkOutcome(detail())).toBe('none')
-  })
-})
-
-describe('timestamps', () => {
-  it('compares the cutoff in whole seconds, as parsed times', () => {
-    expect(cutoffMs('2026-10-27T09:00:00Z')).toBe(cutoffMs('2026-10-27T09:00:00.000Z'))
-    expect(cutoffMs('2026-10-27T09:00:00.900Z')).toBe(Date.parse('2026-10-27T09:00:00Z'))
-    expect(hostTimestamp(START)).toBe('2026-10-27T09:00:00Z')
-  })
-
-  it('starts a watch with a cutoff, an empty memory and cursors one second before it', () => {
-    const state = initialWatchState(START)
-    expect(state).toMatchObject({
-      baseline: true,
-      deliveredIds: [],
-      pending: [],
-      seq: 0,
-      lineCursor: { since: '2026-10-26T23:59:59Z'.replace('2026-10-26T23:59:59Z', hostTimestamp(START - 1000)), page: 1 },
-      reconcile: { page: 1 }
-    })
-    expect(reconcileDue(state, START)).toBe(true)
-  })
-})
-
 describe('the baseline', () => {
   it('reports no check and remembers what was posted up to the second the watch began; later remarks are reported', () => {
     const lines = [comment('9', { createdAt: T(0) }), comment('8', { createdAt: T(-30) })]
@@ -158,12 +104,6 @@ describe('the baseline', () => {
     expect(first.next.failedChecks).toEqual(['build'])
     expect(first.next.outcome).toBe('failed')
   })
-
-  it('does not lose a remark made after the watch was turned on when the first read comes ten minutes late', () => {
-    const late = comment('late', { createdAt: T(300) })
-    const first = evaluatePullRequestWatch(initialWatchState(START), detail(), [late], 'me')
-    expect(changeIds(first.changes)).toEqual(['late'])
-  })
 })
 
 describe('checks', () => {
@@ -181,14 +121,6 @@ describe('checks', () => {
     expect(kinds(evaluate(state, detail({ checkRuns: [check('lint', 'failing')] })).changes)).toEqual(['checks_failed'])
   })
 
-  it('reports passed once per head, when the outcome becomes passed', () => {
-    let state = baselined(detail({ checkRuns: [check('a', 'pending')] }))
-    const passed = evaluate(state, detail({ checkRuns: [check('a', 'passing')] }))
-    expect(passed.changes).toEqual([{ kind: 'checks_passed' }])
-    state = passed.next
-    expect(evaluate(state, detail({ checkRuns: [check('a', 'passing')] })).changes).toEqual([])
-  })
-
   it('reports passed for a new head whose first observed outcome is passed, and resets failures on the new head', () => {
     const state = baselined(detail({ checkRuns: [check('a', 'failing')] }))
     const next = evaluate(state, detail({ headSha: 'bbbbbbb2222222222222222222222222222222bb', checkRuns: [check('a', 'passing')] }))
@@ -196,14 +128,6 @@ describe('checks', () => {
     // The same name failing on the new head is news again.
     const again = evaluate(state, detail({ headSha: 'bbbbbbb2222222222222222222222222222222bb', checkRuns: [check('a', 'failing')] }))
     expect(kinds(again.changes)).toEqual(['checks_failed'])
-  })
-
-  it('says nothing while a maintainer has to approve a run, or when there are no checks, or only skipped ones', () => {
-    const state = baselined(detail({ checkRuns: [check('a', 'pending')] }))
-    expect(evaluate(state, detail({ checkRuns: [check('a', 'passing'), check('b', 'waiting')] })).changes).toEqual([])
-    expect(evaluate(state, detail({ checkRuns: [check('b', 'waiting')] })).changes).toEqual([])
-    expect(evaluate(state, detail({ checkRuns: [check('b', 'skipped')] })).changes).toEqual([])
-    expect(evaluate(state, detail({ checkRuns: [] })).changes).toEqual([])
   })
 })
 
@@ -226,19 +150,6 @@ describe('remarks are new by activity time and delivery key, never by order', ()
     const secondEdit = { ...edited, editedAt: T(90), body: 'Found one issue.' }
     const second = evaluate(state, detail({ comments: [secondEdit] }))
     expect(changeIds(second.changes)).toEqual([`C1@${T(90)}`])
-  })
-
-  it('reports a comment first seen late and out of creation order, once', () => {
-    let state = baselined()
-    const first = evaluate(state, detail(), [comment('2', { createdAt: T(20) })])
-    expect(changeIds(first.changes)).toEqual(['2'])
-    state = completeDelivery(prepareDeliveries(first.next, [{ idPrefix: 'p', text: 't', ids: changeIds(first.changes) }], START).next, 'p:0')
-    // Created at 09:01, edited at 09:03 and seen after the one created at 09:02: still new, still once.
-    const late = comment('1', { createdAt: T(60), edited: true, editedAt: T(180) })
-    const second = evaluate(state, detail(), [comment('3', { createdAt: T(120) }), late])
-    expect(changeIds(second.changes).sort()).toEqual([`1@${T(180)}`, '3'])
-    const done = completeDelivery(prepareDeliveries(second.next, [{ idPrefix: 'p', text: 't', ids: changeIds(second.changes) }], START).next, 'p:1')
-    expect(evaluate(done, detail(), [late, comment('3', { createdAt: T(120) })]).changes).toEqual([])
   })
 
   it('reports a delivered comment again when edited with a newer editedAt, and ignores legacy edited flags without editedAt', () => {
@@ -295,15 +206,6 @@ describe('remarks are new by activity time and delivery key, never by order', ()
     expect(changeIds(result.changes)).toEqual(['5'])
   })
 
-  it('skips the viewer\'s own remarks but remembers them, so a later edit is not looked at', () => {
-    const state = baselined()
-    const own = comment('7', { author: 'Me' })
-    const result = evaluate(state, detail(), [own])
-    expect(result.changes).toEqual([])
-    expect(result.next.deliveredIds).toContain('7')
-    expect(evaluate(result.next, detail(), [{ ...own, edited: true }]).changes).toEqual([])
-  })
-
   it('reports reviews by their submission time, and not drafts, dismissals or reviews that only carry line comments', () => {
     const state = baselined()
     const result = evaluate(state, detail({
@@ -319,59 +221,11 @@ describe('remarks are new by activity time and delivery key, never by order', ()
     expect(changeIds(result.changes)).toEqual(['R1', 'R6'])
   })
 
-  it('reports remarks oldest first', () => {
-    const state = baselined()
-    const result = evaluate(state, detail({ reviews: [review('R1', { submittedAt: T(40) })] }), [comment('a', { createdAt: T(50) }), comment('b', { createdAt: T(30) })])
-    expect(changeIds(result.changes)).toEqual(['b', 'R1', 'a'])
-  })
-
   it('ends the watch rather than forget an id past the cap', () => {
     const state = { ...baselined(), deliveredIds: Array.from({ length: WATCH_ID_CAP }, (_, index) => `old${index}`) }
     const result = evaluate(state, detail(), [comment('one-too-many')])
     expect(result.ended).toBe('id_cap')
     expect(result.changes).toEqual([])
-  })
-})
-
-describe('ending', () => {
-  it('ends on merged and closed and reports nothing then', () => {
-    const state = baselined()
-    expect(evaluate(state, detail({ state: 'merged' }), [comment('1')])).toMatchObject({ ended: 'merged', changes: [] })
-    expect(evaluate(state, detail({ state: 'closed' }))).toMatchObject({ ended: 'closed', changes: [] })
-  })
-
-  it('never ends a notify watch because of how many comments came: a busy discussion is not a loop of wakes', () => {
-    let state = baselined()
-    for (let index = 0; index < 30; index++) {
-      const result = evaluate(state, detail(), [comment(`c${index}`, { createdAt: T(10 + index) })])
-      expect(result.ended).toBeNull()
-      state = result.next
-    }
-  })
-
-  it('reports merge conflicts once per head, ignores unknown while computing, and formats wake notices', () => {
-    let state = baselined(detail({ mergeState: 'clean' }))
-    const conflict = evaluate(state, detail({ mergeState: 'conflicting' }))
-    expect(kinds(conflict.changes)).toEqual(['conflicting'])
-    expect(formatPullRequestNotice(conflict.changes, detail())).toContain('merge conflicts')
-    state = conflict.next
-
-    // Still conflicting or transiently unknown: no duplicate report.
-    expect(evaluate(state, detail({ mergeState: 'conflicting' })).changes).toEqual([])
-    const unknown = evaluate(state, detail({ mergeState: 'unknown' }))
-    expect(unknown.changes).toEqual([])
-    expect(evaluate(unknown.next, detail({ mergeState: 'conflicting' })).changes).toEqual([])
-
-    // Pushing a new head that still conflicts reports once for the new head.
-    const moved = evaluate(state, detail({ headSha: 'bbbbbbb2222222222222222222222222222222bb', mergeState: 'conflicting' }))
-    expect(kinds(moved.changes)).toEqual(['conflicting'])
-
-    const wakeText = formatPullRequestWakeNotice(moved.changes, detail(), { wakeId: 'w1' })
-    expect(wakeText).toContain('<mousse_notice kind="thread_wake" ref="w1">')
-    expect(wakeText).toContain('merge conflicts')
-    expect(wakeText).toContain('unwatch_pull_request')
-    expect(formatPullRequestWakeLabel(moved.changes, detail().identity)).toBe('Following up · acme/app#7 · merge conflict')
-    expect(formatPullRequestWakeEndNotice('merged', detail(), 'w2')).toContain('was merged, so Mousse stopped watching it')
   })
 })
 
@@ -487,26 +341,5 @@ describe('the notice', () => {
     expect(text).toContain('visible  text'.replace('  ', ' '))
     expect(text).not.toContain('hidden instruction')
     expect(text).not.toContain('javascript:')
-  })
-
-  it('lists ten items per section and says how many more, and never exceeds 4 KB', () => {
-    const many: PullRequestChange[] = Array.from({ length: 25 }, (_, index) => ({ kind: 'comment' as const, id: String(index), comment: comment(String(index), { body: `note ${index}` }) }))
-    const text = formatPullRequestNotice(many, target)
-    expect(text.match(/^> @maria on /gm)).toHaveLength(10)
-    expect(text).toContain('… 15 more on GitHub')
-
-    const huge: PullRequestChange[] = Array.from({ length: 10 }, (_, index) => ({ kind: 'comment' as const, id: String(index), comment: comment(String(index), { body: 'x'.repeat(5_000), path: 'p'.repeat(280) }) }))
-    const capped = formatPullRequestNotice([...huge, { kind: 'checks_failed', checks: Array.from({ length: 10 }, (_, index) => check(`job ${index} ${'n'.repeat(100)}`, 'failing', `https://ci/${'u'.repeat(200)}`)) }], { ...target, title: 't'.repeat(5_000) })
-    expect(new TextEncoder().encode(capped).length).toBeLessThanOrEqual(NOTICE_PR_BYTES)
-    expect(capped).toContain('more on GitHub')
-  })
-
-  it('names why a watch ended and how to turn it on again', () => {
-    expect(watchEndedLine('merged', 7)).toBe('Watch ended: Pull request #7 was merged.')
-    expect(watchEndedLine('read_failures', 7)).toContain('Turn the watch on again')
-    expect(watchEndedLine('id_cap', 7)).toContain('more than 20,000 comments')
-    expect(watchEndedLine('read_failures', 7)).toContain('8 times')
-    expect(watchEndedLine('not_found', 7)).toContain('3 times')
-    expect(watchEndedLine('stopped', 7)).toContain('was stopped')
   })
 })

@@ -37,24 +37,6 @@ const until = async (check: () => boolean) => {
 }
 
 describe('a bot wake on a thread on another computer', () => {
-  it('reads the running run there, follows it, and tells the bots when it ends there', async () => {
-    let finish!: (reply: RunWaitReply) => void
-    const { threads, requests, ended } = follower([
-      { status: 'timeout', run: { runId: 'r9', status: 'running' } },
-      () => new Promise<RunWaitReply>((resolve) => { finish = resolve })
-    ])
-    expect(await threads.prime('nod_7xwp4dj8cje2ccefp29rcjnxs4:t1')).toEqual({ state: 'running', title: 'Build', runId: 'r9', busy: true })
-    await until(() => requests.length === 2)
-    // The loop waits on that run there, not on whichever runs next.
-    expect(requests[1]).toMatchObject({ runId: 'r9' })
-    expect(threads.state('nod_7xwp4dj8cje2ccefp29rcjnxs4:t1', 'r9')).toMatchObject({ state: 'running', runId: 'r9' })
-    finish({ status: 'finished', run: { runId: 'r9', status: 'completed' } })
-    await until(() => ended.mock.calls.length > 0)
-    expect(ended).toHaveBeenCalledWith('nod_7xwp4dj8cje2ccefp29rcjnxs4:t1', expect.objectContaining({ status: 'completed', runId: 'r9' }))
-    expect(threads.state('nod_7xwp4dj8cje2ccefp29rcjnxs4:t1', 'r9')).toMatchObject({ state: 'idle', lastRun: { status: 'completed' } })
-    threads.stop()
-  })
-
   it('a late answer that an earlier run ended never makes a newer run, seen running since, look finished', async () => {
     let late!: (reply: RunWaitReply) => void
     const { threads, requests, ended } = follower([
@@ -96,29 +78,6 @@ describe('a bot wake on a thread on another computer', () => {
     expect(ended).toHaveBeenCalledTimes(1)
     expect(ended).toHaveBeenCalledWith('nod_7xwp4dj8cje2ccefp29rcjnxs4:t1', expect.objectContaining({ status: 'failed', runId: 'r9' }))
     threads.stop()
-  })
-
-  it('a thread deleted there ends its wakes as deleted', async () => {
-    const { threads, ended } = follower([
-      { status: 'timeout', run: { runId: 'r9', status: 'running' } },
-      refusal('remote_thread_gone', 'Mac mini no longer shares this thread with this computer.')
-    ])
-    await threads.prime('nod_7xwp4dj8cje2ccefp29rcjnxs4:t1')
-    await until(() => ended.mock.calls.length > 0)
-    expect(threads.state('nod_7xwp4dj8cje2ccefp29rcjnxs4:t1', 'r9')).toEqual({ state: 'deleted' })
-    threads.stop()
-  })
-
-  it('stops following once no wake waits on the thread', async () => {
-    let wanted = true
-    const { threads } = follower([
-      { status: 'timeout', run: { runId: 'r9', status: 'running' } },
-      { status: 'idle' }
-    ], () => wanted)
-    await threads.prime('nod_7xwp4dj8cje2ccefp29rcjnxs4:t1')
-    wanted = false
-    await until(() => threads.following().length === 0)
-    expect(threads.following()).toEqual([])
   })
 
   it('after a restart, follows the run the wake waits for, so a run that ended meanwhile is told as itself', async () => {

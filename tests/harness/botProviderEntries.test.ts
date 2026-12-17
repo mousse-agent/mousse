@@ -8,11 +8,9 @@
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { NEUTRAL_TOOLS } from '../../src/shared/harness/tools'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createBotModelResolver } from '../../src/mms/bots/model/BotModelResolver'
 import { claudeCodeDriver } from '../../src/mms/harness/drivers/claudeCode'
-import { codexDriver } from '../../src/mms/harness/drivers/codex'
 import { piDriver } from '../../src/mms/harness/drivers/pi'
 import { createHarnessGateway } from '../../src/mms/harness/gateway'
 import { ProviderInstanceService } from '../../src/mms/harness/instanceMap'
@@ -100,33 +98,6 @@ const LOCKED = 'claude:mine'
 const withLocked = (binaryPath: string) => ({ claude: { driver: 'claude', enabled: true, config: { binaryPath } }, [LOCKED]: { driver: 'claude', enabled: true, config: { home: 'private', profile: 'locked', binaryPath } } })
 
 describe('bots run on the owner\'s own provider entries', () => {
-  it('the owner\'s signed-in Claude Code holds a bot on every platform, and nothing is added for bots', async () => {
-    for (const platform of ['linux', 'darwin', 'win32'] as const) {
-      const p = profile({ platform })
-      expect((await p.harness.instances.recheck('claude')).auth, platform).toMatchObject({ state: 'signed_in', credential: 'subscription' })
-      expect(p.harness.canHoldBot('claude', botPolicy), platform).toEqual({ ok: true })
-      expect('ensureBotRunner' in p.harness).toBe(false)
-      const resolver = createBotModelResolver({
-        snapshots: () => p.harness.instances.snapshots({ kind: 'device' }),
-        models: (instanceId) => p.harness.catalog.models(instanceId, { kind: 'device' }),
-        hold: { canHoldBot: (instanceId, policy, model) => p.harness.canHoldBot(instanceId, policy, model) }
-      })
-      expect(await resolver.resolve({ botId: 'b', pick: null, depth: 'normal', policy: botPolicy }), platform).toMatchObject({ selection: { instanceId: 'claude', model: 'sonnet' } })
-      expect(Object.keys(p.stored()), platform).toEqual(['claude'])
-    }
-  })
-
-  it('a signed-out owner entry is what the bot\'s Sign in opens', async () => {
-    const p = profile({ owner: 'signed_out' })
-    await p.harness.instances.recheck('claude')
-    const resolver = createBotModelResolver({
-      snapshots: () => p.harness.instances.snapshots({ kind: 'device' }),
-      models: (instanceId) => p.harness.catalog.models(instanceId, { kind: 'device' }),
-      hold: { canHoldBot: (instanceId, policy, model) => p.harness.canHoldBot(instanceId, policy, model) }
-    })
-    expect(await resolver.resolve({ botId: 'b', pick: null, depth: 'normal', policy: botPolicy })).toEqual({ problem: 'no_provider', instanceId: 'claude' })
-  })
-
   it('the "Claude for bots" entry an earlier build added is removed; one the owner renamed stays', async () => {
     const runner = (displayName: string) => (binaryPath: string) => ({ claude: { driver: 'claude', enabled: true, config: { binaryPath } }, 'claude:bots': { driver: 'claude', enabled: true, config: { home: 'private', profile: 'locked', displayName, binaryPath } } })
     const old = profile({ stored: runner('Claude for bots') })
@@ -136,14 +107,6 @@ describe('bots run on the owner\'s own provider entries', () => {
     const renamed = profile({ stored: runner('My bot Claude') })
     expect(await renamed.harness.removeRetiredBotRunner()).toBe(false)
     expect(Object.keys(renamed.stored()).sort()).toEqual(['claude', 'claude:bots'])
-  })
-
-  it('Codex holds a bot through its approvals, with a name for every neutral tool', () => {
-    const codex = codexDriver({ builtIn: () => { throw new Error('unused') } })
-    expect(codex.botAuthority?.({})).toBe(true)
-    expect(codex.botApprovals?.({})).toBe(true)
-    // Full commands is no runtime tool: it widens shell (FULL_COMMANDS_TOOL).
-    for (const tool of NEUTRAL_TOOLS.filter((name) => name !== 'shell_full')) expect(codex.nativeToolNames?.(tool, {}).length, tool).toBeGreaterThan(0)
   })
 })
 

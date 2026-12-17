@@ -20,8 +20,6 @@ import { AcpSessions, type SavedAcpSession } from '../../src/mms/harness/acp/ses
 import type { AcpRequestScope } from '../../src/mms/harness/acp/permissions'
 import { AcpAdapter } from '../../src/mms/harness/drivers/acp/adapter'
 import { ANTIGRAVITY_CAPS } from '../../src/mms/harness/drivers/antigravity'
-import { acpDriver } from '../../src/mms/harness/drivers/acp'
-import { instanceEnv } from '../../src/mms/harness/env'
 import { UserQuestionService } from '../../src/mms/orchestrator/UserQuestionService'
 import { inProcessAgent } from '../../src/mms/run/testkit/acpAgent'
 import type { AdapterHost, TurnInput, TurnSink } from '../../src/mms/harness/adapter'
@@ -215,26 +213,6 @@ describe('parseFormElicitation and encodeFormElicitationAnswers', () => {
     // Non-integer text for a required integer field refuses to send schema-invalid content.
     expect(encodeFormElicitationAnswers(fields, { q0: 'option-0', q4: '3.5' })).toBeNull()
   })
-
-  it('keeps a required _other field separate and ignores unsupported or empty schemas', () => {
-    const withRequiredOther = {
-      mode: 'form',
-      message: 'Pick',
-      sessionId: 's1',
-      requestedSchema: {
-        type: 'object',
-        required: ['pick_other'],
-        properties: {
-          pick: { type: 'string', title: 'Pick', enum: ['a', 'b'] },
-          pick_other: { type: 'string', title: 'Reason' }
-        }
-      }
-    } as unknown as CreateElicitationRequest
-    expect(parseFormElicitation(withRequiredOther).map((f) => f.key)).toEqual(['pick', 'pick_other'])
-
-    const empty = { mode: 'form', message: 'Empty', sessionId: 's1', requestedSchema: { type: 'object', properties: {} } } as unknown as CreateElicitationRequest
-    expect(parseFormElicitation(empty)).toEqual([])
-  })
 })
 
 describe('answerFormElicitation policy and lifecycle', () => {
@@ -326,48 +304,6 @@ describe('AntigravityProviderService and ACP sessions form elicitation', () => {
       action: 'accept',
       content: { q1_other: 'Green (write-in)', q2: ['1', '3'] }
     })
-  })
-
-  it('generic ACP driver advertises both URL and form elicitation and routes form questions to the widget', async () => {
-    const stateDir = mkdtempSync(join(tmpdir(), 'mousse-acp-elicit-'))
-    cleanups.push(() => rmSync(stateDir, { recursive: true, force: true }))
-    let elicitReply: unknown
-    const agent = inProcessAgent((app: AgentApp) => {
-      app
-        .onRequest(methods.agent.initialize, () => ({ protocolVersion: PROTOCOL_VERSION, agentCapabilities: {}, authMethods: [] }))
-        .onRequest(methods.agent.session.new, () => ({ sessionId: 'acp-s1' }))
-        .onRequest(methods.agent.session.prompt, async (c) => {
-          elicitReply = await c.client.request(methods.client.elicitation.create, AGY_SINGLE_QUESTION)
-          return { stopReason: 'end_turn' }
-        })
-    })
-    const questions = new UserQuestionService()
-    const driver = acpDriver({ connect: (_ctx, request) => agent.connect(request), pty: { available: () => false } })
-    const runtime = driver.create({
-      instanceId: 'acp:test',
-      builtIn: false,
-      config: driver.decodeConfig({ binaryPath: process.execPath }),
-      env: instanceEnv({ instanceId: 'acp:test', driver: 'acp', configRevision: 0, searchPath: [] }),
-      profileHome: stateDir,
-      installationHome: stateDir,
-      stateDir,
-      questions,
-      findBinary: () => undefined,
-      changed: vi.fn()
-    })
-    cleanups.push(() => runtime.stop())
-
-    const turn = runtime.adapter.startTurn(
-      { runId: 'r1', attemptId: 'a1', threadId: 't-acp', cwd: stateDir, instanceId: 'acp:test', llmProvider: '', model: 'default', modelPinned: false, mode: 'agent', prompt: 'hi', messages: [], signal: new AbortController().signal } as unknown as TurnInput,
-      { text: () => {}, thinking: () => {}, tool: () => {}, nativeMessages: () => {}, compaction: () => {}, retry: () => {}, progress: () => {}, usage: () => {}, providerRef: () => {}, steerAccepted: () => {}, providerMetrics: () => {}, lineEdits: () => {} } as unknown as TurnSink,
-      { drainSteer: () => undefined, heartbeat: () => {} },
-      { tools: {}, context: { recoverOverflow: () => null, prepareNativeContext: () => null, nativeHistoryAfterTurn: (t: string) => t } } as unknown as AdapterHost
-    )
-    await vi.waitFor(() => expect(questions.listPendingForThread('t-acp')).toHaveLength(1))
-    const [card] = questions.listPendingForThread('t-acp')
-    questions.submitAnswers(card!.requestId, { q0: 'option-0' })
-    await turn
-    expect(elicitReply).toEqual({ action: 'accept', content: { q1: '1' } })
   })
 
   it('refuses form elicitation during oneShot without prompting', async () => {

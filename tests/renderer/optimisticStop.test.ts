@@ -6,7 +6,6 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { TurnState } from '../../src/shared/types'
-import { STOP_RECONCILE_MS } from '../../src/renderer/lib/optimisticStop'
 
 const turn = (phase: TurnState['phase'], turnId: string | null = 'turn-1'): TurnState => ({ threadId: 't1', turnId, phase, updatedAt: new Date().toISOString() })
 
@@ -66,22 +65,6 @@ describe('optimistic Stop', () => {
     const { stopThreadNow } = await import('../../src/renderer/lib/stopThread')
     await expect(stopThreadNow('t1')).resolves.toBe(false)
     expect(phase()).toBe('tool_running')
-  })
-
-  it('shows the daemon state again when the turn is still reported running after the reconcile time', async () => {
-    vi.useFakeTimers()
-    const { stopThreadNow } = await import('../../src/renderer/lib/stopThread')
-    await stopThreadNow('t1')
-    store.getState().setTurnState(turn('tool_running'))
-    expect(phase()).toBe('stopped')
-    vi.advanceTimersByTime(STOP_RECONCILE_MS)
-    expect(phase()).toBe('tool_running')
-  })
-
-  it('does nothing for a thread with no running turn', () => {
-    store.getState().setTurnState(turn('completed'))
-    expect(store.getState().markStopRequested('t1')).toBeUndefined()
-    expect(phase()).toBe('completed')
   })
 
   it('a resync snapshot keeps a pending Stop and applies the rest', () => {

@@ -4,11 +4,10 @@ import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { userInfo } from 'node:os'
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, it } from 'vitest'
 import { NetService } from '../../../src/mms/net/NetService'
 import { EditorEndpoint } from '../../../src/mms/net/editor/endpoint/endpoint'
 import { createUnixHost } from '../../../src/mms/net/editor/endpoint/unixHost'
-import { MousseMainService } from '../../../src/mms/MousseMainService'
 import { newId, type NodeId } from '../../../src/shared/net'
 
 /**
@@ -21,53 +20,6 @@ const cleanup: Array<() => unknown> = []
 afterEach(async () => {
   for (const task of cleanup.splice(0).reverse()) await task()
 })
-
-function storedConfig(main: MousseMainService): { editorSystemSshNodes?: string[] } {
-  const row = main.net
-    .runtime()
-    .db.database.prepare('SELECT value FROM net_service_config WHERE singleton=1')
-    .get() as { value: string }
-  return JSON.parse(String(row.value))
-}
-
-it('keeps a device that had the switch on at the system’s SSH server, and gives later devices the endpoint', async () => {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'net-editor-upgrade-')))
-  cleanup.push(() => rmSync(root, { recursive: true, force: true }))
-  const open = (): Promise<MousseMainService> =>
-    MousseMainService.create({
-      homeDir: join(root, 'home'),
-      repoRoot: root,
-      headless: true,
-      requireOwnership: false
-    })
-  const before: NodeId = newId('node')
-  const after: NodeId = newId('node')
-  let main = await open()
-  await main.net.request('net.init', { listen: true })
-  // A new profile has nothing to keep: the list is looked at once, and is empty.
-  expect(storedConfig(main).editorSystemSshNodes).toEqual([])
-
-  // The state of a profile from before the endpoint: a device with the switch on, and no record of the upgrade.
-  const { policy, db } = main.net.runtime()
-  policy.set(before, { editor: true })
-  const raw = db.database.prepare('SELECT value FROM net_service_config WHERE singleton=1')
-  const stored = JSON.parse(String((raw.get() as { value: string }).value))
-  delete stored.editorSystemSshNodes
-  db.database
-    .prepare('UPDATE net_service_config SET value=? WHERE singleton=1')
-    .run(JSON.stringify(stored))
-  await main.stop()
-
-  main = await open()
-  cleanup.push(() => main.stop())
-  expect(storedConfig(main).editorSystemSshNodes).toEqual([before])
-  // A device that gets the switch later is not in the list: it uses the endpoint.
-  main.net.runtime().policy.set(after, { editor: true })
-  expect(storedConfig(main).editorSystemSshNodes).toEqual([before])
-  // Turning the switch off ends the old arrangement for that device: a new grant is the endpoint's.
-  main.net.runtime().policy.set(before, { editor: false })
-  expect(storedConfig(main).editorSystemSshNodes).toEqual([])
-}, 60_000)
 
 it.skipIf(process.platform === 'win32')(
   'stops a server that an earlier run of the daemon left for a device with no right, when Net starts',

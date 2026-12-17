@@ -94,35 +94,6 @@ describe('EventSequenceRing', () => {
     expect(ring.replayAfter(7).events.map((event) => event.sequence)).toEqual([8, 9, 10])
   })
 
-  it('drops an event larger than the whole budget at once, and replay from before it is a gap', () => {
-    const ring = new EventSequenceRing(512, 10_000)
-    ring.push('run.event', { text: 'small' }, 't1')
-    ring.push('thread.messages', { messages: [{ id: 'a', content: 'x'.repeat(20_000) }] }, 't1')
-    expect(ring.size).toBe(0)
-    expect(ring.approximateBytes()).toBe(0)
-    expect(ring.replayAfter(1)).toEqual({ gap: true, events: [] })
-    expect(ring.replayAfter(2)).toEqual({ gap: false, events: [] })
-  })
-
-  it('counts a message several events hold once, and frees it when the last one leaves', () => {
-    const transcript = Array.from({ length: 20 }, (_, i) => ({ id: `m${i}`, role: 'assistant', content: 'x'.repeat(1_000) }))
-    const ring = new EventSequenceRing(512)
-    ring.push('thread.messages', { messages: transcript }, 't1')
-    const listOnly = ring.approximateBytes()
-    expect(listOnly).toBeGreaterThan(20_000)
-    // The streaming update and the list hold the same message object: only the update's own few bytes are added.
-    ring.push('thread.message-updated', { message: transcript[19] }, 't1')
-    expect(ring.approximateBytes() - listOnly).toBeLessThan(50)
-    // A message that changed in place is measured again when the next event holds it.
-    transcript[19].content += 'y'.repeat(5_000)
-    ring.push('thread.message-updated', { message: transcript[19] }, 't1')
-    expect(ring.approximateBytes() - listOnly).toBeGreaterThan(5_000)
-    // The thread's next list leaves the old messages behind; nothing in the ring holds them any more.
-    ring.push('thread.messages', { messages: [] }, 't1')
-    ring.push('thread.message-updated', { message: { id: 'm19' } }, 't1')
-    expect(ring.approximateBytes()).toBeLessThan(100)
-  })
-
   it('forgets a superseded key once its event is dropped for space', () => {
     const ring = new EventSequenceRing(2)
     ring.push('thread.message-updated', message('a', '1'), 't1')

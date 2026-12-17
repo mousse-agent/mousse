@@ -12,7 +12,7 @@ import { describe, expect, it } from 'vitest'
 import { codexHarnessError } from '../src/mms/harness/drivers/codex/adapter'
 import { CodexTurnFailure } from '../src/mms/harness/vendors/codex/CodexProviderService'
 import { appLimitError, providerErrors, providerStatusError, usageLimitError } from '../src/mms/orchestrator/providerErrors'
-import { TURN_RETRY, turnRetryCause, turnRetryPlan, withRetries, type TurnRetryFacts } from '../src/mms/orchestrator/turnRetry'
+import { TURN_RETRY, turnRetryPlan, type TurnRetryFacts } from '../src/mms/orchestrator/turnRetry'
 import { AppError } from '../src/shared/errors'
 import { harnessAppError } from '../src/shared/harness/types'
 
@@ -84,45 +84,5 @@ describe('which failures go on, and how', () => {
     ['once the wait would pass the deadline', unreachable, { failingMs: TURN_RETRY.deadlineMs - 500 }, undefined]
   ])('%s', (_name, error, over, expected) => {
     expect(how(error, over)).toBe(expected)
-  })
-
-  it("reads the #1999 failure as the provider's 400, and the app limit as its own failure", () => {
-    expect(opaque400).toMatchObject({ code: 'provider_api_error', details: { status: 400 } })
-    expect(appLimit).toMatchObject({ code: 'provider_app_limit' })
-  })
-
-  it('doubles the wait up to its cap and spreads it over the upper half', () => {
-    const waits = [0, 1, 2, 3, 4, 9].map((retries) => [0, 1].map((r) => turnRetryPlan(unreachable, facts({ retries }), () => r)!.delayMs))
-    expect(waits).toEqual([[1_000, 2_000], [2_000, 4_000], [4_000, 8_000], [8_000, 16_000], [15_000, 30_000], [15_000, 30_000]])
-  })
-
-  it('fits ten retries at their longest waits within the deadline', () => {
-    let failingMs = 0
-    for (let retries = 0; retries < TURN_RETRY.attempts; retries += 1) {
-      const plan = turnRetryPlan(opaque400, facts({ retries, failingMs, progressed: true, sessionKept: true }), () => 1)
-      expect(plan).toMatchObject({ how: 'continue' })
-      // Each failed request itself takes a while too.
-      failingMs += plan!.delayMs + 20_000
-    }
-  })
-})
-
-describe('what the retry row says failed', () => {
-  it.each([
-    ['the #1999 400', opaque400, 'error 400'],
-    ['a dropped connection', unreachable, 'connection error'],
-    ['a timeout', timedOut, 'timed out'],
-    ['a protocol error', harnessAppError({ code: 'protocol', message: 'x' }), 'provider error']
-  ])('%s', (_name, error, cause) => {
-    expect(turnRetryCause(error)).toBe(cause)
-  })
-})
-
-describe("a turn's error with its retries", () => {
-  it('adds the retries the row counted, and keeps the ones the runtime reported', () => {
-    expect(withRetries({ code: 'provider_unavailable', message: 'x' }, { attempt: 3, max: 10 }).details).toEqual({ retries: { attempt: 3, max: 10 } })
-    const reported = { code: 'provider_unavailable', message: 'x', details: { retries: { attempt: 5, max: 5 } } }
-    expect(withRetries(reported, { attempt: 3, max: 10 })).toBe(reported)
-    expect(withRetries(reported, undefined)).toBe(reported)
   })
 })

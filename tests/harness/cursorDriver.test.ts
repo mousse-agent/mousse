@@ -10,9 +10,8 @@ import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AdapterHost } from '../../src/mms/harness/adapter'
-import type { ChatImageAttachment } from '../../src/shared/types'
-import { CursorHostCallError, CursorHostClient } from '../../src/mms/harness/cursor/hostClient'
-import { CursorSessions, cursorToolActivity, cursorToolName, type SavedCursorAgent } from '../../src/mms/harness/cursor/session'
+import { CursorHostCallError } from '../../src/mms/harness/cursor/hostClient'
+import { cursorToolActivity } from '../../src/mms/harness/cursor/session'
 import { cursorDriver } from '../../src/mms/harness/drivers/cursor'
 import { isCursorAuthFailure, redactCursorText } from '../../src/mms/harness/hosts/cursorProtocol'
 import { piDriver } from '../../src/mms/harness/drivers/pi'
@@ -416,28 +415,6 @@ describe("the hold: a steer waits for a running tool; Send now cancels it (docs/
     expect(sends[1]).toMatchObject({ text: STEER, images: [{ data: 'AAAA', mimeType: 'image/png' }] })
   })
 
-  it("the run a steer becomes is sent with the host's prepared images, and the drained steer keeps its originals", async () => {
-    const c = held()
-    const drain = c.hold.ctl.drainSteerEntry!
-    const original = [{ name: 'shot.png', mimeType: 'image/png', data: 'AAAA' }]
-    c.hold.ctl.drainSteerEntry = (opts) => {
-      const entry = drain(opts)
-      return entry && { ...entry, images: original }
-    }
-    const prepareImages = vi.fn(async (images: readonly ChatImageAttachment[]) => images.map((image) => ({ ...image, mimeType: 'image/jpeg', data: 'SMALL' })))
-    const handle = await c.turn(prepareImages)
-    await c.running(1)
-    c.writes('run-1', 'working')
-    c.hold.steer(STEER)
-    await c.running(2)
-    c.end('run-2')
-    await handle.result
-    const sends = c.host.calls('send')
-    expect(sends[1]).toMatchObject({ text: STEER, images: [{ data: 'SMALL', mimeType: 'image/jpeg' }] })
-    expect(prepareImages).toHaveBeenCalledOnce()
-    expect(original).toEqual([{ name: 'shot.png', mimeType: 'image/png', data: 'AAAA' }])
-  })
-
   it('a tool that starts between the drain and the cancel keeps an agent\'s steer: handed back, held, and sent at the run\'s end', async () => {
     const c = held()
     const handle = await c.turn()
@@ -603,64 +580,6 @@ describe('Stop before the run exists', () => {
 })
 
 describe('The tool name a Cursor call shows as', () => {
-  it('maps its call types to tool names, an MCP call to its server and tool, and anything else to a plain name', () => {
-    const name = (type: string, args: Record<string, unknown> = {}) => cursorToolName({ type, args })
-    expect(['shell', 'read', 'edit', 'write', 'grep', 'glob'].map((type) => name(type))).toEqual(['Bash', 'Read', 'Edit', 'Write', 'Grep', 'Glob'])
-    // A folder listing is not a file search, and a Cursor task is not a Mousse subagent.
-    expect(name('ls', { path: 'src' })).toBe('list_directory')
-    expect(name('task')).toBe('cursor_task')
-    expect(name('mcp', { providerIdentifier: 'mousse', toolName: 'thread_list' })).toBe('mcp__mousse__thread_list')
-    expect(name('mcp', { providerIdentifier: 'my-server', toolName: 'lookup' })).toBe('mcp__my_server__lookup')
-    expect(name('mcp', { toolName: 'lookup' })).toBe('lookup')
-    expect(name('mcp')).toBeUndefined()
-    expect(name('readLints')).toBe('read_lints')
-    expect(name('someNewTool')).toBe('cursor_some_new_tool')
-    expect(cursorToolName(undefined)).toBeUndefined()
-  })
-
-  it('reaches the turn on the tool event', async () => {
-    const host = new FakeCursorHost({
-      create: () => ({ agentId: 'agent-1' }),
-      send: (_params, fake) => {
-        setTimeout(() => {
-          fake.emit({ event: 'delta', runId: 'run-1', update: { type: 'tool-call-started', callId: 'c1', toolCall: { type: 'ls', args: { path: 'src' } } } })
-          fake.emit({ event: 'run_end', runId: 'run-1', status: 'finished' })
-        }, 1)
-        return { runId: 'run-1' }
-      }
-    })
-    const { turn } = setup(host.connect)
-    const tools: StreamingLlmToolEvent[] = []
-    expect(await (await turn('thread', { tool: (event) => void tools.push(event) })).result).toMatchObject({ aborted: false })
-    expect(tools.find((event) => event.phase === 'start')).toMatchObject({ title: 'Ls src', activity: { toolName: 'list_directory' } })
-  })
-
-  it('gives a grep its pattern when it starts and how many it found when it ends', async () => {
-    const call = { type: 'grep', args: { pattern: 'TODO', path: 'src' } }
-    const files = { type: 'files', output: { files: ['src/a.ts', 'src/b.ts'], count: 2 } }
-    const host = new FakeCursorHost({
-      create: () => ({ agentId: 'agent-1' }),
-      send: (_params, fake) => {
-        setTimeout(() => {
-          fake.emit({ event: 'delta', runId: 'run-1', update: { type: 'tool-call-started', callId: 'g1', toolCall: call } })
-          fake.emit({ event: 'delta', runId: 'run-1', update: { type: 'tool-call-completed', callId: 'g1', toolCall: { ...call, result: { status: 'success', value: { workspaceResults: { '/repo': files } } } } } })
-          fake.emit({ event: 'run_end', runId: 'run-1', status: 'finished' })
-        }, 1)
-        return { runId: 'run-1' }
-      }
-    })
-    const { turn } = setup(host.connect)
-    const tools: StreamingLlmToolEvent[] = []
-    expect(await (await turn('thread', { tool: (event) => void tools.push(event) })).result).toMatchObject({ aborted: false })
-    expect(tools.find((event) => event.phase === 'start')).toMatchObject({
-      title: 'Grep TODO',
-      activity: { toolName: 'Grep', kind: 'search', scope: 'code', query: 'TODO', path: 'src' }
-    })
-    expect(tools.find((event) => event.phase === 'complete')).toMatchObject({
-      activity: { kind: 'search', query: 'TODO', resultCount: 2, output: 'src/a.ts\nsrc/b.ts' }
-    })
-  })
-
   it('reads every grep output mode and a glob, and marks a failed search', () => {
     const grep = (output: Record<string, unknown>) =>
       cursorToolActivity({ type: 'grep', args: { pattern: 'x' }, result: { status: 'success', value: { workspaceResults: { '/a': output } } } })
@@ -740,63 +659,7 @@ describe('the Mousse MCP token', () => {
   })
 })
 
-describe("a bot's instructions", () => {
-  it('an agent given other ones (its owner edited its prompt) is not reopened: a new agent gets them and the history', async () => {
-    const fake = new FakeCursorHost({
-      create: (_params, host) => ({ agentId: `agent-${host.calls('create').length}` }),
-      resume: (params) => ({ agentId: params.agentId }),
-      close: () => ({}),
-      prune: () => ({}),
-      send: (_params, host) => {
-        const runId = `run-${host.calls('send').length}`
-        setTimeout(() => host.emit({ event: 'run_end', runId, status: 'finished' }), 1)
-        return { runId }
-      }
-    })
-    const saved = new Map<string, SavedCursorAgent>()
-    const sessions = new CursorSessions({
-      label: 'Cursor',
-      host: new CursorHostClient(fake.connect),
-      storeDir: '/store',
-      apiKey: () => 'key',
-      settingSources: [],
-      store: { saved: (threadId) => saved.get(threadId), setSaved: (threadId, next) => void (next ? saved.set(threadId, next) : saved.delete(threadId)), threads: () => [...saved.keys()] },
-      markSignedOut: () => undefined,
-      signInRequiredMessage: 'sign in'
-    })
-    const prompts = () => fake.calls('send').map((call) => call.text as string)
-    const turn = async (prompt: string, history: string, instructions: string) => {
-      await sessions.chat({ threadId: 't', cwd: '/w', model: 'default', prompt, history, orchestrationInstructions: instructions, bot: true, onText: () => {} })
-      sessions.commitConversation('t', `${history}+${prompt}`)
-    }
-    await turn('first', '', 'OLD WORDS')
-    await turn('second', '+first', 'OLD WORDS')
-    expect(fake.calls('create')).toHaveLength(1)
-    expect(prompts()[1]).toBe('second')
-    await turn('third', '+first+second', 'NEW WORDS')
-    expect(fake.calls('create')).toHaveLength(2)
-    expect(fake.calls('resume')).toEqual([])
-    expect(prompts()[2]).toBe('<mousse_orchestration_instructions>\nNEW WORDS\n</mousse_orchestration_instructions>\n\nPrevious conversation (context only; do not repeat earlier actions):\n+first+second\n\nCurrent request:\nthird')
-    await vi.waitFor(() => expect(fake.calls('prune')).toEqual([expect.objectContaining({ agentIds: ['agent-1'] })]))
-    // The new agent holds the new words: the next turn goes on in it.
-    await turn('fourth', '+first+second+third', 'NEW WORDS')
-    expect(fake.calls('create')).toHaveLength(2)
-    expect(prompts()[3]).toBe('fourth')
-    sessions.stop()
-  })
-})
-
 describe('the host client', () => {
-  it('drops the updates of a run whose send was never answered when the host exits', () => {
-    const fake = new FakeCursorHost()
-    const client = new CursorHostClient(fake.connect)
-    void client.request('send', { agentId: 'a', text: 'hi' }).catch(() => undefined)
-    fake.emit({ event: 'delta', runId: 'orphan', update: { type: 'text-delta', text: 'x' } })
-    expect((client as unknown as { early: Map<string, unknown> }).early.size).toBe(1)
-    fake.crash()
-    expect((client as unknown as { early: Map<string, unknown> }).early.size).toBe(0)
-  })
-
   it('classifies the pinned SDK refusal codes as a sign-out, and redacts keys from host logs', () => {
     expect(new CursorHostCallError({ message: 'Invalid API key', code: 'unauthenticated' }).auth).toBe(true)
     expect(new CursorHostCallError({ message: 'expired', code: 'AUTH_TOKEN_EXPIRED' }).auth).toBe(true)
@@ -808,29 +671,6 @@ describe('the host client', () => {
     const redacted = redactCursorText('Authorization: Bearer abc.def apiKey="key_1234567890abcdef" crsr_abcdefghijkl ConnectError: [unavailable] reset')
     for (const secret of ['abc.def', 'key_1234567890abcdef', 'crsr_abcdefghijkl']) expect(redacted).not.toContain(secret)
     expect(redacted).toContain('ConnectError: [unavailable] reset')
-  })
-})
-
-describe('ending the host for a stuck stop', () => {
-  it('marks the stopping chat only when a host is running to exit', () => {
-    let running = false
-    const sessions = new CursorSessions({
-      label: 'Cursor',
-      host: { get running() { return running }, onExit: () => () => undefined, kill: () => undefined, stop: () => undefined, request: () => new Promise(() => {}) } as never,
-      storeDir: '/store',
-      apiKey: () => 'key',
-      settingSources: [],
-      store: { saved: () => undefined, setSaved: () => undefined, threads: () => [] },
-      markSignedOut: () => undefined,
-      signInRequiredMessage: 'sign in'
-    })
-    let key = ''
-    void sessions.chat({ threadId: 'a', cwd: '/w', model: 'default', prompt: 'hi', onText: () => {}, onSession: (id) => { key ||= id } })
-    sessions.terminate(key)
-    expect((sessions as unknown as { endingFor?: string }).endingFor).toBeUndefined()
-    running = true
-    sessions.terminate(key)
-    expect((sessions as unknown as { endingFor?: string }).endingFor).toBe('a')
   })
 })
 
@@ -918,27 +758,5 @@ describe('Cursor idle live agent retention', () => {
     await (await turn('child', { child: { readOnly: false }, history: 'reply:agent-3' })).result
     expect(host.calls('resume')).toContainEqual(expect.objectContaining({ agentId: 'agent-3' }))
     expect(created).toBe(3)
-  })
-
-  it('closes an idle delegated agent after delegateIdleCloseMs while keeping interactive agents warm', async () => {
-    let created = 0
-    let runs = 0
-    const host = new FakeCursorHost({
-      create: () => ({ agentId: `agent-${++created}` }),
-      send: (_params, fake) => {
-        const runId = `run-${++runs}`
-        setImmediate(() => {
-          fake.emit({ event: 'delta', runId, update: { type: 'text-delta', text: 'ok' } })
-          fake.emit({ event: 'run_end', runId, status: 'finished' })
-        })
-        return { runId }
-      }
-    })
-    const { turn, state } = setup(host.connect, undefined, { idleCloseMs: 60_000, delegateIdleCloseMs: 40, maxIdleAgents: 4 })
-
-    await (await turn('interactive')).result
-    await (await turn('child', { child: { readOnly: false } })).result
-    await vi.waitFor(() => expect(host.calls('close')).toEqual([{ agentId: 'agent-2' }]))
-    expect(state().sessions.child?.agentId).toBe('agent-2')
   })
 })

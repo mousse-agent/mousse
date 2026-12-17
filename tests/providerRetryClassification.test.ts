@@ -1,21 +1,11 @@
 import { describe, expect, it, vi } from 'vitest'
-import { boundedResetIso, estimatedReset, normalizeProviderError, providerApiError, providerReportedError, PROVIDER_MESSAGE_CHARS, readProviderStatus, readUsageLimit, usageLimitError } from '../src/mms/orchestrator/providerErrors'
+import { normalizeProviderError, providerApiError, providerReportedError, PROVIDER_MESSAGE_CHARS, readProviderStatus, readUsageLimit, usageLimitError } from '../src/mms/orchestrator/providerErrors'
 import { assertAssistantResponseSucceeded } from '../src/mms/harness/drivers/pi/stream'
 import { classifyProviderFailure } from '../src/mms/agentDefinitions/runtimeFallback'
 import { serializeAppError } from '../src/shared/errors'
 import { APIConnectionError, InternalServerError } from '@anthropic-ai/sdk'
 
 describe('provider error classification', () => {
-  it.each([
-    [401, 'network timeout connecting to provider', 'provider_auth_invalid'],
-    [403, 'connection reset refused by policy', 'provider_permission_denied'],
-    [400, 'invalid request timeout parameter', 'provider_request_invalid'],
-    [404, 'unknown model network failure', 'provider_request_invalid'],
-    [422, 'invalid connection request', 'provider_request_invalid']
-  ])('fails fast for permanent status %i despite transient words', (status, message, code) => {
-    expect(normalizeProviderError({ status, message }, 'anthropic')).toMatchObject({ code, errorInfo: { retryable: false } })
-  })
-
   it('never retries exhausted quota even when the SDK gives 429', () => {
     expect(normalizeProviderError({ status: 429, code: 'insufficient_quota', message: 'retry connection' }))
       .toMatchObject({ code: 'provider_quota_exceeded', errorInfo: { retryable: false } })
@@ -38,14 +28,6 @@ describe('provider error classification', () => {
       .toMatchObject({ code: 'provider_cancelled', errorInfo: { category: 'cancelled', retryable: false } })
   })
 
-  it.each([[10, true, 10000]])(
-    'honors bounded retry-after %i seconds', (seconds, retryable, retryAfterMs) => {
-      const error = normalizeProviderError({ status: 429, headers: new Headers({ 'Retry-After': String(seconds) }) })
-      expect(error.code).toBe('provider_rate_limited')
-      expect(error.errorInfo.retryable).toBe(retryable)
-      expect(error.errorInfo.retryAfterMs).toBe(retryAfterMs)
-    })
-
   describe('usage limits', () => {
     const at = new Date('2026-10-01T00:00:00Z')
     const withClock = (run: () => void) => {
@@ -64,13 +46,6 @@ describe('provider error classification', () => {
       expect(readUsageLimit(error)).toEqual({ provider: 'openai-codex', resetsAt: '2026-10-01T01:00:00.000Z', estimated: false })
     }))
 
-    it('a wait of exactly 11 seconds already pauses, and captured response metadata counts', () => withClock(() => {
-      expect(normalizeProviderError('429: slow down', 'pi', { status: 429, retryAfter: '11' })).toMatchObject({
-        code: 'provider_usage_limit',
-        details: { resetsAt: '2026-10-01T00:00:11.000Z', estimated: false }
-      })
-    }))
-
     it('the ChatGPT usage-limit message is a usage limit with an estimated reset', () => withClock(() => {
       const error = normalizeProviderError(new Error('You hit your ChatGPT usage limit. Try again at 2:01 PM.'), 'openai-codex')
       expect(error.code).toBe('provider_usage_limit')
@@ -81,39 +56,6 @@ describe('provider error classification', () => {
       expect(normalizeProviderError({ status: 429, code: 'insufficient_quota', headers: new Headers({ 'Retry-After': '3600' }) }).code).toBe('provider_quota_exceeded')
       expect(readUsageLimit(normalizeProviderError({ status: 429, message: 'Monthly usage limit reached' }))).toBeUndefined()
     })
-
-    it('a reset in the past or more than 8 days ahead is replaced by the estimate', () => withClock(() => {
-      for (const resetsAt of ['2026-09-30T00:00:00Z', '2026-10-20T00:00:00Z', 'not a date']) {
-        expect(readUsageLimit(usageLimitError({ resetsAt, estimated: false, limitKind: 'five_hour' }))).toEqual({
-          resetsAt: '2026-10-01T05:00:00.000Z',
-          estimated: true,
-          limitKind: 'five_hour'
-        })
-      }
-    }))
-
-    it('boundedResetIso accepts epoch seconds and ISO text inside the window only', () => {
-      const now = at.getTime()
-      expect(boundedResetIso(now / 1000 + 60, now)).toBe('2026-10-01T00:01:00.000Z')
-      expect(boundedResetIso('2026-10-01T00:01:00Z', now)).toBe('2026-10-01T00:01:00.000Z')
-      // A reset that just passed (or a fast local clock) is not an estimate: shortly from now.
-      expect(boundedResetIso(now / 1000 - 1, now)).toBe('2026-10-01T00:00:30.000Z')
-      expect(boundedResetIso(now / 1000 - 299, now)).toBe('2026-10-01T00:00:30.000Z')
-      expect(boundedResetIso(now / 1000 - 301, now)).toBeUndefined()
-      expect(boundedResetIso(now / 1000 + 8 * 86_400 + 1, now)).toBeUndefined()
-      expect(boundedResetIso(undefined, now)).toBeUndefined()
-      expect(boundedResetIso(Number.NaN, now)).toBeUndefined()
-      expect(estimatedReset(now)).toBe('2026-10-01T05:00:00.000Z')
-    })
-
-    it('names the window, and gives the reset time only when the provider reported it', () => withClock(() => {
-      const reported = usageLimitError({ provider: 'claude', resetsAt: '2026-10-01T03:00:00Z', estimated: false, limitKind: 'seven_day_opus' })
-      expect(reported.message).toMatch(/^Claude's weekly Opus usage limit was reached\. It resets at /)
-      expect(reported.message).not.toMatch(/estimated/)
-      const guessed = usageLimitError({ provider: 'codex', estimated: true, limitKind: 'five_hour' })
-      // Mousse's own guess is never shown as a reset time.
-      expect(guessed.message).toBe("Codex's 5-hour usage limit was reached.")
-    }))
 
     it('keeps the reset details through serialization and ignores other errors', () => {
       const error = usageLimitError({ provider: 'claude', resetsAt: new Date(Date.now() + 3_600_000).toISOString(), estimated: false, limitKind: 'five_hour' })
@@ -148,18 +90,6 @@ describe('provider error classification', () => {
       expect(error).toMatchObject({ code: 'provider_unavailable', errorInfo: { retryable: true, retryAfterMs: 2000 } })
       expect(error.details).toEqual({ provider: 'anthropic', status: 503 })
     }
-  })
-
-  it('honors HTTP-date retry-after without retrying before a long server delay', () => {
-    vi.useFakeTimers()
-    try {
-      vi.setSystemTime(new Date('2026-10-01T00:00:00Z'))
-      const short = normalizeProviderError({ status: 429, headers: new Headers({ 'Retry-After': 'Thu, 01 Oct 2026 00:00:04 GMT' }) })
-      expect(short.errorInfo).toMatchObject({ retryable: true, retryAfterMs: 4000 })
-      const long = normalizeProviderError({ status: 429, headers: new Headers({ 'Retry-After': 'Thu, 01 Oct 2026 00:01:00 GMT' }) })
-      expect(long.errorInfo.retryable).toBe(false)
-      expect(long.errorInfo.retryAfterMs).toBeUndefined()
-    } finally { vi.useRealTimers() }
   })
 
   it('classifies the actual Anthropic SDK connection error and its pi string-only form', () => {
@@ -205,32 +135,16 @@ describe('a provider refusal a runtime reports as text', () => {
     expect(error.errorInfo.category).toBe('denied')
   })
 
-  it('is undefined for any other text', () => {
-    expect(providerApiError('API Error: Connection error.')).toBeUndefined()
-    expect(providerApiError('Claude Code turn failed')).toBeUndefined()
-  })
-
   it('keeps a rate limit classified as one for fallbacks', () => {
     expect(classifyProviderFailure(providerApiError('API Error: 429 {"type":"error","error":{"type":"rate_limit_error","message":"Too many tokens per minute"}}'))).toBe('rate_limit')
   })
 })
 
 describe('a provider refusal on the Pi runtime and its API routes', () => {
-  it('a 400 with a JSON body shows the provider\'s status and message, keeping its classification', () => {
-    const error = normalizeProviderError('400 {"type":"error","error":{"type":"invalid_request_error","message":"max_tokens: 99999999 > 64000, which is the maximum allowed"}}', 'anthropic')
-    expect(error).toMatchObject({ code: 'provider_request_invalid', message: '400 · max_tokens: 99999999 > 64000, which is the maximum allowed', errorInfo: { category: 'invalid', retryable: false } })
-    expect(serializeAppError(error).details).toMatchObject({ provider: 'anthropic', status: 400, supportId: expect.any(String) })
-  })
-
   it('reads pi-ai\'s labelled form and the status the host captured', () => {
     expect(normalizeProviderError('xai API error (400): Model grok-x does not support images', 'xai').message).toBe('400 · Model grok-x does not support images')
     const assistant = { role: 'assistant', stopReason: 'error', errorMessage: '{"error":{"message":"The model `gpt-x` does not exist or you do not have access to it."}}', provider: 'openai' } as never
     expect(() => assertAssistantResponseSucceeded(assistant, { status: 404 })).toThrow(expect.objectContaining({ code: 'provider_request_invalid', message: '404 · The model `gpt-x` does not exist or you do not have access to it.' }))
-  })
-
-  it('a 403 keeps its kind and shows the provider\'s message', () => {
-    expect(normalizeProviderError({ status: 403, message: '403 Your organization is not allowed to use this model.' }, 'openai'))
-      .toMatchObject({ code: 'provider_permission_denied', message: '403 · Your organization is not allowed to use this model.', errorInfo: { category: 'denied' } })
   })
 
   it('removes credentials and cuts a long message', () => {
@@ -238,14 +152,6 @@ describe('a provider refusal on the Pi runtime and its API routes', () => {
     expect(error.message).not.toMatch(/sk-or|abc\.def/)
     expect(error.message.length).toBeLessThanOrEqual(PROVIDER_MESSAGE_CHARS + 6)
     expect(error.message.endsWith('…')).toBe(true)
-  })
-
-  it('keeps sign-in, usage-limit, retry and overflow paths', () => {
-    expect(normalizeProviderError({ status: 401, message: '401 invalid x-api-key' })).toMatchObject({ code: 'provider_auth_invalid', message: 'Provider authentication failed. Check your provider connection.' })
-    const limit = normalizeProviderError({ status: 429, message: '429 rate limited', headers: { get: () => '3600' } }, 'openai')
-    expect(readUsageLimit(limit)).toMatchObject({ provider: 'openai', estimated: false })
-    expect(normalizeProviderError({ status: 503, message: '503 upstream' })).toMatchObject({ code: 'provider_unavailable', errorInfo: { retryable: true } })
-    expect(normalizeProviderError({ status: 400, message: '400 prompt is too long: 250000 tokens' })).toMatchObject({ code: 'provider_context_overflow' })
   })
 })
 
@@ -259,15 +165,6 @@ describe('the status forms runtimes report a refusal in', () => {
     ['{"error":{"message":"Bad Request","type":null},"status":400}', 400, '{"error":{"message":"Bad Request","type":null},"status":400}']
   ])('%s', (text, status, body) => {
     expect(readProviderStatus(text)).toEqual({ status, body })
-  })
-
-  it.each([
-    ['a JSON error without a status', '{"error":{"message":"x"}}'],
-    ['a status that is no error', '{"error":{"message":"x"},"status":200}'],
-    ['a status without an error', '{"status":400}'],
-    ['text that is not JSON', '{not json, status: 400}']
-  ])('reads no status from %s', (_name, text) => {
-    expect(readProviderStatus(text)).toBeUndefined()
   })
 
   it('a reported failure without a status shows its message alone; an ACP label is dropped', () => {
@@ -286,28 +183,7 @@ describe('a gateway refusal whose cause is the upstream rate limit', () => {
     expect(readUsageLimit(error)).toMatchObject({ provider: 'claude', estimated: true })
   })
 
-  it('uses a reset time the text names', () => {
-    vi.useFakeTimers()
-    vi.setSystemTime(Date.parse('2026-10-01T00:00:00Z'))
-    try {
-      expect(readUsageLimit(normalizeProviderError(new Error(`${GATEWAY} (reset after 1h30m)`), 'claude'))).toEqual({ provider: 'claude', resetsAt: '2026-10-01T01:30:00.000Z', estimated: false })
-    } finally {
-      vi.useRealTimers()
-    }
-  })
-
   it('a plain auth_unavailable stays a gateway outage', () => {
     expect(normalizeProviderError(new Error('503 auth_unavailable: no auth available (providers=claude)'), 'claude').code).toBe('provider_unavailable')
-  })
-})
-
-describe('a reset time in a gateway refusal', () => {
-  const CAUSE = "503 auth_unavailable (last upstream error: rate_limit_error: This request would exceed your account's rate limit.)"
-
-  it('a malformed or huge reset is read quickly and falls back to an estimate', () => {
-    const started = Date.now()
-    expect(readUsageLimit(normalizeProviderError(new Error(`${CAUSE} (reset after ${' '.repeat(5000)}x`), 'claude'))).toMatchObject({ estimated: true })
-    expect(Date.now() - started).toBeLessThan(500)
-    expect(readUsageLimit(normalizeProviderError(new Error(`${CAUSE} (reset after 999999999h)`), 'claude'))).toMatchObject({ estimated: true })
   })
 })

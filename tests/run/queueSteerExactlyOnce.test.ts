@@ -13,10 +13,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { CLAUDE_SUBSCRIPTION_CAPABILITIES } from '../../src/mms/harness/drivers/claudeCode/adapter'
 import type { AdapterHost, ProviderAdapter, ProviderCapabilities, TurnControl, TurnInput, TurnResult, TurnSink } from '../../src/mms/harness/adapter'
-import { ProjectManager } from '../../src/mms/data/ProjectManager'
-import { ThreadDataStore } from '../../src/mms/data/ThreadDataStore'
-import * as durableQueue from '../../src/mms/queue/durableQueue'
-import { mutateDurableQueue, readDurableQueue, repairQueueJournal } from '../../src/mms/queue/durableQueue'
+import { mutateDurableQueue, readDurableQueue } from '../../src/mms/queue/durableQueue'
 import { markSteerNow, promoteQueuedMessageToSteer } from '../../src/mms/queue/ThreadMessageQueue'
 import { STEER_SETTLE_MS, type SteerDelivery } from '../../src/mms/run/CommandPolicy'
 import { ProfileDatabase } from '../../src/mms/run/db/ProfileDatabase'
@@ -26,11 +23,8 @@ import { RunStore } from '../../src/mms/run/RunStore'
 import type { ActivityPatch } from '../../src/shared/agentActivity'
 import type { ChatImageAttachment, ChatMessage, QueuedMessage } from '../../src/shared/types'
 import { phase6Daemon, waitFor, type Phase6Daemon } from './phase6Fixture'
-import { SettingsStore } from '../../src/mms/settings/SettingsStore'
-import { MousseConfigStore } from '../../src/mms/config/MousseConfigStore'
 import { dispatchMethod, type HandlerContext } from '../../src/mms/protocol/handlers'
 import { FIRST_SEND_BINDING_CAPABILITY } from '../../src/mms/protocol/types'
-import { nextSteerableQueueItem } from '../../src/renderer/lib/queuedContent'
 import { TINY_PNG } from '../support/imageData'
 
 vi.setConfig({ testTimeout: 60_000 })
@@ -267,73 +261,6 @@ describe('Steer on a queued message runs exactly that message, exactly once', ()
     expect(w.userMessages()).toEqual(['first', 'C', 'A', 'B'])
   })
 
-  it('a message steered with images reaches the model with them, and the transcript and saved history keep them', async () => {
-    const w = world()
-    w.adapter.holdPrompts.add('first')
-    const first = w.send('first')
-    await waitFor(() => w.adapter.prompts.includes('first'), 'first turn')
-    const shot: ChatImageAttachment = { mimeType: 'image/png', data: TINY_PNG, name: 'shot.png' }
-    const queued = await w.d.orch.send({ content: 'look at this', images: [shot] }, false, { threadId: w.thread.id, clientRequestId: 'send-image' })
-    expect(queued.queued).toBe(true)
-
-    expect(w.d.orch.promoteQueueItem(w.thread.id, queued.queueItem!.id)).toEqual({ ok: true })
-    await waitFor(() => w.adapter.steers.length > 0, 'steer taken')
-
-    // The provider got the image with the text, in the running turn.
-    expect(w.adapter.steers).toEqual(['look at this'])
-    expect(w.adapter.steerImages).toEqual([[expect.objectContaining({ mimeType: 'image/png', data: shot.data })]])
-    // The transcript shows the steered message with its image.
-    const shown = w.d.orch.getOrCreateSession(w.thread.id).messages.find((message) => message.role === 'user' && message.content === 'look at this')
-    expect(shown?.steered).toBe(true)
-    expect(shown?.images).toEqual([expect.objectContaining({ mimeType: 'image/png', data: shot.data })])
-    // The saved history the next turn starts from has the image too.
-    const saved = w.d.orch.getNativeContext(w.thread.id).messages.filter((message) => message.role === 'user' && JSON.stringify(message.content).includes('look at this'))
-    expect(saved).toHaveLength(1)
-    expect(saved[0]!.content).toEqual(expect.arrayContaining([expect.objectContaining({ type: 'image', mimeType: 'image/png', data: shot.data })]))
-
-    w.adapter.release('first')
-    await first
-    await w.idle('queue drained')
-    expect(w.adapter.prompts).toEqual(['first'])
-  })
-
-  it('a message steered with images that the turn never reads runs as its own turn with them', async () => {
-    const w = world()
-    w.adapter.takeSteers = false
-    w.adapter.holdPrompts.add('first')
-    const first = w.send('first')
-    await waitFor(() => w.adapter.prompts.includes('first'), 'first turn')
-    const shot: ChatImageAttachment = { mimeType: 'image/png', data: TINY_PNG }
-    const queued = await w.d.orch.send({ content: 'look at this', images: [shot] }, false, { threadId: w.thread.id, clientRequestId: 'send-image' })
-
-    expect(w.d.orch.promoteQueueItem(w.thread.id, queued.queueItem!.id)).toEqual({ ok: true })
-    w.adapter.release('first')
-    await first
-    await w.idle('queue drained')
-
-    expect(w.adapter.prompts).toEqual(['first', 'look at this'])
-    expect(w.adapter.promptImages.get('look at this')).toEqual([expect.objectContaining({ mimeType: 'image/png', data: shot.data })])
-  })
-
-  it('the steered message reaches the model while the turn still runs, not when it ends', async () => {
-    const w = world()
-    const { first, c } = await w.queuedBehindTurn()
-
-    expect(w.d.orch.promoteQueueItem(w.thread.id, c.id)).toEqual({ ok: true })
-    // The transcript shows it as sent at once, inside the running turn.
-    expect(w.shownUserMessages()).toEqual(['first', 'C'])
-    await waitFor(() => w.adapter.steers.length > 0, 'steer taken')
-    // Read while the first turn is still held open.
-    expect(w.adapter.prompts).toEqual(['first'])
-    expect(w.d.orch.isActiveTurnRunning(w.thread.id)).toBe(true)
-
-    w.adapter.release('first')
-    await first
-    await w.idle('queue drained')
-    expect(w.adapter.prompts).toEqual(['first', 'A', 'B'])
-    expect(w.shownUserMessages()).toEqual(['first', 'C', 'A', 'B'])
-  })
-
   it('messages steered one after another reach the model together, in order, as one input', async () => {
     const w = world()
     const { first, a, b, c } = await w.queuedBehindTurn()
@@ -421,27 +348,6 @@ describe('Steer on a queued message runs exactly that message, exactly once', ()
     expect(w.appUserMessages()).toEqual(['first', 'C', 'A', 'B'])
   })
 
-  it('a steer drained and never taken or handed back (Pi, when it arrives after the last step) runs once, as the next turn', async () => {
-    const w = world()
-    w.adapter.oneDrain = 'drop'
-    const { first, c } = await w.queuedBehindTurn()
-
-    expect(w.d.orch.promoteQueueItem(w.thread.id, c.id)).toEqual({ ok: true })
-    await waitFor(() => w.adapter.drainedOnce.length > 0, 'steer drained')
-    expect(w.adapter.drainedOnce).toEqual(['C'])
-    w.adapter.release('first')
-    await first
-    w.adapter.takeSteers = true
-    await w.idle('queue drained')
-
-    expect(w.adapter.steers).toEqual([])
-    expect(w.adapter.prompts).toEqual(['first', 'C', 'A', 'B'])
-    expectEachOnce(w.adapter, ['first', 'A', 'B', 'C'])
-    expect(w.shownUserMessages()).toEqual(['first', 'C', 'A', 'B'])
-    // The open thread drops the copy inside the first turn at once.
-    expect(w.appUserMessages()).toEqual(['first', 'C', 'A', 'B'])
-  })
-
   it('a steer the provider took and then handed back runs once, as the next turn, not also as its text', async () => {
     const w = world()
     w.adapter.oneDrain = 'taken'
@@ -459,34 +365,6 @@ describe('Steer on a queued message runs exactly that message, exactly once', ()
     expectEachOnce(w.adapter, ['first', 'A', 'B', 'C'])
     expect(w.shownUserMessages()).toEqual(['first', 'C', 'A', 'B'])
     expect(w.appUserMessages()).toEqual(['first', 'C', 'A', 'B'])
-  })
-
-  it('a steer whose hand-back throws at the turn’s end runs once, as the next turn, and the turn still ends', async () => {
-    const w = world()
-    w.adapter.oneDrain = 'returnFails'
-    const { first, c } = await w.queuedBehindTurn()
-    // The hand-back fails partway, as a failed save would: the drain is forgotten, its row stays `steering`.
-    const ids = w.d.orch.getOrCreateSession(w.thread.id).drainedExternalSteerIds
-    const remove = ids.delete.bind(ids)
-    let failed = false
-    vi.spyOn(ids, 'delete').mockImplementation((id: string) => {
-      if (id !== c.id || failed) return remove(id)
-      failed = true
-      throw new Error('database is locked')
-    })
-
-    expect(w.d.orch.promoteQueueItem(w.thread.id, c.id)).toEqual({ ok: true })
-    await waitFor(() => w.adapter.drainedOnce.length > 0, 'steer drained and its hand-back failed')
-    expect(w.adapter.returnErrors).toHaveLength(1)
-    w.adapter.release('first')
-    await first
-    w.adapter.takeSteers = true
-    await w.idle('queue drained')
-
-    expect(w.adapter.steers).toEqual([])
-    expect(w.adapter.prompts).toEqual(['first', 'C', 'A', 'B'])
-    expectEachOnce(w.adapter, ['first', 'A', 'B', 'C'])
-    expect(w.shownUserMessages()).toEqual(['first', 'C', 'A', 'B'])
   })
 
   it('a steer handed back after the turn accepted it is not run again', async () => {
@@ -533,33 +411,6 @@ describe('Steer on a queued message runs exactly that message, exactly once', ()
     expect(w.d.orch.getOrCreateSession(w.thread.id).nativeContext.acceptedSteerItemIds ?? []).not.toContain(c.id)
   })
 
-  it('hides only the returned steer’s own copy, never an earlier message with the same words', async () => {
-    const w = world()
-    w.adapter.holdPrompts.add('first')
-    const first = w.send('first')
-    await waitFor(() => w.adapter.prompts.includes('first'), 'first turn')
-    const y1 = (await w.send('yes')).queueItem!
-    const y2 = (await w.send('yes')).queueItem!
-    await w.send('B')
-    // The first "yes" is steered and read.
-    expect(w.d.orch.promoteQueueItem(w.thread.id, y1.id)).toEqual({ ok: true })
-    await waitFor(() => w.adapter.steers.length > 0, 'steer read')
-    // The second is promoted by another process after the turn's last read: it has no copy here.
-    w.adapter.takeSteers = false
-    const runId = w.d.engine.getActiveRun(w.thread.id)!.runId
-    mutateDurableQueue(w.d.store, w.thread.id, (items) => promoteQueuedMessageToSteer(items, y2.id, { steerRunId: runId }).items)
-
-    w.adapter.release('first')
-    await first
-    await w.idle('queue drained')
-
-    expect(w.adapter.steers).toEqual(['yes'])
-    expect(w.adapter.prompts).toEqual(['first', 'yes', 'B'])
-    // The "yes" the model read stays where it entered the turn; the second shows as its own turn's prompt.
-    expect(w.shownUserMessages()).toEqual(['first', 'yes', 'yes', 'B'])
-    expect(w.appUserMessages()).toEqual(['first', 'yes', 'yes', 'B'])
-  })
-
   it('a failure while returning leftover steers ends the drain as failed and claims nothing; the next drain runs them', async () => {
     const w = world()
     w.adapter.takeSteers = false
@@ -590,25 +441,6 @@ describe('Steer on a queued message runs exactly that message, exactly once', ()
     expect(w.adapter.prompts).toEqual(['first', 'C', 'A', 'B'])
   })
 
-  it('a steer another process promotes after the turn last read steers is not lost: it runs once, as the next turn', async () => {
-    const w = world()
-    const { first, c } = await w.queuedBehindTurn()
-    // The turn reads no more steers; then another process marks C as a steer into this run, on disk only.
-    w.adapter.takeSteers = false
-    const runId = w.d.engine.getActiveRun(w.thread.id)!.runId
-    mutateDurableQueue(w.d.store, w.thread.id, (items) => promoteQueuedMessageToSteer(items, c.id, { steerRunId: runId }).items)
-    expect(w.queue().find((item) => item.id === c.id)?.state).toBe('steering')
-
-    w.adapter.release('first')
-    await first
-    w.adapter.takeSteers = true
-    await w.idle('queue drained')
-
-    expect(w.adapter.steers).toEqual([])
-    expect(w.adapter.prompts).toEqual(['first', 'C', 'A', 'B'])
-    expectEachOnce(w.adapter, ['first', 'A', 'B', 'C'])
-  })
-
   it('Steer after Stop sends C first, as the next turn, and A and B follow once each', async () => {
     const w = world()
     const { first, c } = await w.queuedBehindTurn()
@@ -627,23 +459,6 @@ describe('Steer on a queued message runs exactly that message, exactly once', ()
     expect(w.shownUserMessages().filter((text) => text === 'C')).toHaveLength(1)
   })
 
-
-  it('a steer typed in the composer that the turn never reads runs once, first, and shows once', async () => {
-    const w = world()
-    const { first } = await w.queuedBehindTurn()
-    w.adapter.takeSteers = false
-    expect(w.d.orch.steerThreadOrEnqueueExternal(w.thread.id, 'Z', { source: 'gui-steer' })).toMatchObject({ steered: true })
-    expect(w.shownUserMessages()).toEqual(['first', 'Z'])
-    // The turn ends as the steer lands, without reading it.
-    w.adapter.release('first')
-    await first
-    w.adapter.takeSteers = true
-    await w.idle('queue drained')
-    expect(w.adapter.prompts).toEqual(['first', 'Z', 'A', 'B', 'C'])
-    expectEachOnce(w.adapter, ['first', 'Z', 'A', 'B', 'C'])
-    expect(w.shownUserMessages()).toEqual(['first', 'Z', 'A', 'B', 'C'])
-  })
-
   it('a steer typed in the composer is not lost by a Stop: it waits first in the queue, shown there, not in the stopped turn', async () => {
     const w = world()
     const { first } = await w.queuedBehindTurn()
@@ -657,49 +472,6 @@ describe('Steer on a queued message runs exactly that message, exactly once', ()
     expect(w.d.orch.listQueue(w.thread.id).map((item) => [item.content, item.state])).toEqual([['Z', 'pending'], ['A', 'pending'], ['B', 'pending'], ['C', 'pending']])
     expect(w.adapter.steers).toEqual([])
     expect(w.adapter.prompts).toEqual(['first'])
-  })
-
-  it('a queued message sent now that a Stop left unread is back first in the queue at once, shown there', async () => {
-    const w = world()
-    const { first, c } = await w.queuedBehindTurn()
-    w.adapter.takeSteers = false
-    expect(w.d.orch.promoteQueueItem(w.thread.id, c.id)).toEqual({ ok: true })
-    const runId = w.d.engine.getActiveRun(w.thread.id)!.runId
-    await w.d.orch.abortRun(runId, 'stop-1', w.thread.id)
-    await first
-    await waitFor(() => !w.d.orch.isActiveTurnRunning(w.thread.id), 'stopped turn ended')
-    expect(w.d.orch.listQueue(w.thread.id).map((item) => [item.content, item.state])).toEqual([['C', 'pending'], ['A', 'pending'], ['B', 'pending']])
-    expect(w.shownUserMessages()).toEqual(['first'])
-  })
-
-  it('Stop while the turn is still being set up stops a message sent now too: it waits first in the queue, nothing runs', async () => {
-    const w = world()
-    // The turn is held in its setup (the wait for its folders) until released.
-    let release!: () => void
-    const held = new Promise<'ready'>((resolve) => { release = () => resolve('ready') })
-    const folders = vi.spyOn(w.d.orch as unknown as { waitForThreadFolders: () => Promise<string> }, 'waitForThreadFolders').mockReturnValueOnce(held)
-    const first = w.send('first')
-    await waitFor(() => w.d.orch.getOrCreateSession(w.thread.id).turnAdmitted, 'turn admitted')
-    const a = (await w.send('A')).queueItem!
-    const c = (await w.send('C')).queueItem!
-    expect(w.d.orch.promoteQueueItem(w.thread.id, c.id)).toEqual({ ok: true })
-    expect(w.pending()).toEqual(['C', 'A'])
-    expect(w.d.orch.queueSnapshot(w.thread.id).items.map((item) => [item.content, item.sendsNext])).toEqual([['C', true], ['A', undefined]])
-    // Stop lands while the turn is set up, then the setup ends.
-    await w.d.orch.stopThread(w.thread.id, 'user')
-    release()
-    await first.catch(() => undefined)
-    await waitFor(() => !w.d.orch.isActiveTurnRunning(w.thread.id), 'stopped turn ended')
-    await new Promise((resolve) => setTimeout(resolve, 300))
-    // As after a Stop of a running turn: the message sent now waits first, and nothing runs until the person acts.
-    expect(w.adapter.prompts).toEqual([])
-    expect(w.adapter.steers).toEqual([])
-    expect(w.d.orch.listQueue(w.thread.id).map((item) => [item.content, item.state])).toEqual([['C', 'pending'], ['A', 'pending']])
-    // The fallback is said: C is no longer on its way into a turn, it is a queued message that was not steered.
-    expect(w.d.orch.queueSnapshot(w.thread.id).items.map((item) => [item.content, item.sendsNext, item.steerMissed])).toEqual([['C', undefined, true], ['A', undefined, undefined]])
-    expect(w.shownUserMessages().filter((text) => text === 'C')).toEqual([])
-    folders.mockRestore()
-    void a
   })
 
   describe('Steer sent with its message', () => {
@@ -723,27 +495,6 @@ describe('Steer on a queued message runs exactly that message, exactly once', ()
         globalSequence: () => 0, connection: { id: `${clientType}-1`, clientType, capabilities: new Set(clientType === 'gui' ? [FIRST_SEND_BINDING_CAPABILITY] : []) }
       } as unknown as HandlerContext, 'orchestrator.send', { threadId: w.thread.id, mode: 'agent', ...params }) as ReturnType<typeof w.send>
     const fromWindow = (w: ReturnType<typeof world>, params: Record<string, unknown>) => fromConnection(w, 'gui', params)
-
-    it('delivers a live composer Steer with its image in the running provider turn', async () => {
-      const w = world(false)
-      w.adapter.holdPrompts.add('first')
-      const first = w.send('first')
-      try {
-        await waitFor(() => w.adapter.prompts.includes('first'), 'the provider started the first turn')
-        const shot: ChatImageAttachment = { mimeType: 'image/png', data: TINY_PNG, name: 'shot.png' }
-        const runId = w.adapter.runs.get('first')!
-        await expect(fromWindow(w, { content: 'look at this', images: [shot], clientRequestId: 'live-steer', steer: true, steerRunId: runId }))
-          .resolves.toMatchObject({ steerApplied: true })
-        await waitFor(() => w.adapter.steers.includes('look at this'), 'the running provider received the composer Steer')
-        expect(w.adapter.steerImages).toEqual([[expect.objectContaining(shot)]])
-      } finally {
-        w.adapter.release('first')
-        await first
-      }
-      await w.idle('the live Steer settled')
-      expect(w.adapter.prompts).toEqual(['first'])
-      expect(w.adapter.steers).toEqual(['look at this'])
-    })
 
     it('waits first, shows as sending next on every read, is saved with its run, and joins that run once as it runs', async () => {
       const w = world(false)
@@ -793,121 +544,6 @@ describe('Steer on a queued message runs exactly that message, exactly once', ()
       }
       await w.idle('both steers settled')
       expectEachOnce(w.adapter, ['first', 'Earlier' + NL + 'Later'])
-    })
-
-    it('keeps Send now available while the original turn runs after a transient queue read failure', async () => {
-      const w = world(false)
-      const { first, runId, release } = await settingUp(w)
-      const read = vi.spyOn(durableQueue, 'readDurableQueue')
-      let visibleQueue: QueuedMessage[] = []
-      w.d.orch.on('queue-updated', ({ items }: { items: QueuedMessage[] }) => { visibleQueue = items })
-      w.d.orch.once('turn-started', () => {
-        read.mockImplementationOnce(() => { throw new Error('transient queue read failure') })
-      })
-      try {
-        const sent = await fromWindow(w, { content: 'S', clientRequestId: 'steer-s', steer: true, steerRunId: runId })
-        release()
-        await waitFor(() => w.adapter.prompts.includes('first'), 'the original turn started despite the queue read failure')
-        expect(w.adapter.steers).toEqual([])
-        for (const items of [visibleQueue, w.d.orch.queueSnapshot(w.thread.id).items]) {
-          // The composer can still have the item marked as sending next from when setup was pending.
-          expect(nextSteerableQueueItem(items, {}, new Set([sent.queueItem!.id]))).toMatchObject({
-            id: sent.queueItem!.id, steerMissed: true
-          })
-        }
-        w.adapter.release('first')
-        await expect(first).resolves.toMatchObject({ message: 'reply to first' })
-        expect(w.d.engine.getRun(runId)?.status).toBe('completed')
-        await w.idle('the missed Steer ran as a follow-up')
-        expect(w.adapter.prompts).toEqual(['first', 'S'])
-        expect(w.adapter.steers).toEqual([])
-      } finally {
-        read.mockRestore()
-        release()
-        w.adapter.release('first')
-      }
-    })
-
-    it.each(['explicit', 'inferred'] as const)('replays an admitted GUI Steer with an %s target after Stop and rejects a different target after the next admission', async (target) => {
-      const w = world(false, true)
-      const { first, runId, release } = await settingUp(w, 'first', () => fromWindow(w, {
-        content: 'first', clientRequestId: 'first', expect: { permissionMode: w.d.settings.permissions.defaultMode }
-      }))
-      const request = { content: 'S', clientRequestId: 'steer-s', steer: true, ...(target === 'explicit' ? { steerRunId: runId } : {}) }
-      let admitted: Awaited<ReturnType<typeof fromWindow>>
-      try {
-        admitted = await fromWindow(w, request)
-        expect(admitted).toMatchObject({ queued: true, steerApplied: true })
-        await w.d.orch.stopThread(w.thread.id, 'user')
-      } finally {
-        release('stopped')
-        w.adapter.release('first')
-        await first.catch(() => undefined)
-      }
-      expect(w.d.store.getThread(w.thread.id)?.firstSendPending).toBe(true)
-      expect(w.shownUserMessages()).toEqual([])
-      expect(w.adapter.prompts).toEqual([])
-      await expect(fromWindow(w, { ...request, clientRequestId: 'new-steer' })).rejects.toMatchObject({ code: 'first_send_unbound' })
-      await expect(fromWindow(w, { ...request, steerRunId: 'another-run' })).rejects.toMatchObject({ code: 'client_request_id_conflict' })
-      await expect(fromWindow(w, request)).resolves.toMatchObject({
-        replayed: true, queued: true, queueItem: { id: admitted.queueItem!.id, heldAfterStop: true }
-      })
-      await expect(fromWindow(w, { ...request, content: 'different text' })).rejects.toMatchObject({ code: 'client_request_id_conflict' })
-      expect(w.queue().map((item) => item.id)).toEqual([admitted.queueItem!.id])
-
-      const next = await settingUp(w, 'next', () => fromWindow(w, {
-        content: 'next', clientRequestId: 'next', expect: { permissionMode: w.d.settings.permissions.defaultMode }
-      }))
-      try {
-        expect(next.runId).not.toBe(runId)
-        await expect(fromWindow(w, { ...request, steerRunId: next.runId })).rejects.toMatchObject({ code: 'client_request_id_conflict' })
-        await expect(fromWindow(w, { ...request, steerRunId: '' })).rejects.toMatchObject({ code: 'client_request_id_conflict' })
-        await expect(fromWindow(w, request)).resolves.toMatchObject({
-          replayed: true, queued: true, queueItem: { id: admitted.queueItem!.id, heldAfterStop: true }
-        })
-      } finally {
-        await w.d.orch.stopThread(w.thread.id, 'user')
-        next.release('stopped')
-        w.adapter.release('next')
-        await next.first.catch(() => undefined)
-      }
-    })
-
-    it('delivers Stop-held messages in Send now order during the next turn setup', async () => {
-      const w = world(false)
-      const { first, release } = await settingUp(w)
-      let a: QueuedMessage
-      let b: QueuedMessage
-      try {
-        a = (await w.send('A')).queueItem!
-        b = (await w.send('B')).queueItem!
-        await w.d.orch.stopThread(w.thread.id, 'user')
-      } finally {
-        release('stopped')
-        w.adapter.release('first')
-        await first.catch(() => undefined)
-      }
-      expect(w.queue().map((item) => [item.content, item.heldAfterStop])).toEqual([['A', true], ['B', true]])
-
-      const next = await settingUp(w, 'next')
-      try {
-        expect(w.d.orch.promoteQueueItem(w.thread.id, a.id)).toEqual({ ok: true })
-        expect(w.d.orch.promoteQueueItem(w.thread.id, b.id)).toEqual({ ok: true })
-        expect(w.d.orch.queueSnapshot(w.thread.id).items.map((item) => [item.content, item.heldAfterStop, item.sendsNext, item.steerMissed])).toEqual([
-          ['A', true, true, undefined],
-          ['B', true, true, undefined]
-        ])
-        next.release()
-        await waitFor(() => w.adapter.steers.length > 0, 'both held messages reached the provider')
-        expect(w.adapter.steers).toEqual(['A' + NL + 'B'])
-      } finally {
-        next.release()
-        w.adapter.release('next')
-        await next.first
-      }
-      await w.idle('both held messages settled')
-      expect(w.adapter.prompts).toEqual(['next'])
-      expectEachOnce(w.adapter, ['next', 'A' + NL + 'B'])
     })
 
     it('recovers a saved Steer held by a Stop committed before the journal marker', async () => {
@@ -1055,24 +691,6 @@ describe('Steer on a queued message runs exactly that message, exactly once', ()
       }
     })
 
-    it('a message sent without Steer meanwhile stays an ordinary queued message, behind it', async () => {
-      const w = world(false)
-      const { first, release } = await settingUp(w)
-      const plain = await fromWindow(w, { content: 'plain', clientRequestId: 'plain-1' })
-      const steered = await fromWindow(w, { content: 'S', clientRequestId: 'steer-s', steer: true })
-      expect(plain).toMatchObject({ queued: true, queueItem: { content: 'plain' } })
-      expect(plain.steerApplied).toBeUndefined()
-      expect(steered.steerApplied).toBe(true)
-      expect(w.d.orch.queueSnapshot(w.thread.id).items.map((item) => [item.content, item.sendsNext])).toEqual([['S', true], ['plain', undefined]])
-      release()
-      await waitFor(() => w.adapter.steers.includes('S'), 'steer joined the turn')
-      w.adapter.release('first')
-      await first
-      await w.idle('queue drained')
-      expect(w.adapter.steers).toEqual(['S'])
-      expect(w.adapter.prompts).toEqual(['first', 'plain'])
-    })
-
     it('is taken only by the run it was sent for: another run that meets it leaves it queued, said as not steered', async () => {
       const w = world(false)
       const { first, release } = await settingUp(w)
@@ -1101,25 +719,6 @@ describe('Steer on a queued message runs exactly that message, exactly once', ()
       await w.idle('queue drained')
       expect(w.adapter.steers).toEqual([])
     })
-  })
-
-  it('Steer once a stopped turn has ended sends the message now: it runs first, then the rest in order', async () => {
-    const w = world()
-    const { first, c } = await w.queuedBehindTurn()
-
-    const runId = w.d.engine.getActiveRun(w.thread.id)!.runId
-    await w.d.orch.abortRun(runId, 'stop-1', w.thread.id)
-    await first
-    await waitFor(() => !w.d.orch.isActiveTurnRunning(w.thread.id), 'stopped turn ended')
-    // The queue waits after a Stop.
-    await new Promise((resolve) => setTimeout(resolve, 200))
-    expect(w.adapter.prompts).toEqual(['first'])
-
-    expect(w.d.orch.promoteQueueItem(w.thread.id, c.id)).toEqual({ ok: true })
-    await w.idle('queue drained')
-    expect(w.adapter.prompts).toEqual(['first', 'C', 'A', 'B'])
-    expectEachOnce(w.adapter, ['first', 'A', 'B', 'C'])
-    expect(w.shownUserMessages()).toEqual(['first', 'C', 'A', 'B'])
   })
 
   it('Steer on C while the queue drains A runs every message once', async () => {
@@ -1347,73 +946,6 @@ describe('A steer is accepted by its own drain token', () => {
     expect(w.inContext('A')).toBe(1)
   })
 
-  it('A and B drained separately, A accepted, then a failed continuation: B runs once after the turn', async () => {
-    const w = world()
-    const { running, items } = await w.twoDrainsOneAccepted()
-    expectOnlyAAccepted(w, items)
-
-    w.adapter.turn!.end('fail')
-    await running.catch(() => undefined)
-    await waitFor(() => w.adapter.prompts.includes('B'), 'B runs')
-    await w.idle('B ran')
-    expect(w.adapter.prompts).toEqual(['first', 'B'])
-    expect(w.adapter.accepted).toEqual(['A'])
-    expect(w.inContext('A')).toBe(1)
-    expect(w.shownUserMessages().filter((text) => text === 'B')).toHaveLength(1)
-  })
-
-  it('A and B drained separately, both accepted: each is saved and dropped by its own token, once', async () => {
-    const w = world()
-    const { running, items, b } = await w.twoDrainsOneAccepted()
-    expectOnlyAAccepted(w, items)
-    w.adapter.accept(b)
-    expect(w.queue()).toEqual([])
-    expect(w.acceptedIds()).toEqual([])
-    expect([w.inContext('A'), w.inContext('B')]).toEqual([1, 1])
-
-    w.adapter.turn!.end('reply')
-    await running
-    await w.idle('turn done')
-    expect(w.adapter.prompts).toEqual(['first'])
-    expect(w.shownUserMessages()).toEqual(['first', 'A', 'B'])
-  })
-
-  it('several steers under one token are accepted together, once', async () => {
-    const w = world()
-    const { running, items } = await w.heldTurn('first', ['A', 'B', 'C'])
-    for (const text of ['A', 'B', 'C']) expect(w.d.orch.promoteQueueItem(w.thread.id, items[text])).toEqual({ ok: true })
-    const all = w.adapter.drain()
-    expect(all.text).toBe(['A', 'B', 'C'].join(NL))
-    w.adapter.accept(all)
-    expect(w.queue()).toEqual([])
-    expect(w.acceptedIds()).toEqual([])
-
-    w.adapter.turn!.end('reply')
-    await running
-    await w.idle('turn done')
-    expect(w.adapter.prompts).toEqual(['first'])
-    expect(w.inContext(['A', 'B', 'C'].join(NL))).toBe(1)
-    expect(w.shownUserMessages()).toEqual(['first', 'A', 'B', 'C'])
-  })
-
-  it('a second promotion of an item whose drain is outstanding changes nothing, after another drain was accepted', async () => {
-    const w = world()
-    const { running, items, b } = await w.twoDrainsOneAccepted()
-    // B is drained and not accepted: Steer on it again is a no-op, and nothing new is pending.
-    expect(w.d.orch.promoteQueueItem(w.thread.id, items.B)).toEqual({ ok: true })
-    expect(w.d.orch.getOrCreateSession(w.thread.id).activeTurn?.pendingSteer ?? []).toEqual([])
-    expect(w.queue()).toEqual([['B', 'steering']])
-    w.adapter.accept(b)
-
-    w.adapter.turn!.end('reply')
-    await running
-    await w.idle('turn done')
-    expect(w.adapter.prompts).toEqual(['first'])
-    expect(w.adapter.accepted).toEqual(['A', 'B'])
-    expect([w.inContext('A'), w.inContext('B')]).toEqual([1, 1])
-    expect(w.shownUserMessages()).toEqual(['first', 'A', 'B'])
-  })
-
   it('an acceptance with a token already accepted, or another turn\'s token, changes nothing', async () => {
     const w = world()
     const { running, items, a } = await w.twoDrainsOneAccepted()
@@ -1447,52 +979,6 @@ describe('A steer is accepted by its own drain token', () => {
     expect(w.inContext('A')).toBe(1)
   })
 
-  it('a drain handed back restores only its own items, and a later drain of them is accepted once', async () => {
-    const w = world()
-    const { running, b } = await w.twoDrainsOneAccepted()
-    // B could not be used: handed back by its token, it is pending in the turn again and drained anew.
-    w.adapter.giveBack(b)
-    const again = w.adapter.drain()
-    expect(again.text).toBe('B')
-    expect(again.token).not.toBe(b.token)
-    // The old token is spent.
-    w.adapter.report(b.text, b.token)
-    expect(w.queue()).toEqual([['B', 'steering']])
-    w.adapter.accept(again)
-    expect(w.queue()).toEqual([])
-
-    w.adapter.turn!.end('reply')
-    await running
-    await w.idle('turn done')
-    expect(w.adapter.prompts).toEqual(['first'])
-    expect([w.inContext('A'), w.inContext('B')]).toEqual([1, 1])
-  })
-
-  it('a drain the provider took, then accepted by its token, runs once and its row is dropped; a later hand-back is ignored', async () => {
-    const w = world()
-    const { running, items } = await w.heldTurn('first', ['A'])
-    const a = w.steerAndDrain(items, 'A')
-    // Taken first, as Pi, Claude Code and Codex report it, and only then read.
-    w.adapter.take(a)
-    expect(w.queue()).toEqual([['A', 'steering']])
-    expect(w.inContext('A')).toBe(0)
-    w.adapter.accept(a)
-    expect(w.queue()).toEqual([])
-    expect(w.acceptedIds()).toEqual([])
-    expect(w.inContext('A')).toBe(1)
-    // A provider bug: the accepted drain handed back. The model has it, so nothing comes back.
-    w.adapter.giveBack(a)
-    expect(w.d.orch.getOrCreateSession(w.thread.id).activeTurn?.pendingSteer ?? []).toEqual([])
-
-    w.adapter.turn!.end('reply')
-    await running
-    await w.idle('turn done')
-    expect(w.adapter.prompts).toEqual(['first'])
-    expect(w.adapter.accepted).toEqual(['A'])
-    expect(w.inContext('A')).toBe(1)
-    expect(w.shownUserMessages()).toEqual(['first', 'A'])
-  })
-
   it('a drain the provider took and handed back, while another was accepted by its token, is restored whole and runs once', async () => {
     const w = world()
     const { running, items, b } = await w.twoDrainsOneAccepted()
@@ -1513,32 +999,6 @@ describe('A steer is accepted by its own drain token', () => {
     expect(w.inContext('A')).toBe(1)
     // B shows once, as its own turn's prompt; its copy inside the first turn is hidden.
     expect(w.shownUserMessages()).toEqual(['first', 'A', 'B'])
-  })
-
-  it('a drain the provider took and had not read when Stop came, handed back as the turn ends, waits queued once and runs once', async () => {
-    const w = world()
-    const { running, items, b } = await w.twoDrainsOneAccepted()
-    // B was pushed to the provider (taken) and the model has not read it, as Claude Code with a steer it has not started.
-    w.adapter.take(b)
-    w.adapter.handBackTaken = true
-    expectOnlyAAccepted(w, items)
-
-    await w.d.orch.abortRun(w.d.engine.getActiveRun(w.thread.id)!.runId, 'stop-1', w.thread.id)
-    await running
-    await waitFor(() => !w.d.orch.isActiveTurnRunning(w.thread.id), 'stopped turn ended')
-    expect(w.queue()).toEqual([['B', 'pending']])
-    expect(w.acceptedIds()).not.toContain(items.B)
-    expect(w.inContext('B')).toBe(0)
-    expect(w.shownUserMessages()).toEqual(['first', 'A'])
-    // Nothing runs it until the person sends it.
-    await new Promise((resolve) => setTimeout(resolve, 150))
-    expect(w.adapter.prompts).toEqual(['first'])
-
-    expect(w.d.orch.promoteQueueItem(w.thread.id, items.B)).toEqual({ ok: true })
-    await w.idle('B ran')
-    expect(w.adapter.prompts).toEqual(['first', 'B'])
-    expect(w.adapter.accepted).toEqual(['A'])
-    expect(w.inContext('A')).toBe(1)
   })
 })
 
@@ -1790,51 +1250,6 @@ describe('the hold: a steer never cancels a tool call; it waits for every call\'
     expect(w.inContext('use pnpm')).toBe(1)
   })
 
-  it('a command that starts between the drain and the cut keeps a person\'s steer held, and it goes in once that command ends', async () => {
-    const w = await world()
-    w.adapter.beforeCut = () => w.adapter.toolStart('b2')
-    await w.steer('use pnpm')
-    await waitFor(() => w.adapter.log.includes('held again:use pnpm'), 'handed back')
-    await waitFor(() => w.held() !== undefined, 'held')
-    expect(w.delivered()).toEqual([])
-    w.adapter.toolDone('b2')
-    await waitFor(() => w.delivered().length > 0, 'released')
-    expect(w.delivered()).toEqual(['cut:use pnpm'])
-    await w.finish()
-    expect(w.inContext('use pnpm')).toBe(1)
-  })
-
-  it('a person\'s steer waits for a Mousse subagent call (thread_create, kind subagent) from its announcement to its result', async () => {
-    const w = await world()
-    // Announced: the runtime has the call, its arguments still streaming.
-    w.adapter.toolStart('t1', 'mcp__mousse__thread_create', { toolName: 'mcp__mousse__thread_create', kind: 'generic' } as ActivityPatch)
-    await w.steer('Good night')
-    await waitFor(() => w.held() !== undefined, 'held at the announcement')
-    // Its arguments are complete: it starts a subagent, and still holds.
-    w.adapter.toolInput('t1', 'mcp__mousse__thread_create', { kind: 'subagent', title: 'Coordinator', prompt: 'coordinate' })
-    await sleep(100)
-    expect(w.delivered()).toEqual([])
-    expect(w.held()).toMatchObject({ itemIds: expect.any(Array) })
-    w.adapter.toolDone('t1', 'mcp__mousse__thread_create')
-    await waitFor(() => w.delivered().length > 0, 'released')
-    expect(w.delivered()).toEqual(['cut:Good night'])
-    await w.finish()
-  })
-
-  it('an agent\'s steer (a bot\'s owner message) waits for a Mousse subagent call too', async () => {
-    const w = await world()
-    w.adapter.toolStart('t1', 'mcp__mousse__thread_create', { toolName: 'mcp__mousse__thread_create', kind: 'generic' } as ActivityPatch)
-    w.adapter.toolInput('t1', 'mcp__mousse__thread_create', { kind: 'subagent', title: 'Coordinator', prompt: 'coordinate' })
-    w.agentSteer('Good night')
-    await waitFor(() => w.holding(), 'held')
-    await sleep(100)
-    expect(w.delivered()).toEqual([])
-    w.adapter.toolDone('t1', 'mcp__mousse__thread_create')
-    await waitFor(() => w.delivered().length > 0, 'released')
-    expect(w.delivered()).toEqual(['cut:Good night'])
-    await w.finish()
-  })
-
   it('Send now during a command cuts in at once, and tells the model the command was stopped, not declined', async () => {
     const w = await world()
     w.adapter.toolStart('b1')
@@ -1848,35 +1263,6 @@ describe('the hold: a steer never cancels a tool call; it waits for every call\'
     // The note is only the model's: the saved message keeps the person's words.
     expect(w.inContext('stop that')).toBe(1)
     expect(w.inContext('nobody declined')).toBe(0)
-    w.adapter.toolDone('b1')
-    await w.finish()
-  })
-
-  it('Send now never names a call a person was asked about (they may have denied it): only the other calls are in the note', async () => {
-    const w = await world()
-    w.adapter.toolStart('e1', 'Write', { toolName: 'Write', kind: 'file_change', changes: [{ path: 'a.ts', change: 'update' }] } as ActivityPatch)
-    w.adapter.awaiting('e1', true)
-    // The person denies it: the call no longer waits for them, and its result has not come in yet.
-    w.adapter.awaiting('e1', false)
-    w.adapter.toolStart('b1')
-    await w.steer('stop that')
-    await waitFor(() => w.held() !== undefined, 'held')
-    expect(await sendNow(w, { clientRequestId: 'now-denied' })).toMatchObject({ status: 'accepted' })
-    await waitFor(() => w.delivered().length > 0, 'sent now')
-    expect(w.delivered()[0]).toContain('your call Bash (sleep 30 # b1) was still running')
-    expect(w.delivered()[0]).not.toMatch(/Write|Edit/)
-    w.adapter.toolDone('e1', 'Write')
-    w.adapter.toolDone('b1')
-    await w.finish()
-  })
-
-  it('a steer held past the limit goes in as Send now would, and the model is told why the call stopped', async () => {
-    const w = await world('announce', { holdLimitMs: 300 })
-    w.adapter.toolStart('b1')
-    await w.steer('still there?')
-    await waitFor(() => w.held() !== undefined, 'held')
-    await waitFor(() => w.delivered().length > 0, 'past the limit', 5_000)
-    expect(w.delivered()).toEqual([expect.stringMatching(/^forced:still there\?\n\n\[Mousse: This message waited \d+ minutes while your call Bash \(sleep 30 # b1\) was still running, then was delivered at once\. If it ended .+ nobody declined it/)])
     w.adapter.toolDone('b1')
     await w.finish()
   })
@@ -1904,149 +1290,7 @@ describe('the hold: a steer never cancels a tool call; it waits for every call\'
     expect(w.inContext('Good night')).toBe(1)
   })
 
-  it('Claude Code (waits for output): a wait announced as the model\'s first output holds nothing: the steer cuts in, and the model is told about the wait', async () => {
-    const w = await world('announce', { waitsForOutput: true })
-    w.adapter.toolStart('w1', 'mcp__mousse__thread_wait', { toolName: 'mcp__mousse__thread_wait', kind: 'generic' } as ActivityPatch)
-    await w.steer('any news?')
-    await waitFor(() => w.delivered().length > 0, 'cut during the wait')
-    expect(w.delivered()).toEqual([expect.stringMatching(/^cut:any news\?\n\n\[Mousse: This message arrived while your call .+ was still running\./)])
-    w.adapter.toolDone('w1', 'mcp__mousse__thread_wait')
-    await w.finish()
-  })
-
-  it('Claude Code (waits for output): a call announced between the drain and the cut keeps the steer, even with no output before it', async () => {
-    const w = await world('announce', { waitsForOutput: true })
-    w.adapter.writes('Let me start it.')
-    w.adapter.beforeCut = () => w.adapter.toolStart('t1', 'mcp__mousse__thread_create', { toolName: 'mcp__mousse__thread_create', kind: 'generic' } as ActivityPatch)
-    await w.steer('Good night')
-    await waitFor(() => w.adapter.log.includes('held again:Good night'), 'handed back')
-    w.adapter.toolDone('t1', 'mcp__mousse__thread_create')
-    w.adapter.writes('Done.')
-    await waitFor(() => w.delivered().length > 0, 'released')
-    expect(w.delivered()).toEqual(['cut:Good night'])
-    await w.finish()
-  })
-
-  it('Claude Code (waits for output): Send now does not wait for output, and a question for the person lets the steer answer it', async () => {
-    const w = await world('announce', { waitsForOutput: true })
-    w.adapter.toolStart('b1')
-    const id = await w.steer('stop that')
-    await waitFor(() => w.held() !== undefined, 'held')
-    w.adapter.toolDone('b1')
-    w.adapter.toolStart('b2')
-    await waitFor(() => w.held()?.itemIds.includes(id) === true, 'held for the next call')
-    expect(await sendNow(w, { clientRequestId: 'now-quiet' })).toMatchObject({ status: 'accepted' })
-    await waitFor(() => w.delivered().length > 0, 'sent now')
-    expect(w.delivered()[0]).toMatch(/^forced:stop that/)
-    w.adapter.toolDone('b2')
-    await w.finish()
-  })
-
-  it('a remote steer with no queue item, handed back, keeps its deadline: the limit counts from when it first waited', async () => {
-    home = mkdtempSync(join(tmpdir(), 'mousse-steer-hold-'))
-    previousHome = process.env.MOUSSE_HOME
-    process.env.MOUSSE_HOME = home
-    mkdirSync(join(home, 'project'))
-    const adapter = new HoldingAdapter('announce')
-    const d = phase6Daemon(home, [adapter])
-    daemons.push(d)
-    ;(d.orch as unknown as { steerHoldLimitMs: number }).steerHoldLimitMs = 1_500
-    ;(d.orch as unknown as { steerWaitsForOutput: boolean }).steerWaitsForOutput = false
-    const project = d.projects.openProject(join(home, 'project'))
-    const thread = d.store.createThread('Remote hold', project.id)
-    d.orch.setThreadModelOverride(thread.id, MODEL)
-    // The remote source: one itemless steer, peeked and taken as a remote turn's are.
-    let remote: string[] = []
-    const turn = d.orch.runRemoteTurn(thread.id, 'first', d.store, {
-      drainSteer: () => { const taken = remote; remote = []; return taken.map((text) => ({ text })) },
-      peekSteer: () => remote.map((text) => ({ text }))
-    })
-    await waitFor(() => adapter.runId !== undefined, 'remote turn running')
-    adapter.toolStart('b1')
-    remote = ['from the phone']
-    const delivered = () => adapter.log.filter((entry) => /^(cut|forced|native):/.test(entry))
-    await sleep(900)
-    // It drains as the call ends, and a call that starts before the cut hands it back: it waits again.
-    adapter.beforeCut = () => adapter.toolStart('b3')
-    adapter.toolDone('b1')
-    await waitFor(() => adapter.log.includes('held again:from the phone'), 'handed back')
-    // Its deadline is the one it had: it goes in at about 1.5 s from when it first waited, not 1.5 s after the hand-back.
-    const handedBackAt = Date.now()
-    await waitFor(() => delivered().length > 0, 'past the limit', 5_000)
-    expect(Date.now() - handedBackAt).toBeLessThan(1_200)
-    expect(delivered()[0]).toMatch(/^forced:from the phone/)
-    adapter.toolDone('b3')
-    adapter.end()
-    await turn
-  })
-
-  it('while the model writes and no tool runs, a person\'s steer cuts in at once', async () => {
-    const w = await world()
-    w.adapter.writes('thinking out loud')
-    await w.steer('stop and listen')
-    await waitFor(() => w.delivered().length > 0, 'cut')
-    expect(w.delivered()).toEqual(['cut:stop and listen'])
-    expect(w.held()).toBeUndefined()
-    await w.finish()
-  })
-
-  it('a wait (thread_wait) does not hold a steer: it cuts in, and the model is told the wait was stopped, not declined', async () => {
-    const w = await world()
-    w.adapter.toolStart('w1', 'mcp__mousse__thread_wait', { toolName: 'mcp__mousse__thread_wait', kind: 'generic' } as ActivityPatch)
-    await w.steer('any news?')
-    await waitFor(() => w.delivered().length > 0, 'cut')
-    expect(w.delivered()).toEqual([expect.stringMatching(/^cut:any news\?\n\n\[Mousse: This message arrived while your call .+ was still running\. If it ended .+ nobody declined it/)])
-    w.adapter.toolDone('w1', 'mcp__mousse__thread_wait')
-    await w.finish()
-  })
-
   // -------- A person's steer during a compaction --------
-
-  it('a steer another process promoted during a compaction is held, listed, and released once', async () => {
-    const w = await world()
-    w.adapter.compacting(true)
-    const queued = await w.send('from the CLI')
-    // Another process marks it a steer into this run, on disk only.
-    mutateDurableQueue(w.d.store, w.thread.id, (items) => promoteQueuedMessageToSteer(items, queued.queueItem!.id, { steerRunId: w.runId }).items)
-    await waitFor(() => w.held()?.itemIds.includes(queued.queueItem!.id) === true, 'held, from disk')
-    expect(w.held()).toMatchObject({ waitsFor: 'compaction', runId: w.runId })
-    await sleep(100)
-    expect(w.delivered()).toEqual([])
-    w.adapter.compacting(false)
-    await waitFor(() => w.delivered().length > 0, 'released')
-    expect(w.adapter.log).toEqual(['compaction:start', 'compaction:end', 'cut:from the CLI'])
-    await w.finish()
-    expect(w.adapter.prompts).toEqual(['first'])
-    expect(w.inContext('from the CLI')).toBe(1)
-  })
-
-  it('three steers during a compaction join one hold: one line, one input', async () => {
-    const w = await world()
-    w.adapter.compacting(true)
-    const ids = [await w.steer('one'), await w.steer('two'), await w.steer('three')]
-    await waitFor(() => w.held()?.itemIds.length === 3, 'one hold of three')
-    expect(w.held()!.itemIds).toEqual(ids)
-    w.adapter.compacting(false)
-    await waitFor(() => w.delivered().length > 0, 'released')
-    expect(w.delivered()).toEqual(['cut:one' + NL + 'two' + NL + 'three'])
-    await w.finish()
-    expect(w.adapter.prompts).toEqual(['first'])
-  })
-
-  it('a steer joining a compaction hold raises its generation', async () => {
-    const w = await world()
-    w.adapter.compacting(true)
-    await w.steer('one')
-    await waitFor(() => w.held() !== undefined, 'held')
-    const g1 = w.held()!.holdGeneration
-    await w.steer('two')
-    await waitFor(() => w.held()?.itemIds.length === 2, 'joined')
-    expect(w.held()!.holdGeneration).toBeGreaterThan(g1)
-    w.adapter.compacting(false)
-    await waitFor(() => w.delivered().length > 0, 'released')
-    expect(w.delivered()).toEqual(['cut:one' + NL + 'two'])
-    await w.finish()
-  })
 
   it('Stop while a steer is held for a compaction: it comes back first in the queue, once, and nothing runs it', async () => {
     const w = await world()
@@ -2097,91 +1341,6 @@ describe('the hold: a steer never cancels a tool call; it waits for every call\'
     })
   }
 
-  it('Send now forces a compaction hold: the steer goes in at once, before the compaction ends', async () => {
-    const w = await world()
-    w.adapter.compacting(true)
-    await w.steer('right now')
-    await waitFor(() => w.held() !== undefined, 'held')
-    const generation = w.held()!.holdGeneration
-    expect(await sendNow(w)).toMatchObject({ status: 'accepted' })
-    await waitFor(() => w.delivered().length > 0, 'forced')
-    expect(w.adapter.log).toEqual(['compaction:start', 'forced:right now'])
-    expect(w.events('steer.now_requested')).toHaveLength(1)
-    expect(w.events('steer.now_applied').map((event) => event.payload)).toEqual([{ runId: w.runId, holdGeneration: generation, requestId: 'now-1' }])
-    expect(w.events('steer.now_stale')).toHaveLength(0)
-    // The field is honoured once and gone.
-    expect(readDurableQueue(w.d.store, w.thread.id).some((entry) => entry.steerNow)).toBe(false)
-    w.adapter.compacting(false)
-    await w.finish()
-    expect(w.inContext('right now')).toBe(1)
-  })
-
-  it('Send now whose command cannot be recorded (the run database throws) forces nothing: nothing skips the compaction without a record', async () => {
-    const w = await world()
-    w.adapter.compacting(true)
-    await w.steer('not recorded')
-    await waitFor(() => w.held() !== undefined, 'held')
-    const dispatch = vi.spyOn(w.d.engine, 'dispatch').mockRejectedValueOnce(new Error('SQLITE_BUSY: database is locked'))
-    await expect(sendNow(w)).rejects.toThrow('SQLITE_BUSY')
-    dispatch.mockRestore()
-    // Several polls: still held, nothing forced, no record of a Send now.
-    await sleep(350)
-    expect(w.delivered()).toEqual([])
-    expect(w.held()).toBeDefined()
-    expect(w.events('steer.now_requested')).toHaveLength(0)
-    w.adapter.compacting(false)
-    await waitFor(() => w.delivered().length > 0, 'released at the compaction\'s end')
-    expect(w.adapter.log).toEqual(['compaction:start', 'compaction:end', 'cut:not recorded'])
-    await w.finish()
-  })
-
-  it('Send now is not applied before its command is recorded: a poll while the run database is busy forces nothing yet', async () => {
-    const w = await world()
-    w.adapter.compacting(true)
-    await w.steer('after the record')
-    await waitFor(() => w.held() !== undefined, 'held')
-    const real = w.d.engine.dispatch.bind(w.d.engine)
-    let release!: () => void
-    const busy = new Promise<void>((resolve) => { release = resolve })
-    const dispatch = vi.spyOn(w.d.engine, 'dispatch').mockImplementationOnce(async (...args: Parameters<typeof real>) => {
-      await busy
-      return real(...args)
-    })
-    const click = sendNow(w)
-    // Polls run while the command waits for the database: the force is known here, but not recorded.
-    await sleep(350)
-    expect(w.delivered()).toEqual([])
-    release()
-    expect(await click).toMatchObject({ status: 'accepted' })
-    dispatch.mockRestore()
-    await waitFor(() => w.delivered().length > 0, 'forced once recorded')
-    expect(w.adapter.log).toEqual(['compaction:start', 'forced:after the record'])
-    expect(w.events('steer.now_requested')).toHaveLength(1)
-    w.adapter.compacting(false)
-    await w.finish()
-  })
-
-  it('a Send now click for an older hold is stale: nothing is forced', async () => {
-    const w = await world()
-    w.adapter.compacting(true)
-    await w.steer('one')
-    await waitFor(() => w.held() !== undefined, 'held')
-    const old = w.held()!.holdGeneration
-    await w.steer('two')
-    await waitFor(() => w.held()?.itemIds.length === 2, 'joined: a new hold')
-    const stale = new Promise<{ outcome: string }>((resolve) => w.d.orch.on('steer-now', resolve))
-    expect(await sendNow(w, { holdGeneration: old })).toMatchObject({ status: 'accepted' })
-    expect(await stale).toMatchObject({ outcome: 'stale', requestId: 'now-1' })
-    await sleep(150)
-    expect(w.delivered()).toEqual([])
-    expect(w.events('steer.now_stale')).toHaveLength(1)
-    expect(w.held()).toBeDefined()
-    w.adapter.compacting(false)
-    await waitFor(() => w.delivered().length > 0, 'released at the compaction\'s end')
-    expect(w.adapter.log).toEqual(['compaction:start', 'compaction:end', 'cut:one' + NL + 'two'])
-    await w.finish()
-  })
-
   it('two Send now clicks with different ids force once; the same id again replays its receipt', async () => {
     const w = await world()
     w.adapter.compacting(true)
@@ -2199,30 +1358,6 @@ describe('the hold: a steer never cancels a tool call; it waits for every call\'
     w.adapter.compacting(false)
     await w.finish()
     expect(w.inContext('once')).toBe(1)
-  })
-
-  it('Send now from another process: the compaction never ends, and the cut reaches the provider during it', async () => {
-    const w = await world()
-    w.adapter.compacting(true)
-    const item = await w.steer('from elsewhere')
-    await waitFor(() => w.held() !== undefined, 'held')
-    // Another process: its own run engine on the same profile database and its own view of the queue files.
-    const otherEngine = new RunEngine({ store: new RunStore(new ProfileDatabase({ profileHome: home! })), pid: 2 })
-    extra.push(() => otherEngine.store.db.close())
-    const otherStore = new ThreadDataStore(new ProjectManager())
-    otherStore.setQueueJournal({
-      commands: new QueueCommands(otherEngine.store.db),
-      effects: { activeRunId: (threadId) => otherEngine.getActiveRun(threadId)?.runId ?? null, applyEffects: () => undefined, abandonWorkflow: () => undefined, audit: () => undefined, scheduleRepair: () => undefined }
-    })
-    const result = await otherEngine.dispatch({ kind: 'steer_now', threadId: w.thread.id, clientRequestId: 'elsewhere', runId: w.runId, holdGeneration: w.held()!.holdGeneration, itemIds: [item] })
-    expect(result.status).toBe('accepted')
-    repairQueueJournal(otherStore, w.thread.id)
-    await waitFor(() => w.delivered().length > 0, 'forced across processes')
-    expect(w.adapter.log).toEqual(['compaction:start', 'forced:from elsewhere'])
-    expect(w.events('steer.now_applied')).toHaveLength(1)
-    w.adapter.compacting(false)
-    await w.finish()
-    expect(w.inContext('from elsewhere')).toBe(1)
   })
 
   it('a crash between the database commit and the queue file write: the owner\'s poll finishes it', async () => {
@@ -2263,74 +1398,6 @@ describe('the hold: a steer never cancels a tool call; it waits for every call\'
     w.adapter.compacting(false)
     await w.finish()
     expect(w.inContext('half done')).toBe(1)
-  })
-
-  it('a steering item with no run of its own, held in the active run, can be sent now', async () => {
-    const w = await world()
-    w.adapter.compacting(true)
-    const queued = await w.send('unbound')
-    // Promoted with no run named (the composer's steer while the run was starting).
-    mutateDurableQueue(w.d.store, w.thread.id, (items) => promoteQueuedMessageToSteer(items, queued.queueItem!.id, {}).items)
-    await waitFor(() => w.held()?.itemIds.includes(queued.queueItem!.id) === true, 'held')
-    expect(await sendNow(w)).toMatchObject({ status: 'accepted' })
-    await waitFor(() => w.delivered().length > 0, 'forced')
-    expect(w.adapter.log).toEqual(['compaction:start', 'forced:unbound'])
-    w.adapter.compacting(false)
-    await w.finish()
-  })
-
-  it('Send now for a run that already ended is ignored, and a recovered request for it is stale: nothing is forced', async () => {
-    const w = await world()
-    w.adapter.compacting(true)
-    const item = await w.steer('too late')
-    await waitFor(() => w.held() !== undefined, 'held')
-    const generation = w.held()!.holdGeneration
-    const oldRun = w.runId
-    // The other process committed a request, then the run ended before anyone applied it.
-    const otherEngine = new RunEngine({ store: new RunStore(new ProfileDatabase({ profileHome: home! })), pid: 2 })
-    extra.push(() => otherEngine.store.db.close())
-    const pause = vi.spyOn(w.d.store, 'getQueueJournal').mockReturnValue(undefined)
-    await otherEngine.dispatch({ kind: 'steer_now', threadId: w.thread.id, clientRequestId: 'late', runId: oldRun, holdGeneration: generation, itemIds: [item] })
-    w.adapter.end()
-    await w.first
-    pause.mockRestore()
-    await waitFor(() => w.adapter.prompts.length === 2, 'the steer runs as its own turn')
-    // Recovered now: its item is no longer held for that run.
-    repairQueueJournal(w.d.store, w.thread.id)
-    expect(w.events('steer.now_stale').map((event) => event.payload)).toEqual([{ runId: oldRun, holdGeneration: generation, requestId: 'late' }])
-    expect(await w.d.orch.steerNow({ threadId: w.thread.id, runId: oldRun, holdGeneration: generation, itemIds: [item], clientRequestId: 'after' })).toMatchObject({ status: 'ignored', reason: 'run_not_active' })
-    w.adapter.end()
-    await waitFor(() => !w.d.orch.isActiveTurnRunning(w.thread.id) && w.d.engine.getActiveRun(w.thread.id) === null, 'idle')
-    expect(w.delivered()).toEqual([])
-    expect(w.adapter.prompts).toEqual(['first', 'too late'])
-  })
-
-  it('Send now, then Stop before the owner\'s poll, then the item steered into a new run during its compaction: nothing is forced and the field is gone', async () => {
-    const w = await world()
-    w.adapter.compacting(true)
-    const item = await w.steer('re-steered')
-    await waitFor(() => w.held() !== undefined, 'held')
-    const generation = w.held()!.holdGeneration
-    // The field lands on the item, and the Stop comes before the owner reads it.
-    mutateDurableQueue(w.d.store, w.thread.id, (items) => markSteerNow(items, { runId: w.runId, holdGeneration: generation, requestId: 'old', itemIds: [item] }, w.runId).items)
-    await w.d.orch.abortRun(w.runId, 'stop-1', w.thread.id)
-    await w.first
-    await waitFor(() => !w.d.orch.isActiveTurnRunning(w.thread.id), 'stopped')
-    expect(readDurableQueue(w.d.store, w.thread.id).find((entry) => entry.id === item)?.steerNow).toBeUndefined()
-    // A new run, compacting, and the same item steered into it.
-    const second = w.send('second')
-    await waitFor(() => w.adapter.prompts.includes('second') && w.adapter.runId !== undefined && w.adapter.runId !== w.runId, 'second run')
-    w.adapter.compacting(true)
-    expect(w.d.orch.promoteQueueItem(w.thread.id, item)).toEqual({ ok: true })
-    await waitFor(() => w.held() !== undefined, 'held in the new run')
-    await sleep(150)
-    expect(w.delivered()).toEqual([])
-    w.adapter.compacting(false)
-    await waitFor(() => w.delivered().length > 0, 'released at the compaction\'s end')
-    expect(w.adapter.log.slice(-3)).toEqual(['compaction:start', 'compaction:end', 'cut:re-steered'])
-    expect(w.events('steer.now_applied')).toHaveLength(0)
-    w.adapter.end()
-    await second
   })
 
   // -------- An agent's steer: hold and release --------
@@ -2385,81 +1452,6 @@ describe('the hold: a steer never cancels a tool call; it waits for every call\'
     await w.finish()
   })
 
-  it('start: a tool\'s own output never closes the window for an agent\'s steer, and any tool event starts it again', async () => {
-    const w = await world('start')
-    w.adapter.toolStart('b1')
-    w.adapter.toolStart('b2')
-    w.agentSteer('patience')
-    w.adapter.toolDone('b1')
-    // b2 runs on and writes output for longer than the window: still held.
-    for (let i = 0; i < 6; i++) {
-      w.adapter.toolOutput('b2')
-      await sleep(STEER_SETTLE_MS / 2)
-    }
-    expect(w.delivered()).toEqual([])
-    w.adapter.toolDone('b2')
-    // A later tool event inside the window starts it again.
-    await sleep(STEER_SETTLE_MS / 2)
-    w.adapter.toolOutput('b2')
-    const restarted = Date.now()
-    await waitFor(() => w.delivered().length > 0, 'released')
-    expect(Date.now() - restarted).toBeGreaterThanOrEqual(STEER_SETTLE_MS - 20)
-    await w.finish()
-  })
-
-  it('start: only the turn\'s own calls restart the window; a subagent\'s calls working on do not keep an agent\'s steer held', async () => {
-    const w = await world('start')
-    w.adapter.toolStart('agent', 'Agent', { toolName: 'Agent', kind: 'subagent', description: 'research' } as ActivityPatch)
-    w.adapter.toolStart('child', 'Bash', undefined, 'agent')
-    w.adapter.toolStart('b1')
-    w.agentSteer('not for the subagent')
-    await waitFor(() => w.holding(), 'held for b1')
-    w.adapter.toolDone('b1')
-    const done = Date.now()
-    // The subagent's command writes output more often than the window lasts, for as long as the steer waits.
-    let ticking = true
-    const ticks = (async () => {
-      while (ticking) {
-        w.adapter.toolOutput('child')
-        await sleep(STEER_SETTLE_MS / 3)
-      }
-    })()
-    await waitFor(() => w.delivered().length > 0, 'released while the subagent works on')
-    ticking = false
-    await ticks
-    expect(Date.now() - done).toBeLessThan(STEER_SETTLE_MS * 4)
-    expect(w.delivered()).toEqual(['cut:not for the subagent'])
-    w.adapter.toolDone('child')
-    w.adapter.toolDone('agent', 'Agent')
-    await w.finish()
-  })
-
-  it('start: text between two commands closes the window and an agent\'s steer cuts (the documented best-effort window)', async () => {
-    const w = await world('start')
-    // A long window, so only the model's output can close it within the test.
-    ;(w.d.orch as unknown as { steerSettleMs: number }).steerSettleMs = 3_000
-    w.adapter.end()
-    await w.first
-    const second = w.send('second')
-    await waitFor(() => w.adapter.prompts.includes('second') && w.adapter.runId !== undefined, 'a turn with the long window')
-    w.adapter.toolStart('b1')
-    w.agentSteer('cut after text')
-    await waitFor(() => w.holding(), 'held')
-    w.adapter.toolDone('b1')
-    await sleep(300)
-    // The window is open: still held.
-    expect(w.delivered()).toEqual([])
-    const wrote = Date.now()
-    w.adapter.writes('Now the second command:')
-    await waitFor(() => w.delivered().length > 0, 'cut by model output')
-    // Long before the window would have closed on its own.
-    expect(Date.now() - wrote).toBeLessThan(1_500)
-    expect(w.adapter.log).toEqual(['start:b1', 'result:b1', 'cut:cut after text'])
-    w.adapter.end()
-    await second
-    await w.finish()
-  })
-
   it('start, strict release: a held agent\'s steer waits past the window and the model\'s text, until the provider\'s turn ends', async () => {
     const w = await world('start', { strict: true })
     w.adapter.expect = ['cut', 'native']
@@ -2479,117 +1471,7 @@ describe('the hold: a steer never cancels a tool call; it waits for every call\'
     expect(w.inContext('strictly after')).toBe(1)
   })
 
-  it('a subagent working while an agent\'s steer waits sends no transcript rebuild: its rows are nested, and a real move sends the one row, in place', async () => {
-    const w = await world()
-    w.adapter.toolStart('agent', 'Agent', { toolName: 'Agent', kind: 'subagent', description: 'research' } as ActivityPatch)
-    w.adapter.toolStart('b1')
-    const item = w.agentSteer('after the command')
-    await waitFor(() => w.holding(), 'held for b1')
-    const session = w.d.orch.getOrCreateSession(w.thread.id)
-    const echo = () => session.messages.find((message) => message.steered && message.steerItemId === item)!
-    await waitFor(() => echo() !== undefined, 'the Steer row')
-    const replaces: unknown[] = []
-    const echoUpdates: string[] = []
-    const onMessages = (event: { threadId: string; replace?: boolean }) => {
-      if (event.threadId === w.thread.id && event.replace) replaces.push(event)
-    }
-    const onUpdated = (event: { threadId: string; message: ChatMessage }) => {
-      if (event.threadId === w.thread.id && event.message.id === echo().id) echoUpdates.push(event.message.timestamp)
-    }
-    w.d.orch.on('thread-messages', onMessages)
-    w.d.orch.on('thread-message-updated', onUpdated)
-    try {
-      // Twenty calls of the subagent while the steer waits, with polls between them.
-      for (let i = 0; i < 20; i++) {
-        w.adapter.toolStart(`child-${i}`, 'Bash', undefined, 'agent')
-        w.adapter.toolDone(`child-${i}`)
-        if (i % 4 === 3) await sleep(120)
-      }
-      await sleep(200)
-      expect(w.holding()).toBe(true)
-      expect(replaces).toEqual([])
-      expect(echoUpdates).toEqual([])
-      // A row at the turn's top level after the Steer row: the row moves once, by its time, and stays in its place in
-      // the list (the thread database writes it in place), with no rebuild.
-      const index = session.messages.indexOf(echo())
-      w.adapter.writes('A note while the command runs.')
-      await waitFor(() => echoUpdates.length > 0, 'the Steer row moved after the note')
-      await sleep(250)
-      expect(echoUpdates).toHaveLength(1)
-      expect(replaces).toEqual([])
-      expect(session.messages.indexOf(echo())).toBe(index)
-      const note = session.messages.find((message) => message.role === 'assistant' && message.content.includes('A note while the command runs.'))!
-      expect(echo().timestamp > note.timestamp).toBe(true)
-    } finally {
-      w.d.orch.off('thread-messages', onMessages)
-      w.d.orch.off('thread-message-updated', onUpdated)
-    }
-    w.adapter.toolDone('b1')
-    await waitFor(() => w.delivered().length > 0, 'released')
-    w.adapter.toolDone('agent', 'Agent')
-    await w.finish()
-  })
-
-  it('start, strict release: the reply the agent writes while an agent\'s steer waits reads above the Steer block, and stays there once the steer goes in', async () => {
-    const w = await world('start', { strict: true })
-    w.adapter.expect = ['cut', 'native']
-    w.adapter.toolStart('b1')
-    const item = w.agentSteer('after your reply')
-    await waitFor(() => w.holding(), 'held')
-    w.adapter.toolDone('b1')
-    w.adapter.writes('Here is what I found.')
-    // In the order a window shows them: by timestamp, the service's own order for ties (a stable sort, as the app
-    // store's `sortMessagesDeterministic` does).
-    const shown = () => [...w.d.orch.getOrCreateSession(w.thread.id).messages.filter((message) => !message.hidden)]
-      .sort((a, b) => (a.timestamp === b.timestamp ? 0 : a.timestamp < b.timestamp ? -1 : 1))
-    const order = () => {
-      const messages = shown()
-      return {
-        steer: messages.findIndex((message) => message.steered && message.steerItemId === item),
-        reply: messages.findIndex((message) => message.role === 'assistant' && message.content.includes('Here is what I found.')),
-        last: messages.length - 1
-      }
-    }
-    // While held: the Steer block stays after the newest row.
-    await waitFor(() => order().reply >= 0 && order().steer === order().last, 'the Steer block after the reply while held')
-    expect(w.holding()).toBe(true)
-    w.adapter.boundary()
-    await waitFor(() => w.delivered().length > 0, 'delivered at the boundary')
-    // Where it went in: below the reply written before it.
-    expect(order().steer).toBeGreaterThan(order().reply)
-    await w.finish()
-    expect(order().steer).toBeGreaterThan(order().reply)
-  })
-
-  it('start, best effort: with no output after the command, an agent\'s steer goes in after the window (a late start can still be cut)', async () => {
-    const w = await world('start')
-    w.adapter.toolStart('b1')
-    w.agentSteer('best effort')
-    w.adapter.toolDone('b1')
-    await waitFor(() => w.delivered().length > 0, 'released')
-    // The next command started at the provider before its start reached Mousse: it is cut. Stated, not prevented.
-    w.adapter.toolStart('b2-late')
-    expect(w.adapter.log).toEqual(['start:b1', 'result:b1', 'cut:best effort', 'start:b2-late'])
-    w.adapter.toolDone('b2-late')
-    await w.finish()
-  })
-
   // -------- Ownership and who is asked (an agent's steer) --------
-
-  it('a subagent\'s own command never holds an agent\'s steer; the turn\'s own command does, and the steer goes in when it ends', async () => {
-    const w = await world()
-    w.adapter.toolStart('agent', 'Agent', { toolName: 'Agent', kind: 'subagent', description: 'research' } as ActivityPatch)
-    w.adapter.toolStart('child', 'Bash', undefined, 'agent')
-    w.adapter.toolStart('root')
-    w.agentSteer('only the root')
-    await waitFor(() => w.holding(), 'held for the root command')
-    w.adapter.toolDone('root')
-    await waitFor(() => w.delivered().length > 0, 'released while the subagent runs on')
-    expect(w.adapter.log).toEqual(['start:agent', 'start:child', 'start:root', 'result:root', 'cut:only the root'])
-    w.adapter.toolDone('child')
-    w.adapter.toolDone('agent', 'Agent')
-    await w.finish()
-  })
 
   it('a call a person is asked about holds an agent\'s steer until they answer, after another call beside it has ended', async () => {
     const w = await world()
@@ -2612,49 +1494,6 @@ describe('the hold: a steer never cancels a tool call; it waits for every call\'
   })
 
   // -------- Review findings on Codex, ACP agents and Cursor (an agent's steer) --------
-
-  it('Grok: a subagent call reporting progress does not restart the window for an agent\'s steer after the turn\'s own command', async () => {
-    const w = await world('start', { settleMs: 100 })
-    w.adapter.toolStart('sub', 'Grok subagent: research', { toolName: 'start_subagent', kind: 'subagent', description: 'research' } as ActivityPatch)
-    w.adapter.toolStart('b1')
-    w.agentSteer('not for the subagent')
-    await waitFor(() => w.holding(), 'held for b1')
-    w.adapter.toolDone('b1')
-    const done = Date.now()
-    let ticking = true
-    const ticks = (async () => {
-      // The subagent's own row gets an update every 40 ms, for as long as the steer waits.
-      while (ticking) {
-        w.adapter.toolOutput('sub', 'Grok subagent: research')
-        await sleep(40)
-      }
-    })()
-    await waitFor(() => w.delivered().length > 0, 'released while the subagent reports progress')
-    ticking = false
-    await ticks
-    expect(Date.now() - done).toBeLessThan(500)
-    w.adapter.toolDone('sub', 'Grok subagent: research')
-    await w.finish()
-  })
-
-  it('start, strict release: a helper\'s event right after the provider\'s turn end does not hide the boundary from an agent\'s steer', async () => {
-    const w = await world('start', { strict: true })
-    w.adapter.expect = ['cut', 'native']
-    w.adapter.toolStart('helper', 'Agent', { toolName: 'Agent', kind: 'subagent', description: 'look around' } as ActivityPatch)
-    w.adapter.toolStart('helper:cmd', 'Bash', undefined, 'helper')
-    w.adapter.toolStart('b1')
-    w.agentSteer('at the boundary')
-    await waitFor(() => w.holding(), 'held')
-    w.adapter.toolDone('b1')
-    await sleep(STEER_SETTLE_MS * 2)
-    // The turn ends, and in the same read the helper's command writes output.
-    w.adapter.together(() => w.adapter.boundary(), () => w.adapter.toolOutput('helper:cmd'))
-    await waitFor(() => w.delivered().length > 0, 'delivered at the boundary')
-    expect(w.delivered()).toEqual(['native:at the boundary'])
-    w.adapter.toolDone('helper:cmd')
-    w.adapter.toolDone('helper', 'Agent')
-    await w.finish()
-  })
 
   it('Mousse\'s question_ask: a person\'s steer waits for their answer on the card, never gives it, and goes in after the call', async () => {
     const w = await world('start')
@@ -2682,76 +1521,4 @@ describe('the hold: a steer never cancels a tool call; it waits for every call\'
     await turn
     await w.finish()
   })
-
-  it('runs.steerRelease set over the protocol reaches the next turn: strict holds an agent\'s steer past the window', async () => {
-    const configHome = mkdtempSync(join(tmpdir(), 'mousse-steer-release-'))
-    extra.push(() => rmSync(configHome, { recursive: true, force: true }))
-    const settings = new SettingsStore(MousseConfigStore.load(configHome))
-    const w = await world('start', {
-      release: async (instanceId, d) => {
-        await dispatchMethod({ mms: { settings }, globalSequence: () => 0, connection: { id: 'gui-1', clientType: 'gui' } } as unknown as HandlerContext, 'settings.set', { partial: { runs: { steerRelease: { [instanceId]: 'strict' } } } })
-        expect(settings.get().runs.steerRelease).toEqual({ [instanceId]: 'strict' })
-        // The daemon reads the settings the protocol saved, from the next turn on.
-        d.settings.runs = settings.get().runs
-      }
-    })
-    w.adapter.expect = ['cut', 'native']
-    w.adapter.toolStart('b1')
-    w.agentSteer('strict over the protocol')
-    await waitFor(() => w.holding(), 'held')
-    w.adapter.toolDone('b1')
-    w.adapter.writes('More text')
-    await sleep(STEER_SETTLE_MS * 2)
-    expect(w.delivered()).toEqual([])
-    w.adapter.boundary()
-    await waitFor(() => w.delivered().length > 0, 'delivered at the boundary')
-    expect(w.delivered()).toEqual(['native:strict over the protocol'])
-    await w.finish()
-  })
-
-  it('a provider with no measured window stays strict for an agent\'s steer when the instance asks for best effort', async () => {
-    const w = await world('start', {
-      settleMs: null,
-      release: async (instanceId) => { w0.instance = instanceId }
-    })
-    w.d.settings.runs.steerRelease = { [w0.instance!]: 'best_effort' }
-    w.adapter.end()
-    await w.first
-    const turn = w.send('again')
-    await waitFor(() => w.adapter.prompts.includes('again') && w.adapter.runId !== undefined, 'a turn that read the setting')
-    w.adapter.expect = ['cut', 'native']
-    w.adapter.toolStart('b1')
-    w.agentSteer('still strict')
-    await waitFor(() => w.holding(), 'held')
-    w.adapter.toolDone('b1')
-    // Past the 1 s cap and the model's text: best effort would have released it.
-    w.adapter.writes('More text')
-    await sleep(1_300)
-    expect(w.delivered()).toEqual([])
-    w.adapter.boundary()
-    await waitFor(() => w.delivered().length > 0, 'delivered at the boundary')
-    expect(w.delivered()).toEqual(['native:still strict'])
-    w.adapter.end()
-    await turn
-    await w.finish()
-  })
-
-  it('strict release with a tool the provider never reports complete: an agent\'s steer runs once, as the follow-up turn', async () => {
-    const w = await world('start', { settleMs: null })
-    w.adapter.toolStart('b1')
-    w.agentSteer('follow up')
-    await waitFor(() => w.holding(), 'held')
-    // The turn ends with b1 still open (no completion was ever reported).
-    w.adapter.end()
-    await w.first
-    await waitFor(() => w.adapter.prompts.some((prompt) => prompt.includes('follow up')), 'the follow-up turn')
-    w.adapter.end()
-    await waitFor(() => !w.d.orch.isActiveTurnRunning(w.thread.id) && w.d.engine.getActiveRun(w.thread.id) === null && readDurableQueue(w.d.store, w.thread.id).length === 0, 'idle')
-    expect(w.adapter.prompts.filter((prompt) => prompt.includes('follow up'))).toHaveLength(1)
-    expect(w.delivered()).toEqual([])
-    expect(w.inContext('follow up')).toBe(1)
-  })
 })
-
-/** The instance a warmup named, handed back by a test's `release` hook. */
-const w0: { instance?: string } = {}

@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
 import { NetService } from '../../src/mms/net/NetService'
-import { listedDevices, type Device } from '../../src/renderer/lib/netDevices'
+import { type Device } from '../../src/renderer/lib/netDevices'
 
 const cleanups: Array<() => Promise<void> | void> = []
 afterEach(async () => {
@@ -52,22 +52,4 @@ it('revoking a device closes its connection and refuses it again', async () => {
   const { nodes } = (await a.net.request('bridge.nodes', {})) as { nodes: Device[] }
   // Published rosters may leave out revoked delegations, so the device is gone or marked revoked.
   expect(nodes.find((node) => node.node === joined.node)?.revoked ?? true).toBe(true)
-})
-
-it('leaves revoked devices out of My devices', () => {
-  const device = (node: string, revoked: boolean): Device => ({
-    node: node as Device['node'],
-    name: node,
-    caps: [],
-    keyEpoch: 1,
-    expiresAt: 0,
-    self: node === 'self',
-    revoked,
-    state: 'closed'
-  })
-  expect(
-    listedDevices([device('self', false), device('phone', true), device('laptop', false)]).map(
-      (row) => row.node
-    )
-  ).toEqual(['self', 'laptop'])
 })

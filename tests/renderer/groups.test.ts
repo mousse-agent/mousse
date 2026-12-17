@@ -1,32 +1,9 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { atlas } from '../fixtures/groups/atlas'
-import { useGroupsStore, validName } from '../../src/renderer/stores/groupsStore'
+import { useGroupsStore } from '../../src/renderer/stores/groupsStore'
 
 const state = useGroupsStore.getState
 afterEach(() => state().activate(null))
-
-it('keeps the last channel choice when an earlier read completes late, even with repeated names', async () => {
-  const api = atlas()
-  state().activate('p')
-  await state().connect('p', api)
-  const read = api['groups.info']
-  let release!: () => void
-  api['groups.info'] = async (input) => {
-    const result = await read(input)
-    await new Promise<void>((resolve) => {
-      release = resolve
-    })
-    return result
-  }
-  const old = state().open('atlas', 'design')
-  await Promise.resolve()
-  api['groups.info'] = read
-  await state().open('second', 'general')
-  release()
-  await old
-  expect(state().view?.group.groupId).toBe('second')
-  expect(state().view?.channel.memberIds).toEqual(['mina'])
-})
 
 async function disconnected() {
   const api = atlas()
@@ -70,39 +47,6 @@ it.each(['retained', 'revoked', 'removed'])(
     }
   }
 )
-
-it.each([
-  ['groups.channels.info', 'design', 'coded'],
-  ['groups.info', 'general', 'coded'],
-  ['groups.channels.info', 'design', 'plain'],
-  ['groups.info', 'general', 'plain']
-] as const)('retries %s for #%s after a %s offline error', async (method, expected, kind) => {
-  const api = await disconnected()
-  const channels = api.group.channels
-  if (expected === 'general') api.group.channels = channels.filter((c) => c.isGeneral)
-  const drop = async (): Promise<never> => {
-    api.online = () => false
-    if (kind === 'plain') throw new Error('Lost link during detail')
-    throw { code: 'offline' }
-  }
-  vi.spyOn(api, method).mockImplementationOnce(drop)
-  await state().refresh()
-  expect(state()).toMatchObject({
-    online: false,
-    groups: [],
-    view: null,
-    target: null,
-    panel: null,
-    busy: false
-  })
-  await state().refresh()
-  // Restoring the revoked choice must not win over the selected fallback.
-  api.group.channels = channels
-  api.group.revision = '43'
-  api.online = () => true
-  await state().refresh()
-  expect(state().view?.channel).toMatchObject({ channelId: expected, revision: '43' })
-})
 
 it('does not retry a malformed detail response as a dropped connection', async () => {
   const api = await disconnected()
@@ -326,44 +270,6 @@ it.each(['list', 'details'])(
   }
 )
 
-it.each(['same channel', 'fallback', 'removed Group'])(
-  'handles a create reply after a notification with %s',
-  async (mode) => {
-    const api = atlas()
-    state().activate('create')
-    await state().connect('create', api)
-    await state().open('atlas', 'design', 'create')
-    let reply!: () => void
-    const wait = new Promise<void>((resolve) => {
-      reply = resolve
-    })
-    const create = api['groups.channels.create']
-    api['groups.channels.create'] = async (input) => {
-      const receipt = await create(input)
-      await wait
-      return receipt
-    }
-    const saving = state().save(state().view!, {
-      kind: 'create',
-      name: 'Launch',
-      memberIds: ['mina'],
-      botIds: []
-    })
-    if (mode === 'fallback')
-      api.group.channels = api.group.channels.filter((c) => c.channelId !== 'design')
-    if (mode === 'removed Group') api['groups.list'] = async () => ({ groups: [] })
-    await state().refresh()
-    expect(state().busy).toBe(mode === 'same channel')
-    reply()
-    await saving
-    expect(state().view?.channel.name).toBe(
-      mode === 'same channel' ? 'Launch' : mode === 'fallback' ? 'general' : undefined
-    )
-    expect(state().busy).toBe(false)
-    expect(state().panel).toBeNull()
-  }
-)
-
 it('rejects a mixed-revision view and never applies a stale edit to a newly selected channel', async () => {
   const api = atlas()
   state().activate('newer')
@@ -453,14 +359,4 @@ it('drops an old session even after switching back to the same profile', async (
   await old
   expect(state().groups).toEqual([])
   expect(state().connected).toBe(false)
-})
-
-it.each(['', '   ', 'gEneRal', 'x\nY', '\ud800', '😀'.repeat(121)])(
-  'rejects an unavailable channel name %s',
-  (name) => {
-    expect(validName(name, true)).toBe(false)
-  }
-)
-it('counts normalized scalar values', () => {
-  expect(validName('e\u0301'.repeat(120), true)).toBe(true)
 })

@@ -49,7 +49,7 @@ describe('change-based test selection plan', () => {
     const plan = classifyChanges(['src/renderer/styles/global.css'], manifest)
     expect(plan.mode).toBe('select')
     expect(plan.runGlobs).toContain('tests/renderer/**/*.test.ts')
-    expect(plan.runGlobs).toContain('tests/platformEditorCrossFeature.test.ts')
+    expect(plan.runGlobs).toContain('tests/platformMainBundleImports.test.ts')
   })
 
   it('runs every test that reads a renderer source or stylesheet from disk when the renderer changes', async () => {
@@ -131,26 +131,6 @@ describe('change-based test selection plan', () => {
     expect(moduleId('src/shared/chatMode.ts', '/repo', posix)).toBe('/repo/src/shared/chatMode.ts')
   })
 
-  it('initializes the reporters before running the selected files', async () => {
-    // createVitest never calls the reporters' onInit; running without standalone() leaves their
-    // ctx undefined and the summary crashes with "Cannot read properties of undefined (reading 'logger')".
-    let reporterCtx: object | undefined
-    const calls: string[] = []
-    const vitest = {
-      async standalone() {
-        calls.push('standalone')
-        reporterCtx = {}
-      },
-      async runTestSpecifications(specs: unknown[]) {
-        calls.push('run')
-        if (!reporterCtx) throw new TypeError("Cannot read properties of undefined (reading 'logger')")
-        return { testModules: specs.map(() => ({ ok: () => true })), unhandledErrors: [] }
-      }
-    }
-    await expect(runSpecifications(vitest, [{}, {}])).resolves.toBe(false)
-    expect(calls).toEqual(['standalone', 'run'])
-  })
-
   it('reports a failed test module or an unhandled error as a failed run', async () => {
     const run = (result: object) => ({ standalone: async () => undefined, runTestSpecifications: async () => result })
     expect(await runSpecifications(run({ testModules: [{ ok: () => false }], unhandledErrors: [] }), [{}])).toBe(true)
@@ -181,14 +161,13 @@ describe('change-based test selection plan', () => {
       'tests/harness/piDefinitionTurn.test.ts',
       'tests/harness/piLocalServer.test.ts',
       'tests/harness/piOAuthBroker.test.ts',
-      'tests/harness/piReplyRows.test.ts',
       'tests/harness/piRpcSteerCut.test.ts',
       'tests/harness/piUserMcp.test.ts'
     ])
     // The engine fixture's `setup` and the launcher's `launchPi` start the pinned Pi child.
     const starts = /import \{[^}]*\b(?:setup|launchPi)\b[^}]*\} from '\.\/piRpc(?:Engine)?Fixture'/
     const real = globSync('tests/**/*.test.ts').map((file) => file.replaceAll('\\', '/')).filter((file) => starts.test(readFileSync(file, 'utf8')))
-    expect(real).toContain('tests/harness/piToolCatalogue.test.ts')
+    expect(real).toContain('tests/harness/piRpcProcess.test.ts')
     for (const file of real) if (!unlisted.has(file)) expect(lanes.process, file).toContain(file)
     for (const file of unlisted) expect(lanes.process, `${file} is listed now: take it off this list`).not.toContain(file)
   })

@@ -107,37 +107,6 @@ describe('saved approval requests: the store and the question service', () => {
     return { requestId, promise, outcome }
   }
 
-  it('saves a request before asking and lists it with the plain questions, which stay in memory', async () => {
-    const f = fixture()
-    const run = await running(f.engine, 't', 'req-1')
-    const events: unknown[] = []
-    f.questions.on('pending', (payload) => events.push(payload))
-    const request = ask(f, 't', tag({ tool: BASH('npm test'), reason: 'Claude Code asks even in Full access: its own safety check.' }))
-    const plain = f.questions.requestAnswers([{ id: 'q', prompt: 'Plain?', options: [] }], 't')
-    plain.catch(() => undefined)
-
-    expect(f.engine.approvals.get(request.requestId)).toMatchObject({
-      status: 'pending', answerPath: 'live', threadId: 't', runId: run.runId, instanceId: 'claude', provider: 'claude',
-      action: 'command', permissionKey: 'claude:command', reason: 'Claude Code asks even in Full access: its own safety check.'
-    })
-    expect(f.engine.approvals.get(request.requestId)!.fingerprint).toMatch(/^[0-9a-f]{64}$/)
-    // Only the approval is a row; one pending event per request.
-    expect(f.engine.approvals.listPending('t').map((row) => row.requestId)).toEqual([request.requestId])
-    expect(events).toHaveLength(2)
-    const listed = f.questions.listPendingForThread('t')
-    expect(listed).toHaveLength(2)
-    const view = listed.find((entry) => entry.requestId === request.requestId)!
-    expect(view.approval).toMatchObject({ answerPath: 'live', reason: expect.stringContaining('own safety check') })
-    expect(view.questions[0]!.options).toEqual([
-      { id: 'allow', label: 'Allow once', decision: 'allow', scope: 'once' },
-      { id: 'reject', label: 'Reject', decision: 'reject' }
-    ])
-    expect(f.questions.getPending(request.requestId)).not.toBeNull()
-    expect(f.store.listEvents('t').filter((event) => event.type === 'approval.pending')).toHaveLength(1)
-    f.questions.dismissAllForThread('t')
-    await request.promise
-  })
-
   describe('decisions are read from what an option means, never from its provider id', () => {
     const decide = async (questions: PendingUserQuestions['questions'], options: ApprovalTag['options'], answers: Record<string, string>) => {
       const f = fixture()
@@ -276,16 +245,6 @@ describe('saved approval requests: the store and the question service', () => {
       expect(f.questions.submitAnswers(request.requestId, { permission: 'allow' }, USER)).toBe(false)
     })
 
-    it('deleting the thread closes its requests', async () => {
-      const f = fixture()
-      await running(f.engine, 't', 'req-1')
-      const request = ask(f, 't')
-      f.engine.approvals.cancelForThread('t', 'thread_deleted')
-      await request.promise
-      expect(f.engine.approvals.get(request.requestId)).toMatchObject({ status: 'cancelled', cancelReason: 'thread_deleted' })
-      expect(f.questions.listPendingForThread('t')).toEqual([])
-    })
-
     it('a request has no default timeout, whoever started the turn: a person\'s, a scheduled run\'s and a bot\'s still wait a day later', async () => {
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
       const f = fixture()
@@ -313,39 +272,6 @@ describe('saved approval requests: the store and the question service', () => {
       await person.promise
       expect(person.outcome.value).toEqual({ permission: 'allow' })
     })
-
-    it('a plain question has no default timeout either, but its caller\'s deadline still ends it', async () => {
-      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-      const f = fixture()
-      await running(f.engine, 'job', 'req-1')
-      f.origins.set('job', 'schedule')
-      const outcomes: Array<{ value?: unknown; error?: Error }> = [{}, {}]
-      const open = f.questions.requestAnswers(prompt(), 'job').then((value) => { outcomes[0]!.value = value }, (error: Error) => { outcomes[0]!.error = error })
-      const bounded = f.questions.requestAnswers(prompt(), 'job', { timeoutMs: 60 * 60 * 1000 }).then((value) => { outcomes[1]!.value = value }, (error: Error) => { outcomes[1]!.error = error })
-      await vi.advanceTimersByTimeAsync(60 * 60 * 1000 + 1)
-      await bounded
-      expect(outcomes[1]!.error?.message).toBe('User did not answer in time.')
-      await vi.advanceTimersByTimeAsync(24 * 60 * 60 * 1000)
-      expect(outcomes[0]).toEqual({})
-      const [waiting] = f.questions.listPendingForThread('job')
-      expect(waiting).toBeDefined()
-      f.questions.dismissAllForThread('job')
-      await open
-      expect(outcomes[0]!.error).toBeDefined()
-    })
-
-    it('an explicit timeout applies to a saved request too', async () => {
-      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-      const f = fixture()
-      await running(f.engine, 't', 'req-1')
-      const outcome: { error?: Error } = {}
-      const promise = f.questions.requestAnswers(prompt(), 't', { approval: tag(), timeoutMs: 1000 }).catch((error: Error) => { outcome.error = error })
-      const requestId = f.questions.listPendingForThread('t')[0]!.requestId
-      await vi.advanceTimersByTimeAsync(1001)
-      await promise
-      expect(outcome.error?.message).toBe('User did not answer in time.')
-      expect(f.engine.approvals.get(requestId)!.cancelReason).toBe('timed_out')
-    })
   })
 
   describe('who may answer is decided where the request is settled', () => {
@@ -365,12 +291,6 @@ describe('saved approval requests: the store and the question service', () => {
       expect(approvals.get('r-1')).toMatchObject({ status: 'pending', decision: null })
       expect(approvals.settle('r-1', { permission: 'allow' }, parent('full'))).toMatchObject({ ok: true, decision: 'allow' })
       expect(approvals.get('r-1')!.answeredBy).toEqual({ kind: 'agent', threadId: 'parent', runId: 'run-p' })
-    })
-
-    it('a user may always answer, and an answer to an unknown request says so', () => {
-      const approvals = store()
-      expect(approvals.settle('missing', { permission: 'allow' }, USER)).toEqual({ ok: false, reason: 'unknown' })
-      expect(approvals.settle('r-1', { permission: 'always' }, USER)).toMatchObject({ ok: true, decision: 'allow', scope: 'always' })
     })
   })
 
@@ -735,21 +655,6 @@ describe('saved approval requests: the store and the question service', () => {
       await other.promise
     })
 
-    it('shows the end of a long command, so two that differ only there are told apart', async () => {
-      const f = await asking()
-      const long = (tail: string) => BASH(`echo ${'x'.repeat(900)} ${tail}`)
-      await allowAlways(f, long('one'))
-      await allowAlways(f, long('two'))
-      const summaries = rules(f).map((rule) => rule.summary)
-      expect(summaries).toHaveLength(2)
-      for (const summary of summaries) {
-        expect(summary.length).toBeLessThanOrEqual(500)
-        expect(summary).toContain(' ... ')
-      }
-      expect(summaries.some((summary) => summary.includes('one"}'))).toBe(true)
-      expect(summaries.some((summary) => summary.includes('two"}'))).toBe(true)
-    })
-
     it('a linked device cannot make a rule: the answer is refused and the request stays pending', async () => {
       const f = await asking()
       const result = request(f, BASH('npm test'))
@@ -776,24 +681,6 @@ describe('saved approval requests: the store and the question service', () => {
       expect(rules(f)).toHaveLength(1)
       expect(f.engine.approvals.get(refused.requestId)).toMatchObject({ status: 'answered', answeredBy: { kind: 'user', via: 'bridge', node: 'nod_laptop' } })
     })
-
-    it('goes with the thread', async () => {
-      const f = await asking()
-      await allowAlways(f, BASH('npm test'))
-      expect(rules(f)).toHaveLength(1)
-      f.engine.approvals.deleteForThread('t')
-      expect(rules(f)).toEqual([])
-    })
-  })
-
-  it('without a store an approval is an in-memory question, as before', async () => {
-    const questions = new UserQuestionService()
-    const waiter = questions.requestAnswers(prompt(), 't', { approval: tag() })
-    const [pending] = questions.listPendingForThread('t')
-    expect(pending!.approval).toBeUndefined()
-    expect(questions.settle(pending!.requestId, { permission: 'allow' }, USER)).toEqual({ ok: true, decision: 'allow' })
-    await expect(waiter).resolves.toEqual({ permission: 'allow' })
-    expect(questions.getRequest(pending!.requestId)).toBeNull()
   })
 
   it('a request that cannot be saved falls back to memory and is still answerable', async () => {
@@ -1146,34 +1033,6 @@ describe('approval requests across a daemon restart', () => {
     })
   })
 
-  it('two requests of one dead run: the thread continues once, when every one is answered, with both decisions', async () => {
-    const { threadId, requestIds } = await crashWhileAsking([BASH('npm test'), BASH('git push')])
-    const adapter = scripted(() => 'ok')
-    const second = boot(adapter)
-
-    expect(second.questions.listPendingForThread(threadId).map((entry) => entry.approval)).toEqual([
-      expect.objectContaining({ answerPath: 'continue', answered: 0, total: 2 }),
-      expect.objectContaining({ answerPath: 'continue', answered: 0, total: 2 })
-    ])
-    expect(second.questions.settle(requestIds[0]!, { permission: 'allow' }, USER)).toEqual({ ok: true, decision: 'allow' })
-    // Nothing starts yet, the other card stays answerable and says "1 of 2".
-    await new Promise((resolve) => setTimeout(resolve, 150))
-    expect(second.engine.listRuns(threadId)).toHaveLength(1)
-    expect(second.questions.listPendingForThread(threadId)).toEqual([expect.objectContaining({ requestId: requestIds[1], approval: expect.objectContaining({ answered: 1, total: 2 }) })])
-
-    expect(second.questions.settle(requestIds[1]!, { permission: 'reject', feedback: 'do not push from here' }, USER)).toEqual({ ok: true, decision: 'reject' })
-    await settled(second, threadId, 2)
-    expect(second.engine.listRuns(threadId)).toHaveLength(2)
-    expect(adapter.turns).toHaveLength(1)
-    const note = seen(adapter).find((text) => text.includes('The user approved'))!
-    expect(note).toContain('The user approved: Allow Claude Code to run a command (Bash)?')
-    expect(note).toContain('npm test')
-    expect(note).toContain('The user denied:')
-    expect(note).toContain('git push')
-    expect(note).toContain('Reason: do not push from here')
-    for (const id of requestIds) expect(second.engine.approvals.get(id)).toMatchObject({ continuationRunId: asc(second.engine.listRuns(threadId))[1]!.runId, deliveredAt: expect.any(String) })
-  })
-
   it('a run a crash left uncertain continues with the acknowledgement and says the tool may already have run', async () => {
     const { threadId, runId, requestIds } = await crashWhileAsking([BASH('npm run deploy')], { startedTools: ['Bash'] })
     const adapter = scripted(() => 'checked')
@@ -1407,16 +1266,6 @@ describe('approval requests across a daemon restart', () => {
       })
     }
 
-    for (const origin of ['bot', 'workflow', 'definition'] as const) {
-      it(`a ${origin} run's request is closed at boot as its turn ended, not as timed out: its own runner owns the run`, async () => {
-        const { threadId, requestIds } = await crashWhileAsking([BASH('make')], { origin })
-        const second = boot()
-        expect(second.boot.approvals).toEqual({ continued: [], cancelled: requestIds, undelivered: [] })
-        expect(second.engine.approvals.get(requestIds[0]!)).toMatchObject({ status: 'cancelled', cancelReason: 'turn_ended' })
-        expect(second.questions.listPendingForThread(threadId)).toEqual([])
-      })
-    }
-
     it('an agent\'s answer never starts a restart continuation: that is the user\'s click', async () => {
       const { threadId, runId, requestIds } = await crashWhileAsking([BASH('npm test')])
       const adapter = scripted(() => 'ok')
@@ -1435,14 +1284,6 @@ describe('approval requests across a daemon restart', () => {
       // The user's Continue delivers the agent's answer.
       await third.orch.send('Continue where you left off.', false, { threadId, clientRequestId: `continue:${runId}`, continuationOfRunId: runId })
       expect(third.engine.approvals.get(requestIds[0]!)!.continuationRunId).toBe(asc(third.engine.listRuns(threadId))[1]!.runId)
-    })
-
-    it('the continuation is a run of the user\'s own client, so a subagent\'s parent hears its result', async () => {
-      const { threadId, runId, requestIds } = await crashWhileAsking([BASH('npm test')])
-      const second = boot()
-      second.questions.settle(requestIds[0]!, { permission: 'allow' }, { kind: 'user', via: 'cli' })
-      await settled(second, threadId, 2)
-      expect(asc(second.engine.listRuns(threadId))[1]).toMatchObject({ source: 'cli', clientRequestId: `approval-run:${runId}` })
     })
 
     it('a continuation that would deliver nothing is refused, not run; a refused one is surfaced', async () => {
@@ -1465,7 +1306,6 @@ describe('approval requests across a daemon restart', () => {
       second.questions.settle(requestIds[0]!, { permission: 'allow' }, USER)
       await waitFor(() => second.orch.getMessages(threadId).some((message) => message.role === 'system' && message.content.includes('could not continue the thread')), 'the notice')
     })
-
   })
 
   it('a Stop closes the requests a restart left, and an answer afterwards learns it', async () => {

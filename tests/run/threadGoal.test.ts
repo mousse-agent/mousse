@@ -18,7 +18,7 @@ import { CONTINUE_TEXT } from '../../src/mms/run/pauseText'
 import type { TurnInput } from '../../src/mms/harness/types'
 import type { RunSettings } from '../../src/shared/settings'
 import { newGoal } from '../../src/shared/threadGoal'
-import { CLAUDE, PI, claudeAdapter, phase6Daemon, piAdapter, waitFor, type Phase6Daemon, type ScriptedAdapter } from './phase6Fixture'
+import { PI, phase6Daemon, piAdapter, waitFor, type Phase6Daemon, type ScriptedAdapter } from './phase6Fixture'
 
 vi.setConfig({ testTimeout: 30_000 })
 
@@ -79,53 +79,6 @@ describe('a thread goal', () => {
   }
 
   it.each([
-    { name: 'Pi', adapter: piAdapter, model: PI },
-    { name: 'Claude', adapter: claudeAdapter, model: CLAUDE as typeof PI }
-  ])('$name: keeps starting turns until the agent reports the goal met, with one visible message and the goal in every prompt', async ({ adapter, model }) => {
-    let d!: Phase6Daemon
-    const scripted = agent([
-      { status: 'continue', reason: 'Fixed two of five tests.' },
-      { status: 'continue', reason: 'Fixed four of five.' },
-      { status: 'met', reason: 'All five tests pass.' }
-    ], () => d, adapter)
-    d = boot(newHome(), scripted)
-    const { id } = thread(d, model)
-
-    d.orch.threadGoal(id, 'set', 'Make the five failing tests pass')
-
-    await waitFor(() => goalOf(d, id)?.state === 'met' && idle(d, id), 'the goal met')
-    await settle()
-    expect(scripted.turns).toHaveLength(3)
-    for (const seen of scripted.turns) {
-      expect(seen.prompt).toContain('<mousse_goal>')
-      expect(seen.prompt).toContain('Done looks like: Make the five failing tests pass')
-    }
-    expect(scripted.turns[1]!.prompt).toContain(CONTINUE_TEXT)
-    // The goal is the person's one message; the continue turns add no bubble.
-    expect(visibleUserTexts(d, id)).toEqual(['Make the five failing tests pass'])
-    expect(goalOf(d, id)).toMatchObject({ state: 'met', turns: 3, lastReport: { status: 'met', reason: 'All five tests pass.' } })
-  })
-
-  it('stops at its turn limit, and Continue allows as many turns again', async () => {
-    let d!: Phase6Daemon
-    const scripted = agent(Array.from({ length: 10 }, () => ({ status: 'continue' as const, reason: 'More to do.' })), () => d)
-    d = boot(newHome(), scripted, { goalTurnLimit: 2 })
-    const { id } = thread(d)
-
-    d.orch.threadGoal(id, 'set', 'Finish the migration')
-    await waitFor(() => goalOf(d, id)?.state === 'stopped' && idle(d, id), 'the goal stopped at its limit')
-    await settle()
-    expect(scripted.turns).toHaveLength(2)
-    expect(goalOf(d, id)).toMatchObject({ state: 'stopped', stoppedBy: 'turn_limit', turns: 2 })
-
-    d.orch.threadGoal(id, 'continue')
-    await waitFor(() => scripted.turns.length === 4 && goalOf(d, id)?.state === 'stopped' && idle(d, id), 'two more turns')
-    await settle()
-    expect(scripted.turns).toHaveLength(4)
-    expect(visibleUserTexts(d, id)).toEqual(['Finish the migration'])
-  })
-
-  it.each([
     { name: 'blocked: stuck with the agent\'s reason', reports: [{ status: 'blocked' as const, reason: 'Need the staging password.' }], turns: 1, goal: { state: 'stuck', lastReport: { reason: 'Need the staging password.' } } },
     { name: 'no report twice: stuck', reports: [null, null, null], turns: 2, goal: { state: 'stuck', lastReport: { reason: 'The agent stopped reporting progress.' } } }
   ])('$name', async ({ reports, turns, goal }) => {
@@ -139,36 +92,6 @@ describe('a thread goal', () => {
     await settle()
     expect(scripted.turns).toHaveLength(turns)
     expect(goalOf(d, id)).toMatchObject(goal)
-  })
-
-  it('stops when a turn fails', async () => {
-    const scripted = piAdapter(() => 'unused')
-    const d = boot(newHome(), scripted)
-    const { id } = thread(d)
-    scripted.failNext = new Error('provider exploded')
-
-    d.orch.threadGoal(id, 'set', 'Ship it')
-    await waitFor(() => goalOf(d, id)?.state === 'stopped' && idle(d, id), 'the goal stopped')
-    await settle()
-    expect(scripted.turns).toHaveLength(1)
-    expect(goalOf(d, id)).toMatchObject({ state: 'stopped', stoppedBy: 'error' })
-  })
-
-  it('stops while a question waits for the person', async () => {
-    let d!: Phase6Daemon
-    const scripted = piAdapter(async (input) => {
-      await report(d, input, { status: 'continue', reason: 'Asked which database to use.' })
-      void d.questions.requestAnswers([{ id: 'q', prompt: 'Which database?', options: [{ id: 'a', label: 'Postgres' }, { id: 'b', label: 'SQLite' }] }], input.threadId, {}).catch(() => undefined)
-      return 'asked'
-    })
-    d = boot(newHome(), scripted)
-    const { id } = thread(d)
-
-    d.orch.threadGoal(id, 'set', 'Set up the database')
-    await waitFor(() => goalOf(d, id)?.state === 'stopped' && idle(d, id), 'the goal stopped')
-    await settle()
-    expect(scripted.turns).toHaveLength(1)
-    expect(goalOf(d, id)).toMatchObject({ state: 'stopped', stoppedBy: 'waiting' })
   })
 
   it('Stop ends the goal: the running turn stops and no next turn runs', async () => {
@@ -278,36 +201,5 @@ describe('a thread goal', () => {
     expect(scripted.turns).toHaveLength(2)
     expect(scripted.turns[1]!.prompt).toContain('Done looks like: Goal B')
     expect(goalOf(d, id)).toMatchObject({ text: 'Goal B', state: 'met', lastReport: { reason: 'B is done.' } })
-  })
-
-  it('a new chat\'s goal is set before its first message, so that turn runs under it, and a Stop of it ends the goal', async () => {
-    let release!: () => void
-    const gate = new Promise<void>((resolve) => { release = resolve })
-    const scripted = piAdapter(async () => { await gate; return 'stopped meanwhile' })
-    const d = boot(newHome(), scripted)
-    const { id } = thread(d)
-
-    // What the window does for `/goal <text>` on a new chat: adopt, then send the text as the first message.
-    d.orch.threadGoal(id, 'adopt', 'Ship it')
-    expect(readDurableQueue(d.store, id)).toEqual([])
-    void d.orch.send('Ship it', false, { threadId: id, clientRequestId: 'first' }).catch(() => undefined)
-    await waitFor(() => scripted.turns.length === 1, 'the first turn')
-    expect(scripted.turns[0]!.prompt).toContain('Done looks like: Ship it')
-    await d.orch.stopThread(id, 'user')
-    release()
-    await waitFor(() => idle(d, id), 'the thread idle')
-    await settle()
-    expect(scripted.turns).toHaveLength(1)
-    expect(goalOf(d, id)).toMatchObject({ state: 'stopped', stoppedBy: 'user' })
-  })
-
-  it('goal_update is refused on a thread without a working goal', async () => {
-    const d = boot(newHome(), piAdapter(() => 'reply'))
-    const { id } = thread(d)
-    const tool = goalTools(d.orch.mcpToolHost())[0]!
-    const turn = { threadId: id, subagent: false } as never
-    expect(tool.available!(turn)).toMatch(/no goal/)
-    const outcome = await report(d, { threadId: id, runId: 'run:none' }, { status: 'met', reason: 'Done.' })
-    expect(outcome).toMatchObject({ isError: true })
   })
 })

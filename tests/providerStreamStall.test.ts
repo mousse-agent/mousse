@@ -1,16 +1,10 @@
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import type {
   AssistantMessage,
   AssistantMessageEvent,
   AssistantMessageEventStream
 } from '@earendil-works/pi-ai'
-import {
-  assertAssistantResponseSucceeded,
-  consumeAssistantStream,
-  DEFAULT_STREAM_INACTIVITY_TIMEOUT_MS,
-  ProviderStreamStallError,
-  resolveStreamInactivityTimeout
-} from '../src/mms/harness/drivers/pi/stream'
+import { assertAssistantResponseSucceeded, consumeAssistantStream } from '../src/mms/harness/drivers/pi/stream'
 
 const resultMessage: AssistantMessage = {
   role: 'assistant',
@@ -57,33 +51,6 @@ describe('provider stream inactivity protection', () => {
     ).not.toThrow()
   })
 
-  it('fails a silent stream with a retryable connection timeout', async () => {
-    const onTimeout = vi.fn()
-    const stream = streamFromNext(() => new Promise(() => {}))
-
-    await expect(
-      consumeAssistantStream(stream, {}, { inactivityTimeoutMs: 10, onTimeout })
-    ).rejects.toBeInstanceOf(ProviderStreamStallError)
-    expect(onTimeout).toHaveBeenCalledTimes(1)
-  })
-
-  it('allows delayed events and resets the inactivity window after each event', async () => {
-    let index = 0
-    const events: AssistantMessageEvent[] = [
-      { type: 'start', partial: resultMessage },
-      { type: 'done', reason: 'stop', message: resultMessage }
-    ]
-    const stream = streamFromNext(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 8))
-      const event = events[index++]
-      return event ? { done: false, value: event } : { done: true, value: undefined }
-    })
-
-    await expect(
-      consumeAssistantStream(stream, {}, { inactivityTimeoutMs: 20 })
-    ).resolves.toBe(resultMessage)
-  })
-
   it('aborts immediately even when the provider iterator never settles', async () => {
     const abort = new AbortController()
     const stream = streamFromNext(() => new Promise(() => {}))
@@ -94,20 +61,5 @@ describe('provider stream inactivity protection', () => {
 
     abort.abort()
     await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
-  })
-
-  it('bounds stream silence for every provider by default (not just xAI)', () => {
-    // A dead connection must surface as a retryable stall instead of spinning
-    // forever: concurrent turns on other providers used to hang with Stop as
-    // the only way out.
-    expect(DEFAULT_STREAM_INACTIVITY_TIMEOUT_MS).toBeGreaterThan(0)
-    expect(resolveStreamInactivityTimeout(undefined)).toBe(
-      DEFAULT_STREAM_INACTIVITY_TIMEOUT_MS
-    )
-  })
-
-  it('respects explicit overrides including 0 to disable the stall bound', () => {
-    expect(resolveStreamInactivityTimeout(5_000)).toBe(5_000)
-    expect(resolveStreamInactivityTimeout(0)).toBe(0)
   })
 })

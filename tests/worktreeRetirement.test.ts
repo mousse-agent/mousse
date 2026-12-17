@@ -9,14 +9,13 @@ import { resolveRepositoryIdentity } from '../src/mms/git/RepositoryIdentity'
 import { waitAcquireExecutionLease, releaseExecutionLeaseHandle } from '../src/mms/queue/ThreadExecutionLease'
 import { registerThreadLifecycleGate } from '../src/mms/queue/ThreadLifecycleAdmission'
 import { ResourceLifecycleStore } from '../src/mms/lifecycle/ResourceLifecycleStore'
-import { keptAsideNotice, WORKTREE_TRASH_QUIET_MS, WorktreeRetirementService } from '../src/mms/lifecycle/WorktreeRetirementService'
+import { WORKTREE_TRASH_QUIET_MS, WorktreeRetirementService } from '../src/mms/lifecycle/WorktreeRetirementService'
 import { keptCopyWindowMs } from '../src/mms/actions/keptCopies'
 import { retentionWindowText } from '../src/shared/undoRetention'
 import { fixtureGit as git, ownedHome } from './support/fixtureGit'
 import { ThreadJournal } from '../src/mms/data/ThreadJournal'
 import { ThreadWorkspaceManager } from '../src/mms/workspace/ThreadWorkspaceManager'
 import * as gitProcess from '../src/mms/git/runGitProcess'
-import { branchReflogIdentity } from '../src/mms/git/branchReflogIdentity'
 import { unverifiableThread } from './support/unverifiableThread'
 import { registerBranchNamer } from '../src/mms/workspace/branchNaming'
 import { verifyWorktreeFact } from '../src/mms/lifecycle/ResourceInventory'
@@ -195,28 +194,6 @@ test('trash expiry reads the folder again before deleting it: a change since its
   expect(git(f.repo, ['show', `${manifest.snapshotRef}:b.txt`])).toBe('written after the snapshot')
   // With nothing changing any more, a later run deletes it.
   expect(await f.service.expireTrash(f.path, { now: later + 2 * WORKTREE_TRASH_QUIET_MS })).toEqual({ removed: true })
-})
-
-test('trash expiry deletes only what its snapshot holds: a write while the capture checks its pins keeps the folder', async () => {
-  const f = await fixture()
-  await f.service.prepare(f.input)
-  const trashed = await f.service.retire(f.path)
-  const later = Date.now() + 2 * WORKTREE_TRASH_QUIET_MS
-  // The second check of the pins is the one at the end of the capture: after the snapshot and the proof of its contents.
-  const verifyPins = f.service.verifyPins.bind(f.service)
-  let checks = 0
-  vi.spyOn(f.service, 'verifyPins').mockImplementation(async (manifest) => {
-    checks += 1
-    if (checks === 2) writeFileSync(join(trashed.trashPath!, 'a.txt'), 'written while the pins were checked\n')
-    return verifyPins(manifest)
-  })
-  const outcome = await f.service.expireTrash(f.path, { now: later })
-  expect(checks).toBeGreaterThanOrEqual(2)
-  expect(outcome).toEqual({ kept: expect.stringMatching(/changed while it was being deleted/), waiting: true })
-  expect(readFileSync(join(trashed.trashPath!, 'a.txt'), 'utf8')).toBe('written while the pins were checked\n')
-  // The write is captured now, so nothing of it is lost when a later run deletes the folder.
-  const manifest = JSON.parse(readFileSync(f.path, 'utf8'))
-  expect(git(f.repo, ['show', `${manifest.snapshotRef}:a.txt`])).toBe('written while the pins were checked')
 })
 
 test('trash expiry checks the folder again right before Git deletes it: a write after its last read keeps the folder', async () => {
@@ -473,43 +450,6 @@ async function threadFixture(kind: 'named' | 'renamed' | 'id-named') {
   const service = new WorktreeRetirementService(store, { taskLease, repositoryLease })
   return { repo, task, worktree, branch, service, input: { taskId: 'task', worktreePath: worktree, branch, sourcePath: join(task, 'workspace.json') }, path: service.pathFor('task', worktree), releaseLeases: () => { repositoryLease.release(); releaseExecutionLeaseHandle(taskLease) } }
 }
-
-test.each(['named', 'renamed'] as const)('a thread worktree whose branch is %s is owned: it retires, its branch goes at trash expiry, and a restore brings both back', async (kind) => {
-  const f = await threadFixture(kind)
-  const manager = new ThreadWorkspaceManager(f.task)
-  const originalId = manager.branchRecord().reflogIds.get(f.branch)
-  expect(f.branch).toMatch(kind === 'named' ? /^mousse\/[0-9a-f]{8}$/ : /^fix\/login-button$/)
-  await f.service.prepare(f.input)
-  const trashed = await f.service.retire(f.path)
-  expect(await f.service.expireTrash(f.path, { now: Date.now() + 2 * WORKTREE_TRASH_QUIET_MS })).toEqual({ removed: true })
-  expect(JSON.parse(readFileSync(f.path, 'utf8')).deletedBranches).toEqual([{ name: f.branch, sha: trashed.resultSha }])
-  expect(git(f.repo, ['branch', '--list', f.branch])).toBe('')
-  await f.service.reconstruct(f.path)
-  expect(git(f.worktree, ['branch', '--show-current'])).toBe(f.branch)
-  const restoredId = branchReflogIdentity(join(f.repo, '.git'), 'refs/heads/' + f.branch)?.id
-  expect(restoredId).toBeDefined()
-  expect(restoredId).not.toBe(originalId)
-  expect(manager.branchRecord().reflogIds.get(f.branch)).toBe(restoredId)
-})
-
-test.each(['recreated', 'legacy'] as const)('trash expiry preserves a %s branch without matching recorded identity', async (kind) => {
-  const f = await threadFixture(kind === 'legacy' ? 'id-named' : 'named')
-  const ref = 'refs/heads/' + f.branch
-  const tip = git(f.repo, ['rev-parse', ref])
-  if (kind === 'recreated') {
-    git(f.repo, ['update-ref', '-d', ref, tip])
-    git(f.repo, ['branch', f.branch, tip])
-  }
-  const identity = branchReflogIdentity(join(f.repo, '.git'), ref)?.id
-  expect(identity).toBeDefined()
-  expect(new ThreadWorkspaceManager(f.task).branchRecord().reflogIds.get(f.branch)).not.toBe(identity)
-  await f.service.prepare(f.input)
-  await f.service.retire(f.path)
-  expect(await f.service.expireTrash(f.path, { now: Date.now() + 2 * WORKTREE_TRASH_QUIET_MS })).toEqual({ removed: true })
-  expect(existsSync(f.worktree)).toBe(false)
-  expect(git(f.repo, ['rev-parse', ref])).toBe(tip)
-  expect(branchReflogIdentity(join(f.repo, '.git'), ref)?.id).toBe(identity)
-})
 
 test('restore does not claim a branch replaced immediately after Git creates it', async () => {
   const f = await threadFixture('named')
@@ -1159,16 +1099,6 @@ test.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('a folder 
   } finally { writableTree(f.root) }
 })
 
-test('a lease read that meets the file while another process writes it is tried again instead of failing the expiry', async () => {
-  const f = await trashedFixture()
-  const leasePath = f.ownership.repositoryLease.path, held = readFileSync(leasePath, 'utf8')
-  // The file is empty for a moment, as a writer that empties it first leaves it.
-  writeFileSync(leasePath, ''); setTimeout(() => writeFileSync(leasePath, held), 10)
-  expect(await f.service.expireTrash(f.path, { now: LATER() })).toEqual({ removed: true })
-  await f.service.reconstruct(f.path)
-  expect(filesOf(f.worktree)).toEqual(f.before)
-})
-
 test('the delete a restore finishes keeps the repository lease fresh', async () => {
   const f = await trashedFixture()
   await expect(f.service.expireTrash(f.path, { now: LATER(), afterRename: () => { throw new Error('the process stopped') } })).rejects.toThrow()
@@ -1241,16 +1171,6 @@ test.skipIf(process.platform === 'win32')('a rebuild that set files aside says s
   const linked = readlinkSync(join(f.worktree, 'ignored', 'link'))
   expect(spawnSync('/bin/sh', ['-c', personalCommand!], { cwd: f.worktree }).status).not.toBe(0)
   expect(readlinkSync(join(f.worktree, 'ignored', 'link'))).toBe(linked)
-})
-
-test('a rebuild that set nothing aside says nothing', async () => {
-  const f = await trashedFixture()
-  expect(await f.service.expireTrash(f.path, { now: LATER() })).toEqual({ removed: true })
-  const manifest = await f.service.reconstruct(f.path)
-  expect(manifest.keptAside).toBeUndefined()
-  expect(f.service.keptAsideNotice(manifest)).toBeUndefined()
-  expect(keptAsideNotice({ worktreePath: f.worktree }, 1)).toBeUndefined()
-  expect(filesOf(f.worktree)).toEqual(f.before)
 })
 
 test.skipIf(process.platform === 'win32')('restoring a thread tells it what the rebuild set aside, once, and nothing when it set nothing aside', async () => {

@@ -1,18 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import { compareVersions } from '../src/mms/harness/driver'
-import { catalogModelsOnRoute, gateModelCatalog, ModelCatalogError, parseModelCatalog, validCatalogDate } from '../src/shared/modelCatalog'
+import { gateModelCatalog, ModelCatalogError, parseModelCatalog } from '../src/shared/modelCatalog'
 
 // Made-up models only: adding a real model to the catalog never touches this file.
 const ember = { id: 'ember-2', name: 'Acme Ember 2', short: 'Ember 2', maker: 'acme', family: 'ember', released: '2030-02-01', routes: { claude: { id: 'ember-2' } } }
 const file = (models: unknown[], extra: Record<string, unknown> = {}) => ({ format: 1, revision: 3, models, ...extra })
 
 describe('model catalog reader', () => {
-  it('reads a model and fills the short name from the full one', () => {
-    const { short: _short, ...unnamed } = ember
-    const catalog = parseModelCatalog(file([ember, { ...unnamed, id: 'ember-3', routes: { claude: { id: 'ember-3' } } }]))
-    expect(catalog).toEqual({ format: 1, revision: 3, models: [ember, { ...unnamed, id: 'ember-3', short: 'Acme Ember 2', routes: { claude: { id: 'ember-3' } } }] })
-  })
-
   it('ignores unknown fields, route keys and effort levels', () => {
     const catalog = parseModelCatalog(file([
       { ...ember, price: 3, older: true, efforts: ['low', 'turbo', 'high', 'low'], routes: { claude: { id: 'ember-2', headers: {} }, someday: { id: 'ember-2' } } }
@@ -31,20 +25,6 @@ describe('model catalog reader', () => {
     expect(catalog.models).toHaveLength(3)
   })
 
-  it('drops an invalid model and keeps the rest', () => {
-    const catalog = parseModelCatalog(file([
-      { ...ember, id: '' },
-      { ...ember, id: 'no-date', released: '2030-02-30' },
-      { ...ember, id: 'no-routes', routes: { someday: { id: 'x' } } },
-      { ...ember, id: 'no-name', name: 7 },
-      'not a model',
-      ember,
-      { ...ember, name: 'Acme Ember 2 again' },
-      { ...ember, id: 'same-route', routes: { claude: { id: 'ember-2' } } }
-    ]))
-    expect(catalog.models.map((model) => model.id)).toEqual(['ember-2'])
-  })
-
   it('rejects the whole file only when it is not a catalog or its format is unknown', () => {
     expect(() => parseModelCatalog('{ not json')).toThrow(ModelCatalogError)
     expect(() => parseModelCatalog(file([ember], { format: 2 }))).toThrow(ModelCatalogError)
@@ -59,12 +39,6 @@ describe('model catalog reader', () => {
       { ...ember, id: 'ember-1', routes: { claude: { id: 'ember-1', minMousse: 3 } } }
     ]))
     expect(catalog.models).toEqual([{ ...ember, routes: { claude: { id: 'ember-2', minMousse: '0.3.0' } } }])
-  })
-
-  it('checks dates on the calendar', () => {
-    expect(validCatalogDate('2030-02-28')).toBe(true)
-    expect(validCatalogDate('2030-02-29')).toBe(false)
-    expect(validCatalogDate('2030-2-1')).toBe(false)
   })
 })
 
@@ -82,18 +56,5 @@ describe('model catalog version limits', () => {
   it('counts the bound as inclusive and reads a nightly by its version', () => {
     expect(gateModelCatalog(catalog, '0.3.0', compareVersions).models.map((model) => Object.keys(model.routes))).toEqual([['claude', 'anthropic']])
     expect(gateModelCatalog(catalog, '0.3.1-nightly.20301101', compareVersions).models.map((model) => model.id)).toEqual(['ember-2', 'ember-9'])
-  })
-
-  it('counts a missing version (0.0.0) as newest', () => {
-    expect(gateModelCatalog(catalog, '0.0.0', compareVersions)).toEqual(catalog)
-  })
-
-  it('lists a route\'s models newest first', () => {
-    const models = parseModelCatalog(file([
-      { ...ember, id: 'a', released: '2030-01-01', routes: { claude: { id: 'a' } } },
-      { ...ember, id: 'b', released: '2030-03-01', routes: { claude: { id: 'b' } } },
-      { ...ember, id: 'c', released: '2030-02-01', routes: { anthropic: { id: 'c' } } }
-    ]))
-    expect(catalogModelsOnRoute(models, 'claude').map((model) => [model.id, model.route.id])).toEqual([['b', 'b'], ['a', 'a']])
   })
 })

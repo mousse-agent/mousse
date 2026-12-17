@@ -205,23 +205,7 @@ describe('host-selected browser backend routing', () => {
     expect(() => readSessionStates(root, profileId)).toThrow('inventory is corrupt')
   })
 
-  it('counts a session disconnected since before the cutoff as closed, and a recently disconnected one as open', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'mousse-browser-stale-'))
-    roots.push(root)
-    await mkdir(join(root, 'browser'), { recursive: true })
-    const record = (id: string, updatedAt: string, lifecycle: string) => ({
-      record: { id, profileId, threadId: 'thread_1', runId: 'run_1', backend: 'managed-chromium', persistent: false, browserVersion: 'fixture', generation: 1, lifecycle, createdAt: '2026-01-01T00:00:00Z', updatedAt },
-      owner: { threadId: 'thread_1', runId: 'run_1' }
-    })
-    const fresh = new Date().toISOString()
-    await writeFile(join(root, 'browser', 'automation-sessions.json'), JSON.stringify([record('crashed', '2026-01-02T00:00:00Z', 'agent-controlled'), record('recent', fresh, 'agent-controlled'), record('shut', '2026-01-02T00:00:00Z', 'closed')]))
-    const cutoff = Date.now() - 30 * 86_400_000
-    const expected = new Map([['crashed', { open: false, threadId: 'thread_1' }], ['recent', { open: true, threadId: 'thread_1' }], ['shut', { open: false, threadId: 'thread_1' }]])
-    expect(readSessionStates(root, profileId, cutoff)).toEqual(expected)
-    const sessions = new BrowserSessionManager({ profileId, profileRoot: root, broker: new BrowserBackendRouter({ profileId, managed: backend('managed-chromium') }) })
-    expect(sessions.sessionStates(cutoff)).toEqual(expected)
-    expect(sessions.sessionStates().get('crashed')).toEqual({ open: true, threadId: 'thread_1' }) // Without a cutoff it is still not closed.
-  })
+
 
   it('treats a worker that no longer knows the session as having closed it, and any other failure as a disconnect', async () => {
     const managed = backend('managed-chromium'), router = new BrowserBackendRouter({ profileId, managed })

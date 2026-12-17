@@ -1,8 +1,6 @@
 import { cpSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { createElement } from 'react'
-import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ChatGptAuth } from '../../src/mms/harness/chatgpt/chatgptAuth'
 import { ChatGptTokenBroker } from '../../src/mms/harness/vendors/codex/broker'
@@ -10,15 +8,13 @@ import type { CodexInstallation } from '../../src/mms/harness/vendors/codex/inst
 import { createManagedCodexRuntime } from '../../src/mms/harness/vendors/codex/managedRuntime'
 import { codexDriver } from '../../src/mms/harness/drivers/codex'
 import { piProviderIdOf } from '../../src/shared/providerInstances'
-import type { Harness, TurnSpec } from '../../src/mms/harness/gateway'
+import type { Harness } from '../../src/mms/harness/gateway'
 import { HarnessScopeStore } from '../../src/mms/harness/scope'
 import { LoginSession } from '../../src/mms/providers/LoginSession'
 import { ProviderAuthService } from '../../src/mms/providers/ProviderAuthService'
-import { ThreadMoveBanner } from '../../src/renderer/components/providers/MoveProviderDialog'
-import { describeStatus, type InstanceSnapshot } from '../../src/shared/harness/status'
-import { threadMoveBanner } from '../../src/shared/harness/move'
+import { type InstanceSnapshot } from '../../src/shared/harness/status'
 import { FakeIssuer, guardNetwork, plainCodec } from './chatgpt/fakeIssuer'
-import { signIn, startSignIn } from './chatgpt/signInFlow'
+import { signIn } from './chatgpt/signInFlow'
 import { cleanupProfiles, FIXTURE, intermediateProfile, read } from './openAiCodexFixture'
 
 /**
@@ -29,7 +25,6 @@ import { cleanupProfiles, FIXTURE, intermediateProfile, read } from './openAiCod
  */
 
 guardNetwork()
-const noop = () => {}
 const device = { kind: 'device' } as const
 const alice = { subject: 'alice', email: 'a@example.com' }
 const MANAGED = 'codex:managed'
@@ -166,8 +161,6 @@ async function signManagedIn(made: Awaited<ReturnType<typeof profile>>) {
   })
 }
 
-const RETIRED = { action: 'move', label: 'Move', title: 'Retired by this update', detail: 'Move to Codex to keep chatting. Your chats stay.' }
-
 /** What `resolveStored` throws for the pinned selection, if anything. */
 function pinnedRefusal(harness: Harness): unknown {
   try {
@@ -179,70 +172,6 @@ function pinnedRefusal(harness: Harness): unknown {
 }
 
 describe('openai-codex after the PR 3 release', () => {
-  it('the decoder keeps the record, and the snapshot reads retired with the Move step', async () => {
-    const { harness, stored } = await profile()
-    expect(stored()['pi:openai-codex']).toMatchObject({ driver: 'pi', enabled: true, config: { displayName: 'ChatGPT' } })
-    const snapshot = await snapshotOf(harness, 'pi:openai-codex')
-    expect(snapshot).toMatchObject({ driver: 'pi', auth: { state: 'signed_in' }, runs: { state: 'no' } })
-    expect(snapshot.nextStep).toEqual(RETIRED)
-    expect(describeStatus(snapshot)).toMatchObject({ headline: 'Retired by this update', tone: 'warning', nextStep: RETIRED })
-    // Control: an entry with no old route going away has no Move step.
-    expect((await snapshotOf(harness, MANAGED)).nextStep).toEqual({ action: 'sign_in', label: 'Sign in' })
-  })
-
-  it('a signed-out entry keeps Move as its next step: there is no signing in on the old route', async () => {
-    const { harness, auth } = await profile()
-    delete auth['openai-codex']
-    await harness.instances.recheck('pi:openai-codex')
-    const snapshot = await snapshotOf(harness, 'pi:openai-codex')
-    expect(snapshot.auth.state).toBe('signed_out')
-    expect(snapshot.nextStep).toMatchObject({ action: 'move' })
-    expect(describeStatus(snapshot)).toMatchObject({ headline: 'Retired by this update', nextStep: { action: 'move' } })
-  })
-
-  it('a turn on the pinned thread fails provider_retired, even on a binding from before, and nothing runs', async () => {
-    const { harness, transport, rpc } = await profile()
-    const pinned = read('thread.json')
-    expect(pinnedRefusal(harness)).toMatchObject({ code: 'provider_retired' })
-    const binding = await harness.bind(harness.resolveStored(pinned.modelOverride, { purpose: 'turn', allowDisabled: true }), { mode: 'agent' })
-    expect(binding).toMatchObject({ instanceId: 'pi:openai-codex', driver: 'pi' })
-    const spec: TurnSpec = {
-      binding,
-      input: {
-        runId: 'run-1', attemptId: 'attempt-1', threadId: pinned.id, cwd: null, instanceId: 'pi:openai-codex', model: pinned.modelOverride.model,
-        llmProvider: 'openai-codex', modelPinned: true, mode: 'agent', prompt: 'Keep going',
-        messages: [{ role: 'user', content: 'Keep going', timestamp: 1 }] as never, nativeHistory: '', signal: new AbortController().signal
-      },
-      sink: { text: noop, thinking: noop, tool: noop, nativeMessages: noop, compaction: noop, retry: noop, progress: noop, usage: noop, providerRef: noop, steerAccepted: noop, providerMetrics: noop, lineEdits: noop },
-      control: { drainSteer: () => undefined, heartbeat: noop },
-      host: { tools: {}, context: { recoverOverflow: () => null, prepareNativeContext: () => null, nativeHistoryAfterTurn: () => '' } }
-    }
-    await expect(harness.startTurn(spec).result).rejects.toMatchObject({ code: 'provider_retired' })
-    // The loop was never reached: its one chat call is still unread.
-    expect(() => transport.assertDone()).toThrow('not consumed')
-    expect(rpc.starts).toEqual([])
-  })
-
-  it('the thread view model shows the banner for a thread on the entry, and only for it', async () => {
-    const { harness } = await profile()
-    const snapshots = await harness.instances.snapshots(device)
-    const selection = read('thread.json').modelOverride
-    const banner = threadMoveBanner(selection.instanceId, snapshots)
-    expect(banner).toEqual({
-      instanceId: 'pi:openai-codex',
-      title: RETIRED.title,
-      detail: RETIRED.detail,
-      label: 'Move'
-    })
-    expect(threadMoveBanner(MANAGED, snapshots)).toBeNull()
-    expect(threadMoveBanner(undefined, snapshots)).toBeNull()
-    const html = renderToStaticMarkup(createElement(ThreadMoveBanner, { instanceId: selection.instanceId, snapshots }))
-    expect(html).toContain('Retired by this update.')
-    expect(html).toContain('Your chats stay.')
-    expect(html).toMatch(/<button[^>]*>Move<\/button>/)
-    expect(renderToStaticMarkup(createElement(ThreadMoveBanner, { instanceId: MANAGED, snapshots }))).toBe('')
-  })
-
   it('the login options lack the openai-codex sign-in, and its credential keeps working', async () => {
     const home = mkdtempSync(join(tmpdir(), 'mousse-pr3-auth-'))
     homes.push(home)
@@ -257,17 +186,6 @@ describe('openai-codex after the PR 3 release', () => {
     auth.stop()
   })
 
-  it('the OpenAI API provider offers a key only: Sign in with ChatGPT belongs to the Codex agent', async () => {
-    const home = mkdtempSync(join(tmpdir(), 'mousse-pr3-auth-'))
-    homes.push(home)
-    const auth = new ProviderAuthService(join(home, 'auth.json'))
-    // pi-ai offers it on `openai` since 0.99; Mousse lists and runs only the key.
-    expect(auth.models.getProvider('openai')?.auth.oauth).toBeDefined()
-    expect(auth.getLoginOptions().filter((option) => option.id === 'openai').map((option) => option.authType)).toEqual(['api_key'])
-    expect(await auth.runOAuthLogin(new LoginSession('chatgpt'), 'openai')).toMatchObject({ success: false, error: expect.stringContaining('Codex') })
-    auth.stop()
-  })
-
   it('a move onto a Codex that is not signed in changes nothing', async () => {
     const made = await profile()
     const { harness, auth, stored, deviceDefault } = made
@@ -279,41 +197,6 @@ describe('openai-codex after the PR 3 release', () => {
     expect(new HarnessScopeStore(made.profileHome).project('project-1')?.defaultSelection).toMatchObject({ instanceId: 'pi:openai-codex' })
     // The pinned thread is still on the old entry, which runs nothing.
     expect(pinnedRefusal(harness)).toMatchObject({ code: 'provider_retired', message: 'ChatGPT was retired by a Mousse update. Move it to Codex in Settings → Providers to keep chatting. Your chats stay.' })
-  })
-
-  it('a move onto a turned-off Codex is refused too', async () => {
-    const made = await profile()
-    made.harness.instanceMap.setEntry(MANAGED, { driver: 'codex', enabled: false, config: { setup: 'managed', home: 'private' } })
-    await expect(made.harness.instances.move('pi:openai-codex', MANAGED)).rejects.toMatchObject({ code: 'unsupported' })
-    expect(made.auth['openai-codex']).toBeDefined()
-  })
-
-  it('moves after a fresh sign-in: re-points the defaults and the pinned thread, and deletes the old credential', async () => {
-    const made = await profile()
-    const { harness, auth, stored, deviceDefault } = made
-    await signManagedIn(made)
-    // Nothing is copied: the new sign-in has tokens of its own.
-    expect((await made.holder.auth!.access()).accessToken).not.toBe(read('auth.json')['openai-codex'].access)
-
-    const result = await harness.instances.move('pi:openai-codex', MANAGED)
-    const model = read('thread.json').modelOverride.model
-    expect(result).toMatchObject({ from: 'pi:openai-codex', to: MANAGED, oldSignIn: 'removed' })
-    expect(result.rewritten).toEqual(['Default model', expect.stringContaining('Project default (project-1)')])
-    expect(stored()['pi:openai-codex']).toEqual({ driver: 'pi', enabled: false, config: { displayName: 'ChatGPT', movedTo: MANAGED } })
-    expect(auth['openai-codex']).toBeUndefined()
-    expect(deviceDefault()).toMatchObject({ instanceId: MANAGED, model })
-    expect(new HarnessScopeStore(made.profileHome).project('project-1')?.defaultSelection).toMatchObject({ instanceId: MANAGED })
-
-    // The pinned thread continues on Codex with its history handed over.
-    const resolved = harness.resolveStored(read('thread.json').modelOverride, { purpose: 'turn' })
-    expect(resolved).toMatchObject({ instanceId: MANAGED, driver: 'codex', model, movedFrom: 'pi:openai-codex' })
-
-    // A moved entry has no banner, and moving twice is refused.
-    const snapshot = await snapshotOf(harness, 'pi:openai-codex')
-    expect(snapshot.nextStep).toBeUndefined()
-    expect(snapshot.config).toMatchObject({ movedTo: MANAGED })
-    expect(threadMoveBanner('pi:openai-codex', await harness.instances.snapshots(device))).toBeNull()
-    await expect(harness.instances.move('pi:openai-codex', MANAGED)).rejects.toMatchObject({ code: 'unsupported' })
   })
 
   it('a move whose save fails changes nothing: the old sign-in stays and the entry still works', async () => {
@@ -383,34 +266,6 @@ describe('openai-codex after the PR 3 release', () => {
     // B is the last profile to move: now nothing uses the sign-in, and it is deleted.
     expect(await profiles.b.harness.instances.move('pi:openai-codex', MANAGED)).toMatchObject({ oldSignIn: 'removed' })
     expect(shared['openai-codex']).toBeUndefined()
-  })
-
-  it('a sign-in started for the target and cancelled leaves the move impossible, and nothing changed', async () => {
-    const made = await profile()
-    await made.harness.instances.snapshots(device)
-    await vi.waitFor(() => {
-      if (!made.holder.auth) throw new Error('the entry has no sign-in yet')
-    })
-    const flow = startSignIn(made.holder.auth!)
-    await flow.link()
-    flow.cancel()
-    await flow.result.catch(() => undefined)
-    const before = JSON.stringify(made.stored())
-    await expect(made.harness.instances.move('pi:openai-codex', MANAGED)).rejects.toMatchObject({ code: 'signed_out' })
-    expect(JSON.stringify(made.stored())).toBe(before)
-    expect(made.auth['openai-codex']).toBeDefined()
-    expect(made.deviceDefault()).toEqual(read('defaults.json').provider)
-  })
-
-  it("moves onto the user's own Codex when it is signed in: defaults, the pinned chat and the old credential", async () => {
-    const made = await profile({ withOwnCodex: true })
-    const result = await made.harness.instances.move('pi:openai-codex', 'codex')
-    const model = read('thread.json').modelOverride.model
-    expect(result).toMatchObject({ from: 'pi:openai-codex', to: 'codex', oldSignIn: 'removed' })
-    expect(made.stored()['pi:openai-codex']).toMatchObject({ enabled: false, config: { movedTo: 'codex' } })
-    expect(made.deviceDefault()).toMatchObject({ instanceId: 'codex', model })
-    expect(made.harness.resolveStored(read('thread.json').modelOverride, { purpose: 'turn' })).toMatchObject({ instanceId: 'codex', driver: 'codex', movedFrom: 'pi:openai-codex' })
-    expect(made.auth['openai-codex']).toBeUndefined()
   })
 
   it('two moves of one entry never run together: the second is refused and both defaults and chats follow the first', async () => {

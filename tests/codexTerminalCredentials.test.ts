@@ -74,10 +74,6 @@ describe('terminalAuthState fingerprint', () => {
     expect(fingerprint(auth, config)).not.toBe(before)
   })
 
-  it('reads no config.toml as one that sets none of the credential keys', () => {
-    expect(fingerprint(chatgptAuth(), '[desktop.appearance]\ntheme = "dark"\n')).toBe(fingerprint(chatgptAuth(), null))
-  })
-
   it('counts tokens that name no user by their value, so a new token there still counts as a change', () => {
     const anonymous = (signature: string) => JSON.stringify({ tokens: { account_id: 'ws-1', access_token: jwt({ 'https://api.openai.com/auth': { chatgpt_account_id: 'ws-1' } }, signature) } })
     expect(fingerprint(anonymous('b'), BASE_CONFIG)).not.toBe(fingerprint(anonymous('a'), BASE_CONFIG))

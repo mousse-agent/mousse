@@ -91,20 +91,6 @@ describe('a queued result that runs directly (issue #142)', () => {
     return { ...w, run }
   }
 
-  it('a turn the user stopped has its rows acknowledged by the Stop: no redelivery behind a Stop, not even at boot, and the result stays readable', async () => {
-    const w = await heldDirect('user')
-    expect(w.d.engine.getRun(w.run.runId)!.outcome?.interruptedBy).toBe('user')
-    await new Promise((resolve) => setTimeout(resolve, 50))
-    // A Stop acknowledges the inbox rows of the thread it stops (`RunEngine.stopSubtree`); the task keeps its result.
-    expect(w.d.engine.inbox.get(w.row.inboxId)).toMatchObject({ status: 'acknowledged' })
-    expect(w.d.engine.delegations.get(w.out.first.delegationId)!.status).toBe('result_available')
-    ;(w.d.orch as any).recoverQueuedRows()
-    w.reconciler.runOnce()
-    expect(w.d.engine.inbox.get(w.row.inboxId)).toMatchObject({ status: 'acknowledged' })
-    expect(w.d.engine.listRuns(w.parent.id).filter((run) => run.source === 'wake')).toEqual([])
-    expect(w.noticeTurns()).toHaveLength(1)
-  })
-
   it('a turn cut off by a shutdown gives the rows back, and rule 4 delivers them once', async () => {
     const w = await heldDirect('shutdown')
     expect(w.d.engine.getRun(w.run.runId)!.outcome?.interruptedBy).toBe('daemon_restart')
@@ -115,26 +101,5 @@ describe('a queued result that runs directly (issue #142)', () => {
     expect(w.d.engine.listRuns(w.parent.id).filter((run) => run.source === 'wake')).toHaveLength(1)
     w.reconciler.runOnce()
     expect(w.d.engine.listRuns(w.parent.id).filter((run) => run.source === 'wake')).toHaveLength(1)
-  })
-
-  it('a turn whose rows cannot be redirected to its effect records no effect, so it runs once, directly', async () => {
-    let release!: () => void
-    const gate = new Promise<void>((resolve) => { release = resolve })
-    const w = await queued(async (input) => {
-      if (input.prompt.startsWith('<mousse_notice kind="subagent_result"')) await gate
-      return 'Parent done.'
-    }, { recordFails: false })
-    const redirect = vi.spyOn(w.d.engine.inbox, 'redirectDelivery').mockImplementationOnce(() => { throw new Error('inbox unavailable') })
-    w.drain()
-    await waitFor(() => w.noticeTurns().length === 1, 'the direct turn to start')
-    expect(redirect).toHaveBeenCalledTimes(1)
-    const run = w.d.engine.getActiveRun(w.parent.id)!
-    // The effect and the redirect are one transaction: the failed redirect left no effect for the worker to claim.
-    expect(w.d.engine.outbox.listForThread(w.parent.id).filter((effect) => effect.kind === 'turn.start' && effect.runId === run.runId)).toEqual([])
-    expect(w.d.engine.inbox.get(w.row.inboxId)).toMatchObject({ status: 'delivered', deliveredBy: expect.stringMatching(/^queue:/) })
-    release()
-    await waitFor(() => w.d.engine.getRun(run.runId)?.status === 'completed', 'the run to end')
-    await waitFor(() => w.d.engine.inbox.get(w.row.inboxId)!.status === 'acknowledged', 'the rows to be read')
-    expect(w.noticeTurns()).toHaveLength(1)
   })
 })

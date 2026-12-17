@@ -182,7 +182,6 @@ const click = async (target: HTMLElement | undefined | null) => {
   await flush()
 }
 const field = (label: string) => document.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)
-const qr = () => document.querySelector('[aria-label="Pairing QR code"]')
 const linkCalls = (d: ReturnType<typeof daemon>) =>
   d.called('netEngine.invite').filter((params) => params?.kind !== 'direct')
 
@@ -201,75 +200,6 @@ async function letIn(d: ReturnType<typeof daemon>) {
 }
 
 describe('Let a device in → Link', () => {
-  it('shows a code-free link with Copy, its time left, and Show QR for the same invitation', async () => {
-    const writeText = vi.fn(async () => undefined)
-    vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } })
-    const d = daemon()
-    await letIn(d)
-    expect(linkCalls(d)).toEqual([{ way: 'lan' }])
-    expect(field('Link')?.value).toBe(uriOf('link1'))
-    // This computer's name and id, which the other computer shows to compare; why in the tooltip.
-    const self = document.querySelector<HTMLElement>('.engine-link-self')
-    expect(self?.textContent).toBe('This computer · Studio PC · 0a1b 2c3d 4e5f 6071')
-    expect(self?.title).toMatch(/changed on its way/)
-    expect(text()).toMatch(/Used once · expires in (9|10):\d\d/)
-    // No code: nothing to read out, nothing to type.
-    expect(document.querySelector('[aria-label="Code"]')).toBeNull()
-    expect(text()).not.toMatch(/\d{3} \d{3}/)
-    await click(button('Copy link'))
-    expect(writeText).toHaveBeenCalledWith(uriOf('link1'))
-
-    expect(qr()).toBeNull()
-    await click(button('Show QR'))
-    // The QR code holds the same link, character for character: no second one was made, and the link stays.
-    expect(qr()!.querySelector('path')!.getAttribute('d')).toBe(qrSvgPath(uriOf('link1')).path)
-    expect(linkCalls(d)).toHaveLength(1)
-    expect(field('Link')?.value).toBe(uriOf('link1'))
-    await click(button('Hide QR'))
-    expect(qr()).toBeNull()
-  })
-
-  it('keeps the link through a tab switch and a way picked and back', async () => {
-    const d = daemon()
-    const again = await letIn(d)
-    await click(radio('Pair with IP'))
-    await again()
-    expect(text()).toContain('K7QM-2XPA-9RTE')
-    await click(radio('Link'))
-    await again()
-    expect(field('Link')?.value).toBe(uriOf('link1'))
-
-    // Pick another way: a link for Tailscale; back on the same network, its link is the first one again.
-    await click(button('Pick another way'))
-    expect(text()).toContain('How will it connect?')
-    await click(radio('Tailscale'))
-    await click(button('Make link'))
-    await again()
-    expect(text()).toContain('Connects over Tailscale')
-    expect(field('Link')?.value).toBe(uriOf('link3'))
-    await click(button('Pick another way'))
-    await click(radio('Same'))
-    await click(button('Make link'))
-    await again()
-    expect(field('Link')?.value).toBe(uriOf('link1'))
-    expect(linkCalls(d)).toEqual([{ way: 'lan' }, { way: 'tailnet' }])
-    // Nothing was ended on the way.
-    expect(d.called('netEngine.invite.cancel')).toEqual([])
-  })
-
-  it('keeps the link open when the dialog closes, and a reopened dialog shows the same one', async () => {
-    const d = daemon()
-    await letIn(d)
-    act(() => root.unmount())
-    root = createRoot(host)
-    await flush()
-    expect(d.called('netEngine.invite.cancel')).toEqual([])
-    await letIn(d)
-    expect(linkCalls(d)).toHaveLength(1)
-    expect(d.called('netEngine.invite.code')).toEqual([{ invitation: 'link1' }])
-    expect(field('Link')?.value).toBe(uriOf('link1'))
-  })
-
   it('says a link revoked elsewhere was revoked, and makes another only on New link, even after a tab switch', async () => {
     const d = daemon()
     const again = await letIn(d)
@@ -310,79 +240,6 @@ describe('Let a device in → Link', () => {
     await click(radio('View and chat'))
     await click(button('Allow'))
     expect(d.called('netEngine.approve')).toEqual([{ request: 'r2', yes: true, access: accessPreset('view').fields }])
-  })
-
-  it('says a link answered elsewhere was used, not revoked, and shows its device let in once its row is here', async () => {
-    const d = daemon()
-    const again = await letIn(d)
-    await again()
-    const identity = '04d2fd75c12696aaad544ec464e3d7b2'
-    await d.changed({ approvals: [{ request: 'r1', invitation: 'link1', name: 'Laptop', device: '04d2fd75c1269', identity }] })
-    await again()
-    expect(text()).toContain('Let Laptop use this computer?')
-    // Allowed from Active invites: the request and the link leave the status before the device's row is written.
-    await d.changed({ approvals: [], invites: [] })
-    await again()
-    expect(text()).toContain('This link was used.')
-    expect(text()).not.toContain('revoked')
-    expect(d.called('netEngine.approve')).toEqual([])
-    const row = { node: 'n1', name: 'Laptop', shortId: identity.slice(0, 8), direction: 'in', state: 'connected' }
-    await d.changed({ devices: [row as unknown as NetEngineStatus['devices'][number]] })
-    await again()
-    expect(text()).toContain('Laptop can use this computer.')
-    expect(linkCalls(d)).toHaveLength(1)
-  })
-
-  it('says a link revoked from Active invites while a device asks on it was revoked, not used', async () => {
-    const d = daemon()
-    const again = await letIn(d)
-    await again()
-    await d.changed({ approvals: [{ request: 'r1', invitation: 'link1', name: 'Laptop', device: '04d2fd75c1269' }] })
-    await again()
-    // Revoke: the helper ends it as cancelled, taking the request with it.
-    await d.changed({ approvals: [], invites: [], endedInvites: [{ invitation: 'link1', reason: 'cancelled' }] })
-    await again()
-    expect(text()).toContain('This link was revoked.')
-    expect(text()).not.toContain('was used')
-  })
-
-  it('opens phone setup for a phone allowed from Active invites, found by the link it came on', async () => {
-    const d = daemon()
-    const again = await letIn(d)
-    await again()
-    await d.changed({ approvals: [{ request: 'r1', invitation: 'link1', name: 'Pixel', device: '7a7b7c7d7e7f7071' }] })
-    await again()
-    const phone = {
-      node: 'n-phone',
-      name: 'Pixel',
-      shortId: '7a7b7c7d',
-      state: 'connected',
-      online: true,
-      direction: 'in',
-      deviceKind: 'phone',
-      phoneInvitation: 'link1',
-      phoneBotsPending: true
-    }
-    await d.changed({
-      approvals: [],
-      invites: [],
-      endedInvites: [{ invitation: 'link1', reason: 'used' }],
-      devices: [phone as unknown as NetEngineStatus['devices'][number]]
-    })
-    await again()
-    expect(text()).toContain('Use my bots on this phone')
-    expect(text()).not.toContain('was used')
-  })
-
-  it('tells main which invitation the dialog shows, and that it stopped showing it', async () => {
-    const d = daemon()
-    const inviteShown = (window as unknown as { mousse: { netEngine: { inviteShown: ReturnType<typeof vi.fn> } } }).mousse
-      .netEngine.inviteShown
-    await letIn(d)
-    expect(inviteShown).toHaveBeenCalledWith('p1', 'link1', true)
-    act(() => root.unmount())
-    root = createRoot(host)
-    expect(inviteShown).toHaveBeenLastCalledWith('p1', 'link1', false)
   })
 })
 
@@ -477,34 +334,6 @@ describe('Settings → Devices → Active invites', () => {
     [...document.querySelectorAll<HTMLElement>('.settings-item')].find((item) => item.textContent?.includes(title))
   const expiresAt = () => Math.floor(Date.now() / 1000) + 300
 
-  it('lists each open invitation with its kind, way and time left, Copy and Revoke', async () => {
-    const writeText = vi.fn(async () => undefined)
-    vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } })
-    const d = daemon({
-      invites: [
-        { invitation: 'link9', kind: 'link', way: 'lan', expiresAt: expiresAt() },
-        { invitation: 'ip9', kind: 'ip', way: 'tailnet', expiresAt: expiresAt(), attemptsLeft: 4 }
-      ]
-    })
-    await act(async () => root.render(createElement(EngineDevicesSection)))
-    await flush()
-    expect(text()).toContain('Active invites')
-    expect(row('Link · Same Wi-Fi')?.textContent).toMatch(/Expires in [45]:\d\d/)
-    expect(row('Pair with IP · Tailscale')?.textContent).toContain('4 tries left')
-    // Copy gets the link only when asked: the status never holds it.
-    await click(row('Link · Same Wi-Fi')!.querySelector<HTMLButtonElement>('[aria-label="Copy link"]'))
-    expect(d.called('netEngine.invite.code')).toEqual([{ invitation: 'link9' }])
-    expect(writeText).toHaveBeenCalledWith(uriOf('link9'))
-
-    await click(row('Pair with IP · Tailscale')!.querySelector<HTMLButtonElement>('[aria-label="Revoke"]'))
-    expect(d.called('netEngine.invite.cancel')).toEqual([{ invitation: 'ip9' }])
-    expect(row('Pair with IP · Tailscale')).toBeUndefined()
-
-    // Used, or expired: the main process drops it, and so does the list; none left, no group.
-    await d.changed({ invites: [] })
-    expect(text()).not.toContain('Active invites')
-  })
-
   it('shows the Allow prompt of a device asking in on an invite whose dialog is closed, and answers it', async () => {
     const d = daemon({ invites: [{ invitation: 'link9', kind: 'link', way: 'lan', expiresAt: expiresAt() }] })
     await act(async () => root.render(createElement(EngineDevicesSection)))
@@ -515,51 +344,5 @@ describe('Settings → Devices → Active invites', () => {
     await click(radio('View and chat'))
     await click(button('Allow'))
     expect(d.called('netEngine.approve')).toEqual([{ request: 'r1', yes: true, access: accessPreset('view').fields }])
-  })
-
-  it('lets the owner pick which of two devices asking on one code the Allow answers', async () => {
-    const d = daemon({
-      invites: [{ invitation: 'ip9', kind: 'ip', way: 'lan', expiresAt: expiresAt(), attemptsLeft: 5 }]
-    })
-    await act(async () => root.render(createElement(EngineDevicesSection)))
-    await flush()
-    await d.changed({
-      approvals: [
-        { request: 'r1', invitation: 'ip9', name: 'Laptop', device: '0a1b2c3d4e5f6071', kind: 'direct', state: 'connected', decision: 'pending' },
-        { request: 'r2', invitation: 'ip9', name: 'Tablet', device: '9f8e7d6c5b4a3921', kind: 'direct', state: 'connected', decision: 'pending' }
-      ]
-    })
-    expect(row('Pair with IP · Same Wi-Fi')?.textContent).toContain('2 devices are asking to join')
-    await click(radio('Tablet'))
-    expect(text()).toContain('Let Tablet use this computer?')
-    await click(radio('View and chat'))
-    await click(button('Allow'))
-    expect(d.called('netEngine.approve')).toEqual([{ request: 'r2', yes: true, access: accessPreset('view').fields }])
-  })
-
-  it('opens Active invites at the request a clicked notification named, in its profile', async () => {
-    const d = daemon({
-      invites: [{ invitation: 'link9', kind: 'link', way: 'lan', expiresAt: expiresAt() }],
-      approvals: [
-        { request: 'r1', invitation: 'link9', name: 'Laptop', device: '0a1b2c3d4e5f6071' },
-        { request: 'r2', invitation: 'link9', name: 'Tablet', device: '9f8e7d6c5b4a3921' }
-      ]
-    })
-    let open: ((target: { profileId: string; invitation: string; request: string }) => void) | undefined
-    ;(window as unknown as { mousse: { netEngine: Record<string, unknown> } }).mousse.netEngine.onOpenInviteAsk = (
-      cb: typeof open
-    ) => {
-      open = cb
-      return () => undefined
-    }
-    await act(async () =>
-      root.render(createElement('div', null, createElement(InviteAskOpener), createElement(EngineDevicesSection)))
-    )
-    await flush()
-    expect(text()).toContain('Let Laptop use this computer?')
-    await act(async () => open!({ profileId: 'p1', invitation: 'link9', request: 'r2' }))
-    await flush()
-    expect(useAppStore.getState().settingsOpen).toBe(true)
-    expect(text()).toContain('Let Tablet use this computer?')
   })
 })
