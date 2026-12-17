@@ -3,6 +3,7 @@ import { createStore } from 'zustand/vanilla'
 import { isGroupMessageText } from '../../shared/groups'
 import type {
   GroupCalls,
+  GroupCapabilities,
   GroupCreationAdapter,
   GroupMethod,
   GroupSend,
@@ -14,8 +15,9 @@ import type {
 } from '../../shared/groups'
 import { useGroupsStore, type GroupView } from './groupsStore'
 import { hostedCreation } from './hostedGroupCreation'
+import { CHAT_JOIN_METHODS, chatGroupJoin } from './chatGroupJoin'
 
-type Calls = GroupCalls & HostedGroupCalls
+type Calls = GroupCalls & HostedGroupCalls & { 'groups.capabilities': [Record<string, never>, GroupCapabilities] }
 
 type Attempt = { input: GroupSend; busy: boolean }
 // Each profile attachment owns its own store. Display names and revisions can change.
@@ -164,15 +166,23 @@ function conversation(
   }
 }
 export type ProfileChat = ReturnType<typeof conversation>
+/** The Group edits a chat Group client can advertise. Rename, removal, retention, posting and mute it cannot (yet). */
+export const CHAT_EDIT_METHODS = [
+  'groups.channels.create',
+  'groups.channels.update',
+  'groups.permissions'
+] as const satisfies readonly (keyof GroupsAdapter & GroupMethod)[]
+export type ChatEdit = (typeof CHAT_EDIT_METHODS)[number]
 export type ChatPort = Pick<
   GroupsAdapter,
   'online' | 'subscribe' | 'groups.list' | 'groups.info' | 'groups.channels.info'
-> & {
-  chat: ProfileChat
-  creation?: GroupCreationAdapter
-  join?: never
-  'groups.invite'?: never
-}
+> &
+  Partial<Pick<GroupsAdapter, ChatEdit | 'groups.invite' | 'join'>> & {
+    chat: ProfileChat
+    creation?: GroupCreationAdapter
+    // Only what the client advertised in its hello (Rule 7). The rest stays absent.
+    edits: ReadonlySet<ChatEdit>
+  }
 
 // One attachment per window binding. Discovery is lazy, and a failed probe
 // leaves local Chats (and older services without these calls) alone.
@@ -185,7 +195,7 @@ export function profileGroups(profile: string) {
   let notify: (() => void) | undefined
   let first: GroupCalls['groups.list'][1] | undefined
   const current = () => live && state().profile === profile
-  async function call<M extends GroupMethod | HostedGroupMethod>(
+  async function call<M extends keyof Calls>(
     method: M,
     input: Calls[M][0]
   ): Promise<Calls[M][1]> {
@@ -222,7 +232,21 @@ export function profileGroups(profile: string) {
       return cached ?? call('groups.list', input)
     },
     'groups.info': (input) => call('groups.info', input),
-    'groups.channels.info': (input) => call('groups.channels.info', input)
+    'groups.channels.info': (input) => call('groups.channels.info', input),
+    edits: new Set()
+  }
+  // Offer exactly what the client advertised. An older client or service (no `groups.capabilities`) offers none.
+  function attachCapabilities(capabilities: readonly string[]) {
+    const has = (method: string) => capabilities.includes(method)
+    const edits = new Set<ChatEdit>(CHAT_EDIT_METHODS.filter(has))
+    port.edits = edits
+    for (const method of CHAT_EDIT_METHODS)
+      if (edits.has(method)) port[method] = ((input: never) => call(method, input)) as never
+      else delete port[method]
+    if (has('groups.invite')) port['groups.invite'] = (input) => call('groups.invite', input)
+    else delete port['groups.invite']
+    port.join = CHAT_JOIN_METHODS.every(has) ? chatGroupJoin(`chat:${profile}`, call) : undefined
+    if (!port.join) delete port.join
   }
   async function discover() {
     requested = true
@@ -236,6 +260,9 @@ export function profileGroups(profile: string) {
       const hosted = await call('groups.hosted.state', {}).catch(() => undefined)
       if (token !== generation || !current() || state().connected) return
       attachCreation(hosted)
+      const advertised = await call('groups.capabilities', {}).catch(() => undefined)
+      if (token !== generation || !current() || state().connected) return
+      attachCapabilities(Array.isArray(advertised?.capabilities) ? advertised.capabilities : [])
       first = page
       await state().connect(profile, port)
     } catch {
