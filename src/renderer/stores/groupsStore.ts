@@ -61,6 +61,7 @@ export function orderedChannels(group: GroupSummary) {
 
 const denied = () => Object.assign(new Error(), { code: 'access_denied' })
 const stale = () => Object.assign(new Error(), { code: 'stale_revision' })
+const PARTIAL_GROUPS = 'Some Groups could not be loaded. Try again.'
 const codeOf = (error: unknown) => (error as { code?: string } | null)?.code
 
 function uniqueIds(ids: string[]) {
@@ -343,6 +344,7 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
   }
   // Receipt verification collects a private snapshot. Only regular refreshes
   // own the listing marker used to coordinate pending settings writes.
+  let partialList = false
   async function collectGroups(
     port: GroupsAdapter | ChatPort,
     current: () => boolean,
@@ -351,12 +353,15 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
     const rows: GroupSummary[] = []
     let cursor: string | undefined
     const seen = new Set<string>()
+    partialList = false
     do {
       if (listToken !== undefined) listing = listToken
       const page = await port['groups.list'](cursor ? { cursor } : {})
       if (!current()) return
       if (listToken !== undefined) listing = undefined
       rows.push(...page.groups)
+      // Only hosted Groups came back: the local chat client did not answer.
+      if (page.chatUnavailable) partialList = true
       cursor = page.next
       if (cursor && seen.has(cursor)) throw stale()
       if (cursor) seen.add(cursor)
@@ -400,6 +405,8 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
         groups = rows
         get().chat?.reconcile(groups)
         set({ groups, invitationOps: retainedInvitations(groups) })
+        if (partialList) set({ error: PARTIAL_GROUPS })
+        else if (get().error === PARTIAL_GROUPS) set({ error: null })
       } catch (error) {
         if (token !== read) return
         const code = codeOf(error)

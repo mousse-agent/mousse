@@ -42,6 +42,16 @@ function findClient(): string | undefined {
   return join(root, 'native', 'spaces-client', 'target', 'package', binary)
 }
 
+/** Whether this app ships the chat Group client. Nothing is started to find out. */
+export function groupClientInstalled(): boolean {
+  try {
+    const path = findClient()
+    return !!path && installed(path)
+  } catch {
+    return false
+  }
+}
+
 // Provisioning owns the directory and its contents. MMS never reads the keys.
 export function spawnGroupClient(home: string): GroupChild | undefined {
   const path = findClient()
