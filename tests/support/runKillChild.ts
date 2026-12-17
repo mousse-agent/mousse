@@ -23,8 +23,10 @@
  * - `approval`: the provider waits for a saved approval;
  * - `question`: the provider waits for an answer to a question.
  *
- * `restart <home>`: a new daemon recovers as the profile does (`recoverRunEngineOnBoot`, a reconciler pass, the
- * startup queue drain), waits until the thread is idle, and writes what it finds to `result.json`.
+ * `restart <home> <scenario>`: a new daemon recovers as the profile does (`recoverRunEngineOnBoot`, a reconciler pass,
+ * the startup queue drain), waits until the thread is idle, and writes what it finds to `result.json`. In `approval`,
+ * the saved approval outlives the restart and `next` waits behind it (a message never answers a card): what the thread
+ * holds a moment after the restart is written as `held`, then the person allows the request on its card.
  *
  * Every prompt a provider receives is appended to `prompts.log`, prefixed with the mode it ran in.
  */
@@ -266,6 +268,14 @@ async function restart(): Promise<void> {
   d.questions.markInterruptedByDaemonRestart()
   const repairs = new Reconciler({ store: d.engine.store, outbox: d.engine.outbox, tools: d.engine.tools }).runOnce()
   d.orch.scheduleStartupQueueRecovery()
+  let held: { queue: number; sent: string[]; pending: number } | null = null
+  if (scenario === 'approval') {
+    await new Promise((resolve) => setTimeout(resolve, 500))
+    const pending = d.questions.listPendingForThread(id)
+    const sent = readFileSync(marker('prompts.log'), 'utf-8').trim().split('\n').filter((line) => line.startsWith('restart:'))
+    held = { queue: readDurableQueue(d.store, id).length, sent, pending: pending.length }
+    for (const request of pending) d.questions.settle(request.requestId, { permission: 'allow' }, { kind: 'user', via: 'gui' })
+  }
   const idle = (): boolean =>
     readDurableQueue(d.store, id).length === 0 && d.engine.getActiveRun(id) === null && !d.orch.isActiveTurnRunning(id) &&
     !d.engine.store.listQueuedRuns(id).some((run) => d.engine.outbox.listForRun(run.runId).some((effect) => effect.kind === 'turn.start' && (effect.status === 'pending' || effect.status === 'running')))
@@ -277,6 +287,7 @@ async function restart(): Promise<void> {
   const visible = (message: ChatMessage): boolean => !message.hidden
   writeFileSync(marker('result.json'), JSON.stringify({
     timedOut,
+    held,
     transcript: d.store.loadThreadData(id).messages.filter(visible).map((message) => `${message.role}:${message.content}`),
     live: d.orch.getMessages(id).filter(visible).map((message) => `${message.role}:${message.content}`),
     runs: d.engine.listRuns(id).map((run) => ({ clientRequestId: run.clientRequestId, status: run.status, interruptedBy: run.outcome?.interruptedBy ?? null })),

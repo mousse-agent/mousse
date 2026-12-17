@@ -55,6 +55,10 @@ describe('a person watches and uses an in-app tab from elsewhere', () => {
     expect(evidence.attachedAfterUnpainted).toBe(true)
     // The agent waits while the person holds the tab.
     expect(evidence.agentWhileHeld).toBe('human_controlled')
+    // The person's reload from their view reloads the tab and leaves the window around it (and every other tab) alone.
+    expect(evidence.personReload).toBe(true)
+    expect(evidence.guestMarkAfterPersonReload).toBe('reloaded')
+    expect(evidence.hostMarkAfterPersonReload).toBe('kept')
     if (process.env.MOUSSE_LIVE_WINDOW) {
       expect(evidence.inputResults).toEqual([true, true, true])
       expect(evidence.typed).toBe('Bo')
