@@ -321,6 +321,8 @@ interface GroupsState {
     send(view: GroupView, request: InviteRequest): Promise<InviteResult>
   } | null
   creation: CreationSession | null
+  /** This member's devices in the open Group, when its client offers them (D4). */
+  devices: ChatPort['groups.devices'] | null
   pendingCreation: { request: GroupCreateRequest; host?: string } | null
   openReceipt(
     groupId: string,
@@ -358,6 +360,7 @@ const initial = {
   requests: new Map<string, JoinRequests>(),
   approvals: false,
   invitations: null,
+  devices: null,
   creation: null,
   pendingCreation: null,
   chat: null,
@@ -663,6 +666,7 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
         chat: port && 'chat' in port ? port.chat : null,
         edits: port && 'chat' in port ? port.edits : null,
         approvals: !!(port?.['groups.pending.list'] && port['groups.pending.decide'] && port['groups.commands.status']),
+        devices: port && 'chat' in port ? (port['groups.devices'] ?? null) : null,
         connected: !!port,
         join,
         pendingJoin,
