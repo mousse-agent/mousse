@@ -236,18 +236,22 @@ describe('a side panel opening a thread the window last saw stopped', () => {
   })
 
   it.each([
-    ['fails', undefined],
-    ['says the run goes on', 'streaming']
-  ] as const)('closed and opened again while its first read is out: that read changes nothing, and the second %s', async (_how, phase) => {
+    ['fails', 'fails', undefined],
+    ['fails', 'says the run goes on', 'streaming'],
+    ['says the run stopped', 'says the run goes on', 'streaming']
+  ] as const)('closed and opened again while its first read is out: the first read, which %s, changes nothing, and the second %s', async (first, _second, phase) => {
     await seenStopped(LOCAL)
     const answers = sideReads(LOCAL)
+    const from = sent.length
     await invoke('threads:focus', LOCAL, true)
     await invoke('threads:focus', LOCAL, false)
     await invoke('threads:focus', LOCAL, true)
     await vi.waitFor(() => expect(answers).toHaveLength(2))
-    answers[0]!.reject(new Error('read failed'))
+    if (first === 'fails') answers[0]!.reject(new Error('read failed'))
+    else answers[0]!.resolve(answer(LOCAL, 'stopped'))
     await new Promise((resolve) => setTimeout(resolve, 0))
     expect(await held(LOCAL)).toBeUndefined()
+    expect(told(LOCAL, from)).not.toContain('stopped')
     if (phase) answers[1]!.resolve(answer(LOCAL, phase))
     else answers[1]!.reject(new Error('read failed'))
     await vi.waitFor(async () => expect((await held(LOCAL))?.phase).toBe(phase ?? 'stopped'))

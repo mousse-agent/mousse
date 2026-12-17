@@ -3582,7 +3582,9 @@ export function registerGuiIpc(
       status = undefined
     }
     if (!status) return settleSideTurn(side)
-    if (sideTurnReads.get(side.key)?.open === side.open) sideTurnReads.delete(side.key)
+    // The panel opened the thread again since: that open's read decides.
+    if (sideTurnReads.get(side.key)?.open !== side.open) return
+    sideTurnReads.delete(side.key)
     // A copy kept on disk is not the turn now: the live thread's `turn.state` is.
     if (status.savedCopy) return
     const map = turnStateMapFor(profileId)
