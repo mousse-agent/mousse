@@ -20,8 +20,9 @@ describe('browser worker isolation', () => {
       "import { chromium } from 'playwright'",
       "import type { Page } from 'playwright-core'",
       "export * from '@browserbasehq/stagehand'",
-      "const puppeteer = await import('puppeteer')",
-      "const { app } = require('electron')",
+      "const { chromium } = await import('playwright')",
+      "const puppeteer = require('puppeteer')",
+      "import { shell } from 'electron'",
       "import 'browser-use'"
     ]
     for (const line of loads) expect(modulesOf(line).filter((name) => FORBIDDEN_MODULE.test(name)), line).toHaveLength(1)
