@@ -248,6 +248,13 @@ export class EngineAccount {
   /** A label refused for good by this helper (`unknown_op`, `unsupported`, `bad_request`): not sent again. */
   private labelRefused?: string
   private labelling = false
+  /**
+   * Plus cannot take approvals: this helper refused an Allow that named computers (`unsupported`), or
+   * `account.status.sharedAllow` says so. "Also allow on" is not offered meanwhile.
+   */
+  private sharedRefused = false
+  /** `account.status`'s `sharedAllow` (`supported`, `unsupported`, `unknown`), when it says. */
+  private sharedAllow?: string
 
   /** The daemon's side: levels, roles and rows. */
   connect(port: AccountPort): void {
@@ -278,6 +285,8 @@ export class EngineAccount {
     this.labelled = undefined
     this.labelTried = undefined
     this.labelRefused = undefined
+    this.sharedRefused = false
+    this.sharedAllow = undefined
     this.ended = new Set()
     this.restoreOwed = true
     this.failedReads = 0
@@ -303,8 +312,13 @@ export class EngineAccount {
     }
   }
 
-  /** Whether this helper takes one Allow for chosen computers (account trust §16). */
+  /**
+   * Whether this helper takes one Allow for chosen computers (account trust §16): it lists the feature, and neither
+   * its Plus refused an approval in this helper's run nor `account.status` says Plus cannot take them. Its hello is
+   * read before the helper learns what Plus can do, so the feature alone is not enough.
+   */
   private shares(): boolean {
+    if (this.sharedRefused || this.sharedAllow === 'unsupported') return false
     return this.helper?.features?.().includes(SHARED_ALLOW_FEATURE) === true
   }
 
@@ -340,8 +354,25 @@ export class EngineAccount {
         if (access) this.port?.saveLevel(card.identity, access)
         fields = { request, yes: true, role, ...(shared ? { computers } : {}) }
       } else fields = choice === 'block' ? { request, yes: false, deny: true } : { request, yes: false }
+      let sharedSent = shared
       try {
-        await helper.request('approval.answer', fields)
+        try {
+          await helper.request('approval.answer', fields)
+        } catch (error) {
+          if (!shared || helperCode(error) !== 'unsupported') throw error
+          // Plus cannot take approvals, and nothing was allowed: Allow here alone, stop offering the other computers
+          // for this helper's run, and say calmly that they still ask.
+          this.sharedRefused = true
+          sharedSent = false
+          const { computers: _computers, ...alone } = fields
+          await helper.request('approval.answer', alone)
+          this.addNotice({
+            id: `shared-${request}`,
+            kind: 'shared_failed',
+            name: this.phoneName(card.identity, card.platform),
+            at: Date.now()
+          })
+        }
       } catch (error) {
         const code = helperCode(error)
         // Gone for good: its card goes. Done but not saved: it goes too, and the owner is told.
@@ -351,7 +382,7 @@ export class EngineAccount {
         throw accountError(error)
       }
       this.cards.delete(request)
-      if (shared) this.sharing.set(request, this.phoneName(card.identity, card.platform))
+      if (sharedSent) this.sharing.set(request, this.phoneName(card.identity, card.platform))
       if (choice === 'allow') this.port?.allowed()
       this.changed()
       void this.reread()
@@ -633,6 +664,7 @@ export class EngineAccount {
     if (this.helper !== helper) return
     this.autoAllow = 'autoAllow' in status ? (typeof status.autoAllow === 'string' ? status.autoAllow : null) : undefined
     this.acceptShared = typeof status.acceptShared === 'boolean' ? status.acceptShared : undefined
+    this.sharedAllow = typeof status.sharedAllow === 'string' ? status.sharedAllow : undefined
     this.computers = computersOf(devices)
     if (pending) {
       this.waiting = (Array.isArray(pending.pending) ? pending.pending : []).flatMap((item) => cardOf(item) ?? [])

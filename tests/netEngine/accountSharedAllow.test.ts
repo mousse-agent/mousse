@@ -5,7 +5,8 @@
  * gets its level saved here as a local Allow's is, and a notice names that computer; `account.shared {state: "failed"}`
  * says the other computers still ask; this computer's name goes out with `account.label`; and "Accept phone approvals
  * from your other computers" is `account.accept_shared` / `account.status.acceptShared`. The helper is stubbed at its
- * app channel with the shapes the §16 spec gives (helper work in progress in mousse-net `feat/account-shared-allow`).
+ * app channel with the shapes of mousse-net#131 (`feat/account-shared-allow` at 7edaf45); `account.status.sharedAllow` is
+ * the live field that PR is adding (name as briefed, not yet in it).
  */
 import { describe, expect, it } from 'vitest'
 import { accessPreset } from '../../src/shared/net/accessPresets'
@@ -119,6 +120,67 @@ describe('Also allow on', () => {
     await emit({ ev: 'approval', ...CARD })
     await account.answer(REQUEST, 'allow', accessPreset('work').fields, computers)
     expect(sent('approval.answer')).toEqual([{ request: REQUEST, yes: true, role: 'work' }])
+  })
+})
+
+describe('a Plus that cannot take approvals (helper answers unsupported)', () => {
+  /** The helper refuses an Allow naming computers (nothing allowed) and takes one without them. */
+  const unsupported = {
+    'approval.answer': (fields: Json) => (fields.computers ? helperError('unsupported') : { re: 1, shared: 0 })
+  }
+  const OTHER = { ...CARD, request: `account-${'ee'.repeat(32)}-${'ff'.repeat(16)}`, identity: 'ee'.repeat(32) }
+
+  it('Allow is sent again without computers, so the phone is still let in here', async () => {
+    const { account, emit, sent, calls } = await setup({ replies: unsupported })
+    await emit({ ev: 'approval', ...CARD })
+    await account.answer(REQUEST, 'allow', accessPreset('work').fields, [STUDIO.endpoint, LAPTOP.endpoint])
+    expect(sent('approval.answer')).toEqual([
+      { request: REQUEST, yes: true, role: 'work', computers: [STUDIO.endpoint, LAPTOP.endpoint] },
+      { request: REQUEST, yes: true, role: 'work' }
+    ])
+    expect(calls).toEqual(['saveLevel aaaa work', 'allowed'])
+    expect(account.approvals()).toEqual([])
+  })
+
+  it('says calmly that the other computers still ask, and offers them no more in this helper’s run', async () => {
+    const { account, emit, sent } = await setup({ replies: unsupported })
+    await emit({ ev: 'approval', ...CARD })
+    await account.answer(REQUEST, 'allow', accessPreset('work').fields, [STUDIO.endpoint])
+    expect(account.view().account?.notices).toEqual([
+      { id: `shared-${REQUEST}`, kind: 'shared_failed', name: 'Android phone', at: expect.any(Number) }
+    ])
+    expect(account.view().account?.computers).toBeUndefined()
+    // A window still holding the old list: the next Allow names no computers and goes through at once.
+    await emit({ ev: 'approval', ...OTHER })
+    await account.answer(OTHER.request, 'allow', accessPreset('work').fields, [STUDIO.endpoint])
+    expect(sent('approval.answer').at(-1)).toEqual({ request: OTHER.request, yes: true, role: 'work' })
+    expect(sent('approval.answer')).toHaveLength(3)
+  })
+
+  it('another failure of the Allow naming computers is not retried', async () => {
+    const { account, emit, sent } = await setup({ replies: { 'approval.answer': helperError('no_request') } })
+    await emit({ ev: 'approval', ...CARD })
+    await expect(account.answer(REQUEST, 'allow', accessPreset('work').fields, [STUDIO.endpoint])).rejects.toThrow(
+      "This phone isn't waiting anymore."
+    )
+    expect(sent('approval.answer')).toHaveLength(1)
+  })
+
+  it('account.status sharedAllow unsupported hides the computers, and an account event shows them again', async () => {
+    let sharedAllow = 'unsupported'
+    const { account, emit } = await setup({ replies: { 'account.status': () => ({ ...ACTIVE, sharedAllow }) } })
+    expect(account.view().account?.computers).toBeUndefined()
+    sharedAllow = 'supported'
+    await emit({ ev: 'account' })
+    expect(account.view().account?.computers?.map((c) => c.name)).toEqual(['Studio', 'Windows PC'])
+    sharedAllow = 'unsupported'
+    await emit({ ev: 'account' })
+    expect(account.view().account?.computers).toBeUndefined()
+  })
+
+  it.each(['unknown', undefined])('account.status sharedAllow %s keeps them', async (sharedAllow) => {
+    const { account } = await setup({ replies: { 'account.status': { ...ACTIVE, ...(sharedAllow ? { sharedAllow } : {}) } } })
+    expect(account.view().account?.computers).toHaveLength(2)
   })
 })
 
