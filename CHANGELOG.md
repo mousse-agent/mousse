@@ -15,6 +15,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Reloading an in-app browser tab from another device reloads just that tab, not the whole Mousse window.
 - The account menu and Devices scramble your Mousse ID email until you click it, like provider emails.
 - With Asks first on, a bot can use a connected extension's tools again. Only tools that change things ask first.
+- An agent can now fall back to a model with no price data, such as a local model, without turning on "Allow a more expensive fallback".
 - A bot's list of running work and threads no longer gets cut off by the pane around it.
 - The + next to Groups creates a Group hosted by Mousse Plus, and the new Group shows in the sidebar with #general.
 - While a connection runs through the Mousse relay, Devices shows what is left this month and when it resets.
