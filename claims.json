@@ -210,6 +210,19 @@
       "expiresAt": "2026-12-17T16:57:32.038Z"
     },
     {
+      "task": "localstaging-first-launch-import",
+      "session": "animatrix-k-d5d018",
+      "machine": "animatrix-k",
+      "branch": "mousse/localstaging-first-launch-import",
+      "paths": [
+        "src/mms/profiles/mousseImport",
+        "src/renderer/components/onboarding",
+        "src/cli/commands/profile.ts"
+      ],
+      "claimedAt": "2026-12-17T15:02:19.902Z",
+      "expiresAt": "2026-12-17T17:02:19.902Z"
+    },
+    {
       "task": "localstaging-flavour",
       "session": "animatrix-k-3c238e",
       "machine": "animatrix-k",
