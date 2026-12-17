@@ -163,6 +163,15 @@ interface KeyRecovery {
   dismissed?: boolean
 }
 
+/**
+ * What the switch says after a failed start: the reason when the owner can act on it (another computer keeps this
+ * profile's network, or networking needs a restart to come back), otherwise "Couldn't start".
+ */
+function startProblem(error: unknown): string {
+  const reason = error instanceof NetError ? (error.details as { reason?: unknown } | undefined)?.reason : undefined
+  return reason === 'not_keeper' || reason === 'restart_required' ? (error as Error).message : "Couldn't start"
+}
+
 const errorText = (error: unknown): string => (error instanceof Error ? error.message : String(error))
 
 /** The public key an endpoint folder's `identity.json` records, if it can be read. */
@@ -2503,9 +2512,13 @@ export class NetEngineService implements EngineDirectoryPort {
     else if (rt.keys.state() === 'locked')
       throw new NetError('keystore_locked', KEY_LOCKED_MESSAGE, { details: { reason: 'keystore_locked' } })
     // A profile that joined another computer's network cannot renew its own delegation: v1 renews it through
-    // that computer, so the engine runs only while v1 is on.
-    else if (!net.featureEnabled('netBridge'))
-      throw new NetError('forbidden', NON_KEEPER_MESSAGE, { details: { reason: 'not_keeper' } })
+    // that computer, so the engine runs only while v1 is on. Settings has one Networking switch, whose off turns
+    // v1 off too, so its on turns v1 back on here.
+    else if (!net.featureEnabled('netBridge')) {
+      if (typeof net.resumeForEngine === 'function') await net.resumeForEngine()
+      if (!net.featureEnabled('netBridge'))
+        throw new NetError('forbidden', NON_KEEPER_MESSAGE, { details: { reason: 'not_keeper' } })
+    }
     const peers = new EnginePeerStore(rt.db)
     // What aborted handlers wrote under a removed pairing's id goes, then its tombstone (§5.4 step 4).
     peers.sweep()
@@ -2921,7 +2934,7 @@ export class NetEngineService implements EngineDirectoryPort {
   /** A start failed (from the switch or `startHelper`): what the switch shows, and a later try when the key was locked. */
   private startFailed(error: unknown): void {
     const locked = error instanceof NetError && error.code === 'keystore_locked'
-    this.problem = locked ? KEY_LOCKED_MESSAGE : "Couldn't start"
+    this.problem = locked ? KEY_LOCKED_MESSAGE : startProblem(error)
     if (locked) {
       this.clearKeyRetry()
       this.retryForKey()
