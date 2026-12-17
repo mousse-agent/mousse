@@ -21,16 +21,62 @@ function tryGit(repo, args, options = {}) {
   }
 }
 
+const ghJson = (args) => JSON.parse(execFileSync('gh', args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }))
+
+/** The longest summary kept; a longer first sentence is cut at a word and ends with "…". */
+export const SUMMARY_CHARS = 140
+
+/** Markdown shown as one plain line: comments, images, links, code marks and bold marks go. Pure. */
+function plainText(markdown) {
+  return markdown
+    .replace(/<!--[\s\S]*?(-->|$)/g, ' ')
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/`+|\*\*|__/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+/**
+ * One line that says what a PR is about, for the localstaging checklist: the first sentence of its "## Problem"
+ * section, else of "## Change", at most {@link SUMMARY_CHARS} characters. The title when the body has neither. Pure.
+ */
+export function pullRequestSummary(body, title) {
+  const text = typeof body === 'string' ? body.replace(/\r\n?/g, '\n').replace(/<!--[\s\S]*?(-->|$)/g, '') : ''
+  for (const heading of ['problem', 'change']) {
+    const match = new RegExp(`^#{2,3}[ \\t]*${heading}s?[ \\t]*$`, 'im').exec(text)
+    if (!match) continue
+    const rest = text.slice(match.index + match[0].length)
+    const end = rest.search(/^#{1,6}[ \t]/m)
+    // The first paragraph's first sentence; a list's first item counts as a paragraph once its marker is gone.
+    const paragraph = (end < 0 ? rest : rest.slice(0, end)).trim().split(/\n[ \t]*\n/)[0] ?? ''
+    const line = plainText(paragraph.replace(/^([-*+]|\d+[.)])[ \t]+/, ''))
+    if (!line) continue
+    const sentence = (line.match(/^.+?[.!?:](?=\s|$)/)?.[0] ?? line).replace(/:$/, '.')
+    if (sentence.length <= SUMMARY_CHARS) return sentence
+    const cut = sentence.slice(0, SUMMARY_CHARS - 1)
+    const space = cut.lastIndexOf(' ')
+    return `${(space > SUMMARY_CHARS / 2 ? cut.slice(0, space) : cut).replace(/[\s,;:.]+$/, '')}…`
+  }
+  return title
+}
+
+/** A PR as the manifest lists it among the PRs in a version, with its one-line summary. Pure. */
+export function manifestPullRequest(pr) {
+  return { number: pr.number, title: pr.title, summary: pr.summary || pr.title, url: pr.url, head: pr.head, files: pr.files, nothingToTry: nothingToTry(pr.files) }
+}
+
 /** The PRs to combine: every open PR with `label`, or the ones named. Drafts are skipped unless named. */
-export function listPullRequests({ repo, label = 'ready', named = [] }) {
-  const fields = 'number,title,headRefOid,headRefName,baseRefName,isDraft,url,files'
-  const run = (args) => JSON.parse(execFileSync('gh', args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }))
+export function listPullRequests({ repo, label = 'ready', named = [], run = ghJson }) {
+  const fields = 'number,title,body,headRefOid,headRefName,baseRefName,isDraft,url,files'
   const prs = named.length
     ? named.map((n) => run(['pr', 'view', String(n), '--repo', repo, '--json', `${fields},state`])).filter((pr) => pr.state === 'OPEN')
     : run(['pr', 'list', '--repo', repo, '--label', label, '--state', 'open', '--limit', '200', '--json', fields]).filter((pr) => !pr.isDraft)
   return prs.map((pr) => ({
     number: pr.number,
     title: pr.title,
+    summary: pullRequestSummary(pr.body, pr.title),
     head: pr.headRefOid,
     headRef: pr.headRefName,
     baseRef: pr.baseRefName,

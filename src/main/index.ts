@@ -71,6 +71,7 @@ import {
 import { attachContextMenu } from './contextMenu'
 import { startDesktopUpdates, startRemoteUpdateAgent } from './updates'
 import { startWhatsNew, type WhatsNew } from './changelog/whatsNew'
+import { startLocalstagingPanel } from './localstaging/localstagingPanel'
 import type { RemoteUpdateAgent } from './updates/remoteUpdateAgent'
 import { freeInstallFolder, listInstallFolderProcesses } from './updates/installFolder'
 import { INSTALL_QUIT_DEADLINE_MS } from './updates/installGate'
@@ -214,6 +215,7 @@ function startGuiApp(): void {
   let devGuiPollerStop: (() => void) | null = null
   let desktopUpdater: DesktopUpdater | null = null
   let whatsNew: WhatsNew | null = null
+  let localstagingPanelStarted = false
   let remoteUpdateAgent: RemoteUpdateAgent | null = null
   let serviceTray: import('electron').Tray | null = null
   let trayQuitRequested = false
@@ -754,6 +756,15 @@ function startGuiApp(): void {
         })
       } catch (error) {
         console.error('What\'s new could not start:', error instanceof Error ? error.message : String(error))
+      }
+      // The checklist of the PRs in this build, in Mousse localstaging only; every other app answers that it has none.
+      if (!localstagingPanelStarted) {
+        localstagingPanelStarted = true
+        try {
+          startLocalstagingPanel({ flavour: currentAppFlavour(), appPath: app.getAppPath(), home: homeDir })
+        } catch (error) {
+          console.error('The Localstaging panel could not start:', error instanceof Error ? error.message : String(error))
+        }
       }
 
       // Before the window, so its first request for update state has a handler. Updates are

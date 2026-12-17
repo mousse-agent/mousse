@@ -6,7 +6,7 @@
 import { cpSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statfsSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { combineReport, fetchHeads, foldPullRequests, git, leftOutLine, listPullRequests, nothingToTry, orderPullRequests, writeUnionAttributes } from './localstaging/combine.mjs'
+import { combineReport, fetchHeads, foldPullRequests, git, leftOutLine, listPullRequests, manifestPullRequest, orderPullRequests, writeUnionAttributes } from './localstaging/combine.mjs'
 import { archiveSource, buildHelpers, linkDependencies, run, typecheck, typecheckCulprits } from './localstaging/build.mjs'
 import { appEnvironment, assertLocalstagingHome, currentVersion, defaultPaths, isRunning, listVersions, localstagingVersion, pruneVersions, stageVersion, startLocalstaging, stopLocalstaging, switchAndRestart, switchCurrent, versionId, writeDesktopEntry } from './localstaging/install.mjs'
 
@@ -216,8 +216,8 @@ async function update(options) {
   const electron = JSON.parse(readFileSync(join(deps.nodeModules, 'electron', 'package.json'), 'utf8')).version
   const manifest = {
     id, version: appVersion, base: fold.base, commit: fold.commit, tree: fold.tree, builtAt: new Date().toISOString(), electron, repo: options.repo,
-    included: fold.included.map((pr) => ({ number: pr.number, title: pr.title, url: pr.url, head: pr.head, files: pr.files, nothingToTry: nothingToTry(pr.files) })),
-    leftOut: leftOut.map((pr) => ({ number: pr.number, title: pr.title, url: pr.url, head: pr.head, reason: pr.reason, with: pr.with, files: pr.files, errors: pr.errors, line: leftOutLine(pr) })),
+    included: fold.included.map(manifestPullRequest),
+    leftOut: leftOut.map((pr) => ({ number: pr.number, title: pr.title, summary: pr.summary || pr.title, url: pr.url, head: pr.head, reason: pr.reason, with: pr.with, files: pr.files, errors: pr.errors, line: leftOutLine(pr) })),
     checks, helpersMissing: helpers.missing
   }
   const icon = join(src, 'resources', 'localstaging', 'icon.png')

@@ -39,7 +39,18 @@ The first update takes longer (dependencies and Rust helpers). After that, an up
 /var/tmp/mousse-localstaging/              build cache: repo mirror, dependencies, helpers, logs
 ```
 
-Each version's `resources/app/localstaging.json` lists the PRs in it and the ones left out, with the reasons.
+Each version's `resources/app/localstaging.json` lists the PRs in it, each with a one-line summary (the first sentence
+of the PR's Problem section, else its Change section, else its title), and the ones left out, with the reasons.
+
+## Trying the PRs
+
+The flask in localstaging's navigation rail opens the checklist of the build it runs: the version, master's commit and
+the PRs in it. Mark each PR **works** or **broken**; the same press again clears the mark. Marks are kept in
+`~/.mousse-localstaging/localstaging/marks.json` by PR number and head commit, so they survive restarts and updates
+until the PR gets a new commit. **Broken** opens a note: **Send to #N** posts it as a comment on that PR from your `gh`
+account, saying it comes from localstaging and naming the version and the other PRs in the build. **Undo** in the toast
+deletes the comment again. PRs that change only tests, docs or scripts, and the PRs left out with the reason, are listed
+apart. The normal Mousse has no manifest and shows none of this.
 
 ## Asking Loki
 

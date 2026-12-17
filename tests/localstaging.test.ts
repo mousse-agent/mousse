@@ -14,8 +14,12 @@ import {
   foldPullRequests,
   git,
   leftOutLine,
+  listPullRequests,
+  manifestPullRequest,
   nothingToTry,
   orderPullRequests,
+  pullRequestSummary,
+  SUMMARY_CHARS,
   writeUnionAttributes
 } from '../scripts/localstaging/combine.mjs'
 import {
@@ -127,6 +131,49 @@ describe('combine', () => {
     expect(leftOutLine({ number: 7, reason: 'typecheck-together', with: [5, 6], files: ['x.ts'] })).toBe('#7 breaks the typecheck together with #5, #6 in x.ts')
     expect(nothingToTry(['tests/a.test.ts', 'docs/x.md', 'CHANGELOG.md'])).toBe(true)
     expect(nothingToTry(['tests/a.test.ts', 'src/main/index.ts'])).toBe(false)
+  })
+})
+
+describe('one-line summary for the checklist', () => {
+  // Bodies as PRs write them from .github/pull_request_template.md, and the ways they stray from it.
+  it.each([
+    ['the Problem section\'s first sentence', '## Problem\n\nThe sidebar forgot its width. It also flickered.\n\n## Change\n\nIt remembers.', 'The sidebar forgot its width.'],
+    ['Change when Problem is empty', '## Problem\n\n<!-- One or two sentences: what is broken. -->\n\n## Change\n\nThe sidebar keeps its width now.', 'The sidebar keeps its width now.'],
+    ['Change when there is no Problem', '## Change\n\nAdds a panel.\n', 'Adds a panel.'],
+    ['a list\'s first item, a colon read as an end', '## Problem\n\n- Agents were refused for `find /home/me`:\n- and more', 'Agents were refused for find /home/me.'],
+    ['a sentence ending at a colon', '## Problem\r\n\r\nAgents were refused for harmless commands:\r\n\r\n- find', 'Agents were refused for harmless commands.'],
+    ['links and bold as plain text', '### Problem\n**Hide all** missed [OpenRouter](https://x.test) models.', 'Hide all missed OpenRouter models.'],
+    ['the title with no body', '', 'fix(x): the title'],
+    ['the title with neither section', '## Notes\n\nNo issue', 'fix(x): the title']
+  ])('%s', (_name, body, expected) => {
+    expect(pullRequestSummary(body, 'fix(x): the title')).toBe(expected)
+  })
+
+  it('cuts a long sentence at a word, within the limit', () => {
+    const summary = pullRequestSummary(`## Problem\n\n${'Several words in a row '.repeat(12)}end.`, 'T')
+    expect(summary.length).toBeLessThanOrEqual(SUMMARY_CHARS)
+    expect(summary.endsWith('…')).toBe(true)
+    expect(summary).toMatch(/row…$/)
+  })
+
+  it('reads each PR body from gh and puts the summary in the manifest, with the title as the fallback', () => {
+    const asked: string[][] = []
+    const prs = listPullRequests({
+      repo: 'mousse-agent/mousse',
+      run: (args: string[]) => {
+        asked.push(args)
+        return [
+          { number: 7, title: 'fix(a): one', body: '## Problem\n\nOne was broken.', headRefOid: 'a'.repeat(40), headRefName: 'one', baseRefName: 'master', isDraft: false, url: 'u7', files: [{ path: 'src/a.ts' }] },
+          { number: 8, title: 'docs: two', body: null, headRefOid: 'b'.repeat(40), headRefName: 'two', baseRefName: 'master', isDraft: false, url: 'u8', files: [{ path: 'docs/b.md' }] }
+        ]
+      }
+    })
+    expect(asked[0][asked[0].indexOf('--json') + 1].split(',')).toContain('body')
+    expect(prs.map(manifestPullRequest)).toEqual([
+      expect.objectContaining({ number: 7, summary: 'One was broken.', nothingToTry: false }),
+      expect.objectContaining({ number: 8, summary: 'docs: two', nothingToTry: true })
+    ])
+    expect(manifestPullRequest({ number: 9, title: 'From --prs-json', head: 'c', url: 'u9', files: ['src/x.ts'] }).summary).toBe('From --prs-json')
   })
 })
 

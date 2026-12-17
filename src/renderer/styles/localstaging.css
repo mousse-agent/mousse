@@ -1,0 +1,142 @@
+/* The Localstaging checklist (components/localstaging): a dialog in Mousse localstaging only. It uses the settings
+   primitives (groups, rows, Segmented, icon buttons) and their rules; only what they lack is here. */
+.localstaging-dialog > .modal {
+  width: 640px;
+  max-height: min(86vh, 820px);
+}
+
+/* The build under the title: version, master and the PR count, one muted line. */
+.localstaging-build {
+  margin: 0;
+  font-size: var(--settings-fs-small);
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.localstaging .settings-group {
+  padding-top: var(--space-24);
+}
+
+.localstaging-tally {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: var(--space-12);
+  font-variant-numeric: tabular-nums;
+}
+
+.localstaging-tally b {
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.localstaging-tally b.settings-status-ok { color: var(--success); }
+.localstaging-tally b.settings-status-bad { color: var(--danger); }
+
+.localstaging-title {
+  display: inline;
+}
+
+.localstaging-title.is-quiet {
+  color: var(--text-secondary);
+}
+
+.localstaging-num {
+  margin-right: 6px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Status by the name (works / broken); the exact words are in its tooltip. */
+.localstaging-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-left: 6px;
+  border-radius: 50%;
+  vertical-align: 1px;
+}
+
+.localstaging-dot.is-works { background: var(--success); }
+.localstaging-dot.is-broken { background: var(--danger); }
+
+.localstaging-summary {
+  display: block;
+}
+
+/* A pressed mark is a filled button with its status colour, at icon scale. */
+.localstaging-verdict[aria-pressed='true'] {
+  background: var(--ui-pressed, var(--ui-hover));
+}
+
+.localstaging-verdict.is-works[aria-pressed='true'],
+.localstaging-verdict.is-works[aria-pressed='true']:hover:not(:disabled) { color: var(--success); }
+.localstaging-verdict.is-broken[aria-pressed='true'],
+.localstaging-verdict.is-broken[aria-pressed='true']:hover:not(:disabled) { color: var(--danger); }
+
+/* "Sent to #N": a quiet link to the comment. */
+.localstaging-sent {
+  display: block;
+  padding: 0;
+  font-size: var(--settings-fs-small);
+  color: var(--text-secondary);
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, var(--text-secondary) 40%, transparent);
+  text-underline-offset: 2px;
+}
+
+.localstaging-sent:hover { color: var(--text-primary); }
+
+/* The broken note stays on the row: no box of its own beyond the field. */
+.localstaging-note {
+  display: grid;
+  gap: var(--space-8);
+}
+
+.localstaging-note textarea {
+  width: 100%;
+  min-height: 64px;
+  resize: vertical;
+  padding: 6px var(--space-8);
+  border: 1px solid var(--ui-line-strong);
+  border-radius: var(--ui-control-radius);
+  font: inherit;
+  font-size: var(--settings-fs-small);
+  line-height: 1.45;
+  color: var(--text-primary);
+  background: color-mix(in srgb, var(--text-primary) 3%, transparent);
+}
+
+.localstaging-note textarea:focus-visible {
+  outline: none;
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--ui-line-strong));
+}
+
+.localstaging-note-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-8);
+}
+
+.localstaging-note-hint {
+  margin-right: auto;
+  font-size: var(--settings-fs-small);
+  color: var(--text-secondary);
+}
+
+.localstaging-empty {
+  margin: 0;
+  padding: var(--space-12) 0;
+  font-size: var(--settings-fs-small);
+  color: var(--text-secondary);
+}
+
+.localstaging .settings-advanced {
+  margin-top: var(--space-24);
+}
+
+.localstaging-quiet .settings-group-title {
+  font-size: var(--settings-fs-subtitle);
+  font-weight: 400;
+  color: var(--text-secondary);
+}
