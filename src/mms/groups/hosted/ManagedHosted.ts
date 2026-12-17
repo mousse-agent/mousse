@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto'
 import { mkdirSync, readFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { atomicWriteFileSync } from '../../data/AtomicFs'
+import type { CreationResult, GroupCreateRequest } from '../../../shared/groups'
 import type { GroupService, ManagedOp, PassNeeded } from '../GroupService'
 import { MANAGED_OPS } from '../GroupService'
 import { decodeCbor, encodeCbor, type CborMap, type CborValue } from './cbor'
@@ -28,6 +29,7 @@ type Creation = {
 }
 type Journal = { v: 1; creations: Record<string, Creation> }
 
+const HEX = /^[0-9a-f]+$/u
 const bytes = (hex: string) => Buffer.from(hex, 'hex')
 const hex = (value: CborValue | undefined, length: number) =>
   value instanceof Uint8Array && value.length === length ? Buffer.from(value).toString('hex') : undefined
@@ -38,6 +40,12 @@ const map = (reply: SpacesReply): CborMap | undefined => {
   } catch {
     return undefined
   }
+}
+
+/** Plus's error body `{1: "not_found", 2: retryAfter?}` and nothing else. */
+function notFound(answer: CborMap | undefined): boolean {
+  if (!answer || answer.get(1) !== 'not_found') return false
+  return [...answer.keys()].every((key) => key === 1 || (key === 2 && typeof answer.get(2) === 'number'))
 }
 
 /** Plus answers `wss://host[:port]`; the child takes the same node as `https://host[:port]`. */
@@ -56,6 +64,15 @@ export function childOrigin(origin: string): string | undefined {
 /** A pass for the child: never logged, never returned to a window. */
 type Pass = { origin: string; serverKey: string; pass: string; expires: number }
 
+const PLUS_CREATE_CODES: Record<string, string> = {
+  quota: 'limit',
+  not_plus: 'not_plus',
+  no_capacity: 'no_capacity',
+  rate_limited: 'rate_limited',
+  unauthorized: 'unauthorized',
+  conflict: 'id_conflict'
+}
+
 /**
  * Hosted Groups through the chat Group client over WSS (issue #3287 D3, Rule 1). Plus only finds a Space's node and
  * signs a short-lived pass (`/v1/spaces/resolve`, through the helper); the child holds the device key, checks the
@@ -65,6 +82,7 @@ type Pass = { origin: string; serverKey: string; pass: string; expires: number }
  */
 export class ManagedHosted {
   private journal?: Journal
+  private readonly inflight = new Map<string, Promise<CreationResult>>()
 
   constructor(
     private readonly path: string,
@@ -81,6 +99,10 @@ export class ManagedHosted {
     if (!(await this.transport.available().catch(() => false))) return false
     const capabilities = await this.child.listed()
     return MANAGED_OPS.every((op) => capabilities.includes(op))
+  }
+
+  owns(opId: string): boolean {
+    return !!this.load().creations[opId]
   }
 
   private load(): Journal {
@@ -182,5 +204,187 @@ export class ManagedHosted {
     )
       throw new SpacesTransportError('unavailable')
     return { origin, serverKey, pass: Buffer.from(passBytes).toString('hex'), expires: Number(expires) }
+  }
+
+  // ---- creation ----
+
+  create(request: GroupCreateRequest): Promise<CreationResult> {
+    if (request.target !== 'hosted' || !/^[0-9a-f]{32}$/u.test(request.opId))
+      return Promise.resolve({ state: 'failed', errorCode: 'unsupported' })
+    const running = this.inflight.get(request.opId)
+    if (running) return running
+    const done = this.createOnce(request)
+      .catch((error: unknown): CreationResult => this.failed(error))
+      .finally(() => this.inflight.delete(request.opId))
+    this.inflight.set(request.opId, done)
+    return done
+  }
+
+  private failed(error: unknown): CreationResult {
+    const code = (error as { code?: unknown })?.code
+    if (code === 'id_conflict' || code === 'storage_unavailable' || code === 'unsupported')
+      return { state: 'failed', errorCode: code }
+    // Anything else may have reached Plus or the node: only status can tell.
+    return { state: 'pending' }
+  }
+
+  private settled(creation: Creation): CreationResult | undefined {
+    if (creation.state === 'created' && creation.groupId && creation.channelId)
+      return { state: 'created', groupId: creation.groupId, channelId: creation.channelId }
+    if (creation.state === 'failed') return { state: 'failed', errorCode: creation.errorCode ?? 'failed' }
+    return undefined
+  }
+
+  private async createOnce(request: GroupCreateRequest): Promise<CreationResult> {
+    if (!this.transport.linked()) return { state: 'failed', errorCode: 'unauthorized' }
+    const { opId } = request
+    let creation = this.load().creations[opId]
+    if (creation) {
+      if (creation.name !== request.name) return { state: 'failed', errorCode: 'id_conflict' }
+      const settled = this.settled(creation)
+      if (settled) return settled
+    } else {
+      // Rule 4: journaled before anything leaves this process.
+      creation = { name: request.name, displayName: request.displayName, state: 'reserving' }
+      this.save(opId, creation)
+    }
+    const input = { target: 'hosted', opId, name: creation.name, displayName: creation.displayName }
+    // 1. The child journals a device key and returns its public half.
+    if (!creation.devicePublicKey) {
+      const first = await this.call('groups.create', input)
+      const done = this.childCreated(opId, creation, first)
+      if (done) return done
+      const key = first.devicePublicKey
+      if (first.state !== 'reserving' || typeof key !== 'string' || key.length !== 130 || !HEX.test(key))
+        return { state: 'pending' }
+      creation = { ...creation, devicePublicKey: key }
+      this.save(opId, creation)
+    }
+    // 2. Plus reserves a Space for that key, under the opId as its request ID. A reserve that may have been sent
+    //    before is looked up with `status` first and resent (the same bytes) only when Plus never saw it (Rule 4).
+    // Plus's own view of the Space decides the pass: reserved → `initialize`, active → `open`.
+    let active: boolean | undefined
+    if (!creation.spaceId) {
+      if (creation.reserveSent) {
+        const found = await this.plusStatus(opId)
+        if ('spaceId' in found) {
+          creation = { ...creation, spaceId: found.spaceId }
+          active = found.active
+          this.save(opId, creation)
+        } else if (found.result.state !== 'retry') return found.result
+      }
+      if (!creation.spaceId) {
+        creation = { ...creation, reserveSent: true }
+        this.save(opId, creation)
+        const reserved = await this.reserve(opId, creation.devicePublicKey!)
+        if ('result' in reserved) return reserved.result
+        creation = { ...creation, spaceId: reserved.spaceId }
+        active = false
+        this.save(opId, creation)
+      }
+    }
+    if (active === undefined) {
+      // A Space from an earlier attempt: its initialize may have committed even when the child lost the receipt.
+      const found = await this.plusStatus(opId)
+      if (!('spaceId' in found)) return found.result.state === 'retry' ? { state: 'pending' } : found.result
+      if (found.spaceId !== creation.spaceId) return { state: 'pending' }
+      active = found.active
+    }
+    // 3. The pass, supplied here in the same flow, then the same create again. The child answers `reserving`
+    //    until it has the pass; one more round covers a pass it refused.
+    for (let round = 0; round < 2; round++) {
+      await this.supply({ purpose: active ? 'open' : 'initialize', creationOpId: opId, spaceId: creation.spaceId })
+      const second = await this.call('groups.create', input)
+      const done = this.childCreated(opId, creation, second)
+      if (done) return done
+      if (second.state !== 'reserving') break
+    }
+    return { state: 'pending' }
+  }
+
+  private childCreated(opId: string, creation: Creation, reply: Record<string, unknown>): CreationResult | undefined {
+    const { state, groupId, channelId, spaceId } = reply
+    if (state !== 'created' || typeof groupId !== 'string' || typeof channelId !== 'string') return undefined
+    if (creation.spaceId && spaceId !== creation.spaceId) return { state: 'pending' }
+    this.save(opId, { ...creation, state: 'created', groupId, channelId })
+    return { state: 'created', groupId, channelId }
+  }
+
+  /** `reserve` with exactly the same canonical bytes on every retry; a lost reply goes through `status`. */
+  private async reserve(opId: string, devicePublicKey: string): Promise<{ spaceId: string } | { result: CreationResult }> {
+    const body = encodeCbor(
+      new Map<number, CborValue>([
+        [1, bytes(opId)],
+        [2, bytes(devicePublicKey)]
+      ])
+    )
+    let reply: SpacesReply
+    try {
+      reply = await this.transport.post('reserve', body)
+    } catch {
+      return this.plusStatus(opId)
+    }
+    const answer = map(reply)
+    const spaceId = hex(answer?.get(1), 16)
+    if (reply.status === 200 && spaceId) return { spaceId }
+    if (reply.status === 200 || reply.status >= 500 && answer?.get(1) !== 'no_capacity') return this.plusStatus(opId)
+    const code = PLUS_CREATE_CODES[String(answer?.get(1))] ?? 'failed'
+    if (code === 'rate_limited') return { result: { state: 'retry' } }
+    if (code === 'limit' || code === 'not_plus' || code === 'id_conflict')
+      this.save(opId, { ...this.load().creations[opId], state: 'failed', errorCode: code })
+    return { result: { state: 'failed', errorCode: code } }
+  }
+
+  private async plusStatus(opId: string): Promise<{ spaceId: string; active: boolean } | { result: CreationResult }> {
+    try {
+      const reply = await this.transport.post('status', encodeCbor(new Map([[1, bytes(opId)]])))
+      const answer = map(reply)
+      const spaceId = hex(answer?.get(1), 16)
+      const state = answer?.get(2)
+      if (reply.status === 200 && spaceId && (state === 'reserved' || state === 'active'))
+        return { spaceId, active: state === 'active' }
+      // Plus never saw it: the same reserve may go again. Only Plus's own canonical answer counts; any other 404
+      // (a proxy, a gateway) leaves it uncertain.
+      if (reply.status === 404 && notFound(answer)) return { result: { state: 'retry' } }
+    } catch {
+      /* still unknown */
+    }
+    return { result: { state: 'pending' } }
+  }
+
+  /** Reconciles a creation whose answer was lost: child status first, then Plus. Never creates anything. */
+  async status(opId: string): Promise<CreationResult> {
+    const creation = this.load().creations[opId]
+    if (!creation) return { state: 'failed', errorCode: 'not_found' }
+    const settled = this.settled(creation)
+    if (settled) return settled
+    if (!creation.devicePublicKey) {
+      // The child may have journaled its key before the reply was lost.
+      try {
+        const reply = await this.call('groups.create.status', { opId })
+        const done = this.childCreated(opId, creation, reply)
+        if (done) return done
+        if (reply.state === 'reserving' && typeof reply.devicePublicKey === 'string' && HEX.test(reply.devicePublicKey))
+          this.save(opId, { ...creation, devicePublicKey: reply.devicePublicKey })
+      } catch (error) {
+        if ((error as { code?: unknown })?.code === 'unknown_operation') return { state: 'retry' }
+        return { state: 'pending' }
+      }
+      return { state: 'retry' }
+    }
+    try {
+      const reply = await this.call('groups.create.status', { opId })
+      const done = this.childCreated(opId, creation, reply)
+      if (done) return done
+    } catch {
+      return { state: 'pending' }
+    }
+    if (!creation.spaceId) {
+      const found = await this.plusStatus(opId)
+      if ('result' in found) return found.result
+      this.save(opId, { ...creation, spaceId: found.spaceId })
+    }
+    // Reserved but not initialized: the same create finishes it.
+    return { state: 'retry' }
   }
 }
