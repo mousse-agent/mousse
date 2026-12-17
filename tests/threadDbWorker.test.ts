@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { build } from 'esbuild'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { getThreadDbWorkerBuildOptions } from '../scripts/build-cli.mjs'
 import { ThreadDbClient, WORKER_BACKOFF_CODE } from '../src/mms/data/threadDb/threadDbClient'
 import { THREAD_DB_FORMAT } from '../src/mms/data/threadDb/threadDbEngine'
@@ -160,7 +160,7 @@ describe('thread database workers', () => {
   })
 })
 
-describe('index and import workers', () => {
+describe('read, index and import workers', () => {
   it('end once idle and start again on the next request', async () => {
     const out = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-threaddb-idle-')))
     const options = getThreadDbWorkerBuildOptions(resolve(__dirname, '..'), 'out/cli')
@@ -179,9 +179,10 @@ describe('index and import workers', () => {
       }
       expect(client.workerRoles()).toContain('index')
       await wait(700)
-      expect(client.workerRoles()).toEqual(['write', 'read'])
+      expect(client.workerRoles()).toEqual(['write'])
       // A request after the stop starts a new worker that answers.
       expect(await client.callIndex('exists', out)).toBe(false)
+      expect(await client.call('exists', out)).toBe(false)
       expect(client.workerRoles()).toEqual(['write', 'read', 'index'])
     } finally {
       await client.close()
@@ -231,6 +232,22 @@ describe('workers that are slow or die', () => {
     }
   })
 
+  it('keeps a busy reader, then replaces it after idle without recording a crash', async () => {
+    const { client, out } = await fakeClient(200)
+    try {
+      const read = (op: string) => client.call(op as never) as unknown as Promise<string>
+      const first = await read('info')
+      expect(await read('slow')).toBe(`slow:${first.split(':')[1]}`)
+      await vi.waitFor(() => expect(client.workerRoles()).toEqual(['write']), { timeout: 3000 })
+      await client.closeIndex() // Also waits for workers already retiring.
+      expect(client.workerCrashRuns().read).toBeUndefined()
+      expect(await read('info')).not.toBe(first)
+    } finally {
+      await client.close()
+      rmSync(out, { recursive: true, force: true })
+    }
+  })
+
   it('closing the index answers what was already sent, then ends the index and import workers until the next request', async () => {
     const { client, out } = await fakeClient(60_000)
     try {
@@ -263,7 +280,7 @@ describe('workers that are slow or die', () => {
       await expect(client.callIndex('die' as never)).rejects.toThrow()
       expect(client.workerRoles()).not.toContain('index')
       await wait(600)
-      expect(client.workerRoles()).toEqual(['write', 'read'])
+      expect(client.workerRoles()).toEqual(['write'])
     } finally {
       await client.close()
       rmSync(out, { recursive: true, force: true })

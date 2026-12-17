@@ -92,8 +92,8 @@ export function threadDbWriteCount(dir: string): number {
   return threadDbWrites.get(resolve(dir)) ?? 0
 }
 /**
- * The search index and import workers stop after this long without a request, and start again on the next one. Each
- * idle worker holds about 11 MB (its own V8 heap and the worker bundle), and both are used in bursts.
+ * The read, search index and import workers stop after this long without a request, and start again on the next one. Each
+ * idle worker holds about 11 MB (its own V8 heap and the worker bundle), and reads often stop after the first page.
  */
 export const IDLE_WORKER_STOP_MS = 2 * 60_000
 
@@ -216,6 +216,8 @@ class AsyncWorker {
     })
     // After the listeners: adding a message listener refs a worker again.
     this.worker.unref()
+    // The reader starts before the first page request and may never receive one.
+    if (role === 'read') this.armIdle()
   }
 
   call(op: string, args: unknown[]): Promise<unknown> {
@@ -293,7 +295,7 @@ export class ThreadDbClient {
   private pumpingOn?: Int32Array
   private closed = false
   private readonly idleWorkerStopMs: number
-  /** Index and import workers that went idle and are closing; `close` waits for them. */
+  /** Async workers that went idle and are closing; `close` waits for them. */
   private readonly retiring = new Set<Promise<void>>()
   private readonly crashBackoff: { firstMs: number; maxMs: number }
   /** Each worker role's current run of unexpected stops; none while its worker answers. */
@@ -319,7 +321,7 @@ export class ThreadDbClient {
     this.writerScript = script
     this.startWriter()
     this.script = script
-    this.reader = this.startReader()
+    this.reader = this.startIdleWorker('read')
   }
 
   private writerScript?: string
@@ -527,7 +529,7 @@ export class ThreadDbClient {
         this.fallbackRead ??= new ThreadDbEngine({ idleCloseMs: 0, checkpointOnClose: false })
         return runInProcess(this.fallbackRead, op, args)
       }
-      this.reader = this.startReader()
+      this.reader = this.startIdleWorker('read')
     }
     return this.reader.call(op, args) as Promise<Result<K>>
   }
@@ -609,14 +611,14 @@ export class ThreadDbClient {
   }
 
   /**
-   * An index or import worker that ends itself once idle. It is forgotten first, so a request that comes while it
+   * An asynchronous worker that ends itself once idle. It is forgotten first, so a request that comes while it
    * closes starts a new worker instead of reaching this one.
    */
-  private startIdleWorker(role: 'index' | 'import'): AsyncWorker {
+  private startIdleWorker(role: AsyncRole): AsyncWorker {
+    const slot = role === 'read' ? 'reader' : role === 'index' ? 'indexer' : 'importer'
     const forget = (): boolean => {
-      if (role === 'index' ? this.indexer !== worker : this.importer !== worker) return false
-      if (role === 'index') this.indexer = undefined
-      else this.importer = undefined
+      if (this[slot] !== worker) return false
+      this[slot] = undefined
       return true
     }
     const worker: AsyncWorker = new AsyncWorker(this.script!, role, {
@@ -634,18 +636,6 @@ export class ThreadDbClient {
         if (crashed) this.noteCrash(role)
       },
       onAnswer: () => this.noteAnswer(role)
-    })
-    return worker
-  }
-
-  /** The read worker; one that died is forgotten, and the next read starts a new one (after its backoff). */
-  private startReader(): AsyncWorker {
-    const worker: AsyncWorker = new AsyncWorker(this.script!, 'read', {
-      onExit: (crashed) => {
-        if (this.reader === worker) this.reader = undefined
-        if (crashed) this.noteCrash('read')
-      },
-      onAnswer: () => this.noteAnswer('read')
     })
     return worker
   }
