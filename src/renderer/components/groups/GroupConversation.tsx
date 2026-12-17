@@ -15,6 +15,8 @@ export function GroupConversation({ chat, view }: { chat: ProfileChat; view: Gro
   const draft = useStore(chat.store, (s) => s.drafts.get(chat.key(view)) ?? '')
   const [messages, setMessages] = useState<GroupPage['messages']>([])
   const [status, setStatus] = useState<'loading' | 'ready' | 'gap' | 'error'>('loading')
+  // Retention removed messages before the first one shown here.
+  const [removed, setRemoved] = useState(false)
   const head = useRef<string | undefined>(undefined)
   const log = useRef<HTMLDivElement>(null)
 
@@ -26,8 +28,11 @@ export function GroupConversation({ chat, view }: { chat: ProfileChat; view: Gro
       (page) => {
         if (!live) return
         head.current = page.head
-        // Retention removed everything up to the floor: drop those rows from what is shown too.
+        // Retention removed everything up to the floor: drop those rows from what is shown too,
+        // on the first read and on every later one, and say that older messages were removed.
         const floor = page.floor ? BigInt(page.floor) : 0n
+        if (floor) setRemoved(true)
+        else if (after === undefined) setRemoved(false)
         const kept = (rows: GroupPage['messages']) =>
           floor ? rows.filter((m) => BigInt(m.sequence) > floor) : rows
         setMessages((previous) =>
@@ -72,7 +77,8 @@ export function GroupConversation({ chat, view }: { chat: ProfileChat; view: Gro
         role="log"
         aria-label={'#' + channel.name + ' messages'}
       >
-        {!messages.length && status === 'ready' && (
+        {removed && <p className="chat-start-hint">Older messages were removed.</p>}
+        {!messages.length && status === 'ready' && !removed && (
           <p className="chat-start-hint">No messages yet.</p>
         )}
         {messages.map((message) => {
