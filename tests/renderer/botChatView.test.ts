@@ -2947,6 +2947,61 @@ describe('free while it works (docs/plans/bot-always-free.md)', () => {
       expect(document.querySelector('.bot-work')).toBeNull()
     })
 
+    it('the list sits in the floating layer, out of the pane, and focuses its first row only once it is placed and shown', async () => {
+      await open({ ...inbox, state: 'working', stateText: 'Managing 2 threads', threads })
+      // A hidden element cannot take focus in a browser: record whether the list was still hidden at the focus.
+      const hiddenAtFocus: boolean[] = []
+      const focus = HTMLElement.prototype.focus
+      vi.spyOn(HTMLElement.prototype, 'focus').mockImplementation(function (this: HTMLElement, options?: FocusOptions) {
+        const list = this.closest<HTMLElement>('.bot-work')
+        if (list) hiddenAtFocus.push(list.style.visibility === 'hidden')
+        focus.call(this, options)
+      })
+      await act(async () => presence().focus())
+      await keydown('ArrowDown')
+      expect(document.activeElement?.textContent).toContain('Dictation')
+      expect(hiddenAtFocus).toEqual([false])
+      expect(host.querySelector('.bot-work')).toBeNull()
+      expect(document.querySelector('.bot-work')!.style.position).toBe('fixed')
+    })
+
+    it('Tab keeps the order beside the line: in from the line, back with Shift+Tab, and on past the list from its end', async () => {
+      await open({ ...inbox, state: 'working', stateText: 'Managing 2 threads', threads })
+      const tab = async (shiftKey = false) => { await act(async () => { (document.activeElement as HTMLElement).dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey, bubbles: true, cancelable: true })) }); await act(async () => {}) }
+      await click(presence())
+      await tab()
+      expect(document.activeElement?.textContent).toContain('Dictation')
+      await tab(true)
+      expect(document.activeElement).toBe(presence())
+      await tab()
+      const list = document.querySelector<HTMLElement>('.bot-work')!
+      const controls = [...list.querySelectorAll<HTMLElement>('button')].filter((item) => !item.closest('[inert]'))
+      await act(async () => controls.at(-1)!.focus())
+      await tab()
+      expect(document.querySelector('.bot-work')).toBeNull()
+      // Whatever follows the line in the header, never the line itself or nothing.
+      const next = document.activeElement as HTMLElement
+      expect(next).not.toBe(presence())
+      expect(next).not.toBe(document.body)
+      expect(presence().compareDocumentPosition(next) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+      // Tab in a row's right-click menu is the menu's: the list does not take focus back to the line.
+      await click(presence())
+      const row = document.querySelector('.bot-thread-line[data-tone="working"]')!
+      await act(async () => { row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 10, clientY: 10 })) })
+      const item = document.querySelector<HTMLElement>('.thread-ref-menu [role="menuitem"]')!
+      expect(document.activeElement).toBe(item)
+      await tab(true)
+      expect(document.activeElement).toBe(item)
+    })
+
+    it('closes when Settings opens over the app, instead of staying above it', async () => {
+      await open({ ...inbox, state: 'working', stateText: 'Managing 2 threads', threads })
+      await click(presence())
+      expect(document.querySelector('.bot-work')).not.toBeNull()
+      await act(async () => { useAppStore.setState({ settingsOpen: true }) })
+      expect(document.querySelector('.bot-work')).toBeNull()
+    })
+
     it('a right-click on a row copies the thread\'s reference; the list stays open through the menu, and Escape closes only the menu', async () => {
       opened.ids.length = 0
       const writeText = vi.fn(async () => undefined)
