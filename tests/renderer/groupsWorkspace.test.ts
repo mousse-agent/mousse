@@ -86,8 +86,14 @@ afterEach(() => {
   setBotsClient(null)
 })
 
+const joinRequest = { requestId: 'r'.repeat(32), displayName: 'Sam', comparison: 'abcd1234ef56', expires: 4e12 }
 function profileClient(capabilities?: readonly string[], hostedIds: readonly string[] = []) {
   const invite = vi.fn(api.enableInvitations())
+  const pending = vi.fn(async (input: { groupId: string }) => ({
+    groupId: input.groupId,
+    requests: input.groupId === 'atlas' ? [joinRequest] : []
+  }))
+  const decide = vi.fn(async (_input: unknown): Promise<unknown> => ({ revision: '1' }))
   const status = vi.fn(async (_input: { groupId: string; opId: string }): Promise<unknown> => {
     throw Object.assign(new Error(), { code: 'unknown_operation' })
   })
@@ -139,6 +145,8 @@ function profileClient(capabilities?: readonly string[], hostedIds: readonly str
         const m = method as string
         if (capabilities && m === 'groups.capabilities') return { capabilities }
         if (capabilities?.includes(m) && m === 'groups.invite') return invite(input as never)
+        if (capabilities?.includes(m) && m === 'groups.pending.list') return pending(input as never)
+        if (capabilities?.includes(m) && m === 'groups.pending.decide') return decide(input)
         if (capabilities?.includes(m) && m === 'groups.commands.status') return status(input as never)
         if (capabilities?.includes(m)) return (api as never as Record<string, (i: unknown) => unknown>)[m](input)
         throw Error('Unexpected method')
@@ -167,6 +175,8 @@ function profileClient(capabilities?: readonly string[], hostedIds: readonly str
     send,
     request,
     invite,
+    pending,
+    decide,
     status,
     disconnect: (profileId: string) =>
       act(async () => {
@@ -2590,4 +2600,181 @@ it('opens the channel editor on the first Add channel click after the invitation
   expect(document.body.querySelector('[role="dialog"]')).toBeNull()
   await click('Add channel')
   expect(document.body.querySelector('input[aria-label="Channel name"]')).toBeTruthy()
+})
+
+const approvals = [...GROUP_CHAT_METHODS, 'groups.pending.list', 'groups.pending.decide', 'groups.commands.status']
+it('shows an owner or admin who is waiting to join, and approves with an operation ID', async () => {
+  const { request, pending, decide } = profileClient(approvals)
+  await mount('profile')
+  expect(host.querySelector('[aria-label="1 join request"]')).toBeTruthy()
+  await click('Group info for Atlas, 1 join request')
+  expect(host.textContent).toContain('Join requests · 1')
+  expect(host.textContent).toContain('Code abcd 1234 ef56')
+  pending.mockResolvedValue({ groupId: 'atlas', requests: [] })
+  await click('Approve Sam')
+  expect(decide).toHaveBeenCalledWith(
+    expect.objectContaining({ groupId: 'atlas', requestId: joinRequest.requestId, approve: true, opId: expect.stringMatching(/^[a-f0-9]{32}$/) })
+  )
+  expect(host.textContent).not.toContain('Join requests')
+  expect(host.querySelector('[aria-label="1 join request"]')).toBeNull()
+  expect(request).not.toHaveBeenCalledWith('groups.commands.status', expect.anything())
+})
+
+it('reads a lost decision back from the journal instead of deciding again', async () => {
+  const { decide, status } = profileClient(approvals)
+  decide.mockRejectedValueOnce(Object.assign(new Error(), { code: 'unavailable' }))
+  status.mockImplementationOnce(async (input) => ({ opId: input.opId, state: 'committed', result: { revision: '2' } }))
+  await mount('profile')
+  await click('Group info for Atlas, 1 join request')
+  await click('Deny Sam')
+  expect(decide).toHaveBeenCalledTimes(1)
+  expect(status).toHaveBeenCalledWith(expect.objectContaining({ groupId: 'atlas', opId: decide.mock.calls[0][0] && (decide.mock.calls[0][0] as { opId: string }).opId }))
+  expect(host.querySelector('[role="alert"]')).toBeNull()
+})
+
+it('says when a decision did not land, and offers no approvals to members or without the client', async () => {
+  const first = profileClient(approvals)
+  first.decide.mockRejectedValueOnce(Object.assign(new Error(), { code: 'unavailable' }))
+  await mount('profile')
+  await click('Group info for Atlas, 1 join request')
+  await click('Approve Sam')
+  expect(host.textContent).toContain('Could not save the decision. Try again.')
+  expect(button('Approve Sam').disabled).toBe(false)
+  act(() => root.render(null))
+
+  api.group.role = api.group.members[0].role = 'member'
+  api.group.members[1].role = 'owner'
+  const member = profileClient(approvals)
+  await mount('profile')
+  await click('Group info for Atlas')
+  expect(host.textContent).not.toContain('Join requests')
+  expect(member.pending).not.toHaveBeenCalledWith(expect.objectContaining({ groupId: 'atlas' }))
+})
+
+it('never reads join requests of a hosted Group through the chat client', async () => {
+  const { pending } = profileClient(approvals, ['second'])
+  await mount('profile')
+  expect(pending).toHaveBeenCalledWith(expect.objectContaining({ groupId: 'atlas' }))
+  expect(pending).not.toHaveBeenCalledWith(expect.objectContaining({ groupId: 'second' }))
+})
+
+it('offers no approvals when the client does not advertise them', async () => {
+  const { pending } = profileClient([...GROUP_CHAT_METHODS, 'groups.pending.list'])
+  await mount('profile')
+  await click('Group info for Atlas')
+  expect(host.textContent).not.toContain('Join requests')
+  expect(pending).not.toHaveBeenCalled()
+  expect(host.querySelector('[aria-label="1 join request"]')).toBeNull()
+})
+
+it('reads the original decision back before writing anything when both its reply and its status were lost', async () => {
+  const { decide, status } = profileClient(approvals)
+  decide.mockRejectedValueOnce(lost())
+  status.mockRejectedValueOnce(lost())
+  await mount('profile')
+  await click('Group info for Atlas, 1 join request')
+  await click('Approve Sam')
+  expect(host.textContent).toContain('Could not save the decision. Try again.')
+  const opId = (decide.mock.calls[0][0] as { opId: string }).opId
+  status.mockImplementationOnce(async (input) => ({ opId: input.opId, state: 'committed', result: { revision: '2' } }))
+  await click('Approve Sam')
+  expect(status).toHaveBeenLastCalledWith({ groupId: 'atlas', opId })
+  expect(decide).toHaveBeenCalledOnce()
+})
+
+it('reads the Group again after every decision, and keeps the row busy through a list refresh', async () => {
+  const { decide, request, pending } = profileClient(approvals)
+  let land!: () => void
+  decide.mockImplementationOnce(() => new Promise((resolve) => (land = () => resolve({ revision: '2' }))))
+  await mount('profile')
+  await click('Group info for Atlas, 1 join request')
+  await act(async () => {
+    button('Deny Sam').click()
+  })
+  // A refresh while the decision is in flight keeps its row busy.
+  await act(async () => useGroupsStore.getState().loadRequests('atlas'))
+  expect(button('Deny Sam').disabled).toBe(true)
+  expect(button('Approve Sam').disabled).toBe(true)
+  const before = request.mock.calls.filter(([m]) => m === 'groups.info').length
+  pending.mockResolvedValue({ groupId: 'atlas', requests: [] })
+  await act(async () => land())
+  // A denial also changes the revision: the Group is read again.
+  expect(request.mock.calls.filter(([m]) => m === 'groups.info').length).toBeGreaterThan(before)
+})
+
+it('moves focus to the next request when a row goes, and to the panel title after the last', async () => {
+  const two = [joinRequest, { ...joinRequest, requestId: 'l'.repeat(32), displayName: 'Lee' }]
+  const { pending } = profileClient(approvals)
+  pending.mockImplementation(async (input: { groupId: string }) => ({ groupId: input.groupId, requests: input.groupId === 'atlas' ? two : [] }))
+  await mount('profile')
+  expect(find('Group info for Atlas, 2 join requests')).toBeTruthy()
+  await click('Group info for Atlas, 2 join requests')
+  two.shift()
+  await click('Approve Sam')
+  expect(document.activeElement?.getAttribute('aria-label')).toBe('Deny Lee')
+  two.shift()
+  await click('Deny Lee')
+  expect(document.activeElement?.tagName).toBe('H2')
+})
+
+it('reads the latest decision’s receipt after switching from a lost approve to a lost deny', async () => {
+  const { decide, status } = profileClient(approvals)
+  decide.mockRejectedValueOnce(lost())
+  await mount('profile')
+  await click('Group info for Atlas, 1 join request')
+  await click('Approve Sam')
+  // Status proved Approve never landed (unknown_operation). Deny is a new decision, and its reply is lost too.
+  decide.mockRejectedValueOnce(lost())
+  status
+    .mockRejectedValueOnce(Object.assign(new Error(), { code: 'unknown_operation' }))
+    .mockRejectedValueOnce(lost())
+  await click('Deny Sam')
+  const deny = decide.mock.calls[1][0] as { opId: string; approve: boolean }
+  expect(deny.approve).toBe(false)
+  expect(deny.opId).not.toBe((decide.mock.calls[0][0] as { opId: string }).opId)
+  // The lost Deny is read back under Deny's own opId, not the old Approve.
+  expect(status).toHaveBeenLastCalledWith({ groupId: 'atlas', opId: deny.opId })
+  status.mockImplementationOnce(async (input) => ({ opId: input.opId, state: 'committed', result: { revision: '2' } }))
+  await click('Deny Sam')
+  expect(status).toHaveBeenLastCalledWith({ groupId: 'atlas', opId: deny.opId })
+  expect(decide).toHaveBeenCalledTimes(2)
+})
+
+it('keeps every request busy until a pending decision settles, even when a refresh leaves its row out', async () => {
+  const two = [joinRequest, { ...joinRequest, requestId: 'l'.repeat(32), displayName: 'Lee' }]
+  const { decide, pending } = profileClient(approvals)
+  pending.mockImplementation(async (input: { groupId: string }) => ({ groupId: input.groupId, requests: input.groupId === 'atlas' ? two : [] }))
+  let land!: () => void
+  decide.mockImplementationOnce(() => new Promise((resolve) => (land = () => resolve({ revision: '2' }))))
+  await mount('profile')
+  await click('Group info for Atlas, 2 join requests')
+  await act(async () => {
+    button('Approve Sam').click()
+  })
+  two.shift()
+  await act(async () => useGroupsStore.getState().loadRequests('atlas'))
+  expect(button('Approve Lee').disabled).toBe(true)
+  await act(async () => land())
+  expect(button('Approve Lee').disabled).toBe(false)
+})
+
+it('keeps decisions disabled through a failed and then a successful refresh until the write settles', async () => {
+  const two = [joinRequest, { ...joinRequest, requestId: 'l'.repeat(32), displayName: 'Lee' }]
+  const { decide, pending } = profileClient(approvals)
+  pending.mockImplementation(async (input: { groupId: string }) => ({ groupId: input.groupId, requests: input.groupId === 'atlas' ? two : [] }))
+  let land!: () => void
+  decide.mockImplementationOnce(() => new Promise((resolve) => (land = () => resolve({ revision: '2' }))))
+  await mount('profile')
+  await click('Group info for Atlas, 2 join requests')
+  await act(async () => {
+    button('Approve Sam').click()
+  })
+  pending.mockRejectedValueOnce(lost())
+  await act(async () => useGroupsStore.getState().loadRequests('atlas'))
+  await act(async () => useGroupsStore.getState().loadRequests('atlas'))
+  expect(button('Approve Lee').disabled).toBe(true)
+  expect(button('Deny Sam').disabled).toBe(true)
+  two.shift()
+  await act(async () => land())
+  expect(button('Approve Lee').disabled).toBe(false)
 })

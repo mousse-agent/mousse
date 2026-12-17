@@ -157,6 +157,9 @@ export interface GroupsAdapter {
   creation?: GroupCreationAdapter
   join?: GroupJoinAdapter
   'groups.invite'?: Method<InviteRequest, InviteResult>
+  // Join requests waiting for an owner or admin. Optional: only a client that advertises them.
+  'groups.pending.list'?: Method<GroupEditCalls['groups.pending.list'][0], GroupEditCalls['groups.pending.list'][1]>
+  'groups.pending.decide'?: Method<PendingDecision, Revision>
   // Reads a journaled edit's receipt by its opId, so a lost reply is never resent under a new ID.
   'groups.commands.status'?: Method<
     GroupEditCalls['groups.commands.status'][0],

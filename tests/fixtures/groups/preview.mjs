@@ -19,7 +19,7 @@ const server = await createServer({
 })
 await server.listen()
 console.log('http://127.0.0.1:5429/tests/fixtures/groups/preview.html?view=channel&theme=dark')
-console.log('Views: collapsed, general, tree, create, group, manage, channel, access, offline')
+console.log('Views: collapsed, general, tree, create, group, manage, channel, access, offline, requests')
 console.log(
   'Group creation: new-group, zero, ready, server, review, connected, signin, pending, consent'
 )
