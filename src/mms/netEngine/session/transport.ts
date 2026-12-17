@@ -97,6 +97,8 @@ export type EngineRoute =
       class: 'lan' | 'tailnet' | 'public' | 'tunnel' | 'ssh' | 'relay' | 'relay_bulk'
       /** A relay connection's destination, `relay://host:port`. */
       destination?: string
+      /** A relay connection's relay id (hex), where the helper names it (this computer's dials). */
+      relay?: string
       /** The exact route this computer dialled (`tcp://…`), when the helper names it. */
       address?: string
     }

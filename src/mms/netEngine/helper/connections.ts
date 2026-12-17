@@ -961,11 +961,12 @@ type PipeRoute = Exclude<EngineRoute, { kind: 'quic' }>
 /** `conn.up.route` as the app keeps it; anything else is no route. */
 export function readRoute(value: unknown): EngineRoute | undefined {
   if (!value || typeof value !== 'object') return undefined
-  const { kind, class: cls, destination, address } = value as {
+  const { kind, class: cls, destination, address, relay } = value as {
     kind?: unknown
     class?: unknown
     destination?: unknown
     address?: unknown
+    relay?: unknown
   }
   // A Direct QUIC path (Phase 7): the dialling side names the class it reached, the answering side none.
   if (kind === 'quic') return cls === 'lan' || cls === 'public' ? { kind, class: cls } : { kind }
@@ -978,7 +979,8 @@ export function readRoute(value: unknown): EngineRoute | undefined {
           class: cls as PipeRoute['class'],
           ...(typeof destination === 'string' && parseRelayDestination(destination)
             ? { destination }
-            : {})
+            : {}),
+          ...(typeof relay === 'string' && /^[0-9a-f]{64}$/i.test(relay) ? { relay: relay.toLowerCase() } : {})
         }
       : undefined
   return ROUTE_KINDS.has(kind) && ROUTE_CLASSES.has(cls)

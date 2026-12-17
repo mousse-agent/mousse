@@ -173,6 +173,8 @@ export class EnginePlus {
   private plus?: NetEnginePlus
   /** The Plus relay as the helper last said; shown once `plus.status` has said whether this computer is signed in. */
   private relay?: NetEnginePlus['relay']
+  /** The ids (hex) of the hosted relays the helper's relay events named since it said hello: Mousse's relays. */
+  private readonly hosted = new Set<string>()
   /** The Plus address the helper uses (`plus.status`'s `url`): a sign-in page must be on it. */
   private origin?: string
   /** Plus refused the last code handed back for the sign-in under way; cleared by a new start or code. */
@@ -184,8 +186,22 @@ export class EnginePlus {
   /** Phones on the Plus account (account trust); read again when Plus links or unlinks. */
   readonly account: EngineAccount
 
-  constructor(private readonly changed: () => void) {
+  /** `hostedRelay` hears of a hosted relay id not named before. */
+  constructor(
+    private readonly changed: () => void,
+    private readonly hostedRelay: () => void = () => undefined
+  ) {
     this.account = new EngineAccount(changed)
+  }
+
+  /** Whether this computer is signed in to Mousse ID, as the helper last said. */
+  linked(): boolean {
+    return this.plus?.linked === true
+  }
+
+    /** The hosted relays' ids (hex) the helper named since it said hello. */
+  hostedRelays(): ReadonlySet<string> {
+    return this.hosted
   }
 
   /** A helper said hello: nothing the last one said stands; read its state, and follow its events. */
@@ -194,6 +210,7 @@ export class EnginePlus {
     this.helper = helper
     this.plus = undefined
     this.relay = undefined
+    this.hosted.clear()
     this.origin = undefined
     this.codeRejected = false
     this.removals = new Map()
@@ -223,8 +240,11 @@ export class EnginePlus {
     }
   }
 
-  /** What `netEngine.status` carries; `nameOf` names a host this computer is paired with. */
-  view(nameOf: (identity: string) => string | undefined = () => undefined): {
+  /**
+   * What `netEngine.status` carries; `nameOf` names a host this computer is paired with, and `relayInUse` says a
+   * connection runs through a Mousse relay now.
+   */
+  view(nameOf: (identity: string) => string | undefined = () => undefined, relayInUse = false): {
     plus?: NetEnginePlus
     removals?: NetEngineRemoval[]
     removalAsks?: NetEngineRemovalAsk[]
@@ -235,7 +255,7 @@ export class EnginePlus {
       return hostName ? { ...item, hostName } : item
     }
     return {
-      ...(this.plus && enginePlusOn() ? { plus: this.plus } : {}),
+      ...(this.plus && enginePlusOn() ? { plus: relayInUse ? { ...this.plus, relayInUse: true } : this.plus } : {}),
       ...(this.removals.size ? { removals: [...this.removals.values()].map(named) } : {}),
       ...(this.asks.length ? { removalAsks: this.asks.map(named) } : {}),
       ...this.account.view()
@@ -302,7 +322,11 @@ export class EnginePlus {
         else delete this.plus.unreachableSince
         return this.changed()
       }
+      case 'plus.relay.block':
+        this.hostedId(event.relay)
+        return
       case 'plus.relay': {
+        this.hostedId(event.relay)
         const interactive = relayClass(event.interactive)
         const bulk = relayClass(event.bulk)
         return this.setRelay({ ...(interactive ? { interactive } : {}), ...(bulk ? { bulk } : {}) })
@@ -341,6 +365,15 @@ export class EnginePlus {
         return
       }
     }
+  }
+
+  /** A hosted relay's id from a relay event: Mousse's relay, whatever address a device's relay info names it by. */
+  private hostedId(value: unknown): void {
+    if (typeof value !== 'string' || !/^[0-9a-f]{64}$/i.test(value)) return
+    const id = value.toLowerCase()
+    if (this.hosted.has(id)) return
+    this.hosted.add(id)
+    this.hostedRelay()
   }
 
   /** The Plus relay's state; it shows with the Plus state, never in place of it (nothing here says signed in). */
