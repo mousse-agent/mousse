@@ -18,6 +18,7 @@ import type { ActionableTarget } from './actionability'
 import { TRUSTED_HIT } from './actionability'
 import { sleep } from '../util'
 import { CHOOSER_WAIT_MS, type AgentChooserWatch } from './fileChooser'
+import { macEditingCommands } from './macEditingCommands'
 import { waitForStillPage } from './stillPage'
 
 function mouseButton(button?: 'left' | 'right' | 'middle'): 'left' | 'right' | 'middle' {
@@ -121,7 +122,8 @@ const CARET_TO_END = `function() {
 /** Moves the caret after a field's text before typing, where a click may have left it inside the text. */
 async function caretToEnd(cdp: CdpTransport, sessionId: string, target: ActionableTarget, signal?: AbortSignal): Promise<void> {
   const moved = await cdp.send<{ result?: { value?: unknown } }>('Runtime.callFunctionOn', { objectId: target.objectId, functionDeclaration: CARET_TO_END, returnByValue: true }, { sessionId, signal })
-  if (moved.result?.value === 'key') await pressKey(cdp, sessionId, keyPress('End'), signal)
+  // End goes to the end of the line; on a Mac it scrolls the page, and Command+Down goes to the end.
+  if (moved.result?.value === 'key') await pressKey(cdp, sessionId, keyPress(process.platform === 'darwin' ? 'Meta+ArrowDown' : 'End'), signal)
 }
 
 /**
@@ -579,7 +581,7 @@ export interface KeyPress {
   held: Modifier[]
   /** The key pressed while they are held (none: the combination is modifiers only). */
   main?: { key: string; code?: string; keyCode?: number; text?: string }
-  /** The editing command a Mac shortcut stands for: there its menu runs it, and a page's key event alone does not. */
+  /** The editing commands a Mac shortcut stands for (`macCommandsFor`): there a page's key event alone does not run them. */
   commands?: string[]
 }
 
@@ -614,20 +616,33 @@ export function keyPress(name: string, mac = process.platform === 'darwin'): Key
     text = key
   }
   const codes = named ?? letter
+  if (codes && clipboardShortcut(held, codes.code, mac)) fail('policy_denied', `"${name}" is not sent: copy, cut and paste would use the clipboard of the computer, which is the person's. Use fill or type to put text in a field.`)
   // Control, Alt or Command held: a shortcut, which types nothing.
   const types = held.every((modifier) => modifier === 'shift')
   const main = { key, ...(codes ? { code: codes.code, keyCode: codes.keyCode } : {}), ...(text && types ? { text } : {}) }
-  const command = mac ? macEditCommand(held, codes?.code) : undefined
-  return { held, main, ...(command ? { commands: [command] } : {}) }
+  const commands = mac && codes ? macCommandsFor(held, codes.code) : []
+  return { held, main, ...(commands.length ? { commands } : {}) }
 }
 
-/** Select all, undo and redo by their Mac shortcuts (Command+A, Command+Z, Shift+Command+Z). */
-function macEditCommand(held: Modifier[], code: string | undefined): string | undefined {
-  if (!held.includes('meta') || held.includes('ctrl') || held.includes('alt')) return undefined
-  const shift = held.includes('shift')
-  if (code === 'KeyA' && !shift) return 'selectAll'
-  if (code === 'KeyZ') return shift ? 'redo' : 'undo'
-  return undefined
+/**
+ * Copy, cut and paste by their shortcuts (Control or Command with C, X or V; Shift+Delete cuts off a Mac): these reach
+ * the clipboard of the computer Mousse runs on, the person's, so an agent's key never sends them.
+ */
+function clipboardShortcut(held: Modifier[], code: string, mac: boolean): boolean {
+  if ((held.includes('ctrl') || held.includes('meta')) && !held.includes('alt') && /^Key[CXV]$/.test(code)) return true
+  return !mac && code === 'Delete' && held.length === 1 && held[0] === 'shift'
+}
+
+/**
+ * The editing commands a key combination stands for on a Mac (`macEditingCommands`, read as Playwright reads it:
+ * modifiers in the order Shift, Control, Alt, Meta, then the key's code), less those that insert text: the key's own
+ * text does that.
+ */
+function macCommandsFor(held: Modifier[], code: string): string[] {
+  const names = { shift: 'Shift', ctrl: 'Control', alt: 'Alt', meta: 'Meta' } as const
+  const shortcut = [...(['shift', 'ctrl', 'alt', 'meta'] as const).filter((modifier) => held.includes(modifier)).map((modifier) => names[modifier]), code].join('+')
+  const found = macEditingCommands[shortcut] ?? []
+  return (typeof found === 'string' ? [found] : found).filter((command) => !command.startsWith('insert')).map((command) => command.replace(/:$/, ''))
 }
 
 /**

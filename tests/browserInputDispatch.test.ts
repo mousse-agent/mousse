@@ -94,41 +94,70 @@ describe("the agent's text goes only into something editable", () => {
 })
 
 describe("the agent's key combinations hold their modifiers", () => {
-  it('holds Control down around the key, with codes and no text, so a page shortcut sees Control+A', async () => {
+  it('holds Control down around the key, with codes and no text, so a page shortcut sees Control+Enter', async () => {
     const sent: Array<{ method: string; params: Record<string, unknown> }> = []
     const cdp = { connected: true, send: async <T>(method: string, params: Record<string, unknown> = {}) => { sent.push({ method, params }); return {} as T }, on: () => undefined, off: () => undefined } as CdpTransport
-    await dispatchAction(cdp, 'session', { type: 'key', key: process.platform === 'darwin' ? 'Control+a' : 'ControlOrMeta+a' }, undefined)
+    await dispatchAction(cdp, 'session', { type: 'key', key: 'Control+Enter' }, undefined)
     expect(sent.map((entry) => entry.params)).toEqual([
       { type: 'rawKeyDown', key: 'Control', code: 'ControlLeft', windowsVirtualKeyCode: 17, modifiers: 2, location: 1 },
-      { type: 'rawKeyDown', key: 'a', code: 'KeyA', windowsVirtualKeyCode: 65, modifiers: 2 },
-      { type: 'keyUp', key: 'a', code: 'KeyA', windowsVirtualKeyCode: 65, modifiers: 2 },
+      { type: 'rawKeyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, modifiers: 2 },
+      { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, modifiers: 2 },
       { type: 'keyUp', key: 'Control', code: 'ControlLeft', windowsVirtualKeyCode: 17, modifiers: 0, location: 1 }
     ])
   })
 
-  // [name, on a Mac, modifiers held, key, text typed, editing command]
-  const rows: Array<[string, boolean, string[], string | undefined, string | undefined, string | undefined]> = [
-    ['Control+A', false, ['ctrl'], 'a', undefined, undefined],
-    ['ctrl+shift+z', false, ['ctrl', 'shift'], 'Z', undefined, undefined],
-    ['ControlOrMeta+Enter', false, ['ctrl'], 'Enter', undefined, undefined],
-    ['ControlOrMeta+Enter', true, ['meta'], 'Enter', undefined, undefined],
-    // A Mac runs select all, undo and redo from its menu: the key event alone does not.
-    ['ControlOrMeta+a', true, ['meta'], 'a', undefined, 'selectAll'],
-    ['Meta+Shift+z', true, ['meta', 'shift'], 'Z', undefined, 'redo'],
-    ['Control+a', true, ['ctrl'], 'a', undefined, undefined],
-    ['Shift+Tab', false, ['shift'], 'Tab', undefined, undefined],
-    ['Shift+a', false, ['shift'], 'A', 'A', undefined],
-    ['Shift+1', false, ['shift'], '!', '!', undefined],
-    ['Shift+Enter', false, ['shift'], 'Enter', '\r', undefined],
-    ['Control++', false, ['ctrl'], '+', undefined, undefined],
-    ['Shift', false, ['shift'], undefined, undefined, undefined]
+  // [name, on a Mac, modifiers held, key, text typed]
+  const rows: Array<[string, boolean, string[], string | undefined, string | undefined]> = [
+    ['Control+A', false, ['ctrl'], 'a', undefined],
+    ['ctrl+shift+z', false, ['ctrl', 'shift'], 'Z', undefined],
+    ['ControlOrMeta+Enter', false, ['ctrl'], 'Enter', undefined],
+    ['ControlOrMeta+Enter', true, ['meta'], 'Enter', undefined],
+    ['Shift+Tab', false, ['shift'], 'Tab', undefined],
+    ['Shift+a', false, ['shift'], 'A', 'A'],
+    ['Shift+1', false, ['shift'], '!', '!'],
+    ['Shift+Enter', false, ['shift'], 'Enter', '\r'],
+    ['Control++', false, ['ctrl'], '+', undefined],
+    ['Shift', false, ['shift'], undefined, undefined]
   ]
-  it.each(rows)('%s (Mac: %s) holds %j and presses %s', (name, mac, held, key, text, command) => {
+  it.each(rows)('%s (Mac: %s) holds %j and presses %s', (name, mac, held, key, text) => {
     const press = keyPress(name, mac)
     expect(press.held).toEqual(held)
     expect(press.main?.key).toBe(key)
     expect(press.main?.text).toBe(text)
-    expect(press.commands?.[0]).toBe(command)
+  })
+
+  // A Mac runs editing from its menu and text system: a key event alone does not move, select or delete there, so a
+  // combination carries its command (Playwright's table). Commands that insert text are left to the key's own text.
+  // [name, the commands on a Mac]
+  const mac: Array<[string, string[] | undefined]> = [
+    ['ControlOrMeta+a', ['selectAll']],
+    ['Meta+z', ['undo']],
+    ['Meta+Shift+z', ['redo']],
+    ['Alt+ArrowLeft', ['moveWordLeft']],
+    ['Shift+Alt+ArrowRight', ['moveWordRightAndModifySelection']],
+    ['Alt+ArrowUp', ['moveBackward', 'moveToBeginningOfParagraph']],
+    ['Meta+Backspace', ['deleteToBeginningOfLine']],
+    ['Alt+Backspace', ['deleteWordBackward']],
+    ['Meta+ArrowDown', ['moveToEndOfDocument']],
+    ['Control+a', ['moveToBeginningOfParagraph']],
+    ['Backspace', ['deleteBackward']],
+    ['Delete', ['deleteForward']],
+    ['Shift+Tab', undefined],
+    ['Enter', undefined],
+    ['Control+Enter', undefined],
+    ['a', undefined]
+  ]
+  it.each(mac)('%s carries %j on a Mac, and nothing elsewhere', (name, commands) => {
+    expect(keyPress(name, true).commands).toEqual(commands)
+    expect(keyPress(name, false).commands).toBeUndefined()
+  })
+
+  it("never sends copy, cut or paste: they reach the clipboard of the person's computer", () => {
+    for (const [name, onMac] of [['Control+v', false], ['ControlOrMeta+v', true], ['Meta+c', true], ['Control+x', false], ['Control+Shift+V', false], ['Shift+Delete', false]] as const) {
+      expect(() => keyPress(name, onMac), name).toThrow(/copy, cut and paste/)
+    }
+    expect(keyPress('Shift+Delete', true).commands).toEqual(['deleteForward'])
+    expect(keyPress('Control+Alt+v', false).main?.key).toBe('v')
   })
 
   it('refuses a name that is neither a key nor modifiers and a key', () => {
