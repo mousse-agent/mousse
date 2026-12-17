@@ -9,7 +9,7 @@
  * the read says the run goes on, or that it really was cut off; the read is a saved copy; another thread is opened
  * before the read answers; the thread opens in the main pane or a side panel.
  */
-import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 type Handler = (event: unknown, ...args: unknown[]) => unknown
 const handlers = vi.hoisted(() => new Map<string, (event: unknown, ...args: unknown[]) => unknown>())
@@ -200,27 +200,69 @@ describe('opening a thread the window holds as running', () => {
 })
 
 describe('a side panel opening a thread the window last saw stopped', () => {
+  /** The side panel's reads of the thread's turn, answered one by one as the test says. */
+  function sideReads(threadId: string) {
+    const answers: Array<{ resolve: (value: unknown) => void; reject: (error: Error) => void }> = []
+    guiMms.turnStatusForSender.mockImplementation(async (_sender: number, id: string) =>
+      id === threadId ? new Promise((resolve, reject) => answers.push({ resolve, reject })) : read(id))
+    return answers
+  }
+  afterEach(() => guiMms.turnStatusForSender.mockImplementation(async (_sender: number, threadId: string) => read(threadId)))
+
   it.each([
     ['goes on', 'streaming'],
     ['really was cut off', 'stopped']
-  ] as const)('shows the turn as read when its run %s', async (_how, phase) => {
+  ] as const)('holds no stopped turn while it is read, then shows the turn as read when its run %s', async (_how, phase) => {
     await seenStopped(LOCAL)
-    reads.set(LOCAL, { value: answer(LOCAL, phase) })
+    const answers = sideReads(LOCAL)
     const from = sent.length
     await invoke('threads:focus', LOCAL, true)
+    await vi.waitFor(() => expect(answers).toHaveLength(1))
+    expect(await held(LOCAL)).toBeUndefined()
+    answers[0]!.resolve(answer(LOCAL, phase))
     await vi.waitFor(() => expect(lastTold(LOCAL, from)?.phase).toBe(phase))
     expect((await held(LOCAL))?.phase).toBe(phase)
     await invoke('threads:focus', LOCAL, false)
   })
 
+  it('keeps the turn it had when its read fails', async () => {
+    await seenStopped(LOCAL)
+    const answers = sideReads(LOCAL)
+    await invoke('threads:focus', LOCAL, true)
+    await vi.waitFor(() => expect(answers).toHaveLength(1))
+    answers[0]!.reject(new Error('read failed'))
+    await vi.waitFor(async () => expect((await held(LOCAL))?.phase).toBe('stopped'))
+    await invoke('threads:focus', LOCAL, false)
+  })
+
+  it.each([
+    ['fails', undefined],
+    ['says the run goes on', 'streaming']
+  ] as const)('closed and opened again while its first read is out: that read changes nothing, and the second %s', async (_how, phase) => {
+    await seenStopped(LOCAL)
+    const answers = sideReads(LOCAL)
+    await invoke('threads:focus', LOCAL, true)
+    await invoke('threads:focus', LOCAL, false)
+    await invoke('threads:focus', LOCAL, true)
+    await vi.waitFor(() => expect(answers).toHaveLength(2))
+    answers[0]!.reject(new Error('read failed'))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(await held(LOCAL)).toBeUndefined()
+    if (phase) answers[1]!.resolve(answer(LOCAL, phase))
+    else answers[1]!.reject(new Error('read failed'))
+    await vi.waitFor(async () => expect((await held(LOCAL))?.phase).toBe(phase ?? 'stopped'))
+    await invoke('threads:focus', LOCAL, false)
+  })
+
   it("of another computer, answered from the copy kept on disk: does not take the copy's turn", async () => {
     await seenStopped(REMOTE)
-    reads.set(REMOTE, { value: answer(REMOTE, 'streaming', { savedCopy: true }) })
+    reads.set(REMOTE, { value: answer(REMOTE, 'stopped', { savedCopy: true }) })
     const from = sent.length
     await invoke('threads:focus', REMOTE, true)
     await vi.waitFor(() => expect(guiMms.turnStatusForSender).toHaveBeenLastCalledWith(7, REMOTE))
     await new Promise((resolve) => setTimeout(resolve, 0))
     expect(told(REMOTE, from)).toEqual([])
+    expect(await held(REMOTE)).toBeUndefined()
     await invoke('threads:focus', REMOTE, false)
   })
 })

@@ -3529,26 +3529,59 @@ export function registerGuiIpc(
     const presentation = currentPresentation()
     presentation.setSideThreadFocused(threadId, focused === true)
     if (presentation.getActiveThreadId() === threadId) return
-    await guiMms.request('threads.focus', { threadId, focused: focused === true })
-    // The panel reads only the transcript itself: the turn is read here, and the panel does not wait for it.
-    if (focused === true) void showSideThreadTurn(threadId, currentProfileKey())
+    if (focused !== true) {
+      await guiMms.request('threads.focus', { threadId, focused: false })
+      return
+    }
+    // A panel opening the thread: its turn is read as opening it in the main pane reads it (`forgetEndedTurn`). The
+    // panel reads only the transcript itself, and does not wait for this.
+    const profileId = currentProfileKey()
+    const open = openSideTurn(threadId, profileId)
+    try {
+      await guiMms.request('threads.focus', { threadId, focused: true })
+    } catch (error) {
+      settleSideTurn(open)
+      throw error
+    }
+    void showSideThreadTurn(open)
   })
 
   /**
-   * The turn of a thread a side panel opened, as the service has it now: the window may hold an old one, as when a
-   * thread is opened in the main pane (`forgetEndedTurn`). A read that fails changes nothing.
+   * Side panels' opens whose turn read has not answered, by profile and thread: the newest one, and the ended turn
+   * forgotten for it, carried from an earlier open the newer one replaced (its read no longer decides anything).
    */
-  const showSideThreadTurn = async (threadId: string, profileId: string): Promise<void> => {
+  const sideTurnReads = new Map<string, { open: number; forgotten?: TurnState }>()
+  let sideOpens = 0
+  type SideOpen = { threadId: string; profileId: string; key: string; open: number }
+  const openSideTurn = (threadId: string, profileId: string): SideOpen => {
+    const key = `${profileId}\u0000${threadId}`
+    const open = ++sideOpens
+    const forgotten = forgetEndedTurn(threadId, profileId) ?? sideTurnReads.get(key)?.forgotten
+    sideTurnReads.set(key, { open, ...(forgotten ? { forgotten } : {}) })
+    return { threadId, profileId, key, open }
+  }
+  /** The newest open's read did not say the turn: the thread keeps the one it had. A replaced open changes nothing. */
+  const settleSideTurn = (side: SideOpen): void => {
+    const pending = sideTurnReads.get(side.key)
+    if (pending?.open !== side.open) return
+    sideTurnReads.delete(side.key)
+    keepForgottenTurn(pending.forgotten, side.profileId)
+  }
+
+  /** The turn of a thread a side panel opened, as the service has it now. */
+  const showSideThreadTurn = async (side: SideOpen): Promise<void> => {
+    const { threadId, profileId } = side
     const senderId = guiMms.getCurrentSenderId()
-    if (senderId === null) return
     let status: Awaited<ReturnType<typeof guiMms.turnStatusForSender>> | undefined
     try {
-      status = await guiMms.turnStatusForSender(senderId, threadId)
+      if (senderId !== null) status = await guiMms.turnStatusForSender(senderId, threadId)
     } catch {
-      return
+      status = undefined
     }
+    if (!status) return settleSideTurn(side)
+    if (sideTurnReads.get(side.key)?.open === side.open) sideTurnReads.delete(side.key)
     // A copy kept on disk is not the turn now: the live thread's `turn.state` is.
-    if (!status || status.savedCopy) return
+    if (status.savedCopy) return
     const map = turnStateMapFor(profileId)
     const held = map.get(threadId)
     const turn = held && !answerApplies(profileId, 'turn', status, threadId) ? held : resnapshotTurnState(threadId, status, held)
