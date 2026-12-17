@@ -1038,7 +1038,7 @@ describe('the transcript', () => {
     expect(log.querySelector('[title*="2026"], article[title]')).toBeNull()
   })
 
-  it('a message on its way joins its group, and says Sending… where its time goes', async () => {
+  it('a message on its way joins its group, and shows its time with a small clock beside it, never "Sending…"', async () => {
     fake.chats.inbox = [message(1, { id: 'o1', author: 'owner', at: new Date().toISOString(), text: 'First' })]
     await open()
     vi.mocked(fake.client.send).mockImplementationOnce(() => new Promise(() => {}))
@@ -1046,9 +1046,29 @@ describe('the transcript', () => {
     await press('Enter')
     const sending = transcript().querySelector<HTMLElement>('.bot-you.is-pending')!
     expect(sending.classList.contains('is-group-start')).toBe(false)
-    expect(sending.querySelector('.bot-bubble-time')?.textContent).toBe('Sending…')
+    const time = sending.querySelector('time.bot-bubble-time')!
+    expect(time.textContent).toMatch(/^\d{1,2}:\d{2}/)
+    expect(time.querySelector('[aria-label="Sending"]')).not.toBeNull()
+    expect(transcript().textContent).not.toContain('Sending')
+    expect(sending.querySelector('.bot-not-sent')).toBeNull()
     // The message above has no other time to lean on until this one is sent: it keeps its own.
     expect(transcript().querySelector('[data-message-id="o1"] time.bot-bubble-time')).not.toBeNull()
+  })
+
+  it('a send that failed on its way shows "Not sent · Retry" under its bubble, with no clock; Retry sends it again with its request id', async () => {
+    await open()
+    vi.mocked(fake.client.send).mockImplementationOnce(() => new Promise(() => {}))
+    await type(box(), 'Hello')
+    await press('Enter')
+    const bubbleId = useBotsStore.getState().pending.inbox![0]!.id
+    // The quiet retries are over: the store marks it not sent.
+    await act(async () => useBotsStore.setState({ unsent: { [bubbleId]: true } }))
+    const unsent = transcript().querySelector<HTMLElement>('.bot-you.is-pending')!
+    expect(unsent.querySelector('.bot-not-sent')?.textContent).toBe('Not sent · Retry')
+    expect(unsent.querySelector('[aria-label="Sending"]')).toBeNull()
+    const retry = vi.spyOn(useBotsStore.getState(), 'retryUnsent').mockResolvedValue()
+    await act(async () => unsent.querySelector<HTMLButtonElement>('.bot-not-sent button')!.click())
+    expect(retry).toHaveBeenCalledWith('inbox', bubbleId)
   })
 
   it('a quiet line between two of the bot’s messages in one minute keeps both times', async () => {
@@ -1231,6 +1251,23 @@ describe('a long chat', () => {
 describe('while it works', () => {
   const presence = () => host.querySelector('.chat-conversation-header .bot-presence')
   const sticker = () => host.querySelector('.bot-header-about .bot-sticker')
+
+  it('keeps its typing bubble under the owner’s newest message: one on its way, then the same one saved', async () => {
+    fake.chats.inbox = [message(1, { id: 'o1', author: 'owner', text: 'again' })]
+    fake.live.inbox = { activationId: 'act1' }
+    await open({ ...inbox, state: 'working', stateText: 'Working…' })
+    let answer: ((row: ReturnType<typeof message>) => void) | undefined
+    vi.mocked(fake.client.send).mockImplementationOnce((_botId, text, clientRequestId) => new Promise((resolve) => { answer = (row) => resolve({ ...row, text, clientRequestId }) }))
+    await type(box(), 'and this')
+    await press('Enter')
+    /** The owner's messages and the typing bubble, top to bottom. */
+    const order = () => [...transcript().querySelectorAll<HTMLElement>('.bot-you, .bot-typing')].map((node) => (node.matches('.bot-typing') ? 'typing' : node.querySelector('.bot-you-bubble')?.textContent?.replace(/\d{1,2}:\d{2}.*$/, '').trim()))
+    expect(order()).toEqual(['again', 'and this', 'typing'])
+    // Saved, under an id of the service's own.
+    await act(async () => answer!(message(2, { id: 'srv-2', author: 'owner', text: '' })))
+    expect(order()).toEqual(['again', 'and this', 'typing'])
+    expect(transcript().querySelector('.bot-you.is-pending')).toBeNull()
+  })
 
   it('types as a messenger does: dots in a bubble, "typing…" and a pen in the header, no spinner or chip; Stop and the mic stay', async () => {
     fake.chats.inbox = [message(1, { id: 'o1', author: 'owner', text: 'again' })]

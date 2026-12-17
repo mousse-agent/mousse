@@ -144,10 +144,12 @@ async function main(): Promise<void> {
     if (!observed.ok) throw new Error('observe failed: ' + observed.error?.message)
     return observed.result as BrowserObservation
   }
-  /** One step on a fresh reading of the page, recorded with what the page took after it. */
-  const step = async (name: string, field: string, action: Record<string, unknown>) => {
+  /** One step on a fresh reading of the page, recorded with what the page took after it. `label`: aimed at the label's words. */
+  const step = async (name: string, field: string, action: Record<string, unknown>, aim: 'field' | 'label' = 'field') => {
     const observation = await observe()
-    const element = observation.elements.find((entry) => entry.role === 'textbox' && (entry.name ?? '').includes(field))
+    const element = observation.elements.find((entry) => aim === 'label'
+      ? ['StaticText', 'LabelText'].includes(entry.role) && (entry.name ?? entry.text ?? '').trim() === field
+      : entry.role === 'textbox' && (entry.name ?? '').includes(field))
     const response: BrowserWorkerResponse = await backend.call(request('act', {
       requestId: 'req_' + randomUUID(), sessionId: session.id, tabId: observation.tabId, generation: observation.generation,
       observationId: observation.observationId, controlLeaseId: session.controlLeaseId, timeoutMs: 10_000,
@@ -178,6 +180,8 @@ async function main(): Promise<void> {
   await step('typeBio', 'Bio', { type: 'type', text: ' and more' })
   await step('clearBio', 'Bio', { type: 'fill', text: '' })
   await step('fillPhone', 'Phone', { type: 'fill', text: '5551234567' })
+  // A fill aimed at a label's words, which observations list beside the field they name, goes to that field.
+  await step('fillByLabel', 'Full name', { type: 'fill', text: 'Label Target' }, 'label')
   // An agent's Control+K is the page's (a page shortcut), and runs no Mousse command; the person's still opens the palette.
   await step('agentCtrlK', 'Full name', { type: 'key', key: 'ControlOrMeta+k' })
   evidence.agentCommands = [...commands]
@@ -204,6 +208,20 @@ async function main(): Promise<void> {
     action: { type: 'fill', target: { kind: 'ref', ref: field?.ref ?? 'el_missing' }, text: 'hunter2', secret: 'SITE_PASSWORD', signInOrigin: site.origin }
   }))
   evidence.secretFill = { ok: secretFill.ok, result: JSON.stringify(secretFill.ok ? secretFill.result : secretFill.error) }
+
+  // A page that is nothing but a human check, reached by a navigate step and by opening the tab again with its address:
+  // each result says how the page went and what it shows, as Mousse's own Chrome does.
+  const beforeCheck = await observe()
+  const checkNavigate = await backend.call(request('act', {
+    requestId: 'req_' + randomUUID(), sessionId: session.id, tabId: beforeCheck.tabId, generation: beforeCheck.generation,
+    observationId: beforeCheck.observationId, controlLeaseId: session.controlLeaseId, timeoutMs: 10_000,
+    action: { type: 'navigate', url: `${site.origin}/signs-human-check.html` }
+  }))
+  evidence.checkNavigate = checkNavigate.ok ? { outcome: (checkNavigate.result as BrowserActionResult).outcome, navigation: (checkNavigate.result as BrowserActionResult).navigation ?? null } : { error: checkNavigate.error }
+  const checkOpen = await backend.call(request('session.open', { uiTabId, threadId, url: `${site.origin}/signs-human-check.html?again` }))
+  evidence.checkOpen = checkOpen.ok ? { navigation: (checkOpen.result as { navigation?: unknown }).navigation ?? null } : { error: checkOpen.error }
+  const plainOpen = await backend.call(request('session.open', { uiTabId, threadId, url: `${site.origin}/agent-form.html` }))
+  evidence.plainOpen = plainOpen.ok ? { navigation: (plainOpen.result as { navigation?: unknown }).navigation ?? null } : { error: plainOpen.error }
 
   writeFileSync(evidencePath!, JSON.stringify(evidence, null, 2))
   await backend.call(request('session.close', { sessionId: session.id }))

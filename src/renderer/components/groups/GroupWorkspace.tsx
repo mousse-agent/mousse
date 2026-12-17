@@ -1,6 +1,14 @@
-import { useLayoutEffect, useRef } from 'react'
-import { Hash, Lock, Users, X } from '../../lib/icons'
-import { canCreate, offers, type EditMethod, canManageGroup, useGroupsStore, type GroupView } from '../../stores/groupsStore'
+import { useEffect, useLayoutEffect, useRef } from 'react'
+import { Check, Hash, Lock, Users, X } from '../../lib/icons'
+import {
+  canApprove,
+  canCreate,
+  offers,
+  type EditMethod,
+  canManageGroup,
+  useGroupsStore,
+  type GroupView
+} from '../../stores/groupsStore'
 import { SettingsGroup, SettingsRow, Switch } from '../settings/SettingsRow'
 import { ChannelEditor, ManageGroup, RosterAvatar } from './GroupEditors'
 import { GroupInvitationDialog } from './GroupInvitationDialog'
@@ -16,6 +24,75 @@ function totals(people: number, bots: number) {
     bots +
     ' ' +
     (bots === 1 ? 'bot' : 'bots')
+  )
+}
+
+/** Owners and admins approve or deny people who asked to join. Only when the client offers it. */
+function JoinRequests({ view }: { view: GroupView }) {
+  const { group } = view
+  const { approvals, online, requests, loadRequests, decide, focused } = useGroupsStore()
+  const allowed = approvals && canApprove(group)
+  const section = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (allowed) void loadRequests(group.groupId)
+  }, [allowed, group.groupId, group.revision, loadRequests])
+  const state = requests.get(group.groupId)
+  // After a decided row goes, keep keyboard focus nearby: the row now in its place, the last row, or the panel title.
+  useEffect(() => {
+    if (state?.refocus === undefined || state.deciding) return
+    const rows = section.current?.querySelectorAll<HTMLElement>('[data-request-deny]') ?? []
+    const first = [...rows]
+    const target =
+      first[Math.min(state.refocus, first.length - 1)] ??
+      document.querySelector<HTMLElement>('.group-details h2')
+    target?.focus()
+    focused(group.groupId)
+  }, [state?.refocus, state?.deciding, group.groupId, focused])
+  if (!allowed || !state || (!state.items.length && !state.error)) return null
+  return (
+    <div ref={section}>
+      <SettingsGroup title={'Join requests · ' + state.items.length}>
+        {state.items.map((r) => {
+          const busy = !!state.deciding || !online
+          return (
+            <SettingsRow
+              key={r.requestId}
+              leading={<RosterAvatar name={r.displayName} />}
+              title={r.displayName}
+              description={
+                <span className="group-request-code">
+                  {'Code ' + r.comparison.match(/.{1,4}/g)!.join(' ')}
+                </span>
+              }
+              control={
+                <span className="group-request-actions">
+                  <button
+                    className="settings-icon-btn"
+                    data-request-deny=""
+                    disabled={busy}
+                    title="Deny"
+                    aria-label={'Deny ' + r.displayName}
+                    onClick={() => void decide(view, r.requestId, false)}
+                  >
+                    <X size={14} />
+                  </button>
+                  <button
+                    className="settings-icon-btn group-request-approve"
+                    disabled={busy}
+                    title="Approve"
+                    aria-label={'Approve ' + r.displayName}
+                    onClick={() => void decide(view, r.requestId, true)}
+                  >
+                    <Check size={14} />
+                  </button>
+                </span>
+              }
+            />
+          )
+        })}
+        {state.error && <p role="alert">{state.error}</p>}
+      </SettingsGroup>
+    </div>
   )
 }
 
@@ -74,7 +151,7 @@ function InfoPanel({ view, whole }: { view: GroupView; whole: boolean }) {
       }}
     >
       <header>
-        <h2>{title}</h2>
+        <h2 tabIndex={-1}>{title}</h2>
         <button
           ref={close}
           className="settings-icon-btn"
@@ -110,10 +187,7 @@ function InfoPanel({ view, whole }: { view: GroupView; whole: boolean }) {
             )}
           </div>
         )}
-        {!whole &&
-          can('groups.channels.update') &&
-          channel.canManage &&
-          !channel.isGeneral && (
+        {!whole && can('groups.channels.update') && channel.canManage && !channel.isGeneral && (
           <button className="settings-btn" disabled={disabled} onClick={() => show('access')}>
             Manage access
           </button>
@@ -170,6 +244,7 @@ function InfoPanel({ view, whole }: { view: GroupView; whole: boolean }) {
           )}
         </SettingsGroup>
       )}
+      {whole && <JoinRequests view={view} />}
       <SettingsGroup title={'People · ' + members.length}>
         {members.map((m) => (
           <SettingsRow

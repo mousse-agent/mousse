@@ -39,7 +39,7 @@ import { botPickProviderOptions, type LlmProviderOption } from '../../../shared/
 import { copyBotAttachments, removeBotAttachments, type BotChatFile, type SavedBotAttachment } from './attachments'
 import { BotCreateModelRefused, BotEngineError, memoryLaneOf, newActivationId, type BotEngine } from '../activation/BotEngine'
 import type { BotMemoryAdmin } from '../seams'
-import type { BotQuestionRow, BotStore } from '../store/BotStore'
+import type { BotMessageRow, BotQuestionRow, BotStore } from '../store/BotStore'
 import type { BotDeviceAccessStore } from '../definitions/BotDeviceAccessStore'
 import {
   DEFAULT_BOT_DEVICE_ACCESS,
@@ -1125,8 +1125,13 @@ export class BotChatService {
     let touched: BotQuestionRow[] = []
     // The chat turn this message joins, when the owner writes while the bot answers them (or before that turn starts).
     let joined: string | undefined
+    // The same request saved meanwhile: two sends of it (a device sending again before the first was answered) both
+    // passed the check above while this one copied its files. It is answered with that row, and does nothing again.
+    let repeat: BotMessageRow | undefined
     try {
       messageId = this.store.db.transaction(() => {
+        repeat = this.store.messageByRequest(input.clientRequestId)
+        if (repeat) return repeat.id
         // Read in the transaction, so the turn is still running (or waiting) when the message joins it: one that ended
         // meanwhile is not joined, and the message starts a turn of its own.
         joined = tap ? undefined : this.engine.chatTurnToJoinInTx(input.botId, owner)
@@ -1182,6 +1187,11 @@ export class BotChatService {
       if (code !== 'bot_journal_failed' && code !== 'storage_full') throw error
       this.engine.journalFailedFor(input.botId)
       throw new BotEngineError('bot_journal_failed', 'I can\'t save my work. Free some disk space.')
+    }
+    if (repeat) {
+      removeBotAttachments(saved)
+      if (repeat.botId !== input.botId) throw new BotEngineError('client_request_id_conflict', 'This request belongs to another bot.')
+      return { message: this.engine.chat.toMessage(repeat), started: Promise.resolve() }
     }
     turnTimingBotMark(input.botId, 'saved')
     // A tag of a bot this computer can't list waits for the owner's other computers (`BotEngine.queueOwnerTags`).
