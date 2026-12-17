@@ -646,6 +646,12 @@ export interface AppToolHost extends DelegationToolsHost {
    */
   threadRef?(ref: Ref): ThreadRefOpening
   /**
+   * A thread's reference link (`mousse://thread/cmp_<computer>:<thread>`, what Copy link writes) for a thread here (its
+   * plain id) or on another computer (`<pairing>:<thread>`): the same string on every device. Undefined where the link
+   * as before still finds it, or that computer's id is not known here (`agentThreadRefLink`).
+   */
+  threadRefLink?(threadId: string): string | undefined
+  /**
    * Adds a note row to the thread's record (the creator's: what it launched, and on which model). `launched` names
    * the thread it started. The chat does not show the note.
    */

@@ -447,6 +447,12 @@ export interface ModelPrefs {
 }
 
 /**
+ * The most ids a prefs list keeps, and the most a patch may send in one list. Well above the
+ * largest provider listings (OpenRouter and Vercel's gateway list over 500), so "Hide all" fits.
+ */
+export const MODEL_PREFS_MAX_IDS = 2000
+
+/**
  * Each present list field replaces the stored one. `star`/`unstar` and `hide`/`unhide` add or
  * remove ids against the stored lists instead, so overlapping saves (a reorder and a star, two
  * stars) never write back a stale copy of another field or of each other.

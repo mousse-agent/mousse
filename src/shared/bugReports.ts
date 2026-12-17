@@ -21,7 +21,7 @@ const PREFILLED_URL_MAX = 7_500
 export interface ErrorReportSettings {
   /** Errors show a Report button, and agents may ask to file bugs (`report_bug`). On by default. */
   enabled: boolean
-  /** Files through Mousse's own relay account once it runs; until then the report opens on GitHub for the person to submit. Off: their own `gh` sign-in. On by default. */
+  /** Files through Mousse Plus's report service as Mousse's bot, without the person's name. Off: their own `gh` sign-in. On by default. */
   anonymous: boolean
 }
 
@@ -95,6 +95,8 @@ export interface FiledBugReport {
   browser?: boolean
   /** Closed by the person in Settings. */
   revokedAt?: string
+  /** False for an anonymous report sent before Mousse kept its revoke key: Revoke cannot close it from here. */
+  revocable?: false
 }
 
 /** A filed report with its issue's state now. */

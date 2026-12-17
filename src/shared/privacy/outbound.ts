@@ -174,11 +174,11 @@ export const OUTBOUND: readonly OutboundEntry[] = [
     ]
   },
   {
-    label: 'Bug reports (GitHub)',
+    label: 'Bug reports (Mousse and GitHub)',
     kind: 'contacted',
-    hosts: ['api.github.com'],
-    when: 'When you file a bug report from an error\'s Report button or approve an agent\'s draft, when Settings checks or withdraws a report you filed, and when an update says which of your reports it fixes.',
-    sends: 'the report exactly as you saw it in the draft, and your GitHub sign-in when you file with your own account.',
+    hosts: ['api.mousse.work', 'api.github.com'],
+    when: 'When you file a bug report from an error\'s Report button or approve an agent\'s draft, when Settings checks or withdraws a report you filed, and when an update says which of your reports it fixes. Anonymous reports (the default) go to Mousse, which files them on GitHub; with File with gh they go to GitHub with your sign-in.',
+    sends: 'the report exactly as you saw it in the draft. To Mousse, also the app version, the system (Linux, macOS or Windows) and, to revoke one, the key Mousse gave for it; to GitHub, your GitHub sign-in when you file with your own account.',
     sources: ['src/mms/bugReports/BugReportService.ts']
   },
   {
