@@ -19,10 +19,54 @@ const errors = new Set([
   'uncertain',
   'expired',
   'not_found',
-  'existing'
+  'existing',
+  // Hosted Groups (issue #3287 D3).
+  'pass_required',
+  'pass_invalid',
+  'pass_expired'
 ])
 function failure(code = 'unavailable') {
   return new DomainRpcError(code, 'Group request could not be completed')
+}
+
+/** The child's operations for Groups hosted by Mousse Plus. Never offered to a window. */
+export const MANAGED_OPS = ['groups.create', 'groups.create.status', 'groups.pass.supply'] as const
+export type ManagedOp = (typeof MANAGED_OPS)[number]
+
+/** `{"ev":"pass.needed"}`: the child wants a Space pass. It never carries a key or a pass. */
+export type PassNeeded = {
+  purpose: 'open' | 'initialize'
+  groupId?: string
+  spaceId?: string
+  creationOpId?: string
+}
+export type PassBrokerFn = (events: PassNeeded[]) => Promise<void>
+
+/** A refusal with the events the child wrote just before it. */
+class Refused extends DomainRpcError {
+  constructor(
+    code: string,
+    readonly events: PassNeeded[]
+  ) {
+    super(code, 'Group request could not be completed')
+  }
+}
+
+const ID = /^[0-9a-f]{32}$/u
+const HANDLE = /^[A-Za-z0-9_-]{1,128}$/u
+function passNeeded(value: Record<string, unknown>): PassNeeded | undefined {
+  const { ev, purpose, groupId, spaceId, creationOpId, ...rest } = value
+  if (ev !== 'pass.needed' || Object.keys(rest).length || (purpose !== 'open' && purpose !== 'initialize'))
+    return undefined
+  if (groupId !== undefined && (typeof groupId !== 'string' || !HANDLE.test(groupId))) return undefined
+  for (const id of [spaceId, creationOpId]) if (id !== undefined && (typeof id !== 'string' || !ID.test(id))) return undefined
+  if (purpose === 'initialize' ? !creationOpId : !spaceId) return undefined
+  return {
+    purpose,
+    ...(groupId ? { groupId: groupId as string } : {}),
+    ...(spaceId ? { spaceId: spaceId as string } : {}),
+    ...(creationOpId ? { creationOpId: creationOpId as string } : {})
+  }
 }
 
 // Version 1 lists exactly the five chat methods; version 2 also lists the Group edits.
@@ -45,7 +89,7 @@ function hello(version: 1 | 2) {
     // client may name operations MMS does not know yet (they are never called), and a hosted-only profile leaves
     // some out.
     if (value.version === 1) return caps.length <= chatMethods.length && caps.every((cap) => chatMethods.includes(cap))
-    return caps.length <= 64 && caps.every((cap) => typeof cap === 'string' && /^groups\.[a-z][a-z.]{0,47}$/u.test(cap))
+    return caps.length <= 64 && caps.every((cap) => typeof cap === 'string' && cap.length <= 64 && /^groups(?:\.[a-z][a-z0-9_]*)+$/u.test(cap))
   }
 }
 
@@ -55,8 +99,9 @@ const refusedHello = (error: unknown) =>
 
 type Pending = {
   id: number
+  events: PassNeeded[]
   write: () => void
-  accept: (result: unknown) => void
+  accept: (result: unknown, events: PassNeeded[]) => void
   reject: (error: DomainRpcError) => void
 }
 
@@ -68,7 +113,7 @@ class Session {
   private readonly queue: Pending[] = []
   private timer?: NodeJS.Timeout
   private next = 1
-  private readonly ready: Promise<{ capabilities: GroupMethod[] }>
+  private readonly ready: Promise<{ result: { capabilities: GroupMethod[] } }>
   private stopped = false
   private finish!: () => void
   private readonly done = new Promise<void>((resolve) => {
@@ -106,50 +151,59 @@ class Session {
     this.ready = this.exchange('hello', { version }, hello(version))
   }
 
-  async capabilities(): Promise<GroupMethod[]> {
-    const { capabilities } = await this.ready
+  /** Every operation the client listed, including ones MMS uses itself and never forwards. */
+  async listed(): Promise<string[]> {
+    const {
+      result: { capabilities }
+    } = await this.ready
     if (this.stopped) throw failure()
-    // Only operations MMS forwards reach a window.
-    return capabilities.filter((cap) => methods.includes(cap))
+    return capabilities
   }
 
-  async call<M extends GroupMethod>(
-    method: M,
-    input: GroupCalls[M][0],
-    requireChat: boolean
-  ): Promise<GroupCalls[M][1]> {
-    const { capabilities } = await this.ready
+  async capabilities(): Promise<GroupMethod[]> {
+    // Only operations MMS forwards reach a window.
+    return (await this.listed()).filter((cap): cap is GroupMethod => methods.includes(cap as GroupMethod))
+  }
+
+  async call<T>(
+    method: GroupMethod | ManagedOp,
+    input: unknown,
+    requireChat: boolean,
+    valid: (value: unknown) => value is T
+  ): Promise<{ result: T; events: PassNeeded[] }> {
+    const {
+      result: { capabilities }
+    } = await this.ready
     if (this.stopped) throw failure()
     // A GUI must not enter a channel that its client cannot read or send to.
     if (
-      !capabilities.includes(method) ||
+      !(capabilities as string[]).includes(method) ||
       (requireChat && !chatMethods.every((m) => capabilities.includes(m)))
     )
       throw failure('unsupported')
-    const result = await this.exchange(method, input, (value): value is GroupCalls[M][1] =>
-      validReply(method, input, value)
-    )
+    const reply = await this.exchange(method, input, valid)
     if (this.stopped) throw failure()
-    return result
+    return reply
   }
 
   private exchange<T>(
-    op: GroupMethod | 'hello',
+    op: GroupMethod | ManagedOp | 'hello',
     input: unknown,
     valid: (value: unknown) => value is T
-  ): Promise<T> {
+  ): Promise<{ result: T; events: PassNeeded[] }> {
     if (this.next > 0xffffffff) {
       this.stop()
       return Promise.reject(failure())
     }
     const id = this.next++
-    return new Promise<T>((resolve, reject) => {
+    return new Promise((resolve, reject) => {
       this.queue.push({
         id,
+        events: [],
         write: () => this.child.stdin.write(command(id, op, input)),
-        accept(value) {
+        accept(value, events) {
           if (!valid(value)) throw failure()
-          resolve(value)
+          resolve({ result: value, events })
         },
         reject
       })
@@ -169,6 +223,15 @@ class Session {
   }
 
   private receive(value: unknown) {
+    // Version 2 events come only just before the reply to the request that raised them, at most a few per request.
+    // Only `pass.needed` is read here; any other event is not this request's answer and closes the pipe as before.
+    if (this.version === 2 && value && typeof value === 'object' && 'ev' in value && !('re' in value)) {
+      const request = this.queue[0]
+      const event = passNeeded(value as Record<string, unknown>)
+      if (!this.timer || !request || !event || request.events.length >= 16) throw failure()
+      request.events.push(event)
+      return
+    }
     if (
       !value ||
       typeof value !== 'object' ||
@@ -179,9 +242,9 @@ class Session {
       throw failure()
     const request = this.queue[0]
     if (!this.timer || !request || request.id !== value.re) throw failure()
-    if ('result' in value) request.accept(value.result)
+    if ('result' in value) request.accept(value.result, request.events)
     else if ('error' in value && typeof value.error === 'string' && errors.has(value.error)) {
-      const error = failure(value.error)
+      const error = new Refused(value.error, request.events)
       // Only an explicit refusal of version 2 means "older client"; a crash or a bad reply does not.
       // A version 1 client refuses version 2 with `unsupported` (older builds said `invalid_request`).
       if (
@@ -252,6 +315,12 @@ export class GroupService {
     private readonly provisioned: (home: string) => boolean = groupProfileProvisioned
   ) {}
 
+  private broker?: PassBrokerFn
+  /** Who answers the child's `pass.needed` events. */
+  setPassBroker(broker: PassBrokerFn | undefined) {
+    this.broker = broker
+  }
+
   /**
    * Whether the chat Group client ships with this app and this profile has a chat profile for it. Most installs and
    * profiles have neither, which is not an error: nothing is started and nothing is reported.
@@ -305,8 +374,9 @@ export class GroupService {
     const cancel = () => session.stop()
 
     signal?.addEventListener('abort', cancel)
+    const valid = (value: unknown): value is GroupCalls[M][1] => validReply(method, input, value)
     try {
-      const result = await session.call(method, input, requireChat).catch(async (error: unknown) => {
+      const result = await this.passing(session, method, input, requireChat, valid).catch(async (error: unknown) => {
         if (!refusedHello(error) || this.version !== 2) throw error
         // The refusal closed that client. Say version 1 to a new one; a hello is not a write.
         this.version = 1
@@ -314,7 +384,7 @@ export class GroupService {
         signal?.removeEventListener('abort', cancel)
         session = this.connect()
         signal?.addEventListener('abort', cancel)
-        return session.call(method, input, requireChat)
+        return this.passing(session, method, input, requireChat, valid)
       })
       if (this.disposed || signal?.aborted || this.session !== session) throw failure()
       // Opening history advances the local read position.
@@ -344,6 +414,70 @@ export class GroupService {
         this.version = 1
         if (this.session === session) this.session = undefined
       }
+    }
+  }
+
+  /**
+   * Runs one request and answers its pass events. A `pass_required` refusal is retried once after a pass was
+   * supplied; events beside a result (an early renewal) are answered after it, without delaying the caller.
+   */
+  private async passing<T>(
+    session: Session,
+    op: GroupMethod | ManagedOp,
+    input: unknown,
+    requireChat: boolean,
+    valid: (value: unknown) => value is T
+  ): Promise<T> {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        const { result, events } = await session.call(op, input, requireChat, valid)
+        if (events.length && this.broker) void this.broker(events).catch(() => undefined)
+        return result
+      } catch (error) {
+        if (!(error instanceof Refused) || refusedHello(error)) throw error
+        if (error.code === 'pass_required' && attempt === 0 && error.events.length && this.broker) {
+          try {
+            await this.broker(error.events)
+          } catch {
+            throw failure('pass_required')
+          }
+          continue
+        }
+        // Only the fixed code leaves this process; events stay here.
+        throw failure(error.code)
+      }
+    }
+  }
+
+  /** Every operation the client listed, for MMS's own hosted Group work. Empty when it cannot start. */
+  async listed(): Promise<string[]> {
+    if (this.disposed) return []
+    try {
+      return await this.connect().listed()
+    } catch {
+      return []
+    }
+  }
+
+  /** A hosted-Group operation for MMS itself (creation and passes). Its input and result never reach a window. */
+  async managed(op: ManagedOp, input: Record<string, unknown>): Promise<Record<string, unknown>> {
+    if (this.disposed) throw failure()
+    if (this.active >= 8) throw failure('busy')
+    const session = this.connect()
+    this.active++
+    try {
+      const valid = (value: unknown): value is Record<string, unknown> =>
+        !!value && typeof value === 'object' && !Array.isArray(value)
+      // Supplying a pass never asks for another one.
+      if (op === 'groups.pass.supply') {
+        const { result } = await session.call(op, input, false, valid).catch((error: unknown) => {
+          throw error instanceof DomainRpcError ? failure(error.code) : failure()
+        })
+        return result
+      }
+      return await this.passing(session, op, input, false, valid)
+    } finally {
+      this.active--
     }
   }
 
