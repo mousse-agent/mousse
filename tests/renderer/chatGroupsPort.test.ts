@@ -176,7 +176,7 @@ describe('profile port capabilities', () => {
     expect(state.connected).toBe(true)
     expect(state.join?.port.recoveryScope).toMatch(/^chat:/)
     expect(state.invitations).not.toBeNull()
-    expect([...(state.edits ?? [])].sort()).toEqual(['groups.channels.create', 'groups.channels.update', 'groups.permissions'])
+    expect([...(state.edits ?? [])].sort()).toEqual(['groups.channels.create', 'groups.channels.mute', 'groups.channels.posting', 'groups.channels.update', 'groups.delete', 'groups.leave', 'groups.permissions', 'groups.policy.set'])
   })
 
   it('offers only what was advertised', async () => {
