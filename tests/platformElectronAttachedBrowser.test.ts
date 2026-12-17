@@ -251,8 +251,9 @@ describe('ElectronAttachedBrowserBackend fake-port races', () => {
     expect(pair.page.nameValue).toBe('Ada')
     // Typed a key at a time: each of its three characters once.
     expect(pair.debugger.insertedTextCount).toBe(3)
-    // The guest's focus is made sure of before every key event: select-all's two, then down, character and up per letter.
-    expect(pair.guest.keyboardFocusCalls).toBe(2 + 3 * 'Ada'.length)
+    // The guest's focus is made sure of before every key event: select-all's four (Control down, A down and up, Control
+    // up), then down, character and up per letter.
+    expect(pair.guest.keyboardFocusCalls).toBe(4 + 3 * 'Ada'.length)
     expect(pair.guest.keyboardReleaseRestores).toEqual([true])
     expect(pair.debugger.focusEmulated).toBe(false)
     const after = (filled.result as BrowserActionResult).observation!
