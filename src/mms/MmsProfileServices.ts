@@ -179,7 +179,7 @@ import { ChatNetworkBindingService } from './chats/network/ChatNetworkBindingSer
 import { GroupService } from './groups/GroupService'
 import { HostedGroups } from './groups/hosted/HostedGroups'
 import { engineSpacesTransport } from './groups/hosted/engineTransport'
-import { ManagedHosted } from './groups/hosted/ManagedHosted'
+import { ManagedHosted, readIssuers } from './groups/hosted/ManagedHosted'
 import { InstanceVault } from './harness/vault'
 import type { SpaceProfileService } from './spaces/SpaceProfileService'
 import type { BotProfileService } from './bots/space/BotProfileService'
@@ -1979,9 +1979,15 @@ export class MmsProfileServices {
       spacesTransport,
       () => this.ownerAddress.name() ?? 'Owner'
     )
-    this.hostedGroups.useManaged(
-      new ManagedHosted(join(this.homeDir, 'groups', 'managed.json'), spacesTransport, this.groups, this.homeDir)
+    const managedHosted = new ManagedHosted(
+      join(this.homeDir, 'groups', 'managed.json'),
+      spacesTransport,
+      this.groups,
+      this.homeDir,
+      () => readIssuers(spacesTransport)
     )
+    this.platform.onDispose(() => managedHosted.dispose())
+    this.hostedGroups.useManaged(managedHosted)
     this.chatNetwork = new ChatNetworkBindingService({
       profileId: this.profileId,
       profileHome: this.homeDir,
