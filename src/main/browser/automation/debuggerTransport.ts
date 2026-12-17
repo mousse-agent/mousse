@@ -21,8 +21,10 @@ export interface DebuggerTransportOptions {
 }
 
 /**
- * CDP transport over Electron's per-WebContents debugger.
- * Does not discover unrelated targets.
+ * CDP transport over Electron's per-WebContents debugger. Electron sets no limit on what that connection reaches (it
+ * can list and attach to the Mousse window itself): what keeps it to its tab is the fence every command passes in the
+ * tab's adapter (`checkTabCommand`): only the methods Mousse sends to tabs, only to the tab's own page, with arguments
+ * that stay in the tab. A refused command fails with `policy_denied` here like any other.
  */
 export class ElectronDebuggerTransport implements CdpTransport {
   private readonly listeners = new Map<string, Set<CdpEventListener>>()

@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Reloading an in-app browser tab from another device reloads just that tab, not the whole Mousse window.
 - With Asks first on, a bot can use the tools of an extension connected to it again: read-only tools run at once and other tools ask you first.
 - A bot's list of running work and threads no longer gets cut off by the pane around it.
 - The + next to Groups creates a Group hosted by Mousse Plus, and the new Group shows in the sidebar with #general.
