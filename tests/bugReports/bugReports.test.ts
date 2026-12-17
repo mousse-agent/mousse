@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { BugReportService } from '../../src/mms/bugReports/BugReportService'
-import { bugSignature, buildBugReportDraft, cleanReportText, closesIssue, finalDraft, reportsFixedBy, type FiledBugReportView } from '../../src/shared/bugReports'
+import { bugSignature, buildBugReportDraft, cleanReportText, closesIssue, finalDraft, prefilledIssueUrl, reportsFixedBy, type FiledBugReportView } from '../../src/shared/bugReports'
 
 describe('a bug report draft', () => {
   it('takes out secrets, the home folder, the account name, emails and addresses', () => {
@@ -32,6 +32,32 @@ describe('a bug report draft', () => {
     const b = bugSignature({ kind: 'button', title: 'x', message: 'Thread 98 failed in /home/bo/q after 7 ms' })
     expect(a).toBe(b)
     expect(a).toMatch(/^mousse-sig-[0-9a-f]{12}$/)
+  })
+})
+
+describe('the prefilled issue page', () => {
+  it('cuts a long body by whole characters, so an emoji at the cut never breaks the link', () => {
+    // Each 😀 is two UTF-16 units and twelve encoded characters; an odd-length prefix of plain text puts a pair at every cut.
+    for (const lead of ['', 'x', 'xyz']) {
+      const body = `${lead}${'😀'.repeat(2_000)}`
+      const url = prefilledIssueUrl({ title: 'Emoji', body })
+      expect(url.length).toBeLessThanOrEqual(7_500)
+      const sent = new URL(url).searchParams.get('body') ?? ''
+      expect(sent.endsWith('(cut to fit)')).toBe(true)
+      expect(sent).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/)
+    }
+  })
+
+  it('never ends a sent draft inside an emoji when the body is cut to its limit', () => {
+    const draft = buildBugReportDraft({ kind: 'button', title: 'Long', message: 'x' })
+    const sent = finalDraft(draft, { title: 'Long', body: 'x' + '😀'.repeat(20_000) })
+    expect(sent.body).not.toMatch(/[\uD800-\uDBFF]$/)
+    expect(() => prefilledIssueUrl(sent)).not.toThrow()
+  })
+
+  it('keeps a body that fits whole, with no cut note', () => {
+    const url = prefilledIssueUrl({ title: 'Short', body: 'Saving failed 😀' })
+    expect(new URL(url).searchParams.get('body')).toBe('Saving failed 😀')
   })
 })
 
