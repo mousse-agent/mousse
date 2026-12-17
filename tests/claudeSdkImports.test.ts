@@ -169,17 +169,19 @@ describe('deferred @anthropic-ai/sdk and pi-ai anthropic-messages imports', () =
     const { createClaudeSdkProvider } = await import('../src/mms/providers/claudeSdkProvider')
     const provider = createClaudeSdkProvider([TEST_MODEL], { type: 'api_key' } as never)
 
-    const s1 = provider.stream(TEST_MODEL, TEST_CONTEXT, { apiKey: 'sk-ant-api-1' })
+    const toolChoice = { type: 'tool', name: 'read' } as const
+    const s1 = provider.stream(TEST_MODEL, TEST_CONTEXT, { apiKey: 'sk-ant-api-1', toolChoice })
     expect((await s1.result()).content).toEqual([{ type: 'text', text: 'stream ok' }])
     expect(sdkLoads).toBe(1)
     expect(apiLoads).toBe(1)
+    expect(streamSpy).toHaveBeenCalledWith(TEST_MODEL, TEST_CONTEXT, expect.objectContaining({ toolChoice }))
     expect(constructedWith[0]).toEqual({ apiKey: 'sk-ant-api-1', baseURL: 'https://api.anthropic.com' })
 
     process.env.ANTHROPIC_API_KEY = 'sk-ant-api-env'
-    const s2 = provider.streamSimple(TEST_MODEL, TEST_CONTEXT, {})
+    const s2 = provider.streamSimple(TEST_MODEL, TEST_CONTEXT, { toolChoice: 'none' })
     expect((await s2.result()).content).toEqual([{ type: 'text', text: 'simple ok' }])
     expect(constructedWith[1]).toEqual({ apiKey: 'sk-ant-api-env', baseURL: 'https://api.anthropic.com' })
-    expect(streamSimpleSpy).toHaveBeenCalledTimes(1)
+    expect(streamSimpleSpy).toHaveBeenCalledWith(TEST_MODEL, TEST_CONTEXT, expect.objectContaining({ toolChoice: 'none' }))
   })
 
   it('returns an aborted stream on pre-aborted signal without loading SDK or transport', async () => {
