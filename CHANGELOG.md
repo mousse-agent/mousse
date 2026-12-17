@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Devices shows a phone by the name it sends, not "Phone" or "Android arm64".
 - Nightly builds now offer a newer stable release when there is one, and stay on nightly after installing it.
 - Reloading an in-app browser tab from another device reloads just that tab, not the whole Mousse window.
 - The account menu and Devices scramble your Mousse ID email until you click it, like provider emails.

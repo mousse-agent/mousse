@@ -2593,7 +2593,7 @@ export class NetEngineService implements EngineDirectoryPort {
         calledBy: (caller, name, features, deviceKind, about) => {
           const knownPhone = this.phoneBotChoice(caller.node)
           pairing.heard(caller.node, features, deviceKind)
-          pairing.named(caller.node, name)
+          pairing.named(caller.node, name, deviceKind === 'phone' ? this.phoneDefaultNames(caller.node) : [])
           // What it runs, as it says each time it connects: a phone or a one-way pairing is never asked (`net.info`).
           // Kept while it last said them, so a failed `net.info` there leaves what it said (`askPeerInfo`).
           if (about) this.helloSaid.add(caller.node)
@@ -3685,6 +3685,17 @@ export class NetEngineService implements EngineDirectoryPort {
       throw error
     }
     restart()
+  }
+
+  /**
+   * The names a phone's row may hold that nobody picked, which its own name in `hello` replaces: the phone app's
+   * "Phone" (what it paired as before it sent its model), and what an account phone was let in under (the platform
+   * the account lists for it, or the helper's "Mousse app").
+   */
+  private phoneDefaultNames(node: NodeId): string[] {
+    const endpoint = this.started?.peers.serving(node)?.endpoint
+    const platform = endpoint ? this.plus.account.platformOf(endpoint) : undefined
+    return ['Phone', 'Mousse app', ...(platform ? [platform] : [])]
   }
 
   /** This computer's endpoint while its helper runs (the helper's `hello` names it). */

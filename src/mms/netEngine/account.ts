@@ -104,9 +104,9 @@ const PLATFORM_NAMES = new Map([
   ['ios', 'iPhone']
 ])
 
-/** What a phone's row calls it, from its platform. */
+/** What a phone's row calls it, from its platform ("Android arm64" reads as an Android phone). */
 export function accountPhoneName(platform: string): string {
-  return PLATFORM_NAMES.get(platform.trim().toLowerCase()) ?? 'Phone'
+  return PLATFORM_NAMES.get(platform.trim().split(/\s+/)[0]!.toLowerCase()) ?? 'Phone'
 }
 
 /** The client apps in an `account.devices` reply (`{members: [{identity, kind, platform, endpoint}]}`). */
@@ -247,6 +247,12 @@ export class EngineAccount {
     } finally {
       this.answering.delete(request)
     }
+  }
+
+  /** The platform the account lists for the phone `identity` ("Android arm64"), as the last read said. */
+  platformOf(identity: string): string | undefined {
+    const id = identity.toLowerCase()
+    return this.phones.find((phone) => phone.id.toLowerCase() === id)?.platform || undefined
   }
 
   /** Whether `identity` holds a grant from the account (an allowed phone), as the last read said. */
