@@ -41,6 +41,8 @@ const { NavigationRail } = await import('../../src/renderer/components/Navigatio
 const { OpenSurfacePicker } = await import('../../src/renderer/components/OpenSurfaceMenu')
 const { receiveFileLink, onFileLinkHeld, registerFileLinkOpener } = await import('../../src/renderer/services/fileLinks')
 const { useAppStore } = await import('../../src/renderer/stores/appStore')
+const { useBotsStore } = await import('../../src/renderer/stores/botsStore')
+const { scheduleFaceRendererWarmup } = await import('../../src/renderer/components/bots/face/faceWarmup')
 const { codeHighlighter } = await import('../../src/renderer/chat/components/agent-elements/code-highlighter')
 
 let host: HTMLDivElement
@@ -149,5 +151,52 @@ describe('on-demand code highlighter', () => {
     expect(shikiLoads.loaded()).toContain('typescript')
     expect(shikiLoads.loaded()).not.toContain('rust')
     expect(shikiLoads.loaded()).not.toContain('python')
+  })
+})
+
+describe('bot face renderer warm-up', () => {
+  beforeEach(() => {
+    useAppStore.setState({ sidebarMode: 'projects', threadsSidebarView: 'projects' })
+    useBotsStore.setState({ bots: [], newBotOpen: false })
+  })
+
+  it.each(['win32', 'darwin'])('warms unconditionally after paint on %s', (platform) => {
+    const warm = vi.fn()
+    const stop = scheduleFaceRendererWarmup({ platform, warm })
+    expect(warm).toHaveBeenCalledTimes(1)
+    stop()
+  })
+
+  it('stays cold on Linux for a thread-only window with no bots', () => {
+    const warm = vi.fn()
+    const stop = scheduleFaceRendererWarmup({ platform: 'linux', warm })
+    try {
+      expect(warm).not.toHaveBeenCalled()
+      useAppStore.setState({ threadsSidebarView: 'threads', workspaceReady: true })
+      expect(warm).not.toHaveBeenCalled()
+    } finally {
+      stop()
+    }
+  })
+
+  it.each([
+    ['bots available', () => useBotsStore.setState({ bots: [{ id: 'bot_1' } as never] })],
+    ['chats workspace selected', () => useAppStore.setState({ sidebarMode: 'chats' })],
+    ['chats sidebar tab selected', () => useAppStore.setState({ threadsSidebarView: 'chats' })],
+    ['New bot requested', () => useBotsStore.setState({ newBotOpen: true })]
+  ])('warms once on Linux when %s, then unsubscribes', (_label, trigger) => {
+    const warm = vi.fn()
+    const stop = scheduleFaceRendererWarmup({ platform: 'linux', warm })
+    try {
+      expect(warm).not.toHaveBeenCalled()
+      trigger()
+      expect(warm).toHaveBeenCalledTimes(1)
+      // Later triggers do not warm a second time.
+      useBotsStore.setState({ bots: [{ id: 'bot_1' } as never, { id: 'bot_2' } as never], newBotOpen: true })
+      useAppStore.setState({ sidebarMode: 'chats', threadsSidebarView: 'chats' })
+      expect(warm).toHaveBeenCalledTimes(1)
+    } finally {
+      stop()
+    }
   })
 })
