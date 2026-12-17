@@ -55,20 +55,6 @@
       "expiresAt": "2026-12-17T09:12:21.663Z"
     },
     {
-      "task": "fix-bot-folder-command-approval",
-      "session": "animatrix-k-7bc0e0",
-      "machine": "animatrix-k",
-      "branch": "fix-bot-folder-command-approval",
-      "paths": [
-        "src/shared/bots/personal/commandRisk.ts",
-        "src/mms/bots/authority/botAuthority.ts",
-        "tests/bots/commandRisk.test.ts",
-        "docs/bots.md"
-      ],
-      "claimedAt": "2026-12-16T15:18:54.574Z",
-      "expiresAt": "2026-12-16T17:18:54.574Z"
-    },
-    {
       "task": "fix-hide-all-models",
       "session": "animatrix-k-e2bae7",
       "machine": "animatrix-k",
@@ -210,6 +196,18 @@
       "expiresAt": "2026-12-17T12:40:09.515Z"
     },
     {
+      "task": "mousse/mousse-composer-picker-follows-opened-thread",
+      "session": "animatrix-k-ab50c0",
+      "machine": "animatrix-k",
+      "branch": "mousse/mousse-composer-picker-follows-opened-thread",
+      "paths": [
+        "src/renderer/components/OrchestratorChat.tsx",
+        "tests/renderer/composerModelSwitch.test.ts"
+      ],
+      "claimedAt": "2026-12-17T17:25:22.002Z",
+      "expiresAt": "2026-12-17T19:25:22.002Z"
+    },
+    {
       "task": "mousse/mousse-thread-chip-links-fix",
       "session": "animatrix-k-981a0e",
       "machine": "animatrix-k",
@@ -301,17 +299,6 @@
       ],
       "claimedAt": "2026-12-16T14:29:31.383Z",
       "expiresAt": "2026-12-16T17:38:18.818Z"
-    },
-    {
-      "task": "self-hosted-linux-release",
-      "session": "animatrix-k-926117",
-      "machine": "animatrix-k",
-      "branch": "self-hosted-linux-release",
-      "paths": [
-        ".github/workflows/package.yml"
-      ],
-      "claimedAt": "2026-12-16T14:17:37.248Z",
-      "expiresAt": "2026-12-16T16:17:37.248Z"
     },
     {
       "task": "sidebar-working-rest-peek",
