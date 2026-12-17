@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { parseRemoteUsageLimits, remoteUsageFailure, RemoteUsageReplyError } from '../../src/renderer/lib/remoteUsageLimits'
+import { parseRemoteUsageLimits, remoteUsageFailure, remoteUsageReading, RemoteUsageReplyError } from '../../src/renderer/lib/remoteUsageLimits'
 import { ALL_COMPUTERS, THIS_COMPUTER, usageRows } from '../../src/renderer/lib/subscriptionUsage'
 
 const vector = JSON.parse(readFileSync(new URL('../../test-vectors/usage-limits-1.json', import.meta.url), 'utf8')) as { cases: Array<{ name: string; told: unknown }> }
@@ -57,5 +57,24 @@ describe("another computer's usage.limits on the Usage page", () => {
     expect(remoteUsageFailure({ code: 'computer_forbidden' }, 'Desk')).toBe('Update Mousse on Desk to see its limits here. If it’s up to date, allow this computer in Settings → Devices on Desk.')
     expect(remoteUsageFailure(new RemoteUsageReplyError('x'), 'Desk')).toContain('Update Mousse on both')
     expect(remoteUsageFailure(new Error('?'), 'Desk')).toBe('Couldn’t read limits from Desk.')
+  })
+})
+
+describe("whether another computer's new numbers follow soon", () => {
+  const REFRESH = 5 * 60_000
+  const reply = (...providers: unknown[]) => ({ version: 1, now: '2026-12-13T10:00:00.000Z', providers })
+  const shown = (readAt?: string) => ({
+    id: 'antigravity', provider: 'antigravity', label: 'Antigravity', state: 'shown', ...(readAt ? { readAt } : {}),
+    accounts: [{ limits: [{ id: 'gemini-models:7d', label: 'Gemini weekly', left: 96 }] }]
+  })
+
+  it('a provider being read, or one showing a reading older than a refresh by that computer’s clock', () => {
+    expect(remoteUsageReading(reply({ id: 'antigravity', label: 'Antigravity', state: 'reading', accounts: [] }), REFRESH)).toBe(true)
+    // Hours old: the ask had it read again there, so its new numbers follow.
+    expect(remoteUsageReading(reply(shown('2026-12-13T07:00:00.000Z')), REFRESH)).toBe(true)
+    expect(remoteUsageReading(reply(shown('2026-12-13T09:58:00.000Z')), REFRESH)).toBe(false)
+    // No clock in the reply, or no time on the reading: never counted as old.
+    expect(remoteUsageReading({ version: 1, providers: [shown('2026-12-13T07:00:00.000Z')] }, REFRESH)).toBe(false)
+    expect(remoteUsageReading(reply(shown()), REFRESH)).toBe(false)
   })
 })

@@ -11,7 +11,7 @@ import { USAGE_AGENT_LABELS, type UsageAgentId, type UsageHistoryRequest, type U
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
-const { SubscriptionUsagePage, USAGE_REFRESH_MS } = await import('../../src/renderer/components/SubscriptionUsagePage')
+const { REMOTE_READING_RECHECK_MS, SubscriptionUsagePage, USAGE_REFRESH_MS } = await import('../../src/renderer/components/SubscriptionUsagePage')
 const { useAppStore } = await import('../../src/renderer/stores/appStore')
 const { useComputersStore, NO_COMPUTERS } = await import('../../src/renderer/lib/computers')
 
@@ -371,6 +371,50 @@ describe('history across computers', () => {
     // Its signed-out Grok is listed, but Reconnect would open this computer's settings: none is offered.
     expect(q('[data-testid="usage-attention-chip"]')).not.toBeNull()
     expect(q('[data-testid="usage-reconnect"]')).toBeNull()
+  })
+
+  it("one computer picked on Limits: asks that computer again shortly while it is reading a provider, a few times at most", async () => {
+    computers(['nod_laptop', 'Laptop'])
+    // Antigravity there is read only when asked: the first answers say it is being read.
+    let state = 'reading'
+    const antigravity = () => ({
+      id: 'antigravity', provider: 'antigravity', label: 'Antigravity', state,
+      accounts: state === 'shown' ? [{ limits: [{ id: 'gemini-models:7d', label: 'Gemini weekly', left: 96 }] }] : []
+    })
+    const original = platformRequest.getMockImplementation()!
+    platformRequest.mockImplementation(async (method, params) =>
+      method === 'bridge.hub.usageLimits' && params.target === 'nod_laptop' ? { ...laptopLimits, providers: [antigravity()] } : original(method, params))
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'], shouldAdvanceTime: true })
+    try {
+      await render()
+      await click(tab('Limits'))
+      await pick('usage-computer', 'Laptop')
+      const asks = () => platformRequest.mock.calls.filter(([method, params]) => method === 'bridge.hub.usageLimits' && params.target === 'nod_laptop').length
+      const later = async (ms: number) => { await act(async () => { await vi.advanceTimersByTimeAsync(ms) }); await settle() }
+      const panel = () => q('#usage-limits-panel')!.textContent!
+      const before = asks()
+      expect(panel()).toContain('Reading its limits')
+      await later(REMOTE_READING_RECHECK_MS)
+      expect(asks()).toBe(before + 1)
+      // The read there landed: the next quick ask shows it, and the quick asks stop.
+      state = 'shown'
+      await later(REMOTE_READING_RECHECK_MS)
+      expect(asks()).toBe(before + 2)
+      expect(panel()).toContain('96%')
+      expect(panel()).not.toContain('Reading its limits')
+      await later(3 * REMOTE_READING_RECHECK_MS)
+      expect(asks()).toBe(before + 2)
+      // A computer that keeps saying reading (an older Mousse there) is asked again six times, then at the usual refresh.
+      state = 'reading'
+      await pick('usage-computer', 'this computer')
+      await pick('usage-computer', 'Laptop')
+      expect(asks()).toBe(before + 3)
+      for (let i = 0; i < 9; i++) await later(REMOTE_READING_RECHECK_MS)
+      expect(asks()).toBe(before + 9)
+    } finally {
+      vi.useRealTimers()
+      platformRequest.mockImplementation(original)
+    }
   })
 
   it("one computer picked on Limits: says why that computer's limits can't be shown, and what to do", async () => {

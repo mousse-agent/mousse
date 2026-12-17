@@ -6,11 +6,12 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
-- With Asks first on, a bot can use the tools of an extension connected to it again: read-only tools run at once and other tools ask you first.
+- Antigravity's plan limits show again after a slow version check, also on your other computers' Usage page.
+- With Asks first on, a bot can use a connected extension's tools again: read-only tools run at once, others ask first.
 - A bot's list of running work and threads no longer gets cut off by the pane around it.
 - The + next to Groups creates a Group hosted by Mousse Plus, and the new Group shows in the sidebar with #general.
-- While a connection runs through the Mousse relay, Devices shows one line with what is left this month and when it resets, instead of a countdown.
-- Devices names relays as your relay or the Mousse relay instead of showing their addresses, and uses a relay you already trust without asking.
+- While on the Mousse relay, Devices shows one line with what is left this month and when it resets, not a countdown.
+- Devices names relays as your relay or the Mousse relay, not by address, and uses a relay you trust without asking.
 - A Claude Code workflow now shows its phases and agents while it runs: above the message box, in Nest and in the chat.
 - A message to a bot that waits for your permission no longer counts as Not now. The ask stays open until you answer it.
 - The sidebar's Working section now shows two threads at rest and grows only while you point at it.

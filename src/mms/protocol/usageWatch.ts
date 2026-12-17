@@ -14,7 +14,8 @@ const DUE_SLACK_MS = 30_000
  * the provider is no longer read. Each watched provider is read at most once per 5 minutes, through the usage page's
  * own reads, so every provider's cache, backoff and Retry-After waits apply, and a reading the page or the background
  * reads just made counts. However many headers and windows show it, it is one read; every window hears the reading
- * as it is kept (`providers.usage`).
+ * as it is kept (`providers.usage`). Another device's ask for a provider read only on request reads it once, with no
+ * lease (`readOnRequest`).
  */
 export class UsageWatch {
   private readonly leases = new Map<string, number>()
@@ -37,6 +38,18 @@ export class UsageWatch {
     }
     void this.refresh(providerId)
     return true
+  }
+
+  /**
+   * A provider read only when asked (`onRequestOnly`, Antigravity), asked for by another of the person's devices: read
+   * now when it has no reading or its last one (failed or not) is due, with no lease, so nothing reads it again until
+   * the next ask. At most one read at a time and one per refresh interval, as for a watched provider. True while a read
+   * of it runs.
+   */
+  readOnRequest(providerId: string): boolean {
+    if (!usageSlotList(this.mms).some((slot) => slot.id === providerId && slot.onRequestOnly && !slot.signedOut)) return false
+    void this.refresh(providerId)
+    return this.reading.has(providerId)
   }
 
   /** The providers watched now. */

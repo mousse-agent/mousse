@@ -367,7 +367,8 @@ export class AntigravityProviderService {
 
   /**
    * The user's own `agy`, unless its version is known to be older than `NATIVE_MIN_VERSION`. Looked
-   * up at most every `USER_AGY_TTL_MS`; its version is read once per executable, in the background.
+   * up at most every `USER_AGY_TTL_MS`; its version is read once per executable, in the background
+   * (a check that gave no version is run again later, `CliVersionCache`).
    */
   private userAgy(): string | undefined {
     if (this.heldAgy) return this.heldAgy.path
@@ -393,7 +394,11 @@ export class AntigravityProviderService {
     if (!this.userAgyVersions.has(key)) {
       this.userAgyVersions.set(key, null)
       void this.versions.version(directLaunch(path), process.env).then((version) => {
-        if (!version) return
+        if (!version) {
+          // Unknown for now: the next lookup asks again.
+          if (this.userAgyVersions.get(key) === null) this.userAgyVersions.delete(key)
+          return
+        }
         this.userAgyVersions.set(key, version)
         if (compareVersions(version, NATIVE_MIN_VERSION) < 0) this.runtimeChanged()
       })
