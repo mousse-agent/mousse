@@ -30,9 +30,9 @@ const STOPPED_RESULT: PhoneSpeechRefusal = {
 /**
  * Serves phone speech requests from this window until `stop` is called: waits for jobs, claims
  * each one, runs it with this window's models and sends the answer back. Jobs run concurrently;
- * a job the phone cancelled is aborted. `working` hears `true` when the first job starts and
- * `false` when the last one ends, so the window can keep its normal priority while it works even
- * when it is hidden (a hidden window's speech model runs several times slower).
+ * a job the phone cancelled is aborted. `working` hears `true` when this window starts on the first
+ * job it claimed and `false` when the last one ends, so the window can keep its normal priority
+ * while it works even when it is hidden (a hidden window's speech model runs several times slower).
  */
 export function startPhoneSpeechHost(
   request: SpeechHostRequest,
@@ -43,14 +43,15 @@ export function startPhoneSpeechHost(
   let retryMs = FIRST_RETRY_MS
   let retryTimer: ReturnType<typeof setTimeout> | null = null
   const running = new Map<string, RunningJob>()
-  const track = (id: string, entry: RunningJob): void => {
-    running.set(id, entry)
-    if (running.size === 1) working(true)
+  /** Jobs this window claimed and is working on. Every window hears of a job; only the one that claims it works. */
+  const busy = new Set<RunningJob>()
+  const startWork = (entry: RunningJob): void => {
+    busy.add(entry)
+    if (busy.size === 1) working(true)
   }
-  const untrack = (id: string, entry: RunningJob): void => {
-    if (running.get(id) !== entry) return
-    running.delete(id)
-    if (running.size === 0) working(false)
+  const endWork = (entry: RunningJob): void => {
+    if (!busy.delete(entry)) return
+    if (busy.size === 0) working(false)
   }
 
   /** Tells the daemon a job this window took will not be answered; a job it already ended ignores it. */
@@ -64,13 +65,14 @@ export function startPhoneSpeechHost(
     if (running.has(notice.id)) return
     const entry: RunningJob = { controller: new AbortController(), jobId: null, ended: false }
     const { controller } = entry
-    track(notice.id, entry)
+    running.set(notice.id, entry)
     try {
       const { job } = await request<{ job: SpeechJobInput | null }>('speech.host.take', { id: notice.id })
       if (!job) return
       entry.jobId = job.id
       // The phone may have cancelled, or the window stopped, while the claim was on its way.
       if (stopped || controller.signal.aborted) return
+      startWork(entry)
       const result = await runPhoneSpeechJob(job, deps, {
         signal: controller.signal,
         progress: async (data) => {
@@ -92,7 +94,8 @@ export function startPhoneSpeechHost(
     } catch (error) {
       console.warn('A phone speech request failed', error)
     } finally {
-      untrack(notice.id, entry)
+      running.delete(notice.id)
+      endWork(entry)
       // Whatever ended the run without an answer, the phone should not wait for one.
       abandon(entry)
     }
@@ -127,7 +130,8 @@ export function startPhoneSpeechHost(
       entry.controller.abort()
       abandon(entry)
     }
-    if (running.size > 0) working(false)
+    if (busy.size > 0) working(false)
+    busy.clear()
     running.clear()
   }
 }

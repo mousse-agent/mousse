@@ -693,11 +693,12 @@ describe('phone speech host loop', () => {
   describe('keeping the window at normal priority while it works', () => {
     // A hidden window's renderer runs at background priority, where a speech model is several times slower: the host
     // says when it starts and stops working, so the window can stay at normal priority for exactly that long.
-    function workingHost() {
+    function workingHost(take?: () => Promise<unknown>) {
       const waits: Array<(value: unknown) => void> = []
       const finished: string[] = []
       const request: SpeechHostRequest = async <T,>(method: string, params?: Record<string, unknown>) => {
         if (method === 'speech.host.wait') return new Promise<T>((resolve) => waits.push(resolve as (value: unknown) => void))
+        if (method === 'speech.host.take' && take) return (await take()) as T
         if (method === 'speech.host.take') {
           const id = String(params?.id)
           return { job: { ...job('transcribe', 'dictation', { mimeType: 'audio/webm' }, bytesToBase64(new Uint8Array([1]))), id } } as T
@@ -746,6 +747,23 @@ describe('phone speech host loop', () => {
       await vi.waitFor(() => expect(host.signals).toEqual([true, false]))
       host.stop()
     })
+
+    // Every open window hears of a job; only the one whose claim wins works on it.
+    for (const [name, take] of [
+      ['another window claimed it', async () => ({ job: null })],
+      ['the claim failed', async () => Promise.reject(new Error('The service went away'))]
+    ] as const) {
+      it(`does not say it works when ${name}`, async () => {
+        let claims = 0
+        const host = workingHost(() => (claims++, take()))
+        await host.announce('sj_test_job_1')
+        await vi.waitFor(() => expect(claims).toBe(1))
+        await new Promise((resolve) => setTimeout(resolve, 0))
+        expect(host.signals).toEqual([])
+        host.stop()
+        expect(host.signals).toEqual([])
+      })
+    }
 
     it('stops working once when the window stops in the middle of a job', async () => {
       const host = workingHost()
