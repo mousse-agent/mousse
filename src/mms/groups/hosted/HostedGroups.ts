@@ -53,7 +53,8 @@ const PLUS_CODES: Record<string, string> = {
   too_large: 'invalid_request',
   version: 'unsupported',
   not_found: 'unsupported',
-  internal: 'unavailable'
+  internal: 'unavailable',
+  unavailable: 'unavailable'
 }
 const TRANSPORT_CODES: Record<string, string> = {
   not_linked: 'unauthorized',
@@ -63,6 +64,8 @@ const TRANSPORT_CODES: Record<string, string> = {
   unavailable: 'unavailable',
   unreachable: 'unavailable'
 }
+/** Failures that end an opId for good; every other failure leaves it open for the same request again. */
+const TERMINAL_CODES = new Set(['limit', 'not_plus', 'id_conflict', 'invalid_request', 'unsupported'])
 export const plusErrorCode = (code: unknown): string =>
   (typeof code === 'string' && PLUS_CODES[code]) || 'failed'
 export const transportErrorCode = (code: string): string => TRANSPORT_CODES[code] ?? 'unavailable'
@@ -191,6 +194,7 @@ export class HostedGroups {
         display: operation.displayName
       })
     } catch (error) {
+      // Signed out: not terminal, so nothing is saved and the same draft can go again after sign-in.
       if (error instanceof SpacesTransportError && error.code === 'not_linked')
         return { state: 'failed', errorCode: 'unauthorized' }
       // The request may have reached Plus: only status can tell.
@@ -243,7 +247,9 @@ export class HostedGroups {
     if (code === 'rate_limited') return { state: 'retry' }
     if (code === 'internal') return { state: 'pending' }
     const errorCode = plusErrorCode(code)
-    this.save(opId, { ...operation, state: 'failed', errorCode })
+    // Only a refusal that a resend cannot change ends the opId; anything else (an expired sign-in, no capacity)
+    // leaves the draft to be submitted again with the same request ID.
+    if (TERMINAL_CODES.has(errorCode)) this.save(opId, { ...operation, state: 'failed', errorCode })
     return { state: 'failed', errorCode }
   }
 

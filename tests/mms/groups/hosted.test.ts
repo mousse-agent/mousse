@@ -223,17 +223,47 @@ describe('hosted Groups', () => {
     for (const [status, code, expected] of [
       [409, 'quota', 'limit'],
       [402, 'not_plus', 'not_plus'],
-      [503, 'no_capacity', 'no_capacity'],
-      [401, 'unauthorized', 'unauthorized'],
+      [400, 'invalid', 'invalid_request'],
       [400, 'Upstream said something long', 'failed']
     ] as const) {
       const { hosted, plus } = setup()
       plus.refuse(status, code)
       expect(await hosted.create(request())).toEqual({ state: 'failed', errorCode: expected })
-      // Settled: a later check answers from the journal without another request.
+      if (expected === 'failed') continue
+      // Terminal: a later check answers from the journal without another request.
       expect(await hosted.status('a'.repeat(32))).toEqual({ state: 'failed', errorCode: expected })
       expect(plus.sent).toHaveLength(1)
     }
+  })
+
+  it('leaves the opId open after a temporary refusal and resends the same request ID', async () => {
+    for (const [status, code] of [
+      [401, 'unauthorized'],
+      [503, 'no_capacity'],
+      [500, 'unavailable']
+    ] as const) {
+      const { hosted, plus } = setup()
+      plus.refuse(status, code)
+      expect(await hosted.create(request())).toEqual(expect.objectContaining({ state: 'failed' }))
+      plus.allow()
+      expect(await hosted.create(request())).toEqual(expect.objectContaining({ state: 'created' }))
+      const creates = plus.sent.filter((s) => s.action === 'create')
+      expect(creates).toHaveLength(2)
+      expect(creates[1]!.requestId).toBe(creates[0]!.requestId)
+    }
+  })
+
+  it('leaves the opId open when the helper says the profile is signed out', async () => {
+    const { hosted, plus } = setup()
+    const post = plus.post
+    let signedOut = true
+    ;(hosted as unknown as { transport: { post: typeof post } }).transport.post = async (route, body) => {
+      if (signedOut) throw new SpacesTransportError('not_linked')
+      return post(route, body)
+    }
+    expect(await hosted.create(request())).toEqual({ state: 'failed', errorCode: 'unauthorized' })
+    signedOut = false
+    expect(await hosted.create(request())).toEqual(expect.objectContaining({ state: 'created' }))
   })
 
   it('refuses a reused opId with a different intent', async () => {
