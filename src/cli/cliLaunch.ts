@@ -29,12 +29,35 @@ export function detectCliMode(argv: string[] = process.argv): boolean {
 
 const HEADLESS_SWITCHES: readonly string[] = HEADLESS_DISPLAY_SWITCHES
 
+/** V8 young-generation cap passed to Linux GUI-launched Electron daemons (`daemonCommand`). */
+export const LINUX_ELECTRON_DAEMON_JS_FLAGS = '--js-flags=--max-semi-space-size=8'
+
 /**
- * Strip the dual-mode flag and the display switches so parseArgs only sees CLI arguments. Electron
- * has already read the switches; left in, `--disable-gpu` would swallow the next word as its value.
+ * Strip the dual-mode flag, the display switches, and the daemon's own Linux `--js-flags` prefix
+ * so parseArgs only sees CLI arguments. Electron has already read the switches; left in,
+ * `--disable-gpu` would swallow the next word as its value. The daemon `--js-flags` value is only
+ * stripped from the leading `--cli` prefix so an identical user-provided prompt or option value is
+ * never altered.
  */
 export function stripCliModeArgs(argv: string[]): string[] {
-  return argv.filter((arg) => arg !== '--cli' && !HEADLESS_SWITCHES.includes(arg))
+  let prefixEnd = 0
+  let hasCliInPrefix = false
+  while (prefixEnd < argv.length) {
+    const arg = argv[prefixEnd]
+    if (arg === '--cli') {
+      hasCliInPrefix = true
+      prefixEnd++
+    } else if (arg === LINUX_ELECTRON_DAEMON_JS_FLAGS || HEADLESS_SWITCHES.includes(arg)) {
+      prefixEnd++
+    } else {
+      break
+    }
+  }
+  return argv.filter((arg, index) => {
+    if (arg === '--cli' || HEADLESS_SWITCHES.includes(arg)) return false
+    if (hasCliInPrefix && index < prefixEnd && arg === LINUX_ELECTRON_DAEMON_JS_FLAGS) return false
+    return true
+  })
 }
 
 /** The display switches this process was started with, for a daemon it starts. */
