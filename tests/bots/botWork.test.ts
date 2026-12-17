@@ -57,6 +57,25 @@ describe('the chat is the front desk', () => {
     expect(work.prepared.lane).toBe('run')
   })
 
+  it('a message sent while the chat waits at an ask is not shown as typing: the bot waits on the owner until the tap', async () => {
+    const walled = await chat('Start a thread for my notes', 'm1')
+    walled.prepared.authority.escalate!({ permission: { tool: 'threads' }, reason: 'You asked.' })
+    await finish(f, walled.payload, 'completed', { text: 'I need your threads first.' })
+    await f.bots.service.chatSend({ botId, text: 'yes, go ahead', clientRequestId: 'm2' })
+    await flush()
+    const queued = f.store.activationByKey('chat:m2')!
+    expect(queued.status).toBe('queued')
+    expect(summary().chat).toBeUndefined()
+    expect(summary().state).toBe('needs_you')
+    await f.bots.service.answer(botId, f.store.openAsks(botId)[0]!.id, 'allow')
+    await flush()
+    // The walled turn goes on first, then the message's turn: each shows as the chat's turn while it runs.
+    expect(summary().chat).toEqual({ activationId: walled.activation.id })
+    await runDispatch(f, walled.activation.id, 2, { text: 'Made it.' })
+    await vi.waitFor(() => expect(f.store.activation(queued.id)?.status).toBe('running'))
+    expect(summary().chat).toEqual({ activationId: queued.id })
+  })
+
   it('stays free while work runs: a second message is answered at once, and the work reports as a reply to its message', async () => {
     const first = await chat('Research vacuums under £250', 'm1')
     const { workId } = await f.bots.tools.work.start(botId, first.activation.id, { title: 'Vacuum comparison', brief: 'Compare vacuums under £250.', key: 'k1' })
